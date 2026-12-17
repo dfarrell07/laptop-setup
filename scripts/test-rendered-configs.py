@@ -22,6 +22,7 @@ import jinja2
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
+os.environ.pop('XDG_CACHE_HOME', None)  # the bars read the owner count under it: a test sets it itself
 ANSIBLE = ROOT / '.venv/bin/ansible-playbook'
 SKETCHYBAR_BASH = '/bin/bash'  # the SketchyBar scripts' shebang: bash 3.2 on macOS, so these tests run what the bar runs
 if not ANSIBLE.exists():
@@ -162,8 +163,12 @@ CASES['bar_status_alert'] = ('roles/desktop/templates/i3status-bar.sh.j2', {'des
     {'name': 'Corp', 'command': ['corpvpn', 'status'], 'connected': '^Up', 'alert_down': True},
     {'name': 'Home', 'command': ['homevpn', 'status'], 'connected': '^Up', 'alert_down': False}]})
 CASES['bar_status_vpns'] = ('roles/desktop/templates/i3status-bar.sh.j2', THREE_VPNS)
+CASES['bar_status_quote'] = ('roles/desktop/templates/i3status-bar.sh.j2', {'desktop_i3status_vpns_extra': [
+    {'name': 'Co"rp\\', 'command': ['corpvpn', 'status'], 'connected': '^Up'}]})
 CASES['bar_status_temp'] = ('roles/desktop/templates/i3status-bar.sh.j2', {
     'desktop_i3status_cpu_temp_path': BAR_TEMP_PATH, 'desktop_i3status_cpu_temp_max': 90})
+CASES['bar_status_temp98'] = ('roles/desktop/templates/i3status-bar.sh.j2', {
+    'desktop_i3status_cpu_temp_path': BAR_TEMP_PATH, 'desktop_i3status_cpu_temp_max': 98})
 CASES['sketchybarrc_vpns'] = ('roles/desktop/templates/sketchybarrc.j2', {**CASES['sketchybarrc'][1], **THREE_VPNS})
 CASES['sketchybar_status_vpns'] = ('roles/desktop/templates/sketchybar-status.sh.j2', {
     **CASES['sketchybar_status'][1], **THREE_VPNS})
@@ -907,34 +912,164 @@ class RenderedConfigTests(unittest.TestCase):
         wifi = '[{"name":"wireless","full_text":"W"}]'
         with tempfile.TemporaryDirectory() as name:
             arrays, result = self.run_bar(script, name, [wifi], {
-                'tailscale': 'exit 1', 'corpvpn': 'echo Down', 'homevpn': 'echo Down'})
+                'tailscale': 'echo Stopped; exit 1', 'corpvpn': 'echo Down', 'homevpn': 'echo Down'})
             vpn = [(b['full_text'], b.get('color')) for b in arrays[0] if b['name'].startswith('vpn')]
             self.assertEqual(vpn, [('Tailscale down', None), ('Corp down', red), ('Home down', None)], result.stderr)
+
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
+    def test_bar_vpn_names_keep_colons_and_never_break_the_json(self):
+        """A NetworkManager connection name with a colon is shown whole (nmcli -e no), and a tab, a control character,
+        a quote or a backslash in a name (or in a configured VPN's) cannot make the JSON invalid."""
+        wifi = '[{"name":"wireless","full_text":"W"}]'
+        nmcli = ('[ "$*" = "-t -e no -f TYPE,NAME connection show --active" ] || exit 2; '
+                 'printf "vpn:Work: Lab\\nwifi:Home\\nvpn:Tab\\there\\001end\\"q\\\\\\\\b\\nwireguard:wg:0\\n"')
+        with tempfile.TemporaryDirectory() as name:
+            arrays, result = self.run_bar(self.read('bar_status_quote'), name, [wifi], {'nmcli': nmcli, 'corpvpn': 'exit 1'})
+            self.assertEqual(len(arrays), 1, result.stdout + result.stderr)
+            texts = {b['name']: b['full_text'] for b in arrays[0]}
+            self.assertEqual(texts['vpn'], 'VPN Work: Lab,Tab here endqb,wg:0')
+            self.assertEqual(texts['vpn1'], 'Corp ?')  # the configured name lost its quote and backslash too
+
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
+    def test_bar_vpn_that_answers_nothing_shows_a_question_mark(self):
+        """A status command that fails with no output (a stopped daemon) says nothing: "?", not "down" (and a red
+        alert_down entry is not red); one that prints something unmatched is down."""
+        defaults = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
+        wifi = '[{"name":"wireless","full_text":"W"}]'
+        with tempfile.TemporaryDirectory() as name:
+            arrays, result = self.run_bar(self.read('bar_status_alert'), name, [wifi], {
+                'tailscale': 'exit 1', 'corpvpn': 'exit 1', 'homevpn': 'echo Down'})
+            vpn = [(b['full_text'], b.get('color')) for b in arrays[0] if b['name'].startswith('vpn')]
+            self.assertEqual(vpn, [('Tailscale ?', None), ('Corp ?', None), ('Home down', None)], result.stderr)
+        with tempfile.TemporaryDirectory() as name:  # whitespace alone is no answer either
+            arrays, result = self.run_bar(self.read('bar_status_alert'), name, [wifi], {
+                'tailscale': 'echo "  "', 'corpvpn': 'echo Down', 'homevpn': 'echo Down'})
+            vpn = [(b['full_text'], b.get('color')) for b in arrays[0] if b['name'].startswith('vpn')]
+            self.assertEqual(vpn, [('Tailscale ?', None), ('Corp down', defaults['desktop_alacritty_color_normal_red']),
+                                   ('Home down', None)], result.stderr)
+
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3, setsid')
+    def test_bar_right_click_on_a_vpn_block_opens_the_connection_editor(self):
+        with tempfile.TemporaryDirectory() as name:
+            stubs = Path(name)
+            log = stubs / 'log'
+
+            def stub(command, body):
+                (stubs / command).write_text('#!/bin/sh\n' + body + '\n')
+                (stubs / command).chmod(0o755)
+            stub('i3status', "printf '{\"version\":1}\\n[\\n[{\"name\":\"wireless\",\"full_text\":\"W\"}]\\n'; "
+                             f"n=0; until [ \"$(grep -c '^nm-connection-editor' {log} 2>/dev/null)\" -ge 2 ]; do "
+                             "n=$((n + 1)); [ $n -lt 200 ] || break; sleep 0.1; done")
+            stub('nm-connection-editor', f'echo nm-connection-editor >> {log}')
+            stub('pkill', 'exit 0')
+            for quiet in ['nmcli', 'tailscale', 'rpm', 'virsh', 'podman', 'ps', 'systemctl', 'wpctl']:
+                stub(quiet, 'exit 1')
+            script = stubs / 'bar-status'
+            script.write_text(self.read('bar_status'))
+            clicks = '[\n{"name":"vpn0","button":3}\n,{"name":"vpn","button":3}\n,{"name":"vpn0","button":2}\n'
+            result = subprocess.run(['bash', str(script)], input=clicks, capture_output=True, text=True, timeout=30,
+                                    env=dict(os.environ, PATH=f'{stubs}:/usr/bin:/bin', HOME=name,
+                                             BAR_OWNER_COUNT=str(stubs / 'no-owner-count')))
+            self.assertEqual(result.stderr, '')
+            self.assertEqual(log.read_text().splitlines(), ['nm-connection-editor'] * 2)
+
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
+    def test_bar_reads_the_owner_count_under_xdg_cache_home(self):
+        """owner-todo.py writes under an absolute XDG_CACHE_HOME: the bar reads it there, and falls back to ~/.cache
+        for a relative one, as owner-todo does."""
+        wifi = '[{"name":"wireless","full_text":"W"}]'
+        now = int(time.time())
+        with tempfile.TemporaryDirectory() as name:
+            xdg = Path(name, 'xdg')
+            (xdg / 'laptop-setup').mkdir(parents=True)
+            (xdg / 'laptop-setup/owner-count').write_text(f'7 {now} 0\n')
+            arrays, result = self.run_bar(self.read('bar_status'), name, [wifi], env={'XDG_CACHE_HOME': str(xdg)})
+            self.assertEqual(arrays[0][0]['full_text'], 'Owner 7', result.stderr)
+            (Path(name, '.cache/laptop-setup')).mkdir(parents=True)
+            (Path(name, '.cache/laptop-setup/owner-count')).write_text(f'3 {now} 0\n')
+            arrays, result = self.run_bar(self.read('bar_status'), name, [wifi], env={'XDG_CACHE_HOME': 'relative'})
+            self.assertEqual(arrays[0][0]['full_text'], 'Owner 3', result.stderr)
+
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3, timeout')
+    def test_bar_bounds_every_external_call_it_makes(self):
+        """A command that hangs must not freeze the bar: each update still arrives within a few seconds, with valid JSON
+        (a `sleep 30` stub took the whole bar for 30 s before the calls were bounded)."""
+        update = '[{"name":"volume","full_text":"VOL 40%"},{"name":"wireless","full_text":"W"}]'
+        for command in ('podman', 'nmcli', 'systemctl', 'rpm', 'wpctl', 'ps'):
+            with self.subTest(command=command), tempfile.TemporaryDirectory() as name:
+                started = time.monotonic()
+                try:
+                    arrays, result = self.run_bar(self.read('bar_status'), name, [update, update],
+                                                  {command: 'sleep 30'}, timeout=15)
+                except subprocess.TimeoutExpired:
+                    self.fail(f'a hung {command} froze the bar for over 15 s')
+                self.assertLess(time.monotonic() - started, 9, f'a hung {command} held the bar')
+                self.assertEqual(len(arrays), 2, result.stderr)
+                names = [b['name'] for b in arrays[-1]]
+                # nothing was learned from the hung call: no wrong value (podman used to show "CTR 0")
+                self.assertNotIn('containers', names)
+                self.assertIn('wireless', names)
+
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3, timeout')
+    def test_bar_keeps_the_last_good_value_when_a_call_times_out(self):
+        """CTR, the NetworkManager VPN list and MIC keep what they showed when a later call times out, and a call that
+        fails for another reason clears the value."""
+        update = '[{"name":"volume","full_text":"VOL 40%"},{"name":"wireless","full_text":"W"}]'
+        with tempfile.TemporaryDirectory() as name:
+            def once(body, marker):  # answers the first time, then hangs
+                return (f'n=$(cat {name}/{marker} 2>/dev/null || echo 0); echo $((n + 1)) > {name}/{marker}; '
+                        f'[ "$n" = 0 ] || sleep 30; {body}')
+            stubs = {'podman': once('printf "a\\nb\\n"', 'podman'),
+                     'nmcli': once('printf "vpn:Corp\\nwifi:Home\\n"', 'nmcli'),
+                     'wpctl': once('echo "Volume: 0.50 [MUTED]"', 'wpctl')}
+            arrays, result = self.run_bar(self.read('bar_status'), name, [update, 'sleep 31', update], stubs, timeout=90)
+            self.assertEqual(len(arrays), 2, result.stderr)
+            for blocks in arrays:
+                texts = {b['name']: b['full_text'] for b in blocks}
+                self.assertEqual((texts.get('containers'), texts.get('vpn'), texts.get('mic')),
+                                 ('CTR 2', 'VPN Corp', 'MIC muted'), result.stderr)
+            self.assertEqual([Path(name, m).read_text().strip() for m in ('podman', 'nmcli', 'wpctl')], ['2', '2', '2'])
+        with tempfile.TemporaryDirectory() as name:  # a plain failure the second time clears them
+            def then_fails(body, marker):
+                return (f'n=$(cat {name}/{marker} 2>/dev/null || echo 0); echo $((n + 1)) > {name}/{marker}; '
+                        f'[ "$n" = 0 ] || exit 1; {body}')
+            stubs = {'podman': then_fails('printf "a\\nb\\n"', 'podman'),
+                     'nmcli': then_fails('printf "vpn:Corp\\n"', 'nmcli'),
+                     'wpctl': then_fails('echo "Volume: 0.50"', 'wpctl')}
+            arrays, result = self.run_bar(self.read('bar_status'), name, [update, 'sleep 31', update], stubs, timeout=90)
+            self.assertEqual(len(arrays), 2, result.stderr)
+            first, second = ({b['name'] for b in blocks} for blocks in arrays)
+            self.assertLessEqual({'containers', 'vpn', 'mic'}, first)
+            self.assertFalse({'containers', 'vpn', 'mic'} & second, second)
 
     @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
     def test_bar_reads_the_cpu_temperature_itself_with_one_decimal(self):
         """The sensor is read by the wrapper (i3status prints whole degrees); the hwmon index may differ from the
         configured path; rounding is to the nearest tenth, half up (100250 -> 100.3); i3status's own colour stays;
-        red above desktop_i3status_cpu_temp_max (90 here) otherwise; an unreadable sensor leaves the block alone."""
+        yellow from desktop_i3status_cpu_temp_max (90 here) and red from 101 C otherwise; an unreadable sensor leaves
+        the block alone."""
         defaults = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
         red = defaults['desktop_alacritty_color_normal_red']
+        yellow = defaults['desktop_alacritty_color_normal_yellow']
         block = '{"name":"cpu_temperature","instance":"0","markup":"none","full_text":"%s"%s}'
         wifi = '{"name":"wireless","full_text":"W"}'
 
         def temp(sensor, text='100\u00b0C', own_color='', index='hwmon8', file='temp1_input',
-                 base='sys/devices/pci0000:00/0000:00:18.3/hwmon', others=()):
+                 base='sys/devices/pci0000:00/0000:00:18.3/hwmon', others=(), chip=None, case='bar_status_temp'):
             with tempfile.TemporaryDirectory() as name:
                 hwmon = Path(name, base)
                 hwmon.mkdir(parents=True)
                 if sensor is not None:
                     (hwmon / index).mkdir()
                     (hwmon / index / file).write_text(sensor if isinstance(sensor, str) else f'{sensor}\n')
+                    if chip:
+                        (hwmon / index / 'name').write_text(f'{chip}\n')
                 for other, value in others:  # another chip's sensor under another index of the same directory
                     (hwmon / other).mkdir()
                     (hwmon / other / 'temp1_input').write_text(f'{value}\n')
                 text_path = hwmon / 'hwmon8/temp1_input'
-                script = self.read('bar_status_temp').replace(BAR_TEMP_PATH, str(text_path))
-                self.assertNotEqual(script, self.read('bar_status_temp'))
+                script = self.read(case).replace(BAR_TEMP_PATH, str(text_path))
+                self.assertNotEqual(script, self.read(case))
                 arrays, result = self.run_bar(script, name, [
                     '[' + block % (text, own_color) + ',' + wifi + ']'])
                 self.assertEqual(result.stderr, '')
@@ -944,7 +1079,7 @@ class RenderedConfigTests(unittest.TestCase):
             with self.subTest(milli=milli):
                 got = temp(milli)
                 self.assertEqual(got['full_text'], shown)
-                self.assertEqual(got.get('color'), red if milli > 90000 else None)
+                self.assertEqual(got.get('color'), yellow if milli > 90000 else None)
         self.assertEqual(temp(45000, '45\u00b0C')['full_text'], '45.0\u00b0C')
         # index drift: the configured hwmon8 is missing, hwmon3 holds the file
         self.assertEqual(temp(61500, index='hwmon3')['full_text'], '61.5\u00b0C')
@@ -953,8 +1088,8 @@ class RenderedConfigTests(unittest.TestCase):
             with self.subTest(sensor=sensor):
                 got = temp(sensor, '77\u00b0C', index='hwmon9' if sensor is None else 'hwmon8')
                 self.assertEqual((got['full_text'], got.get('color')), ('77\u00b0C', None))
-        # the colour compares the raw reading with the maximum, not the rounded label: as i3status itself does, 90.000 is red at 90 and 89.999 is not
-        for milli, colour in [(90000, red), (90001, red), (90049, red), (89999, None)]:
+        # the colour compares the raw reading with the maximum, not the rounded label: as i3status itself does, 90.000 is coloured at 90 and 89.999 is not
+        for milli, colour in [(90000, yellow), (90001, yellow), (90049, yellow), (89999, None)]:
             with self.subTest(milli=milli):
                 self.assertEqual(temp(milli).get('color'), colour)
         # a /sys/class/hwmon/hwmonN or /sys/devices/virtual/hwmon path names no one device: an index reused by another
@@ -967,9 +1102,17 @@ class RenderedConfigTests(unittest.TestCase):
         # i3status 2.15 prints "can't read temp" with no colour for a path that is gone: the wrapper's own reading and
         # threshold replace it, so index drift cannot leave the field stuck on a message or a colour
         got = temp(95000, "can't read temp", index='hwmon3')
-        self.assertEqual((got['full_text'], got.get('color')), ('95.0\u00b0C', red))
+        self.assertEqual((got['full_text'], got.get('color')), ('95.0\u00b0C', yellow))
         got = temp(45000, "can't read temp", index='hwmon3')
         self.assertEqual((got['full_text'], got.get('color')), ('45.0\u00b0C', None))
+        # the firmware limit (Tctl 100.25) is yellow with the limit at 98 and red above 101; the maximum may lift red
+        self.assertEqual(temp(100250, case='bar_status_temp98').get('color'), yellow)
+        self.assertEqual(temp(101500, case='bar_status_temp98').get('color'), red)
+        self.assertEqual(temp(100999).get('color'), yellow)
+        self.assertEqual(temp(101000).get('color'), red)
+        # k10temp's temp1 is labelled Tctl, another chip or another file is not
+        self.assertEqual(temp(98500, chip='k10temp')['full_text'], 'Tctl 98.5\u00b0C')
+        self.assertEqual(temp(98500, chip='thinkpad')['full_text'], '98.5\u00b0C')
         # i3status's own colour stays, even above the maximum
         self.assertEqual(temp(95000, '95\u00b0C', ',"color":"#112233"')['color'], '#112233')
         self.assertEqual(temp(45000, '45\u00b0C', ',"color":"#112233"')['color'], '#112233')
@@ -1632,7 +1775,7 @@ class RenderedConfigTests(unittest.TestCase):
                 stub('i3status', 'printf \'{"version":1}\\n[\\n[{"name":"volume","full_text":"VOL 40%%"},'
                                  '{"name":"wireless","full_text":"WIFI"}]\\n\'')
                 stub('wpctl', f'echo "{wpctl}"' if wpctl else 'exit 1')  # exit 1: no input device
-                stub('timeout', 'shift; exec "$@"')  # GNU timeout is not in macOS /usr/bin
+                stub('timeout', 'while [ "$1" = -k ]; do shift 2; done; shift; exec "$@"')  # GNU timeout is not in macOS /usr/bin
                 for quiet in ['nmcli', 'tailscale', 'rpm', 'virsh', 'podman', 'ps']:
                     stub(quiet, 'exit 1')
                 script = stubs / 'bar-status'
@@ -1700,7 +1843,7 @@ class RenderedConfigTests(unittest.TestCase):
         order = re.findall(r'^order \+= "([^"]+)"$', conf, re.M)
         self.assertEqual(order[-3:], ['time', 'tztime team1', 'tztime team2'])  # the clocks at the right edge
         self.assertEqual(order.index('wireless _first_'), len(order) - 4)
-        self.assertRegex(conf, r'cpu_temperature 0 \{[^}]*max_threshold = 100\n')
+        self.assertRegex(conf, r'cpu_temperature 0 \{[^}]*max_threshold = 101\n')
         self.assertIn('format = "%Y-%m-%d %H:%M:%S"', conf)  # quotes and backslashes cannot break out
 
     @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3, setsid')
@@ -1723,7 +1866,7 @@ class RenderedConfigTests(unittest.TestCase):
             stub('i3status', f"printf '{{\"version\":1}}\\n[\\n{update.replace('%', '%%')}\\n'; "
                              f"n=0; until {wait}; do n=$((n + 1)); [ $n -lt 200 ] || break; sleep 0.1; done")
             stub('wpctl', f'echo "wpctl $*" >> {log}; echo "Volume: 0.40"')
-            stub('timeout', 'shift; exec "$@"')
+            stub('timeout', 'while [ "$1" = -k ]; do shift 2; done; shift; exec "$@"')
             stub('pkill', f'echo "pkill $*" >> {log}')
             stub('htop', 'exit 0')
             stub('nm-connection-editor', f'echo nm-connection-editor >> {log}')
@@ -1749,7 +1892,7 @@ class RenderedConfigTests(unittest.TestCase):
             routes = Path('/proc/net/route').read_text().splitlines()[1:]
             has_route = any(f[1] == f[7] == '00000000' for f in map(str.split, routes))
             names = [b['name'] for b in json.loads(lines[-1]) if b['name'] != 'csb']
-            self.assertEqual(names, ['volume', 'mic', 'containers', 'agents', 'vpn0'] + ['net'] * has_route
+            self.assertEqual(names, ['volume', 'mic', 'agents', 'vpn0'] + ['net'] * has_route
                              + ['ethernet', 'wireless', 'tztime'])
             calls = log.read_text().splitlines()
             self.assertEqual([c for c in calls if c.startswith('wpctl set')], [

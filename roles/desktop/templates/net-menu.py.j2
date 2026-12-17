@@ -144,7 +144,11 @@ def entries(rescan):
         if program == 'netbird' and os.access(helper, os.X_OK):
             up = [helper]
         status = run(*vpn['command'], timeout=3).stdout
-        if run('grep', '-Eq', '--', vpn['connected'], stdin=status).returncode == 0:
+        if not status.strip():
+            # a failed or timed-out status call says nothing about the VPN: no action for a state nobody knows (the
+            # bar shows "?" for it too)
+            menu.append((f'VPN {vpn["name"]}: unknown (no answer)', None))
+        elif run('grep', '-Eq', '--', vpn['connected'], stdin=status).returncode == 0:
             menu.append((f'VPN {vpn["name"]}: connected (disconnect)', ('vpn-down', vpn['name'], down)))
         else:
             # a first Tailscale login beside NetBird must not take over the firewall (references/troubleshooting.md)

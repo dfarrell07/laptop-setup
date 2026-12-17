@@ -230,7 +230,8 @@ processes can use `bpf()` (including package-manager dependencies) once unprivil
   device whose address falls in NetBird's /15 (`netbird status`) is routed to `wt0` (the smoke check `tailscale-netbird-routes`
   names such peers while Tailscale runs), so change that device's IP in the Tailscale admin console. The sway bar shows each
   VPN on its own (`NetBird up`, `Tailscale down`, `Mullvad up` on personal machines); NetBird's `down` is red (`alert_down`);
-  add one with `desktop_i3status_vpns_extra`.
+  `?` means its status command timed out for several refreshes or printed nothing (a stopped daemon); right-click a VPN
+  field for the connection editor; add one with `desktop_i3status_vpns_extra`.
 - **Konflux release tooling (submariner-release-management):** `konflux-login` (browser SSO, per session) logs `oc` in to
   `dotfiles_konflux_api_url`; the smoke check `konflux-login` WARNs while it is missing, expired or another context is
   current. The tool expects konflux-release-data at `~/konflux/konflux-release-data`: give its `local_repos.yml` entry
@@ -264,8 +265,9 @@ processes can use `bpf()` (including package-manager dependencies) once unprivil
   needs a username or certificate opens the connection editor. The list is NetworkManager's last scan ("Scan again"
   refreshes it). The sway bar has no tray, because it cannot draw a tray icon's menu; for one, add
   `bar bar-0 tray_output *` to `~/.config/sway/config.local`.
-- **Temperature always red:** AMD laptops report Tctl, which sits in the 90s under load; raise
-  `desktop_i3status_cpu_temp_max` in `config.yml`. The clock format is `desktop_bar_time_format`.
+- **Temperature always yellow:** AMD laptops report Tctl (labelled `Tctl` on k10temp), which sits in the 90s under load
+  and is held near 100 °C by firmware; yellow starts at `desktop_i3status_cpu_temp_max` and red at 101 °C or above, so
+  raise it in `config.yml` to keep the field plain. The clock format is `desktop_bar_time_format`.
 - **MIC missing:** no input device (a Mac mini has none). On macOS "muted" means input volume 0, which a click restores.
 
 ## macOS: focus drops when the mouse moves (native fullscreen)

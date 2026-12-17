@@ -52,7 +52,8 @@ cpu_usage {
 cpu_temperature 0 {
     format = "%degrees°C"
     path = "{{ desktop_i3status_cpu_temp_path | regex_replace('[^/a-zA-Z0-9._:-]', '') }}"
-    max_threshold = {{ desktop_i3status_cpu_temp_max | int }}
+    {# i3status colours red: the bar wrapper colours yellow from desktop_i3status_cpu_temp_max and red from 101 #}
+    max_threshold = {{ [desktop_i3status_cpu_temp_max | int, 101] | max }}
 }
 {% endif %}
 

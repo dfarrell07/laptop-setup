@@ -8,7 +8,7 @@
 # missing) plus active NetworkManager VPNs, and NET (download and upload rate of the default-route network card).
 # It also takes the bar's clicks (i3bar click_events): VOL mutes, scrolls the volume and right-click opens pavucontrol;
 # MIC mutes; CPU, LOAD, temperature and RAM open htop; the network and VPN fields open net-menu (Wi-Fi and VPNs)
-# on sway, else nmtui or nm-connection-editor; right-click on a network field opens nm-connection-editor.
+# on sway, else nmtui or nm-connection-editor; right-click on a network or VPN field opens nm-connection-editor.
 set -u
 show_vpn={{ desktop_i3status_vpn | bool | ternary('1', '0') }}
 show_vm={{ desktop_status_vm | bool | ternary('1', '0') }}
@@ -34,10 +34,14 @@ reboot_pkgs=(kernel-core glibc systemd dbus-broker linux-firmware microcode_ctl)
 boot_time=$(awk '/^btime/ {print $2}' /proc/stat)
 
 field() { # name text [color]
+  # The text may hold a connection name or a configured VPN name: control characters become spaces, and a quote or
+  # backslash is dropped, so the JSON stays valid whatever the name holds
+  local t=${2//[[:cntrl:]]/ }
+  t=${t//[\"\\]/}
   if (($# > 2)); then
-    printf '{"name":"%s","full_text":"%s","color":"%s"}' "$1" "$2" "$3"
+    printf '{"name":"%s","full_text":"%s","color":"%s"}' "$1" "$t" "$3"
   else
-    printf '{"name":"%s","full_text":"%s"}' "$1" "$2"
+    printf '{"name":"%s","full_text":"%s"}' "$1" "$t"
   fi
 }
 
@@ -45,10 +49,15 @@ field() { # name text [color]
 # cuts internal traffic; plain otherwise), or missing (yellow: its command is not installed). The
 # commands run at most every 15 s (a status call can take half a second; the bar updates every few seconds), so
 # this sets vpn_cache instead of printing: a $(...) subshell would lose the cache. A status command that times out
-# (a busy machine) says nothing about the VPN: the field keeps the last state it reported, or "?" before any.
+# (a busy machine) says nothing about the VPN: the field keeps the last state it reported for three refreshes, then
+# shows "?", as it does before any answer. A command that answers nothing at all (a stopped daemon, an error) is "?"
+# at once: nobody knows, so neither up nor down is shown.
 vpn_cache=
 vpn_cache_at=-100
 vpn_state=()
+vpn_miss=()
+nm_last=()
+nm_misses=0
 vpn_fields() {
   if ((SECONDS - vpn_cache_at >= 15)); then
     local i out rc state fields= n t nm=()
@@ -60,11 +69,17 @@ vpn_fields() {
         out=$(timeout -k 1 2 "${cmd[@]}" 2>/dev/null)
         rc=$?
         if ((rc == 124 || rc == 137)); then
-          case ${vpn_state[i]-} in up | down) state=${vpn_state[i]} ;; *) state='?' ;; esac
+          case ${vpn_state[i]-} in
+            up | down) if ((++vpn_miss[i] <= 3)); then state=${vpn_state[i]}; else state='?'; fi ;;
+            *) state='?' ;;
+          esac
+        elif [[ -z ${out//[[:space:]]/} ]]; then
+          state='?'
+          vpn_miss[i]=0
         elif grep -Eq -- "${vpn_connected[i]}" <<<"$out"; then  # a VPN that is down may exit non-zero
-          state=up
+          state=up vpn_miss[i]=0
         else
-          state=down
+          state=down vpn_miss[i]=0
         fi
       fi
       vpn_state[i]=$state
@@ -78,9 +93,22 @@ vpn_fields() {
       esac
       unset -n cmd
     done
-    while IFS=: read -r n t; do
-      case "$t" in vpn | wireguard) nm+=("${n//[\"\\]/}") ;; esac
-    done < <(nmcli -t -f NAME,TYPE connection show --active 2>/dev/null)
+    # Active NetworkManager VPNs: bounded like the status commands; a timeout keeps the last list (three refreshes at
+    # most), any other failure clears it. -e no keeps a ":" in a name as it is; the name is read last.
+    out=$(timeout -k 1 3 nmcli -t -e no -f TYPE,NAME connection show --active </dev/null 2>/dev/null)
+    rc=$?
+    if ((rc == 124 || rc == 137)); then
+      ((++nm_misses > 3)) && nm_last=()
+      nm=(${nm_last[@]+"${nm_last[@]}"})  # bash < 4.4: an empty array is unbound under set -u
+    else
+      nm_misses=0
+      if ((rc == 0)); then
+        while IFS=: read -r t n; do
+          case "$t" in vpn | wireguard) nm+=("$n") ;; esac
+        done <<<"$out"
+      fi
+      nm_last=(${nm[@]+"${nm[@]}"})
+    fi
     if ((${#nm[@]})); then
       local IFS=,
       fields+="$(field vpn "VPN ${nm[*]}" "$green"),"
@@ -136,27 +164,41 @@ net_update() {
 # Interactive agent sessions: terminals (tmux panes included) running a claude, codex or agy process, each
 # terminal counted once so helper processes a session starts on its own terminal do not inflate the count. Codex
 # leaves app-server daemons running after a session ends; they have no terminal and are not counted.
-agent_sessions() {
-  ps -eo tty=,comm= 2>/dev/null |
-    awk '$1 != "?" && $2 ~ /^(claude|codex|agy)$/ && !seen[$1]++ {n++} END {print n + 0}'
+agent_sessions() { # prints the count; returns 2 when ps hangs (the caller keeps its last count)
+  local out rc
+  out=$(timeout -k 1 2 ps -eo tty=,comm= </dev/null 2>/dev/null)
+  rc=$?
+  ((rc == 124 || rc == 137)) && return 2
+  awk '$1 != "?" && $2 ~ /^(claude|codex|agy)$/ && !seen[$1]++ {n++} END {print n + 0}' <<<"$out"
 }
 
 # Automatic update jobs; "Update failed" shows while any of them is in the failed state (journalctl -u / --user -u <unit>).
 update_units=(dnf5-automatic.service dnf-automatic.service flatpak-update.service fwupd-refresh.service
   aide-rebaseline.service)
 user_update_units=(laptop-user-update.service)
+# Every call is bounded (a hung systemd must not freeze the bar): returns 0 when a job failed, 1 when none did, 2 when a
+# call timed out (the caller keeps what it showed; a system call that hangs skips the user one).
 updates_failed() {
-  systemctl is-failed --quiet "${update_units[@]}" 2>/dev/null ||
-    systemctl --user is-failed --quiet "${user_update_units[@]}" 2>/dev/null
+  local rc
+  timeout -k 1 2 systemctl is-failed --quiet "${update_units[@]}" </dev/null >/dev/null 2>&1
+  rc=$?
+  ((rc == 124 || rc == 137)) && return 2
+  ((rc == 0)) && return 0
+  timeout -k 1 2 systemctl --user is-failed --quiet "${user_update_units[@]}" </dev/null >/dev/null 2>&1
+  rc=$?
+  ((rc == 124 || rc == 137)) && return 2
+  return $((rc == 0 ? 0 : 1))
 }
 
 # Steps only the owner can do (root password, YubiKey touch, sign-in, reboot, a decision): every make owner-todo run, and
-# the owner-count timer every 15 minutes, writes ~/.cache/laptop-setup/owner-count ("N <epoch> U", U: checks that could
+# the owner-count timer every 15 minutes, writes laptop-setup/owner-count under XDG_CACHE_HOME (default ~/.cache) ("N <epoch> U", U: checks that could
 # not tell). The bar only reads that file and runs no probe. Owner N in yellow; Owner ? when nothing is listed but a
 # check could not tell; dimmed after 6 h without a refresh (the timer stopped); no field when N and U are 0 or there is
 # no file. Prints the field with its trailing comma. GNOME shows nothing: this bar is sway's.
 owner_field() {
-  local n= at= u= now text color file="${BAR_OWNER_COUNT:-$HOME/.cache/laptop-setup/owner-count}"
+  local n= at= u= now text color root=${XDG_CACHE_HOME:-} file
+  [[ $root == /* ]] || root=$HOME/.cache  # owner-todo.py writes under an absolute XDG_CACHE_HOME, else ~/.cache
+  file=${BAR_OWNER_COUNT:-$root/laptop-setup/owner-count}
   [[ -f $file ]] || return 0 # a FIFO or a device there would block the whole bar in read
   { read -r n at u _ <"$file"; } 2>/dev/null || true
   if [[ $n =~ ^[1-9][0-9]{0,5}$ ]]; then text="Owner $n"
@@ -169,10 +211,15 @@ owner_field() {
   printf '%s,' "$(field owner "$text" "$color")"
 }
 
+# 0: a core package is newer than the boot, 1: not, 2: rpm timed out (the caller keeps what it showed). rpm -q exits
+# non-zero for a package that is not installed but still lists the others, so only the timeout counts as a failure.
 reboot_needed() {
   command -v rpm >/dev/null || return 1
-  local newest
-  newest=$(rpm -q --qf '%{INSTALLTIME}\n' "${reboot_pkgs[@]}" 2>/dev/null | grep -E '^[0-9]+$' | sort -n | tail -1)
+  local out rc newest
+  out=$(timeout -k 1 3 rpm -q --qf '%{INSTALLTIME}\n' "${reboot_pkgs[@]}" </dev/null 2>/dev/null)
+  rc=$?
+  ((rc == 124 || rc == 137)) && return 2
+  newest=$(grep -E '^[0-9]+$' <<<"$out" | sort -n | tail -1)
   [[ -n $newest ]] && ((newest > boot_time))
 }
 
@@ -210,7 +257,7 @@ clicks() {
         elif command -v nmtui >/dev/null; then in_term nmtui; elif command -v nm-connection-editor >/dev/null; then
           launch nm-connection-editor
         fi ;;
-      wireless:3 | ethernet:3 | net:3) command -v nm-connection-editor >/dev/null && launch nm-connection-editor ;;
+      wireless:3 | ethernet:3 | net:3 | vpn*:3) command -v nm-connection-editor >/dev/null && launch nm-connection-editor ;;
       *) continue ;;
     esac </dev/null >/dev/null 2>&1
     pkill -USR1 -P $$ -x i3status
@@ -231,6 +278,7 @@ cpu_temp_milli() {
       for f in "$dir"/hwmon*/"$t"; do [[ -f $f ]] && break; done  # no match: f stays the glob text, which is no file
     fi
   fi
+  temp_f=$f
   [[ -f $f ]] && { read -r temp_m <"$f"; } 2>/dev/null && [[ $temp_m =~ ^[0-9]{1,7}$ ]]
 }
 
@@ -254,8 +302,11 @@ vol_re='\{"name":"volume"[^}]*\}'
 # before its limit followed by a hung system virsh can approach 5 s. A URI that fails or times out counts nothing; a guest
 # in each URI is a separate guest, so the counts add.
 vm_count() {
-  local rt=${XDG_RUNTIME_DIR-}
-  if ! pgrep '^qemu' >/dev/null 2>&1; then
+  local rt=${XDG_RUNTIME_DIR-} rc
+  timeout -k 1 2 pgrep '^qemu' </dev/null >/dev/null 2>&1
+  rc=$?
+  ((rc == 124 || rc == 137)) && return 2  # pgrep hung: the caller keeps its last count
+  if ((rc != 0)); then
     echo 0
     return
   fi
@@ -281,6 +332,10 @@ vms_at=-100
 reboot=
 upd_failed=
 slow_at=-100
+agents=0
+agents_skip_at=-100  # ps and wpctl that hang are not asked again for 30 s
+mic_last=
+mic_skip_at=-100
 # the bar's clicks arrive on stdin, which a background job would otherwise get as /dev/null; it never writes to the bar
 clicks <&0 >/dev/null 2>&1 &
 clicks_pid=$!
@@ -293,22 +348,27 @@ i3status --config "$HOME/.config/i3status/config" </dev/null | {
     prefix=
     [[ $line == ,* ]] && prefix=, && line=${line#,}
 
-    # Slower checks: containers every 30 s, reboot state every minute
+    # Slower checks: containers every 30 s, reboot state every minute. Every external call is bounded; one that times out
+    # (rc 124, or 137 after the kill) says nothing about the value, which stays as it was, and any other failure clears it.
     if ((SECONDS - containers_at >= 30)) && command -v podman >/dev/null; then
-      containers=$(($(podman ps -q 2>/dev/null | wc -l)))  # arithmetic drops BSD wc padding
+      out=$(timeout -k 1 3 podman ps -q </dev/null 2>/dev/null)
+      rc=$?
+      if ((rc == 124 || rc == 137)); then :
+      elif ((rc == 0)); then containers=$(grep -c . <<<"$out")
+      else containers=; fi
       containers_at=$SECONDS
     fi
     if ((show_vm)) && ((SECONDS - vms_at >= 30)) && command -v virsh >/dev/null; then
-      vms=$(vm_count)
+      out=$(vm_count) && vms=$out
       vms_at=$SECONDS
     elif ((show_vm)) && ! command -v virsh >/dev/null; then
       vms=  # virsh is gone: no stale count
     fi
     if ((SECONDS - slow_at >= 60)); then
-      reboot=
-      reboot_needed && reboot=1
-      upd_failed=
-      updates_failed && upd_failed=1
+      reboot_needed
+      case $? in 0) reboot=1 ;; 1) reboot= ;; esac  # 2: rpm timed out, the last answer stays
+      updates_failed
+      case $? in 0) upd_failed=1 ;; 1) upd_failed= ;; esac
       slow_at=$SECONDS
     fi
 
@@ -336,19 +396,29 @@ i3status --config "$HOME/.config/i3status/config" </dev/null | {
     fi
 
     # CPU temperature with one decimal (i3status prints whole degrees: a chip held at its 100.3 °C limit reads a flat
-    # 100), the sensor read here, rounded to the nearest tenth (half up) for the label only. i3status's own color stays.
-    # Without one (i3status 2.15 colours nothing when the file is missing: the text is "can't read temp") the field is red
-    # when the raw reading reaches desktop_i3status_cpu_temp_max, as i3status itself does at the whole degree (90.000 °C
-    # is red at 90). So 89.95 to 89.999 °C shows "90.0" without red, on purpose: the colour follows the raw value, like
-    # i3status's. An unreadable sensor leaves i3status's block as it is.
+    # 100), the sensor read here, rounded to the nearest tenth (half up) for the label only, and "Tctl " before it for
+    # k10temp's temp1 (the control temperature, which AMD firmware holds near 100 °C under load). The colour follows
+    # the raw value, as i3status's does: yellow from desktop_i3status_cpu_temp_max, red from 101 °C or a higher
+    # configured maximum (a chip held at its firmware limit stays yellow: that is its normal, not a fault). i3status
+    # itself is given the red threshold (i3status.conf), so its own colour never shows before ours. Without one
+    # (i3status 2.15 colours nothing when the file is missing: the text is "can't read temp") the field is coloured
+    # here. So 89.95 to 89.999 °C shows "90.0" without yellow, on purpose. An unreadable sensor leaves i3status's
+    # block as it is.
     if [[ -n $cpu_temp_path && $line =~ $temp_re ]]; then
       blk=${BASH_REMATCH[0]}
       text=${BASH_REMATCH[1]}
       if cpu_temp_milli; then
         tenths=$(((10#$temp_m + 50) / 100))
         printf -v temp_text '%d.%d°C' $((tenths / 10)) $((tenths % 10))
+        if [[ $temp_f == */temp1_input && -f ${temp_f%/*}/name ]]; then
+          { read -r temp_chip <"${temp_f%/*}/name"; } 2>/dev/null
+          [[ ${temp_chip-} == k10temp ]] && temp_text="Tctl $temp_text"
+        fi
         new=${blk/"\"full_text\":\"$text\""/"\"full_text\":\"$temp_text\""}
-        if [[ $new != *'"color"'* ]] && ((10#$temp_m >= cpu_temp_max * 1000)); then new="${new%\}},\"color\":\"$red\"}"; fi
+        if [[ $new != *'"color"'* ]]; then
+          if ((10#$temp_m >= (cpu_temp_max > 101 ? cpu_temp_max : 101) * 1000)); then new="${new%\}},\"color\":\"$red\"}"
+          elif ((10#$temp_m >= cpu_temp_max * 1000)); then new="${new%\}},\"color\":\"$yellow\"}"; fi
+        fi
         line=${line/"$blk"/"$new"}
       fi
     fi
@@ -374,11 +444,18 @@ i3status --config "$HOME/.config/i3status/config" </dev/null | {
 
     # MIC right after VOL: the default microphone's mute state (i3status's volume module follows outputs only).
     # No field when there is no input device; XF86AudioMicMute toggles it.
+    # A wpctl that hangs keeps the last reading and is not asked again for 30 s (every tick would wait for it).
     if [[ $line =~ $vol_re ]] && command -v wpctl >/dev/null; then
-      mic=$(timeout 2 wpctl get-volume @DEFAULT_AUDIO_SOURCE@ 2>/dev/null) || mic=
-      if [[ $mic == Volume:* ]]; then
-        blk=${BASH_REMATCH[0]}
-        if [[ $mic == *MUTED* ]]; then micf=$(field mic 'MIC muted'); else micf=$(field mic 'MIC on' "$yellow"); fi
+      blk=${BASH_REMATCH[0]}
+      if ((SECONDS - mic_skip_at >= 30)); then
+        mic=$(timeout -k 1 2 wpctl get-volume @DEFAULT_AUDIO_SOURCE@ </dev/null 2>/dev/null)
+        rc=$?
+        if ((rc == 124 || rc == 137)); then mic_skip_at=$SECONDS
+        elif ((rc == 0)) && [[ $mic == Volume:* ]]; then mic_last=$mic
+        else mic_last=; fi
+      fi
+      if [[ $mic_last == Volume:* ]]; then
+        if [[ $mic_last == *MUTED* ]]; then micf=$(field mic 'MIC muted'); else micf=$(field mic 'MIC on' "$yellow"); fi
         line=${line/"$blk"/"$blk,$micf"}
       fi
     fi
@@ -388,7 +465,11 @@ i3status --config "$HOME/.config/i3status/config" </dev/null | {
     tail_fields=
     [[ -n $containers ]] && tail_fields+="$(field containers "CTR $containers"),"
     ((${vms:-0} > 0)) && tail_fields+="$(field vms "VM $vms"),"
-    tail_fields+="$(field agents "AI $(agent_sessions)"),"
+    if ((SECONDS - agents_skip_at >= 30)); then
+      out=$(agent_sessions)
+      if (($? == 2)); then agents_skip_at=$SECONDS; else agents=$out; fi
+    fi
+    tail_fields+="$(field agents "AI $agents"),"
     if ((show_vpn)); then vpn_fields; tail_fields+=$vpn_cache; fi
     net_update
     tail_fields+=$net_field

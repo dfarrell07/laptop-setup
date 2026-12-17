@@ -61,9 +61,10 @@ desktop_gtk_icon_theme: Adwaita  # GTK icon theme for Sway
 # Point it at the CPU die sensor (k10temp Tctl), not at an EC or ACPI sensor: the ThinkPad EC sensors (hwmon "thinkpad")
 # and acpitz saturate at exactly 100000, which would show a flat 100 whatever the CPU does.
 desktop_i3status_cpu_temp_path: ""  # set correct hwmon sysfs path in config.yml; empty disables the block
-# The temperature turns red at or above this (°C). AMD laptop chips report Tctl, which runs in the 90s under load: raise it
-# per machine in config.yml rather than live with a permanently red field. Zen 4 mobile chips (Ryzen 7040) hold their
-# 100 °C firmware limit under sustained load, so a reading near 100.x is that limit, not a cap in the bar
+# The temperature turns yellow at or above this (°C) and red at 101 °C or above, or above this when it is higher. AMD
+# laptop chips report Tctl, which runs in the 90s under load: raise it per machine in config.yml rather than live with a
+# permanently yellow field. Zen 4 mobile chips (Ryzen 7040) hold their 100 °C firmware limit under sustained load, so a
+# reading near 100.x is that limit, not a cap in the bar: it stays yellow, and red means above the limit
 desktop_i3status_cpu_temp_max: 90
 # Status-bar VPN blocks via the bar wrapper: one per entry of desktop_i3status_vpns, always shown ("NetBird up" in
 # green, "Tailscale down", "<name> missing" in yellow when its command is not installed), plus active NetworkManager

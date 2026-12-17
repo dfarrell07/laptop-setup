@@ -105,7 +105,7 @@ class NetMenuTests(unittest.TestCase):
             stub(stubs, 'wofi', 'cat >"$SHOWN"; [ -n "$PICK" ] && [ ! -e "$SHOWN.done" ] || exit 1\n'
                                 ': >"$SHOWN.done"; grep -F -m1 -- "$PICK" "$SHOWN"')
             stub(stubs, 'netbird', '[ "$1" = status ] && echo "Management: ${NB_STATE:-Connected}"; exit 0')
-            stub(stubs, 'tailscale', '[ "$1" = status ] && echo "\\"BackendState\\": \\"${TS_STATE:-Stopped}\\""; exit 0')
+            stub(stubs, 'tailscale', '[ -z "${TS_FAIL-}" ] || exit 1  # a daemon error: nothing on stdout\n[ "$1" = status ] && echo "\\"BackendState\\": \\"${TS_STATE:-Stopped}\\""; exit 0')
             for quiet in ['notify-send', 'alacritty', 'gnome-terminal', 'xfce4-terminal', 'nm-connection-editor']:
                 stub(stubs, quiet, 'exit 0')
             (directory / '.local/bin').mkdir(parents=True)
@@ -226,6 +226,14 @@ class NetMenuTests(unittest.TestCase):
         self.assertEqual(self.changes(self.run_menu('VPN Work VPN')[1]),
                          ['nmcli|--wait|180|connection|up|uuid|u-used|'])
         self.assertEqual(self.changes(self.run_menu('Turn Wi-Fi off')[1]), ['nmcli|radio|wifi|off|'])
+
+    def test_a_failed_status_call_is_unknown_and_offers_no_switch(self):
+        """A daemon error with nothing on stdout is not "off": no connect line, and choosing the row does nothing."""
+        lines, calls = self.run_menu(TS_FAIL='1')
+        self.assertIn('VPN Tailscale: unknown (no answer)', lines)
+        self.assertFalse([line for line in lines if line.startswith('VPN Tailscale') and '(connect)' in line], lines)
+        self.assertIn('VPN NetBird: connected (disconnect)', lines)  # the others keep their actions
+        self.assertEqual(self.changes(self.run_menu('VPN Tailscale', TS_FAIL='1')[1]), [])
 
     def test_with_wifi_off_it_offers_to_turn_it_on(self):
         lines = self.run_menu(RADIO='disabled')[0]
