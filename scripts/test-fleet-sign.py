@@ -541,6 +541,7 @@ class FleetSign(Case):
         self.assertEqual(self.go(), 1)
         self.assertFalse((base / 'swarm/swarm.sig').exists())
         self.assertFalse((base / 'delegate-cron/catalog.yml.sig').exists())
+        self.assertNotIn('PARTIAL', self.text())  # the catalog's signature is gone, so it must not be called signed
 
     def test_a_linked_prompts_folder_refuses_before_the_yes(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
