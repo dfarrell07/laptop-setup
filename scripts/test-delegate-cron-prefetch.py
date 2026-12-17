@@ -472,6 +472,7 @@ class CheckoutCopies(unittest.TestCase):
         self.git('rm', '-rfq', '.')
         self.commit('unrelated')
         self.git('update-ref', 'refs/remotes/origin/main', self.git('rev-parse', 'HEAD'))
+        self.git('branch', '-D', 'main')  # the old commit is now advertised by no ref: only protocol v2 serves it
         dest, head = pf.checkout_snapshot(self.env, str(self.src), str(self.tmp / 'copies'))
         self.assertEqual(head, self.git('rev-parse', 'refs/remotes/origin/main'))
         with mock.patch.object(pf, 'checkout_head', return_value=self.old):
