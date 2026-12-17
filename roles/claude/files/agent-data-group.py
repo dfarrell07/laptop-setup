@@ -398,7 +398,8 @@ def chomp(out):
 
 
 ENV_OVERRIDES = ("GIT_SSH", "GIT_SSH_COMMAND", "GIT_PROXY_COMMAND", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG")
-CONFIG_OVERRIDE = re.compile(r"sshcommand|gitproxy|insteadof|\burl\.|\.url\b|pushurl|include", re.I)
+CONFIG_OVERRIDE = re.compile(r"sshcommand|gitproxy|insteadof|\burl\.|\.url\b|pushurl|include|lfs|\.vcs\b|"
+                             r"branch\.[^=]*remote|filter\.|customtransfer", re.I)
 
 
 def env_override():
@@ -410,23 +411,40 @@ def env_override():
     return any(CONFIG_OVERRIDE.search(v) for v in [os.environ.get("GIT_CONFIG_PARAMETERS", ""), *keyed])
 
 
-# keys that send git elsewhere than the URL shows: a command, a remote helper, an LFS endpoint, or a branch whose remote is a URL
-TRANSPORT_KEYS = (r"^(core\.(sshcommand|gitproxy)|remote\..*\.(vcs|lfsurl)|lfs\.url|lfs\..*\.url|branch\..*\.(push)?remote)$")
+# keys that send git elsewhere than the URL shows: a command, a remote helper, an LFS endpoint or transfer agent, a filter
+# program, or a branch whose remote is a URL
+TRANSPORT_KEYS = (r"^(core\.(sshcommand|gitproxy)|remote\..*\.(vcs|lfsurl|lfspushurl)|lfs\.(url|pushurl|standalonetransferagent"
+                  r"|customtransfer\..*)|lfs\..*\.(url|pushurl)|filter\..*\.(smudge|process)|branch\..*\.(push)?remote)$")
+LFS_KEYS = r"^(lfs\..*url|remote\..*\.lfs(push)?url)$"
+
+
+def odd_value(line):
+    """Whether a `git config --get-regexp` line is not the harmless kind: a branch's remote that is only a name, or a
+    filter that is git-lfs's own."""
+    key, _, value = line.partition(" ")
+    if key.lower().startswith("branch."):
+        return bool(re.search(r"[/:\\]", value))
+    if key.lower().startswith("filter."):
+        return not value.startswith("git-lfs ")
+    return True
 
 
 def transport_override(d, *opts):
-    """Whether git at d reaches remotes through a command the URL does not show (core.sshCommand, core.gitProxy, GIT_SSH,
-    config set in the environment). A repository git cannot ask counts too: it is not known to be clean."""
+    """Whether git at d reaches remotes or objects through something the URL does not show (core.sshCommand, core.gitProxy,
+    GIT_SSH, a remote helper, an LFS endpoint or agent, a filter program, config set in the environment). A repository git
+    cannot ask counts too: it is not known to be clean."""
     if env_override():
         return True
     status, out = git_run(d, *opts, "config", "--get-regexp", TRANSPORT_KEYS)
-    if status not in (0, 1) or (status == 0 and any(
-            not re.match(r"branch\.", line, re.I) or re.search(r"[/:\\]", line.partition(" ")[2])
-            for line in out.splitlines() if line.strip())):
+    if status not in (0, 1) or (status == 0 and any(odd_value(line) for line in out.splitlines() if line.strip())):
         return True
-    if not opts and os.path.lexists(os.path.join(d, ".lfsconfig")):  # a committed file that points LFS elsewhere
-        status, out = git_run(d, "config", "-f", ".lfsconfig", "--get-regexp", r"^lfs\..*url$")
-        return status != 1 and (status != 0 or bool(out.strip()))
+    # a committed .lfsconfig points LFS elsewhere, from the work tree, the index or HEAD (a bare repository has HEAD only)
+    for source in ((["-f", ".lfsconfig"] if not opts and os.path.lexists(os.path.join(d, ".lfsconfig")) else []),
+                   *(["--blob", b] for b in (("HEAD:.lfsconfig",) if opts else (":.lfsconfig", "HEAD:.lfsconfig")))):
+        if source:
+            status, out = git_run(d, *opts, "config", *source, "--get-regexp", LFS_KEYS)
+            if status == 0 and out.strip():
+                return True
     return False
 
 

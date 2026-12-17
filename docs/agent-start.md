@@ -239,6 +239,7 @@ private or unconfirmed remote, or anything unknown on a work machine.
   clone still read `open`, as do loose untracked files that are no repository; a launch needs `gh` to answer (offline, a
   resume of an open session is refused: fail closed); and an unknown remote on a personal-profile machine is a `guessed=1`
   personal under `auto`, as `--group auto` guesses.
+  So internal notes must never live untracked or unpublished inside an allowlisted clone: keep them in a folder of their own.
 - **Where it shows:** `check` prints `content=C` after `pair=` (only with `--content`), the session gets `AGENT_DATA_CONTENT=C`
   next to `AGENT_DATA_GROUP` (work for open and internal, personal for personal; neither when only the profile guessed), and
   `meta` records `content=C`; launch asks `data-group` about the folder and every added folder again and checks the table's

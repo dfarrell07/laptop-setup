@@ -4716,7 +4716,7 @@ class AgentStartContent(AgentStartBase):
         args = self.run_args('claude/personal2', group='personal')[1:]
         out = self.start('check', *args)
         self.assertNotEqual(out.returncode, 0)
-        self.assertIn('also holds internal data', out.stderr)
+        self.assertIn('is not confirmed so', out.stderr)
         self.data_group.write_text('#!/bin/sh\n[ "$3" = --content ] && echo personal && exit 0\necho personal\n')
         self.assertEqual(self.start('check', *args).returncode, 0)
 
