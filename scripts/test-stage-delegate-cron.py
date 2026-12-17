@@ -128,6 +128,26 @@ class FolderTests(unittest.TestCase):
             stage.main(['--check', '--machine', 'linux', '--dir', str(real)])
         self.assertEqual(sorted(p.name for p in outside.iterdir()), ['keep.txt'])
 
+    def test_a_linked_ancestor_and_a_linked_prompt_are_not_trusted(self):
+        outside = Path(tempfile.mkdtemp(prefix='stage-out-')).resolve()
+        self.addCleanup(shutil.rmtree, outside, True)
+        (self.folder / 'up').symlink_to(outside)
+        with self.assertRaises(SystemExit):
+            stage.main(['--machine', 'linux', '--dir', str(self.folder / 'up' / 'sub')])
+        self.assertEqual(list(outside.iterdir()), [])
+        real = self.folder / 'real'
+        quiet(['--machine', 'linux', '--dir', str(real)])
+        prompt = sorted((real / 'prompts').glob('*.txt'))[0]
+        same = outside / 'same.txt'
+        same.write_bytes(prompt.read_bytes())
+        prompt.unlink()
+        prompt.symlink_to(same)
+        code, lines = quiet(['--check', '--machine', 'linux', '--dir', str(real)])
+        self.assertEqual((code, lines), (1, ['differs: prompts/' + prompt.name]))
+        quiet(['--machine', 'linux', '--dir', str(real)])
+        self.assertFalse(prompt.is_symlink())
+        self.assertTrue(same.exists())
+
     def test_a_linked_file_is_replaced_not_followed_and_modes_are_tight(self):
         outside = Path(tempfile.mkdtemp(prefix='stage-out-')).resolve()
         self.addCleanup(shutil.rmtree, outside, True)
