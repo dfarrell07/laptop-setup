@@ -361,6 +361,17 @@ esac
 
     # --- sessions that look stuck ---
 
+    def stalled_list(self, stall, *filters):
+        """The listing that shows a stall note, waited for. One listing with the note does not promise the next has it (CI
+        has shown it gone on the very next call), so what is asserted is the listing that had it."""
+        seen = ['']
+
+        def has_note():
+            seen[0] = self.manager('list', *filters, env=stall).stdout
+            return 'stalled:' in seen[0]
+        self.assertTrue(wait_for(has_note, timeout=30), f'no listing with a stall note in 30 s; the last:\n{seen[0]}')
+        return seen[0]
+
     def test_a_session_on_a_sign_in_screen_is_listed_as_stalled_and_queued_by_upkeep(self):
         self.harness('Please run /login - SCREENTEXT', after=6)
         result = self.refused_start()  # the screen comes after the start's own check, so this one starts
@@ -369,10 +380,9 @@ esac
         for name in ('systemctl', 'launchctl'):
             executable(self.bin / name, '#!/bin/sh\nexit 1\n')
         stall = {'AGENT_START_STALL_SCREEN': '1'}
-        self.assertTrue(wait_for(lambda: 'stalled:' in self.manager('list', env=stall).stdout, timeout=30))
-        out = self.manager('list', env=stall).stdout
+        out = self.stalled_list(stall)
         self.assertRegex(out, rf'(?m)^{session} .*  lab-box  no  stalled: login \(Please run /login\)$')  # the columns, then the stall
-        self.assertIn(session, self.manager('list', 'run /login', env=stall).stdout)  # the filter still finds the stall text
+        self.assertIn(session, self.stalled_list(stall, 'run /login'))  # the filter still finds the stall text
         self.assertNotIn('SCREENTEXT', out)
         self.assertNotIn('stalled:', self.manager('list').stdout)  # unchanged for less than 5 minutes
         result = self.manager('upkeep', env=stall)
