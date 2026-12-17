@@ -375,7 +375,7 @@ def commit_in(owner, name, sha):
     return False if re.search(r"HTTP (404|422)|No commit found", p.stderr) else None
 
 
-NO_GRAFTS = ("--no-replace-objects", "-c", "core.graftsFile=/nonexistent")  # a local graft or replace ref can't fake a root
+NO_REPLACE = ("--no-replace-objects",)  # a replace ref can't fake a root; a legacy info/grafts file is refused below
 
 
 def history_gap(repo, bare):
@@ -386,6 +386,10 @@ def history_gap(repo, bare):
     opts = ("--git-dir=.",) if bare else ()
     try:
         urls = [*config_values(repo, r"^remote\..*\.(url|pushurl)$", opts=opts), *urls_in(git_need(repo, *opts, "remote", "-v"))]
+        for name in git_need(repo, *opts, "remote").split("\n"):  # every fetch and push URL of each remote, after insteadOf
+            if name:
+                for push in ((), ("--push",)):
+                    urls.extend(git_need(repo, *opts, "remote", "get-url", *push, "--all", "--", name).splitlines())
     except Unreadable:
         return f"{repo} has remotes git cannot read"
     github = []
@@ -396,18 +400,22 @@ def history_gap(repo, bare):
         github.append(p[1])
     if not github:
         return None
-    status, out = git_run(repo, *NO_GRAFTS, *opts, "rev-list", "--max-parents=0", "HEAD")
+    grafts = chomp(git_out(repo, *opts, "rev-parse", "--git-path", "info/grafts") or "")
+    if grafts and os.path.exists(os.path.join(repo, grafts)):  # core.graftsFile is not honoured by every git: refuse the legacy file
+        return f"{repo} has a graft file"
+    status, out = git_run(repo, *NO_REPLACE, *opts, "rev-list", "--max-parents=0", "HEAD")
     roots = out.split()
     if status != 0 or not roots:
         return f"{repo} has no commit that is in its remote's history"
     for owner, name in dict.fromkeys(map(tuple, github)):
+        found = []
         for r in roots[:8]:  # more than eight roots: only the first eight are asked
-            found = commit_in(owner, name, r)
-            if found:
+            found.append(commit_in(owner, name, r))
+            if found[-1]:
                 break
-            if found is None:
+        if not found[-1]:
+            if None in found:
                 return f"gh could not say about {owner}/{name}"
-        else:
             return f"no commit of {repo} is in {owner}/{name}: not a clone of it"
     return None
 
@@ -525,6 +533,7 @@ def nested_remotes(cwd, written, limit=20000, places=None):
     clones, scratch repositories, those inside them, siblings): the walk starts at the outermost enclosing repository's
     top level and goes on past a problem, so a work remote found later is still seen. ok is False when a folder cannot
     be read, a repository has no remote or an odd transport, a symlink leaves the tree, or the walk passes limit."""
+    NESTED_REPOS.clear()
     top = chomp(git_out(cwd, "rev-parse", "--show-toplevel") or "")
     topts = ()
     if not top:

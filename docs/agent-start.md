@@ -258,7 +258,7 @@ private or unconfirmed remote, or anything unknown on a work machine.
   history with the GitHub repository each remote names (one of its root commits is there, asked of `gh`): a `git init` with
   a remote added later is not a clone and stays internal; `gh` unable to say reads as no mark. A public fork of a listed
   upstream counts as open (judged by what it forks). Every URL of every remote (fetch, push, extra) and every repository
-  in the tree around the folder is checked against its own history, grafts and replace refs ignored. A copied upstream root
+  in the tree around the folder is checked against its own history, replace refs ignored and a legacy `info/grafts` file refused. A copied upstream root
   with new commits on top looks like a clone with unpublished work and passes. A clone with only an orphan or unborn
   HEAD, or whose shared root is beyond the first eight roots, reads internal. The agent cannot write `machine.json` (`claude_deny_write_only`).
   So internal notes must never live untracked or unpublished inside an allowlisted clone: keep them in a folder of their own.
