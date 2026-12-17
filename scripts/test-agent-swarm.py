@@ -3119,6 +3119,8 @@ class EnsureTimer(unittest.TestCase):
         cases = [('Failed to disable unit: Access denied', 1, False),
                  ('Failed to disable unit: Unit file agent-swarm-ensure.timer does not exist.', 1, True),
                  ('Failed to connect to bus: No medium found', 1, True),
+                 ('Failed to connect to user scope bus via local transport: No such file or directory', 1, True),
+                 ('Failed to connect to user scope bus via local transport: Operation not permitted', 1, False),
                  ('', 0, True)]
         for i, (err, rc, removed) in enumerate(cases):
             with self.subTest(err=err, rc=rc):
@@ -3135,7 +3137,8 @@ class EnsureTimer(unittest.TestCase):
                 result = play(self.out, [stop, remove], vars_={'agent_swarm_enabled': False, 'agent_swarm_ensure_enabled': False,
                                                               '_swarm_on': False})
                 self.assertEqual(result.returncode == 0, removed, result.stdout[-1500:])
-                self.assertEqual(not (work / 'units' / 'agent-swarm-ensure.timer').exists(), removed)
+                for name in ('agent-swarm-ensure.service', 'agent-swarm-ensure.timer'):
+                    self.assertEqual(not (work / 'units' / name).exists(), removed, name)
                 self.assertEqual((work / 'argv').read_text().split(),
                                  ['--user', 'disable', '--now', 'agent-swarm-ensure.timer'])
 

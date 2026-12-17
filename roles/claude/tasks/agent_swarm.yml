@@ -256,7 +256,7 @@
       # the unit files go
       failed_when: >-
         _swarm_ensure_stop.rc != 0 and not (_swarm_ensure_stop.stderr is search(
-        'does not exist|not found|not loaded|No such file|Failed to connect to (user scope )?bus|No medium found'))
+        'does not exist|not loaded|Unit [^ ]+ not found|No medium found|bus[^:]*: (No such file or directory|Connection refused)'))
       when: not (_swarm_on and agent_swarm_ensure_enabled | bool)
 
     - name: Remove the agent-swarm ensure units when ensure is off (Linux)
