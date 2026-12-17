@@ -260,6 +260,8 @@ def blob_urls(repo, blob, opts=()):
     if status == 0:
         return [e.split("\n", 1)[1] for e in out.split("\0") if "\n" in e and e.split("\n", 1)[0].endswith(".url")]
     ref, _, path = blob.partition(":")  # listed in the tree or index, whether or not git can read the object
+    if ref and git_run(repo, *opts, "rev-parse", "--verify", "--quiet", ref + "^{commit}")[0] != 0:
+        return []  # no commit yet (an unborn HEAD): nothing committed to read
     listed = git_run(repo, *opts, "ls-tree", ref, "--", path) if ref else git_run(repo, *opts, "ls-files", "--stage", "--", path)
     if listed[0] != 0 or listed[1].strip():
         raise Unreadable
@@ -590,8 +592,8 @@ def folder_roots(cwd):
         gdir = chomp(git_out(cwd, "rev-parse", "--absolute-git-dir") or "")
         top = os.path.dirname(gdir) if os.path.basename(gdir) == ".git" else gdir or bare_root(cwd) or ""
         try:  # .git/worktrees/NAME: the file gitdir there names the linked checkout's .git file
-            with open(os.path.join(gdir, "gitdir"), encoding="utf-8") as f:
-                top = os.path.dirname(f.read().strip()) or top
+            with open(os.path.join(gdir, "gitdir"), "rb") as f:
+                top = os.path.dirname(os.fsdecode(f.read()).rstrip("\n")) or top
         except OSError:
             pass
     if top:
@@ -651,6 +653,7 @@ def under_work_dir(places, dirs, scope=None):
 NESTED_UNREADABLE = []  # nested repositories git could not read: nothing about the folder is confirmed
 NESTED_URLS = []  # the effective remote URLs of the repositories inside the folder
 LINK_TARGETS = []  # where symlinks inside the folder lead: a work_dirs folder below one makes the folder work
+UNKNOWN = []  # set when git could not read a repository here: the folder's class is unknown, not just unconfirmed
 UNCONFIRMED = []  # set when "work" is only the fail-closed answer for a remote gh could not check
 
 
@@ -667,6 +670,7 @@ def repo_signal(cwd, facts, content=False):
     NESTED_URLS.clear()
     LINK_TARGETS.clear()
     UNCONFIRMED.clear()
+    UNKNOWN.clear()
     urls = repo_urls(cwd, places, written)
     if content and isinstance(urls, list) and not any(
             p and is_work(p[0], p[1], work) for p in map(parse_remote, [*written, *urls])):
@@ -679,14 +683,15 @@ def repo_signal(cwd, facts, content=False):
             p = parse_remote(u)
             if p and is_work(p[0], p[1], work):
                 return "work", f"repository {'/'.join([p[0], *p[1][:1]])} (in a repository around this folder)"
-    hit = under_work_dir(places, strings("work_dirs"), scope=[os.path.realpath(x) for x in (*folder_roots(cwd), *LINK_TARGETS)])
+    roots = folder_roots(cwd)
+    hit = under_work_dir([*places, *roots], strings("work_dirs"), scope=[os.path.realpath(x) for x in (*roots, *LINK_TARGETS)])
     if hit:
         return "work", f"under {hit}"
     if urls == UNREADABLE:
-        UNCONFIRMED.append(cwd)
+        UNKNOWN.append(cwd)
         return "work", "a repository git cannot read here (ownership, a broken config): treated as work"
     if NESTED_UNREADABLE:  # a repository inside that git cannot read could be a work one
-        UNCONFIRMED.append(cwd)
+        UNKNOWN.append(cwd)
         return "work", f"a repository inside this folder that git cannot read ({NESTED_UNREADABLE[0]}): treated as work"
     for u in dict.fromkeys(written):  # a URL an insteadOf replaced can still say work; it never says personal
         p = parse_remote(u)
@@ -747,6 +752,8 @@ def main(argv=None):
         print(mark.get(group, group))
         # --content: internal only because gh could not check a fork (an outage) is not confirmed: exit 5 says so, with
         # the strict answer printed, so a caller that needs a confirmed class (a scheduler's checkout class) refuses it
+        if args.content and group == "work" and UNKNOWN:
+            return 6  # git could not read a repository here: the class is unknown (launchers refuse; no 0 for a strict caller)
         return 5 if args.content and UNCONFIRMED and group == "work" else 0
     if facts.get("profile") == "personal":
         print(f"data-group: only this machine's profile says personal ({why})", file=sys.stderr)

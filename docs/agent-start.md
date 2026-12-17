@@ -66,9 +66,10 @@ agent-start list | stalled | status S | attach S | stop [--if-no-typing] [--if-d
   read. Personal: every such URL is a `personal_owners` GitHub repository that `gh` confirms is neither moved to nor
   forked from someone else. Anything else is the machine's profile: work, or exit 4 on a personal machine. `gh` is
   asked at every start and nothing is kept, so a transfer is seen at once.
-  With `--content`, an `internal` that is only a fail-closed answer (a `gh` outage, a repository git cannot read) exits 5 (the
+  With `--content`, an `internal` that is only a fail-closed answer for a `gh` outage exits 5 (the
   strict answer is still printed): a caller that needs a confirmed class, such as a scheduler's checkout class, refuses it;
-  `agent-start` takes it as internal. `--content --strict` also exits 4, printing nothing, for an `internal` that only a
+  `agent-start` takes it as internal. Exit 6 (with `--content`) means git could not read a repository in the folder: the class
+  is unknown, `internal` is printed and `agent-start` refuses it. `--content --strict` also exits 4, printing nothing, for an `internal` that only a
   work-profile machine's profile gave (an older helper rejects the flag with exit 2): exit 0 then always means a confirmed
   answer. Where it cannot tell which rewrite a
   submodule's clone would use, it takes the one that finds work. It guards against starting on the wrong account by
@@ -249,8 +250,8 @@ private or unconfirmed remote, or anything unknown on a work machine.
   `branch.*.remote` is a URL (as `git push -u` with a URL leaves) never reads open: it fails closed.
   The folder's own `core.sshCommand`, `core.gitProxy` and similar keys are read for `open` only; `personal` is judged by the
   remote's owner.
-  A folder git cannot judge (an unreadable repository or `.gitmodules` in it) reads `internal`, exit 5: it never reaches a
-  personal account, and it can reach a work account even when the data is personal.
+  A folder git cannot judge (an unreadable repository or `.gitmodules` in it) prints `internal` and exits 6 (class unknown):
+  launchers refuse it and a strict caller never sees 0.
   A symlink inside the folder to a parent of a `work_dirs` folder (`/`, `~`) makes the folder work: over-strict, on purpose.
   So internal notes must never live untracked or unpublished inside an allowlisted clone: keep them in a folder of their own.
 - **Where it shows:** `check` prints `content=C` after `pair=` (only with `--content`), the session gets `AGENT_DATA_CONTENT=C`
