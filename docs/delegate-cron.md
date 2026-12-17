@@ -277,8 +277,10 @@ elastic `pick` delegate-cron reads `delegate run --help` (or `pick --help`) and 
 `DELEGATE_SCHEDULED=1:` line (claude-skills #197). Any other result (an old usage, delegate missing, unrunnable or slow, no such
 command) stops the start: nothing is staged or started, the task counts a failure (backs off, is not stopped) and the log says
 why, for an old delegate `delegate does not know DELEGATE_SCHEDULED (update delegate)`; elastic skips with a backoff, not off for
-good. `check` prints a FAIL line (exit 1) when `run` or `pick` lacks the usage line, and `make fleet-sign` runs it before the
-first touch. The probe and the launch use the one `delegate` found on PATH; the installed wrapper opens the plugin's CLI on each call, so
+good. `check` prints a FAIL line (exit 1) when `run` or `pick` prints a usage without that line, and `make fleet-sign` runs it before
+the first touch. A delegate that prints no usage at all (its plugin is not installed yet, as on a first provision) is only a WARN,
+so provisioning can go on; the start probe still refuses to start anything then. The probe and the launch use the one `delegate`
+named in settings, else the one found on PATH; the installed wrapper opens the plugin's CLI on each call, so
 a plugin update between the two is not caught (it is a guard against a stale install, not against a user who replaces their own
 tools). Update delegate with `claude plugin marketplace update claude-skills`. No other
 `DELEGATE_*` variable is passed.

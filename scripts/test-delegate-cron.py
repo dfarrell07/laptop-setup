@@ -70,6 +70,9 @@ SCHED = (chr(10) + cfg['sched_line'] if 'sched_line' in cfg else
          if cfg.get('has_scheduled', True) else '')  # an older delegate prints no such line and ignores the variable
 cmd = argv[0] if argv else ''
 if cmd == 'run':
+    if '--help' in argv and cfg.get('no_usage'):  # the wrapper's plugin is not installed: no usage text, exit 127
+        print('delegate: plugin not found', file=sys.stderr)
+        sys.exit(127)
     if '--help' in argv:
         # like the real one: the usage goes to stderr with exit 2
         flags = (' [--web off] [--guard DIR]' if cfg.get('has_web', True) else '') if cfg.get('has_content', True) else ''
@@ -3205,6 +3208,15 @@ class CommandTests(Base):
         self.assertEqual(code, 1)
         self.assertIn('FAIL  delegate run does not know DELEGATE_SCHEDULED (update delegate: nothing is started)', out)
         self.assertIn('FAIL  delegate pick does not know DELEGATE_SCHEDULED (update delegate: elastic is skipped until then)', out)
+
+    def test_check_only_warns_when_delegate_prints_no_usage_at_all(self):
+        # first provision: the installed wrapper has no plugin behind it yet; fleet-sign must go on to its other steps
+        self.env.write_catalog()
+        self.env.cfg({'pick': GO, 'no_usage': True})
+        code, out, err = self.env.cli('check')
+        self.assertEqual(code, 0)
+        self.assertIn('WARN  delegate gives no usage text (exit 127)', out)
+        self.assertNotIn('FAIL', out)
 
     def test_check_warns_when_pick_lacks_confine(self):
         self.env.write_catalog()
