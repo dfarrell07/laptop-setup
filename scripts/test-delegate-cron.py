@@ -3179,7 +3179,7 @@ class CommandTests(Base):
         self.assertIn('PASS  catalog is signed, valid and its prompts match', out)
         self.assertIn('PASS  last tick 60 s ago', out)
 
-    def test_check_warns_when_delegate_ignores_the_scheduled_marker(self):
+    def test_check_fails_when_delegate_ignores_the_scheduled_marker(self):
         self.env.write_catalog()
         self.env.cfg({'pick': GO})
         code, out, err = self.env.cli('check')
@@ -3187,9 +3187,9 @@ class CommandTests(Base):
         self.assertIn('PASS  delegate pick knows DELEGATE_SCHEDULED', out)
         self.env.cfg({'pick': GO, 'has_scheduled': False})
         code, out, err = self.env.cli('check')
-        self.assertEqual(code, 0)
-        self.assertIn('WARN  delegate run does not know DELEGATE_SCHEDULED (update delegate: nothing is started)', out)
-        self.assertIn('WARN  delegate pick does not know DELEGATE_SCHEDULED (update delegate: elastic stays off)', out)
+        self.assertEqual(code, 1)
+        self.assertIn('FAIL  delegate run does not know DELEGATE_SCHEDULED (update delegate: nothing is started)', out)
+        self.assertIn('FAIL  delegate pick does not know DELEGATE_SCHEDULED (update delegate: elastic is skipped until then)', out)
 
     def test_check_warns_when_pick_lacks_confine(self):
         self.env.write_catalog()
