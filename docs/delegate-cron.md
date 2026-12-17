@@ -548,4 +548,6 @@ repository. It refuses a linked folder, signs and installs nothing.
 A `TASKS` entry may carry a `prefetch` mapping (fetcher and flat parameters), rendered under the task; its prompt (40 to 46: the
 Submariner and EVPN pull request reviews, release health, release management, FBC and addon, and the two Jira reviews) starts at
 the tick's `SNAP:` line and is never filler. A `jira-issues` task is rendered `content: internal` and only for `linux`: staging it
-for the Mac fails. The generated example catalog leaves these prompts out of its filler list.
+for the Mac fails (`SNAP_FIRST` in the script is the first such prompt number; the generated example catalog leaves them out of
+its filler list). Each names its units by snapshot folder (`prs/<repo>/<n>/`, `issues/<KEY>/`) and records `<repo>#<n>@<head_sha>`
+(Jira: `<KEY>@<updated>`) in `cursor.txt`, so a later run skips what an overlapping window shows unchanged.
