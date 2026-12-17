@@ -4190,11 +4190,11 @@ class AgentStartResume(AgentStartBase):
         self.assertEqual(argv[argv.index('--resume') + 1], sid)
         self.assertFalse((self.state() / S / 'parked').exists())
 
-    def test_stop_if_detached_releases_a_parked_session(self):
+    def test_stop_if_no_typing_releases_a_parked_session(self):
         self.kept()
         self.finish()
         self.assertIn(f'parked {S}', self.start('reap', '--ended-only', AGENT_START_KEEP_IDLE='0').stdout)
-        result = self.start('stop', '--if-detached', S)
+        result = self.start('stop', '--if-no-typing', S)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse((self.state() / S).exists())
 
