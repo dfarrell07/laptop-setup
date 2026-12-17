@@ -347,9 +347,10 @@ grep -qiE '^claude_personal2_instance_enabled:[[:space:]]*["'"'"']?(false|no|off
   && _claude_home2_off=true
 _user_updates_off=false
 grep -qiE '^packages_user_updates_enabled:[[:space:]]*["'"'"']?(false|no|off|0)["'"'"']?([[:space:]]|$)' "$_cfg" 2>/dev/null && _user_updates_off=true
-# claude_extra_config_dirs and drive_sync_accounts (docs/drive-sync.md): one entry per line
+# claude_extra_config_dirs, drive_sync_accounts and drive_sync_readonly_accounts (docs/drive-sync.md): one entry per line
 _claude_extra_dirs=$(_cfg_list claude_extra_config_dirs)
 _drive_accounts=$(_cfg_list drive_sync_accounts)
+_drive_ro_accounts=$(_cfg_list drive_sync_readonly_accounts)
 _getty_pairs=$(_cfg_list agent_getty_pairs)  # the pairs the agent-getty check wants running
 _fqin_override=$(_cfg_yes_no containers_enforce_fqin_override no)
 # Read here for checks further down: the distrobox name, umask, console keymap, LLMNR and mDNS settings
@@ -611,15 +612,33 @@ unset _acli_site
 # Drive sync (docs/drive-sync.md): a token per account (only its presence is read) and a push job that has not failed:
 # the systemd user unit on Linux, the LaunchAgent's last exit status on macOS.
 _drive_label=com.laptop-setup.drive-sync-push
+# Read-only accounts (drive_sync_readonly_accounts, drive-pull): the same presence-only token check on the drive-<account>-ro remote.
+_drive_ro_missing=""
+if [[ -n "$_drive_ro_accounts" && -z "$CONTAINER" ]]; then
+  while read -r _da; do
+    [[ -n "$_da" ]] || continue
+    awk -v s="[drive-$_da-ro]" '$0 == s { f = 1; next } /^\[/ { f = 0 } f && /^token[[:space:]]*=/ { found = 1 } END { exit !found }' \
+      "$HOME/.config/rclone/drive-sync.conf" 2>/dev/null || _drive_ro_missing+=" $_da"
+  done <<<"$_drive_ro_accounts"
+fi
 if [[ "$profile" == "work" ]]; then
-  # work machines never sync personal Drive (owner decision 2026-12-02): the role refuses accounts and removes the job
-  record "drive-sync-auth" "PASS" "not applicable (work machine)"
+  # work machines never push personal Drive (owner decision 2026-12-02): the role refuses accounts and removes the job;
+  # read-only pulling is allowed (owner decision 2026-12-16)
+  if [[ -z "$_drive_ro_accounts" ]]; then record "drive-sync-auth" "PASS" "not applicable (work machine)"
+  elif [[ -n "$CONTAINER" ]]; then record "drive-sync-auth" "SKIP" "host only"
+  elif [[ -n "$_drive_ro_missing" ]]; then
+    record "drive-sync-auth" "WARN" "read-only not authorized on this machine:$_drive_ro_missing (drive-pull auth <account>)"
+  else record "drive-sync-auth" "PASS"; fi
   if { $IS_LINUX && [[ -z "$CONTAINER" ]] && systemctl --user is-enabled --quiet drive-sync-push.timer 2>/dev/null; } ||
      [[ -e "$HOME/Library/LaunchAgents/$_drive_label.plist" || -e "$HOME/.local/bin/drive-sync" ]]; then
     record "drive-sync-push" "WARN" "leftover personal Drive push on a work machine: make apply CHUNK=drive_sync"
   else record "drive-sync-push" "PASS" "not applicable (work machine)"; fi
 elif [[ -z "$_drive_accounts" ]]; then
-  record "drive-sync-auth" "PASS" "not applicable (no drive_sync_accounts)"
+  if [[ -z "$_drive_ro_accounts" ]]; then record "drive-sync-auth" "PASS" "not applicable (no drive_sync_accounts)"
+  elif [[ -n "$CONTAINER" ]]; then record "drive-sync-auth" "SKIP" "host only"
+  elif [[ -n "$_drive_ro_missing" ]]; then
+    record "drive-sync-auth" "WARN" "read-only not authorized on this machine:$_drive_ro_missing (drive-pull auth <account>)"
+  else record "drive-sync-auth" "PASS"; fi
   if $IS_LINUX && [[ -z "$CONTAINER" ]] && systemctl --user is-enabled --quiet drive-sync-push.timer 2>/dev/null; then
     record "drive-sync-push" "WARN" "no drive_sync_accounts but drive-sync-push.timer is enabled: make apply CHUNK=drive_sync"
   elif ! $IS_LINUX && [[ -e "$HOME/Library/LaunchAgents/$_drive_label.plist" ]]; then
@@ -635,8 +654,14 @@ else
     awk -v s="[drive-$_da]" '$0 == s { f = 1; next } /^\[/ { f = 0 } f && /^token[[:space:]]*=/ { found = 1 } END { exit !found }' \
       "$HOME/.config/rclone/drive-sync.conf" 2>/dev/null || _drive_missing+=" $_da"
   done <<<"$_drive_accounts"
-  if [[ -z "$_drive_missing" ]]; then record "drive-sync-auth" "PASS"
-  else record "drive-sync-auth" "WARN" "not authorized on this machine:$_drive_missing (drive-sync auth <account>, or make vault-drive-token on a machine that is)"; fi
+  if [[ -z "$_drive_missing" && -z "$_drive_ro_missing" ]]; then record "drive-sync-auth" "PASS"
+  else
+    _drive_msg=""
+    [[ -z "$_drive_missing" ]] || _drive_msg="not authorized on this machine:$_drive_missing (drive-sync auth <account>, or make vault-drive-token on a machine that is)"
+    [[ -z "$_drive_ro_missing" ]] || _drive_msg="${_drive_msg:+$_drive_msg; }read-only not authorized on this machine:$_drive_ro_missing (drive-pull auth <account>)"
+    record "drive-sync-auth" "WARN" "$_drive_msg"
+    unset _drive_msg
+  fi
   if $IS_LINUX; then
     if systemctl --user is-failed --quiet drive-sync-push.service 2>/dev/null; then
       record "drive-sync-push" "FAIL" "the last push failed: systemctl --user status drive-sync-push"
@@ -658,7 +683,44 @@ else
   fi
   unset _drive_missing _da
 fi
-unset _drive_accounts _drive_label
+# Pull-only Drive (drive_sync_readonly_accounts, docs/drive-sync.md): a work machine must hold no push job or drive-sync command,
+# every drive-<account>-ro section must be scoped drive.readonly and nothing else, and the drive-pull command must be deployed.
+if [[ -z "$_drive_ro_accounts" ]]; then
+  record "drive-pull-readonly" "PASS" "not applicable (no drive_sync_readonly_accounts)"
+elif [[ -n "$CONTAINER" ]]; then
+  record "drive-pull-readonly" "SKIP" "host only"
+else
+  _drive_pull_bad=""
+  _drive_pull_warn=""
+  if [[ "$profile" == "work" ]]; then
+    if { $IS_LINUX && systemctl --user is-enabled --quiet drive-sync-push.timer 2>/dev/null; } ||
+       [[ -e "$HOME/.config/systemd/user/drive-sync-push.timer" || -e "$HOME/Library/LaunchAgents/$_drive_label.plist" ]]; then
+      _drive_pull_bad+=" a push job exists on a work machine;"
+    fi
+    if [[ -e "$HOME/.local/bin/drive-sync" ]]; then _drive_pull_bad+=" the drive-sync command exists on a work machine;"; fi
+  fi
+  while read -r _da; do
+    [[ -n "$_da" ]] || continue
+    # exit 0: section present and every scope line is drive.readonly; 1: present with another or no scope; 2: no section
+    _drive_scope_rc=0
+    awk -v s="[drive-$_da-ro]" '
+      $0 == s { sec = 1; found = 1; next }
+      /^\[/ { sec = 0 }
+      sec && /^scope[[:space:]]*=/ { v = $0; sub(/^scope[[:space:]]*=[[:space:]]*/, "", v); sub(/[[:space:]]+$/, "", v); n++; if (v != "drive.readonly") bad = 1 }
+      END { if (!found) exit 2; exit (n > 0 && !bad) ? 0 : 1 }' "$HOME/.config/rclone/drive-sync.conf" 2>/dev/null || _drive_scope_rc=$?
+    case "$_drive_scope_rc" in
+      0) ;;
+      1) _drive_pull_bad+=" drive-$_da-ro is not scoped drive.readonly only;" ;;
+      *) _drive_pull_warn+=" drive-$_da-ro is not configured yet (make apply CHUNK=drive_sync);" ;;
+    esac
+  done <<<"$_drive_ro_accounts"
+  if [[ ! -x "$HOME/.local/bin/drive-pull" ]]; then _drive_pull_bad+=" ~/.local/bin/drive-pull is missing;"; fi
+  if [[ -n "$_drive_pull_bad" ]]; then record "drive-pull-readonly" "FAIL" "${_drive_pull_bad# } make apply CHUNK=drive_sync"
+  elif [[ -n "$_drive_pull_warn" ]]; then record "drive-pull-readonly" "WARN" "${_drive_pull_warn# }"
+  else record "drive-pull-readonly" "PASS"; fi
+  unset _drive_pull_bad _drive_pull_warn _drive_scope_rc
+fi
+unset _drive_accounts _drive_ro_accounts _drive_ro_missing _drive_label _da
 # Agent CLI logins (personal Claude homes, extra Claude dirs, personal Codex): logging in is an interactive owner step, so WARN with the
 # command and never start one. Each Claude home is checked as cper/cper2 run it: CLAUDE_CONFIG_DIR set to that home
 # (on macOS the Keychain item depends on it) and the backend and token variables claude_personal clears unset, so an

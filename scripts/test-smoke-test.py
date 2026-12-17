@@ -2794,10 +2794,13 @@ class LoginTests(unittest.TestCase):
 
 
 class DriveSyncSmokeTests(unittest.TestCase):
-    """drive-sync-auth and drive-sync-push: systemd on Linux, the LaunchAgent's last exit code on macOS, n/a on work machines."""
+    """drive-sync-auth and drive-sync-push: systemd on Linux, the LaunchAgent's last exit code on macOS, n/a on work machines;
+    drive-pull-readonly: the pull-only accounts (drive_sync_readonly_accounts)."""
+
+    RO_OK = '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\ntoken = {}\n'
 
     def run_block(self, linux, profile='personal', accounts='owner', job='', systemd='', container='',
-                  command=False):
+                  command=False, ro='', ro_conf='', pull=True):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
         start = source.index('# Drive sync (docs/drive-sync.md): a token per account')
         end = source.index('unset _drive_accounts', start)
@@ -2805,7 +2808,11 @@ class DriveSyncSmokeTests(unittest.TestCase):
             d = Path(directory)
             home, stubs = d / 'home', d / 'bin'
             (home / '.config/rclone').mkdir(parents=True)
-            (home / '.config/rclone/drive-sync.conf').write_text('[drive-owner]\ntype = drive\ntoken = {}\n')
+            (home / '.config/rclone/drive-sync.conf').write_text('[drive-owner]\ntype = drive\ntoken = {}\n' + ro_conf)
+            if ro and pull:
+                (home / '.local/bin').mkdir(parents=True, exist_ok=True)
+                (home / '.local/bin/drive-pull').write_text('#!/bin/sh\n')
+                (home / '.local/bin/drive-pull').chmod(0o755)
             only_tools(stubs, 'awk', 'sed', 'head', 'id')
             # systemctl --user is-failed/is-enabled <unit>: true when SYSTEMD names "<verb>:<unit>"
             (stubs / 'systemctl').write_text('#!/bin/sh\ncase " $SYSTEMD " in *" $2:$4 "*) exit 0 ;; esac\nexit 1\n')
@@ -2819,16 +2826,16 @@ class DriveSyncSmokeTests(unittest.TestCase):
                 (home / 'Library/LaunchAgents/com.laptop-setup.drive-sync-push.plist').write_text('')
                 job = job.replace('plist', '')
             if command:
-                (home / '.local/bin').mkdir(parents=True)
+                (home / '.local/bin').mkdir(parents=True, exist_ok=True)
                 (home / '.local/bin/drive-sync').write_text('')
             if 'unitfile' in systemd:
                 (home / '.config/systemd/user').mkdir(parents=True)
                 (home / '.config/systemd/user/drive-sync-push.timer').write_text('')
             result = subprocess.run([BASH, '-eu', '-o', 'pipefail', '-c',
                 'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; };'
-                f' IS_LINUX={str(linux).lower()} CONTAINER={container!r} _drive_accounts=$DA'
+                f' IS_LINUX={str(linux).lower()} CONTAINER={container!r} _drive_accounts=$DA _drive_ro_accounts=$DRO'
                 f' profile={profile!r};\n' + source[start:end]],
-                env={'PATH': str(stubs), 'HOME': str(home), 'JOB': job, 'SYSTEMD': systemd, 'DA': accounts},
+                env={'PATH': str(stubs), 'HOME': str(home), 'JOB': job, 'SYSTEMD': systemd, 'DA': accounts, 'DRO': ro},
                 capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             return dict(line.split(' ', 1) for line in result.stdout.splitlines())
@@ -2855,7 +2862,8 @@ class DriveSyncSmokeTests(unittest.TestCase):
 
     def test_work_machines_are_not_applicable_unless_a_push_is_left(self):
         na = {'drive-sync-auth': 'PASS not applicable (work machine)',
-              'drive-sync-push': 'PASS not applicable (work machine)'}
+              'drive-sync-push': 'PASS not applicable (work machine)',
+              'drive-pull-readonly': 'PASS not applicable (no drive_sync_readonly_accounts)'}
         for linux in (True, False):
             for accounts in ('', 'owner'):
                 self.assertEqual(self.run_block(linux, profile='work', accounts=accounts), na)
@@ -2865,6 +2873,66 @@ class DriveSyncSmokeTests(unittest.TestCase):
         self.assertEqual(self.run_block(False, profile='work', job='plist')['drive-sync-push'], warn)
         self.assertEqual(self.run_block(True, profile='work', command=True)['drive-sync-push'], warn)
         self.assertEqual(self.run_block(True, profile='work', accounts='')['drive-sync-auth'], na['drive-sync-auth'])
+
+    def test_read_only_token_presence_on_any_profile(self):
+        warn = 'WARN read-only not authorized on this machine: owner (drive-pull auth <account>)'
+        for profile in ('work', 'personal'):
+            for linux in (True, False):
+                with self.subTest(profile=profile, linux=linux):
+                    got = self.run_block(linux, profile=profile, accounts='', ro='owner',
+                                         ro_conf=self.RO_OK.replace('token = {}\n', ''))
+                    self.assertEqual(got['drive-sync-auth'], warn)
+                    got = self.run_block(linux, profile=profile, accounts='', ro='owner', ro_conf=self.RO_OK)
+                    self.assertEqual(got['drive-sync-auth'], 'PASS ')
+                    self.assertEqual(got['drive-pull-readonly'], 'PASS ')
+        # a write account that lacks its token keeps its exact message, and the read-only one is added to it
+        got = self.run_block(True, accounts='owner\npartner', ro='kid', ro_conf='[drive-kid-ro]\nscope = drive.readonly\n')
+        self.assertEqual(got['drive-sync-auth'], 'WARN not authorized on this machine: partner (drive-sync auth <account>, '
+                         'or make vault-drive-token on a machine that is); read-only not authorized on this machine: kid '
+                         '(drive-pull auth <account>)')
+        self.assertEqual(self.run_block(True, accounts='owner', ro='kid', ro_conf=self.RO_OK.replace('owner', 'kid'))
+                         ['drive-sync-auth'], 'PASS ')
+        self.assertEqual(self.run_block(True, profile='work', accounts='', ro='owner', container='dev')['drive-sync-auth'],
+                         'SKIP host only')
+
+    def test_pull_readonly_check(self):
+        work = dict(profile='work', accounts='', ro='owner')
+        for linux in (True, False):
+            self.assertEqual(self.run_block(linux, ro_conf=self.RO_OK, **work)['drive-pull-readonly'], 'PASS ')
+        self.assertEqual(self.run_block(True, accounts='owner', ro='owner', ro_conf=self.RO_OK)['drive-pull-readonly'], 'PASS ')
+        fail = 'FAIL {} make apply CHUNK=drive_sync'
+        # the section is not scoped drive.readonly only: another scope, a second scope, or none at all
+        for text in ('scope = drive.file\n', 'scope = drive.readonly\nscope = drive\n', 'scope = drive\nscope = drive.readonly\n', ''):
+            with self.subTest(text=text):
+                got = self.run_block(True, ro_conf='[drive-owner-ro]\ntype = drive\n' + text, **work)
+                self.assertEqual(got['drive-pull-readonly'], fail.format('drive-owner-ro is not scoped drive.readonly only;'))
+        # the scope of another section does not count for this one
+        got = self.run_block(True, ro_conf='[drive-owner-ro]\ntype = drive\n[drive-other]\nscope = drive.readonly\n', **work)
+        self.assertTrue(got['drive-pull-readonly'].startswith('FAIL drive-owner-ro is not scoped'))
+        # the drive-pull command is missing
+        self.assertEqual(self.run_block(True, ro_conf=self.RO_OK, pull=False, **work)['drive-pull-readonly'],
+                         fail.format('~/.local/bin/drive-pull is missing;'))
+        # no section yet: a warning, not a failure
+        self.assertEqual(self.run_block(True, ro_conf='', **work)['drive-pull-readonly'],
+                         'WARN drive-owner-ro is not configured yet (make apply CHUNK=drive_sync);')
+
+    def test_pull_readonly_fails_on_a_work_machine_that_still_pushes(self):
+        work = dict(profile='work', accounts='', ro='owner', ro_conf=self.RO_OK)
+        push = 'FAIL a push job exists on a work machine; make apply CHUNK=drive_sync'
+        self.assertEqual(self.run_block(True, systemd='is-enabled:drive-sync-push.timer', **work)['drive-pull-readonly'], push)
+        self.assertEqual(self.run_block(True, systemd='unitfile', **work)['drive-pull-readonly'], push)
+        self.assertEqual(self.run_block(False, job='plist', **work)['drive-pull-readonly'], push)
+        self.assertEqual(self.run_block(True, command=True, **work)['drive-pull-readonly'],
+                         'FAIL the drive-sync command exists on a work machine; make apply CHUNK=drive_sync')
+        # the push leftovers are the personal machines' business: their push job is expected there
+        got = self.run_block(True, systemd='is-enabled:drive-sync-push.timer', command=True, accounts='owner', ro='owner',
+                             ro_conf=self.RO_OK)
+        self.assertEqual(got['drive-pull-readonly'], 'PASS ')
+        # a work machine that also lacks drive-pull lists both
+        got = self.run_block(True, command=True, pull=False, **work)['drive-pull-readonly']
+        self.assertEqual(got, 'FAIL the drive-sync command exists on a work machine; ~/.local/bin/drive-pull is missing; '
+                         'make apply CHUNK=drive_sync')
+        self.assertEqual(self.run_block(True, container='dev', **work)['drive-pull-readonly'], 'SKIP host only')
 
     def test_no_accounts_and_containers(self):
         self.assertEqual(self.run_block(False, accounts='')['drive-sync-push'], 'PASS not applicable (no drive_sync_accounts)')
