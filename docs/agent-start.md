@@ -65,7 +65,10 @@ agent-start list | stalled | status S | attach S | stop [--if-no-typing] [--if-d
   transferred to one or forked from one (also while `gh` cannot say, when `work_orgs` is set); a repository git cannot
   read. Personal: every such URL is a `personal_owners` GitHub repository that `gh` confirms is neither moved to nor
   forked from someone else. Anything else is the machine's profile: work, or exit 4 on a personal machine. `gh` is
-  asked at every start and nothing is kept, so a transfer is seen at once. Where it cannot tell which rewrite a
+  asked at every start and nothing is kept, so a transfer is seen at once.
+  With `--content`, an `internal` that is only the fail-closed answer for a `gh` outage exits 5 (the strict answer is still
+  printed): a caller that needs a confirmed class, such as a scheduler's checkout class, refuses it; `agent-start` takes it as
+  internal. Where it cannot tell which rewrite a
   submodule's clone would use, it takes the one that finds work. It guards against starting on the wrong account by
   mistake, not against a repository or git config written to fool it. It does not look below `D`: a work clone
   nested, untracked, in a personal checkout is not seen. It replaces `delegate group`, which stopped

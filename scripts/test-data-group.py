@@ -640,6 +640,9 @@ class DataGroupTests(unittest.TestCase):
                     {'GIT_CONFIG_PARAMETERS': "'include.path'='/x/inc.cfg'"}, {'GIT_CONFIG_SYSTEM': '/x/inc.cfg'},
                     {'GIT_CONFIG_PARAMETERS': "'remote.r0.vcs'='h'"},
                     {'GIT_CONFIG_PARAMETERS': "'branch.main.remote'='https://w.invalid/x'"},
+                    {'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'branch.main.remote', 'GIT_CONFIG_VALUE_0': 'https://w.invalid/x'},
+                    {'GIT_CONFIG_COUNT': '2', 'GIT_CONFIG_KEY_0': 'user.name', 'GIT_CONFIG_VALUE_0': 'x',
+                     'GIT_CONFIG_KEY_1': 'branch.main.pushRemote', 'GIT_CONFIG_VALUE_1': 'https://w.invalid/x'},
                     {'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'remote.r0.lfsurl', 'GIT_CONFIG_VALUE_0': 'https://w.invalid/l'},
                     {'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'url.https://internal.invalid/.insteadOf', 'GIT_CONFIG_VALUE_0': 'x'}):
             saved = dict(self.env)
@@ -756,6 +759,45 @@ class DataGroupTests(unittest.TestCase):
         self.git(top, 'add', '-f', '.lfsconfig')  # committed, then gone from the work tree: git-lfs still reads the index
         (top / '.lfsconfig').unlink()
         self.assertNotEqual(self.answer_content(top), (0, 'open'))
+
+    def test_committed_gitmodules_count_though_the_work_tree_copy_is_gone(self):
+        self.machine(open_orgs=['github.com/up'], work_orgs=['acme'])
+        top = self.repo('proj/g', 'https://github.com/up/lib')
+        (top / '.gitmodules').write_text('[submodule "d"]\n\tpath = d\n\turl = https://github.com/acme/private\n')
+        self.git(top, 'add', '.gitmodules')
+        self.git(top, 'commit', '-qm', 'sub')
+        (top / '.gitmodules').unlink()
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
+
+    def test_a_bare_repository_asked_directly_still_shows_its_submodule_urls(self):
+        self.machine(open_orgs=['github.com/up'], work_orgs=['acme'])
+        bare = self.home / 'proj/bare.git'
+        bare.mkdir(parents=True)
+        self.git(bare, 'init', '-q', '--bare')
+        self.git(bare, '--git-dir=.', 'remote', 'add', 'origin', 'https://github.com/up/lib')
+        self.git(bare, '--git-dir=.', 'config', 'submodule.dep.url', 'https://github.com/acme/private')
+        self.assertEqual(self.answer_content(bare), (0, 'internal'))
+        (self.home / '.gitconfig').write_text('[safe]\n\tbareRepository = explicit\n')
+        self.assertEqual(self.answer_content(bare), (0, 'internal'))
+
+    def test_internal_only_because_gh_could_not_check_a_fork_is_not_confirmed(self):
+        self.machine('personal', open_orgs=['github.com/up'], work_orgs=['acme'], personal_owners=['me'])
+        top = self.repo('proj/mine', 'https://github.com/me/tool')
+        self.assertEqual(self.answer_content(top), (0, 'personal'))
+        (self.home / 'forks' / 'me_tool').write_text('fail')  # gh outage
+        self.assertEqual(self.answer_content(top), (5, 'internal'))  # strict, and flagged
+        self.assertEqual(self.answer(top), (0, 'work'))  # legacy mode unchanged
+        confirmed = self.repo('proj/acme', 'https://github.com/acme/x')
+        self.assertEqual(self.answer_content(confirmed), (0, 'internal'))
+
+    def test_a_nested_clone_kept_for_work_makes_its_enclosing_clone_work(self):
+        inner = self.home / 'proj/w/inner'
+        self.machine('work', open_orgs=['github.com/up'], personal_owners=['me'])
+        top = self.repo('proj/w', 'https://github.com/me/x')
+        self.repo('proj/w/inner', 'https://github.com/other/x')
+        self.assertEqual(self.answer_content(top), (0, 'personal'))
+        self.machine('work', open_orgs=['github.com/up'], personal_owners=['me'], work_dirs=[str(inner)])
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
 
     def test_a_nested_bare_repositorys_submodule_url_can_make_the_folder_work(self):
         self.machine(open_orgs=['github.com/up'], work_orgs=['acme'])

@@ -451,6 +451,7 @@ folder_content() {
 	[ -x "$DATA_GROUP" ] || { echo unknown; return; }
 	out=$(env -u AGENT_DATA_GROUP -u AGENT_DATA_CONTENT "$DATA_GROUP" --dir "$1" --content 2>/dev/null) || rc=$?
 	[ "$rc" != 4 ] || { echo guess; return; }
+	[ "$rc" != 5 ] || rc=0 # internal, though gh could not check a fork: the strict answer holds for a launcher
 	[ "$rc" = 0 ] || { echo unknown; return; }
 	case $out in open | internal | personal) echo "$out" ;; *) echo unknown ;; esac
 }
@@ -1450,13 +1451,26 @@ EOF4
 				die "refused: only the machine's profile says $dir is personal, but its new worktree reads differently: pass ${content:+--content internal}${content:---group work}"
 			fi
 		fi
+		local strict='' seen=''
 		if [ -n "$content" ]; then
 			# the new worktree's submodule URLs can differ from D's: it must fit the mark too, as D did
-			local seen=''
 			[ -d "$start" ] && seen=$(folder_content "$start")
 			content_fits "$content" "${seen:-unknown}" || {
 				abort_wt
 				die "refused: $dir was judged for --content $content, but its new worktree reads as ${seen:-unknown}: pass a stricter --content, or another folder"
+			}
+		fi
+		# a personal2 pair and --chrome with a mark take personal data only: the new worktree must read confirmed personal too
+		case $pair in
+		*/personal2) [ "$group" != personal ] || strict=1 ;;
+		esac
+		[ -z "$chrome" ] || [ -z "$content" ] || strict=1
+		if [ -n "$strict" ]; then
+			seen=''
+			[ -d "$start" ] && seen=$(folder_content "$start")
+			[ "$seen" = personal ] || {
+				abort_wt
+				die "refused: $dir is confirmed personal, but its new worktree reads as ${seen:-unknown}: use another pair, or run it without --chrome" 2
 			}
 		fi
 		seed_trust "$top" "$wtpath" "$start" 1 || {
@@ -1823,6 +1837,16 @@ EOF3
 		case $sfold$PWD in *[[:cntrl:]]*) die "refused at launch: a folder name with a control character" 2 ;; esac
 		[ "$PWD" = "$sfold" ] || sfold=$sfold$'\n'$PWD
 		content_recheck "$M_content" "$pair" "$sfold"$'\n'"$M_add_dir" "refused at launch"
+	else
+		# legacy --group on a personal2 pair: the folders must still read confirmed personal (the --content question walks nested repositories)
+		case $pair:$M_group in
+		*/personal2:personal)
+			local sfold
+			sfold=$(meta_get "$sdir" start)
+			case $sfold$PWD in *[[:cntrl:]]*) die "refused at launch: a folder name with a control character" 2 ;; esac
+			[ "$PWD" = "$sfold" ] || sfold=$sfold$'\n'$PWD
+			content_recheck personal "$pair" "$sfold"$'\n'"$M_add_dir" "refused at launch" ;;
+		esac
 	fi
 	# resume left the session id of the conversation to continue; the harness gets it and no first message
 	local resume=''
