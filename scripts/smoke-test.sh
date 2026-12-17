@@ -630,7 +630,7 @@ _drive_label=com.laptop-setup.drive-sync-push
 # -1 -1", which every caller treats as a failure (never as "nothing there").
 _drive_section() {
   local out
-  [[ -e "$_drive_conf" ]] || { echo "0 0 0 0 0 0 0"; return 0; }
+  [[ -e "$_drive_conf" || -L "$_drive_conf" ]] || { echo "0 0 0 0 0 0 0"; return 0; }
   out=$(DRIVE_SECTION=$1 awk '
     BEGIN { s = ENVIRON["DRIVE_SECTION"] }
     { l = $0; sub(/^[[:space:]]+/, "", l); sub(/[[:space:]]+$/, "", l) }
@@ -651,7 +651,8 @@ _drive_has_token() { local n _sc _bad tk; read -r n _sc _bad tk _ <<<"$(_drive_s
 # The hash of the refresh token of one section (the value goes into sha256 and is never printed; a token with no refresh_token
 # field is hashed whole): what the marker holds. Not the whole line: rclone rewrites the access token there on every refresh.
 _drive_token_hash() {
-  DRIVE_SECTION=$1 awk '
+  local v
+  v=$(DRIVE_SECTION=$1 awk '
     BEGIN { s = ENVIRON["DRIVE_SECTION"] }
     { l = $0; sub(/^[[:space:]]+/, "", l); sub(/[[:space:]]+$/, "", l) }
     l ~ /^\[.*\]$/ { h = l; sub(/^\[[[:space:]]*/, "", h); sub(/[[:space:]]*\]$/, "", h); f = (h == s); next }
@@ -659,28 +660,32 @@ _drive_token_hash() {
     { p = match(l, /[=:]/); if (!p) next
       k = tolower(substr(l, 1, p - 1)); v = substr(l, p + 1)
       sub(/[[:space:]]+$/, "", k); sub(/^[[:space:]]+/, "", v)
-      if (k == "token") { if (match(v, /"refresh_token"[[:space:]]*:[[:space:]]*"[^"]*"/)) { v = substr(v, RSTART, RLENGTH); gsub(/[[:space:]]+/, "", v) }; print v } }' "$_drive_conf" 2>/dev/null | { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; } | cut -d ' ' -f 1
+      if (k == "token") { if (match(v, /"refresh_token"[[:space:]]*:[[:space:]]*"[^"]*"/)) { v = substr(v, RSTART, RLENGTH); gsub(/[[:space:]]+/, "", v) }; print v } }' "$_drive_conf" 2>/dev/null) || return 1  # a failed read is no hash, never the hash of nothing
+  printf '%s\n' "$v" | { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; } | cut -d ' ' -f 1
 }
 # A read-only remote is usable when it holds exactly one token and drive-pull auth enrolled that very token on this machine (its
 # marker names the hash of the token it got from a consent that ran here): a token that was already there, or pasted or swapped
 # after the consent, has an unknown origin and scope, and drive-pull refuses it.
 _drive_ro_enrolled() {
-  local tag hash _
+  local tag hash cur _
   _drive_has_token "drive-$1-ro" || return 1
   [[ -f "$HOME/.local/state/drive-pull/$1.enrolled" ]] || return 1
   read -r tag hash _ <"$HOME/.local/state/drive-pull/$1.enrolled" || true
-  [[ $tag == token-sha256 && -n ${hash:-} && $hash == "$(_drive_token_hash "drive-$1-ro")" ]]
+  cur=$(_drive_token_hash "drive-$1-ro") || return 1
+  [[ $tag == token-sha256 && -n ${hash:-} && $hash == "$cur" ]]
 }
 # Every drive-* section of the config that is not one of the configured read-only remotes (the names are in $1, one per line):
 # a write remote or an unconfigured -ro one, with or without a token, is a write credential or a stale one on a work machine.
 # Prints -1 when a config that exists cannot be read (a failure for the caller), 0 when there is none.
 _drive_foreign_sections() {
-  [[ -e "$_drive_conf" ]] || { echo 0; return 0; }
-  DRIVE_KEEP=$(while read -r _k; do [[ -z "$_k" ]] || echo "drive-$_k-ro"; done <<<"$1") awk '
+  local out
+  [[ -e "$_drive_conf" || -L "$_drive_conf" ]] || { echo 0; return 0; }
+  out=$(DRIVE_KEEP=$(while read -r _k; do [[ -z "$_k" ]] || echo "drive-$_k-ro"; done <<<"$1") awk '
     BEGIN { n = split(ENVIRON["DRIVE_KEEP"], k, "\n"); for (i = 1; i <= n; i++) ok[k[i]] = 1 }
     { l = $0; sub(/^[[:space:]]+/, "", l); sub(/[[:space:]]+$/, "", l) }
     l ~ /^\[[[:space:]]*drive-/ { h = l; sub(/^\[[[:space:]]*/, "", h); sub(/[[:space:]]*\].*$/, "", h); if (!(h in ok)) c++ }
-    END { print c + 0 }' "$_drive_conf" 2>/dev/null || echo -1
+    END { print c + 0 }' "$_drive_conf" 2>/dev/null) || out=""
+  echo "${out:--1}"
 }
 # Is a push job loaded or running right now (not just enabled or present as a file)? The units, and the LaunchAgent in either
 # launchd domain. Only an explicit "not there" answer counts as no: systemctl is-active must say inactive or failed (a unit that
