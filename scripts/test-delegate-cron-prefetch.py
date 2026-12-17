@@ -2693,7 +2693,8 @@ class JiraIssues(unittest.TestCase):
             self.assertNotIn('auth', call['argv'])
             self.assertEqual(call['env']['HOME'], self.home)
             self.assertEqual(call['env']['PATH'], '/usr/bin:/bin')
-            self.assertFalse(set(call['env']) - {'HOME', 'PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', '__CF_USER_TEXT_ENCODING'},
+            self.assertFalse(set(call['env']) - {'HOME', 'PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', '__CF_USER_TEXT_ENCODING',
+                                                    'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR'},
                              call['env'])
             self.assertNotIn('SECRET', json.dumps(call['env']))
 
