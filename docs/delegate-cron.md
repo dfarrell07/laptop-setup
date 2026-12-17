@@ -80,10 +80,10 @@ outside the checkout. The role installs `settings.json` and an allowed-signers f
 `make schedule-review` builds and opens `~/.local/state/schedule-review/index.html` from this machine's staged and installed
 files: every catalog task and filler prompt with its text and account rule (tasks also with schedule and next fire), and the
 swarm spec's agents as written there. Automatic checks: what `delegate-cron` would refuse in the catalog, a prompt naming a
-home path that a confined run cannot read, a changed prompt, a missing `VERDICT:` request.
+home path (unreadable once runs are confined), a changed prompt, a missing `VERDICT:` request.
 The page is rebuilt from those files on every run and holds private prompt text, so it stays local. Reviewers add findings to
-`findings.yml` beside it: `{job: ID, sha256: HEX, severity: blocking|minor|note, text: ...}`; a finding whose prompt has
-since changed is marked out of date. `--source LABEL=DIR` reads another folder instead, such as a copy of another machine's.
+`findings.yml` beside it: `{job: ID, sha256: HEX, severity: blocking|minor|note, text: ...}` (a filler prompt's ID is
+`elastic/NAME.txt`); a finding whose prompt has since changed is marked out of date. `OPEN=0` builds without opening it. `--source LABEL=DIR` reads another folder instead, such as a copy of another machine's.
 
 ## Setting it up
 

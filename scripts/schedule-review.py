@@ -26,8 +26,8 @@ except ImportError:
     sys.exit('schedule-review: needs PyYAML: run `make bootstrap` in this checkout first')
 
 ROOT = Path(__file__).resolve().parent.parent
-MAX_BYTES = 1 << 20
-HOME_RE = re.compile(r'(?:/Users/|/home/|\$HOME\b|(?<![\w.])~/)[^\s,)`\'"]*')
+MAX_BYTES = 100000  # delegate-cron's MAX_FILE: it refuses anything larger
+HOME_RE = re.compile(r'(?:(?<![\w./-])(?:/Users/|/home/)|\$HOME\b|\$\{HOME\}|(?<![\w./])~/)[^\s,)`\'"]*')
 GH_RE = re.compile(r'`gh |\bgh (?:pr|api|issue|repo|run)\b')
 PLACEHOLDER = '@LIVE_PROOF@'  # the only one fleet-sign fills
 ACCOUNT_RULE = 'no account is named: delegate picks one at run time from those with room that may see this content'
@@ -88,7 +88,8 @@ def prompt_issues(text, expect):
     issues = []
     paths = sorted(set(HOME_RE.findall(text)))
     if paths:
-        issues.append(('blocking', 'names a path under the home, which a confined run cannot read: ' + ', '.join(paths)))
+        issues.append(('blocking', 'names a path under the home, which a confined run (PR 647) cannot read; '
+                       'an unconfined one still can: ' + ', '.join(paths)))
     if GH_RE.search(text):
         issues.append(('note', 'mentions gh: a confined run has no gh and no network in its shell; check the wording only forbids it'))
     if expect == 'verdict' and 'VERDICT:' not in text:
@@ -96,7 +97,7 @@ def prompt_issues(text, expect):
     return issues
 
 
-def job(sched, folder, name, meta, rel, pinned, now):
+def job(sched, folder, name, meta, rel, pinned, now, runs=True):
     """One row: a catalog task or an elastic prompt."""
     text, why = read_text(folder, rel)
     issues, actual = [], None
@@ -105,7 +106,8 @@ def job(sched, folder, name, meta, rel, pinned, now):
     else:
         actual = digest(text)
         if actual != pinned:
-            issues.append(('blocking', f'prompt {rel} does not match its sha256 in the catalog: the run is refused'))
+            issues.append(('blocking' if runs else 'minor',
+                           f'prompt {rel} does not match its sha256 in the catalog: the run is refused'))
         issues += prompt_issues(text, meta.get('expect', 'verdict'))
     return {'id': name, 'prompt': str(rel), 'text': text, 'sha256': actual, 'meta': meta, 'issues': issues}
 
@@ -135,7 +137,8 @@ def catalog_jobs(sched, folder, now):
         jobs.append(row)
     elastic = settings.get('elastic') or {}
     sub = str(elastic.get('prompts', 'elastic')) if isinstance(elastic, dict) else 'elastic'
-    extra = [job(sched, folder, f'elastic/{name}', {'expect': 'any'}, Path('prompts') / sub / str(name), pinned, now)
+    runs = isinstance(elastic, dict) and elastic.get('enabled') is True
+    extra = [job(sched, folder, f'elastic/{name}', {'expect': 'any'}, Path('prompts') / sub / str(name), pinned, now, runs)
              for name, pinned in sorted(pins.items(), key=lambda item: str(item[0]))]
     return jobs, extra, settings, problems, digest(raw)
 
@@ -254,7 +257,8 @@ def render_source(sched, label, base, findings, now):
     for machine, agent in agents:
         out.append(f'<section><h4>{esc(machine)}</h4><pre>{esc(yaml.safe_dump(agent, sort_keys=False))}</pre></section>')
     if not agents:
-        out.append('<p>The swarm spec lists no agent.</p>')
+        read = read_text(swarm_dir, 'swarm.yml')[0] is not None
+        out.append('<p>The swarm spec lists no agent.</p>' if read else '<p>No swarm spec read here.</p>')
     rows = jobs + elastic
     automatic = len(problems) + sum(level == 'blocking' for row in rows for level, _ in row['issues'])
     reviewed = sum(level == 'blocking' for row in rows for level, _ in row['reviewed'])
