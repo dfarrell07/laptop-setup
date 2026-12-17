@@ -14,12 +14,13 @@ Agents stage the unsigned delegate-cron catalog and the agent-swarm spec in ~/.l
      chunks agents, agents_swarm and delegate_cron with NOKEY=1 NOSUDO=1;
   3. installs the bytes it printed into ~/.config/laptop-setup/{delegate-cron,swarm}/ (0700 folders, 0600 files) and removes any
      other file under prompts/ there, so each tree equals staging;
-  4. `delegate-cron check` (a FAIL line, such as a delegate that ignores DELEGATE_SCHEDULED, stops it before any touch),
-     `delegate-cron validate`, `sign --expect-sha256 SHA256` (the catalog's sha256 as printed above), `verify`, then the
-     delegate_cron apply again (it removes the lapse burner once it sees a verified catalog), `check`, then `agent-swarm validate`,
-     `sign --expect-sha256 DIGEST`, `verify`, `apply`: two touches, back to
-     back. DIGEST is what agent-swarm's own digest function gives for the staged bytes (the repository's copy, computed in this
-     process), shown with the spec before the `yes`; the signer refuses, before the touch, a spec with another digest;
+  4. before any touch, `delegate-cron check` (a FAIL line, such as a delegate that ignores DELEGATE_SCHEDULED, stops it with nothing
+     signed), `delegate-cron validate`, `agent-swarm validate` and `agent-swarm plan --require-apply` (the serial floor: a spec
+     that apply here would refuse costs no signature); then `delegate-cron sign --expect-sha256 SHA256` (the catalog's sha256 as
+     printed above), `verify`, the delegate_cron apply again (it removes the lapse burner once it sees a verified catalog),
+     `check`, and `agent-swarm sign --expect-sha256 DIGEST`, `verify`, `apply`: two touches, back to back. DIGEST is what
+     agent-swarm's own digest function gives for the staged bytes (the repository's copy, computed in this process), shown with
+     the spec before the `yes`; the signer refuses, before the touch, a spec with another digest;
   5. prints one result line.
 `make fleet-sign-preview` (`--preview`, no key or touch) runs the same preparation read-only and prints the catalog sha256 and swarm digest
 the screen will show (the generation bump included; the staged file's own hash is not that value) and the fleet-post-sign line. With an

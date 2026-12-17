@@ -1785,6 +1785,14 @@ class Snapshot(Signatures):
             self.assertEqual(self.cli('plan', '--require-apply')[0], 0, text)
             self.assertEqual(self.cli('plan')[0], 1, text)  # the plan itself still says the pointer is damaged or missing
 
+    def test_require_apply_does_not_refuse_a_damaged_current_snapshot_either(self):
+        self.sign()
+        self.apply()
+        (self.current() / 'swarm.sig').unlink()  # the snapshot apply would replace: no signature
+        code, _, err = self.cli('plan', '--require-apply')
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.cli('plan')[0], 1)  # the plan itself still reports the snapshot unusable
+
     def test_a_snapshot_without_a_good_signature_fails_status_plan_and_results(self):
         self.sign()
         self.apply()
