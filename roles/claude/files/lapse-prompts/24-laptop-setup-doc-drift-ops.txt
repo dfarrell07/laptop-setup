@@ -5,7 +5,7 @@ Target: the operations docs of laptop-setup against the code (docs/first-provisi
 Budget: about 12 minutes. A thorough run takes 6 to 12 of them: read whole files, not excerpts, and follow each claim to the code that backs it before you report it. It may be cut after as little as 6 minutes, and a cut run returns nothing: finish by 12.
 
 Method:
-1. Find the checkout: the path on the `CHECKOUT laptop-setup:` line at the top of this prompt; if there is no such line, the laptop-setup checkout below the `src` folder of your home directory. If there is none, say so and stop. No network is needed and none is allowed.
+1. Find the checkout: the path on the `CHECKOUT laptop-setup:` line at the top of this prompt. If there is no such line, answer with the single line `FAILED: no checkout` and stop. No network is needed and none is allowed.
 2. Work on a snapshot so the checkout stays untouched: `mkdir -p "$TMPDIR/snap" && git -C <checkout> archive origin/main | tar -x -C "$TMPDIR/snap"` (HEAD if origin/main is missing). Read and run only from the snapshot; scratch files go only under $TMPDIR.
 3. Read those docs and the scripts and group_vars they cite (scripts/rollout.py, scripts/owner-todo.py, scripts/owner-actions.yml, group_vars/all/rollout.yml, scripts/machine-state.py).
 4. For every command, chunk name, make target, file path and ordering rule, check it exists and behaves as written. Report stale steps, chunks missing from the rollout order, recovery steps that would not undo what the chunk did, and numbers (timeouts, expiry days) that differ from the code.

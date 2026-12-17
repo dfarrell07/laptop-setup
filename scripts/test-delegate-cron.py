@@ -1736,6 +1736,11 @@ class CheckoutTests(Base):
         return subprocess.run(['git', '-C', str(self.src)] + list(args), env=env, check=True, capture_output=True,
                               text=True).stdout.strip()
 
+    def git_in(self, folder, *args):
+        env = dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1')
+        return subprocess.run(['git', '-C', str(folder)] + list(args), env=env, check=True, capture_output=True,
+                              text=True).stdout.strip()
+
     def commit(self, name):
         (self.src / name).write_text(name)
         self.git('add', name)
@@ -1772,6 +1777,25 @@ class CheckoutTests(Base):
         self.assertEqual(self.git('log', 'origin/main', '--format=%s'), 'pushed')
         self.assertNotIn('unpushed', self.git('log', '--all', '--format=%s'))
         self.src = src
+
+    def test_a_copy_has_no_trace_of_the_source_path_or_the_host_identity(self):
+        self.start()
+        copy = self.copy_of(self.env.runs()[0]['argv'])
+        self.assertFalse((copy / '.git' / 'FETCH_HEAD').exists())
+        self.assertFalse((copy / '.git' / 'logs').exists())
+        self.assertEqual(self.git_in(copy, 'log', 'origin/main', '--format=%s'), 'pushed')
+
+    def test_a_run_gets_only_the_checkouts_its_prompt_names(self):
+        other = self.env.home / 'other'
+        other.mkdir()
+        subprocess.run(['git', '-C', str(other), 'init', '-q', '-b', 'main'], check=True)  # no origin/main: unusable
+        settings = {'max_runs': 2, 'checkouts': {'repo': '~/repo', 'other': '~/other'}}
+        self.start(settings=settings)
+        argv = self.env.runs()[0]['argv']
+        reads = [argv[i + 1] for i, a in enumerate(argv) if a == '--allow-read']
+        self.assertEqual(len([r for r in reads if '/checkouts/' in r]), 1, reads)
+        self.assertEqual(self.env.state()['tasks']['t1'].get('fails', 0), 0)
+        self.assertFalse((self.env.root / 'state' / 'checkouts' / 'other').exists())
 
     def test_a_missing_checkout_fails_the_start_and_is_tried_again(self):
         self.start(settings={'max_runs': 2, 'checkouts': {'repo': '~/absent'}})
