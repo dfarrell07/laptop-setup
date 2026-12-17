@@ -593,7 +593,8 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
 
     def test_request_is_taken_only_from_the_monitors_home_and_folder(self):
         _, ident = self.issue_setup()
-        for kw in ({'cwd': self.work}, {'CLAUDE_CONFIG_DIR': str(self.mgr_home)}, {'DELEGATE_DEPTH': '1'}):
+        for kw in ({'cwd': self.work}, {'CLAUDE_CONFIG_DIR': str(self.mgr_home)}, {'DELEGATE_DEPTH': '1'},
+                   {'AGENT_START_SESSION': 'claude-personal-proj-fix-0123456789'}):
             refused = self.request('--repo', 'proj', ident, **kw)
             self.assertNotEqual(refused.returncode, 0, kw)
             self.assertIn('refused', refused.stderr)

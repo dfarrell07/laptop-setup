@@ -39,7 +39,16 @@
       "Bash(*core.hooksPath*)",
       "Bash(*AGENT_ISSUE*)",
       "Bash(*AGENT_START_SESSION*)",
-      "Bash(agentd:*)"
+      "Bash(*agentd*)",
+      "Bash(*agent-issue add*)",
+      "Bash(gh release create*)",
+      "Bash(gh * release create*)",
+      "Bash(gh workflow run*)",
+      "Bash(gh * workflow run*)",
+      "Bash(gh repo edit*)",
+      "Bash(gh * repo edit*)",
+      "Bash(gh pr edit*--base*)",
+      "Bash(gh * pr edit*--base*)"
     ]
   }
 }
