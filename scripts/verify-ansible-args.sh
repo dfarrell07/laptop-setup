@@ -164,7 +164,7 @@ done
 # pre-defining one would let an assertion pass. Matched at a name boundary, so foo_bar stays allowed.
 # ansible_* and the magic variables are refused too: -e overrides inventory_hostname, group_names and the
 # connection and become variables (ansible_python_interpreter, ansible_become_exe, ...).
-_protected_keys='csb_rhel|(^|[^A-Za-z0-9_])_[A-Za-z0-9_]+|(^|[^A-Za-z0-9_])ansible_[A-Za-z0-9_]+|(^|[^A-Za-z0-9_])(inventory_hostname|inventory_hostname_short|inventory_dir|inventory_file|group_names|groups|hostvars|play_hosts|role_name|role_names|role_path|playbook_dir|omit|environment)([^A-Za-z0-9_]|$)|system_sysctl_hardening|common_project_root|rollout_enable|rollout_catalog|real_user_home|is_linux|(^|[^A-Za-z0-9_])vault_[A-Za-z0-9_]+'
+_protected_keys='csb_rhel|git_repos_filtered|(^|[^A-Za-z0-9_])_[A-Za-z0-9_]+|(^|[^A-Za-z0-9_])ansible_[A-Za-z0-9_]+|(^|[^A-Za-z0-9_])(inventory_hostname|inventory_hostname_short|inventory_dir|inventory_file|group_names|groups|hostvars|play_hosts|role_name|role_names|role_path|playbook_dir|omit|environment)([^A-Za-z0-9_]|$)|system_sysctl_hardening|common_project_root|rollout_enable|rollout_catalog|real_user_home|is_linux|(^|[^A-Za-z0-9_])vault_[A-Za-z0-9_]+'
 _check_extra_value() {
     local v="$1"
     if [[ "$v" == @* ]]; then
