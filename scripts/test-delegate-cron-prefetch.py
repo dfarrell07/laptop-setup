@@ -1084,7 +1084,7 @@ class CheckoutRefresh(CheckoutBase):
         dead = subprocess.run(['sh', '-c', 'echo $$'], capture_output=True, text=True).stdout.strip()
         partial = [pack / ('.tmp-%s-pack%s' % (dead, ext)) for ext in ('', '-abc', '.pack', '.idx', '.rev')]
         live = pack / ('.tmp-%d-pack.idx' % os.getpid())
-        other = pack / '.tmp-backup-not-a-pack.txt'
+        other = pack / ('.tmp-%s-pack.txt' % dead)
         for path in partial + [live, other]:
             path.write_text('x')
         with mock.patch.object(pf, 'REPACK_PACKS', -1), mock.patch.object(pf, 'git', side_effect=pf.FetchError('killed')):

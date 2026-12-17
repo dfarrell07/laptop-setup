@@ -316,7 +316,7 @@ def remove_old_leftovers(root):
 
 
 # git's own temporary names: .tmp-<pid>-pack[-<hash>] with an extension once a repack has begun writing it
-TMP_PACK_RE = re.compile(r'[.]tmp-([0-9]{1,9})-pack(?:-[0-9A-Za-z_-]{1,64})?(?:[.][a-z]{1,10})?')
+TMP_PACK_RE = re.compile(r'[.]tmp-([0-9]{1,9})-pack(?:-[0-9A-Za-z_-]{1,64})?(?:[.](?:pack|idx|rev|bitmap))?')
 
 
 def process_alive(pid):
