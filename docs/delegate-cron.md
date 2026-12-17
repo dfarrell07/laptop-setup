@@ -139,7 +139,7 @@ generation past the one already accepted. It refuses when `config.yml` sets `del
 `agent_fleet_dir`. A step that fails leaves `config.yml` updated; run it again after the fix.
 Afterwards `python3 scripts/accept-post-sign.py --expect-catalog SHA --expect-swarm SHA` checks, without sudo, that the signature took
 and the machine runs what was shown. Both values are required: the catalog sha256, and the swarm's signing digest (the `digest` line
-shown before the `yes`; the swarm.yml file sha is accepted too). It checks the installed catalog against the shown sha and the staged
+shown before the `yes`; the swarm.yml file sha is refused, since it leaves out the prompts). It checks the installed catalog against the shown sha and the staged
 prompts, no placeholder left, `verify`, `status` (two ticks after the signature: a tick that began before it records its time
 even for a catalog it rejected, so allow up to 4 minutes), `check` and `plan`, both timers, no open delegate-cron to-do (the
 fleet-sign one is listed, to close once this passes), the swarm (`verify`, applied digest, staged files, `ensure --plan`) and, on

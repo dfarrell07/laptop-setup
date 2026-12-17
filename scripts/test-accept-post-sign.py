@@ -128,9 +128,19 @@ class Linux(Case):
             self.assertNotIn(word, calls)
         self.assertIn('ensure --plan --expect-applied %s' % DIGEST, calls)
 
-    def test_the_swarm_file_sha_is_accepted_as_the_shown_value(self):
+    def test_the_swarm_file_sha_is_not_the_shown_value(self):
         code, text = self.run_check(swarm=sha(SWARM))
-        self.assertEqual((code, self.failed(text)), (0, ''), text)
+        self.assertEqual(code, 1, text)
+        self.assertIn('FAIL  swarm verify', text)
+        self.assertIn('the signing digest, not the swarm.yml file hash', text)
+
+    def test_the_same_yaml_with_changed_prompt_bytes_is_not_what_the_owner_approved(self):
+        # the spec file is the one staged and shown, but the signed set (prompts included) has another digest
+        self.put('agent-swarm.verify', 'ok signature digest=%s\n' % hashlib.sha256(b'the swarm with another prompt').hexdigest())
+        for shown in (DIGEST, sha(SWARM)):
+            code, text = self.run_check(swarm=shown)
+            self.assertEqual(code, 1, text)
+            self.assertIn('FAIL  swarm verify', text)
 
     def test_both_shown_values_are_required(self):
         for argv in ([], ['--expect-catalog', sha(CATALOG)], ['--expect-catalog', 'abc', '--expect-swarm', DIGEST]):
