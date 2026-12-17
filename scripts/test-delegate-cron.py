@@ -70,6 +70,9 @@ SCHED = (chr(10) + cfg['sched_line'] if 'sched_line' in cfg else
          if cfg.get('has_scheduled', True) else '')  # an older delegate prints no such line and ignores the variable
 cmd = argv[0] if argv else ''
 if cmd == 'run':
+    if '--help' in argv and cfg.get('alt_usage'):  # a usage of another shape, without the scheduled line
+        print('usage: delegate [-h] {run,pick}', file=sys.stderr)
+        sys.exit(2)
     if '--help' in argv and cfg.get('no_usage'):  # the wrapper's plugin is not installed: no usage text, exit 127
         print('delegate: plugin not found', file=sys.stderr)
         sys.exit(127)
@@ -3210,6 +3213,10 @@ class CommandTests(Base):
         self.assertEqual(code, 0)
         self.assertIn('WARN  delegate gives no usage text (exit 127)', out)
         self.assertNotIn('FAIL', out)
+        self.env.cfg({'pick': GO, 'alt_usage': True})  # a usage that cannot be read is not the same as none: it stops fleet-sign
+        code, out, err = self.env.cli('check')
+        self.assertEqual(code, 1)
+        self.assertIn('FAIL  delegate run prints a usage this cannot read', out)
 
     def test_check_warns_when_pick_lacks_confine(self):
         self.env.write_catalog()

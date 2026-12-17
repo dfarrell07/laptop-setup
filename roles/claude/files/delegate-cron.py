@@ -3124,10 +3124,13 @@ def cmd_check(args, settings):
     else:
         line('PASS', 'delegate at %s' % exe)
         code, usage, _why = delegate_call(settings, ['run', '--help'], CALL_TIMEOUT, usage=True)
-        if 'usage: delegate run' not in usage:
+        if code == 127 or not usage.strip():
             # the wrapper is there but prints no usage at all (the Claude plugin it opens is not installed yet: first provision):
             # nothing can start, which is not the same as a delegate that ignores the mark, so it does not stop fleet-sign
             line('WARN', 'delegate gives no usage text (exit %s): its plugin is not installed yet? nothing can start' % code)
+            usage = ''
+        elif 'usage: delegate run' not in usage:
+            line('FAIL', 'delegate run prints a usage this cannot read (update delegate: nothing is started)')
             usage = ''
         for flag in ('--content', '--web', '--guard', '--confine') if usage else ():
             has = lists_flag(usage, flag)  # every run is started with --confine: a delegate without it refuses them all
