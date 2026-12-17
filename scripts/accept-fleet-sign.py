@@ -8,7 +8,8 @@ real `delegate`, and `web` and `reads` spend quota on real runs.
     burner   the macOS lapse burner is off and stays off: role default, and on macOS what `make apply` left behind
 
 Run it with the checkout's venv, from the checkout: `.venv/bin/python3 -I scripts/accept-fleet-sign.py`. The system python3
-has no PyYAML and stops at the import of delegate-cron.py.
+has no PyYAML (a Mac): the script then runs itself again once under the checkout's venv python; with no venv it stops at the import of
+delegate-cron.py.
 
 The runs start through delegate-cron's own `run ID` and filler code with a throwaway catalog, validated as usual; only the
 ssh signature check and the home-path rule for prompts (the `reads` probe names home files on purpose) are skipped.
@@ -70,6 +71,24 @@ RESULTS = []
 def report(status, check, detail):
     RESULTS.append(status)
     print('%-12s %-28s %s' % (status, check, detail), flush=True)
+
+
+def reexec_for_yaml(argv):
+    """delegate-cron.py imports PyYAML; the system python3 may have none (a Mac), the checkout's venv does: run again under it, once.
+    Without a venv the import error names the missing module."""
+    try:
+        import yaml  # noqa: F401
+        return
+    except ImportError:
+        pass
+    venv = REPO / '.venv/bin/python3'
+    if os.environ.get('ACCEPT_FLEET_SIGN_REEXEC') or not venv.is_file():
+        return
+    os.environ['ACCEPT_FLEET_SIGN_REEXEC'] = '1'
+    try:
+        os.execv(str(venv), [str(venv), '-I', str(Path(__file__).resolve())] + list(argv[1:]))
+    except OSError:  # not executable: carry on
+        pass
 
 
 def load_cron(path):
@@ -547,6 +566,7 @@ def check_burner(repo, apply_checkout):
 
 
 def main():
+    reexec_for_yaml(sys.argv)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('checks', nargs='*', metavar='CHECK', help='web, reads, filler, burner (default: all)')
     parser.add_argument('--delegate', type=Path, default=HOME / '.local/bin/delegate', help='delegate to test (or a branch delegate-cli)')
