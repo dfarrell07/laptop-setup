@@ -2847,6 +2847,24 @@ class AgentStartSwarm(AgentStartBase):
             newest = max((c for c in (self.home / 'calls').glob('claude-*') if (c / 'argv').exists()), key=lambda c: c.stat().st_mtime_ns)
             self.assertEqual((newest / 'argv').read_text().split('\0')[:2], ['--permission-mode', 'bypassPermissions'], args[0])
 
+    def test_resume_of_a_swarm_session_needs_its_start_folder_inside_its_real_worktree(self):
+        name = 'claude-personal-src-rw'
+        result = self.as_swarm(*self.run_args(dir=self.repo(), extra=self.bypass_extra(), name='rw'))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        sdir = self.state() / name
+        meta = (sdir / 'meta').read_text()
+        worktree = Path(re.search(r'(?m)^worktree=(.*)$', meta).group(1))
+        aside = self.work / 'elsewhere'
+        shutil.move(str(worktree), str(aside))  # the worktree is gone from its place and a link stands there
+        worktree.symlink_to(aside)
+        self.assertTrue((aside / 'sub').is_dir())
+        (sdir / 'meta').write_text(re.sub(r'(?m)^start=.*$', f'start={worktree}/sub', meta))
+        (sdir / 'meta.sum').write_text(self.digest(sdir))
+        uuid = '0b7c1f52-93aa-4c1e-8d5e-2f4a6b7c8d9e'
+        refused = self.as_swarm('resume', name, '--session-id', uuid)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn('is not inside the worktree run made for it', refused.stderr)
+
     def test_launch_checks_the_swarm_bypass_switch_again_from_the_state(self):
         result = self.as_swarm(*self.run_args(dir=self.repo(), extra=self.bypass_extra(), name='b2'))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

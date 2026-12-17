@@ -1737,6 +1737,14 @@ resume_session() {
 	[ "$kind" = resume ] || [ "$M_via" = swarm ] || [ -n "$M_keep" ] || [ ! -e "$RESULTS/$s.md" ] || die "refused: $s wrote its result, so it is done"
 	start=$(meta_get "$sdir" start)
 	[ -d "$start" ] && [ ! -L "$start" ] || die "refused: its folder $start is gone, so the conversation has nowhere to continue"
+	# a swarm or manager session works in the worktree run made: a real folder (no link in the way) under $STATE/worktrees, and
+	# its start folder inside it, so a link put there cannot take the resumed session to another place
+	if [ "$M_via" = swarm ] || [ "$M_via" = manager ]; then
+		local wtroot wtreal startreal
+		wtroot=$(abspath "$STATE/worktrees") && wtreal=$(abspath "$M_worktree") && startreal=$(abspath "$start") &&
+			[ -n "$M_worktree" ] && [ ! -L "$M_worktree" ] && under "$wtreal" "$wtroot" && under "$startreal" "$wtreal" ||
+			die "refused: the start folder of $s is not inside the worktree run made for it ($M_worktree)"
+	fi
 	title=$M_title
 	[ -z "$title" ] || valid_title "$title" || die "refused: title in $sdir/meta"
 	SESSION=$s
