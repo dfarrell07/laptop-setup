@@ -85,14 +85,14 @@ def config_values(repo, pattern, *source, opts=()):
     return [entry.split("\n", 1)[1] for entry in out.split("\0") if "\n" in entry]
 
 
-def ssh_host(alias, user=None):
+def ssh_host(alias, user=None, port=None):
     """The real host behind an SSH alias (~/.ssh/config Host entries such as github-personal), asked as git asks ssh:
     with the URL's user, since a Match rule may route by it."""
     if alias.startswith("-") or (user or "").startswith("-"):  # a remote URL is untrusted: never an ssh option
         return alias
     try:
-        out = subprocess.run(["ssh", "-G", "--", f"{user}@{alias}" if user else alias], capture_output=True, text=True,
-                             timeout=5).stdout
+        cmd = ["ssh", "-G"] + (["-p", port] if port and port.isdigit() else []) + ["--", f"{user}@{alias}" if user else alias]
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.TimeoutExpired):
         return alias
     m = re.search(r"^hostname (\S+)$", out, re.M)
@@ -101,13 +101,13 @@ def ssh_host(alias, user=None):
 
 def parse_remote(url):
     """-> (host, path segments) for a network remote; None for a local path or anything not understood."""
-    m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://(?:([^/@]*)@)?(\[[^\]]+\]|[^/:]+)(?::\d*)?(/.*)?$", url)
+    m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://(?:([^/@]*)@)?(\[[^\]]+\]|[^/:]+)(?::(\d*))?(/.*)?$", url)
     if m:
-        scheme, user, host, path = m.group(1).lower(), m.group(2), m.group(3), m.group(4) or ""
+        scheme, user, host, port, path = m.group(1).lower(), m.group(2), m.group(3), m.group(4), m.group(5) or ""
         if scheme == "file":
             return None
         if "ssh" in scheme:
-            host = ssh_host(host, user)  # Host aliases (github.com-personal, WorkGit) name another host
+            host = ssh_host(host, user, port)  # Host aliases (github.com-personal, WorkGit) name another host
     else:
         m = re.match(r"^(?:([^/@:]+)@)?(\[[^\]]+\]|[^/:]+):(.*)$", url)  # scp-like host:path, relative or absolute
         if not m:
@@ -395,11 +395,17 @@ def nested_remotes(cwd, written, limit=20000):
     if not top:
         return [], False
     root = top
-    while os.path.dirname(root) != root and git_marker_above(os.path.dirname(root)):
-        outer = chomp(git_out(os.path.dirname(root), "rev-parse", "--show-toplevel") or "")
-        if not outer or outer == root:
-            return [], False
-        root = outer
+    while os.path.dirname(root) != root:
+        up = os.path.dirname(root)
+        if git_marker_above(up):
+            outer = chomp(git_out(up, "rev-parse", "--show-toplevel") or "")
+            if not outer or outer == root:
+                return [], False
+            root = outer
+        elif bare_root(up):  # a bare repository (a mirror) that holds this checkout
+            root = bare_root(up)
+        else:
+            break
     urls, seen, real, ok = [], 0, os.path.realpath(root), not transport_override(top)
 
     def fail(err):
@@ -435,13 +441,17 @@ def nested_remotes(cwd, written, limit=20000):
 
 def open_signal(top_dir, urls, written, entries, work):
     """-> (True | False, why, every remote seen around the folder, as configured and as git uses it)."""
-    if not entries:
-        return False, "no open_orgs entry", []
     if not urls or urls == UNREADABLE:
         return False, "no repository remote to judge", []
     written = list(written)
     nested, ok = nested_remotes(top_dir, written)
     seen = list(dict.fromkeys(written + list(urls) + nested))  # as written, and as git uses them after insteadOf
+    for url in seen:  # a work org behind any remote (a fork's parent, a transfer) beats everything
+        why = open_remote(url, entries, work)
+        if why and why.endswith("is a work_orgs one"):
+            return "work", why, seen
+    if not entries:
+        return False, "no open_orgs entry", seen
     if not ok:
         return (False, "a folder around this one cannot be read, a repository there has no remote or an odd transport, or "
                 "there are too many folders", seen)
@@ -503,6 +513,8 @@ def repo_signal(cwd, facts, content=False):
     if content and isinstance(urls, list) and urls and not any(
             p and is_work(p[0], p[1], work) for p in map(parse_remote, [*written, *urls])):
         is_open, why, seen = open_signal(cwd, urls, written, {o.lower() for o in strings("open_orgs")}, work)
+        if is_open == "work":
+            return "work", why
         if is_open:
             return "open", why
         for u in seen:  # a work remote found in a nested repository is work, whatever the profile would guess

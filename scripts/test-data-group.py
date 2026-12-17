@@ -27,8 +27,8 @@ esac
 cat "$f"
 '''
 SSH = (  # ssh -G -- TARGET: work-alias is github.com; a git@ user-rule alias reaches another host for that user only
-    '#!/bin/sh\nfor a; do :; done\ncase $a in work-alias) echo "hostname github.com" ;;'
-    ' git@user-rule) echo "hostname internal.invalid" ;; user-rule) echo "hostname github.com" ;; *) echo "hostname ${a#*@}" ;; esac\n')
+    '#!/bin/sh\nfor a; do :; done\ncase "$*" in *"-p 443 -- git@port-rule") echo "hostname internal.invalid"; exit 0 ;; esac\ncase $a in work-alias) echo "hostname github.com" ;;'
+    ' git@user-rule) echo "hostname internal.invalid" ;; user-rule | git@port-rule) echo "hostname github.com" ;; *) echo "hostname ${a#*@}" ;; esac\n')
 
 
 class DataGroupTests(unittest.TestCase):
@@ -588,6 +588,27 @@ class DataGroupTests(unittest.TestCase):
         inner = self.repo('job/cmd2/n', 'git@github.com:up/lib')
         self.git(inner, 'config', 'core.gitProxy', 'nc internal.invalid')
         self.assertEqual(self.answer_content(nested), (0, 'internal'))
+
+    def test_an_explicit_ssh_port_is_asked_of_ssh(self):
+        self.machine(open_orgs=['github.com/up'], work_dirs=['~/job'])
+        self.assertEqual(self.answer_content(self.repo('job/p443', 'ssh://git@port-rule:443/up/lib')), (0, 'internal'))
+        self.assertEqual(self.answer_content(self.repo('job/p22', 'ssh://git@port-rule/up/lib')), (0, 'open'))
+
+    def test_a_bare_repository_around_the_folder_and_work_known_only_to_gh_decide_internal(self):
+        self.machine('personal', open_orgs=['github.com/up'], work_orgs=['acme'])
+        bare = self.home / 'mirror.git'
+        self.git(self.home, 'init', '-q', '--bare', str(bare))
+        self.git(bare, 'remote', 'add', 'origin', 'https://github.com/acme/x')
+        inner = self.repo('mirror.git/up', 'https://github.com/up/lib')
+        self.assertEqual(self.answer_content(inner), (0, 'internal'))
+        top = self.repo('gh-work', 'https://github.com/up/lib')
+        self.repo('gh-work/fork', 'https://github.com/me/lib')
+        self.vis('me/lib', parent='acme/lib', source='acme/lib')
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
+        self.machine('personal', work_orgs=['acme'])  # no open_orgs at all
+        top2 = self.repo('named', 'https://github.com/me/tool')
+        self.repo('named/n', 'https://github.com/acme/x')
+        self.assertEqual(self.answer_content(top2), (0, 'internal'))
 
     def test_a_work_org_beats_an_open_one_and_a_plain_folder_is_never_open(self):
         self.machine(open_orgs=['github.com/up'], work_orgs=['up'], work_dirs=['~/job'])
