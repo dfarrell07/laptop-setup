@@ -519,6 +519,22 @@ def run(step, argv, log, env, cwd=None, interactive=False, out=print):
         raise StepFailed(f'{step} exited {code}')
 
 
+def swarm_floor_refusal(argv, env, cwd, log):
+    """Why `agent-swarm apply` would refuse the installed spec (its plan says so on stderr and exits 0), or None. Run before the first
+    touch, so a stale serial never costs a catalog signature that goes live without its swarm."""
+    log.write(f'\n== agent-swarm plan (serial floor): {" ".join(argv)}\n')
+    try:
+        result = subprocess.run(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=300)
+    except (OSError, subprocess.SubprocessError) as err:
+        return f'agent-swarm plan could not run: {safe(err)}'
+    log.write(result.stdout + result.stderr)
+    log.flush()
+    if result.returncode != 0:
+        return f'agent-swarm plan exited {result.returncode}: {safe((result.stderr.strip().splitlines() or ["no output"])[-1])[:200]}'
+    found = re.search(r'apply will refuse this spec: (.*)', result.stderr)
+    return safe(found.group(1))[:300] if found else None
+
+
 def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='make', now=None):
     parser = argparse.ArgumentParser(prog='fleet-sign', description=__doc__.splitlines()[0])
     parser.add_argument('--key', required=True, help='the touch key public file (id_..._sk.pub) next to its handle')
@@ -571,6 +587,7 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
     logdir.mkdir(parents=True, exist_ok=True)
     logpath = logdir / 'fleet-sign-latest.log'
     step = 'start'
+    cron_live = swarm_live = False
     try:
         with open(logpath, 'w') as log:
             for chunk in CHUNKS:
@@ -580,17 +597,28 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
             step = 'install'
             install(home, staged, stale)
             touches = 0
+            # a FAIL line (a delegate that ignores DELEGATE_SCHEDULED) stops here too, with nothing signed. Both trees are checked before either touch: a swarm that would be refused (validation, or a serial not above the
+            # one applied here) must not cost a catalog signature that then goes live without it
+            swarm_tool = str(home / '.local/bin/agent-swarm')
             for step, argv, interactive in (
-                    # before any touch: a FAIL line (a delegate that ignores DELEGATE_SCHEDULED) stops here, with nothing signed
                     ('delegate-cron check (first)', ['delegate-cron', 'check'], False),
                     ('delegate-cron validate', ['delegate-cron', 'validate'], False),
+                    ('agent-swarm validate', ['agent-swarm', 'validate'], False)):
+                argv = [str(home / '.local/bin' / argv[0]), *argv[1:]]
+                out(f'fleet-sign: {step} (before any touch) ...')
+                run(step, argv, log, env, cwd=root, out=out)
+            step = 'agent-swarm plan (serial floor)'
+            out(f'fleet-sign: {step} (before any touch) ...')
+            why = swarm_floor_refusal([swarm_tool, 'plan'], env, root, log)
+            if why:
+                raise StepFailed(f'{step}: apply would refuse the swarm spec: {why}')
+            for step, argv, interactive in (
                     ('delegate-cron sign (touch the key)',
                      ['delegate-cron', 'sign', '--key', str(private), '--expect-sha256', sha(staged['delegate-cron']['catalog.yml'])], True),
                     ('delegate-cron verify', ['delegate-cron', 'verify'], False),
                     # an apply that sees the verified catalog removes the lapse burner (only then does the scheduler own the runs)
                     ('apply delegate_cron again', [make, 'apply', 'CHUNK=delegate_cron', 'NOKEY=1', 'NOSUDO=1'], False),
                     ('delegate-cron check', ['delegate-cron', 'check'], False),
-                    ('agent-swarm validate', ['agent-swarm', 'validate'], False),
                     ('agent-swarm sign (touch the key)',
                      ['agent-swarm', 'sign', '--key', str(private), '--expect-sha256', digests['swarm']], True),
                     ('agent-swarm verify', ['agent-swarm', 'verify'], False),
@@ -607,6 +635,8 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
                 run(step, argv, log, env, cwd=root, interactive=interactive, out=out)
                 if 'sign' in step:
                     verify_installed(home, staged)  # nor while it was signed: a changed tree means do not trust the signature
+                cron_live = cron_live or step == 'delegate-cron verify'
+                swarm_live = swarm_live or step == 'agent-swarm apply'
             step = 'final check'
             verify_installed(home, staged)
     except StepFailed as err:
@@ -621,11 +651,15 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
             except OSError:
                 pass
         note = f'; removed {", ".join(removed)}' if removed else ''
+        if cron_live and not swarm_live:
+            note += ('; PARTIAL: the delegate-cron catalog is signed and verified (its scheduler can now run tasks) but the swarm is NOT '
+                     'applied, so no standing agents came from this run; fix the cause and run it again (the catalog stays as signed)')
         out(f'fleet-sign: FAILED at {step}: {safe(err)}{note}; output in {logpath}; config.yml is already updated, run again after fixing it')
         return 1
     catalog_sha, swarm_sha = sha(staged['delegate-cron']['catalog.yml']), digests['swarm']
-    digests = ', '.join(f'{name} {sha(files[main])[:12]}' for (name, files), main in zip(staged.items(), DIRS.values()))
-    out(f'fleet-sign: OK {socket_name()}: delegate-cron and swarm signed and verified ({digests}); delegate-cron status shows tasks')
+    swarm_file = sha(staged['swarm'][DIRS['swarm']])
+    out(f'fleet-sign: OK {socket_name()}: delegate-cron and swarm signed and verified (catalog sha256 {catalog_sha[:12]}, swarm signing digest '
+        f'{swarm_sha[:12]}; the swarm.yml file alone is {swarm_file[:12]} and is not what was signed); delegate-cron status shows tasks')
     out(f'fleet-sign: next, read-only: make fleet-post-sign CATALOG={catalog_sha} SWARM={swarm_sha}')
     return 0
 

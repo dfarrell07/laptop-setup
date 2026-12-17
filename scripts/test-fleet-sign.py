@@ -54,6 +54,7 @@ class Case(unittest.TestCase):
         os.environ.pop('FLEET_FAIL', None)
         self.addCleanup(os.environ.pop, 'FLEET_LOG', None)
         self.addCleanup(os.environ.pop, 'FLEET_FAIL', None)
+        self.addCleanup(os.environ.pop, 'FLEET_PLAN_REFUSE', None)
         ssh = self.home / '.ssh'
         ssh.mkdir()
         (ssh / 'id_ed25519_sk').write_text('handle\n')
@@ -85,6 +86,7 @@ class Case(unittest.TestCase):
                   f'if [ "$1" = sign ]; then\n  while [ $# -gt 0 ]; do [ "$1" = --expect-sha256 ] && expect=$2; shift; done\n'
                   f'  if [ -n "$expect" ] && [ "$expect" != "$({real})" ]; then exit 3; fi\n'
                   f'  echo sig > {base}/swarm/swarm.sig\n  {on_sign}\nfi\n'
+                  f'if [ "$1" = plan ] && [ -n "$FLEET_PLAN_REFUSE" ]; then echo "warning: apply will refuse this spec: $FLEET_PLAN_REFUSE" >&2; fi\n'
                   f'{"[ \"$1\" = verify ] && exit 3" if fail_verify else ""}\nexit 0\n')
         tool = self.home / '.local/bin/agent-swarm'
         tool.write_text(script)
@@ -119,9 +121,9 @@ class FleetSign(Case):
         self.assertEqual(stat.S_IMODE((base / 'swarm').stat().st_mode), 0o700)
         key = str(self.home / '.ssh/id_ed25519_sk')
         self.assertEqual([c.split(' ', 1)[0] + ' ' + c.split(' ')[1] for c in self.calls()],
-                         ['make apply', 'make apply', 'make apply', 'delegate-cron check', 'delegate-cron validate', 'delegate-cron sign',
-                          'delegate-cron verify', 'make apply', 'delegate-cron check', 'agent-swarm validate', 'agent-swarm sign',
-                          'agent-swarm verify', 'agent-swarm apply'])
+                         ['make apply', 'make apply', 'make apply', 'delegate-cron check', 'delegate-cron validate',
+                          'agent-swarm validate', 'agent-swarm plan', 'delegate-cron sign', 'delegate-cron verify', 'make apply',
+                          'delegate-cron check', 'agent-swarm sign', 'agent-swarm verify', 'agent-swarm apply'])
         catalog = hashlib.sha256((base / 'delegate-cron/catalog.yml').read_bytes()).hexdigest()
         self.assertIn(f'delegate-cron sign --key {key} --expect-sha256 {catalog}', self.calls())
         digest = self.real_digest(self.home / '.config/laptop-setup/swarm')
@@ -302,11 +304,13 @@ class FleetSign(Case):
         def changing(home, staged):
             real(home, staged)
             seen.append(1)
-            if len(seen) == 1:  # the check just before the catalog signer (install does not call it here)
+            if len(seen) == 2:  # install is the first check, this the one just before the catalog signer
                 (base / 'catalog.yml').write_text('tasks: [changed]\n')
         with mock.patch.object(fs, 'verify_installed', changing):
             self.assertEqual(self.go(), 1, self.text())
         self.assertIn('FAILED at delegate-cron sign', self.text())
+        shown = hashlib.sha256(b'tasks: []\n').hexdigest()  # what the owner was shown and the wrapper installed
+        self.assertTrue(any(c.startswith('delegate-cron sign ') and c.endswith(f' --expect-sha256 {shown}') for c in self.calls()), self.calls())
         self.assertFalse(marker.exists(), 'the signer itself refused, before signing')
 
     def test_a_failing_first_check_stops_before_any_touch(self):
@@ -317,6 +321,54 @@ class FleetSign(Case):
         self.assertIn('FAILED at delegate-cron check (first)', self.text())
         self.assertEqual([c for c in self.calls() if c.startswith('delegate-cron')], ['delegate-cron check'])
         self.assertFalse((self.home / '.config/laptop-setup/delegate-cron/catalog.yml.sig').exists())
+
+    def test_a_swarm_the_apply_would_refuse_stops_both_touches(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        os.environ['FLEET_PLAN_REFUSE'] = 'serial 3 is not above serial 5, the highest applied here'
+        self.assertEqual(self.go(), 1, self.text())
+        self.assertIn('FAILED at agent-swarm plan (serial floor)', self.text())
+        self.assertIn('serial 3 is not above serial 5', self.text())
+        self.assertNotIn('PARTIAL', self.text())
+        self.assertEqual([c.split(' ')[1] for c in self.calls() if c.startswith(('delegate-cron', 'agent-swarm'))],
+                         ['check', 'validate', 'validate', 'plan'], 'nothing signed, nothing verified')
+        self.assertFalse((self.home / '.config/laptop-setup/delegate-cron/catalog.yml.sig').exists())
+
+    def test_a_swarm_that_fails_validation_stops_before_the_catalog_touch(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        os.environ['FLEET_FAIL'] = 'agent-swarm validate'
+        self.assertEqual(self.go(), 1, self.text())
+        self.assertIn('FAILED at agent-swarm validate', self.text())
+        self.assertFalse(any(c.startswith('delegate-cron sign') for c in self.calls()), self.calls())
+        self.assertNotIn('PARTIAL', self.text())
+
+    def test_a_failure_after_the_catalog_is_verified_says_the_swarm_is_not_applied(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        for failing in ('agent-swarm sign', 'agent-swarm verify', 'agent-swarm apply'):
+            with self.subTest(failing=failing):
+                self.out.clear()
+                os.environ['FLEET_FAIL'] = failing
+                self.assertEqual(self.go(), 1, self.text())
+                self.assertIn(f'FAILED at {failing}', self.text())
+                self.assertIn('PARTIAL: the delegate-cron catalog is signed and verified', self.text())
+                self.assertIn('the swarm is NOT applied', self.text())
+
+    def test_a_failure_before_the_catalog_is_verified_is_not_partial(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        for failing in ('delegate-cron sign', 'delegate-cron verify'):
+            with self.subTest(failing=failing):
+                self.out.clear()
+                os.environ['FLEET_FAIL'] = failing
+                self.assertEqual(self.go(), 1, self.text())
+                self.assertNotIn('PARTIAL', self.text())
+
+    def test_the_success_line_names_the_signing_digest_and_labels_the_file_hash(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        self.assertEqual(self.go(), 0, self.text())
+        digest = self.real_digest(self.home / '.config/laptop-setup/swarm')
+        file_hash = hashlib.sha256(b'agents: []\n').hexdigest()
+        self.assertIn(f'swarm signing digest {digest[:12]}', self.out[-2])
+        self.assertIn(f'the swarm.yml file alone is {file_hash[:12]} and is not what was signed', self.out[-2])
+        self.assertIn(f'SWARM={digest}', self.out[-1])
 
     def test_a_failed_swarm_verify_keeps_the_catalog_signature(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
