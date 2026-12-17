@@ -174,7 +174,7 @@ def git(env, args, cwd=None, timeout=GIT_TIMEOUT, check=True, want_out=False, lo
     bare=True: cwd is a mirror, named to git as its git dir, so git never searches for a repository (one nested inside it)."""
     allowed = 'always' if (env.allow_file or local) else 'never'
     argv = ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always',
-            '-c', 'protocol.file.allow=' + allowed, '-c', 'submodule.recurse=false', '-c', 'core.fsmonitor=false', '-c', 'core.symlinks=false', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false',
+            '-c', 'protocol.file.allow=' + allowed, '-c', 'submodule.recurse=false', '-c', 'core.fsmonitor=false', '-c', 'core.symlinks=false', '-c', 'gc.auto=0', '-c', 'fetch.unpackLimit=1', '-c', 'maintenance.auto=false',
             '-c', 'uploadpack.packObjectsHook=', '-c', 'advice.detachedHead=false', '-c', 'http.lowSpeedLimit=1000',
             '-c', 'http.lowSpeedTime=30'] + list(args)
     if bare:
@@ -315,7 +315,8 @@ def remove_old_leftovers(root):
             pass
 
 
-TMP_PACK_RE = re.compile(r'[.]tmp-([0-9]{1,9})-pack-[0-9A-Za-z_-]{1,64}')
+# git's own temporary names: .tmp-<pid>-pack[-<hash>] with an extension once a repack has begun writing it
+TMP_PACK_RE = re.compile(r'[.]tmp-([0-9]{1,9})-pack(?:-[0-9A-Za-z_-]{1,64})?(?:[.][a-z]{1,10})?')
 
 
 def process_alive(pid):
@@ -356,7 +357,6 @@ def remove_partial_packs(path, now=None, min_age=LOCK_STALE_SECONDS):
 FIRST_BACKOFF = 3600  # after a failed first fetch of a mirror: no new first fetch for this long, doubling each failure
 MAX_BACKOFF = 12 * 3600
 REPACK_PACKS = 30  # gc.auto is off: more packs than this in a mirror are repacked after a fetch
-REPACK_LOOSE = 2000  # so are more loose objects (a small fetch is unpacked, see fetch.unpackLimit)
 REPACK_TIMEOUT = 300
 REPACK_MIN_LEFT = 30  # seconds of the tick a repack needs at least
 
@@ -416,84 +416,16 @@ def note_first_fetch_failed(path, now=None):
                 pass
 
 
-LOOSE_RE = re.compile(r'[0-9a-f]{38}')
-FANOUT_RE = re.compile(r'[0-9a-f]{2}')
 REPACK_DEFAULT_LEFT = 60  # the time a repack gets when the tick's end is not known
 
 
-LOOSE_COUNT_MAX = 100000
-
-
-def loose_objects(path, limit=None):
-    """How many loose objects a mirror holds (regular files named like one, in the fan-out folders), counted up to limit
-    (default REPACK_LOOSE + 1)."""
-    limit = REPACK_LOOSE + 1 if limit is None else limit
-    total = 0
-    with os.scandir(os.path.join(path, 'objects')) as top:
-        for entry in top:
-            if not FANOUT_RE.fullmatch(entry.name) or not entry.is_dir(follow_symlinks=False):
-                continue
-            try:
-                with os.scandir(entry.path) as inner:
-                    for obj in inner:
-                        if LOOSE_RE.fullmatch(obj.name) and obj.is_file(follow_symlinks=False):
-                            total += 1
-                            if total >= limit:
-                                return total
-            except OSError:
-                continue
-    return total
-
-
-def repacked_path(path):
-    return os.path.join(os.path.dirname(path), '.repacked-' + os.path.basename(path))
-
-
-def read_repacked(path):
-    """The loose count noted after the last repack (unreachable loose objects stay: only growth since then counts), or 0."""
-    try:
-        note = repacked_path(path)
-        info = os.lstat(note)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > 32 or info.st_uid != os.geteuid():
-            return 0
-        fd = os.open(note, os.O_RDONLY | os.O_NOFOLLOW)
-        with os.fdopen(fd) as handle:
-            value = int(handle.read().strip())
-        return value if 0 <= value <= 10 ** 9 else 0
-    except (OSError, ValueError):
-        return 0
-
-
-def note_repacked(path, count):
-    tmp = '%s.%s.tmp' % (repacked_path(path), os.urandom(4).hex())
-    created = False
-    try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        created = True
-        with os.fdopen(fd, 'w') as handle:
-            handle.write('%d\n' % count)
-        os.replace(tmp, repacked_path(path))
-    except OSError:
-        if created:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-
-
 def maybe_repack(env, path):
-    """Pack a mirror that has grown many packs, or many loose objects since its last repack (gc.auto is off). The repack stays
-    within the tick (env.deadline, monotonic; a short default without one) and is skipped when little is left; one that fails
-    leaves no partial pack; a good one is followed by prune-packed, and the loose objects left (unreachable) are counted so
-    that only growth beyond them repacks again."""
+    """Pack a mirror that has grown many packs (gc.auto is off; every fetch is kept as a pack, fetch.unpackLimit=1, so the
+    count sees all growth). The repack stays within the tick (env.deadline, monotonic; a short default without one) and is
+    skipped when little is left; one that fails leaves no partial pack."""
     try:
         packs = [name for name in os.listdir(os.path.join(path, 'objects', 'pack')) if name.endswith('.pack')]
-        loose = loose_objects(path)
-        if loose > REPACK_LOOSE:  # more than that left unreachable by the last repack do not count again
-            loose = loose_objects(path, LOOSE_COUNT_MAX)
-            if loose <= read_repacked(path) + REPACK_LOOSE // 2:
-                loose = 0
-        if len(packs) <= REPACK_PACKS and loose <= REPACK_LOOSE:
+        if len(packs) <= REPACK_PACKS:
             return
         deadline = getattr(env, 'deadline', None)
         left = REPACK_DEFAULT_LEFT if deadline is None else int(deadline - time.monotonic())
@@ -506,9 +438,6 @@ def maybe_repack(env, path):
             code = 1
         if code != 0:  # git() kills its whole process group on a timeout: nothing still writes
             remove_partial_packs(path, min_age=0)
-            return
-        git(env, ['prune-packed', '-q'], cwd=path, check=False, timeout=max(10, min(60, left // 4)), local=True, bare=True)
-        note_repacked(path, loose_objects(path, LOOSE_COUNT_MAX))
     except (OSError, FetchError):
         pass
 

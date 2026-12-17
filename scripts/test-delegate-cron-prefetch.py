@@ -1043,43 +1043,20 @@ class CheckoutRefresh(CheckoutBase):
             self.snap()
         self.assertTrue(any(call.args[1][0] == 'repack' for call in spy.call_args_list))
 
-    def loose_blob(self, text):
-        subprocess.run(['git', '--git-dir', str(self.mirror()), 'hash-object', '-w', '--stdin'], input=text.encode(),
-                       env=GIT_ENV, check=True, stdout=subprocess.DEVNULL)
-
     def repacks(self, spy):
         return [call for call in spy.call_args_list if call.args[1][0] == 'repack']
 
-    def test_a_mirror_with_many_loose_objects_is_repacked_and_unreachable_ones_do_not_repeat_it(self):
-        self.remote()
+    def test_every_fetch_is_kept_as_a_pack_so_the_pack_count_sees_growth(self):
+        bare = self.remote()
         self.snap()
-        mirror = str(self.mirror())
-        with mock.patch.object(pf, 'REPACK_LOOSE', 3), mock.patch.object(pf, 'git', wraps=pf.git) as spy:
-            for number in range(5):
-                self.loose_blob('unreachable %d' % number)
-            pf.maybe_repack(self.env, mirror)
-            self.assertEqual(len(self.repacks(spy)), 1)
-            self.assertIn('prune-packed', [call.args[1][0] for call in spy.call_args_list])
-            pf.maybe_repack(self.env, mirror)
-            pf.maybe_repack(self.env, mirror)
-            self.assertEqual(len(self.repacks(spy)), 1)  # the same unreachable objects: no repeat
-            for number in range(5, 9):
-                self.loose_blob('unreachable %d' % number)
-            pf.maybe_repack(self.env, mirror)
-            self.assertEqual(len(self.repacks(spy)), 2)  # growth beyond them repacks again
-
-    def test_only_real_loose_objects_are_counted(self):
-        self.remote()
-        self.snap()
-        objects = self.mirror() / 'objects'
-        before = pf.loose_objects(str(self.mirror()), 1000)
-        (objects / 'ab').mkdir(exist_ok=True)
-        (objects / 'ab' / 'not-an-object').write_text('x')
-        (objects / 'ab' / ('c' * 38)).write_text('x')
-        (objects / 'zz').mkdir()
-        (objects / 'zz' / ('d' * 38)).write_text('x')
-        self.assertEqual(pf.loose_objects(str(self.mirror()), 1000), before + 1)
-        self.assertEqual(pf.loose_objects(str(self.mirror()), 1), 1)
+        for name in ('two', 'three', 'four'):
+            self.push_new(bare, name)
+            self.snap({})
+        mirror = self.mirror()
+        loose = [f for d in os.listdir(mirror / 'objects') if len(d) == 2 for f in os.listdir(mirror / 'objects' / d)]
+        packs = [n for n in os.listdir(mirror / 'objects' / 'pack') if n.endswith('.pack')]
+        self.assertEqual(loose, [])
+        self.assertGreaterEqual(len(packs), 4)
 
     def test_a_repack_is_skipped_when_little_of_the_tick_is_left_and_capped_by_it(self):
         self.remote()
@@ -1099,22 +1076,37 @@ class CheckoutRefresh(CheckoutBase):
         finally:
             self.env.deadline = None
 
-    def test_a_failed_repack_removes_only_the_partial_pack_of_a_dead_process(self):
+    def test_a_failed_repack_removes_only_the_partial_packs_of_a_dead_process(self):
         self.remote()
         self.snap()
         mirror = str(self.mirror())
         pack = self.mirror() / 'objects' / 'pack'
         dead = subprocess.run(['sh', '-c', 'echo $$'], capture_output=True, text=True).stdout.strip()
-        partial = pack / ('.tmp-%s-pack-abc' % dead)
-        live = pack / ('.tmp-%d-pack-abc' % os.getpid())
+        partial = [pack / ('.tmp-%s-pack%s' % (dead, ext)) for ext in ('', '-abc', '.pack', '.idx', '.rev')]
+        live = pack / ('.tmp-%d-pack.idx' % os.getpid())
         other = pack / '.tmp-backup-not-a-pack.txt'
-        for path in (partial, live, other):
+        for path in partial + [live, other]:
             path.write_text('x')
         with mock.patch.object(pf, 'REPACK_PACKS', -1), mock.patch.object(pf, 'git', side_effect=pf.FetchError('killed')):
             pf.maybe_repack(self.env, mirror)
-        self.assertFalse(partial.exists())
+        self.assertEqual([p.name for p in partial if p.exists()], [])
         self.assertTrue(live.exists())
         self.assertTrue(other.exists())
+
+    def test_the_names_a_killed_repack_really_leaves_are_cleaned(self):
+        self.remote()
+        self.snap()
+        mirror = str(self.mirror())
+        pack = self.mirror() / 'objects' / 'pack'
+        killed = subprocess.Popen(['sh', '-c', 'exec sleep 60'])
+        killed.kill()
+        killed.wait()
+        # what git writes while it packs: .tmp-<pid>-pack plus the pack, index and reverse index it moves into place
+        made = [pack / ('.tmp-%d-pack%s' % (killed.pid, ext)) for ext in ('', '.pack', '.idx', '.rev', '-0123abcd.pack', '-0123abcd.idx', '-0123abcd.rev')]
+        for path in made:
+            path.write_text('x')
+        pf.remove_partial_packs(mirror, min_age=0)
+        self.assertEqual([p.name for p in made if p.exists()], [])
 
     def test_a_foreign_gone_folder_is_left_alone_and_a_stuck_one_blocks_nothing(self):
         self.remote()
