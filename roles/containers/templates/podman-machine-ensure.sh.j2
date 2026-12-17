@@ -35,7 +35,13 @@ if [ "$state" = running ]; then
         touch "$3"
         echo "$(date "+%Y-%m-%d %H:%M:%S") restarting $2 at $4 MB"
         bounded "$1" machine stop "$2" || exit 1
-        bounded "$1" machine start "$2" || exit 1' sh "$podman" "$name" "$rstamp" "$mb" 2>/dev/null || rc=$?
+        # podman can report a hard stop while the VM process lives on (its gvproxy gone, so the start fails "already
+        # running" and the machine is left unreachable): end the process measured above, TERM then KILL, before starting.
+        vm=$5
+        gone() { ! ps -p "$vm" -o command= 2>/dev/null | grep -q -e krunkit -e vfkit; }
+        waitgone() { i=0; while [ "$i" -lt "$1" ] && ! gone; do sleep 1; i=$((i + 1)); done; gone; }
+        waitgone 10 || { kill "$vm"; waitgone 10; } || { kill -9 "$vm"; waitgone 5; } || exit 2
+        bounded "$1" machine start "$2" || exit 1' sh "$podman" "$name" "$rstamp" "$mb" "$pid" 2>/dev/null || rc=$?
       # 75: a lock is held (busy: try at the next check). A failed start is retried by the next check, which finds it stopped.
       if [ "$rc" != 0 ] && [ "$rc" != 75 ]; then
         touch "$rstamp"  # e.g. a lock file that cannot be opened: log it once per interval, not every check
