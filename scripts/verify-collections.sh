@@ -409,7 +409,7 @@ if [[ -d "$_extracted/ansible_collections" ]]; then
   :
 elif [[ -d "$_extracted" ]]; then
   # A fresh clone has no collections/ (gitignored); an empty one is an interrupted install, and Ansible would
-  # silently load unverified copies from ~/.ansible or system paths.
+  # silently load unverified copies from the root-owned system path (the wrapper does not search ~/.ansible).
   echo "FATAL: ${_extracted} has no ansible_collections/ (interrupted install?). Re-run: make collections" >&2
   exit 1
 else
