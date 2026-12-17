@@ -75,6 +75,15 @@ outside the checkout. The role installs `settings.json` and an allowed-signers f
 `settings.json` is there; the option is for tests), the example catalog and its prompts under
 `~/.local/libexec/delegate-cron/example/`.
 
+## Reviewing what is scheduled
+
+`make schedule-review` builds and opens `~/.local/state/schedule-review/index.html`: every catalog task, filler prompt and
+standing agent of this machine, staged and installed, with its prompt, schedule, next fire and account rule, plus automatic
+checks (a prompt naming a home path that a confined run cannot read, a changed prompt, a missing `VERDICT:` request).
+The page is rebuilt from those files on every run and holds private prompt text, so it stays local. Reviewers add findings to
+`findings.yml` beside it: `{job: ID, sha256: HEX, severity: blocking|minor|note, text: ...}`; a finding whose prompt has
+since changed is marked out of date. `--source LABEL=DIR` reads another folder instead, such as a copy of another machine's.
+
 ## Setting it up
 
 Fastest route, once per machine, when agents have staged the catalog and the swarm spec in

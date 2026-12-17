@@ -94,6 +94,7 @@ make fleet-sign KEY=~/.ssh/id_..._sk.pub  # once per machine: shows the staged s
 make yubikey-check [SERIALS="A B"]  # are two plugged-in YubiKeys equivalent (vault recipients, SSH, signers)? read-only, no touch; docs/yubikeys.md
 make vault-import FROM=host:path  # new machine, existing vault: writes vault-pass.sh, fetches the encrypted vault, tests a key
 make migration-inventory | workstation-audit  # private reports for a laptop move
+make schedule-review        # local page of scheduled jobs: prompts, schedules, account rule, findings; docs/delegate-cron.md
 make chrome-bookmarks       # local_bookmarks.yml -> one bookmarks file per Chrome profile to import (docs/chrome-bookmarks.md)
 make chrome-bookmarks-export  # fill local_bookmarks.yml from this machine's Chrome profiles (read-only on Chrome)
 make chrome-bookmarks-backup | chrome-bookmarks-verify  # per-machine encrypted complete backup (MACHINE=) | check it

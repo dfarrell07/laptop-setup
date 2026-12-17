@@ -2,7 +2,7 @@
        dotfiles packages repos notes \
        ssh desktop system repos_dnf redhat containers claude codex container \
        container-rebuild csb-audit ssh-keys github-ssh-keys vault-init vault-import vault-edit vault-view pull vault-share-init vault-join vault-add-key \
-       vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token drive-connect agent-notes-init vault-merge acli-token acli-login fleet-sign yubikey-check update hooks pw-migrate agent-cred-setup agent-cred-add agent-cred-check gate worktree-prep \
+       vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token drive-connect agent-notes-init vault-merge acli-token acli-login fleet-sign schedule-review yubikey-check update hooks pw-migrate agent-cred-setup agent-cred-add agent-cred-check gate worktree-prep \
        smoke-test-container smoke-test-user logins relogin owner-todo owner-ack \
        ci syntax-check shellcheck markdownlint commitlint check-vars-sync \
        test-scripts test-poller test-gitleaks test-% \
@@ -171,6 +171,7 @@ help:
 	@echo "  agent-notes-init       This machine's agent-notes setup: shared vault, private repo, keys, sync and check"
 	@echo "  yubikey-check [SERIALS=\"A B\"]  Are the plugged-in YubiKeys equivalent (vault recipients, SSH, signers)? Read-only, no touch"
 	@echo "  fleet-sign KEY=~/.ssh/id_..._sk.pub  Install and sign the staged scheduler catalog and agent swarm (two touches)"
+	@echo "  schedule-review        Local page of every scheduled job: prompt, schedule, account rule, findings"
 	@echo "  acli-login             Log acli in to Jira from the vault (no sudo; from a desktop session)"
 	@echo "  vault-add-key [NOPIN=1] Enrol the plugged-in YubiKey (vault-remove-key RECIPIENT=age1...: drop one, new password)"
 	@echo "  usb-add                Allow blocked USB devices (USBGuard) and save their rules to config.yml"
@@ -727,6 +728,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-agent-swarm.py' \
 	'.venv/bin/python3 -I scripts/test-fleet-sign.py' \
 	'.venv/bin/python3 -I scripts/test-yubikey-check.py' \
+	'.venv/bin/python3 -I scripts/test-schedule-review.py' \
 	'.venv/bin/python3 -I scripts/test-delegate-cron.py' \
 	'.venv/bin/python3 -I scripts/test-delegate-cron-scenarios.py' \
 	'.venv/bin/python3 -I scripts/test-delegate-cron-prefetch.py' \
@@ -976,6 +978,11 @@ yubikey-check: guard-not-root
 fleet-sign: guard-not-root
 	@[ "$(origin KEY)" = "command line" ] && [ -n "$$KEY" ] || { echo "usage: make fleet-sign KEY=~/.ssh/id_ed25519_sk.pub" >&2; exit 2; }
 	@py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; "$$py" -I scripts/fleet-sign.py --key "$$KEY"
+
+# A private local page of the staged and installed scheduled jobs, rebuilt from those files on every run; OPEN=0: build only.
+schedule-review: guard-not-root
+	@py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; "$$py" -I scripts/schedule-review.py
+	@[ "$(OPEN)" = 0 ] || { opener=xdg-open; [ "$$(uname)" = Darwin ] && opener=open; "$$opener" "$$HOME/.local/state/schedule-review/index.html"; }
 
 vault-status:
 	@scripts/vault-shared.sh status
