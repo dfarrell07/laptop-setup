@@ -48,13 +48,14 @@ class Case(unittest.TestCase):
         os.environ['PATH'] = f'{bin_dir}:{old_path}'
         self.addCleanup(os.environ.__setitem__, 'PATH', old_path)
         self.addCleanup(os.environ.pop, 'FLEET_NOKEYGEN', None)
+        self.addCleanup(os.environ.pop, 'FLEET_PLAN_EXIT', None)
+        self.addCleanup(os.environ.pop, 'FLEET_PLAN_REFUSE', None)
         self.log = self.tmp / 'calls.log'
         self.log.write_text('')
         os.environ['FLEET_LOG'] = str(self.log)
         os.environ.pop('FLEET_FAIL', None)
         self.addCleanup(os.environ.pop, 'FLEET_LOG', None)
         self.addCleanup(os.environ.pop, 'FLEET_FAIL', None)
-        self.addCleanup(os.environ.pop, 'FLEET_PLAN_REFUSE', None)
         ssh = self.home / '.ssh'
         ssh.mkdir()
         (ssh / 'id_ed25519_sk').write_text('handle\n')
@@ -86,7 +87,9 @@ class Case(unittest.TestCase):
                   f'if [ "$1" = sign ]; then\n  while [ $# -gt 0 ]; do [ "$1" = --expect-sha256 ] && expect=$2; shift; done\n'
                   f'  if [ -n "$expect" ] && [ "$expect" != "$({real})" ]; then exit 3; fi\n'
                   f'  echo sig > {base}/swarm/swarm.sig\n  {on_sign}\nfi\n'
-                  f'if [ "$1" = plan ] && [ -n "$FLEET_PLAN_REFUSE" ]; then echo "warning: apply will refuse this spec: $FLEET_PLAN_REFUSE" >&2; fi\n'
+                  f'if [ "$1" = plan ]; then\n  case "$*" in *--require-apply*) ;; *) exit 2;; esac\n'
+                  f'  [ -n "$FLEET_PLAN_REFUSE" ] && echo "warning: apply will refuse this spec: $FLEET_PLAN_REFUSE" >&2\n'
+                  f'  [ -n "$FLEET_PLAN_EXIT" ] && exit "$FLEET_PLAN_EXIT"\nfi\n'
                   f'{"[ \"$1\" = verify ] && exit 3" if fail_verify else ""}\nexit 0\n')
         tool = self.home / '.local/bin/agent-swarm'
         tool.write_text(script)
@@ -445,6 +448,7 @@ class FleetSign(Case):
     def test_a_swarm_the_apply_would_refuse_stops_both_touches(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         os.environ['FLEET_PLAN_REFUSE'] = 'serial 3 is not above serial 5, the highest applied here'
+        os.environ['FLEET_PLAN_EXIT'] = '1'
         self.assertEqual(self.go(), 1, self.text())
         self.assertIn('FAILED at agent-swarm plan (serial floor)', self.text())
         self.assertIn('serial 3 is not above serial 5', self.text())
@@ -452,6 +456,14 @@ class FleetSign(Case):
         self.assertEqual([c.split(' ')[1] for c in self.calls() if c.startswith(('delegate-cron', 'agent-swarm'))],
                          ['check', 'validate', 'validate', 'plan'], 'nothing signed, nothing verified')
         self.assertFalse((self.home / '.config/laptop-setup/delegate-cron/catalog.yml.sig').exists())
+
+    def test_a_plan_that_exits_nonzero_stops_both_touches_whatever_it_says(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        for exit_code, say in (('1', ''), ('2', ''), ('1', 'something reworded about the serial')):
+            with self.subTest(exit_code=exit_code, say=say), mock.patch.dict(os.environ, {'FLEET_PLAN_EXIT': exit_code, 'FLEET_PLAN_REFUSE': say}):
+                self.assertEqual(self.go(), 1, self.text())
+                self.assertIn('FAILED at agent-swarm plan (serial floor)', self.text())
+                self.assertFalse((self.home / '.config/laptop-setup/delegate-cron/catalog.yml.sig').exists())
 
     def test_a_swarm_that_fails_validation_stops_before_the_catalog_touch(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')

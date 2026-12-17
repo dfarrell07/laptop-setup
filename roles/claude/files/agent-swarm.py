@@ -1625,6 +1625,10 @@ def cmd_plan(args, settings):
         say('error: %s' % exc, sys.stderr)
     if why:
         say('warning: apply will refuse this spec: %s' % why, sys.stderr)
+        if args.require_apply:
+            return 1
+    elif args.require_apply and floor is None:  # the floor could not be read: no verdict, so no "apply would accept"
+        return 1
     if not current and floor and floor[0] > 0:
         code, applied_note = 1, 'the active pointer is missing: showing everything as new'
         say('error: %s' % pointer_missing(floor), sys.stderr)
@@ -2290,6 +2294,8 @@ def main(argv=None):
     p.add_argument('--syntax-only', action='store_true', help='swarm.yml alone: no prompt files, no host checks')
     p = sub.add_parser('plan', help='what applying the spec would change, compared with the applied snapshot')
     p.add_argument('--spec')
+    p.add_argument('--require-apply', action='store_true', help='exit 1 when apply here would refuse the spec (the serial floor), '
+                   'so a caller gets a verdict from the exit status, not from the wording of a warning')
     p = sub.add_parser('sign', help='sign the spec digest with a touch key (owner only)')
     p.add_argument('--spec')
     p.add_argument('--key', required=True, help='the touch key (ssh-keygen -f)')
