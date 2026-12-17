@@ -61,6 +61,7 @@ bounded_out=
 bounded() {
   local slot=$1 secs=$2 rc
   shift 2
+  rm -f -- "$bar_tmp/$slot"  # a leftover grandchild of an earlier call keeps writing to the unlinked file, never into this answer
   timeout -k 1 "$secs" "$@" </dev/null >"$bar_tmp/$slot" 2>/dev/null
   rc=$?
   bounded_out=$(<"$bar_tmp/$slot")
