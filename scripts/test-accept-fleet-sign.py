@@ -79,6 +79,7 @@ class Reexec(unittest.TestCase):
 
     def test_it_runs_again_under_the_venv_python_when_pyyaml_is_missing(self):
         python = self.venv()
+        os.environ['ACCEPT_FLEET_SIGN_TEST_MARK'] = 'kept'
         with mock.patch.dict(sys.modules, {'yaml': None}), mock.patch.object(afs.os, 'execve') as execv:
             afs.reexec_for_yaml(['accept-fleet-sign.py', 'web', '--target', 'codex:work'])
         execv.assert_called_once()
@@ -87,6 +88,7 @@ class Reexec(unittest.TestCase):
         self.assertEqual(argv[:2], [str(python), '-I'])
         self.assertEqual(argv[3:], ['web', '--target', 'codex:work'])
         self.assertEqual(execv.call_args[0][2]['ACCEPT_FLEET_SIGN_REEXEC'], '1')  # the child's guard against a loop
+        self.assertEqual(execv.call_args[0][2]['ACCEPT_FLEET_SIGN_TEST_MARK'], 'kept')  # the rest of the environment goes along
         self.assertNotIn('ACCEPT_FLEET_SIGN_REEXEC', os.environ)  # not set in this process
 
     def test_the_guard_does_not_reach_what_the_child_runs(self):
@@ -116,6 +118,7 @@ class Reexec(unittest.TestCase):
         self.venv(executable=False)
         with mock.patch.dict(sys.modules, {'yaml': None}), mock.patch.object(afs.os, 'execve', side_effect=PermissionError('x')):
             afs.reexec_for_yaml(['accept-fleet-sign.py'])  # carries on to the import, which names PyYAML
+        self.assertNotIn('ACCEPT_FLEET_SIGN_REEXEC', os.environ)
 
 
 if __name__ == '__main__':
