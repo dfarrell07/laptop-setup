@@ -647,7 +647,7 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         self.manager('upkeep')
         self.manager('upkeep')
         stops = [c for c in (self.home / 'start.log').read_text().splitlines() if c.startswith('stop ')]
-        self.assertEqual(stops, ['stop --if-detached dev-1'])
+        self.assertEqual(stops, ['stop --if-no-typing dev-1'])
 
     def test_a_lost_launch_is_adopted_or_counted_only_on_agent_starts_word(self):
         _, ident = self.issue_setup()
@@ -2491,6 +2491,11 @@ class RoleAndSmokeTests(unittest.TestCase):
             self.assertIn('agentd request', (monitor / 'CLAUDE.md').read_text())
             local = json.loads((monitor / '.claude/settings.local.json').read_text())
             self.assertIn('Bash(agent-issue add:*)', local['permissions']['deny'])
+            allowed = set(local['permissions']['allow'])
+            self.assertEqual(allowed, {'Bash(agentd request:*)', *('Bash(agent-issue %s:*)' % v for v in
+                                                                  ('close', 'import', 'list', 'show', 'status'))})
+            for tool in ('gh', 'git', 'curl', 'wget', 'ssh', 'scp', 'bash', 'sh', 'xargs', 'eval', 'command'):
+                self.assertIn('Bash(%s:*)' % tool, local['permissions']['deny'])  # nothing that merges, pushes or reads a credential
             self.assertIn(f'MONITOR_DIR={monitor}', (home / '.local/bin/agentd').read_text())
 
     def test_the_role_writes_the_folder_settings_and_checksums_then_validates_inputs(self):

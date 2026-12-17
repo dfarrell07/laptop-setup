@@ -311,11 +311,11 @@ dispatch() {
 		rm -f -- "$prompt" "$err"
 	done 3<<< "$claims"
 	issue tick || true
-	# merged or dropped: end the developer's session, unless someone is attached to it (the next run tries again)
+	# merged or dropped: end the developer's session, unless someone typed at it lately or is attached (the next run tries again)
 	claims=$(issue releasable) || return 0
 	while IFS=$'\t' read -r id dir <&3; do # dir: the session name here
 		[ -n "$id" ] || continue
-		if out=$("$AGENT_START" stop --if-detached "$dir" </dev/null 2>&1) || gone "$dir" "$out"; then # ended, or gone already
+		if out=$("$AGENT_START" stop --if-no-typing "$dir" </dev/null 2>&1) || gone "$dir" "$out"; then # ended, or gone already
 			printf '%s\n' "$out" | grep '^kept' >&2 # a worktree with work in it stays: say where
 			issue released "$id"
 		fi

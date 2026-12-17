@@ -80,7 +80,7 @@ tested only as a file copy, not against Claude Code.
 
 Merged or closed pull request (merged into any other branch than the default counts as dropped), or `agent-issue close CLAIM`
 (the developer itself, the monitor or the owner): the item goes,
-and a day later upkeep ends the session (`agent-start stop --if-detached`, so not while someone is attached).
+and a day later upkeep ends the session (`agent-start stop --if-no-typing`, so not while someone typed lately or is attached).
 
 ## Limits, stated plainly
 
@@ -98,7 +98,9 @@ and a day later upkeep ends the session (`agent-start stop --if-detached`, so no
 ## The monitor
 
 Its folder carries its instructions and permissions (`roles/claude/files/agent-monitor/`). It may run `agentd request` and
-`agent-issue close|import|list|show|status`; `agent-issue add`, every `gh` command, `git push`, `curl`, `wget`, `ssh` and `scp` are denied,
-so a poisoned result or issue text has no command that merges, publishes or reaches the network. A closed claim whose developer
-session started keeps its open slot for a day (agentd keeps the session that long). Until it is a configured
+`agent-issue close|import|list|show|status`; `agent-issue add`, every `gh` and `git` command (so no `git credential` or push alias), `curl`, `wget`, `ssh`, `scp`, and the
+shell wrappers `bash`, `sh`, `zsh`, `xargs`, `eval` and `command` are denied,
+so a poisoned result or issue text has no command that merges, publishes or pushes. A closed claim whose developer
+session is still recorded keeps its open slot until agentd has stopped that session (a day after the close; at most a week).
+`agent-issue status` reads GitHub, so the monitor can reach the network only through that one command. Until it is a configured
 [swarm](agent-swarm.md) agent, an interactive session does the job from that folder.
