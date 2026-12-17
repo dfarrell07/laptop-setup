@@ -21,6 +21,8 @@ Agents stage the unsigned delegate-cron catalog and the agent-swarm spec in ~/.l
      back. DIGEST is what agent-swarm's own digest function gives for the staged bytes (the repository's copy, computed in this
      process), shown with the spec before the `yes`; the signer refuses, before the touch, a spec with another digest;
   5. prints one result line.
+`make fleet-sign-preview` (`--preview`, no key or touch) runs the same preparation read-only and prints the catalog sha256 and swarm digest
+the screen will show (the generation bump included; the staged file's own hash is not that value) and the fleet-post-sign line.
 Run it again after any staged edit (a re-run raises the catalog's generation past the installed one). Exit status: 0 done, 1 a
 step failed (the line says which; the log has the output; config.yml is already updated then, and a re-run is safe), 2 usage or a
 refusal before anything changed. It needs no root, and the key's touch is the only secret step. Python standard library only.
@@ -410,6 +412,7 @@ def swarm_digest(root, files):
     spec with another digest, an installed tool that differs from the repository's included. It needs PyYAML (the make target
     prefers .venv/bin/python3); without it, or for a spec the module cannot read, the command refuses before the yes."""
     path = root / 'roles/claude/files/agent-swarm.py'
+    keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # loading the module must not write a __pycache__ into the checkout
     try:
         spec = importlib.util.spec_from_file_location('fleet_sign_agent_swarm', path)
         module = importlib.util.module_from_spec(spec)
@@ -417,6 +420,8 @@ def swarm_digest(root, files):
     except Exception as err:
         raise Refusal(f'cannot load {path} to compute the spec digest ({safe(err)}): run with a Python that has PyYAML, '
                       f'such as .venv/bin/python3 scripts/fleet-sign.py --key ...') from None
+    finally:
+        sys.dont_write_bytecode = keep
     try:
         raw = files['swarm.yml']
         refs = module.prompt_refs(module.parse_yaml(raw))
@@ -535,12 +540,62 @@ def swarm_floor_refusal(argv, env, cwd, log):
     return safe(found.group(1))[:300] if found else None
 
 
+def prepare(home, root, now):
+    """What the owner is shown and what gets signed, from the staging folders as they are now: (staged, notes, digests, cron). The live-proof
+    time and the generation bump are filled in memory, so every hash here is of the bytes that would be installed. fleet-sign and
+    --preview both run exactly this."""
+    staged = read_staged(home)
+    notes = []
+    cron = fill_live_proof(staged, now)
+    if cron:
+        notes.append(f'@LIVE_PROOF@ in the catalog becomes the cron time "{cron}" (40 minutes from now, local time)')
+    bumped = bump_generation(home, staged)
+    if bumped:
+        notes.append(bumped)
+    check_placeholders(staged)
+    return staged, notes, {'swarm': swarm_digest(root, staged['swarm'])}, cron
+
+
+def post_sign_line(catalog_sha, swarm_digest_):
+    return f'make fleet-post-sign CATALOG={catalog_sha} SWARM={swarm_digest_}'
+
+
+def preview(home, root, now, out):
+    """The values `make fleet-sign` would show for the staging as it is now, and the fleet-post-sign line it would print. Reads only: no
+    key, no touch, no install, no config.yml write."""
+    try:
+        staged, notes, digests, cron = prepare(home, root, now)
+    except Refusal as err:
+        out(f'fleet-sign-preview: refused, as fleet-sign would: {safe(err)}')
+        return 2
+    except OSError as err:
+        out(f'fleet-sign-preview: {safe(err)}')
+        return 2
+    catalog_sha = sha(staged['delegate-cron']['catalog.yml'])
+    out('fleet-sign-preview: what `make fleet-sign` would show now (read-only: no key, no touch, nothing installed or written)')
+    for note in notes:
+        out(f'NOTE: {note}')
+    out(f'catalog sha256       {catalog_sha}')
+    out(f'swarm signing digest {digests["swarm"]}')
+    out(post_sign_line(catalog_sha, digests['swarm']))
+    if cron:
+        out('CAUTION: the staged catalog holds @LIVE_PROOF@, filled with a time 40 minutes after fleet-sign starts: its sha256 above is for this '
+            'minute only and will differ in the real run. Take the owner step from the screen of that run, not from here.')
+    out('the generation bump reads the installed catalog and the scheduler state as they are now; a run after any change there can differ')
+    return 0
+
+
 def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='make', now=None):
     parser = argparse.ArgumentParser(prog='fleet-sign', description=__doc__.splitlines()[0])
-    parser.add_argument('--key', required=True, help='the touch key public file (id_..._sk.pub) next to its handle')
+    parser.add_argument('--key', help='the touch key public file (id_..._sk.pub) next to its handle')
+    parser.add_argument('--preview', action='store_true', help='print the catalog sha256, swarm digest and fleet-post-sign line a run would show')
     args = parser.parse_args(argv)
     home = home or Path.home()
     root = root or ROOT
+    if args.preview:
+        return preview(home, root, now or datetime.now(), out)
+    if not args.key:
+        parser.error('--key is required (or --preview)')
     if os.geteuid() == 0:
         out('fleet-sign: run it as yourself, not root')
         return 2
@@ -551,15 +606,7 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
     try:
         signer, private = read_key(args.key)
         config_text = read_config(root / 'config.yml')
-        staged = read_staged(home)
-        notes = []
-        cron = fill_live_proof(staged, now or datetime.now())
-        if cron:
-            notes.append(f'@LIVE_PROOF@ in the catalog becomes the cron time "{cron}" (40 minutes from now, local time)')
-        bumped = bump_generation(home, staged)
-        if bumped:
-            notes.append(bumped)
-        check_placeholders(staged)
+        staged, notes, digests, _cron = prepare(home, root, now or datetime.now())
         result = subprocess.run([SSH_KEYGEN, '-lf', str(private.with_name(private.name + '.pub'))], capture_output=True,
                                 text=True, check=False)
         if result.returncode != 0 or not result.stdout.strip():
@@ -567,7 +614,6 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
         stale = stale_files(home, staged)
         after = add_signer(set_bool(set_bool(config_text, 'delegate_cron_enabled'), 'agent_swarm_enabled'), signer)
         env = {**os.environ, 'PATH': f'{home}/.local/bin:{os.environ.get("PATH", "")}', 'SSH_ASKPASS_REQUIRE': 'never'}
-        digests = {'swarm': swarm_digest(root, staged['swarm'])}
         show(home, staged, signer, result.stdout.strip(), stale, notes, out, signer_lines(after), digests)
         try:
             answer = ask('Type yes to install and sign exactly what is printed above: ').strip()
@@ -660,7 +706,7 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
     swarm_file = sha(staged['swarm'][DIRS['swarm']])
     out(f'fleet-sign: OK {socket_name()}: delegate-cron and swarm signed and verified (catalog sha256 {catalog_sha[:12]}, swarm signing digest '
         f'{swarm_sha[:12]}; the swarm.yml file alone is {swarm_file[:12]} and is not what was signed); delegate-cron status shows tasks')
-    out(f'fleet-sign: next, read-only: make fleet-post-sign CATALOG={catalog_sha} SWARM={swarm_sha}')
+    out('fleet-sign: next, read-only: ' + post_sign_line(catalog_sha, swarm_sha))
     return 0
 
 

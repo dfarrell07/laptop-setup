@@ -110,6 +110,62 @@ class Case(unittest.TestCase):
         return '\n'.join(self.out)
 
 
+class Preview(Case):
+    def snapshot(self):
+        return sorted((str(p.relative_to(self.tmp)), p.read_bytes()) for p in self.tmp.rglob('*') if p.is_file() and p != self.log)
+
+    def preview(self, now=None):
+        out = []
+        code = fs.main(['--preview'], tty=False, out=out.append, home=self.home, root=self.root, now=now or datetime(2026, 12, 15, 23, 50))
+        return code, out
+
+    def test_the_preview_prints_the_values_and_the_post_sign_line_a_run_then_shows(self):
+        folder = self.home / '.config/laptop-setup/delegate-cron'
+        folder.mkdir(parents=True)
+        (folder / 'catalog.yml').write_text('generation: 3\ntasks: []\n')
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('generation: 3\ntasks: [x]\n')  # a re-run: the generation is bumped
+        code, out = self.preview()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.go(), 0, self.text())
+        installed = hashlib.sha256((folder / 'catalog.yml').read_bytes()).hexdigest()
+        self.assertIn('generation: 4', (folder / 'catalog.yml').read_text())
+        self.assertNotEqual(installed, hashlib.sha256(self.stage.joinpath('delegate-cron/catalog.yml').read_bytes()).hexdigest(),
+                            'the staged file hash is not the screen value')
+        self.assertIn(self.out[-1].split('read-only: ', 1)[1], out)  # the very line the run printed
+        self.assertIn(f'catalog sha256       {installed}', out)
+        self.assertIn(f'swarm signing digest {self.real_digest(self.home / ".config/laptop-setup/swarm")}', out)
+        self.assertTrue(any('generation raised from 3 to 4' in line for line in out), out)
+
+    def test_the_preview_needs_no_key_or_terminal_and_changes_and_runs_nothing(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        os.environ['FLEET_NOKEYGEN'] = '1'
+        (self.home / '.ssh/id_ed25519_sk.pub').unlink()
+        before, config = self.snapshot(), self.config.read_text()
+        code, out = self.preview()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.config.read_text(), config)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse((self.home / '.cache').exists())
+
+    def test_a_live_proof_catalog_is_flagged_because_its_hash_moves_with_the_clock(self):
+        code, out = self.preview(datetime(2026, 12, 15, 23, 50))
+        self.assertEqual(code, 0, out)
+        later_code, later = self.preview(datetime(2026, 12, 15, 23, 55))
+        self.assertEqual(later_code, 0)
+        self.assertNotEqual([l for l in out if l.startswith('catalog sha256')], [l for l in later if l.startswith('catalog sha256')])
+        self.assertTrue(any(l.startswith('CAUTION') and '@LIVE_PROOF@' in l for l in out), out)
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        self.assertFalse(any(l.startswith('CAUTION') for l in self.preview()[1]))
+
+    def test_the_preview_refuses_what_fleet_sign_refuses(self):
+        self.stage.joinpath('swarm/swarm.yml').write_text('this: [is not\n')
+        code, out = self.preview()
+        self.assertEqual(code, 2)
+        self.assertIn('refused, as fleet-sign would', '\n'.join(out))
+        self.assertEqual(self.go(), 2)
+
+
 class FleetSign(Case):
     def test_happy_path_installs_signs_and_reports_one_line(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
