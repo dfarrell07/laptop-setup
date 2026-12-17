@@ -534,7 +534,8 @@ def run(step, argv, log, env, cwd=None, interactive=False, out=print):
 
 
 def swarm_floor_refusal(argv, env, cwd, log):
-    """Why `agent-swarm apply` would refuse the installed spec (its plan says so on stderr and exits 0), or None. Run before the first
+    """Why `agent-swarm apply` would refuse the installed spec (`plan --require-apply` exits nonzero then; an older tool without the flag
+    exits 2, so it refuses too), or None only when that plan exits 0. Run before the first
     touch, so a stale serial never costs a catalog signature that goes live without its swarm."""
     log.write(f'\n== agent-swarm plan (serial floor): {" ".join(argv)}\n')
     try:
@@ -543,10 +544,11 @@ def swarm_floor_refusal(argv, env, cwd, log):
         return f'agent-swarm plan could not run: {safe(err)}'
     log.write(result.stdout + result.stderr)
     log.flush()
-    if result.returncode != 0:
-        return f'agent-swarm plan exited {result.returncode}: {safe((result.stderr.strip().splitlines() or ["no output"])[-1])[:200]}'
     found = re.search(r'apply will refuse this spec: (.*)', result.stderr)
-    return safe(found.group(1))[:300] if found else None
+    if result.returncode != 0:  # the verdict is the exit status (--require-apply); the warning only says why
+        why = safe(found.group(1))[:300] if found else safe((result.stderr.strip().splitlines() or ['no output'])[-1])[:200]
+        return f'agent-swarm plan --require-apply exited {result.returncode}: {why}'
+    return None
 
 
 def prepare(home, root, now):
@@ -690,7 +692,7 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
                 run(step, argv, log, env, cwd=root, out=out)
             step = 'agent-swarm plan (serial floor)'
             out(f'fleet-sign: {step} (before any touch) ...')
-            why = swarm_floor_refusal([swarm_tool, 'plan'], env, root, log)
+            why = swarm_floor_refusal([swarm_tool, 'plan', '--require-apply'], env, root, log)
             if why:
                 raise StepFailed(f'{step}: apply would refuse the swarm spec: {why}')
             for step, argv, interactive in (

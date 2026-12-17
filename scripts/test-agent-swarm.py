@@ -1748,6 +1748,7 @@ class Snapshot(Signatures):
     def test_sign_and_plan_tell_before_the_touch_when_apply_would_refuse(self):
         self.sign()
         self.apply()
+        self.assertEqual(self.cli('plan', '--require-apply')[0], 0)  # the applied spec itself: apply would accept it
         (self.spec / 'prompts/a.md').write_text('other words\n')
         real_run = subprocess.run
 
@@ -1761,6 +1762,10 @@ class Snapshot(Signatures):
         self.assertIn('apply here would refuse this spec: serial 1 is not above serial 1', err)
         code, _, err = self.cli('plan')
         self.assertIn('warning: apply will refuse this spec: serial 1 is not above serial 1', err)
+        code, _, err = self.cli('plan', '--require-apply')
+        self.assertEqual(code, 1, err)  # the verdict is the exit status, whatever the warning says
+        self.assertIn('apply will refuse this spec', err)
+        self.assertEqual(self.cli('plan')[0], 0)  # without the flag the plan keeps exiting 0 (a warning only)
         mutant = mutate("raise SwarmError('apply here would refuse this spec")
         with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', SWARM.ALLOWED_KEY_TYPES):
             self.assertEqual(self.cli('sign', '--key', str(self.key), module=mutant)[0], 0)
