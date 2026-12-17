@@ -7,6 +7,9 @@ real `delegate`, and `web` and `reads` spend quota on real runs.
     filler   the elastic filler never starts on claude:personal (offline: stub CLIs, a made-up HOME and quota readings)
     burner   the macOS lapse burner is off and stays off: role default, and on macOS what `make apply` left behind
 
+Run it with the checkout's venv, from the checkout: `.venv/bin/python3 -I scripts/accept-fleet-sign.py`. The system python3
+has no PyYAML and stops at the import of delegate-cron.py.
+
 The runs start through delegate-cron's own `run ID` and filler code with a throwaway catalog, validated as usual; only the
 ssh signature check and the home-path rule for prompts (the `reads` probe names home files on purpose) are skipped.
 Point --cron and --delegate at a branch to prove its change before it is applied. The live
@@ -15,8 +18,8 @@ the names). `web` probes curl to two hosts and the web fetch and search tools, n
 a codex shell has no network with the web on either, so its result rests on the two web tools.
 
 Every "cannot" has a control that must succeed (a fetch with the web on, a file the run may read, a filler run on an allowed
-account), so a run that did nothing is INCONCLUSIVE, never a pass. Exit: 0 all passed, 1 a check failed, 3 none failed but
-something was skipped or inconclusive."""
+account), so a run that did nothing is INCONCLUSIVE, never a pass. Exit: 0 all passed, 1 a check failed, 2 a usage or setup
+error (such as the wrong python), 3 none failed but something was skipped or inconclusive."""
 
 import argparse
 import contextlib
@@ -73,7 +76,14 @@ def load_cron(path):
     spec = importlib.util.spec_from_file_location('delegate_cron_under_test', path)
     mod = importlib.util.module_from_spec(spec)
     sys.dont_write_bytecode = True
-    spec.loader.exec_module(mod)
+    try:
+        spec.loader.exec_module(mod)
+    except ModuleNotFoundError as exc:  # the system python3 has no PyYAML, which delegate-cron.py imports
+        if exc.name != 'yaml' and 'yaml' not in str(exc):
+            raise
+        print('cannot load %s: %s\nrun it with the checkout venv: cd %s && .venv/bin/python3 -I scripts/accept-fleet-sign.py'
+              % (path, exc, REPO), file=sys.stderr)
+        sys.exit(2)
     mod.verify_signature = lambda cat, settings: None  # bypass 1: the ssh signature
     if hasattr(mod, 'prompt_paths'):
         # bypass 2: the rule that a prompt names no home path. The `reads` probe names home files on purpose, to prove a

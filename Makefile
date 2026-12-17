@@ -689,6 +689,7 @@ test: shellcheck test-scripts test-poller test-fedora test-rocky test-debian tes
 
 # Run the hook tests and scripts/test-*.py suites.
 TEST_SCRIPTS := \
+	'.venv/bin/python3 -I scripts/test-accept-fleet-sign.py' \
 	'.venv/bin/python3 -I scripts/test-logins.py' \
 	'.venv/bin/python3 -I scripts/test-gh-keyring-guard.py' \
 	'.venv/bin/python3 -I scripts/test-acli-session-guard.py' \
