@@ -1337,6 +1337,11 @@ EOF2
 		[ "$group" = auto ] || [ "$GROUP" = personal ] ||
 			die "refused: data-group says $dir holds work data: pass --group work (a personal pair on work data is fine)"
 		group=$GROUP
+		# a personal2 pair is another person's account: the folder the legacy question calls personal must not also hold
+		# internal data (a work clone nested inside it, which only the --content question walks)
+		case $pair in */personal2) [ "$group" != personal ] || content_recheck personal "$pair" "$adddirs" refused ;; esac
+		case $pair in */personal2) [ "$group" != personal ] || [ "$(folder_content "$dir")" != internal ] ||
+			die "refused: $pair takes only data data-group confirms as the owner's personal data, and $dir also holds internal data (a nested work repository): use another pair" 2 ;; esac
 	fi
 	[ -z "$chrome" ] || [ -z "$GUESSED" ] ||
 		die "refused: --chrome needs a group data-group confirms, and only the machine's profile says personal: run it from a repo of yours, or without --chrome" 2

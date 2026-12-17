@@ -3,6 +3,7 @@
 repositories with a stub gh and ssh and a throwaway HOME."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -668,6 +669,73 @@ class DataGroupTests(unittest.TestCase):
         top = self.repo('job/nm', 'https://github.com/up/lib')
         mirror = self.repo('job/mirror-src', 'https://github.com/up/lib')
         self.repo('job/nm/n', str(mirror))
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
+
+    def test_other_settings_that_move_the_fetch_elsewhere_are_never_open(self):
+        self.machine(open_orgs=['github.com/up'])
+        top = self.repo('proj/q', 'https://github.com/up/lib')
+        self.assertEqual(self.answer_content(top), (0, 'open'))
+        self.git(top, 'config', 'branch.main.remote', 'origin')  # a remote's name is harmless
+        self.assertEqual(self.answer_content(top), (0, 'open'))
+        for key, value in (('remote.origin.vcs', 'acmegit'), ('branch.main.remote', 'https://work.invalid/acme/x'),
+                           ('lfs.url', 'https://work.invalid/lfs'), ('remote.origin.lfsurl', 'https://work.invalid/lfs')):
+            self.git(top, 'config', key, value)
+            self.assertNotEqual(self.answer_content(top), (0, 'open'), key)
+            self.git(top, 'config', '--unset', key)
+        (top / '.lfsconfig').write_text('[lfs]\n\turl = https://work.invalid/lfs\n')
+        self.assertNotEqual(self.answer_content(top), (0, 'open'))
+
+    def test_a_fork_with_one_remote_is_judged_by_what_it_forks(self):
+        self.machine(open_orgs=['github.com/up'])
+        fork = self.repo('f1', 'https://github.com/me/lib')
+        self.vis('me/lib', parent='up/lib', source='up/lib')
+        self.assertEqual(self.answer_content(fork), (0, 'open'))
+        self.vis('up/lib', private='true')
+        self.assertNotEqual(self.answer_content(fork), (0, 'open'))
+
+    def test_a_repository_moved_into_a_work_org_is_work_without_work_dirs(self):
+        self.machine(open_orgs=['github.com/up', 'github.com/acme'], work_orgs=['acme'])
+        moved = self.repo('moved', 'https://github.com/up/lib')
+        self.vis('up/lib')
+        self.assertEqual(self.answer_content(moved), (0, 'open'))
+        (self.home / 'vis/up_lib').write_text('false\tacme/lib\t\t\n')
+        self.assertEqual(self.answer_content(moved), (0, 'internal'))
+
+    def test_a_configured_work_url_rewritten_to_a_public_one_is_still_seen(self):
+        self.machine(open_orgs=['github.com/up'], work_orgs=['acme'])
+        top = self.repo('rw', 'https://github.com/acme/x')
+        self.git(top, 'config', 'url.https://github.com/up/lib.insteadOf', 'https://github.com/acme/x')
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
+
+    def test_a_repository_with_no_remote_of_its_own_is_not_open_inside_one_that_has(self):
+        self.machine(open_orgs=['github.com/up'])
+        top = self.repo('proj/r', 'https://github.com/up/lib')
+        child = top / 'child'
+        child.mkdir()
+        self.git(child, 'init', '-q')
+        self.assertNotEqual(self.answer_content(top), (0, 'open'))
+        self.assertNotEqual(self.answer_content(child), (0, 'open'))
+
+    def test_a_nested_bare_repositorys_own_rewrite_and_committed_submodules_are_seen(self):
+        self.machine(open_orgs=['github.com/up'], work_orgs=['acme'])
+        top = self.repo('proj/b', 'https://github.com/up/lib')
+        bare = top / 'mirror.git'
+        self.git(top, 'init', '-q', '--bare', str(bare))
+        self.git(bare, '--git-dir=.', 'remote', 'add', 'origin', 'https://github.com/up/lib')
+        self.git(bare, '--git-dir=.', 'config', 'submodule.x.url', 'https://github.com/up/x')
+        self.assertEqual(self.answer_content(top), (0, 'open'))
+        self.git(bare, '--git-dir=.', 'config', 'url.https://github.com/acme/x.insteadOf', 'https://github.com/up/x')
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
+        # a bare clone of a repository whose .gitmodules names a work URL
+        self.git(bare, '--git-dir=.', 'config', '--unset', 'url.https://github.com/acme/x.insteadOf')
+        self.git(bare, '--git-dir=.', 'config', '--unset', 'submodule.x.url')
+        src = self.repo('srcsub', 'https://github.com/up/lib')
+        (src / '.gitmodules').write_text('[submodule "d"]\n\tpath = d\n\turl = https://github.com/acme/private\n')
+        self.git(src, 'add', '.gitmodules')
+        self.git(src, 'commit', '-qm', 'sub')
+        shutil.rmtree(bare)
+        self.git(top, 'clone', '-q', '--bare', str(src), str(bare))
+        self.git(bare, '--git-dir=.', 'remote', 'set-url', 'origin', 'https://github.com/up/lib')
         self.assertEqual(self.answer_content(top), (0, 'internal'))
 
     def test_a_nested_bare_repositorys_submodule_url_can_make_the_folder_work(self):
