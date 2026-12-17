@@ -89,6 +89,23 @@ class ReviewTest(unittest.TestCase):
         self.assertIn('swarm.yml cannot be read', page)
         self.assertIn('is not a list of findings', page)
 
+    def test_catalog_refusals_and_counts(self):
+        page, lines = self.build('- {job: good, severity: Major, text: odd word}\n- {job: typo, severity: minor, text: lost}\n')
+        self.assertIn('task gone: content is required', page)
+        self.assertNotIn('task home: cron', page)
+        self.assertIn('>blocking</span>', self.section(page, 'good'))
+        self.assertIn('typo (no such job here): lost', page)
+        self.assertIn('1 from reviewers', lines[0])
+
+    def test_odd_catalogs_do_not_crash(self):
+        catalog = self.root / 'staged/delegate-cron/catalog.yml'
+        catalog.write_text('version: 1\nsettings: {elastic: true}\ntasks: []\n'
+                           f'elastic_sha256: {{e.txt: {"0" * 64}}}\n')
+        self.assertIn('settings.elastic: must be a mapping', self.build()[0])
+        catalog.unlink()
+        catalog.mkdir()
+        self.assertIn('catalog.yml not a regular file', self.build()[0])
+
     def test_linked_prompt_is_not_read(self):
         prompt = self.root / 'staged/delegate-cron/prompts/good.txt'
         secret = self.root / 'secret'
