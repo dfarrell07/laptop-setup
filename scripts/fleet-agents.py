@@ -213,8 +213,6 @@ def set_switch(text, value):
         raise Refusal(f'{SWITCH} appears {len(found)} times in config.yml: keep one and run this again')
     if found and found[0].group(2).strip().strip('"\'').lower() not in ('true', 'false'):
         raise Refusal(f'{SWITCH} in config.yml is not plain true or false: fix it by hand')
-    if re.search(r'^"[^"\n]*\\[^"\n]*"?[ \t]*:', text, re.M):  # only a double-quoted key can hold an escape
-        raise Refusal('config.yml has a quoted key with an escape in it: this cannot tell it from the switch; fix it by hand')
     word = 'true' if value else 'false'
     if found:
         return SWITCH_RE.sub(lambda m: f'{m.group(1)}{SWITCH}{m.group(1)}: {word}{m.group(3) or ""}', text, count=1)
@@ -246,12 +244,15 @@ def save_config(config, text):
         raise
 
 
-def parsed_switch(text):
-    """The switch as the repository's own YAML parser reads it (True, False, or None when unset); 'unknown' without PyYAML."""
+def parsed_config(text):
+    """config.yml as the repository's own YAML reader sees it, as a dict. Refuses without PyYAML (the edit is checked against
+    what the parser reads, never against the text alone) and for a file that is not one mapping."""
     try:
         import yaml
     except ImportError:
-        return 'unknown'
+        raise Refusal('PyYAML is not importable here, and the edit is checked with it: run this from the checkout\'s .venv '
+                      '(make bootstrap), or edit config.yml by hand')
+
     class Loader(yaml.SafeLoader):
         pass
 
@@ -268,17 +269,29 @@ def parsed_switch(text):
         data = yaml.load(text, Loader=Loader)  # noqa: S506 (SafeLoader subclass)
     except yaml.YAMLError:
         raise Refusal('config.yml is not valid YAML: fix it first')
-    return data.get(SWITCH) if isinstance(data, dict) else None
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise Refusal('config.yml is not one mapping: fix it first')
+    return data
+
+
+def parsed_switch(text):
+    """The switch as the parser reads it: True, False, anything else it holds, or None when unset."""
+    return parsed_config(text).get(SWITCH)
 
 
 def write_config(config, value):
     """Sets the switch; returns (the text it replaced, the text it wrote), or (None, None) when nothing changed. With PyYAML
-    (the venv has it) the new text must parse to the wanted value, whatever form the key had."""
+    (required) the parsed result must hold the wanted value and every other value unchanged, whatever form the key had."""
     old = read_config(config)
     new = set_switch(old, value)
-    seen = parsed_switch(new)  # also when nothing changes: off with no visible key must not hide a key the parser reads
-    if seen != 'unknown' and not (seen is True if value else seen in (False, None)):
+    before, after = parsed_config(old), parsed_config(new)  # also when nothing changes: a key the text edit cannot see still counts
+    seen = after.get(SWITCH)
+    if not (seen is True if value else seen is False or seen is None):
         raise Refusal(f'config.yml would still read {SWITCH}: {seen!r} after the edit: fix the key by hand')
+    if {k: v for k, v in before.items() if k != SWITCH} != {k: v for k, v in after.items() if k != SWITCH}:
+        raise Refusal('the edit would change another value in config.yml (a multi-line string holding the switch line?): do it by hand')
     if new == old:
         return None, None
     save_config(config, new)

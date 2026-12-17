@@ -304,11 +304,10 @@ class EnsureTests(Case):
 
     def test_an_escaped_quoted_key_is_refused_and_pyyaml_vouches_for_the_result(self):
         self.config.write_text('"agent_swarm_ensure_ena\\u0062led": true\n')
-        for state in ('on', 'off'):
-            with self.assertRaises(fa.Refusal, msg=state):
-                self.ensure(state)
+        with self.assertRaises(fa.Refusal):  # off cannot reach a key the text edit does not see
+            self.ensure('off')
         self.config.write_text('profile: work\n')
-        with mock.patch.object(fa, 'parsed_switch', return_value=False), self.assertRaises(fa.Refusal) as caught:
+        with mock.patch.object(fa, 'parsed_config', return_value={fa.SWITCH: False}), self.assertRaises(fa.Refusal) as caught:
             self.ensure('on')  # the parser still reads off after the edit
         self.assertIn('still read', str(caught.exception))
         self.assertEqual(self.config.read_text(), 'profile: work\n')
@@ -317,8 +316,21 @@ class EnsureTests(Case):
         self.config.write_text('"agent_swarm_ensure_ena\\u0062led": true\n')
         with self.assertRaises(fa.Refusal):  # off with nothing to rewrite still checks what the parser reads
             fa.write_config(self.config, False)
-        self.config.write_text("agent_swarm_ensure_enabled: true\n'x\\y': 1\n")  # a single-quoted backslash is a plain one
-        self.assertEqual(fa.write_config(self.config, False)[1], "agent_swarm_ensure_enabled: false\n'x\\y': 1\n")
+        for key in ("'x\\y'", '"x\\\\y"'):  # unrelated keys with a backslash are no reason to refuse
+            self.config.write_text("agent_swarm_ensure_enabled: true\n%s: 1\n" % key)
+            self.assertEqual(fa.write_config(self.config, False)[1], "agent_swarm_ensure_enabled: false\n%s: 1\n" % key)
+        # an unrelated value holding a switch-looking line is not rewritten, and a 0 or 'unknown' is not the switch off
+        self.config.write_text('message: "hello\n  agent_swarm_ensure_enabled: true\n  world"\n')
+        with self.assertRaises(fa.Refusal):
+            fa.write_config(self.config, False)
+        for hidden in ('0', "'unknown'"):  # a hidden key after the visible one wins in the parser
+            self.config.write_text('agent_swarm_ensure_enabled: false\n? "agent_swarm_ensure_ena\\u0062led"\n: %s\n' % hidden)
+            for value in (True, False):
+                with self.assertRaises(fa.Refusal, msg=(hidden, value)):
+                    fa.write_config(self.config, value)
+        with mock.patch.dict(sys.modules, {'yaml': None}), self.assertRaises(fa.Refusal) as caught:
+            fa.write_config(self.config, False)
+        self.assertIn('PyYAML', str(caught.exception))
         self.assertEqual(fa.parsed_switch("a: !unsafe {b: 1}\nagent_swarm_ensure_enabled: true\n"), True)
         self.config.write_text("agent_swarm_ensure_enabled: true\n\"agent_swarm_ensure_ena\\u0062led\": 'false'\n")
         with self.assertRaises(fa.Refusal):  # a string 'false' is not the switch turned on
