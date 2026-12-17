@@ -415,6 +415,7 @@ packages_goproxy: 'https://proxy.golang.org,direct'
 
 packages_install_binaries: true  # fallback; authoritative in group_vars/all/vars.yml; consumed by packages, claude, codex, distrobox
 install_virtualization: true  # fallback; authoritative value in group_vars/all/vars.yml
+install_vpn: true  # fallback; authoritative value in group_vars/all/vars.yml
 network_proxied: false  # fallback; authoritative value in group_vars/all/vars.yml
 proxy_url: ''  # fallback; authoritative value in group_vars/all/vars.yml
 repo_tailscale: true  # fallback; authoritative value in group_vars/all/vars.yml
@@ -450,6 +451,17 @@ packages_brew_cask_work:
 
 packages_brew_cask_personal:
   - bitwarden
+
+# Casks that ship a .pkg: Homebrew runs the installer through sudo, which needs the owner's root password at a terminal,
+# so make apply cannot install them (it only warns when the app is missing; install_brew.yml). Personal profile only, and
+# only with install_vpn: Mullvad (never on a work or CSB machine; docs/mullvad.md).
+packages_brew_cask_pkg_personal:
+  - mullvad-vpn
+# Where the Mullvad app is when installed: the warning is skipped if either exists (the stat covers mullvad-vpn only, the
+# one cask above; test-auto-updates asserts the list)
+packages_mullvad_app_paths:
+  - /Applications/Mullvad VPN.app
+  - /usr/local/bin/mullvad
 
 packages_brew:
   - gitlint  # mirrors packages_fedora

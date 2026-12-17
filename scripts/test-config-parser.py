@@ -194,6 +194,16 @@ class ConfigPolicyTests(unittest.TestCase):
                     self.assertRejected(yaml.safe_dump({key: [{'name': 'M', 'command': command, 'connected': '^C'}]}),
                                         'not a read-only VPN status command')
 
+    def test_vpn_alert_down_is_a_boolean(self):
+        entry = {'name': 'M', 'command': ['mullvad', 'status'], 'connected': '^C'}
+        for key in ['desktop_i3status_vpns', 'desktop_i3status_vpns_extra']:
+            for value in [True, False]:
+                with self.subTest(key=key, value=value):
+                    self.assertEqual(self.violations(yaml.safe_dump({key: [{**entry, 'alert_down': value}]})), [])
+            for value in ['yes', 'true', 1, 0, None, [True]]:
+                with self.subTest(key=key, value=value):
+                    self.assertRejected(yaml.safe_dump({key: [{**entry, 'alert_down': value}]}), 'alert_down')
+
     def test_chrome_policies_are_supported_and_extensions_tracked(self):
         for key in ['desktop_chrome_policies_enforced', 'desktop_chrome_policies_recommended_extra',
                     'desktop_chrome_policies_recommended']:

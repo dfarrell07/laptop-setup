@@ -96,6 +96,7 @@ CROSS_ROLE_MIRROR_KEYS = {
     "install_vpn": [
         REPO_ROOT / "roles/redhat/defaults/main.yml",
         REPO_ROOT / "roles/system/defaults/main.yml",
+        REPO_ROOT / "roles/packages/defaults/main.yml",
     ],
     # The containers role creates the macOS podman machine; the dotfiles zshenv points DOCKER_HOST at its socket.
     "containers_macos_machine_name": [

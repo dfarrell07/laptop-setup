@@ -52,12 +52,18 @@ desktop_i3status_battery_num: ''  # battery device number; empty disables batter
 desktop_gtk_theme: Adwaita-dark  # GTK theme for Sway (no GNOME settings daemon; written to gtk-3.0/gtk-4.0 settings.ini)
 desktop_gtk_icon_theme: Adwaita  # GTK icon theme for Sway
 
-# AMD k10temp PCI path for i3status CPU temperature block.
-# k10temp hwmon index on ThinkPad P16v Gen 1 AMD. hwmon index varies by machine/kernel; verify with:
-# ls /sys/devices/pci0000:00/0000:00:18.3/hwmon/hwmon*/temp1_input
+# AMD k10temp PCI path for the status bar's CPU temperature block. The hwmon index varies by machine, kernel and boot:
+# the bar wrapper reads the sensor itself and, when the file is gone, finds it under another hwmon index of the SAME
+# device (<device>/hwmon/hwmon3/temp1_input for hwmon8 above; a /sys/class/hwmon/hwmonN path is never searched, since an
+# index can be another chip's), and shows one decimal (100.3°C) where i3status prints a whole number; i3status still needs
+# this concrete path for the block.
+# Verify the file with: ls /sys/devices/pci0000:00/0000:00:18.3/hwmon/hwmon*/temp1_input
+# Point it at the CPU die sensor (k10temp Tctl), not at an EC or ACPI sensor: the ThinkPad EC sensors (hwmon "thinkpad")
+# and acpitz saturate at exactly 100000, which would show a flat 100 whatever the CPU does.
 desktop_i3status_cpu_temp_path: ""  # set correct hwmon sysfs path in config.yml; empty disables the block
-# The temperature turns red above this (°C). AMD laptop chips report Tctl, which runs in the 90s under load: raise it
-# per machine in config.yml rather than live with a permanently red field
+# The temperature turns red at or above this (°C). AMD laptop chips report Tctl, which runs in the 90s under load: raise it
+# per machine in config.yml rather than live with a permanently red field. Zen 4 mobile chips (Ryzen 7040) hold their
+# 100 °C firmware limit under sustained load, so a reading near 100.x is that limit, not a cap in the bar
 desktop_i3status_cpu_temp_max: 90
 # Status-bar VPN blocks via the bar wrapper: one per entry of desktop_i3status_vpns, always shown ("NetBird up" in
 # green, "Tailscale down", "<name> missing" in yellow when its command is not installed), plus active NetworkManager
@@ -68,14 +74,32 @@ desktop_i3status_vpn: true
 desktop_status_vm: true
 # A VPN is up when `command` (an argv list, run with a 2 s timeout) prints a line matching the extended regex
 # `connected`. NetBird (IT's VPN, CSB machines only) counts as up while its management connection is: peers or Signal
-# can still be down. Add a VPN in config.yml with desktop_i3status_vpns_extra, e.g.
-#   desktop_i3status_vpns_extra: [{name: Mullvad, command: [mullvad, status], connected: '^Connected'}]
+# can still be down. An entry with `alert_down: true` (default false) shows "down" in red: NetBird has it, because
+# Tailscale being up does not carry the internal traffic; a missing command stays yellow, an unknown state plain.
+# Mullvad (outside-world traffic) is in the default list only where the setup installs or expects it: a personal, non-CSB
+# Fedora host (not a container) with install_vpn and repo_mullvad on, or a personal Mac with install_vpn on; never on CSB,
+# Debian or RHEL, so no permanent "missing". On a Mac the cask is the owner's step (docs/mullvad.md), so the field reads
+# "Mullvad missing" until it is installed. Add a VPN
+# in config.yml with desktop_i3status_vpns_extra, e.g.
+#   desktop_i3status_vpns_extra: [{name: WireGuard, command: [wg, show, wg0], connected: '^interface', alert_down: true}]
+# (an extra entry named like a default one, NetBird, Tailscale or Mullvad in any case, replaces that default)
 desktop_i3status_vpns_extra: []
+# Lower-cased names of the extra entries: one of these replaces the default entry of the same name (any case)
+desktop_i3status_vpns_extra_names: >-
+  {{ desktop_i3status_vpns_extra | selectattr('name', 'defined') | map(attribute='name') | map('string') | map('lower') | list }}
 desktop_i3status_vpns: >-
-  {{ ([{'name': 'NetBird', 'command': ['netbird', 'status'], 'connected': '^Management: Connected'}]
-      if csb_detected | default(false) | bool else [])
-     + [{'name': 'Tailscale', 'command': ['tailscale', 'status', '--json', '--peers=false'],
-         'connected': '"BackendState": *"Running"'}]
+  {{ ([{'name': 'NetBird', 'command': ['netbird', 'status'], 'connected': '^Management: Connected', 'alert_down': true}]
+      if csb_detected | default(false) | bool and 'netbird' not in desktop_i3status_vpns_extra_names else [])
+     + ([{'name': 'Tailscale', 'command': ['tailscale', 'status', '--json', '--peers=false'],
+          'connected': '"BackendState": *"Running"'}]
+        if 'tailscale' not in desktop_i3status_vpns_extra_names else [])
+     + ([{'name': 'Mullvad', 'command': ['mullvad', 'status'], 'connected': '^Connected'}]
+        if profile | default('work') == 'personal' and not csb_detected | default(false) | bool
+           and install_vpn | default(true) | bool
+           and (is_macos | default(false) | bool
+                or (is_fedora | default(false) | bool and is_dnf | default(false) | bool and repo_mullvad | default(true) | bool
+                    and not system_is_container | default(false) | bool))
+           and 'mullvad' not in desktop_i3status_vpns_extra_names else [])
      + desktop_i3status_vpns_extra }}
 # Status-bar free-space fields, in order; unmounted paths are skipped. / is the whole btrfs volume (/home, containers,
 # VMs); /tmp is RAM-backed tmpfs, so it shows memory that builds can fill

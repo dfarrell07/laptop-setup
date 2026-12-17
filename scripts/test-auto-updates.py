@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Automatic updates: dnf-automatic config and CSB guard, Flatpak timer, the user updater and the bar's "Update failed" field."""
+import atexit
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,23 @@ ROOT = Path(__file__).resolve().parent.parent
 ANSIBLE = ROOT / '.venv/bin/ansible-playbook'
 if not ANSIBLE.exists():
     ANSIBLE = Path(shutil.which('ansible-playbook'))
+
+VPN_CLIENTS = ('tailscale', 'tailscaled', 'netbird', 'mullvad', 'mullvad-daemon', 'wg', 'wg-quick', 'nmcli', 'openvpn')
+_CLEAN_BIN = []
+
+
+def clean_system_path():
+    """Symlinks to /usr/bin and /bin without the VPN clients: after a test's stubs on PATH, so a client installed on the
+    host never answers for a command the test left out (a "missing" VPN) and the result does not depend on the host."""
+    if not _CLEAN_BIN:
+        directory = Path(tempfile.mkdtemp(prefix='clean-bin-'))
+        atexit.register(shutil.rmtree, directory, True)
+        for source in ('/usr/bin', '/bin'):
+            for entry in sorted(Path(source).iterdir()):
+                if entry.name not in VPN_CLIENTS and not (directory / entry.name).exists():
+                    (directory / entry.name).symlink_to(entry)
+        _CLEAN_BIN.append(directory)
+    return str(_CLEAN_BIN[0])
 
 
 def run_play(directory, tasks, variables, *args):
@@ -385,7 +403,7 @@ class AutoUpdateTests(unittest.TestCase):
                     stub(stubs, quiet, 'exit 1')
                 (directory / 'bar-status').write_text(script)
                 result = subprocess.run(['bash', str(directory / 'bar-status')], capture_output=True, text=True,
-                                        timeout=30, env=dict(os.environ, PATH=f'{stubs}:/usr/bin:/bin', HOME=name))
+                                        timeout=30, env=dict(os.environ, PATH=f'{stubs}:{clean_system_path()}', HOME=name))
                 self.assertEqual('"full_text":"Update failed"' in result.stdout.splitlines()[-1], failed is not None)
 
     @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
@@ -410,7 +428,7 @@ class AutoUpdateTests(unittest.TestCase):
                 stub(stubs, quiet, 'exit 1')
             (directory / 'bar-status').write_text(script)
             result = subprocess.run(['bash', str(directory / 'bar-status')], capture_output=True, text=True,
-                                    timeout=30, env=dict(os.environ, PATH=f'{stubs}:/usr/bin:/bin', HOME=name))
+                                    timeout=30, env=dict(os.environ, PATH=f'{stubs}:{clean_system_path()}', HOME=name))
             lines = result.stdout.splitlines()
             for line in lines[-2:]:
                 blocks = json.loads(line.lstrip(','))
@@ -443,7 +461,7 @@ class AutoUpdateTests(unittest.TestCase):
                 stub(stubs, quiet, 'exit 1')
             (directory / 'bar-status').write_text(script)
             result = subprocess.run(['bash', str(directory / 'bar-status')], capture_output=True, text=True,
-                                    timeout=60, env=dict(os.environ, PATH=f'{stubs}:/usr/bin:/bin', HOME=name))
+                                    timeout=60, env=dict(os.environ, PATH=f'{stubs}:{clean_system_path()}', HOME=name))
             first, second = ([b['full_text'] for b in json.loads(line.lstrip(',')) if b['name'].startswith('vpn')]
                              for line in result.stdout.splitlines()[-2:])
             self.assertEqual(first, ['NetBird up', 'Tailscale ?'], result.stderr)
@@ -458,7 +476,9 @@ class AutoUpdateTests(unittest.TestCase):
         good = {'name': 'Mullvad', 'command': ['mullvad', 'status'], 'connected': '^Connected'}
         cases = [(good, True), ({**good, 'name': 'Mullvad\n'}, False), ({**good, 'connected': '^Connected\n'}, False),
                  ({**good, 'name': 'a"b'}, False), ({**good, 'command': 'mullvad status'}, False),
-                 ({**good, 'command': []}, False), ({**good, 'connected': ''}, False)]
+                 ({**good, 'command': []}, False), ({**good, 'connected': ''}, False),
+                 ({**good, 'alert_down': True}, True), ({**good, 'alert_down': False}, True),
+                 ({**good, 'alert_down': 'yes'}, False), ({**good, 'alert_down': 1}, False)]
         for entry, ok in cases:
             with self.subTest(entry=entry), tempfile.TemporaryDirectory() as name:
                 if ok:
@@ -488,6 +508,94 @@ class AutoUpdateTests(unittest.TestCase):
                                 {**defaults, 'csb_detected': csb, 'ansible_managed': 'test'}, 'bar-status')
                 line = next(l for l in script.splitlines() if l.startswith('vpn_names='))
                 self.assertEqual(line, f'vpn_names=({names} )')
+
+    def test_bar_vpn_list_has_mullvad_only_on_personal_machines_outside_csb(self):
+        defaults = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
+        mullvad = {'name': 'mullvad', 'command': ['mullvad', 'status'], 'connected': 'Connected$'}
+        tailscale = {'name': 'TAILSCALE', 'command': ['tailscale', 'status'], 'connected': 'Running'}
+        netbird = {'name': 'Netbird', 'command': ['netbird', 'status'], 'connected': '^Management: Connected'}
+        fedora = {'is_fedora': True, 'is_dnf': True, 'repo_mullvad': True, 'install_vpn': True}
+        for profile, csb, extra, names, alerts, commands in [
+                ('personal', False, [], 'Tailscale Mullvad', '0 0', None),
+                ('work', False, [], 'Tailscale', '0', None),
+                ('personal', True, [], 'NetBird Tailscale', '1 0', None),  # never on a CSB machine, whatever the profile
+                ('work', True, [], 'NetBird Tailscale', '1 0', None),
+                # an extra entry of the same name (any case) replaces that default entry, whichever it is: listed once,
+                # with the extra's own command and no alert unless it sets one
+                ('personal', False, [mullvad], 'Tailscale mullvad', '0 0', 'mullvad status'),
+                ('work', False, [mullvad], 'Tailscale mullvad', '0 0', 'mullvad status'),
+                ('personal', False, [tailscale], 'Mullvad TAILSCALE', '0 0', 'tailscale status'),
+                ('work', True, [netbird], 'Tailscale Netbird', '0 0', 'netbird status'),
+                ('personal', True, [tailscale, netbird], 'TAILSCALE Netbird', '0 0', 'netbird status')]:
+            with self.subTest(profile=profile, csb=csb, extra=bool(extra)), tempfile.TemporaryDirectory() as name:
+                script = render(Path(name), 'roles/desktop/templates/i3status-bar.sh.j2',
+                                {**defaults, **fedora, 'profile': profile, 'csb_detected': csb,
+                                 'desktop_i3status_vpns_extra': extra, 'ansible_managed': 'test'}, 'bar-status')
+                lines = {l.split('=')[0]: l for l in script.splitlines() if l.startswith(('vpn_names=', 'vpn_alert=', 'vpn_cmd_'))}
+                self.assertEqual(lines['vpn_names'], f'vpn_names=({names} )')
+                self.assertEqual(lines['vpn_alert'].split('#')[0].strip(), f'vpn_alert=({alerts} )')
+                self.assertEqual(sum(1 for l in script.splitlines() if l.startswith('vpn_cmd_')), len(names.split()))
+                if commands:
+                    self.assertEqual(lines[f'vpn_cmd_{len(names.split()) - 1}'], f'vpn_cmd_{len(names.split()) - 1}=({commands})')
+
+    def test_bar_vpn_list_has_mullvad_only_where_it_is_installed(self):
+        """A personal Debian or RHEL host, a Fedora with repo_mullvad off and any host with install_vpn off get no
+        permanent yellow "Mullvad missing"; a personal Mac gets the field (its cask is the owner's step)."""
+        defaults = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
+        fedora = {'is_fedora': True, 'is_dnf': True, 'repo_mullvad': True, 'install_vpn': True}
+        for host, shown in [(fedora, True),
+                            ({**fedora, 'install_vpn': False}, False),
+                            ({**fedora, 'repo_mullvad': False}, False),
+                            ({**fedora, 'system_is_container': True}, False),  # the install skips containers
+                            ({**fedora, 'is_fedora': False, 'is_rhel': True}, False),
+                            ({**fedora, 'is_fedora': False, 'is_dnf': False, 'is_apt': True}, False),
+                            ({'is_macos': True, 'install_vpn': True}, True),
+                            ({'is_macos': True, 'install_vpn': False}, False)]:
+            with self.subTest(host=host), tempfile.TemporaryDirectory() as name:
+                script = render(Path(name), 'roles/desktop/templates/i3status-bar.sh.j2',
+                                {**defaults, **host, 'profile': 'personal', 'csb_detected': False, 'ansible_managed': 'test'},
+                                'bar-status')
+                line = next(l for l in script.splitlines() if l.startswith('vpn_names='))
+                self.assertEqual(line, 'vpn_names=(Tailscale Mullvad )' if shown else 'vpn_names=(Tailscale )')
+
+    def test_mullvad_cask_is_only_a_warning_because_make_apply_cannot_answer_sudo(self):
+        brew = yaml.safe_load((ROOT / 'roles/packages/tasks/install_brew.yml').read_text())
+        defaults = yaml.safe_load((ROOT / 'roles/packages/defaults/main.yml').read_text())
+        look = next(t for t in brew if str(t.get('name', '')).startswith('Look for the Mullvad VPN app'))
+        warn = next(t for t in brew if str(t.get('name', '')).startswith('Warn the pkg cask'))
+        self.assertEqual(defaults['packages_brew_cask_pkg_personal'], ['mullvad-vpn'])
+        # nothing installs it: homebrew_cask's sudo_password has no become password to read under make apply (the
+        # variable is unset in tasks even with --ask-become-pass), and a worker has no terminal for sudo's prompt
+        self.assertNotIn('sudo_password', str(brew))  # task content, not the comment explaining why
+        self.assertEqual([t for t in brew if 'community.general.homebrew_cask' in t
+                          and 'pkg_personal' in str(t['community.general.homebrew_cask'])], [])
+        everywhere = [defaults[k] for k in ('packages_brew_cask', 'packages_brew_cask_work', 'packages_brew_cask_personal')]
+        self.assertNotIn('mullvad-vpn', str(everywhere))  # not in the loop whose failure fails the play
+        # the real two tasks: the warning names the exact command, and only a personal, non-CSB Mac with install_vpn gets it
+        self.assertEqual(look['loop'], '{{ packages_mullvad_app_paths }}')
+        self.assertEqual(defaults['packages_mullvad_app_paths'], ['/Applications/Mullvad VPN.app', '/usr/local/bin/mullvad'])
+        # fixture paths stand in for the app's two, so the result never depends on a Mullvad installed on this host
+        for macos, profile, csb, vpn, installed, runs in [(True, 'personal', False, True, None, True),
+                                                          (True, 'personal', False, True, 'app', False),
+                                                          (True, 'personal', False, True, 'cli', False),
+                                                          (True, 'work', False, True, None, False),
+                                                          (True, 'personal', True, True, None, False),
+                                                          (True, 'personal', False, False, None, False),
+                                                          (False, 'personal', False, True, None, False)]:
+            with self.subTest(macos=macos, profile=profile, csb=csb, vpn=vpn, installed=installed), \
+                    tempfile.TemporaryDirectory() as name:
+                fixture = Path(name) / 'fixture'
+                fixture.mkdir()
+                paths = [str(fixture / 'Mullvad VPN.app'), str(fixture / 'mullvad')]
+                if installed == 'app':
+                    Path(paths[0]).mkdir()
+                elif installed == 'cli':
+                    Path(paths[1]).touch()
+                out = run_play(Path(name), [look, warn], {**defaults, 'is_macos': macos, 'profile': profile,
+                                                          'csb_detected': csb, 'install_vpn': vpn,
+                                                          'packages_mullvad_app_paths': paths})
+                self.assertEqual('brew install --cask mullvad-vpn' in ' '.join(out.split()), runs, out)
+                self.assertNotIn('it asks', out)
 
     def test_aide_rebaselines_only_after_an_rpm_transaction(self):
         tasks = yaml.safe_load((ROOT / 'roles/system/tasks/dnf_automatic.yml').read_text())
