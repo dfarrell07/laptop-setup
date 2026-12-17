@@ -34,6 +34,14 @@ _logins_expanded: >-
       fix='drive-sync auth ' ~ (account | quote), lasts='until revoked (refreshes itself)', refreshable=false,
       when=dict(os=['Linux']))) %}
   {% endfor %}
+  {% for account in drive_sync_readonly_accounts | default([]) %}
+  {% set _ = entries.append(dict(name='drive-pull-' ~ account, title='Drive pull-only (' ~ account ~ ')', kind='rclone',
+      args=dict(config=drive_sync_config | default(ansible_facts['user_dir'] ~ '/.config/rclone/drive-sync.conf'),
+                remote='drive-' ~ account ~ '-ro'),
+      blocks='Reading ' ~ account ~ ' Drive on this machine: drive-pull stops',
+      fix='drive-pull auth ' ~ (account | quote), lasts='until revoked (refreshes itself)', refreshable=false,
+      when=dict(os=['Linux']))) %}
+  {% endfor %}
   {{ entries | to_json }}
 
 # Internal conditions are booleans; caller-supplied when.var names must also resolve to booleans.

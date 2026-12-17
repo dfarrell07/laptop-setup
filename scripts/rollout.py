@@ -249,7 +249,7 @@ def chunk_args(catalog, enabled, name, linux=None, no_sudo=False):
 SECRET_SETTINGS = ('profile', 'notes_enabled', 'system_grub_password_enabled', 'codex_enabled',
                    'codex_work_login_enabled', 'notes_transcrypt_enabled', 'drive_sync_oauth_enabled', 'drive_sync_seed_tokens',
                    'acli_login_enabled', 'acli_site', 'containers_registry_login_enabled',
-                   'drive_sync_accounts', 'ssh_rh_git_key_enabled', 'containers_macos_machine_enabled',
+                   'drive_sync_accounts', 'drive_sync_readonly_accounts', 'ssh_rh_git_key_enabled', 'containers_macos_machine_enabled',
                    'containers_macos_machine_registries', 'csb_ca_cert_paths')
 
 
@@ -295,7 +295,7 @@ def secret_fields(catalog, enabled, tags=(), skipped=(), config=None, linux=None
     """
     config = config or {}
     for switch in SECRET_SETTINGS:
-        if switch not in ('profile', 'acli_site', 'drive_sync_accounts', 'containers_macos_machine_registries', 'csb_ca_cert_paths') and switch in config:
+        if switch not in ('profile', 'acli_site', 'drive_sync_accounts', 'drive_sync_readonly_accounts', 'containers_macos_machine_registries', 'csb_ca_cert_paths') and switch in config:
             enabled_switch(config, switch)
     linux = host_is_linux() if linux is None else linux
     tags = {tag.strip() for group in tags for tag in group.split(',') if tag.strip()} or {'all'}
@@ -335,6 +335,9 @@ def secret_fields(catalog, enabled, tags=(), skipped=(), config=None, linux=None
         fields.update(('vault_drive_oauth_client_id', 'vault_drive_oauth_client_secret'))
         if enabled_switch(config, 'drive_sync_seed_tokens', True):
             fields.add('vault_drive_tokens')
+    # Pull-only accounts (any profile) need the OAuth client and never a token: the owner consents on the machine.
+    if selected('drive_sync') and config.get('drive_sync_readonly_accounts', []) and enabled_switch(config, 'drive_sync_oauth_enabled', True):
+        fields.update(('vault_drive_oauth_client_id', 'vault_drive_oauth_client_secret'))
     # Enabling the password reads its hash. Removing deployed protection needs the key's authorization but no hash,
     # so it asks for the marker load_secrets.yml does not require in the vault.
     if linux and selected('system', 'sys_optional', 'become'):
