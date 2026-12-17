@@ -460,6 +460,8 @@ def nested_remotes(cwd, written, limit=20000, places=None):
     be read, a repository has no remote or an odd transport, a symlink leaves the tree, or the walk passes limit."""
     top = chomp(git_out(cwd, "rev-parse", "--show-toplevel") or "")
     if not top:
+        top = bare_root(cwd) or ""  # a bare repository named directly has no top level
+    if not top:
         return [], False
     root = top
     while os.path.dirname(root) != root:
@@ -486,14 +488,16 @@ def nested_remotes(cwd, written, limit=20000, places=None):
             path = os.path.join(here, d)
             if os.path.islink(path):
                 target = os.path.realpath(path)
+                if places is not None:
+                    places.append(target)  # a work_dirs folder or file behind a link still counts
                 if target != real and not target.startswith(real + os.sep):
                     ok = False  # a link out of the tree: what it holds is not judged
-                    if places is not None and os.path.isdir(target):
-                        places.append(target)  # but a work_dirs folder behind it still counts
         dirs[:] = [d for d in dirs if d != ".git"]
         bare = (not os.path.lexists(os.path.join(here, ".git")) and os.path.isfile(os.path.join(here, "HEAD"))
                 and os.path.isdir(os.path.join(here, "objects")) and os.path.isdir(os.path.join(here, "refs")))
-        if bare or (os.path.lexists(os.path.join(here, ".git")) and os.path.realpath(here) != os.path.realpath(top)):
+        if os.path.realpath(here) == os.path.realpath(top):
+            pass  # the folder itself: its own remotes are judged elsewhere
+        elif bare or os.path.lexists(os.path.join(here, ".git")):
             if places is not None:  # recorded before its config is read: a clone kept for work stays work if git cannot read it
                 places.append(here)
             mine = []
@@ -510,6 +514,7 @@ def nested_remotes(cwd, written, limit=20000, places=None):
                     ok = False
             except Unreadable:
                 ok = False
+                NESTED_UNREADABLE.append(here)
             finally:
                 if places is not None:  # for the work_dirs check, whatever git could read: a clone or mirror kept for work
                     places.extend(mine)
@@ -526,6 +531,7 @@ def open_signal(top_dir, urls, written, entries, work, places=()):
     own = git_out(top_dir, "remote")  # a repository with none (a scratch one inside a clone) is not judged by what is around it
     ok = ok and (own is None or bool(own.strip()))
     ok = ok and not any(os.path.isdir(p) and transport_override(p) for p in dict.fromkeys(base))  # local remotes, git dirs
+    NESTED_URLS.extend(nested)
     seen = list(dict.fromkeys(written + list(urls) + nested))  # as written, and as git uses them after insteadOf
     for url in seen:  # a work org behind any remote (a fork's parent, a transfer) beats everything
         why = open_remote(url, entries, work)
@@ -554,8 +560,8 @@ def is_work(host, segments, work):
 
 
 def under_work_dir(places, dirs):
-    """The work_dirs entry (a tree kept for work, whatever the remotes say) that holds any of places, by device and
-    inode, so symlinks and a case-insensitive file system can't hide one; None when none does."""
+    """The work_dirs entry (a tree kept for work, whatever the remotes say) that holds any of places or lies inside one,
+    by device and inode, so symlinks and a case-insensitive file system can't hide one; None when none does."""
     entries = []
     for d in dirs:
         path = os.path.expanduser(d)
@@ -563,9 +569,22 @@ def under_work_dir(places, dirs):
             print(f"data-group: machine.json work_dirs entry {d!r} is not an absolute path; ignored", file=sys.stderr)
             continue
         try:
-            entries.append((d, os.stat(path)))
+            entries.append((d, os.stat(path), path))
         except OSError:
             continue  # no such folder on this machine
+    for d, _, path in entries:  # a work_dirs folder inside one of the places (below the folder, or behind a link to a parent)
+        up = os.path.realpath(path)
+        while True:
+            for place in places:
+                try:
+                    if os.path.samestat(os.stat(up), os.stat(place)):
+                        return d
+                except OSError:
+                    pass
+            parent = os.path.dirname(up)
+            if parent == up:
+                break
+            up = parent
     for place in places:
         p = os.path.realpath(place)
         while entries:
@@ -573,7 +592,7 @@ def under_work_dir(places, dirs):
                 st = os.stat(p)
             except OSError:
                 st = None
-            for d, est in entries:
+            for d, est, _ in entries:
                 if st and os.path.samestat(st, est):
                     return d
             parent = os.path.dirname(p)
@@ -583,6 +602,8 @@ def under_work_dir(places, dirs):
     return None
 
 
+NESTED_UNREADABLE = []  # nested repositories git could not read: nothing about the folder is confirmed
+NESTED_URLS = []  # the effective remote URLs of the repositories inside the folder
 UNCONFIRMED = []  # set when "work" is only the fail-closed answer for a remote gh could not check
 
 
@@ -594,7 +615,10 @@ def repo_signal(cwd, facts, content=False):
         return [x.strip() for x in v if isinstance(x, str) and x.strip()] if isinstance(v, list) else []
     work = {o.lower() for o in strings("work_orgs")}
     mine = {o.lower() for o in strings("personal_owners")}
-    places, written, around = [cwd], [], []
+    places, written = [cwd], []
+    NESTED_UNREADABLE.clear()
+    NESTED_URLS.clear()
+    UNCONFIRMED.clear()
     urls = repo_urls(cwd, places, written)
     if content and isinstance(urls, list) and not any(
             p and is_work(p[0], p[1], work) for p in map(parse_remote, [*written, *urls])):
@@ -603,7 +627,6 @@ def repo_signal(cwd, facts, content=False):
             return "work", why
         if is_open:
             return "open", why
-        around = list(seen)
         for u in seen:  # a work remote found in a nested repository is work, whatever the profile would guess
             p = parse_remote(u)
             if p and is_work(p[0], p[1], work):
@@ -613,18 +636,21 @@ def repo_signal(cwd, facts, content=False):
         return "work", f"under {hit}"
     if urls == UNREADABLE:
         return "work", "a repository git cannot read here (ownership, a broken config): treated as work"
+    if NESTED_UNREADABLE:  # a repository inside that git cannot read could be a work one
+        return "work", f"a repository inside this folder that git cannot read ({NESTED_UNREADABLE[0]}): treated as work"
     for u in dict.fromkeys(written):  # a URL an insteadOf replaced can still say work; it never says personal
         p = parse_remote(u)
         if p and is_work(p[0], p[1], work):
             return "work", f"repository {'/'.join([p[0], *p[1][:1]])} (as configured)"
-    if not urls and not around:
+    if not urls and not NESTED_URLS:
         return None, "no repository remote"
     parsed = [(u, parse_remote(u)) for u in urls]
     text = ", ".join(sorted({f"{p[0]}/{p[1][0]}" if p and p[1] else (p[0] if p else u) for u, p in parsed}))
+    text = text or "(none of its own; the repositories inside it)"
     if any(p and is_work(p[0], p[1], work) for _, p in parsed):
         return "work", f"repository {text}"
     unknown = foreign = False
-    for _, p in parsed + [(u, parse_remote(u)) for u in dict.fromkeys(around) if u not in urls]:
+    for _, p in parsed + [(u, parse_remote(u)) for u in dict.fromkeys(NESTED_URLS)]:
         # GitHub remotes, nested repositories' too: moved to, or a fork of, a work repository or anyone else's?
         if p and p[0] == "github.com" and len(p[1]) >= 2 and (work or p[1][0] in mine):
             owners = repo_owners(p[1][0], p[1][1])
@@ -642,7 +668,7 @@ def repo_signal(cwd, facts, content=False):
         return None, f"repository {text}: {note}"
     if not urls:  # no remote of its own: what only the repositories inside it say is not enough
         return None, "no repository remote"
-    inside = [(u, parse_remote(u)) for u in dict.fromkeys(around) if u not in urls and u not in written]
+    inside = [(u, parse_remote(u)) for u in dict.fromkeys(NESTED_URLS)]
     if any(p is None or p[0] != "github.com" or len(p[1]) < 2 or p[1][0] not in mine for _, p in parsed + inside):
         return None, f"repository {text} is not a personal_owners one"  # only GitHub's fork parents are checked
     return "personal", f"repository {text}"
@@ -654,7 +680,7 @@ def main(argv=None):
     parser.add_argument("--content", action="store_true",
                         help="answer open, internal or personal (delegate's data mark) instead of work or personal")
     parser.add_argument("--strict", action="store_true",
-                        help="with --content: exit 4 for any answer the machine's profile alone gave, work or personal")
+                        help="with --content: exit 4 for any answer the machine's profile alone gave (guessed personal, or internal on a work machine)")
     args = parser.parse_args(argv)
     if args.strict and not args.content:
         parser.error("--strict needs --content")
