@@ -444,5 +444,6 @@ back, a run that never ends, and what the watcher says about each.
 `scripts/gen-delegate-cron-example.py` writes the example catalog from
 `roles/claude/files/lapse-prompts`; a test fails when the committed example differs.
 `scripts/stage-delegate-cron.py [--machine linux|macos]` writes one machine's catalog and prompts (exact copies, `checkouts`,
-`timeout_min: 15` on timed tasks; filler runs get the default of 30) to `~/.local/state/fleet-staging/delegate-cron` for `make fleet-sign`; `--check` lists how the installed folder differs
-from the repository. It signs and installs nothing.
+`timeout_min: 15` on timed tasks; filler runs get the default of 30) to `~/.local/state/fleet-staging/delegate-cron` for
+`make fleet-sign`. `--check` lists how the installed folder differs from the repository. It refuses a linked folder, signs and
+installs nothing.
