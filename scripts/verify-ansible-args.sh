@@ -15,7 +15,7 @@ fi
 #
 # Defense-in-depth layers:
 #   1. Makefile VERIFY_AND_RUN calls this script (Makefile layer — blocks direct users)
-#   2. Arg scanner — rejects --start-at-task, --vault-password-file, --vault-id, --skip-tags always, and extra-vars that are @file or name a protected key (generic scan; this script)
+#   2. Arg scanner — rejects --start-at-task, --step, --vault-password-file, --vault-id, --skip-tags always, and extra-vars that are @file or name a protected key (generic scan; this script)
 #   3. site.yml Play 0 has tags: [always] with pre-flight checks (Ansible layer)
 #   5. Each role's tasks/main.yml has a tags: [always] defense-in-depth assertion (role layer)
 #   6. ENV sanitization — pins/clears 90+ vars: every ANSIBLE_* and PYTHON*, LD_*, GIT_*, Go, Sigstore, socket/temp (env-injection layer)
@@ -70,7 +70,7 @@ for ((_ci=0; _ci<${#args[@]}; _ci++)); do
     [[ "$_ca" == --?* ]] || continue
     _cn="${_ca%%=*}"; _cr="${_ca#"$_cn"}"
     [[ ${#_cn} -ge 3 ]] || continue
-    for _cg in --start-at-task --extra-vars --vault-id --vault-password-file --vault-pass-file --ask-vault-password --ask-vault-pass --skip-tags --tags; do
+    for _cg in --start-at-task --step --extra-vars --vault-id --vault-password-file --vault-pass-file --ask-vault-password --ask-vault-pass --skip-tags --tags; do
         if [[ "$_cg" == "$_cn"* ]]; then
             [[ "$_cg" == --vault-pass-file ]] && _cg=--vault-password-file
             [[ "$_cg" == --ask-vault-password ]] && _cg=--ask-vault-pass
@@ -92,6 +92,11 @@ for arg in "${args[@]}"; do
     # handled below (legitimate callers pass --skip-tags only via the checked forms).
     if [[ "$arg" == --start-at* || "$arg" == --start-t* || "$arg" == --start ]]; then
         echo "ERROR: --start-at-task (or abbreviation '$arg') rejected by VERIFY_AND_RUN" >&2
+        exit 1
+    fi
+    # --step asks before every task and "n" skips it, pre_tasks included: --start-at-task by prompt.
+    if [[ "$arg" == --step || "$arg" == --step=* ]]; then
+        echo "ERROR: --step rejected by VERIFY_AND_RUN (answering n skips the pre-flight checks)" >&2
         exit 1
     fi
     if [[ "$arg" == --skip-tag || "$arg" == --skip-tag=* || "$arg" == --skip-ta || "$arg" == --skip-ta=* \
