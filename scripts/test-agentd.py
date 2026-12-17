@@ -606,10 +606,6 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
     def test_upkeep_starts_a_queued_developer_in_auto_mode_with_its_posture_and_keeps_it(self):
         repo, ident = self.issue_setup()
         self.assertEqual(self.request('--repo', 'proj', ident).returncode, 0)
-        # TEMPORARY until agent-start has --keep (agents/dev-session-persist): then drop `keeps` and both uses
-        keeps = '--keep)' in (ROOT / 'roles/claude/templates/agent-start.j2').read_text()
-        if not keeps:
-            self.mutated('agentd', ' --keep --report-to', ' --report-to')
         done = self.manager('upkeep')
         self.assertEqual(done.returncode, 0, done.stderr)
         argv, env, cwd = self.call('claude')
@@ -622,8 +618,7 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         self.assertIn(ident, argv[-1])  # it reads the issue itself: the prompt holds ids, never the text
         self.assertNotIn('The check is broken.', argv[-1])
         self.assertNotIn('merge once review panels pass', argv[-1])
-        if keeps:
-            self.assertNotIn('the session is ended for you', argv[-1])
+        self.assertNotIn('the session is ended for you', argv[-1])
         self.assertTrue(cwd.endswith(claim['session']) or str(repo) in cwd or 'worktrees' in cwd, cwd)
 
     def test_talk_resumes_and_attaches_the_claims_developer_and_upkeep_releases_a_closed_one(self):
@@ -2437,7 +2432,8 @@ class RoleAndSmokeTests(unittest.TestCase):
     """agentd.yml run against a scratch home (Linux units skipped), and the agentd smoke check."""
 
     def run_role(self, home, check=False, stubs=None, **extra):
-        facts = {'user_dir': str(home), 'user_uid': 4242, 'python': {'executable': shutil.which('python3')}}
+        facts = {'user_dir': str(home), 'user_uid': 4242, 'hostname': 'testhost',
+                 'python': {'executable': shutil.which('python3')}}
         variables = {'ansible_facts': facts, 'agent_getty_pairs': ['claude/agentd'], 'system_is_container': True,
                      'agent_swarm_machine': 'testhost', 'agentd_home': f'{home}/.claude-manager',
                      'agentd_dir': f'{home}/.local/share/agentd',
@@ -2473,7 +2469,7 @@ class RoleAndSmokeTests(unittest.TestCase):
             (home / '.local/bin').mkdir(parents=True)
             roles = [{'ansible.builtin.include_role': {'name': str(ROOT / 'roles/claude'), 'tasks_from': part}}
                      for part in ('agentd', 'agent_issue')]
-            variables = {'ansible_facts': {'user_dir': str(home), 'user_uid': 4242,
+            variables = {'ansible_facts': {'user_dir': str(home), 'user_uid': 4242, 'hostname': 'testhost',
                                            'python': {'executable': shutil.which('python3')}},
                          'agent_getty_pairs': ['claude/agentd'], 'system_is_container': True,
                          'agentd_home': f'{home}/.claude-manager', 'agentd_dir': f'{home}/.local/share/agentd',
