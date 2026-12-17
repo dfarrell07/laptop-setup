@@ -10,7 +10,7 @@ cache=$HOME/.cache/sketchybar
 {% include 'sketchybar-limit.sh.j2' %}
 {% raw %}
 item=${1:-}
-settings() { open "x-apple.systempreferences:$1"; }
+settings() { limit open "x-apple.systempreferences:$1"; }
 sound() {
   limit osascript -e "$1" >/dev/null 2>&1
   SENDER=volume_change "$plugins/status.sh"
@@ -48,11 +48,11 @@ case $item in
       sound 'set volume input volume 0'
     fi
     ;;
-  cpu | load | ram) open -a 'Activity Monitor' ;;
+  cpu | load | ram) limit open -a 'Activity Monitor' ;;
   bat) settings com.apple.Battery-Settings.extension ;;
   net | eth) settings com.apple.Network-Settings.extension ;;
   wifi) settings com.apple.wifi-settings-extension ;;
   upd) settings com.apple.Software-Update-Settings.extension ;;
-  time | tz.*) open -a Calendar ;;
+  time | tz.*) limit open -a Calendar ;;
 esac
 {% endraw %}

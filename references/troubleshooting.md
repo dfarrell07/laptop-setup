@@ -266,8 +266,8 @@ processes can use `bpf()` (including package-manager dependencies) once unprivil
   refreshes it). The sway bar has no tray, because it cannot draw a tray icon's menu; for one, add
   `bar bar-0 tray_output *` to `~/.config/sway/config.local`.
 - **Temperature always yellow:** AMD laptops report Tctl (labelled `Tctl` on k10temp), which sits in the 90s under load
-  and is held near 100 °C by firmware; yellow starts at `desktop_i3status_cpu_temp_max` and red at 101 °C or above, so
-  raise it in `config.yml` to keep the field plain. The clock format is `desktop_bar_time_format`.
+  and is held near 100 °C by firmware; yellow starts at `desktop_i3status_cpu_temp_max` and red at 101 °C or above (a maximum above 101 °C raises the red
+  threshold to it, with no yellow band), so raise it in `config.yml` to keep the field plain. The clock format is `desktop_bar_time_format`.
 - **MIC missing:** no input device (a Mac mini has none). On macOS "muted" means input volume 0, which a click restores.
 
 ## macOS: focus drops when the mouse moves (native fullscreen)

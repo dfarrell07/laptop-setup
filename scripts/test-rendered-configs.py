@@ -169,6 +169,8 @@ CASES['bar_status_temp'] = ('roles/desktop/templates/i3status-bar.sh.j2', {
     'desktop_i3status_cpu_temp_path': BAR_TEMP_PATH, 'desktop_i3status_cpu_temp_max': 90})
 CASES['bar_status_temp98'] = ('roles/desktop/templates/i3status-bar.sh.j2', {
     'desktop_i3status_cpu_temp_path': BAR_TEMP_PATH, 'desktop_i3status_cpu_temp_max': 98})
+CASES['bar_status_temp105'] = ('roles/desktop/templates/i3status-bar.sh.j2', {
+    'desktop_i3status_cpu_temp_path': BAR_TEMP_PATH, 'desktop_i3status_cpu_temp_max': 105})
 CASES['sketchybarrc_vpns'] = ('roles/desktop/templates/sketchybarrc.j2', {**CASES['sketchybarrc'][1], **THREE_VPNS})
 CASES['sketchybar_status_vpns'] = ('roles/desktop/templates/sketchybar-status.sh.j2', {
     **CASES['sketchybar_status'][1], **THREE_VPNS})
@@ -730,7 +732,7 @@ class RenderedConfigTests(unittest.TestCase):
     def test_bar_counts_running_libvirt_guests_without_starting_anything(self):
         """VM N from virsh, observing only: the session URI is asked only when its socket exists (LIBVIRT_AUTOSTART=0), the
         system one only while systemctl says virtqemud/libvirtd is active; each guest of each URI counts (separate
-        daemons); a failing or hung virsh counts nothing; desktop_status_vm: false asks nothing."""
+        daemons); a failing virsh counts nothing, a hung one or systemctl shows no count (the last one stays); desktop_status_vm: false asks nothing."""
         by_uri = lambda session, system: ('case "$*" in "-r -c qemu:///session list --state-running --name") ' + session +
                                           ';; "-r -c qemu:///system list --state-running --name") ' + system +
                                           ';; *) exit 2;; esac')
@@ -780,13 +782,16 @@ class RenderedConfigTests(unittest.TestCase):
         self.assertIn(field + '2"', update)
         # a failure that still printed names counts nothing
         self.assertNotIn(field, self.run_linux_bar({'virsh': 'printf "a\\nb\\n"; exit 1'}))
-        # a hang (one that ignores TERM too) is cut off at 2 s: the other URI still counts
+        # a hang (one that ignores TERM too) is cut off at 2 s and says nothing about the guests: no partial count, no zero
         hang = 'exec perl -e \'$SIG{TERM} = "IGNORE"; sleep 30\''
         start = time.monotonic()
         update = self.run_linux_bar({'virsh': by_uri(hang, 'printf "a\\n"')})
         self.assertLess(time.monotonic() - start, 10)
-        self.assertIn(field + '1"', update)
+        self.assertNotIn(field, update)
+        self.assertNotIn(field, self.run_linux_bar({'virsh': by_uri('printf "a\\n"', hang)}))
         self.assertNotIn(field, self.run_linux_bar({'virsh': hang}))
+        # systemctl that hangs: the system URI is not asked and the count is not guessed from the session one alone
+        self.assertNotIn(field, self.run_linux_bar({'virsh': 'printf "a\\n"', 'systemctl': 'sleep 30'}))
         # the toggle off asks nothing
         update = self.run_linux_bar({'virsh': by_uri('printf "a\\n"', 'printf "b\\n"')}, name='bar_status_vm_off')
         self.assertNotIn(field, update)
@@ -918,16 +923,16 @@ class RenderedConfigTests(unittest.TestCase):
 
     @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
     def test_bar_vpn_names_keep_colons_and_never_break_the_json(self):
-        """A NetworkManager connection name with a colon is shown whole (nmcli -e no), and a tab, a control character,
+        """A NetworkManager connection name with a colon (inside or trailing) is shown whole (nmcli -e no), and a tab, a control character,
         a quote or a backslash in a name (or in a configured VPN's) cannot make the JSON invalid."""
         wifi = '[{"name":"wireless","full_text":"W"}]'
         nmcli = ('[ "$*" = "-t -e no -f TYPE,NAME connection show --active" ] || exit 2; '
-                 'printf "vpn:Work: Lab\\nwifi:Home\\nvpn:Tab\\there\\001end\\"q\\\\\\\\b\\nwireguard:wg:0\\n"')
+                 'printf "vpn:Work: Lab\\nwifi:Home\\nvpn:Tab\\there\\001end\\"q\\\\\\\\b\\nwireguard:wg:0\\nvpn:Edge:\\n"')
         with tempfile.TemporaryDirectory() as name:
             arrays, result = self.run_bar(self.read('bar_status_quote'), name, [wifi], {'nmcli': nmcli, 'corpvpn': 'exit 1'})
             self.assertEqual(len(arrays), 1, result.stdout + result.stderr)
             texts = {b['name']: b['full_text'] for b in arrays[0]}
-            self.assertEqual(texts['vpn'], 'VPN Work: Lab,Tab here endqb,wg:0')
+            self.assertEqual(texts['vpn'], 'VPN Work: Lab,Tab here endqb,wg:0,Edge:')  # a trailing colon stays
             self.assertEqual(texts['vpn1'], 'Corp ?')  # the configured name lost its quote and backslash too
 
     @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
@@ -958,7 +963,7 @@ class RenderedConfigTests(unittest.TestCase):
                 (stubs / command).write_text('#!/bin/sh\n' + body + '\n')
                 (stubs / command).chmod(0o755)
             stub('i3status', "printf '{\"version\":1}\\n[\\n[{\"name\":\"wireless\",\"full_text\":\"W\"}]\\n'; "
-                             f"n=0; until [ \"$(grep -c '^nm-connection-editor' {log} 2>/dev/null)\" -ge 2 ]; do "
+                             f"n=0; until [ -f {log} ] && [ \"$(grep -c '^nm-connection-editor' {log})\" -ge 2 ]; do "
                              "n=$((n + 1)); [ $n -lt 200 ] || break; sleep 0.1; done")
             stub('nm-connection-editor', f'echo nm-connection-editor >> {log}')
             stub('pkill', 'exit 0')
@@ -1009,6 +1014,12 @@ class RenderedConfigTests(unittest.TestCase):
                 # nothing was learned from the hung call: no wrong value (podman used to show "CTR 0")
                 self.assertNotIn('containers', names)
                 self.assertIn('wireless', names)
+        with self.subTest(command='a VPN status command'), tempfile.TemporaryDirectory() as name:
+            started = time.monotonic()
+            arrays, result = self.run_bar(self.read('bar_status_alert'), name, [update, update], {'corpvpn': 'sleep 30'}, timeout=15)
+            self.assertLess(time.monotonic() - started, 9, 'a hung VPN command held the bar')
+            self.assertEqual(len(arrays), 2, result.stderr)
+            self.assertIn('Corp ?', [b['full_text'] for b in arrays[-1]])  # nothing was learned from it
 
     @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3, timeout')
     def test_bar_keeps_the_last_good_value_when_a_call_times_out(self):
@@ -1041,6 +1052,67 @@ class RenderedConfigTests(unittest.TestCase):
             first, second = ({b['name'] for b in blocks} for blocks in arrays)
             self.assertLessEqual({'containers', 'vpn', 'mic'}, first)
             self.assertFalse({'containers', 'vpn', 'mic'} & second, second)
+
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3, timeout')
+    def test_bar_vpn_command_cannot_eat_the_bars_pipe_or_wait_for_a_leftover_process(self):
+        """A VPN status command runs with stdin from /dev/null (it runs inside the loop that reads i3status's pipe: a
+        command that reads stdin would eat the next bar update), and a hung one that left a TERM-resistant process in
+        its own session holding its output does not hold the bar until that process ends."""
+        wifi = '[{"name":"wireless","full_text":"W"}]'
+        with tempfile.TemporaryDirectory() as name:
+            arrays, result = self.run_bar(self.read('bar_status_alert'), name, [wifi, 'sleep 16', wifi],
+                                          {'corpvpn': 'cat >/dev/null; echo Up'}, timeout=90)
+            self.assertEqual(len(arrays), 2, result.stderr)  # both updates came through
+            self.assertIn('Corp up', [b['full_text'] for b in arrays[0]])
+        leftover = 'setsid -f perl -e \'$SIG{TERM} = "IGNORE"; sleep 15\'; sleep 30'
+        with tempfile.TemporaryDirectory() as name:
+            start = time.monotonic()
+            arrays, result = self.run_bar(self.read('bar_status_alert'), name, [wifi], {'corpvpn': leftover}, timeout=40)
+            self.assertLess(time.monotonic() - start, 11)  # 2 s limit and 1 s kill grace; a $(...) capture waited the 15 s
+            self.assertIn('Corp ?', [b['full_text'] for b in arrays[0]])
+
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3, timeout')
+    def test_bar_vpn_and_networkmanager_states_expire_after_three_timeouts(self):
+        """A VPN status command and nmcli that answered once and then time out keep their last state for three
+        refreshes (16 s apart, past the 15 s cache); the fourth shows "?" and drops the NetworkManager block."""
+        wifi = '[{"name":"wireless","full_text":"W"}]'
+        with tempfile.TemporaryDirectory() as name:
+            def once(body, marker):  # answers the first time, then times out (rc 124)
+                return (f'n=$(cat {name}/{marker} 2>/dev/null || echo 0); echo $((n + 1)) > {name}/{marker}; '
+                        f'[ "$n" = 0 ] || exit 124; {body}')
+            stubs = {'corpvpn': once('echo Up', 'corp'), 'homevpn': 'exit 124',
+                     'nmcli': once('printf "vpn:Lab\\n"', 'nmcli')}
+            arrays, result = self.run_bar(self.read('bar_status_alert'), name, [wifi, 'sleep 16', wifi, 'sleep 16', wifi, 'sleep 16',
+                                                                              wifi, 'sleep 16', wifi], stubs, timeout=170)
+            self.assertEqual(len(arrays), 5, result.stderr)
+            texts = [{b['name']: b['full_text'] for b in blocks} for blocks in arrays]
+            self.assertEqual([t.get('vpn1') for t in texts], ['Corp up'] * 4 + ['Corp ?'], result.stderr)
+            self.assertEqual([t.get('vpn') for t in texts], ['VPN Lab'] * 4 + [None], result.stderr)
+            self.assertEqual({t['vpn2'] for t in texts}, {'Home ?'})  # never answered: "?" throughout
+            self.assertEqual(Path(name, 'corp').read_text().strip(), '5')
+
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3, timeout')
+    def test_bar_keeps_the_vm_count_when_systemctl_or_virsh_times_out(self):
+        """A systemctl or virsh that times out says nothing about the guests: the count the bar showed stays, instead of
+        a partial count or zero."""
+        wifi = '[{"name":"wireless","full_text":"W"}]'
+        with tempfile.TemporaryDirectory() as name:
+            def counted(marker, answers):  # the Nth call runs answers[N - 1]
+                cases = ''.join(f'{n}) {body};; ' for n, body in enumerate(answers, 1))
+                return (f'n=$(cat {name}/{marker} 2>/dev/null || echo 0); n=$((n + 1)); echo $n > {name}/{marker}; '
+                        f'case $n in {cases}*) exit 1;; esac')
+            stubs = {'pgrep': 'exit 0',
+                     # update 1 answers, update 2: systemctl times out, update 3: systemctl answers and virsh times out
+                     'systemctl': 'case "$*" in "is-active --quiet virtqemud.service libvirtd.service") '
+                                  + counted('systemctl', ['exit 0', 'exit 124', 'exit 0'])
+                                  + ';; *) exit 1;; esac',
+                     'virsh': counted('virsh', ['printf "a\\nb\\n"', 'exit 124'])}
+            arrays, result = self.run_bar(self.read('bar_status'), name, [wifi, 'sleep 31', wifi, 'sleep 31', wifi], stubs,
+                                          env={'XDG_RUNTIME_DIR': name}, timeout=170)
+            self.assertEqual(len(arrays), 3, result.stderr)
+            self.assertEqual([next((b['full_text'] for b in blocks if b['name'] == 'vms'), None) for blocks in arrays],
+                             ['VM 2'] * 3, result.stderr)
+            self.assertEqual(Path(name, 'virsh').read_text().strip(), '2')
 
     @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
     def test_bar_reads_the_cpu_temperature_itself_with_one_decimal(self):
@@ -1110,6 +1182,9 @@ class RenderedConfigTests(unittest.TestCase):
         self.assertEqual(temp(101500, case='bar_status_temp98').get('color'), red)
         self.assertEqual(temp(100999).get('color'), yellow)
         self.assertEqual(temp(101000).get('color'), red)
+        # a maximum above 101 is the red threshold and leaves no yellow band: yellow and red never start at one reading
+        self.assertIsNone(temp(104999, case='bar_status_temp105').get('color'))
+        self.assertEqual(temp(105000, case='bar_status_temp105').get('color'), red)
         # k10temp's temp1 is labelled Tctl, another chip or another file is not
         self.assertEqual(temp(98500, chip='k10temp')['full_text'], 'Tctl 98.5\u00b0C')
         self.assertEqual(temp(98500, chip='thinkpad')['full_text'], '98.5\u00b0C')
@@ -1368,27 +1443,87 @@ class RenderedConfigTests(unittest.TestCase):
                     self.assertIn(written, cache.read_text().splitlines())
 
     def test_sketchybar_bounds_the_network_battery_and_update_probes(self):
-        """networksetup, ipconfig, route, netstat, pmset, ioreg and defaults that hang are cut off: the bar finishes
-        in seconds, and a hung networksetup leaves ETH and WIFI as they were instead of hiding them."""
+        """Each of networksetup, ipconfig, route, netstat, pmset, ioreg and defaults is hung on its own while the
+        others answer: the bar finishes in seconds and the field that probe feeds stays as it was (ETH and WIFI after
+        networksetup or ipconfig, NET after route or netstat, the battery without a draw after ioreg, the update
+        warning after defaults). A pmset that fails for another reason (255) hides the battery."""
         quiet = {c: 'exit 1' for c in ('iostat', 'sysctl', 'vm_stat', 'df', 'osascript', 'ps', 'podman', 'scutil',
                                        'system_profiler')}
         hang = 'exec perl -e \'$SIG{ALRM} = "IGNORE"; sleep 20\''
-        with tempfile.TemporaryDirectory() as name:
-            hung = {c: hang for c in ('networksetup', 'ipconfig', 'route', 'netstat', 'pmset', 'ioreg', 'defaults')}
+        answers = {
+            'networksetup': 'printf "Hardware Port: Ethernet\\nDevice: en5\\n"',
+            'ipconfig': 'echo 10.0.0.9',
+            'route': 'printf "   route to: default\\n   interface: en5\\n"',
+            'netstat': 'printf "Name Mtu Network Address Ipkts Ierrs Ibytes Opkts Oerrs Obytes Coll\\n'
+                       'en5 1500 <Link#7> aa:bb 10 0 1000 20 0 2000 0\\n"',
+            'pmset': 'printf "Now drawing from Battery Power\\n -InternalBattery-0 (id=1)\\t85%%; discharging; 4:00 remaining present: true\\n"',
+            'ioreg': 'printf "    \\"Amperage\\" = 18446744073709550616\\n    \\"Voltage\\" = 12000\\n"',
+            'defaults': 'printf "(\\n    {\\n        MobileSoftwareUpdate = 1;\\n    }\\n)\\n"'}
+
+        def run(name, **replaced):
             start = time.monotonic()
-            items = self.run_sketchybar_script('sketchybar_status', {'__dir': name, **quiet, **hung})
-            self.assertLess(time.monotonic() - start, 27)  # each cut off at 2 s; unbounded they add up to 140 s
+            items = self.run_sketchybar_script('sketchybar_status', {'__dir': name, **quiet, **answers, **replaced})
+            self.assertLess(time.monotonic() - start, 14)  # one probe cut off at 2 s; unbounded it would hold the bar 20 s
             self.assertIn('time', items)
-            self.assertNotIn('eth', items)  # nothing was learned: the fields stay as they were
-            self.assertNotIn('wifi', items)
-            self.assertFalse(Path(name, '.cache/sketchybar/links').exists())
+            return items
+
+        with tempfile.TemporaryDirectory() as name:  # every probe answers
+            items = run(name)
+            self.assertEqual((items['eth']['label'], items['net']['label'], items['bat']['label'], items['upd']['label']),
+                             ('ETH 10.0.0.9', 'NET ↓   - ↑   -', 'BAT 85% 4:00 12W', 'Restart to update'))
+        for probe in ('networksetup', 'ipconfig'):
+            with self.subTest(hung=probe), tempfile.TemporaryDirectory() as name:
+                items = run(name, **{probe: hang})
+                self.assertNotIn('eth', items)  # nothing was learned: the fields stay as they were
+                self.assertNotIn('wifi', items)
+                self.assertFalse(Path(name, '.cache/sketchybar/links').exists())
+        for probe in ('route', 'netstat'):
+            with self.subTest(hung=probe), tempfile.TemporaryDirectory() as name:
+                items = run(name, **{probe: hang})
+                self.assertEqual(items['eth']['label'], 'ETH 10.0.0.9')
+                self.assertNotIn('net', items)  # neither dashes nor another interface's rates replace the last NET
+                self.assertFalse(Path(name, '.cache/sketchybar/net').exists())
+        with self.subTest(hung='pmset'), tempfile.TemporaryDirectory() as name:
+            self.assertNotIn('bat', run(name, pmset=hang))
+        with self.subTest(failed='pmset'), tempfile.TemporaryDirectory() as name:
+            self.assertEqual(run(name, pmset='exit 255')['bat'], {'drawing': 'off'})  # not a timeout: the field goes
+        with self.subTest(hung='ioreg'), tempfile.TemporaryDirectory() as name:
+            self.assertEqual(run(name, ioreg=hang)['bat']['label'], 'BAT 85% 4:00')  # no draw, the rest still shown
+        with self.subTest(hung='defaults'), tempfile.TemporaryDirectory() as name:
+            cache = Path(name, '.cache/sketchybar')
+            cache.mkdir(parents=True)
+            (cache / 'upd').write_text('install\n')
+            os.utime(cache / 'upd', (time.time() - 120, time.time() - 120))
+            self.assertEqual(run(name, defaults=hang)['upd']['label'], 'Update available')  # the cached warning stays
+
+    def test_sketchybar_keeps_connected_vpn_services_when_scutil_times_out(self):
+        """A scutil that times out says nothing about the connected VPN services: the cached ones stay; a scutil that
+        fails some other way drops them, and a status command that dies with 255 is "?" at once, not a timeout."""
+        quiet = {c: 'exit 1' for c in ('iostat', 'sysctl', 'vm_stat', 'df', 'pmset', 'osascript', 'ps', 'podman',
+                                       'route', 'ipconfig', 'networksetup', 'netstat', 'defaults', 'system_profiler',
+                                       'ioreg', 'netbird', 'tailscale')}
+        hang = 'exec perl -e \'$SIG{ALRM} = "IGNORE"; sleep 20\''
+        connected = 'printf "* (Connected)  ABC VPN \\"Corp VPN\\" [IPSec]\\n"'
         with tempfile.TemporaryDirectory() as name:
-            stubs = {'__dir': name, **quiet, 'route': 'exit 1', 'netstat': 'exit 1', 'pmset': 'exit 1', 'ioreg': 'exit 1',
-                     'defaults': 'exit 1', 'networksetup': 'printf "Hardware Port: Ethernet\\nDevice: en5\\n"',
-                     'ipconfig': 'echo 10.0.0.9'}
-            items = self.run_sketchybar_script('sketchybar_status', stubs)
-            self.assertEqual(items['eth']['label'], 'ETH 10.0.0.9')
-            self.assertEqual(Path(name, '.cache/sketchybar/links').read_text(), 'eth en5\n')
+            cache = Path(name, '.cache/sketchybar/vpn')
+            cache.parent.mkdir(parents=True)
+            for scutil, label in ((connected, 'VPN Corp VPN'), (hang, 'VPN Corp VPN'), ('exit 1', None)):
+                with self.subTest(scutil=scutil):
+                    items = self.run_sketchybar_script('sketchybar_status_vpns', {
+                        '__dir': name, **quiet, 'mullvad': 'echo Connected', 'scutil': scutil})
+                    if label:
+                        self.assertEqual(items['vpn.nc']['label'], label)
+                    else:
+                        self.assertEqual(items['vpn.nc'], {'drawing': 'off'})
+                    os.utime(cache, (time.time() - 60, time.time() - 60))  # the next run asks again
+        with tempfile.TemporaryDirectory() as name:  # 255 is an answer of "nothing", whatever the last state was
+            cache = Path(name, '.cache/sketchybar/vpn')
+            cache.parent.mkdir(parents=True)
+            cache.write_text('1 up\n')
+            os.utime(cache, (time.time() - 60, time.time() - 60))
+            items = self.run_sketchybar_script('sketchybar_status_vpns', {
+                '__dir': name, **quiet, 'tailscale': 'exit 255', 'scutil': 'exit 1'})
+            self.assertEqual(items['vpn.1']['label'], 'Tailscale ?')
 
     def test_sketchybar_click_cuts_off_a_hung_osascript(self):
         with tempfile.TemporaryDirectory() as name:
@@ -1406,7 +1541,7 @@ class RenderedConfigTests(unittest.TestCase):
                     result = subprocess.run([SKETCHYBAR_BASH, str(script), item], capture_output=True, text=True, timeout=30,
                                             env={**os.environ, 'PATH': f'{name}:/usr/bin:/bin', 'HOME': name,
                                                  'BUTTON': 'left'})
-                    self.assertLess(time.monotonic() - start, 12)  # 2 s per osascript, two for the MIC click
+                    self.assertLess(time.monotonic() - start, 12)  # one osascript is cut off at 2 s (the MIC click's read; it then sets nothing)
                     self.assertEqual(result.stderr, '')
 
     def test_sketchybar_reads_the_owner_count_under_xdg_cache_home(self):

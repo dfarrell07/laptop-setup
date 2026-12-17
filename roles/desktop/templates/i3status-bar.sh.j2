@@ -4,7 +4,7 @@
 # (893.1G), adds watts to the battery while discharging, and adds fields i3status cannot produce: "Restart to
 # update" (a core package is newer than the boot), "Update failed" (an automatic update job failed), CSB FAIL (IT's last compliance run failed),
 # Owner (first in the bar: steps left for make owner-todo, from its count file), the RAM field's color (memory pressure), MIC (the default microphone: muted, or on in yellow), CTR (running rootless Podman
-# containers), VM (running libvirt guests, with desktop_status_vm), AI (interactive agent sessions), with desktop_i3status_vpn one block per configured VPN (up, down or
+# containers), VM (running libvirt guests, with desktop_status_vm), AI (interactive agent sessions), with desktop_i3status_vpn one block per configured VPN (up, down, ? or
 # missing) plus active NetworkManager VPNs, and NET (download and upload rate of the default-route network card).
 # It also takes the bar's clicks (i3bar click_events): VOL mutes, scrolls the volume and right-click opens pavucontrol;
 # MIC mutes; CPU, LOAD, temperature and RAM open htop; the network and VPN fields open net-menu (Wi-Fi and VPNs)
@@ -31,6 +31,12 @@ term={{ desktop_terminal | regex_replace('[^A-Za-z0-9._-]', '') | quote }}
 {% raw %}
 # Packages whose update only takes effect after a reboot (the set dnf needs-restarting -r checks, trimmed)
 reboot_pkgs=(kernel-core glibc systemd dbus-broker linux-firmware microcode_ctl)
+# Red from 101 C, or from the configured maximum when that is higher (then there is no yellow band: the same reading
+# would start both)
+temp_red=$(((cpu_temp_max > 101 ? cpu_temp_max : 101) * 1000))
+# Scratch directory for bounded() and vm_count(): one file per call site, removed when the bar ends
+bar_tmp=$(mktemp -d "${TMPDIR:-/tmp}/i3status-bar.XXXXXX" 2>/dev/null || mktemp -d "${XDG_RUNTIME_DIR:-/dev/shm}/i3status-bar.XXXXXX") || exit 1
+trap 'rm -rf "$bar_tmp"' EXIT
 boot_time=$(awk '/^btime/ {print $2}' /proc/stat)
 
 field() { # name text [color]
@@ -43,6 +49,22 @@ field() { # name text [color]
   else
     printf '{"name":"%s","full_text":"%s"}' "$1" "$t"
   fi
+}
+
+# bounded SLOT SECONDS COMMAND...: runs the command with stdin from /dev/null and its output in a file of its own
+# (SLOT, in the bar's temp directory), then returns it in bounded_out; the return code is the command's (124 or 137: it
+# timed out). A $(...) capture waits for every process that holds its pipe: a status command whose grandchild ignores
+# the TERM keeps the pipe past timeout's kill grace and blocks the bar. A file never blocks, as the read happens once
+# the command itself is gone. stdin matters too: this runs inside the loop that reads i3status's pipe, and a command
+# that reads stdin would eat the bar's lines.
+bounded_out=
+bounded() {
+  local slot=$1 secs=$2 rc
+  shift 2
+  timeout -k 1 "$secs" "$@" </dev/null >"$bar_tmp/$slot" 2>/dev/null
+  rc=$?
+  bounded_out=$(<"$bar_tmp/$slot")
+  return $rc
 }
 
 # One block per configured VPN, always shown: up (green), down (red when its entry has alert_down: NetBird, whose loss
@@ -60,14 +82,15 @@ nm_last=()
 nm_misses=0
 vpn_fields() {
   if ((SECONDS - vpn_cache_at >= 15)); then
-    local i out rc state fields= n t nm=()
+    local i out rc state fields= t nm=()
     for i in "${!vpn_names[@]}"; do
       local -n cmd="vpn_cmd_$i"
       if ! command -v "${cmd[0]}" >/dev/null; then
         state=missing
       else
-        out=$(timeout -k 1 2 "${cmd[@]}" 2>/dev/null)
+        bounded vpn 2 "${cmd[@]}"
         rc=$?
+        out=$bounded_out
         if ((rc == 124 || rc == 137)); then
           case ${vpn_state[i]-} in
             up | down) if ((++vpn_miss[i] <= 3)); then state=${vpn_state[i]}; else state='?'; fi ;;
@@ -95,16 +118,17 @@ vpn_fields() {
     done
     # Active NetworkManager VPNs: bounded like the status commands; a timeout keeps the last list (three refreshes at
     # most), any other failure clears it. -e no keeps a ":" in a name as it is; the name is read last.
-    out=$(timeout -k 1 3 nmcli -t -e no -f TYPE,NAME connection show --active </dev/null 2>/dev/null)
+    bounded nm 3 nmcli -t -e no -f TYPE,NAME connection show --active
     rc=$?
+    out=$bounded_out
     if ((rc == 124 || rc == 137)); then
       ((++nm_misses > 3)) && nm_last=()
       nm=(${nm_last[@]+"${nm_last[@]}"})  # bash < 4.4: an empty array is unbound under set -u
     else
       nm_misses=0
       if ((rc == 0)); then
-        while IFS=: read -r t n; do
-          case "$t" in vpn | wireguard) nm+=("$n") ;; esac
+        while IFS= read -r t; do  # not split on ":": read would drop a trailing colon of the name
+          case $t in vpn:* | wireguard:*) nm+=("${t#*:}") ;; esac
         done <<<"$out"
       fi
       nm_last=(${nm[@]+"${nm[@]}"})
@@ -166,8 +190,9 @@ net_update() {
 # leaves app-server daemons running after a session ends; they have no terminal and are not counted.
 agent_sessions() { # prints the count; returns 2 when ps hangs (the caller keeps its last count)
   local out rc
-  out=$(timeout -k 1 2 ps -eo tty=,comm= </dev/null 2>/dev/null)
+  bounded ps 2 ps -eo tty=,comm=
   rc=$?
+  out=$bounded_out
   ((rc == 124 || rc == 137)) && return 2
   awk '$1 != "?" && $2 ~ /^(claude|codex|agy)$/ && !seen[$1]++ {n++} END {print n + 0}' <<<"$out"
 }
@@ -216,8 +241,9 @@ owner_field() {
 reboot_needed() {
   command -v rpm >/dev/null || return 1
   local out rc newest
-  out=$(timeout -k 1 3 rpm -q --qf '%{INSTALLTIME}\n' "${reboot_pkgs[@]}" </dev/null 2>/dev/null)
+  bounded rpm 3 rpm -q --qf '%{INSTALLTIME}\n' "${reboot_pkgs[@]}"
   rc=$?
+  out=$bounded_out
   ((rc == 124 || rc == 137)) && return 2
   newest=$(grep -E '^[0-9]+$' <<<"$out" | sort -n | tail -1)
   [[ -n $newest ]] && ((newest > boot_time))
@@ -299,10 +325,11 @@ vol_re='\{"name":"volume"[^}]*\}'
 # no authentication under libvirt's default polkit policy: a custom policy could make a graphical agent prompt), with
 # stdin from /dev/null, each cut off after 2 s (3 s with the kill grace). The session query runs beside the systemctl
 # check, so a hang costs about 3 s per 30 s; a systemctl that times out skips the system query, and one that answers just
-# before its limit followed by a hung system virsh can approach 5 s. A URI that fails or times out counts nothing; a guest
-# in each URI is a separate guest, so the counts add.
+# before its limit followed by a hung system virsh can approach 5 s. A URI that fails counts nothing; a guest in each URI is
+# a separate guest, so the counts add. A call that times out (systemctl or either virsh) says nothing about the guests, so
+# neither a partial count nor zero is returned: the caller keeps its last count (return 2).
 vm_count() {
-  local rt=${XDG_RUNTIME_DIR-} rc
+  local rt=${XDG_RUNTIME_DIR-} rc ses_rc=0 sys_rc=0 pid=
   timeout -k 1 2 pgrep '^qemu' </dev/null >/dev/null 2>&1
   rc=$?
   ((rc == 124 || rc == 137)) && return 2  # pgrep hung: the caller keeps its last count
@@ -310,19 +337,31 @@ vm_count() {
     echo 0
     return
   fi
-  {
-    if [[ -n $rt && ( -S $rt/libvirt/virtqemud-sock || -S $rt/libvirt/libvirt-sock ) ]]; then
-      vm_names qemu:///session &
-    fi
-    if timeout -k 1 2 systemctl is-active --quiet virtqemud.service libvirtd.service </dev/null >/dev/null 2>&1; then
-      vm_names qemu:///system &
-    fi
-  } | grep -c . || true
+  : >"$bar_tmp/vm_session.names"
+  : >"$bar_tmp/vm_system.names"
+  if [[ -n $rt && ( -S $rt/libvirt/virtqemud-sock || -S $rt/libvirt/libvirt-sock ) ]]; then
+    vm_names vm_session qemu:///session >"$bar_tmp/vm_session.names" &
+    pid=$!
+  fi
+  timeout -k 1 2 systemctl is-active --quiet virtqemud.service libvirtd.service </dev/null >/dev/null 2>&1
+  rc=$?
+  if ((rc == 124 || rc == 137)); then
+    sys_rc=2
+  elif ((rc == 0)); then
+    vm_names vm_system qemu:///system >"$bar_tmp/vm_system.names"
+    sys_rc=$?
+  fi
+  [[ -z $pid ]] || { wait "$pid"; ses_rc=$?; }
+  ((ses_rc == 2 || sys_rc == 2)) && return 2
+  cat "$bar_tmp/vm_session.names" "$bar_tmp/vm_system.names" | grep -c . || true
 }
-vm_names() { # URI: its running guests, one name per line; nothing when virsh fails
-  local out
-  out=$(LIBVIRT_AUTOSTART=0 timeout -k 1 2 virsh -r -c "$1" list --state-running --name </dev/null 2>/dev/null) &&
-    printf '%s\n' "$out" | awk 'NF'
+vm_names() { # SLOT URI: its running guests, one name per line; nothing when virsh fails; returns 2 when it timed out
+  local rc
+  LIBVIRT_AUTOSTART=0 bounded "$1" 2 virsh -r -c "$2" list --state-running --name
+  rc=$?
+  ((rc == 124 || rc == 137)) && return 2
+  ((rc == 0)) && printf '%s\n' "$bounded_out" | awk 'NF'
+  return 0
 }
 
 containers=
@@ -351,8 +390,9 @@ i3status --config "$HOME/.config/i3status/config" </dev/null | {
     # Slower checks: containers every 30 s, reboot state every minute. Every external call is bounded; one that times out
     # (rc 124, or 137 after the kill) says nothing about the value, which stays as it was, and any other failure clears it.
     if ((SECONDS - containers_at >= 30)) && command -v podman >/dev/null; then
-      out=$(timeout -k 1 3 podman ps -q </dev/null 2>/dev/null)
+      bounded podman 3 podman ps -q
       rc=$?
+      out=$bounded_out
       if ((rc == 124 || rc == 137)); then :
       elif ((rc == 0)); then containers=$(grep -c . <<<"$out")
       else containers=; fi
@@ -411,13 +451,14 @@ i3status --config "$HOME/.config/i3status/config" </dev/null | {
         tenths=$(((10#$temp_m + 50) / 100))
         printf -v temp_text '%d.%d°C' $((tenths / 10)) $((tenths % 10))
         if [[ $temp_f == */temp1_input && -f ${temp_f%/*}/name ]]; then
+          temp_chip=  # per read: a failed read must not keep the last chip's name
           { read -r temp_chip <"${temp_f%/*}/name"; } 2>/dev/null
           [[ ${temp_chip-} == k10temp ]] && temp_text="Tctl $temp_text"
         fi
         new=${blk/"\"full_text\":\"$text\""/"\"full_text\":\"$temp_text\""}
         if [[ $new != *'"color"'* ]]; then
-          if ((10#$temp_m >= (cpu_temp_max > 101 ? cpu_temp_max : 101) * 1000)); then new="${new%\}},\"color\":\"$red\"}"
-          elif ((10#$temp_m >= cpu_temp_max * 1000)); then new="${new%\}},\"color\":\"$yellow\"}"; fi
+          if ((10#$temp_m >= temp_red)); then new="${new%\}},\"color\":\"$red\"}"
+          elif ((cpu_temp_max * 1000 < temp_red && 10#$temp_m >= cpu_temp_max * 1000)); then new="${new%\}},\"color\":\"$yellow\"}"; fi
         fi
         line=${line/"$blk"/"$new"}
       fi
@@ -448,8 +489,9 @@ i3status --config "$HOME/.config/i3status/config" </dev/null | {
     if [[ $line =~ $vol_re ]] && command -v wpctl >/dev/null; then
       blk=${BASH_REMATCH[0]}
       if ((SECONDS - mic_skip_at >= 30)); then
-        mic=$(timeout -k 1 2 wpctl get-volume @DEFAULT_AUDIO_SOURCE@ </dev/null 2>/dev/null)
+        bounded wpctl 2 wpctl get-volume @DEFAULT_AUDIO_SOURCE@
         rc=$?
+        mic=$bounded_out
         if ((rc == 124 || rc == 137)); then mic_skip_at=$SECONDS
         elif ((rc == 0)) && [[ $mic == Volume:* ]]; then mic_last=$mic
         else mic_last=; fi
