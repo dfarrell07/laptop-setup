@@ -7,11 +7,12 @@
 set -u
 plugins={{ ansible_facts['user_dir'] }}/.config/sketchybar/plugins
 cache=$HOME/.cache/sketchybar
+{% include 'sketchybar-limit.sh.j2' %}
 {% raw %}
 item=${1:-}
 settings() { open "x-apple.systempreferences:$1"; }
 sound() {
-  osascript -e "$1" >/dev/null 2>&1
+  limit osascript -e "$1" >/dev/null 2>&1
   SENDER=volume_change "$plugins/status.sh"
 }
 
@@ -37,7 +38,7 @@ fi
 case $item in
   vol) sound 'set volume output muted (not (output muted of (get volume settings)))' ;;
   mic)
-    level=$(osascript -e 'input volume of (get volume settings)' 2>/dev/null)
+    level=$(limit osascript -e 'input volume of (get volume settings)' 2>/dev/null)
     if [[ $level == 0 ]]; then
       level=$(cat "$cache/mic" 2>/dev/null)
       [[ $level =~ ^[1-9][0-9]*$ ]] || level=75
