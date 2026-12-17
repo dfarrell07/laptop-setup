@@ -250,6 +250,19 @@ def submodule_urls(repo):
     return urls
 
 
+def bare_submodule_urls(here, written):
+    """The submodule URLs a bare repository's config records, resolved as walk_repo does for a checkout."""
+    opts, urls = ("--git-dir=.",), []
+    for url in config_values(here, r"^submodule\..*\.url$", opts=opts):
+        declared = []
+        if url.startswith(("./", "../")):
+            declared = [relative_url(base, url) for base in config_values(here, r"^remote\..*\.url$", opts=opts)]
+        for each in declared or [url]:
+            written.append(each)
+            urls.append(git_need(os.sep, "ls-remote", "--get-url", "--", each).strip())
+    return urls
+
+
 def walk_repo(cwd, places, written):
     """repo_urls for a folder git reads; raises Unreadable."""
     common = chomp(git_need(cwd, "rev-parse", "--git-common-dir"))  # relative to cwd
@@ -444,7 +457,7 @@ def nested_remotes(cwd, written, limit=20000):
                 opts = ("--git-dir=.",) if bare else ()
                 places = []
                 found = with_local_remotes(here, places, written, *opts)  # its own remotes; none: a repository nothing is known of
-                every = [] if bare else repo_urls(here, places, written)  # and its submodules, declared or checked out
+                every = bare_submodule_urls(here, written) if bare else repo_urls(here, places, written)  # and its submodules
                 if any(os.path.isdir(x) and transport_override(x) for x in dict.fromkeys(places) if x != here):
                     ok = False  # a local mirror or a git dir that rewrites where it fetches from
                 urls.extend(found)
