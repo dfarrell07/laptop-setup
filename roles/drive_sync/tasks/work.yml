@@ -10,24 +10,30 @@
     state: absent
   loop: [.local/bin/drive-sync, .config/drive-sync/gitleaks.toml]
 
-# This runs before the account lists are validated: a malformed read-only list simply excepts nothing.
+# This runs before the account lists are validated: only names that pass the account rule (and are strings) are excepted,
+# so a malformed list or element excepts nothing, and the names reach awk through the environment, never its program text.
 - name: Work out the read-only accounts this machine may hold (work machine)
   ansible.builtin.set_fact:
     _drive_sync_work_ro: >-
-      {{ drive_sync_readonly_accounts
-         if drive_sync_readonly_accounts is sequence and drive_sync_readonly_accounts is not string else [] }}
+      {{ drive_sync_readonly_accounts | select('string') | select('match', '^[a-z][a-z0-9-]{0,15}\Z') | list
+         if drive_sync_readonly_accounts is sequence and drive_sync_readonly_accounts is not string
+         and drive_sync_readonly_accounts is not mapping else [] }}
 
 # A drive-<account>-ro section of a configured read-only account is expected here; every other drive-* section (a write
-# remote, or a read-only one that is not configured) is reported.
+# remote, or a read-only one that is not configured) is reported. Section headers are read as rclone reads them (blanks
+# around the line and inside the brackets do not matter).
 - name: Look for Drive remotes in the rclone config (work machine)
   ansible.builtin.command:
     argv:
       - awk
-      - -v
-      - "keep={{ _drive_sync_work_ro | map('regex_replace', '^', '[drive-') | map('regex_replace', '$', '-ro]') | join(',') }}"
-      - 'BEGIN { n = split(keep, k, ","); for (i = 1; i <= n; i++) ok[k[i]] = 1 }
-         /^\[drive-/ && !($0 in ok) { c++ } END { print c + 0; exit(c > 0 ? 0 : 1) }'
+      - 'BEGIN { n = split(ENVIRON["DRIVE_KEEP"], k, ","); for (i = 1; i <= n; i++) ok[k[i]] = 1 }
+         { l = $0; sub(/^[[:space:]]+/, "", l); sub(/[[:space:]]+$/, "", l) }
+         l ~ /^\[[[:space:]]*drive-/ { h = l; sub(/^\[[[:space:]]*/, "", h); sub(/[[:space:]]*\].*$/, "", h);
+           if (!(h in ok)) c++ }
+         END { print c + 0; exit(c > 0 ? 0 : 1) }'
       - "{{ drive_sync_config }}"
+  environment:
+    DRIVE_KEEP: "{{ _drive_sync_work_ro | map('regex_replace', '^', 'drive-') | map('regex_replace', '$', '-ro') | join(',') }}"
   register: _drive_sync_work_remotes
   changed_when: false
   failed_when: false  # 1: none, 2: no config

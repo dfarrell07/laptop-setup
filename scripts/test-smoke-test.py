@@ -2800,15 +2800,17 @@ class DriveSyncSmokeTests(unittest.TestCase):
     RO_OK = '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\ntoken = {}\n'
 
     def run_block(self, linux, profile='personal', accounts='owner', job='', systemd='', container='',
-                  command=False, ro='', ro_conf='', pull=True):
+                  command=False, ro='', ro_conf='', pull=True, conf='.config/rclone/drive-sync.conf'):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
         start = source.index('# Drive sync (docs/drive-sync.md): a token per account')
         end = source.index('unset _drive_accounts', start)
         with tempfile.TemporaryDirectory() as directory:
             d = Path(directory)
             home, stubs = d / 'home', d / 'bin'
-            (home / '.config/rclone').mkdir(parents=True)
-            (home / '.config/rclone/drive-sync.conf').write_text('[drive-owner]\ntype = drive\ntoken = {}\n' + ro_conf)
+            (home / conf).parent.mkdir(parents=True)
+            # a work machine holds no write remote: a test that wants one adds it in ro_conf
+            write = '' if profile == 'work' else '[drive-owner]\ntype = drive\ntoken = {}\n'
+            (home / conf).write_text(write + ro_conf)
             if ro and pull:
                 (home / '.local/bin').mkdir(parents=True, exist_ok=True)
                 (home / '.local/bin/drive-pull').write_text('#!/bin/sh\n')
@@ -2834,6 +2836,7 @@ class DriveSyncSmokeTests(unittest.TestCase):
             result = subprocess.run([BASH, '-eu', '-o', 'pipefail', '-c',
                 'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; };'
                 f' IS_LINUX={str(linux).lower()} CONTAINER={container!r} _drive_accounts=$DA _drive_ro_accounts=$DRO'
+                f' _drive_conf={str(home / conf)!r}'
                 f' profile={profile!r};\n' + source[start:end]],
                 env={'PATH': str(stubs), 'HOME': str(home), 'JOB': job, 'SYSTEMD': systemd, 'DA': accounts, 'DRO': ro},
                 capture_output=True, text=True)
@@ -2899,7 +2902,6 @@ class DriveSyncSmokeTests(unittest.TestCase):
         work = dict(profile='work', accounts='', ro='owner')
         for linux in (True, False):
             self.assertEqual(self.run_block(linux, ro_conf=self.RO_OK, **work)['drive-pull-readonly'], 'PASS ')
-        self.assertEqual(self.run_block(True, accounts='owner', ro='owner', ro_conf=self.RO_OK)['drive-pull-readonly'], 'PASS ')
         fail = 'FAIL {} make apply CHUNK=drive_sync'
         # the section is not scoped drive.readonly only: another scope, a second scope, or none at all
         for text in ('scope = drive.file\n', 'scope = drive.readonly\nscope = drive\n', 'scope = drive\nscope = drive.readonly\n', ''):
@@ -2908,13 +2910,126 @@ class DriveSyncSmokeTests(unittest.TestCase):
                 self.assertEqual(got['drive-pull-readonly'], fail.format('drive-owner-ro is not scoped drive.readonly only;'))
         # the scope of another section does not count for this one
         got = self.run_block(True, ro_conf='[drive-owner-ro]\ntype = drive\n[drive-other]\nscope = drive.readonly\n', **work)
-        self.assertTrue(got['drive-pull-readonly'].startswith('FAIL drive-owner-ro is not scoped'))
+        self.assertIn('drive-owner-ro is not scoped drive.readonly only;', got['drive-pull-readonly'])
         # the drive-pull command is missing
         self.assertEqual(self.run_block(True, ro_conf=self.RO_OK, pull=False, **work)['drive-pull-readonly'],
                          fail.format('~/.local/bin/drive-pull is missing;'))
         # no section yet: a warning, not a failure
         self.assertEqual(self.run_block(True, ro_conf='', **work)['drive-pull-readonly'],
                          'WARN drive-owner-ro is not configured yet (make apply CHUNK=drive_sync);')
+
+    def test_pull_readonly_rejects_an_account_that_is_both_pushed_and_pulled(self):
+        for accounts, ro in (('owner', 'owner'), ('kid-ro', 'kid'), ('partner\nowner', 'owner')):
+            with self.subTest(accounts=accounts, ro=ro):
+                got = self.run_block(True, accounts=accounts, ro=ro, ro_conf=self.RO_OK.replace('owner', ro))
+                self.assertTrue(got['drive-pull-readonly'].startswith(f'FAIL account(s) {ro} in both drive_sync_accounts and '
+                                                                      'drive_sync_readonly_accounts'), got)
+
+    def test_work_machine_fails_on_any_drive_remote_that_is_not_a_configured_read_only_one(self):
+        work = dict(profile='work', accounts='', ro='owner')
+        foreign = ('{}remote(s) in {} besides the read-only ones')
+        for case, extra in (('a write remote with a token', '[drive-owner]\ntype = drive\ntoken = {}\n'),
+                            ('a write remote without one', '[drive-partner]\ntype = drive\nscope = drive.file\n'),
+                            ('an unconfigured -ro one', '[drive-other-ro]\ntype = drive\nscope = drive.readonly\n'),
+                            ('an indented header', '  [ drive-owner ]\n'),
+                            ('a name that only starts like a -ro one', '[drive-owner-ro-2]\n')):
+            for linux in (True, False):
+                with self.subTest(case, linux=linux):
+                    got = self.run_block(linux, ro_conf=self.RO_OK + extra, **work)
+                    self.assertTrue(got['drive-sync-auth'].startswith('FAIL 1 drive-* remote(s) in '), got)
+                    self.assertIn('Third-party access', got['drive-sync-auth'])
+                    self.assertIn('1 other drive-* remote(s)', got['drive-pull-readonly'])
+                    self.assertTrue(got['drive-pull-readonly'].startswith('FAIL'), got)
+                    # with no read-only account configured it is the same
+                    got = self.run_block(linux, ro_conf=extra, profile='work', accounts='', ro='')
+                    self.assertTrue(got['drive-sync-auth'].startswith('FAIL 1 drive-* remote(s)'), got)
+                    self.assertTrue(got['drive-pull-readonly'].startswith('FAIL 1 drive-* remote(s)'), got)
+        # the configured -ro ones alone, also written with blanks, are fine
+        got = self.run_block(True, ro_conf='  [ drive-owner-ro ]  \n  scope = drive.readonly\n  token = {}\n', **work)
+        self.assertEqual((got['drive-sync-auth'], got['drive-pull-readonly']), ('PASS ', 'PASS '))
+        # a personal machine's write remotes are expected
+        got = self.run_block(True, accounts='owner', ro='kid', ro_conf='[drive-kid-ro]\nscope = drive.readonly\ntoken = {}\n')
+        self.assertEqual(got['drive-pull-readonly'], 'PASS ')
+
+    def test_leftover_drive_pull_with_no_read_only_account(self):
+        # run_block only deploys drive-pull next to a read-only account: leave one behind with an empty list
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('# Drive sync (docs/drive-sync.md): a token per account')
+        end = source.index('unset _drive_accounts', start)
+        for profile, state in (('work', 'FAIL'), ('personal', 'WARN')):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as directory:
+                home, stubs = Path(directory) / 'home', Path(directory) / 'bin'
+                (home / '.local/bin').mkdir(parents=True)
+                (home / '.local/bin/drive-pull').write_text('#!/bin/sh\n')
+                only_tools(stubs, 'awk', 'sed', 'head', 'id')
+                for name in ('systemctl', 'launchctl'):
+                    (stubs / name).write_text('#!/bin/sh\nexit 1\n')
+                    (stubs / name).chmod(0o755)
+                result = subprocess.run([BASH, '-eu', '-o', 'pipefail', '-c',
+                    'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }; IS_LINUX=true CONTAINER= _drive_accounts= '
+                    f'_drive_ro_accounts= _drive_conf={home}/none.conf profile={profile};\n' + source[start:end]],
+                    env={'PATH': str(stubs), 'HOME': str(home)}, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                got = dict(line.split(' ', 1) for line in result.stdout.splitlines())
+                self.assertEqual(got['drive-pull-readonly'], f'{state} ~/.local/bin/drive-pull is left over with no '
+                                 'drive_sync_readonly_accounts: make apply CHUNK=drive_sync')
+
+    def test_a_loaded_or_running_push_job_fails_a_work_machine_even_with_no_files(self):
+        work = dict(profile='work', accounts='', ro='owner', ro_conf=self.RO_OK)
+        for unit in ('drive-sync-push.timer', 'drive-sync-push.service'):
+            with self.subTest(unit):
+                got = self.run_block(True, systemd=f'is-active:{unit}', **work)
+                self.assertTrue(got['drive-sync-push'].startswith('FAIL a personal Drive push job is loaded or running'), got)
+                self.assertIn('a push job is loaded or running on a work machine', got['drive-pull-readonly'])
+                self.assertTrue(got['drive-pull-readonly'].startswith('FAIL'))
+        loaded = 'gui/501/com.laptop-setup.drive-sync-push = {\n\tstate = running\n'
+        got = self.run_block(False, job=loaded, **work)  # launchd has it, there is no plist
+        self.assertTrue(got['drive-sync-push'].startswith('FAIL a personal Drive push job is loaded or running'), got)
+        self.assertTrue(got['drive-pull-readonly'].startswith('FAIL a push job is loaded or running'), got)
+        got = self.run_block(False, profile='work', accounts='', job=loaded)  # no read-only account either
+        self.assertTrue(got['drive-sync-push'].startswith('FAIL'), got)
+        # a personal machine's own job is expected
+        self.assertEqual(self.run_block(True, systemd='is-active:drive-sync-push.timer is-enabled:drive-sync-push.timer')
+                         ['drive-sync-push'], 'PASS ')
+
+    def test_the_config_is_read_from_drive_sync_config(self):
+        work = dict(profile='work', accounts='', ro='owner')
+        elsewhere = '.config/other/rclone.conf'
+        got = self.run_block(True, ro_conf=self.RO_OK, conf=elsewhere, **work)
+        self.assertEqual((got['drive-sync-auth'], got['drive-pull-readonly']), ('PASS ', 'PASS '))
+        got = self.run_block(True, ro_conf=self.RO_OK + '[drive-owner]\ntype = drive\n', conf=elsewhere, **work)
+        self.assertTrue(got['drive-sync-auth'].startswith('FAIL'), got)
+        src = (ROOT / 'scripts/smoke-test.sh').read_text()
+        self.assertNotIn('"$HOME/.config/rclone/drive-sync.conf" 2>/dev/null', src)  # no hard-coded path left in the checks
+
+    def test_drive_sync_config_resolves_like_the_role_default_or_the_config_yml_value(self):
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        readers = source[source.index('# Fresh checkouts have no machine-specific config'):source.index('\nprofile="work"\n') + 1]
+        snippet = source[source.index('_drive_conf=$(_cfg_value drive_sync_config)'):]
+        snippet = snippet[:snippet.index('esac\n') + 5]
+        for text, want in (('', '$HOME/.config/rclone/drive-sync.conf'),
+                           ('drive_sync_config: /home/x/.config/rclone/other.conf\n', '/home/x/.config/rclone/other.conf'),
+                           ('drive_sync_config: ~/rc/d.conf\n', '$HOME/rc/d.conf'), ('drive_sync_config: rel/d.conf\n',
+                                                                                    '$HOME/.config/rclone/drive-sync.conf')):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as directory:
+                d = Path(directory)
+                (d / 'scripts').mkdir()
+                (d / 'tmp').mkdir()
+                (d / 'config.yml').write_text(text)
+                result = subprocess.run([BASH, '-euo', 'pipefail', '-c', f'PROFILE_OVERRIDE=; SCRIPT_DIR={d}/scripts\n' + readers
+                                         + snippet + 'echo "$_drive_conf"'], env=dict(os.environ, HOME='/home/h', TMPDIR=str(d / 'tmp')),
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), want.replace('$HOME', '/home/h'))
+
+    def test_pull_readonly_check_sees_duplicates_and_blanks(self):
+        work = dict(profile='work', accounts='', ro='owner')
+        got = self.run_block(True, ro_conf=self.RO_OK + self.RO_OK, **work)
+        self.assertEqual(got['drive-pull-readonly'], 'FAIL drive-owner-ro is in the config more than once; make apply CHUNK=drive_sync')
+        got = self.run_block(True, ro_conf='  [drive-owner-ro]\n  type = drive\n   scope = drive\n  token = {}\n', **work)
+        self.assertEqual(got['drive-pull-readonly'], 'FAIL drive-owner-ro is not scoped drive.readonly only; make apply CHUNK=drive_sync')
+        got = self.run_block(True, ro_conf='  [drive-owner-ro]\n  type = drive\n  scope =  drive.readonly  \n  token = {}\n', **work)
+        self.assertEqual(got['drive-pull-readonly'], 'PASS ')
 
     def test_pull_readonly_fails_on_a_work_machine_that_still_pushes(self):
         work = dict(profile='work', accounts='', ro='owner', ro_conf=self.RO_OK)
@@ -2925,8 +3040,8 @@ class DriveSyncSmokeTests(unittest.TestCase):
         self.assertEqual(self.run_block(True, command=True, **work)['drive-pull-readonly'],
                          'FAIL the drive-sync command exists on a work machine; make apply CHUNK=drive_sync')
         # the push leftovers are the personal machines' business: their push job is expected there
-        got = self.run_block(True, systemd='is-enabled:drive-sync-push.timer', command=True, accounts='owner', ro='owner',
-                             ro_conf=self.RO_OK)
+        got = self.run_block(True, systemd='is-enabled:drive-sync-push.timer', command=True, accounts='owner', ro='kid',
+                             ro_conf=self.RO_OK.replace('owner', 'kid'))
         self.assertEqual(got['drive-pull-readonly'], 'PASS ')
         # a work machine that also lacks drive-pull lists both
         got = self.run_block(True, command=True, pull=False, **work)['drive-pull-readonly']

@@ -13,11 +13,13 @@
         path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/drive-sync-push.timer"
       register: _drive_sync_old_timer
 
+    # A work machine looks at the manager whether or not the unit files are still there: a timer the manager has loaded
+    # keeps firing after its file was deleted.
     - name: Check for a running systemd user manager
       ansible.builtin.stat:
         path: "/run/user/{{ ansible_facts['user_uid'] | default('none') }}/systemd/private"
       register: _drive_sync_old_manager
-      when: _drive_sync_old_timer.stat.exists
+      when: _drive_sync_old_timer.stat.exists or profile == 'work'
 
     - name: Disable the push timer
       ansible.builtin.systemd:
@@ -29,14 +31,24 @@
         - _drive_sync_old_timer.stat.exists
         - _drive_sync_old_manager.stat.exists | default(false)
 
-    - name: Stop a running push (work machine)
-      ansible.builtin.systemd:
-        name: drive-sync-push.service
-        scope: user
-        state: stopped
+    # By unit name, whether or not the files exist (a unit the manager still has loaded, or one whose file is already
+    # gone, keeps running): "not loaded" is no error, the check below is what decides.
+    - name: Stop and disable the push timer and service by name (work machine)
+      ansible.builtin.command:
+        argv: [systemctl, --user, "{{ item.verb }}", "{{ item.unit }}"]
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts['user_uid'] }}"
+      loop:
+        - {verb: stop, unit: drive-sync-push.timer}
+        - {verb: stop, unit: drive-sync-push.service}
+        - {verb: disable, unit: drive-sync-push.timer}
+        - {verb: disable, unit: drive-sync-push.service}
+      loop_control:
+        label: "{{ item.verb }} {{ item.unit }}"
+      changed_when: false
+      failed_when: false  # not loaded, not installed
       when:
         - profile == 'work'
-        - _drive_sync_old_timer.stat.exists
         - _drive_sync_old_manager.stat.exists | default(false)
 
     - name: Remove the push service and timer (work machine)
@@ -53,4 +65,31 @@
         daemon_reload: true
       when:
         - _drive_sync_units_removed is changed
+        - _drive_sync_old_manager.stat.exists | default(false)
+
+    # A work machine must end with no push job running; a manager that cannot be asked cannot be checked (no manager means
+    # no timer is running either).
+    - name: Check that no push job is running (work machine)
+      ansible.builtin.command:
+        argv: [systemctl, --user, is-active, "{{ item }}"]
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts['user_uid'] }}"
+      loop: [drive-sync-push.timer, drive-sync-push.service]
+      register: _drive_sync_still_active
+      changed_when: false
+      failed_when: false  # inactive and unknown units exit 3
+      check_mode: false
+      when:
+        - profile == 'work'
+        - _drive_sync_old_manager.stat.exists | default(false)
+
+    - name: Refuse a work machine whose push job is still running
+      ansible.builtin.assert:
+        that: _drive_sync_still_active.results | selectattr('stdout', 'in', ['active', 'activating', 'reloading']) | list | length == 0
+        fail_msg: >-
+          drive-sync-push is still running on this work machine after being stopped (systemctl --user is-active). Pushing
+          to a personal Drive from a work machine is not allowed: stop it by hand (systemctl --user disable --now
+          drive-sync-push.timer drive-sync-push.service), then make apply CHUNK=drive_sync.
+      when:
+        - profile == 'work'
         - _drive_sync_old_manager.stat.exists | default(false)

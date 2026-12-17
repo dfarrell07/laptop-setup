@@ -61,8 +61,11 @@
 - name: Validate read-only Drive accounts
   ansible.builtin.assert:
     that:
-      - drive_sync_readonly_accounts is sequence and drive_sync_readonly_accounts is not string
-      - drive_sync_readonly_accounts | reject('match', '^[a-z][a-z0-9-]{0,15}$') | list | length == 0
+      - drive_sync_readonly_accounts is sequence
+      - drive_sync_readonly_accounts is not string and drive_sync_readonly_accounts is not mapping
+      # strings only (no mappings or numbers), each exactly a short name: \Z, since $ also matches before a final newline
+      - drive_sync_readonly_accounts | reject('string') | list | length == 0
+      - drive_sync_readonly_accounts | reject('match', '^[a-z][a-z0-9-]{0,15}\Z') | list | length == 0
       - drive_sync_readonly_accounts | unique | length == drive_sync_readonly_accounts | length
       # one account is either pushed or pulled here, never both
       - drive_sync_readonly_accounts | intersect(drive_sync_accounts) | length == 0
@@ -405,6 +408,67 @@
         and (_secrets.vault_drive_oauth_client_id | default('') | length == 0
         or _secrets.vault_drive_oauth_client_secret | default('') | length == 0)
 
+    # Provenance of a token that is already there: the section may predate this role (an earlier setup, a write remote
+    # renamed, a hand edit), and then nothing says what scope the token was granted. Per account: "<sections> <scope lines>
+    # <scope lines that are not drive.readonly> <token lines> <the section's client_id>", never a value of the token (the
+    # client id is compared with the vault's in the tagged warning below, so this task reads no vault value).
+    - name: Read what the existing read-only remotes hold
+      ansible.builtin.command:
+        argv:
+          - awk
+          - 'BEGIN { s = ENVIRON["DRIVE_SECTION"] }
+             { l = $0; sub(/^[[:space:]]+/, "", l); sub(/[[:space:]]+$/, "", l) }
+             l ~ /^\[.*\]$/ { h = l; sub(/^\[[[:space:]]*/, "", h); sub(/[[:space:]]*\]$/, "", h); f = (h == s); if (f) n++; next }
+             !f { next }
+             l ~ /^scope[[:space:]]*=/ { v = l; sub(/^[^=]*=[[:space:]]*/, "", v); sc++; if (v != "drive.readonly") bad++ }
+             l ~ /^token[[:space:]]*=/ { tk++ }
+             l ~ /^client_id[[:space:]]*=/ { v = l; sub(/^[^=]*=[[:space:]]*/, "", v); cid = v }
+             END { print n + 0, sc + 0, bad + 0, tk + 0, cid }'
+          - "{{ drive_sync_config }}"
+      environment:
+        DRIVE_SECTION: "drive-{{ item }}-ro"
+      loop: "{{ drive_sync_readonly_accounts }}"
+      register: _drive_ro_state
+      changed_when: false
+      failed_when: false  # no config yet: no output
+      check_mode: false
+      no_log: true  # the client id
+
+    - name: Refuse a read-only remote that holds a token that is not known to be read-only
+      vars:
+        _f: "{{ ((item.stdout | default('') | trim or '0 0 0 0').split())[:4] | map('int') | list }}"
+      ansible.builtin.assert:
+        that:
+          - _f[0] <= 1
+          - _f[3] == 0 or (_f[1] > 0 and _f[2] == 0)
+        fail_msg: >-
+          [drive-{{ item.item }}-ro] in {{ drive_sync_config }} is
+          {{ 'present more than once' if _f[0] > 1 else 'holding a token while its scope is not exactly drive.readonly' }}:
+          that token may allow writes to your Drive and nothing here shows what it was granted. Delete that section by hand,
+          revoke the client at Google Account > Security > Third-party access (that also cuts the personal machines:
+          re-run drive-sync auth there), run make apply CHUNK=drive_sync, then drive-pull auth {{ item.item }}.
+      loop: "{{ _drive_ro_state.results }}"
+      loop_control:
+        label: "drive-{{ item.item }}-ro"
+
+    # A token in a section this role has not configured yet (its client id is not the vault's) has a scope line that
+    # says drive.readonly, but only the section says so, not Google: warned once, until the role has set the section up.
+    - name: Warn about a read-only remote whose token came from before this role set it up
+      tags: [secret]
+      vars:
+        _cid: "{{ ((item.stdout | default('') | trim).split())[4] | default('') }}"
+        _f: "{{ ((item.stdout | default('') | trim or '0 0 0 0').split())[:4] | map('int') | list }}"
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: [drive-{{ item.item }}-ro] in {{ drive_sync_config }} already holds a token that this role did not
+          create, and the scope it was granted cannot be seen. If you did not run drive-pull auth {{ item.item }} yourself
+          on this machine, delete the section, revoke the client at Google Account > Security > Third-party access and
+          run drive-pull auth {{ item.item }} again (docs/drive-sync.md, "A remote that existed before").
+      when: _f[3] > 0 and _cid != (_secrets.vault_drive_oauth_client_id | default(''))
+      loop: "{{ _drive_ro_state.results }}"
+      loop_control:
+        label: "drive-{{ item.item }}-ro"
+
     # Only the remote's settings are managed; the token rclone writes into the same section is left alone, and none is
     # seeded from the vault.
     - name: Configure the read-only Drive remotes
@@ -460,13 +524,18 @@
   ansible.builtin.command:
     argv:
       - awk
-      - -v
-      - >-
-        keep={{ (drive_sync_readonly_accounts | map('regex_replace', '^', '[drive-') | map('regex_replace', '$', '-ro]') | list
-                 + drive_sync_accounts | map('regex_replace', '^', '[drive-') | map('regex_replace', '$', ']') | list) | join(',') }}
-      - 'BEGIN { n = split(keep, k, ","); for (i = 1; i <= n; i++) ok[k[i]] = 1 }
-         /^\[drive-.*-ro\]$/ && !($0 in ok) { c++ } END { print c + 0; exit(c > 0 ? 0 : 1) }'
+      - 'BEGIN { n = split(ENVIRON["DRIVE_KEEP"], k, ","); for (i = 1; i <= n; i++) ok[k[i]] = 1 }
+         { l = $0; sub(/^[[:space:]]+/, "", l); sub(/[[:space:]]+$/, "", l) }
+         l ~ /^\[[[:space:]]*drive-.*-ro[[:space:]]*\]/ { h = l; sub(/^\[[[:space:]]*/, "", h); sub(/[[:space:]]*\].*$/, "", h);
+           if (!(h in ok)) c++ }
+         END { print c + 0; exit(c > 0 ? 0 : 1) }'
       - "{{ drive_sync_config }}"
+  environment:
+    DRIVE_KEEP: >-
+      {{ (drive_sync_readonly_accounts | select('string') | select('match', '^[a-z][a-z0-9-]{0,15}\Z') | list
+          | map('regex_replace', '^', 'drive-') | map('regex_replace', '$', '-ro') | list
+          + drive_sync_accounts | select('string') | select('match', '^[a-z][a-z0-9-]{0,15}\Z') | list
+          | map('regex_replace', '^', 'drive-') | list) | join(',') }}
   register: _drive_pull_stale
   changed_when: false
   failed_when: false  # 1: none, 2: no config yet
