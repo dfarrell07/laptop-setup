@@ -230,6 +230,11 @@ elastic_sha256:                   # one entry per prompts/<folder>/*.txt
   `settings.elastic.content` (default `open`). Choose it for everything the run can see: the prompt and any folder you open to
   it (`--allow-read` or `--allow-write`: here its checkouts, kept artifacts, prefetch snapshot and run folder). The strictest class present
   wins; `personal` mixed with `internal` stays local, so no task mixes them.
+  Which account a class may use (the rule table is in [agent-swarm](agent-swarm.md#content-classes), the same for the
+  long-lived agents): `open` runs on a work or a personal account, `internal` on work accounts only, `personal` on personal
+  accounts only. Upstream work (EVPN, Submariner and other public repositories) is `open`; Jira and anything that touches
+  internal systems is `internal`, and `validate` refuses a `jira-issues` prefetch on any other class. These cron agents are
+  GitOps-managed: the catalog is signed Git config, and each task's class is part of what the owner signs.
 - **Web is off unless a task says `web: true`.** `--web off` is delegate's: no web search or fetch, no shell network, no `gh`;
   an account whose tool cannot do that (agy) is not used. Filler runs are always web off. It does not limit which files a run
   can read.
