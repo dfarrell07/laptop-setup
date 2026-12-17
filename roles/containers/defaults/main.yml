@@ -42,6 +42,15 @@ containers_macos_machine_ensure_script: "{{ ansible_facts['user_dir'] }}/.local/
 containers_macos_machine_trim_hours: 1
 containers_macos_machine_trim_stamp: "{{ ansible_facts['user_dir'] }}/.local/state/podman-machine.trimmed"
 containers_macos_machine_prune_stamp: "{{ ansible_facts['user_dir'] }}/.local/state/podman-machine.pruned"
+# The VM process (krunkit or vfkit) keeps guest pages it has touched, so its host memory (top's MEM, as Activity Monitor
+# shows it) can grow well past the VM's size and push macOS into swap. Over this many MB the same check restarts the
+# running machine, which stops its containers. 0: off. Only while every file in containers_macos_machine_recycle_locks
+# (absolute paths, flock-style locks such as `flock` or `lockf` take) is free: it takes each without waiting and holds
+# them through the restart, so jobs that queue on them wait. At most every containers_macos_machine_recycle_hours.
+containers_macos_machine_recycle_mb: 0
+containers_macos_machine_recycle_locks: []
+containers_macos_machine_recycle_hours: 6
+containers_macos_machine_recycle_stamp: "{{ ansible_facts['user_dir'] }}/.local/state/podman-machine.recycled"
 containers_podman_bin: "{{ dotfiles_homebrew_prefix | default('/opt/homebrew') }}/bin/podman"
 
 system_is_container: false  # fallback; authoritative value in group_vars/all/vars.yml
