@@ -985,6 +985,25 @@ class DataGroupTests(unittest.TestCase):
         self.git(new, 'remote', 'add', 'origin', 'https://github.com/up/lib')
         self.assertEqual(self.answer_content(new), (0, 'open'))
 
+    def test_a_commit_git_cannot_read_is_unreadable_not_unborn(self):
+        self.machine('work', open_orgs=['github.com/up'], personal_owners=['me'])
+        src = self.repo('proj/bc', 'https://github.com/up/lib')
+        head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=src, env=self.env, capture_output=True, text=True,
+                              check=True).stdout.strip()
+        loose = src / '.git' / 'objects' / head[:2] / head[2:]
+        if loose.exists():
+            loose.chmod(0o600)
+            loose.unlink()
+            self.assertNotEqual(self.answer_content(src)[1], 'open')
+
+    def test_a_gitdir_file_in_a_plain_folder_is_nothing(self):
+        notes = self.home / 'notes'
+        notes.mkdir()
+        (notes / 'gitdir').write_text(str(self.home / 'work' / '.git') + '\n')
+        (self.home / 'work').mkdir()
+        self.machine('personal', work_dirs=[str(self.home / 'work')])
+        self.assertEqual(self.answer_content(notes)[0], 4)
+
     def test_a_linked_checkouts_admin_dir_counts_as_the_checkout(self):
         main = self.repo('proj/main', 'https://github.com/me/top')
         linked = self.home / 'proj' / 'linked'
