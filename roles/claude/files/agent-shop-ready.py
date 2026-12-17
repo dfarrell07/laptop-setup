@@ -2,10 +2,9 @@
 """agent-shop-ready: read-only check of what this machine lets an agent do toward an online purchase (docs/agent-shopping.md).
 
 Prints one line per capability: `ok`, `gap` (an agent or the owner must close it) or `owner` (only the owner at the machine can).
-It reads no credential, cookie, Chrome profile or vault; it runs `chrome-agents --policy` and `agent-cred check` and looks
-for tools on PATH. Exit 0 when nothing is a `gap`, 1 otherwise (`owner` lines do not fail it: they are the owner's list).
+It reads no cookie or Chrome profile and prints no secret; it runs `chrome-agents --policy` and `agent-cred check` (which
+reads the vault token's presence through agent-cred's own locked-keyring-safe path) and looks for tools on PATH. Exit 0 when nothing is a `gap`, 1 otherwise (`owner` lines do not fail it: they are the owner's list).
 """
-import os
 import shutil
 import subprocess
 import sys
@@ -26,6 +25,8 @@ def checks():
         out.append(("gap", "chrome-agents", "not installed: make apply CHUNK=agents NOKEY=1 NOSUDO=1"))
     else:
         rc, text = run([ca, "--policy"])
+        if rc != 0:
+            out.append(("gap", "agents Chrome policy", f"`chrome-agents --policy` failed (exit {rc})"))
         first = (text.splitlines() or [""])[0][:120]
         ask = first.startswith("personal profile")
         out.append(("ok", "agents Chrome policy", first or "no policy text"))
@@ -42,8 +43,8 @@ def checks():
         out.append(("gap", "agent-cred", "not installed: make apply CHUNK=agents NOKEY=1 NOSUDO=1"))
     else:
         rc, _ = run([cred, "check"])
-        out.append(("ok" if rc == 0 else "owner", "agent vault token (agent-cred)",
-                    "ready" if rc == 0 else f"no token yet (exit {rc}): the owner runs `make agent-cred-setup`"))
+        note = {0: "ready", 4: "no token yet: the owner runs `make agent-cred-setup`"}.get(rc, f"not ready (exit {rc}): see `agent-cred check`")
+        out.append(("ok" if rc == 0 else "owner", "agent vault token (agent-cred)", note))
     out.append(("ok" if shutil.which("bws") else "gap", "bws (Secrets Manager CLI)", "present" if shutil.which("bws") else "missing"))
     return out
 

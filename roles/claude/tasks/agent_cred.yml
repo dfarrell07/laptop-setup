@@ -21,6 +21,12 @@
     dest: "{{ ansible_facts['user_dir'] }}/.local/bin/slot-inspect"
     mode: "0755"
 
+- name: Deploy agent-shop-ready (read-only readiness of the browser and vault route for purchases)
+  ansible.builtin.copy:
+    src: agent-shop-ready.py
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-shop-ready"
+    mode: "0755"
+
 # --- bws (pinned, user-level, no root) ---
 - name: Pick the bws release asset
   ansible.builtin.set_fact:
