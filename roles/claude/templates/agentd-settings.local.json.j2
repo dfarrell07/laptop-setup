@@ -1,8 +1,17 @@
 {# The manager's permissions (docs/agentd.md). The one hook tells it at start which logins need the owner. It runs
    with --permission-mode dontAsk on its command line, so anything not allowed here is denied without a prompt; the deny
    list repeats the dangerous cases explicitly. No defaultMode: the mode is the pane command's flag only. Absolute paths
-   take Claude's // prefix. #}
+   take Claude's // prefix. The one file outside the folder it may edit is its own handoff, named as agent-handoff names
+   a session's (roles/claude/files/agent-handoff.py, key()): "named-", the title cut to 60 characters with every run of
+   characters outside [A-Za-z0-9._-] made "_", "-", and the first 10 hex digits of sha256(top level of the folder, a NUL,
+   the title). The title is the session's name, "agentd (<label>)" (agent-getty). The top level is the checkout the
+   folder is in, else the folder, resolved (agentd.yml sets _manager_handoff_base). No pattern, so no other file. Edit
+   rules cover Write and the read before it. `agent-handoff path` (no arguments, read-only) tells it the file's path. #}
 {% set _dir = '/' ~ agentd_dir %}
+{% set _title = 'agentd (' ~ (agent_getty_label | trim) ~ ')' %}
+{% set _handoff = ansible_facts['user_dir'] ~ '/.local/state/agent-handoff/named-'
+   ~ (_title | regex_replace('[^A-Za-z0-9._-]+', '_'))[:60]
+   ~ '-' ~ ((_manager_handoff_base | default(agentd_dir) ~ '\x00' ~ _title) | hash('sha256'))[:10] ~ '.md' %}
 {% set _deny_paths = ['~/.claude*/**', '~/.codex*/**', '~/.gemini*/**', '~/.ssh/**', '~/.gnupg/**', '~/.config/gh/**',
                       '~/.config/claude/**', '~/.config/claude-code-vertex/**', '~/.config/gcloud/**', '~/.aws/**',
                       '~/.netrc', '~/.local/share/keyrings/**', '~/.config/google-chrome/**', '~/.config/chromium/**',
@@ -34,8 +43,10 @@
       "Bash(token-stats:*)",
       "Bash(tk:*)",
       "Bash(delegate tokens:*)",
+      "Bash(agent-handoff path)",
       "SendMessage",
-      {{ ('Edit(' ~ _dir ~ '/prompts/*)') | to_json }}
+      {{ ('Edit(' ~ _dir ~ '/prompts/*)') | to_json }},
+      {{ ('Edit(/' ~ _handoff ~ ')') | to_json }}
     ],
     "deny": [
       "Bash(delegate run:*)",

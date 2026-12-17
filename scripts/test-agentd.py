@@ -5,6 +5,7 @@ only through it, --group auto with a stub delegate, the idle-only daily restart)
 systems, and the smoke check. Stub claude, delegate, systemctl and launchctl; real Ansible engine, tmux and git; no
 host changes. Each guard is also mutated to prove its test fails without it."""
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ import tempfile
 import time
 import types
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -81,6 +83,14 @@ def git(*args, cwd):
 def executable(path, text):
     path.write_text(text)
     path.chmod(0o755)
+
+
+def real_handoff_path(folder, title):
+    """What the deployed agent-handoff gives a session named title that started in folder: its own key() code."""
+    spec = importlib.util.spec_from_file_location('agent_handoff_real', ROOT / 'roles/claude/files/agent-handoff.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.DIR / module.key(str(folder), None, (title, str(folder)))
 
 
 # A harness: records its arguments (NUL-separated), environment and folder, then waits
@@ -959,8 +969,9 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
             'Bash(agentd start:*)', 'Bash(agentd run:*)', 'Bash(agentd list:*)', 'Bash(agentd status:*)',
             'Bash(agentd stop:*)', 'Bash(agentd reap:*)', 'Bash(agentd-recover:*)', 'Bash(agentd repos:*)',
             'Bash(agentd session-state:*)', 'Bash(delegate budget:*)', 'Bash(delegate where:*)', 'Bash(delegate models:*)',
-            'Bash(token-stats:*)', 'Bash(tk:*)', 'Bash(delegate tokens:*)', 'SendMessage',
-            f'Edit(/{self.mgr_dir}/prompts/*)'])
+            'Bash(token-stats:*)', 'Bash(tk:*)', 'Bash(delegate tokens:*)', 'Bash(agent-handoff path)', 'SendMessage',
+            f'Edit(/{self.mgr_dir}/prompts/*)',
+            f'Edit(/{real_handoff_path(self.mgr_dir, "agentd (Test Lab)")})'])
         # Claude Code matches Write and every other file tool by Edit rules: a Write(...) rule never matches
         self.assertFalse([r for p in settings['permissions'].values() for r in p if r.startswith('Write(')])
         deny = settings['permissions']['deny']
@@ -969,10 +980,61 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
                      'Read(~/.claude*/**)', 'Edit(~/.claude*/**)', 'Read(~/.codex*/**)',
                      'Read(~/.ssh/**)', 'Read(~/.local/state/agent-start/**)'):
             self.assertIn(rule, deny)
+        # the deny list is exactly this, in this order: the handoff allow adds nothing to it and removes nothing
+        paths = ['~/.claude*/**', '~/.codex*/**', '~/.gemini*/**', '~/.ssh/**', '~/.gnupg/**', '~/.config/gh/**',
+                 '~/.config/claude/**', '~/.config/claude-code-vertex/**', '~/.config/gcloud/**', '~/.aws/**',
+                 '~/.netrc', '~/.local/share/keyrings/**', '~/.config/google-chrome/**', '~/.config/chromium/**',
+                 '~/Library/Application Support/Google/Chrome/**', '~/Library/Keychains/**',
+                 '~/.local/state/agent-start/**', '~/.local/state/agentd/**']
+        self.assertEqual(deny, [
+            'Bash(delegate run:*)', 'Bash(agentd upkeep:*)', 'Bash(git:*)', 'mcp__*', 'WebFetch', 'WebSearch',
+            'NotebookEdit', f'Edit(/{self.mgr_dir}/CLAUDE.md)', f'Edit(/{self.mgr_dir}/.claude/**)',
+            f'Edit(/{self.mgr_dir}/prompts/**/CLAUDE.md)', f'Edit(/{self.mgr_dir}/prompts/**/.claude/**)'
+        ] + [rule for path in paths for rule in (f'Read({path})', f'Edit({path})')])
         # under prompts/, only instruction and settings files are denied (deny wins over the allow)
         self.assertEqual(sorted(r for r in deny if 'prompts' in r), sorted(
             f'{tool}(/{self.mgr_dir}/prompts/**/{leaf})' for tool in ('Edit',)
             for leaf in ('CLAUDE.md', '.claude/**')))
+
+    def handoff_rules(self, settings, where='allow'):
+        # the file rules: the one Bash(agent-handoff path) entry only prints the path, and is checked with the full list
+        return [r for r in settings['permissions'][where] if 'agent-handoff' in r and r != 'Bash(agent-handoff path)']
+
+    def test_the_manager_may_edit_its_own_handoff_file_and_no_other(self):
+        """Fresh starts and autocompact lose the manager's notes unless it can write its handoff: that file only."""
+        settings = json.loads((self.out / 'settings.local.json').read_text())
+        title = 'agentd (Test Lab)'
+        expected = real_handoff_path(self.mgr_dir, title)
+        (rule,) = self.handoff_rules(settings)
+        self.assertEqual(rule, f'Edit(/{expected})')
+        path = rule[len('Edit('):-1]
+        self.assertTrue(path.startswith('//'), path)
+        # one file: no pattern, no folder, nothing a Read, Write or Bash rule adds
+        self.assertFalse(set(path) & set('*?[]{}'), path)
+        self.assertTrue(path.endswith('.md') and Path(path[1:]).name.startswith('named-agentd_Test_Lab_-'), path)
+        self.assertFalse(Path(path[1:]).is_dir())
+        self.assertEqual(Path(path[1:]).parent, Path.home() / '.local/state/agent-handoff')
+        self.assertEqual(self.handoff_rules(settings, 'deny'), [])
+        # not another session's file: not the owner's titles, not this folder's checkout key, not another machine label
+        for other in (TITLE, 'agentd (Other)', 'agentd', f'agentd ({self.mgr_dir.name})'):
+            self.assertNotEqual(path[1:], str(real_handoff_path(self.mgr_dir, other)), other)
+        self.assertNotEqual(path[1:], str(real_handoff_path(self.roots / 'src', title)))
+
+    def test_the_handoff_rule_follows_the_git_top_level_and_a_plain_slug(self):
+        """agent-handoff keys on the git top level of the folder (resolved) and a slug of the title cut at 60.
+
+        Rendering only: the base is given here; the role's own lookup of it is tested in RoleAndSmokeTests."""
+        label = 'Lab: 1*[x]? ' + 'y' * 70
+        result = play(self.out, [{'ansible.builtin.template': {
+            'src': str(TEMPLATES / 'agentd-settings.local.json.j2'), 'dest': str(self.out / 'other.json'),
+            'mode': '0600'}}], {'agentd_dir': str(self.mgr_dir), 'agent_getty_label': label,
+                                '_manager_handoff_base': '/srv/some repo'})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        settings = json.loads((self.out / 'other.json').read_text())
+        (rule,) = self.handoff_rules(settings)
+        title = f'agentd ({label})'
+        self.assertEqual(rule, f'Edit(/{real_handoff_path("/srv/some repo", title)})')
+        self.assertFalse(set(rule[5:-1]) & set('*?[]{} '), rule)
 
     # --- the wrapper ---
 
@@ -2242,10 +2304,28 @@ class RoleAndSmokeTests(unittest.TestCase):
                      'agentd_roots': [f'{home}/src', '~/work'],
                      '_claude_instances': [f'{home}/.claude'], 'claude_default_config_dir': f'{home}/.claude',
                      'claude_personal2_config_dir': f'{home}/.claude-per2',
-                     'claude_runtime_config_dir': f'{home}/.config/claude', 'dotfiles_github_user': 'someone'}
+                     'claude_runtime_config_dir': f'{home}/.config/claude', 'dotfiles_github_user': 'someone',
+                     'agent_getty_label': 'Test Mini'}
         variables.update(extra)
         role = {'ansible.builtin.include_role': {'name': str(ROOT / 'roles/claude'), 'tasks_from': 'agentd'}}
         return play(home.parent, [role], variables, ['--check'] if check else [], stubs)
+
+    @staticmethod
+    def handoff_rules(settings):
+        return [r for r in settings['permissions']['allow'] if r.startswith('Edit(') and 'agent-handoff' in r]
+
+    @staticmethod
+    def script_path(home, folder, title):
+        """What the real agent-handoff script prints for `path` in folder, for a session named title (a scratch home)."""
+        config = home / '.claude-registry'
+        (config / 'sessions').mkdir(parents=True, exist_ok=True)
+        (config / 'sessions/1.json').write_text(json.dumps(
+            {'sessionId': 'abcdef12-3456', 'name': title, 'cwd': str(folder), 'nameSource': 'user'}))
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('GIT_', 'CLAUDE'))}
+        env.update(HOME=str(home), CLAUDE_CONFIG_DIR=str(config), CLAUDE_CODE_SESSION_ID='abcdef12-3456')
+        result = subprocess.run([sys.executable, '-I', str(ROOT / 'roles/claude/files/agent-handoff.py'), 'path'],
+                                cwd=folder, env=env, capture_output=True, text=True, check=True)
+        return result.stdout.strip()
 
     def test_the_role_writes_the_folder_settings_and_checksums_then_validates_inputs(self):
         with tempfile.TemporaryDirectory() as name:
@@ -2261,6 +2341,28 @@ class RoleAndSmokeTests(unittest.TestCase):
             self.assertEqual((mgr / 'prompts').stat().st_mode & 0o777, 0o700)
             local = json.loads((mgr / '.claude/settings.local.json').read_text())
             self.assertNotIn('defaultMode', local['permissions'])
+            # the manager's own handoff: what the real `agent-handoff path` prints in the manager's folder, for the
+            # session named as the pane names it (here no repository, so the folder keys it)
+            title = 'agentd (Test Mini)'
+            rules = self.handoff_rules(local)
+            self.assertEqual(rules, [f'Edit(/{self.script_path(home, mgr, title)})'])
+            self.assertIn('Bash(agent-handoff path)', local['permissions']['allow'])
+            # inside a git checkout agent-handoff keys on its top level, and it ignores GIT_* variables: a ceiling in
+            # this run's environment must not move the file the rule names
+            git('init', '-q', cwd=home / '.local/share')
+            with mock.patch.dict(os.environ, {'GIT_CEILING_DIRECTORIES': str(home / '.local/share'),
+                                              'GIT_DIR': str(home / 'nowhere')}):
+                self.assertEqual(self.run_role(home).returncode, 0)
+            local = json.loads((mgr / '.claude/settings.local.json').read_text())
+            self.assertEqual(self.handoff_rules(local), [f'Edit(/{self.script_path(home, mgr, title)})'])
+            self.assertNotEqual(self.handoff_rules(local), rules)
+            # a symlink to the folder: agent-handoff resolves it, so the rule does too
+            link = home / 'agentd-link'
+            link.symlink_to(mgr)
+            result = subprocess.run([sys.executable, '-I', str(ROOT / 'roles/claude/files/agentd-handoff-base.py'),
+                                     str(link)], capture_output=True, text=True,
+                                    env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(home), GIT_DIR='/nowhere'))
+            self.assertEqual(result.stdout.strip(), str((home / '.local/share').resolve()))
             settings = json.loads((home / '.claude-manager/settings.json').read_text())
             self.assertEqual(settings['permissions']['defaultMode'], 'dontAsk')
             self.assertIs(settings['remoteControlAtStartup'], True)
