@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -258,13 +259,19 @@ def checkout_snapshot(env, src, parent):
     head = checkout_head(env, src)
     make_dir(parent)
     dest = os.path.join(parent, head)
-    if not os.path.isdir(dest):
+    try:
+        kind = os.lstat(dest).st_mode
+    except FileNotFoundError:
+        kind = None
+    if kind is not None and not stat.S_ISDIR(kind):  # a link or a file under a commit's name: never followed, never touched
+        raise FetchError('the copy folder is not a plain folder')
+    if kind is None:
         tmp = tempfile.mkdtemp(prefix='.new-', dir=parent)
         try:
             git(env, ['init', '-q', tmp])
-            git(env, ['fetch', '-q', '--no-tags', '--no-recurse-submodules', src,
-                      '+refs/remotes/origin/main:refs/remotes/origin/main'], cwd=tmp, local=True)
-            git(env, ['update-ref', 'refs/remotes/origin/main', head], cwd=tmp)  # it may have moved since it was read
+            # by the commit that was read, not the ref, which may have moved since: the copy holds that commit and its past only
+            git(env, ['-c', 'uploadpack.allowAnySHA1InWant=true', 'fetch', '-q', '--no-tags', '--no-recurse-submodules', src,
+                      '+%s:refs/remotes/origin/main' % head], cwd=tmp, local=True)
             git(env, ['checkout', '-q', '-B', 'main', head], cwd=tmp)
             os.unlink(os.path.join(tmp, '.git', 'FETCH_HEAD'))  # the source path
             shutil.rmtree(os.path.join(tmp, '.git', 'logs'))  # reflogs: the name and host git guessed

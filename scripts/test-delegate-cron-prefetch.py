@@ -434,6 +434,51 @@ class Failures(Base):
             self.run_f('git-main-since', {'repo': 'o/r'})
 
 
+class CheckoutCopies(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.src = self.tmp / 'src'
+        self.src.mkdir()
+        self.env = pf.Env(allow_file=True, scratch_home=str(self.tmp / 'home'))
+        os.mkdir(self.tmp / 'home')
+        self.git('init', '-q', '-b', 'main')
+        self.commit('one')
+        self.old = self.git('rev-parse', 'HEAD')
+        self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+
+    def git(self, *args):
+        return subprocess.run(['git', '-C', str(self.src)] + list(args), env=GIT_ENV, check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    def commit(self, name):
+        (self.src / name).write_text(name)
+        self.git('add', name)
+        self.git('commit', '-qm', name)
+
+    def test_a_copy_holds_the_commit_that_was_read_even_when_the_branch_moved_on(self):
+        self.commit('two')
+        new = self.git('rev-parse', 'HEAD')
+        self.git('update-ref', 'refs/remotes/origin/main', new)
+        with mock.patch.object(pf, 'checkout_head', return_value=self.old):  # origin/main moved after it was read
+            dest, head = pf.checkout_snapshot(self.env, str(self.src), str(self.tmp / 'copies'))
+        self.assertEqual(head, self.old)
+        gone = subprocess.run(['git', '-C', dest, 'cat-file', '-e', new], env=GIT_ENV, capture_output=True)
+        self.assertNotEqual(gone.returncode, 0, 'the newer commit is not in the copy')
+        self.assertFalse((Path(dest) / 'two').exists())
+
+    def test_a_link_under_a_commits_name_is_refused_and_its_target_left_alone(self):
+        parent = self.tmp / 'copies'
+        parent.mkdir()
+        target = self.tmp / 'target'
+        target.mkdir()
+        os.utime(target, (1000, 1000))
+        os.symlink(target, parent / self.old)
+        with self.assertRaises(pf.FetchError):
+            pf.checkout_snapshot(self.env, str(self.src), str(parent))
+        self.assertEqual(int(target.stat().st_mtime), 1000)
+
+
 class Params(unittest.TestCase):
     def test_validation(self):
         ok = pf.params_error
