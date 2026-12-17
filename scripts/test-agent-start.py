@@ -4709,6 +4709,30 @@ class AgentStartContent(AgentStartBase):
         self.says('personal')
         self.assertEqual(self.check('claude/personal2', 'personal').returncode, 0)
 
+    def test_legacy_group_personal_on_personal2_refuses_a_folder_that_also_holds_internal_data(self):
+        self.machine('personal')
+        self.data_group.write_text('#!/bin/sh\n[ "$3" = --content ] && echo internal && exit 0\necho personal\n')
+        self.data_group.chmod(0o755)
+        args = self.run_args('claude/personal2', group='personal')[1:]
+        out = self.start('check', *args)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('also holds internal data', out.stderr)
+        self.data_group.write_text('#!/bin/sh\n[ "$3" = --content ] && echo personal && exit 0\necho personal\n')
+        self.assertEqual(self.start('check', *args).returncode, 0)
+
+    def test_legacy_group_personal_on_personal2_refuses_an_add_dir_that_is_not_personal(self):
+        self.machine('personal')
+        extra = self.folder('extra-wk')
+        self.data_group.write_text('#!/bin/sh\ncase "$2" in *extra-wk*) [ "$3" = --content ] && echo internal || echo work ;;\n'
+                                   '*) [ "$3" = --content ] && echo personal || echo personal ;; esac\n')
+        self.data_group.chmod(0o755)
+        args = self.run_args('claude/personal2', group='personal', extra=['--add-dir', str(extra)])[1:]
+        out = self.start('check', *args)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('extra-wk', out.stderr)
+        ok = self.run_args('claude/personal2', group='personal')[1:]
+        self.assertEqual(self.start('check', *ok).returncode, 0)
+
     def test_chrome_with_a_declared_mark_needs_a_folder_confirmed_personal(self):
         self.machine('personal')
         args = self.run_args('claude/personal', content='personal', extra=['--chrome'])[1:]

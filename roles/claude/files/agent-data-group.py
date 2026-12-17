@@ -253,13 +253,18 @@ def submodule_urls(repo):
 def bare_submodule_urls(here, written):
     """The submodule URLs a bare repository's config records, resolved as walk_repo does for a checkout."""
     opts, urls = ("--git-dir=.",), []
-    for url in config_values(here, r"^submodule\..*\.url$", opts=opts):
+    found = config_values(here, r"^submodule\..*\.url$", opts=opts)
+    status, out = git_run(here, *opts, "config", "--blob", "HEAD:.gitmodules", "-z", "--get-regexp", r"\.url$")
+    if status == 0:  # what a clone of this repository declares, though it has no work tree
+        found += [entry.split("\n", 1)[1] for entry in out.split("\0") if "\n" in entry]
+    for url in found:
         declared = []
         if url.startswith(("./", "../")):
             declared = [relative_url(base, url) for base in config_values(here, r"^remote\..*\.url$", opts=opts)]
         for each in declared or [url]:
             written.append(each)
-            urls.append(git_need(os.sep, "ls-remote", "--get-url", "--", each).strip())
+            for where, extra in ((os.sep, ()), (here, opts)):  # as a clone would rewrite it, and by this repository's rules
+                urls.append(git_need(where, *extra, "ls-remote", "--get-url", "--", each).strip())
     return urls
 
 
@@ -325,7 +330,7 @@ def github_repo(owner, name):
     gh can't say. Asked once a run and never kept."""
     try:
         p = subprocess.run(["gh", "api", "--hostname", "github.com", f"repos/{owner}/{name}", "--jq",
-                            "[.private, .full_name, (.parent.full_name // \"\"), (.source.full_name // \"\")] | @tsv"],
+                            "[(.private or ((.visibility // \"public\") != \"public\")), .full_name, (.parent.full_name // \"\"), (.source.full_name // \"\")] | @tsv"],
                            capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -405,13 +410,24 @@ def env_override():
     return any(CONFIG_OVERRIDE.search(v) for v in [os.environ.get("GIT_CONFIG_PARAMETERS", ""), *keyed])
 
 
+# keys that send git elsewhere than the URL shows: a command, a remote helper, an LFS endpoint, or a branch whose remote is a URL
+TRANSPORT_KEYS = (r"^(core\.(sshcommand|gitproxy)|remote\..*\.(vcs|lfsurl)|lfs\.url|lfs\..*\.url|branch\..*\.(push)?remote)$")
+
+
 def transport_override(d, *opts):
     """Whether git at d reaches remotes through a command the URL does not show (core.sshCommand, core.gitProxy, GIT_SSH,
     config set in the environment). A repository git cannot ask counts too: it is not known to be clean."""
     if env_override():
         return True
-    status, out = git_run(d, *opts, "config", "--get-regexp", r"^core\.(sshcommand|gitproxy)$")
-    return status != 1 and (status != 0 or bool(out.strip()))
+    status, out = git_run(d, *opts, "config", "--get-regexp", TRANSPORT_KEYS)
+    if status not in (0, 1) or (status == 0 and any(
+            not re.match(r"branch\.", line, re.I) or re.search(r"[/:\\]", line.partition(" ")[2])
+            for line in out.splitlines() if line.strip())):
+        return True
+    if not opts and os.path.lexists(os.path.join(d, ".lfsconfig")):  # a committed file that points LFS elsewhere
+        status, out = git_run(d, "config", "-f", ".lfsconfig", "--get-regexp", r"^lfs\..*url$")
+        return status != 1 and (status != 0 or bool(out.strip()))
+    return False
 
 
 def nested_remotes(cwd, written, limit=20000):
@@ -476,6 +492,8 @@ def open_signal(top_dir, urls, written, entries, work, places=()):
         return False, "no repository remote to judge", []
     written = list(written)
     nested, ok = nested_remotes(top_dir, written)
+    own = git_out(top_dir, "remote")  # a repository with none (a scratch one inside a clone) is not judged by what is around it
+    ok = ok and (own is None or bool(own.strip()))
     ok = ok and not any(os.path.isdir(p) and transport_override(p) for p in dict.fromkeys(places))  # local remotes, git dirs
     seen = list(dict.fromkeys(written + list(urls) + nested))  # as written, and as git uses them after insteadOf
     for url in seen:  # a work org behind any remote (a fork's parent, a transfer) beats everything

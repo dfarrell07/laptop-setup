@@ -231,6 +231,10 @@ private or unconfirmed remote, or anything unknown on a work machine.
   confirmed personal (an open folder is not). Stricter is fine (`internal` or `personal` on an open folder). `auto` takes the
   folder's mark. Every `--add-dir` folder is asked about too and must fit the mark. A submodule's declared mark is
   `internal` only (`--content internal`); any other is refused.
+  Under the legacy `--group personal|auto`, a `*/personal2` pair also refuses a folder (and each `--add-dir`) that the
+  `--content` question calls internal or unknown.
+- **The prompt is the caller's:** the mark is the folder's. The prompt file and the text it holds are not classified, so a
+  caller that puts non-public text in the prompt of a session it marks `open` (or `auto` resolving to it) vouches for it.
 - **Limits, by design:** the mark is about where the clone came from. Local commits that were never published in an allowlisted
   clone still read `open`, as do loose untracked files that are no repository; a launch needs `gh` to answer (offline, a
   resume of an open session is refused: fail closed); and an unknown remote on a personal-profile machine is a `guessed=1`
