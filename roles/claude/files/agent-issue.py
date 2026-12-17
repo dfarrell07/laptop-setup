@@ -45,6 +45,7 @@ OPEN_STATES = ('queued', 'launching', 'started')
 STALE_LAUNCH = 1800  # agentd died between taking a claim and recording its developer
 STUCK_AFTER = 3 * 86400  # a developer with no pull request by then goes on the owner's list
 KEEP_CLOSED = 86400  # a closed claim's session stays this long, for a last question
+KEEP_SLOT = 7 * 86400  # a closed claim holds its slot until its session is released, but no longer than this
 GREEN = ('SUCCESS', 'NEUTRAL', 'SKIPPED')
 TRUSTED = ('OWNER', 'MEMBER', 'COLLABORATOR')
 BOTS = ('github-actions', 'coderabbitai', 'copilot-pull-request-reviewer', 'Copilot')  # trusted only as GitHub bots
@@ -252,8 +253,11 @@ def end(claim, state, outcome):
 
 
 def kept(claim, now):
-    """A closed claim whose developer session was started: agentd keeps that session for a day, so it still takes a slot."""
-    return claim['state'] == 'closed' and bool(claim.get('session')) and claim.get('closed', 0) > now - 86400
+    """A closed claim whose developer session is still recorded: agentd stops it a day after the close (and again each
+    run while someone is attached or typing), so it holds a slot until then. A week after the close it is let go, so a
+    session left open for good cannot hold the slot for ever."""
+    return (claim['state'] == 'closed' and bool(claim.get('session')) and not claim.get('released')
+            and claim.get('closed', 0) > now - KEEP_SLOT)
 
 
 def retry(claim):

@@ -210,15 +210,20 @@ class AgentIssueTests(unittest.TestCase):
         self.refused('are off', 'request', '--repo', 'proj', ids[3], agentd=True)
         self.assertEqual(self.take(), [])
 
-    def test_a_closed_claim_whose_developer_session_was_started_keeps_its_slot_for_a_day(self):
+    def test_a_closed_claim_whose_developer_session_is_still_recorded_keeps_its_slot_until_agentd_stops_it(self):
         self.configure(open_cap=1, daily_cap=9)
         ids = [self.add('One.'), self.add('Two.')]
         claim = self.request(ids[0])
         self.edit(claim, state='started', session='claude-personal-proj-fix-%s' % claim, launched=int(time.time()))
         self.ok('close', claim)
         self.refused('already open', 'request', '--repo', 'proj', ids[1], agentd=True)  # its session still runs
-        self.edit(claim, closed=int(time.time()) - 90000)
-        self.request(ids[1])
+        self.edit(claim, closed=int(time.time()) - 90000)  # a day on, agentd has not yet managed to stop it (someone typed)
+        self.refused('already open', 'request', '--repo', 'proj', ids[1], agentd=True)
+        self.edit(claim, released=True)  # agentd stopped it
+        second = self.request(ids[1])
+        self.ok('close', second)
+        self.edit(second, state='closed', session='s', released=False, closed=int(time.time()) - 8 * 86400)
+        self.request(self.add('Three.'))  # a session left open for a week no longer holds the slot
 
     def test_the_caps_and_the_repositories_are_checked_again_at_launch(self):
         first, second = self.request(self.add('One.')), self.request(self.add('Two.'))
