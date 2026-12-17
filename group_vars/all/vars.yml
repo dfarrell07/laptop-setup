@@ -171,7 +171,8 @@ containers_macos_machine_registries: "{{ ['registry.redhat.io'] if profile | def
 # [projects] trust_level, Antigravity trustedWorkspaces). Trust lets a repo's own agent config (hooks, MCP servers,
 # settings) load without a prompt, so the default covers only repos under your GitHub user; `all` adds every
 # managed upstream repo, `none` turns it off. Claude stops at the git root, so list worktrees and other checkouts
-# (absolute paths) in agents_trusted_dirs_extra. Only adds trust, never removes it.
+# (absolute paths) in agents_trusted_dirs_extra. The agent monitor's folder (agent_monitor_dir, a plain folder this repo
+# fills with its instructions) is always listed. Only adds trust, never removes it.
 agents_trust_repos: own
 agents_trusted_dirs_extra: []
 agents_trusted_dirs: >-
@@ -180,4 +181,4 @@ agents_trusted_dirs: >-
       if agents_trust_repos != 'none' else [])
      | map(attribute='dest')
      | map('regex_replace', '^', (git_repos_base_dir | default(ansible_facts['user_dir'] ~ '/src')) ~ '/')
-     | list + agents_trusted_dirs_extra }}
+     | list + [ansible_facts['user_dir'] ~ '/src/agent-monitor'] + agents_trusted_dirs_extra }}

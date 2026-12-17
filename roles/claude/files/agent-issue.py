@@ -93,7 +93,7 @@ def config():
         return {'repos': repos, 'daily_cap': int(data['daily_cap']), 'open_cap': int(data['open_cap']),
                 'enabled': data['enabled'] is True,
                 'claude_home': os.path.expanduser(str(data.get('claude_home') or '~/.claude')),
-                'monitor_dir': os.path.expanduser(str(data.get('monitor_dir') or '~/.local/share/agent-monitor'))}
+                'monitor_dir': os.path.expanduser(str(data.get('monitor_dir') or '~/src/agent-monitor'))}
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise Refused('no readable configuration at %s (%s)' % (path, type(exc).__name__)) from None
 

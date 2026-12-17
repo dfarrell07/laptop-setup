@@ -2487,7 +2487,7 @@ class RoleAndSmokeTests(unittest.TestCase):
             self.assertEqual(config['claude_home'], f'{home}/.claude')
             posture = json.loads((home / '.config/laptop-setup/agent-issue-posture.json').read_text())
             self.assertIn('Bash(gh pr merge:*)', posture['permissions']['deny'])
-            monitor = home / '.local/share/agent-monitor'
+            monitor = home / 'src/agent-monitor'
             self.assertIn('agentd request', (monitor / 'CLAUDE.md').read_text())
             local = json.loads((monitor / '.claude/settings.local.json').read_text())
             self.assertIn('Bash(agent-issue add:*)', local['permissions']['deny'])

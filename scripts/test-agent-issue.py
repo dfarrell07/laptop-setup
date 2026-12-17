@@ -376,7 +376,7 @@ class AgentIssueTests(unittest.TestCase):
             self.refused('only its developer', 'close', claim, env={marker: '1'})
         self.refused('only its developer', 'close', claim, session=f'other-fix-{claim}')  # not the recorded session
         self.refused('only its developer', 'close', claim, session='claude-personal-proj-fix-0000000000')
-        monitor = self.home / '.local/share/agent-monitor'
+        monitor = self.home / 'src/agent-monitor'
         monitor.mkdir(parents=True)
         other = self.request(self.add('Two.'))
         for wrong in ({'CLAUDE_CONFIG_DIR': str(self.work)}, {'DELEGATE_DEPTH': '1'}):
