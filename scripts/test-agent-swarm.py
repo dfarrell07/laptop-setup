@@ -17,6 +17,7 @@ import plistlib
 from pathlib import Path
 import pwd
 import re
+import shlex
 import shutil
 import stat
 import struct
@@ -3121,6 +3122,7 @@ class EnsureTimer(unittest.TestCase):
                  ('Failed to connect to bus: No medium found', 1, True),
                  ('Failed to connect to user scope bus via local transport: No such file or directory', 1, True),
                  ('Failed to connect to user scope bus via local transport: Operation not permitted', 1, False),
+                 ('Failed to connect to user scope bus via local transport: $DBUS_SESSION_BUS_ADDRESS and $XDG_RUNTIME_DIR not defined', 1, True),
                  ('', 0, True)]
         for i, (err, rc, removed) in enumerate(cases):
             with self.subTest(err=err, rc=rc):
@@ -3128,7 +3130,7 @@ class EnsureTimer(unittest.TestCase):
                 (work / 'bin').mkdir(parents=True)
                 (work / 'units').mkdir()
                 stub = work / 'bin' / 'systemctl'
-                stub.write_text(f'#!/bin/sh\necho "$@" > {work}/argv\necho {json.dumps(err)} >&2\nexit {rc}\n')
+                stub.write_text(f'#!/bin/sh\necho "$@" > {work}/argv\necho {shlex.quote(err)} >&2\nexit {rc}\n')
                 stub.chmod(0o755)
                 for name in ('agent-swarm-ensure.service', 'agent-swarm-ensure.timer'):
                     (work / 'units' / name).write_text('x\n')
