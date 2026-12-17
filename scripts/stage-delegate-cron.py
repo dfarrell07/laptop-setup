@@ -32,8 +32,8 @@ TASKS = {
         ('agent-launchers', '0 5 * * 4', 25),
         # Jira text is read through acli, signed in on the ThinkPad only; 3 days cover the 12-hour cadence with room to spare
         ('jira-subm', '15 7,19 * * *', 45, {'fetcher': 'jira-issues', 'projects': ['ACM'], 'component': 'Submariner',
-                                            'window_days': 3}),
-        ('jira-evpn', '45 7,19 * * *', 46, {'fetcher': 'jira-issues', 'projects': ['CORENET'], 'window_days': 3}),
+                                            'window_days': 3, 'comments': 1}),
+        ('jira-evpn', '45 7,19 * * *', 46, {'fetcher': 'jira-issues', 'projects': ['CORENET'], 'window_days': 3, 'comments': 1}),
     ),
     'macos': (
         ('merges-laptop-setup', '30 6 * * 1-5', 1),
