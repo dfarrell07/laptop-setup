@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- {{ ansible_managed }} -->
+<!-- agent-swarm ensure at load (login or boot) and every 5 minutes, the macOS counterpart of agent-swarm-ensure.timer
+     (docs/agent-swarm.md). Loaded only while agent_swarm_ensure_enabled is true. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.{{ dotfiles_github_user | e }}.claude-agent-swarm-ensure</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>{{ ansible_facts['user_dir'] | e }}/.local/bin/agent-swarm</string>
+    <string>ensure</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>{{ ansible_facts['user_dir'] | e }}/.local/bin:{{ ansible_facts['user_dir'] | e }}/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>WorkingDirectory</key>
+  <string>{{ ansible_facts['user_dir'] | e }}</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StartInterval</key>
+  <integer>300</integer>
+  <!-- a started session's tmux server is a child of this job: without this launchd kills it when the run exits -->
+  <key>AbandonProcessGroup</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>{{ ansible_facts['user_dir'] | e }}/Library/Logs/agent-swarm-ensure.log</string>
+  <key>StandardErrorPath</key>
+  <string>{{ ansible_facts['user_dir'] | e }}/Library/Logs/agent-swarm-ensure.log</string>
+  <key>ProcessType</key>
+  <string>Background</string>
+</dict>
+</plist>

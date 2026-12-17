@@ -1074,6 +1074,18 @@
     label: "{{ item.label }}"
   when: is_macos
 
+# agent-swarm ensure at load and every 5 minutes, so standing agents come back after a reboot; only while the owner has
+# turned ensure on (agent_swarm_ensure_enabled; agent_swarm.yml deploys the Linux timer)
+- name: Add the agent-swarm ensure job to the launchd agent list (macOS)
+  ansible.builtin.set_fact:
+    _claude_launchd_agents: >-
+      {{ _claude_launchd_agents + [{'label': 'agent-swarm-ensure',
+          'plist_path': ansible_facts['user_dir'] ~ '/Library/LaunchAgents/com.' ~ dotfiles_github_user ~
+          '.claude-agent-swarm-ensure.plist',
+          'template': 'agent-swarm-ensure.plist.j2',
+          'enabled': (agent_swarm_enabled | bool) and (agent_swarm_ensure_enabled | bool)}] }}
+  when: is_macos
+
 # claude-marketplace-refresh every 30 minutes (marketplace_refresh.yml deploys the script and the Linux timer); not
 # tied to the claude/manager pair
 - name: Add the claude-skills marketplace refresh to the launchd agent list (macOS)

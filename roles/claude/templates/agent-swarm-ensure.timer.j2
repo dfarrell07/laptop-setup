@@ -1,0 +1,12 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Keep the standing agents of the signed swarm spec running
+
+[Timer]
+# after boot or login the user manager, the network and agent-start's own revive (kept sessions) get a head start
+OnStartupSec=2min
+OnUnitInactiveSec=5min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target
