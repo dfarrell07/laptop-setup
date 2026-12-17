@@ -91,6 +91,8 @@ def render(first=False):
         return '\n'.join(lines) + '\n'
     lines += ['', '# The elastic prompts (prompts/elastic/*.txt), pinned the same way.', 'elastic_sha256:']
     for path in sorted(PROMPTS.glob('*.txt')):
+        if 'SNAP:' in path.read_text():  # a prefetch task's prompt needs the tick's snapshot: never filler
+            continue
         lines.append('  %s: %s' % (path.name, digest(path.name)))
     return '\n'.join(lines) + '\n'
 

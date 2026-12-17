@@ -10,6 +10,7 @@ machines, as a task on a time or as elastic filler. Staging signs and installs n
 """
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -20,17 +21,27 @@ PROMPTS = ROOT / 'roles/claude/files/lapse-prompts'
 STAGE = '.local/state/fleet-staging/delegate-cron'
 INSTALLED = '.config/laptop-setup/delegate-cron'
 
-# (id, cron, prompt number): on a time, on one machine
+# (id, cron, prompt number[, prefetch]): on a time, on one machine. A prefetch mapping (fetcher and its flat parameters,
+# docs/delegate-cron.md § Prefetch) makes the tick build a snapshot first; the prompt then starts with the SNAP: lines.
 TASKS = {
     'linux': (
         ('security-claims', '0 5 * * 1', 18),
         ('vault-scripts', '0 5 * * 3', 17),
         ('agent-launchers', '0 5 * * 4', 25),
+        # Jira text is read through acli, signed in on the ThinkPad only; window_days 1 is the least the fetcher allows
+        ('jira-subm', '15 7,19 * * *', 45, {'fetcher': 'jira-issues', 'projects': ['ACM'], 'component': 'Submariner',
+                                            'window_days': 1}),
+        ('jira-evpn', '45 7,19 * * *', 46, {'fetcher': 'jira-issues', 'projects': ['CORENET'], 'window_days': 1}),
     ),
     'macos': (
         ('merges-laptop-setup', '30 6 * * 1-5', 1),
         ('merges-claude-skills', '45 6 * * 1-5', 2),
         ('macos-branches', '0 5 * * 1', 22),  # on the Mac, where plutil and launchd exist
+        ('subm-prs', '10 6,18 * * *', 40, {'fetcher': 'subm-open-prs'}),
+        ('subm-release-health', '40 6 * * *', 41, {'fetcher': 'subm-release-health'}),
+        ('subm-release-mgmt', '20 7,19 * * *', 42, {'fetcher': 'subm-release-mgmt'}),
+        ('subm-fbc-addon', '50 7,19 * * *', 43, {'fetcher': 'subm-fbc-addon', 'trigger': 'pr-changed'}),
+        ('evpn-prs', '30 8,20 * * *', 44, {'fetcher': 'evpn-open-prs'}),
     ),
 }
 FILLER_ENABLED = {'linux': True, 'macos': True}  # the Mac's filler replaces its lapse burner once the catalog verifies
@@ -60,10 +71,10 @@ def filler_machine(number):
 
 
 def plan(machine):
-    """([(id, cron, path)], [filler path]) for one machine."""
+    """([(id, cron, path, prefetch or None)], [filler path]) for one machine."""
     files = {int(path.name[:2]): path for path in sorted(PROMPTS.glob('*.txt'))}
-    timed = {number for tasks in TASKS.values() for _, _, number in tasks}
-    tasks = [(ident, cron, files[number]) for ident, cron, number in TASKS[machine]]
+    timed = {task[2] for tasks in TASKS.values() for task in tasks}
+    tasks = [(ident, cron, files[number], (rest or [None])[0]) for ident, cron, number, *rest in TASKS[machine]]
     filler = [path for number, path in sorted(files.items())
               if number not in timed and filler_machine(number) == machine]
     return tasks, filler
@@ -92,19 +103,25 @@ def render(machine, generation=1):
         *['    %s: %s' % item for item in sorted(CHECKOUTS[machine].items())],
         'tasks:',
     ]
-    for ident, cron, path in tasks:
+    for ident, cron, path, prefetch in tasks:
         data = path.read_bytes()
         out['prompts/' + path.name] = data
+        jira = bool(prefetch) and prefetch['fetcher'] == 'jira-issues'
+        if jira and machine != 'linux':
+            raise SystemExit('%s: jira-issues reads through acli, signed in on the ThinkPad only' % ident)
         lines += [
             '  - id: %s' % ident,
             '    cron: "%s"' % cron,
             '    prompt: prompts/%s' % path.name,
             '    sha256: %s' % digest(data),
             '    kind: review',
-            '    content: open',
+            '    content: %s' % ('internal' if jira else 'open'),  # Jira text is not public
             '    timeout_min: %d' % timeout_min(path, data),
             '    expect: verdict',
         ]
+        if prefetch:  # JSON scalars and lists are valid YAML
+            lines.append('    prefetch:')
+            lines += ['      %s: %s' % (key, json.dumps(value)) for key, value in prefetch.items()]
     lines.append('elastic_sha256:')
     for path in filler:
         data = path.read_bytes()

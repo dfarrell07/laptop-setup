@@ -545,3 +545,7 @@ back, a run that never ends, and what the watcher says about each.
 `timeout_min` on timed tasks from each prompt's `Budget: up to N minutes` plus 15; filler runs get the default of 50) to
 `~/.local/state/fleet-staging/delegate-cron` for `make fleet-sign`. `--check` lists how the installed folder differs from the
 repository. It refuses a linked folder, signs and installs nothing.
+A `TASKS` entry may carry a `prefetch` mapping (fetcher and flat parameters), rendered under the task; its prompt (40 to 46: the
+Submariner and EVPN pull request reviews, release health, release management, FBC and addon, and the two Jira reviews) starts at
+the tick's `SNAP:` line and is never filler. A `jira-issues` task is rendered `content: internal` and only for `linux`: staging it
+for the Mac fails. The generated example catalog leaves these prompts out of its filler list.
