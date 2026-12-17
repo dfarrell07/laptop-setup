@@ -25,7 +25,7 @@ Each agent's status is one of: GitOps-managed today (signed, and applied by agen
 | --- | --- | --- |
 | delegate (claude-skills) | which account and model every non-interactive model run uses, from live quota | start anything on a timer |
 | [delegate-cron](delegate-cron.md) (scheduler) | timer-driven headless work: tasks in the owner-signed `catalog.yml`, each one a `delegate run` | pick an account, run a long-lived session |
-| [agent-swarm](agent-swarm.md) | the owner-signed spec of each machine's standing agents (`swarm.yml`, own `swarm.sig`) | start or stop anything (read-only: validate, plan, sign, verify, apply to a snapshot) |
+| [agent-swarm](agent-swarm.md) | the owner-signed spec of each machine's standing agents (`swarm.yml`, own `swarm.sig`) | start or stop anything itself (its spec commands only validate, plan, sign, verify and apply to a snapshot; `ensure`, run by agentd, is the one command that starts or stops, see 3 below) |
 | [agentd](agentd.md) (the manager, renamed from agent-manager) | making the machine match the verified swarm snapshot: start an agent that is missing, restart one before compaction ([marker](agent-config.md)), report drift | stop a running session, or start one the snapshot does not list |
 | [agent-start](agent-start.md) | the one launcher: pair, folder, posture, name | decide what should run |
 | [agent-notes](agent-notes.md) | the shared encrypted store: handoffs (area `handoff`), review lists, the per-machine apply board (`make machines`) | hold secrets other than its own keys |
@@ -41,8 +41,8 @@ Each agent's status is one of: GitOps-managed today (signed, and applied by agen
 3. **agentd is the only reconciler.** It reads `agent-swarm status --json` and the applied snapshot, and starts only what is
    listed and missing. A missing or unverified snapshot means it starts nothing and says so; it does not fall back to a file
    the owner has not signed. The reconciler is `agent-swarm ensure`; the only callers are `agentd fleet ensure` and, for one
-   agent, `agentd start NAME`. It acts only on entries marked `keepalive: true` (spec version stays 1). It clears the record of
-   a swarm-started session whose process is already gone but never stops a live one. It is off until
+   agent, `agentd start NAME`. It acts only on entries marked `keepalive: true` (spec version stays 1). It stops only a swarm session
+   that has been dead past a grace period (and clears its record), never a live one. It is off until
    `agent_swarm_ensure_enabled` is set; its first run is `--plan` only.
 4. **Restart, not compaction.** A long-lived agent restarts clean from its handoff (local file authoritative, mirrored to the notes
    store); agentd is the executor, using the restart marker contract.

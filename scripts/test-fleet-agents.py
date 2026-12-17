@@ -117,6 +117,15 @@ class AgentsTests(Case):
         self.assertEqual(sorted(p.name for p in self.staging.iterdir()), ['swarm', 'swarm-choices'])
         self.assertNotIn('depth was set', self.logged())  # validate runs without AGENT_START_DEPTH
 
+    def test_the_next_step_for_none_is_ensure_off_and_for_a_choice_with_agents_is_ensure_on(self):
+        self.assertEqual(self.agents('none', 'macos'), 0)
+        self.assertIn('make fleet-ensure-off', self.out[1])
+        self.assertNotIn('then make fleet-ensure-on', self.out[1])
+        self.out.clear()
+        self.assertEqual(self.agents('monitor', 'macos'), 0)
+        self.assertIn('then make fleet-ensure-on', self.out[1])
+        self.assertNotIn('fleet-ensure-off', self.out[1])
+
     def test_a_choice_that_does_not_validate_is_refused_and_staging_is_untouched(self):
         with self.assertRaises(fa.Refusal) as caught:
             self.agents('broken')
