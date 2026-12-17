@@ -547,6 +547,48 @@ class DataGroupTests(unittest.TestCase):
         (self.home / 'vis/up_lib').write_text('false\tacme/lib\t\t\n')  # up/lib redirects to a work repository
         self.assertEqual(self.answer_content(fork), (0, 'internal'))
 
+    def test_a_problem_elsewhere_in_the_tree_does_not_hide_a_work_clone(self):
+        self.machine('personal', open_orgs=['github.com/up'], work_orgs=['acme'])
+        for name, spoil in (('plain', lambda t: self.repo(f'{t.name}/z')), ('locked', lambda t: (t / 'z').mkdir())):
+            top = self.repo(f'mix-{name}', 'https://github.com/up/lib')
+            self.repo(f'mix-{name}/a', 'https://github.com/acme/x')
+            spoil(top)
+            if name == 'locked':
+                (top / 'z').chmod(0)
+            try:
+                self.assertEqual(self.answer_content(top), (0, 'internal'), name)
+            finally:
+                if name == 'locked':
+                    (top / 'z').chmod(0o755)
+
+    def test_a_clone_below_a_bare_looking_folder_is_still_read(self):
+        self.machine(open_orgs=['github.com/up'], work_dirs=['~/job'])
+        top = self.repo('job/fb', 'https://github.com/up/lib')
+        fixture = top / 'fixture'
+        self.git(top, 'init', '-q', '--bare', str(fixture))
+        self.git(fixture, 'remote', 'add', 'origin', 'https://github.com/up/lib')
+        self.assertEqual(self.answer_content(top), (0, 'open'))
+        self.repo('job/fb/fixture/hidden', 'https://github.com/acme/x')
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
+
+    def test_a_folder_name_ending_in_a_newline_is_not_its_sibling(self):
+        self.machine(open_orgs=['github.com/up'], work_dirs=['~/job'])
+        sibling = self.repo('job/nl', 'https://github.com/up/lib')
+        odd = self.repo('job/nl\n', 'https://github.com/acme/x')
+        self.assertEqual(self.answer_content(sibling), (0, 'open'))
+        self.assertEqual(self.answer_content(odd), (0, 'internal'))
+
+    def test_a_transport_command_the_url_does_not_show_is_never_open(self):
+        self.machine(open_orgs=['github.com/up'], work_dirs=['~/job'])
+        top = self.repo('job/cmd', 'git@github.com:up/lib')
+        self.assertEqual(self.answer_content(top), (0, 'open'))
+        self.git(top, 'config', 'core.sshCommand', 'ssh -o HostName=internal.invalid')
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
+        nested = self.repo('job/cmd2', 'git@github.com:up/lib')
+        inner = self.repo('job/cmd2/n', 'git@github.com:up/lib')
+        self.git(inner, 'config', 'core.gitProxy', 'nc internal.invalid')
+        self.assertEqual(self.answer_content(nested), (0, 'internal'))
+
     def test_a_work_org_beats_an_open_one_and_a_plain_folder_is_never_open(self):
         self.machine(open_orgs=['github.com/up'], work_orgs=['up'], work_dirs=['~/job'])
         self.assertEqual(self.answer_content(self.repo('job/lib', 'https://github.com/up/lib')), (0, 'internal'))
