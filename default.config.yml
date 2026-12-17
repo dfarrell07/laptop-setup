@@ -613,6 +613,9 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     each dotfiles_work_src_dirs folder on any machine (keep internal hosts in config.yml only)
 #   agent_personal_owners: [<dotfiles_github_user>]  (group_vars/all/vars.yml) — owners whose repos are personal data
 #     (machine.json personal_owners)
+#   agent_open_orgs: [github.com/submariner-io, ...]  (group_vars/all/vars.yml) — the only source of the `open` data mark:
+#     github.com/OWNER or github.com/OWNER/REPO entries for public upstream projects (machine.json open_orgs). A clone
+#     is open only when every remote is, or forks, such a repository that gh says is public now (docs/agent-start.md)
 #   claude_marketplace_refresh_enabled: true  (roles/claude/defaults) — every 30 minutes refresh the claude-skills marketplace and
 #     plugin in each Claude home (systemd user timer; launchd on macOS); false removes it, the apply still refreshes
 #   claude_queue_enabled: false        (roles/claude/defaults) — enable Claude queue poller

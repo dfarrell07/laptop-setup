@@ -35,9 +35,11 @@
 # agent-start's data-group reads the owners: a repo with any remote matching work_orgs (an org, host/org,
 # host/group/subgroup or a bare host.tld) holds work data; one whose owners are all in personal_owners (GitHub logins)
 # holds personal data. Lowercased, since matching ignores case; every key is always written as a list (agent_* in
-# group_vars/all/vars.yml). work_dirs are the folders git's includeIf gives the work identity (gitconfig.j2): ~/src/<d>
-# for each dotfiles_work_src_dirs entry, on every machine: git applies the work identity only on a work machine, but a
-# work folder on a personal machine still holds work data, and counting it as work is the safe direction.
+# group_vars/all/vars.yml). open_orgs are the explicit sources of the open data mark: github.com/OWNER or
+# github.com/OWNER/REPO entries (docs/agent-start.md "Data classes"). work_dirs are the folders git's includeIf gives
+# the work identity (gitconfig.j2): ~/src/<d> for each dotfiles_work_src_dirs entry, on every machine: git applies the
+# work identity only on a work machine, but a work folder on a personal machine still holds work data, and counting it
+# as work is the safe direction.
 - name: Assert the data-class owner lists are lists of names
   ansible.builtin.assert:
     that:
@@ -47,8 +49,19 @@
   loop:
     - {name: agent_work_orgs, value: "{{ agent_work_orgs | default([]) }}"}
     - {name: agent_personal_owners, value: "{{ agent_personal_owners | default([]) }}"}
+    - {name: agent_open_orgs, value: "{{ agent_open_orgs | default([]) }}"}
   loop_control:
     label: "{{ item.name }}"
+
+# an open entry names a GitHub owner or repository, never a bare name or another host: gh must confirm it is public
+- name: Assert the open data entries name GitHub owners or repositories
+  ansible.builtin.assert:
+    that:
+      - agent_open_orgs | default([]) | reject('match', '^github\\.com/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)?$') | list | length == 0
+      - agent_open_orgs | default([]) | select('search', '\\.git$') | list | length == 0
+    fail_msg: >-
+      agent_open_orgs entries must be github.com/OWNER or github.com/OWNER/REPO (no .git); got
+      {{ agent_open_orgs | default([]) }}.
 
 # gitconfig.j2's includeIf and work_dirs below both drop other characters, so a name like foo.bar would silently
 # match ~/src/foobar for both git's work identity and data-group's work_dirs: refuse it instead
@@ -66,6 +79,7 @@
     content: |
       {{ {'profile': profile | default('work'), 'work_orgs': agent_work_orgs | default([]) | map('lower') | list,
           'personal_owners': agent_personal_owners | default([]) | map('lower') | list,
+          'open_orgs': agent_open_orgs | default([]) | map('lower') | list,
           'work_dirs': dotfiles_work_src_dirs | default([])
                        | map('regex_replace', '[^a-zA-Z0-9_-]', '') | select | map('regex_replace', '^',
                          ansible_facts['user_dir'] ~ '/src/') | list,

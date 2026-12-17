@@ -16,6 +16,12 @@ for a in "$@"; do case $a in repos/*) repo=${a#repos/} ;; esac; done
 printf '%s\\n' "$@" >> "$HOME/gh.args"
 echo "$repo" >> "$HOME/gh.log"
 f="$HOME/forks/$(printf %s "$repo" | tr / _)"
+case "$*" in *@tsv*) # the content mark's question: private, name, parent, source, from $HOME/vis/OWNER_NAME
+	v="$HOME/vis/$(printf %s "$repo" | tr / _)"
+	[ -e "$v" ] || { printf 'false\\t%s\\t\\t\\n' "$repo"; exit 0; }
+	[ "$(cat "$v")" = fail ] && exit 1
+	cat "$v"; exit 0 ;;
+esac
 [ -e "$f" ] || { echo "${repo%%/*}"; exit 0; }
 [ "$(cat "$f")" = fail ] && exit 1
 cat "$f"
@@ -30,6 +36,7 @@ class DataGroupTests(unittest.TestCase):
         self.home = Path(tmp.name).resolve()
         (self.home / 'bin').mkdir()
         (self.home / 'forks').mkdir()
+        (self.home / 'vis').mkdir()
         for name, body in (('gh', GH), ('ssh', SSH)):
             (self.home / 'bin' / name).write_text(body)
             (self.home / 'bin' / name).chmod(0o755)
@@ -65,6 +72,16 @@ class DataGroupTests(unittest.TestCase):
         p = subprocess.run([sys.executable, '-I', str(HELPER), '--dir', str(path)], env=self.env, capture_output=True,
                            text=True, timeout=60)
         return p.returncode, p.stdout.strip()
+
+    def answer_content(self, path):
+        """(exit status, stdout without its newline) for --content."""
+        p = subprocess.run([sys.executable, '-I', str(HELPER), '--dir', str(path), '--content'], env=self.env,
+                           capture_output=True, text=True, timeout=60)
+        return p.returncode, p.stdout.strip()
+
+    def vis(self, repo, private='false', parent='', source=''):
+        """What gh says about OWNER/NAME for the content mark: a fork has a parent and a source."""
+        (self.home / 'vis' / repo.replace('/', '_')).write_text(f'{private}\t{repo}\t{parent}\t{source}\n')
 
     def test_your_own_repository_is_personal_whatever_the_profile(self):
         src = self.repo('mine', 'https://github.com/me/tool.git', 'git@github.com:ME/other')
@@ -320,6 +337,182 @@ class DataGroupTests(unittest.TestCase):
 
     def test_a_missing_folder_is_an_error(self):
         self.assertEqual(self.answer(self.home / 'no-such'), (2, ''))
+
+    # the content mark (--content): open only by an explicit open_orgs source, internal where work was, personal as before
+
+    def test_content_names_work_internal_and_keeps_personal(self):
+        self.assertEqual(self.answer_content(self.repo('w', 'https://github.com/acme/x')), (0, 'internal'))
+        self.assertEqual(self.answer_content(self.repo('mine', 'https://github.com/me/tool')), (0, 'personal'))
+        self.assertEqual(self.answer_content(self.home / 'no-repo-here'), (2, ''))
+        (self.home / 'plain').mkdir()
+        self.assertEqual(self.answer_content(self.home / 'plain'), (4, ''))  # only the profile says personal
+        self.machine('work')
+        self.assertEqual(self.answer_content(self.home / 'plain'), (0, 'internal'))
+
+    def test_without_content_an_open_org_changes_nothing(self):
+        self.machine(open_orgs=['github.com/up'])
+        src = self.repo('up', 'https://github.com/up/lib')
+        self.assertEqual(self.answer(src), (4, ''))
+        self.assertEqual(self.answer_content(src), (0, 'open'))
+
+    def test_a_public_repository_of_an_open_org_is_open_in_any_form(self):
+        self.machine(open_orgs=['github.com/Up'], work_dirs=['~/job'])
+        for i, url in enumerate(('https://github.com/up/lib', 'git@github.com:UP/lib.git', 'work-alias:up/lib',
+                                 'ssh://git@ssh.github.com:443/up/lib')):
+            self.assertEqual(self.answer_content(self.repo(f'o{i}', url)), (0, 'open'), url)
+        # a repository entry names only that repository
+        self.machine(open_orgs=['github.com/up/lib'])
+        self.assertEqual(self.answer_content(self.repo('one', 'https://github.com/up/lib')), (0, 'open'))
+        self.assertEqual(self.answer_content(self.repo('two', 'https://github.com/up/other')), (4, ''))
+        # and holds under a work folder
+        self.machine(open_orgs=['github.com/up'], work_dirs=['~/job'])
+        self.assertEqual(self.answer_content(self.repo('job/lib', 'https://github.com/up/lib')), (0, 'open'))
+        self.assertEqual(self.answer(self.home / 'job/lib'), (0, 'work'))
+
+    def test_open_needs_an_explicit_entry_and_a_public_repository(self):
+        src = self.repo('lib', 'https://github.com/up/lib')
+        self.machine(open_orgs=[])
+        self.assertEqual(self.answer_content(src), (4, ''))
+        self.machine(open_orgs=['up'])  # no host: not an entry
+        self.assertEqual(self.answer_content(src), (4, ''))
+        self.machine(open_orgs=['github.com/up'])
+        self.vis('up/lib', private='true')
+        self.assertEqual(self.answer_content(src), (4, ''))
+        (self.home / 'vis/up_lib').write_text('fail')  # gh cannot say
+        self.assertEqual(self.answer_content(src), (4, ''))
+        self.vis('up/lib')
+        self.assertEqual(self.answer_content(src), (0, 'open'))
+
+    def test_a_transfer_out_of_an_open_org_is_seen_at_once(self):
+        self.machine(open_orgs=['github.com/up'])
+        src = self.repo('lib', 'https://github.com/up/lib')
+        self.assertEqual(self.answer_content(src), (0, 'open'))
+        (self.home / 'vis/up_lib').write_text('false\tacme/lib\t\t\n')
+        self.fork('up/lib', 'acme')  # what the work answer asks gh
+        self.assertEqual(self.answer_content(src), (0, 'internal'))  # the work org it moved to
+
+    def test_a_fork_is_open_when_what_it_forks_is_public_and_named(self):
+        self.machine(open_orgs=['github.com/up'], work_dirs=['~/job'])
+        fork = self.repo('job/fork', 'https://github.com/me/lib', 'https://github.com/up/lib')
+        self.vis('me/lib', parent='up/lib', source='up/lib')
+        self.assertEqual(self.answer_content(fork), (0, 'open'))
+        self.vis('up/lib', private='true')  # the upstream went private
+        self.assertEqual(self.answer_content(fork), (0, 'internal'))
+        self.vis('up/lib')
+        self.vis('me/lib', parent='mid/lib', source='up/lib')  # a fork of a fork of someone not named
+        self.assertEqual(self.answer_content(fork), (0, 'internal'))
+        self.vis('me/lib', parent='up/lib', source='up/lib', private='true')  # a private fork
+        self.assertEqual(self.answer_content(fork), (0, 'internal'))
+
+    def test_a_repository_entry_matches_the_exact_repository_and_forks_of_it_only(self):
+        self.machine(open_orgs=['github.com/OpenShift/EVPN-Gateway-Appliance'], work_dirs=['~/job'])
+        for i, url in enumerate(('https://github.com/openshift/evpn-gateway-appliance.git',
+                                 'ssh://git@github.com/openshift/evpn-gateway-appliance')):
+            self.assertEqual(self.answer_content(self.repo(f'job/e{i}', url)), (0, 'open'), url)
+        # another repository of the same org, a repository of the same name elsewhere, a longer name: not open
+        for i, url in enumerate(('https://github.com/openshift/other', 'https://github.com/someone/evpn-gateway-appliance',
+                                 'https://github.com/openshift/evpn-gateway-appliance-x')):
+            self.assertEqual(self.answer_content(self.repo(f'job/n{i}', url)), (0, 'internal'), url)
+        # the owner's fork is open only because what it forks is listed and public; an unlisted fork source is not
+        both = self.repo('job/both', 'https://github.com/openshift/evpn-gateway-appliance',
+                         'https://github.com/me/evpn-gateway-appliance')
+        self.vis('me/evpn-gateway-appliance', parent='openshift/evpn-gateway-appliance', source='openshift/evpn-gateway-appliance')
+        self.assertEqual(self.answer_content(both), (0, 'open'))
+        self.vis('me/evpn-gateway-appliance', parent='them/evpn-gateway-appliance', source='openshift/evpn-gateway-appliance')
+        self.assertEqual(self.answer_content(both), (0, 'internal'))
+        # a worktree-style folder with a second, unlisted remote stays closed
+        mixed = self.repo('job/mixed', 'https://github.com/openshift/evpn-gateway-appliance',
+                          'https://github.com/openshift/other')
+        self.assertEqual(self.answer_content(mixed), (0, 'internal'))
+
+    def test_one_closed_remote_anywhere_around_the_folder_keeps_it_closed(self):
+        self.machine(open_orgs=['github.com/up'], work_dirs=['~/job'])
+        # a second remote that is not open, a local path, a work org
+        for i, other in enumerate(('https://github.com/somebody/else', str(self.home / 'job'), 'https://github.com/acme/x',
+                                   'https://gitlab.example.invalid/up/lib')):
+            src = self.repo(f'job/m{i}', 'https://github.com/up/lib', other)
+            self.assertEqual(self.answer_content(src), (0, 'internal'), other)
+        # a clone of an open repository inside a repository that is not
+        self.repo('job/outer', 'https://github.com/acme/x')
+        self.assertEqual(self.answer_content(self.repo('job/outer/lib', 'https://github.com/up/lib')), (0, 'internal'))
+        # a work clone nested, untracked, below the folder
+        top = self.repo('job/top', 'https://github.com/up/lib')
+        self.assertEqual(self.answer_content(top), (0, 'open'))
+        self.repo('job/top/scratch/deep', 'https://github.com/acme/x')
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
+
+    def test_a_url_git_reads_differently_is_never_open(self):
+        self.machine(open_orgs=['github.com/up'], work_dirs=['~/job'])
+        for i, url in enumerate(('https://internal.invalid?@github.com/up/lib', 'https://internal.invalid#@github.com/up/lib',
+                                 'custom://github.com/up/lib', 'https://github.com:8443/up/lib', 'https://github.com/up/lib/extra',
+                                 'http://github.com/up/lib', 'https://github.com/up/lib?x=1', 'git://github.com/up/lib')):
+            self.assertEqual(self.answer_content(self.repo(f'job/u{i}', url)), (0, 'internal'), url)
+        self.assertEqual(self.answer_content(self.repo('job/ok', 'https://github.com:443/up/lib')), (0, 'open'))
+
+    def test_a_work_name_gh_gives_beats_the_open_entry(self):
+        self.machine(open_orgs=['github.com/up', 'github.com/acme'], work_orgs=['acme'], work_dirs=['~/job'])
+        moved = self.repo('job/moved', 'https://github.com/up/lib')
+        self.vis('up/lib', parent='', source='')
+        (self.home / 'vis/up_lib').write_text('false\tacme/lib\t\t\n')  # transferred into a work org
+        self.fork('up/lib', 'acme')
+        self.assertEqual(self.answer_content(moved), (0, 'internal'))
+        fork = self.repo('job/fork', 'https://github.com/me/lib')
+        self.vis('me/lib', parent='acme/lib', source='acme/lib')
+        self.vis('acme/lib')
+        self.assertEqual(self.answer_content(fork), (0, 'internal'))
+
+    def test_every_repository_around_the_folder_is_read_not_only_below_it(self):
+        self.machine(open_orgs=['github.com/up'], work_dirs=['~/job'])
+        top = self.repo('job/top', 'https://github.com/up/lib')
+        (top / 'sub').mkdir()
+        self.assertEqual(self.answer_content(top / 'sub'), (0, 'open'))
+        # an untracked work clone beside the folder asked about, in the same repository
+        self.repo('job/top/other/x', 'https://github.com/acme/x')
+        self.assertEqual(self.answer_content(top / 'sub'), (0, 'internal'))
+        # four levels down, and inside a nested open clone
+        deep = self.repo('job/deep', 'https://github.com/up/lib')
+        self.repo('job/deep/a/b/c/d', 'https://github.com/acme/x')
+        self.assertEqual(self.answer_content(deep), (0, 'internal'))
+        inner = self.repo('job/inner', 'https://github.com/up/lib')
+        self.repo('job/inner/n', 'https://github.com/up/lib')
+        self.assertEqual(self.answer_content(inner), (0, 'open'))
+        self.repo('job/inner/n/scratch/y', 'https://github.com/acme/x')
+        self.assertEqual(self.answer_content(inner), (0, 'internal'))
+        # a nested repository with no remote, a folder git cannot list, a link out of the tree
+        none = self.repo('job/none', 'https://github.com/up/lib')
+        self.repo('job/none/local-only')
+        self.assertEqual(self.answer_content(none), (0, 'internal'))
+        locked = self.repo('job/locked', 'https://github.com/up/lib')
+        (locked / 'secret').mkdir()
+        (locked / 'secret').chmod(0)
+        try:
+            self.assertEqual(self.answer_content(locked), (0, 'internal'))
+        finally:
+            (locked / 'secret').chmod(0o755)
+        linked = self.repo('job/linked', 'https://github.com/up/lib')
+        outside = self.repo('job/outside-clone', 'https://github.com/acme/x')
+        os.symlink(outside, linked / 'out')
+        self.assertEqual(self.answer_content(linked), (0, 'internal'))
+        # a link that stays inside the tree is fine (a venv's lib64)
+        inside = self.repo('job/inside', 'https://github.com/up/lib')
+        (inside / 'lib').mkdir()
+        os.symlink(inside / 'lib', inside / 'lib64')
+        self.assertEqual(self.answer_content(inside), (0, 'open'))
+
+    def test_a_work_org_beats_an_open_one_and_a_plain_folder_is_never_open(self):
+        self.machine(open_orgs=['github.com/up'], work_orgs=['up'], work_dirs=['~/job'])
+        self.assertEqual(self.answer_content(self.repo('job/lib', 'https://github.com/up/lib')), (0, 'internal'))
+        self.machine(open_orgs=['github.com/up'], work_dirs=['~/job'])
+        (self.home / 'job/notes').mkdir(parents=True)
+        self.assertEqual(self.answer_content(self.home / 'job/notes'), (0, 'internal'))
+        self.assertEqual(self.answer_content(self.home / 'job'), (0, 'internal'))  # a folder of clones
+        self.assertEqual(self.answer_content(self.home / 'job'), (0, 'internal'))
+
+    def test_a_repository_git_cannot_read_is_never_open(self):
+        self.machine(open_orgs=['github.com/up'])
+        src = self.repo('lib', 'https://github.com/up/lib')
+        (src / '.git' / 'config').write_text('[remote "r0"\n')
+        self.assertEqual(self.answer_content(src), (0, 'internal'))
 
 
 if __name__ == '__main__':
