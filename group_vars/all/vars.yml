@@ -175,10 +175,12 @@ containers_macos_machine_registries: "{{ ['registry.redhat.io'] if profile | def
 # fills with its instructions) is always listed. Only adds trust, never removes it.
 agents_trust_repos: own
 agents_trusted_dirs_extra: []
+# The agent monitor's folder (agent-issue and agentd read it too): below agent_swarm_roots, as a swarm agent's folder must be.
+agent_monitor_dir: "{{ ansible_facts['user_dir'] }}/src/agent-monitor"
 agents_trusted_dirs: >-
   {{ ((git_repos_list | default([]) if agents_trust_repos == 'all'
        else git_repos_list | default([]) | selectattr('url', 'search', '[/:]' ~ (dotfiles_github_user | regex_escape) ~ '/') | list)
       if agents_trust_repos != 'none' else [])
      | map(attribute='dest')
      | map('regex_replace', '^', (git_repos_base_dir | default(ansible_facts['user_dir'] ~ '/src')) ~ '/')
-     | list + [ansible_facts['user_dir'] ~ '/src/agent-monitor'] + agents_trusted_dirs_extra }}
+     | list + [agent_monitor_dir] + agents_trusted_dirs_extra }}

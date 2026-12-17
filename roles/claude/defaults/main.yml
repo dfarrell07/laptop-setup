@@ -332,7 +332,7 @@ agent_issue_repos:
 agent_issue_daily_cap: 4  # developers requested in 24 hours
 agent_issue_open_cap: 6   # developers queued or working at once
 agent_monitor_home: "{{ claude_default_config_dir }}"
-agent_monitor_dir: "{{ ansible_facts['user_dir'] }}/src/agent-monitor"
+# agent_monitor_dir lives in group_vars/all/vars.yml (the trusted-folder list reads it too)
 # Pairs agent-getty runs, and pairs it skips with a warning until they have a profile home or Remote Control works there
 _getty_supported: [claude/personal, claude/personal2, claude/agentd, codex/work, codex/personal, agy/personal]
 _getty_not_yet: [claude/work, agy/work, codex/personal2, agy/personal2]
