@@ -1817,6 +1817,19 @@ class CheckoutTests(Base):
         with mock.patch.object(self.env.dc, 'CHECKOUT_TOTAL_MAX', 1):
             self.env.dc.prune_checkout_total(ctx, at + 4000, str(root))
         self.assertEqual(sorted(os.listdir(root / 'repo')), ['busy'])  # 'busy' is 4600 s old, still inside the two hours a run may read it
+        # a removal that fails part way leaves no copy under a commit's name (the folder is renamed out of the way first)
+        late = root / 'repo' / 'late'
+        late.mkdir(mode=0o700)
+        (late / 'blob').write_bytes(b'x' * 300)
+        os.utime(late, (at - 9000, at - 9000))
+        ctx.state['logged'] = {}
+        real_rmtree = self.env.dc.shutil.rmtree
+        with mock.patch.object(self.env.dc, 'CHECKOUT_TOTAL_MAX', 1), \
+                mock.patch.object(self.env.dc.shutil, 'rmtree', lambda *a, **k: None):  # the removal never happens
+            self.env.dc.prune_checkout_total(ctx, at + 4000, str(root))
+        self.assertFalse((root / 'repo' / 'late').exists())
+        self.assertEqual(sorted(os.listdir(root / 'repo')), ['.gone-late', 'busy'])
+        real_rmtree(root / 'repo' / '.gone-late')
 
     def test_a_run_gets_only_the_checkouts_its_prompt_names(self):
         other = self.env.home / 'other'
