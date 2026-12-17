@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 import urllib.parse
@@ -434,7 +435,7 @@ class Failures(Base):
             self.run_f('git-main-since', {'repo': 'o/r'})
 
 
-class CheckoutCopies(unittest.TestCase):
+class CheckoutBase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
@@ -456,6 +457,8 @@ class CheckoutCopies(unittest.TestCase):
         self.git('add', name)
         self.git('commit', '-qm', name)
 
+
+class CheckoutCopies(CheckoutBase):
     def test_a_copy_holds_the_commit_that_was_read_even_when_the_branch_moved_on(self):
         self.commit('two')
         new = self.git('rev-parse', 'HEAD')
@@ -497,6 +500,672 @@ class CheckoutCopies(unittest.TestCase):
         with self.assertRaises(pf.FetchError):
             pf.checkout_snapshot(self.env, str(self.src), str(parent))
         self.assertEqual(int(target.stat().st_mtime), 1000)
+
+
+class CheckoutRefresh(CheckoutBase):
+    """A copy is made after main is fetched from the checkout's GitHub origin into our own mirror; the checkout is only read."""
+
+    def setUp(self):
+        super().setUp()
+        self.base = self.tmp / 'github'
+        self.state = self.tmp / 'state'
+        self.state.mkdir()
+        self.env = pf.Env(git_base=str(self.base), allow_file=True, scratch_home=str(self.tmp / 'home'))
+        self.copies = str(self.tmp / 'copies')
+        self.git('remote', 'add', 'origin', 'https://github.com/o/r.git')
+
+    def remote(self):
+        bare = self.base / 'o' / 'r.git'
+        bare.parent.mkdir(parents=True)
+        subprocess.run(['git', 'clone', '-q', '--bare', str(self.src), str(bare)], env=GIT_ENV, check=True, capture_output=True)
+        return bare
+
+    def push_new(self, bare, name):
+        other = self.tmp / ('other-' + name)
+        subprocess.run(['git', 'clone', '-q', str(bare), str(other)], env=GIT_ENV, check=True, capture_output=True)
+        (other / name).write_text(name)
+        for args in (['add', name], ['commit', '-qm', name], ['push', '-q', 'origin', 'HEAD:main']):
+            subprocess.run(['git', '-C', str(other)] + args, env=GIT_ENV, check=True, capture_output=True)
+        return subprocess.run(['git', '-C', str(other), 'rev-parse', 'HEAD'], env=GIT_ENV, check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    def snap(self, info=None):
+        return pf.checkout_snapshot(self.env, str(self.src), self.copies, str(self.state), info)
+
+    def checkout_state(self):
+        refs = self.git('for-each-ref', '--format=%(refname) %(objectname)')
+        return refs, sorted(os.listdir(self.src / '.git')), self.git('-c', 'core.fsmonitor=false', 'status', '--porcelain')
+
+    def shim(self, name, body):
+        fake = self.tmp / 'bin'
+        fake.mkdir(exist_ok=True)
+        (fake / name).write_text('#!/bin/sh\n' + body)
+        (fake / name).chmod(0o755)
+        return mock.patch.dict(os.environ, {'PATH': '%s:%s' % (fake, os.environ.get('PATH', ''))})
+
+    def test_the_copy_holds_what_github_has_now_and_the_checkout_is_not_written(self):
+        bare = self.remote()
+        new = self.push_new(bare, 'two')
+        before = self.checkout_state()
+        info = {}
+        dest, head = self.snap(info)
+        self.assertEqual(head, new)
+        self.assertTrue(info['refreshed'])
+        self.assertTrue((Path(dest) / 'two').exists())
+        self.assertEqual(self.checkout_state(), before, 'nothing in the checkout changes')
+        self.assertEqual(self.git('rev-parse', 'refs/remotes/origin/main'), self.old)
+
+    def test_a_remote_that_fails_gives_the_copy_of_what_is_there(self):
+        info = {}
+        dest, head = self.snap(info)
+        self.assertEqual(head, self.old)
+        self.assertFalse(info['refreshed'])
+
+    def test_an_origin_that_is_not_plain_github_https_is_not_fetched(self):
+        for url in ('git@github.com:o/r.git', 'ssh://git@github.com/o/r.git', 'https://example.invalid/o/r.git',
+                    'https://user@github.com/o/r.git', 'https://github.com/o/r/extra', str(self.tmp / 'x.git')):
+            self.git('remote', 'set-url', 'origin', url)
+            with mock.patch.object(pf, 'ensure_mirror') as mirror:
+                info = {}
+                self.assertEqual(self.snap(info)[1], self.old)
+            mirror.assert_not_called()
+            self.assertFalse(info['refreshed'], url)
+
+    def test_no_state_folder_means_no_fetch(self):
+        with mock.patch.object(pf, 'ensure_mirror') as mirror:
+            dest, head = pf.checkout_snapshot(self.env, str(self.src), self.copies)
+        mirror.assert_not_called()
+        self.assertEqual(head, self.old)
+
+    def test_a_failed_or_slow_fetch_is_not_fatal(self):
+        with mock.patch.object(pf, 'ensure_mirror', side_effect=pf.FetchError('git fetch failed (TimeoutExpired)')):
+            info = {}
+            self.assertEqual(self.snap(info)[1], self.old)
+        self.assertFalse(info['refreshed'])
+
+    def test_the_fetch_has_the_time_limit_and_only_main(self):
+        seen = []
+        real = pf.ensure_mirror
+
+        def spy(env, state_dir, repo, refspecs, depth=None, timeout=None, folder='mirrors', first_timeout=None):
+            seen.append((repo, refspecs, timeout, folder, first_timeout))
+            return real(env, state_dir, repo, refspecs, depth=depth, timeout=timeout, folder=folder, first_timeout=first_timeout)
+
+        self.remote()
+        with mock.patch.object(pf, 'ensure_mirror', side_effect=spy):
+            self.snap()
+        self.assertEqual(seen, [('o/r', ['+refs/heads/main:refs/heads/main'], 20, pf.CHECKOUT_MIRRORS, pf.GIT_TIMEOUT)])
+
+    def fsck_ok(self, copy):
+        for args in (['log', '--format=%H', 'origin/main'], ['fsck', '--full']):
+            run = subprocess.run(['git', '-C', str(copy)] + args, env=GIT_ENV, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+        return run
+
+    def test_a_depth_one_mirror_of_the_same_repo_does_not_break_the_copy(self):
+        bare = self.remote()
+        new = self.push_new(bare, 'two')
+        pf.ensure_mirror(self.env, str(self.state), 'o/r', ['+refs/heads/main:refs/heads/main'], depth=1)
+        dest, head = self.snap()
+        self.assertEqual(head, new)
+        self.fsck_ok(dest)
+        log = subprocess.run(['git', '-C', dest, 'log', '--format=%H', 'origin/main'], env=GIT_ENV, capture_output=True,
+                             text=True).stdout.split()
+        self.assertEqual(log, [new, self.old])
+
+    def test_a_planted_mirror_is_replaced_not_trusted(self):
+        bare = self.remote()
+        new = self.push_new(bare, 'two')
+        planted = Path(pf.mirror_path(str(self.state), 'o/r', pf.CHECKOUT_MIRRORS))
+        planted.parent.mkdir(parents=True)
+        subprocess.run(['git', 'init', '--bare', '-q', str(planted)], env=GIT_ENV, check=True)
+        with open(planted / 'config', 'a') as handle:
+            handle.write('[evil]\n\tmarker = 1\n')
+        info = {}
+        self.assertEqual(self.snap(info)[1], new)
+        self.assertTrue(info['refreshed'])
+        self.assertNotIn('evil', (planted / 'config').read_text())
+
+    def test_a_planted_mirror_link_is_removed_and_its_target_left_alone(self):
+        bare = self.remote()
+        new = self.push_new(bare, 'two')
+        target = self.tmp / 'elsewhere'
+        target.mkdir()
+        (target / 'keep').write_text('x')
+        planted = Path(pf.mirror_path(str(self.state), 'o/r', pf.CHECKOUT_MIRRORS))
+        planted.parent.mkdir(parents=True)
+        planted.symlink_to(target)
+        self.assertEqual(self.snap()[1], new)
+        self.assertFalse(planted.is_symlink())
+        self.assertEqual(os.listdir(target), ['keep'])
+
+    def test_a_mirror_open_to_other_users_is_replaced(self):
+        bare = self.remote()
+        new = self.push_new(bare, 'two')
+        self.snap()
+        mirror = Path(pf.mirror_path(str(self.state), 'o/r', pf.CHECKOUT_MIRRORS))
+        (mirror / 'marker').write_text('old')
+        mirror.chmod(0o777)
+        self.assertEqual(self.snap()[1], new)
+        self.assertFalse((mirror / 'marker').exists())
+
+    def test_a_stale_lock_from_a_killed_fetch_does_not_block_the_next_refresh(self):
+        bare = self.remote()
+        self.snap()
+        mirror = Path(pf.mirror_path(str(self.state), 'o/r', pf.CHECKOUT_MIRRORS))
+        new = self.push_new(bare, 'two')
+        for name in ('refs/heads/main.lock', 'shallow.lock', 'packed-refs.lock'):
+            lock = mirror / name
+            lock.write_text('')
+            os.utime(lock, (time.time() - 3600, time.time() - 3600))
+        info = {}
+        self.assertEqual(self.snap(info)[1], new)
+        self.assertTrue(info['refreshed'])
+
+    def mirror(self):
+        return Path(pf.mirror_path(str(self.state), 'o/r', pf.CHECKOUT_MIRRORS))
+
+    def test_a_mirror_with_a_linked_refs_folder_is_replaced_and_the_target_left_alone(self):
+        bare = self.remote()
+        self.snap()
+        new = self.push_new(bare, 'two')
+        outside = self.tmp / 'outside-heads'
+        outside.mkdir()
+        heads = self.mirror() / 'refs' / 'heads'
+        shutil.rmtree(heads)
+        heads.symlink_to(outside)
+        self.assertEqual(self.snap()[1], new)
+        self.assertFalse(heads.is_symlink())
+        self.assertEqual(os.listdir(outside), [])
+
+    def test_a_mirror_without_a_head_file_is_made_fresh(self):
+        bare = self.remote()
+        self.snap()
+        new = self.push_new(bare, 'two')
+        os.unlink(self.mirror() / 'HEAD')
+        info = {}
+        self.assertEqual(self.snap(info)[1], new)
+        self.assertTrue(info['refreshed'])
+        self.assertTrue((self.mirror() / 'HEAD').is_file())
+
+    def test_a_linked_mirrors_folder_is_not_used_and_nothing_in_it_is_removed(self):
+        self.remote()
+        elsewhere = self.tmp / 'elsewhere-root'
+        (elsewhere / 'o__r.git').mkdir(parents=True)
+        (elsewhere / 'o__r.git' / 'keep').write_text('x')
+        (self.state / pf.CHECKOUT_MIRRORS).symlink_to(elsewhere)
+        info = {}
+        self.assertEqual(self.snap(info)[1], self.old)
+        self.assertFalse(info['refreshed'])
+        self.assertEqual(os.listdir(elsewhere / 'o__r.git'), ['keep'])
+
+    def test_checkout_and_task_names_never_share_a_mirror(self):
+        self.assertNotEqual(pf.mirror_path('/s', 'o/r', pf.CHECKOUT_MIRRORS), pf.mirror_path('/s', 'checkout-o/r'))
+        for url in ('https://github.com/a__b/c', 'https://github.com/a_b/c', 'https://github.com/o/.hidden',
+                    'https://github.com/o/..', 'https://github.com/' + 'a' * 40 + '/r'):
+            with mock.patch.object(pf, 'git', return_value=(0, url.encode())):
+                self.assertIsNone(pf.checkout_repo(self.env, str(self.src)), url)
+
+    def test_the_first_full_fetch_gets_the_long_time_and_later_ones_20_seconds(self):
+        seen = []
+        real = pf.git
+
+        def spy(env, args, **kw):
+            if args[0] == 'fetch':
+                seen.append(kw.get('timeout'))
+            return real(env, args, **kw)
+
+        bare = self.remote()
+        with mock.patch.object(pf, 'git', side_effect=spy):
+            self.snap()
+            self.push_new(bare, 'two')
+            self.snap()
+        self.assertEqual(seen, [pf.GIT_TIMEOUT, pf.FETCH_TIMEOUT])
+
+    def test_a_first_fetch_with_too_little_tick_left_is_skipped_and_fetches_nothing(self):
+        self.remote()
+        with mock.patch.object(pf, 'git', wraps=pf.git) as spy:
+            info = {}
+            self.assertEqual(pf.checkout_snapshot(self.env, str(self.src), self.copies, str(self.state), info, 30)[1], self.old)
+        self.assertFalse(info['refreshed'])
+        self.assertFalse(any(call.args[1][0] == 'fetch' for call in spy.call_args_list))
+        self.assertFalse(self.mirror().exists() and pf.has_refs(self.env, str(self.mirror())))  # a skipped fetch discards nothing
+
+    def test_a_failed_fetch_removes_its_partial_pack_and_an_empty_mirror(self):
+        self.remote()
+        self.snap()
+        mirror = self.mirror()
+        pack = mirror / 'objects' / 'pack'
+        (pack / 'tmp_pack_abc').write_text('x')
+        os.utime(pack / 'tmp_pack_abc', (time.time() - 3600, time.time() - 3600))
+        real = pf.git
+
+        def failing(env, args, **kw):
+            if args[0] == 'fetch':
+                raise pf.FetchError('git fetch failed (TimeoutExpired)')
+            return real(env, args, **kw)
+
+        with mock.patch.object(pf, 'git', side_effect=failing):
+            self.snap({})
+        self.assertFalse((pack / 'tmp_pack_abc').exists())
+        self.assertTrue(mirror.exists())  # it holds main from the earlier fetch: kept
+        shutil.rmtree(mirror)
+        with mock.patch.object(pf, 'git', side_effect=failing):
+            self.snap({})
+        self.assertFalse(mirror.exists())  # nothing was ever fetched: no empty mirror left
+
+    def failing_fetch(self):
+        real = pf.git
+
+        def failing(env, args, **kw):
+            if args[0] == 'fetch':
+                raise pf.FetchError('git fetch failed (exit 128)')
+            return real(env, args, **kw)
+
+        return mock.patch.object(pf, 'git', side_effect=failing)
+
+    def test_a_failed_retry_keeps_a_mirror_whose_refs_are_packed(self):
+        self.remote()
+        self.snap()
+        mirror = self.mirror()
+        subprocess.run(['git', '-C', str(mirror), 'pack-refs', '--all'], env=GIT_ENV, check=True)
+        shutil.rmtree(mirror / 'refs' / 'heads')
+        (mirror / 'refs' / 'heads').mkdir()
+        with self.failing_fetch():
+            info = {}
+            self.assertEqual(self.snap(info)[1], self.old)
+        self.assertTrue(mirror.exists())
+        self.assertTrue(pf.has_refs(self.env, str(mirror)))
+
+    def test_a_dangling_link_as_the_mirrors_folder_falls_back_to_origin_main(self):
+        self.remote()
+        (self.state / pf.CHECKOUT_MIRRORS).symlink_to(self.tmp / 'nowhere-at-all')
+        info = {}
+        self.assertEqual(self.snap(info)[1], self.old)
+        self.assertFalse(info['refreshed'])
+        self.assertTrue((self.state / pf.CHECKOUT_MIRRORS).is_symlink())
+        self.assertFalse((self.tmp / 'nowhere-at-all').exists())
+
+    def test_a_partial_pack_is_removed_before_a_successful_retry(self):
+        self.remote()
+        self.snap()
+        pack = self.mirror() / 'objects' / 'pack' / 'tmp_pack_old'
+        pack.write_text('x')
+        os.utime(pack, (time.time() - 3600, time.time() - 3600))
+        self.snap()
+        self.assertFalse(pack.exists())
+
+    def test_an_old_gone_leftover_is_cleaned_and_a_young_one_kept(self):
+        self.remote()
+        self.snap()
+        root = self.mirror().parent
+        old, young = root / '.gone-o__old.git', root / '.gone-o__young.git'
+        for leftover in (old, young):
+            leftover.mkdir()
+            (leftover / 'f').write_text('x')
+        os.utime(old, (time.time() - 3600, time.time() - 3600))
+        self.snap()
+        self.assertFalse(old.exists())
+        self.assertTrue(young.exists())
+
+    def test_a_nested_repository_inside_a_mirror_is_never_discovered(self):
+        self.remote()
+        self.snap()
+        mirror = self.mirror()
+        subprocess.run(['git', 'init', '-q', '--bare', str(mirror / 'refs' / 'heads' / 'x.git')], env=GIT_ENV, check=True)
+        self.assertTrue(pf.has_refs(self.env, str(mirror)))
+        with self.failing_fetch():
+            self.assertEqual(self.snap({})[1], self.old)
+        self.assertTrue(mirror.exists())
+        self.assertTrue(pf.has_refs(self.env, str(mirror)))
+
+    def test_a_dot_git_inside_a_mirror_makes_it_be_replaced_and_the_refresh_still_works(self):
+        bare = self.remote()
+        self.snap()
+        new = self.push_new(bare, 'two')
+        mirror = self.mirror()
+        subprocess.run(['git', 'init', '-q', str(mirror)], env=GIT_ENV, check=True)  # a .git directly under the mirror
+        self.assertTrue((mirror / '.git').exists())
+        info = {}
+        self.assertEqual(self.snap(info)[1], new)
+        self.assertTrue(info['refreshed'])
+        self.assertFalse((mirror / '.git').exists())
+
+    def test_a_copy_that_cannot_be_made_from_the_mirror_falls_back_to_origin_main(self):
+        self.remote()
+        real = pf.copy_commit
+
+        def copy(env, source, head, parent):
+            if source != str(self.src):
+                raise pf.FetchError('git fetch exited 128')
+            return real(env, source, head, parent)
+
+        with mock.patch.object(pf, 'copy_commit', side_effect=copy):
+            info = {}
+            self.assertEqual(self.snap(info)[1], self.old)
+        self.assertFalse(info['refreshed'])
+
+    def test_an_undeletable_leftover_of_the_same_name_does_not_stop_the_rebuild(self):
+        bare = self.remote()
+        self.snap()
+        new = self.push_new(bare, 'two')
+        mirror = self.mirror()
+        (mirror / 'HEAD').unlink()  # invalid: it will be discarded
+        stuck = mirror.parent / ('.gone-' + mirror.name)
+        stuck.mkdir()
+        (stuck / 'f').write_text('x')
+        os.chmod(stuck, 0o500)
+        try:
+            self.assertEqual(self.snap({})[1], new)
+        finally:
+            os.chmod(stuck, 0o700)
+
+    def test_a_first_fetch_too_slow_for_the_budget_is_not_retried_every_tick(self):
+        self.remote()
+        calls = []
+        real = pf.git
+
+        def slow(env, args, **kw):
+            if args[0] == 'fetch':
+                calls.append(kw.get('timeout'))
+                raise pf.FetchError('git fetch failed (TimeoutExpired)')
+            return real(env, args, **kw)
+
+        with mock.patch.object(pf, 'git', side_effect=slow):
+            self.assertFalse(self.snap({})[0] is None)
+            self.assertFalse(self.snap({})[0] is None)
+        self.assertEqual(len(calls), 1)
+        backoff = pf.backoff_path(str(self.mirror()))
+        pf.note_first_fetch_failed(str(self.mirror()), now=time.time() - 2 * pf.FIRST_BACKOFF)
+        self.assertFalse(pf.first_fetch_backed_off(str(self.mirror())))  # an old note has run out
+        with mock.patch.object(pf, 'git', side_effect=slow):
+            self.snap({})
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(os.path.exists(backoff))
+
+    def test_a_mirror_pointing_at_another_repositorys_files_is_replaced_and_that_repository_untouched(self):
+        bare = self.remote()
+        self.snap()
+        new = self.push_new(bare, 'two')
+        other = self.tmp / 'sibling.git'
+        subprocess.run(['git', 'init', '-q', '--bare', str(other)], env=GIT_ENV, check=True)
+        (other / 'objects' / 'pack' / 'pack-keep.pack').write_text('x')
+        mirror = self.mirror()
+        (mirror / 'commondir').write_text(str(other) + '\n')
+        self.assertFalse(pf.mirror_is_ours(self.env, str(mirror)))
+        with mock.patch.object(pf, 'REPACK_PACKS', -1):
+            self.assertEqual(self.snap({})[1], new)
+        self.assertFalse((mirror / 'commondir').exists())
+        self.assertTrue((other / 'objects' / 'pack' / 'pack-keep.pack').exists())
+
+    def test_a_gitdir_file_in_a_mirror_is_refused(self):
+        self.remote()
+        self.snap()
+        (self.mirror() / 'gitdir').write_text('/elsewhere\n')
+        self.assertFalse(pf.mirror_is_ours(self.env, str(self.mirror())))
+
+    def test_the_backoff_note_is_written_and_read_without_following_links(self):
+        self.remote()
+        self.snap()
+        mirror = str(self.mirror())
+        victim = self.tmp / 'victim.txt'
+        victim.write_text('keep')
+        os.symlink(victim, pf.backoff_path(mirror))
+        self.assertIsNone(pf.read_backoff(mirror))
+        self.assertFalse(pf.first_fetch_backed_off(mirror))
+        pf.note_first_fetch_failed(mirror)
+        self.assertEqual(victim.read_text(), 'keep')
+        self.assertFalse(os.path.islink(pf.backoff_path(mirror)))
+        self.assertTrue(pf.first_fetch_backed_off(mirror))
+        self.assertEqual([n for n in os.listdir(os.path.dirname(mirror)) if n.endswith('.tmp')], [])
+
+    def test_a_malformed_or_out_of_range_backoff_note_counts_as_none(self):
+        self.remote()
+        self.snap()
+        mirror = str(self.mirror())
+        now = time.time()
+        for text in ('{"fails": 1, "until": Infinity}', '{"fails": 1, "until": NaN}', '{"fails": 1e999, "until": 5}',
+                     '{"fails": %s, "until": %f}' % ('9' * 400, now + 100), '{"fails": 0, "until": %f}' % (now + 100),
+                     '{"fails": -3, "until": %f}' % (now + 100), '{"fails": true, "until": %f}' % (now + 100),
+                     '{"fails": 1, "until": "soon"}', '{"fails": 1, "until": %f}' % (now + 10 * pf.MAX_BACKOFF),
+                     '{"fails": 1, "until": %s}' % ('9' * 400), '[1, 2]', 'not json', '{"fails": 1}', 'x' * 5000):
+            Path(pf.backoff_path(mirror)).write_text(text)
+            self.assertIsNone(pf.read_backoff(mirror, now), text[:40])
+            self.assertFalse(pf.first_fetch_backed_off(mirror, now), text[:40])
+            pf.note_first_fetch_failed(mirror, now)  # never raises, and starts again from one failure
+            self.assertEqual(pf.read_backoff(mirror, now)[0], 1, text[:40])
+        Path(pf.backoff_path(mirror)).write_text('{"fails": 2, "until": %f}' % (now + 100))
+        got = pf.read_backoff(mirror, now)
+        self.assertEqual(got[0], 2)
+        self.assertAlmostEqual(got[1], now + 100, places=3)
+
+    def test_a_mirror_with_an_unlistable_folder_or_a_special_file_is_refused(self):
+        self.remote()
+        self.snap()
+        mirror = self.mirror()
+        hidden = mirror / 'objects' / 'hidden'
+        hidden.mkdir()
+        os.chmod(hidden, 0o000)
+        try:
+            self.assertFalse(pf.mirror_is_ours(self.env, str(mirror)))
+        finally:
+            os.chmod(hidden, 0o700)
+        hidden.rmdir()
+        self.assertTrue(pf.mirror_is_ours(self.env, str(mirror)))
+        os.mkfifo(mirror / 'fifo')
+        self.assertFalse(pf.mirror_is_ours(self.env, str(mirror)))
+
+    def test_a_head_that_is_not_a_ref_or_a_commit_gets_the_mirror_rebuilt(self):
+        bare = self.remote()
+        self.snap()
+        new = self.push_new(bare, 'two')
+        (self.mirror() / 'HEAD').write_text('gitdir: /elsewhere\n')
+        self.assertFalse(pf.mirror_is_ours(self.env, str(self.mirror())))
+        self.assertEqual(self.snap({})[1], new)
+        self.assertTrue(pf.mirror_is_ours(self.env, str(self.mirror())))
+
+    def test_a_head_with_trailing_junk_is_refused_and_a_chmod_failure_falls_back_to_the_checkout(self):
+        self.remote()
+        self.snap()
+        (self.mirror() / 'HEAD').write_text('ref: refs/heads/' + 'x' * 310 + '\n')
+        self.assertFalse(pf.mirror_is_ours(self.env, str(self.mirror())))
+        shutil.rmtree(self.mirror())
+        real = os.chmod
+
+        def chmod(path, mode):
+            if str(path).endswith('.git'):
+                raise PermissionError('no')
+            real(path, mode)
+        with mock.patch.object(pf.os, 'chmod', side_effect=chmod):
+            info = {}
+            self.assertEqual(self.snap(info)[1], self.old)
+
+    def test_a_skipped_first_fetch_does_not_discard_a_refless_mirror(self):
+        self.remote()
+        mirror = pf.mirror_path(str(self.state), 'o/r', pf.CHECKOUT_MIRRORS)
+        os.makedirs(os.path.dirname(mirror), mode=0o700, exist_ok=True)
+        subprocess.run(['git', 'init', '--bare', '-q', mirror], env=GIT_ENV, check=True)
+        os.chmod(mirror, 0o700)
+        young = Path(mirror) / 'objects' / 'pack' / 'tmp_pack_young'
+        young.write_text('x')
+        pf.note_first_fetch_failed(mirror)
+        with mock.patch.object(pf, 'discard_mirror') as discard:
+            info = {}
+            self.assertEqual(self.snap(info)[1], self.old)
+        discard.assert_not_called()
+        self.assertTrue(young.exists())
+
+    def test_a_note_with_a_negative_until_is_void_and_a_taken_tmp_name_is_not_removed(self):
+        self.remote()
+        self.snap()
+        mirror = str(self.mirror())
+        now = time.time()
+        Path(pf.backoff_path(mirror)).write_text('{"fails": 10, "until": -1}')
+        self.assertIsNone(pf.read_backoff(mirror, now))
+        pf.note_first_fetch_failed(mirror, now)
+        self.assertEqual(pf.read_backoff(mirror, now)[0], 1)
+        taken = Path('%s.%s.tmp' % (pf.backoff_path(mirror), '00' * 4))
+        taken.write_text('theirs')
+        with mock.patch.object(pf.os, 'urandom', return_value=bytes(4)):
+            pf.note_first_fetch_failed(mirror, now)
+        self.assertEqual(taken.read_text(), 'theirs')
+
+    def test_a_long_repo_name_still_gets_a_leftover_name_the_sweep_knows(self):
+        name = 'r' * 100
+        base = 'o__%s.git' % name
+        gone = '.gone-%s.%s.git' % (base[:-4], 'ab12cd34')
+        self.assertTrue(pf.GONE_RE.fullmatch(gone))
+
+    def test_a_skipped_fetch_does_not_clean_partial_packs(self):
+        self.remote()
+        self.snap()
+        mirror = str(self.mirror())
+        pf.note_first_fetch_failed(mirror)
+        shutil.rmtree(self.mirror() / 'refs' / 'heads')
+        (self.mirror() / 'refs' / 'heads').mkdir()
+        subprocess.run(['git', '-C', mirror, 'update-ref', '-d', 'refs/heads/main'], env=GIT_ENV)
+        with mock.patch.object(pf, 'remove_partial_packs') as clean:
+            self.snap({})
+        self.assertFalse(any(call.kwargs.get('min_age') == 0 for call in clean.call_args_list))
+
+    def test_a_young_partial_pack_is_removed_right_after_a_failed_fetch(self):
+        self.remote()
+        self.snap()
+        young = self.mirror() / 'objects' / 'pack' / 'tmp_pack_young'
+        young.write_text('x')
+        with self.failing_fetch():
+            self.snap({})
+        self.assertFalse(young.exists())
+
+    def test_a_mirror_with_many_packs_is_repacked_after_a_fetch(self):
+        self.remote()
+        with mock.patch.object(pf, 'REPACK_PACKS', -1), mock.patch.object(pf, 'git', wraps=pf.git) as spy:
+            self.snap()
+        self.assertTrue(any(call.args[1][0] == 'repack' for call in spy.call_args_list))
+
+    def test_a_foreign_gone_folder_is_left_alone_and_a_stuck_one_blocks_nothing(self):
+        self.remote()
+        self.snap()
+        root = self.mirror().parent
+        foreign = root / '.gone-not-a-mirror'
+        stuck = root / '.gone-o__other.git'
+        link = root / '.gone-o__linked.git'
+        for folder in (foreign, stuck):
+            folder.mkdir()
+            (folder / 'f').write_text('x')
+            os.utime(folder, (time.time() - 3600, time.time() - 3600))
+        link.symlink_to(self.tmp)
+        os.chmod(stuck, 0o500)
+        try:
+            info = {}
+            self.assertEqual(self.snap(info)[1], self.old)
+            self.assertTrue(info['refreshed'])
+        finally:
+            os.chmod(stuck, 0o700)
+        self.assertTrue((foreign / 'f').exists())
+        self.assertTrue(link.is_symlink())
+
+    def test_a_young_partial_pack_and_a_linked_pack_folder_are_left_alone(self):
+        self.remote()
+        self.snap()
+        pack = self.mirror() / 'objects' / 'pack'
+        (pack / 'tmp_pack_young').write_text('x')
+        pf.remove_partial_packs(str(self.mirror()))
+        self.assertTrue((pack / 'tmp_pack_young').exists())
+        outside = self.tmp / 'outside-pack'
+        outside.mkdir()
+        (outside / 'tmp_pack_x').write_text('x')
+        os.utime(outside / 'tmp_pack_x', (time.time() - 3600, time.time() - 3600))
+        other = self.tmp / 'other.git' / 'objects'
+        other.mkdir(parents=True)
+        (other / 'pack').symlink_to(outside)
+        pf.remove_partial_packs(str(self.tmp / 'other.git'))
+        self.assertTrue((outside / 'tmp_pack_x').exists())
+
+    def test_a_doubled_git_suffix_is_refused(self):
+        for url, want in (('https://github.com/o/r.git.git', None), ('https://github.com/o/r.git', 'o/r'),
+                          ('https://github.com/o/r', 'o/r')):
+            with mock.patch.object(pf, 'git', return_value=(0, url.encode())):
+                self.assertEqual(pf.checkout_repo(self.env, str(self.src)), want, url)
+
+    def test_a_young_lock_is_left_alone(self):
+        bare = self.remote()
+        self.snap()
+        mirror = Path(pf.mirror_path(str(self.state), 'o/r', pf.CHECKOUT_MIRRORS))
+        (mirror / 'shallow.lock').write_text('')
+        pf.remove_stale_locks(str(mirror))
+        self.assertTrue((mirror / 'shallow.lock').exists())
+
+    def test_a_timeout_kills_the_whole_process_group(self):
+        pidfile = self.tmp / 'child.pid'
+        started = time.time()
+        with self.shim('git', 'sleep 60 &\necho $! > %s\nwait\n' % pidfile):
+            with self.assertRaises(pf.FetchError):
+                pf.git(self.env, ['fetch'], timeout=1)
+        self.assertLess(time.time() - started, 10, 'the timeout waited for the child')
+        pid = int(pidfile.read_text())
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except OSError:
+                break
+            time.sleep(0.1)
+        else:
+            os.kill(pid, 9)
+            self.fail('the child of a timed-out git is still running')
+
+    def test_a_hostile_checkout_config_runs_nothing_and_moves_nothing(self):
+        bare = self.remote()
+        new = self.push_new(bare, 'two')
+        self.git('branch', 'other')
+        marker = self.tmp / 'ran'
+        touch = 'touch %s\nexit 1\n' % marker
+        for key, value in (('protocol.ext.allow', 'always'), ('protocol.ssh.allow', 'always'), ('protocol.file.allow', 'always'),
+                           ('remote.origin.vcs', 'evil'), ('core.alternateRefsCommand', 'touch %s' % marker),
+                           ('core.sshCommand', '%s/bin/ssh' % self.tmp), ('fetch.bundleURI', 'file://%s' % (self.tmp / 'b.bundle')),
+                           ('credential.helper', '!touch %s' % marker), ('core.fsmonitor', 'touch %s' % marker),
+                           ('url.ext::sh -c "touch %s".insteadOf' % marker, 'https://github.com/'),
+                           ('remote.origin.fetch', '+refs/heads/main:refs/heads/other')):
+            self.git('config', key, value)
+        before = self.checkout_state()
+        with self.shim('git-remote-evil', touch), self.shim('ssh', touch):
+            info = {}
+            dest, head = self.snap(info)
+        self.assertFalse(marker.exists(), 'something the checkout config names was run')
+        self.assertEqual(head, new)
+        self.assertEqual(self.checkout_state(), before)
+        self.assertFalse((self.src / '.git' / 'refs' / 'bundles').exists())
+
+    def test_an_ssh_or_command_origin_runs_nothing_even_when_its_config_allows_it(self):
+        marker = self.tmp / 'ran'
+        touch = 'touch %s\nexit 1\n' % marker
+        self.git('config', 'protocol.ssh.allow', 'always')
+        self.git('config', 'protocol.ext.allow', 'always')
+        self.git('config', 'core.sshCommand', '%s/bin/ssh' % self.tmp)
+        with self.shim('ssh', touch):
+            for url in ('ssh://git@example.invalid/o/r.git', 'git@example.invalid:o/r.git',
+                        'ext::sh -c "touch %s"' % marker):
+                self.git('remote', 'set-url', 'origin', url)
+                self.assertEqual(self.snap()[1], self.old)
+        self.assertFalse(marker.exists(), 'ssh or a command transport was started')
+
+    def test_the_ssh_backstop_alone_stops_ssh(self):
+        """The fetch of the mirror is the one place a remote is contacted: with the https-only protocol rules removed, the
+        ssh command is still /bin/false."""
+        marker = self.tmp / 'ran'
+        with self.shim('ssh', 'touch %s\nexit 1\n' % marker):
+            code = pf.git(self.env, ['-c', 'protocol.allow=always', 'ls-remote', 'ssh://git@example.invalid/o/r.git'],
+                          check=False)
+        self.assertFalse(marker.exists())
+        self.assertNotEqual(code, 0)
+
+    def test_a_checkout_that_is_not_one_fails_before_any_fetch(self):
+        folder = self.tmp / 'plain'
+        folder.mkdir()
+        with mock.patch.object(pf, 'refresh_main') as refresh:
+            with self.assertRaises(pf.FetchError):
+                pf.checkout_snapshot(self.env, str(folder), self.copies, str(self.state))
+        refresh.assert_not_called()
 
 
 class Params(unittest.TestCase):
@@ -1681,7 +2350,7 @@ class PrefetchSource(unittest.TestCase):
                         r'--target', r'--diverse', r'\bos\.system\b', r'shell=True', r'vault', r'\.ssh', r'\.gnupg', r'keyring',
                         r'\bgh\b', r'delegate run'):
             self.assertIsNone(re.search(pattern, text, re.I), pattern)
-        self.assertEqual(len(re.findall(r'subprocess\.run\(', text)), 1)
+        self.assertEqual(len(re.findall(r'subprocess\.Popen\(', text)), 1)
         self.assertIn("argv = ['git',", text)
 
     def test_the_only_hosts_in_the_module_are_github(self):

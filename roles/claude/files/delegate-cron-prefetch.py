@@ -29,6 +29,7 @@ ONE_WORD_RE = re.compile(r'\s*/(lgtm|verified|retest|approve|test|hold|cancel|ok
 
 HTTP_TIMEOUT = 30
 GIT_TIMEOUT = 600
+FETCH_TIMEOUT = 20  # the fetch of a checkout's GitHub main into our mirror at a run's start: slow or offline, the copy is of what the checkout has
 MAX_PAGES = 30
 MAX_JSON = 20 * 1024 * 1024
 MAX_DIFF = 2 * 1024 * 1024
@@ -166,20 +167,38 @@ def api_pages(env, path, limit=None, stop=None):
 
 # ---- git ----------------------------------------------------------------------------------------------------------------
 
-def git(env, args, cwd=None, timeout=GIT_TIMEOUT, check=True, want_out=False, local=False):
+def git(env, args, cwd=None, timeout=GIT_TIMEOUT, check=True, want_out=False, local=False, bare=False):
     """git with no user or system config, no hooks, no prompts, no submodules; only https for a remote. local=True: the
-    command reads our own mirror folder, so the file transport is allowed for it (and for every command in tests)."""
+    command reads our own mirror folder, so the file transport is allowed for it (and for every command in tests).
+    bare=True: cwd is a mirror, named to git as its git dir, so git never searches for a repository (one nested inside it)."""
     allowed = 'always' if (env.allow_file or local) else 'never'
     argv = ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always',
             '-c', 'protocol.file.allow=' + allowed, '-c', 'submodule.recurse=false', '-c', 'core.fsmonitor=false', '-c', 'core.symlinks=false', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false',
-            '-c', 'uploadpack.packObjectsHook=', '-c', 'advice.detachedHead=false'] + list(args)
+            '-c', 'uploadpack.packObjectsHook=', '-c', 'advice.detachedHead=false', '-c', 'http.lowSpeedLimit=1000',
+            '-c', 'http.lowSpeedTime=30'] + list(args)
+    if bare:
+        argv.insert(1, '--git-dir=' + os.path.abspath(cwd))
     environment = {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': env.scratch_home or tempfile.gettempdir(),
                    'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_TERMINAL_PROMPT': '0',
                    'GIT_ASKPASS': '/bin/false', 'SSH_ASKPASS': '/bin/false', 'LANG': 'C', 'LC_ALL': 'C',
-                   'GIT_ATTR_NOSYSTEM': '1'}
+                   'GIT_ATTR_NOSYSTEM': '1', 'GIT_SSH_COMMAND': '/bin/false', 'GIT_SSH': '/bin/false'}
+    if bare:
+        environment['GIT_DIR'] = os.path.abspath(cwd)
+        environment['GIT_CEILING_DIRECTORIES'] = os.path.dirname(os.path.abspath(cwd))
     try:
-        run = subprocess.run(argv, cwd=cwd, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, timeout=timeout)
+        # its own process group: on a timeout the helpers git started (git-remote-https, pack-objects) die with it
+        with subprocess.Popen(argv, cwd=cwd, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, start_new_session=True) as proc:
+            try:
+                out, err = proc.communicate(timeout=timeout)
+            except BaseException:
+                try:
+                    os.killpg(proc.pid, 9)
+                except OSError:
+                    pass
+                proc.communicate()
+                raise
+        run = subprocess.CompletedProcess(argv, proc.returncode, out, err)
     except (OSError, subprocess.SubprocessError) as exc:
         raise FetchError('git %s failed (%s)' % (args[0], type(exc).__name__))
     if check and run.returncode != 0:
@@ -189,26 +208,261 @@ def git(env, args, cwd=None, timeout=GIT_TIMEOUT, check=True, want_out=False, lo
     return run.returncode
 
 
-def git_out(env, args, cwd=None):
-    code, out = git(env, args, cwd=cwd, want_out=True)
+def git_out(env, args, cwd=None, bare=False):
+    code, out = git(env, args, cwd=cwd, want_out=True, bare=bare)
     return out.decode('utf-8', 'replace')
 
 
-def mirror_path(state_dir, repo):
-    return os.path.join(state_dir, 'mirrors', repo.replace('/', '__') + '.git')
+def mirror_path(state_dir, repo, folder='mirrors'):
+    return os.path.join(state_dir, folder, repo.replace('/', '__') + '.git')
 
 
-def ensure_mirror(env, state_dir, repo, refspecs, depth=None):
-    """A cached bare mirror of repo, fetched for refspecs (a list). -> its path."""
-    path = mirror_path(state_dir, repo)
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+CHECKOUT_MIRRORS = 'mirrors-checkout'  # the checkout refresh's own full-depth mirrors: a folder of their own, no shared names
+MIRROR_CONFIG_OK = {'core.repositoryformatversion', 'core.filemode', 'core.bare', 'core.logallrefupdates', 'core.ignorecase',
+                    'core.precomposeunicode'}
+# A lock this old is from a fetch that was killed. We hold the tick's lock, and a fetch that outlives a SIGKILLed scheduler
+# is cut by http.lowSpeedLimit/lowSpeedTime within a minute or so of stalling, so after 600 s none is live.
+LOCK_STALE_SECONDS = 600
+
+
+def mirror_is_ours(env, path):
+    """A mirror folder is used only when it is a plain folder of ours that nobody else can write to, with no link anywhere
+    inside, a HEAD, the config git itself writes and no alternates; anything else is removed and made again."""
+    try:
+        info = os.lstat(path)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            return False
+        head = os.path.join(path, 'HEAD')
+        if not stat.S_ISREG(os.lstat(head).st_mode):
+            return False
+        with open(head, 'rb') as handle:  # a symbolic ref or a commit: not "gitdir: ..." (git then refuses the folder)
+            if not re.fullmatch(rb'(ref: refs/[^\s]{1,200}|[0-9a-f]{40})\n?', handle.read(257)):
+                return False
+        for extra in ('commondir', 'gitdir', 'objects/info/alternates', 'objects/info/http-alternates'):
+            if os.path.lexists(os.path.join(path, *extra.split('/'))):  # each one points git at another repository's files
+                return False
+        def unreadable(exc):
+            raise exc  # a folder that cannot be listed hides what is in it: the mirror is refused
+
+        for base, dirs, files in os.walk(path, followlinks=False, onerror=unreadable):
+            for name in dirs + files:
+                mode = os.lstat(os.path.join(base, name)).st_mode
+                if name == '.git' or not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):  # a bare mirror has no .git; no link or device
+                    return False
+        code, out = git(env, ['config', '--file', os.path.join(path, 'config'), '--list', '--name-only'], check=False,
+                        want_out=True, local=True)
+        return code == 0 and set(out.decode('utf-8', 'replace').split()) <= MIRROR_CONFIG_OK
+    except (OSError, FetchError):
+        return False
+
+
+def discard_mirror(path):
+    """Remove a mirror folder (or a link or file in its place): renamed away first, to a name of its own (so an older leftover
+    that cannot be removed blocks nothing), so nothing reads it half removed. Removing the leftover is best effort."""
+    base = os.path.basename(path)
+    stem = base[:-4] if base.endswith('.git') else base
+    gone = os.path.join(os.path.dirname(path), '.gone-%s.%s.git' % (stem, os.urandom(4).hex()))
+    os.rename(path, gone)
+    try:
+        if os.path.isdir(gone) and not os.path.islink(gone):
+            shutil.rmtree(gone)
+        else:
+            os.unlink(gone)
+    except OSError:
+        pass  # remove_old_leftovers tries again later
+
+
+def remove_stale_locks(path, now=None):
+    now = time.time() if now is None else now
+    for base, dirs, files in os.walk(path):
+        for name in files:
+            if name.endswith('.lock'):
+                full = os.path.join(base, name)
+                try:
+                    if now - os.lstat(full).st_mtime > LOCK_STALE_SECONDS:
+                        os.unlink(full)
+                except OSError:
+                    pass
+
+
+def has_refs(env, path):
+    """Any ref at all, loose or packed (a failed retry must not remove a mirror that holds fetched refs)."""
+    code, out = git(env, ['for-each-ref', '--count=1', '--format=%(refname)'], cwd=path, check=False, want_out=True, local=True, bare=True)
+    return code != 0 or bool(out.strip())  # when git cannot say, keep it
+
+
+GONE_RE = re.compile(r'[.]gone-[A-Za-z0-9][A-Za-z0-9-]{0,38}__[A-Za-z0-9._-]{1,120}[.]git')
+
+
+def remove_old_leftovers(root):
+    """A removal that crashed leaves .gone-<mirror name> beside the mirrors; once older than a stale lock none is being
+    removed. Only such a name, a real folder: anything else is left alone. Best effort: one that cannot be removed is skipped."""
+    now = time.time()
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return
+    for name in names:
+        if not GONE_RE.fullmatch(name):
+            continue
+        full = os.path.join(root, name)
+        try:
+            info = os.lstat(full)
+            if stat.S_ISDIR(info.st_mode) and now - info.st_mtime > LOCK_STALE_SECONDS:
+                shutil.rmtree(full)
+        except OSError:
+            pass
+
+
+def remove_partial_packs(path, now=None, min_age=LOCK_STALE_SECONDS):
+    """A fetch that was killed leaves its pack in objects/pack as tmp_pack_*. Only an old regular file, in a real folder:
+    a young one may be a surviving git child's."""
+    now = time.time() if now is None else now
+    pack = os.path.join(path, 'objects', 'pack')
+    try:
+        if not stat.S_ISDIR(os.lstat(pack).st_mode):
+            return
+        for name in os.listdir(pack):
+            full = os.path.join(pack, name)
+            info = os.lstat(full)
+            if name.startswith('tmp_pack_') and stat.S_ISREG(info.st_mode) and now - info.st_mtime >= min_age:
+                os.unlink(full)
+    except OSError:
+        pass
+
+
+FIRST_BACKOFF = 3600  # after a failed first fetch of a mirror: no new first fetch for this long, doubling each failure
+MAX_BACKOFF = 12 * 3600
+REPACK_PACKS = 30  # gc.auto is off: more packs than this in a mirror are repacked after a fetch
+
+
+def backoff_path(path):
+    return os.path.join(os.path.dirname(path), '.backoff-' + os.path.basename(path))
+
+
+def read_backoff(path, now=None):
+    """(fails, until) from the note, or None when it is absent or not a valid one: a plain small file of ours holding whole
+    numbers in range (fails 1..10, until no further ahead than the longest backoff: a clock that went back voids it)."""
+    now = time.time() if now is None else now
+    try:
+        note = backoff_path(path)
+        info = os.lstat(note)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 512 or info.st_uid != os.geteuid():
+            return None
+        fd = os.open(note, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd) as handle:
+            raw = json.load(handle)
+        fails, until = raw['fails'], raw['until']
+        if isinstance(fails, bool) or not isinstance(fails, int) or not 1 <= fails <= 10:
+            return None
+        if isinstance(until, bool) or not isinstance(until, (int, float)) or until != until or until in (float('inf'), float('-inf')):
+            return None
+        if until <= 0 or until > now + MAX_BACKOFF:
+            return None
+        return fails, float(until)
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        return None
+
+
+def first_fetch_backed_off(path, now=None):
+    now = time.time() if now is None else now
+    note = read_backoff(path, now)
+    return note is not None and note[1] > now
+
+
+def note_first_fetch_failed(path, now=None):
+    now = time.time() if now is None else now
+    old = read_backoff(path, now)
+    fails = min((old[0] if old else 0) + 1, 10)
+    until = now + min(MAX_BACKOFF, FIRST_BACKOFF * 2 ** (fails - 1))
+    tmp = '%s.%s.tmp' % (backoff_path(path), os.urandom(4).hex())
+    created = False
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        created = True
+        with os.fdopen(fd, 'w') as handle:
+            json.dump({'fails': fails, 'until': until}, handle)
+        os.replace(tmp, backoff_path(path))
+    except OSError:
+        if created:  # only a file this call made
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def maybe_repack(env, path):
+    try:
+        packs = [name for name in os.listdir(os.path.join(path, 'objects', 'pack')) if name.endswith('.pack')]
+        if len(packs) > REPACK_PACKS:
+            git(env, ['repack', '-a', '-d', '-q'], cwd=path, check=False, timeout=300, local=True, bare=True)
+    except (OSError, FetchError):
+        pass
+
+
+def ensure_mirror(env, state_dir, repo, refspecs, depth=None, timeout=GIT_TIMEOUT, folder='mirrors', first_timeout=None):
+    """A cached bare mirror of repo, fetched for refspecs (a list). -> its path. folder: where under state_dir (the checkout
+    refresh's full-depth mirrors have a folder of their own). first_timeout: the time allowed while the mirror has no
+    refs/heads/main yet (its first, full fetch is the slow one); too little of it raises FetchError."""
+    path = mirror_path(state_dir, repo, folder)
+    root = os.path.dirname(path)
+    try:
+        try:
+            rootinfo = os.lstat(root)  # a link (even a dangling one) or a folder of someone else's: nothing is removed or made
+        except FileNotFoundError:
+            os.makedirs(root, mode=0o700)
+            rootinfo = os.lstat(root)
+        if not stat.S_ISDIR(rootinfo.st_mode) or rootinfo.st_uid != os.geteuid():
+            raise FetchError('the mirrors folder is not ours')
+        remove_old_leftovers(root)
+        if os.path.lexists(path) and not mirror_is_ours(env, path):
+            discard_mirror(path)
+    except OSError as exc:
+        raise FetchError('the mirrors folder cannot be used (%s)' % type(exc).__name__)
     if not os.path.isdir(os.path.join(path, 'objects')):
         git(env, ['init', '--bare', '-q', path])
+        try:
+            os.chmod(path, 0o700)
+        except OSError as exc:
+            raise FetchError('the new mirror cannot be secured (%s)' % type(exc).__name__)
+    remove_stale_locks(path)
+    remove_partial_packs(path)  # left by an earlier fetch that was killed
+    code = git(env, ['rev-parse', '--verify', '-q', 'refs/heads/main^{commit}'], cwd=path, check=False, want_out=True, local=True, bare=True)[0]
     url = '%s/%s.git' % (env.git_base, repo)
     argv = ['fetch', '-q', '--no-tags', '--no-recurse-submodules', '--force', url] + list(refspecs)
     if depth:
         argv.insert(1, '--depth=%d' % depth)
-    git(env, argv, cwd=path)
+    first = code != 0 and first_timeout is not None
+    ran = False
+    try:
+        if first:
+            if first_fetch_backed_off(path):  # an earlier first fetch failed: not again every tick
+                raise FetchError('a first fetch failed lately: not tried again yet')
+            if first_timeout < 3 * timeout:
+                raise FetchError('too little of the tick is left for a first fetch')
+            timeout = first_timeout
+        try:
+            ran = True
+            git(env, argv, cwd=path, timeout=timeout, bare=True)
+        except FetchError:
+            if first:
+                note_first_fetch_failed(path)
+            raise
+    except FetchError:
+        if ran:  # only after a fetch that ran and was killed (git() kills its whole process group): nothing still writes
+            remove_partial_packs(path, min_age=0)
+        if ran and not has_refs(env, path):  # a fetch that ran got nothing (private or missing origin); a skipped one removes nothing
+            try:
+                discard_mirror(path)
+            except OSError:
+                pass
+        raise
+    if first:
+        try:
+            os.unlink(backoff_path(path))
+        except OSError:
+            pass
+    maybe_repack(env, path)
     return path
 
 
@@ -252,11 +506,42 @@ def checkout_head(env, src):
     return head
 
 
-def checkout_snapshot(env, src, parent):
-    """A copy of origin/main of the local checkout src for a confined run to read: what is committed there and nothing else
-    of the folder (no local config, untracked or ignored file, or unpushed branch). One copy per commit below parent,
-    shared by the runs that start on it. -> (its path, the commit)."""
-    head = checkout_head(env, src)
+GITHUB_URL_RE = re.compile(r'(?:https)://github[.]com/([A-Za-z0-9][A-Za-z0-9-]{0,38}/(?![.])[A-Za-z0-9._-]{1,100}?)(\.git)?\Z')
+
+
+def checkout_repo(env, src):
+    """owner/name when the checkout's own origin is plainly https://github.com/owner/name(.git), else None. Reads only that one
+    local config value: nothing in the checkout's config is run."""
+    code, out = git(env, ['config', '--local', '--get', 'remote.origin.url'], cwd=src, check=False, want_out=True, local=True)
+    match = GITHUB_URL_RE.match(out.decode('utf-8', 'replace').strip()) if code == 0 else None
+    if not match or match.group(1).endswith('.git'):  # one .git is stripped; a name still ending in it is refused
+        return None
+    return match.group(1)
+
+
+def refresh_main(env, src, state_dir, budget=None):
+    """Fetch main of the checkout's GitHub repository into our own mirror (never into the owner's checkout, whose config could
+    name a command to run or a branch to move). Never fatal: not a plain GitHub origin, offline, slow (FETCH_TIMEOUT) or
+    refused means no refresh. budget: seconds left of the tick, when there is one (a first full fetch is skipped when too
+    little is left). -> (mirror path, commit) or None."""
+    repo = checkout_repo(env, src)
+    if repo is None:
+        return None
+    try:
+        first = GIT_TIMEOUT if budget is None else min(GIT_TIMEOUT, int(budget))
+        mirror = ensure_mirror(env, state_dir, repo, ['+refs/heads/main:refs/heads/main'], timeout=FETCH_TIMEOUT,
+                               folder=CHECKOUT_MIRRORS, first_timeout=first)
+        if git(env, ['rev-parse', '--is-shallow-repository'], cwd=mirror, want_out=True, local=True, bare=True)[1].strip() != b'false':
+            return None  # a depth-limited task shares this mirror: its copy would have a broken history
+        head = git(env, ['rev-parse', '--verify', '-q', 'refs/heads/main^{commit}'], cwd=mirror, want_out=True, local=True, bare=True)[1]
+    except FetchError:
+        return None
+    head = head.decode('ascii', 'replace').strip()
+    return (mirror, head) if SHA_RE.match(head) else None
+
+
+def copy_commit(env, source, head, parent):
+    """A copy of commit head of the repository at source, as parent/head (made once). -> its path."""
     make_dir(parent)
     dest = os.path.join(parent, head)
     try:
@@ -271,7 +556,7 @@ def checkout_snapshot(env, src, parent):
             git(env, ['init', '-q', tmp])
             # by the commit that was read, not the ref, which may have moved since (protocol v2 lets a source serve any commit it still has,
             # and a commit it no longer has fails the fetch): the copy holds that commit and its past only
-            git(env, ['-c', 'protocol.version=2', 'fetch', '-q', '--no-tags', '--no-recurse-submodules', src,
+            git(env, ['-c', 'protocol.version=2', 'fetch', '-q', '--no-tags', '--no-recurse-submodules', source,
                       '+%s:refs/remotes/origin/main' % head], cwd=tmp, local=True)
             git(env, ['checkout', '-q', '-B', 'main', head], cwd=tmp)
             os.unlink(os.path.join(tmp, '.git', 'FETCH_HEAD'))  # the source path
@@ -281,6 +566,29 @@ def checkout_snapshot(env, src, parent):
             os.rename(tmp, dest)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+    os.utime(dest)  # last use: what pruning goes by
+    return dest
+
+
+def checkout_snapshot(env, src, parent, state_dir=None, info=None, budget=None):
+    """A copy of origin/main of the local checkout src for a confined run to read: what is committed there and nothing else
+    of the folder (no local config, untracked or ignored file, or unpushed branch). One copy per commit below parent,
+    shared by the runs that start on it. With state_dir, main is first fetched from the checkout's GitHub origin into our own
+    mirror there (refresh_main) and the copy is made from that; the checkout itself is only read. info (a dict, optional)
+    gets 'refreshed': whether that worked; otherwise the copy is of the checkout's origin/main as it was.
+    -> (its path, the commit)."""
+    head = checkout_head(env, src)  # a folder that is no checkout fails before anything is fetched
+    source, fresh = src, (refresh_main(env, src, state_dir, budget) if state_dir else None)
+    if fresh:
+        try:
+            dest = copy_commit(env, fresh[0], fresh[1], parent)
+            source, head = fresh
+        except FetchError:
+            fresh = None  # the mirror could not be read: the checkout's own origin/main, as before
+    if not fresh:
+        dest = copy_commit(env, src, head, parent)
+    if info is not None:
+        info['refreshed'] = source != src
     os.utime(dest)  # last use: what pruning goes by
     return dest, head
 
@@ -357,7 +665,7 @@ def apply_commit(env, state_dir, ops):
         elif 'ref' in op:
             if not SHA_RE.match(op['sha']) or not re.match(r'refs/delegate-cron/[A-Za-z0-9._/-]{1,100}\Z', op['name']):
                 raise FetchError('bad ref commit')
-            git(env, ['update-ref', op['name'], op['sha']], cwd=mirror_path(state_dir, op['ref']), check=False)
+            git(env, ['update-ref', op['name'], op['sha']], cwd=mirror_path(state_dir, op['ref']), check=False, bare=True)
 
 
 def clean_ops(ops):
@@ -461,7 +769,7 @@ def fetch_git_main_since(env, params, state_dir, snap_root, task):
     last = read_state(state_dir, key).get('head', '')
     last = last if SHA_RE.match(last or '') else ''
     mirror = ensure_mirror(env, state_dir, repo, ['+refs/heads/%s:refs/heads/%s' % (branch, branch)], params.get('depth'))
-    head = git_out(env, ['rev-parse', '--verify', 'refs/heads/' + branch], cwd=mirror).strip()
+    head = git_out(env, ['rev-parse', '--verify', 'refs/heads/' + branch], cwd=mirror, bare=True).strip()
     if last and head == last:
         return Result(note='no new commits on %s since the last run' % branch)
     snap = make_dir(os.path.join(snap_root, 'main'))
@@ -596,14 +904,14 @@ def fetch_github_open_prs(env, params, state_dir, snap_root, task):
         snap = make_dir(os.path.join(snap_root, 'pr%d' % number))
         base_branch = (full.get('base') or {}).get('ref') or 'main'
         git(env, ['fetch', '-q', '--no-tags', '--force', env.git_base + '/%s.git' % repo,
-                  '+refs/heads/%s:refs/heads/%s' % (base_branch, base_branch)], cwd=mirror)
+                  '+refs/heads/%s:refs/heads/%s' % (base_branch, base_branch)], cwd=mirror, bare=True)
         make_repo(env, mirror, os.path.join(snap, 'repo'), '%s/%s.git' % (env.git_base, repo), base_branch)
         repo_dir = os.path.join(snap, 'repo')
         git(env, ['fetch', '-q', '--no-tags', mirror, '+refs/pull/%d/head:refs/heads/pr/%d' % (number, number)], cwd=repo_dir,
                 local=True)
         prev = old.get('reviewed_head') or ''
         if not (SHA_RE.match(prev) and git(env, ['cat-file', '-e', prev + '^{commit}'], cwd=repo_dir, check=False) == 0):
-            ref = git(env, ['cat-file', '-e', 'refs/delegate-cron/%s/%d^{commit}' % (task, number)], cwd=mirror, check=False)
+            ref = git(env, ['cat-file', '-e', 'refs/delegate-cron/%s/%d^{commit}' % (task, number)], cwd=mirror, check=False, bare=True)
             if SHA_RE.match(prev) and ref == 0:
                 git(env, ['fetch', '-q', '--no-tags', mirror, '+refs/delegate-cron/%s/%d:refs/heads/prev/%d' % (task, number, number)],
                     cwd=repo_dir, check=False, local=True)
