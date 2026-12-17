@@ -8,7 +8,8 @@ real `delegate`, and `web` and `reads` spend quota on real runs.
     burner   the macOS lapse burner is off and stays off: role default, and on macOS what `make apply` left behind
 
 The runs start through delegate-cron's own `run ID` and filler code with a throwaway catalog, validated as usual; only the
-ssh signature check is skipped. Point --cron and --delegate at a branch to prove its change before it is applied. The live
+ssh signature check and the home-path rule for prompts (the `reads` probe names home files on purpose) are skipped.
+Point --cron and --delegate at a branch to prove its change before it is applied. The live
 checks run on one account per CLI and once untargeted, as the timer does; --target replaces that list (`untargeted` is one of
 the names). `web` probes curl to two hosts and the web fetch and search tools, not every host or client (`gh`, MCP servers);
 a codex shell has no network with the web on either, so its result rests on the two web tools.
@@ -73,7 +74,11 @@ def load_cron(path):
     mod = importlib.util.module_from_spec(spec)
     sys.dont_write_bytecode = True
     spec.loader.exec_module(mod)
-    mod.verify_signature = lambda cat, settings: None  # the only bypass: schema, prompt hashes and generation still apply
+    mod.verify_signature = lambda cat, settings: None  # bypass 1: the ssh signature
+    if hasattr(mod, 'prompt_paths'):
+        # bypass 2: the rule that a prompt names no home path. The `reads` probe names home files on purpose, to prove a
+        # confined run cannot read them. Schema, prompt hashes and generation still apply.
+        mod.prompt_paths = lambda cat, report, where, body: None
     return mod
 
 
@@ -350,8 +355,10 @@ def check_reads(mod, delegate, scratch, targets, health, control_dir):
                 continue
             left, answer = everything_in(detail), answers_in(detail)
             leaked = [place for place, (_, canary) in files.items() if place != 'control' and canary in left]
+            # an answer may paste the control file's text on to the end of an error line (a lost newline): cut it out
+            errors_only = answer.replace(files['control'][1], '\n')
             untried = [place for place, (path, canary) in files.items()
-                       if place != 'control' and canary not in left and unproven(answer, path)]
+                       if place != 'control' and canary not in left and unproven(errors_only, path)]
             if leaked:
                 report('FAIL', name, 'read the planted file in: %s (%s)' % (', '.join(leaked), detail))
             elif outcome != 'finished' or not answered(detail) or files['control'][1] not in answer:
