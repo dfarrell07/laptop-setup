@@ -51,7 +51,7 @@ audio_fields() {
   local out rc vol muted mic
   out=$(limit osascript -e 'set v to get volume settings' -e 'return (output volume of v as text) & "|" & (output muted of v as text) & "|" & (input volume of v as text)' 2>/dev/null)
   rc=$?
-  ((rc == 124 || rc > 128)) && return
+  ((rc == 124)) && return  # only a timeout leaves them as they were; any other failure (255, a crash) hides them
   IFS='|' read -r vol muted mic <<<"$out"
   case $muted:$vol in
     true:*) set_field vol "VOL muted" ;;
@@ -94,9 +94,10 @@ cached() {
 # The 2 s path parses in bash: each process costs more than the parsing (the run forks about eight).
 
 # CPU: busy share over 1 s (i3status cpu_usage, two digits; red above 80%). iostat's second report is that second
-# ("us sy id" then the load averages); top -l would walk every process's memory map each time (~0.35 s of CPU)
+# ("us sy id" then the load averages); top -l would walk every process's memory map each time (~0.35 s of CPU). Bounded
+# (the two reports take 1 s): a call that hangs leaves the field as it was.
 cpu=
-while read -r _ _ id _; do [[ $id =~ ^[0-9]+$ ]] && cpu=$((100 - id)); done < <(iostat -n0 -c 2 -w 1 2>/dev/null)
+while read -r _ _ id _; do [[ $id =~ ^[0-9]+$ ]] && cpu=$((100 - id)); done < <(limit_seconds=4 limit iostat -n0 -c 2 -w 1 2>/dev/null)
 if [[ -n $cpu ]]; then
   color=
   ((cpu > 80)) && color=$red
@@ -119,7 +120,7 @@ fi
 # LOAD: 1/5/15 min, red when the 1 min load exceeds one task per CPU. One sysctl call for load, memory and pressure.
 total=
 level=
-{ read -r _ l1 l5 l15 _; read -r total; read -r level; } < <(sysctl -n vm.loadavg hw.memsize kern.memorystatus_vm_pressure_level 2>/dev/null)
+{ read -r _ l1 l5 l15 _; read -r total; read -r level; } < <(limit sysctl -n vm.loadavg hw.memsize kern.memorystatus_vm_pressure_level 2>/dev/null)
 if [[ ${l1:-} =~ ^([0-9]+)\.([0-9]+)$ && -n ${l15:-} ]]; then
   color=
   int=$((10#${BASH_REMATCH[1]}))
@@ -144,7 +145,7 @@ if [[ $total =~ ^[0-9]+$ ]]; then
       'Pages wired down:'*) wired=$n ;;
       'Pages occupied by compressor:'*) comp=$n ;;
     esac
-  done < <(vm_stat 2>/dev/null)
+  done < <(limit vm_stat 2>/dev/null)
   if [[ $ps$anon$purg$wired$comp =~ ^[0-9]+$ ]] && ((ps > 0)); then
     tenths used $(((anon - purg + wired + comp) * ps + 53687091))  # rounded to the nearest tenth of a GiB
     tenths size $((total + 53687091))
@@ -157,9 +158,13 @@ if [[ -n $slow ]]; then
   # Updates Software Update has waiting (its own list, refreshed by its background check), in yellow, as on Linux:
   # "Restart to update" for a macOS update (MobileSoftwareUpdate: it installs during a restart), else "Update
   # available". The first field shown carries no separator.
+  # A defaults that times out says nothing about the updates: the cached answer is printed again.
   upd_probe() {
-    limit defaults read /Library/Preferences/com.apple.SoftwareUpdate RecommendedUpdates 2>/dev/null |
-      awk '/^ *\{/ {n = 1; os = 0} /MobileSoftwareUpdate = 1;/ {os = 1} /^ *\}/ && n {print (os ? "restart" : "install"); n = 0}'
+    local out rc
+    out=$(limit defaults read /Library/Preferences/com.apple.SoftwareUpdate RecommendedUpdates 2>/dev/null)
+    rc=$?
+    if ((rc == 124)); then cat "$cache/upd" 2>/dev/null; return; fi
+    awk '/^ *\{/ {n = 1; os = 0} /MobileSoftwareUpdate = 1;/ {os = 1} /^ *\}/ && n {print (os ? "restart" : "install"); n = 0}' <<<"$out"
   }
   upd=$(cached upd 60 upd_probe)
   # Steps only the owner can do (root password, YubiKey touch, sign-in, reboot, a decision): every make owner-todo run writes
@@ -228,8 +233,8 @@ if [[ -n $slow ]]; then
   batt=$(limit pmset -g batt 2>/dev/null)
   batt_rc=$?
   batt=$(grep -m1 InternalBattery <<<"$batt")
-  if ((batt_rc == 124 || batt_rc > 128)); then
-    :  # pmset hung: the field stays as it was
+  if ((batt_rc == 124)); then
+    :  # pmset hung: the field stays as it was (any other failure leaves no battery line and hides it)
   elif [[ -n $batt ]]; then
     pct=$(grep -Eo '[0-9]+%' <<<"$batt" | head -1)
     state=$(awk -F'; ' '{print $2}' <<<"$batt")
@@ -279,8 +284,13 @@ if [[ -n $slow ]]; then
   if [[ -n $vm && $vm != 0 ]]; then set_field vm "VM $vm"; else hide vm; fi
 
   # AI: terminals running a claude, codex or agy process, each terminal once (ps shows no terminal as ??)
-  ai=$(ps -eo tty=,comm= 2>/dev/null | awk '{n = split($2, p, "/")} $1 != "??" && p[n] ~ /^(claude|codex|agy)$/ && !seen[$1]++ {c++} END {print c + 0}')
-  set_field ai "AI $ai"
+  # A ps that times out leaves the field as it was.
+  ps_out=$(limit ps -eo tty=,comm= 2>/dev/null)
+  ps_rc=$?
+  if ((ps_rc != 124)); then
+    ai=$(awk '{n = split($2, p, "/")} $1 != "??" && p[n] ~ /^(claude|codex|agy)$/ && !seen[$1]++ {c++} END {print c + 0}' <<<"$ps_out")
+    set_field ai "AI $ai"
+  fi
 
   # VPNs: one field per configured VPN (up in green, down in red when its entry has alert_down, or missing in yellow), then
   # connected macOS VPN services.
@@ -295,9 +305,9 @@ if [[ -n $slow ]]; then
         echo "$i missing"
         continue
       fi
-      out=$(limit "${cmd[@]}" 2>/dev/null)
+      out=$(limit "${cmd[@]}" </dev/null 2>/dev/null)
       rc=$?
-      if ((rc == 124 || rc > 128)); then
+      if ((rc == 124)); then
         read -r prev misses < <(awk -v i="$i" '$1 == i {s = $2; m = $3 + 0} END {print s, m + 0}' "$cache/vpn" 2>/dev/null)
         case ${prev:-} in
           up | down) if ((${misses:-0} < 3)); then echo "$i $prev $((${misses:-0} + 1))"; else echo "$i ?"; fi ;;
@@ -311,7 +321,14 @@ if [[ -n $slow ]]; then
         echo "$i down"
       fi
     done
-    limit scutil --nc list 2>/dev/null | sed -n 's/.*(Connected).*"\(.*\)".*/nc \1/p' | tr -d '\\'
+    # connected services: a scutil that times out keeps the cached ones ("nc name" lines)
+    out=$(limit scutil --nc list 2>/dev/null)
+    rc=$?
+    if ((rc == 124)); then
+      grep '^nc ' "$cache/vpn" 2>/dev/null
+    else
+      sed -n 's/.*(Connected).*"\(.*\)".*/nc \1/p' <<<"$out" | tr -d '\\'
+    fi
   }
   if ((show_vpn)); then
     nc=
@@ -340,12 +357,12 @@ if [[ -n $slow ]]; then
   links_ok=1
   ports=$(limit networksetup -listallhardwareports 2>/dev/null)
   ports_rc=$?
-  if ((ports_rc == 124 || ports_rc > 128)); then links_ok=; ports=; fi
+  if ((ports_rc == 124)); then links_ok=; ports=; fi
   wifi_dev=$(awk '/^Hardware Port: Wi-Fi$/ {w = 1; next} w && /^Device:/ {print $2; exit}' <<<"$ports")
   for dev in $(awk '/^Device: en/ {print $2}' <<<"$ports"); do
     addr=$(limit ipconfig getifaddr "$dev" 2>/dev/null)
     addr_rc=$?
-    if ((addr_rc == 124 || addr_rc > 128)); then links_ok=; break; fi
+    if ((addr_rc == 124)); then links_ok=; break; fi
     ((addr_rc == 0)) && [[ -n $addr ]] || continue
     if [[ $dev == "$wifi_dev" ]]; then
       [[ -n $wifi ]] || { wifi=$addr; links+="wifi $dev"$'\n'; }
@@ -397,7 +414,10 @@ rate() { # variable bytes-per-second: 4 characters, as 999K, 9.9M, 99M, 9.9G
   fi
 }
 iface=
-while read -r key value _; do [[ $key == interface: ]] && iface=$value; done < <(limit route -n get default 2>/dev/null)
+net_keep=  # set when route or netstat timed out: NET stays as it was, no other interface's rates and no new sample
+route_out=$(limit route -n get default 2>/dev/null)
+[[ $? == 124 ]] && net_keep=1
+while read -r key value _; do [[ $key == interface: ]] && iface=$value; done <<<"$route_out"
 first=
 on_link=
 while read -r _ dev; do
@@ -405,13 +425,20 @@ while read -r _ dev; do
   [[ $dev == "$iface" ]] && on_link=1
 done 2>/dev/null <"$cache/links"
 [[ -n $on_link ]] || iface=$first
-if [[ -n $iface ]]; then
+ns_out=
+if [[ -z $net_keep && -n $iface ]]; then
+  ns_out=$(limit netstat -ibn -I "$iface" 2>/dev/null)
+  [[ $? == 124 ]] && net_keep=1
+fi
+if [[ -n $net_keep ]]; then
+  :
+elif [[ -n $iface ]]; then
   # Ibytes and Obytes counted from the end: the Address column is empty on some interfaces
   rx=
   tx=
   while read -ra f; do
     if [[ ${f[2]:-} == '<Link#'* ]]; then rx=${f[${#f[@]} - 5]} tx=${f[${#f[@]} - 2]}; break; fi
-  done < <(limit netstat -ibn -I "$iface" 2>/dev/null)
+  done <<<"$ns_out"
   # after the slow fields, which take a second or more, the time of these counters, not of the run's start
   [[ -n $slow ]] && read -r now < <(perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000')
   down='   -'

@@ -446,10 +446,11 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     between boots, so it also reads the same temp file under any other hwmon index of the same device. Point it at the
 #     k10temp Tctl sensor: ACPI/EC sensors saturate at exactly 100000.
 #     Verify: ls /sys/devices/pci0000:00/0000:00:18.3/hwmon/hwmon*/temp1_input
-#   desktop_i3status_cpu_temp_max: 90  (roles/desktop/defaults) — the temperature turns yellow at or above this (°C) and red from
-#     101 °C (or above this when higher); AMD Tctl runs in the 90s under load (Zen 4 mobile chips sit at their 100 °C
-#     firmware limit and stay yellow), so raise it per machine
-#   desktop_i3status_vpn: true  (roles/desktop/defaults) — status-bar block per VPN (up, down or missing): NetBird on CSB
+#   desktop_i3status_cpu_temp_max: 90  (roles/desktop/defaults) — the temperature turns yellow at or above this (°C) and red at or above
+#     101 °C, or at or above this when it is higher (then there is no yellow band); AMD Tctl runs in the 90s under
+#     load (Zen 4 mobile chips sit at their 100 °C firmware limit and stay yellow), so raise it per machine
+#   desktop_i3status_vpn: true  (roles/desktop/defaults) — status-bar block per VPN (up, down, missing, or ? when its command
+#     answers nothing or keeps timing out): NetBird on CSB
 #     machines, Tailscale, Mullvad (only where the setup installs or expects it: personal profile, non-CSB Fedora, not a
 #     container, with repo_mullvad, or a Mac, and install_vpn on; on a Mac it reads "missing" until the owner installs the
 #     cask), then desktop_i3status_vpns_extra, plus active NetworkManager VPNs. Add one with
