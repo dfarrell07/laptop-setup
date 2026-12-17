@@ -40,6 +40,11 @@ def sha(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def squash(text):
+    """The report with every run of blanks one space, so a message is matched whatever the column padding."""
+    return '\n'.join(' '.join(line.split()) for line in text.splitlines())
+
+
 class Case(unittest.TestCase):
     platform = 'linux'
 
@@ -597,6 +602,131 @@ class Linux(Case):
             aps.reexec_for_yaml(['accept-post-sign', '--run', 'alpha'])  # once only: no loop
         execv.assert_not_called()
 
+    def test_a_catalog_without_its_signature_fails_with_the_owner_step_while_the_signed_swarm_passes(self):
+        (self.cat / 'catalog.yml.sig').unlink()
+        self.put('delegate-cron.verify', 'NOT TRUSTED: no catalog.yml.sig\n', 1)
+        code, text = self.run_check('--run', 'alpha')
+        self.assertEqual(code, 1, text)
+        self.assertIn('FAIL signature file no catalog.yml.sig: `make fleet-sign` has not signed this machine', squash(text))
+        self.assertIn('FAIL verify exit 1: NOT TRUSTED: no catalog.yml.sig', squash(text))
+        self.assertIn('PASS swarm verify signed digest %s' % DIGEST, squash(text))
+        self.assertNotIn('delegate-cron run', self.calls())
+
+    def test_a_swarm_without_its_signature_fails_while_the_signed_catalog_passes_and_no_plan_runs(self):
+        (self.swarm / 'swarm.sig').unlink()
+        self.put('agent-swarm.verify', 'agent-swarm: swarm.yml has no swarm.sig: sign it (agent-swarm sign --key KEY)\n', 1)
+        self.put('agent-swarm.status', json.dumps({'verified': False, 'errors': [], 'signature': 'none', 'applied': None}))
+        code, text = self.run_check('--run', 'alpha')
+        flat = squash(text)
+        self.assertEqual(code, 1, text)
+        self.assertIn('PASS signature file catalog.yml.sig present', flat)
+        self.assertIn('PASS verify ok signed catalog sha256 %s' % sha(CATALOG), flat)
+        self.assertIn('FAIL swarm verify exit 1: agent-swarm: swarm.yml has no swarm.sig: sign it (agent-swarm sign --key KEY)', flat)
+        self.assertIn('FAIL swarm ensure --plan not run: there is no signed digest to expect applied', flat)
+        self.assertNotIn('ensure --plan', self.calls())
+        self.assertNotIn('delegate-cron run', self.calls())
+
+    def test_a_catalog_edited_after_it_was_signed_fails_verify_even_when_the_edited_hash_is_shown(self):
+        edited = CATALOG + '  - id: gamma\n'
+        (self.cat / 'catalog.yml').write_text(edited)
+        reason = 'NOT TRUSTED: the signature does not match this catalog and generation by a pinned key (edited since it was signed)'
+        self.put('delegate-cron.verify', reason + '\n', 1)
+        code, text = self.run_check('--run', 'alpha', catalog=sha(edited))
+        flat = squash(text)
+        self.assertEqual(code, 1, text)
+        self.assertIn('PASS signature file catalog.yml.sig present', flat)  # the file is there: only its content check says no
+        self.assertIn('PASS catalog sha256 %s' % sha(edited), flat)  # so the failure below is the verifier's alone
+        self.assertIn('FAIL verify exit 1: %s' % reason, flat)
+        self.assertNotIn('delegate-cron run', self.calls())
+
+    def test_a_verify_that_exits_0_for_another_catalog_or_exits_1_for_this_one_is_not_a_pass(self):
+        self.put('delegate-cron.verify', 'ok signed catalog sha256 %s\n' % sha('an older catalog'))
+        _code, text = self.run_check()
+        self.assertIn('FAIL verify exit 0: ok signed catalog sha256 %s' % sha('an older catalog'), squash(text))
+        self.put('delegate-cron.verify', 'ok signed catalog sha256 %s\n' % sha(CATALOG), 1)
+        aps.RESULTS.clear()
+        _code, text = self.run_check()
+        self.assertIn('FAIL verify exit 1:', squash(text))
+
+    def test_a_swarm_spec_edited_after_it_was_signed_fails_verify_and_runs_no_plan(self):
+        (self.swarm / 'swarm.yml').write_text('agents: [x]\n')
+        (self.stage_swarm / 'swarm.yml').write_text('agents: [x]\n')  # staging agrees: only the signature can say no
+        reason = 'agent-swarm: the signature does not match this spec by a pinned key: Signature verification failed'
+        self.put('agent-swarm.verify', reason + '\n', 1)
+        self.put('agent-swarm.status', json.dumps({'verified': False, 'errors': [], 'signature': 'bad', 'spec': 'ok', 'applied': DIGEST}))
+        code, text = self.run_check()
+        flat = squash(text)
+        self.assertEqual(code, 1, text)
+        self.assertIn('PASS swarm files 1 staged file(s) equal their installed copies', flat)
+        self.assertIn('FAIL swarm verify exit 1: %s' % reason, flat)
+        self.assertIn('FAIL swarm status verified=False applied=%s (verify says None) signature=bad spec=ok' % DIGEST[:12], flat)
+        self.assertIn('FAIL swarm ensure --plan not run: there is no signed digest to expect applied', flat)
+        self.assertNotIn('ensure --plan', self.calls())
+
+    def test_the_exact_messages_of_a_wrong_shown_catalog_hash_and_swarm_digest(self):
+        _code, text = self.run_check(catalog='0' * 64, swarm='2' * 64)
+        flat = squash(text)
+        self.assertIn('FAIL catalog sha256 installed %s, the owner was shown %s' % (sha(CATALOG), '0' * 64), flat)
+        self.assertIn('FAIL swarm verify the signed digest is %s, the owner was shown %s (the signing digest, not the swarm.yml file hash)'
+                      % (DIGEST, '2' * 64), flat)
+
+    def test_a_status_with_no_applied_snapshot_and_an_unverified_plan_names_both(self):
+        self.put('agent-swarm.status', json.dumps({'verified': False, 'errors': ['no applied snapshot: nothing was applied here'],
+                                                   'serial': None, 'applied': None, 'signature': 'ok', 'spec': 'ok'}))
+        self.put('agent-swarm.ensure', 'ensure host: unverified (0 standing, 0 running, 0 missing, 0 started; plan only)\n', 1)
+        code, text = self.run_check('--run', 'alpha')
+        flat = squash(text)
+        self.assertEqual(code, 1, text)
+        self.assertIn('FAIL swarm status verified=False applied=None (verify says %s) signature=ok spec=ok errors=[\'no applied snapshot' % DIGEST[:12], flat)
+        self.assertIn('FAIL swarm ensure --plan exit 1, result unverified (needs ok, or disabled while the switch is off): '
+                      'ensure host: unverified (0 standing, 0 running, 0 missing, 0 started; plan only)', flat)
+        self.assertIn('ensure --plan --expect-applied %s' % DIGEST, self.calls())
+        self.assertNotIn('delegate-cron run', self.calls())
+
+    def test_a_snapshot_below_the_serial_floor_fails_even_when_it_names_the_signed_digest(self):
+        floor = 'applied snapshot: serial 3 is below serial 5, the highest applied here'
+        self.put('agent-swarm.status', json.dumps({'verified': False, 'errors': [floor], 'serial': 3, 'applied': DIGEST,
+                                                   'signature': 'ok', 'spec': 'ok'}))
+        self.put('agent-swarm.ensure', 'ensure host: unverified (0 standing, 0 running, 0 missing, 0 started; plan only)\n', 1)
+        code, text = self.run_check()
+        self.assertEqual(code, 1, text)
+        self.assertIn('FAIL swarm status verified=False applied=%s' % DIGEST[:12], squash(text))
+        self.assertIn(floor, squash(text))  # short enough to survive the 80-character cut: the reason is visible
+        self.assertIn('FAIL swarm ensure --plan exit 1, result unverified', squash(text))
+        self.put('agent-swarm.status', json.dumps({'verified': True, 'errors': [floor], 'serial': 3, 'applied': DIGEST}))
+        aps.RESULTS.clear()
+        _code, text = self.run_check()  # errors alone fail, whatever else the status says
+        self.assertIn('FAIL swarm status verified=True', squash(text))
+
+    def test_a_changed_posture_file_fails_the_status_and_the_plan(self):
+        posture = 'the draft-only posture file p/posture.yml differs from the shipped one (edited after the chunk wrote it)'
+        self.put('agent-swarm.status', json.dumps({'verified': False, 'errors': [posture], 'serial': 4, 'applied': DIGEST,
+                                                   'signature': 'ok', 'spec': 'ok'}))
+        self.put('agent-swarm.ensure', 'ensure host: failed (1 standing, 0 running, 0 missing, 0 started; plan only)\n', 1)
+        code, text = self.run_check('--run', 'alpha')
+        flat = squash(text)
+        self.assertEqual(code, 1, text)
+        self.assertIn('the draft-only posture file p/posture.yml differs from the shipped one', flat)
+        self.assertIn('FAIL swarm ensure --plan exit 1, result failed', flat)
+        self.assertNotIn('delegate-cron run', self.calls())
+
+    def test_a_missing_timer_unit_or_one_with_no_answer_is_named_and_the_others_are_not(self):
+        (self.bin / 'systemctl').write_text('#!/bin/sh\necho "$*" >> "$STUB/calls"\ncase "$*" in *delegate-cron-watch*) echo unknown; exit 4;; esac\n'
+                                            'echo active\n')
+        code, text = self.run_check()
+        flat = squash(text)
+        self.assertEqual(code, 1, text)
+        self.assertIn('FAIL timers not running: delegate-cron-watch.timer (unknown)', flat)
+        (self.bin / 'systemctl').write_text('#!/bin/sh\ncase "$*" in *is-active\\ delegate-cron.timer) exit 1;; esac\necho active\n')
+        aps.RESULTS.clear()
+        _code, text = self.run_check()
+        self.assertIn('FAIL timers not running: delegate-cron.timer (no answer)', squash(text))
+
+    def test_a_unit_that_is_not_yet_active_is_not_a_pass_even_with_a_zero_exit(self):
+        self.put('systemctl', 'activating\n', 0)
+        _code, text = self.run_check()
+        self.assertIn('FAIL timers not running: delegate-cron-watch.timer (activating), delegate-cron.timer (activating)', squash(text))
+
 
 class Mac(Case):
     platform = 'darwin'
@@ -634,6 +764,35 @@ class Mac(Case):
         aps.RESULTS.clear()
         _code, text = self.run_check()
         self.assertIn('FAIL  timers', text)
+
+    def listing(self, row):
+        """A launchctl whose `list` prints one row and whose `print` finds every job but the lapse burner."""
+        (self.bin / 'launchctl').write_text('#!/bin/sh\ncase "$1" in list) printf "PID\\tStatus\\tLabel\\n%%s\\n" "%s";; print) case "$*" in '
+                                            '*lapse-burner*) exit 113;; esac;; esac\nexit 0\n' % row)
+
+    def test_a_loaded_idle_interval_job_counts_as_loaded(self):
+        self.put('agent-swarm.ensure', 'ensure host: ok (1 standing, 1 running, 0 missing, 0 started; plan only)\n')
+        for row in ('-\t0\tcom.dfarrell07.claude-agent-swarm-ensure', '-       0       com.dfarrell07.claude-agent-swarm-ensure'):
+            self.listing(row)
+            aps.RESULTS.clear()
+            code, text = self.run_check()
+            self.assertEqual((code, self.failed(text)), (0, ''), (row, text))
+            self.assertIn('PASS timers delegate-cron, delegate-cron-watch, agent-swarm-ensure are loaded', squash(text))
+
+    def test_a_loaded_job_with_a_nonzero_last_exit_still_counts_as_loaded(self):
+        # the check pins registration, not the last run's health (the scheduler's own status and check cover that): said here so it is on purpose
+        self.put('agent-swarm.ensure', 'ensure host: ok (1 standing, 1 running, 0 missing, 0 started; plan only)\n')
+        for row in ('-\t78\tcom.dfarrell07.claude-agent-swarm-ensure', '4242\t-9\tcom.dfarrell07.claude-agent-swarm-ensure'):
+            self.listing(row)
+            aps.RESULTS.clear()
+            _code, text = self.run_check()
+            self.assertIn('PASS timers delegate-cron, delegate-cron-watch, agent-swarm-ensure are loaded', squash(text), row)
+
+    def test_an_idle_row_of_another_job_does_not_stand_in_for_the_ensure_job(self):
+        self.put('agent-swarm.ensure', 'ensure host: ok (1 standing, 1 running, 0 missing, 0 started; plan only)\n')
+        self.listing('-\t0\tcom.dfarrell07.claude-agent-swarm-ensure-other')
+        _code, text = self.run_check()
+        self.assertIn('FAIL timers not running: agent-swarm-ensure', squash(text))
 
     def test_a_loaded_burner_fails(self):
         _code, text = self.run_check()  # the stub answers 0 for every job, the burner's included
