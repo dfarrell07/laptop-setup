@@ -1659,7 +1659,11 @@ def prune_checkouts(ctx, ts):
         folder = os.path.join(root, name)
         if not (FOLDER_RE.match(name) and real_dir(folder)):
             continue
-        for entry in os.listdir(folder):
+        try:
+            entries = os.listdir(folder)
+        except OSError:
+            continue
+        for entry in entries:
             path = os.path.join(folder, entry)
             try:
                 if not real_dir(path):
@@ -1697,6 +1701,8 @@ def prune_checkout_total(ctx, ts, root):
             continue
         for entry in entries:
             path = os.path.join(folder, entry)
+            if entry.startswith('.gone-'):
+                continue  # prune_checkouts finishes these
             try:
                 if real_dir(path):
                     copies.append((os.lstat(path).st_mtime, path, tree_bytes(path)))
@@ -1708,7 +1714,12 @@ def prune_checkout_total(ctx, ts, root):
             break
         if ts - mtime <= CHECKOUT_BUSY_SECONDS:
             continue
-        shutil.rmtree(path, ignore_errors=True)
+        try:
+            gone = os.path.join(os.path.dirname(path), '.gone-' + os.path.basename(path).lstrip('.'))
+            os.rename(path, gone)  # out of the way first, as prune_checkouts does: an interrupted removal leaves no copy under a commit's name
+        except OSError:
+            continue
+        shutil.rmtree(gone, ignore_errors=True)
         total -= size
         ctx.log('removed the checkout copy %s (all copies were over %d MB)' % (os.path.relpath(path, root), CHECKOUT_TOTAL_MAX >> 20))
 
