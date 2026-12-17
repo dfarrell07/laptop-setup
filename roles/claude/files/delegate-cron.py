@@ -3147,7 +3147,7 @@ def cmd_check(args, settings):
         line('PASS', 'delegate at %s' % exe)
         code, usage, _why = delegate_call(settings, ['run', '--help'], CALL_TIMEOUT, usage=True)
         if code == 127 or not usage.strip():
-            # the wrapper is there but prints no usage at all (the Claude plugin it opens is not installed yet: first provision):
+            # the wrapper is there but prints no usage at all (the plugin it opens is not installed yet: first provision):
             # nothing can start, which is not the same as a delegate that ignores the mark, so it does not stop fleet-sign
             line('WARN', 'delegate gives no usage text (exit %s): its plugin is not installed yet? nothing can start' % code)
             usage = ''
