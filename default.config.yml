@@ -53,7 +53,9 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   desktop_macos_stay_unlocked: auto  (roles/desktop/defaults) — desktop Macs (desktop_macos_desktop_models: Mac mini,
 #     Studio, Pro, iMac) never sleep, dim or start the screen saver on AC power; MacBooks keep the idle lock. true/false
 #     override; no password on wake needs: sysadminctl -screenLock off -password -
-#   install_vpn: true                  (group_vars/all/vars.yml) — Mullvad (personal profile, non-CSB Fedora); corporate VPN client
+#   install_vpn: true                  (group_vars/all/vars.yml) — Mullvad (personal profile, non-CSB Fedora, and the mullvad-vpn
+#     cask on a personal Mac, which make apply does not install: a .pkg needs the owner's root password at a terminal, so it only
+#     warns and the owner runs brew install --cask mullvad-vpn; docs/mullvad.md); corporate VPN client
 #     via the redhat chunk (work profile, CSB-detected hosts)
 #   install_virtualization: true       (group_vars/all/vars.yml) — libvirt, qemu-kvm, virt-install; set false to skip
 #     (Vagrant is not installed here; make bootstrap-test installs it)
@@ -428,15 +430,24 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     one known browser name (firefox, google-chrome, chromium, brave-browser, ...); no paths
 #   desktop_i3status_battery_num: ''  (roles/desktop/defaults) — battery device number; empty disables
 #                                        the battery block; set '0' on ThinkPads (BAT0)
-#   desktop_i3status_cpu_temp_path: ""  (roles/desktop/defaults) — empty disables the CPU temp block; set correct
-#     hwmon sysfs path in config.yml, e.g. /sys/devices/pci0000:00/0000:00:18.3/hwmon/hwmon8/temp1_input on ThinkPad P16v AMD.
-#     hwmon index varies by machine/kernel. Verify: ls /sys/devices/pci0000:00/0000:00:18.3/hwmon/hwmon*/temp1_input
-#   desktop_i3status_cpu_temp_max: 90  (roles/desktop/defaults) — the temperature turns red above this (°C); AMD Tctl
-#     runs in the 90s under load, so raise it per machine
+#   desktop_i3status_cpu_temp_path: ""  (roles/desktop/defaults) — empty disables the CPU temp block; set the hwmon sysfs
+#     path in config.yml, e.g. /sys/devices/pci0000:00/0000:00:18.3/hwmon/hwmon8/temp1_input on ThinkPad P16v AMD. The bar
+#     wrapper reads that file itself and shows one decimal (100.4°C, not i3status's 100°C); the hwmon index may change
+#     between boots, so it also reads the same temp file under any other hwmon index of the same device. Point it at the
+#     k10temp Tctl sensor: ACPI/EC sensors saturate at exactly 100000.
+#     Verify: ls /sys/devices/pci0000:00/0000:00:18.3/hwmon/hwmon*/temp1_input
+#   desktop_i3status_cpu_temp_max: 90  (roles/desktop/defaults) — the temperature turns red at or above this (°C); AMD Tctl
+#     runs in the 90s under load (Zen 4 mobile chips sit at their 100 °C firmware limit), so raise it per machine
 #   desktop_i3status_vpn: true  (roles/desktop/defaults) — status-bar block per VPN (up, down or missing): NetBird on CSB
-#     machines, Tailscale, then desktop_i3status_vpns_extra, plus active NetworkManager VPNs. Add one with
-#     desktop_i3status_vpns_extra: [{name: Mullvad, command: [mullvad, status], connected: '^Connected'}]
-#     (read-only status commands only: tailscale/mullvad/netbird status, wg show [iface], nmcli connection show --active, ...)
+#     machines, Tailscale, Mullvad (only where the setup installs or expects it: personal profile, non-CSB Fedora, not a
+#     container, with repo_mullvad, or a Mac, and install_vpn on; on a Mac it reads "missing" until the owner installs the
+#     cask), then desktop_i3status_vpns_extra, plus active NetworkManager VPNs. Add one with
+#     desktop_i3status_vpns_extra: [{name: Corp, command: [wg, show, wg0], connected: '^interface', alert_down: true}]
+#     (read-only status commands only: tailscale/mullvad/netbird status, wg show [iface], nmcli connection show --active, ...).
+#     alert_down: true (optional, true or false) shows that VPN's "down" in red: NetBird has it (its loss cuts internal
+#     traffic); Tailscale and Mullvad do not. An extra entry named like any default one (NetBird, Tailscale or Mullvad, case-insensitive)
+#     replaces that default.
+#     Mullvad (account, CLI, bar field, macOS cask): docs/mullvad.md
 #   desktop_status_vm: true  (roles/desktop/defaults) — "VM N" in the Linux and macOS bars, beside CTR and AI: running libvirt
 #     guests (virsh, read-only: the user session and, when it answers without a prompt, the system one) on Linux, running
 #     podman machines on macOS; no field at zero, without the tool or when it does not answer; false drops the field

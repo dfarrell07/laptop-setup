@@ -96,6 +96,34 @@
           Homebrew cask installation failed: {{ ansible_failed_result.msg | default('unknown error') }}.
           Check network connectivity and cask names, then re-run provisioning.
 
+# Mullvad's cask is a .pkg: Homebrew runs its installer through sudo, which needs the owner's root password, and
+# `make apply` cannot give it one. Ansible's workers have no terminal for sudo's prompt, and ansible_become_password is
+# not visible to tasks even under --ask-become-pass (the homebrew_cask sudo_password option has nothing to read). So this
+# role never installs it: it only warns, until the owner runs the one command in a terminal (docs/mullvad.md). Not in
+# make verify or smoke-test: a pending install leaves the packages chunk looking applied. The list holds only
+# mullvad-vpn, so the stat of Mullvad's own paths (packages_mullvad_app_paths) speaks for all of it.
+- name: Look for the Mullvad VPN app (macOS, personal profile)
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  register: packages_mullvad_present
+  loop: "{{ packages_mullvad_app_paths }}"
+  when:
+    - is_macos
+    - profile == 'personal'
+    - not csb_detected | default(false) | bool
+    - install_vpn | bool
+
+- name: Warn the pkg cask is for the owner to install (macOS, personal profile)
+  ansible.builtin.debug:
+    msg: >-
+      The Mullvad VPN cask ({{ packages_brew_cask_pkg_personal | join(', ') }}, a .pkg installer run through sudo) is not
+      installed and make apply does not install it. In a terminal where you can type the root password, run:
+      brew install --cask {{ packages_brew_cask_pkg_personal | join(' ') }}
+      (docs/mullvad.md).
+  when:
+    - packages_mullvad_present is not skipped
+    - not (packages_mullvad_present.results | map(attribute='stat.exists') | select | list)
+
 - name: AeroSpace window manager present at {{ packages_aerospace_version }}
   # Downloads the upstream GitHub Release zip and verifies against packages_aerospace_sha256,
   # an independent integrity anchor in our own repo. This eliminates the supply chain risk

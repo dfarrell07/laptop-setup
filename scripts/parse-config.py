@@ -418,6 +418,8 @@ def user_level_violations(data, root=ROOT, home=None):
             if not vpn_status_command(vpn.get('command') if isinstance(vpn, dict) else None):
                 found.append("'%s.%d.command': not a read-only VPN status command (tailscale status, mullvad status, "
                              "netbird status, wg show, nmcli connection show --active, ...)" % (vpn_key, index))
+            if isinstance(vpn, dict) and 'alert_down' in vpn and not isinstance(vpn['alert_down'], bool):
+                found.append("'%s.%d.alert_down': true or false (true shows the VPN's down state in red)" % (vpn_key, index))
     if CHROME_SEARCH_URLS_KEY in data:
         found.append('%s: a tracked list (roles/desktop/defaults/main.yml); change it by PR' % ascii(CHROME_SEARCH_URLS_KEY))
     if CHROME_EXTENSIONS_ALLOWED_KEY in data:

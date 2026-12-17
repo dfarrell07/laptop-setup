@@ -681,6 +681,16 @@ class UserLevelGuardTests(unittest.TestCase):
                                   'desktop_i3status_vpns': [{'name': 'VPN', 'command': command, 'connected': '^up'}]},
                            accepted)
 
+    def test_vpn_alert_down_is_a_boolean(self):
+        task = guard('roles/desktop/tasks/main.yml', 'Validate desktop_i3status_vpns')
+        for alert, accepted in [(True, True), (False, True), ('yes', False), ('true', False), (1, False), (None, False), ([True], False)]:
+            with self.subTest(alert=alert):
+                self.check(task, {'desktop_i3status_vpn': True, 'desktop_environment': 'sway', 'is_macos': False,
+                                  'desktop_macos_bar': False,
+                                  'desktop_i3status_vpns': [{'name': 'VPN', 'command': ['mullvad', 'status'],
+                                                             'connected': '^up', 'alert_down': alert}]},
+                           accepted)
+
     def chrome(self, policies, accepted):
         task = guard('roles/desktop/tasks/chrome.yml', 'Check the declared Chrome settings')
         self.check(task, {'_chrome_extensions': [], '_chrome_policies': {}, '_chrome_policies_enforced': policies,

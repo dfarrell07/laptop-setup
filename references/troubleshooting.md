@@ -229,7 +229,8 @@ processes can use `bpf()` (including package-manager dependencies) once unprivil
   Tailscale's table, so query MagicDNS through systemd-resolved (`resolvectl query`), not `dig @100.100.100.100`; and a Tailscale
   device whose address falls in NetBird's /15 (`netbird status`) is routed to `wt0` (the smoke check `tailscale-netbird-routes`
   names such peers while Tailscale runs), so change that device's IP in the Tailscale admin console. The sway bar shows each
-  VPN on its own (`NetBird up`, `Tailscale down`); add one with `desktop_i3status_vpns_extra`.
+  VPN on its own (`NetBird up`, `Tailscale down`, `Mullvad up` on personal machines); NetBird's `down` is red (`alert_down`);
+  add one with `desktop_i3status_vpns_extra`.
 - **Konflux release tooling (submariner-release-management):** `konflux-login` (browser SSO, per session) logs `oc` in to
   `dotfiles_konflux_api_url`; the smoke check `konflux-login` WARNs while it is missing, expired or another context is
   current. The tool expects konflux-release-data at `~/konflux/konflux-release-data`: give its `local_repos.yml` entry

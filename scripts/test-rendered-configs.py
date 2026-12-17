@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Check content of rendered configs and shipped units/hooks (real Ansible engine, no host changes)."""
+import atexit
 import contextlib
 import getpass
 import grp
@@ -145,6 +146,20 @@ CASES = {
     'auto_apply_service': ('roles/dotfiles/templates/laptop-auto-apply.service.j2', {}),
     'auto_apply_timer': ('roles/dotfiles/templates/laptop-auto-apply.timer.j2', {}),
 }
+# Three VPNs (NetBird on a CSB machine, Tailscale, a Mullvad entry) in the Linux and macOS bars, and the Linux bar with
+# the CPU temperature field on (its hwmon index is replaced per test)
+THREE_VPNS = {'csb_detected': True, 'desktop_i3status_vpns_extra': [
+    {'name': 'Mullvad', 'command': ['mullvad', 'status'], 'connected': '^Connected'}]}
+BAR_TEMP_PATH = '/sys/devices/pci0000:00/0000:00:18.3/hwmon/hwmon8/temp1_input'
+CASES['bar_status_alert'] = ('roles/desktop/templates/i3status-bar.sh.j2', {'desktop_i3status_vpns_extra': [
+    {'name': 'Corp', 'command': ['corpvpn', 'status'], 'connected': '^Up', 'alert_down': True},
+    {'name': 'Home', 'command': ['homevpn', 'status'], 'connected': '^Up', 'alert_down': False}]})
+CASES['bar_status_vpns'] = ('roles/desktop/templates/i3status-bar.sh.j2', THREE_VPNS)
+CASES['bar_status_temp'] = ('roles/desktop/templates/i3status-bar.sh.j2', {
+    'desktop_i3status_cpu_temp_path': BAR_TEMP_PATH, 'desktop_i3status_cpu_temp_max': 90})
+CASES['sketchybarrc_vpns'] = ('roles/desktop/templates/sketchybarrc.j2', {**CASES['sketchybarrc'][1], **THREE_VPNS})
+CASES['sketchybar_status_vpns'] = ('roles/desktop/templates/sketchybar-status.sh.j2', {
+    **CASES['sketchybar_status'][1], **THREE_VPNS})
 SSHD_ALGORITHM_VARS = {'KexAlgorithms': 'ssh_kex_algorithms', 'Ciphers': 'ssh_ciphers', 'MACs': 'ssh_macs',
                        'HostKeyAlgorithms': 'ssh_host_key_algorithms', 'PubkeyAcceptedAlgorithms': 'ssh_pubkey_accepted_algorithms'}
 
@@ -181,6 +196,24 @@ def hosts(text):
         elif current and line.strip() and not line.lstrip().startswith('#'):
             current[1].append(line.strip())
     return blocks
+
+
+VPN_CLIENTS = ('tailscale', 'tailscaled', 'netbird', 'mullvad', 'mullvad-daemon', 'wg', 'wg-quick', 'nmcli', 'openvpn')
+_CLEAN_BIN = []
+
+
+def clean_system_path():
+    """A directory of symlinks to /usr/bin and /bin without the VPN clients: the bar tests put it after their stubs, so a
+    VPN client installed on the host (tailscale here) never answers for a command a test left out or meant as missing."""
+    if not _CLEAN_BIN:
+        directory = Path(tempfile.mkdtemp(prefix='clean-bin-'))
+        atexit.register(shutil.rmtree, directory, True)
+        for source in ('/usr/bin', '/bin'):
+            for entry in sorted(Path(source).iterdir()):
+                if entry.name not in VPN_CLIENTS and not (directory / entry.name).exists():
+                    (directory / entry.name).symlink_to(entry)
+        _CLEAN_BIN.append(directory)
+    return str(_CLEAN_BIN[0])
 
 
 class RenderedConfigTests(unittest.TestCase):
@@ -765,6 +798,157 @@ class RenderedConfigTests(unittest.TestCase):
                                      r'(,"color":"#[0-9a-fA-F]{6}")?\},\{"name":"wireless"')
             json.loads(second.lstrip(','))
 
+    def run_bar(self, script_text, directory, i3status_updates, stubs=None, env=None, timeout=60):
+        """Run a rendered Linux bar wrapper against a stub i3status that prints the given update arrays (JSON text;
+        a `sleep N` entry waits); returns the decoded arrays, one per update, and the finished process."""
+        stub_dir = Path(directory) / 'stubs'
+        stub_dir.mkdir(exist_ok=True)
+        lines, first = ["printf '{\"version\":1}\\n[\\n'"], True
+        for update in i3status_updates:
+            if update.startswith('sleep'):
+                lines.append(update)
+                continue
+            quoted = update.replace("'", "'\\''")  # the stub is a shell script: a quote in the JSON must survive
+            lines.append(f"printf '%s\\n' '{quoted}'" if first else f"printf ',%s\\n' '{quoted}'")
+            first = False
+        commands = {'i3status': '\n'.join(lines),
+                    **{c: 'exit 1' for c in ('systemctl', 'rpm', 'podman', 'nmcli', 'ps', 'wpctl')}, **(stubs or {})}
+        for command, text in commands.items():
+            (stub_dir / command).write_text('#!/bin/sh\n' + text + '\n')
+            (stub_dir / command).chmod(0o755)
+        script = Path(directory) / 'bar-status'
+        script.write_text(script_text)
+        result = subprocess.run(['bash', str(script)], capture_output=True, text=True, timeout=timeout,
+                                env=dict(os.environ, PATH=f'{stub_dir}:{clean_system_path()}', HOME=str(directory), **(env or {})))
+        arrays = [json.loads(line.lstrip(',')) for line in result.stdout.splitlines() if line.lstrip(',').startswith('[{')]
+        return arrays, result
+
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3, timeout')
+    def test_bar_three_vpns_keep_their_order_cache_and_down_colours(self):
+        """NetBird (alert_down), Tailscale and a third entry: each field has its own state and colour (only the
+        NetBird down is red), and the second update comes from the 15 s cache (each VPN command runs once)."""
+        defaults = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
+        red, green, yellow = (defaults[f'desktop_alacritty_color_normal_{c}'] for c in ('red', 'green', 'yellow'))
+        line = next(l for l in self.read('bar_status_vpns').splitlines() if l.startswith('vpn_alert='))
+        self.assertEqual(line.split('#')[0].strip(), 'vpn_alert=(1 0 0 )')
+        wifi = '[{"name":"wireless","full_text":"W"}]'
+        for netbird, mullvad, expect in [
+                ('Management: Disconnected', 'Connected', [('NetBird down', red), ('Tailscale down', None), ('Mullvad up', green)]),
+                ('Management: Connected', 'Disconnected', [('NetBird up', green), ('Tailscale down', None), ('Mullvad down', None)]),
+                ('Management: Connected', None, [('NetBird up', green), ('Tailscale down', None), ('Mullvad missing', yellow)])]:
+            with self.subTest(netbird=netbird, mullvad=mullvad), tempfile.TemporaryDirectory() as name:
+                stubs = {'netbird': f'echo run >> {name}/netbird.calls; echo "{netbird}"',
+                         'tailscale': f'echo run >> {name}/tailscale.calls; echo \'{{"BackendState": "Stopped"}}\'; exit 1'}
+                if mullvad:
+                    stubs['mullvad'] = f'echo run >> {name}/mullvad.calls; echo "{mullvad}"'
+                arrays, result = self.run_bar(self.read('bar_status_vpns'), name, [wifi, wifi], stubs)
+                self.assertEqual(len(arrays), 2, result.stderr)
+                for blocks in arrays:
+                    vpn = [(b['full_text'], b.get('color')) for b in blocks if b['name'].startswith('vpn')]
+                    self.assertEqual(vpn, expect, result.stderr)
+                    self.assertEqual([b['name'] for b in blocks if b['name'].startswith('vpn')], ['vpn0', 'vpn1', 'vpn2'])
+                    self.assertEqual(blocks[-1]['name'], 'wireless')  # before the Wi-Fi field
+                for command in ('netbird', 'tailscale', 'mullvad'):
+                    calls = Path(name, f'{command}.calls')
+                    self.assertEqual(calls.read_text().count('run') if calls.exists() else 0, 0 if command == 'mullvad' and not mullvad else 1)
+
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3, timeout')
+    def test_bar_three_vpns_keep_the_last_state_when_a_status_call_times_out(self):
+        defaults = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
+        red, green = (defaults[f'desktop_alacritty_color_normal_{c}'] for c in ('red', 'green'))
+        wifi = '[{"name":"wireless","full_text":"W"}]'
+        with tempfile.TemporaryDirectory() as name:
+            # an update 16 s later (past the 15 s cache): NetBird (down, alert) and Mullvad (up) now time out, Tailscale
+            # (timed out before it ever answered) stays "?"
+            stubs = {'netbird': f'n=$(cat {name}/nb 2>/dev/null || echo 0); echo $((n + 1)) > {name}/nb; '
+                                '[ "$n" = 0 ] || exit 124; echo "Management: Disconnected"',
+                     'tailscale': 'exit 124',
+                     'mullvad': f'n=$(cat {name}/mv 2>/dev/null || echo 0); echo $((n + 1)) > {name}/mv; '
+                                '[ "$n" = 0 ] || exit 124; echo Connected'}
+            arrays, result = self.run_bar(self.read('bar_status_vpns'), name, [wifi, 'sleep 16', wifi], stubs, timeout=90)
+            self.assertEqual(len(arrays), 2, result.stderr)
+            for blocks in arrays:
+                vpn = [(b['full_text'], b.get('color')) for b in blocks if b['name'].startswith('vpn')]
+                self.assertEqual(vpn, [('NetBird down', red), ('Tailscale ?', None), ('Mullvad up', green)], result.stderr)
+            self.assertEqual(Path(name, 'nb').read_text().strip(), '2')
+
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
+    def test_bar_vpn_entry_with_alert_down_shows_down_in_red(self):
+        defaults = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
+        red = defaults['desktop_alacritty_color_normal_red']
+        script = self.read('bar_status_alert')
+        alert = next(l for l in script.splitlines() if l.startswith('vpn_alert=')).split('#')[0].strip()
+        self.assertEqual(alert, 'vpn_alert=(0 1 0 )')  # Tailscale, Corp, Home
+        wifi = '[{"name":"wireless","full_text":"W"}]'
+        with tempfile.TemporaryDirectory() as name:
+            arrays, result = self.run_bar(script, name, [wifi], {
+                'tailscale': 'exit 1', 'corpvpn': 'echo Down', 'homevpn': 'echo Down'})
+            vpn = [(b['full_text'], b.get('color')) for b in arrays[0] if b['name'].startswith('vpn')]
+            self.assertEqual(vpn, [('Tailscale down', None), ('Corp down', red), ('Home down', None)], result.stderr)
+
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
+    def test_bar_reads_the_cpu_temperature_itself_with_one_decimal(self):
+        """The sensor is read by the wrapper (i3status prints whole degrees); the hwmon index may differ from the
+        configured path; rounding is to the nearest tenth, half up (100250 -> 100.3); i3status's own colour stays;
+        red above desktop_i3status_cpu_temp_max (90 here) otherwise; an unreadable sensor leaves the block alone."""
+        defaults = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
+        red = defaults['desktop_alacritty_color_normal_red']
+        block = '{"name":"cpu_temperature","instance":"0","markup":"none","full_text":"%s"%s}'
+        wifi = '{"name":"wireless","full_text":"W"}'
+
+        def temp(sensor, text='100\u00b0C', own_color='', index='hwmon8', file='temp1_input',
+                 base='sys/devices/pci0000:00/0000:00:18.3/hwmon', others=()):
+            with tempfile.TemporaryDirectory() as name:
+                hwmon = Path(name, base)
+                hwmon.mkdir(parents=True)
+                if sensor is not None:
+                    (hwmon / index).mkdir()
+                    (hwmon / index / file).write_text(sensor if isinstance(sensor, str) else f'{sensor}\n')
+                for other, value in others:  # another chip's sensor under another index of the same directory
+                    (hwmon / other).mkdir()
+                    (hwmon / other / 'temp1_input').write_text(f'{value}\n')
+                text_path = hwmon / 'hwmon8/temp1_input'
+                script = self.read('bar_status_temp').replace(BAR_TEMP_PATH, str(text_path))
+                self.assertNotEqual(script, self.read('bar_status_temp'))
+                arrays, result = self.run_bar(script, name, [
+                    '[' + block % (text, own_color) + ',' + wifi + ']'])
+                self.assertEqual(result.stderr, '')
+                return next(b for b in arrays[0] if b['name'] == 'cpu_temperature')
+        for milli, shown in [(100375, '100.4\u00b0C'), (100250, '100.3\u00b0C'), (100249, '100.2\u00b0C'),
+                             (99999, '100.0\u00b0C'), (45000, '45.0\u00b0C'), (7, '0.0\u00b0C')]:
+            with self.subTest(milli=milli):
+                got = temp(milli)
+                self.assertEqual(got['full_text'], shown)
+                self.assertEqual(got.get('color'), red if milli > 90000 else None)
+        self.assertEqual(temp(45000, '45\u00b0C')['full_text'], '45.0\u00b0C')
+        # index drift: the configured hwmon8 is missing, hwmon3 holds the file
+        self.assertEqual(temp(61500, index='hwmon3')['full_text'], '61.5\u00b0C')
+        # unreadable (no file anywhere, empty, not a number): i3status's block stays as it is
+        for sensor in (None, '', 'junk\n', '-5000\n', '123456789\n'):
+            with self.subTest(sensor=sensor):
+                got = temp(sensor, '77\u00b0C', index='hwmon9' if sensor is None else 'hwmon8')
+                self.assertEqual((got['full_text'], got.get('color')), ('77\u00b0C', None))
+        # the colour compares the raw reading with the maximum, not the rounded label: as i3status itself does, 90.000 is red at 90 and 89.999 is not
+        for milli, colour in [(90000, red), (90001, red), (90049, red), (89999, None)]:
+            with self.subTest(milli=milli):
+                self.assertEqual(temp(milli).get('color'), colour)
+        # a /sys/class/hwmon/hwmonN or /sys/devices/virtual/hwmon path names no one device: an index reused by another
+        # chip must not be read (its 42 C would show while the CPU is at 100.375): the block stays as i3status wrote it
+        for base in ('sys/class/hwmon', 'sys/devices/virtual/hwmon'):
+            with self.subTest(base=base):
+                got = temp(None, '77\u00b0C', base=base, others=[('hwmon3', 42000)])
+                self.assertEqual((got['full_text'], got.get('color')), ('77\u00b0C', None))
+                self.assertEqual(temp(100375, base=base, others=[('hwmon3', 42000)])['full_text'], '100.4\u00b0C')  # the file itself
+        # i3status 2.15 prints "can't read temp" with no colour for a path that is gone: the wrapper's own reading and
+        # threshold replace it, so index drift cannot leave the field stuck on a message or a colour
+        got = temp(95000, "can't read temp", index='hwmon3')
+        self.assertEqual((got['full_text'], got.get('color')), ('95.0\u00b0C', red))
+        got = temp(45000, "can't read temp", index='hwmon3')
+        self.assertEqual((got['full_text'], got.get('color')), ('45.0\u00b0C', None))
+        # i3status's own colour stays, even above the maximum
+        self.assertEqual(temp(95000, '95\u00b0C', ',"color":"#112233"')['color'], '#112233')
+        self.assertEqual(temp(45000, '45\u00b0C', ',"color":"#112233"')['color'], '#112233')
+
     def run_sketchybar_script(self, name, stubs, env=None, stderr=''):
         """Run a rendered SketchyBar script with stub commands first on PATH; returns {item: {key: value}} from the
         stub sketchybar's --set arguments, or None when it never called sketchybar. stderr: a regex it must match."""
@@ -777,9 +961,13 @@ class RenderedConfigTests(unittest.TestCase):
         (stub_dir / 'sketchybar').write_text(f'#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done > {out}\n')
         (stub_dir / 'sketchybar').chmod(0o755)
         script = stub_dir / name
-        script.write_text(self.read(name))
+        # The script appends ~/.local/bin, Homebrew's bin, /usr/local/bin and the sbin dirs to PATH: a Mac with Mullvad or
+        # podman installed there would answer for a stub the test left out. Drop that tail here (the line itself is
+        # asserted in test_sketchybar_three_vpns_each_have_their_own_state_colour_and_cache_entry), so the PATH is the stubs plus a copy of /usr/bin without VPN clients.
+        text = re.sub(r'^(PATH=\$\{PATH:-/usr/bin:/bin\}):.*$', r'\1', self.read(name), flags=re.M)
+        script.write_text(text)
         result = subprocess.run([SKETCHYBAR_BASH, str(script)], capture_output=True, text=True, timeout=30,
-                                env={**os.environ, 'PATH': f'{stub_dir}:/usr/bin:/bin', 'HOME': str(stub_dir),
+                                env={**os.environ, 'PATH': f'{stub_dir}:{clean_system_path()}', 'HOME': str(stub_dir),
                                      'SKETCHYBAR': str(stub_dir / 'sketchybar'), **(env or {})})
         if stderr:
             self.assertRegex(result.stderr, stderr)
@@ -887,6 +1075,64 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual(third['upd'], {'icon.drawing': 'off', 'drawing': 'off'})  # no Owner: no separator
             self.assertEqual(third['vol']['label'], 'VOL 40%')
             self.assertEqual(third['cpu']['icon.drawing'], 'off')  # CPU is first: no separator
+
+    def test_sketchybar_three_vpns_each_have_their_own_state_colour_and_cache_entry(self):
+        """NetBird (alert_down), Tailscale and Mullvad: vpn.0 to vpn.2 each show their own state (only the NetBird down
+        is red), a timeout keeps the last state of that VPN only, and the items sit before vpn.nc in the bar."""
+        quiet = {c: 'exit 1' for c in ('iostat', 'sysctl', 'vm_stat', 'df', 'pmset', 'osascript', 'ps', 'podman', 'scutil',
+                                       'route', 'ipconfig', 'networksetup', 'netstat', 'defaults',
+                                       'system_profiler', 'ioreg')}
+        defaults = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
+        red, green, yellow = ('0xff' + defaults[f'desktop_alacritty_color_normal_{c}'].lstrip('#').lower()
+                              for c in ('red', 'green', 'yellow'))
+        alert = next(l for l in self.read('sketchybar_status_vpns').splitlines() if l.startswith('vpn_alert='))
+        self.assertEqual(alert.split('#')[0].strip(), 'vpn_alert=(1 0 0 )')
+        hang = 'exec perl -e \'$SIG{ALRM} = "IGNORE"; sleep 20\''
+        # the harness drops the PATH tail below, so pin it here: Mullvad's app installs its CLI in /usr/local/bin
+        path_line = re.search(r'^PATH=(.*)$', self.read('sketchybar_status_vpns'), re.M).group(1)
+        self.assertRegex(path_line, r'^\$\{PATH:-/usr/bin:/bin\}:.*:/usr/local/bin:')
+        with tempfile.TemporaryDirectory() as name:
+            stubs = {'__dir': name, **quiet, 'netbird': 'echo "Management: Disconnected"',
+                     'tailscale': 'echo \'"BackendState": "Stopped"\'; exit 1', 'mullvad': 'echo "Connected"'}
+            items = self.run_sketchybar_script('sketchybar_status_vpns', stubs)
+            self.assertEqual([(items[f'vpn.{n}']['label'], items[f'vpn.{n}'].get('label.color')) for n in range(3)][::2],
+                             [('NetBird down', red), ('Mullvad up', green)])
+            self.assertEqual(items['vpn.1']['label'], 'Tailscale down')
+            self.assertNotEqual(items['vpn.1'].get('label.color'), red)  # plain, not red
+            self.assertEqual(sorted(Path(name, '.cache/sketchybar/vpn').read_text().split('\n')[:3]),
+                             ['0 down', '1 down', '2 up'])
+            # the cache (15 s): a changed answer is not read before it expires
+            stubs.update({'netbird': 'echo "Management: Connected"', 'mullvad': 'exit 1'})
+            items = self.run_sketchybar_script('sketchybar_status_vpns', stubs)
+            self.assertEqual((items['vpn.0']['label'], items['vpn.2']['label']), ('NetBird down', 'Mullvad up'))
+            # expired: NetBird now up, Mullvad (not installed) missing, Tailscale's call times out and keeps "down"
+            cache = Path(name, '.cache/sketchybar/vpn')
+            os.utime(cache, (time.time() - 60, time.time() - 60))
+            (Path(name) / 'mullvad').unlink()
+            stubs.pop('mullvad')
+            items = self.run_sketchybar_script('sketchybar_status_vpns', {**stubs, 'tailscale': hang})
+            self.assertEqual((items['vpn.0']['label'], items['vpn.0']['label.color']), ('NetBird up', green))
+            self.assertEqual(items['vpn.1']['label'], 'Tailscale down')  # a timeout keeps the last state
+            self.assertEqual((items['vpn.2']['label'], items['vpn.2']['label.color']), ('Mullvad missing', yellow))
+        # a one-entry list left in a cache from a longer one is not read past the end (the bar was configured shorter)
+        with tempfile.TemporaryDirectory() as name:
+            Path(name, '.cache/sketchybar').mkdir(parents=True)
+            Path(name, '.cache/sketchybar/vpn').write_text('0 up\n1 up\n2 up\n3 up\n')
+            items = self.run_sketchybar_script('sketchybar_status_vpns', {'__dir': name, **quiet})
+            self.assertNotIn('vpn.3', items)
+
+    def test_sketchybarrc_three_vpns_come_before_the_connected_services(self):
+        with tempfile.TemporaryDirectory() as name:
+            log = Path(name) / 'calls'
+            rc = re.sub(r'^sketchybar=.*$', f'sketchybar={name}/sketchybar', self.read('sketchybarrc_vpns'), flags=re.M)
+            (Path(name) / 'sketchybar').write_text(f'#!/bin/sh\necho "$*" >> {log}\n')
+            (Path(name) / 'sketchybar').chmod(0o755)
+            (Path(name) / 'rc').write_text(rc)
+            result = subprocess.run(['bash', str(Path(name) / 'rc')], capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            right = re.findall(r'--add item (\S+) right', log.read_text())[::-1]
+            self.assertEqual(right[right.index('ai') + 1:right.index('net')], ['vpn.0', 'vpn.1', 'vpn.2', 'vpn.nc'])
+            self.assertIn('--set vpn.nc drawing=off', log.read_text())  # the services field hides until one connects
 
     def test_sketchybar_owner_field_reads_the_owner_todo_count_file(self):
         """Owner N in yellow from ~/.cache/laptop-setup/owner-count ("N <epoch> U"), Owner ? at 0 with U unchecked,

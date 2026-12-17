@@ -28,6 +28,7 @@ show_vpn={{ desktop_i3status_vpn | bool | ternary('1', '0') }}
 show_vm={{ desktop_status_vm | bool | ternary('1', '0') }}
 vpn_names=({% for v in _vpns %}{{ v.name | quote }} {% endfor %})
 vpn_connected=({% for v in _vpns %}{{ v.connected | quote }} {% endfor %})
+vpn_alert=({% for v in _vpns %}{{ 1 if v.alert_down | default(false) | bool else 0 }} {% endfor %})  # 1: down shows red
 {% for v in _vpns %}
 vpn_cmd_{{ loop.index0 }}=({{ v.command | map('quote') | join(' ') }})
 {% endfor %}
@@ -270,7 +271,8 @@ if [[ -n $slow ]]; then
   ai=$(ps -eo tty=,comm= 2>/dev/null | awk '{n = split($2, p, "/")} $1 != "??" && p[n] ~ /^(claude|codex|agy)$/ && !seen[$1]++ {c++} END {print c + 0}')
   set_field ai "AI $ai"
 
-  # VPNs: one field per configured VPN (up in green, down, or missing in yellow), then connected macOS VPN services.
+  # VPNs: one field per configured VPN (up in green, down in red when its entry has alert_down, or missing in yellow), then
+  # connected macOS VPN services.
   # A status command that times out (a busy machine) says nothing about the VPN: the last state stays, or "?".
   vpn_probe() {
     local i out rc prev cmd
@@ -301,7 +303,7 @@ if [[ -n $slow ]]; then
         nc:*) nc+="${nc:+,}$state" ;;
         *:up) set_field "vpn.$i" "${vpn_names[i]} up" "$green" ;;
         *:missing) set_field "vpn.$i" "${vpn_names[i]} missing" "$yellow" ;;
-        *:down) set_field "vpn.$i" "${vpn_names[i]} down" ;;
+        *:down) if ((${vpn_alert[i]:-0})); then set_field "vpn.$i" "${vpn_names[i]} down" "$red"; else set_field "vpn.$i" "${vpn_names[i]} down"; fi ;;
         *) set_field "vpn.$i" "${vpn_names[i]} ?" ;;
       esac
     done < <(cached vpn 15 vpn_probe)
