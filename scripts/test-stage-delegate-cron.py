@@ -10,6 +10,7 @@ import shutil
 import tempfile
 import types
 import unittest
+import urllib.request  # noqa: F401 (imported before sys.platform is faked: on 'darwin' it wants the macOS-only _scproxy)
 from unittest import mock
 
 import yaml
