@@ -3036,7 +3036,10 @@ def prompt_path_problems(prompt_number, found):
     """The snapshot paths a prompt names in backticks (a `<name>` stands for any one folder name) that `found` lacks."""
     text = next(PROMPTS.glob('%s-*.txt' % prompt_number)).read_text()
     missing = []
-    for token in re.findall(r'`([^`\s]+)`', text):
+    for token in re.findall(r'`([^`]+)`', text):
+        token = re.sub(r'<(\w+) with / as __>', r'<\1>', token)  # the phrase says how the fetcher writes a folder name
+        if re.search(r'\s', token):
+            continue
         if not ('/' in token or token.endswith('.json')) or token.startswith(('$', '~', '/')):
             continue
         pattern = re.compile(''.join('[^/]+' if part.startswith('<') else re.escape(part)
@@ -3085,6 +3088,16 @@ class PromptPaths(SubmBase):
     def test_44_evpn(self):
         EvpnOpenPrs.standard(self)
         self.check('evpn-open-prs', '44')
+
+    def test_a_base_branch_with_a_slash_is_written_with_two_underscores_as_the_prompt_says(self):
+        repo = 'submariner-io/submariner'
+        self.lists(submariner=[full_pull(1, SHA1, base='feature/x')])
+        self.pr_api(repo, 1, SHA1, base='feature/x')
+        self.threads([])
+        self.tarball(repo, 'feature/x', make_tar({'a.txt': b'a\n'}))
+        self.run_f('subm-open-prs')
+        self.assertEqual(self.read('daily', 'repos', 'submariner', 'feature__x', 'a.txt'), 'a\n')
+        self.assertIn('`repos/<repo>/<base with / as __>/`', next(PROMPTS.glob('40-*.txt')).read_text())
 
     def test_a_prompt_naming_a_path_nothing_writes_is_found(self):
         self.assertIn('prs/<repo>/<n>/meta.json', prompt_path_problems('40', {'manifest.json'}))

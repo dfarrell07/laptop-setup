@@ -162,7 +162,7 @@ class PrefetchTests(unittest.TestCase):
     def test_the_catalog_is_valid_yaml_with_params_flat_next_to_the_fetcher(self):
         _, tasks = self.staged('linux')
         self.assertEqual(tasks['jira-subm']['prefetch'],
-                         {'fetcher': 'jira-issues', 'projects': ['ACM'], 'component': 'Submariner', 'window_days': 3})
+                         {'fetcher': 'jira-issues', 'projects': ['ACM'], 'component': 'Submariner', 'window_days': 3, 'comments': 1})
         self.assertEqual(tasks['jira-evpn']['prefetch']['projects'], ['CORENET'])
         _, tasks = self.staged('macos')
         self.assertEqual(tasks['subm-fbc-addon']['prefetch'], {'fetcher': 'subm-fbc-addon', 'trigger': 'pr-changed'})
@@ -218,6 +218,31 @@ class PrefetchTests(unittest.TestCase):
         self.assertNotIn('releases repository pull', by_number['43'])
         self.assertNotIn('with no release', by_number['41'])
         self.assertIn('where present', by_number['42'])
+
+    def test_cursor_text_carries_covered_keys_forward_without_nested_backticks(self):
+        for path in SNAP_FILES:
+            text = path.read_text()
+            with self.subTest(path.name):
+                self.assertNotIn('`covered: <', text)
+                self.assertIn('then the keys from the `covered:` line of the newest kept cursor that still match', text)
+                self.assertIn('start at the first', text)
+                self.assertIn('if that one is no longer in the snapshot, start at the next', text)
+                self.assertIn('keep that cursor\'s `covered:` keys as they are', text)
+
+    def test_prompt_41_keys_backport_prs_tags_and_release_definitions_and_runs_daily(self):
+        text = (stage.PROMPTS / '41-subm-release-health.txt').read_text()
+        for needle in ('`<repo>#<n>@<head_sha>`', '`tags:<repo>@<count>`', '`releases@<digest>`', 'it runs once a day'):
+            self.assertIn(needle, text)
+        self.assertNotIn('12 hours', text)
+        self.assertEqual([t[1] for t in stage.TASKS['macos'] if t[0] == 'subm-release-health'], ['0 9 * * *'])
+
+    def test_the_jira_prompts_state_the_window_and_the_catalog_asks_for_one_comment(self):
+        for ident in ('jira-subm', 'jira-evpn'):
+            task = [t for t in stage.TASKS['linux'] if t[0] == ident][0]
+            days = task[3]['window_days']
+            text = stage.plan('linux')[0][[t[0] for t in stage.plan('linux')[0]].index(ident)][2].read_text()
+            self.assertIn('the last %d days' % days, text, ident)
+            self.assertEqual(task[3]['comments'], 1)
 
     def test_the_example_filler_list_is_the_prompts_without_a_snapshot_header(self):
         listed = set(re.findall(r'^  (\d\d-[\w-]+\.txt): ', gen.render(), re.M))
