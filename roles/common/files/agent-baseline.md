@@ -159,6 +159,17 @@
   `open` content). A built-in subagent runs on your own account, so for `personal` or `internal` content first check that
   account fits the mark. Never route around delegate, which never picks the caller's own account. It paces other people's
   accounts and spends quota that would lapse: never ask the user about them or estimate their quota.
+- `tk` (`delegate tokens`; `token-stats` is the same command) is the single source of truth for how much budget is left (owner,
+  2026-12-17; interactive, cron and GitOps-managed agents alike). Before you say there is no capacity, park work on delegate, wait
+  for a reset or fall back to a weaker model for budget reasons, run `tk` and go by it, not by your own reading of a refusal, a
+  nudge, `delegate budget` or a number you remember; name what `tk` showed when you report the decision. `tk` answers how much is
+  left; where work is routed is still decided by the delegate steer, the pace and lapse rules above and below, and delegate's own
+  refusals, and it does not change delegate's content marks or when a built-in subagent is allowed. Use plain `tk` (cache-only);
+  never `--fresh` or `--probe-shared` for this check, which make real requests. If `tk` is missing or errors, use `delegate budget`
+  and say so. If `tk` and what you see disagree (`tk` shows room and delegate refuses, or the reverse), that is a `tk` bug: report
+  it through tk's feedback command (`tk --help` lists it) with the exact commands and output, and carry on with other work; do not
+  quietly work around it. A subagent or delegate run puts the disagreement in its result instead of running the feedback command.
+  The rule changes where the budget figure comes from only: it grants no push, merge, spend or relaxed limit.
 - Context is most of the cost: every turn rereads it. Keep file dumps and long logs out of the
   conversation. For work beyond a few turns, keep a handoff at `agent-handoff path` (one per named
   session, else per checkout or, outside a repo, session): goal, decisions and why, done, next,
