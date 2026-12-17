@@ -27,7 +27,7 @@ PROMPTS = ROOT / 'roles/claude/files/lapse-prompts'
 TASKS = ROOT / 'roles/claude/tasks/delegate_lapse_burner.yml'
 ANSIBLE = ROOT / '.venv/bin/ansible'
 DEFAULTS = yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())
-HEADER = ('Read-only review. Do not modify files. Write findings as a numbered list ordered by severity (blocking, minor, '
+HEADER = ('Read-only review. Do not modify files. After the VERDICT line described at the end, write findings as a numbered list ordered by severity (blocking, minor, '
           'note), each with file:line and how you verified it; if you find nothing, say so.')
 
 # The formats are the real ones (delegate-cli: cmd_run's closing prints, report()): the run directory first, then
@@ -1331,7 +1331,7 @@ class PromptTests(unittest.TestCase):
         # a delegate run has no gh: a prompt built on it comes back BLOCKED (the clone fallbacks only matter where a run has network)
         for path in PROMPTS.glob('*.txt'):
             with self.subTest(path.name):
-                self.assertNotRegex(path.read_text(), r'\bgh\b')
+                self.assertNotRegex(path.read_text().replace('no `gh`', ''), r'\bgh\b')  # forbidding it is fine
 
     def test_prompts_take_the_checkout_from_its_line_and_name_no_home_path(self):
         # a confined run is handed a copy and cannot see the home; this burner's unconfined run looks for the checkout
