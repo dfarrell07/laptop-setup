@@ -65,6 +65,8 @@ def opt(name):
     return argv[argv.index(name) + 1] if name in argv else None
 
 
+SCHED = (chr(10) + "DELEGATE_SCHEDULED=1: a scheduled call; never uses another person" + chr(39) + "s account"
+         if cfg.get('has_scheduled', True) else '')  # an older delegate prints no such line and ignores the variable
 cmd = argv[0] if argv else ''
 if cmd == 'run':
     if '--help' in argv:
@@ -72,7 +74,7 @@ if cmd == 'run':
         flags = (' [--web off] [--guard DIR]' if cfg.get('has_web', True) else '') if cfg.get('has_content', True) else ''
         if cfg.get('has_content', True) and cfg.get('has_confine', True):
             flags += ' [--confine]'
-        print('usage: delegate run' + (' [--content CLASS]' if cfg.get('has_content', True) else '') + flags, file=sys.stderr)
+        print('usage: delegate run' + (' [--content CLASS]' if cfg.get('has_content', True) else '') + flags + SCHED, file=sys.stderr)
         sys.exit(2)
     if '--confine' in argv and not cfg.get('has_confine', True):  # like an older delegate: the flag is unknown
         print('delegate run: error: unrecognized arguments: --confine', file=sys.stderr)
@@ -130,7 +132,7 @@ elif cmd == 'pick':
     if '--help' in argv:
         flags = ' [--web {on,off}]' if cfg.get('pick_web', True) else ''
         flags += ' [--confine]' if cfg.get('pick_confine', True) else ''
-        print('usage: delegate pick [--content CLASS]' + flags + ' ...', file=sys.stderr)
+        print('usage: delegate pick [--content CLASS]' + flags + ' ...' + SCHED, file=sys.stderr)
         sys.exit(2)
     if '--web' in argv and not cfg.get('pick_web', True):
         print('delegate pick: error: unrecognized arguments: --web', file=sys.stderr)
@@ -789,6 +791,19 @@ class TickTests(Base):
         self.env.cfg({})
         self.env.tick(self.at(6, 46))
         self.assertEqual(len(self.env.runs()), 2)  # tried again, confined
+
+    def test_a_delegate_that_ignores_the_scheduled_marker_starts_nothing_and_stops_nothing(self):
+        self.env.write_catalog()
+        self.env.cfg({'has_scheduled': False})  # older than claude-skills #194: it would use another person's account
+        self.env.tick(self.at(6, 0))
+        self.env.tick(self.at(6, 30))
+        self.assertFalse(self.env.state()['tasks'].get('t1', {}).get('stopped'))
+        self.assertIn('delegate does not know DELEGATE_SCHEDULED (update delegate)', self.env.log())
+        self.assertEqual(self.env.runs(), [])  # nothing was started, and no reservation was left behind
+        self.assertEqual(self.env.state()['launching'], [])
+        self.env.cfg({'has_scheduled': True})
+        self.env.tick(self.at(6, 46))
+        self.assertEqual(len(self.env.runs()), 1)
 
     def test_a_delegate_without_web_off_is_retried_and_stops_nothing(self):
         self.env.write_catalog()
@@ -2128,6 +2143,15 @@ class ElasticTests(Base):
         ids = [r['id'] for r in self.env.state()['running']]
         self.assertEqual(sorted(i.split('-')[0] for i in ids), ['elastic', 't1'])
 
+    def test_elastic_stays_off_for_a_while_when_pick_ignores_the_scheduled_marker(self):
+        self.catalog()
+        self.env.cfg({'pick': GO, 'has_scheduled': False})
+        self.env.tick(self.at(10, 0))
+        self.assertEqual(self.env.runs(), [])
+        self.assertEqual([c for c in self.env.calls('pick') if '--help' not in c['argv']], [])  # pick itself is never asked
+        self.assertFalse(self.env.state().get('elastic', {}).get('off'))
+        self.assertIn('delegate does not know DELEGATE_SCHEDULED', self.env.log())
+
     def test_a_delegate_without_pick_turns_elastic_off_with_one_warning(self):
         self.catalog()
         self.env.cfg({'has_pick': False})
@@ -3118,6 +3142,18 @@ class CommandTests(Base):
         self.assertIn('PASS  delegate pick has --confine', out)
         self.assertIn('PASS  catalog is signed, valid and its prompts match', out)
         self.assertIn('PASS  last tick 60 s ago', out)
+
+    def test_check_warns_when_delegate_ignores_the_scheduled_marker(self):
+        self.env.write_catalog()
+        self.env.cfg({'pick': GO})
+        code, out, err = self.env.cli('check')
+        self.assertIn('PASS  delegate run knows DELEGATE_SCHEDULED', out)
+        self.assertIn('PASS  delegate pick knows DELEGATE_SCHEDULED', out)
+        self.env.cfg({'pick': GO, 'has_scheduled': False})
+        code, out, err = self.env.cli('check')
+        self.assertEqual(code, 0)
+        self.assertIn('WARN  delegate run does not know DELEGATE_SCHEDULED (update delegate: nothing is started)', out)
+        self.assertIn('WARN  delegate pick does not know DELEGATE_SCHEDULED (update delegate: elastic stays off)', out)
 
     def test_check_warns_when_pick_lacks_confine(self):
         self.env.write_catalog()
