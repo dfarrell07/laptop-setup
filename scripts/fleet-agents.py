@@ -192,8 +192,10 @@ def agents(args, out=print, home=None):
     machine, digest = validate_choice(home, folder, args.machine)  # a first look: refuse early, before anything is copied
     machine, digest = restage(home, folder, args.machine)
     out(f'staged choice {args.choice} for {machine}: digest {digest}')
+    last = ('then make fleet-ensure-off (CHOICE=none has no standing agent, so fleet-ensure-on would refuse; off makes sure the timer '
+            'starts nothing)' if args.choice == 'none' else 'then make fleet-ensure-on')
     out('next, in this order: make fleet-sign KEY=~/.ssh/id_..._sk.pub (two touches; it shows the spec and prompts first), '
-        'then the make fleet-post-sign line it prints, then make fleet-ensure-on')
+        'then the make fleet-post-sign line it prints, ' + last)
     return 0
 
 
