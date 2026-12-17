@@ -3123,13 +3123,19 @@ def cmd_check(args, settings):
         line('WARN', 'delegate is not installed: nothing can start')
     else:
         line('PASS', 'delegate at %s' % exe)
-        usage = delegate_call(settings, ['run', '--help'], CALL_TIMEOUT, usage=True)[1]
-        for flag in ('--content', '--web', '--guard', '--confine'):
+        code, usage, _why = delegate_call(settings, ['run', '--help'], CALL_TIMEOUT, usage=True)
+        if 'usage: delegate run' not in usage:
+            # the wrapper is there but prints no usage at all (the Claude plugin it opens is not installed yet: first provision):
+            # nothing can start, which is not the same as a delegate that ignores the mark, so it does not stop fleet-sign
+            line('WARN', 'delegate gives no usage text (exit %s): its plugin is not installed yet? nothing can start' % code)
+            usage = ''
+        for flag in ('--content', '--web', '--guard', '--confine') if usage else ():
             has = lists_flag(usage, flag)  # every run is started with --confine: a delegate without it refuses them all
             line('PASS' if has else 'WARN', 'delegate run %s %s' % ('has' if has else 'lacks (update delegate)', flag))
         knows = usage_knows_scheduled(usage)  # delegate #194: older, it ignores the variable and could use another person's account
-        line('PASS' if knows else 'FAIL', 'delegate run %s' % ('knows ' + SCHEDULED_MARK if knows else
-                                                               'does not know %s (update delegate: nothing is started)' % SCHEDULED_MARK))
+        if usage:
+            line('PASS' if knows else 'FAIL', 'delegate run %s' % ('knows ' + SCHEDULED_MARK if knows else
+                                                                   'does not know %s (update delegate: nothing is started)' % SCHEDULED_MARK))
         pick_usage = delegate_call(settings, ['pick', '--help'], CALL_TIMEOUT, usage=True)[1]
         has_pick = 'usage: delegate pick' in pick_usage
         line('PASS' if has_pick else 'WARN', 'delegate pick %s' % ('available' if has_pick else 'missing: elastic stays off'))
