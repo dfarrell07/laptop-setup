@@ -33,6 +33,12 @@ TASKS = {
     ),
 }
 FILLER_ENABLED = {'linux': True, 'macos': False}
+# NAME: the checkout on that machine; a run reads a copy of its origin/main (docs/delegate-cron.md)
+CHECKOUTS = {
+    'linux': {'laptop-setup': '~/laptop-setup', 'claude-skills': '~/src/dfarrell07/claude-skills'},
+    'macos': {'laptop-setup': '~/src/dfarrell07/laptop-setup', 'claude-skills': '~/src/dfarrell07/claude-skills'},
+}
+TIMEOUT_MIN = 15  # each prompt's budget is 12 minutes
 
 
 def filler_machine(number):
@@ -69,6 +75,8 @@ def render(machine, generation=1):
         '    workers: 1',
         '    prompts: elastic',
         '    content: open',
+        '  checkouts:',
+        *['    %s: %s' % item for item in sorted(CHECKOUTS[machine].items())],
         'tasks:',
     ]
     for ident, cron, path in tasks:
@@ -81,6 +89,7 @@ def render(machine, generation=1):
             '    sha256: %s' % digest(data),
             '    kind: review',
             '    content: open',
+            '    timeout_min: %d' % TIMEOUT_MIN,
             '    expect: verdict',
         ]
     lines.append('elastic_sha256:')
