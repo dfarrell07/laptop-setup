@@ -119,6 +119,8 @@ def folders(base, kind, name, cls, account=None, drive_root=None):
     account is set (else None). Raises ArtifactsError or OSError."""
     if kind not in KINDS or cls not in CLASSES or not NAME_RE.match(name):
         raise ArtifactsError('no artifacts folder for %r %r %r' % (kind, name, cls))
+    if _linked_above(os.path.join(base, name, 'staging', cls)):  # before anything is made: a mkdir would follow the link
+        raise ArtifactsError('%s is reached through a symbolic link' % base)
     home = _make(base, name)
     staging = _make(home, 'staging', cls)
     _check_local(staging, drive_root)
@@ -161,7 +163,10 @@ def new_run(staging):
 
 
 def drop_empty(run):
-    """Remove a run's folder if nothing is in it. -> False when it holds something (and stays)."""
+    """Remove a run's folder if nothing is in it. -> False when it holds something or is reached through a symbolic link
+    (and stays)."""
+    if _linked_above(os.path.dirname(run)):
+        return False
     try:
         os.rmdir(run)
     except FileNotFoundError:
@@ -205,12 +210,13 @@ def _clean(run, lines):
         seen.append(top)
         for entry in dirs + names:
             path = os.path.join(top, entry)
-            mode = os.lstat(path).st_mode
-            if stat.S_ISREG(mode):
+            info = os.lstat(path)
+            mode = info.st_mode
+            if stat.S_ISREG(mode) and info.st_nlink == 1:
                 files += 1
-            elif not stat.S_ISDIR(mode):
+            elif not stat.S_ISDIR(mode):  # a link, a device, or a second name for a file that is somewhere else too
                 os.unlink(path)
-                lines.append('artifacts: removed %s: not a plain file or folder' % path)
+                lines.append('artifacts: removed %s: not a plain file or folder (or a hard link)' % path)
                 if entry in dirs:
                     dirs.remove(entry)  # a link to a folder: gone, so the walk must not enter it
     return files, seen

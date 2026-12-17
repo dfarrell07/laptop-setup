@@ -836,6 +836,20 @@ class PrefetchQueue(TickBase):
         last = self.env.state()['tasks']['prs']['last']
         self.assertEqual((last['outcome'], last['item']), ('expired', entry['item']))
 
+    def test_an_item_fetched_under_an_older_task_definition_is_let_go_not_started(self):
+        self.world.route('/repos/o/r/pulls', [self.add_pr(1)])
+        self.env.cfg({'accounts': {'agy:personal': 'blocked'}})
+        self.catalog(self.prefetch_task('prs', PRS))
+        self.fire()
+        entry = self.env.state()['tasks']['prs']['queue'][0]
+        self.catalog(self.prefetch_task('prs', dict(PRS, max_items_per_day=7)))  # re-signed with another definition
+        self.env.cfg({'accounts': {'agy:personal': 'ok'}})
+        self.env.tick(self.at(6, 31))
+        self.assertEqual(self.env.state()['running'], [])
+        self.assertNotIn('queue', self.env.state()['tasks']['prs'])
+        self.assertFalse(os.path.exists(entry['snap']))
+        self.assertIn('the task changed since it was fetched', self.env.log())
+
     def test_snapshots_older_than_a_week_go_unless_a_queue_or_run_holds_them(self):
         self.catalog(self.prefetch_task())
         self.fire()
