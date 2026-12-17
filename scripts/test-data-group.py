@@ -26,7 +26,9 @@ esac
 [ "$(cat "$f")" = fail ] && exit 1
 cat "$f"
 '''
-SSH = '#!/bin/sh\nfor a; do :; done\ncase $a in work-alias) echo "hostname github.com" ;; *) echo "hostname $a" ;; esac\n'
+SSH = (  # ssh -G -- TARGET: work-alias is github.com; a git@ user-rule alias reaches another host for that user only
+    '#!/bin/sh\nfor a; do :; done\ncase $a in work-alias) echo "hostname github.com" ;;'
+    ' git@user-rule) echo "hostname internal.invalid" ;; user-rule) echo "hostname github.com" ;; *) echo "hostname ${a#*@}" ;; esac\n')
 
 
 class DataGroupTests(unittest.TestCase):
@@ -498,6 +500,52 @@ class DataGroupTests(unittest.TestCase):
         (inside / 'lib').mkdir()
         os.symlink(inside / 'lib', inside / 'lib64')
         self.assertEqual(self.answer_content(inside), (0, 'open'))
+
+    def test_a_bare_repository_and_a_link_to_a_file_outside_are_judged(self):
+        self.machine(open_orgs=['github.com/up'], work_dirs=['~/job'])
+        top = self.repo('job/bare', 'https://github.com/up/lib')
+        work = self.repo('job/work-origin', 'https://github.com/acme/x')
+        self.git(top, 'clone', '-q', '--bare', str(work), str(top / 'scratch' / 'x.git'))
+        self.git(top / 'scratch' / 'x.git', 'remote', 'set-url', 'origin', 'https://github.com/acme/x')
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
+        ok = self.repo('job/bare-ok', 'https://github.com/up/lib')
+        other = self.repo('job/up-origin', 'https://github.com/up/lib')
+        self.git(ok, 'clone', '-q', '--bare', str(other), str(ok / 'mirror.git'))
+        self.git(ok / 'mirror.git', 'remote', 'set-url', 'origin', 'https://github.com/up/lib')
+        self.assertEqual(self.answer_content(ok), (0, 'open'))
+        none = self.repo('job/bare-none', 'https://github.com/up/lib')
+        self.git(none, 'init', '-q', '--bare', str(none / 'empty.git'))
+        self.assertEqual(self.answer_content(none), (0, 'internal'))
+        link = self.repo('job/filelink', 'https://github.com/up/lib')
+        (self.home / 'secret.txt').write_text('x')
+        os.symlink(self.home / 'secret.txt', link / 'notes.txt')
+        self.assertEqual(self.answer_content(link), (0, 'internal'))
+
+    def test_a_ssh_user_rule_and_a_trailing_space_in_a_folder_name_do_not_fool_open(self):
+        self.machine(open_orgs=['github.com/up'], work_dirs=['~/job'])
+        self.assertEqual(self.answer_content(self.repo('job/rule', 'git@user-rule:up/lib')), (0, 'internal'))
+        self.assertEqual(self.answer_content(self.repo('job/plain', 'user-rule:up/lib')), (0, 'open'))
+        sibling = self.repo('job/clone', 'https://github.com/up/lib')
+        spaced = self.repo('job/clone ', 'https://github.com/acme/x')
+        self.assertEqual(self.answer_content(sibling), (0, 'open'))
+        self.assertEqual(self.answer_content(spaced), (0, 'internal'))
+
+    def test_a_nested_clones_declared_submodule_and_work_remote_count(self):
+        self.machine('personal', open_orgs=['github.com/up'], work_orgs=['acme'])
+        top = self.repo('mix', 'https://github.com/up/lib')
+        nested = self.repo('mix/n', 'https://github.com/up/lib')
+        (nested / '.gitmodules').write_text('[submodule "s"]\n\tpath = s\n\turl = https://github.com/acme/x\n')
+        self.assertEqual(self.answer_content(top), (0, 'internal'))  # not the personal guess of a personal machine
+        own = self.repo('mine2', 'https://github.com/up/lib')
+        self.repo('mine2/n', 'https://github.com/acme/x')
+        self.assertEqual(self.answer_content(own), (0, 'internal'))
+
+    def test_an_upstream_that_moved_into_a_work_org_is_not_open(self):
+        self.machine(open_orgs=['github.com/up'], work_orgs=['acme'], work_dirs=['~/job'])
+        fork = self.repo('job/f', 'https://github.com/me/lib')
+        self.vis('me/lib', parent='up/lib', source='up/lib')
+        (self.home / 'vis/up_lib').write_text('false\tacme/lib\t\t\n')  # up/lib redirects to a work repository
+        self.assertEqual(self.answer_content(fork), (0, 'internal'))
 
     def test_a_work_org_beats_an_open_one_and_a_plain_folder_is_never_open(self):
         self.machine(open_orgs=['github.com/up'], work_orgs=['up'], work_dirs=['~/job'])

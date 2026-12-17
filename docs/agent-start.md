@@ -210,7 +210,8 @@ personal data runs on personal accounts only.
 private or unconfirmed remote, or anything unknown on a work machine.
 
 - **Open has one source:** every remote of the repository, its superprojects, submodules, enclosing repositories and every
-  repository anywhere in the tree around it (found by a walk from the outermost enclosing repository, with no depth limit) is a
+  repository anywhere in the tree around it, bare ones too (found by a walk from the outermost enclosing repository, with no
+  depth limit; a nested one's declared submodules count) is a
   GitHub repository `gh` says is public now and the `agent_open_orgs` list names (`github.com/OWNER` or
   `github.com/OWNER/REPO`, no `.git`; an entry matches that exact owner and repository, case-folded; a fork counts when what it
   forks is named and public). A remote counts only as a plain `https://github.com/OWNER/REPO` (port 443 or none), an `ssh://`
@@ -228,8 +229,9 @@ private or unconfirmed remote, or anything unknown on a work machine.
   folder's mark. Every `--add-dir` folder is asked about too and must fit the mark. A submodule's declared mark is
   `internal` only (`--content internal`); any other is refused.
 - **Limits, by design:** the mark is about where the clone came from. Local commits that were never published in an allowlisted
-  clone still read `open`; and an unknown remote on a personal-profile machine is a `guessed=1` personal under `auto`, as
-  `--group auto` guesses.
+  clone still read `open`, as do loose untracked files that are no repository; a launch needs `gh` to answer (offline, a
+  resume of an open session is refused: fail closed); and an unknown remote on a personal-profile machine is a `guessed=1`
+  personal under `auto`, as `--group auto` guesses.
 - **Where it shows:** `check` prints `content=C` after `pair=` (only with `--content`), the session gets `AGENT_DATA_CONTENT=C`
   next to `AGENT_DATA_GROUP` (work for open and internal, personal for personal; neither when only the profile guessed), and
   `meta` records `content=C`; launch asks `data-group` about the folder and every added folder again and checks the table's

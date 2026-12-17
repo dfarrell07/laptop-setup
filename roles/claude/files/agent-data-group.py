@@ -85,12 +85,14 @@ def config_values(repo, pattern, *source, opts=()):
     return [entry.split("\n", 1)[1] for entry in out.split("\0") if "\n" in entry]
 
 
-def ssh_host(alias):
-    """The real host behind an SSH alias (~/.ssh/config Host entries such as github-personal)."""
-    if alias.startswith("-"):  # a remote URL is untrusted: never an ssh option
+def ssh_host(alias, user=None):
+    """The real host behind an SSH alias (~/.ssh/config Host entries such as github-personal), asked as git asks ssh:
+    with the URL's user, since a Match rule may route by it."""
+    if alias.startswith("-") or (user or "").startswith("-"):  # a remote URL is untrusted: never an ssh option
         return alias
     try:
-        out = subprocess.run(["ssh", "-G", "--", alias], capture_output=True, text=True, timeout=5).stdout
+        out = subprocess.run(["ssh", "-G", "--", f"{user}@{alias}" if user else alias], capture_output=True, text=True,
+                             timeout=5).stdout
     except (OSError, subprocess.TimeoutExpired):
         return alias
     m = re.search(r"^hostname (\S+)$", out, re.M)
@@ -99,18 +101,18 @@ def ssh_host(alias):
 
 def parse_remote(url):
     """-> (host, path segments) for a network remote; None for a local path or anything not understood."""
-    m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://(?:[^/@]*@)?(\[[^\]]+\]|[^/:]+)(?::\d*)?(/.*)?$", url)
+    m = re.match(r"^([A-Za-z][A-Za-z0-9+.-]*)://(?:([^/@]*)@)?(\[[^\]]+\]|[^/:]+)(?::\d*)?(/.*)?$", url)
     if m:
-        scheme, host, path = m.group(1).lower(), m.group(2), m.group(3) or ""
+        scheme, user, host, path = m.group(1).lower(), m.group(2), m.group(3), m.group(4) or ""
         if scheme == "file":
             return None
         if "ssh" in scheme:
-            host = ssh_host(host)  # Host aliases (github.com-personal, WorkGit) name another host
+            host = ssh_host(host, user)  # Host aliases (github.com-personal, WorkGit) name another host
     else:
-        m = re.match(r"^(?:[^/@:]+@)?(\[[^\]]+\]|[^/:]+):(.*)$", url)  # scp-like host:path, relative or absolute
+        m = re.match(r"^(?:([^/@:]+)@)?(\[[^\]]+\]|[^/:]+):(.*)$", url)  # scp-like host:path, relative or absolute
         if not m:
             return None
-        host, path = ssh_host(m.group(1)), m.group(2)
+        host, path = ssh_host(m.group(2), m.group(1)), m.group(3)
     host = SSH_443.get(host.lower(), host.lower())  # GitHub's and GitLab's SSH-over-443 hosts are the same forges
     segments = [x for x in re.sub(r"\.git/?$", "", path.strip("/")).split("/") if x]
     if any(x in (".", "..") for x in segments):  # an HTTP client collapses these: the named owner is not the one reached
@@ -191,7 +193,7 @@ def remotes(d, written, *opts):
 def with_local_remotes(d, places, written, *opts):
     """The remotes of the repository at d and, one hop further, of each local-path one (a mirror, another checkout)."""
     urls = remotes(d, written, *opts)
-    base = (git_out(d, "rev-parse", "--show-toplevel") or "").strip() or d  # what a relative path is relative to
+    base = (git_out(d, "rev-parse", "--show-toplevel") or "").rstrip("\n") or d  # what a relative path is relative to
     for url in list(urls):
         local = url[7:] if url.startswith("file://") else url
         local = os.path.expanduser(local)
@@ -230,7 +232,7 @@ def enclosing_remotes(top, places, written, seen):
     """The remotes of every repository around top: a clone or scratch repository inside another."""
     urls, outer = [], os.path.dirname(top)
     while outer != os.path.dirname(outer) and git_marker_above(outer):
-        found = git_need(outer, "rev-parse", "--show-toplevel").strip()  # an enclosing repository git can't read
+        found = git_need(outer, "rev-parse", "--show-toplevel").rstrip("\n")  # an enclosing repository git can't read
         if found not in seen:
             seen.add(found)
             places.append(found)
@@ -250,11 +252,11 @@ def submodule_urls(repo):
 
 def walk_repo(cwd, places, written):
     """repo_urls for a folder git reads; raises Unreadable."""
-    common = git_need(cwd, "rev-parse", "--git-common-dir").strip()  # relative to cwd
+    common = git_need(cwd, "rev-parse", "--git-common-dir").rstrip("\n")  # relative to cwd
     places.append(os.path.join(cwd, common))  # a linked worktree's or a submodule's real repository
 
     in_tree = git_need(cwd, "rev-parse", "--is-inside-work-tree").strip() == "true"  # not bare, not inside .git
-    top = git_need(cwd, "rev-parse", "--show-toplevel" if in_tree else "--absolute-git-dir").strip()
+    top = git_need(cwd, "rev-parse", "--show-toplevel" if in_tree else "--absolute-git-dir").rstrip("\n")
     if not in_tree and os.path.basename(top) == ".git":  # inside a checkout's .git: judged as the checkout
         return walk_repo(os.path.dirname(top), places, written)
     places.append(top)
@@ -279,7 +281,7 @@ def walk_repo(cwd, places, written):
                     urls.append(git_need(where, "ls-remote", "--get-url", "--", each).strip())
     sup, seen = top, {top}
     while in_tree:  # every enclosing superproject, not only the nearest
-        sup = git_need(sup, "rev-parse", "--show-superproject-working-tree").strip()
+        sup = git_need(sup, "rev-parse", "--show-superproject-working-tree").rstrip("\n")
         if not sup or sup in seen:
             break
         seen.add(sup)
@@ -364,6 +366,11 @@ def open_remote(url, entries, work):
             up = github_repo(owner, name)
             if up is None or up[0]:
                 return f"{n} is private or gh could not say"
+            for m in up[1:]:  # the upstream may itself have moved into a work org
+                if m and is_work("github.com", m.split("/"), work):
+                    return f"{m} is a work_orgs one"
+            if not open_entry(up[1], entries):
+                return f"{up[1]} is in no open_orgs entry"
     return None
 
 
@@ -372,12 +379,12 @@ def nested_remotes(cwd, written, limit=20000):
     clones, scratch repositories, those inside them, siblings): the walk starts at the outermost enclosing repository's
     top level. Raises Unreadable when a folder cannot be read, a repository has no remote, a symlink leaves the tree, or
     the walk passes limit."""
-    top = (git_out(cwd, "rev-parse", "--show-toplevel") or "").strip()
+    top = (git_out(cwd, "rev-parse", "--show-toplevel") or "").rstrip("\n")
     if not top:
         raise Unreadable
     root = top
     while os.path.dirname(root) != root and git_marker_above(os.path.dirname(root)):
-        outer = (git_out(os.path.dirname(root), "rev-parse", "--show-toplevel") or "").strip()
+        outer = (git_out(os.path.dirname(root), "rev-parse", "--show-toplevel") or "").rstrip("\n")
         if not outer or outer == root:
             raise Unreadable
         root = outer
@@ -385,41 +392,52 @@ def nested_remotes(cwd, written, limit=20000):
     def fail(err):
         raise Unreadable
     urls, seen, real = [], 0, os.path.realpath(root)
-    for here, dirs, _ in os.walk(root, followlinks=False, onerror=fail):
+    for here, dirs, files in os.walk(root, followlinks=False, onerror=fail):
         seen += 1
         if seen > limit:
             raise Unreadable
-        for d in dirs:
+        for d in dirs + files:
             path = os.path.join(here, d)
             if os.path.islink(path):
                 target = os.path.realpath(path)
                 if target != real and not target.startswith(real + os.sep):
                     raise Unreadable  # a link out of the tree: what it holds is not judged
         dirs[:] = [d for d in dirs if d != ".git"]
-        if os.path.lexists(os.path.join(here, ".git")) and os.path.realpath(here) != os.path.realpath(top):
-            found = with_local_remotes(here, [], written)  # its own remotes (an enclosing repository is judged anyway)
+        if os.path.lexists(os.path.join(here, ".git")):
+            if os.path.realpath(here) != os.path.realpath(top):
+                found = with_local_remotes(here, [], written)  # its own remotes: none is a repository nothing is known of
+                every = repo_urls(here, [], written)  # and its submodules, declared or checked out
+                if not found or not isinstance(every, list):
+                    raise Unreadable
+                urls.extend(found + every)
+        elif (os.path.isfile(os.path.join(here, "HEAD")) and os.path.isdir(os.path.join(here, "objects"))
+              and os.path.isdir(os.path.join(here, "refs"))):  # a bare repository (a mirror, a scratch clone)
+            found = with_local_remotes(here, [], written, "--git-dir=.")
             if not found:
-                raise Unreadable  # a repository nothing public is known about
+                raise Unreadable
             urls.extend(found)
+            dirs[:] = []
     return urls
 
 
 def open_signal(top_dir, urls, written, entries, work):
-    """-> (True, why) when every remote around the folder is open, else (False, why)."""
+    """-> (True | False, why, every remote seen around the folder, as configured and as git uses it)."""
     if not entries:
-        return False, "no open_orgs entry"
+        return False, "no open_orgs entry", []
     if not urls or urls == UNREADABLE:
-        return False, "no repository remote to judge"
+        return False, "no repository remote to judge", []
     written = list(written)
     try:
         urls = list(urls) + nested_remotes(top_dir, written)
     except Unreadable:
-        return False, "a folder below or around this one cannot be read, a repository there has no remote, or there are too many folders"
-    for url in dict.fromkeys(written + urls):  # as written, and as git uses them after insteadOf
+        return (False, "a folder below or around this one cannot be read, a repository there has no remote, or there are "
+                "too many folders", [])
+    seen = list(dict.fromkeys(written + urls))  # as written, and as git uses them after insteadOf
+    for url in seen:
         why = open_remote(url, entries, work)
         if why:
-            return False, why
-    return True, "every remote is a public repository named by open_orgs"
+            return False, why, seen
+    return True, "every remote is a public repository named by open_orgs", seen
 
 
 def is_work(host, segments, work):
@@ -472,9 +490,13 @@ def repo_signal(cwd, facts, content=False):
     urls = repo_urls(cwd, places, written)
     if content and isinstance(urls, list) and urls and not any(
             p and is_work(p[0], p[1], work) for p in map(parse_remote, [*written, *urls])):
-        is_open, why = open_signal(cwd, urls, written, {o.lower() for o in strings("open_orgs")}, work)
+        is_open, why, seen = open_signal(cwd, urls, written, {o.lower() for o in strings("open_orgs")}, work)
         if is_open:
             return "open", why
+        for u in seen:  # a work remote found in a nested repository is work, whatever the profile would guess
+            p = parse_remote(u)
+            if p and is_work(p[0], p[1], work):
+                return "work", f"repository {'/'.join([p[0], *p[1][:1]])} (in a repository around this folder)"
     hit = under_work_dir(places, strings("work_dirs"))
     if hit:
         return "work", f"under {hit}"
