@@ -261,8 +261,10 @@ def blob_urls(repo, blob, opts=()):
         return [e.split("\n", 1)[1] for e in out.split("\0") if "\n" in e and e.split("\n", 1)[0].endswith(".url")]
     ref, _, path = blob.partition(":")  # listed in the tree or index, whether or not git can read the object
     if ref and git_run(repo, *opts, "rev-parse", "--verify", "--quiet", ref + "^{commit}")[0] != 0:
-        branch = git_run(repo, *opts, "symbolic-ref", "--quiet", ref)
-        if branch[0] == 0 and git_run(repo, *opts, "show-ref", "--verify", "--quiet", branch[1].strip())[0] == 1:
+        branch = git_run(repo, *opts, "symbolic-ref", "--quiet", "--no-recurse", ref)
+        target = branch[1].strip()
+        if (branch[0] == 0 and git_run(repo, *opts, "show-ref", "--verify", "--quiet", target)[0] == 1
+                and git_run(repo, *opts, "symbolic-ref", "--quiet", target)[0] != 0):  # not a dangling symref
             return []  # a branch with no commit yet (an unborn HEAD): nothing committed to read
         raise Unreadable  # a ref that is there but whose commit git cannot read
     listed = git_run(repo, *opts, "ls-tree", ref, "--", path) if ref else git_run(repo, *opts, "ls-files", "--stage", "--", path)
@@ -594,7 +596,7 @@ def folder_roots(cwd):
     if not top:
         gdir = chomp(git_out(cwd, "rev-parse", "--absolute-git-dir") or "")
         top = os.path.dirname(gdir) if os.path.basename(gdir) == ".git" else gdir or bare_root(cwd) or ""
-        if gdir and os.path.basename(os.path.dirname(gdir)) == "worktrees":
+        if gdir and os.path.isfile(os.path.join(gdir, "commondir")):  # a linked checkout's admin directory, wherever it lives
             try:  # .git/worktrees/NAME: the file gitdir there names the linked checkout's .git file
                 with open(os.path.join(gdir, "gitdir"), "rb") as f:
                     top = os.path.dirname(os.path.join(gdir, os.fsdecode(f.read()).rstrip("\n"))) or top

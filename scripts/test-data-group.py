@@ -996,6 +996,26 @@ class DataGroupTests(unittest.TestCase):
             loose.unlink()
             self.assertNotEqual(self.answer_content(src)[1], 'open')
 
+    def test_a_dangling_branch_symref_is_unreadable_not_unborn(self):
+        self.machine('work', open_orgs=['github.com/up'], personal_owners=['me'])
+        src = self.repo('proj/ds', 'https://github.com/up/lib')
+        branch = subprocess.run(['git', 'symbolic-ref', 'HEAD'], cwd=src, env=self.env, capture_output=True, text=True,
+                                check=True).stdout.strip()
+        (src / '.git' / branch).unlink() if (src / '.git' / branch).exists() else self.git(src, 'pack-refs', '--all')
+        self.git(src, 'update-ref', '-d', branch)
+        self.git(src, 'symbolic-ref', branch, 'refs/heads/missing-target')
+        self.assertNotEqual(self.answer_content(src)[1], 'open')
+
+    def test_a_bare_repository_under_a_folder_called_worktrees_is_not_an_admin_dir(self):
+        bare = self.home / 'worktrees' / 'mirror.git'
+        bare.mkdir(parents=True)
+        self.git(bare, 'init', '-q', '--bare')
+        self.git(bare, '--git-dir=.', 'remote', 'add', 'origin', 'https://github.com/me/mirror')
+        (self.home / 'work' / 'private').mkdir(parents=True)
+        (bare / 'gitdir').write_text(str(self.home / 'work' / '.git') + '\n')
+        self.machine('personal', personal_owners=['me'], work_dirs=[str(self.home / 'work' / 'private')])
+        self.assertEqual(self.answer(bare)[1], 'personal')
+
     def test_a_gitdir_file_in_a_plain_folder_is_nothing(self):
         notes = self.home / 'notes'
         notes.mkdir()
