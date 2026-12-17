@@ -670,6 +670,16 @@ class DataGroupTests(unittest.TestCase):
         self.repo('job/nm/n', str(mirror))
         self.assertEqual(self.answer_content(top), (0, 'internal'))
 
+    def test_a_nested_bare_repositorys_submodule_url_can_make_the_folder_work(self):
+        self.machine(open_orgs=['github.com/up'], work_orgs=['acme'])
+        top = self.repo('proj/p', 'https://github.com/up/lib')
+        bare = top / 'mirror.git'
+        self.git(top, 'init', '-q', '--bare', str(bare))
+        self.git(bare, '--git-dir=.', 'remote', 'add', 'origin', 'https://github.com/up/lib')
+        self.assertEqual(self.answer_content(top), (0, 'open'))
+        self.git(bare, '--git-dir=.', 'config', 'submodule.dep.url', 'https://github.com/acme/private')
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
+
     def test_a_work_org_beats_an_open_one_and_a_plain_folder_is_never_open(self):
         self.machine(open_orgs=['github.com/up'], work_orgs=['up'], work_dirs=['~/job'])
         self.assertEqual(self.answer_content(self.repo('job/lib', 'https://github.com/up/lib')), (0, 'internal'))
