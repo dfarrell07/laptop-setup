@@ -10,6 +10,8 @@ Agents stage the unsigned delegate-cron catalog and the agent-swarm spec in ~/.l
      removed if it changed or does not verify. A same-user process that replaces the tools themselves, or changes a file for
      the instant of a signature and back, cannot be ruled out by a same-user program: the signers' own digest lines at the touch
      are the last check);
+     Before that `yes` the staged delegate-cron files are compared, in memory, with what the repository's scripts/stage-delegate-cron.py
+     renders for this machine (the live-proof time and the generation aside): a hand-edited or stale staging is refused;
   2. sets delegate_cron_enabled, agent_swarm_enabled and the key in agent_swarm_allowed_signers in config.yml, then applies the
      chunks agents, agents_swarm and delegate_cron with NOKEY=1 NOSUDO=1;
   3. installs the bytes it printed into ~/.config/laptop-setup/{delegate-cron,swarm}/ (0700 folders, 0600 files) and removes any
@@ -132,7 +134,12 @@ def read_staged(home):
         folder = base / name
         plain_dir(folder, 'staging folder')
         files = {}
-        for path in sorted(folder.rglob('*')):
+        def walk_error(err):
+            raise Refusal(f'cannot read {err.filename}: {err.strerror}')
+        found = []
+        for top, dirs, names in os.walk(folder, onerror=walk_error):  # an unreadable folder is an error, never skipped
+            found += [Path(top) / name for name in dirs + names]
+        for path in sorted(found):
             rel = path.relative_to(folder)
             if path.is_symlink():
                 raise Refusal(f'{path} is a symbolic link')
@@ -152,6 +159,28 @@ def read_staged(home):
             raise Refusal(f'{folder / main_file} is missing: nothing is staged for {name}')
         staged[name] = files
     return staged
+
+
+def repo_render_lines(root, staged, machine):
+    """The ways the staged delegate-cron files differ from what the repository's own stager renders for `machine` (one line each,
+    empty when equal), computed in this process from the bytes read once, with the repository's scripts/stage-delegate-cron.py:
+    a catalog edited by hand, or staged before the repository changed, is refused before the yes, not found after the signature.
+    Call it on the raw staged files: the live-proof time and the generation bump are made after it."""
+    path = root / 'scripts/stage-delegate-cron.py'
+    try:
+        spec = importlib.util.spec_from_file_location('fleet_sign_stage', path)
+        module = importlib.util.module_from_spec(spec)
+        # the source as it is now, never a cached .pyc whose size and time still match an edit
+        exec(compile(read_regular(path), str(path), 'exec'), module.__dict__)
+        have = staged['delegate-cron']
+        want = module.render(machine, module.generation_of(have))
+    except (Exception, SystemExit) as err:  # the stager exits with its own message for a prompt it cannot place
+        raise Refusal(f'cannot render what the repository stages for {machine} with {path} ({safe(err)}): fix the repository or run '
+                      'python3 scripts/stage-delegate-cron.py') from None
+    lines = [f'differs: {rel}' for rel in sorted(want.keys() & have.keys()) if want[rel] != have[rel]]
+    lines += [f'missing: {rel}' for rel in sorted(want.keys() - have.keys())]
+    lines += [f'not in the repository: {rel}' for rel in sorted(have.keys() - want.keys())]
+    return lines
 
 
 def fill_live_proof(staged, now):
@@ -559,6 +588,14 @@ def prepare(home, root, now):
     --preview both run exactly this."""
     staged = read_staged(home)
     notes = []
+    machine = 'macos' if sys.platform == 'darwin' else 'linux'  # the stager's own default
+    differ = repo_render_lines(root, staged, machine)
+    if differ:
+        more = f' (+{len(differ) - 5} more)' if len(differ) > 5 else ''
+        raise Refusal(f'the staged delegate-cron files are not what the repository renders for {machine} (hand-edited, or '
+                      f'staged before the repository changed): {safe("; ".join(differ[:5]))}{more}. '
+                      'Run python3 scripts/stage-delegate-cron.py to stage it again, and remove any file listed as not in the repository')
+    notes.append(f'the staged delegate-cron files equal what the repository renders for {machine} (the generation aside)')
     unfilled = staged['delegate-cron']['catalog.yml']
     cron = fill_live_proof(staged, now)
     if cron:
