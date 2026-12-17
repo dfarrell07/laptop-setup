@@ -381,6 +381,10 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   system_logind_idle_sec: 900           (roles/system/defaults) — seconds idle before logind locks screen
 #   containers_macos_machine_enabled: true  (roles/containers/defaults) — macOS: podman machine VM, started at login;
 #     size at creation with containers_macos_machine_cpus / _memory_mb / _disk_gb (4 / 4096 / 60)
+#   containers_macos_machine_recycle_mb: 0  (roles/containers/defaults) — macOS: restart the running machine when its VM
+#     process holds more host memory than this (MB, top's MEM), stopping its containers; 0: off. Only while every file in
+#     containers_macos_machine_recycle_locks (absolute paths, e.g. a lab's flock files) is free, at most every
+#     containers_macos_machine_recycle_hours (6)
 #   containers_macos_machine_registries: [registry.redhat.io] on work, [] on personal  (group_vars/all/vars.yml) —
 #     macOS: vault registries (vault_registry_tokens) root inside the podman machine logs in to, for rootful pulls and builds
 #   containers_docker_config_link: true  (roles/containers/defaults) — Linux: link ~/.docker/config.json to the Podman

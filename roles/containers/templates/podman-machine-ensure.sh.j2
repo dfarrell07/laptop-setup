@@ -2,14 +2,42 @@
 # {{ ansible_managed }}
 # Run by the podman machine LaunchAgent at login and every {{ containers_macos_machine_check_seconds | int }}s: starts the
 # machine only when it is stopped, was provisioned (booted once by the play) and is not on hold, and trims a running
-# one's disk (containers_macos_machine_trim_hours), pruning it weekly first when containers_prune_enabled. Logs only
-# when it starts it or a trim or prune fails.
+# one's disk (containers_macos_machine_trim_hours), pruning it weekly first when containers_prune_enabled, and restarts
+# one whose VM process holds too much host memory (containers_macos_machine_recycle_mb, off by default). Logs only when
+# it starts or restarts it or a trim, prune or restart fails.
 # Keep it stopped (and untrimmed) on purpose: touch {{ containers_macos_machine_hold_file }}
 podman={{ containers_podman_bin | quote }}
 name={{ containers_macos_machine_name | quote }}
 [ -e {{ containers_macos_machine_hold_file | quote }} ] && exit 0
 state=$("$podman" machine inspect --format '{{ '{{' }}.State{{ '}}' }}' "$name" 2>/dev/null) || exit 0  # no machine yet: the play creates it
 if [ "$state" = running ]; then
+{% if containers_macos_machine_recycle_mb | int > 0 %}
+  # containers_macos_machine_recycle_mb: restart a VM process over {{ containers_macos_machine_recycle_mb | int }} MB of host memory while
+  # its lock files are free, at most every {{ containers_macos_machine_recycle_hours | int }}h. lockf -t 0 fails at once (75) on a held lock; it
+  # holds each lock until the restart ends and does not pass it to the restart (a lock inherited by the VM process would stay held).
+  rstamp={{ containers_macos_machine_recycle_stamp | quote }}
+  if [ -z "$(find "$rstamp" -mmin -{{ containers_macos_machine_recycle_hours | int * 60 }} 2>/dev/null)" ]; then
+    pid=$(pgrep -f -- "/machine/[a-z]*/$name-" | head -n 1)
+    mb=$([ -n "$pid" ] && top -l 1 -pid "$pid" -stats mem | tail -n 1 | awk '{
+      v = $1; sub(/[+-]$/, "", v); u = substr(v, length(v)); n = substr(v, 1, length(v) - 1) + 0
+      if (u == "K") n /= 1024; else if (u == "G") n *= 1024; else if (u == "T") n *= 1048576; else if (u != "M") n = 0
+      printf "%d", n }')
+    if [ "${mb:-0}" -gt {{ containers_macos_machine_recycle_mb | int }} ]; then
+      rc=0
+      {% for lock in containers_macos_machine_recycle_locks %}lockf -k -s -t 0 {{ lock | quote }} {% endfor %}sh -c '
+        touch "$3"
+        echo "$(date "+%Y-%m-%d %H:%M:%S") restarting $2 at $4 MB"
+        "$1" machine stop "$2" >/dev/null 2>&1 || exit 1
+        "$1" machine start "$2" >/dev/null 2>&1 || exit 1' sh "$podman" "$name" "$rstamp" "$mb" || rc=$?
+      # 75: a lock is held (busy: try at the next check). A failed start is retried by the next check, which finds it stopped.
+      if [ "$rc" != 0 ] && [ "$rc" != 75 ]; then
+        touch "$rstamp"  # e.g. a lock file that cannot be opened: log it once per interval, not every check
+        echo "$(date '+%Y-%m-%d %H:%M:%S') restarting $name failed ($rc)"
+      fi
+      [ "$rc" = 75 ] || exit 0
+    fi
+  fi
+{% endif %}
 {% if containers_prune_enabled | bool %}
   # containers_prune_enabled: weekly, like Linux's podman-prune.timer (containers_prune_schedule is systemd-only).
   # Stopped containers and dangling images; volumes are kept. Before the trim, which then returns the space. It prunes the
