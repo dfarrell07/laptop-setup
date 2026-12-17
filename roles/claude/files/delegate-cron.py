@@ -2453,10 +2453,11 @@ def fetch_task(ctx, task, ts):
     st['next_try'] = 0
     busy = set(r.get('item') for key in ('running', 'launching') for r in ctx.state[key]
                if r['id'] == task['id'] and r.get('item'))
-    queue = []
+    queue, skipped_busy = [], False
     for item in result.items:
         path = os.path.join(snap_root, item.name)
         if not (ITEM_RE.match(item.name) and item.path == path and real_dir(path)) or item.name in busy:
+            skipped_busy = skipped_busy or item.name in busy
             drop_snapshot(item.path if item.path == path else None)  # an item already being reviewed is not made twice
             continue
         ops = prefetch_module().clean_ops(item.commit)
@@ -2467,10 +2468,11 @@ def fetch_task(ctx, task, ts):
     queue = queue[:QUEUE_MAX]
     if not queue:
         drop_snapshot(snap_root)
+        note = result.note or ('skipped: still running' if skipped_busy else 'no new items')
         st['last'] = {'outcome': 'nothing-to-do', 'at': int(ts), 'run': None}
-        ctx.log_once('nothing:' + task['id'], 'task %s: nothing to do (%s)' % (task['id'], one_line(result.note or 'no new items', 120)))
+        ctx.log_once('nothing:' + task['id'], 'task %s: nothing to do (%s)' % (task['id'], one_line(note, 120)))
         ctx.save_state()
-        return 'nothing-to-do', result.note or 'no new items'
+        return 'nothing-to-do', note
     st['queue'] = queue
     st['items_day'] = [day, used + len(queue)]
     ctx.log('task %s fetched %d item(s): %s' % (task['id'], len(queue), ' '.join(q['item'] for q in queue)))
@@ -3348,8 +3350,10 @@ def cmd_check(args, settings):
             except CronError as exc:
                 line('WARN', 'the GitHub token file is not usable: %s' % exc)
             else:
-                line('PASS' if token else 'WARN', 'GitHub token %s' % ('is set' if token else
-                     'is not set: prefetch runs anonymously (60 calls an hour); `delegate-cron token-set`'))
+                github = [t['id'] for t in cat.tasks if (t.get('prefetch') or {}).get('fetcher') != 'jira-issues' and t.get('prefetch')]
+                line('PASS' if token or not github else 'WARN', 'GitHub token %s' % ('is set' if token else
+                     'is not set, and the catalog holds GitHub prefetch tasks (%s): they run anonymously, 60 calls an hour, and wait '
+                     'whenever the limit is hit; `delegate-cron token-set`' % ', '.join(github) if github else 'is not set (no task needs it)'))
     try:
         ctx = Ctx(settings)
         ctx.prepare()
