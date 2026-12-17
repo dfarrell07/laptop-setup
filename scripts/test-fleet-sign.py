@@ -479,8 +479,15 @@ class FleetSign(Case):
         self.assertIn('BYPASS (text scan, may be a comment) in the staged spec, line 6: mode: bypass', text)
         self.assertIn('refused while agent_swarm_allow_bypass is off', text)
         self.assertNotIn('BOTH SWITCHES ARE ON', text)
-        # shown again after the listing, so both are on the screen when the question is asked
+        # the switch is on the screen twice (top, and with the entries just above the question); the entries once
         self.assertEqual(seen[0].count('swarm bypass:'), 2)
+        for entry in ('BYPASS (parsed agent)', 'BYPASS (text scan'):
+            self.assertEqual(seen[0].count(entry), 1, entry)
+        self.assertLess(seen[0].index('swarm bypass:'), seen[0].index('=== delegate-cron'))
+        self.assertGreater(seen[0].index('BYPASS (parsed agent)'), seen[0].index('=== swarm'))
+        # the closing line is what the run does, not a command for the owner to run
+        self.assertIn('nothing for you to apply', seen[0])
+        self.assertNotIn('Then: make apply', seen[0])
 
     def test_with_the_machine_switch_on_the_screen_says_both_are_on(self):
         self.bypass_spec()

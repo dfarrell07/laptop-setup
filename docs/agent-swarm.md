@@ -387,8 +387,8 @@ all stops it before the screen. It reads `config.yml`, not what is deployed, so 
 with `--here` or `--no-worktree`: it always gets a new worktree, and launch checks both are recorded. `-e agent_swarm_allow_bypass=...`
 is refused by the wrapper. The machine switch lives in `config.yml`, which an agent with file access could edit, so the signed spec
 (the owner's touch) is the gate that counts, not the switch alone.
-`make fleet-sign` prints the switch's value from `config.yml` and every staged `mode: bypass` entry before the `yes`, and again
-after the listing: an agent the parser reads as `bypass` is labelled "parsed agent", a line that only mentions the word "text scan".
+`make fleet-sign` prints the switch's value from `config.yml` and every staged `mode: bypass` entry before the `yes`: the switch at the
+top and again, with the entries once, after the listing, just above the question. An agent the parser reads as `bypass` is labelled "parsed agent", a line that only mentions the word "text scan".
 The staged spec is
 `~/.local/state/fleet-staging/swarm/swarm.yml`;
 a signed edit needs a higher `serial`, and `make fleet-sign` itself applies both chunks.
