@@ -790,6 +790,25 @@ class DataGroupTests(unittest.TestCase):
         confirmed = self.repo('proj/acme', 'https://github.com/acme/x')
         self.assertEqual(self.answer_content(confirmed), (0, 'internal'))
 
+    def test_a_nested_clone_kept_for_work_stays_work_when_git_cannot_read_its_config(self):
+        inner = self.home / 'proj/w/inner'
+        self.machine('work', open_orgs=['github.com/up'], personal_owners=['me'], work_dirs=[str(inner)])
+        top = self.repo('proj/w', 'https://github.com/me/x')
+        self.repo('proj/w/inner', 'https://github.com/other/x')
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
+        with open(inner / '.git/config', 'a') as f:
+            f.write('\n[broken\n')
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
+
+    def test_a_nested_fork_gh_cannot_check_is_not_confirmed_personal(self):
+        self.machine('personal', work_orgs=['acme'], personal_owners=['me'])
+        top = self.repo('proj/o', 'https://github.com/me/outer')
+        self.repo('proj/o/n', 'https://github.com/me/nested')
+        self.assertEqual(self.answer_content(top), (0, 'personal'))
+        (self.home / 'forks' / 'me_nested').write_text('fail')
+        self.assertEqual(self.answer_content(top), (5, 'internal'))
+        self.assertEqual(self.answer_content(top / 'n'), (5, 'internal'))
+
     def test_a_nested_clone_kept_for_work_makes_its_enclosing_clone_work(self):
         inner = self.home / 'proj/w/inner'
         self.machine('work', open_orgs=['github.com/up'], personal_owners=['me'])

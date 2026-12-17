@@ -463,13 +463,14 @@ content_fits() {
 }
 
 # Refuse unless every folder in $3 (one per line) fits the mark $1 of pair $2, and a personal2 pair holds only confirmed
-# personal ones; $4 begins the refusal
+# personal ones; $4 begins the refusal; a $5 (--chrome) takes confirmed personal folders only
 content_recheck() {
 	local d k
 	while IFS= read -r d; do
 		[ -n "$d" ] || continue
 		k=$(folder_content "$d")
 		content_fits "$1" "$k" || die "$4: $d reads as $k, which a session marked --content $1 may not hold (docs/agent-start.md \"Data classes\")" 2
+		[ -z "$5" ] || [ "$k" = personal ] || die "$4: $d reads as $k, but --chrome takes only confirmed personal data" 2
 		case $2:$k in */personal2:personal) ;; */personal2:*) die "$4: $2 takes only confirmed personal data, but $d reads as $k" 2 ;; esac
 	done <<EOF5
 $3
@@ -575,6 +576,7 @@ auto_group() { # $1 the folder, $2 --content to ask for open, internal or person
 	why=$({ grep -m 1 'error:' "$err" || head -n 1 "$err"; } | tr -d '[:cntrl:]' | cut -c 1-200)
 	[ "$err" = /dev/null ] || rm -f -- "$err"
 	if [ "$rc" -eq 4 ]; then GROUP=personal CONTENT=personal GUESSED=1; return; fi
+	[ "$rc" -ne 5 ] || [ "${2:-}" != --content ] || rc=0 # internal only because gh could not check a fork: the strict answer holds
 	if [ "$rc" -ne 0 ]; then die "refused: data-group gave no answer (exit $rc${why:+: $why}): pass $hint"; fi
 	case ${2:-}:$out in
 	:work | :personal) GROUP=$out ;;
@@ -1325,7 +1327,7 @@ EOF2
 			[ "$CONTENT" != open ] || GUESSED='' ;;
 		esac
 		# the extra folders are judged like --dir: none looser than the mark (a session marked open holds only open ones)
-		content_recheck "$content" "$pair" "$adddirs" refused
+		content_recheck "$content" "$pair" "$adddirs" refused "$([ -z "$chrome" ] || echo strict)"
 		case $content in personal) group=personal ;; *) group=work ;; esac
 	elif [ "$group" != work ]; then
 		# auto and an explicit personal both take data-group's answer: an explicit personal never lowers what it
@@ -1836,7 +1838,7 @@ EOF3
 		# the harness starts in the working directory this script has: when that is not the recorded folder it is judged too
 		case $sfold$PWD in *[[:cntrl:]]*) die "refused at launch: a folder name with a control character" 2 ;; esac
 		[ "$PWD" = "$sfold" ] || sfold=$sfold$'\n'$PWD
-		content_recheck "$M_content" "$pair" "$sfold"$'\n'"$M_add_dir" "refused at launch"
+		content_recheck "$M_content" "$pair" "$sfold"$'\n'"$M_add_dir" "refused at launch" "$([ "$chrome" != --chrome ] || echo strict)"
 	else
 		# legacy --group on a personal2 pair: the folders must still read confirmed personal (the --content question walks nested repositories)
 		case $pair:$M_group in

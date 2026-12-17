@@ -492,6 +492,8 @@ def nested_remotes(cwd, written, limit=20000, places=None):
         bare = (not os.path.lexists(os.path.join(here, ".git")) and os.path.isfile(os.path.join(here, "HEAD"))
                 and os.path.isdir(os.path.join(here, "objects")) and os.path.isdir(os.path.join(here, "refs")))
         if bare or (os.path.lexists(os.path.join(here, ".git")) and os.path.realpath(here) != os.path.realpath(top)):
+            if places is not None:  # recorded before its config is read: a clone kept for work stays work if git cannot read it
+                places.append(here)
             try:
                 opts = ("--git-dir=.",) if bare else ()
                 mine = []
@@ -500,7 +502,7 @@ def nested_remotes(cwd, written, limit=20000, places=None):
                 if any(os.path.isdir(x) and transport_override(x) for x in dict.fromkeys(mine) if x != here):
                     ok = False  # a local mirror or a git dir that rewrites where it fetches from
                 if places is not None:  # for the work_dirs check: a nested clone kept for work makes the folder work
-                    places.extend([here, *mine])
+                    places.extend(mine)
                 urls.extend(found)
                 if isinstance(every, list):
                     urls.extend(every)
@@ -589,7 +591,7 @@ def repo_signal(cwd, facts, content=False):
         return [x.strip() for x in v if isinstance(x, str) and x.strip()] if isinstance(v, list) else []
     work = {o.lower() for o in strings("work_orgs")}
     mine = {o.lower() for o in strings("personal_owners")}
-    places, written = [cwd], []
+    places, written, around = [cwd], [], []
     urls = repo_urls(cwd, places, written)
     if content and isinstance(urls, list) and not any(
             p and is_work(p[0], p[1], work) for p in map(parse_remote, [*written, *urls])):
@@ -598,6 +600,7 @@ def repo_signal(cwd, facts, content=False):
             return "work", why
         if is_open:
             return "open", why
+        around = list(seen)
         for u in seen:  # a work remote found in a nested repository is work, whatever the profile would guess
             p = parse_remote(u)
             if p and is_work(p[0], p[1], work):
@@ -618,7 +621,8 @@ def repo_signal(cwd, facts, content=False):
     if any(p and is_work(p[0], p[1], work) for _, p in parsed):
         return "work", f"repository {text}"
     unknown = foreign = False
-    for _, p in parsed:  # GitHub remotes: moved to, or a fork of, a work repository or anyone else's?
+    for _, p in parsed + [(u, parse_remote(u)) for u in dict.fromkeys(around) if u not in urls]:
+        # GitHub remotes, nested repositories' too: moved to, or a fork of, a work repository or anyone else's?
         if p and p[0] == "github.com" and len(p[1]) >= 2 and (work or p[1][0] in mine):
             owners = repo_owners(p[1][0], p[1][1])
             if owners is None:
