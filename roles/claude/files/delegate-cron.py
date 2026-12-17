@@ -1929,7 +1929,7 @@ def prune_results(folder, keep):
 
 
 VERDICT_RE = re.compile(r'[\s#>*_`-]*VERDICT:')
-FAILED_RE = re.compile(r'[\s#>*_`-]*FAILED:')
+FAILED_RE = re.compile(r'[\s#>*_`-]*FAILED[*_`]*:')
 TOKEN8_RE = re.compile(r'[0-9a-f]{8}\Z')
 # What a prefetch run's prompt starts with: where the snapshot is, and a per-run token the answer must carry, so that an answer
 # from a model that never saw this header cannot count as a review.
