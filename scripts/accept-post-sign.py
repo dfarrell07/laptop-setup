@@ -6,7 +6,7 @@ given. The scheduler's own `check` and `plan` may (re)create its state folders a
     python3 scripts/accept-post-sign.py --expect-catalog SHA256 --expect-swarm DIGEST [--run TASK]
 
 Both values are what `make fleet-sign` showed the owner before the `yes`: the catalog's sha256 and the swarm's signing digest (the
-swarm.yml file's full sha256 is accepted too; the closing OK line shows only 12 characters of it, too few).
+swarm.yml file's sha256 is refused: it leaves out the prompts the spec names).
 
   catalog   the installed catalog.yml has the shown sha256 (and no `@NAME@` placeholder); every prompt equals its staged copy
             (the catalog itself may differ from raw staging: fleet-sign fills a live-proof time and raises the generation);
@@ -321,15 +321,10 @@ def check_swarm(expect, stage_root):
     code, out = run(['env', '-u', 'AGENT_START_DEPTH', 'agent-swarm', 'verify'])  # agent-start refuses a dry run inside a session
     found = re.search(r'digest=([0-9a-f]{64})', out)
     digest = found.group(1) if found else None
-    installed = HOME / '.config/laptop-setup/swarm/swarm.yml'
-    try:
-        file_sha = sha256(installed) if installed.is_file() else None
-    except OSError:
-        file_sha = None
     if code != 0 or not digest:
         report('FAIL', 'swarm verify', 'exit %d: %s' % (code, (out.splitlines() or ['no output'])[-1][:150]))
-    elif expect not in (digest, file_sha):
-        report('FAIL', 'swarm verify', 'the signed digest is %s (swarm.yml %s), the owner was shown %s' % (digest, file_sha, expect))
+    elif expect != digest:  # the swarm.yml file hash leaves out the prompts the spec names: only the signing digest covers them
+        report('FAIL', 'swarm verify', 'the signed digest is %s, the owner was shown %s (the signing digest, not the swarm.yml file hash)' % (digest, expect))
     else:
         report('PASS', 'swarm verify', 'signed digest %s' % digest)
     code, out = run(['agent-swarm', 'status', '--json'], data=True)
@@ -444,7 +439,7 @@ def check_run(task, ids, wait_s, text):
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     p.add_argument('--expect-catalog', required=True, help='the catalog sha256 `make fleet-sign` showed')
-    p.add_argument('--expect-swarm', required=True, help='the swarm signing digest `make fleet-sign` showed (or the swarm.yml sha256)')
+    p.add_argument('--expect-swarm', required=True, help='the swarm signing digest `make fleet-sign` showed (the `digest` line; not the swarm.yml file hash)')
     p.add_argument('--run', metavar='TASK', help='also start one real run of this catalog task (spends quota), only if all else passed')
     p.add_argument('--run-wait', type=int, default=1200, help='seconds to wait for that run')
     args = p.parse_args()
