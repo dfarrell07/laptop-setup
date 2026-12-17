@@ -4751,6 +4751,10 @@ class AgentStartContent(AgentStartBase):
         self.assertIn('extra-wk', out.stderr)
         ok = self.run_args('claude/personal2', group='personal')[1:]
         self.assertEqual(self.start('check', *ok).returncode, 0)
+        fine = self.folder('extra-me')
+        both = self.run_args('claude/personal2', group='personal', extra=['--add-dir', str(fine)])[1:]
+        out = self.start('check', *both)
+        self.assertEqual(out.returncode, 0, out.stderr)
 
     def test_chrome_with_a_declared_mark_needs_a_folder_confirmed_personal(self):
         self.machine('personal')

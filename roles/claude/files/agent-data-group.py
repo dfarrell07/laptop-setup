@@ -494,15 +494,13 @@ def nested_remotes(cwd, written, limit=20000, places=None):
         if bare or (os.path.lexists(os.path.join(here, ".git")) and os.path.realpath(here) != os.path.realpath(top)):
             if places is not None:  # recorded before its config is read: a clone kept for work stays work if git cannot read it
                 places.append(here)
+            mine = []
             try:
                 opts = ("--git-dir=.",) if bare else ()
-                mine = []
                 found = with_local_remotes(here, mine, written, *opts)  # its own remotes; none: a repository nothing is known of
                 every = bare_submodule_urls(here, written) if bare else repo_urls(here, mine, written)  # and its submodules
                 if any(os.path.isdir(x) and transport_override(x) for x in dict.fromkeys(mine) if x != here):
                     ok = False  # a local mirror or a git dir that rewrites where it fetches from
-                if places is not None:  # for the work_dirs check: a nested clone kept for work makes the folder work
-                    places.extend(mine)
                 urls.extend(found)
                 if isinstance(every, list):
                     urls.extend(every)
@@ -510,6 +508,9 @@ def nested_remotes(cwd, written, limit=20000, places=None):
                     ok = False
             except Unreadable:
                 ok = False
+            finally:
+                if places is not None:  # for the work_dirs check, whatever git could read: a clone or mirror kept for work
+                    places.extend(mine)
     return urls, ok
 
 
@@ -614,7 +615,7 @@ def repo_signal(cwd, facts, content=False):
         p = parse_remote(u)
         if p and is_work(p[0], p[1], work):
             return "work", f"repository {'/'.join([p[0], *p[1][:1]])} (as configured)"
-    if not urls:
+    if not urls and not around:
         return None, "no repository remote"
     parsed = [(u, parse_remote(u)) for u in urls]
     text = ", ".join(sorted({f"{p[0]}/{p[1][0]}" if p and p[1] else (p[0] if p else u) for u, p in parsed}))
@@ -637,6 +638,8 @@ def repo_signal(cwd, facts, content=False):
     if unknown or foreign:  # a fork of someone else's repository (an employer's, when work_orgs is empty) isn't yours
         note = "moved to or forked from another owner" if foreign else "gh could not check forks"
         return None, f"repository {text}: {note}"
+    if not urls:  # no remote of its own: what only the repositories inside it say is not enough
+        return None, "no repository remote"
     if any(p is None or p[0] != "github.com" or len(p[1]) < 2 or p[1][0] not in mine for _, p in parsed):
         return None, f"repository {text} is not a personal_owners one"  # only GitHub's fork parents are checked
     return "personal", f"repository {text}"
