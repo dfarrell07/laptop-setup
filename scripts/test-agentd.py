@@ -414,6 +414,20 @@ esac
         self.assertEqual(self.manager('upkeep', env=stall).returncode, 0)
         self.assertEqual(self.todo(), {})
 
+    def test_a_screen_that_changes_while_it_is_read_is_not_called_stalled(self):
+        self.harness('Please run /login', after=6)  # shown after the start's own check
+        self.assertEqual(self.refused_start().returncode, 0)
+        stall = {'AGENT_START_STALL_SCREEN': '1'}
+        self.assertTrue(wait_for(lambda: 'login' in self.run_script('agent-start', 'stalled', **stall).stdout, timeout=30))
+        # the sign-in text arrives between the idle check and the capture: the first read of the screen's time is old, the next new
+        executable(self.bin / 'tmux', '#!/bin/sh\ncase "$*" in\n'
+                   '*window_activity*) echo read >> "$HOME/calls"; n=$(grep -c read "$HOME/calls")\n'
+                   '  if [ "$n" = 1 ]; then echo $(($(date +%s) - 100)); else date +%s; fi; exit 0 ;;\n'
+                   '*capture-pane*) echo capture >> "$HOME/calls" ;; esac\n'
+                   f'exec {TMUX_DIR}/tmux "$@"\n')
+        self.assertEqual(self.run_script('agent-start', 'stalled', **stall).stdout, '')
+        self.assertEqual((self.home / 'calls').read_text().split(), ['read', 'capture', 'read'])  # it looked again after the capture
+
     # --- run: a one-off through delegate ---
 
     def fake_delegate(self, rc=0):

@@ -1997,6 +1997,8 @@ stalled() {
 		pair=$(meta_get "$STATE/$s" pair)
 		# only the bottom of the screen: a login menu or a limit notice sits there, older conversation text does not
 		t capture-pane -p -t "=$s:" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 15 | cut -c 1-300 > "$tmp/screen"
+		# text that arrived after the idle check above is not an idle screen: judge it at the next scan
+		[ "$(screen_at "$s")" = "$act" ] || continue
 		if why=$(stuck_screen "${pair%%/*}" "$tmp/screen" "$(meta_get "$STATE/$s" prompt)"); then
 			kind=$(stuck_kind "$why")
 			if [ "$kind" = login ]; then
