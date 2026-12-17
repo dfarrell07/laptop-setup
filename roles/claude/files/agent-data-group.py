@@ -361,6 +361,41 @@ def github_repo(owner, name):
     return fields[0] == "true", *[f.lower() for f in fields[1:]]
 
 
+@functools.lru_cache(maxsize=None)
+def commit_in(owner, name, sha):
+    """Whether GitHub has commit sha in owner/name now (a fork's own network included): True, False, or None when gh can't
+    say (an outage or a timeout is not a 'no'). Asked once a run and never kept."""
+    try:
+        p = subprocess.run(["gh", "api", "--hostname", "github.com", f"repos/{owner}/{name}/commits/{sha}", "--jq", ".sha"],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if p.returncode == 0:
+        return True
+    return False if re.search(r"HTTP (404|422)|No commit found", p.stderr) else None
+
+
+def history_gap(top_dir, bare):
+    """None when the repository at top_dir shares history with every GitHub repository its own remotes name (one of its root
+    commits is there), else why not: a `git init` that only had a remote added is not a clone of it. A remote gh could not
+    answer for reads as 'gh could not say'. The mark is about where the clone came from, not what its files hold."""
+    opts = ("--git-dir=.",) if bare else ()
+    roots = (git_out(top_dir, *opts, "rev-list", "--max-parents=0", "HEAD") or "").split()[:8]
+    if not roots:
+        return "this repository has no commit that is in its remote's history"
+    for name in (git_out(top_dir, *opts, "remote") or "").split():
+        p = parse_remote(chomp(git_out(top_dir, *opts, "remote", "get-url", "--", name) or ""))
+        if not p or p[0] != "github.com" or len(p[1]) != 2:
+            continue  # open_remote has already judged every remote; a local-path one has no GitHub history to ask
+        found = [commit_in(p[1][0], p[1][1], r) for r in roots]
+        if True in found:
+            continue
+        if None in found:
+            return f"gh could not say about {p[1][0]}/{p[1][1]}"
+        return f"no commit of this repository is in {p[1][0]}/{p[1][1]}: not a clone of it"
+    return None
+
+
 def open_entry(full, entries):
     """Whether github.com/owner/repo is named by an open_orgs entry: github.com/owner or github.com/owner/repo."""
     owner = full.split("/", 1)[0]
@@ -571,6 +606,9 @@ def open_signal(top_dir, urls, written, entries, work, places=()):
         why = open_remote(url, entries, work)
         if why:
             return False, why, seen
+    gap = history_gap(top_dir, bare_top)
+    if gap:
+        return False, gap, seen
     return True, "every remote is a public repository named by open_orgs", seen
 
 
