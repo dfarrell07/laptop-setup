@@ -196,6 +196,16 @@ class Preview(Case):
         self.assertIn('delegate_cron_dir', '\n'.join(out))
         self.assertEqual(self.go(), 2)
 
+    def test_the_preview_makes_the_config_edits_refusals_of_a_run(self):
+        original = self.config.read_text()
+        for extra in ('delegate_cron_enabled: false\ndelegate_cron_enabled: false\n', 'agent_fleet_allowed_signers: []\n',
+                      'agent_swarm_allowed_signers: [a, b]\n'):
+            with self.subTest(extra=extra):
+                self.config.write_text(original + extra)
+                code, out = self.preview()
+                self.assertEqual((code, self.go()), (2, 2), out)
+                self.assertIn('refused, as fleet-sign would', '\n'.join(out))
+
     def test_the_stable_value_follows_the_one_generation_decision_even_in_the_same_minute_as_the_last_sign(self):
         folder = self.home / '.config/laptop-setup/delegate-cron'
         folder.mkdir(parents=True)
