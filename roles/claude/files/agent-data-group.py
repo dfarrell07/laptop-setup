@@ -459,8 +459,10 @@ def nested_remotes(cwd, written, limit=20000, places=None):
     top level and goes on past a problem, so a work remote found later is still seen. ok is False when a folder cannot
     be read, a repository has no remote or an odd transport, a symlink leaves the tree, or the walk passes limit."""
     top = chomp(git_out(cwd, "rev-parse", "--show-toplevel") or "")
+    topts = ()
     if not top:
         top = bare_root(cwd) or ""  # a bare repository named directly has no top level
+        topts = ("--git-dir=.",)
     if not top:
         return [], False
     root = top
@@ -475,7 +477,7 @@ def nested_remotes(cwd, written, limit=20000, places=None):
             root = bare_root(up)
         else:
             break
-    urls, seen, real, ok = [], 0, os.path.realpath(root), not transport_override(top)
+    urls, seen, real, ok = [], 0, os.path.realpath(root), not transport_override(top, *topts)
 
     def fail(err):
         nonlocal ok
@@ -490,6 +492,7 @@ def nested_remotes(cwd, written, limit=20000, places=None):
                 target = os.path.realpath(path)
                 if places is not None:
                     places.append(target)  # a work_dirs folder or file behind a link still counts
+                    LINK_TARGETS.append(target)
                 if target != real and not target.startswith(real + os.sep):
                     ok = False  # a link out of the tree: what it holds is not judged
         dirs[:] = [d for d in dirs if d != ".git"]
@@ -507,11 +510,14 @@ def nested_remotes(cwd, written, limit=20000, places=None):
                 every = bare_submodule_urls(here, written) if bare else repo_urls(here, mine, written)  # and its submodules
                 if any(os.path.isdir(x) and transport_override(x) for x in dict.fromkeys(mine) if x != here):
                     ok = False  # a local mirror or a git dir that rewrites where it fetches from
+                    NESTED_UNREADABLE.append(here)
                 urls.extend(found)
                 if isinstance(every, list):
                     urls.extend(every)
                 if not found or not isinstance(every, list) or transport_override(here, *opts):
                     ok = False
+                    if found and (not isinstance(every, list) or transport_override(here, *opts)):
+                        NESTED_UNREADABLE.append(here)  # one that cannot be judged: nothing about the folder is confirmed
             except Unreadable:
                 ok = False
                 NESTED_UNREADABLE.append(here)
@@ -528,7 +534,8 @@ def open_signal(top_dir, urls, written, entries, work, places=()):
     written = list(written)
     base = list(places)
     nested, ok = nested_remotes(top_dir, written, places=places if isinstance(places, list) else None)
-    own = git_out(top_dir, "remote")  # a repository with none (a scratch one inside a clone) is not judged by what is around it
+    bare_top = git_out(top_dir, "rev-parse", "--show-toplevel") is None and bare_root(top_dir) is not None
+    own = git_out(top_dir, *(("--git-dir=.",) if bare_top else ()), "remote")  # a repository with none (a scratch one inside a clone) is not judged by what is around it
     ok = ok and (own is None or bool(own.strip()))
     ok = ok and not any(os.path.isdir(p) and transport_override(p) for p in dict.fromkeys(base))  # local remotes, git dirs
     NESTED_URLS.extend(nested)
@@ -559,9 +566,16 @@ def is_work(host, segments, work):
     return any(f"{host}/{'/'.join(segments[:k])}" in work for k in range(1, len(segments)))
 
 
-def under_work_dir(places, dirs):
-    """The work_dirs entry (a tree kept for work, whatever the remotes say) that holds any of places or lies inside one,
-    by device and inode, so symlinks and a case-insensitive file system can't hide one; None when none does."""
+def within(path, roots):
+    """Whether path is one of roots or below one (real paths)."""
+    p = os.path.realpath(path)
+    return any(p == r or p.startswith(r.rstrip(os.sep) + os.sep) for r in roots)
+
+
+def under_work_dir(places, dirs, scope=None):
+    """The work_dirs entry (a tree kept for work, whatever the remotes say) that holds any of places, or lies inside one of
+    the places in scope (the folder and what is below it: not the repositories around it), by device and inode, so symlinks
+    and a case-insensitive file system can't hide one; None when none does."""
     entries = []
     for d in dirs:
         path = os.path.expanduser(d)
@@ -576,6 +590,8 @@ def under_work_dir(places, dirs):
         up = os.path.realpath(path)
         while True:
             for place in places:
+                if scope is not None and not within(place, scope):
+                    continue
                 try:
                     if os.path.samestat(os.stat(up), os.stat(place)):
                         return d
@@ -604,6 +620,7 @@ def under_work_dir(places, dirs):
 
 NESTED_UNREADABLE = []  # nested repositories git could not read: nothing about the folder is confirmed
 NESTED_URLS = []  # the effective remote URLs of the repositories inside the folder
+LINK_TARGETS = []  # where symlinks inside the folder lead: a work_dirs folder below one makes the folder work
 UNCONFIRMED = []  # set when "work" is only the fail-closed answer for a remote gh could not check
 
 
@@ -618,6 +635,7 @@ def repo_signal(cwd, facts, content=False):
     places, written = [cwd], []
     NESTED_UNREADABLE.clear()
     NESTED_URLS.clear()
+    LINK_TARGETS.clear()
     UNCONFIRMED.clear()
     urls = repo_urls(cwd, places, written)
     if content and isinstance(urls, list) and not any(
@@ -631,12 +649,15 @@ def repo_signal(cwd, facts, content=False):
             p = parse_remote(u)
             if p and is_work(p[0], p[1], work):
                 return "work", f"repository {'/'.join([p[0], *p[1][:1]])} (in a repository around this folder)"
-    hit = under_work_dir(places, strings("work_dirs"))
+    top = chomp(git_out(cwd, "rev-parse", "--show-toplevel") or "") or bare_root(cwd) or cwd
+    hit = under_work_dir(places, strings("work_dirs"), scope=[os.path.realpath(x) for x in (cwd, top, *LINK_TARGETS)])
     if hit:
         return "work", f"under {hit}"
     if urls == UNREADABLE:
+        UNCONFIRMED.append(cwd)
         return "work", "a repository git cannot read here (ownership, a broken config): treated as work"
     if NESTED_UNREADABLE:  # a repository inside that git cannot read could be a work one
+        UNCONFIRMED.append(cwd)
         return "work", f"a repository inside this folder that git cannot read ({NESTED_UNREADABLE[0]}): treated as work"
     for u in dict.fromkeys(written):  # a URL an insteadOf replaced can still say work; it never says personal
         p = parse_remote(u)
