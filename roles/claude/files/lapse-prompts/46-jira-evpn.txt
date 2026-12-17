@@ -1,6 +1,6 @@
 Read-only review. Do not modify the snapshot. After the VERDICT line described at the end, write findings as a numbered list ordered by severity (blocking, minor, note), each with the issue key and the snapshot file:line and how you verified it; if you find nothing, say so.
 
-Target: the Jiran issues of the CORENET project that changed recently, as the snapshot holds them, with a focus on the EVPN work: whether each issue is triaged, has a sensible priority, status, assignee, fix version and components, and whether anything needs attention (blocked, missing information, inconsistent with the work it describes).
+Target: the Jira issues of the CORENET project that changed recently, as the snapshot holds them, with a focus on the EVPN work: whether each issue is triaged, has a sensible priority, status, assignee, fix version and components, and whether anything needs attention (blocked, missing information, inconsistent with the work it describes).
 
 Budget: up to 25 minutes, a limit and not a target: stop as soon as the work is done, and do not pad. Read whole files, not excerpts, and follow each claim to the data that backs it before you report it. A run that is stopped (time, or an account limit) loses its final answer, so work as Progress says.
 

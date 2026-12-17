@@ -442,6 +442,9 @@ How it behaves:
   calls a day, so run `token-set` on a machine whose catalog holds them: `check` warns, naming those tasks, while no token is set.
   A pull-request task (`subm-prs`, `evpn-prs`, `subm-fbc-addon` with `trigger: pr-changed`) makes a snapshot only when a pull
   request's head or update time differs from the last ok run's; an item still being reviewed is logged as `skipped: still running`.
+  Only the pull requests the run's `cursor.txt` lists on its `covered:` line count as reviewed; the rest are fetched again. A CI
+  result that finishes after the last ok run does not change the head or update time, so it is not reviewed again until the pull
+  request changes.
 - **Time:** a fetch runs inside one tick and is not cut short; a slow GitHub can hold the tick lock for minutes, and the next ticks
   skip while it does.
 - **The module** `delegate-cron-prefetch.py` sits next to the script (mode 0700, owned by you, not group- or world-writable, or it

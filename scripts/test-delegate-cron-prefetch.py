@@ -1458,6 +1458,24 @@ class PrefetchTicks(TickBase):
         self.assertEqual(self.env.state()['tasks']['merges']['last']['outcome'], 'ok')
         self.assertEqual(json.loads(self.state_file('prefetch/merges/main.json').read_text()), {'head': self.head})
 
+    def test_read_cursor_reads_the_runs_cursor_and_nothing_else(self):
+        dc = self.env.dc
+        base = Path(os.path.realpath(tempfile.mkdtemp(prefix='cursor-test-')))
+        self.addCleanup(shutil.rmtree, str(base), True)
+        meta = {'kind': 'jobs', 'name': 'merges', 'class': 'c', 'run': 'r1'}
+        folder = base / 'jobs' / 'merges' / 'staging' / 'c' / 'r1'
+        folder.mkdir(parents=True)
+        ctx = mock.Mock()
+        ctx.settings = {'catalog_dir': str(base)}
+        self.assertEqual(dc.read_cursor(ctx, {'artifacts': meta}), '')  # no cursor.txt
+        self.assertEqual(dc.read_cursor(ctx, {}), '')
+        (folder / 'cursor.txt').write_text('covered: a#1@x\nnext: a#1\n')
+        self.assertEqual(dc.read_cursor(ctx, {'artifacts': meta}), 'covered: a#1@x\nnext: a#1\n')
+        (folder / 'cursor.txt').unlink()
+        (folder / 'other.txt').write_text('covered: a#1@x\n')
+        (folder / 'cursor.txt').symlink_to(folder / 'other.txt')  # a link is never followed
+        self.assertEqual(dc.read_cursor(ctx, {'artifacts': meta}), '')
+
     def test_the_token_must_be_on_the_first_line_and_belong_to_this_run(self):
         dc = self.env.dc
         ok = b'VERDICT: fine [snap 0123abcd]\n'
@@ -1847,7 +1865,7 @@ class PrefetchCommands(TickBase):
         self.assertNotIn(token, out + err)
 
     def test_check_warns_when_a_prefetch_task_has_no_token(self):
-        self.catalog(self.prefetch_task())
+        self.catalog(self.prefetch_task(spec=PRS))
         code, out, _err = self.env.cli('check')
         self.assertRegex(out, r'WARN\s+GitHub token is not set, and the catalog holds GitHub prefetch tasks \(merges\)')
         self.assertIn('60 calls an hour', out)
@@ -1859,6 +1877,11 @@ class PrefetchCommands(TickBase):
         self.catalog(tdc.task('plain'))
         code, out, _err = self.env.cli('check')
         self.assertNotIn('GitHub token', out)
+
+    def test_the_token_warning_names_only_tasks_that_use_the_github_api(self):
+        self.catalog(self.prefetch_task('merges', spec=PRS), self.prefetch_task('mainwatch'))  # MAIN is git-main-since: git only
+        code, out, _err = self.env.cli('check')
+        self.assertRegex(out, r'WARN\s+GitHub token is not set, and the catalog holds GitHub prefetch tasks \(merges\)')
 
     def test_the_run_stays_read_only_and_names_no_account_with_the_anchor_blocked(self):
         self.env.cfg({'accounts': {'claude:personal': 'blocked', 'agy:personal': 'ok'}})
@@ -1926,13 +1949,23 @@ class SubmBase(unittest.TestCase):
         shutil.rmtree(self.snap, ignore_errors=True)
         return pf.run_fetcher(self.env, name, params or {}, self.state, self.snap, 'task1')
 
-    def record(self, result):
-        """What the tick does once the run of the first item ended ok."""
-        pf.apply_commit(self.env, self.state, pf.clean_ops(result.items[0].commit))
+    def record(self, result, covered=None):
+        """What the tick does once the run of the first item ended ok. covered: the keys on the run's `covered:` line (as
+        `<repo>#<n>@<head_sha>`); None is a run that covered every pull request of its snapshot."""
+        ops = pf.clean_ops(result.items[0].commit)
+        if covered is None:
+            line = 'covered: ' + ' '.join(k.rsplit('@', 1)[0] for op in ops for k in op['data'].get('cover', []))
+        else:
+            line = 'covered: ' + ' '.join(covered)
+        pf.apply_commit(self.env, self.state, ops, pf.cursor_tokens(line + '\nnext: x\n'))
 
     def read(self, *parts):
         with open(os.path.join(self.snap, *parts)) as handle:
             return handle.read()
+
+    def readj_state(self, rel):
+        with open(os.path.join(self.state, rel)) as handle:
+            return json.load(handle)
 
     def readj(self, *parts):
         return json.loads(self.read(*parts))
@@ -2007,6 +2040,32 @@ class SubmOpenPrs(SubmBase):
         self.pr_api('submariner-io/submariner', 1, SHA2)
         self.lists(submariner=[full_pull(1, SHA2)])  # a new head on PR 1
         self.assertEqual([i.name for i in self.run_f('subm-open-prs').items], ['daily'])
+
+    def test_a_run_that_covered_part_of_the_snapshot_records_only_that_part(self):
+        self.standard()
+        first = self.run_f('subm-open-prs')
+        self.assertEqual(len(first.items[0].commit[0]['data']['cover']), 3)
+        self.record(first, ['submariner#1@' + SHA1, 'submariner-io/lighthouse#5@' + '5' * 40])  # 2 of the 3, in two spellings
+        again = self.run_f('subm-open-prs')
+        self.assertEqual([i.name for i in again.items], ['daily'])  # the third is still to review: not nothing-to-do
+        keys = self.readj_state('prefetch/task1/seen.json')['keys']
+        self.assertEqual(sorted(k.split('@')[0] for k in keys), ['submariner-io/lighthouse#5', 'submariner-io/submariner#1'])
+        self.record(again, ['submariner#1@' + SHA1, 'submariner#4@' + '4' * 40, 'lighthouse#5@' + '5' * 40])
+        self.assertEqual(self.run_f('subm-open-prs').items, [])
+
+    def test_a_run_with_no_cursor_records_nothing(self):
+        self.standard()
+        first = self.run_f('subm-open-prs')
+        pf.apply_commit(self.env, self.state, pf.clean_ops(first.items[0].commit), None)
+        self.assertEqual(self.readj_state('prefetch/task1/seen.json')['keys'], [])
+        self.assertEqual([i.name for i in self.run_f('subm-open-prs').items], ['daily'])
+
+    def test_the_covered_line_of_a_cursor_is_read_from_its_first_line_only(self):
+        self.assertEqual(pf.cursor_tokens('covered: a#1@x, b#2@y c#3@z\nnext: a#1\n'), {'a#1@x', 'b#2@y', 'c#3@z'})
+        self.assertEqual(pf.cursor_tokens('next: a#1\n'), set())
+        self.assertEqual(pf.cursor_tokens(''), set())
+        self.assertEqual(pf.key_tokens('o/r#4@h@2026-01-01T00:00:00Z'), {'o/r#4@h', 'r#4@h', 'o__r#4@h'})
+        self.assertEqual(pf.key_tokens('garbage'), set())
 
     def test_a_failed_listing_is_not_taken_for_nothing_to_do(self):
         self.lists()
@@ -2331,6 +2390,14 @@ class SubmReleaseHealth(SubmBase):
         self.assertEqual(sorted(os.listdir(pr)), ['checks.json', 'meta.json'])
         self.assertFalse(self.exists('health', 'prs', 'submariner', '8'))
 
+    def test_a_repository_whose_tag_fetch_failed_has_no_tags_entry(self):
+        self.standard()
+        self.fake.fail['/repos/submariner-io/lighthouse/tags'] = (500, {}, b'boom')
+        self.run_f('subm-release-health')
+        tags = self.readj('health', 'tags.json')
+        self.assertNotIn('lighthouse', tags)
+        self.assertEqual(tags['releases'], [{'name': 'v0.20.0', 'sha': SHA1}])
+
     def test_the_list_of_release_branches_failing_is_fetch_failed(self):
         with self.assertRaises(pf.FetchError):
             self.run_f('subm-release-health')
@@ -2471,6 +2538,12 @@ class EvpnOpenPrs(SubmBase):
         result = self.run_f('evpn-open-prs')
         self.assertEqual(result.items, [])
         self.assertIn('differs from the last reviewed run', result.note)
+
+    def test_a_failed_related_search_is_not_taken_for_nothing_to_do(self):
+        self.standard()
+        self.record(self.run_f('evpn-open-prs'))
+        self.fake.fail['/search/issues'] = (500, {}, b'boom')
+        self.assertEqual([i.name for i in self.run_f('evpn-open-prs').items], ['daily'])
 
     def test_the_layout_matches_the_submariner_fetchers_with_a_related_pr_and_the_base_checkout(self):
         self.standard()
@@ -2708,6 +2781,13 @@ class JiraIssues(unittest.TestCase):
         self.search(['SUBM-1', 'SUBM-2'])
         self.run_f({'max_issues': 3})
         self.assertEqual(self.readj('daily', 'manifest.json')['truncated'], [])
+
+    def test_the_cap_is_judged_on_the_raw_search_result_not_on_what_survives_the_filter(self):
+        for key in ('SUBM-1', 'SUBM-2'):
+            self.view(jira_view(key))
+        self.search(['SUBM-1', 'SUBM-2', 'OTHER-9', 'bad key'])  # 4 found, 2 usable, max_issues 4
+        self.run_f({'max_issues': 4})
+        self.assertEqual([n['what'] for n in self.readj('daily', 'manifest.json')['truncated']], ['search'])
 
     def test_an_unresolved_cve_label_is_security_a_resolved_one_and_plain_labels_are_not(self):
         keys = ('SUBM-2', 'SUBM-3', 'SUBM-4', 'SUBM-5')
