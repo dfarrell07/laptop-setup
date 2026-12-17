@@ -828,11 +828,43 @@ class DataGroupTests(unittest.TestCase):
             f.write('\n[broken\n')
         self.assertEqual(self.answer_content(top), (0, 'internal'))
 
+    def test_a_nested_clone_from_an_unlisted_host_is_not_confirmed_personal(self):
+        self.machine('work', work_orgs=['acme'], personal_owners=['me'])
+        top = self.repo('proj/a', 'https://github.com/me/x')
+        self.assertEqual(self.answer_content(top), (0, 'personal'))
+        self.repo('proj/a/inner', 'git@git.corp.invalid:team/secret')
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
+
+    def test_a_link_to_a_work_dirs_folder_inside_a_personal_clone_makes_it_work(self):
+        job = self.home / 'job'
+        job.mkdir()
+        self.machine('work', work_orgs=['acme'], personal_owners=['me'], work_dirs=[str(job)])
+        top = self.repo('proj/l', 'https://github.com/me/x')
+        self.assertEqual(self.answer_content(top), (0, 'personal'))
+        (top / 'jl').symlink_to(job)
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
+
+    def test_strict_exits_4_for_any_answer_only_the_profile_gave(self):
+        top = self.repo('proj/s', 'git@git.corp.invalid:team/x')
+        for profile in ('work', 'personal'):
+            self.machine(profile, personal_owners=['me'])
+            p = subprocess.run([sys.executable, '-I', str(HELPER), '--dir', str(top), '--content', '--strict'], env=self.env,
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual((p.returncode, p.stdout), (4, ''), profile)
+        confirmed = self.repo('proj/c', 'https://github.com/acme/x')
+        self.machine('work', work_orgs=['acme'])
+        p = subprocess.run([sys.executable, '-I', str(HELPER), '--dir', str(confirmed), '--content', '--strict'], env=self.env,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, 'internal'))
+        p = subprocess.run([sys.executable, '-I', str(HELPER), '--dir', str(top), '--strict'], env=self.env,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 2)  # --strict is for --content only
+
     def test_a_nested_clone_kept_for_work_makes_its_enclosing_clone_work(self):
         inner = self.home / 'proj/w/inner'
         self.machine('work', open_orgs=['github.com/up'], personal_owners=['me'])
         top = self.repo('proj/w', 'https://github.com/me/x')
-        self.repo('proj/w/inner', 'https://github.com/other/x')
+        self.repo('proj/w/inner', 'https://github.com/me/y')
         self.assertEqual(self.answer_content(top), (0, 'personal'))
         self.machine('work', open_orgs=['github.com/up'], personal_owners=['me'], work_dirs=[str(inner)])
         self.assertEqual(self.answer_content(top), (0, 'internal'))
