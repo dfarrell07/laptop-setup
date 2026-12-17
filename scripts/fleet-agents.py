@@ -326,12 +326,13 @@ def applied_digest(home):
     return digest
 
 
-def plan_is_clean(home, on=False, expect=None):
+def plan_is_clean(home, on=False, expect=None, need_start=False):
     """`agent-swarm ensure --plan --json` for the applied spec: (clean, why). Fails closed on any shape it does not know. With on=True
     (after the switch was applied) the plan must say `ok` with `enabled` and `start_possible` both explicitly true: a `disabled`
     result, a plan without those fields (an agent-swarm that cannot say whether a start is possible), or one that says false (a damaged
     start ledger, or the day's starts used) is not a pass. With expect (the digest read before the change) the plan is asked to
-    refuse any other applied spec (--expect-applied)."""
+    refuse any other applied spec (--expect-applied). need_start (the check before the switch is touched) requires the `start_possible`
+    field to be present at all, so an agent-swarm that predates it is refused before any edit, not after the timer was turned on."""
     argv = swarm_tool(home) + ['ensure', '--plan', '--json'] + (['--expect-applied', expect] if expect else [])
     result = subprocess.run(argv, capture_output=True, text=True, env=clean_env(), timeout=120)
     try:
@@ -356,6 +357,9 @@ def plan_is_clean(home, on=False, expect=None):
         return False, 'a standing agent is blocked: look at `agent-swarm ensure --plan`'
     if not rows:
         return False, 'the applied spec has no standing agent (keepalive: true) for this machine: nothing to ensure'
+    if need_start and 'start_possible' not in data:
+        return False, ('this agent-swarm cannot say whether a start is possible (its plan has no start_possible field), so ensure-on '
+                       'cannot succeed until that change is in (the swarm-team pull request)')
     names = ', '.join(f"{row['name']} {row['state']}" for row in rows)
     return True, f"{data.get('spec')} standing, {data.get('running')} running, {data.get('missing')} missing: {names}"
 
@@ -390,9 +394,10 @@ def ensure(args, out=print, home=None, root=None, make='make'):
     checkout_state(root)
     expect = None
     if value:
-        clean, why = plan_is_clean(home)
+        clean, why = plan_is_clean(home, need_start=True)
         if not clean:
-            raise Refusal(f'{why}: config.yml is not changed; apply a signed spec with standing agents first')
+            raise Refusal(f'{why}: config.yml is not changed' + ('' if 'start_possible' in why else
+                                                                  '; apply a signed spec with standing agents first'))
         expect = applied_digest(home)
         if expect is None:
             raise Refusal('agent-swarm status does not show a verified applied spec: config.yml is not changed; apply a signed spec first')
@@ -416,19 +421,26 @@ def ensure(args, out=print, home=None, root=None, make='make'):
         raise StepFailed('make apply CHUNK=agents_swarm NOSUDO=1 NOKEY=1 failed: config.yml keeps its current '
                          f'{SWITCH} line; run it again, or `make fleet-ensure-off` to be sure it is off')
     if value:
-        clean, why = plan_is_clean(home, on=True, expect=expect)  # the one plan checked is the one shown below
-        if not clean:
+        problem = None
+        try:
+            clean, why = plan_is_clean(home, on=True, expect=expect)  # the one plan checked is the one shown below
+            if not clean:
+                problem = why
+        except (Exception, KeyboardInterrupt) as err:  # a timeout, a missing tool or ctrl-C after the timer was turned on: same way back
+            problem = f'the plan could not be read: {type(err).__name__}'
+            why = problem
+        if problem:
             if before is None:  # the switch was already on before this run: nothing of this run's to take back
-                raise StepFailed(f'the ensure plan does not show ensure working ({why}): the switch was already on; run `make fleet-ensure-off` '
-                                 'and look at it')
+                raise StepFailed(f'the ensure plan does not show ensure working ({problem}): the switch was already on; '
+                                 'run `make fleet-ensure-off` and look at it')
             what = put_back(config, before, written)  # back to the state before this run, timer included
             try:
                 again = subprocess.run([make, 'apply', 'CHUNK=agents_swarm', 'NOSUDO=1', 'NOKEY=1'], cwd=root).returncode == 0
-            except OSError:
+            except (OSError, KeyboardInterrupt):
                 again = False
-            tail = 'and applied again, so the timer is as it was' if again else ('but the second apply failed: run `make fleet-ensure-off` '
-                                                                                     'so the timer matches')
-            raise StepFailed(f'the ensure plan does not show ensure working ({why}): {what} {tail}; look at `agent-swarm ensure --plan`')
+            tail = ('and applied again, so the timer follows the switch put back' if again else
+                    'but the second apply failed or was stopped: run `make fleet-ensure-off` so the timer matches')
+            raise StepFailed(f'the ensure plan does not show ensure working ({problem}): {what} {tail}; look at `agent-swarm ensure --plan`')
         out(f'ensure plan after the apply: {why}')
     out('done: ' + ('the ensure timer starts missing standing agents (3 starts a day each at most)' if value
                     else 'ensure is off: nothing is started'))
