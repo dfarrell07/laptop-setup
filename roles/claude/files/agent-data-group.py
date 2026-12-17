@@ -379,8 +379,8 @@ def chomp(out):
     return out[:-1] if out.endswith("\n") else out
 
 
-ENV_OVERRIDES = ("GIT_SSH", "GIT_SSH_COMMAND", "GIT_PROXY_COMMAND", "GIT_CONFIG_GLOBAL")
-CONFIG_OVERRIDE = re.compile(r"sshcommand|gitproxy|insteadof|\burl\.", re.I)
+ENV_OVERRIDES = ("GIT_SSH", "GIT_SSH_COMMAND", "GIT_PROXY_COMMAND", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG")
+CONFIG_OVERRIDE = re.compile(r"sshcommand|gitproxy|insteadof|\burl\.|\.url\b|pushurl|include", re.I)
 
 
 def env_override():
@@ -442,8 +442,11 @@ def nested_remotes(cwd, written, limit=20000):
         if bare or (os.path.lexists(os.path.join(here, ".git")) and os.path.realpath(here) != os.path.realpath(top)):
             try:
                 opts = ("--git-dir=.",) if bare else ()
-                found = with_local_remotes(here, [], written, *opts)  # its own remotes; none: a repository nothing is known of
-                every = [] if bare else repo_urls(here, [], written)  # and its submodules, declared or checked out
+                places = []
+                found = with_local_remotes(here, places, written, *opts)  # its own remotes; none: a repository nothing is known of
+                every = [] if bare else repo_urls(here, places, written)  # and its submodules, declared or checked out
+                if any(os.path.isdir(x) and transport_override(x) for x in dict.fromkeys(places) if x != here):
+                    ok = False  # a local mirror or a git dir that rewrites where it fetches from
                 urls.extend(found)
                 if isinstance(every, list):
                     urls.extend(every)
