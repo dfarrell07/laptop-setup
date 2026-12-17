@@ -87,9 +87,30 @@ fetches take 20 s. That mirror is never shared with a depth-limited task. One wi
 anywhere in it, no HEAD, a foreign owner, write access for others or foreign config is replaced; the mirrors folder itself, if a
 link or not ours, is refused. A partial pack of a failed fetch is removed, and so is a lock older than 10 minutes. The checkout
 is only read (its URL, and `origin/main` for the fallback), so nothing in its config is run and nothing in it is written. Any
-other origin, or a fetch that fails (offline, slow), is not an error: the copy is of the checkout's `origin/main` as last
-fetched there, the `CHECKOUT` line says
-`not refreshed` and the log says so once.
+other origin, or a fetch that fails (offline, slow), means no copy is given and the start fails, whatever the folder's class:
+the folder's own `origin/main` may be a ref kept from before its remote was changed, and only a fetch from the remote the folder
+names now shows that the commit belongs to it. (A checkout whose origin is not on GitHub, such as an internal GitLab, cannot be
+given to a run until a fetch of that kind exists.)
+
+The catalog names a folder but carries no class for it, so each start asks agent-start's folder classifier
+(`~/.local/libexec/agent-start/data-group --dir FOLDER --content --strict`) what the folder holds now. A run may read a folder
+of `open` data whatever its content, and a folder of its own class; a folder of another private class (work data in a personal
+run, personal data in a work run, either in an `open` run) is never copied, and the start fails with the reason. A classifier
+that is missing, too old to know `--content` and `--strict`, not a file of yours that only you can write, or whose answer is not
+confirmed also fails the start: exit 4 (`--strict` answers nothing that only the machine profile gave) and exit 5 (`internal`
+only because a GitHub fork check failed) are refused, not read as `internal`. Apply the agent-start change before signing a
+catalog that has checkouts. The folder asked about is the resolved one that is then copied; the classifier runs there with your
+home, your own `bin` first on a fixed `PATH`, the two session-bus variables and nothing else of the environment, and its answer
+is kept for one scheduler command, bound to the folder and the GitHub repository its own origin names: a folder re-pointed in place is
+asked about again; the fetch takes that repository, not the origin read a second time (a folder whose origin names another one gets
+no copy), and the origin is read again when the copy is granted (a change in between refuses it). Nothing about a
+folder's past class is kept: the copy is always of a fresh fetch from the remote the folder names now. `delegate-cron check`
+asks the same question for each checkout a task prompt or an elastic prompt names, in a catalog not yet signed too (the classifier only
+reads) and fails when it cannot be answered or
+when a task's content may not read that folder's class, so a catalog whose checkout tasks would never start is not signed. A
+folder with no readable GitHub remote gets no copy and fails `check`. The remote is read before and after the class is asked, and
+again when the copy is granted. A change to the folder between the question and the copy by another process of your user is not
+prevented, nor is a copy folder of the same commit that such a process planted in the scheduler's own state folder.
 
 This needs a delegate that has `--confine` (`delegate-cron check` says); an older one refuses every run, which counts as a
 failure and is tried again, never run unconfined.
