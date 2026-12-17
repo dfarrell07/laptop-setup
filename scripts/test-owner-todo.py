@@ -284,6 +284,17 @@ class TodoQueueTests(unittest.TestCase):
         self.assertEqual(result['todo_notes'], [])
         self.assertEqual(self.names(todo.build({'chunks': []}, {'logins': []}, CATALOG, list(CATALOG), rollout)), [])
 
+    def test_a_queued_step_with_the_command_of_a_listed_login_is_shown_once_with_its_words_as_a_note(self):
+        rows = [{'name': 'acli', 'title': 'Jira', 'state': 'missing'}]
+        queue = {'items': [
+            {'id': 'jira-relogin', 'uid': os.geteuid(), 'needs': ['browser login'], 'what': 'Renew Jira', 'command': 'cd ~/laptop-setup && relogin acli',
+             'why': 'ends soon'},
+            {'id': 'other', 'needs': ['x'], 'what': 'w', 'command': 'relogin acli2', 'why': ''},
+            {'id': 'nocmd', 'needs': ['x'], 'what': 'w', 'command': '', 'why': ''}]}
+        result = self.merged(rows, queue)
+        self.assertEqual(self.names(result), ['acli', 'other', 'nocmd'])
+        self.assertEqual(result['items'][0]['note'], 'todo-here jira-relogin: ends soon')
+
     def test_a_same_named_task_with_another_command_is_not_hidden(self):
         rows = [{'name': 'acli', 'state': 'missing'}]
         other = {'items': [{'id': 'login-acli', 'needs': ['browser login'], 'what': 'x', 'command': 'something else', 'why': ''}]}
@@ -681,7 +692,7 @@ class ActionTests(unittest.TestCase):
             items, result = self.cron_step('delegate_cron_enabled: true\n', script)
             self.assertEqual(len(items), 1, script)
             self.assertEqual(items[0]['kind'], 'action')
-            self.assertIn('delegate-cron sign', items[0]['command'])
+            self.assertIn('make fleet-sign', items[0]['command'])
             self.assertEqual(result['unknown_actions'], [], script)
 
     def test_the_delegate_cron_step_is_hidden_once_signed_current_or_when_off(self):

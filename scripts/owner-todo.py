@@ -254,7 +254,8 @@ def todo_items(todo, logged):
         account, by = clean(row.get('account') or '')[:40], clean(row.get('by') or '')[:40]
         who = f" [{account}{', ' + by if by else ''}]" if account else ''
         items.append({'kind': 'todo', 'name': ident + who, 'needs': needs or 'you', 'command': clean(row['command'])[:500],
-                      'why': clean(row['what'])[:500], 'note': clean(row.get('why') or '')[:500]})
+                      'why': clean(row['what'])[:500], 'note': clean(row.get('why') or '')[:500],
+                      'own': row.get('uid') == os.geteuid()})
     if skipped:
         notes.append(f'{skipped} items skipped: malformed')
     return items, notes
@@ -515,6 +516,11 @@ LOGIN_CHECKS = {'registry-redhat-machine': 'podman-machine-registry-login'}
 NO_QUEUE = {'items': []}  # no todo-here here; an explicit None is a queue that read as JSON null
 
 
+def same_command(command):
+    """The command without a leading `cd DIR && `, which a queued step adds and a listed step does not."""
+    return re.sub(r'^\s*cd\s+\S+\s*&&\s*', '', command).strip()
+
+
 def build(state, logins, catalog, enabled, rollout, live=True, actions=None, acks=None, probe=run_probe, queue=NO_QUEUE):
     logged = login_items(logins)
     queued, queue_notes = todo_items(queue, logged)
@@ -535,7 +541,13 @@ def build(state, logins, catalog, enabled, rollout, live=True, actions=None, ack
     covered |= {c for step in steps for c in step['covers']}
     items, unknown = chunk_items(state, catalog, enabled, rollout, covered)
     ordered = order_items(items + steps + logged, catalog, unknown_actions)
-    ordered += [dict(row, blocked_by=[]) for row in queued]  # free text names: no step waits on one, and one waits on nothing
+    for row in queued:  # a queued step that runs the command of a listed step is that step: show it once, keep its words as a note
+        twin = next((i for i in ordered if row['own'] and row['command'] and same_command(i.get('command', '')) == same_command(row['command'])), None)
+        if twin:
+            text = f"todo-here {row['name']}: {row['note'] or row['why']}"
+            twin['note'] = f"{twin['note']} | {text}" if twin.get('note') else text
+        else:
+            ordered.append(dict(row, blocked_by=[]))  # free text names: no step waits on one, and one waits on nothing
     return {'items': ordered, 'unknown_chunks': unknown, 'unknown_actions': unknown_actions,
             'logins_failed': logins.get('failed', ''), 'todo_notes': queue_notes, 'live': live,
             'unknown_logins': [r['name'] + (f" ({r['detail']})" if r.get('detail') else '') for r in logins.get('logins', [])
