@@ -1,0 +1,145 @@
+#!{{ (dotfiles_homebrew_prefix | trim) ~ '/bin/bash' if is_macos | default(false) else '/bin/bash' }}
+# {{ ansible_managed }}
+# drive-pull: read-only access to a personal Google Drive from a machine that must never write to it (a work machine).
+# Design and rules: docs/drive-sync.md in laptop-setup, "Pull-only on a work machine".
+#   drive-pull auth <account>               browser consent for this machine (stores a drive.readonly token in the rclone config)
+#   drive-pull pull <account> <host>/<path> another machine's files into ~/drive/<account>/.pulled/<host>/<path>
+#   drive-pull status [--local]             remotes and Drive free space (--local: remotes and token presence only, no Drive call)
+# This command cannot write to Drive: it only reads, from the remote drive-<account>-ro (scope drive.readonly, which Google
+# enforces too), and only through rc() below, which runs a short list of read and local-config verbs. It has no other
+# command, no timer and no way to name a remote that is not a -ro one.
+set -euo pipefail
+umask 077
+
+CONF={{ drive_sync_config | quote }}
+ROOT={{ drive_sync_root | quote }}
+HOST={{ drive_sync_host | default('') | quote }}
+ACCOUNTS=({% for a in drive_sync_readonly_accounts %}{{ a | quote }}{% if not loop.last %} {% endif %}{% endfor %})
+LOCK="${XDG_RUNTIME_DIR:-$HOME/.cache}/drive-pull.lock"
+# Left out of a folder pull: unfinished writes, temp files, secret-shaped files (the same set drive-sync leaves out when it sends).
+FILTERS=(--exclude '/.drive-sync-machine' --exclude '/.drive-sync-restoring'
+         --exclude '*.partial' --exclude '*.partial/**' --exclude '*.tmp' --exclude '*.incomplete'
+         --exclude '.~lock*' --exclude '.DS_Store'
+         --exclude '.env*' --exclude '*.pem' --exclude '*.key'
+         --exclude 'id_rsa*' --exclude 'id_dsa*' --exclude 'id_ecdsa*' --exclude 'id_ed25519*')
+
+die() { echo "drive-pull: $*" >&2; exit 1; }
+# The only way this command runs rclone: listing, downloading, a free-space read, the local remote list and the local
+# config (auth). Anything else is a bug in this file, not something a caller can ask for.
+rc() {
+  case ${1:-} in
+    lsjson | copy | copyto | about | listremotes | config) ;;
+    *) die "internal error: rclone ${1:-} is not allowed here" ;;
+  esac
+  rclone --config "$CONF" --ask-password=false "$@"
+}
+remote() { printf 'drive-%s-ro' "$1"; }
+known() { local a; for a in "${ACCOUNTS[@]}"; do [[ $a == "$1" ]] && return 0; done; die "unknown account '$1' (${ACCOUNTS[*]})"; }
+
+has_token() {  # the remote's section has a token line (its value is not read)
+  awk -v s="[$(remote "$1")]" '$0 == s { f = 1; next } /^\[/ { f = 0 } f && /^token[[:space:]]*=/ { found = 1 } END { exit !found }' "$CONF"
+}
+scope_ok() {  # every scope line of the remote's section says drive.readonly, and there is one
+  awk -v s="[$(remote "$1")]" '$0 == s { f = 1; next } /^\[/ { f = 0 }
+    f && /^scope[[:space:]]*=/ { v = $0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]+$/, "", v)
+      if (v == "drive.readonly") ok = 1; else bad = 1 } END { exit !(ok && !bad) }' "$CONF"
+}
+configured() {  # the remote drive-<account>-ro exists (no config file yet: it does not, and rclone is not asked)
+  local remotes
+  [[ -f $CONF ]] || return 1
+  remotes=$(rc listremotes) || die "cannot read $CONF (malformed, unreadable or encrypted?)"
+  grep -xF "$(remote "$1"):" >/dev/null <<<"$remotes"
+}
+authorized() {
+  configured "$1" || die "no remote $(remote "$1") in $CONF: add the OAuth client to the vault, then make apply CHUNK=drive_sync"
+  # A remote with any other scope could write: never use it, whatever put it there.
+  scope_ok "$1" ||
+    die "$(remote "$1") in $CONF does not have scope = drive.readonly: refusing to use it (make apply CHUNK=drive_sync)"
+  has_token "$1" || die "$(remote "$1") is not authorized on this machine: drive-pull auth $1"
+  rc about "$(remote "$1"):" >/dev/null 2>&1 ||
+    die "$(remote "$1") has a token but Drive refused it or is unreachable (revoked or expired?): drive-pull auth $1"
+}
+
+# One pull at a time (Homebrew's flock on macOS): a second one waits.
+lock() {
+  mkdir -p "$(dirname "$LOCK")"
+  exec 9>"$LOCK"
+  flock -n 9 || { echo "drive-pull: waiting for a running pull" >&2; flock 9; }
+}
+
+# ~/drive/<account>/.pulled must be a real directory, not a link; prints its path with links resolved.
+pulled_root() {
+  local pulled="$ROOT/$1/.pulled"
+  [[ -d $pulled && ! -L $pulled ]] || die "$pulled is missing or a symlink: make apply CHUNK=drive_sync"
+  (cd -P -- "$pulled" && pwd -P)
+}
+
+pull() {
+  [[ $# -eq 2 ]] || die "usage: drive-pull pull <account> <host>/<path>"
+  local account=$1 path=${2%/} host rest part
+  known "$account"
+  # <host>/<path>, both present: a whole-host pull is the restore form, which has no meaning here (nothing was ever sent
+  # from this machine). No empty, . or .. parts, no .. anywhere, no absolute path, no control characters or backslashes.
+  [[ $path == */* && $path != /* && $path != */ && $path != *//* && $path != *..* ]] || die "bad path '$2': use <host>/<path>"
+  [[ $path != *[[:cntrl:]]* && $path != *\\* ]] || die "bad path '$2': use <host>/<path>"
+  host=${path%%/*}
+  rest=${path#*/}
+  [[ $host =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "bad host '$host' in '$2'"
+  [[ -z $HOST || $host != "$HOST" ]] || die "$host is this machine's own folder: nothing was sent from here, so there is nothing to restore"
+  local parts=()
+  IFS=/ read -ra parts <<<"$path"
+  for part in "${parts[@]}"; do
+    [[ -n $part && $part != . ]] || die "bad path '$2': use <host>/<path>"
+  done
+  lock
+  authorized "$account"
+  local pulled_real dest cur link src stat parent real
+  pulled_real=$(pulled_root "$account") || exit 1
+  dest="$ROOT/$account/.pulled/$path"
+  # No link on the way down to the destination, and none inside it: a link would send a download out of .pulled.
+  cur="$ROOT/$account/.pulled"
+  for part in "${parts[@]}"; do
+    cur="$cur/$part"
+    [[ ! -L $cur ]] || die "$cur is a symlink: a pull stays inside $ROOT/$account/.pulled"
+    [[ -e $cur ]] || break
+  done
+  if [[ -d $dest ]]; then
+    link=$(find "$dest" -type l -print -quit)
+    [[ -z $link ]] || die "$link is a symlink: a pull stays inside $ROOT/$account/.pulled"
+  fi
+  src="$(remote "$account"):laptop-drive/$path"
+  local opts=(--transfers 2 --contimeout 60s --timeout 5m --drive-skip-gdocs --stats-one-line -v)
+  stat=$(rc lsjson --stat "$src") || die "nothing to pull at $src"
+  if grep -q '"IsDir": *false' <<<"$stat"; then parent=$(dirname "$dest"); else parent=$dest; fi  # one file, or a folder
+  mkdir -p -- "$parent"
+  real=$(cd -P -- "$parent" && pwd -P) || die "cannot enter $parent"
+  [[ $real == "$pulled_real" || $real == "$pulled_real"/* ]] || die "$parent resolves outside $pulled_real: refusing to pull there"
+  if [[ $parent == "$dest" ]]; then
+    rc copy "$src" "$dest" "${FILTERS[@]}" "${opts[@]}"
+  else
+    rc copyto "$src" "$dest" "${opts[@]}"
+  fi
+}
+
+[[ ${1:-} =~ ^(auth|pull|status)$ ]] && ! command -v rclone >/dev/null &&
+  die "rclone not found: make packages on Fedora, Debian and macOS; install it by hand elsewhere"
+
+case ${1:-} in
+  auth) [[ $# -eq 2 ]] || die "usage: drive-pull auth <account>"; known "$2"; rc config reconnect "$(remote "$2"):" ;;
+  pull) shift; pull "$@" ;;
+  status)
+    LOCAL=false
+    [[ ${2:-} == --local ]] && { LOCAL=true; shift; }
+    [[ $# -eq 1 ]] || die "usage: drive-pull status [--local]"
+    for account in "${ACCOUNTS[@]}"; do
+      printf '%s: ' "$account"
+      if ! configured "$account"; then printf 'not set up (no remote %s): make apply CHUNK=drive_sync' "$(remote "$account")"
+      elif ! scope_ok "$account"; then printf 'wrong scope (not drive.readonly): make apply CHUNK=drive_sync'
+      elif ! has_token "$account"; then printf 'not authorized (drive-pull auth %s)' "$account"
+      elif $LOCAL; then printf 'token present (not checked with Drive)'
+      else rc about "$(remote "$account"):" 2>/dev/null | tr '\n' ' ' ||
+        printf 'Drive refused the token or is unreachable (drive-pull auth %s)' "$account"; fi
+      echo
+    done ;;
+  *) sed -n '4,7p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

@@ -149,6 +149,12 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   drive_sync_accounts: []  (roles/drive_sync) — Google Drive sync of ~/drive/<account>/ (docs/drive-sync.md),
 #     e.g. [owner, partner]; drive_sync_host: '' — this machine's Drive folder, unique per machine (required then).
 #     Personal machines only: with profile: work any account fails the run (owner decision 2026-12-02)
+#   drive_sync_readonly_accounts: []  (roles/drive_sync) — pull-only Google Drive on any profile, work machines included
+#     (owner decision 2026-12-16; docs/drive-sync.md "Pull-only on a work machine"), e.g. [owner]: rclone remote
+#     drive-<name>-ro with scope drive.readonly, the drive-pull command (auth, pull, status), no push job, no token in the
+#     vault (drive-pull auth <name> is the browser consent on this machine). Names differ from drive_sync_accounts' and
+#     each other's; drive_sync_host is not needed. The token reads the whole Drive of that account and any agent running as
+#     you can use it: enable it deliberately
 #   packages_go_install: []               (roles/packages/defaults) — universal Go tools installed on all profiles;
 #     all role-default tools are in packages_go_install_work (work-profile only); add cross-profile tools here
 #   packages_go_install_work: [gofumpt@v..., govulncheck@v..., golangci-lint@v..., controller-gen@v..., ...]  (roles/packages/defaults) —

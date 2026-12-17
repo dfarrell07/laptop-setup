@@ -1,10 +1,14 @@
 ---
-profile: work  # fallback for standalone invocation; work machines refuse drive_sync_accounts
+profile: work  # fallback for standalone invocation; work machines refuse drive_sync_accounts (not the read-only ones)
 # Drive sync for large artifacts (docs/drive-sync.md): ~/drive/<account>/ is pushed one way to
 # drive-<account>:laptop-drive/<drive_sync_host>/ every 30 minutes. Opt-in: nothing happens until
 # drive_sync_accounts lists an account (an empty list also stops the timer or LaunchAgent). Linux and macOS.
 # Short account names (letters, digits, '-'); one rclone remote drive-<name> each. Set in config.yml.
 drive_sync_accounts: []
+# Pull-only accounts (docs/drive-sync.md, "Pull-only on a work machine"), valid on any profile: remote drive-<name>-ro with
+# scope drive.readonly, the drive-pull command, no push job and no token in the vault (the owner consents on the machine).
+# Names follow drive_sync_accounts' rules and must differ from it and from each other. Set in config.yml.
+drive_sync_readonly_accounts: []
 drive_sync_oauth_enabled: true  # false disables vault-backed OAuth configuration and token seeding
 drive_sync_seed_tokens: true  # false allows first-machine browser authorization without a vault token
 # This machine's folder name on Drive, set once per machine in config.yml (required with accounts). It must differ

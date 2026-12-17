@@ -5,7 +5,9 @@
 # (vault_drive_tokens, from make vault-drive-token) is seeded with it where this machine has none yet.
 # Work machines never sync personal Drive (owner decision 2026-12-02): there the role first stops and removes what an
 # earlier run deployed (stop.yml, work.yml), whatever drive_sync_accounts says, and only then refuses any account, so a
-# failed run never leaves a push timer running.
+# failed run never leaves a push timer running. Owner decision 2026-12-16 narrows that: any machine may pull a personal
+# Drive read-only (drive_sync_readonly_accounts: remote drive-<account>-ro with scope drive.readonly, the drive-pull
+# command, no push job and no token from the vault: the owner consents on the machine, docs/drive-sync.md).
 - name: Stop and remove Drive sync on a work machine
   when:
     - is_linux or is_macos
@@ -17,13 +19,23 @@
     - name: Remove the command and report credentials and data (work machine)
       ansible.builtin.include_tasks: work.yml
 
+# drive-pull exists only while a read-only account is configured (any profile; work.yml and stop.yml leave it alone).
+- name: Remove the drive-pull command when no read-only account is configured
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/.local/bin/drive-pull"
+    state: absent
+  when:
+    - is_linux or is_macos
+    - drive_sync_readonly_accounts | length == 0
+
 - name: Refuse personal Drive sync on a work machine
   ansible.builtin.assert:
     that: profile != 'work' or drive_sync_accounts | length == 0
     fail_msg: >-
       personal Drive sync is not allowed on work machines (owner decision 2026-12-02): remove drive_sync_accounts
-      from this machine's config.yml (profile: work). Files reach a work machine some other way (e.g. Taildrop),
-      never through a Google credential on it; docs/drive-sync.md.
+      from this machine's config.yml (profile: work). A work machine may only pull a personal Drive read-only (owner
+      decision 2026-12-16): list the account in drive_sync_readonly_accounts instead; docs/drive-sync.md, "Pull-only
+      on a work machine". Never a write credential on it.
   when: is_linux or is_macos
 
 - name: Validate drive sync settings
@@ -44,6 +56,22 @@
       account, drive_sync_host must be set in config.yml to a name unique to this machine (a-z, 0-9, '-'), not a
       generic one such as {{ _generic_hosts | join(', ') }}: two machines pushing the same Drive folder delete each
       other's files. drive_sync_config must be a normalized path inside the home (no . or .. segments).
+  when: is_linux or is_macos
+
+- name: Validate read-only Drive accounts
+  ansible.builtin.assert:
+    that:
+      - drive_sync_readonly_accounts is sequence and drive_sync_readonly_accounts is not string
+      - drive_sync_readonly_accounts | reject('match', '^[a-z][a-z0-9-]{0,15}$') | list | length == 0
+      - drive_sync_readonly_accounts | unique | length == drive_sync_readonly_accounts | length
+      # one account is either pushed or pulled here, never both
+      - drive_sync_readonly_accounts | intersect(drive_sync_accounts) | length == 0
+      # the remote drive-<name>-ro of a read-only account must not be the write remote of an account called <name>-ro
+      - drive_sync_readonly_accounts | map('regex_replace', '$', '-ro') | intersect(drive_sync_accounts) | length == 0
+    fail_msg: >-
+      drive_sync_readonly_accounts must be a list of distinct short names (a-z, 0-9, '-', starting with a letter), none
+      of them also in drive_sync_accounts, and none whose name plus '-ro' is a drive_sync_accounts name (the rclone
+      remote drive-<name>-ro would be shared with that account's write remote).
   when: is_linux or is_macos
 
 - name: Validate drive sync vault tokens
@@ -339,6 +367,124 @@
           when:
             - not (_drive_sync_on | bool)
             - not (_drive_sync_keyless | bool)
+
+# Pull-only accounts (any profile): a drive.readonly remote and the drive-pull command, nothing that writes to Drive. The
+# vault supplies only the OAuth client (id and secret, which are not token secrets); no token is ever written or read
+# here: the owner consents on this machine (drive-pull auth <account>), and rclone keeps the token in drive_sync_config.
+- name: Set up pull-only Drive access
+  when:
+    - is_linux or is_macos
+    - drive_sync_readonly_accounts | length > 0
+  block:
+    - name: Create the pull-only Drive directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0700"
+      loop: >-
+        {{ [drive_sync_root, drive_sync_config | dirname]
+           + (drive_sync_readonly_accounts | map('regex_replace', '^', drive_sync_root ~ '/') | list)
+           + (drive_sync_readonly_accounts | map('regex_replace', '^', drive_sync_root ~ '/')
+              | map('regex_replace', '$', '/.pulled') | list) }}
+
+    - name: Create the user bin directory (pull-only)
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/.local/bin"
+        state: directory
+        mode: "0755"
+
+    - name: Warn that the OAuth client is not in the vault (pull-only)
+      tags: [secret]
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: vault_drive_oauth_client_id / vault_drive_oauth_client_secret are empty, so no read-only Drive remote
+          was configured. Create the OAuth client (docs/drive-sync.md), add both with make vault-edit, then make apply
+          CHUNK=drive_sync.
+      when: >-
+        drive_sync_oauth_enabled | bool
+        and (_secrets.vault_drive_oauth_client_id | default('') | length == 0
+        or _secrets.vault_drive_oauth_client_secret | default('') | length == 0)
+
+    # Only the remote's settings are managed; the token rclone writes into the same section is left alone, and none is
+    # seeded from the vault.
+    - name: Configure the read-only Drive remotes
+      tags: [secret]
+      community.general.ini_file:
+        path: "{{ drive_sync_config }}"
+        section: "drive-{{ item.0 }}-ro"
+        option: "{{ item.1.key }}"
+        value: "{{ item.1.value }}"
+        mode: "0600"
+        no_extra_spaces: false
+      loop: >-
+        {{ drive_sync_readonly_accounts | product([
+             {'key': 'type', 'value': 'drive'},
+             {'key': 'client_id', 'value': _secrets.vault_drive_oauth_client_id | default('')},
+             {'key': 'client_secret', 'value': _secrets.vault_drive_oauth_client_secret | default('')},
+             {'key': 'scope', 'value': 'drive.readonly'}]) | list }}
+      loop_control:
+        label: "drive-{{ item.0 }}-ro {{ item.1.key }}"
+      no_log: true  # client secret
+      when: >-
+        drive_sync_oauth_enabled | bool
+        and _secrets.vault_drive_oauth_client_id | default('') | length > 0
+        and _secrets.vault_drive_oauth_client_secret | default('') | length > 0
+
+    - name: Deploy the drive-pull command
+      ansible.builtin.template:
+        src: drive-pull.sh.j2
+        dest: "{{ ansible_facts['user_dir'] }}/.local/bin/drive-pull"
+        mode: "0755"
+
+    - name: Check for rclone (pull-only)
+      ansible.builtin.command:
+        argv:
+          - sh
+          - -c
+          - 'PATH="$1:$PATH"; command -v rclone'
+          - sh
+          - "{{ (dotfiles_homebrew_prefix | trim ~ '/bin') if is_macos else '/usr/bin' }}"
+      register: _drive_pull_rclone
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Warn that rclone is missing (pull-only)
+      ansible.builtin.debug:
+        msg: "WARNING: rclone is not installed, so drive-pull cannot run. Install rclone (make packages), then make apply CHUNK=drive_sync."
+      when: _drive_pull_rclone.rc != 0
+
+# A read-only remote this machine no longer lists keeps its section (and any token): the role never edits it. A work
+# machine gets this warning from work.yml, which covers every drive-* section.
+- name: Look for read-only Drive remotes that are no longer configured
+  ansible.builtin.command:
+    argv:
+      - awk
+      - -v
+      - >-
+        keep={{ (drive_sync_readonly_accounts | map('regex_replace', '^', '[drive-') | map('regex_replace', '$', '-ro]') | list
+                 + drive_sync_accounts | map('regex_replace', '^', '[drive-') | map('regex_replace', '$', ']') | list) | join(',') }}
+      - 'BEGIN { n = split(keep, k, ","); for (i = 1; i <= n; i++) ok[k[i]] = 1 }
+         /^\[drive-.*-ro\]$/ && !($0 in ok) { c++ } END { print c + 0; exit(c > 0 ? 0 : 1) }'
+      - "{{ drive_sync_config }}"
+  register: _drive_pull_stale
+  changed_when: false
+  failed_when: false  # 1: none, 2: no config yet
+  check_mode: false  # read-only probe; section names only, never a token
+  when:
+    - is_linux or is_macos
+    - profile != 'work'
+
+- name: Warn about read-only Drive remotes that are no longer configured
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: {{ drive_sync_config }} still has {{ _drive_pull_stale.stdout | trim }} drive-*-ro remote(s) that
+      drive_sync_readonly_accounts no longer lists. They may hold a token that can read your Drive: delete the sections
+      (or the file) by hand, and revoke the client at Google Account > Security > Third-party access (that also cuts
+      every other machine using it: re-run drive-sync auth or drive-pull auth there).
+  when:
+    - _drive_pull_stale is not skipped
+    - _drive_pull_stale.rc | default(1) == 0
 
 # With no accounts left, a timer from an earlier run would keep pushing with the old command: stop it. The directories,
 # the remotes (and their tokens) and the Drive copies stay; docs/rollout-recovery.md lists them.
