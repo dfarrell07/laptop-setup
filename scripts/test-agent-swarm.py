@@ -1773,6 +1773,18 @@ class Snapshot(Signatures):
         with mock.patch.object(mutant, 'ALLOWED_KEY_TYPES', SWARM.ALLOWED_KEY_TYPES):
             self.assertNotIn('apply will refuse', self.cli('plan', module=mutant)[2])
 
+    def test_require_apply_does_not_refuse_the_states_apply_recovers_from(self):
+        self.sign()
+        self.apply()
+        pointer = self.applied() / 'current'
+        for text in ('not a snapshot name\n', None):  # a pointer apply replaces, and one that is gone
+            if text is None:
+                pointer.unlink()
+            else:
+                pointer.write_text(text)
+            self.assertEqual(self.cli('plan', '--require-apply')[0], 0, text)
+            self.assertEqual(self.cli('plan')[0], 1, text)  # the plan itself still says the pointer is damaged or missing
+
     def test_a_snapshot_without_a_good_signature_fails_status_plan_and_results(self):
         self.sign()
         self.apply()

@@ -1616,7 +1616,11 @@ def cmd_plan(args, settings):
     for line in report.warnings:
         say('warning: ' + line, sys.stderr)
     old, old_spec, applied_note, code = [], None, 'nothing applied yet', 0
-    current = read_current(settings)
+    try:
+        current = read_current(settings)
+    except SwarmError as exc:  # apply replaces a pointer it cannot read: so does plan, and --require-apply does not refuse it
+        say('warning: %s: apply replaces it' % exc, sys.stderr)
+        current, code = None, 1
     try:
         floor = serial_floor(settings)
         why = floor_error(serial_of(spec), spec.digest, floor)
@@ -1646,15 +1650,16 @@ def cmd_plan(args, settings):
     say('spec %s digest %s serial %s, signature %s; %s' % (path, spec.digest, serial_of(spec), sig, applied_note))
     for line in artifacts_lines(settings, result[machine]):
         say(line)
+    verdict = 0 if args.require_apply else code  # --require-apply: the exit status is the floor verdict alone (above), not the rest
     if old_spec is not None and current[:64] == spec.digest:
         say('no changes')
-        return code
+        return verdict
     lines = plan_lines(result[machine], spec, old, old_spec)
     for line in lines or ['no agent changes for %s (other machines or files changed)' % machine]:
         say(line)
     if sig != 'ok':
         say('apply needs a signature: agent-swarm sign --key KEY (one touch)')
-    return code
+    return verdict
 
 
 def cmd_sign(args, settings):

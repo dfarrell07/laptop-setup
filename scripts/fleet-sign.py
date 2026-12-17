@@ -630,13 +630,13 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
     args = parser.parse_args(argv)
     home = home or Path.home()
     root = root or ROOT
+    if os.geteuid() == 0:
+        out('fleet-sign: run it as yourself, not root')
+        return 2
     if args.preview:
         return preview(home, root, now or datetime.now(), out)
     if not args.key:
         parser.error('--key is required (or --preview)')
-    if os.geteuid() == 0:
-        out('fleet-sign: run it as yourself, not root')
-        return 2
     tty = (sys.stdin.isatty() and sys.stdout.isatty()) if tty is None else tty
     if not tty:
         out('fleet-sign: needs a terminal: the owner reads what is printed and types yes')
