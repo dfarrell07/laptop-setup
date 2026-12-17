@@ -172,9 +172,9 @@ def drop_empty(run):
 
 
 def _linked_above(staging):
-    """True when a symbolic link stands for the staging folder of a class or one of the three above it (`staging`, the job's
-    folder, the folder of all jobs): what is below would be another tree."""
-    for _ in range(4):
+    """True when a symbolic link stands for the staging folder of a class or one of the four above it (`staging`, the job's
+    folder, the folder of all jobs, the catalog folder): what is below would be another tree."""
+    for _ in range(5):
         if os.path.islink(staging):
             return True
         staging = os.path.dirname(staging)

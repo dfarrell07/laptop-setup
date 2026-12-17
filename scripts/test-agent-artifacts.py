@@ -134,6 +134,18 @@ class RunTests(Base):
         self.assertTrue(os.path.isdir(run))  # not marked
         self.assertIn('symbolic link', art.publish(staging, kept)[0])
 
+    def test_a_catalog_folder_that_became_a_link_is_not_followed(self):
+        # a harvest runs before the catalog is read, so this is the only check it passes
+        kept, staging, _ = self.folders(cls='work', account=None)
+        run = art.new_run(staging)
+        self.put(run, 'a')
+        catalog = os.path.dirname(self.jobs)
+        os.rename(catalog, self.path('moved-catalog'))
+        os.symlink(self.path('moved-catalog'), catalog)
+        self.assertFalse(art.finish(run))
+        self.assertTrue(os.path.isdir(run))  # not marked
+        self.assertIn('symbolic link', art.publish(staging, kept)[0])
+
     def test_a_folder_is_inside_another_however_it_is_spelled(self):
         os.symlink(self.drive, self.path('other-spelling'))
         self.assertTrue(art._inside(self.path('other-spelling', 'owner'), self.drive))

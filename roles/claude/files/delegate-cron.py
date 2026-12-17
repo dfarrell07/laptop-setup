@@ -1512,7 +1512,7 @@ def lacking_flags(ctx, argv, command='run'):
     """The flags of argv that a newer delegate brought and the installed `delegate <command>` does not list. A delegate with
     no such command lacks no flag of it."""
     usage = delegate_call(ctx.settings, [command, '--help'], CALL_TIMEOUT, usage=True)[1]
-    if "invalid choice: '%s'" % command in usage:
+    if "invalid choice: '%s'" % command in usage or 'unknown command %s;' % command in usage:
         return []
     return [flag for flag in ('--content', '--web', '--guard') if flag in argv and flag not in usage]
 
