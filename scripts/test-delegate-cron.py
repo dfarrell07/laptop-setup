@@ -3501,8 +3501,8 @@ class ExampleTests(unittest.TestCase):
         data = yaml.safe_load(EXAMPLE.read_text())
         for t in data['tasks']:
             shutil.copy(source / Path(t['prompt']).name.split('--')[-1], root / t['prompt'])
-        for p in source.glob('*.txt'):
-            shutil.copy(p, root / 'prompts' / 'elastic' / p.name)
+        for name in data['elastic_sha256']:
+            shutil.copy(source / name, root / 'prompts' / 'elastic' / name)
         shutil.copy(EXAMPLE, root / 'catalog.yml')
         for p in root.rglob('*'):
             os.chmod(p, 0o700 if p.is_dir() else 0o600)
