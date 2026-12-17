@@ -423,7 +423,7 @@ class AutoUpdateTests(unittest.TestCase):
             stub(stubs, 'netbird', f'echo run >> {directory}/netbird.calls; '
                  'printf "OS: linux\\nManagement: Connected\\nSignal: Connected\\n"')
             stub(stubs, 'tailscale', 'printf \'{"BackendState": "Stopped"}\\n\'; exit 1')  # down exits non-zero
-            stub(stubs, 'nmcli', 'echo "corp-wg:wireguard"')
+            stub(stubs, 'nmcli', 'echo "wireguard:corp-wg"')
             for quiet in ['systemctl', 'rpm', 'podman']:
                 stub(stubs, quiet, 'exit 1')
             (directory / 'bar-status').write_text(script)
