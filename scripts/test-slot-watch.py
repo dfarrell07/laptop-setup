@@ -209,6 +209,30 @@ class SlotWatchTests(unittest.TestCase):
         many = sw.parse_slots({'slots_regex': r'(?P<t>\d+)'}, '1 ' * 5000 + ''.join(f'{n} ' for n in range(5000)))
         self.assertLessEqual(len(many), sw.MAX_SLOTS)
 
+    def test_text_mode_diffs_page_text_with_no_network_and_no_credential(self):
+        self.write_cfg({'slots_regex': r'(?P<day>\w+) (?P<start>[\d:]+) (?P<lane>Lane \d)'})
+        page = Path(self.tmp.name) / 'page.txt'
+        page.write_text('Sat 09:00 Lane 1\nSat 10:00 Lane 3\n')
+        env = {'SLOT_WATCH_USER': '', 'SLOT_WATCH_PASS': ''}
+        Site.hits.clear()
+        r = self.watch('gym', '--text', str(page), env=env)
+        self.assertEqual((r.returncode, r.stdout.splitlines()), (0, ['NEW Sat 09:00 Lane 1', 'NEW Sat 10:00 Lane 3', 'SEEN 2']))
+        page.write_text('Sat 09:00 Lane 1\nSun 08:00 Lane 2\n')
+        self.assertEqual(self.watch('gym', '--text', str(page), env=env).stdout.splitlines(), ['NEW Sun 08:00 Lane 2', 'SEEN 2'])
+        self.assertEqual(Site.hits, [])
+        piped = subprocess.run([sys.executable, '-I', str(SCRIPT), 'gym', '--text', '-'], input='Sun 08:00 Lane 2', env=dict(self.env),
+                               capture_output=True, text=True, timeout=60)
+        self.assertEqual(piped.stdout.splitlines(), ['SEEN 1'])
+
+    def test_text_mode_needs_a_regex_config_and_a_readable_file(self):
+        self.write_cfg({'login_url': 'https://x.example/'})
+        self.assertEqual(self.watch('gym', '--text', '/nonexistent').returncode, 2)
+        self.write_cfg({'slots_regex': '('})
+        self.assertEqual(self.watch('gym', '--text', '/nonexistent').returncode, 2)
+        self.write_cfg({'slots_regex': r'(?P<x>\d)'})
+        r = self.watch('gym', '--text', '/nonexistent')
+        self.assertEqual((r.returncode, r.stdout), (2, ''))
+
     def test_labels_are_capped_and_control_characters_removed(self):
         SLOTS['slots'].append({'id': 9, 'start': 'x' * 500, 'lane': '\x1b[31mred'})
         try:
