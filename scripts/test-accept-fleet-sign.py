@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""scripts/accept-fleet-sign.py: a python without PyYAML must stop with a message naming the interpreter that works, not a
-traceback out of delegate-cron.py's import."""
+"""scripts/accept-fleet-sign.py: a python without PyYAML runs again once under the checkout's venv python; with no venv it must
+stop with a message naming the interpreter that works, not a traceback out of delegate-cron.py's import."""
 import contextlib
 import importlib.util
 import io
+import os
 from pathlib import Path
+import sys
 import tempfile
+from unittest import mock
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -52,6 +55,57 @@ class LoadCronTests(unittest.TestCase):
 
     def test_the_usage_text_names_the_venv_python(self):
         self.assertIn('.venv/bin/python3 -I scripts/accept-fleet-sign.py', afs.__doc__)
+
+
+class Reexec(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = Path(self.tmp.name)
+        patch = mock.patch.object(afs, 'REPO', self.repo)
+        patch.start()
+        self.addCleanup(patch.stop)
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop('ACCEPT_FLEET_SIGN_REEXEC', None)
+
+    def venv(self, executable=True):
+        python = self.repo / '.venv/bin/python3'
+        python.parent.mkdir(parents=True)
+        python.write_text('')
+        python.chmod(0o755 if executable else 0o644)
+        return python
+
+    def test_it_runs_again_under_the_venv_python_when_pyyaml_is_missing(self):
+        python = self.venv()
+        with mock.patch.dict(sys.modules, {'yaml': None}), mock.patch.object(afs.os, 'execv') as execv:
+            afs.reexec_for_yaml(['accept-fleet-sign.py', 'web', '--target', 'codex:work'])
+        execv.assert_called_once()
+        self.assertEqual(execv.call_args[0][0], str(python))
+        argv = execv.call_args[0][1]
+        self.assertEqual(argv[:2], [str(python), '-I'])
+        self.assertEqual(argv[3:], ['web', '--target', 'codex:work'])
+        self.assertEqual(os.environ['ACCEPT_FLEET_SIGN_REEXEC'], '1')
+
+    def test_it_does_nothing_when_pyyaml_imports(self):
+        self.venv()
+        with mock.patch.dict(sys.modules, {'yaml': mock.Mock()}), mock.patch.object(afs.os, 'execv') as execv:
+            afs.reexec_for_yaml(['accept-fleet-sign.py'])
+        execv.assert_not_called()
+
+    def test_it_runs_again_only_once_and_only_when_a_venv_python_exists(self):
+        with mock.patch.dict(sys.modules, {'yaml': None}), mock.patch.object(afs.os, 'execv') as execv:
+            afs.reexec_for_yaml(['accept-fleet-sign.py'])  # no .venv: the import error says what is missing
+            self.venv()
+            os.environ['ACCEPT_FLEET_SIGN_REEXEC'] = '1'
+            afs.reexec_for_yaml(['accept-fleet-sign.py'])  # already tried: no loop
+        execv.assert_not_called()
+
+    def test_a_venv_python_that_cannot_be_run_does_not_crash(self):
+        self.venv(executable=False)
+        with mock.patch.dict(sys.modules, {'yaml': None}), mock.patch.object(afs.os, 'execv', side_effect=PermissionError('x')):
+            afs.reexec_for_yaml(['accept-fleet-sign.py'])  # carries on to the import, which names PyYAML
 
 
 if __name__ == '__main__':
