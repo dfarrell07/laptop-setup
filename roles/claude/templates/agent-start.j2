@@ -1808,7 +1808,13 @@ $M_add_dir
 EOF3
 	# the mark again, from the state, with gh asked again: the session's folder and extra folders still fit it, a repository
 	# made private or moved since is seen, and a personal2 pair still holds confirmed personal data only
-	[ -z "$M_content" ] || content_recheck "$M_content" "$pair" "$(meta_get "$sdir" start)"$'\n'"$M_add_dir" "refused at launch"
+	if [ -n "$M_content" ]; then
+		local sfold
+		sfold=$(meta_get "$sdir" start)
+		# the harness starts in the working directory this script has: when that is not the recorded folder it is judged too
+		[ "$PWD" = "$sfold" ] || sfold=$sfold$'\n'$PWD
+		content_recheck "$M_content" "$pair" "$sfold"$'\n'"$M_add_dir" "refused at launch"
+	fi
 	# resume left the session id of the conversation to continue; the harness gets it and no first message
 	local resume=''
 	if [ -e "$sdir/resume" ]; then
