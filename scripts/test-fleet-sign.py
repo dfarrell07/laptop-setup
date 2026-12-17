@@ -234,6 +234,14 @@ class Preview(Case):
 
 
 class FleetSign(Case):
+    def test_the_plain_sign_screen_has_no_bypass_section_and_one_line_that_the_run_applies_its_own_chunks(self):
+        self.go(answer='no')
+        text = self.text()
+        self.assertNotIn('BYPASS', text)
+        self.assertNotIn('Then: make apply', text)
+        self.assertEqual(text.count('nothing for you to apply'), 1)
+        self.assertIn('On yes this run does the rest itself, nothing for you to apply: it applies agents, agents_swarm, delegate_cron', text)
+
     def test_happy_path_installs_signs_and_reports_one_line(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         self.assertEqual(self.go(), 0, self.text())

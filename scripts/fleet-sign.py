@@ -320,7 +320,8 @@ def show(home, staged, signer, fingerprint, stale, notes, out, signers=(), diges
         for rel in [DIRS[name]] + [rel for rel in files if rel != DIRS[name]]:
             out(f'\n--- {name}/{rel} ---\n{esc(files[rel])}\n--- end {rel} ---')
     out('\nconfig.yml: delegate_cron_enabled: true, agent_swarm_enabled: true, and this key in agent_swarm_allowed_signers')
-    out(f'Then: make apply CHUNK={", ".join(CHUNKS)} (NOKEY=1 NOSUDO=1), install exactly the above, validate, and two touches.')
+    out('On yes this run does the rest itself, nothing for you to apply: it applies '
+       f'{", ".join(CHUNKS)} (NOKEY=1 NOSUDO=1), installs exactly the above, validates, and asks for two touches.')
 
 
 def set_bool(text, key):
