@@ -787,7 +787,7 @@ TEST_SCRIPTS := \
 TEST_SPLIT := test-laptop-migration.py test-workstation-audit.py test-ansible-input-guards.py test-config-parser.py \
 	test-rendered-configs.py test-aerospace-terminal.py test-browser-cli.py test-vault-shared.py test-keyless.py \
 	test-vault-merge.py test-agent-getty.py test-agent-start.py test-smoke-test.py test-repos-dnf.py test-agent-tmp.py \
-	test-rollout.py test-agent-config-sync.py test-logins.py
+	test-rollout.py test-agent-config-sync.py test-logins.py test-agentd.py
 
 # Gates, test suites and molecule runs go one at a time per user, and only when memory allows (scripts/machine-lock.py):
 # a memory check alone would pass jobs that start together before either has grown. GATE_LOCK=0 skips the queue, whose
