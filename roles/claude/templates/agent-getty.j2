@@ -131,15 +131,17 @@ pipe_log() { t pipe-pane -t "=getty-$PAIR:" "/bin/bash $(printf %q "$SELF") log-
 # (this_starts_output) had to read. A frame is the lines from one such line to the next, and its first n lines (n of the
 # redraw that ends it) are the block; its lines are held while they equal the previous frame's, and written, with the held
 # ones, at the first that differs, so a changed state, a "Reconnected after" line or an error comes through whole and in
-# order, as often as it repeats. A frame that lost its last line is written. Lines compare as text, not as numbers. Output
-# with no such line passes as it is. Each write is flushed: the log is read while it is written. mawk reads a pipe in
-# blocks unless told otherwise (-W interactive), which would hold a crash's last lines back.
+# order, as often as it repeats. A frame that lost its last line is written. Lines compare as text, not as numbers, and
+# without their trailing carriage returns (a macOS pty was seen to add one to a line of one redraw); they are written as
+# read. Output with no such line passes as it is. Each write is flushed: the log is read while it is written. mawk reads
+# a pipe in blocks unless told otherwise (-W interactive), which would hold the last lines of a crash back.
 log_filter() {
 	command -v awk >/dev/null 2>&1 || exec cat >> "$1"
 	local -a awk=(awk)
 	case "$(awk -W version 2>&1 < /dev/null)" in *mawk*) awk=(awk -W interactive) ;; esac
 	LC_ALL=C "${awk[@]}" '
 	BEGIN { pre = "^\033\\[[0-9]+A\033\\[J"; fr = 0; pn = 0; max = 100 }
+	function bare(s) { sub(/\r+$/, "", s); return s }
 	function endframe(nn,   k, sz) {
 		if (!fr) return
 		sz = nn < n ? nn : n
@@ -153,7 +155,7 @@ log_filter() {
 	!fr { print; fflush(); next }
 	{
 		if (n < max) cur[n] = $0 ""
-		if (same && n < pn && ($0 "") == (prev[n] "")) { n++; next }
+		if (same && n < pn && bare($0 "") == bare(prev[n] "")) { n++; next }
 		if (same) { for (k = 0; k < n; k++) print cur[k]; same = 0 }
 		print; fflush(); n++
 	}' >> "$1"

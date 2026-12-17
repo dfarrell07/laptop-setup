@@ -56,6 +56,20 @@ def wait_for(check, timeout=20):
     return False
 
 
+# Stops every tmux server under the directory $1, on a socket there only. One line on stdin then its end (cleanup): one
+# sweep. The end alone (the test run was killed, no cleanup ran): sweeps for 10 minutes, longer than a test lets a getty
+# wait before it starts its server, since a getty can outlive the run.
+GUARD = r'''sweep() { find "$1" -type s -exec tmux -S {} kill-server \; ; }
+if read -r _; then sweep "$1"; exit; fi
+i=0; while [ $i -lt 600 ]; do sweep "$1"; sleep 1; i=$((i + 1)); done'''
+
+
+def running(pid):
+    # an exited process nobody has reaped yet counts as gone
+    stat = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()
+    return bool(stat) and not stat.startswith('Z')
+
+
 class AgentGettyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -311,6 +325,10 @@ class AgentGettyTests(unittest.TestCase):
         # short: a macOS socket path must stay under 104 characters, and $TMPDIR there is long
         tmux_dir = Path(tempfile.mkdtemp(dir='/tmp'))
         self.addCleanup(shutil.rmtree, tmux_dir, True)
+        guard = subprocess.Popen(['/bin/sh', '-c', GUARD, 'sh', str(tmux_dir)], stdin=subprocess.PIPE, text=True,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(self.stop_guard, guard)
+        self.guard = guard
         env = dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}', TMUX_TMPDIR=str(tmux_dir), AGENT_GETTY_POLL='1',
                    AGENT_GETTY_NET_WAIT='0',  # a runner without DNS must not wait 120 s per start (the DNS tests set it)
                    AGENT_GETTY_KEYRING_WAIT='0',  # nor a locked keyring (the keyring tests set it)
@@ -323,6 +341,18 @@ class AgentGettyTests(unittest.TestCase):
         return subprocess.Popen(['/bin/bash', str(self.out / 'agent-getty'), *args], env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **kw)
 
+    def stop_guard(self, guard):
+        # the line says the run is alive: the gettys are reaped and one sweep does
+        if not guard.stdin.closed:
+            guard.stdin.write('done\n')
+            guard.stdin.close()
+        try:
+            guard.wait(timeout=60)
+        except subprocess.TimeoutExpired:  # a tmux that never answers is an error here, not a hang
+            os.killpg(guard.pid, signal.SIGKILL)
+            guard.wait()
+            raise
+
     def reap(self, proc):
         if proc.poll() is None:
             proc.kill()
@@ -330,6 +360,32 @@ class AgentGettyTests(unittest.TestCase):
 
     def stop_server(self, env, pair):
         subprocess.run(['tmux', '-L', f'agent-getty-{pair}', 'kill-server'], env=env, capture_output=True)
+
+    def start_server(self, env):
+        tmux = ['tmux', '-L', 'agent-getty-claude-personal', '-f', '/dev/null']
+        return int(subprocess.run([*tmux, 'new-session', '-d', '-P', '-F', '#{pid}', 'sleep 300'], env=env, check=True,
+                                  capture_output=True, text=True).stdout)
+
+    def assert_gone(self, pid, why):
+        gone = wait_for(lambda: not running(pid), timeout=20)
+        if not gone:
+            os.kill(pid, 9)
+        self.assertTrue(gone, why)
+
+    def test_a_tests_cleanup_leaves_no_tmux_server(self):
+        # also one that no stop_server saw: getty can start it late
+        env, _ = self.script_env('orphan')
+        pid = self.start_server(env)
+        self.doCleanups()
+        self.assert_gone(pid, 'the tmux server outlived the cleanup')
+
+    def test_a_killed_test_run_s_guard_stops_a_server_started_late(self):
+        # a killed run leaves the guard the end of its input and no line; a getty that outlives it may still start one
+        env, _ = self.script_env('killed')
+        self.addCleanup(os.killpg, self.guard.pid, signal.SIGKILL)  # it would sweep on for minutes
+        self.guard.stdin.close()
+        time.sleep(2)  # past the first sweep
+        self.assert_gone(self.start_server(env), 'the tmux server started after the run died outlived the guard')
 
     def test_run_starts_once_adopts_and_exits_when_the_daemon_ends(self):
         env, log = self.script_env('claude')
@@ -1243,6 +1299,13 @@ class AgentGettyTests(unittest.TestCase):
         got = self.filtered(full + full + short + 'end\r\n', 'filtered-short.log')
         self.assertEqual(got.count('Capacity: 1/32'), 2, got)
         self.assertTrue(got.rstrip().endswith('end'), got)
+
+    def test_the_log_filter_ignores_extra_carriage_returns_when_it_compares_frames(self):
+        # a macOS pty was seen to give one line of one redraw a CR more than the others
+        frame = '\033[3A\033[J✔ Connected\r\nCapacity: 1/32\r\nspace to show QR code\r\n'
+        odd = frame.replace('1/32\r\n', '1/32\r\r\n')
+        got = self.filtered(frame * 3 + odd + frame * 3 + 'end\r\n', 'filtered-cr.log')
+        self.assertEqual(got.count('Capacity: 1/32'), 2, repr(got))
 
     def test_the_log_filter_compares_lines_as_text_not_numbers(self):
         frame = lambda x: '\033[2A\033[J%s\r\nlabel\r\n' % x  # noqa: E731
