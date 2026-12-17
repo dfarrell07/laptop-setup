@@ -257,7 +257,9 @@ acts only on that snapshot), and `agentd list` has SPEC, MACHINE and ATTACHED co
 While `agent_swarm_ensure_enabled` is true, `agent-swarm-ensure.timer` (a user timer on Linux, a LaunchAgent on macOS) runs
 `agent-swarm ensure` 2 minutes after boot or login (on macOS 5 minutes after the agent loads) and every 5 minutes, so a standing
 agent comes back after a reboot or a crash within the 3-starts-a-day cap. A launch that fails also uses one of the 3, so three
-failures in a row on this schedule stop further starts for 24 hours (`gave-up`); only an agent-start lock refusal is refunded.
+failures in a row on this schedule (one slow boot can do it) stop further starts until the oldest of them is 24 hours old
+(`gave-up`); only a held agent-start lock and a full pool are refunded. On macOS check the job with
+`launchctl print gui/$(id -u)/com.<user>.claude-agent-swarm-ensure`.
 With the setting false (the default) no timer exists: the apply stops and removes it. The timer calls `agent-swarm ensure`
 directly, not the `agentd fleet ensure` wrapper (which needs a clean `--plan` read by hand first), so turn the setting on only
 after `agent-swarm ensure --plan` reads right and the owner has signed. It needs the user manager at boot (linger on Linux); the
