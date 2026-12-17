@@ -3101,6 +3101,7 @@ class EnsureTimer(unittest.TestCase):
         self.assertIn('\nExecStart=/bin/bash %h/.local/bin/agent-swarm ensure\n', service)
         self.assertNotIn('agentd', service.split('\nExecStart=')[1])  # not the wrapper that wants a hand-read plan
         self.assertIn('\nKillMode=process\n', service)  # the tmux server a start brings up outlives the unit
+        self.assertIn('\nEnvironment=LANG=C.UTF-8\n', service)  # a user manager unit has no locale: a non-ASCII agent name must not break
         timer = (self.out / 'agent-swarm-ensure.timer').read_text()
         self.assertIn('\nOnStartupSec=2min\n', timer)
         self.assertIn('\nOnUnitInactiveSec=5min\n', timer)
