@@ -1468,6 +1468,8 @@ exit 0
                     result = subprocess.run([str(ROOT / 'scripts/github-ssh-keys.sh')], env=env, capture_output=True,
                                             text=True, stdin=subprocess.DEVNULL)
                 calls = log.read_text().splitlines()
+                # the script uploads private copies made before any scope step: name each by the file it was copied from
+                calls = [re.sub(r'^ssh-key add \S*/github-ssh-keys\.[^/ ]+/\d+/', f'ssh-key add {home}/.ssh/', c) for c in calls]
                 return result, [c for c in calls if c.startswith(('ssh-key add', 'auth refresh'))]
 
             add_backup = 'ssh-key add %s/.ssh/id_ed25519_sk_backup.pub --title yubikey-2 --type authentication' % home

@@ -191,6 +191,113 @@ printf 'sk-ssh-ed25519@openssh.com AAAA %s\\n' "$comment" > "$out.pub"
         self.assertNotEqual(rc, 0, out)
         self.assertIn('ssh-keygen failed on YubiKey 10001', out)
 
+    def test_under_yubikey_sync_no_github_offer_and_only_the_approved_key(self):
+        script = ['bash', str(self.repo / 'scripts/ssh-keys.sh')]
+        # the approved key is set up, and the GitHub upload offer is left to make yubikey-sync
+        (self.state / 'list.1').write_text('YK1\n')
+        (self.state / 'serial.1').write_text('10001\n')
+        env = {**self.env, 'YUBIKEY_SYNC': '1', 'YUBIKEY_SYNC_SERIAL': '10001'}
+        rc, out = run_pty(script, env, responses=[('Insert one YubiKey', ''), ('made', '')])
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn('Add the new public keys to GitHub', out)
+        self.assertIn('make yubikey-sync does it next', out)
+        self.assertTrue((self.home / '.ssh/id_ed25519_sk.pub').exists())
+        # without the variable the offer is still made
+        for p in self.state.iterdir():
+            p.unlink()
+        (self.home / '.ssh/id_ed25519_sk.pub').unlink()
+        (self.home / '.ssh/id_ed25519_sk').unlink()
+        (self.state / 'list.1').write_text('YK1\n')
+        (self.state / 'serial.1').write_text('10001\n')
+        rc, out = run_pty(script, self.env, responses=[('Insert one YubiKey', ''), ('made', ''),
+                                                       ('Add the new public keys to GitHub', 'n')])
+        self.assertEqual(rc, 0, out)
+        self.assertIn('Add the new public keys to GitHub', out)
+
+    def test_a_different_key_than_the_approved_one_is_refused_before_anything_is_made(self):
+        (self.state / 'list.1').write_text('YK2\n')
+        (self.state / 'serial.1').write_text('20002\n')
+        env = {**self.env, 'YUBIKEY_SYNC': '1', 'YUBIKEY_SYNC_SERIAL': '10001'}
+        rc, out = run_pty(['bash', str(self.repo / 'scripts/ssh-keys.sh')], env, responses=[('Insert one YubiKey', '')])
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn('approved only 10001', out)
+        self.assertFalse((self.state / 'keygen.log').exists())
+        self.assertFalse(any((self.home / '.ssh').glob('id_ed25519_sk*')))
+        self.assertNotIn('fido access', (self.state / 'ykman.log').read_text())
+
+    def test_a_different_card_after_the_approved_key_was_made_ends_the_loop_without_failing(self):
+        (self.state / 'list.1').write_text('YK1\n')
+        (self.state / 'serial.1').write_text('10001\n')
+        (self.state / 'list.2').write_text('YK2\n')
+        (self.state / 'serial.2').write_text('20002\n')
+        env = {**self.env, 'YUBIKEY_SYNC': '1', 'YUBIKEY_SYNC_SERIAL': '10001'}
+        rc, out = run_pty(['bash', str(self.repo / 'scripts/ssh-keys.sh')], env,
+                          responses=[('Insert one YubiKey', ''), ('id_ed25519_sk', ''), ('not the one make yubikey-sync approved', '')])
+        self.assertEqual(rc, 0, out)
+        self.assertIn('yubikey-10001', (self.home / '.ssh/id_ed25519_sk.pub').read_text())
+        self.assertEqual(len(list((self.home / '.ssh').glob('id_ed25519_sk*.pub'))), 1)
+        self.assertEqual((self.state / 'keygen.log').read_text().count('\n'), 1)
+        self.assertNotIn('Add the new public keys to GitHub', out)
+
+
+    def github_stub(self):
+        gh = self.bin / 'gh'
+        gh.write_text(f'''#!/bin/sh
+S="{self.state}"
+echo "$*" >> "$S/gh.log"
+case "$*" in
+  "auth status"*) exit 0 ;;
+  *"--jq .login"*) echo me ;;
+  *"-i user"*) printf 'HTTP/2 200\\r\\nx-oauth-scopes: admin:public_key, admin:ssh_signing_key\\r\\n\\r\\n' ;;
+  "ssh-key add"*) exit 0 ;;
+  *) exit 0 ;;
+esac
+''')
+        gh.chmod(0o700)
+
+    def test_github_upload_refuses_a_file_outside_the_yubikey_sync_allowlist_and_reads_a_bracketed_home_literally(self):
+        self.github_stub()
+        home = self.root / 'home[ab]'  # a bracket is not glob syntax in HOME
+        (home / '.ssh').mkdir(parents=True)
+        for name, blob in (('id_ed25519_sk', 'AAAA1'), ('id_ed25519_sk_backup', 'AAAA2'), ('id_ed25519_sk_signing', 'AAAA3')):
+            (home / '.ssh' / f'{name}.pub').write_text(f'sk-ssh-ed25519@openssh.com {blob} yubikey-1\n')
+        script = ['bash', str(self.repo / 'scripts/github-ssh-keys.sh')]
+        env = {**self.env, 'HOME': str(home)}
+        gh_log = self.state / 'gh.log'
+
+        def run(**extra):
+            gh_log.unlink(missing_ok=True)
+            r = subprocess.run(script, env={**env, **extra}, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+            return r, gh_log.read_text() if gh_log.exists() else ''
+
+        # the backup file appeared after the plan: nothing is added, not even the allowed files
+        entry = {'id_ed25519_sk.pub': 'AAAA1 ', 'id_ed25519_sk_backup.pub': 'AAAA2 ', 'id_ed25519_sk_signing.pub': 'AAAA3 '}
+        names = ['id_ed25519_sk.pub', 'id_ed25519_sk_backup.pub', 'id_ed25519_sk_signing.pub']
+        r, log = run(YUBIKEY_SYNC_ALLOW='\n'.join(entry[n] + n for n in (names[0], names[2])))
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn('did not list it', r.stderr)
+        self.assertIn('id_ed25519_sk_backup.pub', r.stderr)
+        self.assertNotIn('ssh-key add', log)
+        # an empty allowlist allows nothing
+        r, log = run(YUBIKEY_SYNC_ALLOW='')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn('ssh-key add', log)
+        # every file named: all three are added (the backup is found in a bracketed HOME)
+        # a name alone, or a file whose key is not the one named, allows nothing
+        r, log = run(YUBIKEY_SYNC_ALLOW='\n'.join(names))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn('ssh-key add', log)
+        r, log = run(YUBIKEY_SYNC_ALLOW='\n'.join(['AAAA9 ' + n for n in names]))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('its key changed', r.stderr)
+        self.assertNotIn('ssh-key add', log)
+        r, log = run(YUBIKEY_SYNC_ALLOW='\n'.join(entry[n] + n for n in names))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(log.count('ssh-key add'), 3)
+        # no allowlist (make github-ssh-keys by hand): unchanged
+        r, log = run()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(log.count('ssh-key add'), 3)
 
 if __name__ == '__main__':
     unittest.main()
