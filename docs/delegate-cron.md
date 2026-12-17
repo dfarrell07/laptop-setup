@@ -257,7 +257,8 @@ elastic `pick` delegate-cron reads `delegate run --help` (or `pick --help`) and 
 `DELEGATE_SCHEDULED=1:` line (claude-skills #197). Any other result (an old usage, delegate missing, unrunnable or slow, no such
 command) stops the start: nothing is staged or started, the task counts a failure (backs off, is not stopped) and the log says
 why, for an old delegate `delegate does not know DELEGATE_SCHEDULED (update delegate)`; elastic skips with a backoff, not off for
-good. `check` shows the same as a WARN. Update delegate with `claude plugin marketplace update claude-skills`. No other `DELEGATE_*` variable is passed.
+good. `check` shows the same as a WARN. Update delegate with `claude plugin marketplace update claude-skills`. No other
+`DELEGATE_*` variable is passed.
 
 A start is written to the state (a reservation) before `delegate run` is called. If the tick dies after delegate started the run,
 or `delegate run` exits 0 with output that names no run folder, or times out, the next tick looks in `~/.cache/delegate/runs` for a
