@@ -2314,8 +2314,10 @@ class RenderedConfigTests(unittest.TestCase):
                 log.write_text('')
                 if trimmed:
                     (d / 'trimmed').touch()  # trimmed this hour: the log shows only the recycle
-                result = subprocess.run(['sh', str(script)], capture_output=True, text=True, timeout=30,
-                                        env={'PATH': f'{d}/bin:/usr/bin:/bin', 'LOG': str(log), 'VMPID': '4242', **env})
+                # the default VM pid is this test's own process, never a real krunkit; the stubborn case takes 20 s
+                result = subprocess.run(['sh', str(script)], capture_output=True, text=True, timeout=60,
+                                        env={'PATH': f'{d}/bin:/usr/bin:/bin', 'LOG': str(log), 'VMPID': str(os.getpid()),
+                                             **env})
                 return result.returncode, result.stdout, log.read_text()
             self.assertEqual(run(MEM='12G'), (0, '', ''))  # 12288 MB: not over
             self.assertEqual(run(MEM='9000M+'), (0, '', ''))
@@ -2337,8 +2339,8 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertTrue(out.endswith(' restarting podman-machine-default failed (1)\n'), out)
             os.utime(recycled, (time.time() - 7 * 3600,) * 2)
             rc, out, logged = run(MEM='20G', STOP_RC='1')
-            self.assertEqual((rc, logged), (0, locks + 'stop podman-machine-default\n'))  # no start after a failed stop
-            self.assertTrue(out.endswith(' restarting podman-machine-default failed (1)\n'), out)
+            self.assertEqual((rc, logged), (0, restarted))  # a failed stop: the VM process is gone, so it starts
+            self.assertNotIn('failed', out)
             os.utime(recycled, (time.time() - 7 * 3600,) * 2)
             rc, out, logged = run(MEM='20G', LOCKF_RC='73')  # a lock file that cannot be opened
             self.assertEqual((rc, out.split(' ', 2)[2], logged), (0, 'restarting podman-machine-default failed (73)\n', ''))
