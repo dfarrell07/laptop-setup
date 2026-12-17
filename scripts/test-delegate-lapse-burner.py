@@ -27,6 +27,21 @@ PROMPTS = ROOT / 'roles/claude/files/lapse-prompts'
 TASKS = ROOT / 'roles/claude/tasks/delegate_lapse_burner.yml'
 ANSIBLE = ROOT / '.venv/bin/ansible'
 DEFAULTS = yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())
+
+def _snap_first():
+    spec = importlib.util.spec_from_file_location('stage_delegate_cron', ROOT / 'scripts/stage-delegate-cron.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.SNAP_FIRST
+
+
+SNAP_FIRST = _snap_first()  # prompts numbered from here read a prefetched snapshot, not a checkout
+
+
+def is_snapshot_prompt(path):
+    return int(path.name[:2]) >= SNAP_FIRST
+
+
 HEADER = ('Read-only review. Do not modify the repository. After the VERDICT line described at the end, write findings as a numbered list ordered by severity (blocking, minor, '
           'note), each with file:line and how you verified it; if you find nothing, say so.')
 
@@ -1299,7 +1314,12 @@ class PromptTests(unittest.TestCase):
         for path in files:
             text = path.read_text()
             with self.subTest(path.name):
-                self.assertTrue(text.startswith(HEADER + '\n'))
+                if is_snapshot_prompt(path):  # the "each with ..." clause names what the snapshot's findings cite
+                    first = text.split('\n', 1)[0]
+                    self.assertTrue(first.startswith(HEADER.split(', each with')[0] + ', each with '), first)
+                    self.assertTrue(first.endswith('and how you verified it; if you find nothing, say so.'), first)
+                else:
+                    self.assertTrue(text.startswith(HEADER + '\n'))
                 self.assertIn('Target:', text)
                 # D/delegate.sh:7, 165, 357: a stopped run leaves no answer: findings.md in its folder is what survives it
                 self.assertRegex(text, r'Budget: up to [0-9]+ minutes')
@@ -1308,8 +1328,16 @@ class PromptTests(unittest.TestCase):
                 self.assertIn('file:line', text)
                 self.assertIn('how you verified it', text)
                 self.assertIn('Read only: change nothing outside $TMPDIR except `findings.md` and `cursor.txt`', text)
-                self.assertIn('git -C <checkout> archive', text)  # a snapshot: the owner's checkout is never touched
-                self.assertLess(len(text), 5000)
+                if is_snapshot_prompt(path):
+                    # the snapshot folder on the SNAP: line is all such a run reads: no checkout, no network
+                    self.assertIn('the folder on the `SNAP:` line', text)
+                    self.assertIn('FAILED: no snapshot', text)
+                    self.assertIn('`covered:`', text)
+                    self.assertNotIn('git -C', text)
+                    self.assertLess(len(text), 7000)
+                else:
+                    self.assertIn('git -C <checkout> archive', text)  # a snapshot: the owner's checkout is never touched
+                    self.assertLess(len(text), 5000)
                 self.assertNotRegex(text, r'/home/|/Users/|@[a-z0-9-]+\.[a-z]|token|password', 'no personal data')
                 self.assertNotRegex(text, r'github\.com|https?://', 'no network address')
                 self.assertNotRegex(text, r'--write|--in-place|git (push|commit|checkout|stash)', 'read only')
@@ -1337,7 +1365,10 @@ class PromptTests(unittest.TestCase):
         for path in PROMPTS.glob('*.txt'):
             text = path.read_text()
             with self.subTest(path.name):
-                self.assertRegex(text, r'`CHECKOUT (laptop-setup|claude-skills):` line')
+                if is_snapshot_prompt(path):
+                    self.assertNotIn('CHECKOUT', text)
+                else:
+                    self.assertRegex(text, r'`CHECKOUT (laptop-setup|claude-skills):` line')
                 self.assertIn('$TMPDIR', text)
                 self.assertNotRegex(text, r'~/|\$HOME|/home/|/Users/')
 
