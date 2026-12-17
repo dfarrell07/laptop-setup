@@ -364,35 +364,51 @@ def github_repo(owner, name):
 @functools.lru_cache(maxsize=None)
 def commit_in(owner, name, sha):
     """Whether GitHub has commit sha in owner/name now (a fork's own network included): True, False, or None when gh can't
-    say (an outage or a timeout is not a 'no'). Asked once a run and never kept."""
+    say (an outage, a timeout or an odd answer is not a 'no'). Asked once a run and never kept."""
     try:
         p = subprocess.run(["gh", "api", "--hostname", "github.com", f"repos/{owner}/{name}/commits/{sha}", "--jq", ".sha"],
                            capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if p.returncode == 0:
-        return True
+        return True if p.stdout.strip() == sha else None
     return False if re.search(r"HTTP (404|422)|No commit found", p.stderr) else None
 
 
-def history_gap(top_dir, bare):
-    """None when the repository at top_dir shares history with every GitHub repository its own remotes name (one of its root
-    commits is there), else why not: a `git init` that only had a remote added is not a clone of it. A remote gh could not
-    answer for reads as 'gh could not say'. The mark is about where the clone came from, not what its files hold."""
+NO_GRAFTS = ("--no-replace-objects", "-c", "core.graftsFile=/nonexistent")  # a local graft or replace ref can't fake a root
+
+
+def history_gap(repo, bare):
+    """None when the repository at repo shares history with every GitHub repository any of its own remotes names (fetch, push
+    and extra URLs, as written and after insteadOf: one of its root commits is there), else why not: a `git init` that only
+    had a remote added is not a clone of it. A copied root with new commits on top passes: that is a clone with unpublished
+    work. Fails closed: gh unable to say, a repository git cannot read."""
     opts = ("--git-dir=.",) if bare else ()
-    roots = (git_out(top_dir, *opts, "rev-list", "--max-parents=0", "HEAD") or "").split()[:8]
-    if not roots:
-        return "this repository has no commit that is in its remote's history"
-    for name in (git_out(top_dir, *opts, "remote") or "").split():
-        p = parse_remote(chomp(git_out(top_dir, *opts, "remote", "get-url", "--", name) or ""))
+    try:
+        urls = [*config_values(repo, r"^remote\..*\.(url|pushurl)$", opts=opts), *urls_in(git_need(repo, *opts, "remote", "-v"))]
+    except Unreadable:
+        return f"{repo} has remotes git cannot read"
+    github = []
+    for url in dict.fromkeys(urls):
+        p = parse_remote(url)
         if not p or p[0] != "github.com" or len(p[1]) != 2:
-            continue  # open_remote has already judged every remote; a local-path one has no GitHub history to ask
-        found = [commit_in(p[1][0], p[1][1], r) for r in roots]
-        if True in found:
-            continue
-        if None in found:
-            return f"gh could not say about {p[1][0]}/{p[1][1]}"
-        return f"no commit of this repository is in {p[1][0]}/{p[1][1]}: not a clone of it"
+            return f"{url} is not a plain GitHub OWNER/REPO remote"
+        github.append(p[1])
+    if not github:
+        return None
+    status, out = git_run(repo, *NO_GRAFTS, *opts, "rev-list", "--max-parents=0", "HEAD")
+    roots = out.split()
+    if status != 0 or not roots:
+        return f"{repo} has no commit that is in its remote's history"
+    for owner, name in dict.fromkeys(map(tuple, github)):
+        for r in roots[:8]:  # more than eight roots: only the first eight are asked
+            found = commit_in(owner, name, r)
+            if found:
+                break
+            if found is None:
+                return f"gh could not say about {owner}/{name}"
+        else:
+            return f"no commit of {repo} is in {owner}/{name}: not a clone of it"
     return None
 
 
@@ -554,6 +570,7 @@ def nested_remotes(cwd, written, limit=20000, places=None):
         elif bare or os.path.lexists(os.path.join(here, ".git")):
             if places is not None:  # recorded before its config is read: a clone kept for work stays work if git cannot read it
                 places.append(here)
+            NESTED_REPOS.append((here, bare))
             mine = []
             try:
                 opts = ("--git-dir=.",) if bare else ()
@@ -606,9 +623,10 @@ def open_signal(top_dir, urls, written, entries, work, places=()):
         why = open_remote(url, entries, work)
         if why:
             return False, why, seen
-    gap = history_gap(top_dir, bare_top)
-    if gap:
-        return False, gap, seen
+    for d, is_bare in [(bare_root(top_dir) if bare_top else top_dir, bare_top), *NESTED_REPOS]:
+        gap = history_gap(d, is_bare)  # the folder's repository and every one in the tree around it, each against its own remotes
+        if gap:
+            return False, gap, seen
     return True, "every remote is a public repository named by open_orgs", seen
 
 
@@ -695,6 +713,7 @@ def under_work_dir(places, dirs, scope=None):
 
 
 NESTED_UNREADABLE = []  # nested repositories git could not read: nothing about the folder is confirmed
+NESTED_REPOS = []  # (path, is bare) of the repositories inside or around the folder
 NESTED_URLS = []  # the effective remote URLs of the repositories inside the folder
 LINK_TARGETS = []  # where symlinks inside the folder lead: a work_dirs folder below one makes the folder work
 UNKNOWN = []  # set when git could not read a repository here: the folder's class is unknown, not just unconfirmed
