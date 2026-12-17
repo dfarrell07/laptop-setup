@@ -4641,6 +4641,14 @@ class AgentStartContent(AgentStartBase):
         self.assertIn('content=personal group=personal ', out.stdout)
         self.assertNotIn('guessed', out.stdout)
 
+    def test_internal_with_exit_5_is_taken_as_internal(self):
+        self.data_group.write_text('#!/bin/sh\n[ "$3" = --content ] || exit 2\necho internal\nexit 5\n')  # gh could not check a fork
+        self.data_group.chmod(0o755)
+        out = self.check('claude/work', 'auto')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('content=internal group=work ', out.stdout)
+        self.assertNotEqual(self.check('claude/personal', 'auto').returncode, 0)
+
     def test_a_guess_from_the_profile_is_never_open(self):
         self.says('x', rc=4)
         out = self.check('claude/personal', 'auto')
@@ -4754,6 +4762,20 @@ class AgentStartContent(AgentStartBase):
         self.says('personal')
         out = self.start('check', *args, script='agent-start-personal')
         self.assertNotIn('--chrome needs a folder data-group confirms', out.stderr)
+
+    def test_launch_with_chrome_and_a_mark_needs_the_folder_to_stay_confirmed_personal(self):
+        self.machine('personal')
+        helper = self.data_group
+        helper.write_text('#!/bin/sh\necho personal\n')
+        helper.chmod(0o755)
+        result = self.start(*self.run_args('claude/personal', content='personal', name='t2', extra=['--chrome']),
+                            script='agent-start-personal')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        sess = 'claude-personal-my_proj-t2'
+        helper.write_text('#!/bin/sh\nexit 4\n')  # the remote moved to one only the profile can guess about
+        result = self.start('_launch', str(self.forge(sess)), script='agent-start-personal')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('--chrome takes only confirmed personal data', result.stderr)
 
     def test_internal_can_be_declared_inside_a_submodule_and_nothing_else(self):
         sup = self.repo()
