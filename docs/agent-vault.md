@@ -128,7 +128,9 @@ agent-cred run --env SLOT_WATCH_USER=gym.username --env SLOT_WATCH_PASS=gym.pass
 ```
 
 The site address and the page shape live in the private `~/.config/slot-watch/NAME.json` (fields in the script's
-header), never in the repository. Tests run it against a stub site and a stub vault. Once the owner has stored the token:
+header), never in the repository. `slot-inspect URL` reads the public login page (one GET, no login) and prints each
+form's method, action and field names (hidden fields by name only) plus links that look like a schedule, so the config
+is written from the page, not guessed. Tests run it against a stub site and a stub vault. Once the owner has stored the token:
 `agent-cred add gym` (a JSON value with `username` and `password`), write that config, and run the line above once.
 
 ## Rollout order (small PRs)
@@ -151,5 +153,12 @@ Taken as the working default, so the build does not wait (reversible until a cre
 Still the owner's, together with creating the `agents` project and the `agents-read` machine account and running
 `make agent-cred-setup` (one `todo-here` item, `agent-vault-owner`):
 
-- Decision 4: Premium for the personal tier ($19.80/year), yes or no.
-- Decision 5: who recovers the shared organization if its owner loses access (suggestion: a recovery code in the personal vault).
+- Decision 4: Premium for the personal tier, yes or no. Yes costs $19.80/year and adds TOTP codes and file
+  attachments in the personal vault. No costs $0 and keeps TOTP wherever it lives now. Nothing else depends on it.
+  Default if unanswered: no.
+- Decision 5: who recovers the shared organization if its owner loses access.
+  A. A recovery code kept in the personal vault ($0; lost together with that vault). Default.
+  B. A second holder keeps a recovery code ($0; one more place a secret can leak, and a person to coordinate with).
+  C. Bitwarden Teams (paid; adds admin recovery and an agent-tier audit trail, which decision 2 declined).
+- The gym's name or web address: not recorded in any note an agent can read; `slot-inspect` reads its public login page
+  from that.
