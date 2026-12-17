@@ -12,12 +12,14 @@
       - agentd_dir | regex_replace('/+$', '') != ansible_facts['user_dir'] | regex_replace('/+$', '')
       - agentd_home is match('^' ~ (ansible_facts['user_dir'] | regex_escape) ~ '/\.claude-[a-z0-9][a-z0-9-]*\Z')
       - agentd_home not in _claude_instances | default([]) + [claude_personal2_config_dir]
+      - ansible_facts['user_dir'] is match('^/[A-Za-z0-9._/-]+\Z')
       - agentd_roots is sequence and agentd_roots is not string and agentd_roots | length > 0
       - agentd_roots | reject('match', '^(/|~/)[A-Za-z0-9._/-]*\Z') | list | length == 0
       - agentd_roots | select('search', '(^|/)\.\.?(/|$)') | list | length == 0
       - agentd_roots | map('regex_replace', '/+$', '') | select('in', ['', '~']) | list | length == 0
       - agentd_terminal in ['auto', 'ghostty', 'gnome-terminal', 'foot', 'alacritty']
     fail_msg: >-
+      The home directory must be a plain absolute path (the manager's handoff permission names a file in it), and
       agentd_dir must be a plain absolute path other than the home directory, agentd_home a
       {{ ansible_facts['user_dir'] }}/.claude-<name> home of its own (not one of the Claude instances), and
       agentd_roots a non-empty list of plain absolute or ~/ paths below / and ~ (got {{ agentd_roots }}), and agentd_terminal
@@ -92,6 +94,23 @@
       register: _manager_seed
       changed_when: _manager_seed.stdout | trim == 'changed'
       check_mode: false
+
+    # agent-handoff keys a named session's handoff on the git top level of its folder (else the folder), resolved: the
+    # permissions allow that one file (agentd-settings.local.json.j2). The helper takes agent-handoff's own steps
+    # (GIT_* removed, 5 s timeout), so a variable in this run's environment cannot change the name. No folder yet (a
+    # preview) or no git: the folder.
+    - name: Find the folder the machine manager's handoff file name is keyed on
+      ansible.builtin.command:
+        argv: >-
+          {{ [ansible_facts.get('python', {}).get('executable', 'python3'), '-I', '-c',
+              lookup('ansible.builtin.file', role_path ~ '/files/agentd-handoff-base.py'), agentd_dir] }}
+      register: _manager_handoff_key
+      changed_when: false
+      check_mode: false
+
+    - name: Set the base of the machine manager's handoff file name
+      ansible.builtin.set_fact:
+        _manager_handoff_base: "{{ _manager_handoff_key.stdout | trim }}"
 
     - name: Deploy the machine manager's CLAUDE.md and permissions
       ansible.builtin.template:
