@@ -352,11 +352,16 @@ def bypass_entries(root, files):
     return found
 
 
-def show_bypass(on, entries, out):
+def show_bypass(on, entries, out, summary=False):
     """The two switches for a swarm session without permission prompts, both shown before the yes. The definitive warning is
-    only for an agent the parser reads as mode bypass; a line that merely mentions the word (a comment) is labelled as text."""
+    only for an agent the parser reads as mode bypass; a line that merely mentions the word (a comment) is labelled as text.
+    With summary, only the switch and a pointer: the entries are listed once, below the files, where the yes is asked."""
     state = 'UNKNOWN (config.yml cannot be read as one answer; treat it as ON)' if on == 'unknown' else 'ON' if on else 'off (default)'
     out(f'swarm bypass: {BYPASS_KEY} in config.yml is {state}; this run does not change it')
+    if summary:
+        if entries:
+            out(f'  {len(entries)} staged line(s) mention bypass: listed once, after the files, just above the question.')
+        return
     parsed = [e for e in entries if e[0] == 'parsed']
     for kind, where, text in entries:
         out(f'  BYPASS ({"parsed agent" if kind == "parsed" else "text scan, may be a comment"}) in the staged spec, {where}: {text}')
@@ -381,7 +386,7 @@ def show(home, staged, signer, fingerprint, stale, notes, out, signers=(), diges
     for note in notes:
         out(f'NOTE: {note}')
     if bypass is not None:
-        show_bypass(*bypass, out)
+        show_bypass(*bypass, out, summary=True)
     for name, files in staged.items():
         out(f'\n=== {name} (installs into ~/.config/laptop-setup/{name}/) ===')
         for rel, data in files.items():
@@ -403,7 +408,7 @@ def show(home, staged, signer, fingerprint, stale, notes, out, signers=(), diges
         for rel in [DIRS[name]] + [rel for rel in files if rel != DIRS[name]]:
             out(f'\n--- {name}/{rel} ---\n{esc(files[rel])}\n--- end {rel} ---')
     if bypass is not None and (bypass[0] or bypass[1]):
-        show_bypass(*bypass, out)  # again after the long listing, where the yes is asked
+        show_bypass(*bypass, out)  # the entries, after the long listing, where the yes is asked
     out('\nconfig.yml: delegate_cron_enabled: true, agent_swarm_enabled: true, and this key in agent_swarm_allowed_signers')
     out('On yes this run does the rest itself, nothing for you to apply: it applies '
        f'{", ".join(CHUNKS)} (NOKEY=1 NOSUDO=1), installs exactly the above, validates, and asks for two touches.')
