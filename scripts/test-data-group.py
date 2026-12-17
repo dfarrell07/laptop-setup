@@ -610,6 +610,58 @@ class DataGroupTests(unittest.TestCase):
         self.repo('named/n', 'https://github.com/acme/x')
         self.assertEqual(self.answer_content(top2), (0, 'internal'))
 
+    def test_a_private_nested_repository_in_a_work_org_is_work_and_overrides_in_bare_or_local_repositories_close(self):
+        self.machine('personal', open_orgs=['github.com/up'], work_orgs=['acme'], personal_owners=['me'])
+        top = self.repo('priv', 'https://github.com/me/top')
+        self.repo('priv/x', 'https://github.com/me/x')
+        (self.home / 'vis/me_x').write_text('true\tacme/x\t\t\n')  # private, moved into a work org
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
+        self.machine(open_orgs=['github.com/up'], work_dirs=['~/job'])
+        outer = self.repo('job/ov', 'https://github.com/up/lib')
+        bare = outer / 'mirror.git'
+        self.git(outer, 'init', '-q', '--bare', str(bare))
+        self.git(bare, 'remote', 'add', 'origin', 'https://github.com/up/lib')
+        self.assertEqual(self.answer_content(outer), (0, 'open'))
+        self.git(bare, 'config', 'core.sshCommand', 'ssh -o HostName=internal.invalid')
+        self.assertEqual(self.answer_content(outer), (0, 'internal'))
+        mirror = self.repo('job/local-mirror', 'https://github.com/up/lib')
+        local = self.repo('job/uses-local', str(mirror))
+        self.git(mirror, 'config', 'core.gitProxy', 'nc internal.invalid')
+        self.assertEqual(self.answer_content(local), (0, 'internal'))
+
+    def test_transport_set_through_the_environment_is_never_open(self):
+        self.machine(open_orgs=['github.com/up'], work_dirs=['~/job'])
+        top = self.repo('job/envd', 'git@github.com:up/lib')
+        self.assertEqual(self.answer_content(top), (0, 'open'))
+        self.env['GIT_CONFIG_PARAMETERS'] = "'commit.gpgsign=false'"  # an agent launcher's own setting is harmless
+        self.assertEqual(self.answer_content(top), (0, 'open'))
+        for env in ({'GIT_SSH_COMMAND': 'x'}, {'GIT_CONFIG_PARAMETERS': "'core.sshcommand=x'"},
+                    {'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'url.https://internal.invalid/.insteadOf', 'GIT_CONFIG_VALUE_0': 'x'}):
+            saved = dict(self.env)
+            self.env.update(env)
+            try:
+                self.assertEqual(self.answer_content(top), (0, 'internal'), env)
+            finally:
+                self.env.clear()
+                self.env.update(saved)
+
+    def test_a_folder_name_ending_in_a_carriage_return_is_not_its_sibling(self):
+        self.machine(open_orgs=['github.com/up'], work_dirs=['~/job'])
+        sibling = self.repo('job/cr', 'https://github.com/up/lib')
+        odd = self.repo('job/cr\r', 'https://github.com/acme/x')
+        self.assertEqual(self.answer_content(sibling), (0, 'open'))
+        self.assertEqual(self.answer_content(odd), (0, 'internal'))
+
+    def test_a_clone_below_a_folder_with_no_remote_still_counts_and_a_private_work_parent_is_work(self):
+        self.machine('personal', open_orgs=['github.com/up'], work_orgs=['acme'], personal_owners=['me'])
+        top = self.repo('noremote')
+        self.repo('noremote/n', 'https://github.com/acme/x')
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
+        own = self.repo('priv2', 'https://github.com/me/top')
+        self.repo('priv2/f', 'https://github.com/me/lib')
+        self.vis('me/lib', private='true', parent='acme/lib', source='acme/lib')
+        self.assertEqual(self.answer_content(own), (0, 'internal'))
+
     def test_a_work_org_beats_an_open_one_and_a_plain_folder_is_never_open(self):
         self.machine(open_orgs=['github.com/up'], work_orgs=['up'], work_dirs=['~/job'])
         self.assertEqual(self.answer_content(self.repo('job/lib', 'https://github.com/up/lib')), (0, 'internal'))

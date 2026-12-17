@@ -53,10 +53,10 @@ def git_run(cwd, *args):
     not run or timed out."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     try:
-        p = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=10, env=env)
+        p = subprocess.run(["git", "-C", cwd, *args], capture_output=True, timeout=10, env=env)  # bytes: a path may end in \r
     except (OSError, subprocess.TimeoutExpired):
         return None, ""
-    return p.returncode, p.stdout
+    return p.returncode, p.stdout.decode("utf-8", "surrogateescape")
 
 
 def git_out(cwd, *args):
@@ -352,11 +352,11 @@ def open_remote(url, entries, work):
     if info is None:
         return f"gh could not say about {p[1][0]}/{p[1][1]}"
     private, full, parent, source = info
-    if private:
-        return f"{full} is private"
     for n in (full, parent, source):  # a transfer or an upstream into a work org: work wins over every name gh gives
         if n and is_work("github.com", n.split("/"), work):
             return f"{n} is a work_orgs one"
+    if private:
+        return f"{full} is private"
     names = [n for n in dict.fromkeys((parent, source)) if n] or [full]  # a fork is judged by what it forks
     for n in names:
         if not open_entry(n, entries):
@@ -379,11 +379,26 @@ def chomp(out):
     return out[:-1] if out.endswith("\n") else out
 
 
-def transport_override(d):
-    """Whether git at d reaches remotes through a command the URL does not show (core.sshCommand, core.gitProxy, GIT_SSH)."""
-    if any(os.environ.get(k) for k in ("GIT_SSH", "GIT_SSH_COMMAND", "GIT_PROXY_COMMAND")):
+ENV_OVERRIDES = ("GIT_SSH", "GIT_SSH_COMMAND", "GIT_PROXY_COMMAND", "GIT_CONFIG_GLOBAL")
+CONFIG_OVERRIDE = re.compile(r"sshcommand|gitproxy|insteadof|\burl\.", re.I)
+
+
+def env_override():
+    """Whether the environment steers git's transport or rewrites URLs (git_run drops GIT_* from what it asks): a
+    launcher's GIT_CONFIG_PARAMETERS for commit.gpgsign is harmless, one for core.sshCommand or insteadOf is not."""
+    if any(os.environ.get(k) for k in ENV_OVERRIDES):
         return True
-    return bool(git_out(d, "config", "--get-regexp", r"^core\.(sshcommand|gitproxy)$"))
+    keyed = [v for k, v in os.environ.items() if k.startswith("GIT_CONFIG_KEY_")]
+    return any(CONFIG_OVERRIDE.search(v) for v in [os.environ.get("GIT_CONFIG_PARAMETERS", ""), *keyed])
+
+
+def transport_override(d, *opts):
+    """Whether git at d reaches remotes through a command the URL does not show (core.sshCommand, core.gitProxy, GIT_SSH,
+    config set in the environment). A repository git cannot ask counts too: it is not known to be clean."""
+    if env_override():
+        return True
+    status, out = git_run(d, *opts, "config", "--get-regexp", r"^core\.(sshcommand|gitproxy)$")
+    return status != 1 and (status != 0 or bool(out.strip()))
 
 
 def nested_remotes(cwd, written, limit=20000):
@@ -430,21 +445,22 @@ def nested_remotes(cwd, written, limit=20000):
                 found = with_local_remotes(here, [], written, *opts)  # its own remotes; none: a repository nothing is known of
                 every = [] if bare else repo_urls(here, [], written)  # and its submodules, declared or checked out
                 urls.extend(found)
-                if not found or not isinstance(every, list) or transport_override(here):
-                    ok = False
-                else:
+                if isinstance(every, list):
                     urls.extend(every)
+                if not found or not isinstance(every, list) or transport_override(here, *opts):
+                    ok = False
             except Unreadable:
                 ok = False
     return urls, ok
 
 
-def open_signal(top_dir, urls, written, entries, work):
+def open_signal(top_dir, urls, written, entries, work, places=()):
     """-> (True | False, why, every remote seen around the folder, as configured and as git uses it)."""
-    if not urls or urls == UNREADABLE:
+    if urls == UNREADABLE:
         return False, "no repository remote to judge", []
     written = list(written)
     nested, ok = nested_remotes(top_dir, written)
+    ok = ok and not any(os.path.isdir(p) and transport_override(p) for p in dict.fromkeys(places))  # local remotes, git dirs
     seen = list(dict.fromkeys(written + list(urls) + nested))  # as written, and as git uses them after insteadOf
     for url in seen:  # a work org behind any remote (a fork's parent, a transfer) beats everything
         why = open_remote(url, entries, work)
@@ -452,6 +468,8 @@ def open_signal(top_dir, urls, written, entries, work):
             return "work", why, seen
     if not entries:
         return False, "no open_orgs entry", seen
+    if not urls:
+        return False, "no repository remote to judge", seen
     if not ok:
         return (False, "a folder around this one cannot be read, a repository there has no remote or an odd transport, or "
                 "there are too many folders", seen)
@@ -510,9 +528,9 @@ def repo_signal(cwd, facts, content=False):
     mine = {o.lower() for o in strings("personal_owners")}
     places, written = [cwd], []
     urls = repo_urls(cwd, places, written)
-    if content and isinstance(urls, list) and urls and not any(
+    if content and isinstance(urls, list) and not any(
             p and is_work(p[0], p[1], work) for p in map(parse_remote, [*written, *urls])):
-        is_open, why, seen = open_signal(cwd, urls, written, {o.lower() for o in strings("open_orgs")}, work)
+        is_open, why, seen = open_signal(cwd, urls, written, {o.lower() for o in strings("open_orgs")}, work, places)
         if is_open == "work":
             return "work", why
         if is_open:
