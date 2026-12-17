@@ -638,6 +638,9 @@ class DataGroupTests(unittest.TestCase):
         self.assertEqual(self.answer_content(top), (0, 'open'))
         for env in ({'GIT_SSH_COMMAND': 'x'}, {'GIT_CONFIG_PARAMETERS': "'core.sshcommand=x'"},
                     {'GIT_CONFIG_PARAMETERS': "'include.path'='/x/inc.cfg'"}, {'GIT_CONFIG_SYSTEM': '/x/inc.cfg'},
+                    {'GIT_CONFIG_PARAMETERS': "'remote.r0.vcs'='h'"},
+                    {'GIT_CONFIG_PARAMETERS': "'branch.main.remote'='https://w.invalid/x'"},
+                    {'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'remote.r0.lfsurl', 'GIT_CONFIG_VALUE_0': 'https://w.invalid/l'},
                     {'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'url.https://internal.invalid/.insteadOf', 'GIT_CONFIG_VALUE_0': 'x'}):
             saved = dict(self.env)
             self.env.update(env)
@@ -737,6 +740,22 @@ class DataGroupTests(unittest.TestCase):
         self.git(top, 'clone', '-q', '--bare', str(src), str(bare))
         self.git(bare, '--git-dir=.', 'remote', 'set-url', 'origin', 'https://github.com/up/lib')
         self.assertEqual(self.answer_content(top), (0, 'internal'))
+
+    def test_lfs_filter_and_helper_settings_that_fetch_elsewhere_are_never_open(self):
+        self.machine(open_orgs=['github.com/up'])
+        top = self.repo('proj/s', 'https://github.com/up/lib')
+        self.git(top, 'config', 'filter.lfs.process', 'git-lfs filter-process')  # git-lfs's own filter is harmless
+        self.assertEqual(self.answer_content(top), (0, 'open'))
+        for key, value in (('lfs.standalonetransferagent', 'w'), ('lfs.customtransfer.w.path', '/bin/fetch'),
+                           ('filter.x.process', '/bin/fetch'), ('remote.origin.lfspushurl', 'https://work.invalid/l')):
+            self.git(top, 'config', key, value)
+            self.assertNotEqual(self.answer_content(top), (0, 'open'), key)
+            self.git(top, 'config', '--unset', key)
+        (top / '.lfsconfig').write_text('[remote "origin"]\n\tlfsurl = https://work.invalid/lfs\n')
+        self.assertNotEqual(self.answer_content(top), (0, 'open'))
+        self.git(top, 'add', '-f', '.lfsconfig')  # committed, then gone from the work tree: git-lfs still reads the index
+        (top / '.lfsconfig').unlink()
+        self.assertNotEqual(self.answer_content(top), (0, 'open'))
 
     def test_a_nested_bare_repositorys_submodule_url_can_make_the_folder_work(self):
         self.machine(open_orgs=['github.com/up'], work_orgs=['acme'])
