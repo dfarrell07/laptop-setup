@@ -110,6 +110,10 @@ class AgentStartBase(unittest.TestCase):
                                                ('agent-start', {}),
                                                ('agent-start-leftover', {'agent_start_swarm_slots': 1}),  # an old config.yml's number
                                                ('agent-start-ask', {'agents_chrome_ask_first': True}),
+                                               ('agent-start-bypass', {'agent_swarm_allow_bypass': True}),
+                                               ('agent-start-bypass-junk', {'agent_swarm_allow_bypass': 'maybe'}),
+                                               ('agent-start-bypass-one', {'agent_swarm_allow_bypass': 1}),
+                                               ('agent-start-bypass-onestr', {'agent_swarm_allow_bypass': '1'}),
                                                ('agent-start-junk', {'agents_chrome_ask_first': 'maybe'}),
                                                ('agent-start-p2off', {'claude_personal2_instance_enabled': False,
                                                                       'codex_personal2_enabled': False,
@@ -1398,6 +1402,11 @@ class AgentStartStartPaths(AgentStartBase):
             (forged / 'meta.sum').write_text(self.digest(forged))
             self.assertIn('--mode bypass is only for agentd', launch(forged).stderr)
             (forged / 'error').unlink()
+        # the same without the swarm's mark is not the manager's path either
+        (forged / 'meta').write_text(meta.replace('mode=auto', 'mode=bypass').replace('via=swarm', 'via='))
+        (forged / 'meta.sum').write_text(self.digest(forged))
+        self.assertIn('--mode bypass is only for agentd', launch(forged).stderr)
+        (forged / 'error').unlink()
         (forged / 'meta').write_text(meta)
         (forged / 'meta.sum').write_text(self.digest(forged))
         # outside agent-start's state, a link, or not 0700
@@ -2327,8 +2336,8 @@ class AgentStartSwarm(AgentStartBase):
         cases = [
             ('personal2 on a guessed group', self.run_args('claude/personal2', 'auto'), {}),
             ('personal2 on work data', self.run_args('claude/personal2', 'work'), {}),
-            ('via swarm with bypass', self.run_args(extra=['--via', 'swarm', '--mode', 'bypass']), {}),
-            ('via swarm with bypass from the manager', self.run_args(extra=['--via', 'swarm', '--mode', 'bypass']), manager),
+            ('via swarm with bypass, the switch off', self.run_args(extra=['--via', 'swarm', '--mode', 'bypass']), {}),
+            ('via swarm with bypass from the manager, the switch off', self.run_args(extra=['--via', 'swarm', '--mode', 'bypass']), manager),
             ('via other', self.run_args(extra=['--via', 'other']), {}),
             ('via manager', self.run_args(extra=['--via', 'manager']), {}),
             ('long name', self.run_args(name='n' * 41), {}),
@@ -2811,19 +2820,149 @@ class AgentStartSwarm(AgentStartBase):
         state.unlink()
         self.standing(src)
 
-    def test_via_takes_only_swarm_and_never_with_bypass(self):
+    def test_via_takes_only_swarm_and_with_bypass_only_while_the_owners_switch_is_on(self):
         for value in ('manager', 'other', 'Swarm', 'swarm,manager'):
             self.refused(self.start(*self.run_args(extra=['--via', value])), '--via takes only swarm')
         self.refused(self.start(*self.run_args(extra=['--via'])), '--via')
-        self.refused(self.start(*self.run_args(extra=['--via', 'swarm', '--mode', 'bypass'])),
-                     '--via swarm cannot be combined with --mode bypass')
+        off = '--via swarm cannot be combined with --mode bypass unless agent_swarm_allow_bypass is on'
+        self.refused(self.start(*self.run_args(extra=['--via', 'swarm', '--mode', 'bypass'])), off)
         # the manager's marker does not lift that
         self.refused(self.start(*self.run_args(extra=['--via', 'swarm', '--mode', 'bypass']),
-                                AGENT_START_CALLER='agentd'), '--via swarm cannot be combined with --mode bypass')
+                                AGENT_START_CALLER='agentd'), off)
+        # an unclear value of the switch is off too
+        self.refused(self.start(*self.run_args(extra=['--via', 'swarm', '--mode', 'bypass']), script='agent-start-bypass-junk'), off)
+        # 1 and "1" are not the switch's values (agent_swarm.yml refuses them), so a launcher rendered with one is off too
+        for script in ('agent-start-bypass-one', 'agent-start-bypass-onestr'):
+            self.refused(self.start(*self.run_args(extra=['--via', 'swarm', '--mode', 'bypass']), script=script), off)
+
+    SWARM_STUB = 'import subprocess, sys\nsys.exit(subprocess.call(sys.argv[1:]))\n'
+
+    def as_swarm(self, *args, script='agent-start-bypass', interpreter=None, **env):
+        """Run agent-start with a parent that is the swarm's program: `python3 -I ~/.local/libexec/agent-swarm/agent-swarm.py`, a stub
+        that runs the rest of its arguments. On Linux that is a real Python process (agent-start reads /proc for it); elsewhere the
+        process list is all there is to read, so a bash process named like it stands in."""
+        py = self.home / '.local/libexec/agent-swarm/agent-swarm.py'
+        if sys.platform.startswith('linux'):
+            py.parent.mkdir(parents=True, exist_ok=True)
+            py.write_text(self.SWARM_STUB)
+            return subprocess.run([interpreter or sys.executable, '-I', str(py), '/bin/bash', str(self.out / script), *args],
+                                  env=self.env(**env), capture_output=True, text=True, cwd=self.work, timeout=60)
+        cmd = shlex.join(['/bin/bash', str(self.out / script), *args]) + '; rc=$?; exit $rc'
+        return subprocess.run(['bash', '-c', f'exec -a {shlex.quote(f"{interpreter or "python3"} -I {py} run")} bash -c ' + shlex.quote(cmd)],
+                              env=self.env(**env), capture_output=True, text=True, cwd=self.work, timeout=60)
+
+    def test_a_swarm_session_runs_in_bypass_when_the_machine_switch_is_on_and_the_swarm_asks(self):
+        result = self.as_swarm(*self.run_args(dir=self.repo(), extra=['--via', 'swarm', '--mode', 'bypass'], name='b1'))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        argv = self.call('claude')[0]
+        self.assertEqual(argv[:3], ['--permission-mode', 'bypassPermissions', '--no-chrome'])
+        meta = (self.state() / 'claude-personal-src-b1/meta').read_text()
+        self.assertIn('\nvia=swarm\n', meta)
+        self.assertIn('\nmode=bypass\n', meta)
+
+    def test_a_swarm_bypass_with_the_switch_on_still_needs_the_swarms_own_program_as_the_caller(self):
+        extra = ['--via', 'swarm', '--mode', 'bypass']
+        only = '--via swarm --mode bypass is only for agent-swarm'
+        self.refused(self.start(*self.run_args(extra=extra), script='agent-start-bypass'), only)
+        self.refused(self.start(*self.run_args(extra=extra), script='agent-start-bypass', AGENT_START_CALLER='agentd'), only)
+        # a parent that only resembles the swarm's program is not it
+        py = self.home / '.local/libexec/agent-swarm/agent-swarm.py'
+        for argv0 in (f'python3 {py} run', f'python3 -I {py}x run', f'python3 -I /elsewhere/agent-swarm.py run',
+                     f'bash -c python3 -I {py} run', f'python3 -c x -I {py} run', f'-I {py} run', f'/usr/bin/env -I {py} run'):
+            cmd = shlex.join(['/bin/bash', str(self.out / 'agent-start-bypass'), *self.run_args(extra=extra)]) + '; exit $?'
+            result = subprocess.run(['bash', '-c', f'exec -a {shlex.quote(argv0)} bash -c ' + shlex.quote(cmd)],
+                                    env=self.env(), capture_output=True, text=True, cwd=self.work, timeout=60)
+            self.assertNotEqual(result.returncode, 0, argv0)
+            self.assertIn(only, result.stderr, argv0)
+        self.assertEqual(self.sessions(), [])
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'the process list is all macOS offers; /proc tells a real process from a renamed one')
+    def test_a_process_renamed_to_look_like_the_swarms_program_is_not_it(self):
+        py = self.home / '.local/libexec/agent-swarm/agent-swarm.py'
+        extra = ['--via', 'swarm', '--mode', 'bypass']
+        only = '--via swarm --mode bypass is only for agent-swarm'
+        cmd = shlex.join(['/bin/bash', str(self.out / 'agent-start-bypass'), *self.run_args(extra=extra)]) + '; exit $?'
+        # exec -a puts the whole text in argv[0]; a newline-laden name cannot make separate arguments either
+        for argv0 in (f'python3 -I {py} run', f'python3\n-I\n{py}\nrun'):
+            result = subprocess.run(['bash', '-c', f'exec -a {shlex.quote(argv0)} bash -c ' + shlex.quote(cmd)],
+                                    env=self.env(), capture_output=True, text=True, cwd=self.work, timeout=60)
+            self.assertNotEqual(result.returncode, 0, argv0)
+            self.assertIn(only, result.stderr, argv0)
+        # a real python running another script, or the script with other options first, is not it either
+        other = self.home / 'other.py'
+        other.write_text(self.SWARM_STUB)
+        for argv in ([sys.executable, '-I', str(other)], [sys.executable, '-I', '-S', str(py)], [sys.executable, str(py)]):
+            py.parent.mkdir(parents=True, exist_ok=True)
+            py.write_text(self.SWARM_STUB)
+            result = subprocess.run([*argv, '/bin/bash', str(self.out / 'agent-start-bypass'), *self.run_args(extra=extra)],
+                                    env=self.env(), capture_output=True, text=True, cwd=self.work, timeout=60)
+            self.assertNotEqual(result.returncode, 0, argv)
+            self.assertIn(only, result.stderr, argv)
+        self.assertEqual(self.sessions(), [])
+
+    def test_a_swarm_bypass_check_with_the_wrong_pair_launches_nothing(self):
+        result = self.as_swarm('check', *self.run_args('codex/personal', extra=['--via', 'swarm', '--mode', 'bypass'])[1:])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('a swarm session runs in --mode bypass on a claude pair only', result.stderr)
+        self.assertEqual(self.sessions(), [])
+        self.assertFalse((self.home / 'calls').exists())
+
+    def test_the_swarms_interpreter_path_may_hold_spaces(self):
+        spaced = self.home / 'Test User/venv/bin'
+        spaced.mkdir(parents=True)
+        (spaced / 'python3').symlink_to(os.path.realpath(sys.executable))
+        repo = self.repo()
+        for i, interpreter in enumerate((str(spaced / 'python3'), None)):
+            result = self.as_swarm(*self.run_args(dir=repo, extra=['--via', 'swarm', '--mode', 'bypass'], name=f'sp{i}'),
+                                   interpreter=interpreter)
+            self.assertEqual(result.returncode, 0, str(interpreter) + result.stdout + result.stderr)
+
+    def test_a_swarm_bypass_stays_claude_only_and_never_gets_chrome(self):
+        extra = ['--via', 'swarm', '--mode', 'bypass']
+        for pair in ('codex/personal', 'agy/personal'):
+            result = self.as_swarm(*self.run_args(pair, extra=extra))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('a swarm session runs in --mode bypass on a claude pair only', result.stderr)
+        result = self.as_swarm(*self.run_args(extra=[*extra, '--chrome']))
+        self.assertIn('refused: --chrome runs only in --mode auto', result.stderr)
+        self.assertFalse((self.home / 'calls').exists())
+        # a bypass without the swarm's mark is still the manager's alone, the switch on or not
+        self.refused(self.start(*self.run_args(extra=['--mode', 'bypass']), script='agent-start-bypass'),
+                     'refused: --mode bypass is only for agentd')
+
+    def test_restart_and_resume_of_a_swarm_bypass_session_come_only_from_the_swarms_program(self):
+        name = 'claude-personal-src-b3'
+        result = self.as_swarm(*self.run_args(dir=self.repo(), extra=['--via', 'swarm', '--mode', 'bypass'], name='b3'))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        handoff = self.home / '.local/state/agent-handoff/named-Fix_CI-0123456789.md'
+        handoff.parent.mkdir(parents=True, exist_ok=True)
+        handoff.write_text('goal: MARK-HANDOFF\n')
+        uuid = '0b7c1f52-93aa-4c1e-8d5e-2f4a6b7c8d9e'
+        only = 'is a swarm session in --mode bypass; only agent-swarm restarts or resumes it'
+        for n, args in enumerate((('restart', name, '--handoff', str(handoff)), ('resume', name, '--session-id', uuid)), 2):
+            for env in ({}, {'AGENT_START_CALLER': 'agentd'}):
+                refused = self.start(*args, script='agent-start-bypass', **env)
+                self.assertEqual(refused.returncode, 2, refused.stderr)
+                self.assertIn(only, refused.stderr)
+            ok = self.as_swarm(*args)
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            self.assertNotIn(only, ok.stderr)
+            # the replacement's own start: a second recorded call, still in bypass
+            self.assertTrue(wait_for(lambda: len([c for c in (self.home / 'calls').glob('claude-*') if (c / 'argv').exists()]) >= n), args[0])
+            newest = max((c for c in (self.home / 'calls').glob('claude-*') if (c / 'argv').exists()), key=lambda c: c.stat().st_mtime_ns)
+            self.assertEqual((newest / 'argv').read_text().split('\0')[:2], ['--permission-mode', 'bypassPermissions'], args[0])
+
+    def test_launch_checks_the_swarm_bypass_switch_again_from_the_state(self):
+        result = self.as_swarm(*self.run_args(dir=self.repo(), extra=['--via', 'swarm', '--mode', 'bypass'], name='b2'))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # the same state directory, launched by an agent-start whose switch is off (the render was changed back)
+        forged = self.forge('claude-personal-src-b2')
+        result = self.start('_launch', str(forged))
+        self.assertIn('unless agent_swarm_allow_bypass is on', result.stderr)
 
     def test_via_fleet_is_the_old_name_of_via_swarm(self):
         self.refused(self.start(*self.run_args(extra=['--via', 'fleet', '--mode', 'bypass'])),
-                     '--via swarm cannot be combined with --mode bypass')
+                     '--via swarm cannot be combined with --mode bypass unless agent_swarm_allow_bypass is on')
         self.started(dir=self.repo(), extra=['--via', 'fleet'], name='f9')
         meta = (self.state() / 'claude-personal-src-f9/meta').read_text()
         self.assertIn('\nvia=swarm\n', meta)
@@ -2844,7 +2983,7 @@ class AgentStartSwarm(AgentStartBase):
         self.assertIn('refused: via=other', result.stderr)
         result = self.start('_launch', str(self.forge(S, mode='bypass')))
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('--mode bypass is only for agentd', result.stderr)
+        self.assertIn('--via swarm cannot be combined with --mode bypass unless agent_swarm_allow_bypass is on', result.stderr)
         self.assertEqual((sdir / 'meta.sum').read_text(), self.digest(sdir))
 
     def test_a_swarm_session_gets_chrome_by_the_ordinary_rules_and_the_manager_still_does_not(self):

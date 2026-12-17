@@ -316,6 +316,11 @@ agent_swarm_enabled: "{{ agent_fleet_enabled | default(false) }}"
 # lists but no session runs, and a timer (agent-swarm-ensure) runs it at boot and every 5 minutes. false (default): ensure only
 # plans, so nothing starts and no timer exists. Set it after the owner has signed.
 agent_swarm_ensure_enabled: false
+# The owner's switch for a swarm session without permission prompts (docs/agent-swarm.md, "Bypass"). false (default): a spec entry
+# `mode: bypass` is refused by the validator and by agent-start. true loosens an agent limit: set it only on the owner's own
+# word, and note that an entry must still say `mode: bypass` (claude pairs only) and be signed. Applied by agents (agent-start)
+# and agents_swarm (the validator's settings): both chunks, or the old value still holds in one of them.
+agent_swarm_allow_bypass: false
 # delegate-cron, chunk delegate_cron: timer-driven delegate runs from the owner's signed catalog (no LLM session, no sudo). Off by
 # default; on, the macOS lapse burner must not run too: a verified catalog removes it, and nothing takes over its
 # spending (docs/delegate-cron.md, "Elastic mode"). delegate_cron_dir
