@@ -21,9 +21,10 @@ agent-swarm ensure [--plan] [--json] [--expect-applied D]  # start the standing 
 
 Exit codes: 0 done, 1 refused or invalid (every error on its own line), 2 bad usage.
 
-Terms ([agent-fleet.md](agent-fleet.md#agent-groups-the-terms-used-everywhere)): the swarm spec defines **long-lived agents**
-(its `keepalive: true` entries, called standing agents below) and a signed entry makes one **GitOps-managed**; scheduled work
-is a **cron agent**, a task in the [delegate-cron](delegate-cron.md) catalog.
+Terms ([agent-fleet.md](agent-fleet.md#agent-kinds-the-terms-used-everywhere)): the swarm spec defines **long-lived agents**
+(its `keepalive: true` entries, called standing agents below) and a signed entry makes one **GitOps-managed**; scheduled headless work
+is a **cron agent**, a task in the [delegate-cron](delegate-cron.md) catalog (a `schedules` entry is the later-phase scheduled
+swarm kind).
 
 ## Settings
 
