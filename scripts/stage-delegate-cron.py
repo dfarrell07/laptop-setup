@@ -40,7 +40,7 @@ TASKS = {
         ('merges-claude-skills', '45 6 * * 1-5', 2),
         ('macos-branches', '0 5 * * 1', 22),  # on the Mac, where plutil and launchd exist
         ('subm-prs', '10 6,18 * * *', 40, {'fetcher': 'subm-open-prs'}),
-        ('subm-release-health', '0 9 * * *', 41, {'fetcher': 'subm-release-health'}),
+        ('subm-release-health', '0 9 * * 1-5', 41, {'fetcher': 'subm-release-health'}),
         ('subm-release-mgmt', '20 7,19 * * *', 42, {'fetcher': 'subm-release-mgmt'}),
         ('subm-fbc-addon', '50 7,19 * * *', 43, {'fetcher': 'subm-fbc-addon', 'trigger': 'pr-changed'}),
         ('evpn-prs', '30 8,20 * * *', 44, {'fetcher': 'evpn-open-prs'}),

@@ -1430,6 +1430,29 @@ def default_branch(snap, repo):
 
 # ---- the fetchers ------------------------------------------------------------------------------------------------------------
 
+def pr_key(repo, pull):
+    """OWNER/REPO#N@head@updated: a pull request whose key is unchanged since the last ok run has nothing new to review."""
+    return '%s#%d@%s@%s' % (repo, pull['number'], (pull.get('head') or {}).get('sha') or '', pull.get('updated_at') or '')
+
+
+def seen_rel(task):
+    return 'prefetch/%s/seen.json' % task
+
+
+def all_seen(state_dir, task, keys):
+    """True when every key was in the snapshot of the last ok run of this task (the keys are never trusted beyond a compare)."""
+    seen = read_state(state_dir, seen_rel(task)).get('keys')
+    return bool(keys) and isinstance(seen, list) and set(keys) <= set(k for k in seen if isinstance(k, str))
+
+
+def seen_commit(state_dir, task, written, listed):
+    """What to record once the run is ok: the keys of the pull requests this snapshot holds, and the earlier ones that are
+    still listed. Over-cap pull requests are not recorded, so they still count as changed."""
+    old = read_state(state_dir, seen_rel(task)).get('keys')
+    keep = [k for k in old if isinstance(k, str) and k in set(listed)] if isinstance(old, list) else []
+    return [{'state': seen_rel(task), 'data': {'keys': sorted(set(keep) | set(written))[:200]}}]
+
+
 def fetch_subm_open_prs(env, params, state_dir, snap_root, task):
     """Prompt 01: the open PRs of twelve submariner-io repositories updated in the last 24 hours (25 at most), with the
     base branch of each checked out."""
@@ -1449,13 +1472,18 @@ def fetch_subm_open_prs(env, params, state_dir, snap_root, task):
         if listed < len(SUBM_OPEN_REPOS):
             raise FetchError('some repositories could not be listed, so "no change" is not known')
         return Result(note='no open pull request changed in the last 24 hours')
+    listed_keys = [pr_key('%s/%s' % (SUBM_ORG, n), p) for n, p in found]
+    if listed == len(SUBM_OPEN_REPOS) and all_seen(state_dir, task, listed_keys):
+        return Result(note='no pull request head or update differs from the last reviewed run')
     found = order_prs(found)
     for name, pull in found[25:]:
         snap.note('%s/%s#%d' % (SUBM_ORG, name, pull['number']), 'over the 25-PR cap')
     make_dir(item)
     checkouts = []
+    written = []
     for name, pull in found[:25]:
         if write_pr(snap, '%s/%s' % (SUBM_ORG, name), name, pull):
+            written.append(pr_key('%s/%s' % (SUBM_ORG, name), pull))
             base = (pull.get('base') or {}).get('ref')
             if (name, base) not in checkouts:
                 checkouts.append((name, base))
@@ -1465,7 +1493,7 @@ def fetch_subm_open_prs(env, params, state_dir, snap_root, task):
         if isinstance(base, str):
             fetch_tree(snap, '%s/%s' % (SUBM_ORG, name), base, 'repos/%s/%s' % (name, base.replace('/', '__')))
     snap.finish()
-    return Result([Item('daily', item)])
+    return Result([Item('daily', item, seen_commit(state_dir, task, written, listed_keys))])
 
 
 def release_branches(env):
@@ -1562,7 +1590,7 @@ def fetch_subm_release_health(env, params, state_dir, snap_root, task):
     snap.put_json('branches.json', {'generated_at': iso(snap.now), 'repos': branches})
     tags = {}
     for repo in ['%s/%s' % (SUBM_ORG, n) for n in SUBM_HEALTH_REPOS] + [RELEASES_REPO]:
-        got = snap.step('tags ' + repo, get_data, env, '/repos/%s/tags?per_page=100' % repo)
+        got = snap.step('tags ' + repo, api_pages, env, '/repos/%s/tags' % repo)  # all of them: a cut list would look like missing tags
         tags[repo.split('/')[1]] = [{'name': t.get('name'), 'sha': (t.get('commit') or {}).get('sha')}
                                     for t in got or [] if isinstance(t, dict)]
     snap.repos.append(RELEASES_REPO)
@@ -1607,11 +1635,15 @@ def fetch_subm_fbc_addon(env, params, state_dir, snap_root, task):
         found[alias] = (repo, order_prs([(alias, p) for p in pulls or []], bots_last=False))
     if not listed:
         raise FetchError('no repository could be listed')
+    listed_keys = [pr_key(v[0], p) for v in found.values() for _n, p in v[1]]
     if trigger == 'pr-changed' and not any(v[1] for v in found.values()):
         if listed < len(found):
             raise FetchError('a repository could not be listed, so "no change" is not known')
         return Result(note='no fbc or addon pull request changed in the last 48 hours')
+    if trigger == 'pr-changed' and listed == len(found) and all_seen(state_dir, task, listed_keys):
+        return Result(note='no fbc or addon pull request head or update differs from the last reviewed run')
     make_dir(item)
+    written = []
     snap.repos += [FBC_REPO, ADDON_REPO, RELEASES_REPO]
     for alias, (repo, pulls) in sorted(found.items()):
         for _name, pull in pulls[10:]:
@@ -1620,12 +1652,13 @@ def fetch_subm_fbc_addon(env, params, state_dir, snap_root, task):
         if branch:
             fetch_tree(snap, repo, branch, alias)
         for _name, pull in pulls[:10]:
-            write_pr(snap, repo, alias, pull, with_commits=True)
+            if write_pr(snap, repo, alias, pull, with_commits=True):
+                written.append(pr_key(repo, pull))
     branch = default_branch(snap, RELEASES_REPO)
     if branch:
         fetch_tree(snap, RELEASES_REPO, branch, 'releases')
     snap.finish({'trigger': trigger})
-    return Result([Item('fbc-addon', item)])
+    return Result([Item('fbc-addon', item, seen_commit(state_dir, task, written, listed_keys))])
 
 
 EVPN_REPO = 'openshift/evpn-gateway-appliance'
@@ -1679,6 +1712,9 @@ def fetch_evpn_open_prs(env, params, state_dir, snap_root, task):
         if listed < len(repos):
             raise FetchError('some repositories could not be listed, so "no change" is not known')
         return Result(note='no open pull request changed in the last 48 hours')
+    listed_keys = [pr_key(r, p) for r, p in found + related]
+    if listed == len(repos) and all_seen(state_dir, task, listed_keys):
+        return Result(note='no pull request head or update differs from the last reviewed run')
     found = order_prs(found)
     for repo, pull in found[cap:]:
         snap.note('%s#%d' % (repo, pull['number']), 'over the %d-PR cap' % cap)
@@ -1687,8 +1723,10 @@ def fetch_evpn_open_prs(env, params, state_dir, snap_root, task):
         snap.note('%s#%d' % (repo, pull['number']), 'over the %d-related-PR cap' % EVPN_RELATED_CAP)
     make_dir(item)
     wanted = []
+    written = []
     for repo, pull in found[:cap]:
         if write_pr(snap, repo, dirs[repo], pull):
+            written.append(pr_key(repo, pull))
             for ref in ((None if repo in [w[0] for w in wanted] else default_branch(snap, repo)),
                         (pull.get('base') or {}).get('ref')):
                 if isinstance(ref, str) and (repo, ref) not in wanted:
@@ -1696,19 +1734,20 @@ def fetch_evpn_open_prs(env, params, state_dir, snap_root, task):
     for repo, pull in related[:EVPN_RELATED_CAP]:
         if write_pr(snap, repo, repo.replace('/', '__'), pull):
             snap.repos.append(repo)
+            written.append(pr_key(repo, pull))
     for repo, ref in wanted[EVPN_CHECKOUT_CAP:]:
         snap.note('checkout %s@%s' % (repo, ref), 'over the %d-checkout cap' % EVPN_CHECKOUT_CAP)
     for repo, ref in wanted[:EVPN_CHECKOUT_CAP]:
         fetch_tree(snap, repo, ref, 'repos/%s/%s' % (dirs[repo], ref.replace('/', '__')))
     snap.finish()
-    return Result([Item('daily', item)])
+    return Result([Item('daily', item, seen_commit(state_dir, task, written, listed_keys))])
 
 
 # ---- Jira (read only, through the Jira command line, on the machine it is signed in on) ---------------------------------------
 
 ACLI_TIMEOUT = 60
 JIRA_KEY_RE = re.compile(r'[A-Z][A-Z0-9_]{1,19}-[1-9][0-9]{0,8}\Z')
-JIRA_BASE_FIELDS = 'summary,status,assignee,reporter,priority,issuetype,labels,components,fixVersions,updated,resolution,security'
+JIRA_BASE_FIELDS = 'summary,description,issuelinks,status,assignee,reporter,priority,issuetype,labels,components,fixVersions,updated,resolution,security'
 JIRA_VIEW_FIELDS = JIRA_BASE_FIELDS + ',comment'
 JIRA_UNAVAILABLE = 'the Jira command line is missing, not signed in or not answering'
 JIRA_SEARCH_FAILING = 'the Jira search keeps failing (not a rate limit): look at the Jira command line sign-in'
@@ -1847,7 +1886,21 @@ def jira_meta(key, fields):
             'assignee': jira_name(fields.get('assignee')), 'reporter': jira_name(fields.get('reporter')),
             'labels': [cut(l, 100) for l in (all_labels or [])[:20]], 'components': jira_names(fields.get('components')),
             'fixVersions': jira_names(fields.get('fixVersions')), 'updated': cut(fields.get('updated'), 40),
-            'security': security}
+            'security': security, 'description': cut(adf_text(fields.get('description')), REVIEW_CAP),
+            'links': jira_links(fields.get('issuelinks'))}
+
+
+def jira_links(links):
+    out = []
+    for link in links if isinstance(links, list) else []:
+        if not isinstance(link, dict):
+            continue
+        kind = link.get('type') if isinstance(link.get('type'), dict) else {}
+        for side, word in (('outwardIssue', 'outward'), ('inwardIssue', 'inward')):
+            other = link.get(side)
+            if isinstance(other, dict) and isinstance(other.get('key'), str):
+                out.append({'type': cut(kind.get(word) or kind.get('name'), 60), 'key': cut(other['key'], 40)})
+    return out[:20]
 
 
 def jira_comments(fields, count):
@@ -1907,12 +1960,15 @@ def fetch_jira_issues(env, params, state_dir, snap_root, task):
         key = entry.get('key') if isinstance(entry, dict) else None
         if isinstance(key, str) and JIRA_KEY_RE.match(key) and key.split('-')[0] in projects and key not in keys:
             keys.append(key)
+    capped = len(keys) >= limit  # the search stopped at max_issues: older changed issues may be missing
     keys = keys[:limit]
     if not keys:
         return Result(note='no Jira issue changed in the last %d days' % days)
     make_dir(item)
     issues = make_dir(os.path.join(item, 'issues'))
     tried = viewed = kept = 0
+    if capped:
+        snap.note('search', 'the search stopped at max_issues (%d): older changed issues are not in the snapshot' % limit)
     for key in keys:
         tried += 1
         view = snap.step('view ' + key, view_issue, env, key, JIRA_VIEW_FIELDS if count else JIRA_BASE_FIELDS)
