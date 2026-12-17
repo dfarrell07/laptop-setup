@@ -650,6 +650,7 @@ _drive_section() {
 _drive_has_token() { local n _sc _bad tk; read -r n _sc _bad tk _ <<<"$(_drive_section "$1")"; [[ ${tk:--1} -eq 1 ]]; }
 # The hash of the refresh token of one section (the value goes into sha256 and is never printed; a token with no refresh_token
 # field is hashed whole): what the marker holds. Not the whole line: rclone rewrites the access token there on every refresh.
+# No hash (non-zero) when the line names "refresh_token" more than once or the value has a backslash, as in drive-pull.
 _drive_token_hash() {
   local v
   v=$(DRIVE_SECTION=$1 awk '
@@ -660,7 +661,10 @@ _drive_token_hash() {
     { p = match(l, /[=:]/); if (!p) next
       k = tolower(substr(l, 1, p - 1)); v = substr(l, p + 1)
       sub(/[[:space:]]+$/, "", k); sub(/^[[:space:]]+/, "", v)
-      if (k == "token") { if (match(v, /"refresh_token"[[:space:]]*:[[:space:]]*"[^"]*"/)) { v = substr(v, RSTART, RLENGTH); gsub(/[[:space:]]+/, "", v) }; print v } }' "$_drive_conf" 2>/dev/null) || return 1  # a failed read is no hash, never the hash of nothing
+      if (k == "token") { t = v; if (gsub(/"refresh_token"/, "&", t) > 1) bad = 1
+        if (match(v, /"refresh_token"[[:space:]]*:[[:space:]]*"[^"]*"/)) { v = substr(v, RSTART, RLENGTH); gsub(/[[:space:]]+/, "", v); if (v ~ /\\/) bad = 1 }
+        print v } }
+    END { if (bad) exit 1 }' "$_drive_conf" 2>/dev/null) || return 1  # a failed read is no hash, never the hash of nothing
   printf '%s\n' "$v" | { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; } | cut -d ' ' -f 1
 }
 # A read-only remote is usable when it holds exactly one token and drive-pull auth enrolled that very token on this machine (its

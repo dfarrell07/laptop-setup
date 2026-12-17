@@ -98,7 +98,9 @@ scope_ok() {  # exactly one section, one type = drive, one scope line that says 
 }
 # The hash of the remote's refresh token (its value is piped into sha256 and never printed; a token with no refresh_token field
 # is hashed whole): what the enrolment marker holds. Not the whole token line: rclone rewrites the access token and its expiry
-# there on every refresh (about hourly), while the refresh token stays what the consent gave.
+# there on every refresh (about hourly), while the refresh token stays what the consent gave. No hash (and a non-zero exit) when
+# the line names "refresh_token" more than once or the value has a backslash: rclone's JSON reader would take another value than
+# this one (the last of two keys, an escaped quote), so such a line is never enrolled or used.
 token_hash() {
   local v
   v=$(awk -v s="$(remote "$1")" '
@@ -108,7 +110,10 @@ token_hash() {
     { p = match(l, /[=:]/); if (!p) next
       k = tolower(substr(l, 1, p - 1)); v = substr(l, p + 1)
       sub(/[[:space:]]+$/, "", k); sub(/^[[:space:]]+/, "", v)
-      if (k == "token") { if (match(v, /"refresh_token"[[:space:]]*:[[:space:]]*"[^"]*"/)) { v = substr(v, RSTART, RLENGTH); gsub(/[[:space:]]+/, "", v) }; print v } }' "$CONF") || return 1  # a failed read is no hash (the caller refuses), never the hash of nothing
+      if (k == "token") { t = v; if (gsub(/"refresh_token"/, "&", t) > 1) bad = 1
+        if (match(v, /"refresh_token"[[:space:]]*:[[:space:]]*"[^"]*"/)) { v = substr(v, RSTART, RLENGTH); gsub(/[[:space:]]+/, "", v); if (v ~ /\\/) bad = 1 }
+        print v } }
+    END { if (bad) exit 1 }' "$CONF") || return 1  # a failed read is no hash (the caller refuses), never the hash of nothing
   printf '%s\n' "$v" | { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; } | cut -d ' ' -f 1
 }
 # Enrolled: drive-pull auth ran here and left a marker that names the hash of the token that is in the section now.
@@ -265,7 +270,7 @@ case ${1:-} in
     has_token "$2" || die "$(remote "$2") has no token after the consent: not enrolled"
     scope_ok "$2" || die "$(remote "$2") is not exactly one drive.readonly section after the consent: not enrolled"
     after=$(token_hash "$2")
-    [[ $after != "$before" ]] || die "$(remote "$2") still holds the token it had before: no new consent ran, so nothing is enrolled (answer y to replacing it)"
+    [[ $after != "$before" ]] || die "$(remote "$2") still holds the token it had before: no new consent ran, so nothing is enrolled. Answer y to replacing it; if you did and the consent gave back the same refresh token, take out the 'token =' line of [$(remote "$2")] in $CONF, run make apply CHUNK=drive_sync and drive-pull auth $2 again"
     mkdir -p -- "$ENROLLED"
     printf 'token-sha256 %s %s\n' "$after" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$ENROLLED/$2.enrolled" ;;
   pull) shift; pull "$@" ;;

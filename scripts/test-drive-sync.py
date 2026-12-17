@@ -1230,6 +1230,8 @@ esac
         """What drive-pull hashes: the refresh_token field of the token line (the whole value without one), with a newline."""
         value = re.search(r'^\s*token\s*[=:]\s*(.*?)\s*$', self.conf.read_text(), re.M).group(1)
         field = re.search(r'"refresh_token"\s*:\s*"[^"]*"', value)
+        if value.count('"refresh_token"') > 1 or (field and '\\' in field.group(0)):
+            raise ValueError('drive-pull gives no hash for this token line')
         return hashlib.sha256(((re.sub(r'\s+', '', field.group(0)) if field else value) + '\n').encode()).hexdigest()
 
     def enrol(self, account, present=True, digest=None):
@@ -1631,6 +1633,33 @@ esac
         self.conf.write_text(text)  # the enrolled token back: usable again
         self.assertEqual(self.run_pull('pull', 'owner', 'lap2/proj').returncode, 0)
 
+    def test_a_token_line_rclone_would_read_differently_is_refused(self):
+        # Hand-written fixtures, not derived from the awk: a second "refresh_token" key (Go's JSON reader takes the last) and an
+        # escaped quote inside the value. The enrolment is for "r"; each of these keeps that first value and is still refused.
+        self.assertEqual(self.run_pull('pull', 'owner', 'lap2/proj').returncode, 0)
+        for case, token in (('a second key', '{"refresh_token":"r","refresh_token":"other"}'),
+                            ('a second key first', '{"refresh_token":"other","access_token":"a","refresh_token":"r"}'),
+                            ('an escaped quote', '{"refresh_token":"r\\"x"}'),
+                            ('an escaped character', '{"refresh_token":"r\\u0041"}')):
+            with self.subTest(case):
+                self.conf.write_text(self.READONLY_CONF.replace('{"refresh_token":"r"}', token))
+                self.log.unlink(missing_ok=True)
+                self.assertNotEqual(self.run_pull('pull', 'owner', 'lap2/proj2').returncode, 0)
+                self.assertEqual([c for c in self.calls() if not c.startswith('listremotes')], [])
+                self.assertIn('did not enrol here', self.run_pull('status', '--local').stdout)
+        # the same token reordered and refreshed (access token, expiry, spaces) is still the enrolled one
+        for token in ('{"token_type":"Bearer","expiry":"3","refresh_token":"r","access_token":"a9"}',
+                      '{ "access_token" : "a" , "refresh_token" : "r" }'):
+            with self.subTest(token):
+                self.conf.write_text(self.READONLY_CONF.replace('{"refresh_token":"r"}', token))
+                self.assertEqual(self.run_pull('pull', 'owner', 'lap2/proj').returncode, 0)
+
+    def test_a_consent_that_gives_back_the_same_refresh_token_says_how_to_start_over(self):
+        result = self.run_pull('auth', 'owner', token_keep='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("take out the 'token =' line", result.stderr)
+        self.assertIn('drive-pull auth owner', result.stderr)
+
     def test_rclone_refreshing_the_access_token_keeps_the_enrolment(self):
         # rclone rewrites access_token and expiry in the token line about hourly; the refresh token is what the consent gave
         self.conf.write_text(self.READONLY_CONF.replace('{"refresh_token":"r"}', '{"access_token":"a1","refresh_token":"r","expiry":"1"}'))
@@ -1683,6 +1712,15 @@ esac
         self.assertEqual(pull, smoke)
         self.assertEqual(pull, role)
         self.assertIn('client_id', pull)
+
+        def token_body(path, name):  # the awk of the token hash, up to its END
+            text = (ROOT / path).read_text()
+            start = text.index('{ l = $0;', text.index(name + '() {'))
+            return re.sub(r'[\s;]+', '', text[start:text.index('exit 1 }', start) + len('exit 1 }')])
+        pull_hash = token_body('roles/drive_sync/templates/drive-pull.sh.j2', 'token_hash')
+        self.assertEqual(pull_hash, token_body('scripts/smoke-test.sh', '_drive_token_hash'))
+        self.assertIn('refresh_token', pull_hash)
+        self.assertIn('exit1', pull_hash)
 
     def test_rclone_key_value_lines_with_a_colon_are_read_like_rclone_reads_them(self):
         ok = '[drive-owner-ro]\ntype: drive\nscope : drive.readonly\ntoken:{"refresh_token":"r"}\n'
