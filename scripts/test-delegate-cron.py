@@ -1831,6 +1831,24 @@ class CheckoutTests(Base):
         self.assertEqual(sorted(os.listdir(root / 'repo')), ['.gone-late', 'busy'])
         real_rmtree(root / 'repo' / '.gone-late')
 
+    def test_the_cap_and_the_age_prune_never_follow_a_link_out_of_the_checkouts_folder(self):
+        at = self.at(6, 0)
+        outside = self.env.root / 'outside'
+        (outside / 'keep').mkdir(parents=True)
+        (outside / 'keep' / 'blob').write_bytes(b'x' * 300)
+        root = self.env.root / 'state' / 'checkouts'
+        (root / 'repo').mkdir(parents=True, mode=0o700)
+        os.symlink(outside / 'keep', root / 'repo' / 'linked')  # a link as a copy
+        os.symlink(outside, root / 'linkedname')  # a link as a repository folder
+        (root / 'bad name!').mkdir()
+        (root / 'bad name!' / 'old').mkdir()
+        os.utime(root / 'repo', (at - 90000, at - 90000))
+        ctx = types.SimpleNamespace(state_dir=str(self.env.root / 'state'), log=lambda _m: None, state={'logged': {}})
+        with mock.patch.object(self.env.dc, 'CHECKOUT_TOTAL_MAX', 1):
+            self.env.dc.prune_checkouts(ctx, at)
+        self.assertEqual(sorted(p.name for p in (outside / 'keep').iterdir()), ['blob'])
+        self.assertTrue((root / 'bad name!' / 'old').is_dir())
+
     def test_a_run_gets_only_the_checkouts_its_prompt_names(self):
         other = self.env.home / 'other'
         other.mkdir()

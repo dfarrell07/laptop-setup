@@ -331,8 +331,8 @@ How it behaves:
   `state/snap/<task>/<stamp>/<item>` and are removed after 7 days unless a queue entry or a running run holds them. Clones come
   from a mirror under `state/mirrors`. Two total caps keep the disk bounded, checked every 30 minutes: past 4 GB of snapshots the
   oldest unused ones go first, and past 6 GB of mirrors the least recently fetched go first (a mirror is only a cache; the next
-  fetch rebuilds it). Checkout copies (`state/checkouts`) have their own cap of 2 GB: past it the oldest go first, never one made in
-  the last two hours (a run may still read it).
+  fetch rebuilds it). Checkout copies (`state/checkouts`) have their own cap of 2 GB: past it the oldest go first, never one last used
+  in the last two hours (a run may still read it), so it is a soft cap between two checks.
 - **The token** is optional and read-only public-data access: `delegate-cron token-set` writes `github-token` (mode 0600) next to
   the catalog, and `delegate-cron check` warns while a prefetch task has none (unauthenticated calls hit the rate limit fast). It
   is sent only to `api.github.com` as a header, never put in a child process's argument or environment, never logged or stored in

@@ -1514,7 +1514,8 @@ def find_delegate(settings):
 
 def child_env(settings):
     """An allowlist: the shell's PATH, HOME, locale and the DELEGATE_* names in DELEGATE_ENV_KEEP (none today);
-    DELEGATE_SCHEDULED=1 is always set, to mark a call made by the timer (a delegate with the scheduled-call change, its repository's PR #194, never uses another person's account for it)."""
+    DELEGATE_SCHEDULED=1 is always set, to mark a call made by the timer (a delegate with the scheduled-call change, its
+    repository's PR #194, never uses another person's account for it)."""
     env = {k: os.environ[k] for k in ENV_KEEP + DELEGATE_ENV_KEEP if k in os.environ}
     local = os.path.join(settings['home'], '.local', 'bin')
     env['PATH'] = local + (':' + env['PATH'] if env.get('PATH') else '')
