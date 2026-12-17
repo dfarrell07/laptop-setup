@@ -81,7 +81,7 @@ class Case(unittest.TestCase):
         self.put('delegate-cron.verify', 'ok signed catalog sha256 %s\n' % sha(CATALOG))
         self.status()
         self.put('delegate-cron.check', 'PASS  confine present\nPASS  delegate flags\n')
-        self.put('delegate-cron.plan', 'catalog sha256 abc, max_runs 2\n  alpha   next Mon 05:00\n  beta    next Wed 05:00\n')
+        self.plan_for(CATALOG)
         self.put('agent-swarm.verify', 'ok signature digest=%s\n' % DIGEST)
         self.put('agent-swarm.status', json.dumps({'verified': True, 'errors': [], 'serial': 4, 'applied': DIGEST}))
         self.put('agent-swarm.ensure', 'ensure host: disabled (0 standing, 0 running, 0 missing, 0 started; plan only)\n')
@@ -95,6 +95,10 @@ class Case(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
         aps.RESULTS.clear()
+
+    def plan_for(self, catalog):
+        """The plan of a scheduler that read this catalog: it names the catalog's first 12 digits."""
+        self.put('delegate-cron.plan', 'catalog sha256 %s, max_runs 2\n  alpha   next Mon 05:00\n  beta    next Wed 05:00\n' % sha(catalog)[:12])
 
     def put(self, name, out, code=None):
         (self.stub / (name + '.out')).write_text(out)
@@ -287,6 +291,16 @@ class Linux(Case):
         self.assertIn('FAIL  plan', text)
         self.assertIn('alpha', self.failed(text))
 
+    def test_a_plan_that_read_another_catalog_with_the_same_task_ids_is_not_a_pass(self):
+        rows = '  alpha   next Mon 05:00\n  beta    next Wed 05:00\n'
+        for head in ('catalog sha256 %s, max_runs 2\n' % sha('an older catalog')[:12], 'max_runs 2\n'):
+            self.put('delegate-cron.plan', head + rows)
+            _code, text = self.run_check()
+            self.assertIn('FAIL  plan', text, head)
+            self.assertIn('the plan reads', self.failed(text), head)
+        self.put('delegate-cron.plan', 'catalog sha256 %s, max_runs 2\n' % sha(CATALOG)[:12] + rows)
+        self.assertNotIn('FAIL  plan', self.run_check()[1])
+
     def test_open_watcher_todo_fails_the_fleet_sign_one_is_a_note_and_nothing_is_cleared(self):
         self.todos([{'id': 'fleet-sign-thinkpad'}, {'id': 'login-konflux', 'what': 'mentions delegate-cron in passing'}])
         code, text = self.run_check()
@@ -385,6 +399,7 @@ class Linux(Case):
         (self.stage / 'catalog.yml').write_text(staged)
         (self.cat / 'catalog.yml').write_text(signed)
         self.put('delegate-cron.verify', 'ok signed catalog sha256 %s\n' % sha(signed))
+        self.plan_for(signed)
         code, text = self.run_check(catalog=sha(signed))
         self.assertEqual((code, self.failed(text)), (0, ''), text)
         edited = signed.replace('  - id: beta\n', '  - id: beta\n    cron: "0 0 * * *"\n')
@@ -466,6 +481,7 @@ class Linux(Case):
             for base in (self.cat, self.stage):
                 (base / 'catalog.yml').write_text(text_)
             self.put('delegate-cron.verify', 'ok signed catalog sha256 %s\n' % sha(text_))
+            self.plan_for(text_)
             aps.RESULTS.clear()
             _code, text = self.run_check('--run', 'alpha', catalog=sha(text_))
             self.assertIn('prefetch task', text, key)
@@ -628,7 +644,9 @@ class Linux(Case):
 
     def test_a_catalog_edited_after_it_was_signed_fails_verify_even_when_the_edited_hash_is_shown(self):
         edited = CATALOG + '  - id: gamma\n'
-        (self.cat / 'catalog.yml').write_text(edited)
+        for base in (self.cat, self.stage):
+            (base / 'catalog.yml').write_text(edited)  # staged alike, and the plan reads it: the verifier is the only one that can say no
+        self.plan_for(edited)
         reason = 'NOT TRUSTED: the signature does not match this catalog and generation by a pinned key (edited since it was signed)'
         self.put('delegate-cron.verify', reason + '\n', 1)
         code, text = self.run_check('--run', 'alpha', catalog=sha(edited))

@@ -245,7 +245,7 @@ def check_delegate_cron(ready):
            else '%d lines, no FAIL or WARN' % len(lines))
 
 
-def check_plan(ids, ready):
+def check_plan(ids, ready, have=None):
     if ids is None:
         report('FAIL', 'plan', 'no catalog to compare with')
         return
@@ -254,7 +254,12 @@ def check_plan(ids, ready):
         return
     code, out = run(['delegate-cron', 'plan'])
     missing = [i for i in ids if not re.search(r'^\s*%s\s' % re.escape(i), out, re.M)]
-    report('FAIL' if code or missing else 'PASS', 'plan', 'exit %d, no row for %s' % (code, ', '.join(missing[:4])) if code or missing
+    # the plan names the catalog it read (the first 12 digits): task ids alone would pass another catalog with the same ids
+    shown = re.search(r'catalog sha256 ([0-9a-f]{12})\b', out)
+    other = have and (not shown or not have.startswith(shown.group(1)))
+    report('FAIL' if code or missing or other else 'PASS', 'plan',
+           'exit %d, no row for %s' % (code, ', '.join(missing[:4])) if code or missing
+           else 'the plan reads %s, not the installed catalog %s' % (shown.group(1) if shown else 'no catalog', have[:12]) if other
            else 'every catalog task has a row in the plan (%d)' % len(ids))
 
 
@@ -452,7 +457,7 @@ def main():
     have, ids = check_catalog(cat_dir, stage_root / 'delegate-cron', args.expect_catalog)
     ready = check_trust(cat_dir, have, ids)
     check_delegate_cron(ready)
-    check_plan(ids, ready)
+    check_plan(ids, ready, have)
     ensure_on = check_swarm(args.expect_swarm, stage_root)
     check_timers(bool(ensure_on))
     check_watcher(ready)
