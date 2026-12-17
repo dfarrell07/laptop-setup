@@ -23,6 +23,11 @@ MAX_ITEMS = 50
 LINK_WORDS = re.compile(r"schedul|book|reserv|swim|lane|pool|calendar|sign.?in|log.?in|member", re.I)
 
 
+def no_query(url):
+    """A query string or fragment may carry a session or CSRF token: print the path only."""
+    return url.split("?", 1)[0].split("#", 1)[0]
+
+
 def clean(text, cap=100):
     return "".join(c if c.isprintable() else "?" for c in " ".join(text.split()))[:cap]
 
@@ -34,23 +39,27 @@ class Shape(html.parser.HTMLParser):
         self.links = []
         self._href = None
         self._text = []
+        self._open = False
 
     def handle_starttag(self, tag, attrs):
         a = {k: (v or "") for k, v in attrs}
         if tag == "form":
-            self.forms.append({"method": (a.get("method") or "get").upper(), "action": a.get("action", ""), "inputs": []})
-        elif tag in ("input", "select", "textarea") and self.forms:
-            kind = a.get("type", "text") if tag == "input" else tag
+            self.forms.append({"method": clean((a.get("method") or "get").upper(), 10), "action": no_query(a.get("action", "")), "inputs": []})
+            self._open = True
+        elif tag in ("input", "select", "textarea", "button") and self._open:
+            kind = (a.get("type") or "text") if tag == "input" else tag
             if a.get("name"):
                 self.forms[-1]["inputs"].append((clean(a["name"]), clean(kind.lower(), 20)))
         elif tag == "a" and a.get("href"):
-            self._href, self._text = a["href"], []
+            self._href, self._text = no_query(a["href"]), []
 
     def handle_data(self, data):
         if self._href is not None:
             self._text.append(data)
 
     def handle_endtag(self, tag):
+        if tag == "form":
+            self._open = False
         if tag == "a" and self._href is not None:
             text = clean("".join(self._text))
             if LINK_WORDS.search(text) or LINK_WORDS.search(self._href):
@@ -74,7 +83,12 @@ def main(argv):
         print("usage: slot-inspect URL", file=sys.stderr)
         return 2
     url = argv[1]
-    if urllib.parse.urlsplit(url).scheme != "https" and not allow_http():
+    try:
+        scheme = urllib.parse.urlsplit(url).scheme
+    except ValueError:
+        print("slot-inspect: not a valid URL", file=sys.stderr)
+        return 2
+    if scheme != "https" and not allow_http():
         print("slot-inspect: the URL must be https", file=sys.stderr)
         return 2
     opener = urllib.request.build_opener(_NoHttpDowngrade())

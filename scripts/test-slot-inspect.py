@@ -12,6 +12,8 @@ SCRIPT = Path(__file__).resolve().parent.parent / 'roles/claude/files/slot-inspe
 PAGE = b'''<html><a href="/swim/schedule">Lap swim schedule</a><a href="/about">About</a>
 <form method="post" action="/login"><input name="user_name" type="text"><input name="pw" type="password">
 <input name="csrf" type="hidden" value="SECRETTOKEN123"><input type="submit"><select name="club"></select></form></html>'''
+OTHER = b'''<a href="/schedule?token=TOKEN9">go</a><form action="/login?t=TOKEN9"><input name="a"><input name="empty" type="">
+</form><input name="stray"></html>'''
 
 
 class Site(BaseHTTPRequestHandler):
@@ -25,7 +27,7 @@ class Site(BaseHTTPRequestHandler):
             return
         self.send_response(200)
         self.end_headers()
-        self.wfile.write(PAGE)
+        self.wfile.write(OTHER if self.path == '/other' else PAGE)
 
 
 class InspectTest(unittest.TestCase):
@@ -55,6 +57,19 @@ class InspectTest(unittest.TestCase):
             self.assertIn(line, r.stdout)
         self.assertIn('Lap swim schedule -> /swim/schedule', r.stdout)
         self.assertNotIn('SECRETTOKEN123', r.stdout + r.stderr)
+
+    def test_query_strings_inputs_after_the_form_and_bad_urls(self):
+        r = self.run_it(self.base + '/other')
+        self.assertEqual(r.returncode, 0)
+        self.assertIn('form 1: GET /login\n', r.stdout)  # the query string is dropped here too
+        self.assertIn('go -> /schedule', r.stdout)  # the query string is dropped
+        self.assertNotIn('TOKEN9', r.stdout)
+        self.assertIn('  a text', r.stdout)
+        self.assertNotIn('stray', r.stdout)  # an input after </form> belongs to no form
+        self.assertIn('  empty text', r.stdout)  # type="" reads as text
+        bad = self.run_it('https://[x')
+        self.assertEqual((bad.returncode, bad.stdout), (2, ''))
+        self.assertNotIn('Traceback', bad.stderr)
 
     def test_plain_http_is_refused_outside_the_tests(self):
         r = self.run_it(self.base + '/', test=False)
