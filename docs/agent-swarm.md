@@ -282,6 +282,28 @@ agent-start's own rule (case, spacing and trailing punctuation ignored), and its
 Agents may run `validate`, `plan`, `verify`, `status`, `results` and `ensure --plan` and propose spec edits; only the owner
 signs.
 
+## The Mac mini's standing agents (proposed, unsigned)
+
+Two, the fewest that keep the scheduled work moving after a restart. Their entries and prompts are in the private spec;
+the list is reviewed when the owner signs it.
+
+- `monitor`, in `~/src/agent-monitor` (no worktree): reads the scheduled runs' results and asks for developers. Those
+  findings and requests (the agent-issue work, in review) are per machine, so without it the Mac's are never acted on.
+- `mac-setup`, in a worktree of `~/src/<owner>/laptop-setup`, applying from the main checkout: applies merged changes on
+  this Mac and keeps the owner's to-do lists true. No session on another machine can do either.
+
+Left out on purpose:
+
+- developer agents: agentd starts one when the monitor asks, and keeps its session for later;
+- the machine manager: agent-getty already starts it at login ([agentd](agentd.md));
+- Agent Config, the lead for agent configuration: one is enough, it runs on the ThinkPad and is reachable from here;
+- health sessions: the Health repository's own `make up` manages them;
+- scheduled checks and merge reviews: [delegate-cron](delegate-cron.md) runs, not sessions;
+- task sessions: resumed by hand, or kept with `agent-start run --keep`.
+
+Needed before they run: the monitor's folder is below `agent_swarm_roots` and pre-trusted, something runs
+`agent-swarm ensure` after a restart (nothing does yet), and the spec is signed and applied.
+
 ## Verification
 
 `make verify CHUNK=agents_swarm` runs the `agent-swarm` smoke check (the wrapper runs and the shipped example passes
