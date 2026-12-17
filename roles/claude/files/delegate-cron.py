@@ -63,7 +63,7 @@ FOLDER_RE = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,39}\Z')
 GUARD_RE = re.compile(r'(~/|/)\.?[A-Za-z0-9_][A-Za-z0-9._/-]{0,200}\Z')  # a repository whose hooks guard the run
 TARGET_RE = re.compile(r'[a-z0-9][a-z0-9-]{0,30}:[a-z0-9][a-z0-9-]{0,30}\Z')  # an account as `pick` names it
 # a confined run reads nothing of the home: a prompt that names a path there would stop at its first step
-HOME_PATH_RE = re.compile(r'(?<![\w/.-])(?:~/|\$\{?HOME\}?/|/home/\w|/Users/\w)[\w./~-]*')
+HOME_PATH_RE = re.compile(r'(?<![\w/.-])(?:~/|\$\{?HOME\}?["\x27]?/|/home/\w|/Users/\w)[\w./~-]*')
 CHECKOUT_LINE_RE = re.compile(r'CHECKOUT ([A-Za-z0-9._-]+):')
 ELASTIC_NAME_RE = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,60}\.txt\Z')
 TOP_KEYS = ('version', 'generation', 'settings', 'tasks', 'elastic_sha256')

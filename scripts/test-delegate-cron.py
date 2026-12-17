@@ -1798,6 +1798,11 @@ class CheckoutTests(Base):
         self.assertEqual(self.env.runs(), [])
         self.assertIn('the checkout is shallow', self.env.log())
 
+    def test_a_quoted_home_variable_before_a_slash_is_a_path(self):
+        for text in ('Run git -C "$HOME"/repo status.\n', 'Run git -C "${HOME}"/repo status.\n'):
+            self.env.write_catalog([task(text=text)], settings=self.SETTINGS, sign=False)
+            self.assertEqual(self.env.cli('validate')[0], 1, text)
+
     def test_the_variable_in_a_sentence_is_not_a_path(self):
         self.env.write_catalog([task(text='Explain what $HOME holds, and ${HOME}.\n')], settings=self.SETTINGS, sign=False)
         self.assertEqual(self.env.cli('validate')[0], 0)
