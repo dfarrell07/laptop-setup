@@ -129,20 +129,20 @@ class TodoHereTests(unittest.TestCase):
         self.assertEqual(self.run_it('done', 'logged', env=env).returncode, 0)
         log = self.sub() / '.done-log'
         self.assertEqual(oct(log.stat().st_mode & 0o777), '0o644')
-        self.assertRegex(log.read_text(), r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ cleared logged by=health '
+        self.assertRegex(log.read_text(), r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ cleared logged by="health" '
                                           r'agent=my-session session=365945dd\n\Z')
         out = self.run_it('list', '--json')  # the log is neither an item nor an ignored entry, and draws no warning
         self.assertEqual((json.loads(out.stdout)['items'], json.loads(out.stdout)['ignored'], out.stderr), ([], 0, ''))
         self.add('second')
         self.assertEqual(self.run_it('done', 'second').returncode, 0)  # no session variables
-        self.assertTrue(log.read_text().endswith(' cleared second by=- caller=unknown\n'))
+        self.assertTrue(log.read_text().endswith(' cleared second by="" caller=unknown\n'))
         self.assertEqual(self.run_it('done', 'second').returncode, 0)  # a missing item adds no line
         self.assertEqual(len(log.read_text().splitlines()), 2)
 
     def test_done_log_keeps_a_label_on_one_ascii_line(self):
         self.add('uni', '--by', 'Zoë')
         self.run_it('done', 'uni')
-        self.assertIn(' cleared uni by=Zo\\u00eb ', (self.sub() / '.done-log').read_text())
+        self.assertIn(' cleared uni by="Zo\\u00eb" ', (self.sub() / '.done-log').read_text())
 
     def test_done_log_rotates_and_never_blocks_done(self):
         log = self.sub() / '.done-log'
