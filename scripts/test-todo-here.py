@@ -139,6 +139,11 @@ class TodoHereTests(unittest.TestCase):
         self.assertEqual(self.run_it('done', 'second').returncode, 0)  # a missing item adds no line
         self.assertEqual(len(log.read_text().splitlines()), 2)
 
+    def test_done_log_keeps_a_label_on_one_ascii_line(self):
+        self.add('uni', '--by', 'Zoë')
+        self.run_it('done', 'uni')
+        self.assertIn(' cleared uni by=Zo\\u00eb ', (self.sub() / '.done-log').read_text())
+
     def test_done_log_rotates_and_never_blocks_done(self):
         log = self.sub() / '.done-log'
         log.write_text('x' * (todo_here.DONE_LOG_MAX + 1))
@@ -146,6 +151,10 @@ class TodoHereTests(unittest.TestCase):
         self.assertEqual(self.run_it('done', 'big').returncode, 0)
         self.assertEqual(len(log.read_text().splitlines()), 1)
         self.assertEqual((self.sub() / '.done-log.1').stat().st_size, todo_here.DONE_LOG_MAX + 1)
+        log.unlink()
+        os.mkfifo(log)  # a FIFO would block the write: done must still return at once
+        self.add('piped')
+        self.assertEqual(self.run_it('done', 'piped').returncode, 0)
         log.unlink()
         log.symlink_to(self.base / 'elsewhere')  # O_NOFOLLOW refuses it; done still clears the item
         self.add('linked')
