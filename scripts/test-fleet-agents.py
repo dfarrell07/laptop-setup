@@ -30,6 +30,7 @@ case "$1" in
     echo "ok machine=${FAKE_MACHINE:-macos} digest=%s"; exit 0;;
   ensure)
     if [ -f "$FLEET_LOG.applied" ] && [ -n "$FAKE_PLAN_AFTER" ]; then echo "${FAKE_PLAN_AFTER}"; exit ${FAKE_PLAN_EXIT:-0}; fi
+    [ -n "$FAKE_PLAN_ERR" ] && echo "$FAKE_PLAN_ERR" >&2
     echo "${FAKE_PLAN}"; exit ${FAKE_PLAN_EXIT:-0};;
 esac
 exit 0
@@ -426,6 +427,97 @@ class EnsureTests(Case):
                 self.assertEqual(fa.main(['agents', '--choice', 'none']), 1)
             with mock.patch.object(fa, 'ensure', side_effect=OSError('x')):
                 self.assertEqual(fa.main(['ensure', 'on']), 1)
+
+
+class EnsureFailureCaseTests(Case):
+    """The failure matrix for ensure on/off: the exact words the owner reads, and what stays untouched."""
+    SUFFIX = ': the switch stays off; apply a signed spec with standing agents first'
+    NO_AGENT = 'the applied spec has no standing agent (keepalive: true) for this machine: nothing to ensure'
+
+    def applies(self):
+        return [l for l in self.logged() if l.startswith('make')]
+
+    def refused_untouched(self, state, plan, code, message, stderr=''):
+        before = self.config.read_bytes()
+        with mock.patch.dict(os.environ, {'FAKE_PLAN_ERR': stderr}), self.assertRaises(fa.Refusal, msg=plan) as caught:
+            self.ensure(state, plan, code)
+        self.assertEqual(str(caught.exception), message)
+        self.assertEqual(self.config.read_bytes(), before)
+        self.assertEqual(self.applies(), [])
+        self.assertEqual(self.out, [])  # not even "plan is clean" was said
+
+    def test_an_applied_spec_with_no_agents_is_refused_with_the_reason(self):
+        for result in ('ok', 'disabled'):
+            plan = json.dumps({'result': result, 'spec': 0, 'running': 0, 'missing': 0, 'started': 0, 'agents': []})
+            self.refused_untouched('on', plan, 0, self.NO_AGENT + self.SUFFIX)
+
+    def test_a_plan_that_is_not_clean_is_refused_by_name_and_exit_and_stderr_is_not_shown(self):
+        row = [{'name': 'mon', 'state': 'missing'}]
+        stderr = 'agent-swarm: the signature does not match this spec by a pinned key'
+        self.refused_untouched('on', json.dumps({'result': 'no-snapshot', 'agents': []}), 0,
+                               'agent-swarm ensure --plan: no-snapshot (exit 0)' + self.SUFFIX)
+        # real shapes: the child's stderr explains an unverified or failed plan, but the wrapper drops it when it got valid JSON
+        self.refused_untouched('on', json.dumps({'result': 'unverified', 'spec': 0, 'agents': []}), 1,
+                               'agent-swarm ensure --plan: unverified (exit 1)' + self.SUFFIX, stderr)
+        self.refused_untouched('on', json.dumps({'result': 'failed', 'spec': 1, 'running': 0, 'missing': 1, 'agents': row}), 1,
+                               'agent-swarm ensure --plan: failed (exit 1)' + self.SUFFIX, stderr)
+        # no JSON at all: the stderr tail is the message
+        self.refused_untouched('on', 'not json', 1, 'agent-swarm ensure --plan printed no result: ' + stderr + self.SUFFIX, stderr)
+        self.refused_untouched('on', '', 1, 'agent-swarm ensure --plan printed no result: nothing' + self.SUFFIX)
+
+    def test_already_on_or_explicitly_off_leaves_the_bytes_and_applies_once(self):
+        for state, text, line in (('on', 'a: 1\nagent_swarm_ensure_enabled: true  # keep\n', 'true'),
+                                  ('off', 'a: 1\nagent_swarm_ensure_enabled: false\n', 'false')):
+            self.config.write_text(text)
+            self.out.clear()
+            Path(str(self.log) + '.applied').unlink(missing_ok=True)
+            self.log.unlink(missing_ok=True)
+            with mock.patch.object(fa, 'save_config') as save:
+                self.assertEqual(self.ensure(state), 0)
+            save.assert_not_called()
+            self.assertEqual(self.config.read_bytes(), text.encode())
+            self.assertIn(f'agent_swarm_ensure_enabled: {line} in config.yml (already so)', self.out)
+            self.assertEqual(self.applies(), ['make apply CHUNK=agents_swarm NOSUDO=1 NOKEY=1'])
+
+    def test_on_with_no_config_is_refused_naming_the_path_and_creates_nothing(self):
+        self.config.unlink()
+        with self.assertRaises(fa.Refusal) as caught:
+            self.ensure('on')
+        self.assertEqual(str(caught.exception), f'{self.config} is missing or is a symbolic link')
+        self.assertFalse(self.config.exists())
+        self.assertEqual(self.applies(), [])
+
+    def test_a_literal_repeated_key_is_refused_for_on_and_off_with_the_bytes_kept(self):
+        for state in ('on', 'off'):
+            for text in ('agent_swarm_ensure_enabled: true\nagent_swarm_ensure_enabled: false\n',
+                         'agent_swarm_ensure_enabled: false\nx: 1\n"agent_swarm_ensure_enabled": false\n'):
+                self.config.write_text(text)
+                with self.assertRaises(fa.Refusal, msg=(state, text)) as caught:
+                    self.ensure(state)
+                self.assertEqual(str(caught.exception), 'agent_swarm_ensure_enabled appears 2 times in config.yml: keep one and run this again')
+                self.assertEqual(self.config.read_text(), text)
+        self.assertEqual(self.applies(), [])
+
+    def test_an_escaped_duplicate_that_reads_as_the_wanted_value_goes_through_and_one_that_does_not_is_refused(self):
+        # the text edit cannot see the escaped spelling; the parser is the judge: the last key wins in PyYAML
+        for state, text, value in (('on', 'agent_swarm_ensure_enabled: true\n"agent_swarm_ensure_ena\\u0062led": true\n', 'true'),
+                                   ('off', 'agent_swarm_ensure_enabled: false\n"agent_swarm_ensure_ena\\u0062led": false\n', 'false')):
+            self.config.write_text(text)
+            self.out.clear()
+            self.log.unlink(missing_ok=True)
+            self.assertEqual(self.ensure(state), 0)
+            self.assertEqual(self.config.read_text(), text)
+            self.assertIn(f'agent_swarm_ensure_enabled: {value} in config.yml (already so)', self.out)
+            self.assertEqual(self.applies(), ['make apply CHUNK=agents_swarm NOSUDO=1 NOKEY=1'])
+        for state, text in (('on', 'agent_swarm_ensure_enabled: true\n"agent_swarm_ensure_ena\\u0062led": false\n'),
+                            ('off', 'agent_swarm_ensure_enabled: false\n"agent_swarm_ensure_ena\\u0062led": true\n')):
+            self.config.write_text(text)
+            self.log.unlink(missing_ok=True)
+            with self.assertRaises(fa.Refusal, msg=(state, text)) as caught:
+                self.ensure(state)
+            self.assertIn('still read', str(caught.exception))
+            self.assertEqual(self.config.read_text(), text)
+            self.assertEqual(self.applies(), [])
 
 
 class RestageSafetyTests(Case):
