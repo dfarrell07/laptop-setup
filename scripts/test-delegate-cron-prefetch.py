@@ -2672,6 +2672,13 @@ class JiraIssues(unittest.TestCase):
         self.run_f({'comments': 1})
         self.assertEqual(len(self.readj('daily', 'issues', 'SUBM-1', 'comments.json')), 1)
 
+    def test_the_paths_the_jira_prompts_name_exist(self):
+        self.view(jira_view('SUBM-1', comments=[{'author': {'displayName': 'a'}, 'created': 'c', 'body': 'b'}]))
+        self.run_f({'comments': 1})
+        found = snapshot_paths(os.path.join(self.snap, 'daily'))
+        for number in ('45', '46'):
+            self.assertEqual(prompt_path_problems(number, found), [], number)
+
     def test_text_fields_are_cut(self):
         self.view(jira_view('SUBM-1', summary='s' * 5000, labels=['l' * 500] * 100,
                             comments=[{'author': {'displayName': 'a'}, 'created': 'c', 'body': 'z' * 50000}]))
@@ -3011,6 +3018,76 @@ class JiraTick(TickBase):
         self.assertEqual((st['last']['outcome'], st.get('fails', 0)), ('waiting', 0))
         self.assertEqual(self.env.runs(), [])
         self.assertNotIn('SECRET', json.dumps(self.env.state()))
+
+
+PROMPTS = ROOT / 'roles/claude/files/lapse-prompts'
+
+
+def snapshot_paths(folder):
+    """Every file and folder below folder, as relative paths."""
+    found = set()
+    for here, dirs, files in os.walk(folder):
+        for name in dirs + files:
+            found.add(os.path.relpath(os.path.join(here, name), folder))
+    return found
+
+
+def prompt_path_problems(prompt_number, found):
+    """The snapshot paths a prompt names in backticks (a `<name>` stands for any one folder name) that `found` lacks."""
+    text = next(PROMPTS.glob('%s-*.txt' % prompt_number)).read_text()
+    missing = []
+    for token in re.findall(r'`([^`\s]+)`', text):
+        if not ('/' in token or token.endswith('.json')) or token.startswith(('$', '~', '/')):
+            continue
+        pattern = re.compile(''.join('[^/]+' if part.startswith('<') else re.escape(part)
+                                     for part in re.split(r'(<[^>]*>)', token.rstrip('/'))) + r'\Z')
+        if '/' in token:
+            ok = any(pattern.match(path) for path in found)
+        else:
+            ok = any(pattern.match(os.path.basename(path)) for path in found)
+        if not ok:
+            missing.append(token)
+    return missing
+
+
+class PromptPaths(SubmBase):
+    """Every snapshot path a scheduled prompt names exists in what its fetcher writes (the fake GitHub of the tests above)."""
+    MAIN = EvpnOpenPrs.MAIN
+    lists = SubmOpenPrs.lists
+
+    def check(self, fetcher, prompt, params=None):
+        result = self.run_f(fetcher, params)
+        item = result.items[0].name
+        found = snapshot_paths(os.path.join(self.snap, item))
+        self.assertTrue(found)
+        self.assertEqual(prompt_path_problems(prompt, found), [], fetcher)
+
+    def test_40_open_prs(self):
+        SubmOpenPrs.standard(self)
+        self.check('subm-open-prs', '40')
+
+    def test_41_release_health(self):
+        SubmReleaseHealth.standard(self)
+        self.check('subm-release-health', '41')
+
+    def test_42_release_management(self):
+        repo = 'stolostron/submariner-release-management'
+        self.route('/repos/%s/pulls' % repo, [full_pull(10, SHA1)])
+        self.pr_api(repo, 10, SHA1, base='main')
+        self.threads([])
+        self.tarball(repo, 'main', make_tar({'releases/stage.yaml': b's\n'}))
+        self.check('subm-release-mgmt', '42')
+
+    def test_43_fbc_and_addon(self):
+        SubmReleaseMgmtAndFbc.fbc(self, fbc_pulls=[full_pull(5, SHA1)], addon_pulls=[full_pull(6, SHA2)])
+        self.check('subm-fbc-addon', '43', {'trigger': 'pr-changed'})
+
+    def test_44_evpn(self):
+        EvpnOpenPrs.standard(self)
+        self.check('evpn-open-prs', '44')
+
+    def test_a_prompt_naming_a_path_nothing_writes_is_found(self):
+        self.assertIn('prs/<repo>/<n>/meta.json', prompt_path_problems('40', {'manifest.json'}))
 
 
 class PrefetchSource(unittest.TestCase):

@@ -11,6 +11,7 @@ typed: edit TASKS or the prompts, run this script, commit both. test-delegate-cr
 """
 import argparse
 import hashlib
+import importlib.util
 from pathlib import Path
 import sys
 
@@ -18,6 +19,9 @@ ROOT = Path(__file__).resolve().parent.parent
 PROMPTS = ROOT / 'roles/claude/files/lapse-prompts'
 OUT = ROOT / 'roles/claude/files/delegate-cron-example/catalog.yml.example'
 OUT_FIRST = ROOT / 'roles/claude/files/delegate-cron-example/catalog.first.yml.example'
+_SPEC = importlib.util.spec_from_file_location('stage_delegate_cron', ROOT / 'scripts/stage-delegate-cron.py')
+stage = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(stage)
 FIRST_TASKS = 2  # the first two TASKS
 
 # (id, cron, prompt file in lapse-prompts, what it checks)
@@ -91,7 +95,7 @@ def render(first=False):
         return '\n'.join(lines) + '\n'
     lines += ['', '# The elastic prompts (prompts/elastic/*.txt), pinned the same way.', 'elastic_sha256:']
     for path in sorted(PROMPTS.glob('*.txt')):
-        if 'SNAP:' in path.read_text():  # a prefetch task's prompt needs the tick's snapshot: never filler
+        if int(path.name[:2]) >= stage.SNAP_FIRST:  # a prefetch task's prompt needs the tick's snapshot: never filler
             continue
         lines.append('  %s: %s' % (path.name, digest(path.name)))
     return '\n'.join(lines) + '\n'
