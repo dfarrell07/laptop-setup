@@ -148,15 +148,46 @@ class Preview(Case):
         self.assertEqual(self.calls(), [])
         self.assertFalse((self.home / '.cache').exists())
 
-    def test_a_live_proof_catalog_is_flagged_because_its_hash_moves_with_the_clock(self):
+    def test_a_live_proof_catalog_has_a_stable_sha_before_the_fill_and_a_filled_one_that_moves_with_the_clock(self):
+        folder = self.home / '.config/laptop-setup/delegate-cron'
+        folder.mkdir(parents=True)
+        (folder / 'catalog.yml').write_text('generation: 3\ntasks: []\n')
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('generation: 3\ntasks: [@LIVE_PROOF@]\n')
         code, out = self.preview(datetime(2026, 12, 15, 23, 50))
         self.assertEqual(code, 0, out)
-        later_code, later = self.preview(datetime(2026, 12, 15, 23, 55))
+        later_code, later = self.preview(datetime(2026, 12, 15, 23, 51))
         self.assertEqual(later_code, 0)
-        self.assertNotEqual([l for l in out if l.startswith('catalog sha256')], [l for l in later if l.startswith('catalog sha256')])
+
+        def lines(output, start):
+            return [line for line in output if line.startswith(start)]
+        stable = hashlib.sha256(b'generation: 4\ntasks: [@LIVE_PROOF@]\n').hexdigest()
+        self.assertEqual(lines(out, 'catalog sha256 before'), lines(later, 'catalog sha256 before'))
+        self.assertIn(stable, lines(out, 'catalog sha256 before')[0])
+        self.assertIn('the value to compare', lines(out, 'catalog sha256 before')[0])
+        self.assertNotEqual(lines(out, 'catalog sha256 as filled'), lines(later, 'catalog sha256 as filled'))
+        self.assertIn('do not compare', lines(out, 'catalog sha256 as filled')[0])
+        self.assertEqual(lines(out, 'make fleet-post-sign'), [])  # no line to copy: its CATALOG would be the moving value
         self.assertTrue(any(l.startswith('CAUTION') and '@LIVE_PROOF@' in l for l in out), out)
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
-        self.assertFalse(any(l.startswith('CAUTION') for l in self.preview()[1]))
+        plain = self.preview()[1]
+        self.assertFalse(any(l.startswith('CAUTION') for l in plain))
+        self.assertEqual(len(lines(plain, 'catalog sha256')), 1)
+        self.assertEqual(len(lines(plain, 'make fleet-post-sign')), 1)
+
+    def test_the_sign_screen_shows_the_same_stable_sha_and_what_is_signed_is_the_filled_catalog_it_shows(self):
+        folder = self.home / '.config/laptop-setup/delegate-cron'
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('generation: 1\ntasks: [@LIVE_PROOF@]\n')
+        stable = hashlib.sha256(b'generation: 1\ntasks: [@LIVE_PROOF@]\n').hexdigest()
+        _, previewed = self.preview(datetime(2026, 12, 15, 23, 50))
+        self.assertEqual(self.go(now=datetime(2026, 12, 15, 23, 59)), 0, self.text())
+        installed = hashlib.sha256((folder / 'catalog.yml').read_bytes()).hexdigest()
+        self.assertNotIn(b'@LIVE_PROOF@', (folder / 'catalog.yml').read_bytes())
+        screen = '\n'.join(self.out)
+        self.assertEqual([l for l in previewed if l.startswith('catalog sha256 before')][0],
+                         [l.strip() for l in self.out if l.strip().startswith('catalog sha256 before')][0])
+        self.assertIn(stable, screen)
+        self.assertIn(f'catalog sha256 as filled and signed: {installed}', screen)  # the screen's filled value is the installed, signed one
+        self.assertIn(f'--expect-sha256 {installed}', '\n'.join(self.calls()))
 
     def test_the_preview_refuses_what_fleet_sign_refuses(self):
         self.stage.joinpath('swarm/swarm.yml').write_text('this: [is not\n')

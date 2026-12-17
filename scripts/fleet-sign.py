@@ -22,7 +22,8 @@ Agents stage the unsigned delegate-cron catalog and the agent-swarm spec in ~/.l
      process), shown with the spec before the `yes`; the signer refuses, before the touch, a spec with another digest;
   5. prints one result line.
 `make fleet-sign-preview` (`--preview`, no key or touch) runs the same preparation read-only and prints the catalog sha256 and swarm digest
-the screen will show (the generation bump included; the staged file's own hash is not that value) and the fleet-post-sign line.
+the screen will show (the generation bump included; the staged file's own hash is not that value) and the fleet-post-sign line. With an
+@LIVE_PROOF@ placeholder both print the stable sha256 before the fill, and the filled one that is signed, which moves with the clock.
 Run it again after any staged edit (a re-run raises the catalog's generation past the installed one). Exit status: 0 done, 1 a
 step failed (the line says which; the log has the output; config.yml is already updated then, and a re-run is safe), 2 usage or a
 refusal before anything changed. It needs no root, and the key's touch is the only secret step. Python standard library only.
@@ -311,6 +312,9 @@ def show(home, staged, signer, fingerprint, stale, notes, out, signers=(), diges
             out(f'  {state:8} {sha(data)}  {len(data):7} B  {rel}')
         for rel in stale[name]:
             out(f'  REMOVE   {esc(os.fsencode(rel))} (installed, not staged)')
+        if name == 'delegate-cron' and 'catalog_stable' in (digests or {}):
+            for line in catalog_lines(sha(files[DIRS[name]]), digests['catalog_stable']):
+                out(f'  {line}')
         if name in (digests or {}):
             out(f'  digest   {digests[name]}  (the signing step is refused for any other)')
         for rel in [DIRS[name]] + [rel for rel in files if rel != DIRS[name]]:
@@ -546,6 +550,10 @@ def prepare(home, root, now):
     --preview both run exactly this."""
     staged = read_staged(home)
     notes = []
+    # the value an owner step can state ahead of time: the catalog with the generation bump but the @LIVE_PROOF@ placeholder untouched
+    unfilled = {name: dict(files) for name, files in staged.items()}
+    bump_generation(home, unfilled)
+    stable = sha(unfilled['delegate-cron']['catalog.yml'])
     cron = fill_live_proof(staged, now)
     if cron:
         notes.append(f'@LIVE_PROOF@ in the catalog becomes the cron time "{cron}" (40 minutes from now, local time)')
@@ -553,7 +561,16 @@ def prepare(home, root, now):
     if bumped:
         notes.append(bumped)
     check_placeholders(staged)
-    return staged, notes, {'swarm': swarm_digest(root, staged['swarm'])}, cron
+    return staged, notes, {'swarm': swarm_digest(root, staged['swarm']), 'catalog_stable': stable}, cron
+
+
+def catalog_lines(filled, stable):
+    """How the catalog sha256 is shown, on the sign screen and in the preview: with a live-proof placeholder only the sha256 before the
+    fill can be compared ahead of time, the filled one (what is signed) moves with the clock."""
+    if filled == stable:
+        return [f'catalog sha256       {filled}']
+    return [f'catalog sha256 before the live-proof fill (generation bump applied): {stable}  <- the value to compare',
+            f'catalog sha256 as filled and signed: {filled}  (changes by the minute, do not compare)']
 
 
 def post_sign_line(catalog_sha, swarm_digest_):
@@ -575,12 +592,16 @@ def preview(home, root, now, out):
     out('fleet-sign-preview: what `make fleet-sign` would show now (read-only: no key, no touch, nothing installed or written)')
     for note in notes:
         out(f'NOTE: {note}')
-    out(f'catalog sha256       {catalog_sha}')
+    for line in catalog_lines(catalog_sha, digests['catalog_stable']):
+        out(line)
     out(f'swarm signing digest {digests["swarm"]}')
-    out(post_sign_line(catalog_sha, digests['swarm']))
     if cron:
-        out('CAUTION: the staged catalog holds @LIVE_PROOF@, filled with a time 40 minutes after fleet-sign starts: its sha256 above is for this '
-            'minute only and will differ in the real run. Take the owner step from the screen of that run, not from here.')
+        out('fleet-post-sign line: take it from the last line of the sign run (its CATALOG is the filled sha256, which moves with the clock); '
+            f'SWARM={digests["swarm"]}')
+        out('CAUTION: the staged catalog holds @LIVE_PROOF@, filled with a time 40 minutes after fleet-sign starts: only the sha256 '
+            'before the fill is stable and can be compared ahead of time.')
+    else:
+        out(post_sign_line(catalog_sha, digests['swarm']))
     out('the generation bump reads the installed catalog and the scheduler state as they are now; a run after any change there can differ')
     return 0
 
