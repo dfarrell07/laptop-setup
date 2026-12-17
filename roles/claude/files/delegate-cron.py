@@ -1568,13 +1568,13 @@ SCHEDULED_MARK = 'DELEGATE_SCHEDULED'
 
 def knows_scheduled(ctx, command):
     """False unless the installed `delegate <command>` names DELEGATE_SCHEDULED in its usage. A delegate older than
-    claude-skills #194 ignores the variable, and a scheduled call would then be free to use another person's account, so
-    it is refused before anything is staged or started. A missing delegate or command is left to the calls that report it;
-    a usage call that times out or cannot run counts as not knowing. Asked once per command and tick."""
+    delegate's #194 change ignores the variable, and a scheduled call would then be free to use another person's account, so
+    it is refused before anything is staged or started. A missing or unrunnable delegate, or a missing command, is left to
+    the calls that report it; a usage call that times out counts as not knowing. Asked once per command and tick."""
     known = ctx.__dict__.setdefault('scheduled_known', {})
     if command not in known:
         code, usage, why = delegate_call(ctx.settings, [command, '--help'], CALL_TIMEOUT, usage=True)
-        absent = why == 'not installed' or "invalid choice: '%s'" % command in usage or 'unknown command %s;' % command in usage
+        absent = why in ('not installed', 'could not run') or "invalid choice: '%s'" % command in usage or 'unknown command %s;' % command in usage
         known[command] = absent or (code != -1 and SCHEDULED_MARK in usage)
     return known[command]
 
@@ -3105,7 +3105,7 @@ def cmd_check(args, settings):
         for flag in ('--content', '--web', '--guard', '--confine'):
             has = lists_flag(usage, flag)  # every run is started with --confine: a delegate without it refuses them all
             line('PASS' if has else 'WARN', 'delegate run %s %s' % ('has' if has else 'lacks (update delegate)', flag))
-        knows = SCHEDULED_MARK in usage  # claude-skills #194: older, it ignores the variable and could use another person's account
+        knows = SCHEDULED_MARK in usage  # delegate #194: older, it ignores the variable and could use another person's account
         line('PASS' if knows else 'WARN', 'delegate run %s' % ('knows ' + SCHEDULED_MARK if knows else
                                                                'does not know %s (update delegate: nothing is started)' % SCHEDULED_MARK))
         pick_usage = delegate_call(settings, ['pick', '--help'], CALL_TIMEOUT, usage=True)[1]

@@ -235,13 +235,14 @@ class Env(object):
         data.update(update)
         path.write_text(json.dumps(data))
 
-    def calls(self, cmd=None):
+    def calls(self, cmd=None, usage=False):
+        """The calls delegate got; `--help` asks (the scheduled-mark probe and `check`) only with usage=True."""
         path = self.fake / 'calls.jsonl'
         rows = [json.loads(l) for l in path.read_text().splitlines()] if path.exists() else []
-        return [r for r in rows if cmd is None or (r['argv'] and r['argv'][0] == cmd)]
+        return [r for r in rows if (cmd is None or (r['argv'] and r['argv'][0] == cmd)) and (usage or '--help' not in r['argv'])]
 
     def runs(self):
-        return [c for c in self.calls('run') if '--help' not in c['argv']]
+        return self.calls('run')
 
     def finish(self, status=0):
         """Every run folder the fake made reports `status` (0 ok, 1 failed, 124 running)."""
@@ -1123,7 +1124,7 @@ class TickTests(Base):
         real = dc.delegate_call
 
         def spy(settings, argv, timeout, **kwargs):
-            if argv[0] == 'run':
+            if argv[0] == 'run' and '--help' not in argv:
                 fn(argv)
             return real(settings, argv, timeout, **kwargs)
         return mock.patch.object(dc, 'delegate_call', spy)
@@ -1154,7 +1155,7 @@ class TickTests(Base):
 
         def crash(settings, argv, timeout, **kwargs):
             out = real(settings, argv, timeout, **kwargs)
-            if argv[0] == 'run':
+            if argv[0] == 'run' and '--help' not in argv:
                 raise RuntimeError('the tick died here')
             return out
         with mock.patch.object(dc, 'delegate_call', crash):
@@ -1238,7 +1239,7 @@ class TickTests(Base):
         real = self.env.dc.delegate_call
 
         def slow(settings, argv, timeout, **kwargs):
-            if argv[0] == 'run':
+            if argv[0] == 'run' and '--help' not in argv:
                 calls.append(argv)
                 return -1, '', 'timed out'
             return real(settings, argv, timeout, **kwargs)
@@ -2148,7 +2149,7 @@ class ElasticTests(Base):
         self.env.cfg({'pick': GO, 'has_scheduled': False})
         self.env.tick(self.at(10, 0))
         self.assertEqual(self.env.runs(), [])
-        self.assertEqual([c for c in self.env.calls('pick') if '--help' not in c['argv']], [])  # pick itself is never asked
+        self.assertEqual(self.env.calls('pick'), [])  # pick itself is never asked
         self.assertFalse(self.env.state().get('elastic', {}).get('off'))
         self.assertIn('delegate does not know DELEGATE_SCHEDULED', self.env.log())
 
@@ -2158,7 +2159,7 @@ class ElasticTests(Base):
         self.env.tick(self.at(10, 0))
         self.env.tick(self.at(10, 10))
         self.env.tick(self.at(11, 0))
-        self.assertEqual(len([c for c in self.env.calls('pick') if '--help' not in c['argv']]), 1)
+        self.assertEqual(len(self.env.calls('pick')), 1)
         self.assertEqual(self.env.log().count('elastic OFF'), 1)
         self.assertTrue(self.env.state()['elastic']['off'])
 
