@@ -74,7 +74,7 @@ def filler_machine(number):
 
 def plan(machine):
     """([(id, cron, path, prefetch or None)], [filler path]) for one machine."""
-    files = {int(path.name[:2]): path for path in sorted(PROMPTS.glob('*.txt'))}
+    files = {int(re.match(r'[0-9]+', path.name).group()): path for path in sorted(PROMPTS.glob('*.txt'))}  # the whole leading number, as the role's YAML reads it
     timed = {task[2] for tasks in TASKS.values() for task in tasks}
     tasks = [(ident, cron, files[number], (rest or [None])[0]) for ident, cron, number, *rest in TASKS[machine]]
     filler = [path for number, path in sorted(files.items())

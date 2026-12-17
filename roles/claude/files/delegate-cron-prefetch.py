@@ -697,10 +697,34 @@ def read_state(state_dir, rel):
     return data if isinstance(data, dict) else {}
 
 
-def apply_commit(env, state_dir, ops):
-    """Record what a finished ok run reviewed. ops: {'state': rel, 'data': {...}} and {'ref': repo, 'name': ref, 'sha': sha}."""
+def cursor_tokens(text):
+    """The keys on the `covered:` line of a run's cursor.txt (`<repo>#<n>@<head_sha>`, separated by blanks or commas)."""
+    for line in (text or '').splitlines():
+        if line.startswith('covered:'):
+            return set(t for t in re.split(r'[\s,]+', line[len('covered:'):].strip()) if t)
+    return set()
+
+
+def key_tokens(key):
+    """The ways a cursor may write a pr_key's pull request: OWNER/REPO#N@head, REPO#N@head and OWNER__REPO#N@head."""
+    try:
+        repo, rest = key.split('#', 1)
+        number, head = rest.split('@', 2)[:2]
+    except ValueError:
+        return set()
+    return set(['%s#%s@%s' % (name, number, head) for name in (repo, repo.split('/')[-1], repo.replace('/', '__'))])
+
+
+def apply_commit(env, state_dir, ops, covered=None):
+    """Record what a finished ok run reviewed. ops: {'state': rel, 'data': {...}} and {'ref': repo, 'name': ref, 'sha': sha}.
+    A state op whose data has `cover` (pull request keys) records only those that the run's cursor lists as covered
+    (`covered`: its cursor_tokens, None when there is no cursor): a run that reviewed part of the snapshot saw only that part."""
     for op in ops:
         if 'state' in op:
+            if 'cover' in op['data']:
+                cover = [k for k in op['data']['cover'] if isinstance(k, str) and key_tokens(k) & (covered or set())]
+                keep = [k for k in op['data'].get('keys', []) if isinstance(k, str)]
+                op = {'state': op['state'], 'data': {'keys': sorted(set(keep) | set(cover))[:200]}}
             path = state_file(state_dir, op['state'])
             os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
             tmp = '%s.%d.tmp' % (path, os.getpid())
@@ -1446,11 +1470,12 @@ def all_seen(state_dir, task, keys):
 
 
 def seen_commit(state_dir, task, written, listed):
-    """What to record once the run is ok: the keys of the pull requests this snapshot holds, and the earlier ones that are
-    still listed. Over-cap pull requests are not recorded, so they still count as changed."""
+    """What to record once the run is ok: the keys of the pull requests this snapshot holds that the run covered, and the earlier ones that are
+    still listed. Over-cap pull requests are not recorded, so they still count as changed. The written ones are only candidates
+    (`cover`): apply_commit keeps those the run's cursor lists as covered."""
     old = read_state(state_dir, seen_rel(task)).get('keys')
     keep = [k for k in old if isinstance(k, str) and k in set(listed)] if isinstance(old, list) else []
-    return [{'state': seen_rel(task), 'data': {'keys': sorted(set(keep) | set(written))[:200]}}]
+    return [{'state': seen_rel(task), 'data': {'keys': sorted(set(keep))[:100], 'cover': sorted(set(written))[:60]}}]
 
 
 def fetch_subm_open_prs(env, params, state_dir, snap_root, task):
@@ -1591,8 +1616,9 @@ def fetch_subm_release_health(env, params, state_dir, snap_root, task):
     tags = {}
     for repo in ['%s/%s' % (SUBM_ORG, n) for n in SUBM_HEALTH_REPOS] + [RELEASES_REPO]:
         got = snap.step('tags ' + repo, api_pages, env, '/repos/%s/tags' % repo)  # all of them: a cut list would look like missing tags
-        tags[repo.split('/')[1]] = [{'name': t.get('name'), 'sha': (t.get('commit') or {}).get('sha')}
-                                    for t in got or [] if isinstance(t, dict)]
+        if got is not None:  # a failed fetch leaves the repository out, so no tag is judged missing
+            tags[repo.split('/')[1]] = [{'name': t.get('name'), 'sha': (t.get('commit') or {}).get('sha')}
+                                        for t in got if isinstance(t, dict)]
     snap.repos.append(RELEASES_REPO)
     snap.put_json('tags.json', tags)
     branch = default_branch(snap, RELEASES_REPO)
@@ -1672,10 +1698,13 @@ def related_prs(snap, repos):
     unauthenticated; a rate limit is the caller's `waiting`, any other failure is recorded). -> [(OWNER/NAME, search item)]."""
     cutoff = iso(snap.since)
     found, seen = [], set()
+    snap.related_failed = False
     for repo in repos:
         query = '"%s" is:pr is:open %s updated:>=%s' % (repo, ' '.join('-repo:' + r for r in repos), cutoff)
         reply = snap.step('search related pull requests', get_data, snap.env,
                           '/search/issues?q=%s&sort=updated&order=desc&per_page=30' % urllib.parse.quote(query, safe=''))
+        if reply is None:
+            snap.related_failed = True  # "nothing new" is not known
         for item in (reply.get('items') if isinstance(reply, dict) else None) or []:
             if not (isinstance(item, dict) and type(item.get('number')) is int and 'pull_request' in item
                     and not item.get('draft') and (item.get('updated_at') or '') >= cutoff):
@@ -1713,7 +1742,7 @@ def fetch_evpn_open_prs(env, params, state_dir, snap_root, task):
             raise FetchError('some repositories could not be listed, so "no change" is not known')
         return Result(note='no open pull request changed in the last 48 hours')
     listed_keys = [pr_key(r, p) for r, p in found + related]
-    if listed == len(repos) and all_seen(state_dir, task, listed_keys):
+    if listed == len(repos) and not getattr(snap, 'related_failed', False) and all_seen(state_dir, task, listed_keys):
         return Result(note='no pull request head or update differs from the last reviewed run')
     found = order_prs(found)
     for repo, pull in found[cap:]:
@@ -1960,7 +1989,7 @@ def fetch_jira_issues(env, params, state_dir, snap_root, task):
         key = entry.get('key') if isinstance(entry, dict) else None
         if isinstance(key, str) and JIRA_KEY_RE.match(key) and key.split('-')[0] in projects and key not in keys:
             keys.append(key)
-    capped = len(keys) >= limit  # the search stopped at max_issues: older changed issues may be missing
+    capped = (len(found) if isinstance(found, list) else 0) >= limit  # the search stopped at max_issues: older issues may be missing
     keys = keys[:limit]
     if not keys:
         return Result(note='no Jira issue changed in the last %d days' % days)

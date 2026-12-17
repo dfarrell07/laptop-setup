@@ -1458,7 +1458,7 @@ class WiringTests(unittest.TestCase):
         self.assertEqual(cleanup['vars']['_launchd_enabled'], False)
         self.assertNotIn('tags', block)
         deploy_block, cleanup_block = block['block']
-        self.assertEqual(len(deploy_block['block']), 7)
+        self.assertEqual(len(deploy_block['block']), 8)
         self.assertEqual(len(cleanup_block['block']), 2)
         self.assertEqual(task_named('Deploy delegate-lapse-burner (macOS)')['ansible.builtin.copy'],
                          {'src': 'delegate-lapse-burner.py', 'mode': '0755',
@@ -1484,6 +1484,28 @@ class WiringTests(unittest.TestCase):
         kept = [n for n in names if int(n[:2]) < defaults['claude_lapse_burner_prompts_below']]
         self.assertGreaterEqual(len(kept), 30)
         self.assertEqual(sorted(set(names) - set(kept)), sorted(p.name for p in PROMPTS.glob('*.txt') if is_snapshot_prompt(p)))
+
+    def test_the_prompts_folder_is_made_before_the_per_file_copy(self):
+        # a copy to a dest that does not end in "/" fails when the folder is missing (the first apply)
+        text = yaml.safe_load(TASKS.read_text())
+        found = []
+
+        def walk(node):
+            if isinstance(node, list):
+                for item in node:
+                    walk(item)
+            elif isinstance(node, dict):
+                if 'name' in node:
+                    found.append(node)
+                for value in node.values():
+                    walk(value)
+        walk(text)
+        order = [t['name'] for t in found]
+        make = task_named('Create the lapse burner prompts folder (macOS)')['ansible.builtin.file']
+        self.assertEqual((make['state'], make['mode']), ('directory', '0755'))
+        self.assertTrue(make['path'].endswith('/.local/share/delegate-lapse-prompts'))
+        self.assertLess(order.index('Create the lapse burner prompts folder (macOS)'),
+                        order.index('Deploy the lapse burner prompts (macOS)'))
 
     def test_prompts_removed_from_the_role_are_removed_from_the_mac(self):
         find = task_named('Find deployed lapse burner prompts (macOS)')['ansible.builtin.find']

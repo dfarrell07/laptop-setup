@@ -88,6 +88,7 @@ ELASTIC_COOLDOWN = 60
 KEEP_RESULTS = 20
 KEEP_ELASTIC_RESULTS = 60
 RUNTIMES_FILE = 'runtimes.tsv'
+CURSOR_FILE = 'cursor.txt'  # a prompt's resume cursor in its artifacts folder; its `covered:` line says what a run reviewed
 FINDINGS_FILE = 'findings.md'  # what a run writes as it goes in its artifacts folder; copied to the result folder
 HIT_LIMIT = 0.9  # a run that did not finish ok after this share of its limit is counted as having hit it
 LOG_MAX = 100000
@@ -2277,11 +2278,40 @@ def note_outcome(ctx, run, outcome):
         holder['bad'] = 0
 
 
+def read_cursor(ctx, run):
+    """The text of the cursor.txt the run left in its artifacts folder ('' for none or any trouble). Never follows a link."""
+    meta = run.get('artifacts')
+    if not meta:
+        return ''
+    try:
+        folder = staging_run_dir(ctx, meta)
+        if os.path.realpath(folder) != os.path.abspath(folder):
+            return ''
+        top = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fd = os.open(CURSOR_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=top)
+        finally:
+            os.close(top)
+    except (OSError, KeyError):
+        return ''
+    try:
+        if os.fstat(fd).st_nlink != 1:
+            return ''
+        data, _ = _read_fd(fd, MAX_RESULT_FILE, CURSOR_FILE)
+        return data.decode('utf-8', 'replace')
+    except (CronError, OSError):
+        return ''
+    finally:
+        os.close(fd)
+
+
 def record_reviewed(ctx, run):
     """An ok run of a prefetched item: remember what it reviewed (the head it saw), so the next fetch starts from there. A
     run that did not end ok records nothing, and its item is fetched again."""
     try:
-        prefetch_module().apply_commit(ctx.prefetch_env(), ctx.state_dir, run['commit'])
+        module = prefetch_module()
+        covered = module.cursor_tokens(read_cursor(ctx, run)) if any('cover' in (op.get('data') or {}) for op in run['commit']) else None
+        module.apply_commit(ctx.prefetch_env(), ctx.state_dir, run['commit'], covered)
     except Exception as exc:  # a fetch module bug or a full disk must not stop the harvest of the other runs
         ctx.log('could not record what %s item %s reviewed: %s' % (run['id'], run.get('item'), type(exc).__name__))
 
@@ -3350,7 +3380,8 @@ def cmd_check(args, settings):
             except CronError as exc:
                 line('WARN', 'the GitHub token file is not usable: %s' % exc)
             else:
-                github = [t['id'] for t in cat.tasks if (t.get('prefetch') or {}).get('fetcher') != 'jira-issues' and t.get('prefetch')]
+                github = [t['id'] for t in cat.tasks
+                          if (t.get('prefetch') or {}).get('fetcher') not in (None, 'jira-issues', 'git-main-since')]
                 line('PASS' if token or not github else 'WARN', 'GitHub token %s' % ('is set' if token else
                      'is not set, and the catalog holds GitHub prefetch tasks (%s): they run anonymously, 60 calls an hour, and wait '
                      'whenever the limit is hit; `delegate-cron token-set`' % ', '.join(github) if github else 'is not set (no task needs it)'))
