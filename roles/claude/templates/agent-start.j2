@@ -470,7 +470,7 @@ content_recheck() {
 		[ -n "$d" ] || continue
 		k=$(folder_content "$d")
 		content_fits "$1" "$k" || die "$4: $d reads as $k, which a session marked --content $1 may not hold (docs/agent-start.md \"Data classes\")" 2
-		[ -z "$5" ] || [ "$k" = personal ] || die "$4: $d reads as $k, but --chrome takes only confirmed personal data" 2
+		[ -z "${5:-}" ] || [ "$k" = personal ] || die "$4: $d reads as $k, but --chrome takes only confirmed personal data" 2
 		case $2:$k in */personal2:personal) ;; */personal2:*) die "$4: $2 takes only confirmed personal data, but $d reads as $k" 2 ;; esac
 	done <<EOF5
 $3

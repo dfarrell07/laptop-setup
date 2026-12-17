@@ -809,6 +809,25 @@ class DataGroupTests(unittest.TestCase):
         self.assertEqual(self.answer_content(top), (5, 'internal'))
         self.assertEqual(self.answer_content(top / 'n'), (5, 'internal'))
 
+    def test_a_remote_less_outer_repository_still_fork_checks_the_clone_inside(self):
+        self.machine('personal', work_orgs=['acme'], personal_owners=['me'])
+        top = self.repo('proj/bare-outer')
+        self.repo('proj/bare-outer/n', 'https://github.com/me/nested')
+        (self.home / 'forks' / 'me_nested').write_text('fail')
+        self.assertEqual(self.answer_content(top), (5, 'internal'))
+        (self.home / 'forks' / 'me_nested').write_text('me')
+        self.assertEqual(self.answer_content(top)[0], 4)  # nothing of its own to judge: a guess, as before
+
+    def test_a_local_mirror_kept_for_work_stays_work_when_git_cannot_read_it(self):
+        mirror = self.repo('mirrors/m', 'https://github.com/other/x')
+        self.machine('work', personal_owners=['me'], work_dirs=[str(mirror)])
+        top = self.repo('proj/lm', 'https://github.com/me/x')
+        self.git(top, 'remote', 'add', 'loc', str(mirror))
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
+        with open(mirror / '.git/config', 'a') as f:
+            f.write('\n[broken\n')
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
+
     def test_a_nested_clone_kept_for_work_makes_its_enclosing_clone_work(self):
         inner = self.home / 'proj/w/inner'
         self.machine('work', open_orgs=['github.com/up'], personal_owners=['me'])
