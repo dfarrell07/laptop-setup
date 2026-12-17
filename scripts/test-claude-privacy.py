@@ -124,7 +124,7 @@ class ClaudePrivacyTests(unittest.TestCase):
                 self.assertTrue(' stop-failure ' in failed['command'] and ' stop ' not in failed['command'], failed['command'])
                 for event in ('SessionStart', 'PreCompact', 'Stop', 'StopFailure'):
                     for h in [h for g in rendered['hooks'][event] for h in g['hooks']]:
-                        self.assertIn(shlex.split(h['command'])[-1], 
+                        self.assertIn(shlex.split(h['command'])[-1],
                                       ('agent-handoff', 'delegate-nudge', 'agent-review', 'agent-issue'))
                         if shlex.split(h['command'])[-1] == 'agent-handoff':
                             ran = subprocess.run(h['command'], shell=True, input='{}', capture_output=True,

@@ -505,7 +505,7 @@ def status(cfg, ident):
     checks = pr['statusCheckRollup'] or []
     bad = [c for c in checks if (c.get('conclusion') or c.get('state') or '') not in GREEN]
     print('checks: %d, not green: %s' % (len(checks), ', '.join(
-        '%s %s' % (c.get('name') or c.get('context'), c.get('conclusion') or c.get('state') or c.get('status'))
+        clean('%s %s' % (c.get('name') or c.get('context'), c.get('conclusion') or c.get('state') or c.get('status')))
         for c in bad) or 'none'))
     # the REST API: it says whether an author is a bot, so no account can pass for one by its name
     def rest(kind, what):

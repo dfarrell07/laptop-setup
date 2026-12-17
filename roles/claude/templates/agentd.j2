@@ -222,6 +222,9 @@ manager_only() {
 request() {
 	local mon
 	[ -z "${DELEGATE_DEPTH:-}" ] || die "refused: a delegated run does not request developers"
+	case ${AGENT_START_SESSION:-} in # a developer session (agent-issue's name for one) never asks for more developers
+	*-fix-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) die "refused: a developer does not request developers" ;;
+	esac
 	mon=$(abspath "$MONITOR_DIR") || die "refused: $MONITOR_DIR is missing"
 	[ "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" = "$MONITOR_HOME" ] && [ "$(pwd -P)" = "$mon" ] ||
 		die "refused: agentd request is for the monitor only (CLAUDE_CONFIG_DIR $MONITOR_HOME, working directory $MONITOR_DIR)"
