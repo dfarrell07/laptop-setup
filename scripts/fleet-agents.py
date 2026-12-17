@@ -418,7 +418,17 @@ def ensure(args, out=print, home=None, root=None, make='make'):
     if value:
         clean, why = plan_is_clean(home, on=True, expect=expect)  # the one plan checked is the one shown below
         if not clean:
-            raise StepFailed(f'applied, but the ensure plan does not show ensure working ({why}): run `make fleet-ensure-off` and look at it')
+            if before is None:  # the switch was already on before this run: nothing of this run's to take back
+                raise StepFailed(f'the ensure plan does not show ensure working ({why}): the switch was already on; run `make fleet-ensure-off` '
+                                 'and look at it')
+            what = put_back(config, before, written)  # back to the state before this run, timer included
+            try:
+                again = subprocess.run([make, 'apply', 'CHUNK=agents_swarm', 'NOSUDO=1', 'NOKEY=1'], cwd=root).returncode == 0
+            except OSError:
+                again = False
+            tail = 'and applied again, so the timer is as it was' if again else ('but the second apply failed: run `make fleet-ensure-off` '
+                                                                                     'so the timer matches')
+            raise StepFailed(f'the ensure plan does not show ensure working ({why}): {what} {tail}; look at `agent-swarm ensure --plan`')
         out(f'ensure plan after the apply: {why}')
     out('done: ' + ('the ensure timer starts missing standing agents (3 starts a day each at most)' if value
                     else 'ensure is off: nothing is started'))
