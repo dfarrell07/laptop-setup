@@ -12,9 +12,9 @@ The class comes from what the job or agent **declares**, never from the account 
 | Declared | Class |
 | --- | --- |
 | job `content: open`, `internal` or `personal` | the same |
-| agent `group: work` | `work` |
-| agent `group: personal`, `person: owner` | `personal` |
-| agent `group: personal`, `person: partner` | `partner` |
+| agent `content: open`, `internal` (old `group: work`) | `work`, local only; `open` has its own `agents-open` folder |
+| agent `content: personal` (or the old `group: personal`), `person: owner` | `personal` |
+| agent `content: personal`, `person: partner` | `partner` |
 
 A personal agent gets the `personal` class only when `delegate group --strict` confirms that its folder is personal; a
 guess from the profile alone is treated as local. Nothing inspects what is put in a folder: the declaration is the whole

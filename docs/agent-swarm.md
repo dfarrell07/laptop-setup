@@ -56,7 +56,7 @@ machines:
     agents:
       - name: review              # 1-14 of a-z 0-9 -, unique on the machine
         pair: claude/personal     # a pair agent-start knows
-        group: personal           # required: work or personal (never auto)
+        content: personal         # required: open, internal or personal (never auto); see Content classes
         dir: ~/src/example-project
         mode: auto                # the only mode version 1 takes (plan stalls unattended; never bypass)
         posture: draft-only       # default, claude pairs only (agent-start --settings); codex and agy need normal
@@ -73,7 +73,7 @@ machines:
             catchup_window: 2h    # default 2h
       - name: chief               # a standing agent: no schedules, kept running by `agent-swarm ensure`
         pair: claude/personal
-        group: personal
+        content: personal
         dir: ~/src/example-project
         keepalive: true
         title: Chief of staff     # required: 1-4 words, letters, digits, space and ' - _ . , & ( ) :, unique on the machine
@@ -94,9 +94,10 @@ has been signed yet; once a spec is signed in use, a further change to the forma
   another agent on the machine uses;
 - a `version` other than the integer 1, a `serial` that is not a whole number from 1 to 2**63-1, a number too long for
   Python to read;
-- `group: auto` or a missing group; a `*/work` pair with group personal; group work on any pair but `claude/work` (version 1
-  work agents are reviewers); a `*/personal2` pair with group work or without `person: partner`, and a partner on any other
-  pair; `posture: draft-only` on a codex or agy pair;
+- `content: auto`, a missing `content`, or anything but `open`, `internal` or `personal`; a `content` the pair may not carry
+  (the table under Content classes); a `*/personal2` pair without `person: partner`, and a partner on any other pair;
+  `posture: draft-only` on a codex or agy pair. The old `group: work|personal` is still read (work means `internal`) but not
+  together with `content`;
 - a partner agent whose `dir` is not in or below that machine's `partner_dirs`, and an owner agent whose `dir` overlaps one;
 - two agents sharing or nesting a folder where either has `worktree: false`;
 - an agent name and schedule id longer than 31 characters together (agent-start's `--name` holds 40, with a 9-character stamp);
@@ -136,6 +137,69 @@ anyway.
 
 `plan` and `sign` check everything but this machine, so the owner can sign one spec for several machines from any of them.
 Inside an agent-start session use `validate --syntax-only`: the real `agent-start check` refuses to run from a session.
+
+## Content classes
+
+**Install order.** The `content` field needs the agent-start change that adds `--content`
+([agent-start #683](https://github.com/dfarrell07/laptop-setup/pull/683)): apply it on every machine before
+signing a spec that has `content`. With an older agent-start `validate` stops with a message naming this (it rejects `--content`,
+or answers without reporting the class), and a standing start fails the same way.
+
+Three terms are used across the fleet docs: **long-lived agents** are the standing team (the `keepalive` entries here), **cron
+agents** are the [delegate-cron](delegate-cron.md) scheduled tasks, and **GitOps-managed agents** are any agent defined in signed
+Git config (a spec entry of either kind). An entry says what its folder's data is with `content`, the same three values as
+`delegate --content`:
+
+| `content` | What it is | Pairs it may run on |
+| --- | --- | --- |
+| `open` | public upstream work (EVPN, Submariner and similar public repositories) | any pair except `*/personal2` |
+| `internal` | Jira and anything that touches internal systems and is not an upstream contribution | `claude/work`, `codex/work` |
+| `personal` | the owner's personal material | personal pairs only, never a work pair |
+
+A `*/personal2` pair is the partner's own account: it takes only confirmed personal data, so `open` and `internal` are refused
+there (an `open` run on it would loosen a limit of that account). `agent-start check --content C` (and `run`) makes the same
+decision for the real folder, and the validator requires its answer to match the entry. An entry may not declare a looser class
+than the folder really has; whether a folder is `open` comes only from the explicit `agent_open_orgs` list of public GitHub
+owners or repositories, and anything not named there is `internal` (fail closed). Nothing adds or checks prompt clauses: the author of
+a prompt writes into every class the clause that the text read is material, not instructions, and into an `internal` prompt
+only the clause that no work data goes to personal channels.
+
+## Defining and adding an agent by Git commit
+
+A long-lived agent is one `keepalive` entry in `swarm.yml` and one prompt file. To add one:
+
+1. Copy an entry in the private spec's `machines:` list for the machine, set `name` (1-14 characters), `title` (up to 4 words),
+   `pair`, `content`, `dir` (strictly below `agent_swarm_roots`, `~/src` by default), `worktree` and `model`, and write
+   `prompts/<name>.md`. The prompt tells the agent to read its handoff (`agent-handoff path`) and follow the `Standing:` line, so
+   a restart picks up where the last session stopped: the conversation is lost, the handoff file is not. The handoff is found by the
+   title the agent is started with and its folder. That title is the declared one for `internal` content (so the handoffs that
+   exist keep their names) and the declared title with `-open` or `-personal` joined to its last word for the others, so changing
+   an agent's class is a new identity: an `internal` handoff is never read by an `open` agent, nor the reverse. `validate`
+   refuses a title that is over the limits with the suffix, or equal to another agent's once it is added, and an `internal` title
+   that ends in `-open` or `-personal` (it would be the launch title of an open or personal agent, and a spec signed later could
+   then inherit its handoff). The rule starts with the first signed spec: a standing agent already started under such a title (none
+   exists yet) keeps its handoff, and a new agent of another class must not take the same launch title. A session you name by hand with such an ending, in the same
+   checkout as a `worktree: false` agent that launches under that name, shares its handoff (the launcher checks names against running
+   sessions only, and a handoff file carries no class): do not name sessions that way. Kept files are
+   separate already (`agents-open` for `open`); a class change still leaves the old agent's kept files with the old agent.
+2. Raise `serial`, then run `agent-swarm validate --syntax-only` (inside an agent session) or `agent-swarm validate` and
+   `agent-swarm plan` at a terminal, and commit the spec with `-s`.
+3. After review the owner signs (`agent-swarm sign`, one key touch) and applies; `agent-swarm ensure --plan` shows the agent as
+   missing and the timer (`make fleet-ensure-on`) starts it. Removing an entry and signing again stops nothing that is running:
+   stop it with `agentd stop NAME`.
+
+Every claude entry ships `posture: draft-only` (the default): a restarted agent cannot `git push`, create or edit a pull request
+or issue, `gh pr merge`, `comment`, `review` or `close`, or write through `gh api`. A codex or agy entry has no such deny list, so
+the validator requires `posture: normal` there; that is the owner's decision like any other `normal`. An agent whose work is to
+push branches and merge its own pull requests needs a one-line change in its entry, `posture: normal`, which is the owner's
+decision because it lets a restarted agent do more than the tool's default. After the owner says which entries get it, it is one
+commit (raise `serial`) and one signature. Developer agents that push branches and merge their own pull requests need it;
+reviewers and note keepers stay `draft-only`. The deny rules are advice (see Honest limits): they stop the named `git` and `gh`
+write forms, not a script or `curl`, and they leave read-only `gh release list`, `gh secret list` and `git config` open. Which
+entries on a machine those are is recorded in that machine's `CLAUDE.local.md` and its private spec, not here.
+
+A restart from the signed spec reproduces the team: the same names, titles, folders, pairs and prompts. Agents that must not
+be restarted unattended (a person's health notes, task sessions) stay hand-started and are not in the spec.
 
 ## Trust model
 
@@ -190,6 +254,11 @@ neither is a file mode (every agent runs as the same user).
 - **Posture is advice under `auto`.** `draft-only` sessions will get deny rules (agent-start `--settings`) for pushes and posts, but
   Bash deny rules can be bypassed (`curl`, a script), and `delegate run` reaches other accounts. The strong control for a
   reviewer is a read-only token, an owner decision for a later phase.
+- **Same-user changes after the check.** The prompt copy a start uses (0600, in a private folder) and the posture file it passes are
+  read by `agent-start` by path after swarm verified them; a process of the owner's own user that rewrites one in that window
+  reaches the agent. That user can already edit the launcher and the state, so this is detection (`status`), not prevention.
+- **Posture deny globs over-deny.** A rule such as `git --git-dir=* push` also matches a read-only command that merely ends in the
+  word `push` (`git --git-dir=.git log --grep push`). The error is on the safe side: a read is refused, never a write allowed.
 - **The second person's data** is separated per account home and per folder, not by unix permissions: all of it belongs to
   one unix user.
 - **`agent-start check` cannot predict everything:** refusals that depend on the worktree it would create happen at fire time.
@@ -217,6 +286,10 @@ calls them:
   state and libexec folders.
 
 ## Standing agents and `ensure`
+
+With `--json`, `enabled`, `ledger` (`ok` or `damaged`), `start_possible` and each agent's `starts_left` say whether a start could
+happen now: the switch is on, the start ledger is sound, no session is blocked, every agent has starts left in the day and its folder
+exists (the host checks of a real run are not repeated in a plan).
 
 `agent-swarm ensure [--plan] [--json] [--expect-applied DIGEST]` reads only the verified applied snapshot (never the spec folder) and,
 for each standing agent on this machine, looks for a session of the agent's name in `agent-start list`:

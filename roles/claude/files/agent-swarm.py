@@ -55,8 +55,14 @@ KNOWN_PAIRS = ('claude/personal', 'claude/work', 'codex/work', 'codex/personal',
                'codex/personal2', 'agy/personal2')  # agent-start's own list (agent-start.j2 pair_setup)
 # Version 1 runs every swarm session in mode auto: it must write its result file (codex read-only cannot) and must not
 # stall on a plan approval (claude and agy plan). Posture draft-only is a claude posture file (agent-start --settings
-# is for claude pairs only), and work agents are reviewers, which version 1 runs only on claude/work (design 11.5).
+# is for claude pairs only). What an agent may touch is its content class (CONTENT_CLASSES), checked against its pair here
+# and against the folder by agent-start check.
 MODES = {'claude': ('auto',), 'codex': ('auto',), 'agy': ('auto',)}
+# The content class of what an agent works on, the one rule delegate --content, delegate-cron and agent-start share
+# (docs/agent-swarm.md "Content classes"): open (an upstream contribution: any account), internal (work data: work
+# accounts only), personal (the owner's own: personal accounts only).
+CONTENT_CLASSES = ('open', 'internal', 'personal')
+LEGACY_GROUPS = {'work': 'internal', 'personal': 'personal'}  # the old `group:` key, which keeps working
 MAX_DEPTH = 32  # nesting levels swarm.yml may use (the schema needs 6)
 SK_TYPE = 'sk-ssh-ed25519@openssh.com'
 SK_USER_PRESENT = 0x01  # FIDO flag: the key was touched for this signature
@@ -76,13 +82,13 @@ ENSURE_MAX_STARTS = 3  # starts of one standing agent ensure makes in ENSURE_WIN
 ENSURE_WINDOW = 86400
 TITLE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 '_.,&():-]{0,59}\Z")  # agent-start --title, before the word count
 # sha256 of the shipped posture-draft-only.json: validate and status show a same-user edit of the deployed copy
-POSTURE_SHA256 = '354c6ac7c78efe1b0f1f5de5a5cd4af524e05d65961bfe17f76232047da66da4'
+POSTURE_SHA256 = '3ab89f026897f6e9b295989343181a763f5649c308f0acf13d4f6603ae4590c4'
 LOCK_WAIT = 10  # seconds apply waits for another apply
 NAME_BUDGET = 40  # agent-start's --name cap; the swarm passes <agent>-<sched>-<7 base36 characters>
 
 TOP_KEYS = ('version', 'serial', 'machines')
 MACHINE_KEYS = ('agents', 'partner_dirs')
-AGENT_KEYS = ('name', 'pair', 'group', 'dir', 'mode', 'posture', 'memory', 'person', 'worktree', 'model', 'schedules',
+AGENT_KEYS = ('name', 'pair', 'content', 'group', 'dir', 'mode', 'posture', 'memory', 'person', 'worktree', 'model', 'schedules',
               'keepalive', 'title', 'prompt')
 SCHED_KEYS = ('id', 'cron', 'prompts', 'pick', 'overlap', 'catchup', 'catchup_window', 'timeout')
 # Keys and values the design names but version 1 does not have: say so instead of "unknown key"
@@ -646,6 +652,44 @@ def check_schedule(report, where, sched, agent_name, spec):
     return sid
 
 
+def content_class(report, where, agent):
+    """The agent's declared content class: `content` (open, internal or personal), or the old `group` (work is internal);
+    one of the two, never both. None, with an error, when it is missing or wrong."""
+    content, group = agent.get('content'), agent.get('group')
+    if 'content' in agent and 'group' in agent:  # presence, so a null in one cannot hide the other
+        report.error(where, 'declare content or the old group, not both')
+        return None
+    if 'content' not in agent and 'group' not in agent:
+        report.error(where, 'content is required (open, internal or personal)')
+        return None
+    if 'content' in agent:
+        if not isinstance(content, str) or content not in CONTENT_CLASSES:
+            report.error(where, 'content must be one of %s (auto is not allowed: declare it)' % ', '.join(CONTENT_CLASSES))
+            return None
+        return content
+    if group == 'auto':
+        report.error(where, 'group auto is not allowed: declare content')
+        return None
+    if not isinstance(group, str) or group not in LEGACY_GROUPS:
+        report.error(where, 'group must be work or personal (or declare content)')
+        return None
+    return LEGACY_GROUPS[group]
+
+
+def check_content_pair(report, where, content, pair):
+    """The pair rule, in one place: open runs on any account except a second person's, internal on work accounts only,
+    personal on personal accounts only (a */personal2 pair takes only its own person's personal data)."""
+    if pair.endswith('/personal2'):
+        if content != 'personal':
+            report.error(where, '%s takes only content personal (the second person\'s own data)' % pair)
+    elif pair.endswith('/work'):
+        if content == 'personal':
+            report.error(where, '%s is a work account: content personal never runs on it' % pair)
+    elif content == 'internal':
+        report.error(where, '%s is a personal account: content internal (work data) runs only on a work account '
+                     '(claude/work, codex/work)' % pair)
+
+
 def check_agent(report, where, agent, home):
     """The agent's own fields; returns a normalized copy or None."""
     if not isinstance(agent, dict):
@@ -665,21 +709,12 @@ def check_agent(report, where, agent, home):
         report.error(where, 'pair must be one agent-start knows: %s' % ', '.join(KNOWN_PAIRS))
         pair = None
     out['pair'] = pair
-    group = agent.get('group')
-    if group is None:
-        report.error(where, 'group is required (work or personal)')
-    elif group == 'auto':
-        report.error(where, 'group auto is not allowed: declare work or personal')
-    elif group not in ('work', 'personal'):
-        report.error(where, 'group must be work or personal')
-    elif pair and pair.endswith('/work') and group != 'work':
-        report.error(where, '%s takes only group work' % pair)
-    elif pair and pair.endswith('/personal2') and group != 'personal':
-        report.error(where, '%s takes only group personal (the second person\'s own data)' % pair)
-    elif pair and group == 'work' and pair != 'claude/work':
-        report.error(where, 'group work runs only on claude/work in version 1 (work agents are reviewers; codex and agy '
-                     'reviewers are not in version 1)')
-    out['group'] = group
+    content = content_class(report, where, agent)
+    out['content'] = content
+    if pair and content:
+        check_content_pair(report, where, content, pair)
+    # agent-start's own name for the data class, derived: personal data is personal, everything else is work-side
+    out['group'] = None if content is None else ('personal' if content == 'personal' else 'work')
     person = agent.get('person', 'owner')
     if person not in ('owner', 'partner'):
         report.error(where, 'person must be owner or partner')
@@ -745,6 +780,17 @@ def check_agent(report, where, agent, home):
         if why:
             report.error(where, 'title %s' % why)
             title = None
+    if title is not None and out.get('content') in CONTENT_CLASSES:
+        why = title_error(launch_title({'title': title, 'content': out['content']}))
+        if why:
+            report.error(where, 'title %s once -%s is joined to it (content %s changes the handoff name)' % (why, out['content'],
+                                                                                                     out['content']))
+            title = None
+    if title is not None and out.get('content') in (None, 'internal') and re.search(r'-(open|personal)\Z', title.rstrip(" .,&():'-_"), re.I):
+        # such a title is started as it is, and an open or personal agent is started as its title with that suffix: the same handoff name
+        report.error(where, 'title %s ends in -open or -personal, which is how open and personal agents are told apart in their handoff '
+                            'name: pick another ending' % title[:60])
+        title = None
     out['title'] = title
     prompt = agent.get('prompt') if keepalive else None
     if keepalive and prompt is not None:
@@ -754,6 +800,21 @@ def check_agent(report, where, agent, home):
             prompt = None
     out['prompt'] = prompt
     return out
+
+
+OLD_LAUNCHER_HINT = (' (agent-start is older than its content-class change, agent-start #683: apply it on this machine '
+                     'before signing or starting this spec)')
+
+
+def launch_title(agent):
+    """The title an agent is started with, which agent-handoff names its handoff file by (with the folder): the declared title for
+    internal content, so every handoff that exists keeps its name, and the title with `-open` or `-personal` joined to its last
+    word for the others. Changing an agent's content class is then a new identity: an internal handoff is never inherited by an
+    agent that is open (and may run on a personal account), nor the reverse."""
+    title = agent.get('title')
+    if not isinstance(title, str) or agent.get('content') in (None, 'internal'):
+        return title
+    return '%s-%s' % (title.rstrip(" .,&():'-_"), agent['content'])  # trailing punctuation is no part of a title (agent-start)
 
 
 def title_error(title):
@@ -851,7 +912,7 @@ def validate(spec_data, spec, settings, level, machine=None):
                         report.error(awhere, 'session name %s is also the name of another standing agent here' % resolved)
                     sessions_named.add(resolved)
                 if out['title']:
-                    norm = ' '.join(out['title'].casefold().split()).rstrip(" .,&():'-_")  # agent-start's title_taken
+                    norm = ' '.join(launch_title(out).casefold().split()).rstrip(" .,&():'-_")  # agent-start's title_taken
                     if norm in titles:
                         report.error(awhere, 'title %s belongs to another agent on this machine' % out['title'])
                     titles.add(norm)
@@ -982,7 +1043,7 @@ def session_flags(agent, settings):
 
 
 def agent_start_check(report, where, agent, spec, settings):
-    """agent-start check with the arguments a fire would pass: pair, group, folder, mode, name budget, worktree, model."""
+    """agent-start check with the arguments a fire would pass: pair, content, folder, mode, name budget, worktree, model."""
     if agent.get('keepalive'):
         name, prompts = agent['name'], [agent['prompt']] if agent.get('prompt') else []
     else:
@@ -991,13 +1052,13 @@ def agent_start_check(report, where, agent, spec, settings):
             return
         name = '%s-%s-%s' % (agent['name'], sched.get('id'), 'z' * 7)
         prompts = [p for p in sched.get('prompts') or [] if isinstance(p, str) and prompt_path_error(p) is None]
-    if not prompts or not agent['pair'] or agent['group'] not in ('work', 'personal'):
+    if not prompts or not agent['pair'] or agent['content'] not in CONTENT_CLASSES:
         return
-    argv = [settings['agent_start'], 'check', '--pair', agent['pair'], '--group', agent['group'], '--dir', agent['dir'],
+    argv = [settings['agent_start'], 'check', '--pair', agent['pair'], '--content', agent['content'], '--dir', agent['dir'],
             '--name', name, '--prompt-file', posixpath.join(spec.path, prompts[0]), '--mode', agent['mode'],
             '--via', 'swarm']
     if agent.get('title'):
-        argv += ['--title', agent['title']]
+        argv += ['--title', launch_title(agent)]
     argv += session_flags(agent, settings)
     try:
         run = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
@@ -1006,14 +1067,18 @@ def agent_start_check(report, where, agent, spec, settings):
         return
     if run.returncode != 0:
         why = (run.stderr.strip().splitlines() or run.stdout.strip().splitlines() or ['no message'])[-1][:300]
-        report.error(where, 'agent-start check refused (exit %d): %s' % (run.returncode, why))
+        old = re.search(r'(unrecogni[sz]ed|unknown)\b[^\n]*--content', run.stderr + run.stdout, re.I)  # an older launcher, not a refusal that names the flag
+        report.error(where, 'agent-start check refused (exit %d): %s%s' % (run.returncode, why, OLD_LAUNCHER_HINT if old else ''))
         return
     lines = [line for line in run.stdout.splitlines() if line.startswith('ok ')]
     if len(lines) != 1:
         report.error(where, 'agent-start check printed no ok line')
         return
     facts = dict(tok.split('=', 1) for tok in lines[0].split()[1:] if '=' in tok)
-    for key in ('pair', 'group', 'mode'):
+    if 'content' not in facts:  # an older agent-start accepts the flag and says nothing of it
+        report.error(where, 'agent-start check did not report the content class%s' % OLD_LAUNCHER_HINT)
+        return
+    for key in ('pair', 'content', 'mode'):
         if facts.get(key) != agent[key]:
             report.error(where, 'agent-start check resolved %s=%s, the spec says %s' % (key, facts.get(key), agent[key]))
     if facts.get('guessed') == '1':
@@ -1053,6 +1118,30 @@ def allowed_signers_lines(path):
     return lines
 
 
+SSH_KEYGEN_PATHS = ('/usr/bin/ssh-keygen', '/bin/ssh-keygen')  # the same choice as delegate-cron.py: both signatures use one tool
+SSH_KEYGEN_SIGN_EXTRA = ('/opt/homebrew/bin/ssh-keygen', '/usr/local/bin/ssh-keygen')
+TRUSTED_UIDS = (0,)
+
+
+def trusted_ssh_keygen(sign=False):
+    """The absolute path of a system ssh-keygen (never one found through PATH, which the caller's environment decides): a
+    regular executable owned by root, or for signing also by the user, that no group or other can write. On macOS signing
+    prefers a package manager's copy, since Apple's cannot use a security key. Keep in step with delegate-cron.py."""
+    allowed = TRUSTED_UIDS + ((os.getuid(),) if sign else ())
+    paths = SSH_KEYGEN_PATHS + (SSH_KEYGEN_SIGN_EXTRA if sign else ())
+    if sign and sys.platform == 'darwin':
+        paths = SSH_KEYGEN_SIGN_EXTRA + SSH_KEYGEN_PATHS
+    for path in paths:
+        try:
+            info = os.stat(path)
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode) and info.st_uid in allowed and not info.st_mode & 0o022 and os.access(path, os.X_OK):
+            return path
+    raise SwarmError('no trusted ssh-keygen (a system copy owned by root, not writable by others: %s)'
+                     % ', '.join(SSH_KEYGEN_PATHS + (SSH_KEYGEN_SIGN_EXTRA if sign else ())))
+
+
 def verify_signature(spec, settings):
     """'ok', or raises SwarmError: the spec's swarm.sig must be a signature by a pinned touch key over its digest."""
     if spec.signature is None:
@@ -1066,7 +1155,7 @@ def verify_signature(spec, settings):
             with os.fdopen(fd, 'wb') as handle:
                 handle.write(body)
         try:
-            run = subprocess.run(['ssh-keygen', '-Y', 'verify', '-f', signers, '-I', NAMESPACE, '-n', NAMESPACE,
+            run = subprocess.run([trusted_ssh_keygen(), '-Y', 'verify', '-f', signers, '-I', NAMESPACE, '-n', NAMESPACE,
                                   '-s', sig], input=signed_message(spec.digest), capture_output=True, timeout=30)
         except (OSError, subprocess.SubprocessError) as exc:
             raise SwarmError('ssh-keygen -Y verify could not run: %s' % exc)
@@ -1440,7 +1529,7 @@ def cmd_validate(args, settings):
 
 
 def describe(agent):
-    keys = ('pair', 'group', 'dir', 'mode', 'posture', 'memory', 'person', 'worktree', 'model', 'keepalive', 'title')
+    keys = ('pair', 'content', 'dir', 'mode', 'posture', 'memory', 'person', 'worktree', 'model', 'keepalive', 'title')
     return dict((k, agent.get(k)) for k in keys)
 
 
@@ -1463,8 +1552,8 @@ def plan_lines(new, new_spec, old, old_spec):
     for name in sorted(set(old_by) | set(new_by)):
         a, b = old_by.get(name), new_by.get(name)
         if a is None:
-            lines.append('+ agent %s (%s, group %s, %s, posture %s, %s)'
-                         % (name, b['pair'], b['group'], b['dir'], b['posture'],
+            lines.append('+ agent %s (%s, content %s, %s, posture %s, %s)'
+                         % (name, b['pair'], b['content'], b['dir'], b['posture'],
                             'standing' if b.get('keepalive') else '%d schedule(s)' % len(b['schedules'])))
             for s in b['schedules']:
                 lines.append('+   schedule %s/%s cron "%s" prompts %s' % (name, s.get('id'), s.get('cron'),
@@ -1533,12 +1622,13 @@ def personal_confirmed(settings, directory):
 def artifacts_args(settings, agent):
     """(base, kind, name, class, account, drive_root) of an agent's artifacts folder, by what the spec declares."""
     cls, account = 'work', None
-    if agent['group'] == 'personal':
+    if agent['content'] == 'personal':
         cls = 'partner' if agent['person'] == 'partner' else 'personal'
         if cls == 'personal' and settings.get('artifacts_account') and personal_confirmed(settings, agent['dir']):
             account = settings['artifacts_account']
-    return (os.path.join(settings['state_dir'], 'agents'), 'agents', agent['name'], cls, account,
-            settings.get('drive_root'))
+    # an open agent never shares a folder with an internal agent of the same name: its own base, never on the drive
+    base = os.path.join(settings['state_dir'], 'agents-open' if agent['content'] == 'open' else 'agents')
+    return (base, 'agents', agent['name'], cls, account, settings.get('drive_root'))
 
 
 def artifacts_folder(settings, agent):
@@ -1559,20 +1649,33 @@ def artifacts_folder(settings, agent):
     return kept
 
 
-def standing_prompt(settings, agent, source):
-    """The prompt file a standing agent starts with: the verified one plus the block naming its artifacts folder."""
+def standing_prompt(settings, agent, body):
+    """(path, '') of the prompt file a standing agent starts with, or (None, why). `body` is the prompt as the verified
+    snapshot held it, read once with the digest and signature check; the launcher gets a private copy of exactly those bytes
+    (plus the block naming the artifacts folder), never the snapshot's pathname, so a change on disk after the check cannot
+    reach the agent. With no artifacts folder the copy is the verified bytes alone."""
     kept = artifacts_folder(settings, agent)
-    if not kept:
-        return source
+    block = b''
+    if kept:
+        try:
+            block = artifacts_module().standing_block(kept).encode('utf-8', 'surrogateescape')
+        except Exception as exc:
+            say('warning: agent %s starts without its artifacts block: %s' % (agent['name'], exc), sys.stderr)
     try:
-        return _write_standing_prompt(settings, agent, source, kept)
-    except (OSError, SwarmError) as exc:
+        return _write_standing_prompt(settings, agent, body + block), ''
+    except OSError as exc:  # a write that failed is a failed start: no second try that could launch with other bytes
+        return None, 'could not write the prompt copy: %s' % exc
+    except SwarmError as exc:  # only "no room for the block" falls back to the verified bytes alone
+        if not block:
+            return None, 'could not write the prompt copy: %s' % exc
         say('warning: agent %s starts without its artifacts block: %s' % (agent['name'], exc), sys.stderr)
-        return source
+    try:
+        return _write_standing_prompt(settings, agent, body), ''
+    except (OSError, SwarmError) as exc:
+        return None, 'could not write the prompt copy: %s' % exc
 
 
-def _write_standing_prompt(settings, agent, source, kept):
-    body = read_file_nofollow(source, MAX_FILE) + artifacts_module().standing_block(kept).encode('utf-8', 'surrogateescape')
+def _write_standing_prompt(settings, agent, body):
     if len(body) > MAX_FILE:
         raise SwarmError('the prompt has no room left for it (agent-start takes %d bytes)' % MAX_FILE)
     folder = private_dir(os.path.join(settings['state_dir'], 'prompts'))
@@ -1684,7 +1787,7 @@ def cmd_sign(args, settings):
         raise SwarmError('--key %s is not a key file' % args.key)
     say('signing digest %s of %s (touch the key when it blinks)' % (spec.digest, path))
     try:
-        run = subprocess.run(['ssh-keygen', '-Y', 'sign', '-f', args.key, '-n', NAMESPACE],
+        run = subprocess.run([trusted_ssh_keygen(sign=True), '-Y', 'sign', '-f', args.key, '-n', NAMESPACE],
                              input=signed_message(spec.digest), stdout=subprocess.PIPE, timeout=120)
     except (OSError, subprocess.SubprocessError) as exc:
         raise SwarmError('ssh-keygen -Y sign could not run: %s' % exc)
@@ -1789,7 +1892,7 @@ def cmd_apply(args, settings):
     return 0
 
 
-AGENT_FIELDS = ('name', 'pair', 'group', 'dir', 'mode', 'posture', 'model', 'person', 'keepalive', 'title')
+AGENT_FIELDS = ('name', 'pair', 'content', 'group', 'dir', 'mode', 'posture', 'model', 'person', 'keepalive', 'title')
 
 
 def verified_agents(settings, spec):
@@ -2008,8 +2111,8 @@ def write_ensure_file(settings, data):
 
 def start_standing(settings, agent, prompt_path):
     """agent-start run for one standing agent, from the verified snapshot's prompt. Returns (session or None, message, exit)."""
-    argv = [settings['agent_start'], 'run', '--pair', agent['pair'], '--group', agent['group'], '--dir', agent['dir'],
-            '--name', agent['name'], '--title', agent['title'], '--prompt-file', prompt_path, '--mode', agent['mode'],
+    argv = [settings['agent_start'], 'run', '--pair', agent['pair'], '--content', agent['content'], '--dir', agent['dir'],
+            '--name', agent['name'], '--title', launch_title(agent), '--prompt-file', prompt_path, '--mode', agent['mode'],
             '--via', 'swarm']
     argv += session_flags(agent, settings)
     try:
@@ -2196,6 +2299,17 @@ def cmd_ensure(args, settings):
             out['agents'].append(row)
         # a blocked agent stays down until the owner looks
         out['result'] = 'failed' if any(r['state'] == 'blocked' for r in out['agents']) else 'ok'
+        # what a caller (fleet-agents after an apply) needs to know before it trusts the timer to start anything
+        out['ledger'] = 'damaged' if book.get('damaged') else 'ok'
+        for row in out['agents']:
+            used = len([t for t in book['starts'].get(row['name'], []) if now - t < ENSURE_WINDOW])
+            row['starts_left'] = 0 if book.get('damaged') else max(0, ENSURE_MAX_STARTS - used)
+        # true only when ensure could start any standing agent that goes missing: on, a sound ledger, a roster, no blocked
+        # session, starts left for each agent and the host checks of a real run (folders and roots) passing: the same ones
+        host_ok = not validate(spec.data, spec, settings, HOST, settings['machine'])[0].errors if out['agents'] else False
+        out['start_possible'] = bool(enabled and not book.get('damaged') and out['agents'] and host_ok
+                                     and all(r['state'] != 'blocked' and r['starts_left'] > 0 and os.path.isdir(r['dir'])
+                                             for r in out['agents']))
         if not plan_only and todo:
             if os.environ.get('AGENT_START_DEPTH'):
                 out['result'] = 'failed'
@@ -2266,8 +2380,18 @@ def cmd_ensure(args, settings):
                         out['result'] = 'failed'
                         cancel(recent, row, now)
                         continue
-                session, why, code = start_standing(
-                    settings, agent, standing_prompt(settings, agent, os.path.join(applied, current, agent['prompt'])))
+                if agent['prompt'] not in spec.files:  # the verified snapshot must hold it: never an empty prompt in its place
+                    row['why'] = 'the verified spec holds no prompt %s' % agent['prompt']
+                    out['result'] = 'failed'
+                    cancel(recent, row, now)
+                    continue
+                prompt_copy, why = standing_prompt(settings, agent, spec.files[agent['prompt']])
+                if prompt_copy is None:
+                    row['why'] = why
+                    out['result'] = 'failed'
+                    cancel(recent, row, now)
+                    continue
+                session, why, code = start_standing(settings, agent, prompt_copy)
                 if session is None:
                     row['why'] = why
                     out['result'] = 'failed'
