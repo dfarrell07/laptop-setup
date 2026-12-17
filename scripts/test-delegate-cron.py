@@ -1726,6 +1726,16 @@ class HarvestTests(Base):
 
 # ---- checkouts -----------------------------------------------------------------------------------------------------------
 
+class FlagTests(Base):
+    def test_a_flag_is_listed_only_when_the_whole_word_is(self):
+        lists = self.env.dc.lists_flag
+        self.assertTrue(lists('usage: delegate run [--web {on,off}] [--guard DIR]', '--web'))
+        self.assertTrue(lists('  --web=on|off  no web', '--web'))
+        self.assertFalse(lists('usage: delegate run [--web-search] [--webfetch X]', '--web'))
+        self.assertFalse(lists('usage: delegate run [--guarded]', '--guard'))
+        self.assertFalse(lists('usage: delegate run [--no-confine]', '--confine'))
+
+
 class CheckoutTests(Base):
     SETTINGS = {'max_runs': 2, 'checkouts': {'repo': '~/repo'}}
     PROMPT = 'Review the checkout on the `CHECKOUT repo:` line.\n'

@@ -146,6 +146,32 @@ class RunTests(Base):
         self.assertTrue(os.path.isdir(run))  # not marked
         self.assertIn('symbolic link', art.publish(staging, kept)[0])
 
+    def test_nothing_is_made_through_a_catalog_folder_that_became_a_link(self):
+        elsewhere = self.path('elsewhere')
+        os.mkdir(elsewhere)
+        catalog = os.path.dirname(self.jobs)
+        os.rename(catalog, self.path('moved-catalog'))
+        os.symlink(elsewhere, catalog)
+        with self.assertRaises(art.ArtifactsError):
+            art.folders(self.jobs, 'jobs', 'other-job', 'work')
+        self.assertEqual(os.listdir(elsewhere), [])
+        run = os.path.join(self.jobs, 'job', 'staging', 'work', 'r1')
+        self.assertFalse(art.drop_empty(run))  # a run folder below a link is neither removed nor looked for
+
+    def test_a_second_name_for_a_file_that_is_somewhere_else_is_removed(self):
+        kept, staging, _ = self.folders()
+        outside = self.path('secret')
+        with open(outside, 'w') as handle:
+            handle.write('x')
+        run = art.new_run(staging)
+        os.link(outside, os.path.join(run, 'looks-new'))
+        self.put(run, 'own')
+        art.finish(run)
+        lines = self.done(kept, staging)
+        self.assertNotIn('looks-new', os.listdir(kept))
+        self.assertTrue(any('hard link' in line for line in lines), lines)
+        self.assertEqual(os.stat(outside).st_nlink, 1)
+
     def test_a_folder_is_inside_another_however_it_is_spelled(self):
         os.symlink(self.drive, self.path('other-spelling'))
         self.assertTrue(art._inside(self.path('other-spelling', 'owner'), self.drive))

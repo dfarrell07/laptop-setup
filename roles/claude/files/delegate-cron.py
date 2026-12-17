@@ -740,6 +740,7 @@ def settle_artifacts(ctx, entry, finished):
         if finished:
             if not art.finish(run):  # first: publishing is retried later even if the folders cannot be used now
                 ctx.log('%s: %s is reached through a symbolic link and is not published' % (entry['id'], run))
+                return
             artifacts_folders(ctx, meta['kind'], meta['name'], meta['class'])
         elif not art.drop_empty(run):
             ctx.log('%s: what the run wrote stays in %s (its writer may still run)' % (entry['id'], run))
@@ -1171,6 +1172,13 @@ def _clean_holder(raw, ints, flags, future):
     return out
 
 
+def task_def(task):
+    """A digest of what a task may do (its prompt, fetcher, content class, kind, web and guard): a queued snapshot is started
+    only under the definition it was fetched under."""
+    parts = {k: task.get(k) for k in ('sha256', 'prefetch', 'content', 'kind', 'web', 'guard')}
+    return sha256_hex(json.dumps(parts, sort_keys=True, default=str).encode('utf-8'))
+
+
 def snap_ok(snap, snap_dir, owner, item):
     """Is snap exactly <snap_dir>/<owner>/<a stamp this script made>/<item>?"""
     if not (isinstance(snap, str) and snap == os.path.normpath(snap) and snap.startswith(snap_dir + os.sep)):
@@ -1285,6 +1293,8 @@ def clean_state(state, runs_root, staged_dir, snap_dir):
                 dropped[0] += 1
                 continue
             fields['at'] = entry['at']
+            if isinstance(entry.get('def'), str) and HEX_RE.match(entry['def']):
+                fields['def'] = entry['def']
             queue.append(fields)
         if queue:
             st['queue'] = queue
@@ -1536,13 +1546,18 @@ def delegate_call(settings, argv, timeout, usage=False, run_limit=None):
     return run.returncode, run.stdout.decode('utf-8', 'replace'), ''
 
 
+def lists_flag(usage, flag):
+    """True when the usage text names the whole flag: `--web-search` does not stand for `--web`."""
+    return re.search(r'(?<![\w-])' + re.escape(flag) + r'(?![\w-])', usage) is not None
+
+
 def lacking_flags(ctx, argv, command='run'):
     """The flags of argv that a newer delegate brought and the installed `delegate <command>` does not list. A delegate with
     no such command lacks no flag of it."""
     usage = delegate_call(ctx.settings, [command, '--help'], CALL_TIMEOUT, usage=True)[1]
     if "invalid choice: '%s'" % command in usage or 'unknown command %s;' % command in usage:
         return []
-    return [flag for flag in ('--content', '--web', '--guard', '--confine') if flag in argv and flag not in usage]
+    return [flag for flag in ('--content', '--web', '--guard', '--confine') if flag in argv and not lists_flag(usage, flag)]
 
 
 def parse_rundir(ctx, out):
@@ -1875,6 +1890,9 @@ def try_task(ctx, cat, task, ts, due=None, entry=None):
                      % (task['id'], task['prompt']))
         return 'refused', 'prompt changed'
     item = None
+    if entry and entry.get('def') != task_def(task):
+        ctx.log_once('def:' + task['id'], 'task %s: a fetched item is let go: the task changed since it was fetched' % task['id'])
+        return 'refused', 'task changed'
     if entry:
         token = secrets.token_hex(4)
         snap = os.path.realpath(entry['snap'])  # the path the run is allowed to read, as delegate resolves it
@@ -2214,7 +2232,7 @@ def fetch_task(ctx, task, ts):
         if ops is None:
             drop_snapshot(path)
             continue
-        queue.append({'item': item.name, 'snap': path, 'commit': ops, 'at': int(ts)})
+        queue.append({'item': item.name, 'snap': path, 'commit': ops, 'at': int(ts), 'def': task_def(task)})
     queue = queue[:QUEUE_MAX]
     if not queue:
         drop_snapshot(snap_root)
@@ -3011,7 +3029,7 @@ def cmd_check(args, settings):
         line('PASS', 'delegate at %s' % exe)
         usage = delegate_call(settings, ['run', '--help'], CALL_TIMEOUT, usage=True)[1]
         for flag in ('--content', '--web', '--guard', '--confine'):
-            has = flag in usage  # every run is started with --confine: a delegate without it refuses them all
+            has = lists_flag(usage, flag)  # every run is started with --confine: a delegate without it refuses them all
             line('PASS' if has else 'WARN', 'delegate run %s %s' % ('has' if has else 'lacks (update delegate)', flag))
         pick_usage = delegate_call(settings, ['pick', '--help'], CALL_TIMEOUT, usage=True)[1]
         has_pick = 'usage: delegate pick' in pick_usage
