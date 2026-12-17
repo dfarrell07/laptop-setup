@@ -10,17 +10,21 @@ swarm.yml file's full sha256 is accepted too; the closing OK line shows only 12 
 
   catalog   the installed catalog.yml has the shown sha256 (and no `@NAME@` placeholder); every prompt equals its staged copy
             (the catalog itself may differ from raw staging: fleet-sign fills a live-proof time and raises the generation);
-            `stage-delegate-cron.py --check` finds nothing different from the repository
+            `stage-delegate-cron.py --check` finds nothing different from the repository (and the staged folder equals what it renders:
+            a hand-edited staging is a FAIL)
   trust     catalog.yml.sig exists, `delegate-cron verify` exits 0 for that sha256, `status --json` says trust ok, not paused, no
             stopped task, the catalog's task ids, and two ticks made after the signature (a tick that began before it may have judged
             the old catalog; it waits up to 4 minutes for the timer's)
-  check     `delegate-cron check` has no FAIL and no WARN (confine present, delegate flags, the timer's last tick)
+  check     `delegate-cron check` prints something, has no FAIL and no WARN (confine present, delegate flags, the timer's last tick), and
+            for a scheduler that has the DELEGATE_SCHEDULED probe, its PASS line
   plan      `delegate-cron plan` lists every catalog task
-  timers    the delegate-cron and delegate-cron-watch timers are loaded (systemd user timers; launchd jobs on macOS)
-  watcher   no open to-do of this machine's list has an id naming delegate-cron (an open fleet-sign one is listed, to close once this passes)
+  timers    the delegate-cron and delegate-cron-watch timers are loaded (systemd user timers; launchd jobs on macOS), and the
+            agent-swarm-ensure timer when `ensure --plan` says the switch is on
+  watcher   no open to-do of this machine's list has an id naming delegate-cron (an open fleet-sign one is listed, to close once this
+            passes); a SKIP while the catalog is not trusted (status failed), as is the burner check
   swarm     `agent-swarm verify` exits 0 and its digest is the shown one, `status --json` has that digest applied and verified, every
             staged swarm file equals its installed copy (the installed signature and state files are not compared) and
-            `agent-swarm ensure --plan --expect-applied DIGEST` runs (it starts nothing)
+            `agent-swarm ensure --plan --expect-applied DIGEST` answers `ok` or `disabled` (never `no-snapshot`; it starts nothing)
   burner    macOS only: the lapse burner job is gone (the catalog's filler replaces it)
   run       with --run TASK, and only when everything above passed (no FAIL, no SKIP): one real `delegate-cron run TASK` (spends quota), then the
             timer's harvest is waited for (status is only read); its outcome must be ok
@@ -32,6 +36,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -128,13 +133,12 @@ def check_catalog(cat_dir, stage_dir, expect):
     else:
         report('FAIL', 'catalog vs staged', 'installed catalog.yml differs from the staged one beyond the live-proof time and generation')
     code, out = run([sys.executable, '-I', str(REPO / 'scripts/stage-delegate-cron.py'), '--check', '--dir', str(stage_dir)])
-    # a staged catalog that still holds @LIVE_PROOF@ (fleet-sign fills it) cannot equal the render: only that one file may then differ
+    # the staged folder is what the stager renders (a placeholder it writes is in the render too): any difference means staging was
+    # edited by hand, or is stale
     lines = out.splitlines()
-    placeholder_only = '@LIVE_PROOF@' in (staged_text or '') and lines == ['differs: catalog.yml']
-    ok = (code == 0 and not out.strip()) or (code == 1 and placeholder_only)
-    report('PASS' if ok else 'FAIL', 'staged vs repo', 'the staged files equal what the repository renders' + (
-        ' (the catalog aside: it holds the live-proof placeholder)' if placeholder_only else '') if ok
-           else (lines or ['exit %d, no output' % code])[0][:150])
+    ok = code == 0 and not out.strip()
+    report('PASS' if ok else 'FAIL', 'staged vs repo', 'the staged files equal what the repository renders' if ok else
+           'staging differs from what the repository renders (hand-edited or stale?): %s' % (lines or ['exit %d, no output' % code])[0][:120])
     code, out = run([sys.executable, '-I', str(REPO / 'scripts/stage-delegate-cron.py'), '--check'])
     # Signing fills the live-proof time into catalog.yml, so that one file differs from what the repository renders; the check above
     # holds it to the staged catalog. Any other line, or a failing exit with no line at all, is a real difference.
@@ -168,7 +172,7 @@ def check_trust(cat_dir, have, ids):
         except ValueError:
             data = None
         if code != 0 or not isinstance(data, dict) or not isinstance(data.get('tasks'), dict):
-            report('FAIL', 'status', 'no usable status JSON (exit %d): %s' % (code, out[:150]))
+            report('FAIL', 'status', 'no usable status JSON (exit %d): %s%s' % (code, out[:150], '' if sig.is_file() else ' (and no signature file)'))
             return False
         tick = data.get('last_tick')
         if not isinstance(tick, (int, float)) or tick > time.time() + 120:  # a time in the future proves no tick
@@ -181,10 +185,15 @@ def check_trust(cat_dir, have, ids):
             break
         time.sleep(5)
     problems = []
+    if not sig.is_file():
+        problems.append('no signature file: nothing was signed')
     if data.get('trust') != 'ok':
         problems.append('trust: %s' % str(data.get('trust'))[:100])
     if data.get('paused') or data.get('paused_elastic'):
         problems.append('paused')
+    elastic = data.get('elastic')
+    if isinstance(elastic, dict) and elastic.get('off'):
+        problems.append('elastic is off (no usable pick, or it stopped)')
     rows = data.get('tasks', {})
     problems += ['%s STOPPED: %s' % (t, v['stopped']) for t, v in rows.items() if isinstance(v, dict) and v.get('stopped')]
     problems += ['%s: no status row' % t for t, v in rows.items() if not isinstance(v, dict)]
@@ -192,6 +201,8 @@ def check_trust(cat_dir, have, ids):
         problems.append('tasks %s, catalog %s' % (sorted(data.get('tasks', {})), sorted(ids)))
     if not tick:
         problems.append('no tick yet')
+    elif not sig.is_file():
+        pass
     elif tick < signed_at:
         problems.append('no tick since the signature (last %d s before it): is the timer running?' % (signed_at - tick))
     elif len(seen) < 2 and tick - signed_at <= SETTLED:
@@ -203,14 +214,35 @@ def check_trust(cat_dir, have, ids):
     return not problems
 
 
+def scheduler_has_probe():
+    """True when the installed delegate-cron carries the DELEGATE_SCHEDULED probe (its `check` then prints lines for it). The command
+    is a launcher; the code is the Python file it runs from ~/.local/libexec/delegate-cron."""
+    for path in (shutil.which('delegate-cron'), HOME / '.local/libexec/delegate-cron/delegate-cron.py'):
+        try:
+            if path and 'SCHEDULED_LINE' in Path(path).read_text(errors='replace'):
+                return True
+        except OSError:
+            pass
+    return False
+
+
 def check_delegate_cron(ready):
     if not ready:
         report('FAIL', 'check', 'not run: status failed, and `check` would make the scheduler\'s folders its timer has not')
         return
     code, out = run(['delegate-cron', 'check'])
-    bad = [line for line in out.splitlines() if line.startswith(('FAIL', 'WARN'))]
+    lines = out.splitlines()
+    bad = [line for line in lines if line.startswith(('FAIL', 'WARN'))]
+    if not lines:
+        bad.append('FAIL  no output: a check that says nothing proves nothing')
+    # a scheduler that has the DELEGATE_SCHEDULED probe (the account rule: a delegate that ignores it could use another person's
+    # account) must show its PASS line; a FAIL or WARN one is caught above
+    if scheduler_has_probe():
+        for call in ('run', 'pick'):
+            if not any(re.match(r'PASS\s+delegate %s knows DELEGATE_SCHEDULED\b' % call, l) for l in lines):
+                bad.append('FAIL  no PASS line for the DELEGATE_SCHEDULED probe of `delegate %s`' % call)
     report('FAIL' if code or bad else 'PASS', 'check', ' | '.join(line[:110] for line in bad[:3]) if bad or code
-           else '%d lines, no FAIL or WARN' % len(out.splitlines()))
+           else '%d lines, no FAIL or WARN' % len(lines))
 
 
 def check_plan(ids, ready):
@@ -234,11 +266,18 @@ def launchd_loaded(label):
     return None
 
 
-def check_timers():
-    names = ('delegate-cron', 'delegate-cron-watch')
+def check_timers(ensure_on):
+    """The scheduler's two timers, and the swarm's ensure timer when the ensure switch is on (it is not installed while it is off)."""
+    names = ['delegate-cron', 'delegate-cron-watch'] + (['agent-swarm-ensure'] if ensure_on else [])
     if sys.platform == 'darwin':
-        states = {n: launchd_loaded('com.laptop-setup.' + n) for n in names}
+        states = {n: launchd_loaded('com.laptop-setup.' + n) for n in names if n != 'agent-swarm-ensure'}
         missing = {n for n, v in states.items() if v is False}
+        if ensure_on:  # its label carries the owner's GitHub name: com.<user>.claude-agent-swarm-ensure
+            code, out = run(['launchctl', 'list'], data=True)
+            if code != 0:
+                states['agent-swarm-ensure'] = None
+            elif not re.search(r'^(?:\d+|-)[ \t]+-?\d+[ \t]+com\.[\w.-]+\.claude-agent-swarm-ensure$', out, re.M):
+                missing.add('agent-swarm-ensure')
         if None in states.values():
             report('FAIL', 'timers', 'launchctl cannot be run: the jobs cannot be checked')
             return
@@ -249,10 +288,13 @@ def check_timers():
             if out != 'active':
                 missing.add('%s.timer (%s)' % (name, out[:30]))
     report('FAIL' if missing else 'PASS', 'timers', 'not running: %s' % ', '.join(sorted(missing)) if missing
-           else 'delegate-cron and delegate-cron-watch are loaded')
+           else '%s are loaded' % ', '.join(names))
 
 
-def check_watcher():
+def check_watcher(ready):
+    if not ready:
+        report('SKIP', 'watcher', 'not judged: the catalog is not trusted yet, so its watcher to-do would still be open')
+        return
     code, out = run(['todo-here', 'list', '--json'], data=True)
     try:
         items = json.loads(out)['items']
@@ -275,6 +317,7 @@ def check_watcher():
 
 
 def check_swarm(expect, stage_root):
+    """-> True when the ensure switch is on (the plan's result is ok), False when off, None when the plan could not be read."""
     code, out = run(['env', '-u', 'AGENT_START_DEPTH', 'agent-swarm', 'verify'])  # agent-start refuses a dry run inside a session
     found = re.search(r'digest=([0-9a-f]{64})', out)
     digest = found.group(1) if found else None
@@ -296,7 +339,7 @@ def check_swarm(expect, stage_root):
         data = None
     if code != 0 or not isinstance(data, dict) or not data:
         report('FAIL', 'swarm status', 'no status JSON (exit %d): %s' % (code, out[:150]))
-    elif data.get('verified') and not data.get('errors') and digest and data.get('applied') == digest:
+    elif data.get('verified') is True and not data.get('errors') and digest and data.get('applied') == digest:
         report('PASS', 'swarm status', 'verified, serial %s, applied %s' % (data.get('serial'), digest[:12]))
     else:
         report('FAIL', 'swarm status', 'verified=%s applied=%s (verify says %s) signature=%s spec=%s errors=%s' % (
@@ -309,13 +352,28 @@ def check_swarm(expect, stage_root):
     else:
         report('FAIL' if bad else 'PASS', 'swarm files', '%d staged file(s) differ or are missing: %s' % (len(bad), ', '.join(bad[:4]))
                if bad else '%d staged file(s) equal their installed copies' % len(want))
-    argv = ['env', '-u', 'AGENT_START_DEPTH', 'agent-swarm', 'ensure', '--plan'] + (['--expect-applied', digest] if digest else [])
-    code, out = run(argv)
-    report('PASS' if code == 0 else 'FAIL', 'swarm ensure --plan', (out.splitlines() or ['exit %d' % code])[0][:150] + ' (nothing started)')
+    if not digest:  # nothing signed: a plan without --expect-applied would pass on `no-snapshot`
+        report('FAIL', 'swarm ensure --plan', 'not run: there is no signed digest to expect applied')
+        return None
+    code, out = run(['env', '-u', 'AGENT_START_DEPTH', 'agent-swarm', 'ensure', '--plan', '--expect-applied', digest])
+    first = (out.splitlines() or [''])[0]
+    found = re.fullmatch(r'ensure \S+: (\S+) \(\d+ standing, \d+ running, \d+ missing, (\d+) started(?:; plan only)?\)', first)
+    result = found.group(1) if found else None
+    if found and int(found.group(2)) != 0:  # a plan starts nothing: a count here means this was not a plan
+        result = 'started-%s' % found.group(2)
+    if code == 0 and result in ('ok', 'disabled'):
+        report('PASS', 'swarm ensure --plan', first[:150] + ' (nothing started)')
+    else:
+        report('FAIL', 'swarm ensure --plan', 'exit %d, result %s (needs ok, or disabled while the switch is off): %s' % (
+            code, result, (first or 'no output')[:120]))
+    return result == 'ok'
 
 
-def check_burner():
+def check_burner(ready):
     if sys.platform != 'darwin':
+        return
+    if not ready:
+        report('SKIP', 'burner', 'not judged: the catalog (the filler that replaces the burner) is not trusted yet')
         return
     loaded = launchd_loaded('com.laptop-setup.delegate-lapse-burner')
     if loaded is None:
@@ -323,6 +381,24 @@ def check_burner():
     else:
         report('FAIL' if loaded else 'PASS', 'burner', 'the lapse burner job is still loaded' if loaded
                else 'no lapse burner job (the catalog filler replaces it)')
+
+
+def reexec_for_yaml(argv):
+    """`--run` needs PyYAML to read the catalog (see has_prefetch); the system python3 has none, the checkout's venv does: run again
+    under it, once."""
+    try:
+        import yaml  # noqa: F401
+        return
+    except ImportError:
+        pass
+    venv = REPO / '.venv/bin/python3'
+    if os.environ.get('ACCEPT_POST_SIGN_REEXEC') or not venv.is_file():
+        return
+    os.environ['ACCEPT_POST_SIGN_REEXEC'] = '1'
+    try:
+        os.execv(str(venv), [str(venv), '-I', str(Path(__file__).resolve())] + list(argv[1:]))
+    except OSError:  # not executable: carry on, and --run refuses with its own message
+        pass
 
 
 def has_prefetch(text, task):
@@ -341,7 +417,7 @@ def check_run(task, ids, wait_s, text):
         return
     if has_prefetch(text, task):
         report('FAIL', 'run ' + task, 'not started: a prefetch task starts a job per new item and prints no run folder (or the catalog cannot be '
-               'parsed, which needs PyYAML, to show it is not one); run it by hand')
+               'parsed, which needs PyYAML (run under .venv/bin/python3), to show it is not one); run it by hand')
         return
     code, out = run(['delegate-cron', 'run', task])
     lines = out.splitlines()
@@ -372,6 +448,8 @@ def main():
     p.add_argument('--run', metavar='TASK', help='also start one real run of this catalog task (spends quota), only if all else passed')
     p.add_argument('--run-wait', type=int, default=1200, help='seconds to wait for that run')
     args = p.parse_args()
+    if args.run:
+        reexec_for_yaml(sys.argv)
     for value in (args.expect_catalog, args.expect_swarm):
         if not HEX64.match(value):
             p.error('a full lowercase sha256 (64 hex digits) is expected, as fleet-sign printed it: %s' % value)
@@ -380,10 +458,10 @@ def main():
     ready = check_trust(cat_dir, have, ids)
     check_delegate_cron(ready)
     check_plan(ids, ready)
-    check_timers()
-    check_watcher()
-    check_swarm(args.expect_swarm, stage_root)
-    check_burner()
+    ensure_on = check_swarm(args.expect_swarm, stage_root)
+    check_timers(bool(ensure_on))
+    check_watcher(ready)
+    check_burner(ready)
     if args.run:
         if any(r != 'PASS' for r in RESULTS):
             report('FAIL', 'run ' + args.run, 'not started: an earlier check failed or was skipped')
