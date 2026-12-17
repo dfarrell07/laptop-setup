@@ -576,7 +576,7 @@ def log_cleared(dfd, ident, by):
     """Append one line to the account's .done-log: when, which item, the item's `by` and who cleared it. A best effort: a log
     that cannot be written never fails or delays `done`."""
     line = "%s cleared %s by=%s %s\n" % (datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), ident,
-                                         json.dumps((by or "")[:LIMITS["by"]])[1:-1] or "-", caller_label())
+                                         json.dumps((by or "")[:LIMITS["by"]]), caller_label())
     try:
         try:
             if os.stat(DONE_LOG, dir_fd=dfd, follow_symlinks=False).st_size > DONE_LOG_MAX:
