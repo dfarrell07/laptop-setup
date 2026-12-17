@@ -67,8 +67,9 @@
         - _drive_sync_units_removed is changed
         - _drive_sync_old_manager.stat.exists | default(false)
 
-    # A work machine must end with no push job running; a manager that cannot be asked cannot be checked (no manager means
-    # no timer is running either).
+    # A work machine must end with no push job running. Only an explicit answer counts: inactive or failed (a unit that does
+    # not exist is inactive, exit 3). An empty answer, an error, activating (a oneshot service starting), reloading or
+    # deactivating is not proof. With no manager socket there is no timer running either, so nothing is asked.
     - name: Check that no push job is running (work machine)
       ansible.builtin.command:
         argv: [systemctl, --user, is-active, "{{ item }}"]
@@ -85,9 +86,12 @@
 
     - name: Refuse a work machine whose push job is still running
       ansible.builtin.assert:
-        that: _drive_sync_still_active.results | selectattr('stdout', 'in', ['active', 'activating', 'reloading']) | list | length == 0
+        that: >-
+          _drive_sync_still_active.results
+          | rejectattr('stdout', 'in', ['inactive', 'failed']) | list | length == 0
         fail_msg: >-
-          drive-sync-push is still running on this work machine after being stopped (systemctl --user is-active). Pushing
+          drive-sync-push is still running, or could not be checked, on this work machine after being stopped
+          (systemctl --user is-active did not answer inactive or failed). Pushing
           to a personal Drive from a work machine is not allowed: stop it by hand (systemctl --user disable --now
           drive-sync-push.timer drive-sync-push.service), then make apply CHUNK=drive_sync.
       when:

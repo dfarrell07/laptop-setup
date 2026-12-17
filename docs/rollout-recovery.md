@@ -323,9 +323,11 @@ open until you are done. To undo:
   emptying the list and applying (removes `~/.local/bin/drive-pull`), then delete the `[drive-<account>-ro]` section of
   `drive-sync.conf` (its token) by hand and revoke the client as above; `~/drive/<account>/.pulled` is data, kept.
   `make verify CHUNK=drive_sync` there also runs `drive-pull-readonly` (no push job loaded or left over, no `[drive-*]`
-  section besides the configured `-ro` ones, every `-ro` scope is `drive.readonly`, `drive-pull` present). A `-ro` section
-  that predates the role and holds a token of another scope makes the apply fail: delete it, revoke the client, apply, then
-  `drive-pull auth <account>` (docs/drive-sync.md, "A remote that existed before").
+  section besides the configured `-ro` ones, every `-ro` is one `type = drive` with one `scope = drive.readonly`, `drive-pull`
+  present). A `-ro` section that predates the role and holds a token of another scope makes the apply fail: delete it, revoke
+  the client, apply, then `drive-pull auth <account>`; a token under a read-only scope line that `drive-pull auth` did not enrol
+  here is never used until that command runs (`~/.local/state/drive-pull/<account>.enrolled`; docs/drive-sync.md, "A remote that
+  existed before").
   Removing one account from `drive_sync_accounts` (or all of them, which also stops the timer) leaves its
   `[drive-<account>]` section and token in `drive-sync.conf` and its `~/drive/<account>/`: delete those by hand.
 
