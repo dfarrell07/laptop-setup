@@ -117,7 +117,7 @@ if cmd == 'run':
             if tokens and not cfg.get('ignore_token'):  # a model that follows the header
                 text = text.rstrip('\\n') + ' [snap ' + tokens[0] + ']\\n'
         open(os.path.join(rundir, '1.md'), 'w').write(text)
-    open(os.path.join(rundir, '1.status'), 'w').write('ok\\n')
+    open(os.path.join(rundir, '1.status'), 'w').write(cfg.get('status_text', 'ok\\n'))
     # what the real one keeps: the prompt it read, and a plan with its start time and where it was called from
     open(os.path.join(rundir, 'prompt.md'), 'wb').write(open(opt('--prompt-file'), 'rb').read())
     json.dump({'started': time.time(), 'from': os.getcwd(), 'pid': os.getpid()}, open(os.path.join(rundir, 'plan.json'), 'w'))
@@ -569,6 +569,191 @@ class ArtifactsTests(Base):
         self.assertNotIn('artifacts', self.env.state()['running'][0])
         self.assertIn('--confine', argv)  # still confined, with no folder of its own
         self.assertEqual([a for a in argv if a.startswith('--allow')], [])
+
+    def result_folder(self):
+        return next((self.env.root / 'results' / 't1').iterdir())
+
+    def test_a_cut_run_keeps_the_findings_it_wrote_as_it_went(self):
+        prompt, job = self.start()
+        run = self.written(prompt)
+        (run / 'findings.md').write_text('minor: a.py:3 swallows an error\n')
+        (run / 'cursor.txt').write_text('covered: a.py\nnext: b.py\n')
+        self.env.cfg({'result_files': 0})  # cut: delegate wrote no answer
+        self.env.finish(1)
+        self.env.tick(self.at(6, 31))
+        folder = self.result_folder()
+        self.assertEqual((folder / 'findings.md').read_text(), 'minor: a.py:3 swallows an error\n')
+        outcome = (folder / 'outcome').read_text()
+        self.assertTrue(outcome.startswith('failed\n'))
+        self.assertIn('findings 32 bytes (the answer is missing', outcome)
+        # the cursor is published for the next run, which reads it from the kept folder
+        self.assertEqual((job / 'artifacts' / 'internal' / run.name / 'cursor.txt').read_text(), 'covered: a.py\nnext: b.py\n')
+
+    def test_no_findings_file_is_no_line_and_a_link_is_never_followed(self):
+        prompt, _job = self.start()
+        run = self.written(prompt)
+        secret = self.env.tmp / 'secret.md'
+        secret.write_text('not for the results\n')
+        (run / 'findings.md').symlink_to(secret)
+        self.env.finish(0)
+        self.env.tick(self.at(6, 31))
+        folder = self.result_folder()
+        self.assertFalse((folder / 'findings.md').exists())
+        self.assertNotIn('findings', (folder / 'outcome').read_text())
+
+    def test_a_second_name_for_another_file_is_never_copied(self):
+        prompt, _job = self.start()
+        run = self.written(prompt)
+        secret = self.env.tmp / 'secret.md'
+        secret.write_text('not for the results\n')
+        os.link(secret, run / 'findings.md')  # the run made findings.md a second name for a file of the user's
+        self.env.finish(0)
+        self.env.tick(self.at(6, 31))
+        folder = self.result_folder()
+        self.assertFalse((folder / 'findings.md').exists())
+        self.assertTrue((folder / 'outcome').read_text().startswith('ok\n'))
+        self.assertIn('findings not copied', (self.env.root / 'log').read_text())
+
+    def test_a_read_error_in_findings_does_not_change_the_outcome_and_a_half_copy_is_removed(self):
+        prompt, _job = self.start()
+        (self.written(prompt) / 'findings.md').write_text('minor: a.py:3\n')
+        self.env.finish(0)
+        real_write = os.fdopen
+
+        class Broken:
+            def __init__(self, handle):
+                self.handle = handle
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                self.handle.close()
+
+            def write(self, data):
+                self.handle.write(data[:4])
+                raise OSError(5, 'Input/output error')
+
+        real_open, mine = os.open, set()
+
+        def tracking(path, *args, **kwargs):
+            fd = real_open(path, *args, **kwargs)
+            if str(path).endswith('/findings.md') and args and args[0] & os.O_WRONLY:
+                mine.add(fd)  # the copy's destination, not the run's own file
+            return fd
+
+        def broken(fd, mode='r', *args, **kwargs):
+            handle = real_write(fd, mode, *args, **kwargs)
+            if fd in mine:
+                mine.discard(fd)  # descriptor numbers are reused
+                return Broken(handle)
+            return handle
+        with mock.patch.object(self.env.dc.os, 'fdopen', broken), mock.patch.object(self.env.dc.os, 'open', tracking):
+            self.env.tick(self.at(6, 31))
+        folder = self.result_folder()
+        self.assertFalse((folder / 'findings.md').exists())
+        self.assertTrue((folder / 'outcome').read_text().startswith('ok\n'))
+
+    def test_an_existing_destination_file_is_not_removed_by_a_failed_copy(self):
+        prompt, _job = self.start()
+        (self.written(prompt) / 'findings.md').write_text('minor: a.py:3\n')
+        self.env.finish(0)
+        real_open = os.open
+
+        def exists(path, flags, *args, **kwargs):
+            if str(path).endswith('/findings.md') and flags & os.O_EXCL:
+                raise FileExistsError(17, 'File exists')  # something else already made it
+            return real_open(path, flags, *args, **kwargs)
+        with mock.patch.object(self.env.dc.os, 'open', exists), mock.patch.object(self.env.dc.os, 'unlink', wraps=os.unlink) as unlink:
+            self.env.tick(self.at(6, 31))
+        folders = [call.args[0] for call in unlink.call_args_list if str(call.args[0]).endswith('/findings.md')]
+        self.assertEqual(folders, [])
+
+    def test_a_read_error_on_findings_is_only_logged(self):
+        prompt, _job = self.start()
+        (self.written(prompt) / 'findings.md').write_text('minor: a.py:3\n')
+        self.env.finish(0)
+
+        real = self.env.dc._read_fd
+
+        def eio(fd, cap, label):
+            if label == 'findings.md':
+                raise OSError(5, 'Input/output error')
+            return real(fd, cap, label)
+        with mock.patch.object(self.env.dc, '_read_fd', eio):
+            self.env.tick(self.at(6, 31))
+        self.assertTrue((self.result_folder() / 'outcome').read_text().startswith('ok\n'))
+        self.assertIn('findings not copied', (self.env.root / 'log').read_text())
+
+    def test_a_pipe_named_findings_is_not_read(self):
+        prompt, _job = self.start()
+        os.mkfifo(self.written(prompt) / 'findings.md')
+        self.env.finish(0)
+        self.env.tick(self.at(6, 31))
+        folder = self.result_folder()
+        self.assertFalse((folder / 'findings.md').exists())
+        self.assertTrue((folder / 'outcome').read_text().startswith('ok\n'))
+
+    def test_oversized_findings_are_not_copied_and_do_not_change_the_outcome(self):
+        prompt, _job = self.start()
+        run = self.written(prompt)
+        (run / 'findings.md').write_text('x' * 200)
+        self.env.finish(0)
+        with mock.patch.object(self.env.dc, 'MAX_RESULT_FILE', 120):
+            self.env.tick(self.at(6, 31))
+        folder = self.result_folder()
+        self.assertFalse((folder / 'findings.md').exists())
+        self.assertTrue((folder / 'outcome').read_text().startswith('ok\n'))
+
+    def test_findings_that_cannot_be_written_do_not_turn_an_answered_run_into_a_failure(self):
+        prompt, _job = self.start()
+        run = self.written(prompt)
+        (run / 'findings.md').write_text('minor: a.py:3\n')
+        self.env.finish(0)
+        real_open = os.open
+
+        def refuse(path, flags, *args, **kwargs):
+            if str(path).endswith('/findings.md') and flags & os.O_WRONLY:
+                raise OSError(28, 'No space left on device')
+            return real_open(path, flags, *args, **kwargs)
+        with mock.patch.object(self.env.dc.os, 'open', refuse):
+            self.env.tick(self.at(6, 31))
+        folder = self.result_folder()
+        self.assertFalse((folder / 'findings.md').exists())
+        self.assertTrue((folder / 'outcome').read_text().startswith('ok\n'))
+
+    def test_a_run_delegate_stopped_gets_the_clock_time_not_the_zero_it_wrote(self):
+        self.start_one(timeout_min=5)
+        self.env.cfg({'status_text': 'stopped\n{"secs": 0}\n'})
+        self.env.finish(1)
+        self.env.tick(self.at(6, 36))
+        self.assertIn('seconds 360\nlimit_min 5\nhit_limit yes\n', (self.result_folder() / 'outcome').read_text())
+
+    def test_every_run_records_how_long_it_took_and_whether_it_hit_its_limit(self):
+        self.start_one(timeout_min=5)
+        self.env.finish(0)
+        self.env.tick(self.at(6, 31))
+        folder = self.result_folder()
+        self.assertIn('seconds 60\nlimit_min 5\nhit_limit no\n', (folder / 'outcome').read_text())
+        last = self.env.state()['tasks']['t1']['last']
+        self.assertEqual((last['secs'], last['limit_min']), (60, 5))
+        self.assertRegex((self.env.root / 'runtimes.tsv').read_text(), r'Z\tt1\tok\t60\t5\tno\t0\n')
+        self.assertIn('(1.0 of 5 min)', self.env.cli('status')[1])
+        out = self.env.cli('runtimes')[1]
+        self.assertRegex(out, r't1 +1 +1 +1\.0m +1\.0m +5m +0 +0')
+
+    def test_a_failed_run_near_its_limit_counts_as_having_hit_it(self):
+        self.start_one(timeout_min=5)
+        self.env.finish(1)
+        self.env.tick(self.at(6, 36))  # 6 minutes after the start: past 90% of 5
+        self.assertIn('hit_limit yes\n', (self.result_folder() / 'outcome').read_text())
+        self.assertRegex((self.env.root / 'runtimes.tsv').read_text(), r'\tt1\tfailed\t360\t5\tyes\t0\n')
+        self.assertRegex(self.env.cli('runtimes')[1], r't1 +1 +0 +6\.0m +6\.0m +5m +1 +0')
+
+    def test_runtimes_says_so_when_nothing_ran_and_skips_damaged_lines(self):
+        self.assertIn('no runs recorded yet', self.env.cli('runtimes')[1])
+        (self.env.root / 'runtimes.tsv').write_text('garbage\nx\tt1\tok\tNaN\t5\tno\t0\n')
+        self.assertIn('no runs recorded yet', self.env.cli('runtimes')[1])
 
     def test_a_refused_start_leaves_no_run_folder(self):
         self.env.cfg({'run_codes': [3]})
@@ -1068,7 +1253,7 @@ class TickTests(Base):
         with mock.patch.dict(os.environ, leaked):
             self.env.tick(self.at(6, 30))
         env = self.env.runs()[0]['env']
-        self.assertEqual(env['DELEGATE_TIMEOUT'], '1800')  # the run's own limit, not one from the shell
+        self.assertEqual(env['DELEGATE_TIMEOUT'], '3000')  # the run's own limit, not one from the shell
         for name in ('GH_TOKEN', 'ANTHROPIC_API_KEY', 'SSH_AUTH_SOCK', 'AWS_SECRET_ACCESS_KEY'):
             self.assertNotIn(name, env)
         self.assertEqual(env['DELEGATE_SCHEDULED'], '1')  # set explicitly, whatever the shell had
@@ -1111,7 +1296,7 @@ class TickTests(Base):
             self.assertEqual(sorted(k for k in call['env'] if k.startswith('DELEGATE_')),
                              ['DELEGATE_SCHEDULED'] + (['DELEGATE_TIMEOUT'] if run else []), call['argv'])
             if run:
-                self.assertEqual(call['env']['DELEGATE_TIMEOUT'], '1800')
+                self.assertEqual(call['env']['DELEGATE_TIMEOUT'], '3000')
 
     def test_the_diagnostics_delegate_prints_never_reach_the_log_state_or_any_command(self):
         for code, words in ((1, 'exit 1'), (3, 'no account has room'), (4, 'content class refused'), (2, 'usage error')):

@@ -413,9 +413,10 @@ the process runs, so the interval only restarts workers that died.
   reading of the account says `shared lapse`, otherwise exits 1 with `not started: not in a lapse (...)`. The script
   never runs without it; an older delegate fails with a usage error, which is logged and backs off an hour. The run directory
   is the first line `delegate run` prints. F is the next of the `*.txt` files in `~/.local/share/delegate-lapse-prompts/`
-  (`roles/claude/files/lapse-prompts/`: self-contained read-only audits of laptop-setup and claude-skills, each aimed at
-  6 to 12 minutes of Opus within a 12-minute budget, since delegate 0.39.0 cuts a lapse run to the room the 5-hour
-  window has and a cut run returns nothing); it wraps, and a refusal does not advance it.
+  (`roles/claude/files/lapse-prompts/`: self-contained read-only audits of laptop-setup and claude-skills, each with its own
+  budget of 15, 25 or 35 minutes and written to save its findings and a coverage cursor as it goes; the burner gives a run no
+  artifacts folder, so a run that delegate 0.39.0 cuts to the room the 5-hour window has loses that work: docs/delegate-cron.md
+  § "Partial work, coverage and run times"); it wraps, and a refusal does not advance it.
   Before a run, at most hourly, the burner fetches `origin/main` of the two checkouts under `~/src/dfarrell07/` over public HTTPS with
   git's config off (the run's sandbox cannot fetch, so a stale checkout would be reviewed as current; a failed fetch is
   ignored).

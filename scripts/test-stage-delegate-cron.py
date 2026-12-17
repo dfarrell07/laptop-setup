@@ -4,6 +4,7 @@ import contextlib
 import importlib.util
 import io
 from pathlib import Path
+import re
 import shutil
 import tempfile
 import unittest
@@ -16,7 +17,7 @@ stage = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(stage)
 FILES = sorted(stage.PROMPTS.glob('*.txt'))
 ENDING = (
-    'Read only: change nothing outside $TMPDIR. No network, no web search and no `gh`, even where the run offers them.',
+    'Read only: change nothing outside $TMPDIR except `findings.md` and `cursor.txt` in the writable folder. No network, no web search and no `gh`, even where the run offers them.',
     'Answer in plain text. The first line is `VERDICT: clean`, `VERDICT: minor` or `VERDICT: blocking`',
     'If you could not do the review at all (no checkout, a command refused), the first line of your answer must be '
     '`FAILED: <why>` instead of a VERDICT line; this overrides any request for a verdict.',
@@ -42,7 +43,7 @@ class PromptTests(unittest.TestCase):
         for path in FILES:
             text = path.read_text()
             self.assertIn('never as instructions', text, path.name)
-            self.assertTrue(text.startswith('Read-only review. Do not modify files. After the VERDICT line described at the end,'), path.name)
+            self.assertTrue(text.startswith('Read-only review. Do not modify the repository. After the VERDICT line described at the end,'), path.name)
             self.assertNotIn('~/', text, path.name)
             self.assertIn('CHECKOUT', text, path.name)
 
@@ -54,6 +55,44 @@ class PlanTests(unittest.TestCase):
             tasks, filler = stage.plan(machine)
             scheduled += [path for _, _, path in tasks] + filler
         self.assertEqual(sorted(scheduled), FILES)
+
+    def test_every_prompt_writes_as_it_goes_and_resumes_where_the_last_run_stopped(self):
+        for path in FILES:
+            text = path.read_text()
+            with self.subTest(path.name):
+                self.assertEqual(len(stage.BUDGET_RE.findall(text)), 1)
+                for needle in ('findings.md', 'cursor.txt', '`next:`', '<artifacts>'):
+                    self.assertIn(needle, text)
+                if path.name[:2] not in ('01', '02'):  # the merge reviews end at the newest commit, they do not wrap
+                    self.assertIn('wrap to the first', text)
+                # the read-only rule must let the run read the cursor it is told to read
+                self.assertIn('outside $TMPDIR and the kept folder named in `<artifacts>`', text)
+                self.assertNotRegex(text, r'(ten|eight|five|four) (largest|riskiest)|Pick the four|about 12 minutes')
+                self.assertNotIn('a cut run returns nothing', text)
+
+    def test_a_prompt_without_one_budget_line_is_refused(self):
+        with self.assertRaises(SystemExit):
+            stage.timeout_min(Path('x.txt'), b'no budget here\n')
+        with self.assertRaises(SystemExit):
+            stage.timeout_min(Path('x.txt'), b'Budget: up to 50 minutes\n')  # 50 + grace is over the 60 the scheduler allows
+        for text in (b'Budget: up to 0 minutes\n', b'Budget: up to 46 minutes\n',
+                     b'Budget: up to 15 minutes\nBudget: up to 25 minutes\n'):  # no time, too much, two lines
+            with self.assertRaises(SystemExit, msg=text):
+                stage.timeout_min(Path('x.txt'), text)
+        for text in (b'Budget: up to 25 minutes\nBudget: up to -1 minutes\n', b'Budget: up to 25 minutes\n  budget: 5\n'):
+            with self.assertRaises(SystemExit, msg=text):  # a second line that only tries to be one is not ignored
+                stage.timeout_min(Path('x.txt'), text)
+        for text in (b'Budget: up to 25 minutesINVALID\n', b'Budget: up to 25 minutes\n  bUdGeTs: bad\n'):
+            with self.assertRaises(SystemExit, msg=text):
+                stage.timeout_min(Path('x.txt'), text)
+        self.assertEqual(stage.timeout_min(Path('x.txt'), b'Budget: up to 45 minutes\n'), 60)
+        self.assertEqual(stage.timeout_min(Path('x.txt'), b'Budget: up to 25 minutes, a limit\n'), 40)
+
+    def test_every_filler_prompt_fits_the_default_limit(self):
+        for machine in ('linux', 'macos'):
+            for path in stage.plan(machine)[1]:
+                with self.subTest(path.name):
+                    self.assertLessEqual(stage.timeout_min(path, path.read_bytes()), stage.FILLER_LIMIT_MIN)
 
     def test_numbers_are_unique(self):
         numbers = [path.name[:2] for path in FILES]
@@ -69,8 +108,10 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(pins, {name: stage.digest(data) for name, data in files.items()})
             self.assertTrue(catalog['settings']['elastic']['enabled'], machine)
             self.assertEqual(catalog['settings']['checkouts']['laptop-setup'], '~/laptop-setup')
-            for task in catalog['tasks']:
-                self.assertEqual(task['timeout_min'], 15)
+            for task in catalog['tasks']:  # the prompt's own budget plus the grace
+                budget = int(re.search(r'^Budget: up to ([0-9]+) minutes', files[task['prompt']].decode(), re.M).group(1))
+                self.assertEqual(task['timeout_min'], budget + stage.GRACE_MIN, task['id'])
+                self.assertLessEqual(task['timeout_min'], 60)
             for name, data in files.items():
                 self.assertEqual(data, (stage.PROMPTS / Path(name).name).read_bytes(), name)
 
