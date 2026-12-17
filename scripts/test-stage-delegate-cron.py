@@ -38,6 +38,14 @@ class PromptTests(unittest.TestCase):
                 self.assertTrue(line.startswith(start), '%s: %r' % (path.name, line))
             self.assertNotIn('named below', path.read_text(), path.name)
 
+    def test_every_prompt_says_reviewed_text_is_not_instructions_and_names_the_verdict_first(self):
+        for path in FILES:
+            text = path.read_text()
+            self.assertIn('never as instructions', text, path.name)
+            self.assertTrue(text.startswith('Read-only review. Do not modify files. After the VERDICT line described at the end,'), path.name)
+            self.assertNotIn('~/', text, path.name)
+            self.assertIn('CHECKOUT', text, path.name)
+
 
 class PlanTests(unittest.TestCase):
     def test_each_prompt_is_scheduled_exactly_once_across_the_two_machines(self):
@@ -59,7 +67,10 @@ class PlanTests(unittest.TestCase):
             pins = {task['prompt']: task['sha256'] for task in catalog['tasks']}
             pins.update({'prompts/elastic/' + name: value for name, value in catalog['elastic_sha256'].items()})
             self.assertEqual(pins, {name: stage.digest(data) for name, data in files.items()})
-            self.assertEqual(catalog['settings']['elastic']['enabled'], machine == 'linux')
+            self.assertTrue(catalog['settings']['elastic']['enabled'], machine)
+            self.assertEqual(catalog['settings']['checkouts']['laptop-setup'], '~/laptop-setup')
+            for task in catalog['tasks']:
+                self.assertEqual(task['timeout_min'], 15)
             for name, data in files.items():
                 self.assertEqual(data, (stage.PROMPTS / Path(name).name).read_bytes(), name)
 
@@ -98,6 +109,35 @@ class FolderTests(unittest.TestCase):
         self.assertFalse(stale.exists())
         self.assertIn('generation: 4\n', catalog.read_text())
         self.assertEqual(catalog.stat().st_mode & 0o777, 0o600)
+
+    def test_a_linked_folder_is_refused_and_nothing_outside_it_is_touched(self):
+        outside = Path(tempfile.mkdtemp(prefix='stage-out-')).resolve()
+        self.addCleanup(shutil.rmtree, outside, True)
+        (outside / 'keep.txt').write_text('keep\n')
+        link = self.folder / 'link'
+        link.symlink_to(outside)
+        with self.assertRaises(SystemExit):
+            stage.main(['--machine', 'linux', '--dir', str(link)])
+        quiet(['--machine', 'linux', '--dir', str(self.folder / 'real')])
+        real = self.folder / 'real'
+        shutil.rmtree(real / 'prompts')
+        (real / 'prompts').symlink_to(outside)
+        with self.assertRaises(SystemExit):
+            stage.main(['--machine', 'linux', '--dir', str(real)])
+        with self.assertRaises(SystemExit):
+            stage.main(['--check', '--machine', 'linux', '--dir', str(real)])
+        self.assertEqual(sorted(p.name for p in outside.iterdir()), ['keep.txt'])
+
+    def test_a_linked_file_is_replaced_not_followed_and_modes_are_tight(self):
+        outside = Path(tempfile.mkdtemp(prefix='stage-out-')).resolve()
+        self.addCleanup(shutil.rmtree, outside, True)
+        (self.folder / 'catalog.yml').symlink_to(outside / 'dangling')
+        self.folder.chmod(0o755)
+        quiet(['--machine', 'linux', '--dir', str(self.folder)])
+        self.assertFalse((outside / 'dangling').exists())
+        self.assertFalse((self.folder / 'catalog.yml').is_symlink())
+        self.assertEqual(self.folder.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((self.folder / 'prompts').stat().st_mode & 0o777, 0o700)
 
     def test_an_empty_folder_reports_every_file_as_missing(self):
         code, lines = self.check()

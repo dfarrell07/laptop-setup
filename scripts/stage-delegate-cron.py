@@ -10,6 +10,7 @@ machines, as a task on a time or as elastic filler. Staging signs and installs n
 """
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import re
 import sys
@@ -32,13 +33,13 @@ TASKS = {
         ('macos-branches', '0 5 * * 1', 22),  # on the Mac, where plutil and launchd exist
     ),
 }
-FILLER_ENABLED = {'linux': True, 'macos': False}
+FILLER_ENABLED = {'linux': True, 'macos': True}  # the Mac's filler replaces its lapse burner once the catalog verifies
 # NAME: the checkout on that machine; a run reads a copy of its origin/main (docs/delegate-cron.md)
 CHECKOUTS = {
     'linux': {'laptop-setup': '~/laptop-setup', 'claude-skills': '~/src/dfarrell07/claude-skills'},
     'macos': {'laptop-setup': '~/laptop-setup', 'claude-skills': '~/src/dfarrell07/claude-skills'},
 }
-TIMEOUT_MIN = 15  # each prompt's budget is 12 minutes
+TIMEOUT_MIN = 15  # each prompt's budget is 12 minutes; applies to timed tasks only (filler runs get delegate-cron's default, 30)
 
 
 def filler_machine(number):
@@ -101,8 +102,16 @@ def render(machine, generation=1):
     return out
 
 
+def plain_folders(folder):
+    """Refuse a folder, its prompts/ or its prompts/elastic/ that is a link: reads, deletions and writes would leave it."""
+    for path in (folder, folder / 'prompts', folder / 'prompts' / 'elastic'):
+        if path.is_symlink() or (path.exists() and not path.is_dir()):
+            raise SystemExit('refusing %s: not a plain folder' % path)
+
+
 def present(folder):
     """{relative path: bytes} of the catalog and every *.txt under prompts/ in a staged or installed folder."""
+    plain_folders(folder)
     found = {}
     for path in [folder / 'catalog.yml', *sorted((folder / 'prompts').rglob('*.txt'))]:
         if path.is_file():
@@ -133,10 +142,13 @@ def stage(machine, folder):
     for name, data in want.items():
         target = folder / name
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if target.exists():
-            target.unlink()  # a staged file may be read-only
-        target.write_bytes(data)
-        target.chmod(0o600)
+        target.parent.chmod(0o700)
+        plain_folders(folder)
+        if target.is_symlink() or target.exists():
+            target.unlink()  # a staged file may be read-only; a link is removed, never followed
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(data)
     return want
 
 
