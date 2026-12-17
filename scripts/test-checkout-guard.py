@@ -912,6 +912,18 @@ class WrapperTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
                 self.assertIn('rejected by VERIFY_AND_RUN', result.stderr)
 
+    def test_computed_clone_list_cannot_be_set_from_extra_vars(self):
+        """-e outranks the git_repos role's set_fact filters (SSH host allowlist, work-host drop): refuse it, in every spelling."""
+        for args in (('-e', 'git_repos_filtered=[]'), ('-egit_repos_filtered=[]',), ('--extra-vars=git_repos_filtered=[]',),
+                     ('-e', '{"git_repos_filtered": []}')):
+            with self.subTest(args=args):
+                result, ran = self.run_wrapper(args=args)
+                self.assertFalse(ran, result.stdout + result.stderr)
+                self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
+                self.assertIn("protected key 'git_repos_filtered' rejected by VERIFY_AND_RUN", result.stderr)
+        result, _ = self.run_wrapper(args=('-e', 'git_repos_pull=true'))  # the list's inputs stay settable
+        self.assertNotIn('rejected by VERIFY_AND_RUN', result.stderr)
+
     def test_a_pth_file_in_venv_cannot_end_the_check(self):
         """A .venv zz.pth calling os._exit(0) ended the check with success; with -S it never runs, and it is refused."""
         def plant(repo, _):
