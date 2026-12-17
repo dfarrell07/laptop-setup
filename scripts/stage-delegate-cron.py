@@ -36,7 +36,7 @@ FILLER_ENABLED = {'linux': True, 'macos': False}
 # NAME: the checkout on that machine; a run reads a copy of its origin/main (docs/delegate-cron.md)
 CHECKOUTS = {
     'linux': {'laptop-setup': '~/laptop-setup', 'claude-skills': '~/src/dfarrell07/claude-skills'},
-    'macos': {'laptop-setup': '~/src/dfarrell07/laptop-setup', 'claude-skills': '~/src/dfarrell07/claude-skills'},
+    'macos': {'laptop-setup': '~/laptop-setup', 'claude-skills': '~/src/dfarrell07/claude-skills'},
 }
 TIMEOUT_MIN = 15  # each prompt's budget is 12 minutes
 
