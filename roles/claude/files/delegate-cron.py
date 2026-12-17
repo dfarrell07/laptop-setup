@@ -63,7 +63,7 @@ FOLDER_RE = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,39}\Z')
 GUARD_RE = re.compile(r'(~/|/)\.?[A-Za-z0-9_][A-Za-z0-9._/-]{0,200}\Z')  # a repository whose hooks guard the run
 TARGET_RE = re.compile(r'[a-z0-9][a-z0-9-]{0,30}:[a-z0-9][a-z0-9-]{0,30}\Z')  # an account as `pick` names it
 # a confined run reads nothing of the home: a prompt that names a path there would stop at its first step
-HOME_PATH_RE = re.compile(r'(?<![\w/.-])(?:~/|\$\{?HOME\b|/home/\w|/Users/\w)[\w./~-]*')
+HOME_PATH_RE = re.compile(r'(?<![\w/.-])(?:~/|\$\{?HOME\}?/|/home/\w|/Users/\w)[\w./~-]*')
 CHECKOUT_LINE_RE = re.compile(r'CHECKOUT ([A-Za-z0-9._-]+):')
 ELASTIC_NAME_RE = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,60}\.txt\Z')
 TOP_KEYS = ('version', 'generation', 'settings', 'tasks', 'elastic_sha256')
@@ -122,6 +122,7 @@ ARTIFACTS_FILE = 'agent_artifacts.py'
 ARTIFACTS_BASES = {'jobs': 'jobs', 'elastic': 'elastic-jobs'}  # below the catalog folder
 TEST_MARKER = 'test-marker'  # a file in state/ that lets DELEGATE_CRON_TEST_BASE point the fetchers at a local fake
 SNAP_KEEP_SECONDS = 7 * 86400
+CHECKOUT_KEEP_SECONDS = 86400  # an unused checkout copy is made again when wanted; a run lasts an hour at most
 SNAP_TOTAL_MAX = 4 * 1024 ** 3  # all snapshots together; the oldest not in use go first
 MIRRORS_MAX = 6 * 1024 ** 3  # all cached mirrors together; the least recently fetched go first
 CAP_CHECK_SECONDS = 1800  # sizes are measured this often, not every tick
@@ -1629,7 +1630,7 @@ def checkout_copies(ctx, checkouts):
 
 
 def prune_checkouts(ctx, ts):
-    """Remove checkout copies (and unfinished ones) no run has started on for SNAP_KEEP_SECONDS, far longer than a run."""
+    """Remove checkout copies (and unfinished ones) no run has started on for CHECKOUT_KEEP_SECONDS."""
     root = os.path.join(ctx.state_dir, 'checkouts')
     if not real_dir(root):
         return
@@ -1640,8 +1641,15 @@ def prune_checkouts(ctx, ts):
         for entry in os.listdir(folder):
             path = os.path.join(folder, entry)
             try:
-                if real_dir(path) and ts - os.lstat(path).st_mtime > SNAP_KEEP_SECONDS:
-                    shutil.rmtree(path, ignore_errors=True)
+                if not real_dir(path):
+                    continue
+                if not entry.startswith('.gone-'):
+                    if ts - os.lstat(path).st_mtime <= CHECKOUT_KEEP_SECONDS:
+                        continue
+                    gone = os.path.join(folder, '.gone-' + entry.lstrip('.'))
+                    os.rename(path, gone)  # out of the way first: an interrupted removal leaves no copy under a commit's name
+                    path = gone
+                shutil.rmtree(path, ignore_errors=True)
             except OSError:
                 continue
 

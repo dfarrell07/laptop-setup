@@ -237,6 +237,9 @@ def checkout_head(env, src):
     """The commit origin/main names in the local checkout src."""
     if not os.path.exists(os.path.join(src, '.git')):  # git would search the folders above
         raise FetchError('not a git checkout')
+    out = git(env, ['rev-parse', '--is-shallow-repository'], cwd=src, want_out=True, local=True)[1]
+    if out.strip() != b'false':
+        raise FetchError('the checkout is shallow: its copy would have a broken history (git fetch --unshallow)')
     code, out = git(env, ['rev-parse', '--verify', '-q', 'refs/remotes/origin/main^{commit}'], cwd=src, check=False,
                     want_out=True, local=True)
     head = out.decode('ascii', 'replace').strip()
