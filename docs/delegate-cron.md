@@ -161,8 +161,10 @@ agents is signed and applied, `make fleet-ensure-on` checks that
 reported true (an agent-swarm that does not report them fails it); `make fleet-ensure-off` turns it back off. Neither needs a touch. Both
 edit and apply from the checkout you run `make` in, which must be clean and not ahead of its upstream (they refuse otherwise), so run them
 in the checkout you apply from (the one holding your `config.yml`); they print its path. A failed apply takes back the line the run turned on
-(unless `config.yml` changed meanwhile), and so does a plan after the apply that does not show ensure working (it applies
-again, so the timer goes back off too).
+(unless `config.yml` changed meanwhile), and so does a plan after the apply that does not show ensure working or cannot be read at
+all (a timeout, a missing `agent-swarm`, ctrl-C): it applies again, so the timer goes back off too, and if that second apply fails the
+message says to run `make fleet-ensure-off`. `fleet-ensure-on` cannot succeed until an `agent-swarm` whose plan reports `start_possible`
+is installed (the swarm-team pull request): it refuses before any edit, so the timer is never turned on for a moment on every try.
 The steps below are what it does by hand.
 
 1. Put the touch key's public key line (`sk-ssh-ed25519@openssh.com AAAA...`) in `agent_swarm_allowed_signers`, set

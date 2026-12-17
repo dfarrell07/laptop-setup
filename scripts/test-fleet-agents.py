@@ -42,7 +42,8 @@ esac
 exit 0
 ''' % (DIGEST, DIGEST, DIGEST)
 MAKE = '#!/bin/sh\necho "make $*" >> "$FLEET_LOG"\ntouch "$FLEET_LOG.applied"\nexit ${FAKE_MAKE_EXIT:-0}\n'
-PLAN_OK = json.dumps({'result': 'ok', 'spec': 1, 'running': 0, 'missing': 1, 'agents': [{'name': 'mon', 'state': 'missing'}]})
+PLAN_OK = json.dumps({'result': 'ok', 'spec': 1, 'running': 0, 'missing': 1, 'start_possible': True,
+                      'agents': [{'name': 'mon', 'state': 'missing'}]})
 PLAN_ON = json.dumps({**json.loads(PLAN_OK), 'enabled': True, 'start_possible': True})  # what a plan after `ensure on` must say
 
 
@@ -237,7 +238,7 @@ class EnsureTests(Case):
             self.ensure('off')
 
     def test_a_disabled_plan_is_clean_a_strange_shape_and_a_failing_after_plan_are_not(self):
-        disabled = json.dumps({'result': 'disabled', 'spec': 1, 'agents': [{'name': 'a', 'state': 'missing'}]})
+        disabled = json.dumps({'result': 'disabled', 'spec': 1, 'start_possible': True, 'agents': [{'name': 'a', 'state': 'missing'}]})
         self.assertEqual(self.ensure('on', disabled, after=PLAN_ON), 0)
         for plan in ('[]', json.dumps({'result': 'ok', 'agents': [{}]}), json.dumps({'result': 'ok', 'agents': 3})):
             with self.assertRaises(fa.Refusal, msg=plan):
@@ -255,8 +256,8 @@ class EnsureTests(Case):
             self.ensure('on')
 
     def test_the_plan_after_the_apply_must_show_ensure_on_and_able_to_start(self):
-        pre = json.dumps({'result': 'disabled', 'spec': 1, 'agents': [{'name': 'a', 'state': 'missing'}]})
-        still_off = json.dumps({'result': 'disabled', 'spec': 1, 'agents': [{'name': 'a', 'state': 'missing'}]})
+        pre = json.dumps({'result': 'disabled', 'spec': 1, 'start_possible': True, 'agents': [{'name': 'a', 'state': 'missing'}]})
+        still_off = json.dumps({'result': 'disabled', 'spec': 1, 'start_possible': True, 'agents': [{'name': 'a', 'state': 'missing'}]})
         no_agents = json.dumps({'result': 'ok', 'spec': 1, 'agents': [], 'enabled': True, 'start_possible': True})
         for after, why in ((still_off, 'not ok'), (no_agents, 'no standing agent'),
                            (json.dumps({**json.loads(PLAN_OK), 'enabled': False}), 'enabled is False'),
@@ -266,7 +267,7 @@ class EnsureTests(Case):
             with self.assertRaises(fa.StepFailed, msg=after) as caught:
                 self.ensure('on', pre, after=after)
             self.assertIn(why, str(caught.exception))
-            self.assertIn('so the timer is as it was', str(caught.exception))
+            self.assertIn('so the timer follows the switch put back', str(caught.exception))
             self.assertEqual(self.config.read_text(), 'profile: work\n', 'the switch is taken back')
             self.assertEqual([l for l in self.logged() if l.startswith('make apply')].count('make apply CHUNK=agents_swarm NOSUDO=1 NOKEY=1'), 2)
             Path(self.log).unlink()
@@ -312,6 +313,49 @@ class EnsureTests(Case):
             self.ensure('on', PLAN_OK, after=json.dumps({**json.loads(PLAN_ON), 'start_possible': False}))
         self.assertIn('already on', str(caught.exception))
         self.assertEqual(self.config.read_text(), 'agent_swarm_ensure_enabled: true\n')
+
+    def test_a_plan_without_start_possible_is_refused_before_any_edit_and_says_what_it_waits_for(self):
+        plan = {**json.loads(PLAN_OK)}
+        del plan['start_possible']
+        with self.assertRaises(fa.Refusal) as caught:
+            self.ensure('on', json.dumps(plan))
+        self.assertIn('cannot succeed until', str(caught.exception))
+        self.assertIn('config.yml is not changed', str(caught.exception))
+        self.assertEqual(self.config.read_text(), 'profile: work\n')
+        self.assertFalse([l for l in self.logged() if l.startswith('make')])  # the timer is never turned on, not even briefly
+
+    def test_a_plan_that_cannot_be_read_after_the_apply_takes_the_switch_and_the_timer_back(self):
+        real = fa.plan_is_clean
+        for error in (subprocess.TimeoutExpired('agent-swarm', 120), FileNotFoundError('agent-swarm'), KeyboardInterrupt()):
+            with self.subTest(error=type(error).__name__):
+                self.config.write_text('profile: work\n')
+                self.log.unlink(missing_ok=True)
+                Path(str(self.log) + '.applied').unlink(missing_ok=True)
+
+                def plan(*args, _calls=[0], **kwargs):
+                    _calls[0] += 1
+                    if kwargs.get('on'):
+                        raise error
+                    return real(*args, **kwargs)
+                with mock.patch.object(fa, 'plan_is_clean', plan), self.assertRaises(fa.StepFailed) as caught:
+                    self.ensure('on')
+                self.assertIn('could not be read', str(caught.exception))
+                self.assertIn('put back', str(caught.exception))
+                self.assertEqual(self.config.read_text(), 'profile: work\n')
+                self.assertEqual(len([l for l in self.logged() if l.startswith('make apply')]), 2)
+        # the second apply failing too: the owner is told the way out
+        self.config.write_text('profile: work\n')
+        calls = []
+
+        def run(argv, **kwargs):
+            calls.append(argv)
+            return mock.Mock(returncode=0 if len(calls) == 1 else 1)
+        with mock.patch.object(fa, 'plan_is_clean', side_effect=[(True, 'ok'), subprocess.TimeoutExpired('x', 1)]), \
+                mock.patch.object(fa, 'applied_digest', return_value=DIGEST), mock.patch.object(fa.subprocess, 'run', run), \
+                mock.patch.object(fa, 'checkout_state'), \
+                self.assertRaises(fa.StepFailed) as caught:
+            fa.ensure(mock.Mock(state='on'), out=self.out.append, home=self.home, root=self.root, make='make')
+        self.assertIn('make fleet-ensure-off', str(caught.exception))
 
     def test_no_verified_applied_spec_refuses_before_config_is_touched(self):
         for status in ('{"applied": null, "verified": false}', '{"applied": "%s", "verified": false}' % DIGEST, 'not json',
