@@ -4649,6 +4649,13 @@ class AgentStartContent(AgentStartBase):
         self.assertIn('content=internal group=work ', out.stdout)
         self.assertNotEqual(self.check('claude/personal', 'auto').returncode, 0)
 
+    def test_internal_with_exit_6_is_refused_as_unknown(self):
+        self.data_group.write_text('#!/bin/sh\n[ "$3" = --content ] || exit 2\necho internal\nexit 6\n')  # git could not read a repository
+        self.data_group.chmod(0o755)
+        for pair in ('claude/work', 'claude/personal'):
+            self.assertNotEqual(self.check(pair, 'auto').returncode, 0)
+            self.assertNotEqual(self.check(pair, 'internal').returncode, 0)
+
     def test_a_guess_from_the_profile_is_never_open(self):
         self.says('x', rc=4)
         out = self.check('claude/personal', 'auto')
