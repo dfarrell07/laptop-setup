@@ -28,16 +28,22 @@ case "$1" in
     spec="$3"
     if grep -q bad "$spec/swarm.yml"; then echo "error: bad spec"; exit 1; fi
     echo "ok machine=${FAKE_MACHINE:-macos} digest=%s"; exit 0;;
+  status)
+    [ -n "$FAKE_STATUS" ] && { echo "${FAKE_STATUS}"; exit 0; }
+    echo '{"applied": "%s", "verified": true}'; exit 0;;
   ensure)
-    case "$*" in *--json*) ;; *) [ -f "$FLEET_LOG.applied" ] && [ -n "$FAKE_HUMAN_EXIT" ] && exit "$FAKE_HUMAN_EXIT";; esac
+    prev=; for a in "$@"; do
+      if [ "$prev" = --expect-applied ] && [ "$a" != "${FAKE_APPLIED:-%s}" ]; then echo '{"result": "unverified", "agents": []}'; exit 1; fi
+      prev=$a; done
     if [ -f "$FLEET_LOG.applied" ] && [ -n "$FAKE_PLAN_AFTER" ]; then echo "${FAKE_PLAN_AFTER}"; exit ${FAKE_PLAN_EXIT:-0}; fi
     [ -n "$FAKE_PLAN_ERR" ] && echo "$FAKE_PLAN_ERR" >&2
     echo "${FAKE_PLAN}"; exit ${FAKE_PLAN_EXIT:-0};;
 esac
 exit 0
-''' % DIGEST
+''' % (DIGEST, DIGEST, DIGEST)
 MAKE = '#!/bin/sh\necho "make $*" >> "$FLEET_LOG"\ntouch "$FLEET_LOG.applied"\nexit ${FAKE_MAKE_EXIT:-0}\n'
 PLAN_OK = json.dumps({'result': 'ok', 'spec': 1, 'running': 0, 'missing': 1, 'agents': [{'name': 'mon', 'state': 'missing'}]})
+PLAN_ON = json.dumps({**json.loads(PLAN_OK), 'enabled': True, 'start_possible': True})  # what a plan after `ensure on` must say
 
 
 class Case(unittest.TestCase):
@@ -104,7 +110,7 @@ class Case(unittest.TestCase):
 
     def ensure(self, state, plan=PLAN_OK, plan_exit=0, make_exit=0, after=None):
         env = {'FAKE_PLAN': plan, 'FAKE_PLAN_EXIT': str(plan_exit), 'FAKE_MAKE_EXIT': str(make_exit),
-               'FAKE_PLAN_AFTER': plan if after is None else after}
+               'FAKE_PLAN_AFTER': (PLAN_ON if plan == PLAN_OK else plan) if after is None else after}
         with mock.patch.dict(os.environ, env):
             return fa.ensure(mock.Mock(state=state), out=self.out.append, home=self.home, root=self.root,
                              make=str(self.tmp / 'make'))
@@ -182,7 +188,7 @@ class EnsureTests(Case):
         self.assertEqual(self.config.read_text(), 'profile: work\nagent_swarm_ensure_enabled: true\n')
         lines = self.logged()
         self.assertIn('make apply CHUNK=agents_swarm NOSUDO=1 NOKEY=1', lines)
-        self.assertEqual(lines[-1], 'agent-swarm ensure --plan')
+        self.assertEqual(lines[-1], f'agent-swarm ensure --plan --json --expect-applied {DIGEST}')
 
     def test_on_twice_keeps_one_line(self):
         self.ensure('on')
@@ -223,7 +229,7 @@ class EnsureTests(Case):
 
     def test_a_disabled_plan_is_clean_a_strange_shape_and_a_failing_after_plan_are_not(self):
         disabled = json.dumps({'result': 'disabled', 'spec': 1, 'agents': [{'name': 'a', 'state': 'missing'}]})
-        self.assertEqual(self.ensure('on', disabled, after=PLAN_OK), 0)
+        self.assertEqual(self.ensure('on', disabled, after=PLAN_ON), 0)
         for plan in ('[]', json.dumps({'result': 'ok', 'agents': [{}]}), json.dumps({'result': 'ok', 'agents': 3})):
             with self.assertRaises(fa.Refusal, msg=plan):
                 self.ensure('on', plan)
@@ -231,7 +237,7 @@ class EnsureTests(Case):
         real = fa.subprocess.run
 
         def run(argv, *a, **k):
-            if argv[-3:] == ['ensure', '--plan', '--json']:
+            if 'ensure' in argv and '--json' in argv:
                 calls.append(argv)
                 if len(calls) > 1:  # the plan after the apply
                     return mock.Mock(returncode=1, stdout='', stderr='boom')
@@ -242,7 +248,7 @@ class EnsureTests(Case):
     def test_the_plan_after_the_apply_must_show_ensure_on_and_able_to_start(self):
         pre = json.dumps({'result': 'disabled', 'spec': 1, 'agents': [{'name': 'a', 'state': 'missing'}]})
         still_off = json.dumps({'result': 'disabled', 'spec': 1, 'agents': [{'name': 'a', 'state': 'missing'}]})
-        no_agents = json.dumps({'result': 'ok', 'spec': 1, 'agents': []})
+        no_agents = json.dumps({'result': 'ok', 'spec': 1, 'agents': [], 'enabled': True, 'start_possible': True})
         for after, why in ((still_off, 'not ok'), (no_agents, 'no standing agent'),
                            (json.dumps({**json.loads(PLAN_OK), 'enabled': False}), 'enabled is False'),
                            (json.dumps({**json.loads(PLAN_OK), 'enabled': True, 'start_possible': False}), 'start_possible is False')):
@@ -258,13 +264,34 @@ class EnsureTests(Case):
         self.assertEqual(self.ensure('on', pre, after=good), 0)
         self.assertIn('the ensure timer starts missing standing agents', self.out[-1])
 
-    def test_a_plan_shown_to_the_owner_that_fails_after_a_clean_json_plan_is_not_success(self):
-        good = json.dumps({**json.loads(PLAN_OK), 'enabled': True, 'start_possible': True})
-        with mock.patch.dict(os.environ, {'FAKE_HUMAN_EXIT': '1'}), self.assertRaises(fa.StepFailed) as caught:
-            self.ensure('on', PLAN_OK, after=good)
-        self.assertIn('exited 1', str(caught.exception))
-        self.assertIn('fleet-ensure-off', str(caught.exception))
-        self.assertFalse([l for l in self.out if l.startswith('done')])
+    def test_a_plan_after_the_apply_without_the_start_fields_is_not_a_pass(self):
+        for dropped in ('enabled', 'start_possible'):
+            plan = {**json.loads(PLAN_ON)}
+            del plan[dropped]
+            Path(str(self.log) + '.applied').unlink(missing_ok=True)
+            with self.assertRaises(fa.StepFailed, msg=dropped) as caught:
+                self.ensure('on', PLAN_OK, after=json.dumps(plan))
+            self.assertIn(f'{dropped} is None', str(caught.exception))
+            self.assertIn('fleet-ensure-off', str(caught.exception))
+
+    def test_the_plan_after_the_apply_is_pinned_to_the_spec_applied_before(self):
+        self.assertEqual(self.ensure('on'), 0)
+        self.assertIn(f'agent-swarm ensure --plan --json --expect-applied {DIGEST}', self.logged())
+        self.assertIn(f'applied spec {DIGEST[:12]}', ' '.join(self.out))
+        self.assertIn('mon missing', self.out[-2])  # the plan that was checked is the one shown
+        self.out.clear()
+        Path(str(self.log) + '.applied').unlink(missing_ok=True)
+        with mock.patch.dict(os.environ, {'FAKE_APPLIED': 'cd' * 32}), self.assertRaises(fa.StepFailed) as caught:
+            self.ensure('on')  # the applied spec changed between the check and the apply
+        self.assertIn('unverified', str(caught.exception))
+
+    def test_no_verified_applied_spec_refuses_before_config_is_touched(self):
+        for status in ('{"applied": null, "verified": false}', '{"applied": "%s", "verified": false}' % DIGEST, 'not json',
+                       '{"applied": "short", "verified": true}'):
+            with mock.patch.dict(os.environ, {'FAKE_STATUS': status}), self.assertRaises(fa.Refusal, msg=status) as caught:
+                self.ensure('on')
+            self.assertIn('config.yml is not changed', str(caught.exception))
+        self.assertEqual(self.config.read_text(), 'profile: work\n')
 
     def test_off_with_no_line_writes_nothing(self):
         self.ensure('off')
@@ -326,7 +353,8 @@ class EnsureTests(Case):
     def test_a_state_the_plan_gate_does_not_know_is_refused_and_dead_is_known(self):
         with self.assertRaises(fa.Refusal):
             self.ensure('on', json.dumps({'result': 'ok', 'agents': [{'name': 'mon', 'state': 'unrecognized'}]}))
-        self.assertEqual(self.ensure('on', json.dumps({'result': 'ok', 'agents': [{'name': 'mon', 'state': 'dead'}]})), 0)
+        self.assertEqual(self.ensure('on', json.dumps({'result': 'ok', 'agents': [{'name': 'mon', 'state': 'dead'}], 'enabled': True,
+                                                      'start_possible': True})), 0)
 
     def test_off_with_no_config_still_applies_so_the_timer_goes(self):
         self.config.unlink()

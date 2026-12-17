@@ -312,12 +312,28 @@ def put_back(config, before, written):
     return f'config.yml changed meanwhile and was left alone: check {SWITCH} in it'
 
 
-def plan_is_clean(home, on=False):
+def applied_digest(home):
+    """The digest of the applied, verified spec (`agent-swarm status --json`), or None when there is none or it does not verify."""
+    try:
+        result = subprocess.run(swarm_tool(home) + ['status', '--json'], capture_output=True, text=True, env=clean_env(), timeout=120)
+        data = json.loads(result.stdout.strip().splitlines()[-1])
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+    digest = data.get('applied') if isinstance(data, dict) else None
+    if (result.returncode != 0 or data.get('verified') is not True or not isinstance(digest, str)
+            or not re.fullmatch(r'[0-9a-f]{64}', digest)):
+        return None
+    return digest
+
+
+def plan_is_clean(home, on=False, expect=None):
     """`agent-swarm ensure --plan --json` for the applied spec: (clean, why). Fails closed on any shape it does not know. With on=True
-    (after the switch was applied) the plan must say it is enabled: a `disabled` result, or a plan that says `enabled` or
-    `start_possible` is false (newer agent-swarm: a damaged start ledger, or the day's starts used), is not a pass."""
-    result = subprocess.run(swarm_tool(home) + ['ensure', '--plan', '--json'], capture_output=True, text=True,
-                            env=clean_env(), timeout=120)
+    (after the switch was applied) the plan must say `ok` with `enabled` and `start_possible` both explicitly true: a `disabled`
+    result, a plan without those fields (an agent-swarm that cannot say whether a start is possible), or one that says false (a damaged
+    start ledger, or the day's starts used) is not a pass. With expect (the digest read before the change) the plan is asked to
+    refuse any other applied spec (--expect-applied)."""
+    argv = swarm_tool(home) + ['ensure', '--plan', '--json'] + (['--expect-applied', expect] if expect else [])
+    result = subprocess.run(argv, capture_output=True, text=True, env=clean_env(), timeout=120)
     try:
         data = json.loads(result.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
@@ -334,13 +350,14 @@ def plan_is_clean(home, on=False):
         if data.get('result') != 'ok':
             return False, f"the plan says {data.get('result')}, not ok: ensure is not on"
         for key in ('enabled', 'start_possible'):
-            if key in data and data[key] is not True:
-                return False, f'the plan says {key} is {data[key]!r}: no missing agent would be started'
+            if data.get(key) is not True:
+                return False, f'the plan says {key} is {data.get(key)!r} (it must be true): no missing agent would be started'
     if any(row['state'] == 'blocked' for row in rows):
         return False, 'a standing agent is blocked: look at `agent-swarm ensure --plan`'
     if not rows:
         return False, 'the applied spec has no standing agent (keepalive: true) for this machine: nothing to ensure'
-    return True, f"{data.get('spec')} standing, {data.get('running')} running, {data.get('missing')} missing"
+    names = ', '.join(f"{row['name']} {row['state']}" for row in rows)
+    return True, f"{data.get('spec')} standing, {data.get('running')} running, {data.get('missing')} missing: {names}"
 
 
 def git_out(root, *argv):
@@ -371,11 +388,15 @@ def ensure(args, out=print, home=None, root=None, make='make'):
     value = args.state == 'on'
     config = root / 'config.yml'
     checkout_state(root)
+    expect = None
     if value:
         clean, why = plan_is_clean(home)
         if not clean:
             raise Refusal(f'{why}: config.yml is not changed; apply a signed spec with standing agents first')
-        out(f'ensure plan is clean ({why})')
+        expect = applied_digest(home)
+        if expect is None:
+            raise Refusal('agent-swarm status does not show a verified applied spec: config.yml is not changed; apply a signed spec first')
+        out(f'ensure plan is clean ({why}); applied spec {expect[:12]}')
     out(f'config.yml: {config}')
     if value or config.is_file() or config.is_symlink():
         before, written = write_config(config, value)
@@ -395,12 +416,10 @@ def ensure(args, out=print, home=None, root=None, make='make'):
         raise StepFailed('make apply CHUNK=agents_swarm NOSUDO=1 NOKEY=1 failed: config.yml keeps its current '
                          f'{SWITCH} line; run it again, or `make fleet-ensure-off` to be sure it is off')
     if value:
-        clean, why = plan_is_clean(home, on=True)
-        shown = subprocess.run(swarm_tool(home) + ['ensure', '--plan'], env=clean_env()).returncode  # shown to the owner
-        if clean and shown != 0:
-            clean, why = False, f'the plan shown to you exited {shown} although the JSON plan was clean'
+        clean, why = plan_is_clean(home, on=True, expect=expect)  # the one plan checked is the one shown below
         if not clean:
             raise StepFailed(f'applied, but the ensure plan does not show ensure working ({why}): run `make fleet-ensure-off` and look at it')
+        out(f'ensure plan after the apply: {why}')
     out('done: ' + ('the ensure timer starts missing standing agents (3 starts a day each at most)' if value
                     else 'ensure is off: nothing is started'))
     return 0
