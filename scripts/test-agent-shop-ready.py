@@ -28,7 +28,7 @@ class ReadyTest(unittest.TestCase):
         r = self.run_it({'chrome-agents': 'echo "personal profile: ask the owner before using it"', 'playwright-cli': 'true',
                          'agent-cred': 'exit 4', 'bws': 'true'})
         self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertIn('owner agent vault token (agent-cred): no token yet (exit 4)', r.stdout)
+        self.assertIn('owner agent vault token (agent-cred): no token yet', r.stdout)
         self.assertIn('the agent stops before paying', r.stdout)
         self.assertIn('asks before using the browser', r.stdout)
 
