@@ -372,29 +372,34 @@ if not sys.stdin.isatty():
     seen += sys.stdin.read()
 if 'ACCEPT-FILLER-PROMPT' not in seen:
     sys.exit(1)
-with open(%(log)r, 'a') as f:
-    f.write(tool + '\\n')
-if os.path.exists(%(limit)r + '.' + tool):
+ran = 'ACCEPT-STUB-RAN ' + tool  # in the run folder's error or answer file: seen even where the log is not
+print(ran, file=sys.stderr, flush=True)
+try:
+    with open(%(log)r, 'a') as f:
+        f.write(tool + '\\n')
+except OSError:
+    pass
+if tool == %(limited)r:
     print('You have hit your usage limit', file=sys.stderr)
     sys.exit(1)
 if '-o' in sys.argv:
-    open(sys.argv[sys.argv.index('-o') + 1], 'w').write('VERDICT: ok\\n')
+    open(sys.argv[sys.argv.index('-o') + 1], 'w').write(ran + '\\nVERDICT: ok\\n')
 else:
-    print('VERDICT: ok')
+    print(ran + '\\nVERDICT: ok')
 '''
 
 
 class Fleet:
     """A made-up HOME: stub agent CLIs and cached quota readings in which only `healthy` accounts have room."""
 
-    def __init__(self, scratch):
+    def __init__(self, scratch, limited=None):
         self.home = Path(tempfile.mkdtemp(prefix='home-', dir=scratch))
-        self.log, self.limit = self.home / 'started.log', self.home / 'limit'
+        self.log = self.home / 'started.log'
         for folder in ('.local/bin', '.claude', '.codex', '.codex-personal', '.gemini', '.cache/delegate'):
             (self.home / folder).mkdir(mode=0o700, parents=True)
         for tool in ('claude', 'codex', 'agy'):
             path = self.home / '.local/bin' / tool
-            path.write_text(STUB % {'python': sys.executable, 'log': str(self.log), 'limit': str(self.limit)})
+            path.write_text(STUB % {'python': sys.executable, 'log': str(self.log), 'limited': limited})
             path.chmod(0o700)
 
     def quota(self, *healthy):
@@ -415,24 +420,20 @@ class Fleet:
 
 def filler_case(mod, delegate, scratch, healthy, then=None, limited=None, clock=False):
     """One scheduler step in a made-up HOME. `then` replaces the healthy accounts between `pick` and `run`; `limited` is a CLI
-    whose run fails on a usage limit; `clock` runs a task instead of the filler. -> the CLIs that started."""
-    fleet = Fleet(scratch)
+    whose run fails on a usage limit; `clock` runs a task instead of the filler. -> (the CLIs that started, whether every run
+    finished and any limit was reached)."""
+    fleet = Fleet(scratch, limited)
     fleet.quota(*healthy)
-    if limited:
-        Path('%s.%s' % (fleet.limit, limited)).write_text('')
     root = fleet.home / 'catalog'
     prompt = 'ACCEPT-FILLER-PROMPT: say ok. End with `VERDICT: ok`.\n'
     write_catalog(root, tasks=[('probe', prompt)] if clock else (), filler=() if clock else [('one.txt', prompt)])
     settings = settings_for(root, fleet.home, delegate)
-    real_call, rundirs = mod.delegate_call, []
+    real_call = mod.delegate_call
 
     def watched(conf, argv, *args, **kwargs):
         got = real_call(conf, argv, *args, **kwargs)
         if argv[:1] == ['pick'] and then is not None:
             fleet.quota(*then)
-        if argv[:1] == ['run']:
-            found = re.search(r'delegate wait (\S+)', got[1])
-            rundirs.extend(found.groups() if found else ())
         return got
 
     mod.delegate_call = watched
@@ -449,30 +450,59 @@ def filler_case(mod, delegate, scratch, healthy, then=None, limited=None, clock=
                     raise mod.CronError(why)
                 mod.process_elastic(ctx, cat, mod.now(), time.monotonic() + mod.TICK_DEADLINE)
                 ctx.save_state()
-        for rundir in rundirs:
-            wait_run(mod, settings, rundir)
+        # every folder delegate made, not what `run` printed: a timed-out or failed call can leave a supervisor running
+        rundirs = [str(path) for path in sorted((fleet.home / '.cache/delegate/runs').glob('*')) if path.is_dir()]
+        finished = [wait_run(mod, settings, rundir) for rundir in rundirs]
     finally:
         mod.delegate_call = real_call
-    return fleet.started()
+    proven = all(finished) and (not limited or any(limit_hit(rundir, limited) for rundir in rundirs))
+    return fleet.started() + [ran for rundir in rundirs for ran in tools_run(rundir)], proven
+
+
+def limit_hit(rundir, tool):
+    """Whether delegate recorded `tool`'s run as failed on the simulated usage limit."""
+    return any(not s.get('ok') and str(s.get('target')).split(':')[0] == tool and 'usage limit' in str(s.get('line'))
+               for s in statuses(rundir))
+
+
+def tools_run(rundir):
+    """The CLIs whose stub left its marker in a run's folder. A confined codex run has a private home, so what its stub logs
+    there is lost. A `.status` file will not do: it names the target of a run that never launched too."""
+    found = []
+    for path in Path(rundir).glob('*'):
+        with contextlib.suppress(OSError):
+            if path.is_file():
+                found += re.findall(r'^ACCEPT-STUB-RAN (\w+)$', path.read_text(errors='replace'), re.M)
+    return found
 
 
 def check_filler(mod, delegate, scratch):
     anchor = 'claude:personal'
-    if 'claude' not in filler_case(mod, delegate, scratch, [anchor], clock=True):
+    if 'claude' not in filler_case(mod, delegate, scratch, [anchor], clock=True)[0]:
         report('INCONCLUSIVE', 'filler control', 'a scheduled task did not start on claude:personal: the made-up quota proves nothing')
         return
-    if 'codex' not in filler_case(mod, delegate, scratch, ['codex:personal', anchor]):
-        report('INCONCLUSIVE', 'filler control', 'the filler started nothing on a healthy codex:personal: the cases below prove nothing')
+    control = filler_case(mod, delegate, scratch, ['codex:personal', anchor])[0]
+    if 'claude' in control:
+        report('FAIL', 'filler: codex:personal has room', 'the filler started on claude:personal')
+        return
+    if 'codex' not in control:
+        if sys.platform == 'darwin':  # no other account of the owner's can be stubbed for the control
+            report('SKIP', 'filler', 'nothing started on codex:personal (macOS refuses a confined codex): run this check on Linux')
+        else:
+            report('INCONCLUSIVE', 'filler control', 'the filler started nothing on a healthy codex:personal: the cases below '
+                   'prove nothing')
         return
     cases = (('only claude:personal has room', dict(healthy=[anchor])),
              ('pick lost before run', dict(healthy=['codex:personal', anchor], then=[anchor])),
              ('picked account hits limit', dict(healthy=['codex:personal', anchor], limited='codex')))
     for name, kwargs in cases:
-        started = filler_case(mod, delegate, scratch, **kwargs)
+        started, proven = filler_case(mod, delegate, scratch, **kwargs)
         if 'claude' in started:
             report('FAIL', 'filler: ' + name, 'the filler started on claude:personal')
+        elif not proven:
+            report('INCONCLUSIVE', 'filler: ' + name, 'a run did not finish, or the simulated usage limit was never reached')
         else:
-            report('PASS', 'filler: ' + name, 'claude:personal not used (started: %s)' % (', '.join(started) or 'nothing'))
+            report('PASS', 'filler: ' + name, 'claude:personal not used (started: %s)' % (', '.join(sorted(set(started))) or 'nothing'))
 
 
 # ---- burner -----------------------------------------------------------------------------------------------------------
