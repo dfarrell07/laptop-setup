@@ -442,7 +442,11 @@ How it behaves:
   fetched data. To make one: GitHub → Settings → Developer settings → Fine-grained personal access tokens → Generate new token,
   resource owner your own account, repository access "Public repositories (read-only)", no other permission, an expiry you can
   keep up with. Run `delegate-cron token-set`, paste it at the prompt, then `delegate-cron token-check`. Without a token the
-  Submariner fetchers (about 250 calls for the daily one) hit the 60-an-hour limit and the task shows `waiting` each tick.
+  Submariner fetchers (about 250 calls for the daily one) hit the 60-an-hour limit and the task shows `waiting`, tried again
+  every 15 minutes (`RATE_WAIT_MIN`). With every GitHub prefetch task of the catalog firing twice a day the worst case is about 1800
+  calls a day, so run `token-set` on a machine whose catalog holds them: `check` warns, naming those tasks, while no token is set.
+  A pull-request task (`subm-prs`, `evpn-prs`, `subm-fbc-addon` with `trigger: pr-changed`) makes a snapshot only when a pull
+  request's head or update time differs from the last ok run's; an item still being reviewed is logged as `skipped: still running`.
 - **Time:** a fetch runs inside one tick and is not cut short; a slow GitHub can hold the tick lock for minutes, and the next ticks
   skip while it does.
 - **The module** `delegate-cron-prefetch.py` sits next to the script (mode 0700, owned by you, not group- or world-writable, or it
