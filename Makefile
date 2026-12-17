@@ -691,6 +691,10 @@ test: shellcheck test-scripts test-poller test-fedora test-rocky test-debian tes
 TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-accept-fleet-sign.py' \
 	'.venv/bin/python3 -I scripts/test-accept-post-sign.py' \
+	'.venv/bin/python3 -I scripts/test-owner-todo.py' \
+	'.venv/bin/python3 -I scripts/test-makefile-dispatch.py' \
+	'.venv/bin/python3 -I scripts/test-agent-host-fda.py' \
+	'.venv/bin/python3 -I scripts/test-agent-unsigned.py' \
 	'.venv/bin/python3 -I scripts/test-logins.py' \
 	'.venv/bin/python3 -I scripts/test-gh-keyring-guard.py' \
 	'.venv/bin/python3 -I scripts/test-acli-session-guard.py' \
