@@ -153,7 +153,9 @@ def validate(sched, folder, raw, data):
     try:
         cat = sched.Catalog(folder, raw.encode('utf-8', 'surrogateescape'), data, None)
         sched.validate_schema(cat, report)
-        if cat.elastic['enabled']:
+        sub = cat.elastic['prompts']
+        if cat.elastic['enabled'] and isinstance(sub, str) and sched.FOLDER_RE.match(sub) \
+                and not any((folder / part).is_symlink() for part in ('prompts', cat.elastic_dir())):
             pinned = set(cat.elastic_sha)
             found = {path.name for path in (folder / cat.elastic_dir()).glob('*.txt')}
             report.errors += [f'elastic: {name} has no entry in elastic_sha256' for name in sorted(found - pinned)]

@@ -83,7 +83,8 @@ swarm spec's agents as written there. Automatic checks: what `delegate-cron` wou
 home path (unreadable once runs are confined), a changed prompt, a missing `VERDICT:` request.
 The page is rebuilt from those files on every run and holds private prompt text, so it stays local. Reviewers add findings to
 `findings.yml` beside it: `{job: ID, sha256: HEX, severity: blocking|minor|note, text: ...}` (a filler prompt's ID is
-`elastic/NAME.txt`); a finding whose prompt has since changed is marked out of date. `OPEN=0` builds without opening it. `--source LABEL=DIR` reads another folder instead, such as a copy of another machine's.
+`elastic/NAME.txt`); a finding whose prompt has since changed is marked out of date.
+`OPEN=0` builds without opening it. `--source LABEL=DIR` reads another folder instead, such as a copy of another machine's.
 
 ## Setting it up
 
