@@ -67,11 +67,13 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   itself: after a compaction or `/clear` it puts the file's text into the context, but on an ordinary start (the daily
   fresh start) it only names the file ("an earlier session left a handoff: read it"), and when none exists yet it says
   nothing. So the manager learns the path from `agent-handoff path`, the one `Bash(agent-handoff path)` rule it has
-  (no arguments; it only prints the path). The `.done`, `.held` and `.work` markers beside the file are written by
+  (no arguments; it prints the path, and also creates the handoff directory and, in a work session, the `.work` marker,
+  both in fixed places). The `.done`, `.held` and `.work` markers beside the file are written by
   `agent-handoff` itself, not by the manager's file tools, so they get no rule. `~/.local/state/agentd/**` and
   `~/.local/state/agent-start/**` stay denied, and a deny beats an allow. Limit: the rule names the file inside
-  `~/.local/state/agent-handoff`; if that directory is itself a symlink, Claude Code may match the link's target path
-  instead, and the manager's write is then denied (`dontAsk` never asks).
+  `~/.local/state/agent-handoff`; if that directory or one above it is a symlink (for example `/home` -> `/var/home`),
+  Claude Code may match the link's target path instead, and the manager's write is then refused, never misdirected
+  (`dontAsk` never asks).
   The rule is written at apply time only: a new label, or the folder moving into or out of a git checkout, needs an
   `agents` apply. `agent-handoff` uses the named key only when Claude records the session name as typed by the person
   (`nameSource` `user` in the home's `sessions/*.json`); that `-n "agentd (<label>)"` does so is documented
