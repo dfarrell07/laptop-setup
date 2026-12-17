@@ -2828,7 +2828,7 @@ class DriveSyncSmokeTests(unittest.TestCase):
                 (home / '.local/bin').mkdir(parents=True, exist_ok=True)
                 (home / '.local/bin/drive-pull').write_text('#!/bin/sh\n')
                 (home / '.local/bin/drive-pull').chmod(0o755)
-            only_tools(stubs, 'awk', 'sed', 'head', 'id', 'cut', *(tools or ('sha256sum',)))
+            only_tools(stubs, 'awk', 'sed', 'head', 'id', 'cut', *(tools or (('sha256sum',) if shutil.which('sha256sum') else ('shasum',))))  # macOS has shasum, not sha256sum
             if marker:  # drive-pull auth leaves one per account it enrolled: the hash of the token it got from the consent
                 (home / '.local/state/drive-pull').mkdir(parents=True)
                 for account in ro.split():

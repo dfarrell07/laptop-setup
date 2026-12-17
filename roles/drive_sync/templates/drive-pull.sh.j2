@@ -37,11 +37,12 @@ FILTERS=(--exclude '/.drive-sync-machine' --exclude '/.drive-sync-restoring'
          --exclude 'id_rsa*' --exclude 'id_dsa*' --exclude 'id_ecdsa*' --exclude 'id_ed25519*')
 
 die() { echo "drive-pull: $*" >&2; exit 1; }
-# The only way this command runs rclone: listing, downloading, a free-space read, the local remote list and the local
-# config (auth). Anything else is a bug in this file, not something a caller can ask for.
+# The only way this command runs rclone: listing, downloading, a free-space read, the local remote list and `config reconnect`
+# (auth; show and dump would print tokens). Anything else is a bug in this file, not something a caller can ask for.
 rc() {
   case ${1:-} in
-    lsjson | copy | copyto | about | listremotes | config) ;;
+    lsjson | copy | copyto | about | listremotes) ;;
+    config) [[ ${2:-} == reconnect && $# -eq 3 ]] || die "internal error: rclone config ${2:-} is not allowed here" ;;  # show and dump print tokens
     *) die "internal error: rclone ${1:-} is not allowed here" ;;
   esac
   local -a pass=()
@@ -265,11 +266,11 @@ case ${1:-} in
     trusted "$2"
     # An old token counts for nothing: answering n to "replace it?" (or env_auth skipping the consent) leaves it in place and
     # rclone exits 0. Only a token that differs from the one there before the consent came out of it, and only that is enrolled.
-    before=$(token_hash "$2")
+    before=$(token_hash "$2") || die "$(remote "$2") has a token line that cannot be checked (refresh_token twice, a backslash in it, or the config cannot be read): nothing is enrolled; take out the 'token =' line of [$(remote "$2")] in $CONF, run make apply CHUNK=drive_sync and drive-pull auth $2 again"
     rc config reconnect "$(remote "$2"):"
     has_token "$2" || die "$(remote "$2") has no token after the consent: not enrolled"
     scope_ok "$2" || die "$(remote "$2") is not exactly one drive.readonly section after the consent: not enrolled"
-    after=$(token_hash "$2")
+    after=$(token_hash "$2") || die "$(remote "$2") has a token line that cannot be checked after the consent (refresh_token twice, a backslash in it, or the config cannot be read): not enrolled"
     [[ $after != "$before" ]] || die "$(remote "$2") still holds the token it had before: no new consent ran, so nothing is enrolled. Answer y to replacing it; if you did and the consent gave back the same refresh token, take out the 'token =' line of [$(remote "$2")] in $CONF, run make apply CHUNK=drive_sync and drive-pull auth $2 again"
     mkdir -p -- "$ENROLLED"
     printf 'token-sha256 %s %s\n' "$after" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$ENROLLED/$2.enrolled" ;;

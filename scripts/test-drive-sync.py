@@ -1205,7 +1205,7 @@ esac
 
     def setUp(self):
         self.case = tempfile.TemporaryDirectory()
-        self.base = Path(self.case.name)
+        self.base = Path(self.case.name).resolve()  # drive-pull uses pwd -P: /private/var on macOS, where /var is a link
         self.root = self.base / 'drive'
         (self.root / 'owner/.pulled').mkdir(parents=True)
         self.bin = self.base / 'bin'
@@ -1653,6 +1653,37 @@ esac
             with self.subTest(token):
                 self.conf.write_text(self.READONLY_CONF.replace('{"refresh_token":"r"}', token))
                 self.assertEqual(self.run_pull('pull', 'owner', 'lap2/proj').returncode, 0)
+
+    def test_rc_allows_only_config_reconnect_of_the_config_verbs(self):
+        # config show / dump / file / touch / update ... print tokens or change the config: only the consent is allowed
+        text = self.script.read_text()
+        function = text[text.index('rc() {'):text.index('\n}\n', text.index('rc() {')) + 3]
+        (self.base / 'stub.vars').write_text(f'STUB_LOG={shlex.quote(str(self.log))}\n')
+        for verb, expected in (('reconnect drive-owner-ro:', 0), ('show', 1), ('show drive-owner-ro:', 1), ('dump', 1),
+                               ('file', 1), ('password drive-owner-ro: x y', 1), ('reconnect', 1), ('reconnect a: b', 1), ('', 1)):
+            with self.subTest(verb=verb):
+                self.log.unlink(missing_ok=True)
+                result = subprocess.run(['bash', '-c', f'die() {{ echo "drive-pull: $*" >&2; exit 1; }}\nCONF={self.conf}\n'
+                                         f'KEEP_ENV=(PATH HOME)\n{function}\nrc config {verb}'],
+                                        capture_output=True, text=True, env=self.env, cwd=self.base)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                if expected:
+                    self.assertIn('is not allowed here', result.stderr)
+                    self.assertEqual(self.calls(), [])
+                else:
+                    self.assertEqual(self.calls(), ['config reconnect drive-owner-ro:'])
+
+    def test_auth_says_why_when_the_token_line_cannot_be_hashed(self):
+        for case, token in (('refresh_token twice', '{"refresh_token":"r","refresh_token":"other"}'),
+                            ('an escaped quote', '{"refresh_token":"r\\"x"}')):
+            with self.subTest(case):
+                self.conf.write_text(self.READONLY_CONF.replace('{"refresh_token":"r"}', token))
+                self.log.unlink(missing_ok=True)
+                result = self.run_pull('auth', 'owner')
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('has a token line that cannot be checked', result.stderr)
+                self.assertIn("take out the 'token =' line", result.stderr)
+                self.assertEqual([c for c in self.calls() if c != 'listremotes'], [])  # refused before the consent, not after it
 
     def test_a_consent_that_gives_back_the_same_refresh_token_says_how_to_start_over(self):
         result = self.run_pull('auth', 'owner', token_keep='1')

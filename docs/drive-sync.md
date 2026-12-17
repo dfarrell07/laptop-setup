@@ -231,10 +231,13 @@ Setup:
    scopes (Google Cloud console > Google Auth Platform > Data Access).
 4. `drive-pull pull owner <host>/<path>`: copies another machine's `laptop-drive/<host>/<path>` into
    `~/drive/<account>/.pulled/<host>/<path>`. `drive-pull status [--local]` shows each remote's state and Drive free space.
+   A repeat pull of a folder adds and updates, never removes, and it **overwrites a local file of the same name without a
+   backup** (rclone `copy` replaces it with the Drive copy). `.pulled` is therefore a read-only mirror: do not edit files
+   there, copy them out first.
 
 `drive-pull` has no other command (no push, sync, delete or restore) and runs rclone through one function that allows only
-`lsjson`, `copy`, `copyto`, `about`, `listremotes` and `config` (for `auth`), on a `drive-<account>-ro` remote, with its own
-`--config`, `--drive-scope drive.readonly`, `--drive-env-auth=false`, `--drive-service-account-file=`,
+`lsjson`, `copy`, `copyto`, `about`, `listremotes` and `config reconnect` (for `auth`; `config show` and `dump` print tokens and
+are refused), on a `drive-<account>-ro` remote, with its own `--config`, `--drive-scope drive.readonly`, `--drive-env-auth=false`, `--drive-service-account-file=`,
 `--drive-service-account-credentials=` (those three options would otherwise take precedence over the token) and
 `--drive-skip-shortcuts`, under `env -i` with a short list of variables (`HOME`, `PATH`, `XDG_RUNTIME_DIR`, `TMPDIR`, `LANG`,
 `LC_ALL`, the proxy and certificate variables, and the display, session bus, `XDG_DATA_DIRS`, `XDG_CONFIG_HOME` and browser
