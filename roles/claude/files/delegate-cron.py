@@ -123,6 +123,8 @@ ARTIFACTS_BASES = {'jobs': 'jobs', 'elastic': 'elastic-jobs'}  # below the catal
 TEST_MARKER = 'test-marker'  # a file in state/ that lets DELEGATE_CRON_TEST_BASE point the fetchers at a local fake
 SNAP_KEEP_SECONDS = 7 * 86400
 CHECKOUT_KEEP_SECONDS = 86400  # an unused checkout copy is made again when wanted; a run lasts an hour at most
+CHECKOUT_TOTAL_MAX = 2 * 1024 ** 3  # all checkout copies together; the oldest go first, none newer than CHECKOUT_BUSY_SECONDS
+CHECKOUT_BUSY_SECONDS = 7200  # a run started on a copy is over by then (its time limit is an hour at most)
 SNAP_TOTAL_MAX = 4 * 1024 ** 3  # all snapshots together; the oldest not in use go first
 MIRRORS_MAX = 6 * 1024 ** 3  # all cached mirrors together; the least recently fetched go first
 CAP_CHECK_SECONDS = 1800  # sizes are measured this often, not every tick
@@ -1512,7 +1514,7 @@ def find_delegate(settings):
 
 def child_env(settings):
     """An allowlist: the shell's PATH, HOME, locale and the DELEGATE_* names in DELEGATE_ENV_KEEP (none today);
-    DELEGATE_SCHEDULED=1 is always set, to mark a call made by the timer (delegate from claude-skills #194 on never uses or accepts another person's account for it)."""
+    DELEGATE_SCHEDULED=1 is always set, to mark a call made by the timer (a delegate with the scheduled-call change, its repository's PR #194, never uses another person's account for it)."""
     env = {k: os.environ[k] for k in ENV_KEEP + DELEGATE_ENV_KEEP if k in os.environ}
     local = os.path.join(settings['home'], '.local', 'bin')
     env['PATH'] = local + (':' + env['PATH'] if env.get('PATH') else '')
@@ -1671,6 +1673,44 @@ def prune_checkouts(ctx, ts):
                 shutil.rmtree(path, ignore_errors=True)
             except OSError:
                 continue
+    prune_checkout_total(ctx, ts, root)
+
+
+def prune_checkout_total(ctx, ts, root):
+    """Keep all checkout copies under CHECKOUT_TOTAL_MAX: past it, remove the oldest copies first, never one a run may still be
+    reading (newer than CHECKOUT_BUSY_SECONDS). Measured every CAP_CHECK_SECONDS."""
+    if now() - ctx.state['logged'].get('checkout-cap-checked', 0) < CAP_CHECK_SECONDS:
+        return
+    ctx.state['logged']['checkout-cap-checked'] = int(now())
+    copies = []
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return
+    for name in names:
+        folder = os.path.join(root, name)
+        if not (FOLDER_RE.match(name) and real_dir(folder)):
+            continue
+        try:
+            entries = os.listdir(folder)
+        except OSError:
+            continue
+        for entry in entries:
+            path = os.path.join(folder, entry)
+            try:
+                if real_dir(path):
+                    copies.append((os.lstat(path).st_mtime, path, tree_bytes(path)))
+            except OSError:
+                continue
+    total = sum(c[2] for c in copies)
+    for mtime, path, size in sorted(copies):
+        if total <= CHECKOUT_TOTAL_MAX:
+            break
+        if ts - mtime <= CHECKOUT_BUSY_SECONDS:
+            continue
+        shutil.rmtree(path, ignore_errors=True)
+        total -= size
+        ctx.log('removed the checkout copy %s (all copies were over %d MB)' % (os.path.relpath(path, root), CHECKOUT_TOTAL_MAX >> 20))
 
 
 def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic, expect='verdict', due=None, item=None,

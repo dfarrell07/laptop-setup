@@ -1795,6 +1795,29 @@ class CheckoutTests(Base):
         self.assertFalse((copy / '.git' / 'logs').exists())
         self.assertEqual(self.git_in(copy, 'log', 'origin/main', '--format=%s'), 'pushed')
 
+    def test_checkout_copies_over_the_total_cap_lose_the_oldest_but_never_one_a_run_may_read(self):
+        at = self.at(6, 0)
+        root = self.env.root / 'state' / 'checkouts'
+        for name, age in (('old', 5 * 3600), ('mid', 4 * 3600), ('busy', 600)):
+            copy = root / 'repo' / name
+            copy.mkdir(parents=True, mode=0o700)
+            (copy / 'blob').write_bytes(b'x' * 300)
+            os.utime(copy, (at - age, at - age))
+        logged = []
+        ctx = types.SimpleNamespace(state_dir=str(self.env.root / 'state'), log=logged.append, state={'logged': {}})
+        with mock.patch.object(self.env.dc, 'CHECKOUT_TOTAL_MAX', 700):
+            self.env.dc.prune_checkout_total(ctx, at, str(root))
+        self.assertEqual(sorted(os.listdir(root / 'repo')), ['busy', 'mid'])  # 900 bytes over 700: only the oldest had to go
+        self.assertEqual(len(logged), 1, logged)
+        self.assertIn('all copies were over', logged[0])
+        with mock.patch.object(self.env.dc, 'CHECKOUT_TOTAL_MAX', 1):  # measured every 30 minutes: not again at once
+            self.env.dc.prune_checkout_total(ctx, at + 60, str(root))
+        self.assertEqual(sorted(os.listdir(root / 'repo')), ['busy', 'mid'])
+        ctx.state['logged'] = {}  # half an hour later
+        with mock.patch.object(self.env.dc, 'CHECKOUT_TOTAL_MAX', 1):
+            self.env.dc.prune_checkout_total(ctx, at + 4000, str(root))
+        self.assertEqual(sorted(os.listdir(root / 'repo')), ['busy'])  # 'busy' is 4600 s old, still inside the two hours a run may read it
+
     def test_a_run_gets_only_the_checkouts_its_prompt_names(self):
         other = self.env.home / 'other'
         other.mkdir()
