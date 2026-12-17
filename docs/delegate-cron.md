@@ -156,7 +156,9 @@ copies a prepared set from `~/.local/state/fleet-staging/swarm-choices/CHOICE/` 
 in the moment of the swap, it refuses and can be run again); it prints the digest and the next steps. Once a spec with standing
 agents is signed and applied, `make fleet-ensure-on` checks that
 `agent-swarm ensure --plan` is clean, writes one `agent_swarm_ensure_enabled: true` line to `config.yml`, applies `agents_swarm`
-(no sudo, no vault secret) and shows the plan, failing unless that plan reads `ok` (not `disabled`) with a standing agent and, from an agent-swarm that reports them, `enabled` and `start_possible` true; `make fleet-ensure-off` turns it back off. Neither needs a touch. Both edit and
+(no sudo, no vault secret) and shows the plan, failing unless that plan reads `ok` (not `disabled`) with a standing agent and, from an
+agent-swarm that reports them, `enabled` and `start_possible` true; `make fleet-ensure-off` turns it back off. Neither needs a touch. Both
+edit and
 apply from the checkout you run `make` in, which must be clean and not ahead of its upstream (they refuse otherwise), so run them
 in the checkout you apply from (the one holding your `config.yml`); they print its path. A failed apply takes back the line the run turned on
 (unless `config.yml` changed meanwhile).
