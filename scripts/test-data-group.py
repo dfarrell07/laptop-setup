@@ -962,6 +962,30 @@ class DataGroupTests(unittest.TestCase):
         self.git(src, 'rm', '-q', '--cached', '.gitmodules')
         self.assertNotEqual(self.answer_content(src)[1], 'open')
 
+    def test_a_gitmodules_listed_but_unreadable_is_not_empty(self):
+        self.machine('work', open_orgs=['github.com/up'], personal_owners=['me'])
+        src = self.repo('proj/lo', 'https://github.com/up/lib')
+        (src / '.gitmodules').write_text('[submodule "s"]\n\tpath = s\n\turl = https://github.com/acme/private\n')
+        self.git(src, 'add', '.gitmodules')
+        self.git(src, 'commit', '-q', '-m', 'm')
+        blob = subprocess.run(['git', 'rev-parse', 'HEAD:.gitmodules'], cwd=src, env=self.env, capture_output=True,
+                              text=True, check=True).stdout.strip()
+        (src / '.gitmodules').unlink()
+        self.git(src, 'rm', '-q', '--cached', '.gitmodules')
+        loose = src / '.git' / 'objects' / blob[:2] / blob[2:]
+        loose.chmod(0o600)
+        loose.unlink()
+        self.assertNotEqual(self.answer_content(src)[1], 'open')
+
+    def test_a_linked_checkouts_admin_dir_counts_as_the_checkout(self):
+        main = self.repo('proj/main', 'https://github.com/me/top')
+        linked = self.home / 'proj' / 'linked'
+        self.git(main, 'worktree', 'add', '-q', str(linked))
+        (linked / 'private').mkdir()
+        self.machine('personal', personal_owners=['me'], work_dirs=[str(linked / 'private')])
+        admin = next((main / '.git' / 'worktrees').iterdir())
+        self.assertEqual(self.answer_content(admin)[1], 'internal')
+
     def test_a_bare_repository_named_directly_with_a_transport_override_is_not_open(self):
         self.machine('work', open_orgs=['github.com/up'], personal_owners=['me'])
         (self.home / '.gitconfig').write_text('[safe]\n\tbareRepository = explicit\n')
