@@ -681,7 +681,7 @@ class ActionTests(unittest.TestCase):
             items, result = self.cron_step('delegate_cron_enabled: true\n', script)
             self.assertEqual(len(items), 1, script)
             self.assertEqual(items[0]['kind'], 'action')
-            self.assertIn('delegate-cron sign', items[0]['command'])
+            self.assertIn('make fleet-sign', items[0]['command'])
             self.assertEqual(result['unknown_actions'], [], script)
 
     def test_the_delegate_cron_step_is_hidden_once_signed_current_or_when_off(self):
