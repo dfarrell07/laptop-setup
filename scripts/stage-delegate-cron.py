@@ -39,7 +39,19 @@ CHECKOUTS = {
     'linux': {'laptop-setup': '~/laptop-setup', 'claude-skills': '~/src/dfarrell07/claude-skills'},
     'macos': {'laptop-setup': '~/laptop-setup', 'claude-skills': '~/src/dfarrell07/claude-skills'},
 }
-TIMEOUT_MIN = 15  # each prompt's budget is 12 minutes; applies to timed tasks only (filler runs get delegate-cron's default, 30)
+FILLER_LIMIT_MIN = 50  # delegate-cron's DEFAULT_TIMEOUT_MIN, the limit every filler run gets
+GRACE_MIN = 15  # a timed task's limit is its prompt's own budget plus this; filler runs get delegate-cron's default (50)
+BUDGET_RE = re.compile(r'^Budget: up to ([0-9]+) minutes(?=[,.;:]? |[,.;:]?$)', re.M)
+BUDGET_WORD_RE = re.compile(r'^\s*Budget', re.M | re.I)  # every line that tries to be one
+
+
+def timeout_min(path, data):
+    """The prompt's budget plus the grace: the prompt is the one place a task's time estimate is written."""
+    found = BUDGET_RE.findall(data.decode())
+    if len(found) != 1 or len(BUDGET_WORD_RE.findall(data.decode())) != 1 or not 1 <= int(found[0]) <= 60 - GRACE_MIN:
+        raise SystemExit('%s: want one line "Budget: up to N minutes" with N from 1 to %d (the limit is N + %d, at most 60)'
+                         % (path.name, 60 - GRACE_MIN, GRACE_MIN))
+    return int(found[0]) + GRACE_MIN
 
 
 def filler_machine(number):
@@ -90,12 +102,15 @@ def render(machine, generation=1):
             '    sha256: %s' % digest(data),
             '    kind: review',
             '    content: open',
-            '    timeout_min: %d' % TIMEOUT_MIN,
+            '    timeout_min: %d' % timeout_min(path, data),
             '    expect: verdict',
         ]
     lines.append('elastic_sha256:')
     for path in filler:
         data = path.read_bytes()
+        if timeout_min(path, data) > FILLER_LIMIT_MIN:  # a filler run gets delegate-cron's default limit, not its own
+            raise SystemExit('%s: its budget plus %d minutes is over the filler limit of %d' % (path.name, GRACE_MIN,
+                                                                                               FILLER_LIMIT_MIN))
         out['prompts/elastic/' + path.name] = data
         lines.append('  %s: %s' % (path.name, digest(data)))
     out['catalog.yml'] = ('\n'.join(lines) + '\n').encode()

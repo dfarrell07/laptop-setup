@@ -76,7 +76,7 @@ EXPECTS = ('verdict', 'any')  # what a finished run's result must look like; cat
 CRON_MACROS = {'@hourly': '0 * * * *', '@daily': '0 0 * * *', '@weekly': '0 0 * * 0'}
 CRON_FIELDS = (('minute', 0, 59), ('hour', 0, 23), ('day of month', 1, 31), ('month', 1, 12), ('day of week', 0, 7))
 DEFAULT_MAX_RUNS = 2
-DEFAULT_TIMEOUT_MIN = 30
+DEFAULT_TIMEOUT_MIN = 50  # a filler run's limit; the prompts' own budgets are 15, 25 or 35 minutes
 STUCK_EXTRA_MIN = 10
 SCAN_CAP_MIN = 48 * 60  # a tick never looks further back than this
 RUN_TIMEOUT = 120  # `delegate run` starts in the background and prints the run directory at once
@@ -87,6 +87,9 @@ ELASTIC_BACKOFF_MIN = (5, 10, 20, 30)
 ELASTIC_COOLDOWN = 60
 KEEP_RESULTS = 20
 KEEP_ELASTIC_RESULTS = 60
+RUNTIMES_FILE = 'runtimes.tsv'
+FINDINGS_FILE = 'findings.md'  # what a run writes as it goes in its artifacts folder; copied to the result folder
+HIT_LIMIT = 0.9  # a run that did not finish ok after this share of its limit is counted as having hit it
 LOG_MAX = 100000
 LOG_KEEP = 60000
 LOG_LINE = 400
@@ -730,6 +733,12 @@ def artifacts_folders(ctx, kind, name, cls):
     return kept, staging
 
 
+def staging_run_dir(ctx, meta):
+    """The folder a run writes its artifacts to, from the launch record."""
+    return os.path.join(ctx.settings['catalog_dir'], ARTIFACTS_BASES[meta['kind']], meta['name'], 'staging', meta['class'],
+                        meta['run'])
+
+
 def settle_artifacts(ctx, entry, finished):
     """A run is over. finished: its writer has stopped, so what it left is published. Else it stays where it is."""
     meta = entry.get('artifacts')
@@ -737,8 +746,7 @@ def settle_artifacts(ctx, entry, finished):
         return
     try:
         art = artifacts_module()
-        run = os.path.join(ctx.settings['catalog_dir'], ARTIFACTS_BASES[meta['kind']], meta['name'], 'staging',
-                           meta['class'], meta['run'])
+        run = staging_run_dir(ctx, meta)
         if finished:
             if not art.finish(run):  # first: publishing is retried later even if the folders cannot be used now
                 ctx.log('%s: %s is reached through a symbolic link and is not published' % (entry['id'], run))
@@ -1151,6 +1159,9 @@ def _clean_last(value):
     if isinstance(value.get('outcome'), str):
         out['outcome'] = one_line(value['outcome'], 24)
     for key in ('at', 'for'):
+        if _num(value.get(key)) is not None:
+            out[key] = value[key]
+    for key in ('secs', 'limit_min'):
         if _num(value.get(key)) is not None:
             out[key] = value[key]
     for key in ('run', 'results'):
@@ -2096,6 +2107,86 @@ def result_ok(expect, texts, token=None):
     return True
 
 
+def status_seconds(data):
+    """The run time delegate recorded in a N.status file, or None."""
+    try:
+        value = json.loads(data.decode('utf-8', 'replace').strip().splitlines()[-1]).get('secs')
+    except (ValueError, IndexError, AttributeError):
+        return None
+    return value if _num(value) is not None and 0 <= value < 10 * 86400 else None
+
+
+def run_time(run, outcome, ts, ran):
+    """(seconds the run took, its limit in minutes, whether it hit the limit). delegate's own timing when it wrote one, else
+    the time from our start to this harvest (which can be a minute late)."""
+    limit = run.get('timeout_min', DEFAULT_TIMEOUT_MIN)
+    timed = [value for value in ran if value is not None]
+    secs = int(max(timed)) if timed else 0
+    if secs <= 0:  # no figure, or the 0 delegate writes for a run it stopped: the time from our start to this harvest
+        secs = max(0, int(ts - run['started']))
+    return secs, limit, outcome != 'ok' and secs >= HIT_LIMIT * 60 * limit
+
+
+def copy_findings(ctx, run, dest):
+    """Copy what the run wrote to findings.md in its artifacts folder, if anything, to the result folder, so a run that was
+    cut keeps its work. -> the number of bytes copied (0 for none). Never follows a link; a run could have left anything."""
+    meta = run.get('artifacts')
+    if not meta:
+        return 0
+    try:
+        folder = staging_run_dir(ctx, meta)
+        if os.path.realpath(folder) != os.path.abspath(folder):
+            return 0
+        top = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)  # the leaf is opened below this folder itself
+        try:
+            fd = os.open(FINDINGS_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=top)
+        finally:
+            os.close(top)
+    except (OSError, KeyError):
+        return 0
+    try:
+        if os.fstat(fd).st_nlink != 1:  # a second name for some other file of this user's: never read it
+            raise CronError('%s has more than one name' % FINDINGS_FILE)
+        data, _ = _read_fd(fd, MAX_RESULT_FILE, FINDINGS_FILE)
+    except (CronError, OSError) as exc:  # a side file must not turn an answered run into a failed one
+        ctx.log('%s: findings not copied: %s' % (run.get('id'), one_line(str(exc), 200)))
+        return 0
+    finally:
+        os.close(fd)
+    if not data.strip():
+        return 0
+    target = os.path.join(dest, FINDINGS_FILE)
+    made = False
+    try:
+        out = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        made = True
+        with os.fdopen(out, 'wb') as handle:
+            handle.write(data)
+    except OSError as exc:
+        ctx.log('%s: findings not copied: %s' % (run.get('id'), one_line(str(exc), 200)))
+        if made:  # only a file this call made: no half a file that the outcome file does not mention
+            try:
+                os.unlink(target)
+            except OSError:
+                pass
+        return 0
+    return len(data)
+
+
+def note_runtime(ctx, run, outcome, secs, limit, hit, findings):
+    """One line per finished run in runtimes.tsv, so the limits can be set from what runs took (`delegate-cron runtimes`)."""
+    path = os.path.join(ctx.root, RUNTIMES_FILE)
+    line = '%s\t%s\t%s\t%d\t%d\t%s\t%d\n' % (stamp(), one_line(run['id'], 60).replace('\t', ' '), outcome, secs, limit,
+                                               'yes' if hit else 'no', findings)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        with os.fdopen(fd, 'ab') as handle:
+            handle.write(line.encode('ascii'))
+        trim(path)
+    except OSError:
+        pass  # the numbers are for tuning: losing a line costs nothing
+
+
 def copy_results(ctx, run, outcome, ts):
     """Copy the run's result files to results/<id>/<UTC stamp>/ and keep the newest KEEP_RESULTS of them.
     -> (folder, outcome): an 'ok' run whose answer is empty or not what the task expects comes back 'no-result'."""
@@ -2112,6 +2203,7 @@ def copy_results(ctx, run, outcome, ts):
     copied = 0
     texts = []
     wanted, got = set(), set()  # the answer files (N.md) that a finished run should have, and those read
+    ran = []  # the seconds delegate timed each answer at (its N.status files)
     try:
         names = sorted(os.listdir(run['dir']))
     except OSError:
@@ -2138,18 +2230,35 @@ def copy_results(ctx, run, outcome, ts):
         if name.endswith('.md'):
             texts.append(data)
             got.add(name[:name.index('.')])
+        else:
+            ran.append(status_seconds(data))
+    findings = copy_findings(ctx, run, dest)
     if outcome == 'ok' and wanted - got:
         outcome = 'no-result'  # an answer file that is missing or could not be read is not hidden by another that is fine
     if outcome == 'ok' and not result_ok(run.get('expect') or ('any' if run.get('elastic') else 'verdict'), texts, run.get('token')):
         outcome = 'no-result'
+    secs, limit, hit = run_time(run, outcome, ts, ran)
+    run['secs'], run['hit_limit'] = secs, hit
+    note_runtime(ctx, run, outcome, secs, limit, hit, findings)
     out = os.open(os.path.join(dest, 'outcome'), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(out, 'w') as handle:
         handle.write('%s\nid %s\nrun %s\nstarted %s\nended %s\n' % (outcome, run['id'], run['dir'], stamp(run['started']),
                                                                     stamp(ts)))
+        handle.write('seconds %d\nlimit_min %d\nhit_limit %s\n' % (secs, limit, 'yes' if hit else 'no'))
+        if findings:
+            handle.write('findings %d bytes%s\n' % (findings, ' (the answer is missing: these are what the run wrote)'
+                                                    if outcome != 'ok' else ''))
         if run.get('item'):
             handle.write('item %s\n' % run['item'])
     prune_results(folder, KEEP_ELASTIC_RESULTS if run.get('elastic') else KEEP_RESULTS)
     return dest, outcome
+
+
+def run_figures(run):
+    """What copy_results measured, for the `last` record ({} when the results were not copied)."""
+    if 'secs' not in run:
+        return {}
+    return {'secs': run['secs'], 'limit_min': run.get('timeout_min', DEFAULT_TIMEOUT_MIN)}
 
 
 def note_outcome(ctx, run, outcome):
@@ -2207,11 +2316,12 @@ def harvest(ctx):
         drop_staged(run.get('staged'))
         if not run.get('elastic'):
             ctx.task_state(run['id'])['last'] = {'outcome': outcome, 'at': int(now()), 'run': run['dir'],
-                                                 'results': dest}
+                                                 'results': dest, **run_figures(run)}
             if run.get('item'):
                 ctx.task_state(run['id'])['last']['item'] = run['item']
         else:
-            ctx.state['elastic']['last'] = {'outcome': outcome, 'at': int(now()), 'run': run['dir'], 'results': dest}
+            ctx.state['elastic']['last'] = {'outcome': outcome, 'at': int(now()), 'run': run['dir'], 'results': dest,
+                                            **run_figures(run)}
         ctx.log('%s %s: %s%s' % ('elastic run' if run.get('elastic') else 'task ' + run['id']
                                  + (' item ' + run['item'] if run.get('item') else ''), outcome,
                                  os.path.basename(run['dir']), ' -> ' + dest if dest else ''))
@@ -3017,7 +3127,9 @@ def cmd_status(args, settings):
         say('running: %s since %s (%s)' % (run['id'], stamp(run['started']), run['dir']))
     for task_id, view in data['tasks'].items():
         last = view['last'] or {}
-        say('  %-24s next %s  last %s%s%s' % (task_id, view['next'], last.get('outcome', '-'),
+        say('  %-24s next %s  last %s%s%s%s' % (task_id, view['next'], last.get('outcome', '-'),
+                                                ' (%.1f of %d min)' % (last['secs'] / 60, last['limit_min'])
+                                                if 'secs' in last and 'limit_min' in last else '',
                                               ' (due, waiting)' if view['pending'] else '',
                                               ' STOPPED: %s' % view['stopped'] if view['stopped'] else '')
             + ('  queued: %s' % ' '.join(view['queued']) if view['queued'] else ''))
@@ -3025,6 +3137,42 @@ def cmd_status(args, settings):
     if el:
         say('elastic: %s%s' % ('off (%s)' % 'no usable pick or stopped' if el.get('off') else 'on',
                                ', last %s' % el['last']['outcome'] if el.get('last') else ''))
+    return 0
+
+
+def runtime_rows(ctx):
+    """[(id, outcome, seconds, limit_min, hit, findings bytes)] from runtimes.tsv; a damaged line is skipped."""
+    rows = []
+    try:
+        with open(os.path.join(ctx.root, RUNTIMES_FILE), encoding='ascii', errors='replace') as handle:
+            lines = handle.read().splitlines()
+    except OSError:
+        return rows
+    for line in lines:
+        parts = line.split('\t')
+        if len(parts) != 7 or not (parts[3].isdigit() and parts[4].isdigit() and parts[6].isdigit()):
+            continue
+        rows.append((parts[1], parts[2], int(parts[3]), int(parts[4]), parts[5] == 'yes', int(parts[6])))
+    return rows
+
+
+def cmd_runtimes(args, settings):
+    """How long each task's runs took against their limit: the data for setting the budgets."""
+    ctx = Ctx(settings)
+    groups = {}
+    for ident, outcome, secs, limit, hit, findings in runtime_rows(ctx):
+        groups.setdefault(ident, []).append((outcome, secs, limit, hit, findings))
+    if not groups:
+        say('no runs recorded yet')
+        return 0
+    width = max([24] + [len(key) for key in groups])
+    say('%-*s %4s %4s %7s %7s %6s %5s %s' % (width, 'task', 'runs', 'ok', 'median', 'longest', 'limit', 'hit', 'cut with findings'))
+    for key, rows in sorted(groups.items()):
+        secs = sorted(row[1] for row in rows)
+        say('%-*s %4d %4d %6.1fm %6.1fm %5dm %5d %d' % (
+            width, key, len(rows), sum(1 for row in rows if row[0] == 'ok'), secs[len(secs) // 2] / 60, secs[-1] / 60,
+            max(row[2] for row in rows), sum(1 for row in rows if row[3]),
+            sum(1 for row in rows if row[3] and row[4])))
     return 0
 
 
@@ -3249,6 +3397,7 @@ def main(argv=None):
     for name in ('pause', 'resume'):
         p = sub.add_parser(name, help='%s starting runs' % name)
         p.add_argument('--elastic', action='store_true', help='elastic only')
+    sub.add_parser('runtimes', help='how long each task\'s runs took against their limit (to set the budgets)')
     sub.add_parser('check', help='PASS/WARN/FAIL health lines; exit 1 on a FAIL')
     sub.add_parser('hashes', help='sha256 of every file under prompts/ (for the catalog)')
     sub.add_parser('token-set', help='save a read-only GitHub token for prefetch (asked for, never shown)')
@@ -3264,7 +3413,8 @@ def main(argv=None):
     try:
         settings = load_settings(args.config or CONFIG)
         table = {'validate': cmd_validate, 'plan': cmd_plan, 'sign': cmd_sign, 'verify': cmd_verify, 'tick': cmd_tick,
-                 'run': cmd_run, 'status': cmd_status, 'results': cmd_results, 'check': cmd_check, 'hashes': cmd_hashes,
+                 'run': cmd_run, 'status': cmd_status, 'results': cmd_results,
+                 'runtimes': cmd_runtimes, 'check': cmd_check, 'hashes': cmd_hashes,
                  'token-set': cmd_token_set, 'token-check': cmd_token_check,
                  'pause': lambda a, s: cmd_pause(a, s, True), 'resume': lambda a, s: cmd_pause(a, s, False)}
         return table[args.cmd](args, settings)

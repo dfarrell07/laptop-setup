@@ -27,7 +27,7 @@ PROMPTS = ROOT / 'roles/claude/files/lapse-prompts'
 TASKS = ROOT / 'roles/claude/tasks/delegate_lapse_burner.yml'
 ANSIBLE = ROOT / '.venv/bin/ansible'
 DEFAULTS = yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())
-HEADER = ('Read-only review. Do not modify files. After the VERDICT line described at the end, write findings as a numbered list ordered by severity (blocking, minor, '
+HEADER = ('Read-only review. Do not modify the repository. After the VERDICT line described at the end, write findings as a numbered list ordered by severity (blocking, minor, '
           'note), each with file:line and how you verified it; if you find nothing, say so.')
 
 # The formats are the real ones (delegate-cli: cmd_run's closing prints, report()): the run directory first, then
@@ -1293,7 +1293,7 @@ class WorkerTests(unittest.TestCase):
 
 
 class PromptTests(unittest.TestCase):
-    def test_at_least_thirty_self_contained_read_only_prompts_that_fit_the_cut_lapse_run(self):
+    def test_at_least_thirty_self_contained_read_only_prompts_that_save_what_they_find_as_they_go(self):
         files = sorted(PROMPTS.glob('*.txt'))
         self.assertGreaterEqual(len(files), 30)
         for path in files:
@@ -1301,16 +1301,15 @@ class PromptTests(unittest.TestCase):
             with self.subTest(path.name):
                 self.assertTrue(text.startswith(HEADER + '\n'))
                 self.assertIn('Target:', text)
-                self.assertIn('Budget: about 12 minutes', text)  # delegate 0.39.0 cuts a lapse run to the 5h room (6 to 15 min)
-                # D/delegate.sh:7, 165, 357: a cut run leaves no output; D/delegate-cli:168: it may be cut after LAPSE_MIN_RUN minutes
-                self.assertIn('cut after as little as 6 minutes, and a cut run returns nothing: finish by 12.', text)
+                # D/delegate.sh:7, 165, 357: a stopped run leaves no answer: findings.md in its folder is what survives it
+                self.assertRegex(text, r'Budget: up to [0-9]+ minutes')
+                self.assertIn('loses its final answer, so work as Progress says', text)
                 self.assertNotIn('most important findings first', text)  # a cut run's answer is deleted whole (D/delegate.sh:165)
-                self.assertIn('6 to 12', text)
                 self.assertIn('file:line', text)
                 self.assertIn('how you verified it', text)
-                self.assertIn('Read only: change nothing', text)
+                self.assertIn('Read only: change nothing outside $TMPDIR except `findings.md` and `cursor.txt`', text)
                 self.assertIn('git -C <checkout> archive', text)  # a snapshot: the owner's checkout is never touched
-                self.assertLess(len(text), 3500)
+                self.assertLess(len(text), 5000)
                 self.assertNotRegex(text, r'/home/|/Users/|@[a-z0-9-]+\.[a-z]|token|password', 'no personal data')
                 self.assertNotRegex(text, r'github\.com|https?://', 'no network address')
                 self.assertNotRegex(text, r'--write|--in-place|git (push|commit|checkout|stash)', 'read only')

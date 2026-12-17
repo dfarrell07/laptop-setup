@@ -203,7 +203,7 @@ tasks:               # at most 60
     content: open                 # open, internal or personal
     web: false                    # optional, default false: no web search, shell network or gh in the run
     guard: ~/src/notes            # optional: run this repository's hooks and deny rules inside the run
-    timeout_min: 30               # optional, 5 to 60
+    timeout_min: 40               # optional, 5 to 60; default 50. The staged catalog uses the prompt's budget plus 15
     expect: verdict               # optional: verdict (default) or any, see "A run with no answer"
 elastic_sha256:                   # one entry per prompts/<folder>/*.txt
   01-laptop-setup-recent-merges.txt: <hash>
@@ -305,8 +305,37 @@ adopts it, so a run is not started twice. A reservation with no such folder is d
 run counts against `max_runs` from the reservation on. `delegate status DIR` is read once per tick and never waits (0 ok, 1
 failed, 124 running). A run that outlives its `timeout_min` plus ten minutes is recorded `stuck` and let go; it is never killed.
 
-Results are copied to `results/<id>/<UTC stamp>/` (`N.md`, `N.status` and an `outcome` file), the newest 20 per task, 60 for
-elastic. The log (`log`, trimmed to stay under 100 KB) holds events, never prompt text.
+Results are copied to `results/<id>/<UTC stamp>/` (`N.md`, `N.status`, an `outcome` file and `findings.md` when the run wrote
+one), the newest 20 per task, 60 for elastic. The log (`log`, trimmed to stay under 100 KB) holds events, never prompt text.
+
+### Partial work, coverage and run times
+
+The shipped review prompts (`roles/claude/files/lapse-prompts`) do not rely on the final answer alone. A run that is stopped
+(its `timeout_min`, or an account limit) returns no `N.md`, so each prompt tells the run to append every finding to
+`findings.md` in its writable artifacts folder (docs/agent-artifacts.md) as soon as it has one. At harvest the scheduler copies
+that file to the result folder, whatever the outcome, and the `outcome` file says `findings N bytes (the answer is missing: ...)`
+when the answer is. A run with no artifacts folder writes to `$TMPDIR` and loses its partial work.
+
+The same folder carries the coverage cursor. After each unit of work (a file, a commit, a suite) the run rewrites `cursor.txt`
+(`covered:` and `next:`). A scheduled job's folder is kept across runs, so the next run reads the newest `cursor.txt` among the
+kept run folders and continues at its `next:`, wrapping to the start after the last unit. Nothing fixed such as "the ten largest
+files" is read any more: every file gets its turn. The two merge reviews (01, 02) review the commits after the one in `next:`
+and answer `VERDICT: clean` (`nothing new`) when there are none. A run that is stopped before it is published (a `stuck` one)
+leaves its cursor behind, and the next run starts from the previous one.
+
+Each prompt states its own budget (`Budget: up to N minutes`: 15 for light checks, 25 for code reviews, 35 for suites), and the
+run stops when the work is done. A timed task's `timeout_min` is that budget plus 15, set by `scripts/stage-delegate-cron.py`;
+filler runs get the default of 50. The original 12-minute figure was inherited from the lapse burner (delegate cut a lapse run
+to the room the 5-hour window had) and was never measured. Run times are now recorded: each harvested run adds a line to
+`runtimes.tsv` beside `log` (time, id, outcome, seconds, limit, hit limit, findings bytes), the `outcome` file has
+`seconds`, `limit_min` and `hit_limit`, `status` shows the last run's minutes against its limit, and
+`delegate-cron runtimes` prints runs, median and longest time and how often each task hit its limit. Raise a budget (the
+`Budget:` line, which changes the prompt's sha256) when a task keeps hitting it; lower it when runs never get near it.
+
+Two limits to know. First, update the scheduler (`make apply CHUNK=delegate_cron` on that machine) before the new catalog is
+signed: an older scheduler gives every filler run 30 minutes, not 50, and keeps no run times or copy of `findings.md` in the
+results. Second, the macOS lapse burner has no artifacts folder, so a 25 or 35 minute prompt run there writes no cursor and loses
+its `findings.md`; the cursor and the findings are kept only for runs the scheduler itself starts.
 
 ## Detached workers
 
@@ -488,6 +517,6 @@ back, a run that never ends, and what the watcher says about each.
 `scripts/gen-delegate-cron-example.py` writes the example catalog from
 `roles/claude/files/lapse-prompts`; a test fails when the committed example differs.
 `scripts/stage-delegate-cron.py [--machine linux|macos]` writes one machine's catalog and prompts (exact copies, `checkouts`,
-`timeout_min: 15` on timed tasks; filler runs get the default of 30) to `~/.local/state/fleet-staging/delegate-cron` for
-`make fleet-sign`. `--check` lists how the installed folder differs from the repository. It refuses a linked folder, signs and
-installs nothing.
+`timeout_min` on timed tasks from each prompt's `Budget: up to N minutes` plus 15; filler runs get the default of 50) to
+`~/.local/state/fleet-staging/delegate-cron` for `make fleet-sign`. `--check` lists how the installed folder differs from the
+repository. It refuses a linked folder, signs and installs nothing.
