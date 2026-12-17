@@ -467,6 +467,25 @@ class CheckoutCopies(unittest.TestCase):
         self.assertNotEqual(gone.returncode, 0, 'the newer commit is not in the copy')
         self.assertFalse((Path(dest) / 'two').exists())
 
+    def test_a_branch_moved_to_unrelated_history_still_gives_the_commit_that_was_read(self):
+        self.git('checkout', '-q', '--orphan', 'other')
+        self.git('rm', '-rfq', '.')
+        self.commit('unrelated')
+        self.git('update-ref', 'refs/remotes/origin/main', self.git('rev-parse', 'HEAD'))
+        dest, head = pf.checkout_snapshot(self.env, str(self.src), str(self.tmp / 'copies'))
+        self.assertEqual(head, self.git('rev-parse', 'refs/remotes/origin/main'))
+        with mock.patch.object(pf, 'checkout_head', return_value=self.old):
+            dest, head = pf.checkout_snapshot(self.env, str(self.src), str(self.tmp / 'copies2'))
+        self.assertEqual(head, self.old)
+        self.assertFalse((Path(dest) / 'unrelated').exists())
+
+    def test_a_commit_the_source_no_longer_has_fails_and_leaves_no_folder(self):
+        parent = self.tmp / 'copies'
+        with mock.patch.object(pf, 'checkout_head', return_value='1' * 40):
+            with self.assertRaises(pf.FetchError):
+                pf.checkout_snapshot(self.env, str(self.src), str(parent))
+        self.assertEqual(os.listdir(parent) if parent.exists() else [], [])
+
     def test_a_link_under_a_commits_name_is_refused_and_its_target_left_alone(self):
         parent = self.tmp / 'copies'
         parent.mkdir()
