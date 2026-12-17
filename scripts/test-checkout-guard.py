@@ -924,6 +924,15 @@ class WrapperTests(unittest.TestCase):
         result, _ = self.run_wrapper(args=('-e', 'git_repos_pull=true'))  # the list's inputs stay settable
         self.assertNotIn('rejected by VERIFY_AND_RUN', result.stderr)
 
+    def test_step_cannot_skip_the_pre_flight_tasks(self):
+        """--step asks before each task and 'n' skips it, pre_tasks included: the --start-at-task bypass by prompt."""
+        for args in (('--step',), ('--ste',), ('--step', '--check')):
+            with self.subTest(args=args):
+                result, ran = self.run_wrapper(args=args)
+                self.assertFalse(ran, result.stdout + result.stderr)
+                self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
+                self.assertIn('--step rejected by VERIFY_AND_RUN', result.stderr)
+
     def test_a_pth_file_in_venv_cannot_end_the_check(self):
         """A .venv zz.pth calling os._exit(0) ended the check with success; with -S it never runs, and it is refused."""
         def plant(repo, _):

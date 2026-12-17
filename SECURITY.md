@@ -213,7 +213,7 @@ key is handled the same way: revoke it, remove it from GitHub, and re-sign.
 
 The wrapper (`VERIFY_AND_RUN` in the Makefile):
 
-- rejects `--start-at-task` (and abbreviations), `--vault-id`, `--vault-password-file`, `--skip-tags always`, `@file` extra-vars,
+- rejects `--start-at-task` and `--step` (and abbreviations), `--vault-id`, `--vault-password-file`, `--skip-tags always`, `@file` extra-vars,
   any backslash in extra-vars (Ansible decodes `\x5f`-style escapes in keys, which could hide protected names), and `-e`
   overrides of the protected variables (`_protected_keys` in `scripts/verify-ansible-args.sh`): underscore-prefixed and `ansible_*`
   names, magic variables `-e` would override, such as `inventory_hostname`, `group_names` and `omit`, and `git_repos_filtered`
