@@ -936,6 +936,32 @@ class DataGroupTests(unittest.TestCase):
         (top / 'vendor' / 'w').symlink_to(self.home / 'work')
         self.assertEqual(self.answer_content(top)[1], 'internal')
 
+    def test_a_work_dir_inside_the_checkout_counts_from_inside_dot_git(self):
+        top = self.repo('proj/dg', 'https://github.com/me/top')
+        (top / 'private').mkdir()
+        self.machine('personal', personal_owners=['me'], work_dirs=[str(top / 'private')])
+        self.assertEqual(self.answer_content(top / '.git')[1], 'internal')
+        self.assertEqual(self.answer_content(top)[1], 'internal')
+
+    def test_a_nested_checkout_without_a_remote_and_a_broken_gitmodules_is_unconfirmed(self):
+        self.machine('personal', personal_owners=['me'])
+        top = self.repo('proj/nr', 'https://github.com/me/top')
+        inner = top / 'inner'
+        inner.mkdir()
+        self.git(inner, 'init', '-q')
+        (inner / '.gitmodules').write_text('[broken\n')
+        self.assertEqual(self.answer_content(top)[0], 5)
+
+    def test_a_committed_gitmodules_git_cannot_parse_is_unreadable_not_empty(self):
+        self.machine('work', open_orgs=['github.com/up'], personal_owners=['me'])
+        src = self.repo('proj/bm', 'https://github.com/up/lib')
+        (src / '.gitmodules').write_text('[broken\n')
+        self.git(src, 'add', '--force', '.gitmodules')
+        self.git(src, 'commit', '-q', '-m', 'bad')
+        (src / '.gitmodules').unlink()
+        self.git(src, 'rm', '-q', '--cached', '.gitmodules')
+        self.assertNotEqual(self.answer_content(src)[1], 'open')
+
     def test_a_bare_repository_named_directly_with_a_transport_override_is_not_open(self):
         self.machine('work', open_orgs=['github.com/up'], personal_owners=['me'])
         (self.home / '.gitconfig').write_text('[safe]\n\tbareRepository = explicit\n')

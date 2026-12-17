@@ -247,6 +247,8 @@ private or unconfirmed remote, or anything unknown on a work machine.
   Legacy `--chrome --group personal` without `--content` does not look into nested repositories.
   A checkout whose `.gitmodules` was edited or emptied after it was committed shows only the edited copy. A branch whose
   `branch.*.remote` is a URL (as `git push -u` with a URL leaves) never reads open: it fails closed.
+  The folder's own `core.sshCommand`, `core.gitProxy` and similar keys are read for `open` only; `personal` is judged by the
+  remote's owner.
   A symlink inside the folder to a parent of a `work_dirs` folder (`/`, `~`) makes the folder work: over-strict, on purpose.
   So internal notes must never live untracked or unpublished inside an allowlisted clone: keep them in a folder of their own.
 - **Where it shows:** `check` prints `content=C` after `pair=` (only with `--content`), the session gets `AGENT_DATA_CONTENT=C`

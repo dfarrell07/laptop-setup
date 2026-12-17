@@ -249,19 +249,26 @@ def submodule_urls(repo):
         urls += config_values(repo, r"\.url$", "-f", ".gitmodules")
     for blob in ((":.gitmodules", "HEAD:.gitmodules") if not os.path.lexists(os.path.join(repo, ".gitmodules")) else ()):
         # the work tree copy is gone: what the index and HEAD declare still counts
-        status, out = git_run(repo, "config", "--blob", blob, "-z", "--get-regexp", r"\.url$")
-        if status == 0:
-            urls += [entry.split("\n", 1)[1] for entry in out.split("\0") if "\n" in entry]
+        urls += blob_urls(repo, blob)
     return urls
+
+
+def blob_urls(repo, blob, opts=()):
+    """The URLs a committed or indexed .gitmodules declares; none when there is no such file, Unreadable when it is there but git
+    cannot parse it."""
+    status, out = git_run(repo, *opts, "config", "--blob", blob, "-z", "--list")
+    if status == 0:
+        return [e.split("\n", 1)[1] for e in out.split("\0") if "\n" in e and e.split("\n", 1)[0].endswith(".url")]
+    if git_run(repo, *opts, "cat-file", "-e", blob)[0] == 0:
+        raise Unreadable
+    return []
 
 
 def bare_submodule_urls(here, written):
     """The submodule URLs a bare repository's config records, resolved as walk_repo does for a checkout."""
     opts, urls = ("--git-dir=.",), []
     found = config_values(here, r"^submodule\..*\.url$", opts=opts)
-    status, out = git_run(here, *opts, "config", "--blob", "HEAD:.gitmodules", "-z", "--get-regexp", r"\.url$")
-    if status == 0:  # what a clone of this repository declares, though it has no work tree
-        found += [entry.split("\n", 1)[1] for entry in out.split("\0") if "\n" in entry]
+    found += blob_urls(here, "HEAD:.gitmodules", opts)  # what a clone of this repository declares, though it has no work tree
     for url in found:
         declared = []
         if url.startswith(("./", "../")):
@@ -516,7 +523,7 @@ def nested_remotes(cwd, written, limit=20000, places=None):
                     urls.extend(every)
                 if not found or not isinstance(every, list) or transport_override(here, *opts):
                     ok = False
-                    if found and (not isinstance(every, list) or transport_override(here, *opts)):
+                    if not isinstance(every, list) or transport_override(here, *opts):
                         NESTED_UNREADABLE.append(here)  # one that cannot be judged: nothing about the folder is confirmed
             except Unreadable:
                 ok = False
@@ -570,6 +577,22 @@ def within(path, roots):
     """Whether path is one of roots or below one (real paths)."""
     p = os.path.realpath(path)
     return any(p == r or p.startswith(r.rstrip(os.sep) + os.sep) for r in roots)
+
+
+def folder_roots(cwd):
+    """The folder itself and the checkout it belongs to (also from inside .git or a bare repository) with its shared git dir:
+    what the child sees, not the repositories around it."""
+    roots = [cwd]
+    top = chomp(git_out(cwd, "rev-parse", "--show-toplevel") or "")
+    if not top:
+        gdir = chomp(git_out(cwd, "rev-parse", "--absolute-git-dir") or "")
+        top = os.path.dirname(gdir) if os.path.basename(gdir) == ".git" else gdir or bare_root(cwd) or ""
+    if top:
+        roots.append(top)
+    common = chomp(git_out(cwd, "rev-parse", "--git-common-dir") or "")
+    if common:
+        roots.append(os.path.join(cwd, common))
+    return roots
 
 
 def under_work_dir(places, dirs, scope=None):
@@ -649,8 +672,7 @@ def repo_signal(cwd, facts, content=False):
             p = parse_remote(u)
             if p and is_work(p[0], p[1], work):
                 return "work", f"repository {'/'.join([p[0], *p[1][:1]])} (in a repository around this folder)"
-    top = chomp(git_out(cwd, "rev-parse", "--show-toplevel") or "") or bare_root(cwd) or cwd
-    hit = under_work_dir(places, strings("work_dirs"), scope=[os.path.realpath(x) for x in (cwd, top, *LINK_TARGETS)])
+    hit = under_work_dir(places, strings("work_dirs"), scope=[os.path.realpath(x) for x in (*folder_roots(cwd), *LINK_TARGETS)])
     if hit:
         return "work", f"under {hit}"
     if urls == UNREADABLE:
