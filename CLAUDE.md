@@ -92,6 +92,7 @@ make vault-merge FILE=path [FORCE=1] [DRY_RUN=1] [ADD_AUTH_KEYS=1]  # merge a pr
 make acli-token | acli-login  # Atlassian token into the vault (asked for, never shown), then the acli login; no sudo
 make fleet-sign KEY=~/.ssh/id_..._sk.pub  # once per machine: shows the staged scheduler catalog and agent-swarm spec (sha256), then installs and signs both (two touches); docs/delegate-cron.md
 make yubikey-check [SERIALS="A B"]  # are two plugged-in YubiKeys equivalent (vault recipients, SSH, signers)? read-only, no touch; docs/yubikeys.md
+make yubikey-sync [SERIALS="A B"] [APPLY=1]  # the guided fix for yubikey-check: print the plan, or APPLY=1 walks it step by step in a terminal (PIN/touch prompts are the targets' own); docs/yubikeys.md
 make vault-import FROM=host:path  # new machine, existing vault: writes vault-pass.sh, fetches the encrypted vault, tests a key
 make migration-inventory | workstation-audit  # private reports for a laptop move
 make schedule-review        # local page of scheduled jobs: prompts, schedules, account rule, findings; docs/delegate-cron.md

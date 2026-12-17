@@ -63,7 +63,7 @@ MAX_AGE_TIMEOUT = 3600  # a larger YUBIKEY_CHECK_AGE_TIMEOUT is ignored
 
 # What fixes a row that differs: shown next to it; the guided fix (make yubikey-sync) uses the same text.
 FIX = {
-    'piv-age': 'plug in only that key, make vault-add-key (or make vault-add-key NOPIN=1 for a spare)',
+    'piv-age': 'make vault-add-key with every key plugged in (an enrolled one opens the vault; it enrols the lowest-serial key without a recipient; NOPIN=1 for a spare)',
     'recipients': 'make vault-add-key for laptop-secrets; health and house: make add-yubikey in that repository',
     'recipients:chrome-bookmarks': 'make chrome-bookmarks-keys SERIAL=<that key\'s serial>',
     'fido-pin': 'make ssh-keys (sets the FIDO2 PIN, then makes the SSH key)',
@@ -393,7 +393,8 @@ def ssh_stub(home, serial, names):
 
 def auth_key_files(home):
     ssh = home / '.ssh'
-    return [ssh / 'id_ed25519_sk.pub'] + [Path(p) for p in sorted(glob.glob(str(ssh / 'id_ed25519_sk_backup*.pub')))]
+    # the directory is literal (a bracket in HOME is not glob syntax), as github-ssh-keys.sh quotes it
+    return [ssh / 'id_ed25519_sk.pub'] + [Path(p) for p in sorted(glob.glob(glob.escape(str(ssh)) + '/id_ed25519_sk_backup*.pub'))]
 
 
 def github_blobs(kind):

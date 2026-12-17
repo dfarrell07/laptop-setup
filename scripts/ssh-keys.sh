@@ -35,6 +35,15 @@ while :; do
     *) warn "more than one YubiKey inserted: leave only one"; continue ;;
   esac
   case " $done_serials " in *" $serial "*) warn "YubiKey $serial is done: swap in the next one"; continue ;; esac
+  # make yubikey-sync names the one key it approved: another card plugged in after its check is refused, not set up.
+  if [[ -n ${YUBIKEY_SYNC_SERIAL:-} && $serial != "$YUBIKEY_SYNC_SERIAL" ]]; then
+    # once the approved key is made, a different card at the next prompt only ends the loop: the key exists
+    if [[ " $done_serials " == *" $YUBIKEY_SYNC_SERIAL "* ]]; then
+      warn "YubiKey $serial is not the one make yubikey-sync approved ($YUBIKEY_SYNC_SERIAL): leaving it alone, not setting it up"
+      break
+    fi
+    die "YubiKey $serial is plugged in, but make yubikey-sync approved only $YUBIKEY_SYNC_SERIAL: unplug it and run make yubikey-sync again"
+  fi
 
   existing=$(grep -l " yubikey-$serial\$" "$SSH_DIR"/id_ed25519_sk.pub "$SSH_DIR"/id_ed25519_sk_backup*.pub 2>/dev/null | head -n1 || true)
   if [[ -n $existing ]]; then
@@ -74,7 +83,10 @@ done
 
 compgen -G "$SSH_DIR/id_ed25519_sk_backup*.pub" >/dev/null \
   || warn "no backup YubiKey SSH key: losing this YubiKey locks SSH out. Re-run make ssh-keys with the backup."
-if [[ ${#added[@]} -gt 0 ]]; then
+if [[ ${#added[@]} -gt 0 && ${YUBIKEY_SYNC:-} == 1 ]]; then
+  # under make yubikey-sync the GitHub upload is its own step, once the new key file is confirmed (and it lists what goes up)
+  ok "not offering the GitHub upload here: make yubikey-sync does it next (make github-ssh-keys)"
+elif [[ ${#added[@]} -gt 0 ]]; then
   printf 'Add the new public keys to GitHub now (make github-ssh-keys)? [y/N] '
   read -r answer || answer=
   # Without this, SSH to GitHub fails later (smoke check github-ssh-auth) with no hint of why.

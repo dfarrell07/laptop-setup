@@ -2,7 +2,7 @@
        dotfiles packages repos notes \
        ssh desktop system repos_dnf redhat containers claude codex container \
        container-rebuild csb-audit ssh-keys github-ssh-keys vault-init vault-import vault-edit vault-view pull vault-share-init vault-join vault-add-key \
-       vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token drive-connect agent-notes-init vault-merge acli-token acli-login fleet-sign schedule-review yubikey-check update hooks pw-migrate agent-cred-setup agent-cred-add agent-cred-check gate worktree-prep \
+       vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token drive-connect agent-notes-init vault-merge acli-token acli-login fleet-sign schedule-review yubikey-check yubikey-sync update hooks pw-migrate agent-cred-setup agent-cred-add agent-cred-check gate worktree-prep \
        smoke-test-container smoke-test-user logins relogin owner-todo owner-ack \
        ci syntax-check shellcheck markdownlint commitlint check-vars-sync \
        test-scripts test-poller test-gitleaks test-% \
@@ -10,6 +10,29 @@
        preflight guard-not-root guard-libvirt-group \
        pip-lock pip-sync npm setup-yubikeys collections vendor-collections migration-inventory workstation-audit chrome-bookmarks chrome-bookmarks-export chrome-bookmarks-install chrome-bookmarks-backup chrome-bookmarks-verify chrome-bookmarks-keys chrome-bookmarks-edit chrome-bookmarks-check chrome-bookmarks-seal chrome-bookmarks-curated-verify chrome-extensions chrome-agents-setup usb-add aide-rebaseline \
        test-vm repos-dnf
+
+# SERIALS and APPLY are read raw: a command-line SERIALS="$(shell ...)" would run when make exports it to a recipe, so the check
+# comes before any recipe and before the first $(shell) below, which exports it. SERIALS is digits and spaces, APPLY is exactly
+# empty, 0 or 1, and a caller cannot override MAKECMDGOALS to skip the check. (An immediate assignment on the command line,
+# SERIALS:='$(shell ...)', or any variable set in the MAKEFLAGS environment variable, expands before any makefile line is read:
+# pass untrusted values to scripts/yubikey-sync.py directly.)
+ifneq ($(filter-out default undefined,$(origin MAKECMDGOALS)),)
+$(error MAKECMDGOALS must not be set by the caller)
+endif
+ifneq ($(filter yubikey-sync yubikey-check,$(MAKECMDGOALS)),)
+ifneq ($(strip $(subst 9,,$(subst 8,,$(subst 7,,$(subst 6,,$(subst 5,,$(subst 4,,$(subst 3,,$(subst 2,,$(subst 1,,$(subst 0,,$(value SERIALS)))))))))))),)
+$(error yubikey-sync and yubikey-check: SERIALS takes digits and spaces only (SERIALS="A B"))
+endif
+ifneq ($(filter yubikey-sync,$(MAKECMDGOALS)),)
+ifneq ($(value APPLY),)
+ifneq ($(value APPLY),0)
+ifneq ($(value APPLY),1)
+$(error yubikey-sync: APPLY takes 0, 1 or nothing (APPLY=1))
+endif
+endif
+endif
+endif
+endif
 
 # *** ORDERING CRITICAL — DO NOT MOVE THESE BLOCKS ***
 # The make -n check MUST precede 'override MAKEFLAGS :=' because:
@@ -170,6 +193,7 @@ help:
 	@echo "  acli-token             Ask for an Atlassian API token (hidden), store it in the vault, then make acli-login"
 	@echo "  agent-notes-init       This machine's agent-notes setup: shared vault, private repo, keys, sync and check"
 	@echo "  yubikey-check [SERIALS=\"A B\"]  Are the plugged-in YubiKeys equivalent (vault recipients, SSH, signers)? Read-only, no touch"
+	@echo "  yubikey-sync [SERIALS=\"A B\"] [APPLY=1]  The guided fix for what yubikey-check shows: print the plan, or with APPLY=1 walk it step by step in a terminal"
 	@echo "  fleet-sign KEY=~/.ssh/id_..._sk.pub  Install and sign the staged scheduler catalog and agent swarm (two touches)"
 	@echo "  schedule-review        Local page of every scheduled job: prompt, schedule, account rule, findings"
 	@echo "  acli-login             Log acli in to Jira from the vault (no sudo; from a desktop session)"
@@ -731,6 +755,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-yubikey-check.py' \
 	'.venv/bin/python3 -I scripts/test-schedule-review.py' \
 	'.venv/bin/python3 -I scripts/test-agent-artifacts.py' \
+	'.venv/bin/python3 -I scripts/test-yubikey-sync.py' \
 	'.venv/bin/python3 -I scripts/test-delegate-cron.py' \
 	'.venv/bin/python3 -I scripts/test-delegate-cron-scenarios.py' \
 	'.venv/bin/python3 -I scripts/test-delegate-cron-prefetch.py' \
@@ -974,6 +999,16 @@ yubikey-check: guard-not-root
 	set -f; for s in $$SERIALS; do case "$$s" in *[!0-9]*) echo "yubikey-check: SERIALS takes digits only (SERIALS=\"A B\")" >&2; exit 3;; esac; done; \
 	"$$py" -I scripts/yubikey-check.py $$SERIALS; rc=$$?; \
 	echo "yubikey-check: exit $$rc (0 equivalent, 1 differ, 2 unchecked, 3 usage)"; exit $$rc
+
+# The guided fix for yubikey-check (docs/yubikeys.md): the plan only, or with APPLY=1 a walk through it in a terminal (each
+# step runs one existing make target with the terminal attached). Like yubikey-check, any non-zero exit of the script is
+# returned by make as 2; the last line gives the script's own code.
+yubikey-sync: guard-not-root
+	@py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; \
+	set -f; for s in $$SERIALS; do case "$$s" in *[!0-9]*) echo "yubikey-sync: SERIALS takes digits only (SERIALS=\"A B\")" >&2; exit 3;; esac; done; \
+	apply=; case "$$APPLY" in ""|0) ;; 1) apply=--apply;; *) echo "yubikey-sync: APPLY takes 0, 1 or nothing (APPLY=1)" >&2; exit 3;; esac; \
+	"$$py" -I scripts/yubikey-sync.py $$apply $$SERIALS; rc=$$?; \
+	echo "yubikey-sync: exit $$rc (0 nothing to do or done, 1 steps pending/failed/declined, 2 could not check, 3 usage or no terminal, 130 interrupted)"; exit $$rc
 
 # Owner, once per machine: shows the staged delegate-cron catalog and agent-swarm spec with sha256, then (after a typed yes)
 # enables both, trusts KEY, applies their chunks without sudo and signs each with one touch. A @LIVE_PROOF@ cron placeholder is filled
