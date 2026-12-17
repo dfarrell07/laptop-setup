@@ -189,6 +189,29 @@ class Preview(Case):
         self.assertIn(f'catalog sha256 as filled and signed: {installed}', screen)  # the screen's filled value is the installed, signed one
         self.assertIn(f'--expect-sha256 {installed}', '\n'.join(self.calls()))
 
+    def test_the_preview_refuses_a_config_that_a_run_refuses(self):
+        self.config.write_text(self.config.read_text() + 'delegate_cron_dir: /elsewhere\n')
+        code, out = self.preview()
+        self.assertEqual(code, 2)
+        self.assertIn('delegate_cron_dir', '\n'.join(out))
+        self.assertEqual(self.go(), 2)
+
+    def test_the_stable_value_follows_the_one_generation_decision_even_in_the_same_minute_as_the_last_sign(self):
+        folder = self.home / '.config/laptop-setup/delegate-cron'
+        folder.mkdir(parents=True)
+        staged = 'generation: 3\ntasks: [@LIVE_PROOF@]\n'
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text(staged)
+        now = datetime(2026, 12, 15, 23, 50)
+        (folder / 'catalog.yml').write_text(staged.replace('@LIVE_PROOF@', '30 0 16 12 *'))  # what a sign at this very minute installed
+        (folder / 'prompts').mkdir()
+        code, out = self.preview(now)
+        self.assertEqual(code, 0, out)
+        stable = [l for l in out if l.startswith('catalog sha256 before')]
+        filled = [l for l in out if l.startswith('catalog sha256 as filled')]
+        # the filled catalog equals the installed one, so no bump: the stable value is generation 3 too, not 4
+        self.assertIn(hashlib.sha256(staged.encode()).hexdigest(), stable[0], out)
+        self.assertIn(hashlib.sha256(staged.replace('@LIVE_PROOF@', '30 0 16 12 *').encode()).hexdigest(), filled[0], out)
+
     def test_the_preview_refuses_what_fleet_sign_refuses(self):
         self.stage.joinpath('swarm/swarm.yml').write_text('this: [is not\n')
         code, out = self.preview()
@@ -428,7 +451,7 @@ class FleetSign(Case):
         self.assertFalse(any(c.startswith('delegate-cron sign') for c in self.calls()), self.calls())
         self.assertNotIn('PARTIAL', self.text())
 
-    def test_a_failure_after_the_catalog_is_verified_says_the_swarm_is_not_applied(self):
+    def test_a_failure_after_the_catalog_is_verified_says_the_swarm_is_not_confirmed_applied(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         for failing in ('agent-swarm sign', 'agent-swarm verify', 'agent-swarm apply'):
             with self.subTest(failing=failing):
@@ -437,7 +460,7 @@ class FleetSign(Case):
                 self.assertEqual(self.go(), 1, self.text())
                 self.assertIn(f'FAILED at {failing}', self.text())
                 self.assertIn('PARTIAL: the delegate-cron catalog is signed and verified', self.text())
-                self.assertIn('the swarm is NOT applied', self.text())
+                self.assertIn('the swarm is NOT confirmed applied', self.text())
 
     def test_a_failure_before_the_catalog_is_verified_is_not_partial(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
