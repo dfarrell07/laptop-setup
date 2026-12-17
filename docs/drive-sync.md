@@ -188,7 +188,9 @@ is loaded or running, or its state cannot be read (`systemctl --user is-active` 
 answer rc 113 "Could not find ...", any other answer fails: a job outlives its deleted files). The role's own check after
 stopping the job asks the same and fails the run on anything else (with no systemd user manager there is nothing to ask).
 `drive-pull-readonly` FAILs for the same leftovers, a `-ro` section that is not exactly one `type = drive` with exactly one
-`scope = drive.readonly` (and at most one token), a missing `drive-pull`, and an account in both lists. On a work machine
+`scope = drive.readonly` (at most one token, no setting beyond `type`, `client_id`, `client_secret`, `scope`, `token` and
+`team_drive`), a missing `drive-pull`, and an account in both lists. A config that exists but cannot be read FAILs (it never
+reads as "nothing there"). On a work machine
 `drive-sync-auth` and `drive-pull-readonly` also FAIL on any `[drive-*]` section that is not a configured `-ro` one (a write
 remote, with or without a token), and `drive-pull-readonly` on a `drive-pull` left behind with no read-only account. The config is the one
 `drive_sync_config` names. The role itself stops and disables the push timer and service by unit name (and boots the
@@ -214,23 +216,31 @@ Setup:
    creates `~/drive/<account>/.pulled` (0700) and deploys `~/.local/bin/drive-pull`. No
    timer, LaunchAgent or `drive-sync` command is deployed for it.
 3. `drive-pull auth owner`: the browser consent, done by the owner on this machine; rclone stores the token in
-   `drive-sync.conf` (0600), and `drive-pull` writes `~/.local/state/drive-pull/<account>.enrolled` once the consent came back with
-   a token: only an enrolled token is ever used. The consent screen needs `.../auth/drive.readonly` among the OAuth client's
+   `drive-sync.conf` (0600). `drive-pull` hashes the section's refresh token before the consent and again after it; only a token
+   that changed (an old one that rclone kept after "replace it?" answered `n`, or `env_auth` skipping the consent, does not
+   count, and the command exits non-zero) is enrolled: it writes `~/.local/state/drive-pull/<account>.enrolled` with that hash
+   (never the token). Only a token whose refresh-token hash the marker names is ever used, so a token pasted later under an old
+   marker is refused too (rclone's hourly rewrite of the access token and expiry changes nothing: the refresh token is hashed,
+   not the whole line). The consent screen needs `.../auth/drive.readonly` among the OAuth client's
    scopes (Google Cloud console > Google Auth Platform > Data Access).
 4. `drive-pull pull owner <host>/<path>`: copies another machine's `laptop-drive/<host>/<path>` into
    `~/drive/<account>/.pulled/<host>/<path>`. `drive-pull status [--local]` shows each remote's state and Drive free space.
 
 `drive-pull` has no other command (no push, sync, delete or restore) and runs rclone through one function that allows only
 `lsjson`, `copy`, `copyto`, `about`, `listremotes` and `config` (for `auth`), on a `drive-<account>-ro` remote, with its own
-`--config`, `--drive-scope drive.readonly` and `--drive-skip-shortcuts`, under `env -i` with a short list of variables (`HOME`,
-`PATH`, `XDG_RUNTIME_DIR`, `TMPDIR`, `LANG`, `LC_ALL`, the proxy and certificate variables, and the display, session bus and
-browser variables the consent needs), so no `RCLONE_*` variable reaches it, whatever its name (`RCLONE_CONFIG_<REMOTE>_SCOPE`
-would otherwise override the section). Every local check runs before Drive is contacted or
+`--config`, `--drive-scope drive.readonly`, `--drive-env-auth=false`, `--drive-service-account-file=`,
+`--drive-service-account-credentials=` (those three options would otherwise take precedence over the token) and
+`--drive-skip-shortcuts`, under `env -i` with a short list of variables (`HOME`, `PATH`, `XDG_RUNTIME_DIR`, `TMPDIR`, `LANG`,
+`LC_ALL`, the proxy and certificate variables, and the display, session bus, `XDG_DATA_DIRS`, `XDG_CONFIG_HOME` and browser
+variables the consent needs), so no `RCLONE_*` variable reaches it, whatever its name (`RCLONE_CONFIG_<REMOTE>_SCOPE` would
+otherwise override the section). Every local check runs before Drive is contacted or
 anything is authorized: an absolute path, `..`, empty or `.` parts, backslashes and control characters, a pull of a whole host
 (the restore form) or of this machine's own `drive_sync_host`, a name the folder pull would leave out (see below), a symlink
 at `~/drive`, `~/drive/<account>`, `.pulled` or any ancestor of them under the home, a symlink at or inside the destination.
-`drive-pull auth` and every pull then require the remote to be exactly one section with one `type = drive` and exactly one
-`scope = drive.readonly` line, else they stop with no rclone consent or download: a section that is missing, duplicated or
+`drive-pull auth` and every pull then require the remote to be exactly one section with one `type = drive`, exactly one
+`scope = drive.readonly` line and no key beyond `type`, `client_id`, `client_secret`, `scope`, `token` and `team_drive`
+(`env_auth`, `service_account_*`, `token_url`, `auth_url`, `root_folder_id` and the like can change which credentials rclone
+uses), else they stop with no rclone consent or download: a section that is missing, duplicated or
 scoped otherwise is repaired by the apply, never by this command. The config is read the way rclone reads it: a key and its
 value are split at the first `=` or `:` (`scope: drive` is a scope line, `token: {...}` a token), blanks and comments do not
 matter and keys are compared in lower case, so a second scope or type line in any spelling fails the check. Goconfig's quoting
@@ -274,10 +284,12 @@ is missing, repeated, written with a colon or different, another type, a second 
 role **fails** and edits nothing: delete the section by hand, revoke the client at Google Account > Security > Third-party
 access, run `make apply CHUNK=drive_sync`, then `drive-pull auth <account>` (re-consent). A token under a visible
 `drive.readonly` line is protected only by the enrolment marker: a scope line proves nothing about what Google granted, so
-`drive-pull` refuses a token that `drive-pull auth` did not enrol on this machine (the marker `~/.local/state/drive-pull/<account>.enrolled`
-is missing), `drive-pull status` says so, `make verify` reports the account as not authorized, and the apply warns until the
-owner runs `drive-pull auth <account>`; the new consent replaces that token. The marker is a note on this machine, not a proof:
-a token swapped by hand after the consent is not noticed (revoke the client if in doubt). After the role sets the remotes up, a
+`drive-pull` refuses a token that `drive-pull auth` did not enrol on this machine (the marker
+`~/.local/state/drive-pull/<account>.enrolled` is missing, or names the hash of another token), `drive-pull status` says so,
+`make verify` reports the account as not authorized, and the apply warns until the owner runs
+`drive-pull auth <account>`; the new consent replaces that token. The marker proves only that the token in the file is the
+one that came out of a consent that ran here: it is not Google's word on its scope, and the apply warns only about a missing
+marker (`drive-pull` and `make verify` also compare the hash). After the role sets the remotes up, a
 second `scope` or `type` line left over (for example written with a colon, which the apply does not replace) fails the run.
 
 Revoke: Google Account > Security > Third-party access, remove the client (it cuts the push side's tokens on the personal
@@ -304,8 +316,9 @@ Chunk `drive_sync` (low risk, no sudo, Linux and macOS, after `agents`, requires
 fails the push); with no accounts, or on a work machine, it passes as not applicable. With `drive_sync_readonly_accounts`,
 `drive-sync-auth` also reports a `-ro` remote without a token (presence only, the value is never read) and
 `drive-pull-readonly` fails on a work machine that still has a push timer, LaunchAgent or `drive-sync` command, on a `-ro`
-section that is not exactly one `type = drive` with one `scope = drive.readonly`, and on a missing `drive-pull`. A token that
-`drive-pull auth` did not enrol on this machine counts as not authorized there.
+section that is not exactly one `type = drive` with one `scope = drive.readonly` (at most one token, no other setting), and on
+a missing `drive-pull`. A token that `drive-pull auth` did not enrol on this machine (no marker, or a marker for another token),
+or a second token line, counts as not authorized there.
 
 ## Slices
 

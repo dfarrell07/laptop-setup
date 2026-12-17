@@ -624,9 +624,13 @@ _drive_label=com.laptop-setup.drive-sync-push
 # What the rclone config says about one section, read the way rclone reads it (blanks around lines and inside the brackets do
 # not matter; a key and its value are split at the first = or :, so "scope: drive" is a scope line; comments are skipped;
 # keys are compared in lower case): "<sections> <scope lines> <scope lines other than drive.readonly> <token lines> <type =
-# drive lines> <other type lines>". Values are never printed.
+# drive lines> <other type lines> <lines of any other key>". Only type, client_id, client_secret, scope, token and team_drive
+# may appear in a section: another key (env_auth, service_account_file, token_url ...) can change which credentials rclone
+# uses. Values are never printed. No config file is "0 0 0 0 0 0 0"; a config that exists but cannot be read is "-1 -1 -1 -1 -1
+# -1 -1", which every caller treats as a failure (never as "nothing there").
 _drive_section() {
   local out
+  [[ -e "$_drive_conf" ]] || { echo "0 0 0 0 0 0 0"; return 0; }
   out=$(DRIVE_SECTION=$1 awk '
     BEGIN { s = ENVIRON["DRIVE_SECTION"] }
     { l = $0; sub(/^[[:space:]]+/, "", l); sub(/[[:space:]]+$/, "", l) }
@@ -637,22 +641,46 @@ _drive_section() {
       sub(/[[:space:]]+$/, "", k); sub(/^[[:space:]]+/, "", v)
       if (k == "scope") { sc++; if (v != "drive.readonly") bad++ }
       else if (k == "token") tk++
-      else if (k == "type") { if (v == "drive") ty++; else tyo++ } }
-    END { print n + 0, sc + 0, bad + 0, tk + 0, ty + 0, tyo + 0 }' "$_drive_conf" 2>/dev/null) || true
-  echo "${out:-0 0 0 0 0 0}"
+      else if (k == "type") { if (v == "drive") ty++; else tyo++ }
+      else if (k != "client_id" && k != "client_secret" && k != "team_drive") oth++ }
+    END { print n + 0, sc + 0, bad + 0, tk + 0, ty + 0, tyo + 0, oth + 0 }' "$_drive_conf" 2>/dev/null) || out=""
+  echo "${out:--1 -1 -1 -1 -1 -1 -1}"
 }
-_drive_has_token() { local n _sc _bad tk; read -r n _sc _bad tk _ <<<"$(_drive_section "$1")"; [[ ${tk:-0} -gt 0 ]]; }
-# A read-only remote is usable when it holds a token and drive-pull auth enrolled it on this machine (it writes the marker after
-# a consent that ran here): a token that was already there has an unknown origin and scope, and drive-pull refuses it.
-_drive_ro_enrolled() { _drive_has_token "drive-$1-ro" && [[ -f "$HOME/.local/state/drive-pull/$1.enrolled" ]]; }
+# Exactly one token line, like drive-pull (a duplicated token line is not a token anybody enrolled).
+_drive_has_token() { local n _sc _bad tk; read -r n _sc _bad tk _ <<<"$(_drive_section "$1")"; [[ ${tk:--1} -eq 1 ]]; }
+# The hash of the refresh token of one section (the value goes into sha256 and is never printed; a token with no refresh_token
+# field is hashed whole): what the marker holds. Not the whole line: rclone rewrites the access token there on every refresh.
+_drive_token_hash() {
+  DRIVE_SECTION=$1 awk '
+    BEGIN { s = ENVIRON["DRIVE_SECTION"] }
+    { l = $0; sub(/^[[:space:]]+/, "", l); sub(/[[:space:]]+$/, "", l) }
+    l ~ /^\[.*\]$/ { h = l; sub(/^\[[[:space:]]*/, "", h); sub(/[[:space:]]*\]$/, "", h); f = (h == s); next }
+    !f || l == "" || l ~ /^[#;]/ { next }
+    { p = match(l, /[=:]/); if (!p) next
+      k = tolower(substr(l, 1, p - 1)); v = substr(l, p + 1)
+      sub(/[[:space:]]+$/, "", k); sub(/^[[:space:]]+/, "", v)
+      if (k == "token") { if (match(v, /"refresh_token"[[:space:]]*:[[:space:]]*"[^"]*"/)) { v = substr(v, RSTART, RLENGTH); gsub(/[[:space:]]+/, "", v) }; print v } }' "$_drive_conf" 2>/dev/null | { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; } | cut -d ' ' -f 1
+}
+# A read-only remote is usable when it holds exactly one token and drive-pull auth enrolled that very token on this machine (its
+# marker names the hash of the token it got from a consent that ran here): a token that was already there, or pasted or swapped
+# after the consent, has an unknown origin and scope, and drive-pull refuses it.
+_drive_ro_enrolled() {
+  local tag hash _
+  _drive_has_token "drive-$1-ro" || return 1
+  [[ -f "$HOME/.local/state/drive-pull/$1.enrolled" ]] || return 1
+  read -r tag hash _ <"$HOME/.local/state/drive-pull/$1.enrolled" || true
+  [[ $tag == token-sha256 && -n ${hash:-} && $hash == "$(_drive_token_hash "drive-$1-ro")" ]]
+}
 # Every drive-* section of the config that is not one of the configured read-only remotes (the names are in $1, one per line):
 # a write remote or an unconfigured -ro one, with or without a token, is a write credential or a stale one on a work machine.
+# Prints -1 when a config that exists cannot be read (a failure for the caller), 0 when there is none.
 _drive_foreign_sections() {
+  [[ -e "$_drive_conf" ]] || { echo 0; return 0; }
   DRIVE_KEEP=$(while read -r _k; do [[ -z "$_k" ]] || echo "drive-$_k-ro"; done <<<"$1") awk '
     BEGIN { n = split(ENVIRON["DRIVE_KEEP"], k, "\n"); for (i = 1; i <= n; i++) ok[k[i]] = 1 }
     { l = $0; sub(/^[[:space:]]+/, "", l); sub(/[[:space:]]+$/, "", l) }
     l ~ /^\[[[:space:]]*drive-/ { h = l; sub(/^\[[[:space:]]*/, "", h); sub(/[[:space:]]*\].*$/, "", h); if (!(h in ok)) c++ }
-    END { print c + 0 }' "$_drive_conf" 2>/dev/null || echo 0
+    END { print c + 0 }' "$_drive_conf" 2>/dev/null || echo -1
 }
 # Is a push job loaded or running right now (not just enabled or present as a file)? The units, and the LaunchAgent in either
 # launchd domain. Only an explicit "not there" answer counts as no: systemctl is-active must say inactive or failed (a unit that
@@ -685,8 +713,11 @@ _drive_foreign=0
 _drive_work_bad=""
 if [[ "$profile" == "work" && -z "$CONTAINER" ]]; then
   _drive_foreign=$(_drive_foreign_sections "$_drive_ro_accounts")
-  [[ "$_drive_foreign" -eq 0 ]] ||
+  if [[ "$_drive_foreign" -lt 0 ]]; then
+    _drive_work_bad="$_drive_conf could not be read, so a write credential in it cannot be ruled out"
+  elif [[ "$_drive_foreign" -ne 0 ]]; then
     _drive_work_bad="$_drive_foreign drive-* remote(s) in $_drive_conf besides the read-only ones (a write credential or a stale remote: delete the sections, revoke the client at Google Account > Security > Third-party access, make apply CHUNK=drive_sync)"
+  fi
 fi
 if [[ "$profile" == "work" ]]; then
   # work machines never push personal Drive (owner decision 2026-12-02): the role refuses accounts and removes the job;
@@ -791,21 +822,22 @@ else
   fi
   while read -r _da; do
     [[ -n "$_da" ]] || continue
-    read -r _dn _dsc _dbad _dtk _dty _dtyo <<<"$(_drive_section "drive-$_da-ro")"
-    if [[ "$_dn" -eq 0 ]]; then _drive_pull_warn+=" drive-$_da-ro is not configured yet (make apply CHUNK=drive_sync);"
+    read -r _dn _dsc _dbad _dtk _dty _dtyo _doth <<<"$(_drive_section "drive-$_da-ro")"
+    if [[ "$_dn" -lt 0 ]]; then _drive_pull_bad+=" $_drive_conf could not be read;"
+    elif [[ "$_dn" -eq 0 ]]; then _drive_pull_warn+=" drive-$_da-ro is not configured yet (make apply CHUNK=drive_sync);"
     elif [[ "$_dn" -gt 1 ]]; then _drive_pull_bad+=" drive-$_da-ro is in the config more than once;"
-    elif [[ "$_dsc" -ne 1 || "$_dbad" -gt 0 || "$_dty" -ne 1 || "$_dtyo" -gt 0 || "$_dtk" -gt 1 ]]; then
-      _drive_pull_bad+=" drive-$_da-ro is not exactly one type = drive with one scope = drive.readonly and at most one token;"
+    elif [[ "$_dsc" -ne 1 || "$_dbad" -gt 0 || "$_dty" -ne 1 || "$_dtyo" -gt 0 || "$_dtk" -gt 1 || "$_doth" -gt 0 ]]; then
+      _drive_pull_bad+=" drive-$_da-ro is not exactly one type = drive with one scope = drive.readonly, at most one token and no other setting;"
     fi
   done <<<"$_drive_ro_accounts"
   if [[ ! -x "$HOME/.local/bin/drive-pull" ]]; then _drive_pull_bad+=" ~/.local/bin/drive-pull is missing;"; fi
   if [[ -n "$_drive_pull_bad" ]]; then record "drive-pull-readonly" "FAIL" "${_drive_pull_bad# } make apply CHUNK=drive_sync"
   elif [[ -n "$_drive_pull_warn" ]]; then record "drive-pull-readonly" "WARN" "${_drive_pull_warn# }"
   else record "drive-pull-readonly" "PASS"; fi
-  unset _drive_pull_bad _drive_pull_warn _dn _dsc _dbad _dtk _dty _dtyo
+  unset _drive_pull_bad _drive_pull_warn _dn _dsc _dbad _dtk _dty _dtyo _doth
 fi
 unset _drive_accounts _drive_ro_accounts _drive_ro_missing _drive_label _da _db _k _drive_conf _drive_foreign _drive_work_bad _drive_overlap
-unset -f _drive_section _drive_has_token _drive_ro_enrolled _drive_foreign_sections _drive_job_active
+unset -f _drive_section _drive_has_token _drive_token_hash _drive_ro_enrolled _drive_foreign_sections _drive_job_active
 # Agent CLI logins (personal Claude homes, extra Claude dirs, personal Codex): logging in is an interactive owner step, so WARN with the
 # command and never start one. Each Claude home is checked as cper/cper2 run it: CLAUDE_CONFIG_DIR set to that home
 # (on macOS the Keychain item depends on it) and the backend and token variables claude_personal clears unset, so an

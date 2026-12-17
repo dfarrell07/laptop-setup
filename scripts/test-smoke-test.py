@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Check real Git reads, seeded files and personal-profile JSON without provisioning."""
+import hashlib
 import json
 import os
 import platform
@@ -2798,10 +2799,21 @@ class DriveSyncSmokeTests(unittest.TestCase):
     drive-pull-readonly: the pull-only accounts (drive_sync_readonly_accounts)."""
 
     RO_OK = '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\ntoken = {}\n'
-    NOT_ONLY = 'drive-owner-ro is not exactly one type = drive with one scope = drive.readonly and at most one token;'
+    NOT_ONLY = ('drive-owner-ro is not exactly one type = drive with one scope = drive.readonly, at most one token and no other '
+                'setting;')
+
+    @staticmethod
+    def token_digest(conf_text):
+        """What drive-pull auth records: the hash of the refresh_token field of the first token line (the whole value without
+        one), with a newline."""
+        match = re.search(r'^\s*token\s*[=:]\s*(.*?)\s*$', conf_text, re.M)
+        value = match.group(1) if match else ''
+        field = re.search(r'"refresh_token"\s*:\s*"[^"]*"', value)
+        return hashlib.sha256(((re.sub(r'\s+', '', field.group(0)) if field else value) + '\n').encode()).hexdigest()
 
     def run_block(self, linux, profile='personal', accounts='owner', job='', systemd='', container='',
-                  command=False, ro='', ro_conf='', pull=True, conf='.config/rclone/drive-sync.conf', marker=True):
+                  command=False, ro='', ro_conf='', pull=True, conf='.config/rclone/drive-sync.conf', marker=True,
+                  marker_text=None, conf_mode=None, tools=()):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
         start = source.index('# Drive sync (docs/drive-sync.md): a token per account')
         end = source.index('unset _drive_accounts', start)
@@ -2816,11 +2828,14 @@ class DriveSyncSmokeTests(unittest.TestCase):
                 (home / '.local/bin').mkdir(parents=True, exist_ok=True)
                 (home / '.local/bin/drive-pull').write_text('#!/bin/sh\n')
                 (home / '.local/bin/drive-pull').chmod(0o755)
-            only_tools(stubs, 'awk', 'sed', 'head', 'id')
-            if marker:  # drive-pull auth leaves one per account it enrolled
+            only_tools(stubs, 'awk', 'sed', 'head', 'id', 'cut', *(tools or ('sha256sum',)))
+            if marker:  # drive-pull auth leaves one per account it enrolled: the hash of the token it got from the consent
                 (home / '.local/state/drive-pull').mkdir(parents=True)
                 for account in ro.split():
-                    (home / '.local/state/drive-pull' / f'{account}.enrolled').write_text('enrolled\n')
+                    (home / '.local/state/drive-pull' / f'{account}.enrolled').write_text(
+                        marker_text if marker_text is not None else f'token-sha256 {self.token_digest(ro_conf)} 2026-12-17T00:00:00Z\n')
+            if conf_mode is not None:
+                (home / conf).chmod(conf_mode)
             # systemctl --user is-failed/is-enabled --quiet <unit>: true when SYSTEMD names "<verb>:<unit>".
             # systemctl --user is-active <unit> answers like systemd: "active" (token is-active:<unit>), "activating"
             # (activating:<unit>), an error with no output (error:<unit>), or "inactive" with exit 3
@@ -2969,6 +2984,67 @@ class DriveSyncSmokeTests(unittest.TestCase):
                                  'WARN read-only not authorized on this machine: owner (drive-pull auth <account>)')
                 got = self.run_block(True, profile=profile, accounts='', ro='owner', ro_conf=self.RO_OK)
                 self.assertEqual(got['drive-sync-auth'], 'PASS ')
+
+    def test_a_marker_counts_only_for_the_token_it_names(self):
+        ok = self.token_digest(self.RO_OK)
+        warn = 'WARN read-only not authorized on this machine: owner (drive-pull auth <account>)'
+        for case, text in (('the old marker format', 'enrolled\n'), ('empty', ''), ('no hash', 'token-sha256\n'),
+                           ('another token', f'token-sha256 {self.token_digest("token = other")} t\n'),
+                           ('wrong tag', f'sha256 {ok} t\n')):
+            for profile in ('work', 'personal'):
+                with self.subTest(case, profile=profile):
+                    got = self.run_block(True, profile=profile, accounts='', ro='owner', ro_conf=self.RO_OK, marker_text=text)
+                    self.assertEqual(got['drive-sync-auth'], warn)
+        # rclone rewrites the access token and expiry on a refresh: the enrolment stays
+        refreshed = self.RO_OK.replace('{}', '{"access_token":"a2","refresh_token":"r","expiry":"2"}')
+        enrolled = self.token_digest('token = {"refresh_token":"r"}')
+        got = self.run_block(True, accounts='', ro='owner', ro_conf=refreshed, marker_text=f'token-sha256 {enrolled} t\n')
+        self.assertEqual(got['drive-sync-auth'], 'PASS ')
+        # a token pasted after the consent (the marker names the hash of the one that came out of it)
+        got = self.run_block(True, accounts='', ro='owner', ro_conf=self.RO_OK.replace('{}', '{"pasted":1}'),
+                             marker_text=f'token-sha256 {ok} t\n')
+        self.assertEqual(got['drive-sync-auth'], warn)
+        got = self.run_block(True, accounts='', ro='owner', ro_conf=self.RO_OK, marker_text=f'token-sha256 {ok} t\n')
+        self.assertEqual(got['drive-sync-auth'], 'PASS ')
+        # macOS without sha256sum: shasum -a 256 gives the same hash
+        if shutil.which('shasum'):
+            got = self.run_block(False, accounts='', ro='owner', ro_conf=self.RO_OK, tools=('shasum',))
+            self.assertEqual(got['drive-sync-auth'], 'PASS ')
+
+    def test_a_duplicated_token_is_not_a_token(self):
+        two = self.RO_OK + 'token: {"b":2}\n'
+        for profile in ('work', 'personal'):
+            got = self.run_block(True, profile=profile, accounts='', ro='owner', ro_conf=two)
+            self.assertEqual(got['drive-sync-auth'], 'WARN read-only not authorized on this machine: owner (drive-pull auth <account>)')
+            self.assertEqual(got['drive-pull-readonly'], f'FAIL {self.NOT_ONLY} make apply CHUNK=drive_sync')
+        # a write account with two token lines is not authorized either
+        got = self.run_block(True, accounts='owner', ro='', ro_conf='token: {"b":2}\n')
+        self.assertEqual(got['drive-sync-auth'], 'WARN not authorized on this machine: owner (drive-sync auth <account>, or make '
+                                                 'vault-drive-token on a machine that is)')
+        self.assertEqual(self.run_block(True, accounts='owner', ro='', ro_conf='')['drive-sync-auth'], 'PASS ')
+
+    def test_a_setting_outside_the_allowlist_fails_the_pull_check(self):
+        for extra in ('env_auth = true\n', 'Service_Account_File: /k.json\n', 'service_account_credentials = {}\n',
+                      'token_url = https://x.example/t\n', 'auth_url: https://x.example/a\n', 'root_folder_id = x\n'):
+            for profile in ('work', 'personal'):
+                with self.subTest(extra=extra, profile=profile):
+                    got = self.run_block(True, profile=profile, accounts='', ro='owner', ro_conf=self.RO_OK + extra)
+                    self.assertEqual(got['drive-pull-readonly'], f'FAIL {self.NOT_ONLY} make apply CHUNK=drive_sync')
+        ok = self.RO_OK + 'client_id = a\nclient_secret = b\nteam_drive = \n'
+        self.assertEqual(self.run_block(True, profile='work', accounts='', ro='owner', ro_conf=ok)['drive-pull-readonly'], 'PASS ')
+
+    @unittest.skipIf(os.geteuid() == 0, 'root reads a mode 000 file')
+    def test_a_config_that_cannot_be_read_fails_closed(self):
+        # awk failing used to read as "no sections" (0 0 0 ...) and the foreign-remote count as 0
+        for profile in ('work', 'personal'):
+            with self.subTest(profile):
+                got = self.run_block(True, profile=profile, accounts='', ro='owner', ro_conf=self.RO_OK, conf_mode=0)
+                self.assertTrue(got['drive-pull-readonly'].startswith('FAIL'), got)
+                self.assertIn('could not be read', got['drive-pull-readonly'])
+                self.assertTrue(got['drive-sync-auth'].startswith(('WARN', 'FAIL')), got)
+        got = self.run_block(True, profile='work', accounts='', ro='owner', ro_conf=self.RO_OK, conf_mode=0)
+        self.assertTrue(got['drive-sync-auth'].startswith('FAIL'), got)
+        self.assertIn('could not be read', got['drive-sync-auth'])
 
     def test_pull_readonly_rejects_an_account_that_is_both_pushed_and_pulled(self):
         for accounts, ro in (('owner', 'owner'), ('kid-ro', 'kid'), ('partner\nowner', 'owner')):
