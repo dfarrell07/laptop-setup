@@ -159,6 +159,14 @@
   `open` content). A built-in subagent runs on your own account, so for `personal` or `internal` content first check that
   account fits the mark. Never route around delegate, which never picks the caller's own account. It paces other people's
   accounts and spends quota that would lapse: never ask the user about them or estimate their quota.
+- `tk` (`delegate tokens`) is the single source of truth for how much budget is left (owner, 2026-12-17; interactive, cron and
+  GitOps-managed agents alike). Before you say there is no capacity, park work on delegate, wait for a reset or fall back to a
+  built-in subagent or a weaker model for budget reasons, run `tk` and go by it: not by your own reading of a refusal, a
+  nudge, `delegate budget` or a stale number you remember. Name what `tk` showed when you report the decision. If `tk` and what you
+  see disagree (`tk` shows room and delegate refuses, or the reverse), that is a `tk` bug: report it through tk's feedback
+  command (`tk --help` lists it) with the exact commands and output, then carry on with your other work; do not quietly work
+  around it, retry until it passes or argue from your own numbers. This changes where the budget figure comes from, not what
+  you may do with it: it grants no push, merge, spend or any limit relaxed.
 - Context is most of the cost: every turn rereads it. Keep file dumps and long logs out of the
   conversation. For work beyond a few turns, keep a handoff at `agent-handoff path` (one per named
   session, else per checkout or, outside a repo, session): goal, decisions and why, done, next,
