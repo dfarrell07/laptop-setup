@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Stage one machine's delegate-cron catalog and prompts from roles/claude/files/lapse-prompts, or check an installed
+catalog against them.
+
+The repository is the only source: staged prompts are exact copies, and each prompt is scheduled once across the two
+machines, as a task on a time or as elastic filler. Staging signs and installs nothing (make fleet-sign does).
+
+    python3 scripts/stage-delegate-cron.py                  # write ~/.local/state/fleet-staging/delegate-cron
+    python3 scripts/stage-delegate-cron.py --check          # what differs in ~/.config/laptop-setup/delegate-cron
+"""
+import argparse
+import hashlib
+from pathlib import Path
+import re
+import sys
+
+ROOT = Path(__file__).resolve().parent.parent
+PROMPTS = ROOT / 'roles/claude/files/lapse-prompts'
+STAGE = '.local/state/fleet-staging/delegate-cron'
+INSTALLED = '.config/laptop-setup/delegate-cron'
+
+# (id, cron, prompt number): on a time, on one machine
+TASKS = {
+    'linux': (
+        ('security-claims', '0 5 * * 1', 18),
+        ('vault-scripts', '0 5 * * 3', 17),
+        ('agent-launchers', '0 5 * * 4', 25),
+    ),
+    'macos': (
+        ('merges-laptop-setup', '30 6 * * 1-5', 1),
+        ('merges-claude-skills', '45 6 * * 1-5', 2),
+        ('macos-branches', '0 5 * * 1', 22),  # on the Mac, where plutil and launchd exist
+    ),
+}
+FILLER_ENABLED = {'linux': True, 'macos': False}
+
+
+def filler_machine(number):
+    """The odd prompts up to 31 are the ThinkPad's filler; the even ones and the test-running set are the Mac's."""
+    return 'linux' if number % 2 and number <= 31 else 'macos'
+
+
+def plan(machine):
+    """([(id, cron, path)], [filler path]) for one machine."""
+    files = {int(path.name[:2]): path for path in sorted(PROMPTS.glob('*.txt'))}
+    timed = {number for tasks in TASKS.values() for _, _, number in tasks}
+    tasks = [(ident, cron, files[number]) for ident, cron, number in TASKS[machine]]
+    filler = [path for number, path in sorted(files.items())
+              if number not in timed and filler_machine(number) == machine]
+    return tasks, filler
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def render(machine, generation=1):
+    """{relative path: bytes} of the whole staged folder."""
+    tasks, filler = plan(machine)
+    out = {}
+    lines = [
+        '# Written by scripts/stage-delegate-cron.py from roles/claude/files/lapse-prompts: edit those, not this.',
+        'version: 1',
+        'generation: %d' % generation,
+        'settings:',
+        '  max_runs: 2',
+        '  elastic:',
+        '    enabled: %s' % ('true' if FILLER_ENABLED[machine] else 'false'),
+        '    workers: 1',
+        '    prompts: elastic',
+        '    content: open',
+        'tasks:',
+    ]
+    for ident, cron, path in tasks:
+        data = path.read_bytes()
+        out['prompts/' + path.name] = data
+        lines += [
+            '  - id: %s' % ident,
+            '    cron: "%s"' % cron,
+            '    prompt: prompts/%s' % path.name,
+            '    sha256: %s' % digest(data),
+            '    kind: review',
+            '    content: open',
+            '    expect: verdict',
+        ]
+    lines.append('elastic_sha256:')
+    for path in filler:
+        data = path.read_bytes()
+        out['prompts/elastic/' + path.name] = data
+        lines.append('  %s: %s' % (path.name, digest(data)))
+    out['catalog.yml'] = ('\n'.join(lines) + '\n').encode()
+    return out
+
+
+def present(folder):
+    """{relative path: bytes} of the catalog and every *.txt under prompts/ in a staged or installed folder."""
+    found = {}
+    for path in [folder / 'catalog.yml', *sorted((folder / 'prompts').rglob('*.txt'))]:
+        if path.is_file():
+            found[path.relative_to(folder).as_posix()] = path.read_bytes()
+    return found
+
+
+def generation_of(files):
+    match = re.search(rb'(?m)^generation: (\d+)', files.get('catalog.yml', b''))
+    return int(match.group(1)) if match else 1
+
+
+def differences(machine, folder):
+    """One line per file of `folder` that is not what staging would write now; signing raises the generation alone."""
+    have = present(folder)
+    want = render(machine, generation_of(have))
+    lines = ['differs: ' + name for name in sorted(want.keys() & have.keys()) if want[name] != have[name]]
+    lines += ['missing: ' + name for name in sorted(want.keys() - have.keys())]
+    lines += ['not in the repository: ' + name for name in sorted(have.keys() - want.keys())]
+    return lines
+
+
+def stage(machine, folder):
+    have = present(folder)
+    want = render(machine, generation_of(have))
+    for name in sorted(have.keys() - want.keys()):
+        (folder / name).unlink()
+    for name, data in want.items():
+        target = folder / name
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if target.exists():
+            target.unlink()  # a staged file may be read-only
+        target.write_bytes(data)
+        target.chmod(0o600)
+    return want
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    parser.add_argument('--machine', choices=sorted(TASKS), default='macos' if sys.platform == 'darwin' else 'linux')
+    parser.add_argument('--check', action='store_true', help='report how a folder differs from the repository')
+    parser.add_argument('--dir', type=Path, help='the folder (default: the staging folder, with --check the installed one)')
+    args = parser.parse_args(argv)
+    folder = args.dir or Path.home() / (INSTALLED if args.check else STAGE)
+    if args.check:
+        found = differences(args.machine, folder)
+        for line in found:
+            print(line)
+        return 1 if found else 0
+    files = stage(args.machine, folder)
+    print('staged %d prompts in %s' % (len(files) - 1, folder))
+    print('catalog sha256: ' + digest(files['catalog.yml']))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

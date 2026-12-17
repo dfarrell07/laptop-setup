@@ -758,6 +758,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-claude-marketplace-refresh.py' \
 	'.venv/bin/python3 -I scripts/test-delegate-lapse-burner.py' \
 	'.venv/bin/python3 -I scripts/test-delegate-cron-watch.py' \
+	'.venv/bin/python3 -I scripts/test-stage-delegate-cron.py' \
 	'.venv/bin/python3 -I scripts/test-ansible-input-guards.py' \
 	'.venv/bin/python3 -I scripts/test-usb-add.py' \
 	'.venv/bin/python3 -I scripts/test-vault-import.py' \

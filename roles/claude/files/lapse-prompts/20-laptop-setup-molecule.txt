@@ -11,4 +11,6 @@ Method:
 4. Check: verify playbooks assert real outcomes and not only that tasks ran; variable overrides in system-container-overrides.yml hide no behaviour the role has on a real host; scenarios that share state; roles or chunks no scenario touches; assertions that are always true; platform-specific tasks no scenario reaches.
 Report: findings ordered by severity, each with file:line in the snapshot, what is wrong or untrue, and how you verified it (the lines read, or the command run and its output). Drop any finding that has no file:line evidence. Close with one line on what you covered and what you skipped.
 
-Read only: change nothing outside $TMPDIR. No network, no sudo, no hardware key, no installs, no `make apply`, no paid model calls.
+Read only: change nothing outside $TMPDIR. No network, no web search and no `gh`, even where the run offers them. Read nothing in the checkout or anywhere else outside $TMPDIR except through the `git` commands above. No sudo, no hardware key, no installs, no `make apply`, no paid model calls.
+Answer in plain text. The first line is `VERDICT: clean`, `VERDICT: minor` or `VERDICT: blocking` and a short count; then the findings, citing file:line. Do not run `delegate`; do the task yourself.
+If you could not do the review at all (no checkout, a command refused), the first line of your answer must be `FAILED: <why>` instead of a VERDICT line; this overrides any request for a verdict.
