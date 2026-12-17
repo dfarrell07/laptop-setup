@@ -224,6 +224,22 @@ class SlotWatchTests(unittest.TestCase):
                                capture_output=True, text=True, timeout=60)
         self.assertEqual(piped.stdout.splitlines(), ['SEEN 1'])
 
+    def test_text_mode_keeps_state_on_a_page_that_matches_nothing_unless_it_says_empty(self):
+        self.write_cfg({'slots_regex': r'(?P<s>Sat \d+)', 'empty_text': 'No openings'})
+        page = Path(self.tmp.name) / 'page.txt'
+        page.write_text('Sat 9')
+        self.watch('gym', '--text', str(page))
+        page.write_text('Just a moment...')  # a bot-check capture
+        r = self.watch('gym', '--text', str(page))
+        self.assertEqual((r.returncode, r.stdout.splitlines()), (0, ['SEEN 0']))
+        self.assertEqual(json.loads((Path(self.tmp.name) / 'state' / 'gym.json').read_text()), ['Sat 9'])
+        page.write_text('No openings today')
+        self.assertEqual(self.watch('gym', '--text', str(page)).stdout.splitlines(), ['SEEN 0'])
+        self.assertEqual(json.loads((Path(self.tmp.name) / 'state' / 'gym.json').read_text()), [])
+        page.write_text('Sat 9')
+        self.assertEqual(self.watch('gym', '--text', str(page)).stdout.splitlines(), ['NEW Sat 9', 'SEEN 1'])
+        self.assertEqual(self.watch('gym', '--text', str(Path(self.tmp.name))).returncode, 2)  # a directory
+
     def test_text_mode_needs_a_regex_config_and_a_readable_file(self):
         self.write_cfg({'login_url': 'https://x.example/'})
         self.assertEqual(self.watch('gym', '--text', '/nonexistent').returncode, 2)

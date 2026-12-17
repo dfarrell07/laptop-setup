@@ -133,6 +133,9 @@ form's method, action and field names (hidden fields by name only) plus links th
 is written from the page, not guessed. Tests run it against a stub site and a stub vault. Once the owner has stored the token:
 `agent-cred add gym` (a JSON value with `username` and `password`), write that config, and run the line above once.
 
+Sites behind a bot check (Mindbody, for one) are not scripted: see [agent-shopping.md](agent-shopping.md) (a signed-in
+browser, and `slot-watch NAME --text FILE`).
+
 ## Rollout order (small PRs)
 
 1. This document (no behaviour).

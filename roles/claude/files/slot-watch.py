@@ -16,7 +16,9 @@ Sites behind a bot check (Mindbody, for one) cannot be logged in to by a script,
 For those, a real signed-in browser session (Claude in Chrome) copies the schedule page's text to a file and this tool only
 compares it, with no network and no credential:
 
-  slot-watch NAME --text FILE     # FILE, or - for stdin; the config needs only {"slots_regex": "..."}
+  slot-watch NAME --text FILE     # FILE, or - for stdin; the config needs {"slots_regex": "..."} and may add
+                                  # "empty_text": "<what the page says when no slot is open>"; with no match and no
+                                  # such text the state is kept (a bot-check page matches nothing)
 
 Output: one `NEW <label>` line per slot not seen before, then `SEEN n` (all slots currently open). State lives in
 ~/.local/state/slot-watch/NAME.json (only slot ids; an empty page clears it, so a slot that reopens is announced again). Exit codes: 0 ok, 1 error, 2 usage or bad config, 3 login rejected.
@@ -74,7 +76,11 @@ def load_text_config(name):
 
 def read_text(src):
     try:
-        raw = sys.stdin.buffer.read(MAX_BYTES + 1) if src == "-" else open(src, "rb").read(MAX_BYTES + 1)
+        if src == "-":
+            raw = sys.stdin.buffer.read(MAX_BYTES + 1)
+        else:
+            with open(src, "rb") as f:
+                raw = f.read(MAX_BYTES + 1)
     except OSError:
         raise Fail("cannot read the text file", 2)
     if len(raw) > MAX_BYTES:
@@ -231,9 +237,14 @@ def main(argv):
         name = argv[0]
         if not NAME_RE.match(name):
             raise Fail("NAME may use letters, digits, . _ - only", 2)
-        slots = parse_slots(load_text_config(name), read_text(argv[2]))
-        if not slots:
-            print("slot-watch: no slot matched slots_regex (an empty page, or a changed layout)", file=sys.stderr)
+        cfg = load_text_config(name)
+        text = read_text(argv[2])
+        slots = parse_slots(cfg, text)
+        if not slots and not (cfg.get("empty_text") and cfg["empty_text"] in text):
+            # A capture of a bot-check or logged-out page matches nothing too: keep the state, so nothing is re-announced.
+            print("SEEN 0")
+            print("slot-watch: no slot matched slots_regex and no empty_text marker; state kept", file=sys.stderr)
+            return 0
         report(name, slots)
         return 0
     if len(argv) != 1 or argv[0] in ("-h", "--help"):
