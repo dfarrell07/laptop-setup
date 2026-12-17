@@ -436,6 +436,12 @@ class Linux(Case):
         _code, text = self.run_check()
         self.assertIn('FAIL  timers', text)
 
+    def test_a_timer_probe_that_fails_while_printing_active_is_not_a_pass(self):
+        self.put('systemctl', 'active\n', 3)
+        _code, text = self.run_check()
+        self.assertIn('FAIL  timers', text)
+        self.assertNotIn('PASS  timers', text)
+
     def test_run_needs_clean_checks(self):
         self.put('delegate-cron.check', 'WARN  x\n')
         _code, text = self.run_check('--run', 'alpha')

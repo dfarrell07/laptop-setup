@@ -285,8 +285,8 @@ def check_timers(ensure_on):
         missing = set()
         for name in names:
             code, out = run(['systemctl', '--user', 'is-active', name + '.timer'])
-            if out != 'active':
-                missing.add('%s.timer (%s)' % (name, out[:30]))
+            if code != 0 or out != 'active':  # is-active exits 0 only for an active unit; a nonzero exit is not a pass
+                missing.add('%s.timer (%s)' % (name, out[:30] or 'no answer'))
     report('FAIL' if missing else 'PASS', 'timers', 'not running: %s' % ', '.join(sorted(missing)) if missing
            else '%s are loaded' % ', '.join(names))
 
