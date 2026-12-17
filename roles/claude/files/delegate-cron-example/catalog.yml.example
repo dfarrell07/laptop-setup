@@ -102,9 +102,9 @@ elastic_sha256:
   30-claude-skills-accuracy-cve-career.txt: 6291e4eb842d8b61d6805884813658b6ff9b11c5f99836a7f7b669fd21da3643
   31-claude-skills-hooks-plugin.txt: 09347e940f86ef6f6649c05988a6273ecbe5cd6b14ebb8b1a915d3355d970c7e
   32-claude-skills-script-audit.txt: 28d86a05dcc7e223d26d2f46aec2d3659128d8e00650ae2b0fea511480733e1e
-  33-laptop-setup-run-agent-tests.txt: e481ed8155fb7b806b0b7492b60bf8ea0002dfdd22434fbd0ab0206b102e6147
+  33-laptop-setup-run-agent-tests.txt: 0e8cb74caedc41e9d64a21ad1cf4248809d0582b64b464e90f16c7efeb380589
   34-laptop-setup-run-vault-tests.txt: f338862a458a7b1e3c800cea54a3da65cb7072978c5cafc99b0b31d560950d3f
-  35-laptop-setup-run-owner-tests.txt: 1c2541573faa67ceaa004df3f72b0746b5c2e6fe82fc48886b783c989aff8de0
+  35-laptop-setup-run-owner-tests.txt: 8ec229d331e43189a895359a718fcc5aedab6673fe3db2fa0c435c8f74eade38
   36-laptop-setup-run-chrome-tests.txt: a93bca27605a70cdca2e7cee7d5f2a8e1e969fbc256b50fe6c849f93bf810e8c
   37-laptop-setup-run-template-tests.txt: 4c89c064f5ceb77870adff9dc1f08ffc660402b5d049b095f737d8d06e9f6a09
   38-laptop-setup-test-gaps.txt: fd56d702705f9e8e8dd07e73de99abfa4dc7739cbd89425bc35671a309daf0e6

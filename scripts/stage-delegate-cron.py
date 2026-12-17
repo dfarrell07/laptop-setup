@@ -104,6 +104,8 @@ def render(machine, generation=1):
 
 def plain_folders(folder):
     """Refuse a folder, its prompts/ or its prompts/elastic/ that is a link: reads, deletions and writes would leave it."""
+    if os.path.realpath(folder) != os.path.abspath(folder):
+        raise SystemExit('refusing %s: it, or a folder above it, is a link' % folder)
     for path in (folder, folder / 'prompts', folder / 'prompts' / 'elastic'):
         if path.is_symlink() or (path.exists() and not path.is_dir()):
             raise SystemExit('refusing %s: not a plain folder' % path)
@@ -114,7 +116,9 @@ def present(folder):
     plain_folders(folder)
     found = {}
     for path in [folder / 'catalog.yml', *sorted((folder / 'prompts').rglob('*.txt'))]:
-        if path.is_file():
+        if path.is_symlink():
+            found[path.relative_to(folder).as_posix()] = b'<a link, never read>'
+        elif path.is_file():
             found[path.relative_to(folder).as_posix()] = path.read_bytes()
     return found
 
