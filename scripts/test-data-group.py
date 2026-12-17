@@ -16,6 +16,11 @@ GH = '''#!/bin/sh
 for a in "$@"; do case $a in repos/*) repo=${a#repos/} ;; esac; done
 printf '%s\\n' "$@" >> "$HOME/gh.args"
 echo "$repo" >> "$HOME/gh.log"
+case "$repo" in */commits/*) # does the repository have this commit: $HOME/nocommit says 404, $HOME/commitfail an outage
+	[ -e "$HOME/commitfail" ] && { echo "gh: timeout" >&2; exit 1; }
+	[ -e "$HOME/nocommit" ] && { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+	echo "${repo##*/}"; exit 0 ;;
+esac
 f="$HOME/forks/$(printf %s "$repo" | tr / _)"
 case "$*" in *@tsv*) # the content mark's question: private, name, parent, source, from $HOME/vis/OWNER_NAME
 	v="$HOME/vis/$(printf %s "$repo" | tr / _)"
@@ -977,14 +982,6 @@ class DataGroupTests(unittest.TestCase):
         loose.unlink()
         self.assertNotEqual(self.answer_content(src)[1], 'open')
 
-    def test_a_repository_with_no_commit_yet_is_judged_by_its_remote(self):
-        self.machine('work', open_orgs=['github.com/up'], personal_owners=['me'])
-        new = self.home / 'proj' / 'unborn'
-        new.mkdir(parents=True)
-        self.git(new, 'init', '-q')
-        self.git(new, 'remote', 'add', 'origin', 'https://github.com/up/lib')
-        self.assertEqual(self.answer_content(new), (0, 'open'))
-
     def test_a_commit_git_cannot_read_is_unreadable_not_unborn(self):
         self.machine('work', open_orgs=['github.com/up'], personal_owners=['me'])
         src = self.repo('proj/bc', 'https://github.com/up/lib')
@@ -995,6 +992,27 @@ class DataGroupTests(unittest.TestCase):
             loose.chmod(0o600)
             loose.unlink()
             self.assertNotEqual(self.answer_content(src)[1], 'open')
+
+    def test_a_fabricated_remote_with_no_shared_history_is_not_open(self):
+        self.machine('work', open_orgs=['github.com/up'], personal_owners=['me'])
+        src = self.repo('proj/fab', 'https://github.com/up/lib')
+        self.assertEqual(self.answer_content(src), (0, 'open'))
+        (self.home / 'nocommit').write_text('')  # GitHub has none of this repository's root commits
+        self.assertEqual(self.answer_content(src)[1], 'internal')
+        (self.home / 'nocommit').unlink()
+        (self.home / 'commitfail').write_text('')  # gh cannot say: no open mark (the profile's guess), as for any remote it cannot check
+        self.assertEqual(self.answer_content(src), (0, 'internal'))
+        strict = subprocess.run([sys.executable, '-I', str(HELPER), '--dir', str(src), '--content', '--strict'], env=self.env,
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual((strict.returncode, strict.stdout.strip()), (4, ''))
+
+    def test_a_repository_with_no_commit_yet_is_not_open_and_not_unreadable(self):
+        self.machine('work', open_orgs=['github.com/up'], personal_owners=['me'])
+        new = self.home / 'proj' / 'unborn2'
+        new.mkdir(parents=True)
+        self.git(new, 'init', '-q')
+        self.git(new, 'remote', 'add', 'origin', 'https://github.com/up/lib')
+        self.assertEqual(self.answer_content(new), (0, 'internal'))
 
     def test_a_dangling_branch_symref_is_unreadable_not_unborn(self):
         self.machine('work', open_orgs=['github.com/up'], personal_owners=['me'])
@@ -1037,9 +1055,10 @@ class DataGroupTests(unittest.TestCase):
         self.machine('work', open_orgs=['github.com/up'], personal_owners=['me'])
         (self.home / '.gitconfig').write_text('[safe]\n\tbareRepository = explicit\n')
         bare = self.home / 'proj/mirror.git'
-        bare.mkdir(parents=True)
-        self.git(bare, 'init', '-q', '--bare')
-        self.git(bare, '--git-dir=.', 'remote', 'add', 'origin', 'git@github.com:up/mirror')
+        src = self.repo('proj/mirror-src')  # a bare mirror has history (a commit-less one never reads open)
+        subprocess.run(['git', 'clone', '-q', '--bare', str(src), str(bare)], env=self.env, check=True)
+        self.git(bare, '--git-dir=.', 'remote', 'add', 'origin2', 'git@github.com:up/mirror')
+        self.git(bare, '--git-dir=.', 'remote', 'remove', 'origin')
         self.assertEqual(self.answer_content(bare), (0, 'open'))
         self.git(bare, '--git-dir=.', 'config', 'core.sshCommand', 'ssh -i x')
         self.assertEqual(self.answer_content(bare)[1], 'internal')

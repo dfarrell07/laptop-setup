@@ -254,6 +254,10 @@ private or unconfirmed remote, or anything unknown on a work machine.
   launchers refuse it and a strict caller never sees 0
   (unless `work_dirs` already makes the folder work).
   A symlink inside the folder to a parent of a `work_dirs` folder (`/`, `~`) makes the folder work: over-strict, on purpose.
+  The mark is about the REMOTE and where the clone came from, not the files in it. `open` also needs the repository to share
+  history with the GitHub repository each remote names (one of its root commits is there, asked of `gh`): a `git init` with
+  a remote added later is not a clone and stays internal; `gh` unable to say reads as no mark. A public fork of a listed
+  upstream counts as open (judged by what it forks). The agent cannot write `machine.json` (`claude_deny_write_only`).
   So internal notes must never live untracked or unpublished inside an allowlisted clone: keep them in a folder of their own.
 - **Where it shows:** `check` prints `content=C` after `pair=` (only with `--content`), the session gets `AGENT_DATA_CONTENT=C`
   next to `AGENT_DATA_GROUP` (work for open and internal, personal for personal; neither when only the profile guessed), and
