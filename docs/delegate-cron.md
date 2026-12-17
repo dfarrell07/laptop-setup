@@ -78,7 +78,18 @@ Before a run the script copies each checkout's `origin/main`, and nothing else o
 ignored file, no unpushed branch), into `state/checkouts/`, lets the run read it and names it at the top of the prompt as
 `CHECKOUT laptop-setup: PATH`. A prompt says "the `CHECKOUT laptop-setup:` line" and never a path in the home: `validate`
 refuses a catalog whose prompt names one, or a checkout that is not declared. A checkout without `origin/main` fails the
-start, which is tried again. The copy is as current as the checkout's last fetch.
+start, which is tried again. When the checkout's own `remote.origin.url` is plainly `https://github.com/OWNER/NAME(.git)`,
+`main` is fetched from GitHub at the start of the scheduler pass (once per checkout per tick, 20 seconds, one ref, no prompt,
+no key, no credential helper) into the script's own mirror of that checkout under `state/mirrors-checkout/`, and the copy is
+made from that. The very first fetch (a full one, about 150 s) gets the long git timeout when the tick has the time left, else
+the refresh is skipped that tick, and after a failed first fetch there is no new one for an hour, doubling to 12 hours; later
+fetches take 20 s. That mirror is never shared with a depth-limited task. One with a link or a `.git`
+anywhere in it, no HEAD, a foreign owner, write access for others or foreign config is replaced; the mirrors folder itself, if a
+link or not ours, is refused. A partial pack of a failed fetch is removed, and so is a lock older than 10 minutes. The checkout
+is only read (its URL, and `origin/main` for the fallback), so nothing in its config is run and nothing in it is written. Any
+other origin, or a fetch that fails (offline, slow), is not an error: the copy is of the checkout's `origin/main` as last
+fetched there, the `CHECKOUT` line says
+`not refreshed` and the log says so once.
 
 This needs a delegate that has `--confine` (`delegate-cron check` says); an older one refuses every run, which counts as a
 failure and is tried again, never run unconfined.

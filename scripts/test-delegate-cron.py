@@ -1855,6 +1855,13 @@ class CheckoutTests(Base):
         self.assertTrue((root / 'linkedname').is_symlink())
         self.assertTrue((root / 'bad name!' / 'old' / 'blob').is_file())  # a name that is no repository folder is left alone
 
+    def test_a_checkout_that_is_not_refreshed_is_marked_so_and_logged_once(self):
+        self.start()
+        prompt = Path(self.env.runs()[0]['argv'][self.env.runs()[0]['argv'].index('--prompt-file') + 1]).read_text()
+        self.assertRegex(prompt.splitlines()[0], r'\(origin/main [0-9a-f]{12}, not refreshed\)$')
+        self.assertIn('main from GitHub, fetched at the start of this scheduler pass', prompt)
+        self.assertEqual(self.env.log().count('checkout repo not refreshed'), 1)
+
     def test_a_run_gets_only_the_checkouts_its_prompt_names(self):
         other = self.env.home / 'other'
         other.mkdir()

@@ -5,7 +5,7 @@ A systemd user timer (Linux) or a LaunchAgent (macOS) runs `delegate-cron tick` 
 are due and collects the ones that finished; it never waits for a run. It runs no LLM session and starts no agent of its own:
 every run goes through `delegate run`, which picks the account, so an exhausted account never stops the schedule. The script
 names no account (delegate picks), starts no other program than delegate and ssh-keygen and makes no network call itself.
-Only a task that asks for a prefetch loads the sibling module delegate-cron-prefetch.py, which reads PUBLIC GitHub data
+Only a task that asks for a prefetch, or names a CHECKOUT (one fetch of its GitHub main into our own mirror), loads the sibling module delegate-cron-prefetch.py, which reads PUBLIC GitHub data
 (api.github.com and github.com only, with the owner's read-only token file when there is one) into a snapshot folder the
 run reads. Every run is read-only (it never asks for write access). Every delegate call carries DELEGATE_SCHEDULED=1 and
 every run and pick call a --content class from the catalog. Runs with Ansible's own python (it has PyYAML); Python 3.9
@@ -1349,6 +1349,8 @@ class Ctx(object):
         # where `delegate run` makes its folders
         self.runs_root = os.path.normpath(os.path.join(settings['home'], '.cache', 'delegate', 'runs'))
         self.state = None
+        self.deadline = None  # monotonic time after which a tick starts nothing new (set by tick)
+        self.checkout_cache = {}  # checkout name -> (folder, commit, refreshed) or the CronError: one fetch per checkout per command
 
     def prepare(self):
         check_parents(self.root)
@@ -1625,7 +1627,8 @@ def drop_staged(path):
             pass
 
 
-CHECKOUT_NOTE = ('Each CHECKOUT above is a read-only copy of that repository\'s origin/main as this machine last fetched it. '
+CHECKOUT_NOTE = ('Each CHECKOUT above is a read-only copy of that repository\'s main from GitHub, fetched at the start of this scheduler pass; '
+                 'one marked "not refreshed" is the checkout\'s own origin/main as it was last fetched there. '
                  'Nothing else of the home can be read.\n\n')
 
 
@@ -1641,13 +1644,30 @@ def checkout_copies(ctx, checkouts):
             parent = os.path.join(ctx.state_dir, 'checkouts', name)
             own_dir(os.path.dirname(parent))  # each level yours, 0700 and not a link: a copy is read through its path
             own_dir(parent)
-            folder, head = prefetch_module().checkout_snapshot(ctx.prefetch_env(), checkout_path(ctx, path), parent)
+            if isinstance(ctx.checkout_cache.get(name), CronError):  # a failure is kept too: no second try in one command
+                raise ctx.checkout_cache[name]
+            if name in ctx.checkout_cache and real_dir(ctx.checkout_cache[name][0]):  # fetched once per command
+                folder, head, refreshed = ctx.checkout_cache[name]
+                os.utime(folder)
+            else:
+                info = {}
+                budget = None if ctx.deadline is None else max(0, ctx.deadline - time.monotonic())
+                folder, head = prefetch_module().checkout_snapshot(ctx.prefetch_env(), checkout_path(ctx, path), parent,
+                                                                   ctx.state_dir, info, budget)
+                refreshed = bool(info.get('refreshed'))
+                if not refreshed:
+                    ctx.log_once('checkout-fetch:' + name, 'checkout %s not refreshed: its copy is of the last fetch there' % name)
             if not real_dir(folder) or os.path.realpath(folder) != os.path.join(os.path.realpath(parent), head):
                 raise CronError('the copy of %s is not a plain folder' % name)
+            ctx.checkout_cache[name] = (folder, head, refreshed)
         except Exception as exc:  # FetchError and CronError carry our own text; anything else is named by its type only
+            if exc is ctx.checkout_cache.get(name):
+                raise
             known = type(exc).__name__ in ('FetchError', 'CronError')
-            raise CronError('checkout %s: %s' % (name, one_line(str(exc), 200) if known else type(exc).__name__))
-        made.append((name, os.path.realpath(folder), head))  # the prompt and the read grant name the same path
+            failure = CronError('checkout %s: %s' % (name, one_line(str(exc), 200) if known else type(exc).__name__))
+            ctx.checkout_cache[name] = failure
+            raise failure
+        made.append((name, os.path.realpath(folder), head, refreshed))  # the prompt and the read grant name the same path
     return made
 
 
@@ -1740,9 +1760,10 @@ def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic,
     except CronError as exc:
         return 'failed', str(exc)
     if copies:
-        head = ''.join('CHECKOUT %s: %s (origin/main %s)\n' % (n, os.path.realpath(p), sha[:12]) for n, p, sha in copies)
+        head = ''.join('CHECKOUT %s: %s (origin/main %s%s)\n' % (n, os.path.realpath(p), sha[:12], '' if fresh else ', not refreshed')
+                       for n, p, sha, fresh in copies)
         body = (head + CHECKOUT_NOTE).encode('utf-8', 'surrogateescape') + body
-        reads = tuple(reads) + tuple(p for _n, p, _sha in copies)
+        reads = tuple(reads) + tuple(p for _n, p, _sha, _fresh in copies)
     # delegate reads the prompt as text and records it with LF line ends: stage those bytes, so that record still matches
     body = body.replace(b'\r\n', b'\n').replace(b'\r', b'\n')
     kind_name = artifacts_key(name, elastic, prompt_path)
@@ -2621,6 +2642,7 @@ def tick(settings):
         state = ctx.state
         started = time.monotonic()
         deadline = started + TICK_DEADLINE
+        ctx.deadline = deadline
         ts = now()
         reconcile_launches(ctx)
         harvest(ctx)
