@@ -13,22 +13,29 @@ state=$("$podman" machine inspect --format '{{ '{{' }}.State{{ '}}' }}' "$name" 
 if [ "$state" = running ]; then
 {% if containers_macos_machine_recycle_mb | int > 0 %}
   # containers_macos_machine_recycle_mb: restart a VM process over {{ containers_macos_machine_recycle_mb | int }} MB of host memory while
-  # its lock files are free, at most every {{ containers_macos_machine_recycle_hours | int }}h. lockf -t 0 fails at once (75) on a held lock; it
+  # its lock files are free, at most every {{ [containers_macos_machine_recycle_hours | int, 1] | max }}h. lockf -t 0 fails at once (75) on a held lock; it
   # holds each lock until the restart ends and does not pass it to the restart (a lock inherited by the VM process would stay held).
+{% if not containers_macos_machine_recycle_locks %}
+  # containers_macos_machine_recycle_locks is empty: nothing guards the restart, which stops running containers at any time.
+{% endif %}
   rstamp={{ containers_macos_machine_recycle_stamp | quote }}
-  if [ -z "$(find "$rstamp" -mmin -{{ containers_macos_machine_recycle_hours | int * 60 }} 2>/dev/null)" ]; then
-    pid=$(pgrep -f -- "/machine/[a-z]*/$name-" | head -n 1)
-    mb=$([ -n "$pid" ] && top -l 1 -pid "$pid" -stats mem | tail -n 1 | awk '{
+  if [ -z "$(find "$rstamp" -mmin -{{ [containers_macos_machine_recycle_hours | int, 1] | max * 60 }} 2>/dev/null)" ]; then
+    pid=$(pgrep -u "$(id -u)" -f -- "/(krunkit|vfkit) .*/machine/[a-z]*/$name-" | head -n 1)
+    mb=$([ -n "$pid" ] && top -l 1 -pid "$pid" -stats mem | tail -n 1 | awk '$1 ~ /^[0-9]/ {
       v = $1; sub(/[+-]$/, "", v); u = substr(v, length(v)); n = substr(v, 1, length(v) - 1) + 0
       if (u == "K") n /= 1024; else if (u == "G") n *= 1024; else if (u == "T") n *= 1048576; else if (u != "M") n = 0
       printf "%d", n }')
     if [ "${mb:-0}" -gt {{ containers_macos_machine_recycle_mb | int }} ]; then
       rc=0
+      # The stamp first, so a failed stop waits for the next interval. Each step gets 10 minutes (a watchdog kills it), so a
+      # hung podman cannot hold the locks for good.
       {% for lock in containers_macos_machine_recycle_locks %}lockf -k -s -t 0 {{ lock | quote }} {% endfor %}sh -c '
+        bounded() { "$@" >/dev/null 2>&1 & p=$!; (sleep 600 && kill "$p") >/dev/null 2>&1 & w=$!
+          wait "$p"; r=$?; kill "$w" 2>/dev/null; return "$r"; }
         touch "$3"
         echo "$(date "+%Y-%m-%d %H:%M:%S") restarting $2 at $4 MB"
-        "$1" machine stop "$2" >/dev/null 2>&1 || exit 1
-        "$1" machine start "$2" >/dev/null 2>&1 || exit 1' sh "$podman" "$name" "$rstamp" "$mb" || rc=$?
+        bounded "$1" machine stop "$2" || exit 1
+        bounded "$1" machine start "$2" || exit 1' sh "$podman" "$name" "$rstamp" "$mb" 2>/dev/null || rc=$?
       # 75: a lock is held (busy: try at the next check). A failed start is retried by the next check, which finds it stopped.
       if [ "$rc" != 0 ] && [ "$rc" != 75 ]; then
         touch "$rstamp"  # e.g. a lock file that cannot be opened: log it once per interval, not every check
