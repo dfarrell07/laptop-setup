@@ -3111,12 +3111,42 @@ class EnsureTimer(unittest.TestCase):
             self.assertNotIn('Unknown key', result.stderr)
             self.assertNotIn('Failed to parse', result.stderr)
 
+    def test_a_rejected_stop_keeps_the_unit_files_and_an_absent_unit_or_manager_removes_them(self):
+        tasks = yaml.safe_load(TASKS.read_text())
+        block = [t for t in tasks if t.get('name') == 'Agent-swarm ensure timer (Linux)'][0]['block']
+        stop = copy.deepcopy([t for t in block if t['name'].startswith('Stop and disable')][0])
+        remove = copy.deepcopy([t for t in block if t['name'].startswith('Remove the agent-swarm ensure units')][0])
+        cases = [('Failed to disable unit: Access denied', 1, False),
+                 ('Failed to disable unit: Unit file agent-swarm-ensure.timer does not exist.', 1, True),
+                 ('Failed to connect to bus: No medium found', 1, True),
+                 ('', 0, True)]
+        for i, (err, rc, removed) in enumerate(cases):
+            with self.subTest(err=err, rc=rc):
+                work = self.out / f'case{i}'
+                (work / 'bin').mkdir(parents=True)
+                (work / 'units').mkdir()
+                stub = work / 'bin' / 'systemctl'
+                stub.write_text(f'#!/bin/sh\necho "$@" > {work}/argv\necho {json.dumps(err)} >&2\nexit {rc}\n')
+                stub.chmod(0o755)
+                for name in ('agent-swarm-ensure.service', 'agent-swarm-ensure.timer'):
+                    (work / 'units' / name).write_text('x\n')
+                stop['environment'] = {'PATH': f'{work}/bin:/usr/bin:/bin', 'LC_ALL': 'C'}
+                remove['ansible.builtin.file']['path'] = f"{work}/units/{{{{ item }}}}"
+                result = play(self.out, [stop, remove], vars_={'agent_swarm_enabled': False, 'agent_swarm_ensure_enabled': False,
+                                                              '_swarm_on': False})
+                self.assertEqual(result.returncode == 0, removed, result.stdout[-1500:])
+                self.assertEqual(not (work / 'units' / 'agent-swarm-ensure.timer').exists(), removed)
+                self.assertEqual((work / 'argv').read_text().split(),
+                                 ['--user', 'disable', '--now', 'agent-swarm-ensure.timer'])
+
     def test_the_launch_agent_does_the_same(self):
         plist = plistlib.loads((self.out / 'agent-swarm-ensure.plist').read_bytes())
         self.assertEqual(plist['Label'], 'com.someone.claude-agent-swarm-ensure')
         self.assertEqual(plist['ProgramArguments'][1:], [f'{Path.home()}/.local/bin/agent-swarm', 'ensure'])
         self.assertNotIn('RunAtLoad', plist)  # the first run is 5 minutes after load, after agent-start revive
         self.assertEqual(plist['StartInterval'], 300)
+        self.assertEqual(plist['ProcessType'], 'Standard')  # Background would throttle every agent in the tmux server
+        self.assertEqual(plist['EnvironmentVariables']['LANG'], 'en_US.UTF-8')
         self.assertTrue(plist['AbandonProcessGroup'])  # a started session's tmux server is its child
 
     def test_nothing_is_scheduled_unless_ensure_is_on(self):

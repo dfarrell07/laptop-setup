@@ -201,7 +201,7 @@
   when: not _swarm_on
 
 # The standing agents come back after a reboot or a crash only if something calls `ensure`: a user timer (systemd, Linux; on
-# macOS a LaunchAgent, listed in main.yml). It exists only while the owner has turned ensure on (agent_swarm_ensure_enabled,
+# macOS a LaunchAgent, below). It exists only while the owner has turned ensure on (agent_swarm_ensure_enabled,
 # default false, set after the first signed apply), so a default run adds no schedule. `ensure` itself holds every guard:
 # the verified snapshot, 3 starts a day, auto mode, a session the swarm did not start.
 - name: Agent-swarm ensure timer (Linux)
@@ -246,17 +246,17 @@
 
     # Off (or the tool removed): the timer stops and the units go; a running session of an agent stays (agentd stop ends one)
     - name: Stop and disable the agent-swarm ensure timer when ensure is off (Linux)
-      ansible.builtin.systemd:
-        name: agent-swarm-ensure.timer
-        scope: user
-        enabled: false
-        state: stopped
+      ansible.builtin.command:
+        argv: [systemctl, --user, disable, --now, agent-swarm-ensure.timer]
+      environment:
+        LC_ALL: C
       register: _swarm_ensure_stop
-      # only a missing unit or no user manager means nothing to stop; any other failure stops here, before the units go
+      changed_when: _swarm_ensure_stop.rc == 0
+      # only a missing unit or no user manager means nothing to stop; any other failure (access denied, say) stops here, before
+      # the unit files go
       failed_when: >-
-        _swarm_ensure_stop.failed | default(false) and
-        not (_swarm_ensure_stop.msg | default('') is search('not find|not found|not loaded|No such file|Failed to connect|bus'))
-      changed_when: false
+        _swarm_ensure_stop.rc != 0 and not (_swarm_ensure_stop.stderr is search(
+        'does not exist|not found|not loaded|No such file|Failed to connect to (user scope )?bus|No medium found'))
       when: not (_swarm_on and agent_swarm_ensure_enabled | bool)
 
     - name: Remove the agent-swarm ensure units when ensure is off (Linux)
