@@ -290,7 +290,9 @@ the list is reviewed when the owner signs it.
 - `monitor`, in `~/src/agent-monitor` (no worktree): reads the scheduled runs' results and asks for developers. Those
   findings and requests (the agent-issue work, in review) are per machine, so without it the Mac's are never acted on.
 - `mac-setup`, in a worktree of `~/src/<owner>/laptop-setup`, applying from the main checkout: applies merged changes on
-  this Mac and keeps the owner's to-do lists true. No session on another machine can do either.
+  this Mac and keeps the owner's to-do lists true. Launchd auto-apply already covers dotfiles, agents and desktop, so it
+  takes the other chunks. It never runs provisioning that needs root or a touch, nor `delegate_cron` or `fleet-sign`. Its
+  posture is the default, `draft-only`. Its interactive predecessors are closed before `ensure` starts it.
 
 Left out on purpose:
 
@@ -301,8 +303,10 @@ Left out on purpose:
 - scheduled checks and merge reviews: [delegate-cron](delegate-cron.md) runs, not sessions;
 - task sessions: resumed by hand, or kept with `agent-start run --keep`.
 
-Needed before they run: the monitor's folder is below `agent_swarm_roots` and pre-trusted, something runs
-`agent-swarm ensure` after a restart (nothing does yet), and the spec is signed and applied.
+Needed before they run: the spec is signed and applied, and something runs `agent-swarm ensure` after a restart (nothing
+does yet). The monitor also needs the agent-issue work (`agent-issue`, `agentd request`, and its deployed folder with the
+instructions file, all unmerged) and a folder below `agent_swarm_roots` that is pre-trusted; with a signed catalog it has
+results to read. Sign the monitor with the request path in place, in one signing with `mac-setup` or in a later serial.
 
 ## Verification
 
