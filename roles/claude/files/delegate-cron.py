@@ -1717,7 +1717,8 @@ def prune_checkout_total(ctx, ts, root):
             continue
         try:
             gone = os.path.join(os.path.dirname(path), '.gone-' + os.path.basename(path).lstrip('.'))
-            os.rename(path, gone)  # out of the way first, as prune_checkouts does: an interrupted removal leaves no copy under a commit's name
+            # out of the way first, as prune_checkouts does: an interrupted removal leaves no copy under a commit's name
+            os.rename(path, gone)
         except OSError:
             continue
         shutil.rmtree(gone, ignore_errors=True)
