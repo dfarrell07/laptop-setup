@@ -97,5 +97,8 @@ and a day later upkeep ends the session (`agent-start stop --if-detached`, so no
 
 ## The monitor
 
-Its folder carries its instructions and permissions (`roles/claude/files/agent-monitor/`). Until it is a configured
+Its folder carries its instructions and permissions (`roles/claude/files/agent-monitor/`). It may run `agentd request` and
+`agent-issue close|import|list|show|status`; `agent-issue add`, every `gh` command, `git push`, `curl`, `wget`, `ssh` and `scp` are denied,
+so a poisoned result or issue text has no command that merges, publishes or reaches the network. A closed claim whose developer
+session started keeps its open slot for a day (agentd keeps the session that long). Until it is a configured
 [swarm](agent-swarm.md) agent, an interactive session does the job from that folder.

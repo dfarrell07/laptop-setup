@@ -25,6 +25,7 @@ import re
 import secrets
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -39,6 +40,7 @@ MARKER = re.compile(r'(\s*)(\d+\.|[-*])\s+\S')
 MAX_TEXT = 8000
 MAX_PER_REQUEST = 8
 MAX_ATTEMPTS = 3
+MAX_ANSWER_BYTES = 1 << 20  # a run's answer is text of a few kilobytes
 OPEN_STATES = ('queued', 'launching', 'started')
 STALE_LAUNCH = 1800  # agentd died between taking a claim and recording its developer
 STUCK_AFTER = 3 * 86400  # a developer with no pull request by then goes on the owner's list
@@ -189,8 +191,17 @@ def run_answer(path):
 def cmd_import(cfg, repo, number, path):
     repo_folder(cfg, repo)
     real = run_answer(path)
-    with open(real, errors='replace') as handle:
-        lines = handle.read().split('\n')
+    fd = os.open(real, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)  # never block on a pipe
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise Refused('%s is not a regular file' % path)
+        with os.fdopen(fd, 'rb', closefd=False) as handle:
+            data = handle.read(MAX_ANSWER_BYTES + 1)
+    finally:
+        os.close(fd)
+    if len(data) > MAX_ANSWER_BYTES:
+        raise Refused('%s is larger than %d bytes' % (path, MAX_ANSWER_BYTES))
+    lines = data.decode('utf-8', 'replace').split('\n')
     source = '%s:%d' % (os.path.relpath(real, HOME), number)
     return file_issue(repo, finding_block(lines, number), 'finding', source)
 
@@ -224,7 +235,7 @@ def claim_of(cfg, repo, idents):
         now = int(time.time())
         if sum(1 for c in claims if c['created'] > now - 86400) >= cfg['daily_cap']:
             raise Refused('the daily cap of %d developers is reached' % cfg['daily_cap'])
-        if sum(1 for c in claims if c['state'] in OPEN_STATES) >= cfg['open_cap']:
+        if sum(1 for c in claims if c['state'] in OPEN_STATES or kept(c, now)) >= cfg['open_cap']:
             raise Refused('%d developers are already open (agent-issue list, agent-issue close CLAIM)' % cfg['open_cap'])
         ident = secrets.token_hex(5)
         save('claims', {'id': ident, 'repo': repo, 'issues': idents, 'state': 'queued', 'outcome': '', 'created': now,
@@ -238,6 +249,11 @@ def end(claim, state, outcome):
     """Close or fail a claim. The caller holds the lock."""
     claim.update(state=state, outcome=outcome, closed=int(time.time()))
     save('claims', claim)
+
+
+def kept(claim, now):
+    """A closed claim whose developer session was started: agentd keeps that session for a day, so it still takes a slot."""
+    return claim['state'] == 'closed' and bool(claim.get('session')) and claim.get('closed', 0) > now - 86400
 
 
 def retry(claim):
@@ -275,7 +291,7 @@ def cmd_take(cfg):
         for claim in claims:
             if claim['state'] != 'queued':
                 continue
-            if (sum(1 for c in claims if c['state'] in ('launching', 'started')) >= cfg['open_cap']
+            if (sum(1 for c in claims if c['state'] in ('launching', 'started') or kept(c, now)) >= cfg['open_cap']
                     or sum(1 for c in claims if c['launched'] > now - 86400) >= cfg['daily_cap']):
                 break
             folder = cfg['repos'][claim['repo']]
