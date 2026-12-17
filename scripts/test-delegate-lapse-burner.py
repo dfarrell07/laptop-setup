@@ -1464,10 +1464,26 @@ class WiringTests(unittest.TestCase):
                          {'src': 'delegate-lapse-burner.py', 'mode': '0755',
                           'dest': "{{ ansible_facts['user_dir'] }}/.local/bin/delegate-lapse-burner"})
         prompts = task_named('Deploy the lapse burner prompts (macOS)')['ansible.builtin.copy']
-        self.assertEqual(prompts['src'], 'lapse-prompts/')
-        self.assertTrue(prompts['dest'].endswith('/.local/share/delegate-lapse-prompts/'))
+        self.assertEqual(prompts['src'], '{{ item }}')  # one file per loop item (the snapshot prompts are left out)
+        self.assertIn('/.local/share/delegate-lapse-prompts/', prompts['dest'])
         top = [k for t in tasks for k in t if k.startswith('ansible.builtin.') and not t.get('when', '').startswith('is_macos')]
         self.assertEqual(top, ['ansible.builtin.assert'])  # nothing else outside the macOS block: Linux gets nothing
+
+    def test_snapshot_prompts_are_never_deployed_or_kept_for_the_burner(self):
+        # 40 and up need a tick's SNAP: folder, which the burner never makes: the cutoff is SNAP_FIRST, the one source
+        defaults = yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())
+        self.assertEqual(defaults['claude_lapse_burner_prompts_below'], SNAP_FIRST)
+        deploy = task_named('Deploy the lapse burner prompts (macOS)')
+        self.assertEqual(deploy['ansible.builtin.copy']['src'], '{{ item }}')  # file by file, not the whole folder
+        self.assertIn('/.local/share/delegate-lapse-prompts/', deploy['ansible.builtin.copy']['dest'])
+        self.assertIn('claude_lapse_burner_prompts_below', deploy['when'])
+        self.assertIn('claude_lapse_burner_prompts_below', json.dumps(deploy))
+        remove = task_named('Remove lapse burner prompts no longer in the role (macOS)')
+        self.assertIn('claude_lapse_burner_prompts_below', json.dumps(remove))
+        names = [p.name for p in PROMPTS.glob('*.txt')]
+        kept = [n for n in names if int(n[:2]) < defaults['claude_lapse_burner_prompts_below']]
+        self.assertGreaterEqual(len(kept), 30)
+        self.assertEqual(sorted(set(names) - set(kept)), sorted(p.name for p in PROMPTS.glob('*.txt') if is_snapshot_prompt(p)))
 
     def test_prompts_removed_from_the_role_are_removed_from_the_mac(self):
         find = task_named('Find deployed lapse burner prompts (macOS)')['ansible.builtin.find']

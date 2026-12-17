@@ -36,12 +36,17 @@
             dest: "{{ ansible_facts['user_dir'] }}/.local/bin/delegate-lapse-burner"
             mode: "0755"
 
+        # Prompts numbered claude_lapse_burner_prompts_below and up read a tick's SNAP: folder, which the burner never
+        # makes (the number is stage-delegate-cron.py SNAP_FIRST, tied by a test): they are neither copied nor kept.
         - name: Deploy the lapse burner prompts (macOS)
           ansible.builtin.copy:
-            src: lapse-prompts/
-            dest: "{{ ansible_facts['user_dir'] }}/.local/share/delegate-lapse-prompts/"
+            src: "{{ item }}"
+            dest: "{{ ansible_facts['user_dir'] }}/.local/share/delegate-lapse-prompts/{{ item | basename }}"
             mode: "0644"
-            directory_mode: "0755"
+          loop: "{{ query('ansible.builtin.fileglob', role_path ~ '/files/lapse-prompts/*.txt') | sort }}"
+          loop_control:
+            label: "{{ item | basename }}"
+          when: (item | basename | regex_search('^[0-9]+') | int) < (claude_lapse_burner_prompts_below | int)
 
         - name: Find deployed lapse burner prompts (macOS)
           ansible.builtin.find:
@@ -57,6 +62,7 @@
           loop_control:
             label: "{{ item.path | basename }}"
           when: >-
+            (item.path | basename | regex_search('^[0-9]+') | int) >= (claude_lapse_burner_prompts_below | int) or
             item.path | basename not in
             (query('ansible.builtin.fileglob', role_path ~ '/files/lapse-prompts/*.txt') | map('basename') | list)
 
