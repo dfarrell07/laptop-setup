@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -165,6 +166,14 @@ class AgentIssueTests(unittest.TestCase):
         for path in (outside, runs / '1.md', runs / 'prompt.txt'):
             self.refused('not the answer', 'import', '--repo', 'proj', '--line', '1', str(path))
 
+    def test_import_refuses_a_pipe_and_an_oversized_answer(self):
+        runs = self.home / '.cache/delegate/runs/r1'
+        runs.mkdir(parents=True)
+        os.mkfifo(runs / '1.md')  # opening it for reading must not block the monitor
+        self.refused('not a regular file', 'import', '--repo', 'proj', '--line', '1', str(runs / '1.md'))
+        (runs / '2.md').write_text('- ' + 'x' * (1 << 20) + '\n')
+        self.refused('larger than', 'import', '--repo', 'proj', '--line', '1', str(runs / '2.md'))
+
     def test_only_agentd_requests_and_launches(self):
         ident = self.add()
         for args in (['request', '--repo', 'proj', ident], ['stale'], ['take'], ['tick'], ['prompt', 'a' * 10],
@@ -200,6 +209,16 @@ class AgentIssueTests(unittest.TestCase):
         self.configure(enabled=False)
         self.refused('are off', 'request', '--repo', 'proj', ids[3], agentd=True)
         self.assertEqual(self.take(), [])
+
+    def test_a_closed_claim_whose_developer_session_was_started_keeps_its_slot_for_a_day(self):
+        self.configure(open_cap=1, daily_cap=9)
+        ids = [self.add('One.'), self.add('Two.')]
+        claim = self.request(ids[0])
+        self.edit(claim, state='started', session='claude-personal-proj-fix-%s' % claim, launched=int(time.time()))
+        self.ok('close', claim)
+        self.refused('already open', 'request', '--repo', 'proj', ids[1], agentd=True)  # its session still runs
+        self.edit(claim, closed=int(time.time()) - 90000)
+        self.request(ids[1])
 
     def test_the_caps_and_the_repositories_are_checked_again_at_launch(self):
         first, second = self.request(self.add('One.')), self.request(self.add('Two.'))

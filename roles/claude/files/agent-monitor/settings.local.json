@@ -10,7 +10,12 @@
     ],
     "deny": [
       "Bash(agent-issue add:*)",
-      "Bash(gh pr merge:*)"
+      "Bash(gh:*)",
+      "Bash(git push:*)",
+      "Bash(curl:*)",
+      "Bash(wget:*)",
+      "Bash(ssh:*)",
+      "Bash(scp:*)"
     ]
   }
 }
