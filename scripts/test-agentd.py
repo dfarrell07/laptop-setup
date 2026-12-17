@@ -2494,7 +2494,7 @@ class RoleAndSmokeTests(unittest.TestCase):
             allowed = set(local['permissions']['allow'])
             self.assertEqual(allowed, {'Bash(agentd request:*)', *('Bash(agent-issue %s:*)' % v for v in
                                                                   ('close', 'import', 'list', 'show', 'status'))})
-            for tool in ('gh', 'git', 'curl', 'wget', 'ssh', 'scp', 'bash', 'sh', 'xargs', 'eval', 'command'):
+            for tool in ('gh', 'git', 'curl', 'wget', 'ssh', 'scp', 'bash', 'sh', 'zsh', 'xargs', 'eval', 'command'):
                 self.assertIn('Bash(%s:*)' % tool, local['permissions']['deny'])  # nothing that merges, pushes or reads a credential
             self.assertIn(f'MONITOR_DIR={monitor}', (home / '.local/bin/agentd').read_text())
 
