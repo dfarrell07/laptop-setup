@@ -125,7 +125,7 @@ rollout_catalog:
       - acli-auth
   drive_sync:
     secrets: true
-    desc: ~/drive directories pushed one way to Google Drive (opt-in per account)
+    desc: ~/drive directories pushed one way to Google Drive, or pulled read-only on a work machine (opt-in per account)
     paths: [roles/drive_sync/**, roles/common/tasks/launchd-agent.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
             common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
@@ -134,7 +134,7 @@ rollout_catalog:
     risk: low
     sudo: false
     requires: [packages]
-    verify: [drive-sync-auth, drive-sync-push]
+    verify: [drive-sync-auth, drive-sync-push, drive-pull-readonly]
   repos:
     secrets: true
     desc: Git repository clones and the notes repo (when notes_enabled)

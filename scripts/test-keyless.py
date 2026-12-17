@@ -139,6 +139,21 @@ class SelectionTests(unittest.TestCase):
                                                      'drive_sync_seed_tokens': False})
         self.assertEqual(fields, ['vault_drive_oauth_client_id', 'vault_drive_oauth_client_secret'])
 
+    def test_drive_pull_only_accounts_need_the_oauth_client_on_any_profile_and_never_a_token(self):
+        client = ['vault_drive_oauth_client_id', 'vault_drive_oauth_client_secret']
+        for profile in ('work', 'personal'):
+            fields = self.fields(('drive_sync',), config={'profile': profile, 'drive_sync_readonly_accounts': ['owner']})
+            self.assertEqual(fields, client, profile)
+        # with write accounts too, the seed token follows the write accounts' rule only
+        both = {'profile': 'personal', 'drive_sync_accounts': ['a'], 'drive_sync_readonly_accounts': ['b']}
+        self.assertEqual(self.fields(('drive_sync',), config=both), client + ['vault_drive_tokens'])
+        self.assertEqual(self.fields(('drive_sync',), config={**both, 'drive_sync_seed_tokens': False}), client)
+        self.assertEqual(self.fields(('drive_sync',), config={'profile': 'work', 'drive_sync_accounts': ['a'],
+                                                             'drive_sync_readonly_accounts': ['b']}), client)
+        self.assertEqual(self.fields(('drive_sync',), config={'profile': 'work', 'drive_sync_readonly_accounts': ['owner'],
+                                                             'drive_sync_oauth_enabled': False}), [])
+        self.assertEqual(self.fields(('drive_sync',), config={'profile': 'work', 'drive_sync_readonly_accounts': []}), [])
+
     def test_disabled_macos_machine_has_no_registry_secret_tasks(self):
         self.assertEqual(self.fields(('containers',), config={'containers_macos_machine_enabled': False}, linux=False), [])
 
