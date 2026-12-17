@@ -15,6 +15,12 @@
     dest: "{{ ansible_facts['user_dir'] }}/.local/bin/slot-watch"
     mode: "0755"
 
+- name: Deploy slot-inspect (prints a public login page's form fields; no login)
+  ansible.builtin.copy:
+    src: slot-inspect.py
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/slot-inspect"
+    mode: "0755"
+
 # --- bws (pinned, user-level, no root) ---
 - name: Pick the bws release asset
   ansible.builtin.set_fact:
