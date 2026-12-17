@@ -6,7 +6,7 @@
    characters outside [A-Za-z0-9._-] made "_", "-", and the first 10 hex digits of sha256(top level of the folder, a NUL,
    the title). The title is the session's name, "agentd (<label>)" (agent-getty). The top level is the checkout the
    folder is in, else the folder, resolved (agentd.yml sets _manager_handoff_base). No pattern, so no other file. Edit
-   rules cover Write and the read before it. `agent-handoff path` (no arguments, read-only) tells it the file's path. #}
+   rules cover Write and the read before it. `agent-handoff path` (no arguments) tells it the file's path; it also creates the handoff directory and the `.work` marker. #}
 {% set _dir = '/' ~ agentd_dir %}
 {% set _title = 'agentd (' ~ (agent_getty_label | trim) ~ ')' %}
 {% set _handoff = ansible_facts['user_dir'] ~ '/.local/state/agent-handoff/named-'
