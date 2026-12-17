@@ -622,20 +622,29 @@ unset _acli_site
 _drive_label=com.laptop-setup.drive-sync-push
 [[ -n "${_drive_conf:-}" ]] || _drive_conf="$HOME/.config/rclone/drive-sync.conf"
 # What the rclone config says about one section, read the way rclone reads it (blanks around lines and inside the brackets do
-# not matter): "<sections> <scope lines> <scope lines other than drive.readonly> <token lines>". Values are never printed.
+# not matter; a key and its value are split at the first = or :, so "scope: drive" is a scope line; comments are skipped;
+# keys are compared in lower case): "<sections> <scope lines> <scope lines other than drive.readonly> <token lines> <type =
+# drive lines> <other type lines>". Values are never printed.
 _drive_section() {
   local out
   out=$(DRIVE_SECTION=$1 awk '
     BEGIN { s = ENVIRON["DRIVE_SECTION"] }
     { l = $0; sub(/^[[:space:]]+/, "", l); sub(/[[:space:]]+$/, "", l) }
     l ~ /^\[.*\]$/ { h = l; sub(/^\[[[:space:]]*/, "", h); sub(/[[:space:]]*\]$/, "", h); f = (h == s); if (f) n++; next }
-    !f { next }
-    l ~ /^scope[[:space:]]*=/ { v = l; sub(/^[^=]*=[[:space:]]*/, "", v); sc++; if (v != "drive.readonly") bad++ }
-    l ~ /^token[[:space:]]*=/ { tk++ }
-    END { print n + 0, sc + 0, bad + 0, tk + 0 }' "$_drive_conf" 2>/dev/null) || true
-  echo "${out:-0 0 0 0}"
+    !f || l == "" || l ~ /^[#;]/ { next }
+    { p = match(l, /[=:]/); if (!p) next
+      k = tolower(substr(l, 1, p - 1)); v = substr(l, p + 1)
+      sub(/[[:space:]]+$/, "", k); sub(/^[[:space:]]+/, "", v)
+      if (k == "scope") { sc++; if (v != "drive.readonly") bad++ }
+      else if (k == "token") tk++
+      else if (k == "type") { if (v == "drive") ty++; else tyo++ } }
+    END { print n + 0, sc + 0, bad + 0, tk + 0, ty + 0, tyo + 0 }' "$_drive_conf" 2>/dev/null) || true
+  echo "${out:-0 0 0 0 0 0}"
 }
-_drive_has_token() { local n _sc _bad tk; read -r n _sc _bad tk <<<"$(_drive_section "$1")"; [[ ${tk:-0} -gt 0 ]]; }
+_drive_has_token() { local n _sc _bad tk; read -r n _sc _bad tk _ <<<"$(_drive_section "$1")"; [[ ${tk:-0} -gt 0 ]]; }
+# A read-only remote is usable when it holds a token and drive-pull auth enrolled it on this machine (it writes the marker after
+# a consent that ran here): a token that was already there has an unknown origin and scope, and drive-pull refuses it.
+_drive_ro_enrolled() { _drive_has_token "drive-$1-ro" && [[ -f "$HOME/.local/state/drive-pull/$1.enrolled" ]]; }
 # Every drive-* section of the config that is not one of the configured read-only remotes (the names are in $1, one per line):
 # a write remote or an unconfigured -ro one, with or without a token, is a write credential or a stale one on a work machine.
 _drive_foreign_sections() {
@@ -646,21 +655,30 @@ _drive_foreign_sections() {
     END { print c + 0 }' "$_drive_conf" 2>/dev/null || echo 0
 }
 # Is a push job loaded or running right now (not just enabled or present as a file)? The units, and the LaunchAgent in either
-# launchd domain.
+# launchd domain. Only an explicit "not there" answer counts as no: systemctl is-active must say inactive or failed (a unit that
+# does not exist is inactive), launchctl print must say rc 113 "Could not find ..."; activating, active, reloading, an empty
+# answer or any other error is a job (or a state nobody can vouch for), so returns 0 and the caller fails.
 _drive_job_active() {
+  local u st o
   if $IS_LINUX; then
-    systemctl --user is-active --quiet drive-sync-push.timer 2>/dev/null ||
-      systemctl --user is-active --quiet drive-sync-push.service 2>/dev/null
-  else
-    launchctl print "gui/$(id -u)/$_drive_label" >/dev/null 2>&1 || launchctl print "user/$(id -u)/$_drive_label" >/dev/null 2>&1
+    for u in drive-sync-push.timer drive-sync-push.service; do
+      st=$(systemctl --user is-active "$u" 2>/dev/null) || true
+      [[ $st == inactive || $st == failed ]] || return 0
+    done
+    return 1
   fi
+  for u in "gui/$(id -u)" "user/$(id -u)"; do
+    o=$(launchctl print "$u/$_drive_label" 2>&1) && return 0
+    [[ $? -eq 113 && $o == *"Could not find"* ]] || return 0
+  done
+  return 1
 }
 # Read-only accounts (drive_sync_readonly_accounts, drive-pull): the same presence-only token check on the drive-<account>-ro remote.
 _drive_ro_missing=""
 if [[ -n "$_drive_ro_accounts" && -z "$CONTAINER" ]]; then
   while read -r _da; do
     [[ -n "$_da" ]] || continue
-    _drive_has_token "drive-$_da-ro" || _drive_ro_missing+=" $_da"
+    _drive_ro_enrolled "$_da" || _drive_ro_missing+=" $_da"
   done <<<"$_drive_ro_accounts"
 fi
 _drive_foreign=0
@@ -680,7 +698,7 @@ if [[ "$profile" == "work" ]]; then
     record "drive-sync-auth" "WARN" "read-only not authorized on this machine:$_drive_ro_missing (drive-pull auth <account>)"
   else record "drive-sync-auth" "PASS"; fi
   if [[ -z "$CONTAINER" ]] && _drive_job_active; then
-    record "drive-sync-push" "FAIL" "a personal Drive push job is loaded or running on a work machine: make apply CHUNK=drive_sync"
+    record "drive-sync-push" "FAIL" "a personal Drive push job is loaded or running on a work machine, or its state could not be read (systemctl --user is-active / launchctl print gave no inactive or not-loaded answer): make apply CHUNK=drive_sync"
   elif { $IS_LINUX && [[ -z "$CONTAINER" ]] && systemctl --user is-enabled --quiet drive-sync-push.timer 2>/dev/null; } ||
      [[ -e "$HOME/Library/LaunchAgents/$_drive_label.plist" || -e "$HOME/.local/bin/drive-sync" ]]; then
     record "drive-sync-push" "WARN" "leftover personal Drive push on a work machine: make apply CHUNK=drive_sync"
@@ -763,7 +781,7 @@ else
   _drive_pull_warn=""
   [[ -z "$_drive_overlap" ]] || _drive_pull_bad+=" account(s)$_drive_overlap in both drive_sync_accounts and drive_sync_readonly_accounts (one pushes, the other pulls: never both, and the -ro remote must not be a write account);"
   if [[ "$profile" == "work" ]]; then
-    if _drive_job_active; then _drive_pull_bad+=" a push job is loaded or running on a work machine;"; fi
+    if _drive_job_active; then _drive_pull_bad+=" a push job is loaded or running on a work machine, or its state could not be read;"; fi
     if { $IS_LINUX && systemctl --user is-enabled --quiet drive-sync-push.timer 2>/dev/null; } ||
        [[ -e "$HOME/.config/systemd/user/drive-sync-push.timer" || -e "$HOME/Library/LaunchAgents/$_drive_label.plist" ]]; then
       _drive_pull_bad+=" a push job exists on a work machine;"
@@ -773,20 +791,21 @@ else
   fi
   while read -r _da; do
     [[ -n "$_da" ]] || continue
-    read -r _dn _dsc _dbad _dtk <<<"$(_drive_section "drive-$_da-ro")"
+    read -r _dn _dsc _dbad _dtk _dty _dtyo <<<"$(_drive_section "drive-$_da-ro")"
     if [[ "$_dn" -eq 0 ]]; then _drive_pull_warn+=" drive-$_da-ro is not configured yet (make apply CHUNK=drive_sync);"
     elif [[ "$_dn" -gt 1 ]]; then _drive_pull_bad+=" drive-$_da-ro is in the config more than once;"
-    elif [[ "$_dsc" -eq 0 || "$_dbad" -gt 0 ]]; then _drive_pull_bad+=" drive-$_da-ro is not scoped drive.readonly only;"
+    elif [[ "$_dsc" -ne 1 || "$_dbad" -gt 0 || "$_dty" -ne 1 || "$_dtyo" -gt 0 || "$_dtk" -gt 1 ]]; then
+      _drive_pull_bad+=" drive-$_da-ro is not exactly one type = drive with one scope = drive.readonly and at most one token;"
     fi
   done <<<"$_drive_ro_accounts"
   if [[ ! -x "$HOME/.local/bin/drive-pull" ]]; then _drive_pull_bad+=" ~/.local/bin/drive-pull is missing;"; fi
   if [[ -n "$_drive_pull_bad" ]]; then record "drive-pull-readonly" "FAIL" "${_drive_pull_bad# } make apply CHUNK=drive_sync"
   elif [[ -n "$_drive_pull_warn" ]]; then record "drive-pull-readonly" "WARN" "${_drive_pull_warn# }"
   else record "drive-pull-readonly" "PASS"; fi
-  unset _drive_pull_bad _drive_pull_warn _dn _dsc _dbad _dtk
+  unset _drive_pull_bad _drive_pull_warn _dn _dsc _dbad _dtk _dty _dtyo
 fi
 unset _drive_accounts _drive_ro_accounts _drive_ro_missing _drive_label _da _db _k _drive_conf _drive_foreign _drive_work_bad _drive_overlap
-unset -f _drive_section _drive_has_token _drive_foreign_sections _drive_job_active
+unset -f _drive_section _drive_has_token _drive_ro_enrolled _drive_foreign_sections _drive_job_active
 # Agent CLI logins (personal Claude homes, extra Claude dirs, personal Codex): logging in is an interactive owner step, so WARN with the
 # command and never start one. Each Claude home is checked as cper/cper2 run it: CLAUDE_CONFIG_DIR set to that home
 # (on macOS the Keychain item depends on it) and the backend and token variables claude_personal clears unset, so an

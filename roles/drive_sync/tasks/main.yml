@@ -408,42 +408,62 @@
         and (_secrets.vault_drive_oauth_client_id | default('') | length == 0
         or _secrets.vault_drive_oauth_client_secret | default('') | length == 0)
 
-    # Provenance of a token that is already there: the section may predate this role (an earlier setup, a write remote
-    # renamed, a hand edit), and then nothing says what scope the token was granted. Per account: "<sections> <scope lines>
-    # <scope lines that are not drive.readonly> <token lines> <the section's client_id>", never a value of the token (the
-    # client id is compared with the vault's in the tagged warning below, so this task reads no vault value).
+    # What the config says about each read-only remote, read the way rclone reads it: a key and its value are split at the
+    # first = or : ("scope: drive" is a scope line too), blanks and comments do not matter, keys are compared in lower
+    # case. Per account "<sections> <scope lines> <scope lines other than drive.readonly> <token lines> <type = drive
+    # lines> <other type lines>"; never a value. Used before and after the remotes are configured.
+    - name: Look for the rclone config before reading it
+      ansible.builtin.stat:
+        path: "{{ drive_sync_config }}"
+      register: _drive_cfg_before
+
     - name: Read what the existing read-only remotes hold
+      when: _drive_cfg_before.stat.exists
+      vars: &drive_section_vars
+        _drive_section_awk: >-
+          BEGIN { s = ENVIRON["DRIVE_SECTION"] }
+          { l = $0; sub(/^[[:space:]]+/, "", l); sub(/[[:space:]]+$/, "", l) }
+          l ~ /^\[.*\]$/ { h = l; sub(/^\[[[:space:]]*/, "", h); sub(/[[:space:]]*\]$/, "", h); f = (h == s); if (f) n++; next }
+          !f || l == "" || l ~ /^[#;]/ { next }
+          { p = match(l, /[=:]/); if (!p) next;
+          k = tolower(substr(l, 1, p - 1)); v = substr(l, p + 1);
+          sub(/[[:space:]]+$/, "", k); sub(/^[[:space:]]+/, "", v);
+          if (k == "scope") { sc++; if (v != "drive.readonly") bad++ }
+          else if (k == "token") tk++;
+          else if (k == "type") { if (v == "drive") ty++; else tyo++ } }
+          END { print n + 0, sc + 0, bad + 0, tk + 0, ty + 0, tyo + 0 }
       ansible.builtin.command:
         argv:
           - awk
-          - 'BEGIN { s = ENVIRON["DRIVE_SECTION"] }
-             { l = $0; sub(/^[[:space:]]+/, "", l); sub(/[[:space:]]+$/, "", l) }
-             l ~ /^\[.*\]$/ { h = l; sub(/^\[[[:space:]]*/, "", h); sub(/[[:space:]]*\]$/, "", h); f = (h == s); if (f) n++; next }
-             !f { next }
-             l ~ /^scope[[:space:]]*=/ { v = l; sub(/^[^=]*=[[:space:]]*/, "", v); sc++; if (v != "drive.readonly") bad++ }
-             l ~ /^token[[:space:]]*=/ { tk++ }
-             l ~ /^client_id[[:space:]]*=/ { v = l; sub(/^[^=]*=[[:space:]]*/, "", v); cid = v }
-             END { print n + 0, sc + 0, bad + 0, tk + 0, cid }'
+          - "{{ _drive_section_awk }}"
           - "{{ drive_sync_config }}"
       environment:
         DRIVE_SECTION: "drive-{{ item }}-ro"
       loop: "{{ drive_sync_readonly_accounts }}"
       register: _drive_ro_state
-      changed_when: false
-      failed_when: false  # no config yet: no output
+      changed_when: false  # no config yet: skipped; a failing awk fails the run, never reads as "nothing there"
       check_mode: false
-      no_log: true  # the client id
 
-    - name: Refuse a read-only remote that holds a token that is not known to be read-only
+    - name: Look for the enrolment marker of each read-only remote (written by drive-pull auth)
+      ansible.builtin.stat:
+        path: "{{ ansible_facts['user_dir'] }}/.local/state/drive-pull/{{ item }}.enrolled"
+      loop: "{{ drive_sync_readonly_accounts }}"
+      register: _drive_ro_marker
+
+    # A token that is already there: the section may predate this role (an earlier setup, a write remote renamed, a hand
+    # edit), and then nothing says what scope the token was granted. A token is kept only under one section that says
+    # type = drive and one scope = drive.readonly and nothing else; otherwise it may allow writes to the Drive.
+    - name: Refuse a read-only remote that holds a token under a section that is not exactly read-only
       vars:
-        _f: "{{ ((item.stdout | default('') | trim or '0 0 0 0').split())[:4] | map('int') | list }}"
+        _f: "{{ ((item.stdout | default('') | trim or '0 0 0 0 0 0').split())[:6] | map('int') | list }}"
       ansible.builtin.assert:
         that:
           - _f[0] <= 1
-          - _f[3] == 0 or (_f[1] > 0 and _f[2] == 0)
+          - _f[3] == 0 or (_f[0] == 1 and _f[1] == 1 and _f[2] == 0 and _f[3] == 1 and _f[4] == 1 and _f[5] == 0)
         fail_msg: >-
           [drive-{{ item.item }}-ro] in {{ drive_sync_config }} is
-          {{ 'present more than once' if _f[0] > 1 else 'holding a token while its scope is not exactly drive.readonly' }}:
+          {{ 'present more than once' if _f[0] > 1
+             else 'holding a token while it is not exactly one type = drive and one scope = drive.readonly' }}:
           that token may allow writes to your Drive and nothing here shows what it was granted. Delete that section by hand,
           revoke the client at Google Account > Security > Third-party access (that also cuts the personal machines:
           re-run drive-sync auth there), run make apply CHUNK=drive_sync, then drive-pull auth {{ item.item }}.
@@ -451,23 +471,21 @@
       loop_control:
         label: "drive-{{ item.item }}-ro"
 
-    # A token in a section this role has not configured yet (its client id is not the vault's) has a scope line that
-    # says drive.readonly, but only the section says so, not Google: warned once, until the role has set the section up.
-    - name: Warn about a read-only remote whose token came from before this role set it up
-      tags: [secret]
+    # A scope line next to a token proves nothing about what Google granted. Only a consent that ran on this machine
+    # (drive-pull auth, which writes the marker) makes a token usable: drive-pull refuses any other.
+    - name: Warn about a read-only remote whose token drive-pull auth did not enrol
       vars:
-        _cid: "{{ ((item.stdout | default('') | trim).split())[4] | default('') }}"
-        _f: "{{ ((item.stdout | default('') | trim or '0 0 0 0').split())[:4] | map('int') | list }}"
+        _f: "{{ ((item.0.stdout | default('') | trim or '0 0 0 0 0 0').split())[:6] | map('int') | list }}"
       ansible.builtin.debug:
         msg: >-
-          WARNING: [drive-{{ item.item }}-ro] in {{ drive_sync_config }} already holds a token that this role did not
-          create, and the scope it was granted cannot be seen. If you did not run drive-pull auth {{ item.item }} yourself
-          on this machine, delete the section, revoke the client at Google Account > Security > Third-party access and
-          run drive-pull auth {{ item.item }} again (docs/drive-sync.md, "A remote that existed before").
-      when: _f[3] > 0 and _cid != (_secrets.vault_drive_oauth_client_id | default(''))
-      loop: "{{ _drive_ro_state.results }}"
+          WARNING: [drive-{{ item.0.item }}-ro] in {{ drive_sync_config }} holds a token that drive-pull auth did not enrol on
+          this machine, so its origin and scope are unknown and drive-pull will not use it. Run drive-pull auth
+          {{ item.0.item }} (a new consent replaces it); if you did not create that token yourself, revoke the client at
+          Google Account > Security > Third-party access first (docs/drive-sync.md, "A remote that existed before").
+      when: _f[3] > 0 and not item.1.stat.exists
+      loop: "{{ _drive_ro_state.results | zip(_drive_ro_marker.results) | list }}"
       loop_control:
-        label: "drive-{{ item.item }}-ro"
+        label: "drive-{{ item.0.item }}-ro"
 
     # Only the remote's settings are managed; the token rclone writes into the same section is left alone, and none is
     # seeded from the vault.
@@ -493,6 +511,42 @@
         drive_sync_oauth_enabled | bool
         and _secrets.vault_drive_oauth_client_id | default('') | length > 0
         and _secrets.vault_drive_oauth_client_secret | default('') | length > 0
+
+    # What the config holds now, after the remotes were set up: one section per account, of type drive, with one scope
+    # line that says drive.readonly. Another line of the same key (in the "key: value" form, which the settings above do
+    # not replace) would override it for rclone.
+    - name: Look for the rclone config again
+      ansible.builtin.stat:
+        path: "{{ drive_sync_config }}"
+      register: _drive_cfg_after
+
+    - name: Read what the read-only remotes hold now
+      when: _drive_cfg_after.stat.exists
+      vars: *drive_section_vars
+      ansible.builtin.command:
+        argv:
+          - awk
+          - "{{ _drive_section_awk }}"
+          - "{{ drive_sync_config }}"
+      environment:
+        DRIVE_SECTION: "drive-{{ item }}-ro"
+      loop: "{{ drive_sync_readonly_accounts }}"
+      register: _drive_ro_after
+      changed_when: false
+      check_mode: false
+
+    - name: Refuse a read-only remote that is not exactly one read-only section
+      vars:
+        _f: "{{ ((item.stdout | default('') | trim or '0 0 0 0 0 0').split())[:6] | map('int') | list }}"
+      ansible.builtin.assert:
+        that: _f[0] == 0 or (_f[0] == 1 and _f[1] == 1 and _f[2] == 0 and _f[3] <= 1 and _f[4] == 1 and _f[5] == 0)
+        fail_msg: >-
+          [drive-{{ item.item }}-ro] in {{ drive_sync_config }} is not exactly one section with one type = drive and one
+          scope = drive.readonly (a repeated or differently written type or scope line, such as "scope: drive", would
+          override them for rclone). Delete that section by hand and run make apply CHUNK=drive_sync.
+      loop: "{{ _drive_ro_after.results }}"
+      loop_control:
+        label: "drive-{{ item.item }}-ro"
 
     - name: Deploy the drive-pull command
       ansible.builtin.template:
