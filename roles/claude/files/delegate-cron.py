@@ -1929,6 +1929,7 @@ def prune_results(folder, keep):
 
 
 VERDICT_RE = re.compile(r'[\s#>*_`-]*VERDICT:')
+FAILED_RE = re.compile(r'[\s#>*_`-]*FAILED:')
 TOKEN8_RE = re.compile(r'[0-9a-f]{8}\Z')
 # What a prefetch run's prompt starts with: where the snapshot is, and a per-run token the answer must carry, so that an answer
 # from a model that never saw this header cannot count as a review.
@@ -1948,6 +1949,8 @@ def result_ok(expect, texts, token=None):
         if not text.strip():
             return False
         first = next(line for line in text.splitlines() if line.strip())
+        if FAILED_RE.match(first):  # the run says it could not do the work: not a result, whatever the task expects
+            return False
         if expect == 'verdict' and not VERDICT_RE.match(first):
             return False
         if token and ('[snap %s]' % token) not in first:
