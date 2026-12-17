@@ -224,6 +224,21 @@ class BurnerTests(unittest.TestCase):
         self.assertFalse((self.env.state / 'lapse-burner.next').exists())  # no backoff after a success
         self.assertEqual(self.env.read('lapse-burner.log'), '')
 
+    def test_a_prompt_that_names_a_checkout_gets_the_line_with_the_owners_clone(self):
+        (self.env.home / 'src/dfarrell07/laptop-setup/.git').mkdir(parents=True)
+        (self.env.prompt_dir / '01-name1.txt').write_text(
+            'Find the checkout: the path on the `CHECKOUT laptop-setup:` line at the top of this prompt.\n'
+            'Also CHECKOUT claude-skills: is named, but there is no clone of it.\n')
+        result = self.env.run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (staged,) = [c for c in self.env.runs()]
+        path = re.search(r'--prompt-file (\S+)$', staged).group(1)
+        self.assertEqual(os.path.dirname(path), str(self.env.state))
+        text = Path(path).read_text()
+        self.assertEqual(text.splitlines()[0], f'CHECKOUT laptop-setup: {self.env.home}/src/dfarrell07/laptop-setup')
+        self.assertNotIn('CHECKOUT claude-skills: /', text)  # no clone: no line (the prompt then answers FAILED)
+        self.assertIn('Find the checkout', text)
+
     def test_state_is_private(self):
         self.env.run()
         self.assertEqual(self.env.state.stat().st_mode & 0o777, 0o700)

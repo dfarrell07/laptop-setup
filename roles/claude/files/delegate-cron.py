@@ -63,7 +63,7 @@ FOLDER_RE = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,39}\Z')
 GUARD_RE = re.compile(r'(~/|/)\.?[A-Za-z0-9_][A-Za-z0-9._/-]{0,200}\Z')  # a repository whose hooks guard the run
 TARGET_RE = re.compile(r'[a-z0-9][a-z0-9-]{0,30}:[a-z0-9][a-z0-9-]{0,30}\Z')  # an account as `pick` names it
 # a confined run reads nothing of the home: a prompt that names a path there would stop at its first step
-HOME_PATH_RE = re.compile(r'(?<![\w/.-])(?:~/|\$\{?HOME\}?["\x27]?/|/home/\w|/Users/\w)[\w./~-]*')
+HOME_PATH_RE = re.compile(r'(?<![\w/.-])(?:~/|\$\{?HOME\}?["\x27]?/|/home/\w|/var/home/\w|/Users/\w)[\w./~-]*')
 CHECKOUT_LINE_RE = re.compile(r'CHECKOUT ([A-Za-z0-9._-]+):')
 ELASTIC_NAME_RE = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,60}\.txt\Z')
 TOP_KEYS = ('version', 'generation', 'settings', 'tasks', 'elastic_sha256')
@@ -1620,12 +1620,16 @@ def checkout_copies(ctx, checkouts):
     made = []
     for name, path in sorted(checkouts.items()):
         try:
-            folder, head = prefetch_module().checkout_snapshot(ctx.prefetch_env(), checkout_path(ctx, path),
-                                                               os.path.join(ctx.state_dir, 'checkouts', name))
+            parent = os.path.join(ctx.state_dir, 'checkouts', name)
+            own_dir(os.path.dirname(parent))  # each level yours, 0700 and not a link: a copy is read through its path
+            own_dir(parent)
+            folder, head = prefetch_module().checkout_snapshot(ctx.prefetch_env(), checkout_path(ctx, path), parent)
+            if not real_dir(folder) or os.path.realpath(folder) != os.path.join(os.path.realpath(parent), head):
+                raise CronError('the copy of %s is not a plain folder' % name)
         except Exception as exc:  # FetchError and CronError carry our own text; anything else is named by its type only
             known = type(exc).__name__ in ('FetchError', 'CronError')
             raise CronError('checkout %s: %s' % (name, one_line(str(exc), 200) if known else type(exc).__name__))
-        made.append((name, folder, head))
+        made.append((name, os.path.realpath(folder), head))  # the prompt and the read grant name the same path
     return made
 
 

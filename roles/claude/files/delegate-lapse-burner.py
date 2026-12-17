@@ -304,6 +304,25 @@ def delegate(binary, args, timeout):
     return proc.returncode, proc.stdout, proc.stderr
 
 
+def with_checkout_lines(state, worker, prompt):
+    """The prompt file to hand to delegate: the prompts name their repositories on a `CHECKOUT name:` line (the scheduler
+    supplies it, with a copy of the repository); here the line names the owner's clone, which this unconfined run can
+    read. The prompt itself when it names none."""
+    try:
+        with open(prompt, encoding='utf-8', errors='replace') as handle:
+            body = handle.read()
+    except OSError:
+        return prompt
+    named = [n for n in CHECKOUTS if re.search(r'CHECKOUT %s:' % re.escape(n), body)]
+    lines = ''.join('CHECKOUT %s: %s\n' % (n, os.path.join(os.path.expanduser('~'), 'src', 'dfarrell07', n))
+                    for n in named if os.path.exists(os.path.join(os.path.expanduser('~'), 'src', 'dfarrell07', n, '.git')))
+    if not lines:
+        return prompt
+    staged = os.path.join(state, 'lapse-burner.prompt.%s' % worker)
+    write_atomic(staged, lines + '\n' + body)
+    return staged
+
+
 def refresh_checkouts(state):
     stamp_path = os.path.join(state, 'lapse-burner.fetched')
     if 0 <= time.time() - read_number(stamp_path) < REFRESH_SECONDS:  # a stamp in the future (clock jump) does not block
@@ -487,8 +506,9 @@ class Burner:
                 with self.guard:
                     self.attempts = max(0, self.attempts - 1)
                 return LAPSE if lapse_left >= busy_left else BUSY
+            staged = with_checkout_lines(self.state, worker, prompt)
             rc, out, err = delegate(self.binary, ['run', '--group', 'personal', '--kind', 'audit', '--target', TARGET,
-                                                  '--lapse-only', '--prompt-file', prompt], RUN_TIMEOUT)
+                                                  '--lapse-only', '--prompt-file', staged], RUN_TIMEOUT)
             lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
             if rc != 0 or not lines:
                 why = one_line(err or out) or ('exit %s' % rc)
