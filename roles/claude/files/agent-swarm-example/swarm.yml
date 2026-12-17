@@ -9,7 +9,7 @@ machines:
     agents:
       - name: review
         pair: claude/personal
-        group: personal
+        content: personal
         dir: ~/src/example-project
         mode: auto
         posture: draft-only  # the session drafts; it pushes, posts and merges nothing
@@ -23,7 +23,7 @@ machines:
     agents:
       - name: health
         pair: claude/personal2
-        group: personal
+        content: personal
         person: partner
         dir: ~/src/partner/notes
         schedules:
