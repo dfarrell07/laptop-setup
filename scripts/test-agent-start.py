@@ -451,7 +451,7 @@ class AgentStartRefusals(AgentStartBase):
             # only the machine's profile says personal: a guess (exit 4), explicit or auto
             guess.write_text('#!/bin/sh\nexit 4\n')
             for group in ('auto', 'personal'):
-                self.refused(self.start(*self.run_args(pair, group)), 'only the machine\'s profile says this is personal')
+                self.refused(self.start(*self.run_args(pair, group)), 'takes only data data-group confirms as the owner')
             guess.write_text(old)
         self.assertEqual(self.sessions(), [])
 
@@ -4661,6 +4661,17 @@ class AgentStartContent(AgentStartBase):
         self.refused(self.start(*self.run_args(content='open', dir=src)), 'was judged for --content open, but its new worktree reads as internal')
         self.data_group.write_text('#!/bin/sh\necho open\n')
         self.started(content='open', dir=src)
+
+    def test_a_legacy_personal2_start_judges_the_new_worktree_too(self):
+        src = self.repo()
+        self.machine('personal')
+        # the source folder reads personal, its fresh worktree (another working copy of .gitmodules, say) internal
+        self.data_group.write_text('#!/bin/sh\ncase $2 in */worktrees/*) echo work ;; *) echo personal ;; esac\n')
+        self.data_group.chmod(0o755)
+        for group in ('personal', 'auto'):
+            self.refused(self.start(*self.run_args('claude/personal2', group, dir=src)),
+                         'its new worktree reads as')
+        self.assertEqual(self.sessions(), [])
 
     def test_group_and_content_are_one_or_the_other_and_checked(self):
         self.says('open')

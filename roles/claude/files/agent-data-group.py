@@ -222,7 +222,7 @@ def repo_urls(cwd, places, written):
         if bare is None:
             return UNREADABLE if git_marker_above(cwd) else None
         places.append(bare)
-        urls = with_local_remotes(bare, places, written, "--git-dir=.")
+        urls = with_local_remotes(bare, places, written, "--git-dir=.") + bare_submodule_urls(bare, written)
         return urls + enclosing_remotes(bare, places, written, {bare})
     except Unreadable:
         return UNREADABLE
@@ -247,6 +247,11 @@ def submodule_urls(repo):
     urls = config_values(repo, r"^submodule\..*\.url$")
     if os.path.lexists(os.path.join(repo, ".gitmodules")):
         urls += config_values(repo, r"\.url$", "-f", ".gitmodules")
+    for blob in ((":.gitmodules", "HEAD:.gitmodules") if not os.path.lexists(os.path.join(repo, ".gitmodules")) else ()):
+        # the work tree copy is gone: what the index and HEAD declare still counts
+        status, out = git_run(repo, "config", "--blob", blob, "-z", "--get-regexp", r"\.url$")
+        if status == 0:
+            urls += [entry.split("\n", 1)[1] for entry in out.split("\0") if "\n" in entry]
     return urls
 
 
@@ -448,7 +453,7 @@ def transport_override(d, *opts):
     return False
 
 
-def nested_remotes(cwd, written, limit=20000):
+def nested_remotes(cwd, written, limit=20000, places=None):
     """-> (remote URLs, ok) of every repository in the tree around the folder that its own git does not list (untracked
     clones, scratch repositories, those inside them, siblings): the walk starts at the outermost enclosing repository's
     top level and goes on past a problem, so a work remote found later is still seen. ok is False when a folder cannot
@@ -489,11 +494,13 @@ def nested_remotes(cwd, written, limit=20000):
         if bare or (os.path.lexists(os.path.join(here, ".git")) and os.path.realpath(here) != os.path.realpath(top)):
             try:
                 opts = ("--git-dir=.",) if bare else ()
-                places = []
-                found = with_local_remotes(here, places, written, *opts)  # its own remotes; none: a repository nothing is known of
-                every = bare_submodule_urls(here, written) if bare else repo_urls(here, places, written)  # and its submodules
-                if any(os.path.isdir(x) and transport_override(x) for x in dict.fromkeys(places) if x != here):
+                mine = []
+                found = with_local_remotes(here, mine, written, *opts)  # its own remotes; none: a repository nothing is known of
+                every = bare_submodule_urls(here, written) if bare else repo_urls(here, mine, written)  # and its submodules
+                if any(os.path.isdir(x) and transport_override(x) for x in dict.fromkeys(mine) if x != here):
                     ok = False  # a local mirror or a git dir that rewrites where it fetches from
+                if places is not None:  # for the work_dirs check: a nested clone kept for work makes the folder work
+                    places.extend([here, *mine])
                 urls.extend(found)
                 if isinstance(every, list):
                     urls.extend(every)
@@ -509,10 +516,11 @@ def open_signal(top_dir, urls, written, entries, work, places=()):
     if urls == UNREADABLE:
         return False, "no repository remote to judge", []
     written = list(written)
-    nested, ok = nested_remotes(top_dir, written)
+    base = list(places)
+    nested, ok = nested_remotes(top_dir, written, places=places if isinstance(places, list) else None)
     own = git_out(top_dir, "remote")  # a repository with none (a scratch one inside a clone) is not judged by what is around it
     ok = ok and (own is None or bool(own.strip()))
-    ok = ok and not any(os.path.isdir(p) and transport_override(p) for p in dict.fromkeys(places))  # local remotes, git dirs
+    ok = ok and not any(os.path.isdir(p) and transport_override(p) for p in dict.fromkeys(base))  # local remotes, git dirs
     seen = list(dict.fromkeys(written + list(urls) + nested))  # as written, and as git uses them after insteadOf
     for url in seen:  # a work org behind any remote (a fork's parent, a transfer) beats everything
         why = open_remote(url, entries, work)
@@ -570,6 +578,9 @@ def under_work_dir(places, dirs):
     return None
 
 
+UNCONFIRMED = []  # set when "work" is only the fail-closed answer for a remote gh could not check
+
+
 def repo_signal(cwd, facts, content=False):
     """-> ("open"|"work"|"personal"|None, why); None says nothing, so the machine's profile is the only guess. Open
     only with content, from open_orgs."""
@@ -617,6 +628,7 @@ def repo_signal(cwd, facts, content=False):
             elif any(o not in mine for o in owners - {p[1][0]}):
                 foreign = True
     if unknown and work:  # with work orgs configured, a possible fork of one is treated as work until gh can say
+        UNCONFIRMED.append(text)
         return "work", f"repository {text} (gh could not say whether it is a fork of a work repository)"
     if unknown or foreign:  # a fork of someone else's repository (an employer's, when work_orgs is empty) isn't yours
         note = "moved to or forked from another owner" if foreign else "gh could not check forks"
@@ -643,7 +655,9 @@ def main(argv=None):
     if group:
         print(f"data-group: {mark.get(group, group)} ({why})", file=sys.stderr)
         print(mark.get(group, group))
-        return 0
+        # --content: internal only because gh could not check a fork (an outage) is not confirmed: exit 5 says so, with
+        # the strict answer printed, so a caller that needs a confirmed class (a scheduler's checkout class) refuses it
+        return 5 if args.content and UNCONFIRMED and group == "work" else 0
     if facts.get("profile") == "personal":
         print(f"data-group: only this machine's profile says personal ({why})", file=sys.stderr)
         return 4
