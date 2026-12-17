@@ -198,6 +198,19 @@ class AgentConfigSyncTests(unittest.TestCase):
             for rule in rules:
                 self.assertIn(rule, flat, name)
 
+    def test_baseline_tk_single_source_rule_reaches_the_source_and_every_shipped_copy(self):
+        rules = ('single source of truth for how much budget is left', 'that is a `tk` bug',
+                 'it does not change delegate\'s content marks or when a built-in subagent is allowed',
+                 'never `--fresh` or `--probe-shared` for this check')
+        source = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
+        copies = {'source': source, **{str(path.relative_to(self.home)): data.decode() for path, data in self.apply(
+            run_sync=False).items()}}
+        self.assertEqual(len(copies), 6)
+        for name, text in copies.items():
+            flat = ' '.join(text.split())
+            for rule in rules:
+                self.assertIn(rule, flat, name)
+
     def test_baseline_own_week_spent_rule_reaches_the_source_and_every_shipped_copy(self):
         rules = ('run no built-in reviewers or subagents', 'the delegate panel alone reviews',
                  'wait for a reset instead of merging unreviewed')
