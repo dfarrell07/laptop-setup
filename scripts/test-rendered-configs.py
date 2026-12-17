@@ -1338,6 +1338,101 @@ class RenderedConfigTests(unittest.TestCase):
                 with self.subTest(text=text):
                     self.assertEqual(run(text), ({'drawing': 'off'}, 'off', 'off'))
 
+    def test_sketchybar_vpn_that_answers_nothing_is_unknown_and_a_stale_state_expires(self):
+        """A status command that prints nothing (a stopped daemon) is "?" at once, not "down" and not red (NetBird has
+        alert_down); a timeout keeps the last state for three refreshes, then "?"."""
+        quiet = {c: 'exit 1' for c in ('iostat', 'sysctl', 'vm_stat', 'df', 'pmset', 'osascript', 'ps', 'podman', 'scutil',
+                                       'route', 'ipconfig', 'networksetup', 'netstat', 'defaults',
+                                       'system_profiler', 'ioreg')}
+        defaults = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
+        colours = {'0xff' + defaults[f'desktop_alacritty_color_normal_{c}'].lstrip('#').lower()
+                   for c in ('red', 'green', 'yellow')}
+        hang = 'exec perl -e \'$SIG{ALRM} = "IGNORE"; sleep 20\''
+        with tempfile.TemporaryDirectory() as name:
+            stubs = {'__dir': name, **quiet, 'netbird': 'exit 1', 'tailscale': 'echo "  "', 'mullvad': 'echo "Connected"'}
+            items = self.run_sketchybar_script('sketchybar_status_vpns', stubs)
+            self.assertEqual([items[f'vpn.{n}']['label'] for n in range(3)], ['NetBird ?', 'Tailscale ?', 'Mullvad up'])
+            for n in (0, 1):
+                self.assertNotIn(items[f'vpn.{n}'].get('label.color'), colours)
+            self.assertEqual(sorted(Path(name, '.cache/sketchybar/vpn').read_text().split('\n')[:3]),
+                             ['0 ?', '1 ?', '2 up'])
+            # an expired cache and a timeout: "up" with two misses so far is kept (the third miss), with three it is "?"
+            cache = Path(name, '.cache/sketchybar/vpn')
+            for line, label, written in (('1 up 2', 'Tailscale up', '1 up 3'), ('1 up 3', 'Tailscale ?', '1 ?'),
+                                         ('1 up', 'Tailscale up', '1 up 1')):
+                with self.subTest(line=line):
+                    cache.write_text(line + '\n')
+                    os.utime(cache, (time.time() - 60, time.time() - 60))
+                    items = self.run_sketchybar_script('sketchybar_status_vpns', {**stubs, 'tailscale': hang})
+                    self.assertEqual(items['vpn.1']['label'], label)
+                    self.assertIn(written, cache.read_text().splitlines())
+
+    def test_sketchybar_bounds_the_network_battery_and_update_probes(self):
+        """networksetup, ipconfig, route, netstat, pmset, ioreg and defaults that hang are cut off: the bar finishes
+        in seconds, and a hung networksetup leaves ETH and WIFI as they were instead of hiding them."""
+        quiet = {c: 'exit 1' for c in ('iostat', 'sysctl', 'vm_stat', 'df', 'osascript', 'ps', 'podman', 'scutil',
+                                       'system_profiler')}
+        hang = 'exec perl -e \'$SIG{ALRM} = "IGNORE"; sleep 20\''
+        with tempfile.TemporaryDirectory() as name:
+            hung = {c: hang for c in ('networksetup', 'ipconfig', 'route', 'netstat', 'pmset', 'ioreg', 'defaults')}
+            start = time.monotonic()
+            items = self.run_sketchybar_script('sketchybar_status', {'__dir': name, **quiet, **hung})
+            self.assertLess(time.monotonic() - start, 27)  # each cut off at 2 s; unbounded they add up to 140 s
+            self.assertIn('time', items)
+            self.assertNotIn('eth', items)  # nothing was learned: the fields stay as they were
+            self.assertNotIn('wifi', items)
+            self.assertFalse(Path(name, '.cache/sketchybar/links').exists())
+        with tempfile.TemporaryDirectory() as name:
+            stubs = {'__dir': name, **quiet, 'route': 'exit 1', 'netstat': 'exit 1', 'pmset': 'exit 1', 'ioreg': 'exit 1',
+                     'defaults': 'exit 1', 'networksetup': 'printf "Hardware Port: Ethernet\\nDevice: en5\\n"',
+                     'ipconfig': 'echo 10.0.0.9'}
+            items = self.run_sketchybar_script('sketchybar_status', stubs)
+            self.assertEqual(items['eth']['label'], 'ETH 10.0.0.9')
+            self.assertEqual(Path(name, '.cache/sketchybar/links').read_text(), 'eth en5\n')
+
+    def test_sketchybar_click_cuts_off_a_hung_osascript(self):
+        with tempfile.TemporaryDirectory() as name:
+            stubs = Path(name)
+            log = stubs / 'log'
+            for command, body in {'osascript': 'exec perl -e \'$SIG{ALRM} = "IGNORE"; sleep 20\'',
+                                  'status.sh': f'echo "status $SENDER" >> {log}'}.items():
+                (stubs / command).write_text('#!/bin/sh\n' + body + '\n')
+                (stubs / command).chmod(0o755)
+            script = stubs / 'click.sh'
+            script.write_text(re.sub(r'^plugins=.*$', f'plugins={name}', self.read('sketchybar_click'), flags=re.M))
+            for item in ('vol', 'mic'):
+                with self.subTest(item=item):
+                    start = time.monotonic()
+                    result = subprocess.run([SKETCHYBAR_BASH, str(script), item], capture_output=True, text=True, timeout=30,
+                                            env={**os.environ, 'PATH': f'{name}:/usr/bin:/bin', 'HOME': name,
+                                                 'BUTTON': 'left'})
+                    self.assertLess(time.monotonic() - start, 12)  # 2 s per osascript, two for the MIC click
+                    self.assertEqual(result.stderr, '')
+
+    def test_sketchybar_reads_the_owner_count_under_xdg_cache_home(self):
+        """The status script and the popup read what owner-todo.py wrote: under an absolute XDG_CACHE_HOME, else
+        ~/.cache (a relative one is ignored, as there)."""
+        quiet = {c: 'exit 1' for c in ('iostat', 'sysctl', 'vm_stat', 'pmset', 'osascript', 'ps', 'podman', 'scutil',
+                                       'route', 'ipconfig', 'networksetup', 'netstat', 'defaults', 'df',
+                                       'system_profiler', 'ioreg')}
+        now = int(time.time())
+        with tempfile.TemporaryDirectory() as name:
+            xdg = Path(name, 'xdg/laptop-setup')
+            xdg.mkdir(parents=True)
+            (xdg / 'owner-count').write_text(f'6 {now} 0\n')
+            (xdg / 'owner-steps').write_text('desktop\troot password\tmake apply CHUNK=desktop\tGNOME\n')
+            env = {'XDG_CACHE_HOME': str(Path(name, 'xdg'))}
+            items = self.run_sketchybar_script('sketchybar_status', {'__dir': name, **quiet}, env)
+            self.assertEqual(items['todo']['label'], 'Owner 6')
+            items = self.run_sketchybar_script('sketchybar_owner', {'__dir': name}, {**env, 'SENDER': 'mouse.entered'})
+            self.assertIn('desktop', items['todo.2']['label'] + items['todo.3']['label'])
+            # relative: ~/.cache holds a different count
+            home = Path(name, '.cache/laptop-setup')
+            home.mkdir(parents=True)
+            (home / 'owner-count').write_text(f'2 {now} 0\n')
+            items = self.run_sketchybar_script('sketchybar_status', {'__dir': name, **quiet}, {'XDG_CACHE_HOME': 'xdg'})
+            self.assertEqual(items['todo']['label'], 'Owner 2')
+
     def test_sketchybar_status_shows_accented_volumes(self):
         """/Volumes/Données shows though config.yml has it in NFC and df prints the volume's NFD name; a control
         character is dropped from a name; an ASCII name that is not a mount point still hides."""
@@ -2000,9 +2095,12 @@ class RenderedConfigTests(unittest.TestCase):
                 'osascript set volume output muted (not (output muted of (get volume settings)))', 'status volume_change'])
             self.assertEqual(click('vol', SENDER='mouse.scrolled', SCROLL_DELTA='-3'), [
                 'osascript set volume output volume ((output volume of (get volume settings)) + (-5))', 'status volume_change'])
-            # the rest of the same swipe, within 0.2 s, does not step again
+            # the rest of the same swipe, within 0.2 s, does not step again (the stamp is moved ahead here: on a loaded
+            # host the first click's perl starts could use up the 0.2 s before the second click begins)
+            stamp = stubs / '.cache/sketchybar/scroll'
+            stamp.write_text(f'{int(time.time() * 1000) + 60000}\n')
             self.assertEqual(click('vol', SENDER='mouse.scrolled', SCROLL_DELTA='-3'), [])
-            time.sleep(0.25)
+            stamp.write_text('0\n')  # a swipe 0.2 s or more later steps again
             self.assertEqual(len(click('vol', SENDER='mouse.scrolled', SCROLL_DELTA='4')), 2)
             self.assertEqual(click('vol', BUTTON='right'), ['open x-apple.systempreferences:com.apple.Sound-Settings.extension'])
             # MIC: mute keeps the level, the next click restores it

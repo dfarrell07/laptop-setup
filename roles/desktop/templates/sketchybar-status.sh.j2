@@ -4,7 +4,8 @@
 # macOS tools and set in one sketchybar call. Runs every 2 s like i3status, at once on volume and power events, and
 # from plugins/click.sh. The 2 s run reads only CPU, load, memory, the network rate and the clocks; the rest (disks,
 # battery, sound, containers, VMs, agents, VPNs, links, updates) every 10 s, as forks cost more here than in i3status.
-# /bin/bash is 3.2 here: no namerefs, associative arrays or GNU timeout. Slow probes are cached in
+# /bin/bash is 3.2 here: no namerefs, associative arrays or GNU timeout (limit, below, bounds every external call that
+# may hang), and an empty array is unbound under set -u. Slow probes are cached in
 # ~/.cache/sketchybar: containers and VMs 30 s, VPNs 15 s, updates 60 s, Wi-Fi signal 60 s (read in the background).
 {% macro sb(hex) %}0xff{{ (hex | regex_replace('[^0-9a-fA-F]', ''))[-6:] | lower }}{% endmacro %}
 set -u
@@ -157,7 +158,7 @@ if [[ -n $slow ]]; then
   # "Restart to update" for a macOS update (MobileSoftwareUpdate: it installs during a restart), else "Update
   # available". The first field shown carries no separator.
   upd_probe() {
-    defaults read /Library/Preferences/com.apple.SoftwareUpdate RecommendedUpdates 2>/dev/null |
+    limit defaults read /Library/Preferences/com.apple.SoftwareUpdate RecommendedUpdates 2>/dev/null |
       awk '/^ *\{/ {n = 1; os = 0} /MobileSoftwareUpdate = 1;/ {os = 1} /^ *\}/ && n {print (os ? "restart" : "install"); n = 0}'
   }
   upd=$(cached upd 60 upd_probe)
@@ -167,7 +168,13 @@ if [[ -n $slow ]]; then
   # yellow; Owner ? when nothing is listed but a check could not tell; dimmed after 6 h without a refresh (the job
   # stopped); hidden when N and U are 0 or with no file.
   todo_n='' todo_at='' todo_u=''
-  { read -r todo_n todo_at todo_u _ <"$HOME/.cache/laptop-setup/owner-count"; } 2>/dev/null || true
+  # the file is owner-todo.py's: under XDG_CACHE_HOME when that is an absolute path (as there), else ~/.cache; a FIFO or a
+  # device there would block the whole bar in read
+  todo_root=${XDG_CACHE_HOME:-}
+  [[ $todo_root == /* ]] || todo_root=$HOME/.cache
+  if [[ -f $todo_root/laptop-setup/owner-count ]]; then
+    { read -r todo_n todo_at todo_u _ <"$todo_root/laptop-setup/owner-count"; } 2>/dev/null || true
+  fi
   left=  # a field left of CPU is shown: CPU gets its separator
   todo=
   if [[ $todo_n =~ ^[1-9][0-9]{0,5}$ ]]; then todo="Owner $todo_n"
@@ -197,7 +204,7 @@ if [[ -n $slow ]]; then
   # extra process.
   nonascii() { local LC_ALL=C; [[ $1 == *[$'\x80'-$'\xff']* ]]; }
   nfc() { printf %s "$1" | /usr/bin/iconv -c -f UTF-8-MAC -t UTF-8 2>/dev/null; }
-  for i in "${!disks[@]}"; do
+  for i in $( ((${#disks[@]})) && echo "${!disks[@]}"); do  # bash 3.2 under set -u: an empty array is unbound
     size=
     avail=
     mnt=
@@ -218,8 +225,12 @@ if [[ -n $slow ]]; then
   # 1:30 remaining present: true"; the state is charging, finishing charge, discharging, charged, or AC attached (held
   # below full: not charging). The draw is the smart battery's Amperage (mA, a negative 64-bit value read unsigned)
   # times its Voltage (mV).
-  batt=$(pmset -g batt 2>/dev/null | grep -m1 InternalBattery)
-  if [[ -n $batt ]]; then
+  batt=$(limit pmset -g batt 2>/dev/null)
+  batt_rc=$?
+  batt=$(grep -m1 InternalBattery <<<"$batt")
+  if ((batt_rc == 124 || batt_rc > 128)); then
+    :  # pmset hung: the field stays as it was
+  elif [[ -n $batt ]]; then
     pct=$(grep -Eo '[0-9]+%' <<<"$batt" | head -1)
     state=$(awk -F'; ' '{print $2}' <<<"$batt")
     chr=
@@ -229,7 +240,7 @@ if [[ -n $slow ]]; then
     case $state in charging | discharging) left=$(grep -Eo '[0-9]+:[0-9]+ remaining' <<<"$batt" | cut -d' ' -f1) ;; esac
     [[ $left == 0:00 ]] && left=
     if [[ $state == discharging ]]; then
-      watts=$(ioreg -rn AppleSmartBattery 2>/dev/null | perl -ne '$a = $1 if /^\s*"Amperage" = (\d+)$/;
+      watts=$(limit ioreg -rn AppleSmartBattery 2>/dev/null | perl -ne '$a = $1 if /^\s*"Amperage" = (\d+)$/;
         $v = $1 if /^\s*"Voltage" = (\d+)$/; END {printf "%dW", abs(unpack("q", pack("Q", $a)) * $v) / 1e6 if $a && $v}')
     fi
     low=${pct%\%}
@@ -273,10 +284,12 @@ if [[ -n $slow ]]; then
 
   # VPNs: one field per configured VPN (up in green, down in red when its entry has alert_down, or missing in yellow), then
   # connected macOS VPN services.
-  # A status command that times out (a busy machine) says nothing about the VPN: the last state stays, or "?".
+  # A status command that times out (a busy machine) says nothing about the VPN: the last state stays for three more
+  # refreshes (the cache line's third word counts them), then "?". A command that prints nothing (a daemon error) is
+  # "?" at once, not "down": nobody knows. The cache line is "index state [misses]".
   vpn_probe() {
-    local i out rc prev cmd
-    for i in "${!vpn_names[@]}"; do
+    local i out rc prev misses cmd
+    for i in $( ((${#vpn_names[@]})) && echo "${!vpn_names[@]}"); do
       eval 'cmd=("${vpn_cmd_'"$i"'[@]}")'  # no namerefs in bash 3.2; $i is an index of our own array
       if ! command -v "${cmd[0]}" >/dev/null; then
         echo "$i missing"
@@ -284,9 +297,14 @@ if [[ -n $slow ]]; then
       fi
       out=$(limit "${cmd[@]}" 2>/dev/null)
       rc=$?
-      if ((rc == 124)); then
-        prev=$(awk -v i="$i" '$1 == i {s = $2} END {print s}' "$cache/vpn" 2>/dev/null)
-        case $prev in up | down) echo "$i $prev" ;; *) echo "$i ?" ;; esac  # never a stale "missing"
+      if ((rc == 124 || rc > 128)); then
+        read -r prev misses < <(awk -v i="$i" '$1 == i {s = $2; m = $3 + 0} END {print s, m + 0}' "$cache/vpn" 2>/dev/null)
+        case ${prev:-} in
+          up | down) if ((${misses:-0} < 3)); then echo "$i $prev $((${misses:-0} + 1))"; else echo "$i ?"; fi ;;
+          *) echo "$i ?" ;;  # never a stale "missing"
+        esac
+      elif [[ -z ${out//[[:space:]]/} ]]; then
+        echo "$i ?"
       elif grep -Eq -- "${vpn_connected[i]}" <<<"$out"; then  # a VPN that is down may exit non-zero
         echo "$i up"
       else
@@ -299,6 +317,7 @@ if [[ -n $slow ]]; then
     nc=
     while read -r i state; do
       [[ $i == nc || ( $i =~ ^[0-9]+$ && -n ${vpn_names[i]+set} ) ]] || continue  # a cache from a longer VPN list
+      [[ $i == nc ]] || state=${state%% *}  # "up 2": the miss count is not part of the state
       case $i:$state in
         nc:*) nc+="${nc:+,}$state" ;;
         *:up) set_field "vpn.$i" "${vpn_names[i]} up" "$green" ;;
@@ -317,38 +336,48 @@ if [[ -n $slow ]]; then
   links=
   eth=
   wifi=
-  wifi_dev=$(networksetup -listallhardwareports 2>/dev/null | awk '/^Hardware Port: Wi-Fi$/ {w = 1; next} w && /^Device:/ {print $2; exit}')
-  for dev in $(networksetup -listallhardwareports 2>/dev/null | awk '/^Device: en/ {print $2}'); do
-    addr=$(ipconfig getifaddr "$dev" 2>/dev/null) && [[ -n $addr ]] || continue
+  # networksetup and ipconfig are bounded: one that hangs leaves the link fields and the NET interface list as they were
+  links_ok=1
+  ports=$(limit networksetup -listallhardwareports 2>/dev/null)
+  ports_rc=$?
+  if ((ports_rc == 124 || ports_rc > 128)); then links_ok=; ports=; fi
+  wifi_dev=$(awk '/^Hardware Port: Wi-Fi$/ {w = 1; next} w && /^Device:/ {print $2; exit}' <<<"$ports")
+  for dev in $(awk '/^Device: en/ {print $2}' <<<"$ports"); do
+    addr=$(limit ipconfig getifaddr "$dev" 2>/dev/null)
+    addr_rc=$?
+    if ((addr_rc == 124 || addr_rc > 128)); then links_ok=; break; fi
+    ((addr_rc == 0)) && [[ -n $addr ]] || continue
     if [[ $dev == "$wifi_dev" ]]; then
       [[ -n $wifi ]] || { wifi=$addr; links+="wifi $dev"$'\n'; }
     else
       [[ -n $eth ]] || { eth=$addr; links+="eth $dev"$'\n'; }
     fi
   done
-  printf %s "$links" >"$cache/links.$$" 2>/dev/null && mv -f "$cache/links.$$" "$cache/links" 2>/dev/null
-  if [[ -n $eth ]]; then set_field eth "ETH $eth"; else hide eth; fi
-  if [[ -n $wifi ]]; then
-    if (($(age wifi) >= 60)); then
-      touch "$cache/wifi" 2>/dev/null
-      (
-        dbm=$(limit_seconds=15 limit system_profiler SPAirPortDataType 2>/dev/null |
-          awk '/Current Network Information/ {c = 1} c && /Signal \/ Noise:/ {print $4; exit}')
-        [[ $dbm =~ ^-[0-9]+$ ]] || dbm=
-        echo "$dbm" >"$cache/wifi.$$" && mv -f "$cache/wifi.$$" "$cache/wifi"
-      ) </dev/null >/dev/null 2>&1 &
-    fi
-    dbm=$(cat "$cache/wifi" 2>/dev/null)
-    if [[ $dbm =~ ^-[0-9]+$ ]]; then
-      q=$(((dbm + 110) * 100 / 70))
-      ((q < 0)) && q=0
-      ((q > 100)) && q=100
-      set_field wifi "$(printf 'WIFI %3d%%' "$q")"
+  if [[ -n $links_ok ]]; then
+    printf %s "$links" >"$cache/links.$$" 2>/dev/null && mv -f "$cache/links.$$" "$cache/links" 2>/dev/null
+    if [[ -n $eth ]]; then set_field eth "ETH $eth"; else hide eth; fi
+    if [[ -n $wifi ]]; then
+      if (($(age wifi) >= 60)); then
+        touch "$cache/wifi" 2>/dev/null
+        (
+          dbm=$(limit_seconds=15 limit system_profiler SPAirPortDataType 2>/dev/null |
+            awk '/Current Network Information/ {c = 1} c && /Signal \/ Noise:/ {print $4; exit}')
+          [[ $dbm =~ ^-[0-9]+$ ]] || dbm=
+          echo "$dbm" >"$cache/wifi.$$" && mv -f "$cache/wifi.$$" "$cache/wifi"
+        ) </dev/null >/dev/null 2>&1 &
+      fi
+      dbm=$(cat "$cache/wifi" 2>/dev/null)
+      if [[ $dbm =~ ^-[0-9]+$ ]]; then
+        q=$(((dbm + 110) * 100 / 70))
+        ((q < 0)) && q=0
+        ((q > 100)) && q=100
+        set_field wifi "$(printf 'WIFI %3d%%' "$q")"
+      else
+        set_field wifi "WIFI   -"
+      fi
     else
-      set_field wifi "WIFI   -"
+      hide wifi
     fi
-  else
-    hide wifi
   fi
 
   audio_fields
@@ -368,7 +397,7 @@ rate() { # variable bytes-per-second: 4 characters, as 999K, 9.9M, 99M, 9.9G
   fi
 }
 iface=
-while read -r key value _; do [[ $key == interface: ]] && iface=$value; done < <(route -n get default 2>/dev/null)
+while read -r key value _; do [[ $key == interface: ]] && iface=$value; done < <(limit route -n get default 2>/dev/null)
 first=
 on_link=
 while read -r _ dev; do
@@ -382,7 +411,7 @@ if [[ -n $iface ]]; then
   tx=
   while read -ra f; do
     if [[ ${f[2]:-} == '<Link#'* ]]; then rx=${f[${#f[@]} - 5]} tx=${f[${#f[@]} - 2]}; break; fi
-  done < <(netstat -ibn -I "$iface" 2>/dev/null)
+  done < <(limit netstat -ibn -I "$iface" 2>/dev/null)
   # after the slow fields, which take a second or more, the time of these counters, not of the run's start
   [[ -n $slow ]] && read -r now < <(perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000')
   down='   -'
@@ -402,7 +431,7 @@ fi
 
 # Local time, then the team clocks, at the right edge
 set_field time "$(date "+$time_format")"
-for i in "${!tz_labels[@]}"; do
+for i in $( ((${#tz_labels[@]})) && echo "${!tz_labels[@]}"); do  # bash 3.2 under set -u: an empty array is unbound
   set_field "tz.$i" "${tz_labels[i]} $(TZ=${tz_zones[i]} date '+%a %H:%M')"
 done
 

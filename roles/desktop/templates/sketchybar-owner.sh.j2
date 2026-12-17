@@ -16,7 +16,9 @@ case ${SENDER:-} in
 esac
 
 rows=14  # sketchybarrc adds todo.1 .. todo.14: a heading, two rows a step for six steps, and a closing line
-dir=${HOME:-$home}/.cache/laptop-setup
+dir=${XDG_CACHE_HOME:-}  # where owner-todo.py writes it: an absolute XDG_CACHE_HOME, else ~/.cache
+[[ $dir == /* ]] || dir=${HOME:-$home}/.cache
+dir=$dir/laptop-setup
 n='' at='' u=''
 [[ -f $dir/owner-count ]] && { read -r n at u _ <"$dir/owner-count"; } 2>/dev/null
 [[ $n =~ ^[0-9]{1,6}$ ]] || n=0

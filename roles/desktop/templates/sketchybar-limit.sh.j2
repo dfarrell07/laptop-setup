@@ -1,4 +1,4 @@
-{# limit(): included by sketchybar-status.sh.j2 and sketchybar-workspaces.sh.j2 #}
+{# limit(): included by sketchybar-status.sh.j2, sketchybar-click.sh.j2 and sketchybar-workspaces.sh.j2 #}
 {% raw %}
 # A command that may hang (VPN, podman, df, osascript, scutil, aerospace) gets 2 s (or $limit_seconds), then
 # SIGKILL (macOS has no timeout(1)). The parent kills the child's whole process group: Go programs (podman,
