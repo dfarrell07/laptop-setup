@@ -1963,6 +1963,22 @@ class SubmBase(unittest.TestCase):
         with open(os.path.join(self.snap, *parts)) as handle:
             return handle.read()
 
+    def record_run(self, result, cursor):
+        """record_reviewed of delegate-cron for a run that wrote `cursor` as its cursor.txt (None: it wrote none)."""
+        dc = tdc.load()
+        base = os.path.realpath(os.path.join(self.tmp, 'catalog'))
+        meta = {'kind': 'jobs', 'name': 'task1', 'class': 'c', 'run': 'r%d' % len(os.listdir(self.tmp))}
+        folder = os.path.join(base, 'jobs', 'task1', 'staging', 'c', meta['run'])
+        os.makedirs(folder)
+        if cursor is not None:
+            with open(os.path.join(folder, 'cursor.txt'), 'w') as handle:
+                handle.write(cursor)
+        ctx = mock.Mock()
+        ctx.settings = {'catalog_dir': base}
+        ctx.state_dir = self.state
+        ctx.prefetch_env.return_value = self.env
+        dc.record_reviewed(ctx, {'id': 'task1', 'item': 'daily', 'artifacts': meta, 'commit': pf.clean_ops(result.items[0].commit)})
+
     def readj_state(self, rel):
         with open(os.path.join(self.state, rel)) as handle:
             return json.load(handle)
@@ -2485,6 +2501,30 @@ class SubmReleaseMgmtAndFbc(SubmBase):
         self.fbc(addon_pulls=[full_pull(5, SHA2)])
         self.assertEqual([i.name for i in self.run_f('subm-fbc-addon', {'trigger': 'pr-changed'}).items], ['fbc-addon'])
 
+    def test_prompt_43_cursor_format_is_recorded_through_record_reviewed(self):
+        self.fbc(addon_pulls=[full_pull(5, SHA1)])
+        first = self.run_f('subm-fbc-addon', {'trigger': 'pr-changed'})
+        self.record_run(first, 'covered: addon#5@%s\nnext: addon#5\n' % SHA1)  # the folder under prs/, as the prompt says
+        result = self.run_f('subm-fbc-addon', {'trigger': 'pr-changed'})
+        self.assertEqual(result.items, [])
+        self.assertIn('differs from the last reviewed run', result.note)
+
+    def test_an_unchanged_head_with_a_new_update_time_is_recorded_by_a_carried_forward_cursor(self):
+        self.fbc(addon_pulls=[full_pull(5, SHA1)])
+        first = self.run_f('subm-fbc-addon', {'trigger': 'pr-changed'})
+        self.record_run(first, 'covered: addon#5@%s\nnext: addon#5\n' % SHA1)
+        self.fbc(addon_pulls=[full_pull(5, SHA1, updated=ago(1))])  # a comment: same head, newer update time
+        again = self.run_f('subm-fbc-addon', {'trigger': 'pr-changed'})
+        self.assertEqual([i.name for i in again.items], ['fbc-addon'])
+        self.record_run(again, 'covered: addon#5@%s\nnext: addon#5\n' % SHA1)  # every unit skipped, cursor carried forward
+        self.assertEqual(self.run_f('subm-fbc-addon', {'trigger': 'pr-changed'}).items, [])
+
+    def test_a_run_that_wrote_no_cursor_records_nothing(self):
+        self.fbc(addon_pulls=[full_pull(5, SHA1)])
+        first = self.run_f('subm-fbc-addon', {'trigger': 'pr-changed'})
+        self.record_run(first, None)
+        self.assertEqual([i.name for i in self.run_f('subm-fbc-addon', {'trigger': 'pr-changed'}).items], ['fbc-addon'])
+
     def test_a_failed_listing_is_not_taken_for_nothing_to_do(self):
         self.fbc()
         self.fake.fail['/repos/stolostron/submariner-addon/pulls'] = (503, {}, b'down')
@@ -2535,6 +2575,16 @@ class EvpnOpenPrs(SubmBase):
         self.standard()
         first = self.run_f('evpn-open-prs')
         self.record(first)
+        result = self.run_f('evpn-open-prs')
+        self.assertEqual(result.items, [])
+        self.assertIn('differs from the last reviewed run', result.note)
+
+    def test_prompt_44_cursor_format_is_recorded_through_record_reviewed(self):
+        self.standard()
+        first = self.run_f('evpn-open-prs')
+        # the folders under prs/: evpn-gateway-appliance/1 and /4, other__tool/9
+        self.record_run(first, 'covered: evpn-gateway-appliance#1@%s evpn-gateway-appliance#4@%s other__tool#9@%s\nnext: other__tool#9\n'
+                        % (SHA1, '4' * 40, '9' * 40))
         result = self.run_f('evpn-open-prs')
         self.assertEqual(result.items, [])
         self.assertIn('differs from the last reviewed run', result.note)

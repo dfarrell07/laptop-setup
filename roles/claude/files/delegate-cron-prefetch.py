@@ -705,14 +705,26 @@ def cursor_tokens(text):
     return set()
 
 
-def key_tokens(key):
-    """The ways a cursor may write a pr_key's pull request: OWNER/REPO#N@head, REPO#N@head and OWNER__REPO#N@head."""
+def key_tokens(key, folder=None):
+    """The ways a cursor may write a pr_key's pull request: OWNER/REPO#N@head, REPO#N@head and OWNER__REPO#N@head, and
+    FOLDER#N@head for the folder under prs/ that holds it. The updated time is never part of it: the head decides."""
     try:
         repo, rest = key.split('#', 1)
         number, head = rest.split('@', 2)[:2]
     except ValueError:
         return set()
-    return set(['%s#%s@%s' % (name, number, head) for name in (repo, repo.split('/')[-1], repo.replace('/', '__'))])
+    return set(['%s#%s@%s' % (name, number, head) for name in (repo, repo.split('/')[-1], repo.replace('/', '__'), folder) if name])
+
+
+def is_covered(key, folder, tokens):
+    """The cursor lists this pull request at its head. A key without a head (a related pull request comes from a search,
+    which has none) is covered by any token for its repository and number."""
+    if key_tokens(key, folder) & tokens:
+        return True
+    if '@@' in key:
+        prefixes = set(t[:t.index('@') + 1] for t in key_tokens(key.replace('@@', '@x@', 1), folder))
+        return any(t.startswith(p) for t in tokens for p in prefixes)
+    return False
 
 
 def apply_commit(env, state_dir, ops, covered=None):
@@ -722,7 +734,10 @@ def apply_commit(env, state_dir, ops, covered=None):
     for op in ops:
         if 'state' in op:
             if 'cover' in op['data']:
-                cover = [k for k in op['data']['cover'] if isinstance(k, str) and key_tokens(k) & (covered or set())]
+                folders = op['data'].get('dir') if isinstance(op['data'].get('dir'), list) else []
+                cover = [k for i, k in enumerate(op['data']['cover'])
+                         if isinstance(k, str) and is_covered(k, folders[i] if i < len(folders) and isinstance(folders[i], str) else None,
+                                                              covered or set())]
                 keep = [k for k in op['data'].get('keys', []) if isinstance(k, str)]
                 op = {'state': op['state'], 'data': {'keys': sorted(set(keep) | set(cover))[:200]}}
             path = state_file(state_dir, op['state'])
@@ -1469,13 +1484,17 @@ def all_seen(state_dir, task, keys):
     return bool(keys) and isinstance(seen, list) and set(keys) <= set(k for k in seen if isinstance(k, str))
 
 
-def seen_commit(state_dir, task, written, listed):
+def seen_commit(state_dir, task, written, listed, folders=None):
     """What to record once the run is ok: the keys of the pull requests this snapshot holds that the run covered, and the earlier ones that are
     still listed. Over-cap pull requests are not recorded, so they still count as changed. The written ones are only candidates
     (`cover`): apply_commit keeps those the run's cursor lists as covered."""
     old = read_state(state_dir, seen_rel(task)).get('keys')
     keep = [k for k in old if isinstance(k, str) and k in set(listed)] if isinstance(old, list) else []
-    return [{'state': seen_rel(task), 'data': {'keys': sorted(set(keep))[:100], 'cover': sorted(set(written))[:60]}}]
+    cover = sorted(set(written))[:60]
+    data = {'keys': sorted(set(keep))[:100], 'cover': cover}
+    if folders:  # the prs/ folder of each key when it is not the repository's name (a cursor writes FOLDER#N@head)
+        data['dir'] = [folders.get(k, '') for k in cover]
+    return [{'state': seen_rel(task), 'data': data}]
 
 
 def fetch_subm_open_prs(env, params, state_dir, snap_root, task):
@@ -1669,7 +1688,7 @@ def fetch_subm_fbc_addon(env, params, state_dir, snap_root, task):
     if trigger == 'pr-changed' and listed == len(found) and all_seen(state_dir, task, listed_keys):
         return Result(note='no fbc or addon pull request head or update differs from the last reviewed run')
     make_dir(item)
-    written = []
+    written, folders = [], {}
     snap.repos += [FBC_REPO, ADDON_REPO, RELEASES_REPO]
     for alias, (repo, pulls) in sorted(found.items()):
         for _name, pull in pulls[10:]:
@@ -1680,11 +1699,12 @@ def fetch_subm_fbc_addon(env, params, state_dir, snap_root, task):
         for _name, pull in pulls[:10]:
             if write_pr(snap, repo, alias, pull, with_commits=True):
                 written.append(pr_key(repo, pull))
+                folders[written[-1]] = alias
     branch = default_branch(snap, RELEASES_REPO)
     if branch:
         fetch_tree(snap, RELEASES_REPO, branch, 'releases')
     snap.finish({'trigger': trigger})
-    return Result([Item('fbc-addon', item, seen_commit(state_dir, task, written, listed_keys))])
+    return Result([Item('fbc-addon', item, seen_commit(state_dir, task, written, listed_keys, folders))])
 
 
 EVPN_REPO = 'openshift/evpn-gateway-appliance'

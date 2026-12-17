@@ -2286,6 +2286,7 @@ def read_cursor(ctx, run):
     try:
         folder = staging_run_dir(ctx, meta)
         if os.path.realpath(folder) != os.path.abspath(folder):
+            ctx.log('%s: cursor not read: the artifacts folder is behind a link' % run.get('id'))
             return ''
         top = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
