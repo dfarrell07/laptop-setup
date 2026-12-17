@@ -287,7 +287,8 @@ agent-start's own rule (case, spacing and trailing punctuation ignored), and its
    the owner a spec closes the gap between reading and signing: a changed spec is refused before the touch.
 5. `agent-swarm apply`, then `agent-swarm status`.
 6. For standing agents: `agent-swarm ensure --plan`, then set `agent_swarm_ensure_enabled: true` and
-   `make apply CHUNK=agents_swarm NOSUDO=1`.
+   `make apply CHUNK=agents_swarm NOSUDO=1 NOKEY=1`; `make fleet-ensure-on` does these (it refuses unless the plan is clean) and
+   `make fleet-ensure-off` undoes them.
 
 Agents may run `validate`, `plan`, `verify`, `status`, `results` and `ensure --plan` and propose spec edits; only the owner
 signs.

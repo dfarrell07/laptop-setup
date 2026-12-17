@@ -623,8 +623,10 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
         note = f'; removed {", ".join(removed)}' if removed else ''
         out(f'fleet-sign: FAILED at {step}: {safe(err)}{note}; output in {logpath}; config.yml is already updated, run again after fixing it')
         return 1
+    catalog_sha, swarm_sha = sha(staged['delegate-cron']['catalog.yml']), digests['swarm']
     digests = ', '.join(f'{name} {sha(files[main])[:12]}' for (name, files), main in zip(staged.items(), DIRS.values()))
     out(f'fleet-sign: OK {socket_name()}: delegate-cron and swarm signed and verified ({digests}); delegate-cron status shows tasks')
+    out(f'fleet-sign: next, read-only: make fleet-post-sign CATALOG={catalog_sha} SWARM={swarm_sha}')
     return 0
 
 

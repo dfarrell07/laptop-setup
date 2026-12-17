@@ -133,7 +133,8 @@ class FleetSign(Case):
         self.assertIn('delegate_cron_enabled: true', config)
         self.assertIn('agent_swarm_enabled: true', config)
         self.assertIn(f'  - "{PUB}"', config)
-        self.assertEqual(self.out[-1].startswith('fleet-sign: OK'), True, self.text())
+        self.assertEqual(self.out[-2].startswith('fleet-sign: OK'), True, self.text())
+        self.assertIn('make fleet-post-sign CATALOG=', self.out[-1])
 
     def test_a_nested_prompts_folder_such_as_elastic_is_installed_whole(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\nsettings: {elastic: true}\n')
