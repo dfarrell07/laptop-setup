@@ -3014,6 +3014,19 @@ class DriveSyncSmokeTests(unittest.TestCase):
             got = self.run_block(False, accounts='', ro='owner', ro_conf=self.RO_OK, tools=('shasum',))
             self.assertEqual(got['drive-sync-auth'], 'PASS ')
 
+    def test_a_token_line_rclone_would_read_differently_is_not_enrolled(self):
+        # hand-written fixtures: the marker names "r"; a second refresh_token key (Go takes the last) or an escaped quote is refused
+        enrolled = f'token-sha256 {self.token_digest(self.RO_OK.replace("{}", chr(123) + chr(34) + "refresh_token" + chr(34) + ":" + chr(34) + "r" + chr(34) + chr(125)))} t\n'
+        warn = 'WARN read-only not authorized on this machine: owner (drive-pull auth <account>)'
+        for case, token in (('a second key', '{"refresh_token":"r","refresh_token":"other"}'),
+                            ('an escaped quote', '{"refresh_token":"r\\"x"}')):
+            with self.subTest(case):
+                got = self.run_block(True, accounts='', ro='owner', ro_conf=self.RO_OK.replace('{}', token), marker_text=enrolled)
+                self.assertEqual(got['drive-sync-auth'], warn)
+        got = self.run_block(True, accounts='', ro='owner', marker_text=enrolled,
+                             ro_conf=self.RO_OK.replace('{}', '{"expiry":"3","refresh_token":"r","access_token":"a9"}'))
+        self.assertEqual(got['drive-sync-auth'], 'PASS ')
+
     def test_a_duplicated_token_is_not_a_token(self):
         two = self.RO_OK + 'token: {"b":2}\n'
         for profile in ('work', 'personal'):

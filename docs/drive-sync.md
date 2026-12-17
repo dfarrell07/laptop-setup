@@ -223,7 +223,11 @@ Setup:
    count, and the command exits non-zero) is enrolled: it writes `~/.local/state/drive-pull/<account>.enrolled` with that hash
    (never the token). Only a token whose refresh-token hash the marker names is ever used, so a token pasted later under an old
    marker is refused too (rclone's hourly rewrite of the access token and expiry changes nothing: the refresh token is hashed,
-   not the whole line). The consent screen needs `.../auth/drive.readonly` among the OAuth client's
+   not the whole line). A token line that names `refresh_token` twice, or whose refresh token has a backslash, has no hash and is
+   never enrolled or used (rclone's JSON reader could take another value than the check does). If you answered `y` and the
+   consent still gave back the same refresh token, the command refuses with "still holds the token it had before": take out the
+   `token =` line of `[drive-<account>-ro]` in `drive-sync.conf` (or the whole section), `make apply CHUNK=drive_sync`, then
+   `drive-pull auth <account>` again. The consent screen needs `.../auth/drive.readonly` among the OAuth client's
    scopes (Google Cloud console > Google Auth Platform > Data Access).
 4. `drive-pull pull owner <host>/<path>`: copies another machine's `laptop-drive/<host>/<path>` into
    `~/drive/<account>/.pulled/<host>/<path>`. `drive-pull status [--local]` shows each remote's state and Drive free space.
@@ -294,10 +298,11 @@ one that came out of a consent that ran here: it is not Google's word on its sco
 marker (`drive-pull` and `make verify` also compare the hash). After the role sets the remotes up, a
 second `scope` or `type` line left over (for example written with a colon, which the apply does not replace) fails the run.
 
-Revoke: Google Account > Security > Third-party access, remove the client (it cuts the push side's tokens on the personal
-machines too, which must `drive-sync auth` again), and delete the `[drive-<account>-ro]` section of `drive-sync.conf` on the work
-machine. Removing an account from `drive_sync_readonly_accounts` does neither: with the list empty the role removes
-`drive-pull` and warns that the section may hold a token; it never edits the section or deletes `~/drive/<account>/.pulled`.
+Revoke: Google Account > Security > Third-party access, remove the client. The read-only remote shares the push side's OAuth
+client, so this also cuts the `drive.file` remotes of the personal machines, which must `drive-sync auth` again. Then delete
+the `[drive-<account>-ro]` section of `drive-sync.conf` on the work machine.
+Removing an account from `drive_sync_readonly_accounts` does neither: with the list empty the role removes `drive-pull` and
+warns that the section may hold a token; it never edits the section or deletes `~/drive/<account>/.pulled`.
 
 ## Sharing between accounts
 
