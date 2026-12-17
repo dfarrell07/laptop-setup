@@ -17,6 +17,11 @@ from unittest import mock
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
+try:
+    import yaml  # noqa: F401
+    HAVE_YAML = True
+except ImportError:
+    HAVE_YAML = False
 _spec = importlib.util.spec_from_file_location('accept_post_sign', ROOT / 'scripts/accept-post-sign.py')
 aps = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(aps)
@@ -74,7 +79,7 @@ class Case(unittest.TestCase):
         self.put('delegate-cron.plan', 'catalog sha256 abc, max_runs 2\n  alpha   next Mon 05:00\n  beta    next Wed 05:00\n')
         self.put('agent-swarm.verify', 'ok signature digest=%s\n' % DIGEST)
         self.put('agent-swarm.status', json.dumps({'verified': True, 'errors': [], 'serial': 4, 'applied': DIGEST}))
-        self.put('agent-swarm.ensure', 'ensure host: 0 standing\n')
+        self.put('agent-swarm.ensure', 'ensure host: disabled (0 standing, 0 running, 0 missing, 0 started; plan only)\n')
         self.put('systemctl', 'active\n')
         self.todos([{'id': 'login-konflux'}])
         patches = [mock.patch.object(aps, 'HOME', self.home), mock.patch.object(aps, 'REPO', repo),
@@ -312,6 +317,7 @@ class Linux(Case):
         _code, text = self.run_check()
         self.assertIn('FAIL  staged vs repo', text)
 
+    @unittest.skipUnless(HAVE_YAML, 'PyYAML is in .venv, not in the system python')
     def test_a_run_record_needs_a_clean_status_exit_and_an_outcome(self):
         rundir = '%s/.cache/delegate/runs/20261217T010101-1' % self.home
         self.put('delegate-cron.run', 'started: %s\n' % rundir)
@@ -328,22 +334,19 @@ class Linux(Case):
                 aps.check_run('alpha', ['alpha', 'beta'], 1, catalog)
             self.assertEqual('PASS  run alpha' in out.getvalue(), passes, (status, code, out.getvalue()))
 
-    def test_an_item_without_an_id_is_not_an_empty_list_and_a_staged_placeholder_may_differ_only_in_the_catalog(self):
+    def test_an_item_without_an_id_is_not_an_empty_list(self):
         self.put('todo-here.list', '{"items": [{}]}')
         _code, text = self.run_check()
         self.assertIn('SKIP  watcher', text)
-        self.todos([])
+
+    def test_a_staged_catalog_that_differs_from_the_repository_fails_even_with_a_placeholder_added_by_hand(self):
         stager = aps.REPO / 'scripts/stage-delegate-cron.py'
         stager.write_text('import sys\nif "--dir" in sys.argv:\n    print("differs: catalog.yml")\n    sys.exit(1)\n')
         staged = self.home / '.local/state/fleet-staging/delegate-cron/catalog.yml'
         staged.write_text(staged.read_text() + '# @LIVE_PROOF@\n')
         _code, text = self.run_check()
-        self.assertIn('PASS  staged vs repo', text)
-        self.assertIn('it holds the live-proof placeholder', text)
-        stager.write_text('import sys\nif "--dir" in sys.argv:\n    print("differs: catalog.yml")\n    print("differs: prompts/p.txt")\n'
-                          '    sys.exit(1)\n')
-        _code, text = self.run_check()
         self.assertIn('FAIL  staged vs repo', text)
+        self.assertIn('hand-edited', text)
 
     def test_a_tick_time_in_the_future_proves_nothing(self):
         self.status(last_tick=int(time.time()) + 3600)
@@ -435,6 +438,7 @@ class Linux(Case):
         self.assertEqual(code, 1, text)
         self.assertNotIn('delegate-cron run', self.calls())
 
+    @unittest.skipUnless(HAVE_YAML, 'PyYAML is in .venv, not in the system python')
     def test_a_prefetch_task_is_not_started_however_the_key_is_spelled(self):
         for key in ('prefetch:', 'prefetch :', '"prefetch":'):
             text_ = 'generation: 3\ntasks:\n  - id: alpha\n    %s\n      source: x\n  - id: beta\n' % key
@@ -452,6 +456,7 @@ class Linux(Case):
         spelled = 'generation: 3\ntasks:\n  - id: alpha\n    "prefet\\u0063h": {}\n'
         self.assertTrue(aps.has_prefetch(spelled, 'alpha'))
 
+    @unittest.skipUnless(HAVE_YAML, 'PyYAML is in .venv, not in the system python')
     def test_run_waits_for_the_harvest_and_never_ticks(self):
         rundir = '%s/.cache/delegate/runs/20261217T010101-1' % self.home
         self.put('delegate-cron.run', 'started: %s\n' % rundir)
@@ -470,6 +475,111 @@ class Linux(Case):
         _code, text = self.run_check('--run', 'gamma')
         self.assertIn('not a task of the catalog', text)
         self.assertNotIn('delegate-cron run', self.calls())
+
+
+    def test_ensure_plan_without_a_signed_digest_or_a_snapshot_is_not_a_pass(self):
+        self.put('agent-swarm.verify', 'NOT SIGNED: no swarm.sig\n', 1)
+        _code, text = self.run_check()
+        self.assertIn('FAIL  swarm ensure --plan', text)
+        self.put('agent-swarm.verify', 'ok signature digest=%s\n' % DIGEST)
+        self.put('agent-swarm.ensure', 'ensure host: no-snapshot (0 standing, 0 running, 0 missing, 0 started; plan only)\n')
+        aps.RESULTS.clear()
+        _code, text = self.run_check()
+        self.assertIn('FAIL  swarm ensure --plan', text)
+        self.assertIn('no-snapshot', text)
+        for odd in ('ensure host: ok (1 standing, 1 running, 0 missing, 1 started; plan only)\n', '', 'something else\n', 'ensure host: failed (0 standing)\n', 'ensure host: unverified (0 standing)\n',
+                    'ensure host: disabled\n', 'ensure host: ok\n'):
+            self.put('agent-swarm.ensure', odd)
+            aps.RESULTS.clear()
+            _code, text = self.run_check()
+            self.assertIn('FAIL  swarm ensure --plan', text, odd)
+        self.put('agent-swarm.ensure', 'ensure host: ok (1 standing, 1 running, 0 missing, 0 started; plan only)\n')
+        aps.RESULTS.clear()
+        self.put('systemctl', 'active\n')
+        _code, text = self.run_check()
+        self.assertIn('PASS  swarm ensure --plan', text)
+
+    def test_elastic_off_fails_the_status(self):
+        self.status(elastic={'off': True})
+        _code, text = self.run_check()
+        self.assertIn('FAIL  status', text)
+        self.assertIn('elastic', text)
+
+    def test_the_ensure_timer_is_required_when_ensure_is_on_and_not_when_it_is_off(self):
+        self.put('agent-swarm.ensure', 'ensure host: ok (1 standing, 1 running, 0 missing, 0 started; plan only)\n')
+        (self.bin / 'systemctl').write_text('#!/bin/sh\necho "$*" >> "$STUB/calls"\ncase "$*" in *agent-swarm-ensure*) echo inactive; exit 3;; esac\n'
+                                            'echo active\n')
+        _code, text = self.run_check()
+        self.assertIn('FAIL  timers', text)
+        self.assertIn('agent-swarm-ensure.timer', text)
+        self.put('agent-swarm.ensure', 'ensure host: disabled (0 standing, 0 running, 0 missing, 0 started; plan only)\n')
+        aps.RESULTS.clear()
+        _code, text = self.run_check()
+        self.assertIn('PASS  timers', text)
+
+    def test_an_unsigned_machine_skips_the_watcher_and_a_check_with_no_output_fails(self):
+        (self.cat / 'catalog.yml.sig').unlink()
+        self.put('delegate-cron.verify', 'NOT TRUSTED: no catalog.yml.sig\n', 1)
+        code, text = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertNotIn('PASS  watcher', text)
+        self.assertNotIn('after the signature', text)
+        self.assertIn('FAIL  status', text)
+        self.put('delegate-cron.verify', 'ok signed catalog sha256 %s\n' % sha(CATALOG))
+        (self.cat / 'catalog.yml.sig').write_text('sig')
+        os.utime(self.cat / 'catalog.yml.sig', (time.time() - 1200, time.time() - 1200))
+        self.put('delegate-cron.check', '')
+        aps.RESULTS.clear()
+        _code, text = self.run_check()
+        self.assertIn('FAIL  check', text)
+
+    def test_the_scheduled_probe_lines_are_required_of_a_scheduler_that_has_the_probe(self):
+        libexec = self.home / '.local/libexec/delegate-cron'
+        libexec.mkdir(parents=True)
+        (libexec / 'delegate-cron.py').write_text('SCHEDULED_LINE = 1\n')  # the launcher on PATH is a shell stub: the code is here
+        _code, text = self.run_check()
+        self.assertIn('FAIL  check', text)
+        self.assertIn('DELEGATE_SCHEDULED', text)
+        both = 'PASS  confine present\nPASS  delegate run knows DELEGATE_SCHEDULED\nPASS  delegate pick knows DELEGATE_SCHEDULED\n'
+        for output, passes in ((both, True), (both.replace('PASS  delegate pick knows DELEGATE_SCHEDULED\n', ''), False),
+                               (both.replace('PASS  delegate run', 'FAIL  delegate run'), False)):
+            self.put('delegate-cron.check', output)
+            aps.RESULTS.clear()
+            _code, text = self.run_check()
+            self.assertEqual('PASS  check' in text, passes, output)
+        self.put('delegate-cron.check', 'PASS  delegate runner and delegate pickup know DELEGATE_SCHEDULED\n')  # one line naming both is no result
+        aps.RESULTS.clear()
+        _code, text = self.run_check()
+        self.assertIn('FAIL  check', text)
+
+    def test_verified_must_be_true_not_just_truthy(self):
+        self.put('agent-swarm.status', json.dumps({'verified': 'no', 'errors': [], 'serial': 4, 'applied': DIGEST}))
+        _code, text = self.run_check()
+        self.assertIn('FAIL  swarm status', text)
+
+    def test_a_venv_python_that_cannot_be_run_does_not_crash_the_run(self):
+        venv = aps.REPO / '.venv/bin'
+        venv.mkdir(parents=True)
+        (venv / 'python3').write_text('')
+        with mock.patch.dict(sys.modules, {'yaml': None}), mock.patch.object(aps.os, 'execv', side_effect=PermissionError('x')):
+            os.environ.pop('ACCEPT_POST_SIGN_REEXEC', None)
+            aps.reexec_for_yaml(['accept-post-sign', '--run', 'alpha'])  # no exception
+
+    def test_a_run_re_executes_under_the_venv_python_when_pyyaml_is_missing(self):
+        venv = aps.REPO / '.venv/bin'
+        venv.mkdir(parents=True)
+        (venv / 'python3').write_text('')
+        (venv / 'python3').chmod(0o755)
+        with mock.patch.dict(sys.modules, {'yaml': None}), mock.patch.dict(os.environ, {}, clear=False), \
+                mock.patch.object(aps.os, 'execv') as execv:
+            os.environ.pop('ACCEPT_POST_SIGN_REEXEC', None)
+            aps.reexec_for_yaml(['accept-post-sign', '--run', 'alpha'])
+        execv.assert_called_once()
+        self.assertEqual(execv.call_args[0][0], str(venv / 'python3'))
+        with mock.patch.dict(sys.modules, {'yaml': None}), mock.patch.dict(os.environ, {'ACCEPT_POST_SIGN_REEXEC': '1'}), \
+                mock.patch.object(aps.os, 'execv') as execv:
+            aps.reexec_for_yaml(['accept-post-sign', '--run', 'alpha'])  # once only: no loop
+        execv.assert_not_called()
 
 
 class Mac(Case):
@@ -492,6 +602,22 @@ class Mac(Case):
         _code, text = self.run_check()
         self.assertIn('FAIL  timers', text)
         self.assertIn('PASS  burner', text)
+
+    def test_the_ensure_job_is_found_by_its_suffix_when_ensure_is_on(self):
+        self.put('agent-swarm.ensure', 'ensure host: ok (1 standing, 1 running, 0 missing, 0 started; plan only)\n')
+        (self.bin / 'launchctl').write_text(BURNER_ABSENT + '')
+        (self.bin / 'launchctl').write_text('#!/bin/sh\ncase "$1" in list) echo "123 0 com.dfarrell07.claude-agent-swarm-ensure";; '
+                                            'print) case "$*" in *lapse-burner*) exit 113;; esac;; esac\nexit 0\n')
+        _code, text = self.run_check()
+        self.assertIn('PASS  timers', text)
+        (self.bin / 'launchctl').write_text('#!/bin/sh\ncase "$1" in list) echo "1 0 com.apple.other"; echo "warning: x.claude-agent-swarm-ensure" >&2;; print) case "$*" in *lapse-burner*) exit 113;; esac;; esac\nexit 0\n')
+        aps.RESULTS.clear()
+        _code, text = self.run_check()
+        self.assertIn('FAIL  timers', text)
+        (self.bin / 'launchctl').write_text('#!/bin/sh\ncase "$1" in list) echo "warning: missing com.example.claude-agent-swarm-ensure"; echo "x"; echo "1 0 com.example"; echo ".claude-agent-swarm-ensure";; print) case "$*" in *lapse-burner*) exit 113;; esac;; esac\nexit 0\n')
+        aps.RESULTS.clear()
+        _code, text = self.run_check()
+        self.assertIn('FAIL  timers', text)
 
     def test_a_loaded_burner_fails(self):
         _code, text = self.run_check()  # the stub answers 0 for every job, the burner's included
