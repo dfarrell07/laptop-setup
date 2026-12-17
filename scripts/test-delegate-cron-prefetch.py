@@ -587,9 +587,9 @@ class CheckoutRefresh(CheckoutBase):
         seen = []
         real = pf.ensure_mirror
 
-        def spy(env, state_dir, repo, refspecs, depth=None, timeout=None, folder='mirrors', first_timeout=None, deadline=None):
+        def spy(env, state_dir, repo, refspecs, depth=None, timeout=None, folder='mirrors', first_timeout=None):
             seen.append((repo, refspecs, timeout, folder, first_timeout))
-            return real(env, state_dir, repo, refspecs, depth=depth, timeout=timeout, folder=folder, first_timeout=first_timeout, deadline=deadline)
+            return real(env, state_dir, repo, refspecs, depth=depth, timeout=timeout, folder=folder, first_timeout=first_timeout)
 
         self.remote()
         with mock.patch.object(pf, 'ensure_mirror', side_effect=spy):
@@ -1043,38 +1043,78 @@ class CheckoutRefresh(CheckoutBase):
             self.snap()
         self.assertTrue(any(call.args[1][0] == 'repack' for call in spy.call_args_list))
 
-    def test_a_mirror_with_many_loose_objects_is_repacked(self):
+    def loose_blob(self, text):
+        subprocess.run(['git', '--git-dir', str(self.mirror()), 'hash-object', '-w', '--stdin'], input=text.encode(),
+                       env=GIT_ENV, check=True, stdout=subprocess.DEVNULL)
+
+    def repacks(self, spy):
+        return [call for call in spy.call_args_list if call.args[1][0] == 'repack']
+
+    def test_a_mirror_with_many_loose_objects_is_repacked_and_unreachable_ones_do_not_repeat_it(self):
         self.remote()
         self.snap()
-        calls = []
-        with mock.patch.object(pf, 'REPACK_LOOSE', 0), mock.patch.object(pf, 'git', wraps=pf.git) as spy:
-            self.assertGreater(pf.loose_objects(str(self.mirror())), 0)
-            pf.maybe_repack(self.env, str(self.mirror()))
-            calls = [call.args[1][0] for call in spy.call_args_list]
-        self.assertIn('repack', calls)
-        with mock.patch.object(pf, 'git', wraps=pf.git) as spy:
-            pf.maybe_repack(self.env, str(self.mirror()))
-        self.assertNotIn('repack', [call.args[1][0] for call in spy.call_args_list])
+        mirror = str(self.mirror())
+        with mock.patch.object(pf, 'REPACK_LOOSE', 3), mock.patch.object(pf, 'git', wraps=pf.git) as spy:
+            for number in range(5):
+                self.loose_blob('unreachable %d' % number)
+            pf.maybe_repack(self.env, mirror)
+            self.assertEqual(len(self.repacks(spy)), 1)
+            self.assertIn('prune-packed', [call.args[1][0] for call in spy.call_args_list])
+            pf.maybe_repack(self.env, mirror)
+            pf.maybe_repack(self.env, mirror)
+            self.assertEqual(len(self.repacks(spy)), 1)  # the same unreachable objects: no repeat
+            for number in range(5, 9):
+                self.loose_blob('unreachable %d' % number)
+            pf.maybe_repack(self.env, mirror)
+            self.assertEqual(len(self.repacks(spy)), 2)  # growth beyond them repacks again
+
+    def test_only_real_loose_objects_are_counted(self):
+        self.remote()
+        self.snap()
+        objects = self.mirror() / 'objects'
+        before = pf.loose_objects(str(self.mirror()), 1000)
+        (objects / 'ab').mkdir(exist_ok=True)
+        (objects / 'ab' / 'not-an-object').write_text('x')
+        (objects / 'ab' / ('c' * 38)).write_text('x')
+        (objects / 'zz').mkdir()
+        (objects / 'zz' / ('d' * 38)).write_text('x')
+        self.assertEqual(pf.loose_objects(str(self.mirror()), 1000), before + 1)
+        self.assertEqual(pf.loose_objects(str(self.mirror()), 1), 1)
 
     def test_a_repack_is_skipped_when_little_of_the_tick_is_left_and_capped_by_it(self):
         self.remote()
         self.snap()
         mirror = str(self.mirror())
-        with mock.patch.object(pf, 'REPACK_PACKS', -1), mock.patch.object(pf, 'git', wraps=pf.git) as spy:
-            pf.maybe_repack(self.env, mirror, time.monotonic() + 5)
-            self.assertEqual(spy.call_count, 0)
-            pf.maybe_repack(self.env, mirror, time.monotonic() + 100)
-        self.assertTrue(0 < spy.call_args.kwargs['timeout'] <= 100)
+        try:
+            with mock.patch.object(pf, 'REPACK_PACKS', -1), mock.patch.object(pf, 'git', wraps=pf.git) as spy:
+                self.env.deadline = time.monotonic() + 5
+                pf.maybe_repack(self.env, mirror)
+                self.assertEqual(spy.call_count, 0)
+                self.env.deadline = time.monotonic() + 100
+                pf.maybe_repack(self.env, mirror)
+                self.assertTrue(0 < self.repacks(spy)[0].kwargs['timeout'] <= 100)
+                self.env.deadline = None  # no tick: a short default, not the long one
+                pf.maybe_repack(self.env, mirror)
+                self.assertTrue(0 < self.repacks(spy)[1].kwargs['timeout'] <= pf.REPACK_DEFAULT_LEFT)
+        finally:
+            self.env.deadline = None
 
-    def test_a_failed_repack_leaves_no_partial_pack(self):
+    def test_a_failed_repack_removes_only_the_partial_pack_of_a_dead_process(self):
         self.remote()
         self.snap()
         mirror = str(self.mirror())
-        partial = self.mirror() / 'objects' / 'pack' / '.tmp-123-pack-abc'
-        partial.write_text('x')
+        pack = self.mirror() / 'objects' / 'pack'
+        dead = subprocess.run(['sh', '-c', 'echo $$'], capture_output=True, text=True).stdout.strip()
+        partial = pack / ('.tmp-%s-pack-abc' % dead)
+        live = pack / ('.tmp-%d-pack-abc' % os.getpid())
+        other = pack / '.tmp-backup-not-a-pack.txt'
+        for path in (partial, live, other):
+            path.write_text('x')
         with mock.patch.object(pf, 'REPACK_PACKS', -1), mock.patch.object(pf, 'git', side_effect=pf.FetchError('killed')):
             pf.maybe_repack(self.env, mirror)
         self.assertFalse(partial.exists())
+        self.assertTrue(live.exists())
+        self.assertTrue(other.exists())
 
     def test_a_foreign_gone_folder_is_left_alone_and_a_stuck_one_blocks_nothing(self):
         self.remote()

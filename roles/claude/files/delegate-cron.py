@@ -1377,7 +1377,9 @@ class Ctx(object):
             if len(parts) == 2 and parts[0].startswith('http://127.0.0.1:'):
                 api, git_base, allow_file = parts[0], parts[1], True
         home = own_dir(os.path.join(self.state_dir, 'git-home'))
-        return prefetch_module().Env(api, git_base, token=self.read_token(), allow_file=allow_file, scratch_home=home)
+        env = prefetch_module().Env(api, git_base, token=self.read_token(), allow_file=allow_file, scratch_home=home)
+        env.deadline = self.deadline
+        return env
 
     def log(self, message):
         """Never raises for a log that cannot be written: the line goes to stderr, and what the tick was doing goes on."""
