@@ -90,7 +90,7 @@ class ConfigPolicyTests(unittest.TestCase):
 
     def test_rejects_internal_and_protected_keys(self):
         for key in ['_csb_molecule_force', '_pf_vault_asserted', '_rollout_disabled', '_system_sysctl_work_defaults',
-                    '_anything', 'csb_rhel', 'git_repos_filtered', 'system_sysctl_hardening', 'common_project_root',
+                    '_anything', 'csb_rhel', 'git_repos_filtered', 'git_repos_available_dests', 'system_sysctl_hardening', 'common_project_root',
                     'rollout_catalog']:
             with self.subTest(key=key):
                 self.assertRejected(key + ': true\n', repr(key))

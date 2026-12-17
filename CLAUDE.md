@@ -25,11 +25,11 @@ The same guard rejects `ansible_*`, underscore-prefixed, protected and vault-map
 
 ### SECURITY: never use `--start-at-task`
 
-It skips play-level `pre_tasks` (SSTI guard, URL and version validation, identity assertions), so `-e` values such as `claude_install_url`
-could reach installers unchecked. Roles repeat their critical assertions (tagged `always`, or deliberately untagged so
-`--skip-tags always` cannot bypass them) as defence in depth, but do not rely on that: restart with `make all`, or run one role
-(`make packages`) with full pre-flight. Never call `ansible-playbook` directly; make targets go through
-`scripts/verify-ansible-args.sh`. See SECURITY.md § "Ansible Playbook Safety".
+Nor `--step` (answering `n` skips tasks the same way; the wrapper rejects both). Either skips play-level `pre_tasks` (SSTI guard, URL
+and version validation, identity assertions), so `-e` values such as `claude_install_url` could reach installers unchecked. Roles repeat
+their critical assertions (tagged `always`, or deliberately untagged so `--skip-tags always` cannot bypass them) as defence in depth,
+but do not rely on that: restart with `make all`, or run one role (`make packages`) with full pre-flight. Never call `ansible-playbook`
+directly; make targets go through `scripts/verify-ansible-args.sh`. See SECURITY.md § "Ansible Playbook Safety".
 
 ### SECURITY: vault password and shell tracing
 
