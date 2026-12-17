@@ -751,6 +751,9 @@ if [[ "$profile" == "work" ]]; then
   else record "drive-sync-auth" "PASS"; fi
   if [[ -z "$CONTAINER" ]] && _drive_job_active; then
     record "drive-sync-push" "FAIL" "a personal Drive push job is loaded or running on a work machine, or its state could not be read (systemctl --user is-active / launchctl print gave no inactive or not-loaded answer): make apply CHUNK=drive_sync"
+  elif $IS_LINUX && [[ -z "$CONTAINER" ]] && { [[ -e "$HOME/.config/systemd/user/drive-sync-push.timer" ]] || [[ -e "$HOME/.config/systemd/user/drive-sync-push.service" ]]; }; then
+    # a deployed unit is a push job waiting for a manager: in a container (or a toolbox on a work host) the manager cannot be asked
+    record "drive-sync-push" "FAIL" "a personal Drive push unit is deployed on a work machine (~/.config/systemd/user/drive-sync-push.timer or .service): make apply CHUNK=drive_sync"
   elif { $IS_LINUX && [[ -z "$CONTAINER" ]] && systemctl --user is-enabled --quiet drive-sync-push.timer 2>/dev/null; } ||
      [[ -e "$HOME/Library/LaunchAgents/$_drive_label.plist" || -e "$HOME/.local/bin/drive-sync" ]]; then
     record "drive-sync-push" "WARN" "leftover personal Drive push on a work machine: make apply CHUNK=drive_sync"
@@ -835,7 +838,8 @@ else
   if [[ "$profile" == "work" ]]; then
     if _drive_job_active; then _drive_pull_bad+=" a push job is loaded or running on a work machine, or its state could not be read;"; fi
     if { $IS_LINUX && systemctl --user is-enabled --quiet drive-sync-push.timer 2>/dev/null; } ||
-       [[ -e "$HOME/.config/systemd/user/drive-sync-push.timer" || -e "$HOME/Library/LaunchAgents/$_drive_label.plist" ]]; then
+       { $IS_LINUX && [[ -e "$HOME/.config/systemd/user/drive-sync-push.timer" || -e "$HOME/.config/systemd/user/drive-sync-push.service" ]]; } ||
+       [[ -e "$HOME/Library/LaunchAgents/$_drive_label.plist" ]]; then
       _drive_pull_bad+=" a push job exists on a work machine;"
     fi
     if [[ -e "$HOME/.local/bin/drive-sync" ]]; then _drive_pull_bad+=" the drive-sync command exists on a work machine;"; fi

@@ -42,6 +42,9 @@
       ansible.builtin.file:
         path: "{{ ansible_facts['user_dir'] }}/{{ item }}"
         state: absent
+      when:  # the play sets system_is_container itself, so also ask the facts: never delete ~/drive on a real host
+        - system_is_container | default(false)
+        - (ansible_facts['virtualization_type'] | default('')) in ['podman', 'docker', 'container', 'lxc']
       loop:
         - .config/rclone/drive-sync.conf
         - .config/systemd/user/drive-sync-push.service
