@@ -29,6 +29,7 @@ case "$1" in
     if grep -q bad "$spec/swarm.yml"; then echo "error: bad spec"; exit 1; fi
     echo "ok machine=${FAKE_MACHINE:-macos} digest=%s"; exit 0;;
   ensure)
+    case "$*" in *--json*) ;; *) [ -f "$FLEET_LOG.applied" ] && [ -n "$FAKE_HUMAN_EXIT" ] && exit "$FAKE_HUMAN_EXIT";; esac
     if [ -f "$FLEET_LOG.applied" ] && [ -n "$FAKE_PLAN_AFTER" ]; then echo "${FAKE_PLAN_AFTER}"; exit ${FAKE_PLAN_EXIT:-0}; fi
     [ -n "$FAKE_PLAN_ERR" ] && echo "$FAKE_PLAN_ERR" >&2
     echo "${FAKE_PLAN}"; exit ${FAKE_PLAN_EXIT:-0};;
@@ -257,6 +258,14 @@ class EnsureTests(Case):
         self.assertEqual(self.ensure('on', pre, after=good), 0)
         self.assertIn('the ensure timer starts missing standing agents', self.out[-1])
 
+    def test_a_plan_shown_to_the_owner_that_fails_after_a_clean_json_plan_is_not_success(self):
+        good = json.dumps({**json.loads(PLAN_OK), 'enabled': True, 'start_possible': True})
+        with mock.patch.dict(os.environ, {'FAKE_HUMAN_EXIT': '1'}), self.assertRaises(fa.StepFailed) as caught:
+            self.ensure('on', PLAN_OK, after=good)
+        self.assertIn('exited 1', str(caught.exception))
+        self.assertIn('fleet-ensure-off', str(caught.exception))
+        self.assertFalse([l for l in self.out if l.startswith('done')])
+
     def test_off_with_no_line_writes_nothing(self):
         self.ensure('off')
         self.assertEqual(self.config.read_text(), 'profile: work\n')
@@ -422,7 +431,7 @@ class EnsureTests(Case):
 
 class EnsureFailureCaseTests(Case):
     """The failure matrix for ensure on/off: the exact words the owner reads, and what stays untouched."""
-    SUFFIX = ': the switch stays off; apply a signed spec with standing agents first'
+    SUFFIX = ': config.yml is not changed; apply a signed spec with standing agents first'
     NO_AGENT = 'the applied spec has no standing agent (keepalive: true) for this machine: nothing to ensure'
 
     def applies(self):
