@@ -184,10 +184,11 @@ delete the section and revoke the client) and about `~/drive` entries other than
 never deletes. A config file that is there but cannot be inspected (unreadable, or a link to nowhere) fails the run: a write
 credential in it cannot be ruled out, and only a missing file counts as nothing to find. Smoke checks: `drive-sync-auth` and
 `drive-sync-push` pass as "not applicable (work machine)" without read-only
-accounts; `drive-sync-push` WARNs while a push timer, LaunchAgent or the command is still there and FAILs while a push job
-is loaded or running, or its state cannot be read (`systemctl --user is-active` must answer `inactive` or `failed`, so
-`activating` (a oneshot service starting), `active`, `reloading`, an empty answer or an error fails; `launchctl print` must
-answer rc 113 "Could not find ...", any other answer fails: a job outlives its deleted files). The role's own check after
+accounts; `drive-sync-push` WARNs while an enabled push timer, LaunchAgent or the command is still there and FAILs while a push unit
+file (timer or service under `~/.config/systemd/user`) is deployed or a push job is loaded or running, or its state cannot be read
+(`systemctl --user is-active` must answer `inactive` or `failed`, so `activating` (a oneshot service starting), `active`,
+`reloading`, an empty answer or an error fails; `launchctl print` must answer rc 113 "Could not find ...", any other answer fails: a job
+outlives its deleted files). The role's own check after
 stopping the job asks the same and fails the run on anything else (with no systemd user manager there is nothing to ask).
 `drive-pull-readonly` FAILs for the same leftovers, a `-ro` section that is not exactly one `type = drive` with exactly one
 `scope = drive.readonly` (at most one token, no setting beyond `type`, `client_id`, `client_secret`, `scope`, `token` and

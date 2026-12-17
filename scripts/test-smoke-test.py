@@ -2863,9 +2863,10 @@ class DriveSyncSmokeTests(unittest.TestCase):
             if command:
                 (home / '.local/bin').mkdir(parents=True, exist_ok=True)
                 (home / '.local/bin/drive-sync').write_text('')
-            if 'unitfile' in systemd:
-                (home / '.config/systemd/user').mkdir(parents=True)
-                (home / '.config/systemd/user/drive-sync-push.timer').write_text('')
+            for flag, unit in (('unitfile', 'timer'), ('servicefile', 'service')):
+                if flag in systemd:
+                    (home / '.config/systemd/user').mkdir(parents=True, exist_ok=True)
+                    (home / f'.config/systemd/user/drive-sync-push.{unit}').write_text('')
             result = subprocess.run([BASH, '-eu', '-o', 'pipefail', '-c',
                 'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; };'
                 f' IS_LINUX={str(linux).lower()} CONTAINER={container!r} _in_container={str(in_container).lower()} _drive_accounts=$DA _drive_ro_accounts=$DRO'
@@ -3172,6 +3173,30 @@ class DriveSyncSmokeTests(unittest.TestCase):
         self.assertIn('a push job exists on a work machine', got['drive-pull-readonly'])
         got = self.run_block(True, systemd=silent, command=True, in_container=True, **work)
         self.assertTrue(got['drive-sync-push'].startswith('WARN leftover'), got)
+        # a deployed unit (timer or service) fails a work machine with no read-only account too: in a container, or a toolbox on
+        # a work host, an empty systemctl answer counts as inactive, so the file is what is left to see
+        none = dict(profile='work', accounts='')
+        for flag in ('unitfile', 'servicefile'):
+            with self.subTest(flag):
+                for in_container in (True, False):
+                    got = self.run_block(True, systemd=f'{silent} {flag}', in_container=in_container, **none)
+                    self.assertTrue(got['drive-sync-push'].startswith('FAIL'), got)
+                    if in_container:
+                        self.assertIn('unit is deployed on a work machine', got['drive-sync-push'])
+                got = self.run_block(True, systemd=f'{silent} {flag}', in_container=True, ro='owner', ro_conf=self.RO_OK, **none)
+                self.assertIn('a push job exists on a work machine', got['drive-pull-readonly'])
+                # a --container run is host-only: the checks leave it alone
+                got = self.run_block(True, systemd=f'{silent} {flag}', container='dev', in_container=True, **none)
+                self.assertEqual(got['drive-sync-push'], 'PASS not applicable (work machine)')
+        # a Linux unit file left in a home moved to a Mac is nothing launchd runs
+        for flag in ('unitfile', 'servicefile'):
+            got = self.run_block(False, systemd=f'{silent} {flag}', **none)
+            self.assertEqual(got['drive-sync-push'], 'PASS not applicable (work machine)', got)
+        self.assertEqual(self.run_block(True, systemd=silent, in_container=True, **none)['drive-sync-push'],
+                         'PASS not applicable (work machine)')
+        # a personal machine deploys the unit on purpose
+        self.assertEqual(self.run_block(True, systemd='unitfile is-enabled:drive-sync-push.timer', profile='personal')
+                         ['drive-sync-push'], 'PASS ')
         # no container detected: the same silence fails, as before
         got = self.run_block(True, systemd=silent, **work)
         self.assertTrue(got['drive-sync-push'].startswith('FAIL a personal Drive push job is loaded'), got)
@@ -3180,6 +3205,11 @@ class DriveSyncSmokeTests(unittest.TestCase):
         src = (ROOT / 'scripts/smoke-test.sh').read_text()
         self.assertLess(src.index('\n_in_container=false\n'), src.index('# Drive sync (docs/drive-sync.md): a token per account'))
         self.assertEqual(src.count('_in_container=false'), 1)
+        # plain systemd-detect-virt answers for a VM too (a laptop under a hypervisor is not a container)
+        block = src[src.index('\n_in_container=false\n'):]
+        block = block[:block.index('\nfi\n')]
+        self.assertIn('&& systemd-detect-virt --container --quiet', block)
+        self.assertEqual(re.findall(r'systemd-detect-virt(?! --container --quiet)', block).count('systemd-detect-virt'), 1)  # only `command -v`
 
     def test_the_config_is_read_from_drive_sync_config(self):
         work = dict(profile='work', accounts='', ro='owner')
