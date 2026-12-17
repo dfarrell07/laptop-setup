@@ -42,6 +42,8 @@ LIMITS = {"what": 200, "command": 400, "why": 400, "by": 60, "host": 64}
 MAX_PER_ACCOUNT = 40  # valid items added and read per account (uid)
 MAX_OPENS = 200  # files opened per account (uid) while looking for those items
 MAX_FILE = 4096
+DONE_LOG = ".done-log"  # in the account directory, beside the items; `done` appends a line, never read by list
+DONE_LOG_MAX = 16384  # past this the log moves to .done-log.1 (replacing the older one) and a new one starts
 ADDED = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z")  # exactly 20 characters
 # Allowlist of Unicode categories: letters, numbers, punctuation, symbols and the ASCII space. Everything else is refused
 # (controls, format characters such as bidi, zero-width and the zero-width joiner, separators, surrogates, private use,
@@ -388,7 +390,7 @@ def scan_spool(sfd, directory, notes):
                 notes.append("ignored: " + problem)
             continue
         try:
-            inner = [n for n in os.listdir(dfd) if not n.startswith(".tmp-")]
+            inner = [n for n in os.listdir(dfd) if not n.startswith((".tmp-", DONE_LOG))]
             found = valid_items(dfd, uid, candidates(dfd, inner, uid))
         except OSError as exc:
             ignored += 1
@@ -559,6 +561,37 @@ def cmd_list(args):
     return 0
 
 
+def caller_label():
+    """Who ran `done`, for the log: the agent session name and the first 8 characters of the Claude session id (the start
+    of its transcript's file name), when the environment has them. Both are cut to a safe alphabet and length."""
+    parts = []
+    for var, label, size in (("AGENT_START_SESSION", "agent", 60), ("CLAUDE_CODE_SESSION_ID", "session", 8)):
+        value = re.sub(r"[^A-Za-z0-9._-]", "", os.environ.get(var, ""))[:size]
+        if value:
+            parts.append("%s=%s" % (label, value))
+    return " ".join(parts) or "caller=unknown"
+
+
+def log_cleared(dfd, ident, by):
+    """Append one line to the account's .done-log: when, which item, the item's `by` and who cleared it. A best effort: a log
+    that cannot be written never fails or delays `done`."""
+    line = "%s cleared %s by=%s %s\n" % (datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), ident,
+                                         re.sub(r"[^A-Za-z0-9._ -]", "?", by or "")[:LIMITS["by"]] or "-", caller_label())
+    try:
+        try:
+            if os.stat(DONE_LOG, dir_fd=dfd, follow_symlinks=False).st_size > DONE_LOG_MAX:
+                os.rename(DONE_LOG, DONE_LOG + ".1", src_dir_fd=dfd, dst_dir_fd=dfd)
+        except FileNotFoundError:
+            pass
+        fd = os.open(DONE_LOG, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o644, dir_fd=dfd)
+        try:
+            os.write(fd, line.encode("ascii", "replace"))
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
 def cmd_done(args):
     if not SLUG.match(args.id):
         raise InputError("ID must match [a-z0-9][a-z0-9-]{0,47}")
@@ -583,6 +616,10 @@ def cmd_done(args):
         return 0
     if problem:
         raise InputError("%s; not clearing anything there" % problem)
+    removed_by = None
+    if uid == os.geteuid():  # the log is the caller's own: root clearing another account's item leaves none in its directory
+        data = read_json(dfd, "%s.json" % args.id, uid)
+        removed_by = str(data.get("by", "")) if isinstance(data, dict) else ""
     try:
         os.unlink("%s.json" % args.id, dir_fd=dfd)
     except FileNotFoundError:
@@ -595,6 +632,9 @@ def cmd_done(args):
                     "can set the whole directory aside: mv %s %s)" % (account_dir(directory, uid),
                                                                        os.path.join(directory, ".removed-%d" % uid)))
         raise InputError("cannot remove %s.json: %s%s" % (args.id, exc.strerror, hint))
+    else:
+        if removed_by is not None:
+            log_cleared(dfd, args.id, removed_by)
     finally:
         os.close(dfd)
     print("todo-here: cleared %s" % args.id)

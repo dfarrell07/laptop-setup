@@ -39,6 +39,11 @@ todo-here path                         # print the spool directory
 - **Text fields**: `--what` (required, 200 characters), `--command` (400), `--why` (400), `--by` (60, who is asking).
   The tool adds the time and the short hostname. At most 40 items per account (counted from the files that account
   really owns), 4 KiB per item.
+- **Who cleared an item**: each `done` appends a line (time, ID, the item's `by`, the agent session name and the first 8
+  characters of the Claude session id) to `.done-log` in the account's own directory, `$(todo-here path)/<uid>/.done-log`;
+  at 16 KiB it moves to `.done-log.1`. `--by` is only a label and any session running as the account can clear any of
+  its items, so the log is how to trace a removal. A log that cannot be written never fails `done`, and root clearing
+  another account's item with `--account` leaves no line.
 - **Exit codes**: 0 ok, 1 bad input (also usage errors), 2 the spool is unavailable or unsafe.
 
 ## Where it lives
