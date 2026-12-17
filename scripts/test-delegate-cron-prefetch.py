@@ -2408,6 +2408,610 @@ class SubmReleaseMgmtAndFbc(SubmBase):
             self.assertIsNone(pf.params_error(name, {'fetcher': name}))
 
 
+class EvpnOpenPrs(SubmBase):
+    MAIN = 'openshift/evpn-gateway-appliance'
+
+    def standard(self, related=True):
+        fresh = full_pull(1, SHA1, base='main')
+        stale = full_pull(2, SHA2, updated=ago(60), base='main')
+        draft = full_pull(3, '3' * 40, draft=True, base='main')
+        bot = full_pull(4, '4' * 40, user='dependabot[bot]', base='main')
+        self.route('/repos/%s/pulls' % self.MAIN, [fresh, stale, draft, bot])
+        self.route('/repos/' + self.MAIN, {'default_branch': 'main'})
+        self.pr_api(self.MAIN, 1, SHA1, base='main')
+        self.pr_api(self.MAIN, 4, '4' * 40, user='dependabot[bot]', base='main')
+        self.threads([])
+        self.tarball(self.MAIN, 'main', make_tar({'README.md': b'evpn\n', 'vendor/x.go': b'v'}))
+        if related:
+            self.route('/search/issues', {'items': [
+                {'number': 9, 'repository_url': self.fake.base + '/repos/other/tool', 'draft': False,
+                 'user': {'login': 'carol'}, 'updated_at': ago(3), 'pull_request': {}},
+                {'number': 10, 'repository_url': self.fake.base + '/repos/other/tool', 'draft': True,
+                 'user': {'login': 'carol'}, 'updated_at': ago(3), 'pull_request': {}},
+                {'number': 11, 'repository_url': self.fake.base + '/repos/bad repo', 'draft': False,
+                 'user': {'login': 'carol'}, 'updated_at': ago(3), 'pull_request': {}}]})
+            self.pr_api('other/tool', 9, '9' * 40, user='carol', base='main')
+
+    def test_the_layout_matches_the_submariner_fetchers_with_a_related_pr_and_the_base_checkout(self):
+        self.standard()
+        result = self.run_f('evpn-open-prs')
+        self.assertEqual([i.name for i in result.items], ['daily'])
+        manifest = self.readj('daily', 'manifest.json')
+        self.assertEqual((manifest['window_hours'], manifest['errors'], manifest['truncated']), (48, [], []))
+        self.assertEqual(manifest['repos'], [self.MAIN, 'other/tool'])
+        main = os.path.join(self.snap, 'daily', 'prs', 'evpn-gateway-appliance')
+        self.assertEqual(sorted(os.listdir(main)), ['1', '4'])  # not the stale one, not the draft
+        self.assertEqual(sorted(os.listdir(os.path.join(main, '1'))),
+                         ['checks.json', 'diff.patch', 'meta.json', 'reviews.json', 'threads.json'])
+        self.assertEqual(sorted(os.listdir(os.path.join(main, '4'))), ['checks.json', 'meta.json'])
+        self.assertEqual(os.listdir(os.path.join(self.snap, 'daily', 'prs', 'other__tool')), ['9'])
+        self.assertTrue(self.exists('daily', 'prs', 'other__tool', '9', 'diff.patch'))
+        self.assertEqual(self.read('daily', 'repos', 'evpn-gateway-appliance', 'main', 'README.md'), 'evpn\n')
+        self.assertFalse(self.exists('daily', 'repos', 'evpn-gateway-appliance', 'main', 'vendor'))
+        self.assertEqual(oct(os.stat(os.path.join(self.snap, 'daily')).st_mode & 0o777), '0o700')
+
+    def test_the_search_asks_for_open_prs_that_name_the_main_repository_and_not_those_in_it(self):
+        self.standard()
+        seen = []
+        original = pf.api_get
+
+        def spy(env, path, *args, **kwargs):
+            if path.startswith('/search/'):
+                seen.append(urllib.parse.unquote_plus(path))
+            return original(env, path, *args, **kwargs)
+
+        with mock.patch.object(pf, 'api_get', spy):
+            self.run_f('evpn-open-prs')
+        self.assertEqual(len(seen), 1)
+        for part in ('is:pr', 'is:open', '"%s"' % self.MAIN, '-repo:%s' % self.MAIN):
+            self.assertIn(part, seen[0])
+
+    def test_related_search_off_makes_no_search_call(self):
+        self.standard(related=False)
+        self.run_f('evpn-open-prs', {'related_search': False})
+        self.assertFalse([p for p in self.fake.seen if p.startswith('/search')])
+
+    def test_a_failed_search_is_recorded_and_the_snapshot_goes_on(self):
+        self.standard(related=False)
+        self.fake.fail['/search/issues'] = (422, {}, b'boom')
+        self.run_f('evpn-open-prs')
+        errors = self.readj('daily', 'manifest.json')['errors']
+        self.assertEqual([(e['status'], e['what']) for e in errors], [(422, 'search related pull requests')])
+        self.assertTrue(self.exists('daily', 'prs', 'evpn-gateway-appliance', '1', 'meta.json'))
+        self.assertNotIn('boom', json.dumps(errors))
+
+    def test_a_search_rate_limit_makes_the_task_wait(self):
+        self.standard(related=False)
+        self.fake.fail['/search/issues'] = (403, {'X-RateLimit-Remaining': '0'}, b'{}')
+        with self.assertRaises(pf.RateLimited):
+            self.run_f('evpn-open-prs')
+        self.assertFalse(os.path.exists(self.snap))
+
+    def test_related_prs_have_a_small_cap_of_their_own(self):
+        self.standard(related=False)
+        items = [{'number': 100 + n, 'repository_url': self.fake.base + '/repos/other/tool', 'draft': False,
+                  'user': {'login': 'carol'}, 'updated_at': ago(1 + n * 0.01), 'pull_request': {}} for n in range(14)]
+        self.route('/search/issues', {'items': items})
+        for item in items:
+            self.pr_api('other/tool', item['number'], '%040x' % item['number'], user='carol', base='main')
+        self.run_f('evpn-open-prs')
+        self.assertEqual(len(os.listdir(os.path.join(self.snap, 'daily', 'prs', 'other__tool'))), pf.EVPN_RELATED_CAP)
+        notes = self.readj('daily', 'manifest.json')['truncated']
+        self.assertEqual(len(notes), 14 - pf.EVPN_RELATED_CAP)
+
+    def test_max_items_caps_the_main_prs_people_first(self):
+        pulls = [full_pull(10 + n, '%040x' % (n + 1), updated=ago(1 + n * 0.01), base='main') for n in range(3)]
+        pulls.append(full_pull(50, 'a' * 40, user='renovate[bot]', updated=ago(0.1), base='main'))
+        self.route('/repos/%s/pulls' % self.MAIN, pulls)
+        self.route('/repos/' + self.MAIN, {'default_branch': 'main'})
+        for p in pulls:
+            self.pr_api(self.MAIN, p['number'], p['head']['sha'], user=p['user']['login'], base='main')
+        self.threads([])
+        self.tarball(self.MAIN, 'main', make_tar({'a': b'x'}))
+        self.run_f('evpn-open-prs', {'related_search': False, 'max_items': 2})
+        self.assertEqual(sorted(os.listdir(os.path.join(self.snap, 'daily', 'prs', 'evpn-gateway-appliance'))), ['10', '11'])
+        self.assertTrue(all(n['reason'] == 'over the 2-PR cap' for n in self.readj('daily', 'manifest.json')['truncated']))
+
+    def test_nothing_changed_is_a_note_and_a_failed_listing_is_not_taken_for_nothing(self):
+        self.route('/repos/%s/pulls' % self.MAIN, [])
+        self.route('/search/issues', {'items': []})
+        result = self.run_f('evpn-open-prs')
+        self.assertEqual(result.items, [])
+        self.assertIn('48 hours', result.note)
+        self.fake.routes.clear()
+        with self.assertRaises(pf.FetchError):
+            self.run_f('evpn-open-prs')
+
+    def test_the_parameters_are_checked(self):
+        ok = {'fetcher': 'evpn-open-prs'}
+        self.assertIsNone(pf.params_error('evpn-open-prs', ok))
+        self.assertIsNone(pf.params_error('evpn-open-prs', dict(ok, repos=['a/b', 'c/d'], related_search=False, max_items=10)))
+        for bad, word in ((dict(ok, repos='a/b'), 'repos'), (dict(ok, repos=[]), 'repos'), (dict(ok, repos=['a b/c']), 'repos'),
+                          (dict(ok, repos=['a/b'] * 6), 'repos'), (dict(ok, related_search='yes'), 'true or false'),
+                          (dict(ok, max_items=0), 'from 1 to'), (dict(ok, max_items=99), 'from 1 to'),
+                          (dict(ok, repo='a/b'), 'unknown prefetch key')):
+            self.assertIn(word, pf.params_error('evpn-open-prs', bad) or '', bad)
+
+
+ACLI_STUB = '''#!%(python)s
+import json, os, sys, time
+d = %(dir)r
+with open(d + '/calls.jsonl', 'a') as f:
+    f.write(json.dumps({'argv': sys.argv[1:], 'env': dict(os.environ)}) + '\\n')
+mode = open(d + '/mode').read().strip() if os.path.exists(d + '/mode') else ''
+if mode == 'unauth':
+    sys.stderr.write('unauthorized: token SECRET-IN-STDERR\\n')
+    sys.exit(1)
+if mode in ('hang', 'orphan'):
+    import subprocess
+    # hang: a child in the same group, then wait. orphan: a child in its own session that keeps the output pipe, then exit
+    kid = subprocess.Popen(['sleep', '30'], start_new_session=(mode == 'orphan'))
+    with open(d + '/' + mode + '.pid', 'w') as f:
+        f.write(str(kid.pid))
+    if mode == 'hang':
+        time.sleep(30)
+    else:
+        sys.exit(0)
+if sys.argv[1:4] == ['jira', 'workitem', 'search']:
+    sys.stdout.write(open(d + '/search.json').read())
+elif sys.argv[1:3] == ['jira', 'workitem'] and sys.argv[3] == 'view':
+    path = d + '/view-' + sys.argv[4] + '.json'
+    if not os.path.exists(path):
+        sys.stderr.write('not found\\n')
+        sys.exit(1)
+    sys.stdout.write(open(path).read())
+else:
+    sys.exit(2)
+'''
+
+
+def jira_view(key, summary='S', labels=(), comments=(), updated=None, resolution=None, **fields):
+    body = {'summary': summary, 'status': {'name': 'In Progress'}, 'assignee': {'displayName': 'Alice'},
+            'reporter': {'displayName': 'Bob'}, 'priority': {'name': 'Major'}, 'issuetype': {'name': 'Bug'},
+            'labels': list(labels), 'components': [{'name': 'Core'}], 'fixVersions': [{'name': '0.21'}],
+            'updated': updated or ago(2).replace('Z', '.000+0000'), 'resolution': resolution,
+            'comment': {'comments': list(comments)}, 'description': 'DESCRIPTION-TEXT',
+            'attachment': [{'filename': 'ATTACH.bin'}]}
+    body.update(fields)
+    return {'key': key, 'fields': body}
+
+
+class JiraIssues(unittest.TestCase):
+    PARAMS = {'projects': ['SUBM', 'ACM']}
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='jira-test-')
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.home = os.path.join(self.tmp, 'home')
+        self.stub = os.path.join(self.tmp, 'stub')
+        for path in (os.path.join(self.home, '.local', 'bin'), os.path.join(self.home, '.config', 'acli'),
+                     os.path.join(self.home, 'Library', 'Keychains'), self.stub):
+            os.makedirs(path)
+        with open(os.path.join(self.home, '.config', 'acli', 'credentials.json'), 'w') as handle:
+            handle.write('ACLI-SECRET-TOKEN')
+        with open(os.path.join(self.home, 'Library', 'Keychains', 'login.keychain-db'), 'w') as handle:
+            handle.write('ACLI-SECRET-TOKEN')
+        self.acli = os.path.join(self.home, '.local', 'bin', 'acli')
+        with open(self.acli, 'w') as handle:
+            handle.write(ACLI_STUB % {'python': sys.executable, 'dir': self.stub})
+        os.chmod(self.acli, 0o700)
+        patcher = mock.patch.dict(os.environ, {'HOME': self.home, 'GH_TOKEN': 'ENV-SECRET', 'JIRA_API_TOKEN': 'ENV-SECRET'})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        platform = mock.patch.object(pf.sys, 'platform', 'linux')  # the fetcher is not run on macOS
+        platform.start()
+        self.addCleanup(platform.stop)
+        self.snap = os.path.join(self.tmp, 'snap')
+        self.state = os.path.join(self.tmp, 'state')
+        os.makedirs(self.state)
+        self.env = pf.Env('http://127.0.0.1:1', os.path.join(self.tmp, 'git'), token='tok-secret', scratch_home=self.tmp)
+        self.search(['SUBM-1'])
+        self.view(jira_view('SUBM-1', labels=['Security']))
+
+    def search(self, keys):
+        with open(os.path.join(self.stub, 'search.json'), 'w') as handle:
+            json.dump([{'key': k, 'fields': {'summary': 'x'}} for k in keys], handle)
+
+    def view(self, issue):
+        with open(os.path.join(self.stub, 'view-%s.json' % issue['key']), 'w') as handle:
+            json.dump(issue, handle)
+
+    def mode(self, text):
+        with open(os.path.join(self.stub, 'mode'), 'w') as handle:
+            handle.write(text)
+
+    def calls(self):
+        with open(os.path.join(self.stub, 'calls.jsonl')) as handle:
+            return [json.loads(line) for line in handle]
+
+    def run_f(self, params=None):
+        shutil.rmtree(self.snap, ignore_errors=True)
+        return pf.run_fetcher(self.env, 'jira-issues', dict(self.PARAMS, **(params or {})), self.state, self.snap, 'task1')
+
+    def readj(self, *parts):
+        with open(os.path.join(self.snap, *parts)) as handle:
+            return json.load(handle)
+
+    def test_the_layout_meta_fields_and_the_security_marker(self):
+        result = self.run_f()
+        self.assertEqual([i.name for i in result.items], ['daily'])
+        manifest = self.readj('daily', 'manifest.json')
+        self.assertEqual((manifest['errors'], manifest['truncated'], manifest['repos']), ([], [], []))
+        self.assertIn('prompt', manifest)
+        self.assertIn('window_start', manifest)
+        meta = self.readj('daily', 'issues', 'SUBM-1', 'meta.json')
+        self.assertEqual(meta, {'key': 'SUBM-1', 'summary': 'S', 'type': 'Bug', 'priority': 'Major', 'status': 'In Progress',
+                                'assignee': 'Alice', 'reporter': 'Bob', 'labels': ['Security'], 'components': ['Core'],
+                                'fixVersions': ['0.21'], 'updated': meta['updated'], 'security': True})
+        self.assertEqual(os.listdir(os.path.join(self.snap, 'daily', 'issues', 'SUBM-1')), ['meta.json'])  # no comments asked
+        self.assertNotIn('DESCRIPTION-TEXT', json.dumps(meta))
+        self.assertNotIn('ATTACH', json.dumps(meta))
+
+    def test_an_unresolved_cve_label_is_security_a_resolved_one_and_plain_labels_are_not(self):
+        keys = ('SUBM-2', 'SUBM-3', 'SUBM-4', 'SUBM-5')
+        for key, labels, resolution in (('SUBM-2', ['CVE-2026-1'], None), ('SUBM-3', ['CVE-2026-1'], {'name': 'Done'}),
+                                        ('SUBM-4', ['Security-Team'], None), ('SUBM-5', ['ui'], None)):
+            self.view(jira_view(key, labels=labels, resolution=resolution))
+        self.search(keys)
+        self.run_f()
+        got = dict((k, self.readj('daily', 'issues', k, 'meta.json')['security']) for k in keys)
+        self.assertEqual(got, {'SUBM-2': True, 'SUBM-3': False, 'SUBM-4': True, 'SUBM-5': False})
+
+    def test_comments_only_when_asked_the_last_three_as_plain_text(self):
+        adf = {'type': 'doc', 'content': [{'type': 'paragraph', 'content': [{'type': 'text', 'text': 'from adf'}]}]}
+        comments = [{'author': {'displayName': 'c%d' % n}, 'created': '2026-12-0%dT10:00:00.000+0000' % (n + 1),
+                     'body': adf if n == 4 else 'body %d' % n} for n in range(5)]
+        self.view(jira_view('SUBM-1', comments=comments))
+        self.run_f()
+        self.assertFalse(os.path.exists(os.path.join(self.snap, 'daily', 'issues', 'SUBM-1', 'comments.json')))
+        self.run_f({'comments': 3})
+        got = self.readj('daily', 'issues', 'SUBM-1', 'comments.json')
+        self.assertEqual([c['author'] for c in got], ['c2', 'c3', 'c4'])
+        self.assertEqual(got[2]['body'], 'from adf')
+        self.assertEqual(sorted(got[0]), ['author', 'body', 'created'])
+        self.run_f({'comments': 1})
+        self.assertEqual(len(self.readj('daily', 'issues', 'SUBM-1', 'comments.json')), 1)
+
+    def test_text_fields_are_cut(self):
+        self.view(jira_view('SUBM-1', summary='s' * 5000, labels=['l' * 500] * 100,
+                            comments=[{'author': {'displayName': 'a'}, 'created': 'c', 'body': 'z' * 50000}]))
+        self.run_f({'comments': 3})
+        meta = self.readj('daily', 'issues', 'SUBM-1', 'meta.json')
+        self.assertLessEqual(len(meta['summary']), 300 + len('...[cut]'))
+        self.assertLessEqual(len(meta['labels']), 20)
+        self.assertLessEqual(len(meta['labels'][0]), 100 + len('...[cut]'))
+        self.assertLessEqual(len(self.readj('daily', 'issues', 'SUBM-1', 'comments.json')[0]['body']), pf.REVIEW_CAP + 10)
+
+    def test_acli_is_run_with_the_fixed_read_only_argv_and_a_minimal_environment(self):
+        self.run_f({'window_days': 3, 'max_issues': 7, 'comments': 2})
+        calls = self.calls()
+        self.assertEqual(calls[0]['argv'], ['jira', 'workitem', 'search', '--jql',
+                                            'project in (SUBM, ACM) AND updated >= -3d ORDER BY updated DESC',
+                                            '--json', '--limit', '7'])
+        self.assertEqual(calls[1]['argv'], ['jira', 'workitem', 'view', 'SUBM-1', '--fields', pf.JIRA_VIEW_FIELDS, '--json'])
+        for call in calls:
+            self.assertNotIn('auth', call['argv'])
+            self.assertEqual(call['env']['HOME'], self.home)
+            self.assertEqual(call['env']['PATH'], '/usr/bin:/bin')
+            self.assertFalse(set(call['env']) - {'HOME', 'PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', '__CF_USER_TEXT_ENCODING'},
+                             call['env'])
+            self.assertNotIn('SECRET', json.dumps(call['env']))
+
+    def test_the_component_is_quoted_and_the_default_limit_is_the_cap(self):
+        self.run_f({'component': 'Core Net'})
+        argv = self.calls()[0]['argv']
+        self.assertEqual(argv[4], 'project in (SUBM, ACM) AND component = "Core Net" AND updated >= -7d ORDER BY updated DESC')
+        self.assertEqual(argv[-1], '40')
+
+    def test_issues_outside_the_window_or_with_a_bad_key_are_left_out_and_the_cap_holds(self):
+        self.view(jira_view('SUBM-2', updated=ago(days=20).replace('Z', '.000+0000')))
+        self.view(jira_view('SUBM-3'))
+        self.search(['SUBM-1', 'SUBM-2', 'bad key;rm -rf', '../x', 'SUBM-3'])
+        self.run_f({'max_issues': 2})
+        self.assertEqual(sorted(os.listdir(os.path.join(self.snap, 'daily', 'issues'))), ['SUBM-1'])
+        self.assertEqual([c['argv'][3] for c in self.calls() if c['argv'][2] == 'view'], ['SUBM-1', 'SUBM-2'])
+
+    def test_a_view_that_fails_is_recorded_but_all_failing_is_waiting(self):
+        self.search(['SUBM-1', 'SUBM-9'])
+        self.run_f()
+        errors = self.readj('daily', 'manifest.json')['errors']
+        self.assertEqual([e['what'] for e in errors], ['view SUBM-9'])
+        self.search(['SUBM-9'])
+        with self.assertRaises(pf.RateLimited):
+            self.run_f()
+
+    def test_nothing_found_is_a_note(self):
+        self.search([])
+        result = self.run_f()
+        self.assertEqual(result.items, [])
+        self.assertIn('7 days', result.note)
+
+    def test_a_missing_failing_unauthorized_or_slow_acli_is_waiting_with_no_snapshot_and_no_output_quoted(self):
+        self.mode('unauth')
+        with self.assertRaises(pf.RateLimited) as caught:
+            self.run_f()
+        self.assertNotIn('SECRET', str(caught.exception))
+        self.assertFalse(os.path.exists(self.snap))
+        self.mode('hang')
+        with mock.patch.object(pf, 'ACLI_TIMEOUT', 0.5), self.assertRaises(pf.RateLimited):
+            self.run_f()
+        self.assertFalse(os.path.exists(self.snap))
+        os.unlink(self.acli)
+        with self.assertRaises(pf.RateLimited) as caught:
+            self.run_f()
+        self.assertNotIn(self.home, str(caught.exception))
+        self.assertEqual(len([c for c in self.calls() if c['argv'][:3] == ['jira', 'workitem', 'search']]), 2)  # no retry
+
+    def test_acli_is_taken_from_the_home_not_from_the_path(self):
+        os.unlink(self.acli)
+        other = os.path.join(self.tmp, 'pathdir')
+        os.makedirs(other)
+        with open(os.path.join(other, 'acli'), 'w') as handle:
+            handle.write('#!/bin/sh\nexit 0\n')
+        os.chmod(os.path.join(other, 'acli'), 0o700)
+        with mock.patch.dict(os.environ, {'PATH': other + ':' + os.environ['PATH']}), self.assertRaises(pf.RateLimited):
+            self.run_f()
+
+    def test_files_are_private_and_nothing_of_acli_config_or_keyring_lands_in_the_snapshot(self):
+        self.run_f({'comments': 3})
+        for top, dirs, files in os.walk(self.snap):
+            self.assertEqual(stat.S_IMODE(os.stat(top).st_mode), 0o700, top)
+            for name in files:
+                path = os.path.join(top, name)
+                self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600, path)
+                with open(path, 'rb') as handle:
+                    self.assertNotIn(b'SECRET', handle.read(), path)
+                self.assertFalse(set(path.split(os.sep)) & {'.config', 'acli', 'Keychains', 'credentials.json', 'login.keychain-db'})
+        self.assertNotIn(self.home, json.dumps(self.readj('daily', 'manifest.json')))
+
+    def test_the_module_reads_no_acli_config_or_credential_folder(self):
+        text = MODULE.read_text()
+        for pattern in (r'\.config', r'Keychains', r'keyring', r'credentials[.]json', r'auth login', r'acli/'):
+            self.assertIsNone(re.search(pattern, text, re.I), pattern)
+        self.assertIn("'.local', 'bin', 'acli'", text)
+
+    def test_the_issue_security_level_marks_the_issue_and_a_restricted_comment_is_dropped(self):
+        self.assertIn('security', pf.JIRA_BASE_FIELDS.split(','))
+        self.assertIn('security', pf.JIRA_VIEW_FIELDS.split(','))
+        self.view(jira_view('SUBM-2', security={'name': 'Embargoed'}))
+        self.view(jira_view('SUBM-3', security=None, labels=['ui']))
+        comments = [{'author': {'displayName': 'a'}, 'created': '2026-12-01T10:00:00.000+0000', 'body': 'open one'},
+                    {'author': {'displayName': 'b'}, 'created': '2026-12-02T10:00:00.000+0000', 'body': 'HIDDEN-TEXT',
+                     'visibility': {'type': 'role', 'value': 'Developers'}},
+                    {'author': {'displayName': 'c'}, 'created': '2026-12-03T10:00:00.000+0000', 'body': 'INTERNAL-NOTE',
+                     'jsdPublic': False},
+                    {'author': {'displayName': 'd'}, 'created': '2026-12-04T10:00:00.000+0000', 'body': 'public one',
+                     'jsdPublic': True}]
+        self.view(jira_view('SUBM-3', security=None, labels=['ui'], comments=comments))
+        self.search(['SUBM-2', 'SUBM-3'])
+        self.run_f({'comments': 3})
+        self.assertTrue(self.readj('daily', 'issues', 'SUBM-2', 'meta.json')['security'])
+        self.assertFalse(self.readj('daily', 'issues', 'SUBM-3', 'meta.json')['security'])
+        got = self.readj('daily', 'issues', 'SUBM-3', 'comments.json')
+        self.assertEqual([c['body'] for c in got], ['open one', 'public one'])
+        self.assertNotIn('HIDDEN-TEXT', json.dumps(got))
+        self.assertNotIn('INTERNAL-NOTE', json.dumps(got))
+
+    def test_a_search_failing_four_ticks_in_a_row_is_a_failure_and_a_good_search_resets_the_count(self):
+        self.mode('unauth')
+        for _ in range(3):
+            with self.assertRaises(pf.RateLimited):
+                self.run_f()
+        with self.assertRaises(pf.FetchError) as caught:
+            self.run_f()
+        self.assertIs(type(caught.exception), pf.FetchError)
+        self.assertNotIn('SECRET', str(caught.exception))
+        self.assertNotIn(self.home, str(caught.exception))
+        with self.assertRaises(pf.FetchError) as caught:
+            self.run_f()
+        self.assertIs(type(caught.exception), pf.FetchError)
+        self.mode('')
+        self.run_f()
+        self.mode('unauth')
+        with self.assertRaises(pf.RateLimited):
+            self.run_f()
+        counters = [os.path.join(top, n) for top, _, names in os.walk(self.state) for n in names]
+        self.assertEqual(len(counters), 1)
+        self.assertRegex(os.path.basename(counters[0]), r'^jira-search-fails-task1-[0-9a-f]{8}\.json\Z')
+        for path in counters:
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+
+    def test_a_missing_acli_does_not_count_as_a_failing_search(self):
+        os.unlink(self.acli)
+        for _ in range(6):
+            with self.assertRaises(pf.RateLimited):
+                self.run_f()
+
+    def test_a_locked_keyring_is_reported_by_acli_as_a_non_zero_exit_and_is_waiting_with_nothing_quoted(self):
+        self.mode('unauth')  # the stub exits 1 and writes a secret-looking error to stderr
+        with self.assertRaises(pf.RateLimited) as caught:
+            self.run_f()
+        self.assertIs(type(caught.exception), pf.RateLimited)
+        self.assertNotIn('SECRET', str(caught.exception))
+        self.assertFalse(os.path.exists(self.snap))
+
+    def test_acli_time_is_bounded_by_the_tick(self):
+        self.env.deadline = time.monotonic() - 1
+        with self.assertRaises(pf.RateLimited):
+            self.run_f()
+        self.assertFalse(os.path.exists(os.path.join(self.stub, 'calls.jsonl')))  # nothing was started
+        self.mode('hang')
+        self.env.deadline = time.monotonic() + 1.5
+        started = time.monotonic()
+        with self.assertRaises(pf.RateLimited):
+            self.run_f()
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertFalse(os.path.exists(self.snap))
+
+    def test_output_over_the_cap_or_not_json_is_an_error_and_a_deep_nesting_too(self):
+        with open(os.path.join(self.stub, 'search.json'), 'w') as handle:
+            handle.write('[' + '"x",' * 100 + '"x"]')
+        with mock.patch.object(pf, 'MAX_JSON', 100), self.assertRaises(pf.FetchError) as caught:
+            self.run_f()
+        self.assertIs(type(caught.exception), pf.FetchError)
+        for text in ('this is not json', '[' * 200000):
+            with open(os.path.join(self.stub, 'search.json'), 'w') as handle:
+                handle.write(text)
+            with self.assertRaises(pf.FetchError) as caught:
+                self.run_f()
+            self.assertIs(type(caught.exception), pf.FetchError)
+            self.assertNotIn('not json', str(caught.exception).replace('is not JSON', ''))
+
+    def test_a_hanging_acli_and_its_children_are_killed_with_the_group(self):
+        self.mode('hang')
+        with mock.patch.object(pf, 'ACLI_TIMEOUT', 0.5), self.assertRaises(pf.RateLimited):
+            self.run_f()
+        with open(os.path.join(self.stub, 'hang.pid')) as handle:
+            kid = int(handle.read())
+        self.assertTrue(self.gone(kid), 'the sleep child of the Jira command is still running')
+
+    def gone(self, pid):
+        for _ in range(40):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            time.sleep(0.1)
+        return False
+
+    def test_a_pipe_held_open_by_a_process_of_another_session_does_not_outlast_the_limit_or_the_tick(self):
+        self.mode('orphan')
+        with open(os.path.join(self.stub, 'search.json'), 'w') as handle:
+            handle.write('[]')
+
+        def reap():
+            try:
+                with open(os.path.join(self.stub, 'orphan.pid')) as handle:
+                    os.kill(int(handle.read()), 9)
+            except (OSError, ValueError):
+                pass
+        self.addCleanup(reap)
+        started = time.monotonic()
+        with mock.patch.object(pf, 'ACLI_TIMEOUT', 0.5), self.assertRaises(pf.RateLimited) as caught:
+            self.run_f()
+        self.assertIs(type(caught.exception), pf.RateLimited)
+        self.assertLess(time.monotonic() - started, 8)
+        self.env.deadline = time.monotonic() + 1
+        started = time.monotonic()
+        with self.assertRaises(pf.RateLimited):
+            self.run_f()
+        self.assertLess(time.monotonic() - started, 8)
+
+    def test_it_is_not_run_on_macos(self):
+        with mock.patch.object(pf.sys, 'platform', 'darwin'), self.assertRaises(pf.FetchError) as caught:
+            self.run_f()
+        self.assertIs(type(caught.exception), pf.FetchError)
+        self.assertFalse(os.path.exists(os.path.join(self.stub, 'calls.jsonl')))
+
+    def test_a_search_result_of_another_project_is_not_viewed(self):
+        self.view(jira_view('OTHER-5'))
+        self.search(['SUBM-1', 'OTHER-5'])
+        self.run_f()
+        self.assertEqual([c['argv'][3] for c in self.calls() if c['argv'][2] == 'view'], ['SUBM-1'])
+        self.assertEqual(os.listdir(os.path.join(self.snap, 'daily', 'issues')), ['SUBM-1'])
+
+    def test_the_acli_environment_is_exact_and_the_session_bus_is_passed_on_linux_only(self):
+        base = {'HOME': os.path.expanduser('~'), 'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C'}
+        bus = {'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/run/user/1000/bus', 'XDG_RUNTIME_DIR': '/run/user/1000',
+               'GH_TOKEN': 'ENV-SECRET', 'DISPLAY': ':0'}
+        with mock.patch.dict(os.environ, bus):
+            with mock.patch.object(pf.sys, 'platform', 'linux'):
+                self.assertEqual(pf.acli_env(), dict(base, DBUS_SESSION_BUS_ADDRESS=bus['DBUS_SESSION_BUS_ADDRESS'],
+                                                     XDG_RUNTIME_DIR=bus['XDG_RUNTIME_DIR']))
+            with mock.patch.object(pf.sys, 'platform', 'darwin'):
+                self.assertEqual(pf.acli_env(), base)
+        with mock.patch.dict(os.environ, {}, clear=False), mock.patch.object(pf.sys, 'platform', 'linux'):
+            os.environ.pop('DBUS_SESSION_BUS_ADDRESS', None)
+            os.environ.pop('XDG_RUNTIME_DIR', None)
+            self.assertEqual(pf.acli_env(), base)
+
+    def test_the_parameters_are_checked(self):
+        ok = {'fetcher': 'jira-issues', 'projects': ['SUBM']}
+        self.assertIsNone(pf.params_error('jira-issues', ok))
+        self.assertIsNone(pf.params_error('jira-issues', dict(ok, component='Core Net', window_days=30, max_issues=40, comments=3)))
+        for bad, word in (({'fetcher': 'jira-issues'}, 'needs projects'), (dict(ok, projects=[]), 'projects'),
+                          (dict(ok, projects='SUBM'), 'projects'), (dict(ok, projects=['subm']), 'projects'),
+                          (dict(ok, projects=['A']), 'projects'), (dict(ok, projects=['SUBM) OR (a=b']), 'projects'),
+                          (dict(ok, projects=['AB'] * 11), 'projects'),
+                          (dict(ok, component='a"b'), 'component'), (dict(ok, component='a\\b'), 'component'),
+                          (dict(ok, component='a\nb'), 'component'), (dict(ok, component=''), 'component'),
+                          (dict(ok, window_days=31), 'from 1 to'), (dict(ok, window_days=0), 'from 1 to'),
+                          (dict(ok, max_issues=41), 'from 1 to'), (dict(ok, comments=4), 'from 0 to'),
+                          (dict(ok, comments=True), 'from 0 to'), (dict(ok, jql='project = X'), 'unknown prefetch key')):
+            self.assertIn(word, pf.params_error('jira-issues', bad) or '', bad)
+
+
+class JiraTick(TickBase):
+    SPEC = {'fetcher': 'jira-issues', 'projects': ['SUBM']}
+
+    def jira_home(self):
+        home = os.path.join(str(self.env.home), 'jh')
+        stub = os.path.join(home, 'stub')
+        for path in (os.path.join(home, '.local', 'bin'), os.path.join(home, '.config', 'acli'), stub):
+            os.makedirs(path)
+        with open(os.path.join(home, '.config', 'acli', 'credentials.json'), 'w') as handle:
+            handle.write('ACLI-SECRET-TOKEN')
+        acli = os.path.join(home, '.local', 'bin', 'acli')
+        with open(acli, 'w') as handle:
+            handle.write(ACLI_STUB % {'python': sys.executable, 'dir': stub})
+        os.chmod(acli, 0o700)
+        with open(os.path.join(stub, 'search.json'), 'w') as handle:
+            json.dump([{'key': 'SUBM-1'}], handle)
+        with open(os.path.join(stub, 'view-SUBM-1.json'), 'w') as handle:
+            json.dump(jira_view('SUBM-1'), handle)
+        patcher = mock.patch.dict(os.environ, {'HOME': home})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return home, stub
+
+    def jira_task(self, **extra):
+        extra.setdefault('content', 'internal')
+        return self.prefetch_task('jira', dict(self.SPEC), **extra)
+
+    def test_validate_wants_internal_content_and_refuses_macos(self):
+        self.env.write_catalog([self.jira_task(content='open')], sign=False)
+        with mock.patch.object(self.env.dc.sys, 'platform', 'linux'):
+            code, out, err = self.env.cli('validate')
+        self.assertEqual(code, 1)
+        self.assertIn('content: internal', out + err)
+        self.env.write_catalog([self.jira_task()], sign=False)
+        with mock.patch.object(self.env.dc.sys, 'platform', 'linux'):
+            self.assertEqual(self.env.cli('validate')[0], 0)
+        with mock.patch.object(self.env.dc.sys, 'platform', 'darwin'):
+            code, out, err = self.env.cli('validate')
+        self.assertEqual(code, 1)
+        self.assertIn('not on macOS', out + err)
+
+    def test_the_run_may_read_the_snapshot_and_nothing_of_acli(self):
+        home, stub = self.jira_home()
+        with mock.patch.object(self.env.dc.sys, 'platform', 'linux'):
+            self.catalog(self.jira_task())
+            self.fire()
+        runs = self.env.runs()
+        self.assertEqual(len(runs), 1)
+        argv = runs[0]['argv']
+        reads = [argv[i + 1] for i, a in enumerate(argv) if a == '--allow-read']
+        snap = self.snap_line(runs[0]).split('\n')[0][len('SNAP: '):]
+        self.assertIn(os.path.realpath(snap), reads)
+        for path in reads:
+            self.assertNotIn('acli', path)
+            self.assertFalse(os.path.realpath(path).startswith(os.path.realpath(home)), path)  # the acli home and its config
+        self.assertEqual(argv[argv.index('--content') + 1], 'internal')
+        self.assertNotIn('ACLI-SECRET-TOKEN', json.dumps(runs))
+
+    def test_a_failing_acli_is_waiting_and_logs_nothing_of_its_output(self):
+        home, stub = self.jira_home()
+        with open(os.path.join(stub, 'mode'), 'w') as handle:
+            handle.write('unauth')
+        with mock.patch.object(self.env.dc.sys, 'platform', 'linux'):
+            self.catalog(self.jira_task())
+            self.fire()
+        st = self.env.state()['tasks']['jira']
+        self.assertEqual((st['last']['outcome'], st.get('fails', 0)), ('waiting', 0))
+        self.assertEqual(self.env.runs(), [])
+        self.assertNotIn('SECRET', json.dumps(self.env.state()))
+
+
 class PrefetchSource(unittest.TestCase):
     def test_the_module_names_no_account_or_agent_and_starts_only_git(self):
         text = MODULE.read_text()
@@ -2415,7 +3019,7 @@ class PrefetchSource(unittest.TestCase):
                         r'--target', r'--diverse', r'\bos\.system\b', r'shell=True', r'vault', r'\.ssh', r'\.gnupg', r'keyring',
                         r'\bgh\b', r'delegate run'):
             self.assertIsNone(re.search(pattern, text, re.I), pattern)
-        self.assertEqual(len(re.findall(r'subprocess\.Popen\(', text)), 1)
+        self.assertEqual(len(re.findall(r'subprocess\.Popen\(', text)), 2)  # git, and the Jira runner (run_acli)
         self.assertIn("argv = ['git',", text)
 
     def test_the_only_hosts_in_the_module_are_github(self):
