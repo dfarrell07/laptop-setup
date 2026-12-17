@@ -144,6 +144,8 @@ CASES = {
         'containers_macos_machine_trim_stamp': '/TRIM-STAMP-PLACEHOLDER', 'containers_macos_machine_recycle_mb': 12288,
         'containers_macos_machine_recycle_stamp': '/RECYCLE-STAMP-PLACEHOLDER',
         'containers_macos_machine_recycle_locks': ['/LOCK-A-PLACEHOLDER', "/lab locks/it's.lock"]}),
+    'podman_ensure_recycle_unguarded': ('roles/containers/templates/podman-machine-ensure.sh.j2', {
+        'containers_macos_machine_recycle_mb': 12288, 'containers_macos_machine_recycle_hours': 0}),
     'ssh_agent_plist': ('roles/dotfiles/templates/ssh-agent.plist.j2', {'dotfiles_homebrew_prefix': '/opt/homebrew'}),
     'ssh_auth_sock_plist': ('roles/dotfiles/templates/ssh-auth-sock.plist.j2', {}),
     'ssh_agent_unit': ('roles/dotfiles/templates/ssh-agent.service.j2', {}),
@@ -2285,14 +2287,16 @@ class RenderedConfigTests(unittest.TestCase):
                 # stop and start are logged; $START_RC fails the start
                 'podman': 'case "$1 $2" in\n'
                           '  "machine inspect") echo running ;;\n'
-                          '  "machine stop") echo "stop $3" >> "$LOG" ;;\n'
+                          '  "machine stop") echo "stop $3" >> "$LOG"; exit "${STOP_RC:-0}" ;;\n'
                           '  "machine start") echo "start $3" >> "$LOG"; exit "${START_RC:-0}" ;;\n'
                           '  "machine ssh") echo trim >> "$LOG" ;;\n'
                           'esac\n',
-                'pgrep': '[ "$1 $2 $3" = "-f -- /machine/[a-z]*/podman-machine-default-" ] && [ -n "${VMPID:-}" ] && echo "$VMPID"\n',
+                'pgrep': '[ "$1 $3 $4 $5" = "-u -f -- /(krunkit|vfkit) .*/machine/[a-z]*/podman-machine-default-" ] &&\n'
+                         '[ "$2" = "$(id -u)" ] && [ -n "${VMPID:-}" ] && echo "$VMPID"\n',
                 'top': '[ "$*" = "-l 1 -pid 4242 -stats mem" ] || exit 2\nprintf "PID MEM\\n%s\\n" "$MEM"\n',
                 # a lock named in $HELD is busy (75); otherwise logs it and runs the rest
                 'lockf': '[ "$1 $2 $3 $4" = "-k -s -t 0" ] || exit 2\n'
+                         '[ -n "${LOCKF_RC:-}" ] && exit "$LOCKF_RC"\n'
                          'case "|$HELD|" in *"|$5|"*) exit 75 ;; esac\n'
                          'echo "lock $5" >> "$LOG"; shift 5; exec "$@"\n',
             }
@@ -2306,14 +2310,17 @@ class RenderedConfigTests(unittest.TestCase):
             locks = "lock /LOCK-A-PLACEHOLDER\nlock /lab locks/it's.lock\n"
             restarted = locks + 'stop podman-machine-default\nstart podman-machine-default\n'
 
-            def run(**env):
+            def run(trimmed=True, **env):
                 log.write_text('')
-                (d / 'trimmed').touch()  # trimmed this hour: the log shows only the recycle
+                if trimmed:
+                    (d / 'trimmed').touch()  # trimmed this hour: the log shows only the recycle
                 result = subprocess.run(['sh', str(script)], capture_output=True, text=True, timeout=30,
                                         env={'PATH': f'{d}/bin:/usr/bin:/bin', 'LOG': str(log), 'VMPID': '4242', **env})
                 return result.returncode, result.stdout, log.read_text()
             self.assertEqual(run(MEM='12G'), (0, '', ''))  # 12288 MB: not over
             self.assertEqual(run(MEM='9000M+'), (0, '', ''))
+            self.assertEqual(run(MEM='900K'), (0, '', ''))
+            self.assertEqual(run(MEM=''), (0, '', ''))  # the process ended: top prints only its header
             self.assertFalse(recycled.exists())
             rc, out, logged = run(MEM='13G')
             self.assertEqual((rc, logged), (0, restarted))
@@ -2321,15 +2328,28 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual(run(MEM='20G'), (0, '', ''))  # restarted within 6h
             os.utime(recycled, (time.time() - 7 * 3600,) * 2)
             self.assertEqual(run(MEM='20G', HELD="/lab locks/it's.lock"), (0, '', 'lock /LOCK-A-PLACEHOLDER\n'))  # busy
-            self.assertEqual(run(MEM='20G', HELD='/LOCK-A-PLACEHOLDER'), (0, '', ''))
+            (d / 'trimmed').unlink()
+            self.assertEqual(run(False, MEM='20G', HELD='/LOCK-A-PLACEHOLDER'), (0, '', 'trim\n'))  # busy: trims as usual
             self.assertLess(recycled.stat().st_mtime, time.time() - 6 * 3600)  # busy: tried again at the next check
             self.assertEqual(run(MEM='20G', VMPID=''), (0, '', ''))  # no VM process found
             rc, out, logged = run(MEM='20G', START_RC='1')
             self.assertEqual((rc, logged), (0, restarted))
             self.assertTrue(out.endswith(' restarting podman-machine-default failed (1)\n'), out)
             os.utime(recycled, (time.time() - 7 * 3600,) * 2)
+            rc, out, logged = run(MEM='20G', STOP_RC='1')
+            self.assertEqual((rc, logged), (0, locks + 'stop podman-machine-default\n'))  # no start after a failed stop
+            self.assertTrue(out.endswith(' restarting podman-machine-default failed (1)\n'), out)
+            os.utime(recycled, (time.time() - 7 * 3600,) * 2)
+            rc, out, logged = run(MEM='20G', LOCKF_RC='73')  # a lock file that cannot be opened
+            self.assertEqual((rc, out.split(' ', 2)[2], logged), (0, 'restarting podman-machine-default failed (73)\n', ''))
+            self.assertGreater(recycled.stat().st_mtime, time.time() - 60)  # logged once per interval, not every check
+            os.utime(recycled, (time.time() - 7 * 3600,) * 2)
             (d / 'hold').touch()
             self.assertEqual(run(MEM='20G'), (0, '', ''))  # on hold: left alone
+        unguarded = self.read('podman_ensure_recycle_unguarded')
+        self.assertNotIn('lockf -k', unguarded)
+        self.assertIn('nothing guards the restart', unguarded)
+        self.assertIn('-mmin -60 ', unguarded)  # 0 hours: at least 1
 
     def test_audit_rules_set_backlog_before_rules(self):
         lines = [l for l in self.read('audit').splitlines() if l and not l.startswith('#')]
