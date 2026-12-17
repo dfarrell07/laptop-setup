@@ -34,13 +34,15 @@ if [ "$state" = running ]; then
           wait "$p"; r=$?; kill "$w" 2>/dev/null; return "$r"; }
         touch "$3"
         echo "$(date "+%Y-%m-%d %H:%M:%S") restarting $2 at $4 MB"
-        bounded "$1" machine stop "$2" || exit 1
         # podman can report a hard stop while the VM process lives on (its gvproxy gone, so the start fails "already
-        # running" and the machine is left unreachable): end the process measured above, TERM then KILL, before starting.
+        # running" and the machine is left unreachable), and a failed or timed-out stop can leave it too: either way end
+        # the process measured above, TERM then KILL, before starting. A zombie (Z) counts as gone.
+        bounded "$1" machine stop "$2"
         vm=$5
-        gone() { ! ps -p "$vm" -o command= 2>/dev/null | grep -q -e krunkit -e vfkit; }
+        gone() { ! ps -p "$vm" -o stat= -o command= 2>/dev/null | grep -v "^ *Z" | grep -q -e krunkit -e vfkit; }
         waitgone() { i=0; while [ "$i" -lt "$1" ] && ! gone; do sleep 1; i=$((i + 1)); done; gone; }
-        waitgone 10 || { kill "$vm"; waitgone 10; } || { kill -9 "$vm"; waitgone 5; } || exit 2
+        waitgone 10 || { kill "$vm"; waitgone 10; } || { kill -9 "$vm"; waitgone 5; } || {
+          echo "$(date "+%Y-%m-%d %H:%M:%S") VM process $vm of $2 survived kill -9"; exit 2; }
         bounded "$1" machine start "$2" || exit 1' sh "$podman" "$name" "$rstamp" "$mb" "$pid" 2>/dev/null || rc=$?
       # 75: a lock is held (busy: try at the next check). A failed start is retried by the next check, which finds it stopped.
       if [ "$rc" != 0 ] && [ "$rc" != 75 ]; then
