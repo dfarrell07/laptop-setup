@@ -6,7 +6,7 @@ Read-only on the config: it reads the staged files (~/.local/state/fleet-staging
 prompt text, so it stays on this machine: nothing is sent anywhere. It is rebuilt from the source files on every run, so it
 is never hand-edited. Reviewers' findings are read from findings.yml next to the page: a list of
 {job: ID, sha256: HEX (the prompt reviewed; optional), severity: blocking|minor|note, text: ...}, with no `job` for a finding
-about the whole set. A finding whose sha256 no longer matches the job's prompt is shown as out of date.
+about the whole set. A finding whose sha256 (8 hex digits or more) no longer matches the job's prompt is shown as out of date.
 """
 import argparse
 import datetime
@@ -29,8 +29,9 @@ ROOT = Path(__file__).resolve().parent.parent
 MAX_BYTES = 1 << 20
 HOME_RE = re.compile(r'(?:/Users/|/home/|\$HOME\b|(?<![\w.])~/)[^\s,)`\'"]*')
 GH_RE = re.compile(r'`gh |\bgh (?:pr|api|issue|repo|run)\b')
-PLACEHOLDER_RE = re.compile(r'@[A-Za-z][A-Za-z0-9_]+@')
-ACCOUNT_RULE = 'no account is named: delegate picks one at run time from those with room'
+PLACEHOLDER = '@LIVE_PROOF@'  # the only one fleet-sign fills
+ACCOUNT_RULE = 'no account is named: delegate picks one at run time from those with room that may see this content'
+SEVERITIES = ('blocking', 'minor', 'note')
 
 
 def scheduler():
@@ -55,20 +56,21 @@ def read_text(base, rel):
         info = os.stat(path)
         if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES:
             return None, 'not a regular file of a sensible size'
-        return path.read_bytes().decode('utf-8', 'replace'), None
+        return path.read_bytes().decode('utf-8', 'surrogateescape'), None
     except FileNotFoundError:
         return None, 'missing'
     except OSError as err:
         return None, err.strerror or 'cannot be read'
 
 
-def digest(base, rel):
-    return hashlib.sha256((base / rel).read_bytes()).hexdigest()
+def digest(text):
+    """The sha256 of a file from the one read of it (surrogateescape keeps every byte)."""
+    return hashlib.sha256(text.encode('utf-8', 'surrogateescape')).hexdigest()
 
 
 def schedule(sched, expr, now):
     """(next fire as text, runs per week or None, problem or None)."""
-    if isinstance(expr, str) and PLACEHOLDER_RE.search(expr):
+    if expr == PLACEHOLDER:
         return 'filled in at signing (one-off)', None, None
     try:
         cron = sched.parse_cron(expr)
@@ -89,7 +91,7 @@ def prompt_issues(text, expect):
         issues.append(('blocking', 'names a path under the home, which a confined run cannot read: ' + ', '.join(paths)))
     if GH_RE.search(text):
         issues.append(('note', 'mentions gh: a confined run has no gh and no network in its shell; check the wording only forbids it'))
-    if expect == 'verdict' and 'VERDICT' not in text:
+    if expect == 'verdict' and 'VERDICT:' not in text:
         issues.append(('blocking', 'expects a verdict but never asks for a VERDICT line: every run would count as no-result'))
     return issues
 
@@ -101,7 +103,7 @@ def job(sched, folder, name, meta, rel, pinned, now):
     if text is None:
         issues.append(('blocking', f'prompt {rel}: {why}'))
     else:
-        actual = digest(folder, rel)
+        actual = digest(text)
         if actual != pinned:
             issues.append(('blocking', f'prompt {rel} does not match its sha256 in the catalog: the run is refused'))
         issues += prompt_issues(text, meta.get('expect', 'verdict'))
@@ -109,24 +111,23 @@ def job(sched, folder, name, meta, rel, pinned, now):
 
 
 def catalog_jobs(sched, folder, now):
-    """(jobs, elastic jobs, settings, problems of the catalog as a whole)."""
+    """(jobs, elastic jobs, settings, problems of the catalog as a whole, its sha256 or None)."""
     raw, why = read_text(folder, 'catalog.yml')
     if raw is None:
-        return [], [], {}, [] if why == 'missing' else [f'catalog.yml {why}']
+        return [], [], {}, [] if why == 'missing' else [f'catalog.yml {why}'], None
     try:
-        data = sched.parse_yaml(raw.encode())
+        data = sched.parse_yaml(raw.encode('utf-8', 'surrogateescape'))
     except sched.CronError as err:
-        return [], [], {}, [str(err)]
+        return [], [], {}, [str(err)], digest(raw)
     settings = data.get('settings') or {}
     tasks = data.get('tasks') or []
     pins = data.get('elastic_sha256') or {}
     if not isinstance(settings, dict) or not isinstance(tasks, list) or not isinstance(pins, dict):
-        return [], [], {}, ['catalog.yml: settings, tasks or elastic_sha256 has the wrong shape']
-    problems, jobs = [], []
+        return [], [], {}, ['catalog.yml: settings, tasks or elastic_sha256 has the wrong shape'], digest(raw)
+    problems, jobs = validate(sched, folder, raw, data), []
     for task in tasks:
         if not isinstance(task, dict) or 'id' not in task or 'prompt' not in task:
-            problems.append('catalog.yml: a task without an id and a prompt')
-            continue
+            continue  # validate() has said why
         row = job(sched, folder, str(task['id']), task, task['prompt'], task.get('sha256'), now)
         row['next'], row['per_week'], bad = schedule(sched, task.get('cron'), now)
         if bad:
@@ -136,7 +137,26 @@ def catalog_jobs(sched, folder, now):
     sub = str(elastic.get('prompts', 'elastic')) if isinstance(elastic, dict) else 'elastic'
     extra = [job(sched, folder, f'elastic/{name}', {'expect': 'any'}, Path('prompts') / sub / str(name), pinned, now)
              for name, pinned in sorted(pins.items(), key=lambda item: str(item[0]))]
-    return jobs, extra, settings, problems
+    return jobs, extra, settings, problems, digest(raw)
+
+
+def validate(sched, folder, raw, data):
+    """delegate-cron's own reasons to refuse this catalog, with the signing placeholder filled."""
+    tasks = data.get('tasks')
+    if isinstance(tasks, list):
+        data = dict(data, tasks=[dict(task, cron='0 0 1 1 *') if isinstance(task, dict) and task.get('cron') == PLACEHOLDER
+                                 else task for task in tasks])
+    report = sched.Report()
+    try:
+        cat = sched.Catalog(folder, raw.encode('utf-8', 'surrogateescape'), data, None)
+        sched.validate_schema(cat, report)
+        if cat.elastic['enabled']:
+            pinned = set(cat.elastic_sha)
+            found = {path.name for path in (folder / cat.elastic_dir()).glob('*.txt')}
+            report.errors += [f'elastic: {name} has no entry in elastic_sha256' for name in sorted(found - pinned)]
+    except (OSError, TypeError, ValueError, AttributeError) as err:
+        report.error('catalog', f'cannot be checked: {type(err).__name__}')
+    return report.errors
 
 
 def swarm_agents(sched, folder):
@@ -154,7 +174,8 @@ def swarm_agents(sched, folder):
 
 def load_findings(path):
     try:
-        data = yaml.safe_load(path.read_text()) or []
+        # BaseLoader: every scalar stays a string, so an unquoted digest is not read as a number
+        data = yaml.load(path.read_text(encoding='utf-8'), Loader=yaml.BaseLoader) or []
     except FileNotFoundError:
         return [], None
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as err:
@@ -172,28 +193,35 @@ def finding_items(issues):
     return ''.join(f'<li class="{esc(level)}"><b>{esc(level)}</b> {esc(text)}</li>' for level, text in issues)
 
 
+def severity(item):
+    """An unknown word is shown as blocking rather than lost among the passes."""
+    word = str(item.get('severity', 'note')).lower()
+    return word if word in SEVERITIES else 'blocking'
+
+
 def reviewed_items(findings, row):
     out = []
     for item in findings:
         if item.get('job') != row['id']:
             continue
-        old = item.get('sha256') and row['sha256'] and not row['sha256'].startswith(str(item['sha256']))
-        out.append((str(item.get('severity', 'note')),
+        seen = str(item.get('sha256') or '').lower()
+        old = seen and not (len(seen) >= 8 and str(row['sha256']).startswith(seen))
+        out.append((severity(item),
                     ('(out of date: the prompt has changed) ' if old else '') + str(item['text'])))
     return out
 
 
 def render_job(row, findings, scheduled):
     meta = row['meta']
-    issues = row['issues'] + reviewed_items(findings, row)
+    issues = row['issues'] + row.get('reviewed', [])
     facts = []
     if scheduled:
         per_week = '' if row['per_week'] is None else f", about {row['per_week']:g} runs a week"
         facts.append(f"schedule <code>{esc(meta.get('cron'))}</code>, next {esc(row['next'])}{per_week}")
         facts += [f'{key.replace("_min", " minutes")}: {esc(meta[key])}'
-                  for key in ('kind', 'content', 'timeout_min', 'web', 'guard', 'prefetch') if key in meta]
+                  for key in ('kind', 'content', 'timeout_min', 'expect', 'prefetch') if key in meta]
         facts.append(f'account: {ACCOUNT_RULE}')
-    worst = next((level for level in ('blocking', 'minor', 'note') if any(found[0] == level for found in issues)), 'ok')
+    worst = next((level for level in SEVERITIES if any(found[0] == level for found in issues)), 'ok')
     body = f"<pre>{esc(row['text'])}</pre>" if row['text'] is not None else ''
     return (f'<section><h3>{esc(row["id"])} <span class="{worst}">{worst}</span></h3>'
             f'<p>{" · ".join(facts)}</p><ul>{finding_items(issues)}</ul>'
@@ -202,21 +230,23 @@ def render_job(row, findings, scheduled):
 
 def render_source(sched, label, base, findings, now):
     cron_dir, swarm_dir = base / 'delegate-cron', base / 'swarm'
-    jobs, elastic, settings, problems = catalog_jobs(sched, cron_dir, now)
+    jobs, elastic, settings, problems, catalog_sha = catalog_jobs(sched, cron_dir, now)
     agents, swarm_problems = swarm_agents(sched, swarm_dir)
     problems += swarm_problems
     out = [f'<h2>{esc(label)}</h2><p><code>{esc(base)}</code></p>']
-    if not (cron_dir / 'catalog.yml').exists():
-        out.append('<p>No catalog here.</p>')
+    if catalog_sha is None:
+        out.append('<p>No catalog read here.</p>')
     else:
         signed = 'signature file present (not verified)' if (cron_dir / 'catalog.yml.sig').exists() else 'not signed'
-        out.append(f'<p>catalog sha256 <code>{digest(cron_dir, "catalog.yml")[:12]}</code>, {signed}; '
+        out.append(f'<p>catalog sha256 <code>{catalog_sha[:12]}</code>, {signed}; '
                    f'at most {esc(settings.get("max_runs", "?"))} runs at once</p>')
     if problems:
         out.append('<ul>' + finding_items(('blocking', text) for text in problems) + '</ul>')
+    for row in jobs + elastic:
+        row['reviewed'] = reviewed_items(findings, row)
     out += [render_job(row, findings, True) for row in jobs]
     if elastic:
-        filler = settings.get('elastic') or {}
+        filler = settings.get('elastic') if isinstance(settings.get('elastic'), dict) else {}
         state = 'on' if filler.get('enabled') else 'off'
         out.append(f'<h3>Filler prompts ({len(elastic)}, {state})</h3>')
         out += [render_job(row, findings, False) for row in elastic]
@@ -225,8 +255,10 @@ def render_source(sched, label, base, findings, now):
         out.append(f'<section><h4>{esc(machine)}</h4><pre>{esc(yaml.safe_dump(agent, sort_keys=False))}</pre></section>')
     if not agents:
         out.append('<p>The swarm spec lists no agent.</p>')
-    counts = [sum(1 for row in jobs + elastic for level, _ in row['issues'] if level == want) for want in ('blocking', 'minor')]
-    return ''.join(out), len(jobs), len(elastic), counts
+    rows = jobs + elastic
+    automatic = len(problems) + sum(level == 'blocking' for row in rows for level, _ in row['issues'])
+    reviewed = sum(level == 'blocking' for row in rows for level, _ in row['reviewed'])
+    return ''.join(out), len(jobs), len(elastic), (automatic, reviewed), {row['id'] for row in rows}
 
 
 STYLE = ('body{font:15px/1.45 system-ui,sans-serif;max-width:60rem;margin:2rem auto;padding:0 1rem}'
@@ -238,12 +270,15 @@ STYLE = ('body{font:15px/1.45 system-ui,sans-serif;max-width:60rem;margin:2rem a
 def build(sources, findings_file, now):
     sched = scheduler()
     findings, bad = load_findings(findings_file)
-    parts, lines = [], []
+    parts, lines, names = [], [], set()
     for label, base in sources:
-        body, tasks, filler, counts = render_source(sched, label, base, findings, now)
+        body, tasks, filler, counts, ids = render_source(sched, label, base, findings, now)
+        names |= ids
         parts.append(body)
-        lines.append(f'{label}: {tasks} scheduled jobs, {filler} filler prompts, automatic checks: {counts[0]} blocking')
-    general = [(str(item.get('severity', 'note')), str(item['text'])) for item in findings if not item.get('job')]
+        lines.append(f'{label}: {tasks} scheduled jobs, {filler} filler prompts, blocking: {counts[0]} from automatic checks, {counts[1]} from reviewers')
+    general = [(severity(item), str(item['text'])) for item in findings if not item.get('job')]
+    general += [(severity(item), f"{item['job']} (no such job here): {item['text']}")
+                for item in findings if item.get('job') and item['job'] not in names]
     if bad:
         general.insert(0, ('blocking', bad))
     head = ('<!doctype html><meta charset="utf-8">'
@@ -259,9 +294,13 @@ def build(sources, findings_file, now):
 def write_private(path, text):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix='.schedule-review.')
-    with os.fdopen(fd, 'w', encoding='utf-8', errors='replace') as handle:
-        handle.write(text)
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8', errors='replace') as handle:
+            handle.write(text)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 def main(argv=None):
