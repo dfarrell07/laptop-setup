@@ -3115,7 +3115,7 @@ class EnsureTimer(unittest.TestCase):
         plist = plistlib.loads((self.out / 'agent-swarm-ensure.plist').read_bytes())
         self.assertEqual(plist['Label'], 'com.someone.claude-agent-swarm-ensure')
         self.assertEqual(plist['ProgramArguments'][1:], [f'{Path.home()}/.local/bin/agent-swarm', 'ensure'])
-        self.assertTrue(plist['RunAtLoad'])
+        self.assertNotIn('RunAtLoad', plist)  # the first run is 5 minutes after load, after agent-start revive
         self.assertEqual(plist['StartInterval'], 300)
         self.assertTrue(plist['AbandonProcessGroup'])  # a started session's tmux server is its child
 
@@ -3132,9 +3132,12 @@ class EnsureTimer(unittest.TestCase):
                 self.assertTrue(cond.startswith('not ('), name)  # removal runs exactly when deployment does not
             else:
                 self.assertFalse(cond.startswith('not ('), name)
-        main = (ROOT / 'roles/claude/tasks/main.yml').read_text()
-        entry = main.split("'label': 'agent-swarm-ensure'")[1].split('}] }}')[0]
-        self.assertIn("'enabled': (agent_swarm_enabled | bool) and (agent_swarm_ensure_enabled | bool)", entry)
+        # macOS: in this file (the chunk selects common,agents_swarm only), loaded only when on and cleaned up only when off
+        mac = [t for t in tasks if t.get('name') == 'Agent-swarm ensure LaunchAgent (macOS)'][0]['block']
+        by = {t['name'].split()[0]: t for t in mac if 'include_tasks' in t or 'ansible.builtin.include_tasks' in t}
+        self.assertEqual(by['Load']['when'], f'_swarm_on and {on}')
+        self.assertEqual(by['Remove']['when'], f'not (_swarm_on and {on})')
+        self.assertNotIn('agent-swarm-ensure', (ROOT / 'roles/claude/tasks/main.yml').read_text())
         self.assertFalse(yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())['agent_swarm_ensure_enabled'])
 
 

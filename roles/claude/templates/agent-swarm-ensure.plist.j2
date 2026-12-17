@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- {{ ansible_managed }} -->
-<!-- agent-swarm ensure at load (login or boot) and every 5 minutes, the macOS counterpart of agent-swarm-ensure.timer
-     (docs/agent-swarm.md). Loaded only while agent_swarm_ensure_enabled is true. -->
+<!-- agent-swarm ensure every 5 minutes from when the agent loads (login or boot; no run at load, so agent-start revive has
+     resumed kept sessions first), the macOS counterpart of agent-swarm-ensure.timer (docs/agent-swarm.md). Loaded only
+     while agent_swarm_ensure_enabled is true. -->
 <plist version="1.0">
 <dict>
   <key>Label</key>
@@ -20,8 +21,6 @@
   </dict>
   <key>WorkingDirectory</key>
   <string>{{ ansible_facts['user_dir'] | e }}</string>
-  <key>RunAtLoad</key>
-  <true/>
   <key>StartInterval</key>
   <integer>300</integer>
   <!-- a started session's tmux server is a child of this job: without this launchd kills it when the run exits -->
