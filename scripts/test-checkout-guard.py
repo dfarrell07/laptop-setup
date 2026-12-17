@@ -921,6 +921,13 @@ class WrapperTests(unittest.TestCase):
                 self.assertFalse(ran, result.stdout + result.stderr)
                 self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
                 self.assertIn("protected key 'git_repos_filtered' rejected by VERIFY_AND_RUN", result.stderr)
+        # the clone results the pull, link, fork-remote and hooksPath tasks run on come from the same filtered list
+        for args in (('-e', 'git_repos_available_dests=[]'), ('--extra-vars={"git_repos_available_dests": []}',)):
+            with self.subTest(args=args):
+                result, ran = self.run_wrapper(args=args)
+                self.assertFalse(ran, result.stdout + result.stderr)
+                self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
+                self.assertIn("protected key 'git_repos_available_dests' rejected by VERIFY_AND_RUN", result.stderr)
         result, _ = self.run_wrapper(args=('-e', 'git_repos_pull=true'))  # the list's inputs stay settable
         self.assertNotIn('rejected by VERIFY_AND_RUN', result.stderr)
 
