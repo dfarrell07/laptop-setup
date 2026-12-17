@@ -249,6 +249,8 @@ private or unconfirmed remote, or anything unknown on a work machine.
   `branch.*.remote` is a URL (as `git push -u` with a URL leaves) never reads open: it fails closed.
   The folder's own `core.sshCommand`, `core.gitProxy` and similar keys are read for `open` only; `personal` is judged by the
   remote's owner.
+  A folder git cannot judge (an unreadable repository or `.gitmodules` in it) reads `internal`, exit 5: it never reaches a
+  personal account, and it can reach a work account even when the data is personal.
   A symlink inside the folder to a parent of a `work_dirs` folder (`/`, `~`) makes the folder work: over-strict, on purpose.
   So internal notes must never live untracked or unpublished inside an allowlisted clone: keep them in a folder of their own.
 - **Where it shows:** `check` prints `content=C` after `pair=` (only with `--content`), the session gets `AGENT_DATA_CONTENT=C`

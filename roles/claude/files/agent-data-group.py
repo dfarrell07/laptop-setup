@@ -259,7 +259,9 @@ def blob_urls(repo, blob, opts=()):
     status, out = git_run(repo, *opts, "config", "--blob", blob, "-z", "--list")
     if status == 0:
         return [e.split("\n", 1)[1] for e in out.split("\0") if "\n" in e and e.split("\n", 1)[0].endswith(".url")]
-    if git_run(repo, *opts, "cat-file", "-e", blob)[0] == 0:
+    ref, _, path = blob.partition(":")  # listed in the tree or index, whether or not git can read the object
+    listed = git_run(repo, *opts, "ls-tree", ref, "--", path) if ref else git_run(repo, *opts, "ls-files", "--stage", "--", path)
+    if listed[0] != 0 or listed[1].strip():
         raise Unreadable
     return []
 
@@ -587,6 +589,11 @@ def folder_roots(cwd):
     if not top:
         gdir = chomp(git_out(cwd, "rev-parse", "--absolute-git-dir") or "")
         top = os.path.dirname(gdir) if os.path.basename(gdir) == ".git" else gdir or bare_root(cwd) or ""
+        try:  # .git/worktrees/NAME: the file gitdir there names the linked checkout's .git file
+            with open(os.path.join(gdir, "gitdir"), encoding="utf-8") as f:
+                top = os.path.dirname(f.read().strip()) or top
+        except OSError:
+            pass
     if top:
         roots.append(top)
     common = chomp(git_out(cwd, "rev-parse", "--git-common-dir") or "")
