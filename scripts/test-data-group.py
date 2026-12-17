@@ -18,7 +18,8 @@ printf '%s\\n' "$@" >> "$HOME/gh.args"
 echo "$repo" >> "$HOME/gh.log"
 case "$repo" in */commits/*) # does the repository have this commit: $HOME/nocommit says 404, $HOME/commitfail an outage
 	[ -e "$HOME/commitfail" ] && { echo "gh: timeout" >&2; exit 1; }
-	[ -e "$HOME/nocommit" ] && { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+	[ -e "$HOME/nocommit" ] && { [ ! -s "$HOME/nocommit" ] || grep -qx "${repo%/commits/*}" "$HOME/nocommit"; } && { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+	[ -e "$HOME/onlyroot" ] && [ "${repo##*/}" != "$(cat "$HOME/onlyroot")" ] && { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
 	echo "${repo##*/}"; exit 0 ;;
 esac
 f="$HOME/forks/$(printf %s "$repo" | tr / _)"
@@ -62,6 +63,15 @@ class DataGroupTests(unittest.TestCase):
         subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false',
                         '-c', 'protocol.file.allow=always', *args], cwd=cwd, env=self.env, check=True,
                        capture_output=True)
+
+    def seed(self, bare):
+        """A bare repository made with `git init --bare` has no commit: give it one (a mirror of a real repository has history)."""
+        env = {**self.env, 'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@x.invalid', 'GIT_COMMITTER_NAME': 't',
+               'GIT_COMMITTER_EMAIL': 't@x.invalid', 'GIT_DIR': str(bare)}
+        sha = subprocess.run(['git', 'commit-tree', '-m', 'one', '4b825dc642cb6eb9a060e54bf8d69288fbee4904'], env=env,
+                             capture_output=True, text=True, check=True).stdout.strip()
+        subprocess.run(['git', 'update-ref', 'refs/heads/main', sha], env=env, check=True)
+        subprocess.run(['git', 'symbolic-ref', 'HEAD', 'refs/heads/main'], env=env, check=True)
 
     def repo(self, name, *urls):
         path = self.home / name
@@ -581,6 +591,7 @@ class DataGroupTests(unittest.TestCase):
         top = self.repo('job/fb', 'https://github.com/up/lib')
         fixture = top / 'fixture'
         self.git(top, 'init', '-q', '--bare', str(fixture))
+        self.seed(fixture)
         self.git(fixture, 'remote', 'add', 'origin', 'https://github.com/up/lib')
         self.assertEqual(self.answer_content(top), (0, 'open'))
         self.repo('job/fb/fixture/hidden', 'https://github.com/acme/x')
@@ -635,6 +646,7 @@ class DataGroupTests(unittest.TestCase):
         outer = self.repo('job/ov', 'https://github.com/up/lib')
         bare = outer / 'mirror.git'
         self.git(outer, 'init', '-q', '--bare', str(bare))
+        self.seed(bare)
         self.git(bare, 'remote', 'add', 'origin', 'https://github.com/up/lib')
         self.assertEqual(self.answer_content(outer), (0, 'open'))
         self.git(bare, 'config', 'core.sshCommand', 'ssh -o HostName=internal.invalid')
@@ -741,6 +753,7 @@ class DataGroupTests(unittest.TestCase):
         top = self.repo('proj/b', 'https://github.com/up/lib')
         bare = top / 'mirror.git'
         self.git(top, 'init', '-q', '--bare', str(bare))
+        self.seed(bare)
         self.git(bare, '--git-dir=.', 'remote', 'add', 'origin', 'https://github.com/up/lib')
         self.git(bare, '--git-dir=.', 'config', 'submodule.x.url', 'https://github.com/up/x')
         self.assertEqual(self.answer_content(top), (0, 'open'))
@@ -1014,6 +1027,39 @@ class DataGroupTests(unittest.TestCase):
         self.git(new, 'remote', 'add', 'origin', 'https://github.com/up/lib')
         self.assertEqual(self.answer_content(new), (0, 'internal'))
 
+    def test_history_is_checked_for_every_remote_endpoint_and_nested_repository(self):
+        self.machine('work', open_orgs=['github.com/up', 'github.com/other'], personal_owners=['me'])
+        odd = self.repo('proj/odd', 'https://github.com/up/lib')
+        self.git(odd, 'remote', 'remove', 'r0')
+        self.git(odd, 'config', 'remote.odd name.url', 'https://github.com/up/lib')
+        self.assertEqual(self.answer_content(odd), (0, 'open'))
+        (self.home / 'nocommit').write_text('up/lib\n')
+        self.assertEqual(self.answer_content(odd)[1], 'internal')  # a name with a space is still asked
+        (self.home / 'nocommit').write_text('other/lib\n')
+        push = self.repo('proj/push', 'https://github.com/up/lib')
+        self.git(push, 'remote', 'set-url', '--push', 'r0', 'https://github.com/other/lib')
+        self.assertEqual(self.answer_content(push)[1], 'internal')  # an unrelated push URL
+        extra = self.repo('proj/extra', 'https://github.com/up/lib')
+        self.git(extra, 'remote', 'set-url', '--add', 'r0', 'https://github.com/other/lib')
+        self.assertEqual(self.answer_content(extra)[1], 'internal')  # a second URL of the same remote
+        top = self.repo('proj/outer', 'https://github.com/up/lib')
+        self.repo('proj/outer/inner', 'https://github.com/other/lib')
+        self.assertEqual(self.answer_content(top)[1], 'internal')  # an unrelated nested clone
+        (self.home / 'nocommit').unlink()
+        self.assertEqual(self.answer_content(top), (0, 'open'))
+
+    def test_a_graft_or_replace_ref_cannot_fake_a_shared_root(self):
+        self.machine('work', open_orgs=['github.com/up'], personal_owners=['me'])
+        repo = self.repo('proj/graft', 'https://github.com/up/lib')
+        self.git(repo, 'commit', '-qm', 'two', '--allow-empty')
+        fake = subprocess.run(['git', 'commit-tree', '-m', 'fake', '4b825dc642cb6eb9a060e54bf8d69288fbee4904'], cwd=repo,
+                              env={**self.env, 'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@x.invalid',
+                                   'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@x.invalid'},
+                              capture_output=True, text=True, check=True).stdout.strip()
+        self.git(repo, 'replace', '--graft', 'HEAD', fake)  # HEAD now claims an unrelated parent
+        (self.home / 'onlyroot').write_text(fake)  # GitHub knows only the fake root
+        self.assertEqual(self.answer_content(repo)[1], 'internal')
+
     def test_a_dangling_branch_symref_is_unreadable_not_unborn(self):
         self.machine('work', open_orgs=['github.com/up'], personal_owners=['me'])
         src = self.repo('proj/ds', 'https://github.com/up/lib')
@@ -1098,6 +1144,7 @@ class DataGroupTests(unittest.TestCase):
         top = self.repo('proj/p', 'https://github.com/up/lib')
         bare = top / 'mirror.git'
         self.git(top, 'init', '-q', '--bare', str(bare))
+        self.seed(bare)
         self.git(bare, '--git-dir=.', 'remote', 'add', 'origin', 'https://github.com/up/lib')
         self.assertEqual(self.answer_content(top), (0, 'open'))
         self.git(bare, '--git-dir=.', 'config', 'submodule.dep.url', 'https://github.com/acme/private')
