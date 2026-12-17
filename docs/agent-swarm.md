@@ -254,7 +254,12 @@ Each non-plan run writes `~/.local/state/agent-swarm/ensure.json` (0600, counts 
 `unverified`, `disabled`. Board rows read it. `agentd fleet status` shows the applied spec and each agent's state,
 `agentd fleet ensure [--plan]` wraps `ensure` (a run needs a clean `--plan` of the applied spec first; `ensure --expect-applied DIGEST`
 acts only on that snapshot), and `agentd list` has SPEC, MACHINE and ATTACHED columns ([agentd](agentd.md)).
-A timer calling `ensure` is the owner's choice.
+While `agent_swarm_ensure_enabled` is true, `agent-swarm-ensure.timer` (a user timer on Linux, a LaunchAgent on macOS) runs
+`agent-swarm ensure` 2 minutes after boot or login and every 5 minutes, so a standing agent comes back after a reboot or a crash
+within the 3-starts-a-day cap. With the setting false (the default) no timer exists: the apply stops and removes it. The timer
+calls `agent-swarm ensure` directly, not the `agentd fleet ensure` wrapper (which needs a clean `--plan` read by hand first), so
+turn the setting on only after `agent-swarm ensure --plan` reads right and the owner has signed. It needs the user manager at boot
+(linger on Linux); the same account's `agent-start-revive` resumes kept sessions at login.
 
 Limits of `ensure`: it hands agent-start the snapshot's copy of the prompt, which agent-start opens again at launch, and it
 stops a dead session by name after reading the list again just before (agent-start has no conditional stop). Both leave a

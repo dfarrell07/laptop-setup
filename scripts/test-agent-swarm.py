@@ -13,6 +13,7 @@ import fcntl
 import io
 import json
 import os
+import plistlib
 from pathlib import Path
 import pwd
 import re
@@ -3075,6 +3076,66 @@ class Role(unittest.TestCase):
         for word in ('reconcile', 'accept', ' run ', ' stop '):
             self.assertNotIn(word, run.stdout)
         self.assertEqual(subprocess.run([sys.executable, '-I', str(SCRIPT)], capture_output=True).returncode, 2)
+
+
+class EnsureTimer(unittest.TestCase):
+    """The timer that calls `agent-swarm ensure` after a reboot: it exists only while ensure is on, and calls it directly."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.out = Path(tempfile.mkdtemp(prefix='af-timer-')).resolve()
+        names = ['agent-swarm-ensure.service', 'agent-swarm-ensure.timer', 'agent-swarm-ensure.plist']
+        tasks = [{'ansible.builtin.template': {'src': str(ROOT / f'roles/claude/templates/{n}.j2'), 'dest': str(cls.out / n),
+                                               'mode': '0644'}} for n in names]
+        result = play(cls.out, tasks, {'dotfiles_github_user': 'someone'})
+        if result.returncode:
+            raise AssertionError(result.stdout + result.stderr)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.out, ignore_errors=True)
+
+    def test_the_units_run_ensure_directly_at_boot_and_every_5_minutes(self):
+        service = (self.out / 'agent-swarm-ensure.service').read_text()
+        self.assertIn('\nExecStart=/bin/bash %h/.local/bin/agent-swarm ensure\n', service)
+        self.assertNotIn('agentd', service.split('\nExecStart=')[1])  # not the wrapper that wants a hand-read plan
+        self.assertIn('\nKillMode=process\n', service)  # the tmux server a start brings up outlives the unit
+        timer = (self.out / 'agent-swarm-ensure.timer').read_text()
+        self.assertIn('\nOnStartupSec=2min\n', timer)
+        self.assertIn('\nOnUnitInactiveSec=5min\n', timer)
+        self.assertIn('\nWantedBy=timers.target\n', timer)
+        verify = shutil.which('systemd-analyze')
+        if verify:
+            result = subprocess.run([verify, '--user', 'verify', str(self.out / 'agent-swarm-ensure.timer')],
+                                    capture_output=True, text=True)
+            self.assertNotIn('Unknown key', result.stderr)
+            self.assertNotIn('Failed to parse', result.stderr)
+
+    def test_the_launch_agent_does_the_same(self):
+        plist = plistlib.loads((self.out / 'agent-swarm-ensure.plist').read_bytes())
+        self.assertEqual(plist['Label'], 'com.someone.claude-agent-swarm-ensure')
+        self.assertEqual(plist['ProgramArguments'][1:], [f'{Path.home()}/.local/bin/agent-swarm', 'ensure'])
+        self.assertTrue(plist['RunAtLoad'])
+        self.assertEqual(plist['StartInterval'], 300)
+        self.assertTrue(plist['AbandonProcessGroup'])  # a started session's tmux server is its child
+
+    def test_nothing_is_scheduled_unless_ensure_is_on(self):
+        tasks = yaml.safe_load(TASKS.read_text())
+        block = [t for t in tasks if t.get('name') == 'Agent-swarm ensure timer (Linux)']
+        self.assertEqual(len(block), 1)
+        on = 'agent_swarm_ensure_enabled | bool'
+        for task in block[0]['block']:
+            name = task['name']
+            cond = task['when'] if isinstance(task['when'], str) else ' and '.join(task['when'])
+            self.assertIn(on, cond, name)
+            if name.split()[0] in ('Stop', 'Remove', 'Reload'):
+                self.assertTrue(cond.startswith('not ('), name)  # removal runs exactly when deployment does not
+            else:
+                self.assertFalse(cond.startswith('not ('), name)
+        main = (ROOT / 'roles/claude/tasks/main.yml').read_text()
+        entry = main.split("'label': 'agent-swarm-ensure'")[1].split('}] }}')[0]
+        self.assertIn("'enabled': (agent_swarm_enabled | bool) and (agent_swarm_ensure_enabled | bool)", entry)
+        self.assertFalse(yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())['agent_swarm_ensure_enabled'])
 
 
 if __name__ == '__main__':

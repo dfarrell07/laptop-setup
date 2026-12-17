@@ -296,7 +296,8 @@ agent_getty_label: >-
 # The agent_fleet_* settings (the old names, kept for a while) are still read when the new ones are not set.
 agent_swarm_enabled: "{{ agent_fleet_enabled | default(false) }}"
 # true: `agent-swarm ensure` starts the standing agents (keepalive: true) the verified snapshot
-# lists but no session runs. false (default): ensure only plans, so nothing starts. Set it after the owner has signed.
+# lists but no session runs, and a timer (agent-swarm-ensure) runs it at boot and every 5 minutes. false (default): ensure only
+# plans, so nothing starts and no timer exists. Set it after the owner has signed.
 agent_swarm_ensure_enabled: false
 # delegate-cron, chunk delegate_cron: timer-driven delegate runs from the owner's signed catalog (no LLM session, no sudo). Off by
 # default; on, the macOS lapse burner must not run too (delegate-cron's elastic mode is its filler; the delegate-cron change stops

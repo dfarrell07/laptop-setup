@@ -1,6 +1,7 @@
 ---
 # roles/claude/tasks/agent_swarm.yml — agent-swarm (docs/agent-swarm.md), chunk agents_swarm: the validator, signer and
-# snapshot of the owner's signed swarm spec. Read-only phase: no timer or unit, nothing is started or scheduled.
+# snapshot of the owner's signed swarm spec. Nothing is started or scheduled, except by the ensure timer at the end, which exists
+# only while agent_swarm_ensure_enabled is true.
 
 - name: Assert the agent-swarm settings are plain
   ansible.builtin.assert:
@@ -198,3 +199,73 @@
     - "{{ ansible_facts['user_dir'] }}/.local/bin/agent-fleet"
     - "{{ _swarm_libexec }}"
   when: not _swarm_on
+
+# The standing agents come back after a reboot or a crash only if something calls `ensure`: a user timer (systemd, Linux; on
+# macOS a LaunchAgent, listed in main.yml). It exists only while the owner has turned ensure on (agent_swarm_ensure_enabled,
+# default false, set after the first signed apply), so a default run adds no schedule. `ensure` itself holds every guard:
+# the verified snapshot, 3 starts a day, auto mode, a session the swarm did not start.
+- name: Agent-swarm ensure timer (Linux)
+  when: is_linux and not system_is_container
+  block:
+    - name: Ensure the systemd user unit directory exists for agent-swarm ensure (Linux)
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user"
+        state: directory
+        mode: "0755"
+      when: _swarm_on and agent_swarm_ensure_enabled | bool
+
+    - name: Deploy the agent-swarm ensure units (Linux)
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/{{ item }}"
+        mode: "0644"
+      loop: [agent-swarm-ensure.service, agent-swarm-ensure.timer]
+      register: _swarm_ensure_units
+      when: _swarm_on and agent_swarm_ensure_enabled | bool
+
+    - name: Enable the agent-swarm ensure timer (Linux)
+      ansible.builtin.systemd:
+        name: agent-swarm-ensure.timer
+        scope: user
+        enabled: true
+        state: started
+        daemon_reload: "{{ _swarm_ensure_units is changed }}"
+      register: _swarm_ensure_timer
+      ignore_errors: true  # no user manager (an SSH run without linger): the next run with one enables it
+      when:
+        - _swarm_on and agent_swarm_ensure_enabled | bool
+        - not (ansible_check_mode and _swarm_ensure_units is changed)
+
+    - name: Warn if the agent-swarm ensure timer could not be enabled (Linux)
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: could not enable agent-swarm-ensure.timer for the user manager
+          ({{ _swarm_ensure_timer.msg | default('') }}): standing agents are not restarted after a reboot. Run
+          systemctl --user enable --now agent-swarm-ensure.timer
+      when: _swarm_on and agent_swarm_ensure_enabled | bool and _swarm_ensure_timer.failed | default(false)
+
+    # Off (or the tool removed): the timer stops and the units go; a running session of an agent stays (agentd stop ends one)
+    - name: Stop and disable the agent-swarm ensure timer when ensure is off (Linux)
+      ansible.builtin.systemd:
+        name: agent-swarm-ensure.timer
+        scope: user
+        enabled: false
+        state: stopped
+      failed_when: false  # no unit yet, or no user manager: nothing to stop
+      changed_when: false
+      when: not (_swarm_on and agent_swarm_ensure_enabled | bool)
+
+    - name: Remove the agent-swarm ensure units when ensure is off (Linux)
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/{{ item }}"
+        state: absent
+      loop: [agent-swarm-ensure.service, agent-swarm-ensure.timer]
+      register: _swarm_ensure_removed
+      when: not (_swarm_on and agent_swarm_ensure_enabled | bool)
+
+    - name: Reload the user manager after removing the agent-swarm ensure units (Linux)
+      ansible.builtin.systemd:
+        daemon_reload: true
+        scope: user
+      failed_when: false  # no user manager: nothing is loaded
+      when: not (_swarm_on and agent_swarm_ensure_enabled | bool) and _swarm_ensure_removed is changed
