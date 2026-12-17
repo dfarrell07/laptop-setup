@@ -81,6 +81,9 @@ agy:RESOURCE_EXHAUSTED
 agy:exhausted your capacity"
 umask 077
 
+# Every git here reads folders an agent may have written: its config must not run a program (core.fsmonitor, hooks)
+git() { command git -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
+
 # The harness (not this script) runs under 022 where no one else can enter the home directory, as the shells under ~/src
 # do (zshrc.j2): agents write shared worktrees that peers and container builds must read. macOS homes are 755, so 077 stays
 agent_umask() {

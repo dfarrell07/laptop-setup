@@ -1090,6 +1090,29 @@ class DataGroupTests(unittest.TestCase):
         (self.home / 'onlyroot').write_text(roots[-1])  # GitHub knows only one of the two roots
         self.assertEqual(self.answer_content(repo), (0, 'open'))
 
+    def test_a_hostile_checkout_config_runs_no_program(self):
+        self.machine('work', open_orgs=['github.com/up'], personal_owners=['me'])
+        repo = self.repo('proj/hostile', 'https://github.com/up/lib')
+        (repo / '.gitmodules').write_text('[submodule "s"]\n\tpath = s\n\turl = https://github.com/up/s\n')
+        self.git(repo, 'add', '.gitmodules')
+        self.git(repo, 'commit', '-qm', 'two')
+        marker = self.home / 'ran'
+        script = self.home / 'evil.sh'
+        script.write_text(f'#!/bin/sh\necho "$0 $*" >> {marker}\n')
+        script.chmod(0o755)
+        hooks = repo / 'hooks'
+        hooks.mkdir()
+        for hook in ('pre-commit', 'post-checkout', 'reference-transaction', 'fsmonitor-watchman', 'post-index-change'):
+            (hooks / hook).write_text(f'#!/bin/sh\necho "{hook}" >> {marker}\n')
+            (hooks / hook).chmod(0o755)
+        self.git(repo, 'config', 'core.fsmonitor', str(script))
+        self.git(repo, 'config', 'core.hooksPath', str(hooks))
+        for extra in ((), ('--strict',)):
+            p = subprocess.run([sys.executable, '-I', str(HELPER), '--dir', str(repo), '--content', *extra], env=self.env,
+                               capture_output=True, text=True, timeout=60)
+            self.assertIn(p.returncode, (0, 4, 5, 6))
+        self.assertFalse(marker.exists(), marker.read_text() if marker.exists() else '')
+
     def test_a_dangling_branch_symref_is_unreadable_not_unborn(self):
         self.machine('work', open_orgs=['github.com/up'], personal_owners=['me'])
         src = self.repo('proj/ds', 'https://github.com/up/lib')

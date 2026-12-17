@@ -52,8 +52,10 @@ def git_run(cwd, *args):
     """(exit status, stdout) of git in cwd, ignoring an inherited GIT_DIR or GIT_WORK_TREE; status None when git could
     not run or timed out."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    try:
-        p = subprocess.run(["git", "-C", cwd, *args], capture_output=True, timeout=10, env=env)  # bytes: a path may end in \r
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    try:  # the folder's own config must not run a program: core.fsmonitor and hooks are how a hostile checkout would
+        p = subprocess.run(["git", "-C", cwd, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args],
+                           capture_output=True, timeout=10, env=env)  # bytes: a path may end in \r
     except (OSError, subprocess.TimeoutExpired):
         return None, ""
     return p.returncode, p.stdout.decode("utf-8", "surrogateescape")
