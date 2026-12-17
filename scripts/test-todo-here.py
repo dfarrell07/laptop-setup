@@ -123,6 +123,36 @@ class TodoHereTests(unittest.TestCase):
         self.assertEqual(out.returncode, 0)
         self.assertIn('nothing to clear', out.stdout)
 
+    def test_done_logs_who_cleared(self):
+        env = dict(self.env, AGENT_START_SESSION='my-session', CLAUDE_CODE_SESSION_ID='365945dd-7770-4781-9e6e')
+        self.add('logged', '--by', 'health')
+        self.assertEqual(self.run_it('done', 'logged', env=env).returncode, 0)
+        log = self.sub() / '.done-log'
+        self.assertEqual(oct(log.stat().st_mode & 0o777), '0o644')
+        self.assertRegex(log.read_text(), r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ cleared logged by=health '
+                                          r'agent=my-session session=365945dd\n\Z')
+        out = self.run_it('list', '--json')  # the log is neither an item nor an ignored entry, and draws no warning
+        self.assertEqual((json.loads(out.stdout)['items'], json.loads(out.stdout)['ignored'], out.stderr), ([], 0, ''))
+        self.add('second')
+        self.assertEqual(self.run_it('done', 'second').returncode, 0)  # no session variables
+        self.assertTrue(log.read_text().endswith(' cleared second by=- caller=unknown\n'))
+        self.assertEqual(self.run_it('done', 'second').returncode, 0)  # a missing item adds no line
+        self.assertEqual(len(log.read_text().splitlines()), 2)
+
+    def test_done_log_rotates_and_never_blocks_done(self):
+        log = self.sub() / '.done-log'
+        log.write_text('x' * (todo_here.DONE_LOG_MAX + 1))
+        self.add('big')
+        self.assertEqual(self.run_it('done', 'big').returncode, 0)
+        self.assertEqual(len(log.read_text().splitlines()), 1)
+        self.assertEqual((self.sub() / '.done-log.1').stat().st_size, todo_here.DONE_LOG_MAX + 1)
+        log.unlink()
+        log.symlink_to(self.base / 'elsewhere')  # O_NOFOLLOW refuses it; done still clears the item
+        self.add('linked')
+        self.assertEqual(self.run_it('done', 'linked').returncode, 0)
+        self.assertFalse((self.sub() / 'linked.json').exists())
+        self.assertFalse((self.base / 'elsewhere').exists())
+
     def test_oldest_first_and_mine(self):
         self.write_item(f'{UID}/new.json', id='new', added='2026-02-01T00:00:00Z')
         self.write_item(f'{UID}/old.json', id='old', added='2026-01-01T00:00:00Z')
