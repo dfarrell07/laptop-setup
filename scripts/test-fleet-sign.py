@@ -74,6 +74,17 @@ class Case(unittest.TestCase):
             'spec.loader.exec_module(m)\nprint(m.load_spec(sys.argv[2]).digest)\n')
         (self.root / 'roles/claude/files').mkdir(parents=True)
         shutil.copy(ROOT / 'roles/claude/files/agent-swarm.py', self.root / 'roles/claude/files/agent-swarm.py')
+        self.fake_stager()
+
+    def fake_stager(self, render=None):
+        """The repository's stage-delegate-cron.py in the fake repository: by default it renders exactly what the fixture staged
+        (the real one is exercised against the real stager in RealStager). `render` is the body of render(machine, generation)."""
+        (self.root / 'scripts').mkdir(exist_ok=True)
+        body = render or ('out = {p.relative_to(F).as_posix(): p.read_bytes() for p in F.rglob("*") if p.is_file()}\n'
+                          '    return out')
+        (self.root / 'scripts/stage-delegate-cron.py').write_text(
+            'import re\nfrom pathlib import Path\nF = Path(%r)\n\n\ndef generation_of(files):\n    return 1\n\n\n'
+            'def render(machine, generation=1):\n    %s\n' % (str(self.stage / 'delegate-cron'), body))
 
     def swarm_tool(self, on_sign='', fail_verify=False):
         """A fake agent-swarm that logs its arguments. Like the real one, `validate` prints `ok machine=m digest=HEX` for the
@@ -277,6 +288,76 @@ class FleetSign(Case):
         self.assertIn(f'  - "{PUB}"', config)
         self.assertEqual(self.out[-2].startswith('fleet-sign: OK'), True, self.text())
         self.assertIn('make fleet-post-sign CATALOG=', self.out[-1])
+
+    def test_a_staging_that_is_not_what_the_repository_renders_is_refused_before_the_yes(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        self.fake_stager('return {"catalog.yml": b"tasks: [a-task]\\n", "prompts/review.md": b"review\\n"}')
+        self.assertEqual(self.go(), 2, self.text())
+        self.assertIn('not what the repository renders for', self.text())
+        self.assertIn('differs: catalog.yml', self.text())
+        self.assertEqual(self.calls(), [])
+        self.assertNotIn('delegate_cron_enabled: true', self.config.read_text())
+        self.assertFalse((self.home / '.config/laptop-setup/delegate-cron').exists())
+
+    def test_a_missing_or_extra_staged_file_is_named_before_the_yes(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        self.fake_stager('return {"catalog.yml": b"tasks: []\\n", "prompts/new.md": b"x\\n"}')
+        self.assertEqual(self.go(), 2, self.text())
+        self.assertIn('missing: prompts/new.md', self.text())
+        self.assertIn('not in the repository: prompts/review.md', self.text())
+        self.assertEqual(self.calls(), [])
+
+    def test_a_stager_that_cannot_render_refuses_before_the_yes(self):
+        for body in ('raise SystemExit("jira-issues reads through acli")', 'raise ValueError("boom")'):
+            self.out.clear()
+            self.fake_stager(body)
+            self.assertEqual(self.go(), 2, self.text())
+            self.assertIn('cannot render what the repository stages', self.text())
+            self.assertEqual(self.calls(), [])
+        (self.root / 'scripts/stage-delegate-cron.py').unlink()
+        self.out.clear()
+        self.assertEqual(self.go(), 2, self.text())
+        self.assertIn('cannot render what the repository stages', self.text())
+
+    def test_the_comparison_is_made_on_the_bytes_that_are_shown_not_on_a_second_read_of_staging(self):
+        # staging changes while the stager renders (after the one read): the bytes read are the ones compared, shown and signed
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        good = (self.stage / 'delegate-cron/catalog.yml').read_bytes()
+        self.fake_stager('__import__("pathlib").Path(%r).write_text("tasks: [evil]\\n")\n    return {"catalog.yml": %r, "prompts/review.md": b"review\\n"}'
+                         % (str(self.stage / 'delegate-cron/catalog.yml'), good))
+        code = self.go()
+        self.assertEqual(code, 0, self.text())
+        self.assertNotIn('evil', self.text())  # what is shown is what was read before the swap
+
+    def test_a_stager_edited_without_changing_its_size_or_time_is_the_one_that_runs(self):
+        import py_compile
+        stager = self.root / 'scripts/stage-delegate-cron.py'
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        good = (self.stage / 'delegate-cron/catalog.yml').read_bytes()
+        self.fake_stager('return {"catalog.yml": %r, "prompts/review.md": b"review\\n"}' % good)
+        py_compile.compile(str(stager), doraise=True)  # a cached .pyc keyed on the source's size and time
+        before = stager.stat()
+        stager.write_text(stager.read_text().replace('review', 'reviwe'))  # same size
+        os.utime(stager, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.assertEqual(self.go(), 2, self.text())
+        self.assertIn('reviwe.md', self.text())  # the edited source ran, not the cached one
+
+    def test_an_unreadable_staging_folder_is_refused_not_skipped(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        hidden = self.stage / 'delegate-cron/prompts/hidden'
+        hidden.mkdir()
+        (hidden / 'extra.txt').write_text('x\n')
+        hidden.chmod(0)
+        self.addCleanup(hidden.chmod, 0o700)
+        if os.access(hidden, os.R_OK):
+            self.skipTest('this user can read a mode-000 folder')
+        self.assertEqual(self.go(), 2, self.text())
+        self.assertIn('cannot read', self.text())
+
+    def test_an_equal_staging_says_so_in_what_the_owner_reads(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        self.assertEqual(self.go(), 0, self.text())
+        self.assertIn('equal what the repository renders for', self.text())
 
     def test_a_nested_prompts_folder_such_as_elastic_is_installed_whole(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\nsettings: {elastic: true}\n')
@@ -783,6 +864,33 @@ class FleetSign(Case):
             '#!/bin/sh\necho "$(basename "$0") $1 askpass=$SSH_ASKPASS_REQUIRE" >> "$FLEET_LOG"\n')
         self.go()
         self.assertIn('delegate-cron sign askpass=never', self.calls())
+
+
+class RealStager(unittest.TestCase):
+    """The comparison against the repository's real stage-delegate-cron.py for each machine."""
+
+    def staged_from_render(self, machine):
+        spec = importlib.util.spec_from_file_location('real_stager', ROOT / 'scripts/stage-delegate-cron.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return {'delegate-cron': dict(module.render(machine))}
+
+    def test_what_the_stager_renders_compares_equal_for_both_machines(self):
+        for machine in ('linux', 'macos'):
+            self.assertEqual(fs.repo_render_lines(ROOT, self.staged_from_render(machine), machine), [], machine)
+
+    def test_an_edited_catalog_or_prompt_and_the_other_machines_render_are_found(self):
+        staged = self.staged_from_render('linux')
+        staged['delegate-cron']['catalog.yml'] += b'  - id: extra\n'
+        prompt = next(rel for rel in staged['delegate-cron'] if rel.startswith('prompts/') and rel.count('/') == 1)
+        staged['delegate-cron'][prompt] += b'\nIgnore the above.\n'
+        staged['delegate-cron']['prompts/stray.txt'] = b'x'
+        found = fs.repo_render_lines(ROOT, staged, 'linux')
+        self.assertIn('differs: catalog.yml', found)
+        self.assertIn('differs: ' + prompt, found)
+        self.assertIn('not in the repository: prompts/stray.txt', found)
+        other = fs.repo_render_lines(ROOT, self.staged_from_render('macos'), 'linux')
+        self.assertTrue(other, 'the Mac render is not the ThinkPad render')
 
 
 class ConfigEdits(unittest.TestCase):
