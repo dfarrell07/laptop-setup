@@ -555,6 +555,18 @@ class CheckoutRefresh(CheckoutBase):
         self.assertEqual(self.checkout_state(), before, 'nothing in the checkout changes')
         self.assertEqual(self.git('rev-parse', 'refs/remotes/origin/main'), self.old)
 
+    def test_only_the_repository_the_caller_authorized_is_fetched(self):
+        bare = self.remote()
+        new = self.push_new(bare, 'two')
+        info = {}
+        dest, head = pf.checkout_snapshot(self.env, str(self.src), self.copies, str(self.state), info, None, 'o/r')
+        self.assertEqual((info['refreshed'], head), (True, new))
+        # the origin names o/r now, but the grant was for another repository: no fetch, and no refreshed copy
+        info = {}
+        dest, head = pf.checkout_snapshot(self.env, str(self.src), self.copies, str(self.state), info, None, 'o/other')
+        self.assertEqual((info['refreshed'], head), (False, self.old))
+        self.assertIsNone(pf.refresh_main(self.env, str(self.src), str(self.state), None, 'o/other'))
+
     def test_a_remote_that_fails_gives_the_copy_of_what_is_there(self):
         info = {}
         dest, head = self.snap(info)
@@ -3322,7 +3334,7 @@ class PrefetchSource(unittest.TestCase):
         source = (ROOT / 'roles/claude/files/delegate-cron.py').read_text()
         for pattern in (r'urllib', r'\bsocket\b', r'http\.client', r'api\.github\.com/', r'Authorization', r'Bearer'):
             self.assertIsNone(re.search(pattern, source), pattern)
-        self.assertEqual(len(re.findall(r'subprocess\.run\(', source)), 3)
+        self.assertEqual(len(re.findall(r'subprocess\.run\(', source)), 4)  # delegate, ssh-keygen verify and sign, the folder classifier
 
 
 if __name__ == '__main__':

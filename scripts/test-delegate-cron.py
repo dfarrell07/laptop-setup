@@ -2012,9 +2012,44 @@ class CheckoutTests(Base):
         self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
         self.commit('unpushed')
         (self.src / 'config.yml').write_text('private')  # untracked
+        self.classify('internal')
+        self.online = True  # whether the fetch from GitHub works: the stub marks the copy refreshed, as the real fetch does when it works
+        prefetch = self.env.dc.prefetch_module()
+        real = prefetch.checkout_snapshot
+
+        self.fetched_for = []  # the repository each grant asked the fetch to take
+
+        def snapshot(*args):
+            self.fetched_for.append(args[6] if len(args) > 6 else None)
+            result = real(*args)
+            if self.online:
+                args[4]['refreshed'] = True
+            return result
+        patch = mock.patch.object(prefetch, 'checkout_snapshot', snapshot)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.real_identity = self.env.dc.checkout_identity
+        self.identity = 'o/a'  # the GitHub repository the folder's origin names (the folder here has no GitHub origin to read)
+        self.identity_reads = []
+        self.identity_envs = []  # the environment each identity read was given
+        patch = mock.patch.object(self.env.dc, 'checkout_identity',
+                                  lambda ctx, real, env=None: self.identity_reads.append(real) or self.identity_envs.append(env) or (
+                                      self.identity(len(self.identity_reads)) if callable(self.identity) else self.identity))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def classify(self, answer, code=0):
+        """The folder classifier agent-start installs: this stub prints `answer` for any folder and exits `code`."""
+        helper = self.env.home / self.env.dc.DATA_GROUP_REL
+        helper.parent.mkdir(parents=True, exist_ok=True)
+        helper.write_text('#!/bin/sh\n[ "$1" = --dir ] && [ "$3" = --content ] && [ "$4" = --strict ] || exit 2\n'
+                          'echo "$2" >> "%s"\necho "$PWD $HOME $PATH ${SECRET_TEST_VAR-unset} ${DBUS_SESSION_BUS_ADDRESS-unset} ${XDG_RUNTIME_DIR-unset}" >> "%s"\n'
+                          '[ -z "%s" ] || echo "%s"\nexit %d\n'
+                          % (self.env.home / 'classified', self.env.home / 'classified-env', answer, answer, code))
+        helper.chmod(0o755)
 
     def start(self, tasks=None, settings=None):
-        self.env.write_catalog(tasks or [task(text=self.PROMPT)], settings=settings or self.SETTINGS)
+        self.env.write_catalog(tasks or [task(content='internal', text=self.PROMPT)], settings=settings or self.SETTINGS)
         self.env.tick(self.at(6, 0))
         self.env.tick(self.at(6, 30))
 
@@ -2102,12 +2137,18 @@ class CheckoutTests(Base):
         self.assertTrue((root / 'linkedname').is_symlink())
         self.assertTrue((root / 'bad name!' / 'old' / 'blob').is_file())  # a name that is no repository folder is left alone
 
-    def test_a_checkout_that_is_not_refreshed_is_marked_so_and_logged_once(self):
+    def test_a_copy_that_was_not_just_fetched_from_github_is_never_given(self):
+        self.online = False
+        self.start()
+        self.assertEqual(self.env.runs(), [])
+        self.assertIn('could not be refreshed', self.env.log())
+
+    def test_a_refreshed_copy_names_its_commit_and_says_it_is_from_github(self):
         self.start()
         prompt = Path(self.env.runs()[0]['argv'][self.env.runs()[0]['argv'].index('--prompt-file') + 1]).read_text()
-        self.assertRegex(prompt.splitlines()[0], r'\(origin/main [0-9a-f]{12}, not refreshed\)$')
+        self.assertRegex(prompt.splitlines()[0], r'\(origin/main [0-9a-f]{12}\)$')
         self.assertIn('main from GitHub, fetched at the start of this scheduler pass', prompt)
-        self.assertEqual(self.env.log().count('checkout repo not refreshed'), 1)
+        self.assertNotIn('not refreshed', prompt)
 
     def test_a_run_gets_only_the_checkouts_its_prompt_names(self):
         other = self.env.home / 'other'
@@ -2120,6 +2161,256 @@ class CheckoutTests(Base):
         self.assertEqual(len([r for r in reads if '/checkouts/' in r]), 1, reads)
         self.assertEqual(self.env.state()['tasks']['t1'].get('fails', 0), 0)
         self.assertFalse((self.env.root / 'state' / 'checkouts' / 'other').exists())
+
+    def test_a_checkout_of_a_stricter_class_than_the_task_is_never_copied(self):
+        for folder, content in (('internal', 'open'), ('personal', 'open'), ('personal', 'internal'),
+                                ('internal', 'personal')):
+            with self.subTest(folder=folder, task=content):
+                self.classify(folder)
+                self.start(tasks=[task(content=content, text=self.PROMPT)])
+                self.assertEqual(self.env.runs(), [])
+                self.assertFalse((self.env.root / 'state' / 'checkouts' / 'repo').exists())
+                self.assertIn('holds %s data' % folder, self.env.log())
+                self.assertNotIn('nothing is copied', self.env.log())
+                self.setUp()  # a fresh home for the next case
+
+    def test_a_checkout_of_the_tasks_own_class_or_an_open_one_is_copied_when_it_was_just_fetched(self):
+        for folder, content in (('internal', 'internal'), ('personal', 'personal'), ('open', 'open'), ('open', 'internal'),
+                                ('open', 'personal')):
+            with self.subTest(folder=folder, task=content):
+                self.setUp()  # a fresh home for each case
+                self.classify(folder)
+                self.start(tasks=[task(content=content, text=self.PROMPT)])
+                self.assertEqual(len(self.env.runs()), 1)
+        for folder, content in (('internal', 'internal'), ('personal', 'personal'), ('open', 'open'), ('open', 'personal')):
+            with self.subTest(offline=folder, task=content):
+                self.setUp()
+                self.online = False  # whatever the class, a copy that could not be fetched is a ref of unknown history
+                self.classify(folder)
+                self.start(tasks=[task(content=content, text=self.PROMPT)])
+                self.assertEqual(self.env.runs(), [])
+                self.assertIn('could not be refreshed', self.env.log())
+
+    def test_an_offline_checkout_is_not_given_after_its_class_changes_whatever_the_path_or_ref(self):
+        self.start(tasks=[task(content='internal', text=self.PROMPT)])
+        self.assertEqual(len(self.env.runs()), 1)  # internal, fetched
+        self.env.finish()
+        self.env.tick(self.at(6, 45))
+        self.online = False
+        self.classify('personal')  # the folder's origin was re-pointed to a personal remote, and the fetch fails
+        self.env.write_catalog([task(content='personal', text=self.PROMPT)], settings=self.SETTINGS)
+        link = self.env.home / 'alias'
+        os.symlink(self.src, link)
+        for label, settings in (('same path', self.SETTINGS), ('another spelling', {'max_runs': 2, 'checkouts': {'repo': '~/alias'}}),
+                                ('another name', {'max_runs': 2, 'checkouts': {'other': '~/alias'}})):
+            with self.subTest(label):
+                text = self.PROMPT.replace('repo', 'other') if 'other' in settings['checkouts'] else self.PROMPT
+                self.env.write_catalog([task(content='personal', text=text)], settings=settings)
+                self.env.tick(self.at(6, 30) + 86400 * (1 + len(label)))
+                self.assertEqual(len(self.env.runs()), 1, self.env.log())
+                self.git_in(self.src, 'update-ref', 'refs/remotes/origin/main', 'HEAD')  # a ref that moved is no proof either
+                self.env.tick(self.at(6, 30) + 86400 * (2 + len(label)))
+                self.assertEqual(len(self.env.runs()), 1, self.env.log())
+        self.online = True  # the fetch from the new remote works: the run goes
+        self.env.tick(self.at(6, 30) + 86400 * 40)
+        self.assertEqual(len(self.env.runs()), 2)
+        self.assertNotIn('checkout_class', self.env.state())  # no record of the folder is kept
+
+    def test_the_class_and_the_copy_are_bound_to_the_remote_the_folder_names(self):
+        home = self.env.home
+        ctx = types.SimpleNamespace(settings={'home': str(home)}, checkout_class={}, prefetch_env=lambda: {})
+        real = os.path.realpath(self.src)
+        self.assertEqual(self.env.dc.checkout_class(ctx, 'repo', real, 'o/a'), 'internal')
+        self.env.dc.checkout_class(ctx, 'repo', real, 'o/a')
+        self.assertEqual((home / 'classified').read_text().split(), [real])  # asked once for the same remote
+        self.classify('personal')
+        self.identity = 'o/b'
+        self.assertEqual(self.env.dc.checkout_class(ctx, 'repo', real, 'o/b'), 'personal')  # re-pointed in place: asked again
+        self.assertEqual((home / 'classified').read_text().split(), [real, real])
+
+    def test_a_remote_that_changes_while_the_copy_is_made_is_not_given(self):
+        self.identity = lambda n: 'o/a' if n <= 2 else 'o/b'  # read before the class, after it, then at the grant
+        self.start()
+        self.assertEqual(self.env.runs(), [])
+        self.assertIn('remote of the folder changed while it was copied', self.env.log())
+
+    def test_a_remote_that_changes_while_the_class_is_read_is_not_given(self):
+        self.identity = lambda n: 'o/a' if n == 1 else 'o/b'  # internal then, open (and then internal again) by the time the answer came
+        self.start()
+        self.assertEqual(self.env.runs(), [])
+        self.assertEqual(self.fetched_for, [])
+        self.assertIn('remote of the folder changed while its class was read', self.env.log())
+
+    def test_the_fetch_takes_the_repository_the_grant_was_authorized_for_not_the_origin_read_again(self):
+        self.start()
+        self.assertEqual(self.fetched_for, ['o/a'])  # the folder's origin names no GitHub repository here: only the identity authorizes it
+        self.assertEqual(len(self.env.runs()), 1)
+
+    def test_a_folder_with_no_readable_github_remote_is_never_fetched_or_given(self):
+        self.identity = ''  # a non-GitHub origin, or one that could not be read
+        self.start()
+        self.assertEqual(self.env.runs(), [])
+        self.assertEqual(self.fetched_for, [])  # nothing to bind a fetch to: the origin is not read again to choose one
+        self.assertIn('names no readable GitHub remote', self.env.log())
+        code, out, err = self.env.cli('check')
+        self.assertIn('FAIL  checkout repo: the folder names no readable GitHub remote', out)
+        self.assertEqual(code, 1)
+
+    def test_check_reads_the_remote_before_and_after_the_class_with_one_read_only_environment(self):
+        self.env.write_catalog([task(content='internal', text=self.PROMPT)], settings=self.SETTINGS)
+        self.identity_envs.clear()
+        code, out, err = self.env.cli('check')
+        self.assertIn('PASS  checkout repo holds internal data', out)
+        self.assertGreaterEqual(len(self.identity_envs), 2)
+        self.assertNotIn(None, self.identity_envs)  # never the scheduler's own state folder (which a read-only check must not make)
+
+    def test_the_remote_recheck_after_the_class_is_read_through_the_real_git_reader_agrees_with_the_first_read(self):
+        self.git('remote', 'add', 'origin', 'https://github.com/o/a')
+        prefetch = self.env.dc.prefetch_module()
+        real = os.path.realpath(self.src)
+        ctx = types.SimpleNamespace(settings={'home': str(self.env.home)}, checkout_class={}, prefetch_env=lambda: {})
+        env = prefetch.Env()
+        self.assertEqual(self.real_identity(ctx, real, env), 'o/a')
+        with mock.patch.object(self.env.dc, 'checkout_identity', self.real_identity):
+            self.assertEqual(self.env.dc.checkout_class(ctx, 'repo', real, 'o/a', env), 'internal')  # not "changed": same reader, same env
+            self.assertEqual(self.env.dc.checkout_class(types.SimpleNamespace(settings={'home': str(self.env.home)}, checkout_class={},
+                                                                              prefetch_env=lambda: {}), 'repo', real, 'o/a', env), 'internal')
+            with self.assertRaises(self.env.dc.CronError):
+                self.env.dc.checkout_class(types.SimpleNamespace(settings={'home': str(self.env.home)}, checkout_class={},
+                                                                 prefetch_env=lambda: {}), 'repo', real, 'o/b', env)
+
+    def test_no_folder_is_fetched_when_another_checkout_of_the_task_has_no_github_remote(self):
+        other = self.env.home / 'zother'
+        other.mkdir()
+        self.identity = lambda n: 'o/a'
+        real_other = os.path.realpath(other)
+        reads = self.identity_reads
+        with mock.patch.object(self.env.dc, 'checkout_identity',
+                               lambda ctx, real, env=None: reads.append(real) or ('' if real == real_other else 'o/a')):
+            self.env.write_catalog([task(content='internal', text=self.PROMPT + 'CHECKOUT zother: x\n')],
+                                   settings=dict(self.SETTINGS, checkouts={'repo': '~/repo', 'zother': '~/zother'}))
+            self.env.tick(self.at(6, 0))
+            self.env.tick(self.at(6, 30))
+        self.assertEqual(self.env.runs(), [])
+        self.assertEqual(self.fetched_for, [])  # the folder that does have a remote was not fetched first
+
+    def test_check_does_not_follow_an_elastic_prompts_setting_that_is_not_a_plain_folder_name(self):
+        self.classify('personal')
+        outside = self.env.root / 'outside'
+        outside.mkdir(parents=True, exist_ok=True)
+        (outside / 'x.txt').write_text(self.PROMPT)  # a prompt that names the checkout, outside prompts/
+        for bad in (7, '../outside', ['x']):
+            settings = dict(self.SETTINGS, elastic={'enabled': True, 'workers': 1, 'prompts': bad, 'content': 'open'})
+            self.env.write_catalog([task(content='internal', text='No checkout here.\n')], settings=settings, sign=False)
+            code, out, err = self.env.cli('check')
+            self.assertNotIn('Traceback', out + err)
+            self.assertNotIn('x.txt', out)  # never scanned
+
+    def test_check_asks_about_checkouts_of_an_unsigned_catalog_and_of_elastic_prompts(self):
+        settings = dict(self.SETTINGS, elastic={'enabled': True, 'workers': 1, 'prompts': 'elastic', 'content': 'open'})
+        self.env.write_catalog([task(content='internal', text='No checkout here.\n')], settings=settings, sign=False)
+        el = self.env.root / 'prompts' / 'elastic'
+        el.mkdir(parents=True, exist_ok=True)
+        (el / 'e1.txt').write_text(self.PROMPT)
+        self.classify('personal')
+        code, out, err = self.env.cli('check')
+        self.assertIn('FAIL  elastic prompt e1.txt (open content) names checkout repo, which holds personal data', out)
+        self.assertEqual(code, 1)
+        self.assertIn('catalog is not trusted', out)  # unsigned, and still asked
+
+    def test_a_task_that_would_never_get_its_checkout_is_found_by_check_not_after_signing(self):
+        self.env.write_catalog([task(content='internal', text=self.PROMPT)], settings=self.SETTINGS)
+        code, out, err = self.env.cli('check')
+        self.assertIn('PASS  checkout repo holds internal data', out)
+        self.assertNotIn('FAIL', out)
+        for folder, text in (('personal', 'task t1 (internal content) names checkout repo, which holds personal data'),
+                             ('open', None)):
+            self.classify(folder)
+            code, out, err = self.env.cli('check')
+            if text:
+                self.assertIn('FAIL  ' + text, out)
+                self.assertEqual(code, 1)
+            else:
+                self.assertNotIn('FAIL', out)  # open data may be read by any task
+        self.classify('internal', 4)
+        code, out, err = self.env.cli('check')
+        self.assertIn('FAIL  checkout repo: its folder class is not confirmed', out)
+        self.assertEqual(code, 1)
+        (self.env.home / self.env.dc.DATA_GROUP_REL).unlink()
+        code, out, err = self.env.cli('check')
+        self.assertIn('FAIL  checkout repo: the folder class could not be read', out)
+        # a checkout no prompt names is not asked about
+        self.env.write_catalog([task(content='internal', text='No checkout here.\n')], settings=self.SETTINGS)
+        code, out, err = self.env.cli('check')
+        self.assertNotIn('FAIL', out)
+
+    def test_check_makes_nothing_under_the_catalog_folder(self):
+        self.start(tasks=[task(content='internal', text=self.PROMPT)])
+        root = Path(self.env.settings['catalog_dir'])
+        shutil.rmtree(root / 'state' / 'git-home')
+        before = sorted(str(p.relative_to(root)) for p in root.rglob('*') if p.name != 'log')
+        code, out, err = self.env.cli('check')
+        self.assertIn('checkout repo is at origin/main', out)
+        self.assertEqual(sorted(str(p.relative_to(root)) for p in root.rglob('*') if p.name != 'log'), before)
+
+    def test_the_folder_classified_is_the_folder_copied_and_the_helper_runs_in_a_clean_setting(self):
+        link = self.env.home / 'link'
+        os.symlink(self.src, link)
+        settings = {'max_runs': 2, 'checkouts': {'repo': '~/link'}}
+        prefetch = self.env.dc.prefetch_module()
+        real = prefetch.checkout_snapshot
+        sources = []
+
+        def spy(env, src, *rest):
+            sources.append(src)
+            return real(env, src, *rest)
+        with mock.patch.dict(os.environ, {'SECRET_TEST_VAR': 'leak', 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/bus', 'XDG_RUNTIME_DIR': '/run/u'}), \
+                mock.patch.object(prefetch, 'checkout_snapshot', spy):
+            self.start(settings=settings)
+        self.assertEqual(sources, [os.path.realpath(self.src)])  # the snapshot got the resolved folder, not the link
+        asked = (self.env.home / 'classified').read_text().split()
+        self.assertEqual(asked, [os.path.realpath(self.src)])
+        cwd, home, path, secret, bus, runtime = (self.env.home / 'classified-env').read_text().split()
+        self.assertEqual((cwd, home, secret), (str(self.env.home), str(self.env.home), 'unset'))
+        self.assertEqual((bus, runtime), ('unix:path=/bus', '/run/u'))  # the two session-bus variables reach it
+        self.assertTrue(path.startswith(str(self.env.home / '.local' / 'bin') + ':'), path)
+        copy = self.copy_of(self.env.runs()[0]['argv'])
+        self.assertEqual(sorted(p.name for p in copy.iterdir()), ['.git', 'pushed'])
+
+    def test_a_helper_others_can_write_or_that_is_a_link_is_not_trusted(self):
+        for how in ('group', 'world', 'link'):
+            with self.subTest(how=how):
+                self.setUp()
+                helper = self.env.home / self.env.dc.DATA_GROUP_REL
+                if how == 'link':
+                    real = self.env.home / 'real-helper'
+                    helper.rename(real)
+                    os.symlink(real, helper)
+                else:
+                    helper.chmod(0o775 if how == 'group' else 0o757)
+                self.start()
+                self.assertEqual(self.env.runs(), [])
+                self.assertIn('not ours', self.env.log())
+
+    def test_an_unconfirmed_missing_or_unreadable_classification_stops_the_copy(self):
+        self.classify('personal', 4)  # the classifier's own code for a guess from the machine profile alone
+        self.start(tasks=[task(content='personal', text=self.PROMPT)])
+        self.assertEqual(self.env.runs(), [])
+        self.assertIn('not confirmed', self.env.log())
+        self.setUp()  # a fresh home for the next case
+        self.classify('internal', 5)  # the classifier's strict answer when a GitHub fork check failed: a guess, not a class
+        self.start()
+        self.assertEqual(self.env.runs(), [])
+        self.assertIn('fork check failed', self.env.log())
+        self.setUp()  # a fresh home for the next case
+        self.classify('secret')  # an answer that is no class
+        self.start()
+        self.assertEqual(self.env.runs(), [])
+        self.setUp()  # a fresh home for the next case
+        (self.env.home / self.env.dc.DATA_GROUP_REL).unlink()  # no classifier installed
+        self.start()
+        self.assertEqual(self.env.runs(), [])
+        self.assertIn('could not be read', self.env.log())
 
     def test_a_missing_checkout_fails_the_start_and_is_tried_again(self):
         self.start(settings={'max_runs': 2, 'checkouts': {'repo': '~/absent'}})
@@ -2221,6 +2512,26 @@ class ElasticTests(Base):
 
     def names(self):
         return [Path(r['argv'][r['argv'].index('--prompt-file') + 1]).name for r in self.env.runs()]
+
+    def test_commands_that_only_look_make_nothing_in_a_folder_that_is_only_staged(self):
+        # fleet-sign refuses a staged folder with any extra entry, so validating one must leave it as it was
+        self.catalog()
+        root = Path(self.env.settings['catalog_dir'])
+        for name in ('state', 'results'):
+            if (root / name).is_dir():
+                shutil.rmtree(root / name)
+        (root / 'log').unlink(missing_ok=True)
+        def tree():
+            return {str(p.relative_to(root)): (p.read_bytes() if p.is_file() else None) for p in root.rglob('*')}
+        before = tree()
+        self.assertIn('prompts/elastic/a.txt', before)
+        for argv in (('validate',), ('plan',), ('check',), ('status',), ('accepted',)):
+            with self.subTest(argv=argv):
+                code, out, err = self.env.cli(*argv)
+                self.assertNotIn('Traceback', err)
+                self.assertIn(code, (0, 1), (argv, code, out, err))  # it ran and said something, not a crash
+                self.assertTrue(out or err, argv)
+                self.assertEqual(tree(), before)  # the same names and the same bytes
 
     def test_an_elastic_run_with_an_empty_answer_is_no_result_and_backs_off(self):
         self.catalog()
@@ -2588,14 +2899,14 @@ class NoLlmTests(Base):
             self.assertIn(words, out + err, extra)
 
     def test_the_source_names_no_account_agent_or_publishing_tool(self):
-        text = SOURCE
+        text = SOURCE.replace("DATA_GROUP_REL = os.path.join('.local', 'libexec', 'agent-start', 'data-group')", '')  # the folder classifier's path
         for pattern in (r'claude', r'agent-start', r'agent_start', r'agent-swarm', r'agent_swarm', r'git push', r'\bgh\b',
                         r'--diverse', r'--write', r'--in-place', r'--group', r'anthropic', r'openai', r'codex',
                         r'\bagy\b', r'urllib', r'socket', r'requests', r'http\.client', r'\bos\.system\b', r'shell=True'):
             self.assertIsNone(re.search(pattern, text, re.I), pattern)
         programs = set(re.findall(r"\[\s*'(ssh-keygen)'|\[exe\]", text))
         self.assertTrue(programs)
-        self.assertEqual(len(re.findall(r'subprocess\.run\(', text)), 3)  # delegate, ssh-keygen verify, ssh-keygen sign
+        self.assertEqual(len(re.findall(r'subprocess\.run\(', text)), 4)  # delegate, ssh-keygen verify, ssh-keygen sign, the folder classifier
         self.assertNotIn('vault', text.lower())
 
     def test_it_reads_no_credential_folders(self):
@@ -2808,6 +3119,16 @@ class SigningTests(Base):
         self.assertEqual(code, 1)
         self.assertIn('NOT TRUSTED', out)
 
+    def test_a_task_whose_content_class_alone_changes_is_not_the_signed_catalog(self):
+        self.env.write_catalog([task(content='internal')])
+        self.assertEqual(self.verify()[0], 0)
+        signed = (self.env.root / 'catalog.yml').read_text()
+        self.assertIn('content: internal', signed)
+        (self.env.root / 'catalog.yml').write_text(signed.replace('content: internal', 'content: open'))
+        code, out, err = self.verify()
+        self.assertEqual(code, 1)
+        self.assertIn('NOT TRUSTED', out)
+
     def test_a_tampered_prompt_fails_verify_though_the_signature_is_intact(self):
         self.env.write_catalog()
         self.assertEqual(self.verify()[0], 0)
@@ -2994,6 +3315,15 @@ class TrustTests(Base):
         for name, data in zip(('catalog.yml', 'catalog.yml.sig'), snap):
             (self.env.root / name).write_bytes(data)
             os.chmod(self.env.root / name, 0o600)
+
+    def test_accepted_prints_the_generation_and_digest_the_scheduler_holds_and_null_before_any(self):
+        self.every_minute()
+        self.assertEqual(json.loads(self.env.cli('accepted')[1]), {'generation': None, 'gen_digest': None})
+        self.env.tick(self.at(6, 0))
+        held = json.loads(self.env.cli('accepted')[1])
+        self.assertEqual(held['generation'], self.env.state()['generation'])
+        self.assertEqual(held['gen_digest'], self.env.state()['gen_digest'])
+        self.assertRegex(held['gen_digest'], r'\A[0-9a-f]{64}\Z')
 
     def test_an_older_signed_catalog_put_back_is_refused(self):
         self.every_minute()

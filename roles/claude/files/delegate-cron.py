@@ -1367,7 +1367,8 @@ class Ctx(object):
         self.runs_root = os.path.normpath(os.path.join(settings['home'], '.cache', 'delegate', 'runs'))
         self.state = None
         self.deadline = None  # monotonic time after which a tick starts nothing new (set by tick)
-        self.checkout_cache = {}  # checkout name -> (folder, commit, refreshed) or the CronError: one fetch per checkout per command
+        self.checkout_class = {}  # (checkout name, folder, its remote) -> the class that folder has now: asked once per command
+        self.checkout_cache = {}  # (name, folder, its remote) -> (refreshed copy, commit) or the CronError
 
     def prepare(self):
         check_parents(self.root)
@@ -1682,8 +1683,7 @@ def drop_staged(path):
             pass
 
 
-CHECKOUT_NOTE = ('Each CHECKOUT above is a read-only copy of that repository\'s main from GitHub, fetched at the start of this scheduler pass; '
-                 'one marked "not refreshed" is the checkout\'s own origin/main as it was last fetched there. '
+CHECKOUT_NOTE = ('Each CHECKOUT above is a read-only copy of that repository\'s main from GitHub, fetched at the start of this scheduler pass. '
                  'Nothing else of the home can be read.\n\n')
 
 
@@ -1691,38 +1691,120 @@ def checkout_path(ctx, path):
     return os.path.join(ctx.settings['home'], path[2:]) if path.startswith('~/') else path
 
 
-def checkout_copies(ctx, checkouts):
-    """[(name, folder, commit)]: a copy of each of the catalog's checkouts as it is now. Raises CronError."""
+DATA_GROUP_REL = os.path.join('.local', 'libexec', 'agent-start', 'data-group')  # the folder classifier the launcher installs
+CONTENT_CLASSES = ('open', 'internal', 'personal')
+
+
+def checkout_identity(ctx, real, env=None):
+    """The GitHub repository (owner/name) the folder's own origin names now, '' for any other origin or when it cannot be read: what the
+    classification and the copy are bound to, so a folder whose remote is re-pointed in place is asked about and copied again."""
+    try:
+        return prefetch_module().checkout_repo(env or ctx.prefetch_env(), real) or ''
+    except Exception:
+        return ''
+
+
+def checkout_class(ctx, name, real, ident, env=None):
+    """The data class (open, internal or personal) of a checkout's real folder on this machine, as the installed folder
+    classifier reads it now: the catalog names a folder but carries no class, and the folder may hold more private data
+    than the task may see. `real` is the resolved folder: the one classified is the one copied. Raises CronError for
+    anything else (no classifier, one that is not ours or others can write, an old one,
+    a guess from the profile alone: --strict makes the helper refuse those, and an older one exits 2 on the flag)."""
+    if (name, real, ident) in ctx.checkout_class:
+        return ctx.checkout_class[(name, real, ident)]
+    home = ctx.settings['home']
+    helper = os.path.join(home, DATA_GROUP_REL)
+    try:
+        info = os.lstat(helper)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+            raise OSError('not a file of ours that no one else can write')
+        # its own home and a short list of system folders, never the caller's PATH or working folder
+        # (the user's own bin comes first: it holds the managed GitHub client guard that stops the GitHub client prompting for a login)
+        run_env = {'HOME': home, 'PATH': os.path.join(home, '.local', 'bin') + ':/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin',
+               'LANG': 'C.UTF-8'}
+        for key in ('DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR'):  # that guard reaches the user's session bus through these
+            if os.environ.get(key):
+                run_env[key] = os.environ[key]
+        run = subprocess.run([helper, '--dir', real, '--content', '--strict'], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                             timeout=60, env=run_env, cwd=home)
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        raise CronError('checkout %s: the folder class could not be read (%s is missing, not ours or did not run)'
+                        % (name, DATA_GROUP_REL))
+    if checkout_identity(ctx, real, env) != ident:  # the answer is of the folder as it was read: a remote moved meanwhile is another folder
+        raise CronError('checkout %s: the remote of the folder changed while its class was read' % name)
+    found = run.stdout.strip()
+    if run.returncode != 0 or found not in CONTENT_CLASSES:
+        why = {4: ': only the machine profile supplied a class', 5: ': internal only because a GitHub fork check failed'}
+        raise CronError('checkout %s: its folder class is not confirmed (the classifier exited %d%s)'
+                        % (name, run.returncode, why.get(run.returncode, '')))
+    ctx.checkout_class[(name, real, ident)] = found
+    return found
+
+
+def checkout_allowed(found, content):
+    """A run may read a folder of public data whatever its mark, and a folder of its own class; never another private
+    class (work data in a personal run, personal data in a work run) and never a folder looser than it looks."""
+    return found == 'open' or found == content
+
+
+def checkout_copies(ctx, checkouts, content):
+    """[(name, folder, commit)]: a copy of each of the catalog's checkouts as it is on GitHub now. Raises CronError, before anything
+    is copied, when a folder's data class is not one the task's content may read; and when a copy was not just fetched from the
+    GitHub remote the folder names now. Only a fetch from that remote shows the commit belongs to it: the folder's own origin/main
+    may be a ref kept from before the remote was changed (an internal folder re-pointed to a personal remote, say), so a copy of it
+    is never given, whatever the class."""
     made = []
+    real, ident, found_class, refusal = {}, {}, {}, None
     for name, path in sorted(checkouts.items()):
+        real[name] = os.path.realpath(checkout_path(ctx, path))  # the folder classified is the folder copied
+        ident[name] = checkout_identity(ctx, real[name])
+        if not ident[name]:  # nothing a fetch could be bound to: refused before any folder is fetched
+            refusal = refusal or CronError('checkout %s: the folder names no readable GitHub remote, so it cannot be given to a run' % name)
+            continue
+        try:
+            found_class[name] = checkout_class(ctx, name, real[name], ident[name])
+        except CronError as exc:  # raised once every named folder was asked
+            refusal = refusal or exc
+            continue
+        if not checkout_allowed(found_class[name], content) and not refusal:
+            refusal = CronError('checkout %s holds %s data and this task is %s: not given to the run' % (name, found_class[name], content))
+    if refusal:
+        raise refusal
+    for name, path in sorted(checkouts.items()):
+        if not ident[name]:  # no GitHub remote was read: there is nothing the class was read for that a fetch could be bound to
+            raise CronError('checkout %s: the folder names no readable GitHub remote, so it cannot be given to a run' % name)
+        key = (name, real[name], ident[name])  # a link retargeted, or a remote changed, between two tasks of one command is another folder
         try:
             parent = os.path.join(ctx.state_dir, 'checkouts', name)
             own_dir(os.path.dirname(parent))  # each level yours, 0700 and not a link: a copy is read through its path
             own_dir(parent)
-            if isinstance(ctx.checkout_cache.get(name), CronError):  # a failure is kept too: no second try in one command
-                raise ctx.checkout_cache[name]
-            if name in ctx.checkout_cache and real_dir(ctx.checkout_cache[name][0]):  # fetched once per command
-                folder, head, refreshed = ctx.checkout_cache[name]
+            if isinstance(ctx.checkout_cache.get(key), CronError):  # a failure is kept too: no second try in one command
+                raise ctx.checkout_cache[key]
+            cached = ctx.checkout_cache.get(key)  # fetched once per command
+            if cached and real_dir(cached[0]):
+                folder, head = cached
                 os.utime(folder)
             else:
                 info = {}
                 budget = None if ctx.deadline is None else max(0, ctx.deadline - time.monotonic())
-                folder, head = prefetch_module().checkout_snapshot(ctx.prefetch_env(), checkout_path(ctx, path), parent,
-                                                                   ctx.state_dir, info, budget)
-                refreshed = bool(info.get('refreshed'))
-                if not refreshed:
-                    ctx.log_once('checkout-fetch:' + name, 'checkout %s not refreshed: its copy is of the last fetch there' % name)
+                folder, head = prefetch_module().checkout_snapshot(ctx.prefetch_env(), real[name], parent,
+                                                                   ctx.state_dir, info, budget, ident[name])
+                if not info.get('refreshed'):
+                    raise CronError('its copy could not be refreshed from the GitHub remote of the folder (every checkout needs the '
+                                    'fresh fetch: the folder\'s own origin/main may be from before its remote changed)')
             if not real_dir(folder) or os.path.realpath(folder) != os.path.join(os.path.realpath(parent), head):
                 raise CronError('the copy of %s is not a plain folder' % name)
-            ctx.checkout_cache[name] = (folder, head, refreshed)
+            if checkout_identity(ctx, real[name]) != ident[name]:  # asked again at the grant: the remote moved while it was fetched
+                raise CronError('the remote of the folder changed while it was copied')
+            ctx.checkout_cache[key] = (folder, head)
         except Exception as exc:  # FetchError and CronError carry our own text; anything else is named by its type only
-            if exc is ctx.checkout_cache.get(name):
+            if exc is ctx.checkout_cache.get(key):
                 raise
             known = type(exc).__name__ in ('FetchError', 'CronError')
             failure = CronError('checkout %s: %s' % (name, one_line(str(exc), 200) if known else type(exc).__name__))
-            ctx.checkout_cache[name] = failure
+            ctx.checkout_cache[key] = failure
             raise failure
-        made.append((name, os.path.realpath(folder), head, refreshed))  # the prompt and the read grant name the same path
+        made.append((name, os.path.realpath(folder), head))  # the prompt and the read grant name the same path
     return made
 
 
@@ -1814,14 +1896,13 @@ def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic,
         return 'failed', refusal
     named = set(CHECKOUT_LINE_RE.findall(body.decode('utf-8', 'replace')))
     try:
-        copies = checkout_copies(ctx, {n: p for n, p in (checkouts or {}).items() if n in named})
+        copies = checkout_copies(ctx, {n: p for n, p in (checkouts or {}).items() if n in named}, content)
     except CronError as exc:
         return 'failed', str(exc)
     if copies:
-        head = ''.join('CHECKOUT %s: %s (origin/main %s%s)\n' % (n, os.path.realpath(p), sha[:12], '' if fresh else ', not refreshed')
-                       for n, p, sha, fresh in copies)
+        head = ''.join('CHECKOUT %s: %s (origin/main %s)\n' % (n, os.path.realpath(p), sha[:12]) for n, p, sha in copies)
         body = (head + CHECKOUT_NOTE).encode('utf-8', 'surrogateescape') + body
-        reads = tuple(reads) + tuple(p for _n, p, _sha, _fresh in copies)
+        reads = tuple(reads) + tuple(p for _n, p, _sha in copies)
     # delegate reads the prompt as text and records it with LF line ends: stage those bytes, so that record still matches
     body = body.replace(b'\r\n', b'\n').replace(b'\r', b'\n')
     kind_name = artifacts_key(name, elastic, prompt_path)
@@ -2907,8 +2988,7 @@ def cmd_plan(args, settings):
     if cat.elastic['enabled']:
         ctx = Ctx(settings)
         try:
-            ctx.prepare()
-            ctx.load_state(repair=False)
+            ctx.load_state(repair=False)  # only looks: a folder that is only staged gets no state or results folder
             index = ctx.state['elastic'].get('index', 0)
         except (CronError, OSError):
             index = 0
@@ -2961,6 +3041,16 @@ def accepted_state(settings):
 def accepted_generation(settings):
     """The highest generation this machine accepted, or None."""
     return accepted_state(settings).get('generation')
+
+
+def cmd_accepted(args, settings):
+    """One JSON line: the generation this machine accepted and the digest of the catalog accepted at it (null for none), read
+    without repair. fleet-sign compares both, since the same generation with another digest is refused at the next verify."""
+    state = accepted_state(settings)
+    generation, digest = state.get('generation'), state.get('gen_digest')
+    say(json.dumps({'generation': generation if is_int(generation) else None,
+                    'gen_digest': digest if isinstance(digest, str) and HEX_RE.match(digest) else None}, sort_keys=True))
+    return 0
 
 
 def bump_generation(settings, cat):
@@ -3314,6 +3404,42 @@ def cmd_pause(args, settings, value):
     return 0
 
 
+def tasks_naming_checkouts(cat, settings):
+    """{checkout name: [(task id, content)]} for the tasks whose prompt names a `CHECKOUT name:` line: what a start would hand each
+    folder to. A prompt that cannot be read names nothing here (validate says why)."""
+    named = {}
+    try:
+        fd = open_dir_nofollow(settings['catalog_dir'])
+    except CronError:
+        return named
+    try:
+        for task in cat.tasks:
+            if not isinstance(task, dict) or not isinstance(task.get('prompt'), str) or not PROMPT_RE.match(task['prompt']):
+                continue
+            try:
+                body = read_in_dir(fd, task['prompt'], MAX_FILE, task['prompt'])
+            except CronError:
+                continue
+            for name in set(CHECKOUT_LINE_RE.findall(body.decode('utf-8', 'replace'))):
+                named.setdefault(name, []).append(('task %s' % task.get('id'), task.get('content')))
+        folder_ok = isinstance(cat.elastic.get('prompts'), str) and FOLDER_RE.match(cat.elastic['prompts'])
+        if cat.elastic.get('enabled') is True and folder_ok:  # an elastic launch may be handed checkouts too, with the content of settings.elastic
+            try:
+                names = [n for n in list_in_dir(fd, cat.elastic_dir()) if n.endswith('.txt')]
+            except CronError:
+                names = []
+            for pname in names:
+                try:
+                    body = read_in_dir(fd, '%s/%s' % (cat.elastic_dir(), pname), MAX_FILE, pname)
+                except CronError:
+                    continue
+                for name in set(CHECKOUT_LINE_RE.findall(body.decode('utf-8', 'replace'))):
+                    named.setdefault(name, []).append(('elastic prompt %s' % pname, cat.elastic.get('content')))
+    finally:
+        os.close(fd)
+    return named
+
+
 def cmd_check(args, settings):
     bad = [False]
 
@@ -3366,15 +3492,41 @@ def cmd_check(args, settings):
         for task in cat.tasks:
             if task['content'] == 'internal':
                 line('PASS', 'task %s is internal content (work accounts only)' % task['id'])
-        for name, path in sorted(cat.checkouts.items()):
+    pre = cat
+    if pre is None:  # the check before signing: an unsigned or stale catalog still gets the questions a start would ask
+        try:
+            pre = load_catalog(settings, signature=False)
+        except Exception:
+            pre = None
+    if pre is not None:
+        naming = tasks_naming_checkouts(pre, settings)
+        ctx = Ctx(settings)
+        for name, path in sorted(pre.checkouts.items()) if isinstance(pre.checkouts, dict) else ():
             try:
-                ctx = Ctx(settings)
-                ctx.prepare()
-                head = prefetch_module().checkout_head(ctx.prefetch_env(), checkout_path(ctx, path))
+                # check only looks: git reads the folder with a temporary home, so nothing is made under the catalog folder
+                head = prefetch_module().checkout_head(prefetch_module().Env(), checkout_path(ctx, path))
             except Exception as exc:  # no checkout: every run that starts would fail
                 line('WARN', 'checkout %s: %s' % (name, one_line(str(exc), 200)))
             else:
                 line('PASS', 'checkout %s is at origin/main %s' % (name, head[:12]))
+            if name not in naming:
+                continue
+            # the question a start asks, so a catalog whose checkout tasks would all be refused is not signed (the classifier only reads)
+            try:
+                real = os.path.realpath(checkout_path(ctx, path))
+                ident = checkout_identity(ctx, real, prefetch_module().Env())
+                if not ident:
+                    raise CronError('checkout %s: the folder names no readable GitHub remote, so it cannot be given to a run' % name)
+                found = checkout_class(ctx, name, real, ident, prefetch_module().Env())  # the same read-only environment for both reads
+            except (CronError, OSError, ValueError) as exc:
+                line('FAIL', '%s (tasks naming it would fail to start: apply the folder classifier first)' % exc)
+                continue
+            line('PASS', 'checkout %s holds %s data' % (name, found))
+            for who, content in naming[name]:
+                if not checkout_allowed(found, content):
+                    line('FAIL', '%s (%s content) names checkout %s, which holds %s data: it would never start'
+                         % (who, content, name, found))
+    if cat is not None:
         if any(task.get('prefetch') for task in cat.tasks):
             try:
                 token = Ctx(settings).read_token()
@@ -3388,7 +3540,6 @@ def cmd_check(args, settings):
                      'whenever the limit is hit; `delegate-cron token-set`' % ', '.join(github) if github else 'is not set (no task needs it)'))
     try:
         ctx = Ctx(settings)
-        ctx.prepare()
         state = ctx.load_state(repair=False)
         if ctx.damaged:
             line('WARN', 'state.json is unreadable: the next tick moves it aside')
@@ -3440,6 +3591,7 @@ def main(argv=None):
         p = sub.add_parser(name, help='%s starting runs' % name)
         p.add_argument('--elastic', action='store_true', help='elastic only')
     sub.add_parser('runtimes', help='how long each task\'s runs took against their limit (to set the budgets)')
+    sub.add_parser('accepted', help='JSON: the accepted generation and its catalog digest (read only)')
     sub.add_parser('check', help='PASS/WARN/FAIL health lines; exit 1 on a FAIL')
     sub.add_parser('hashes', help='sha256 of every file under prompts/ (for the catalog)')
     sub.add_parser('token-set', help='save a read-only GitHub token for prefetch (asked for, never shown)')
@@ -3456,7 +3608,7 @@ def main(argv=None):
         settings = load_settings(args.config or CONFIG)
         table = {'validate': cmd_validate, 'plan': cmd_plan, 'sign': cmd_sign, 'verify': cmd_verify, 'tick': cmd_tick,
                  'run': cmd_run, 'status': cmd_status, 'results': cmd_results,
-                 'runtimes': cmd_runtimes, 'check': cmd_check, 'hashes': cmd_hashes,
+                 'runtimes': cmd_runtimes, 'accepted': cmd_accepted, 'check': cmd_check, 'hashes': cmd_hashes,
                  'token-set': cmd_token_set, 'token-check': cmd_token_check,
                  'pause': lambda a, s: cmd_pause(a, s, True), 'resume': lambda a, s: cmd_pause(a, s, False)}
         return table[args.cmd](args, settings)

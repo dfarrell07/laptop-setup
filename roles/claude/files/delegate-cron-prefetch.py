@@ -565,14 +565,17 @@ def checkout_repo(env, src):
     return match.group(1)
 
 
-def refresh_main(env, src, state_dir, budget=None):
+def refresh_main(env, src, state_dir, budget=None, repo=None):
     """Fetch main of the checkout's GitHub repository into our own mirror (never into the owner's checkout, whose config could
     name a command to run or a branch to move). Never fatal: not a plain GitHub origin, offline, slow (FETCH_TIMEOUT) or
     refused means no refresh. budget: seconds left of the tick, when there is one (a first full fetch is skipped when too
-    little is left). -> (mirror path, commit) or None."""
-    repo = checkout_repo(env, src)
-    if repo is None:
+    little is left). repo: the owner/name the caller authorized the grant for: that repository is the one fetched, and a folder whose
+    origin names another one now gets no refresh (the origin is not read a second time to choose what to fetch).
+    -> (mirror path, commit) or None."""
+    now = checkout_repo(env, src)
+    if now is None or (repo is not None and now != repo):
         return None
+    repo = repo or now
     try:
         first = GIT_TIMEOUT if budget is None else min(GIT_TIMEOUT, int(budget))
         mirror = ensure_mirror(env, state_dir, repo, ['+refs/heads/main:refs/heads/main'], timeout=FETCH_TIMEOUT,
@@ -616,15 +619,15 @@ def copy_commit(env, source, head, parent):
     return dest
 
 
-def checkout_snapshot(env, src, parent, state_dir=None, info=None, budget=None):
+def checkout_snapshot(env, src, parent, state_dir=None, info=None, budget=None, repo=None):
     """A copy of origin/main of the local checkout src for a confined run to read: what is committed there and nothing else
     of the folder (no local config, untracked or ignored file, or unpushed branch). One copy per commit below parent,
     shared by the runs that start on it. With state_dir, main is first fetched from the checkout's GitHub origin into our own
     mirror there (refresh_main) and the copy is made from that; the checkout itself is only read. info (a dict, optional)
-    gets 'refreshed': whether that worked; otherwise the copy is of the checkout's origin/main as it was.
+    gets 'refreshed': whether that worked (repo: the one repository it may be fetched from, see refresh_main); otherwise the copy is of the checkout's origin/main as it was.
     -> (its path, the commit)."""
     head = checkout_head(env, src)  # a folder that is no checkout fails before anything is fetched
-    source, fresh = src, (refresh_main(env, src, state_dir, budget) if state_dir else None)
+    source, fresh = src, (refresh_main(env, src, state_dir, budget, repo) if state_dir else None)
     if fresh:
         try:
             dest = copy_commit(env, fresh[0], fresh[1], parent)
