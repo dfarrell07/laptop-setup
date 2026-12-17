@@ -1564,18 +1564,31 @@ def lacking_flags(ctx, argv, command='run'):
 
 
 SCHEDULED_MARK = 'DELEGATE_SCHEDULED'
+SCHEDULED_LINE = re.compile(r'^\s*DELEGATE_SCHEDULED=1:', re.M)  # the usage line delegate prints once it honours the variable
 
 
-def knows_scheduled(ctx, command):
-    """False unless the installed `delegate <command>` names DELEGATE_SCHEDULED in its usage. A delegate older than
-    delegate's #194 change ignores the variable, and a scheduled call would then be free to use another person's account, so
-    it is refused before anything is staged or started. A missing or unrunnable delegate, or a missing command, is left to
-    the calls that report it; a usage call that times out counts as not knowing. Asked once per command and tick."""
+def usage_knows_scheduled(usage):
+    return SCHEDULED_LINE.search(usage) is not None
+
+
+def scheduled_refusal(ctx, command):
+    """None when the installed `delegate <command>` prints the `DELEGATE_SCHEDULED=1:` usage line, else why nothing may be
+    started. A delegate older than delegate's #194 change ignores the variable, and a scheduled call would then be free to use
+    another person's account, so every failure to see the line (not installed, cannot run, no such command, timeout, or an old
+    usage) refuses before anything is staged or started; the task backs off and is tried again. Asked once per command and
+    tick."""
     known = ctx.__dict__.setdefault('scheduled_known', {})
     if command not in known:
         code, usage, why = delegate_call(ctx.settings, [command, '--help'], CALL_TIMEOUT, usage=True)
-        absent = why in ('not installed', 'could not run') or "invalid choice: '%s'" % command in usage or 'unknown command %s;' % command in usage
-        known[command] = absent or (code != -1 and SCHEDULED_MARK in usage)
+        if why in ('not installed', 'could not run', 'timed out'):
+            known[command] = 'delegate %s (cannot read its usage)' % ('is not installed' if why == 'not installed' else
+                                                                       'could not run' if why == 'could not run' else 'timed out')
+        elif "invalid choice: '%s'" % command in usage or 'unknown command %s;' % command in usage:
+            known[command] = 'delegate has no `%s` command (update delegate)' % command
+        elif code == -1 or not usage_knows_scheduled(usage):
+            known[command] = 'delegate does not know %s (update delegate)' % SCHEDULED_MARK
+        else:
+            known[command] = None
     return known[command]
 
 
@@ -1750,8 +1763,9 @@ def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic,
     a second run. The staged file is a copy of the checked prompt; delegate reads it by name, so what a same-user process
     could do between the check and the read is not prevented (see docs/delegate-cron.md). Every run is confined: it reads
     the system, its artifacts folders and `reads` (folders this script made for it), and writes only its run folder."""
-    if not knows_scheduled(ctx, 'run'):
-        return 'failed', 'delegate does not know %s (update delegate)' % SCHEDULED_MARK
+    refusal = scheduled_refusal(ctx, 'run')
+    if refusal:
+        return 'failed', refusal
     named = set(CHECKOUT_LINE_RE.findall(body.decode('utf-8', 'replace')))
     try:
         copies = checkout_copies(ctx, {n: p for n, p in (checkouts or {}).items() if n in named})
@@ -2575,8 +2589,9 @@ def process_elastic(ctx, cat, ts, deadline):
         ctx.log_once('elastic-none', 'elastic has no usable prompt: %s' % (problems[0] if problems else 'none found'))
         elastic_skip(ctx, el, ts, 'no usable prompt')
         return
-    if not knows_scheduled(ctx, 'pick'):
-        elastic_skip(ctx, el, ts, 'delegate does not know %s (update delegate)' % SCHEDULED_MARK)
+    refusal = scheduled_refusal(ctx, 'pick')
+    if refusal:
+        elastic_skip(ctx, el, ts, refusal)
         return
     code, out, _why = delegate_call(ctx.settings, ['pick', '--kind', 'review', '--content', cfg['content'], '--json',
                                                    '--web', 'off', '--confine'], CALL_TIMEOUT)
@@ -3105,14 +3120,14 @@ def cmd_check(args, settings):
         for flag in ('--content', '--web', '--guard', '--confine'):
             has = lists_flag(usage, flag)  # every run is started with --confine: a delegate without it refuses them all
             line('PASS' if has else 'WARN', 'delegate run %s %s' % ('has' if has else 'lacks (update delegate)', flag))
-        knows = SCHEDULED_MARK in usage  # delegate #194: older, it ignores the variable and could use another person's account
+        knows = usage_knows_scheduled(usage)  # delegate #194: older, it ignores the variable and could use another person's account
         line('PASS' if knows else 'WARN', 'delegate run %s' % ('knows ' + SCHEDULED_MARK if knows else
                                                                'does not know %s (update delegate: nothing is started)' % SCHEDULED_MARK))
         pick_usage = delegate_call(settings, ['pick', '--help'], CALL_TIMEOUT, usage=True)[1]
         has_pick = 'usage: delegate pick' in pick_usage
         line('PASS' if has_pick else 'WARN', 'delegate pick %s' % ('available' if has_pick else 'missing: elastic stays off'))
         if has_pick:
-            knows = SCHEDULED_MARK in pick_usage
+            knows = usage_knows_scheduled(pick_usage)
             line('PASS' if knows else 'WARN', 'delegate pick %s' % ('knows ' + SCHEDULED_MARK if knows else
                                                                    'does not know %s (update delegate: elastic stays off)' % SCHEDULED_MARK))
         for flag in ('--web', '--confine') if has_pick else ():  # elastic asks pick with both

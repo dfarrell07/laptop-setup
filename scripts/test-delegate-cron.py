@@ -65,7 +65,8 @@ def opt(name):
     return argv[argv.index(name) + 1] if name in argv else None
 
 
-SCHED = (chr(10) + "DELEGATE_SCHEDULED=1: a scheduled call; never uses another person" + chr(39) + "s account"
+SCHED = (chr(10) + cfg['sched_line'] if 'sched_line' in cfg else
+         chr(10) + "DELEGATE_SCHEDULED=1: a scheduled call; never uses another person" + chr(39) + "s account"
          if cfg.get('has_scheduled', True) else '')  # an older delegate prints no such line and ignores the variable
 cmd = argv[0] if argv else ''
 if cmd == 'run':
@@ -805,6 +806,30 @@ class TickTests(Base):
         self.env.cfg({'has_scheduled': True})
         self.env.tick(self.at(6, 46))
         self.assertEqual(len(self.env.runs()), 1)
+
+    def test_other_help_text_naming_the_variable_does_not_count_as_knowing_it(self):
+        self.env.write_catalog()
+        self.env.cfg({'sched_line': 'DELEGATE_SCHEDULED_DISABLED: not a thing'})
+        self.env.tick(self.at(6, 0))
+        self.env.tick(self.at(6, 30))
+        self.assertEqual(self.env.runs(), [])
+        self.assertIn('delegate does not know DELEGATE_SCHEDULED', self.env.log())
+
+    def test_a_probe_that_fails_starts_nothing_whatever_the_reason(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        real = self.env.dc.delegate_call
+        for n, (code, usage, why) in enumerate([(-1, '', 'not installed'), (-1, '', 'could not run'), (-1, '', 'timed out'),
+                                                (2, "invalid choice: 'run'", ''), (2, 'usage: delegate run', '')]):
+            def probe(settings, argv, timeout, _r=(code, usage, why), **kwargs):
+                if argv[:2] == ['run', '--help']:
+                    return _r
+                return real(settings, argv, timeout, **kwargs)
+            with mock.patch.object(self.env.dc, 'delegate_call', probe):
+                self.env.tick(self.at(7 + n, 0))
+            self.assertEqual(self.env.runs(), [], (code, usage, why))
+            self.assertEqual(self.env.state()['launching'], [])
+            self.assertFalse(self.env.state()['tasks'].get('t1', {}).get('stopped'))
 
     def test_a_delegate_without_web_off_is_retried_and_stops_nothing(self):
         self.env.write_catalog()
@@ -2153,15 +2178,18 @@ class ElasticTests(Base):
         self.assertFalse(self.env.state().get('elastic', {}).get('off'))
         self.assertIn('delegate does not know DELEGATE_SCHEDULED', self.env.log())
 
-    def test_a_delegate_without_pick_turns_elastic_off_with_one_warning(self):
+    def test_a_delegate_without_pick_skips_elastic_with_one_warning_and_recovers_when_it_has_pick(self):
         self.catalog()
         self.env.cfg({'has_pick': False})
         self.env.tick(self.at(10, 0))
         self.env.tick(self.at(10, 10))
         self.env.tick(self.at(11, 0))
-        self.assertEqual(len(self.env.calls('pick')), 1)
-        self.assertEqual(self.env.log().count('elastic OFF'), 1)
-        self.assertTrue(self.env.state()['elastic']['off'])
+        self.assertEqual(self.env.calls('pick'), [])  # the usage probe stops it before any pick call
+        self.assertIn('delegate has no `pick` command', self.env.log())
+        self.assertFalse(self.env.state()['elastic'].get('off'))  # not off for good: an updated delegate is used again
+        self.env.cfg({'has_pick': True, 'pick': GO})
+        self.env.tick(self.at(14, 0))
+        self.assertEqual(len(self.env.runs()), 1)
 
     def test_exit_4_on_an_elastic_run_turns_elastic_off_and_exit_3_is_only_a_skip(self):
         self.catalog()
