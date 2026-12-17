@@ -411,7 +411,9 @@
     # What the config says about each read-only remote, read the way rclone reads it: a key and its value are split at the
     # first = or : ("scope: drive" is a scope line too), blanks and comments do not matter, keys are compared in lower
     # case. Per account "<sections> <scope lines> <scope lines other than drive.readonly> <token lines> <type = drive
-    # lines> <other type lines>"; never a value. Used before and after the remotes are configured.
+    # lines> <other type lines> <lines of any other key>"; never a value. Only type, client_id, client_secret, scope, token
+    # and team_drive may appear: another key (env_auth, service_account_file, token_url ...) can change which credentials
+    # rclone uses. Used before and after the remotes are configured.
     - name: Look for the rclone config before reading it
       ansible.builtin.stat:
         path: "{{ drive_sync_config }}"
@@ -430,8 +432,9 @@
           sub(/[[:space:]]+$/, "", k); sub(/^[[:space:]]+/, "", v);
           if (k == "scope") { sc++; if (v != "drive.readonly") bad++ }
           else if (k == "token") tk++;
-          else if (k == "type") { if (v == "drive") ty++; else tyo++ } }
-          END { print n + 0, sc + 0, bad + 0, tk + 0, ty + 0, tyo + 0 }
+          else if (k == "type") { if (v == "drive") ty++; else tyo++ }
+          else if (k != "client_id" && k != "client_secret" && k != "team_drive") oth++ }
+          END { print n + 0, sc + 0, bad + 0, tk + 0, ty + 0, tyo + 0, oth + 0 }
       ansible.builtin.command:
         argv:
           - awk
@@ -455,15 +458,15 @@
     # type = drive and one scope = drive.readonly and nothing else; otherwise it may allow writes to the Drive.
     - name: Refuse a read-only remote that holds a token under a section that is not exactly read-only
       vars:
-        _f: "{{ ((item.stdout | default('') | trim or '0 0 0 0 0 0').split())[:6] | map('int') | list }}"
+        _f: "{{ ((item.stdout | default('') | trim or '0 0 0 0 0 0 0').split())[:7] | map('int') | list }}"
       ansible.builtin.assert:
         that:
           - _f[0] <= 1
-          - _f[3] == 0 or (_f[0] == 1 and _f[1] == 1 and _f[2] == 0 and _f[3] == 1 and _f[4] == 1 and _f[5] == 0)
+          - _f[3] == 0 or (_f[0] == 1 and _f[1] == 1 and _f[2] == 0 and _f[3] == 1 and _f[4] == 1 and _f[5] == 0 and _f[6] == 0)
         fail_msg: >-
           [drive-{{ item.item }}-ro] in {{ drive_sync_config }} is
           {{ 'present more than once' if _f[0] > 1
-             else 'holding a token while it is not exactly one type = drive and one scope = drive.readonly' }}:
+             else 'holding a token while it is not exactly one type = drive and one scope = drive.readonly with no other setting' }}:
           that token may allow writes to your Drive and nothing here shows what it was granted. Delete that section by hand,
           revoke the client at Google Account > Security > Third-party access (that also cuts the personal machines:
           re-run drive-sync auth there), run make apply CHUNK=drive_sync, then drive-pull auth {{ item.item }}.
@@ -475,7 +478,7 @@
     # (drive-pull auth, which writes the marker) makes a token usable: drive-pull refuses any other.
     - name: Warn about a read-only remote whose token drive-pull auth did not enrol
       vars:
-        _f: "{{ ((item.0.stdout | default('') | trim or '0 0 0 0 0 0').split())[:6] | map('int') | list }}"
+        _f: "{{ ((item.0.stdout | default('') | trim or '0 0 0 0 0 0 0').split())[:7] | map('int') | list }}"
       ansible.builtin.debug:
         msg: >-
           WARNING: [drive-{{ item.0.item }}-ro] in {{ drive_sync_config }} holds a token that drive-pull auth did not enrol on
@@ -537,13 +540,15 @@
 
     - name: Refuse a read-only remote that is not exactly one read-only section
       vars:
-        _f: "{{ ((item.stdout | default('') | trim or '0 0 0 0 0 0').split())[:6] | map('int') | list }}"
+        _f: "{{ ((item.stdout | default('') | trim or '0 0 0 0 0 0 0').split())[:7] | map('int') | list }}"
       ansible.builtin.assert:
-        that: _f[0] == 0 or (_f[0] == 1 and _f[1] == 1 and _f[2] == 0 and _f[3] <= 1 and _f[4] == 1 and _f[5] == 0)
+        that: _f[0] == 0 or (_f[0] == 1 and _f[1] == 1 and _f[2] == 0 and _f[3] <= 1 and _f[4] == 1 and _f[5] == 0 and _f[6] == 0)
         fail_msg: >-
           [drive-{{ item.item }}-ro] in {{ drive_sync_config }} is not exactly one section with one type = drive and one
-          scope = drive.readonly (a repeated or differently written type or scope line, such as "scope: drive", would
-          override them for rclone). Delete that section by hand and run make apply CHUNK=drive_sync.
+          scope = drive.readonly and no setting beyond type, client_id, client_secret, scope, token and team_drive (a repeated
+          or differently written type or scope line, such as "scope: drive", or a line such as env_auth, service_account_file
+          or token_url, would override them or the token for rclone). Delete that section by hand and run make apply
+          CHUNK=drive_sync.
       loop: "{{ _drive_ro_after.results }}"
       loop_control:
         label: "drive-{{ item.item }}-ro"

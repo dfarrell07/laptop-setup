@@ -14,9 +14,10 @@ umask 077
 # override what the config file says (and what scope_ok checked), RCLONE_DUMP could print tokens, and a name with a dash
 # (RCLONE_CONFIG_FOO-BAR_TYPE) is not even listed by compgen. rc() passes --config and the scope explicitly instead.
 # What rclone may see: the home and search path, the runtime and temp folders, the locale, the display and browser settings
-# of the consent, and the proxy and certificate settings a work network needs.
+# of the consent (XDG_DATA_DIRS and XDG_CONFIG_HOME find the browser's launcher), and the proxy and certificate settings a
+# work network needs. No RCLONE_* variable is ever passed.
 KEEP_ENV=(HOME PATH XDG_RUNTIME_DIR TMPDIR LANG LC_ALL DISPLAY WAYLAND_DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS BROWSER
-          XDG_SESSION_TYPE XDG_CURRENT_DESKTOP HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy
+          XDG_SESSION_TYPE XDG_CURRENT_DESKTOP XDG_DATA_DIRS XDG_CONFIG_HOME HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy
           SSL_CERT_FILE SSL_CERT_DIR)
 
 CONF={{ drive_sync_config | quote }}
@@ -24,7 +25,8 @@ ROOT={{ drive_sync_root | quote }}
 HOST={{ drive_sync_host | default('') | quote }}
 ACCOUNTS=({% for a in drive_sync_readonly_accounts %}{{ a | quote }}{% if not loop.last %} {% endif %}{% endfor %})
 LOCK="${XDG_RUNTIME_DIR:-$HOME/.cache}/drive-pull.lock"
-# Written by drive-pull auth after a consent that ran here; a token without it came from elsewhere and is never used.
+# Written by drive-pull auth after a consent that ran here and changed the token: "token-sha256 <hash of the refresh token>
+# <time>". A token without it, or one that no longer matches it (pasted or swapped later), came from elsewhere: never used.
 ENROLLED="$HOME/.local/state/drive-pull"
 # Left out of a folder pull: unfinished writes, temp files, secret-shaped files (the same set drive-sync leaves out when it sends).
 # The same set as a name test (filtered_name), because a single-file pull has no filter run over it: such names are refused.
@@ -47,7 +49,10 @@ rc() {
   for v in "${KEEP_ENV[@]}"; do
     [[ -z ${!v+x} ]] || pass+=("$v=${!v}")
   done
-  env -i "${pass[@]}" rclone --config "$CONF" --ask-password=false --drive-scope drive.readonly "$@"
+  # env_auth, service_account_file and service_account_credentials in a section would take precedence over its token:
+  # they are switched off here and rejected in the config (section_state).
+  env -i "${pass[@]}" rclone --config "$CONF" --ask-password=false --drive-scope drive.readonly \
+    --drive-env-auth=false --drive-service-account-file= --drive-service-account-credentials= "$@"
 }
 remote() { printf 'drive-%s-ro' "$1"; }
 known() { local a; for a in "${ACCOUNTS[@]}"; do [[ $a == "$1" ]] && return 0; done; die "unknown account '$1' (${ACCOUNTS[*]})"; }
@@ -60,9 +65,11 @@ filtered_name() {  # a name the folder pull's filters leave out (and a single-fi
 }
 
 # What the config says about the remote's section: "<sections> <scope lines> <scope lines other than drive.readonly> <token
-# lines> <type = drive lines> <other type lines>". Lines and headers are read the way rclone reads them: blanks around them
-# do not matter, a key and its value are split at the first = or : (rclone takes both, "scope: drive" is a scope line),
-# comments (# ;) are skipped, and keys are compared in lower case. Values are never printed.
+# lines> <type = drive lines> <other type lines> <lines of any other key>". Lines and headers are read the way rclone reads
+# them: blanks around them do not matter, a key and its value are split at the first = or : (rclone takes both, "scope: drive"
+# is a scope line), comments (# ;) are skipped, and keys are compared in lower case. Only type, client_id, client_secret,
+# scope, token and team_drive may appear: any other key (env_auth, service_account_file, token_url, root_folder_id ...) can
+# change which credentials rclone uses, so it counts as the last field. Values are never printed.
 section_state() {
   awk -v s="$(remote "$1")" '
     { l = $0; sub(/^[[:space:]]+/, "", l); sub(/[[:space:]]+$/, "", l) }
@@ -73,20 +80,40 @@ section_state() {
       sub(/[[:space:]]+$/, "", k); sub(/^[[:space:]]+/, "", v)
       if (k == "scope") { sc++; if (v != "drive.readonly") bad++ }
       else if (k == "token") tk++
-      else if (k == "type") { if (v == "drive") ty++; else tyo++ } }
-    END { print n + 0, sc + 0, bad + 0, tk + 0, ty + 0, tyo + 0 }' "$CONF"
+      else if (k == "type") { if (v == "drive") ty++; else tyo++ }
+      else if (k != "client_id" && k != "client_secret" && k != "team_drive") oth++ }
+    END { print n + 0, sc + 0, bad + 0, tk + 0, ty + 0, tyo + 0, oth + 0 }' "$CONF"
 }
 has_token() {  # the remote's section has exactly one token line (its value is not read)
-  local n sc bad tk ty tyo
-  read -r n sc bad tk ty tyo < <(section_state "$1")
+  local n sc bad tk ty tyo oth
+  read -r n sc bad tk ty tyo oth < <(section_state "$1")
   [[ $tk -eq 1 ]]
 }
-scope_ok() {  # exactly one section, one type = drive, one scope line that says drive.readonly, at most one token
-  local n sc bad tk ty tyo
-  read -r n sc bad tk ty tyo < <(section_state "$1")
-  [[ $n -eq 1 && $sc -eq 1 && $bad -eq 0 && $ty -eq 1 && $tyo -eq 0 && $tk -le 1 ]]
+scope_ok() {  # exactly one section, one type = drive, one scope line that says drive.readonly, at most one token, no other key
+  local n sc bad tk ty tyo oth
+  read -r n sc bad tk ty tyo oth < <(section_state "$1")
+  [[ $n -eq 1 && $sc -eq 1 && $bad -eq 0 && $ty -eq 1 && $tyo -eq 0 && $tk -le 1 && $oth -eq 0 ]]
 }
-enrolled() { [[ -f $ENROLLED/$1.enrolled ]]; }
+# The hash of the remote's refresh token (its value is piped into sha256 and never printed; a token with no refresh_token field
+# is hashed whole): what the enrolment marker holds. Not the whole token line: rclone rewrites the access token and its expiry
+# there on every refresh (about hourly), while the refresh token stays what the consent gave.
+token_hash() {
+  awk -v s="$(remote "$1")" '
+    { l = $0; sub(/^[[:space:]]+/, "", l); sub(/[[:space:]]+$/, "", l) }
+    l ~ /^\[.*\]$/ { h = l; sub(/^\[[[:space:]]*/, "", h); sub(/[[:space:]]*\]$/, "", h); f = (h == s); next }
+    !f || l == "" || l ~ /^[#;]/ { next }
+    { p = match(l, /[=:]/); if (!p) next
+      k = tolower(substr(l, 1, p - 1)); v = substr(l, p + 1)
+      sub(/[[:space:]]+$/, "", k); sub(/^[[:space:]]+/, "", v)
+      if (k == "token") { if (match(v, /"refresh_token"[[:space:]]*:[[:space:]]*"[^"]*"/)) { v = substr(v, RSTART, RLENGTH); gsub(/[[:space:]]+/, "", v) }; print v } }' "$CONF" | { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; } | cut -d ' ' -f 1
+}
+# Enrolled: drive-pull auth ran here and left a marker that names the hash of the token that is in the section now.
+enrolled() {
+  local tag hash _
+  [[ -f $ENROLLED/$1.enrolled ]] || return 1
+  read -r tag hash _ <"$ENROLLED/$1.enrolled" || true
+  [[ $tag == token-sha256 && -n ${hash:-} && $hash == "$(token_hash "$1")" ]]
+}
 configured() {  # the remote drive-<account>-ro exists (no config file yet: it does not, and rclone is not asked)
   local remotes
   [[ -f $CONF ]] || return 1
@@ -226,11 +253,16 @@ case ${1:-} in
     # The consent runs only for a remote that is already ours: one section, type drive, scope drive.readonly (the rclone
     # call fixes the scope again on its command line). A missing or different section is repaired by the apply, never by this command.
     trusted "$2"
+    # An old token counts for nothing: answering n to "replace it?" (or env_auth skipping the consent) leaves it in place and
+    # rclone exits 0. Only a token that differs from the one there before the consent came out of it, and only that is enrolled.
+    before=$(token_hash "$2")
     rc config reconnect "$(remote "$2"):"
-    # The consent ran here and came back: this token is ours (a token that was there before is replaced by it).
     has_token "$2" || die "$(remote "$2") has no token after the consent: not enrolled"
+    scope_ok "$2" || die "$(remote "$2") is not exactly one drive.readonly section after the consent: not enrolled"
+    after=$(token_hash "$2")
+    [[ $after != "$before" ]] || die "$(remote "$2") still holds the token it had before: no new consent ran, so nothing is enrolled (answer y to replacing it)"
     mkdir -p -- "$ENROLLED"
-    printf 'enrolled %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$ENROLLED/$2.enrolled" ;;
+    printf 'token-sha256 %s %s\n' "$after" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$ENROLLED/$2.enrolled" ;;
   pull) shift; pull "$@" ;;
   status)
     LOCAL=false

@@ -968,7 +968,13 @@ class ReadOnlyRoleTests(unittest.TestCase):
                            ('two tokens', '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\ntoken = t\ntoken: u\n'),
                            ('one scope line wrong', '[drive-owner-ro]\nscope = drive.readonly\nscope = drive\ntoken = t\n'),
                            ('indented', '  [drive-owner-ro]\n  scope = drive\n  token = t\n'),
-                           ('twice', '[drive-owner-ro]\nscope = drive.readonly\n[drive-owner-ro]\nscope = drive.readonly\n')):
+                           ('twice', '[drive-owner-ro]\nscope = drive.readonly\n[drive-owner-ro]\nscope = drive.readonly\n'),
+                           ('env_auth beside the token', '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\ntoken = t\nenv_auth = true\n'),
+                           ('service account file', '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\ntoken = t\nservice_account_file = /k.json\n'),
+                           ('service account credentials',
+                            '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\ntoken = t\nService_Account_Credentials: {}\n'),
+                           ('token_url', '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\ntoken = t\ntoken_url = https://x.example/t\n'),
+                           ('auth_url', '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\ntoken = t\nauth_url: https://x.example/a\n')):
             for profile in ('work', 'personal'):
                 with self.subTest(case, profile=profile), tempfile.TemporaryDirectory() as name:
                     home = Path(name) / 'home'
@@ -1008,6 +1014,28 @@ class ReadOnlyRoleTests(unittest.TestCase):
             marker.parent.mkdir(parents=True)
             marker.write_text('enrolled\n')
             self.assertNotIn('did not enrol', self.run_ok(home))
+
+    def test_a_setting_outside_the_allowlist_fails_the_run_with_or_without_a_token(self):
+        # env_auth, service_account_* take precedence over the token and token_url/auth_url redirect it: nothing but type,
+        # client_id, client_secret, scope, token and team_drive may be in a read-only section
+        for text in ('[drive-owner-ro]\nenv_auth = true\n', '[drive-owner-ro]\ntype = drive\nservice_account_file: /k.json\n',
+                     '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\nroot_folder_id = abc\n'):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as name:
+                home = Path(name) / 'home'
+                conf = home / '.config/rclone/drive-sync.conf'
+                conf.parent.mkdir(parents=True)
+                conf.write_text(text)
+                result = self.run_role(home, drive_sync_accounts=[], drive_sync_readonly_accounts=['owner'])
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn('is not exactly one section', ' '.join(result.stdout.split()))
+                self.assertFalse((home / '.local/bin/drive-pull').exists())
+        with tempfile.TemporaryDirectory() as name:  # what rclone writes itself and the role sets is fine
+            home = Path(name) / 'home'
+            conf = home / '.config/rclone/drive-sync.conf'
+            conf.parent.mkdir(parents=True)
+            conf.write_text('[drive-owner-ro]\nteam_drive = \n')
+            self.run_ok(home)
+            self.assertTrue((home / '.local/bin/drive-pull').exists())
 
     def test_a_scope_written_with_a_colon_is_never_left_next_to_the_roles_scope(self):
         # ini_file replaces only "scope = ..." lines: a "scope: drive" line would still be read by rclone, so the run fails
@@ -1123,7 +1151,11 @@ class DrivePullTests(unittest.TestCase):
 echo "$*" >> "$STUB_LOG.raw"
 env | grep -E '^(RCLONE_|SECRET_)' >> "$STUB_LOG.env"
 env | sed 's/=.*//' | sort >> "$STUB_LOG.names"
-while [[ $1 == --config || $1 == --ask-password=false || $1 == --drive-scope ]]; do [[ $1 == --config || $1 == --drive-scope ]] && shift; shift; done
+while [[ $1 == --config || $1 == --ask-password=false || $1 == --drive-scope || $1 == --drive-env-auth=false ||
+         $1 == --drive-service-account-file= || $1 == --drive-service-account-credentials= ]]; do
+  [[ $1 == --config ]] && CONF_PATH=$2
+  [[ $1 == --config || $1 == --drive-scope ]] && shift; shift
+done
 echo "$*" >> "$STUB_LOG"
 cmd=$1; shift
 case $cmd in
@@ -1132,7 +1164,9 @@ case $cmd in
   lsjson) [[ -n $STUB_SRC_MISSING ]] && exit 3; [[ " $* " == *.bin* ]] && echo '{"IsDir": false}' || echo '{"IsDir": true}' ;;
   copy) mkdir -p "$2"; echo "${STUB_PAYLOAD:-data}" > "$2/${STUB_NAME:-got.txt}" ;;
   copyto) mkdir -p "$(dirname "$2")"; echo data > "$2" ;;
-  config) ;;
+  config) if [[ -z $STUB_TOKEN_KEEP ]]; then  # a consent: rclone writes a new token into the section (STUB_TOKEN_KEEP: n to "replace it?")
+            { grep -v '^token' "$CONF_PATH"; echo "token = {\"refresh_token\":\"new$RANDOM$RANDOM\"}"; } > "$CONF_PATH.new" && mv "$CONF_PATH.new" "$CONF_PATH"
+          fi ;;
   *) echo "$cmd" >> "$STUB_LOG.refused"; exit 9 ;;
 esac
 '''
@@ -1173,12 +1207,18 @@ esac
     def tearDown(self):
         self.case.cleanup()
 
-    def enrol(self, account, present=True):
-        """The marker drive-pull auth writes after a consent that ran here."""
+    def token_hash(self):
+        """What drive-pull hashes: the refresh_token field of the token line (the whole value without one), with a newline."""
+        value = re.search(r'^\s*token\s*[=:]\s*(.*?)\s*$', self.conf.read_text(), re.M).group(1)
+        field = re.search(r'"refresh_token"\s*:\s*"[^"]*"', value)
+        return hashlib.sha256(((re.sub(r'\s+', '', field.group(0)) if field else value) + '\n').encode()).hexdigest()
+
+    def enrol(self, account, present=True, digest=None):
+        """The marker drive-pull auth writes after a consent that ran here: the hash of the token that came out of it."""
         marker = self.base / f'.local/state/drive-pull/{account}.enrolled'
         marker.parent.mkdir(parents=True, exist_ok=True)
         if present:
-            marker.write_text('enrolled\n')
+            marker.write_text(f'token-sha256 {digest or self.token_hash()} 2026-12-17T00:00:00Z\n')
         else:
             marker.unlink(missing_ok=True)
 
@@ -1212,7 +1252,7 @@ esac
         # rclone runs only here, under env -i with a short list of variables, and is never the start of another command
         self.assertEqual(re.findall(r'^\s*rclone .*$', text, re.M), [])
         self.assertEqual(re.findall(r'^\s*env .*$', text, re.M),
-                         ['  env -i "${pass[@]}" rclone --config "$CONF" --ask-password=false --drive-scope drive.readonly "$@"'])
+                         ['  env -i "${pass[@]}" rclone --config "$CONF" --ask-password=false --drive-scope drive.readonly \\'])
         self.assertNotIn('$(rclone', text)  # rclone runs nowhere else
         self.assertEqual(re.findall(r'\|\s*rclone|&&\s*rclone|;\s*rclone', text), [])
         words = ('push', 'sync', 'bisync', 'move', 'moveto', 'delete', 'deletefile', 'purge', 'cleanup', 'rmdir', 'rmdirs',
@@ -1398,13 +1438,14 @@ esac
         self.assertNotEqual(self.run_pull('pull', 'owner', 'lap2/proj').returncode, 0)
         self.assertNotEqual(self.run_pull('auth', 'owner').returncode, 0)
         self.conf.write_text('  [drive-owner-ro]\n  type = drive\n  scope = drive.readonly\n  token = t\n')
+        self.enrol('owner')
         self.assertEqual(self.run_pull('pull', 'owner', 'lap2/proj').returncode, 0)
 
     def test_rclone_environment_variables_never_reach_rclone(self):
         env = {'RCLONE_CONFIG_DRIVE_OWNER_RO_SCOPE': 'drive', 'RCLONE_DRIVE_SCOPE': 'drive', 'RCLONE_DUMP': 'auth',
                'RCLONE_CONFIG': '/nonexistent', 'RCLONE_CONFIG_FOO-BAR_TYPE': 'local',  # a dash: bash cannot list it
                'rclone_config_x': 'y', 'SECRET_TOKEN': 'leak', 'HTTPS_PROXY': 'http://proxy.example:3128'}
-        self.env.update(env)
+        self.env.update(env, XDG_DATA_DIRS='/usr/share', XDG_CONFIG_HOME=str(self.base / '.config'))
         for args in (('pull', 'owner', 'lap2/proj'), ('status',), ('auth', 'owner')):
             with self.subTest(args=args):
                 self.assertEqual(self.run_pull(*args).returncode, 0)
@@ -1414,11 +1455,14 @@ esac
         names = set(Path(f'{self.log}.names').read_text().split())
         self.assertLessEqual(names - {'_'}, {'HOME', 'PATH', 'XDG_RUNTIME_DIR', 'TMPDIR', 'LANG', 'HTTPS_PROXY', 'DISPLAY',
                                                 'WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_SESSION_TYPE',
-                                                'XDG_CURRENT_DESKTOP', 'PWD', 'SHLVL', 'OLDPWD'}, names)  # bash adds the last three
+                                                'XDG_CURRENT_DESKTOP', 'XDG_DATA_DIRS', 'XDG_CONFIG_HOME',
+                                                'PWD', 'SHLVL', 'OLDPWD'}, names)  # bash adds the last three
         self.assertTrue({'HOME', 'PATH', 'HTTPS_PROXY'} <= names, names)
         for call in Path(f'{self.log}.raw').read_text().splitlines():
             self.assertIn(f'--config {self.conf} ', call + ' ')
             self.assertIn('--drive-scope drive.readonly', call)
+            # the drive options that would take precedence over the token are switched off on every call
+            self.assertIn('--drive-env-auth=false --drive-service-account-file= --drive-service-account-credentials=', call)
 
     def test_secret_shaped_names_are_refused_for_single_files_and_folders_alike(self):
         for name in ('.env', '.env.local', 'key.pem', 'my.key', 'id_rsa', 'id_rsa.pub', 'id_ed25519', 'id_ecdsa_sk', 'x.tmp',
@@ -1516,9 +1560,99 @@ esac
         self.assertEqual(self.run_pull('pull', 'owner', 'lap2/proj').returncode, 0)
         # a consent that fails leaves the machine unenrolled
         self.enrol('owner', present=False)
-        (self.bin / 'rclone').write_text(self.RCLONE_RO.replace('  config) ;;', '  config) exit 4 ;;'))
+        (self.bin / 'rclone').write_text(self.RCLONE_RO.replace('  config) if', '  config) exit 4; if'))
         self.assertNotEqual(self.run_pull('auth', 'owner').returncode, 0)
         self.assertFalse((self.base / '.local/state/drive-pull/owner.enrolled').exists())
+
+    def test_auth_enrols_only_a_token_the_consent_changed(self):
+        # an old token is in the section; rclone answers "replace it?" with n (or env_auth skips the consent) and exits 0
+        self.enrol('owner', present=False)
+        before = self.conf.read_text()
+        result = self.run_pull('auth', 'owner', token_keep=1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('still holds the token it had before', result.stderr)
+        self.assertFalse((self.base / '.local/state/drive-pull/owner.enrolled').exists())
+        self.assertEqual(self.conf.read_text(), before)
+        self.assertNotEqual(self.run_pull('pull', 'owner', 'lap2/proj').returncode, 0)
+        # a real consent changes it: the marker names the hash of the new token and never the token
+        self.assertEqual(self.run_pull('auth', 'owner').returncode, 0)
+        marker = (self.base / '.local/state/drive-pull/owner.enrolled').read_text()
+        self.assertTrue(marker.startswith(f'token-sha256 {self.token_hash()} '), marker)
+        self.assertNotIn('refresh_token', marker)
+        self.assertNotEqual(self.token_hash(), hashlib.sha256(b'{"refresh_token":"r"}\n').hexdigest())
+        self.assertEqual(self.run_pull('pull', 'owner', 'lap2/proj').returncode, 0)
+        # a second consent that changes nothing (n to replacing the enrolled token) does not renew the marker
+        self.assertNotEqual(self.run_pull('auth', 'owner', token_keep=1).returncode, 0)
+
+    def test_a_token_that_changed_after_enrolment_is_refused(self):
+        self.assertEqual(self.run_pull('pull', 'owner', 'lap2/proj').returncode, 0)  # enrolled in setUp
+        text = self.conf.read_text()
+        for swapped in (text.replace('"r"', '"pasted"'), text + 'token: {"refresh_token":"x"}\n',
+                        text.replace('token = ', 'token = {"refresh_token":"r2"} ')):
+            with self.subTest(swapped=swapped):
+                self.conf.write_text(swapped)
+                self.log.unlink(missing_ok=True)
+                for args in (('pull', 'owner', 'lap2/proj2'),):
+                    result = self.run_pull(*args)
+                    self.assertNotEqual(result.returncode, 0)
+                self.assertEqual([c for c in self.calls() if not c.startswith('listremotes')], [])
+        self.conf.write_text(text.replace('"r"', '"pasted"'))
+        self.assertIn('did not enrol here', self.run_pull('status', '--local').stdout)
+        self.conf.write_text(text)  # the enrolled token back: usable again
+        self.assertEqual(self.run_pull('pull', 'owner', 'lap2/proj').returncode, 0)
+
+    def test_rclone_refreshing_the_access_token_keeps_the_enrolment(self):
+        # rclone rewrites access_token and expiry in the token line about hourly; the refresh token is what the consent gave
+        self.conf.write_text(self.READONLY_CONF.replace('{"refresh_token":"r"}', '{"access_token":"a1","refresh_token":"r","expiry":"1"}'))
+        self.enrol('owner')
+        self.assertEqual(self.run_pull('pull', 'owner', 'lap2/proj').returncode, 0)
+        self.conf.write_text(self.READONLY_CONF.replace(
+            '{"refresh_token":"r"}', '{"access_token":"a2","token_type":"Bearer","refresh_token": "r" ,"expiry":"2"}'))
+        self.assertEqual(self.run_pull('pull', 'owner', 'lap2/proj').returncode, 0)
+        self.assertIn('token present', self.run_pull('status', '--local').stdout)
+        self.conf.write_text(self.READONLY_CONF.replace('{"refresh_token":"r"}', '{"access_token":"a2","refresh_token":"other"}'))
+        self.assertNotEqual(self.run_pull('pull', 'owner', 'lap2/proj').returncode, 0)
+
+    def test_a_marker_without_the_hash_enrols_nothing(self):
+        marker = self.base / '.local/state/drive-pull/owner.enrolled'
+        for content in ('enrolled\n', '', 'token-sha256\n', 'token-sha256 deadbeef t\n', f'sha256 {self.token_hash()} t\n'):
+            with self.subTest(content=content):
+                marker.write_text(content)
+                self.assertNotEqual(self.run_pull('pull', 'owner', 'lap2/proj').returncode, 0)
+
+    def test_sections_with_any_key_outside_the_allowlist_are_never_used(self):
+        # the drive options that take precedence over the token (env_auth, service accounts) or redirect it (token_url, auth_url)
+        base = '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\ntoken = t\n'
+        for extra in ('env_auth = true\n', 'ENV_AUTH: true\n', 'service_account_file = /x.json\n',
+                      'service_account_credentials = {"type":"service_account"}\n', 'token_url = https://evil.example/t\n',
+                      'auth_url = https://evil.example/a\n', 'root_folder_id = abc\n', 'impersonate = a@b.c\n', 'acknowledge_abuse = true\n'):
+            with self.subTest(extra=extra):
+                self.conf.write_text(base + extra)
+                self.enrol('owner')
+                self.log.unlink(missing_ok=True)
+                for args in (('pull', 'owner', 'lap2/proj'), ('auth', 'owner')):
+                    result = self.run_pull(*args)
+                    self.assertNotEqual(result.returncode, 0, args)
+                    self.assertIn('drive.readonly', result.stderr)
+                self.assertIn('not exactly one drive.readonly section', self.run_pull('status', '--local').stdout)
+                self.assertEqual([c for c in self.calls() if not c.startswith('listremotes')], [])
+        # what rclone writes itself and the role sets stays allowed
+        self.conf.write_text(base + 'client_id = i\nclient_secret = s\nteam_drive = \n')
+        self.enrol('owner')
+        self.assertEqual(self.run_pull('pull', 'owner', 'lap2/proj').returncode, 0)
+
+    def test_the_three_section_readers_are_one_text(self):
+        """drive-pull, smoke-test and the role read a section with the same awk: only blanks and the ; of the YAML fold differ."""
+        def body(text):
+            start = text.index('{ l = $0;')
+            end = text.index('oth + 0 }', start) + len('oth + 0 }')
+            return re.sub(r'[\s;]+', '', text[start:end])
+        pull = body((ROOT / 'roles/drive_sync/templates/drive-pull.sh.j2').read_text())
+        smoke = body((ROOT / 'scripts/smoke-test.sh').read_text())
+        role = body((ROOT / 'roles/drive_sync/tasks/main.yml').read_text())
+        self.assertEqual(pull, smoke)
+        self.assertEqual(pull, role)
+        self.assertIn('client_id', pull)
 
     def test_rclone_key_value_lines_with_a_colon_are_read_like_rclone_reads_them(self):
         ok = '[drive-owner-ro]\ntype: drive\nscope : drive.readonly\ntoken:{"refresh_token":"r"}\n'
