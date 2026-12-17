@@ -325,7 +325,8 @@ def remove_partial_packs(path, now=None, min_age=LOCK_STALE_SECONDS):
         for name in os.listdir(pack):
             full = os.path.join(pack, name)
             info = os.lstat(full)
-            if name.startswith('tmp_pack_') and stat.S_ISREG(info.st_mode) and now - info.st_mtime >= min_age:
+            partial = name.startswith('tmp_pack_') or (name.startswith('.tmp-') and 'pack' in name)  # a fetch's, a repack's
+            if partial and stat.S_ISREG(info.st_mode) and now - info.st_mtime >= min_age:
                 os.unlink(full)
     except OSError:
         pass
@@ -334,6 +335,9 @@ def remove_partial_packs(path, now=None, min_age=LOCK_STALE_SECONDS):
 FIRST_BACKOFF = 3600  # after a failed first fetch of a mirror: no new first fetch for this long, doubling each failure
 MAX_BACKOFF = 12 * 3600
 REPACK_PACKS = 30  # gc.auto is off: more packs than this in a mirror are repacked after a fetch
+REPACK_LOOSE = 2000  # so are more loose objects (a small fetch is unpacked, see fetch.unpackLimit)
+REPACK_TIMEOUT = 300
+REPACK_MIN_LEFT = 30  # seconds of the tick a repack needs at least
 
 
 def backoff_path(path):
@@ -391,19 +395,49 @@ def note_first_fetch_failed(path, now=None):
                 pass
 
 
-def maybe_repack(env, path):
+def loose_objects(path):
+    """How many loose objects a mirror holds, counted up to REPACK_LOOSE + 1."""
+    total = 0
+    objects = os.path.join(path, 'objects')
+    for name in os.listdir(objects):
+        if len(name) == 2:
+            try:
+                total += len(os.listdir(os.path.join(objects, name)))
+            except OSError:
+                continue
+            if total > REPACK_LOOSE:
+                break
+    return total
+
+
+def maybe_repack(env, path, deadline=None):
+    """Pack a mirror that has grown many packs or loose objects (gc.auto is off). deadline: the tick's end on the monotonic
+    clock: the repack is skipped when little is left and never runs past it; one that fails leaves no partial pack."""
     try:
         packs = [name for name in os.listdir(os.path.join(path, 'objects', 'pack')) if name.endswith('.pack')]
-        if len(packs) > REPACK_PACKS:
-            git(env, ['repack', '-a', '-d', '-q'], cwd=path, check=False, timeout=300, local=True, bare=True)
+        if len(packs) <= REPACK_PACKS and loose_objects(path) <= REPACK_LOOSE:
+            return
+        timeout = REPACK_TIMEOUT
+        if deadline is not None:
+            timeout = min(timeout, int(deadline - time.monotonic()))
+            if timeout < REPACK_MIN_LEFT:
+                return
+        try:
+            code = git(env, ['repack', '-a', '-d', '-q'], cwd=path, check=False, timeout=timeout, local=True, bare=True)
+        except FetchError:
+            code = 1
+        if code != 0:  # git() kills its whole process group on a timeout: nothing still writes
+            remove_partial_packs(path, min_age=0)
     except (OSError, FetchError):
         pass
 
 
-def ensure_mirror(env, state_dir, repo, refspecs, depth=None, timeout=GIT_TIMEOUT, folder='mirrors', first_timeout=None):
+def ensure_mirror(env, state_dir, repo, refspecs, depth=None, timeout=GIT_TIMEOUT, folder='mirrors', first_timeout=None,
+                  deadline=None):
     """A cached bare mirror of repo, fetched for refspecs (a list). -> its path. folder: where under state_dir (the checkout
     refresh's full-depth mirrors have a folder of their own). first_timeout: the time allowed while the mirror has no
-    refs/heads/main yet (its first, full fetch is the slow one); too little of it raises FetchError."""
+    refs/heads/main yet (its first, full fetch is the slow one); too little of it raises FetchError. deadline: the tick's end
+    (monotonic), which a repack after the fetch stays within."""
     path = mirror_path(state_dir, repo, folder)
     root = os.path.dirname(path)
     try:
@@ -462,7 +496,7 @@ def ensure_mirror(env, state_dir, repo, refspecs, depth=None, timeout=GIT_TIMEOU
             os.unlink(backoff_path(path))
         except OSError:
             pass
-    maybe_repack(env, path)
+    maybe_repack(env, path, deadline)
     return path
 
 
@@ -530,7 +564,8 @@ def refresh_main(env, src, state_dir, budget=None):
     try:
         first = GIT_TIMEOUT if budget is None else min(GIT_TIMEOUT, int(budget))
         mirror = ensure_mirror(env, state_dir, repo, ['+refs/heads/main:refs/heads/main'], timeout=FETCH_TIMEOUT,
-                               folder=CHECKOUT_MIRRORS, first_timeout=first)
+                               folder=CHECKOUT_MIRRORS, first_timeout=first,
+                               deadline=None if budget is None else time.monotonic() + budget)
         if git(env, ['rev-parse', '--is-shallow-repository'], cwd=mirror, want_out=True, local=True, bare=True)[1].strip() != b'false':
             return None  # a depth-limited task shares this mirror: its copy would have a broken history
         head = git(env, ['rev-parse', '--verify', '-q', 'refs/heads/main^{commit}'], cwd=mirror, want_out=True, local=True, bare=True)[1]
