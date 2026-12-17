@@ -263,6 +263,8 @@ def checkout_snapshot(env, src, parent):
                       '+refs/remotes/origin/main:refs/remotes/origin/main'], cwd=tmp, local=True)
             git(env, ['update-ref', 'refs/remotes/origin/main', head], cwd=tmp)  # it may have moved since it was read
             git(env, ['checkout', '-q', '-B', 'main', head], cwd=tmp)
+            os.unlink(os.path.join(tmp, '.git', 'FETCH_HEAD'))  # the source path
+            shutil.rmtree(os.path.join(tmp, '.git', 'logs'))  # reflogs: the name and host git guessed
             if dir_size(tmp) > MAX_REPO_BYTES:
                 raise FetchError('the copy is over %d MB' % (MAX_REPO_BYTES // 1048576))
             os.rename(tmp, dest)

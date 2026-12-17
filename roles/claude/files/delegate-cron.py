@@ -1662,8 +1662,9 @@ def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic,
     a second run. The staged file is a copy of the checked prompt; delegate reads it by name, so what a same-user process
     could do between the check and the read is not prevented (see docs/delegate-cron.md). Every run is confined: it reads
     the system, its artifacts folders and `reads` (folders this script made for it), and writes only its run folder."""
+    named = set(CHECKOUT_LINE_RE.findall(body.decode('utf-8', 'replace')))
     try:
-        copies = checkout_copies(ctx, checkouts or {})
+        copies = checkout_copies(ctx, {n: p for n, p in (checkouts or {}).items() if n in named})
     except CronError as exc:
         return 'failed', str(exc)
     if copies:
