@@ -266,7 +266,10 @@ class EnsureTests(Case):
             with self.assertRaises(fa.StepFailed, msg=after) as caught:
                 self.ensure('on', pre, after=after)
             self.assertIn(why, str(caught.exception))
-            self.assertIn('fleet-ensure-off', str(caught.exception))
+            self.assertIn('so the timer is as it was', str(caught.exception))
+            self.assertEqual(self.config.read_text(), 'profile: work\n', 'the switch is taken back')
+            self.assertEqual([l for l in self.logged() if l.startswith('make apply')].count('make apply CHUNK=agents_swarm NOSUDO=1 NOKEY=1'), 2)
+            Path(self.log).unlink()
         self.out.clear()
         Path(str(self.log) + '.applied').unlink(missing_ok=True)
         good = json.dumps({**json.loads(PLAN_OK), 'enabled': True, 'start_possible': True})
@@ -281,7 +284,7 @@ class EnsureTests(Case):
             with self.assertRaises(fa.StepFailed, msg=dropped) as caught:
                 self.ensure('on', PLAN_OK, after=json.dumps(plan))
             self.assertIn(f'{dropped} is None', str(caught.exception))
-            self.assertIn('fleet-ensure-off', str(caught.exception))
+            self.assertEqual(self.config.read_text(), 'profile: work\n')
 
     def test_the_plan_after_the_apply_is_pinned_to_the_spec_applied_before(self):
         self.assertEqual(self.ensure('on'), 0)
@@ -293,6 +296,22 @@ class EnsureTests(Case):
         with mock.patch.dict(os.environ, {'FAKE_APPLIED': 'cd' * 32}), self.assertRaises(fa.StepFailed) as caught:
             self.ensure('on')  # the applied spec changed between the check and the apply
         self.assertIn('unverified', str(caught.exception))
+
+    def test_a_failing_plan_after_the_apply_puts_the_switch_back_and_applies_again(self):
+        with self.assertRaises(fa.StepFailed) as caught:
+            self.ensure('on', PLAN_OK, after=json.dumps({**json.loads(PLAN_ON), 'start_possible': False}))
+        self.assertIn('put back', str(caught.exception))
+        self.assertEqual(self.config.read_text(), 'profile: work\n')
+        applies = [l for l in self.logged() if l.startswith('make apply')]
+        self.assertEqual(len(applies), 2, applies)  # the second apply is what takes the timer back off
+        # a switch that was already on is not this run's to take back
+        self.config.write_text('agent_swarm_ensure_enabled: true\n')
+        Path(self.log).unlink()
+        Path(str(self.log) + '.applied').unlink(missing_ok=True)
+        with self.assertRaises(fa.StepFailed) as caught:
+            self.ensure('on', PLAN_OK, after=json.dumps({**json.loads(PLAN_ON), 'start_possible': False}))
+        self.assertIn('already on', str(caught.exception))
+        self.assertEqual(self.config.read_text(), 'agent_swarm_ensure_enabled: true\n')
 
     def test_no_verified_applied_spec_refuses_before_config_is_touched(self):
         for status in ('{"applied": null, "verified": false}', '{"applied": "%s", "verified": false}' % DIGEST, 'not json',
