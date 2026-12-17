@@ -288,7 +288,7 @@ def write_config(config, value):
     new = set_switch(old, value)
     before, after = parsed_config(old), parsed_config(new)  # also when nothing changes: a key the text edit cannot see still counts
     seen = after.get(SWITCH)
-    if not (seen is True if value else seen is False or seen is None):
+    if not (seen is True if value else seen is False or SWITCH not in after):  # a key set to null is present
         raise Refusal(f'config.yml would still read {SWITCH}: {seen!r} after the edit: fix the key by hand')
     if {k: v for k, v in before.items() if k != SWITCH} != {k: v for k, v in after.items() if k != SWITCH}:
         raise Refusal('the edit would change another value in config.yml (a multi-line string holding the switch line?): do it by hand')

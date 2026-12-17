@@ -320,10 +320,10 @@ class EnsureTests(Case):
             self.config.write_text("agent_swarm_ensure_enabled: true\n%s: 1\n" % key)
             self.assertEqual(fa.write_config(self.config, False)[1], "agent_swarm_ensure_enabled: false\n%s: 1\n" % key)
         # an unrelated value holding a switch-looking line is not rewritten, and a 0 or 'unknown' is not the switch off
-        self.config.write_text('message: "hello\n  agent_swarm_ensure_enabled: true\n  world"\n')
+        self.config.write_text('message: "hello\nagent_swarm_ensure_enabled: true\nworld"\n')
         with self.assertRaises(fa.Refusal):
             fa.write_config(self.config, False)
-        for hidden in ('0', "'unknown'"):  # a hidden key after the visible one wins in the parser
+        for hidden in ('0', "'unknown'", 'null'):  # a hidden key after the visible one wins in the parser
             self.config.write_text('agent_swarm_ensure_enabled: false\n? "agent_swarm_ensure_ena\\u0062led"\n: %s\n' % hidden)
             for value in (True, False):
                 with self.assertRaises(fa.Refusal, msg=(hidden, value)):
