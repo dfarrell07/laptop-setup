@@ -269,8 +269,9 @@ def checkout_snapshot(env, src, parent):
         tmp = tempfile.mkdtemp(prefix='.new-', dir=parent)
         try:
             git(env, ['init', '-q', tmp])
-            # by the commit that was read, not the ref, which may have moved since: the copy holds that commit and its past only
-            git(env, ['-c', 'uploadpack.allowAnySHA1InWant=true', 'fetch', '-q', '--no-tags', '--no-recurse-submodules', src,
+            # by the commit that was read, not the ref, which may have moved since (protocol v2 lets a source serve any commit it still has,
+            # and a commit it no longer has fails the fetch): the copy holds that commit and its past only
+            git(env, ['-c', 'protocol.version=2', 'fetch', '-q', '--no-tags', '--no-recurse-submodules', src,
                       '+%s:refs/remotes/origin/main' % head], cwd=tmp, local=True)
             git(env, ['checkout', '-q', '-B', 'main', head], cwd=tmp)
             os.unlink(os.path.join(tmp, '.git', 'FETCH_HEAD'))  # the source path
