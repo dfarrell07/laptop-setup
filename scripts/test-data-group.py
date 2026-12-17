@@ -294,6 +294,15 @@ class DataGroupTests(unittest.TestCase):
         (outer / '.gitmodules').write_text('[submodule "s"\n')
         self.assertEqual(self.answer(outer), (0, 'work'))
 
+    def test_a_repository_git_cannot_read_is_internal_but_not_confirmed(self):
+        top = self.repo('proj/ur', 'https://github.com/me/tool')
+        (self.home / '.gitconfig').write_text('[broken\n')
+        self.assertEqual(self.answer(top), (0, 'work'))
+        self.assertEqual(self.answer_content(top), (5, 'internal'))
+        p = subprocess.run([sys.executable, '-I', str(HELPER), '--dir', str(top), '--content', '--strict'], env=self.env,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual((p.returncode, p.stdout.strip()), (5, 'internal'))  # nonzero: not a confirmed mark
+
     def test_local_path_remotes(self):
         work = self.repo('work-src', 'https://github.com/acme/x')
         self.git(self.home, 'clone', '-q', '--bare', str(work), str(self.home / 'bare.git'))
@@ -889,7 +898,7 @@ class DataGroupTests(unittest.TestCase):
         self.assertEqual(self.answer_content(top), (0, 'internal'))
         with open(inner / '.git/config', 'a') as f:
             f.write('\n[broken\n')
-        self.assertEqual(self.answer_content(top), (0, 'internal'))
+        self.assertEqual(self.answer_content(top), (5, 'internal'))  # not confirmed
 
     def test_a_link_to_a_work_file_makes_the_folder_work(self):
         job = self.home / 'job'
@@ -914,6 +923,50 @@ class DataGroupTests(unittest.TestCase):
         (top2 / 'd').symlink_to(docs)
         self.machine('work', work_orgs=['acme'], personal_owners=['me'], work_dirs=[str(docs / 'job')])
         self.assertEqual(self.answer_content(top2), (0, 'internal'))
+
+    def test_a_work_dir_inside_an_enclosing_repository_leaves_the_folder_personal(self):
+        self.machine('personal', personal_owners=['me'], work_dirs=[str(self.home / 'work')])
+        (self.home / 'work').mkdir()
+        self.git(self.home, 'init', '-q')
+        self.git(self.home, 'remote', 'add', 'origin', 'https://github.com/me/dotfiles')
+        top = self.repo('src/p', 'https://github.com/me/p')
+        self.assertEqual(self.answer(top), (0, 'personal'))
+        self.assertEqual(self.answer_content(top), (0, 'personal'))
+        (top / 'vendor').mkdir()
+        (top / 'vendor' / 'w').symlink_to(self.home / 'work')
+        self.assertEqual(self.answer_content(top)[1], 'internal')
+
+    def test_a_bare_repository_named_directly_with_a_transport_override_is_not_open(self):
+        self.machine('work', open_orgs=['github.com/up'], personal_owners=['me'])
+        (self.home / '.gitconfig').write_text('[safe]\n\tbareRepository = explicit\n')
+        bare = self.home / 'proj/mirror.git'
+        bare.mkdir(parents=True)
+        self.git(bare, 'init', '-q', '--bare')
+        self.git(bare, '--git-dir=.', 'remote', 'add', 'origin', 'git@github.com:up/mirror')
+        self.assertEqual(self.answer_content(bare), (0, 'open'))
+        self.git(bare, '--git-dir=.', 'config', 'core.sshCommand', 'ssh -i x')
+        self.assertEqual(self.answer_content(bare)[1], 'internal')
+        bare2 = self.home / 'proj/lib.git'
+        bare2.mkdir()
+        self.git(bare2, 'init', '-q', '--bare')
+        self.git(bare2, '--git-dir=.', 'config', 'submodule.library.url', 'https://github.com/up/lib')
+        self.assertEqual(self.answer_content(bare2)[1], 'internal')  # no remote of its own
+
+    def test_a_nested_clone_with_a_transport_override_is_not_confirmed_personal(self):
+        self.machine('personal', work_orgs=['acme'], personal_owners=['me'])
+        top = self.repo('proj/to', 'https://github.com/me/top')
+        inner = self.repo('proj/to/inner', 'gh:me/inner')
+        self.git(inner, 'config', 'url.git@github.com:.insteadOf', 'gh:')
+        self.assertEqual(self.answer_content(top), (0, 'personal'))
+        self.git(inner, 'config', 'core.sshCommand', 'ssh -i x')
+        self.assertEqual(self.answer_content(top)[0], 5)
+
+    def test_a_nested_gitmodules_git_cannot_parse_leaves_the_folder_unconfirmed(self):
+        self.machine('work', work_orgs=['acme'], personal_owners=['me'])
+        top = self.repo('proj/nm', 'https://github.com/me/top')
+        inner = self.repo('proj/nm/inner', 'https://github.com/me/inner')
+        (inner / '.gitmodules').write_text('[submodule "s"]\n\tpath = s\n\turl = https://github.com/acme/s\n[broken\n')
+        self.assertEqual(self.answer_content(top)[0], 5)
 
     def test_a_nested_clone_kept_for_work_makes_its_enclosing_clone_work(self):
         inner = self.home / 'proj/w/inner'
@@ -947,7 +1000,7 @@ class DataGroupTests(unittest.TestCase):
         self.machine(open_orgs=['github.com/up'])
         src = self.repo('lib', 'https://github.com/up/lib')
         (src / '.git' / 'config').write_text('[remote "r0"\n')
-        self.assertEqual(self.answer_content(src), (0, 'internal'))
+        self.assertEqual(self.answer_content(src), (5, 'internal'))
 
 
 if __name__ == '__main__':
