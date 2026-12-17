@@ -3,6 +3,22 @@
 One page on how the pieces built for agents fit together. Decided 2026-12-16 (Agent Config lead, for the owner's overnight goal);
 each tool's own doc has the detail.
 
+## Agent groups (the terms used everywhere)
+
+Three terms, set by the owner on 2026-12-17. A group says what an agent is; the third says how it is managed.
+
+- **Long-lived agents**: the standing team, sessions that keep a role across days and restart from their handoff (EVPN, EVPN Mac,
+  E2E Planning, EVPN Reviews, Mac Setup, Scheduler, Monitor).
+- **Cron agents**: scheduled [delegate-cron](delegate-cron.md) tasks, one headless `delegate run` per tick and no session (the merge
+  reviews, the Submariner, EVPN and Jira reviews).
+- **GitOps-managed agents**: any agent, of either kind, defined in signed config in Git: a `swarm.yml` entry (long-lived) or a
+  `catalog.yml` task (cron). A long-lived agent is hand-started until its entry is signed and applied.
+
+"Standing agent" in the swarm docs and in `keepalive: true` is the spec's name for a long-lived agent that is GitOps-managed.
+Task sessions (a finite piece of work started by agentd) are not a group: they are neither long-lived nor in the spec.
+Each agent's status is one of: GitOps-managed today (signed and applied), drafted for the next signing, or still hand-started
+(with the reason it is left out).
+
 | Piece | Owns | Never does |
 | --- | --- | --- |
 | delegate (claude-skills) | which account and model every non-interactive model run uses, from live quota | start anything on a timer |
@@ -15,8 +31,8 @@ each tool's own doc has the detail.
 
 ## The calls
 
-1. **Scheduled work is a catalog task; a standing agent is a swarm entry.** The default set of agents (roughly what runs now) is
-   the swarm spec per machine: name, pair, folder, prompt file, no schedule. Periodic duties of those agents (usage figure
+1. **A cron agent is a catalog task; a long-lived agent is a swarm entry.** The default set of long-lived agents (roughly what runs
+   now) is the swarm spec per machine: name, pair, folder, prompt file, no schedule. Periodic duties of those agents (usage figure
    refresh, QA sweeps, peer checks) are delegate-cron tasks, so the scheduler drives agent activity and delegate picks the account.
 2. **The spec is private.** It names real projects, so it lives in `~/.config/laptop-setup/swarm/` (and its history in the notes
    store), never in this public repository; the repository carries the tools and the example.
@@ -32,7 +48,7 @@ each tool's own doc has the detail.
    script (two touches). Nothing runs from an unsigned file.
 6. **Until a catalog verifies, an enabled old spender stays.** The macOS lapse burner is off by default; when enabled, it is removed only
    when `delegate-cron verify` exits 0.
-7. **Standing agents never run bypass.** The swarm accepts mode `auto` only. Letting a standing agent skip permission checks would
+7. **GitOps-managed long-lived agents never run bypass.** The swarm accepts mode `auto` only. Letting one skip permission checks would
    loosen agent limits, which is the owner's decision, not a spec option.
 
 ## Validation (what "working" means)
