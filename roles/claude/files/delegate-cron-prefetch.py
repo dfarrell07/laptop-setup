@@ -5,12 +5,15 @@ fetched data, never puts the token in a child's argv or environment, and writes 
 the mirror, below state_dir/mirrors. Standard library only; Python 3.9 compatible.
 """
 import datetime
+import hashlib
 import json
 import os
 import re
+import select
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -54,7 +57,8 @@ class Env(object):
     and a local folder (the caller decides, and only under the test marker)."""
 
     def __init__(self, api_base='https://api.github.com', git_base='https://github.com', token=None, allow_file=False,
-                 scratch_home=None):
+                 scratch_home=None, acli=None):
+        self.acli = acli  # the Jira command line; None: ~/.local/bin/acli
         self.api_base = api_base.rstrip('/')
         self.git_base = git_base.rstrip('/')
         self.token = token
@@ -750,11 +754,17 @@ FETCHERS = {
                         'max_items_per_day': 'int', 'named_extra': 'extra', 'ours_author': 'login'},
     'github-readiness': {'repo': 'repo'},
     'subm-open-prs': {}, 'subm-release-health': {}, 'subm-release-mgmt': {}, 'subm-fbc-addon': {'trigger': 'choice'},
+    'evpn-open-prs': {'repos': 'repolist', 'related_search': 'bool', 'max_items': 'int'},
+    'jira-issues': {'projects': 'projects', 'component': 'component', 'window_days': 'int', 'max_issues': 'int', 'comments': 'int'},
 }
 REQUIRED = {'git-main-since': ('repo',), 'github-open-prs': ('repo',), 'github-readiness': ('repo',), 'subm-open-prs': (),
-            'subm-release-health': (), 'subm-release-mgmt': (), 'subm-fbc-addon': ()}
+            'subm-release-health': (), 'subm-release-mgmt': (), 'subm-fbc-addon': (), 'evpn-open-prs': (),
+            'jira-issues': ('projects',)}
 CHOICES = {'trigger': ('weekly', 'pr-changed')}
-INT_RANGE = {'depth': (1, 100000), 'author_active_days': (1, 3650), 'max_items_per_day': (1, 20)}
+INT_RANGE = {'depth': (1, 100000), 'author_active_days': (1, 3650), 'max_items_per_day': (1, 20), 'max_items': (1, 50),
+             'window_days': (1, 30), 'max_issues': (1, 40), 'comments': (0, 3)}
+JIRA_PROJECT_RE = re.compile(r'[A-Z][A-Z0-9]{1,9}\Z')
+JIRA_COMPONENT_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9 ._/-]{0,59}\Z')
 
 
 def params_error(name, params):
@@ -792,6 +802,14 @@ def params_error(name, params):
             return '%s must be a list of up to %d OWNER/REPO#N items' % (key, MAX_NAMED_EXTRA)
         if kind == 'login' and not (isinstance(value, str) and LOGIN_RE.match(value)):
             return '%s is not a GitHub login' % key
+        if kind == 'repolist' and not (isinstance(value, list) and 1 <= len(value) <= 5
+                                       and all(isinstance(v, str) and REPO_RE.match(v) for v in value)):
+            return '%s must be a list of 1 to 5 OWNER/NAME items' % key
+        if kind == 'projects' and not (isinstance(value, list) and 1 <= len(value) <= 10
+                                       and all(isinstance(v, str) and JIRA_PROJECT_RE.match(v) for v in value)):
+            return '%s must be a list of 1 to 10 Jira project keys (capitals and digits)' % key
+        if kind == 'component' and not (isinstance(value, str) and JIRA_COMPONENT_RE.match(value)):
+            return '%s is not a plain component name' % key
         if kind == 'choice' and value not in CHOICES[key]:
             return '%s must be one of %s' % (key, ', '.join(CHOICES[key]))
     return None
@@ -1610,7 +1628,330 @@ def fetch_subm_fbc_addon(env, params, state_dir, snap_root, task):
     return Result([Item('fbc-addon', item)])
 
 
+EVPN_REPO = 'openshift/evpn-gateway-appliance'
+EVPN_RELATED_CAP = 5
+EVPN_CHECKOUT_CAP = 6
+EVPN_DEFAULT_ITEMS = 25
+
+
+def related_prs(snap, repos):
+    """Open PRs in other public repositories that name one of repos in their text (one search call each: 10 a minute
+    unauthenticated; a rate limit is the caller's `waiting`, any other failure is recorded). -> [(OWNER/NAME, search item)]."""
+    cutoff = iso(snap.since)
+    found, seen = [], set()
+    for repo in repos:
+        query = '"%s" is:pr is:open %s updated:>=%s' % (repo, ' '.join('-repo:' + r for r in repos), cutoff)
+        reply = snap.step('search related pull requests', get_data, snap.env,
+                          '/search/issues?q=%s&sort=updated&order=desc&per_page=30' % urllib.parse.quote(query, safe=''))
+        for item in (reply.get('items') if isinstance(reply, dict) else None) or []:
+            if not (isinstance(item, dict) and type(item.get('number')) is int and 'pull_request' in item
+                    and not item.get('draft') and (item.get('updated_at') or '') >= cutoff):
+                continue
+            match = re.search(r'/repos/([^/]+/[^/]+)\Z', str(item.get('repository_url') or ''))
+            other = match.group(1) if match else ''
+            if not REPO_RE.match(other) or other in repos or (other, item['number']) in seen:
+                continue
+            seen.add((other, item['number']))
+            found.append((other, item))
+    return found
+
+
+def fetch_evpn_open_prs(env, params, state_dir, snap_root, task):
+    """The open PRs of the EVPN repositories updated in the last 48 hours (people before bots), PRs in other public repositories
+    that name them (a search with its own small cap), and a text checkout of each main repository's default and base branches."""
+    repos = list(params.get('repos') or [EVPN_REPO])
+    cap = params.get('max_items', EVPN_DEFAULT_ITEMS)
+    names = [r.split('/')[1] for r in repos]
+    dirs = dict((r, r.split('/')[1] if names.count(r.split('/')[1]) == 1 else r.replace('/', '__')) for r in repos)
+    item = os.path.join(snap_root, 'daily')
+    snap = Snap(env, item, 'evpn', 48)
+    found, listed = [], 0
+    for repo in repos:
+        pulls = snap.step('list ' + repo, list_open_prs, env, repo, snap.since)
+        if pulls is not None:
+            listed += 1
+            snap.repos.append(repo)
+            found += [(repo, p) for p in pulls]
+    if not listed:
+        raise FetchError('no repository could be listed')
+    related = related_prs(snap, repos) if params.get('related_search', True) else []
+    if not found and not related:
+        if listed < len(repos):
+            raise FetchError('some repositories could not be listed, so "no change" is not known')
+        return Result(note='no open pull request changed in the last 48 hours')
+    found = order_prs(found)
+    for repo, pull in found[cap:]:
+        snap.note('%s#%d' % (repo, pull['number']), 'over the %d-PR cap' % cap)
+    related = order_prs(related)
+    for repo, pull in related[EVPN_RELATED_CAP:]:
+        snap.note('%s#%d' % (repo, pull['number']), 'over the %d-related-PR cap' % EVPN_RELATED_CAP)
+    make_dir(item)
+    wanted = []
+    for repo, pull in found[:cap]:
+        if write_pr(snap, repo, dirs[repo], pull):
+            for ref in ((None if repo in [w[0] for w in wanted] else default_branch(snap, repo)),
+                        (pull.get('base') or {}).get('ref')):
+                if isinstance(ref, str) and (repo, ref) not in wanted:
+                    wanted.append((repo, ref))
+    for repo, pull in related[:EVPN_RELATED_CAP]:
+        if write_pr(snap, repo, repo.replace('/', '__'), pull):
+            snap.repos.append(repo)
+    for repo, ref in wanted[EVPN_CHECKOUT_CAP:]:
+        snap.note('checkout %s@%s' % (repo, ref), 'over the %d-checkout cap' % EVPN_CHECKOUT_CAP)
+    for repo, ref in wanted[:EVPN_CHECKOUT_CAP]:
+        fetch_tree(snap, repo, ref, 'repos/%s/%s' % (dirs[repo], ref.replace('/', '__')))
+    snap.finish()
+    return Result([Item('daily', item)])
+
+
+# ---- Jira (read only, through the Jira command line, on the machine it is signed in on) ---------------------------------------
+
+ACLI_TIMEOUT = 60
+JIRA_KEY_RE = re.compile(r'[A-Z][A-Z0-9_]{1,19}-[1-9][0-9]{0,8}\Z')
+JIRA_BASE_FIELDS = 'summary,status,assignee,reporter,priority,issuetype,labels,components,fixVersions,updated,resolution,security'
+JIRA_VIEW_FIELDS = JIRA_BASE_FIELDS + ',comment'
+JIRA_UNAVAILABLE = 'the Jira command line is missing, not signed in or not answering'
+JIRA_SEARCH_FAILING = 'the Jira search keeps failing (not a rate limit): look at the Jira command line sign-in'
+JIRA_SEARCH_FAIL_LIMIT = 4  # consecutive ticks whose search exited non-zero before the task is failed, not waiting
+
+
+def acli_env():
+    """The whole environment of the Jira command line. On Linux only, the session bus and runtime folder of this tick's own
+    environment (the secret store of the session answers over them); nothing else is passed on."""
+    env = {'HOME': os.path.expanduser('~'), 'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C'}
+    if sys.platform.startswith('linux'):
+        for name in ('DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR'):
+            if os.environ.get(name):
+                env[name] = os.environ[name]
+    return env
+
+
+def run_acli(env, args):
+    """The Jira command line with a fixed argument list: no shell, a minimal environment, a timeout bounded by the tick, its
+    error output thrown away, its output read up to a cap. -> the parsed JSON of its output. Missing, failing or slow is
+    RateLimited (`waiting`: no snapshot, nothing quoted); output over the cap or not JSON is a FetchError."""
+    path = env.acli or os.path.join(os.path.expanduser('~'), '.local', 'bin', 'acli')
+    timeout = ACLI_TIMEOUT
+    if env.deadline is not None:
+        timeout = min(timeout, env.deadline - time.monotonic())
+    if timeout <= 0:
+        raise RateLimited(JIRA_UNAVAILABLE)
+    out = b''
+    late = False
+    end = time.monotonic() + timeout
+    try:
+        # its own process group: on a timeout or an over-long output everything it started dies with it
+        with subprocess.Popen([path] + list(args), env=acli_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, start_new_session=True) as proc:
+            def stop():
+                if proc.poll() is None:
+                    try:
+                        os.killpg(proc.pid, 9)
+                    except OSError:
+                        pass
+            try:
+                # the read is bounded by the time left, not only the wait: a helper of another session may keep the pipe open
+                fd = proc.stdout.fileno()
+                while len(out) <= MAX_JSON:
+                    left = end - time.monotonic()
+                    if left <= 0:
+                        late = True
+                        break
+                    if not select.select([fd], [], [], left)[0]:
+                        continue
+                    chunk = os.read(fd, 65536)
+                    if not chunk:
+                        break
+                    out += chunk
+                if late or len(out) > MAX_JSON:
+                    stop()
+                try:
+                    proc.wait(timeout=max(end - time.monotonic(), 0.1))
+                except subprocess.TimeoutExpired:
+                    late = True
+                    stop()
+            except BaseException:
+                stop()
+                raise
+    except (OSError, subprocess.SubprocessError):
+        raise RateLimited(JIRA_UNAVAILABLE)
+    if late:
+        raise RateLimited(JIRA_UNAVAILABLE)
+    if len(out) > MAX_JSON:
+        raise FetchError('the Jira output is over the size cap')
+    if proc.returncode != 0:
+        err = RateLimited(JIRA_UNAVAILABLE)
+        err.status = 'exit'
+        raise err
+    try:
+        return json.loads(out.decode('utf-8'))
+    except (ValueError, RecursionError):
+        raise FetchError('the Jira output is not JSON')
+
+
+def adf_text(node, depth=0):
+    """Plain text of a Jira rich-text document (or a string), at most 20000 characters."""
+    out = []
+
+    def walk(item, level):
+        if sum(len(p) for p in out) > 20000 or level > 20:
+            return
+        if isinstance(item, str):
+            out.append(item)
+        elif isinstance(item, dict):
+            if isinstance(item.get('text'), str):
+                out.append(item['text'])
+            for child in item.get('content') or []:
+                walk(child, level + 1)
+            if item.get('type') in ('paragraph', 'heading', 'listItem', 'codeBlock'):
+                out.append('\n')
+        elif isinstance(item, list):
+            for child in item:
+                walk(child, level + 1)
+
+    walk(node, depth)
+    return ''.join(out).strip()
+
+
+def jira_name(value):
+    if isinstance(value, dict):
+        value = value.get('displayName') or value.get('name')
+    return cut(value, 100) if isinstance(value, str) else None
+
+
+def jira_names(values):
+    return [n for n in (jira_name(v) for v in (values if isinstance(values, list) else [])[:20]) if n]
+
+
+def jira_updated(text):
+    """The UTC time of a Jira timestamp, or None."""
+    match = re.match(r'(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?(Z|[+-]\d\d:?\d\d)?', text if isinstance(text, str) else '')
+    if not match:
+        return None
+    when = datetime.datetime.strptime(match.group(1), '%Y-%m-%dT%H:%M:%S').replace(tzinfo=datetime.timezone.utc)
+    zone = match.group(2)
+    if zone and zone != 'Z':
+        minutes = int(zone[1:3]) * 60 + int(zone[-2:])
+        when -= datetime.timedelta(minutes=minutes if zone[0] == '+' else -minutes)
+    return when
+
+
+def jira_meta(key, fields):
+    labels = fields.get('labels')
+    all_labels = [l for l in labels if isinstance(l, str)] if isinstance(labels, list) else None
+    # an unreadable label list cannot show the issue is clear: treated as restricted
+    security = all_labels is None or fields.get('security') is not None or any(l.lower().startswith('security') for l in all_labels) or (
+        fields.get('resolution') is None and any(l.startswith('CVE-') for l in all_labels))
+    return {'key': key, 'summary': cut(fields.get('summary'), 300), 'type': jira_name(fields.get('issuetype')),
+            'priority': jira_name(fields.get('priority')), 'status': jira_name(fields.get('status')),
+            'assignee': jira_name(fields.get('assignee')), 'reporter': jira_name(fields.get('reporter')),
+            'labels': [cut(l, 100) for l in (all_labels or [])[:20]], 'components': jira_names(fields.get('components')),
+            'fixVersions': jira_names(fields.get('fixVersions')), 'updated': cut(fields.get('updated'), 40),
+            'security': security}
+
+
+def jira_comments(fields, count):
+    block = fields.get('comment')
+    items = [c for c in (block.get('comments') if isinstance(block, dict) else None) or []
+             if isinstance(c, dict) and not c.get('visibility') and c.get('jsdPublic') is not False]  # restricted comments are left out
+    items.sort(key=lambda c: str(c.get('created') or ''))
+    return [{'author': jira_name(c.get('author')), 'created': cut(c.get('created'), 40),
+             'body': cut(adf_text(c.get('body')), REVIEW_CAP)} for c in items[-count:]] if count else []
+
+
+def jira_search(env, state_dir, task, args):
+    """The search. A search that exits non-zero keeps the task `waiting`, until it has done so on JIRA_SEARCH_FAIL_LIMIT ticks
+    in a row: then it is a failure with a fixed text. The count is kept in the state folder (private file)."""
+    rel = 'prefetch/jira-search-fails-%s-%s.json' % (re.sub(r'[^A-Za-z0-9._-]', '_', str(task))[:60],
+                                                     hashlib.sha256(str(task).encode('utf-8')).hexdigest()[:8])
+    path = state_file(state_dir, rel)
+    try:
+        found = run_acli(env, args)
+    except RateLimited as exc:
+        if getattr(exc, 'status', None) != 'exit':
+            raise
+        count = read_state(state_dir, rel).get('fails')
+        count = (count if isinstance(count, int) and 0 <= count < 1000 else 0) + 1
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix='.jira-fails-', suffix='.tmp', dir=os.path.dirname(path))  # 0600, a new name
+        with os.fdopen(fd, 'w') as handle:
+            handle.write(json.dumps({'fails': count}))
+        os.replace(tmp, path)
+        if count >= JIRA_SEARCH_FAIL_LIMIT:
+            raise FetchError(JIRA_SEARCH_FAILING)
+        raise RateLimited(JIRA_UNAVAILABLE)
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    return found
+
+
+def fetch_jira_issues(env, params, state_dir, snap_root, task):
+    """Issues of the named projects updated in the last window_days, read through the Jira command line: meta.json for each
+    and, when asked, its last comments. The JQL is built here from the validated catalog values."""
+    projects, days = params['projects'], params.get('window_days', 7)
+    limit, count = params.get('max_issues', 40), params.get('comments', 0)
+    if sys.platform == 'darwin':
+        raise FetchError('jira-issues is not run on macOS')
+    jql = 'project in (%s)' % ', '.join(projects)
+    if params.get('component'):
+        jql += ' AND component = "%s"' % params['component']
+    jql += ' AND updated >= -%dd ORDER BY updated DESC' % days
+    item = os.path.join(snap_root, 'daily')
+    snap = Snap(env, item, 'jira', days * 24)
+    found = jira_search(env, state_dir, task, ['jira', 'workitem', 'search', '--jql', jql, '--json', '--limit', str(limit)])
+    found = found.get('issues') if isinstance(found, dict) else found
+    keys = []
+    for entry in found if isinstance(found, list) else []:
+        key = entry.get('key') if isinstance(entry, dict) else None
+        if isinstance(key, str) and JIRA_KEY_RE.match(key) and key.split('-')[0] in projects and key not in keys:
+            keys.append(key)
+    keys = keys[:limit]
+    if not keys:
+        return Result(note='no Jira issue changed in the last %d days' % days)
+    make_dir(item)
+    issues = make_dir(os.path.join(item, 'issues'))
+    tried = viewed = kept = 0
+    for key in keys:
+        tried += 1
+        view = snap.step('view ' + key, view_issue, env, key, JIRA_VIEW_FIELDS if count else JIRA_BASE_FIELDS)
+        if view is None:
+            continue
+        viewed += 1
+        fields = view.get('fields') if isinstance(view.get('fields'), dict) else {}
+        when = jira_updated(fields.get('updated'))
+        if when is not None and when < snap.since:
+            continue
+        make_dir(os.path.join(issues, key))
+        snap.put_json('issues/%s/meta.json' % key, jira_meta(key, fields))
+        if count:
+            snap.put_json('issues/%s/comments.json' % key, jira_comments(fields, count))
+        kept += 1
+    if tried and not viewed:
+        raise RateLimited(JIRA_UNAVAILABLE)
+    if not kept:
+        shutil.rmtree(item, ignore_errors=True)
+        return Result(note='no Jira issue changed in the last %d days' % days)
+    snap.finish()
+    return Result([Item('daily', item)])
+
+
+def view_issue(env, key, fields):
+    """One issue's fields. A command that exits non-zero for this issue alone is an error of this step, not of the run."""
+    try:
+        view = run_acli(env, ['jira', 'workitem', 'view', key, '--fields', fields, '--json'])
+    except RateLimited as exc:
+        if getattr(exc, 'status', None) == 'exit':
+            raise FetchError('the Jira command could not view the issue')
+        raise
+    if not isinstance(view, dict):
+        raise FetchError('the Jira output has an unexpected shape')
+    return view
+
+
 FETCH_FUNCTIONS = {'git-main-since': fetch_git_main_since, 'github-open-prs': fetch_github_open_prs,
+                   'evpn-open-prs': fetch_evpn_open_prs, 'jira-issues': fetch_jira_issues,
                    'github-readiness': fetch_github_readiness, 'subm-open-prs': fetch_subm_open_prs,
                    'subm-release-health': fetch_subm_release_health, 'subm-release-mgmt': fetch_subm_release_mgmt,
                    'subm-fbc-addon': fetch_subm_fbc_addon}

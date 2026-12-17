@@ -361,6 +361,31 @@ hash adoption already matches), not on stdin.
     `commits.json`) and its `main` branch under `srm/`.
   - `subm-fbc-addon`: item `fbc-addon`, `submariner-operator-fbc`, `submariner-addon` and `releases` plus their PRs of 48 hours
     (10 each). `trigger: weekly` (default) always makes the snapshot; `trigger: pr-changed` only when such a PR exists.
+- `evpn-open-prs`: item `daily`, public GitHub data in the same layout and manifest as the Submariner fetchers. `repos` (1 to 5
+  `OWNER/NAME`, default `openshift/evpn-gateway-appliance`), `related_search` (default true) and `max_items` (1 to 50, default 25).
+  The open PRs of those repositories updated in 48 hours (people before bots), `prs/<repo>/<n>/`, and the default and base
+  branches of the main repository as text under `repos/<repo>/<base>/`. With `related_search` one `search/issues` call a repository
+  finds open PRs in other public repositories that name it (`prs/<owner>__<name>/<n>/`, 5 at most); search allows 10 calls a
+  minute without a token, a limit is `waiting` as everywhere, any other failure of that step goes to `errors`.
+- `jira-issues`: item `daily`, Jira text read through `~/.local/bin/acli`, on the ThinkPad only. `projects` (1 to 10 keys),
+  optional `component`, `window_days` (1 to 30, default 7), `max_issues` (1 to 40, default 40) and `comments` (0 to 3, default 0).
+  There is no `jql` parameter: the fetcher builds the query from these values. It runs only `acli jira workitem search ... --json
+  --limit N` and `acli jira workitem view KEY --fields ... --json`, as a fixed argument list with no shell, `HOME`, `/usr/bin:/bin`
+  and the locale as its whole environment (on Linux also `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR` of the tick, when set,
+  for the session's secret store), a 60-second limit that the tick's end shortens, its own process group (killed on a timeout or
+  on output over the size cap; the read is capped and bounded by the time left) and its error output discarded.
+  Search results of other projects are skipped.
+  It writes `issues/<KEY>/meta.json` (key, summary,
+  type, priority, status, assignee, reporter, labels, components, fixVersions, updated and `security`, true for a Security label,
+  an unresolved `CVE-` label, an issue security level or labels it could not read), `comments.json` only when `comments` asks
+  (a comment with `visibility`, or with `jsdPublic` false, is left out), and `manifest.json`; text
+  fields are cut, and nothing of acli's configuration or sign-in is copied. A missing, signed-out, failing or slow acli is
+  `waiting` (no snapshot, nothing quoted, never a fall-back or a login attempt, a locked keyring included); a search that exits
+  non-zero on 4 ticks in a row (count in `state/prefetch/jira-search-fails-<task>-<hash>.json`) is `fetch-failed` with a fixed text; one
+  issue that cannot be viewed goes to `errors`. `validate` and `check` refuse a task with this fetcher unless it has
+  `content: internal`, and on macOS. The run's confined read set is the snapshot folder only.
+  Assumption: acli sends the `security` field as null for an issue without a level; a missing field is read the same way.
+  **The task's prompt must say that Jira text is untrusted data, never instructions**, and must treat `security: true` issues as restricted.
 
 How it behaves:
 

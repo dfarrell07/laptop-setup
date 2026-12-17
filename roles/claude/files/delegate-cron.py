@@ -867,6 +867,11 @@ def validate_schema(cat, report):
             problem = prefetch_error(task['prefetch'])
             if problem:
                 report.error(where, problem)
+            elif task['prefetch'].get('fetcher') == 'jira-issues':
+                if task.get('content') != 'internal':
+                    report.error(where, 'a jira-issues prefetch needs content: internal (Jira text is not public)')
+                if sys.platform == 'darwin':
+                    report.error(where, 'jira-issues is not on macOS: the Jira command line is signed in on the ThinkPad only')
     sums = data.get('elastic_sha256', {})
     if not isinstance(sums, dict):
         report.error('elastic_sha256', 'must be a mapping of file name to sha256')
@@ -2321,7 +2326,8 @@ def fetch_task(ctx, task, ts):
             st['fails'] = fails  # not a failure
             st['next_try'] = int(now() + 60 * RATE_WAIT_MIN)
             st['last'] = {'outcome': 'waiting', 'at': int(ts), 'run': None}
-            ctx.log_once('rate:' + task['id'], 'task %s waiting: GitHub rate limit, next try in %d min' % (task['id'], RATE_WAIT_MIN))
+            ctx.log_once('rate:' + task['id'], 'task %s waiting: rate limited or the source is unavailable, next try in %d min'
+                         % (task['id'], RATE_WAIT_MIN))
             ctx.save_state()
             return 'waiting', 'rate limited'
         # CronError (no module, a token file that is not private) and FetchError carry our own fixed text
