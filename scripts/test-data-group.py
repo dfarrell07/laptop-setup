@@ -1060,6 +1060,36 @@ class DataGroupTests(unittest.TestCase):
         (self.home / 'onlyroot').write_text(fake)  # GitHub knows only the fake root
         self.assertEqual(self.answer_content(repo)[1], 'internal')
 
+    def test_a_legacy_graft_file_and_a_second_fetch_url_behind_insteadof_are_not_open(self):
+        self.machine('work', open_orgs=['github.com/up', 'github.com/other'], personal_owners=['me'])
+        repo = self.repo('proj/gf', 'https://github.com/up/lib')
+        self.assertEqual(self.answer_content(repo), (0, 'open'))
+        (repo / '.git' / 'info').mkdir(exist_ok=True)
+        (repo / '.git' / 'info' / 'grafts').write_text('')
+        self.assertEqual(self.answer_content(repo)[1], 'internal')  # not honoured by every git: refused
+        (repo / '.git' / 'info' / 'grafts').unlink()
+        two = self.repo('proj/two', 'https://github.com/up/lib')
+        self.git(two, 'remote', 'set-url', '--add', 'r0', 'https://github.com/up/zzlib')
+        self.git(two, 'remote', 'set-url', '--push', 'r0', 'https://github.com/up/lib')
+        self.git(two, 'config', 'url.https://github.com/other/.insteadOf', 'https://github.com/up/zz')
+        (self.home / 'nocommit').write_text('other/lib\n')
+        self.assertEqual(self.answer_content(two)[1], 'internal')  # `remote -v` shows only one fetch URL here
+        (self.home / 'nocommit').unlink()
+        self.assertEqual(self.answer_content(two), (0, 'open'))
+
+    def test_a_later_root_that_gh_knows_counts_when_an_earlier_one_was_unknown(self):
+        self.machine('work', open_orgs=['github.com/up'], personal_owners=['me'])
+        repo = self.repo('proj/roots', 'https://github.com/up/lib')
+        self.git(repo, 'checkout', '-q', '--orphan', 'side')
+        self.git(repo, 'commit', '-qm', 'second root', '--allow-empty')
+        self.git(repo, 'checkout', '-q', 'main')
+        self.git(repo, 'merge', '-q', '--allow-unrelated-histories', '-m', 'm', 'side')
+        roots = subprocess.run(['git', 'rev-list', '--max-parents=0', 'HEAD'], cwd=repo, env=self.env, capture_output=True,
+                               text=True, check=True).stdout.split()
+        self.assertEqual(len(roots), 2)
+        (self.home / 'onlyroot').write_text(roots[-1])  # GitHub knows only one of the two roots
+        self.assertEqual(self.answer_content(repo), (0, 'open'))
+
     def test_a_dangling_branch_symref_is_unreadable_not_unborn(self):
         self.machine('work', open_orgs=['github.com/up'], personal_owners=['me'])
         src = self.repo('proj/ds', 'https://github.com/up/lib')
