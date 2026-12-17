@@ -1,11 +1,18 @@
 #!/usr/bin/env -S python3 -I
 """Whether a folder holds work or personal data, for agent-start (docs/agent-start.md, "Data group").
 
-usage: data-group --dir D
+usage: data-group --dir D [--content]
 
 Prints work or personal and exits 0; exits 4, printing nothing on stdout, when only the machine's profile says
 personal (a guess, not a confirmation). The reason goes to stderr. Facts come from
-~/.local/share/laptop-setup/machine.json (profile, work_orgs, work_dirs, personal_owners).
+~/.local/share/laptop-setup/machine.json (profile, work_orgs, work_dirs, personal_owners, open_orgs).
+
+With --content the answer is delegate's data mark: open, internal (what work means above) or personal. Open only
+by an explicit source: every remote of the folder's repository (and its superprojects, submodules, enclosing and
+nested repositories) is a public GitHub repository, or a public fork of one, that an open_orgs entry
+(github.com/OWNER or github.com/OWNER/REPO) names, as gh says now; it holds even under a work_dirs folder, never
+where a work_orgs entry also matches. Anything else stays as above: a folder that is no repository, an unknown or
+local remote, a private or unconfirmed one, a mix.
 
 Work when any remote (of the repository, its superprojects, submodules and enclosing repositories), or a GitHub fork's
 parent or source (or the owner it was transferred to), is in work_orgs, or the folder is under a work_dirs entry, or
@@ -297,6 +304,124 @@ def repo_owners(owner, name):
     return owners if p.returncode == 0 and owners else None
 
 
+@functools.lru_cache(maxsize=None)
+def github_repo(owner, name):
+    """(private, own full name, parent's, source's) as GitHub says now, names lowercased and empty when none; None when
+    gh can't say. Asked once a run and never kept."""
+    try:
+        p = subprocess.run(["gh", "api", "--hostname", "github.com", f"repos/{owner}/{name}", "--jq",
+                            "[.private, .full_name, (.parent.full_name // \"\"), (.source.full_name // \"\")] | @tsv"],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    fields = p.stdout.rstrip("\n").split("\t")
+    if p.returncode != 0 or len(fields) != 4 or fields[0] not in ("true", "false") or not fields[1]:
+        return None
+    return fields[0] == "true", *[f.lower() for f in fields[1:]]
+
+
+def open_entry(full, entries):
+    """Whether github.com/owner/repo is named by an open_orgs entry: github.com/owner or github.com/owner/repo."""
+    owner = full.split("/", 1)[0]
+    return f"github.com/{owner}" in entries or f"github.com/{full}" in entries
+
+
+OPEN_URL = re.compile(r"^(?:(https|ssh)://(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9.-]+(?::(\d+))?/|"
+                      r"(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9.-]+:)[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/?$")
+
+
+def open_url_ok(url):
+    """Whether url is a plain https or ssh remote (or scp-like) of exactly OWNER/REPO: no query, fragment, odd userinfo,
+    other scheme or port, no more path. What git reaches and what parse_remote reads can differ for anything else."""
+    m = OPEN_URL.match(url)
+    if not m:
+        return False
+    scheme, port = m.group(1), m.group(2)
+    return port is None or (scheme == "https" and port == "443") or (scheme == "ssh" and port in ("22", "443"))
+
+
+def open_remote(url, entries, work):
+    """None when this remote is open (a public GitHub repository an entry names, or a public fork of such ones, none of
+    them a work org's), else why not."""
+    p = parse_remote(url)
+    if not p or p[0] != "github.com" or len(p[1]) != 2 or not open_url_ok(url):
+        return f"{url} is not a plain GitHub OWNER/REPO remote"
+    info = github_repo(p[1][0], p[1][1])
+    if info is None:
+        return f"gh could not say about {p[1][0]}/{p[1][1]}"
+    private, full, parent, source = info
+    if private:
+        return f"{full} is private"
+    for n in (full, parent, source):  # a transfer or an upstream into a work org: work wins over every name gh gives
+        if n and is_work("github.com", n.split("/"), work):
+            return f"{n} is a work_orgs one"
+    names = [n for n in dict.fromkeys((parent, source)) if n] or [full]  # a fork is judged by what it forks
+    for n in names:
+        if not open_entry(n, entries):
+            return f"{n} is in no open_orgs entry"
+        if n != full:  # the upstream's own visibility
+            owner, _, name = n.partition("/")
+            up = github_repo(owner, name)
+            if up is None or up[0]:
+                return f"{n} is private or gh could not say"
+    return None
+
+
+def nested_remotes(cwd, written, limit=20000):
+    """The remote URLs of every repository in the tree around the folder that its own git does not list (untracked
+    clones, scratch repositories, those inside them, siblings): the walk starts at the outermost enclosing repository's
+    top level. Raises Unreadable when a folder cannot be read, a repository has no remote, a symlink leaves the tree, or
+    the walk passes limit."""
+    top = (git_out(cwd, "rev-parse", "--show-toplevel") or "").strip()
+    if not top:
+        raise Unreadable
+    root = top
+    while os.path.dirname(root) != root and git_marker_above(os.path.dirname(root)):
+        outer = (git_out(os.path.dirname(root), "rev-parse", "--show-toplevel") or "").strip()
+        if not outer or outer == root:
+            raise Unreadable
+        root = outer
+
+    def fail(err):
+        raise Unreadable
+    urls, seen, real = [], 0, os.path.realpath(root)
+    for here, dirs, _ in os.walk(root, followlinks=False, onerror=fail):
+        seen += 1
+        if seen > limit:
+            raise Unreadable
+        for d in dirs:
+            path = os.path.join(here, d)
+            if os.path.islink(path):
+                target = os.path.realpath(path)
+                if target != real and not target.startswith(real + os.sep):
+                    raise Unreadable  # a link out of the tree: what it holds is not judged
+        dirs[:] = [d for d in dirs if d != ".git"]
+        if os.path.lexists(os.path.join(here, ".git")) and os.path.realpath(here) != os.path.realpath(top):
+            found = with_local_remotes(here, [], written)  # its own remotes (an enclosing repository is judged anyway)
+            if not found:
+                raise Unreadable  # a repository nothing public is known about
+            urls.extend(found)
+    return urls
+
+
+def open_signal(top_dir, urls, written, entries, work):
+    """-> (True, why) when every remote around the folder is open, else (False, why)."""
+    if not entries:
+        return False, "no open_orgs entry"
+    if not urls or urls == UNREADABLE:
+        return False, "no repository remote to judge"
+    written = list(written)
+    try:
+        urls = list(urls) + nested_remotes(top_dir, written)
+    except Unreadable:
+        return False, "a folder below or around this one cannot be read, a repository there has no remote, or there are too many folders"
+    for url in dict.fromkeys(written + urls):  # as written, and as git uses them after insteadOf
+        why = open_remote(url, entries, work)
+        if why:
+            return False, why
+    return True, "every remote is a public repository named by open_orgs"
+
+
 def is_work(host, segments, work):
     """A work_orgs entry names an owner on any host (`org`), a group or subgroup on a host (`host/org`,
     `host/group/subgroup`) or a whole host (`host.tld`)."""
@@ -335,8 +460,9 @@ def under_work_dir(places, dirs):
     return None
 
 
-def repo_signal(cwd, facts):
-    """-> ("work"|"personal"|None, why); None says nothing, so the machine's profile is the only guess."""
+def repo_signal(cwd, facts, content=False):
+    """-> ("open"|"work"|"personal"|None, why); None says nothing, so the machine's profile is the only guess. Open
+    only with content, from open_orgs."""
     def strings(key):
         v = facts.get(key)
         return [x.strip() for x in v if isinstance(x, str) and x.strip()] if isinstance(v, list) else []
@@ -344,6 +470,11 @@ def repo_signal(cwd, facts):
     mine = {o.lower() for o in strings("personal_owners")}
     places, written = [cwd], []
     urls = repo_urls(cwd, places, written)
+    if content and isinstance(urls, list) and urls and not any(
+            p and is_work(p[0], p[1], work) for p in map(parse_remote, [*written, *urls])):
+        is_open, why = open_signal(cwd, urls, written, {o.lower() for o in strings("open_orgs")}, work)
+        if is_open:
+            return "open", why
     hit = under_work_dir(places, strings("work_dirs"))
     if hit:
         return "work", f"under {hit}"
@@ -382,6 +513,8 @@ def repo_signal(cwd, facts):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="data-group", allow_abbrev=False)
     parser.add_argument("--dir", required=True)
+    parser.add_argument("--content", action="store_true",
+                        help="answer open, internal or personal (delegate's data mark) instead of work or personal")
     args = parser.parse_args(argv)
     try:  # from inside D, so that git and ssh -G see what a session started there would
         os.chdir(os.path.expanduser(args.dir))
@@ -389,16 +522,17 @@ def main(argv=None):
         print(f"data-group: error: --dir {args.dir}: {e.strerror}", file=sys.stderr)
         return 2
     facts = machine_facts()
-    group, why = repo_signal(os.getcwd(), facts)
+    group, why = repo_signal(os.getcwd(), facts, args.content)
+    mark = {"work": "internal"} if args.content else {}
     if group:
-        print(f"data-group: {group} ({why})", file=sys.stderr)
-        print(group)
+        print(f"data-group: {mark.get(group, group)} ({why})", file=sys.stderr)
+        print(mark.get(group, group))
         return 0
     if facts.get("profile") == "personal":
         print(f"data-group: only this machine's profile says personal ({why})", file=sys.stderr)
         return 4
-    print(f"data-group: work (this machine's profile; {why})", file=sys.stderr)
-    print("work")
+    print(f"data-group: {mark.get('work', 'work')} (this machine's profile; {why})", file=sys.stderr)
+    print(mark.get("work", "work"))
     return 0
 
 

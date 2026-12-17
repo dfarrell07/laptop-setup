@@ -186,7 +186,7 @@ class AgentStartBase(unittest.TestCase):
                'GOOGLE_APPLICATION_CREDENTIALS': '/caller/creds.json', 'OPENAI_API_KEY': 'caller-key',
                'CLAUDE_CONFIG_DIR': '/caller/claude', 'CLAUDE_CODE_SESSION_ID': 'caller-uuid',
                'CLAUDE_CODE_BRIDGE_SESSION_ID': 'session_caller1', 'CLAUDE_CODE_MESSAGING_SOCKET': '/caller/sock',
-               'AGENT_DATA_GROUP': 'personal', 'CLAUDECODE': '1'}
+               'AGENT_DATA_GROUP': 'personal', 'AGENT_DATA_CONTENT': 'personal', 'CLAUDECODE': '1'}
         env.update(extra)
         return {k: v for k, v in env.items() if v is not None}
 
@@ -194,8 +194,9 @@ class AgentStartBase(unittest.TestCase):
         return subprocess.run(['/bin/bash', str(self.out / script), *args], env=self.env(**env), capture_output=True,
                               text=True, cwd=cwd or self.work, timeout=60)
 
-    def run_args(self, pair='claude/personal', group='work', name='t1', extra=(), dir=None):
-        return ['run', '--pair', pair, '--group', group, '--dir', str(dir or self.dir), '--name', name,
+    def run_args(self, pair='claude/personal', group='work', name='t1', extra=(), dir=None, content=None):
+        mark = ['--content', content] if content else ['--group', group]
+        return ['run', '--pair', pair, *mark, '--dir', str(dir or self.dir), '--name', name,
                 '--prompt-file', str(self.prompt), *extra]
 
     def started(self, *args, **kw):
@@ -4560,6 +4561,181 @@ class AgentStartResume(AgentStartBase):
         self.assertEqual(argv[argv.index('--add-dir') + 1:][:3], [str(extra), '--resume', self.ID])
 
 
+@unittest.skipUnless(TMUX, 'tmux not installed')
+class AgentStartContent(AgentStartBase):
+    """--content open|internal|personal|auto: data-group's mark for the folder, the pair rule (docs/agent-start.md "Data
+    classes") and a declared mark never looser than the folder's."""
+
+    @classmethod
+    def setUpClass(cls):  # run-tests.py keeps a class with its own setUpClass in one process
+        super().setUpClass()
+
+    def says(self, mark, rc=0):
+        """data-group answering the content question with mark (nothing else is asked of it here)."""
+        body = f'echo {mark}' if rc == 0 else f'exit {rc}'
+        self.data_group.write_text(f'#!/bin/sh\n[ "$1" = --dir ] && [ "$3" = --content ] || exit 2\n{body}\n')
+        self.data_group.chmod(0o755)
+
+    def check(self, pair='claude/personal', content='auto', **kw):
+        return self.start('check', *self.run_args(pair, content=content, **kw)[1:])
+
+    def test_open_takes_any_pair_but_a_personal2_one_and_is_exported(self):
+        self.says('open')
+        for pair in ('claude/personal', 'claude/work', 'codex/work', 'codex/personal', 'agy/personal'):
+            for content in ('open', 'auto'):
+                out = self.check(pair, content)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertEqual(out.stdout, f'ok pair={pair} content=open group=work mode=auto trust=unknown '
+                                 'unchecked=lock,name,worktree\n')
+        self.started('claude/personal', content='open')
+        _, env, _ = self.call('claude')
+        self.assertEqual((env['AGENT_DATA_CONTENT'], env['AGENT_DATA_GROUP']), ('open', 'work'))
+        meta = (self.state() / S / 'meta').read_text()
+        self.assertIn('\ncontent=open\n', meta)
+        # a personal2 pair takes only data confirmed as personal: open is public, but loosening that is the owner's
+        self.machine('personal')
+        out = self.check('claude/personal2', 'open')
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('claude/personal2 takes only data data-group confirms as the owner', out.stderr)
+
+    def test_internal_takes_only_a_work_pair(self):
+        self.says('internal')
+        for pair in ('claude/personal', 'codex/personal', 'agy/personal'):
+            for content in ('internal', 'auto'):
+                self.refused(self.start(*self.run_args(pair, content=content)), f'{pair} does not take internal data')
+        for pair in ('claude/work', 'codex/work'):
+            out = self.check(pair)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn(f'ok pair={pair} content=internal group=work ', out.stdout)
+        self.started('claude/work', content='auto')
+        _, env, _ = self.call('claude')
+        self.assertEqual((env['AGENT_DATA_CONTENT'], env['AGENT_DATA_GROUP']), ('internal', 'work'))
+        # an old --group work caller is unchanged: a personal pair on work data starts
+        self.started('claude/personal', 'work', name='old')
+        self.assertNotIn('content=', (self.state() / 'claude-personal-my_proj-old' / 'meta').read_text())
+
+    def test_personal_takes_no_work_pair(self):
+        self.says('personal')
+        self.refused(self.start(*self.run_args('claude/work', content='auto')), 'claude/work (a work account) does not take personal')
+        out = self.check('claude/personal', 'auto')
+        self.assertIn('content=personal group=personal ', out.stdout)
+        self.machine('personal')
+        out = self.check('claude/personal2', 'auto')
+        self.assertEqual(out.returncode, 0, out.stderr)
+
+    def test_a_declared_mark_is_never_looser_than_the_folders(self):
+        self.says('internal')
+        self.refused(self.start(*self.run_args(content='open')), 'data-group says')
+        self.assertIn('not open: open comes only from agent_open_orgs', self.check('claude/work', 'open').stderr)
+        self.assertIn('cannot be declared personal', self.check('claude/personal', 'personal').stderr)
+        self.says('personal')
+        self.assertIn('not open', self.check('claude/personal', 'open').stderr)
+        self.assertIn('cannot be declared internal', self.check('claude/work', 'internal').stderr)
+        # stricter than the folder is fine: internal or personal on an open one
+        self.says('open')
+        out = self.check('claude/work', 'internal')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('content=internal group=work ', out.stdout)
+        out = self.check('claude/personal', 'personal')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('content=personal group=personal ', out.stdout)
+        self.assertNotIn('guessed', out.stdout)
+
+    def test_a_guess_from_the_profile_is_never_open(self):
+        self.says('x', rc=4)
+        out = self.check('claude/personal', 'auto')
+        self.assertIn('content=personal group=personal ', out.stdout)
+        self.assertIn(' guessed=1 ', out.stdout)
+        self.assertIn('only guessed as personal, not open', self.check('claude/personal', 'open').stderr)
+        out = self.check('claude/work', 'internal')  # the declared mark is the safe one; nothing is guessed
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertNotIn('guessed', out.stdout)
+        self.started('claude/personal', content='auto')
+        self.assertNotIn('AGENT_DATA_CONTENT', self.call('claude')[1])
+        self.assertIn('\ngroup_guessed=1\n', (self.state() / S / 'meta').read_text())
+
+    def test_the_new_worktree_must_read_open_too(self):
+        src = self.repo()
+        self.data_group.write_text('#!/bin/sh\ncase $2 in */worktrees/*) echo internal ;; *) echo open ;; esac\n')
+        self.data_group.chmod(0o755)
+        self.refused(self.start(*self.run_args(content='open', dir=src)), 'was judged for --content open, but its new worktree reads as internal')
+        self.data_group.write_text('#!/bin/sh\necho open\n')
+        self.started(content='open', dir=src)
+
+    def test_group_and_content_are_one_or_the_other_and_checked(self):
+        self.says('open')
+        result = self.start('run', '--pair', 'claude/personal', '--group', 'work', '--content', 'open', '--dir', str(self.dir),
+                            '--name', 't1', '--prompt-file', str(self.prompt))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('--group and --content name the same thing', result.stderr)
+        self.refused(self.start(*self.run_args(content='public')), '--content must be open, internal, personal or auto')
+        self.data_group.unlink()
+        self.refused(self.start(*self.run_args(content='auto')), 'data-group not available')
+        self.says('open', rc=2)
+        self.refused(self.start(*self.run_args(content='auto')), 'data-group gave no answer (exit 2')
+        self.says('maybe')
+        self.refused(self.start(*self.run_args(content='auto')), 'data-group printed no open, internal or personal')
+
+    def by_folder(self, **answers):
+        """data-group answering by a word in the folder's path (the first match wins), open for the rest."""
+        arms = ''.join(f'*{word}*) echo {mark} ;; ' for word, mark in answers.items())
+        self.data_group.write_text(f'#!/bin/sh\n[ "$3" = --content ] || exit 2\ncase "$2" in {arms}*) echo open ;; esac\n')
+        self.data_group.chmod(0o755)
+
+    def folder(self, name):
+        d = self.work / name
+        d.mkdir(exist_ok=True)
+        d.chmod(0o700)
+        return d.resolve()
+
+    def test_an_extra_folder_may_not_be_looser_than_the_mark(self):
+        self.by_folder(secret='internal', mine='personal')
+        secret, plain, mine = self.folder('secret-dir'), self.folder('plain-dir'), self.folder('mine-dir')
+        for content, pair, bad in (('open', 'claude/personal', secret), ('open', 'claude/personal', mine),
+                                   ('personal', 'claude/personal', secret), ('internal', 'claude/work', mine)):
+            result = self.check(pair, content, extra=['--add-dir', str(bad)])
+            self.assertEqual(result.returncode, 2, (content, bad))
+            self.assertIn('may not hold', result.stderr)
+        self.assertEqual(self.check('claude/personal', 'open', extra=['--add-dir', str(plain)]).returncode, 0)
+        self.assertEqual(self.check('claude/work', 'internal', extra=['--add-dir', str(secret), '--add-dir', str(plain)]).returncode, 0)
+
+    def test_a_declared_personal_on_an_open_folder_is_not_confirmed_personal_data(self):
+        self.machine('personal')
+        self.says('open')
+        out = self.check('claude/personal2', 'personal')
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('takes only data data-group confirms', out.stderr)
+        self.assertEqual(self.check('claude/personal', 'personal').returncode, 0)
+        self.says('personal')
+        self.assertEqual(self.check('claude/personal2', 'personal').returncode, 0)
+
+    def test_internal_can_be_declared_inside_a_submodule_and_nothing_else(self):
+        sup = self.repo()
+        git('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', str(self.work / 'origin.git'), 'subm', cwd=sup)
+        git('commit', '-qm', 'sub', cwd=sup)
+        inside = sup / 'subm'
+        git('-c', 'protocol.file.allow=always', 'submodule', 'update', '--init', cwd=sup)
+        self.says('open')
+        for content in ('open', 'auto', 'personal'):
+            self.assertIn('pass --content internal', self.check('claude/work', content, dir=inside).stderr)
+        out = self.check('claude/work', 'internal', dir=inside)
+        self.assertEqual(out.returncode, 0, out.stderr)
+
+    def test_launch_asks_data_group_again_about_the_session_folder(self):
+        self.says('open')
+        self.started('claude/personal', content='open', extra=['--keep'])
+        self.says('internal')  # the repository was made private or moved since
+        result = self.start('_launch', str(self.forge(S)))
+        self.assertIn('refused at launch', result.stderr)
+        self.assertIn('which a session marked --content open may not hold', result.stderr)
+
+    def test_launch_checks_the_internal_rule_again_from_the_state(self):
+        self.says('open')
+        self.started('claude/personal', content='open')
+        result = self.start('_launch', str(self.forge(S, content='internal')))
+        self.assertIn('claude/personal does not take internal data', result.stderr)
+
+
 class SmokeAndFactsTests(unittest.TestCase):
     def test_smoke_check_warns_until_agent_start_runs(self):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
@@ -4633,9 +4809,13 @@ class SmokeAndFactsTests(unittest.TestCase):
     def test_machine_facts_carry_the_owner_lists(self):
         tasks = yaml.safe_load((ROOT / 'roles/common/tasks/main.yml').read_text())
         wanted = [t for t in tasks if t['name'] in ('Assert the data-class owner lists are lists of names',
+                                                    'Assert the open data entries name GitHub owners or repositories',
                                                     'Assert the work source folders are plain names',
                                                     'Record the machine profile for runtime tools')]
-        self.assertEqual(len(wanted), 3)
+        self.assertEqual(len(wanted), 4)
+        default_open = [o.lower() for o in yaml.safe_load((ROOT / 'group_vars/all/vars.yml').read_text())['agent_open_orgs']]
+        self.assertIn('github.com/submariner-io', default_open)
+        self.assertNotIn('github.com/openshift', default_open)  # never the whole org: repositories only
         with tempfile.TemporaryDirectory() as directory:
             facts = Path(directory) / '.local/share/laptop-setup'
             facts.mkdir(parents=True)
@@ -4655,7 +4835,7 @@ class SmokeAndFactsTests(unittest.TestCase):
             # no work_delegation: work data never goes to personal accounts, and a delegate before 0.17 reads a
             # missing value as work; a leftover setting in config.yml changes nothing
             self.assertEqual(written(), {'profile': 'personal', 'work_orgs': [], 'personal_owners': ['someone'],
-                                         'work_dirs': [f'{directory}/src/proj'],
+                                         'open_orgs': default_open, 'work_dirs': [f'{directory}/src/proj'],
                                          'personal2_accounts': ['claude', 'codex', 'agy']})
             result = run(profile='personal', agent_work_delegation='personal', dotfiles_work_src_dirs=[])
             self.assertEqual(result.returncode, 0, result.stdout[-2000:])
@@ -4672,14 +4852,20 @@ class SmokeAndFactsTests(unittest.TestCase):
                 self.assertIn('plain folder names', result.stdout, bad)
             run(dotfiles_github_user='SomeOne', dotfiles_work_src_dirs=['proj', 'Other_x'])
             self.assertEqual(written(), {'profile': 'work', 'work_orgs': [], 'personal_owners': ['someone'],
+                                         'open_orgs': default_open,
                                          'work_dirs': [f'{directory}/src/proj', f'{directory}/src/Other_x'],
                                          'personal2_accounts': []})
             self.assertTrue((facts / 'machine.json').read_text().endswith('}\n'))
             orgs = ['Org', 'git.example.com/team', 'GitLab.example.com', 'gitlab.example.com/Group/sub.group']
             result = run(agent_work_orgs=orgs, agent_personal_owners=[], dotfiles_github_user='CHANGE_ME')
             self.assertEqual(written(), {'profile': 'work', 'personal_owners': [], 'work_dirs': [], 'personal2_accounts': [],
-                                         'work_orgs': ['org', 'git.example.com/team', 'gitlab.example.com',
+                                         'open_orgs': default_open, 'work_orgs': ['org', 'git.example.com/team', 'gitlab.example.com',
                                                        'gitlab.example.com/group/sub.group']})
+            # open_orgs: lowercased, and set from the config list
+            run(agent_open_orgs=['github.com/Some-Org', 'github.com/Org/Repo'])
+            self.assertEqual(written()['open_orgs'], ['github.com/some-org', 'github.com/org/repo'])
+            run(agent_open_orgs=[])
+            self.assertEqual(written()['open_orgs'], [])
             # personal2_accounts: the tools with a second personal account here (delegate's personal2 routing).
             # Each needs its tool and its account on, and a work machine has none, whatever the toggles say.
             on = {'claude_personal2_instance_enabled': True, 'codex_personal2_enabled': True,
@@ -4698,13 +4884,19 @@ class SmokeAndFactsTests(unittest.TestCase):
             self.assertEqual(written()['personal_owners'], [])
             bads = ({'agent_work_orgs': 'org'}, {'agent_work_orgs': ['ok', 'bad owner']},
                     {'agent_work_orgs': ['']}, {'agent_work_orgs': [1]}, {'agent_personal_owners': {'a': 1}},
-                    {'agent_personal_owners': ['me\t']}, {'agent_work_orgs': ['a\x01b']})
+                    {'agent_personal_owners': ['me\t']}, {'agent_work_orgs': ['a\x01b']},
+                    {'agent_open_orgs': 'github.com/x'}, {'agent_open_orgs': ['']})
             with ThreadPoolExecutor(max_workers=len(bads)) as pool:
                 results = list(pool.map(lambda bad: run(**bad), bads))
             for bad, result in zip(bads, results):
                 self.assertNotEqual(result.returncode, 0, bad)
                 (name,) = bad
                 self.assertIn(f'{name} must be a list of non-empty names', result.stdout, bad)
+            # entries that are names but not GitHub owners or repositories fail the open assertion
+            for bad in (['github.com/org/repo.git'], ['openshift'], ['github.com'], ['gitlab.com/x'], ['github.com/a/b/c'], ['github.com/bad;owner'], ['*']):
+                result = run(agent_open_orgs=bad)
+                self.assertNotEqual(result.returncode, 0, bad)
+                self.assertIn('agent_open_orgs entries must be github.com/OWNER', result.stdout, bad)
 
 
 SLOWEST = ('AgentStartLinkLock', 'AgentStartRefusals', 'AgentStartTrust', 'SmokeAndFactsTests.test_machine_facts')

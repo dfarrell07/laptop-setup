@@ -15,6 +15,17 @@ codex_personal2_enabled: "{{ profile | default('work') == 'personal' }}"
 # whose repos hold work data (set them in config.yml; dotfiles_work_src_dirs are folders, written as work_dirs) and
 # owners whose repos are personal (default: your own login).
 agent_work_orgs: []
+# Public upstream projects, the one source of the `open` data mark (docs/agent-start.md "Data classes"): each entry is
+# github.com/OWNER or github.com/OWNER/REPO. A clone whose every remote is in it, or is a fork of one, and that gh says
+# is public now, is open data and may run on any work or personal account; nothing else is open. Add more in config.yml.
+agent_open_orgs:
+  - github.com/submariner-io
+  - github.com/metallb
+  - github.com/frrouting
+  - github.com/openperouter
+  - github.com/kubernetes-sigs
+  - github.com/openshift/evpn-gateway-appliance
+  - github.com/stolostron/submariner-release-management
 agent_personal_owners: "{{ [dotfiles_github_user] if dotfiles_github_user | default('CHANGE_ME') != 'CHANGE_ME' else [] }}"
 
 

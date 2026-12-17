@@ -6,7 +6,7 @@ get back a result file. It is not an LLM and runs nothing while idle. [agent-get
 owner starts from the phone; `delegate` covers short side runs that return a file.
 
 ```text
-agent-start run --pair claude/personal --group work|personal|auto --dir ~/src/x --name fix-ci --prompt-file /path/task.md [--title "CI
+agent-start run --pair claude/personal (--content open|internal|personal|auto | --group work|personal|auto) --dir ~/src/x --name fix-ci --prompt-file /path/task.md [--title "CI
 Fixes"]
                 [--mode M] [--model M] [--here | --no-worktree] [--report-to ADDR] [--chrome] [--via swarm] [--add-dir D]... [--settings
                 FILE] [--keep]
@@ -70,12 +70,14 @@ agent-start list | stalled | status S | attach S | stop [--if-no-typing] [--if-d
   mistake, not against a repository or git config written to fool it. It does not look below `D`: a work clone
   nested, untracked, in a personal checkout is not seen. It replaces `delegate group`, which stopped
   judging folders (it prints `personal` for any). This folder group (work or personal) is not delegate's
-  `--content` mark (`personal`, `internal`, `open`): it covers only the folder, `work` includes public work code and
-  `personal` your own public repositories, and a personal account still starts in a work folder.
+  `--content` mark (`personal`, `internal`, `open`): with `--group` it covers only the folder, `work` includes public work
+  code and `personal` your own public repositories, and a personal account still starts in a work folder. `--content`
+  (see **Data classes**) is the delegate-style mark: it asks `data-group --content`.
 - **Environment:** built from an allowlist (`HOME`, `PATH`, locale, display, `SSH_AUTH_SOCK` and the like), plus
-  `AGENT_DATA_GROUP` (`--group`, unless data-group only guessed, for auto or personal), `AGENT_START_DEPTH=1`, `AGENT_START_SESSION`,
-  `AGENT_RESULT_FILE` and, for Claude, `AGENT_REPORT_TO`. Nothing else from the caller or the tmux server: no other account's variables, no
-  `DELEGATE_DEPTH` (a started session is a root, so it may delegate) and no caller session or messaging variables.
+  `AGENT_DATA_GROUP` (`--group`, unless data-group only guessed, for auto or personal), `AGENT_DATA_CONTENT` (`--content` only),
+  `AGENT_START_DEPTH=1`, `AGENT_START_SESSION`, `AGENT_RESULT_FILE` and, for Claude, `AGENT_REPORT_TO`. Nothing else
+  from the caller or the tmux server: no other account's variables, no `DELEGATE_DEPTH` (a started session
+  is a root, so it may delegate) and no caller session or messaging variables.
   `claude/personal` and `claude/personal2` sessions run with `ENABLE_CLAUDEAI_MCP_SERVERS=false`, as the manager does: the account's
   claude.ai
   connectors (mail, calendar, travel and the like) put about 130 deferred tool names and their instructions, about
@@ -188,6 +190,52 @@ form (`--dry-run`, `--ended-only`, `--older-than`, and the manager's passthrough
 ([below](#sessions-the-swarm-owns)); `reap --dry-run` says `skip S (via=swarm)` for each, and `list` marks its pair
 `+swarm`.
 A `--keep` session is skipped too.
+
+## Data classes: `--content`
+
+`--content open|internal|personal|auto` (instead of `--group`; give one) is the session's data mark, the same three words as
+delegate's `--content`. `data-group --dir D --content` answers it for the folder, and the table below is the one place the
+rules live: the code reads them, nothing else repeats them. Policy of the owner, 2026-12-17: upstream open-source work is
+`open` and may run on a work or a personal account, internal-only work is `internal` and runs on work accounts only, and
+personal data runs on personal accounts only.
+
+| Mark | The folder is | Pairs that take it |
+| --- | --- | --- |
+| `open` | every remote is a public repository an `open_orgs` entry names (first bullet) | any pair except `*/personal2` |
+| `internal` | what `--group` calls work, a mix, or anything not confirmed open or personal | `claude/work`, `codex/work` only |
+| `personal` | every remote is a `personal_owners` repository `gh` confirms (else a `guessed=1` profile guess) | no work pair |
+
+`*/personal2` stays refused for `open` until the owner loosens it: it is another person's account.
+`internal` is a `work_dirs` folder, a `work_orgs` remote, a repository git cannot read, a folder that is no repository, a
+private or unconfirmed remote, or anything unknown on a work machine.
+
+- **Open has one source:** every remote of the repository, its superprojects, submodules, enclosing repositories and every
+  repository anywhere in the tree around it (found by a walk from the outermost enclosing repository, with no depth limit) is a
+  GitHub repository `gh` says is public now and the `agent_open_orgs` list names (`github.com/OWNER` or
+  `github.com/OWNER/REPO`, no `.git`; an entry matches that exact owner and repository, case-folded; a fork counts when what it
+  forks is named and public). A remote counts only as a plain `https://github.com/OWNER/REPO` (port 443 or none), an `ssh://`
+  URL for it (port 22 or 443) or `[user@]alias:OWNER/REPO` for an ssh alias that reaches github.com: any other scheme, port,
+  query, fragment, extra path or odd user information is not open, because git and the parser could read it differently. A
+  work org beats an open entry on every name `gh` returns (the repository, its parent and its source), and a `work_dirs`
+  folder is open only under that rule. A nested repository without a remote, a folder that cannot be read, a link leaving the
+  tree or more than 20000 folders make it not open. The list is in `group_vars/all/vars.yml`, extended in `config.yml`, and
+  the common role writes it to `machine.json` as `open_orgs`. Nothing is open by a guess, a name or the profile; `gh` is
+  asked at every start and every launch, nothing is kept, so a transfer or a repository made private is seen at once. A new
+  worktree must fit the mark too.
+- **A declared mark is never looser than the folder's:** `open` needs a folder that is open (not a guess); `internal` is refused
+  on a folder confirmed personal; `personal` is refused on a folder that is internal, and on `*/personal2` the folder must be
+  confirmed personal (an open folder is not). Stricter is fine (`internal` or `personal` on an open folder). `auto` takes the
+  folder's mark. Every `--add-dir` folder is asked about too and must fit the mark. A submodule's declared mark is
+  `internal` only (`--content internal`); any other is refused.
+- **Limits, by design:** the mark is about where the clone came from. Local commits that were never published in an allowlisted
+  clone still read `open`; and an unknown remote on a personal-profile machine is a `guessed=1` personal under `auto`, as
+  `--group auto` guesses.
+- **Where it shows:** `check` prints `content=C` after `pair=` (only with `--content`), the session gets `AGENT_DATA_CONTENT=C`
+  next to `AGENT_DATA_GROUP` (work for open and internal, personal for personal; neither when only the profile guessed), and
+  `meta` records `content=C`; launch asks `data-group` about the folder and every added folder again and checks the table's
+  rules from it.
+- **`--group` is unchanged:** a personal pair on work data starts as before, and a folder under a `work_dirs` entry stays
+  `work` there; only `--content` applies the table.
 
 ## Kept sessions: `--keep` and `revive`
 

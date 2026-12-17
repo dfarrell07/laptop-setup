@@ -354,7 +354,7 @@ command_for() {
 	# per folder); the pane runs this script's manager-pane, which seeds trust and starts Claude. TMPDIR stays as the
 	# unit set it.
 	claude-agentd)
-		CMD=(env "${vertex[@]}" "${openai[@]}" -u AGENT_DATA_GROUP -u DELEGATE_DEPTH -u AGENT_START_DEPTH
+		CMD=(env "${vertex[@]}" "${openai[@]}" -u AGENT_DATA_GROUP -u AGENT_DATA_CONTENT -u DELEGATE_DEPTH -u AGENT_START_DEPTH
 			CLAUDE_CODE_USE_VERTEX=0 "CLAUDE_CONFIG_DIR=$MANAGER_HOME" ENABLE_CLAUDEAI_MCP_SERVERS=false
 			/bin/bash "$SELF" manager-pane)
 		RUNDIR=$MANAGER_DIR
