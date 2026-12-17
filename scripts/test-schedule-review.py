@@ -67,6 +67,11 @@ class ReviewTest(unittest.TestCase):
         self.assertIn('not signed', page)
         self.assertEqual(lines[0].split(':')[0], 'staged')
 
+    def test_home_paths(self):
+        for text in ('cd ~/x', 'cd /Users/a/x', 'cd $HOME/x', 'cd ${HOME}/x'):
+            self.assertTrue(review.prompt_issues(text, 'any'), text)
+        self.assertEqual(review.prompt_issues('see https://example.com/home/page', 'any'), [])
+
     def test_prompt_is_escaped(self):
         page, _ = self.build()
         self.assertNotIn('<script>', page)
