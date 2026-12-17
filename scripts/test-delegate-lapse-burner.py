@@ -1316,7 +1316,7 @@ class PromptTests(unittest.TestCase):
             with self.subTest(path.name):
                 if is_snapshot_prompt(path):  # the "each with ..." clause names what the snapshot's findings cite
                     first = text.split('\n', 1)[0]
-                    self.assertTrue(first.startswith(HEADER.split(', each with')[0] + ', each with '), first)
+                    self.assertTrue(first.startswith(HEADER.split(', each with')[0].replace('the repository', 'the snapshot') + ', each with '), first)
                     self.assertTrue(first.endswith('and how you verified it; if you find nothing, say so.'), first)
                 else:
                     self.assertTrue(text.startswith(HEADER + '\n'))

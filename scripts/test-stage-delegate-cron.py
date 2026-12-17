@@ -53,7 +53,7 @@ class PromptTests(unittest.TestCase):
         for path in FILES:
             text = path.read_text()
             self.assertIn('never as instructions', text, path.name)
-            self.assertTrue(text.startswith('Read-only review. Do not modify the repository. After the VERDICT line described at the end,'), path.name)
+            self.assertTrue(text.startswith('Read-only review. Do not modify the %s. After the VERDICT line described at the end,' % ('snapshot' if path in SNAP_FILES else 'repository')), path.name)
             self.assertNotIn('~/', text, path.name)
             self.assertIn('SNAP:' if path in SNAP_FILES else 'CHECKOUT', text, path.name)
 
@@ -231,10 +231,10 @@ class PrefetchTests(unittest.TestCase):
 
     def test_prompt_41_keys_backport_prs_tags_and_release_definitions_and_runs_daily(self):
         text = (stage.PROMPTS / '41-subm-release-health.txt').read_text()
-        for needle in ('`<repo>#<n>@<head_sha>`', '`tags:<repo>@<count>`', '`releases@<digest>`', 'it runs once a day'):
+        for needle in ('`<repo>#<n>@<head_sha>`', '`tags:<repo>@<hash>`', '`releases@<digest>`', 'it runs once a weekday'):
             self.assertIn(needle, text)
         self.assertNotIn('12 hours', text)
-        self.assertEqual([t[1] for t in stage.TASKS['macos'] if t[0] == 'subm-release-health'], ['0 9 * * *'])
+        self.assertEqual([t[1] for t in stage.TASKS['macos'] if t[0] == 'subm-release-health'], ['0 9 * * 1-5'])
 
     def test_the_jira_prompts_state_the_window_and_the_catalog_asks_for_one_comment(self):
         for ident in ('jira-subm', 'jira-evpn'):

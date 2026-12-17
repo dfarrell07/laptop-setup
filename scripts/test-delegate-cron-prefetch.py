@@ -1571,6 +1571,7 @@ class PrefetchTicks(TickBase):
         self.assertEqual(len(self.env.state()['running']), 1)
         st = self.env.state()['tasks']['merges']
         self.assertEqual(st['last']['outcome'], 'nothing-to-do')
+        self.assertIn('skipped: still running', (self.env.root / 'log').read_text())
         self.assertEqual(sorted(os.listdir(self.env.root / 'state' / 'snap' / 'merges')).__len__(), 1)
 
 
@@ -1848,7 +1849,8 @@ class PrefetchCommands(TickBase):
     def test_check_warns_when_a_prefetch_task_has_no_token(self):
         self.catalog(self.prefetch_task())
         code, out, _err = self.env.cli('check')
-        self.assertRegex(out, r'WARN\s+GitHub token is not set')
+        self.assertRegex(out, r'WARN\s+GitHub token is not set, and the catalog holds GitHub prefetch tasks \(merges\)')
+        self.assertIn('60 calls an hour', out)
         path = self.env.root / 'github-token'
         path.write_text('ghp_tokenvalue123456\n')
         os.chmod(path, 0o600)
@@ -1924,6 +1926,10 @@ class SubmBase(unittest.TestCase):
         shutil.rmtree(self.snap, ignore_errors=True)
         return pf.run_fetcher(self.env, name, params or {}, self.state, self.snap, 'task1')
 
+    def record(self, result):
+        """What the tick does once the run of the first item ended ok."""
+        pf.apply_commit(self.env, self.state, pf.clean_ops(result.items[0].commit))
+
     def read(self, *parts):
         with open(os.path.join(self.snap, *parts)) as handle:
             return handle.read()
@@ -1987,6 +1993,20 @@ class SubmOpenPrs(SubmBase):
         self.tarball('submariner-io/submariner', 'devel', make_tar({'README.md': b'hello\n', 'pkg/a.go': b'package a\n',
                                                                     'vendor/x.go': b'v', '.git/config': b'c'}))
         self.tarball('submariner-io/lighthouse', 'release-0.20', make_tar({'x.txt': b'lh\n'}))
+
+    def test_pull_requests_all_seen_at_the_last_ok_run_make_nothing_to_do_until_one_head_changes(self):
+        self.standard()
+        first = self.run_f('subm-open-prs')
+        self.assertEqual([i.name for i in first.items], ['daily'])
+        again = self.run_f('subm-open-prs')  # the run did not finish ok yet: nothing recorded
+        self.assertEqual([i.name for i in again.items], ['daily'])
+        self.record(first)
+        result = self.run_f('subm-open-prs')
+        self.assertEqual(result.items, [])
+        self.assertIn('differs from the last reviewed run', result.note)
+        self.pr_api('submariner-io/submariner', 1, SHA2)
+        self.lists(submariner=[full_pull(1, SHA2)])  # a new head on PR 1
+        self.assertEqual([i.name for i in self.run_f('subm-open-prs').items], ['daily'])
 
     def test_a_failed_listing_is_not_taken_for_nothing_to_do(self):
         self.lists()
@@ -2386,6 +2406,18 @@ class SubmReleaseMgmtAndFbc(SubmBase):
         self.assertEqual(sorted(os.listdir(os.path.join(self.snap, 'fbc-addon', 'prs', 'addon'))), ['5'])
         self.assertIn('commits.json', os.listdir(os.path.join(self.snap, 'fbc-addon', 'prs', 'addon', '5')))
 
+    def test_pr_changed_needs_a_head_or_update_that_differs_from_the_last_ok_run(self):
+        self.fbc(addon_pulls=[full_pull(5, SHA1)])
+        first = self.run_f('subm-fbc-addon', {'trigger': 'pr-changed'})
+        self.assertEqual([i.name for i in first.items], ['fbc-addon'])
+        self.record(first)
+        result = self.run_f('subm-fbc-addon', {'trigger': 'pr-changed'})
+        self.assertEqual(result.items, [])
+        self.assertIn('differs from the last reviewed run', result.note)
+        self.assertEqual(self.run_f('subm-fbc-addon').items[0].name, 'fbc-addon')  # weekly always makes one
+        self.fbc(addon_pulls=[full_pull(5, SHA2)])
+        self.assertEqual([i.name for i in self.run_f('subm-fbc-addon', {'trigger': 'pr-changed'}).items], ['fbc-addon'])
+
     def test_a_failed_listing_is_not_taken_for_nothing_to_do(self):
         self.fbc()
         self.fake.fail['/repos/stolostron/submariner-addon/pulls'] = (503, {}, b'down')
@@ -2431,6 +2463,14 @@ class EvpnOpenPrs(SubmBase):
                 {'number': 11, 'repository_url': self.fake.base + '/repos/bad repo', 'draft': False,
                  'user': {'login': 'carol'}, 'updated_at': ago(3), 'pull_request': {}}]})
             self.pr_api('other/tool', 9, '9' * 40, user='carol', base='main')
+
+    def test_nothing_to_do_when_every_pr_and_related_pr_was_seen_at_the_last_ok_run(self):
+        self.standard()
+        first = self.run_f('evpn-open-prs')
+        self.record(first)
+        result = self.run_f('evpn-open-prs')
+        self.assertEqual(result.items, [])
+        self.assertIn('differs from the last reviewed run', result.note)
 
     def test_the_layout_matches_the_submariner_fetchers_with_a_related_pr_and_the_base_checkout(self):
         self.standard()
@@ -2642,10 +2682,32 @@ class JiraIssues(unittest.TestCase):
         meta = self.readj('daily', 'issues', 'SUBM-1', 'meta.json')
         self.assertEqual(meta, {'key': 'SUBM-1', 'summary': 'S', 'type': 'Bug', 'priority': 'Major', 'status': 'In Progress',
                                 'assignee': 'Alice', 'reporter': 'Bob', 'labels': ['Security'], 'components': ['Core'],
-                                'fixVersions': ['0.21'], 'updated': meta['updated'], 'security': True})
+                                'fixVersions': ['0.21'], 'updated': meta['updated'], 'security': True,
+                                'description': 'DESCRIPTION-TEXT', 'links': []})
         self.assertEqual(os.listdir(os.path.join(self.snap, 'daily', 'issues', 'SUBM-1')), ['meta.json'])  # no comments asked
-        self.assertNotIn('DESCRIPTION-TEXT', json.dumps(meta))
         self.assertNotIn('ATTACH', json.dumps(meta))
+
+    def test_issue_links_are_kept_as_a_type_and_the_other_key(self):
+        links = [{'type': {'name': 'Blocks', 'inward': 'is blocked by', 'outward': 'blocks'}, 'outwardIssue': {'key': 'SUBM-9'}},
+                 {'type': {'name': 'Blocks', 'inward': 'is blocked by', 'outward': 'blocks'}, 'inwardIssue': {'key': 'ACM-3'}},
+                 'junk', {'outwardIssue': 5}]
+        self.view(jira_view('SUBM-1', issuelinks=links))
+        self.run_f()
+        self.assertEqual(self.readj('daily', 'issues', 'SUBM-1', 'meta.json')['links'],
+                         [{'type': 'blocks', 'key': 'SUBM-9'}, {'type': 'is blocked by', 'key': 'ACM-3'}])
+        view_calls = [c for c in self.calls() if 'view' in json.dumps(c)]
+        self.assertIn('description,issuelinks', json.dumps(view_calls))
+
+    def test_a_search_that_reached_max_issues_says_so_in_the_manifest(self):
+        for key in ('SUBM-2', 'SUBM-3'):
+            self.view(jira_view(key))
+        self.search(['SUBM-1', 'SUBM-2', 'SUBM-3'])
+        self.run_f({'max_issues': 3})
+        notes = self.readj('daily', 'manifest.json')['truncated']
+        self.assertEqual([n['what'] for n in notes], ['search'])
+        self.search(['SUBM-1', 'SUBM-2'])
+        self.run_f({'max_issues': 3})
+        self.assertEqual(self.readj('daily', 'manifest.json')['truncated'], [])
 
     def test_an_unresolved_cve_label_is_security_a_resolved_one_and_plain_labels_are_not(self):
         keys = ('SUBM-2', 'SUBM-3', 'SUBM-4', 'SUBM-5')
@@ -3038,7 +3100,7 @@ def prompt_path_problems(prompt_number, found):
     missing = []
     for token in re.findall(r'`([^`]+)`', text):
         token = re.sub(r'<(\w+) with / as __>', r'<\1>', token)  # the phrase says how the fetcher writes a folder name
-        if re.search(r'\s', token):
+        if re.search(r'\s', token) or '#' in token or '*' in token:  # a name such as owner/repo#n or a pattern, not a path
             continue
         if not ('/' in token or token.endswith('.json')) or token.startswith(('$', '~', '/')):
             continue
