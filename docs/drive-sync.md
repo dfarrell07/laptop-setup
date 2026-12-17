@@ -1,7 +1,8 @@
 # Drive sync for large artifacts
 
 Status: slices 1 and 2 are implemented: the `drive_sync` role and chunk on Linux (systemd user timer) and macOS
-(LaunchAgent), tokens seeded from the vault, metered-network skips (Linux), and refusal on work machines. See "Slices" at the end.
+(LaunchAgent), tokens seeded from the vault, metered-network skips (Linux), refusal of pushes on work machines, and a
+read-only pull (`drive-pull`, owner decision 2026-12-16) that work machines may use. See "Slices" at the end.
 
 ## Goal
 
@@ -10,7 +11,8 @@ Google Drive. Agents put there what must outlive the machine but does not belong
 voice-model training run writes ~15 GB checkpoints), datasets, exported results, backups. Ansible sets it up; the
 manual step is one browser consent per account.
 
-Not goals: two-way sync, editing one file on two machines, Google Docs, work (Red Hat) Drive, sharing between accounts.
+Not goals: two-way sync, editing one file on two machines, Google Docs, work (Red Hat) Drive, sharing between accounts,
+and anything that writes to Drive from a work machine (those only pull, read-only: "Pull-only on a work machine").
 
 ## Decision: one-way push per machine, pull on request
 
@@ -82,7 +84,8 @@ upload interrupted by sleep starts over on the next run.
 ## Accounts and credentials
 
 - `config.yml`: `drive_sync_accounts: [<name>, ...]` (short names, e.g. `[owner, partner]`; no addresses in the repo)
-  and `drive_sync_host`. Empty accounts (the default) means the chunk does nothing; rclone itself comes from the
+  and `drive_sync_host`; `drive_sync_readonly_accounts: [<name>]` for pull-only access (below). Both empty (the default)
+  means the chunk does nothing; rclone itself comes from the
   packages role on Fedora, Debian and macOS (Homebrew; IT's CSB backup client also relies on it on Fedora); elsewhere
   install it by hand, and until then the chunk leaves the push job off and warns.
 - One OAuth client (Desktop app) in a Google Cloud project the owner keeps, publishing status **In production**:
@@ -161,25 +164,75 @@ Same command, same layout, same Drive folders as on Fedora, so a file pushed fro
   16-digit marker format). A reinstalled Mac keeps its UUID, so it needs no `drive-sync adopt`.
 - Offline detection uses Python's resolver (no `getent`); metered networks are not detected (above).
 
-## Work machines: never
+## Work machines: read-only pull, never push
 
-Owner decision 2026-12-02: work machines never sync personal Drive, in either direction. Personal machines (the Mac,
-the personal Fedora machines) push and pull; a work machine holds no Google credential for it at all. A file that a
-work machine needs gets there some other way (e.g. Taildrop), never through a Google credential on it. A pull-only
-mode was considered and dropped: the `drive.file` token it needs can write as well as read, so a command-level refusal
-would only look like separation.
+Owner decision 2026-12-02: work machines never sync personal Drive. Narrowed by the owner on 2026-12-16: a work machine
+may **pull** a personal Drive read-only (next section), and still never pushes to it. Personal machines (the Mac, the
+personal Fedora machines) push and pull as before. Red Hat's own Drive is never configured on any machine. Writing
+stays impossible by construction, not by a command-level refusal: the work machine holds only a `drive.readonly` token,
+which Google itself refuses to write with (the `drive.file` token of the push side can write as well as read, which is why
+a pull-only mode on it was dropped on 2026-12-02).
 
 Enforced by machine type, like the other per-profile rules: with `profile: work` (the default when `config.yml` does
 not set one) the role first stops and removes what an earlier personal setup deployed there (the push timer or
-LaunchAgent and the `drive-sync` command), whatever `drive_sync_accounts` says, and then fails if it lists any account
-("personal Drive sync is not allowed on work machines"); it runs under `make apply CHUNK=drive_sync`, and a failed run
-never leaves a push running. It warns about `drive-*` sections in `drive-sync.conf` (a token there can still reach the
-Drive: delete them and revoke the client) and about `~/drive`, which it never deletes. The `drive-sync-*` smoke checks
-pass as "not applicable (work machine)"; `drive-sync-push` WARNs while a push timer, LaunchAgent or the command is
-still there.
+LaunchAgent and the `drive-sync` command), whatever the account lists say, and then fails if `drive_sync_accounts` lists any
+account ("personal Drive sync is not allowed on work machines", which now points at `drive_sync_readonly_accounts`); it runs
+under `make apply CHUNK=drive_sync`, and a failed run never leaves a push running. The cleanup never removes `drive-pull`.
+It warns about every `drive-*` section in `drive-sync.conf` except `drive-<account>-ro` for an account in
+`drive_sync_readonly_accounts` (a write remote, or a read-only remote that is no longer listed, can still reach the Drive:
+delete the section and revoke the client) and about `~/drive` entries other than the read-only accounts' folders, which it
+never deletes. Smoke checks: `drive-sync-auth` and `drive-sync-push` pass as "not applicable (work machine)" without read-only
+accounts; `drive-sync-push` WARNs while a push timer, LaunchAgent or the command is still there, and `drive-pull-readonly`
+FAILs for the same leftovers, a `-ro` section with any scope other than `drive.readonly`, or a missing `drive-pull`.
 
 Red Hat's own Drive (a redhat.com account) is not configured either: whether a personal OAuth app may hold a token for
 it is a question for Red Hat IT, and Workspace admins commonly block third-party apps for Drive scopes.
+
+## Pull-only on a work machine
+
+For files a work machine needs from the personal Drive (a model checkpoint, a dataset), without ever pushing. Valid on any
+profile; a personal machine can use it for an account it must not write (the same name rules, and the name must not also be in
+`drive_sync_accounts`).
+
+Setup:
+
+1. `config.yml`: `drive_sync_readonly_accounts: [owner]` (short names, as `drive_sync_accounts`; none may be in
+   `drive_sync_accounts`, and `<name>-ro` may not be a `drive_sync_accounts` name). `drive_sync_host` is not needed.
+2. `make apply CHUNK=drive_sync NOKEY=1` (no vault access; without the vault a keyless run leaves the rclone config alone).
+   With the vault, `make apply CHUNK=drive_sync` writes the remote `drive-<account>-ro` into `drive-sync.conf`: `type = drive`,
+   the vault's OAuth client and `scope = drive.readonly`. It never writes or seeds a token, and never reads
+   `vault_drive_tokens` for it. It also creates `~/drive/<account>/.pulled` (0700) and deploys `~/.local/bin/drive-pull`. No
+   timer, LaunchAgent or `drive-sync` command is deployed for it.
+3. `drive-pull auth owner`: the browser consent, done by the owner on this machine; rclone stores the token in
+   `drive-sync.conf` (0600). The consent screen needs `.../auth/drive.readonly` among the OAuth client's scopes (Google Cloud
+   console > Google Auth Platform > Data Access).
+4. `drive-pull pull owner <host>/<path>`: copies another machine's `laptop-drive/<host>/<path>` into
+   `~/drive/<account>/.pulled/<host>/<path>`. `drive-pull status [--local]` shows each remote's state and Drive free space.
+
+`drive-pull` has no other command (no push, sync, delete or restore) and runs rclone through one function that allows only
+`lsjson`, `copy`, `copyto`, `about`, `listremotes` and `config` (for `auth`), on a `drive-<account>-ro` remote. It
+refuses, before touching Drive: an absolute path, `..`, empty or `.` parts, backslashes and control characters, a pull of a
+whole host (the restore form) or of this machine's own `drive_sync_host`; a remote whose scope lines are not exactly
+`drive.readonly`; a destination or a file inside it that is a symlink; and `~/drive/<account>/.pulled` itself being a
+symlink or missing. Pulled files land only in `.pulled/<host>/<path>`, the same secret-shaped and temp files that the push
+skips are left out, and a pull waits for another (`flock`). Not covered: a race between the symlink checks and the copy
+(someone with the account's write access replacing a directory by a link in between), and an `RCLONE_CONFIG_*` environment
+variable overriding the section's scope.
+
+What it can read: **the whole Drive of that account**, not only what the push side created. `drive.file` shows rclone only
+its own files, `drive.readonly` shows everything. The token sits in `drive-sync.conf` (0600), so any agent running as the
+user can read it and use it: the read-only scope is the limit, and revocation (below) the undo. Enable it deliberately, on the
+machines and accounts that need it. Nothing is stored in the vault for it: no token, and only the OAuth client that the
+push side already keeps there. A second machine consents on its own (`drive-pull auth`), a token is never copied between machines.
+
+`drive.readonly` is a restricted scope, so Google is expected to show the "unverified app" screen on the consent (and an
+unverified app has a 100-user cap, ample here): continue through it on the owner's own account. This is expected from how
+Google treats restricted scopes, not something checked here: it has not been seen with this client yet.
+
+Revoke: Google Account > Security > Third-party access, remove the client (it cuts the push side's tokens on the personal
+machines too, which must `drive-sync auth` again), and delete the `[drive-<account>-ro]` section of `drive-sync.conf` on the work
+machine. Removing an account from `drive_sync_readonly_accounts` does neither: with the list empty the role removes
+`drive-pull` and warns that the section may hold a token; it never edits the section or deletes `~/drive/<account>/.pulled`.
 
 ## Sharing between accounts
 
@@ -197,7 +250,10 @@ follow it when it exists.
 
 Chunk `drive_sync` (low risk, no sudo, Linux and macOS, after `agents`, requires `packages`).
 `make verify CHUNK=drive_sync` checks each account has a token and the last push did not fail (a token Drive refuses
-fails the push); with no accounts, or on a work machine, it passes as not applicable.
+fails the push); with no accounts, or on a work machine, it passes as not applicable. With `drive_sync_readonly_accounts`,
+`drive-sync-auth` also reports a `-ro` remote without a token (presence only, the value is never read) and
+`drive-pull-readonly` fails on a work machine that still has a push timer, LaunchAgent or `drive-sync` command, on a `-ro`
+section whose scope is not `drive.readonly`, and on a missing `drive-pull`.
 
 ## Slices
 
@@ -216,7 +272,7 @@ fails the push); with no accounts, or on a work machine, it passes as not applic
 1. Create the OAuth client (above) and put its ID and secret in the vault (`make vault-edit`; shared vault: once).
 2. Each personal machine's `config.yml`: `profile: personal` (the default is `work`, which refuses accounts),
    `drive_sync_accounts: [owner]` (and `partner` if wanted) and a unique `drive_sync_host` (e.g. `mac`). The work
-   laptop: nothing (no `drive_sync_accounts`).
+   laptop: nothing (no `drive_sync_accounts`), or `drive_sync_readonly_accounts: [owner]` to pull (above).
 3. First machine: `make packages` (macOS) or nothing (Fedora has rclone), `make apply CHUNK=drive_sync`,
    `drive-sync auth owner`, then `make vault-drive-token ACCOUNT=owner` (one touch).
 4. Other machines: `make vault-pull` if the vault is shared, `make apply CHUNK=drive_sync` (seeds the token), then

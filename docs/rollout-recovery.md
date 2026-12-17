@@ -318,7 +318,12 @@ open until you are done. To undo:
   same command and config files. `~/drive/` and the Drive copies are data: keep or delete them by hand. Revoke the
   tokens at Google Account > Security > Third-party access; that cuts every machine seeded from the same token too.
   Tokens copied into the vault (`vault_drive_tokens`) stay there until removed with `make vault-edit`. Work machines
-  (`profile: work`) refuse any account; applying the chunk there removes the timer or LaunchAgent and the command.
+  (`profile: work`) refuse any `drive_sync_accounts` entry; applying the chunk there removes the timer or LaunchAgent and
+  the `drive-sync` command. They may list `drive_sync_readonly_accounts` instead (pull-only, `drive.readonly`): undo that by
+  emptying the list and applying (removes `~/.local/bin/drive-pull`), then delete the `[drive-<account>-ro]` section of
+  `drive-sync.conf` (its token) by hand and revoke the client as above; `~/drive/<account>/.pulled` is data, kept.
+  `make verify CHUNK=drive_sync` there also runs `drive-pull-readonly` (no push leftovers, every `-ro` scope is
+  `drive.readonly`, `drive-pull` present).
   Removing one account from `drive_sync_accounts` (or all of them, which also stops the timer) leaves its
   `[drive-<account>]` section and token in `drive-sync.conf` and its `~/drive/<account>/`: delete those by hand.
 

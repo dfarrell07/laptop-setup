@@ -40,7 +40,7 @@ check absent from the smoke JSON is `UNKNOWN` on Linux and `N/A` elsewhere. A su
 `last applied <time> at <sha>; no no-root check`, and `make plan CHUNK=x`. Authorization-denied probes are unknown,
 not failing checks. An apply that skipped root tasks is labeled when those tasks are still pending. State uses
 `smoke-test.sh --json --only <union>` as the logged-in user, like `make verify`; login-status probes never print
-secrets and remain valid evidence, including `git-token-guard` and `drive-sync-auth`/`drive-sync-push`.
+secrets and remain valid evidence, including `git-token-guard` and `drive-sync-auth`/`drive-sync-push`/`drive-pull-readonly`.
 
 A failed apply, a failing check or ordinary warning after an apply, or changed inputs since the last success
 give `DIRTY`. A success recorded from a dirty tree also reports `DIRTY` with `applied from a dirty tree`.
