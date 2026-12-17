@@ -2,7 +2,7 @@
        dotfiles packages repos notes \
        ssh desktop system repos_dnf redhat containers claude codex container \
        container-rebuild csb-audit ssh-keys github-ssh-keys vault-init vault-import vault-edit vault-view pull vault-share-init vault-join vault-add-key \
-       vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token drive-connect agent-notes-init vault-merge acli-token acli-login fleet-sign schedule-review yubikey-check yubikey-sync update hooks pw-migrate agent-cred-setup agent-cred-add agent-cred-check gate worktree-prep \
+       vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token drive-connect agent-notes-init vault-merge acli-token acli-login fleet-sign fleet-post-sign fleet-agents fleet-ensure-on fleet-ensure-off schedule-review yubikey-check yubikey-sync update hooks pw-migrate agent-cred-setup agent-cred-add agent-cred-check gate worktree-prep \
        smoke-test-container smoke-test-user logins relogin owner-todo owner-ack \
        ci syntax-check shellcheck markdownlint commitlint check-vars-sync \
        test-scripts test-poller test-gitleaks test-% \
@@ -195,6 +195,9 @@ help:
 	@echo "  yubikey-check [SERIALS=\"A B\"]  Are the plugged-in YubiKeys equivalent (vault recipients, SSH, signers)? Read-only, no touch"
 	@echo "  yubikey-sync [SERIALS=\"A B\"] [APPLY=1]  The guided fix for what yubikey-check shows: print the plan, or with APPLY=1 walk it step by step in a terminal"
 	@echo "  fleet-sign KEY=~/.ssh/id_..._sk.pub  Install and sign the staged scheduler catalog and agent swarm (two touches)"
+	@echo "  fleet-agents CHOICE=none|mac-setup|monitor|monitor+mac-setup [MACHINE=<agent_swarm_machine>]  Restage the agent set (validated first; no touch)"
+	@echo "  fleet-post-sign CATALOG=sha256 SWARM=digest [RUN=task]  Read-only check, after fleet-sign, of what it installed (fleet-sign prints the line)"
+	@echo "  fleet-ensure-on | fleet-ensure-off  Set agent_swarm_ensure_enabled and apply agents_swarm (on needs a clean ensure --plan)"
 	@echo "  schedule-review        Local page of every scheduled job: prompt, schedule, account rule, findings"
 	@echo "  acli-login             Log acli in to Jira from the vault (no sudo; from a desktop session)"
 	@echo "  vault-add-key [NOPIN=1] Enrol the plugged-in YubiKey (vault-remove-key RECIPIENT=age1...: drop one, new password)"
@@ -753,6 +756,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-agentd-startstop.py' \
 	'.venv/bin/python3 -I scripts/test-agent-swarm.py' \
 	'.venv/bin/python3 -I scripts/test-fleet-sign.py' \
+	'.venv/bin/python3 -I scripts/test-fleet-agents.py' \
 	'.venv/bin/python3 -I scripts/test-yubikey-check.py' \
 	'.venv/bin/python3 -I scripts/test-schedule-review.py' \
 	'.venv/bin/python3 -I scripts/test-agent-artifacts.py' \
@@ -1017,6 +1021,24 @@ yubikey-sync: guard-not-root
 fleet-sign: guard-not-root
 	@[ "$(origin KEY)" = "command line" ] && [ -n "$$KEY" ] || { echo "usage: make fleet-sign KEY=~/.ssh/id_ed25519_sk.pub" >&2; exit 2; }
 	@py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; "$$py" -I scripts/fleet-sign.py --key "$$KEY"
+
+# No touch, no root. fleet-agents restages one of the owner's prepared agent sets (refused unless agent-swarm validate accepts it);
+# fleet-ensure-on/off set agent_swarm_ensure_enabled in config.yml and apply agents_swarm. Signing stays with fleet-sign.
+fleet-agents: guard-not-root
+	@[ "$(origin CHOICE)" = "command line" ] && [ -n "$$CHOICE" ] || { echo "usage: make fleet-agents CHOICE=none|monitor|mac-setup|monitor+mac-setup [MACHINE=<this machine's agent_swarm_machine>]" >&2; exit 2; }
+	@m=; [ "$(origin MACHINE)" = "command line" ] && m="$$MACHINE"; py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; "$$py" -I scripts/fleet-agents.py agents --choice "$$CHOICE" --machine "$$m"
+
+# No sudo, no touch, nothing signed or applied: scripts/accept-post-sign.py checks that fleet-sign's installs are what the owner was shown
+# (CATALOG and SWARM are the two values fleet-sign printed). RUN=task adds one real run when every check passed. Needs the venv for --run.
+fleet-post-sign: guard-not-root
+	@[ "$(origin CATALOG)" = "command line" ] && [ "$(origin SWARM)" = "command line" ] || { echo "usage: make fleet-post-sign CATALOG=<sha256> SWARM=<digest> [RUN=task]  (fleet-sign prints this line)" >&2; exit 2; }
+	@py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; if [ "$(origin RUN)" = "command line" ]; then "$$py" -I scripts/accept-post-sign.py --expect-catalog "$$CATALOG" --expect-swarm "$$SWARM" --run "$$RUN"; else "$$py" -I scripts/accept-post-sign.py --expect-catalog "$$CATALOG" --expect-swarm "$$SWARM"; fi
+
+fleet-ensure-on: guard-not-root
+	@py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; "$$py" -I scripts/fleet-agents.py ensure on
+
+fleet-ensure-off: guard-not-root
+	@py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; "$$py" -I scripts/fleet-agents.py ensure off
 
 # A private local page of the staged and installed scheduled jobs, rebuilt from those files on every run; OPEN=0: build only.
 schedule-review: guard-not-root

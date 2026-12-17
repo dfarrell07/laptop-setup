@@ -146,6 +146,19 @@ fleet-sign one is listed, to close once this passes), the swarm (`verify`, appli
 macOS, the lapse burner gone. It signs, applies and clears nothing and starts nothing, except that the scheduler's own `check` and
 `plan` may recreate its state folders as its timer does; `--run TASK` adds one real run (spends quota) only when no check failed or
 was skipped (not for a prefetch task). Exit 0 all passed, 1 a check failed, 3 only skips.
+To change which agents are staged first, run `make fleet-agents CHOICE=none|monitor|mac-setup|monitor+mac-setup` (add
+`MACHINE=<this machine's agent_swarm_machine>` to refuse a spec made for another machine), then `make fleet-sign`, then
+`make fleet-post-sign` (the line `fleet-sign` prints, with the two values it showed; it is read-only and checks that what was
+installed is what you were shown), and last `make fleet-ensure-on`. `fleet-agents`
+copies a prepared set from `~/.local/state/fleet-staging/swarm-choices/CHOICE/` over the staged swarm folder, but only after
+`agent-swarm validate --spec` accepts it for this machine (a refused choice leaves staging as it was; do not run `fleet-sign`
+in the moment of the swap, it refuses and can be run again); it prints the digest and the next steps. Once a spec with standing
+agents is signed and applied, `make fleet-ensure-on` checks that
+`agent-swarm ensure --plan` is clean, writes one `agent_swarm_ensure_enabled: true` line to `config.yml`, applies `agents_swarm`
+(no sudo, no vault secret) and shows the plan; `make fleet-ensure-off` turns it back off. Neither needs a touch. Both edit and
+apply from the checkout you run `make` in, which must be clean and not ahead of its upstream (they refuse otherwise), so run them
+in the checkout you apply from (the one holding your `config.yml`); they print its path. A failed apply takes back the line the run turned on
+(unless `config.yml` changed meanwhile).
 The steps below are what it does by hand.
 
 1. Put the touch key's public key line (`sk-ssh-ed25519@openssh.com AAAA...`) in `agent_swarm_allowed_signers`, set

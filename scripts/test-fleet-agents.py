@@ -1,0 +1,419 @@
+#!/usr/bin/env python3
+"""scripts/fleet-agents.py (make fleet-agents, fleet-ensure-on, fleet-ensure-off): restage a swarm choice, and the ensure switch.
+A temporary home, a fake `agent-swarm` and a fake `make` that log their arguments; no key, no touch, no network."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+from unittest import mock
+import unittest
+
+ROOT = Path(__file__).resolve().parent.parent
+_spec = importlib.util.spec_from_file_location('fleet_agents', ROOT / 'scripts/fleet-agents.py')
+fa = importlib.util.module_from_spec(_spec)
+sys.modules['fleet_agents'] = fa
+_spec.loader.exec_module(fa)
+
+DIGEST = 'ab' * 32
+# validate: ok unless the spec file says "bad"; ensure --plan --json: prints $FAKE_PLAN (a json line), exit $FAKE_PLAN_EXIT
+SWARM = '''#!/bin/sh
+echo "agent-swarm $*" >> "$FLEET_LOG"
+[ -n "$AGENT_START_DEPTH" ] && echo "depth was set" >> "$FLEET_LOG"
+case "$1" in
+  validate)
+    spec="$3"
+    if grep -q bad "$spec/swarm.yml"; then echo "error: bad spec"; exit 1; fi
+    echo "ok machine=${FAKE_MACHINE:-macos} digest=%s"; exit 0;;
+  ensure)
+    echo "${FAKE_PLAN}"; exit ${FAKE_PLAN_EXIT:-0};;
+esac
+exit 0
+''' % DIGEST
+MAKE = '#!/bin/sh\necho "make $*" >> "$FLEET_LOG"\nexit ${FAKE_MAKE_EXIT:-0}\n'
+PLAN_OK = json.dumps({'result': 'ok', 'spec': 1, 'running': 0, 'missing': 1, 'agents': [{'name': 'mon', 'state': 'missing'}]})
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix='fleet-agents-test.')).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.home = self.tmp / 'home'
+        self.root = self.tmp / 'repo'
+        self.root.mkdir()
+        self.config = self.root / 'config.yml'
+        self.config.write_text('profile: work\n')
+        self.git_repo()
+        bin_dir = self.home / '.local/bin'
+        bin_dir.mkdir(parents=True)
+        (bin_dir / 'agent-swarm').write_text(SWARM)
+        (bin_dir / 'agent-swarm').chmod(0o755)
+        (self.tmp / 'make').write_text(MAKE)
+        (self.tmp / 'make').chmod(0o755)
+        self.log = self.tmp / 'log'
+        self.staging = self.home / '.local/state/fleet-staging'
+        (self.staging / 'swarm/prompts').mkdir(parents=True)
+        (self.staging / 'swarm/swarm.yml').write_text('old: spec\n')
+        self.choices = self.staging / 'swarm-choices'
+        self.choice('none', 'agents: []\n')
+        self.choice('monitor', 'agents: [monitor]\n', {'prompts/m.md': 'monitor prompt\n'})
+        self.choice('broken', 'bad spec\n')
+        patch = mock.patch.dict(os.environ, {'FLEET_LOG': str(self.log), 'AGENT_START_DEPTH': '2'})
+        patch.start()
+        self.addCleanup(patch.stop)
+        more = mock.patch.object(fa, 'CHOICES', fa.CHOICES + ('broken', 'linked'))
+        more.start()
+        self.addCleanup(more.stop)
+        self.out = []
+
+    def git(self, *argv, cwd=None):
+        subprocess.run(['git', '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', '-c', 'user.name=t',
+                        '-c', 'user.email=t@example.invalid', *argv], cwd=cwd or self.root, check=True, capture_output=True,
+                       env={**os.environ, 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_SYSTEM': '/dev/null'})
+
+    def git_repo(self):
+        """A clean checkout with an upstream: config.yml is ignored, as in the real one."""
+        remote = self.tmp / 'remote.git'
+        self.git('init', '-q', '--bare', str(remote), cwd=self.tmp)
+        self.git('init', '-q', '-b', 'main')
+        (self.root / '.gitignore').write_text('config.yml\n')
+        self.git('add', '.gitignore')
+        self.git('commit', '-q', '-m', 'first')
+        self.git('remote', 'add', 'origin', str(remote))
+        self.git('push', '-q', '-u', 'origin', 'main')
+
+    def choice(self, name, spec, files=None):
+        folder = self.choices / name
+        (folder / 'prompts').mkdir(parents=True)
+        (folder / 'swarm.yml').write_text(spec)
+        for rel, text in (files or {}).items():
+            (folder / rel).write_text(text)
+
+    def logged(self):
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def agents(self, choice, machine=''):
+        args = mock.Mock(choice=choice, machine=machine)
+        return fa.agents(args, out=self.out.append, home=self.home)
+
+    def ensure(self, state, plan=PLAN_OK, plan_exit=0, make_exit=0):
+        env = {'FAKE_PLAN': plan, 'FAKE_PLAN_EXIT': str(plan_exit), 'FAKE_MAKE_EXIT': str(make_exit)}
+        with mock.patch.dict(os.environ, env):
+            return fa.ensure(mock.Mock(state=state), out=self.out.append, home=self.home, root=self.root,
+                             make=str(self.tmp / 'make'))
+
+
+class AgentsTests(Case):
+    def test_a_valid_choice_replaces_the_staged_spec_and_prints_the_digest(self):
+        self.assertEqual(self.agents('monitor', 'macos'), 0)
+        staged = self.staging / 'swarm'
+        self.assertEqual((staged / 'swarm.yml').read_text(), 'agents: [monitor]\n')
+        self.assertEqual((staged / 'prompts/m.md').read_text(), 'monitor prompt\n')
+        self.assertIn(DIGEST, self.out[0])
+        self.assertIn('make fleet-sign', self.out[1])
+        self.assertEqual(sorted(p.name for p in self.staging.iterdir()), ['swarm', 'swarm-choices'])
+        self.assertNotIn('depth was set', self.logged())  # validate runs without AGENT_START_DEPTH
+
+    def test_a_choice_that_does_not_validate_is_refused_and_staging_is_untouched(self):
+        with self.assertRaises(fa.Refusal) as caught:
+            self.agents('broken')
+        self.assertIn('bad spec', str(caught.exception))
+        self.assertEqual((self.staging / 'swarm/swarm.yml').read_text(), 'old: spec\n')
+
+    def test_a_choice_for_another_machine_is_refused(self):
+        with mock.patch.dict(os.environ, {'FAKE_MACHINE': 'thinkpad'}), self.assertRaises(fa.Refusal) as caught:
+            self.agents('none', 'macos')
+        self.assertIn('not macos', str(caught.exception))
+        self.assertEqual((self.staging / 'swarm/swarm.yml').read_text(), 'old: spec\n')
+
+    def test_a_missing_choice_a_bad_name_and_a_linked_folder_are_refused(self):
+        for name in ('nothing', '../x', 'A B'):
+            with self.assertRaises(fa.Refusal):
+                self.agents(name)
+        (self.choices / 'linked').symlink_to(self.choices / 'none')
+        with self.assertRaises(fa.Refusal):
+            self.agents('linked')
+
+    def test_the_copy_is_what_gets_validated_and_a_cut_swap_is_recovered(self):
+        seen = []
+        real = fa.validate_choice
+
+        def spy(home, folder, machine):
+            seen.append(Path(folder).name)
+            return real(home, folder, machine)
+        with mock.patch.object(fa, 'validate_choice', spy):
+            self.agents('monitor')
+        self.assertTrue(seen[-1].startswith('swarm.new.'), seen)  # the staged copy, not the choice folder
+        # a swap cut between its two renames: swarm/ is gone, the old spec sits in swarm.old.N
+        staged = self.staging / 'swarm'
+        staged.rename(self.staging / 'swarm.old.1')
+        (self.staging / 'swarm.new.zzz').mkdir()
+        self.agents('none')
+        self.assertEqual((staged / 'swarm.yml').read_text(), 'agents: []\n')
+        self.assertEqual(sorted(p.name for p in self.staging.iterdir()), ['swarm', 'swarm-choices'])
+
+    def test_a_link_at_swarm_is_replaced_not_followed(self):
+        other = self.tmp / 'other'
+        other.mkdir()
+        (other / 'keep').write_text('x')
+        shutil.rmtree(self.staging / 'swarm')
+        (self.staging / 'swarm').symlink_to(other)
+        self.agents('none')
+        self.assertFalse((self.staging / 'swarm').is_symlink())
+        self.assertEqual((other / 'keep').read_text(), 'x')
+
+    def test_a_link_inside_a_choice_is_refused(self):
+        (self.choices / 'monitor/prompts/evil.md').symlink_to('/etc/passwd')
+        with self.assertRaises(fa.Refusal):
+            self.agents('monitor')
+        self.assertEqual((self.staging / 'swarm/swarm.yml').read_text(), 'old: spec\n')
+
+
+class EnsureTests(Case):
+    def test_on_needs_a_clean_plan_writes_one_line_applies_and_shows_the_plan(self):
+        self.assertEqual(self.ensure('on'), 0)
+        self.assertEqual(self.config.read_text(), 'profile: work\nagent_swarm_ensure_enabled: true\n')
+        lines = self.logged()
+        self.assertIn('make apply CHUNK=agents_swarm NOSUDO=1 NOKEY=1', lines)
+        self.assertEqual(lines[-1], 'agent-swarm ensure --plan')
+
+    def test_on_twice_keeps_one_line(self):
+        self.ensure('on')
+        self.ensure('on')
+        self.assertEqual(self.config.read_text().count('agent_swarm_ensure_enabled'), 1)
+
+    def test_on_is_refused_without_a_clean_plan_and_changes_nothing(self):
+        cases = [(json.dumps({'result': 'unverified', 'agents': []}), 1),
+                 (json.dumps({'result': 'ok', 'agents': []}), 0),  # no standing agent
+                 (json.dumps({'result': 'ok', 'agents': [{'name': 'a', 'state': 'blocked'}]}), 0),
+                 ('not json', 0)]
+        for plan, code in cases:
+            with self.assertRaises(fa.Refusal, msg=plan):
+                self.ensure('on', plan, code)
+        self.assertEqual(self.config.read_text(), 'profile: work\n')
+        self.assertFalse([l for l in self.logged() if l.startswith('make')])
+
+    def test_off_sets_the_line_to_false_and_applies_without_a_plan_check(self):
+        self.config.write_text('profile: work\nagent_swarm_ensure_enabled: true\n')
+        self.assertEqual(self.ensure('off', 'not json', 1), 0)
+        self.assertEqual(self.config.read_text(), 'profile: work\nagent_swarm_ensure_enabled: false\n')
+        self.assertIn('make apply CHUNK=agents_swarm NOSUDO=1 NOKEY=1', self.logged())
+
+    def test_the_key_may_be_quoted_keep_its_comment_and_its_line_endings(self):
+        cases = [('"agent_swarm_ensure_enabled": true\n', '"agent_swarm_ensure_enabled": false\n'),
+                 ("'agent_swarm_ensure_enabled':   true   # note\n", "'agent_swarm_ensure_enabled': false   # note\n"),
+                 ('a: 1\r\nagent_swarm_ensure_enabled: true\r\nb: 2\r\n', 'a: 1\r\nagent_swarm_ensure_enabled: false\r\nb: 2\r\n')]
+        for before, after in cases:
+            with open(self.config, 'w', newline='') as handle:
+                handle.write(before)
+            self.assertEqual(self.ensure('off'), 0)
+            with open(self.config, newline='') as handle:
+                self.assertEqual(handle.read(), after)
+        with open(self.config, 'w', newline='') as handle:
+            handle.write('agent_swarm_ensure_enabled: true\n"agent_swarm_ensure_enabled": true\n')
+        with self.assertRaises(fa.Refusal):
+            self.ensure('off')
+
+    def test_a_disabled_plan_is_clean_a_strange_shape_and_a_failing_after_plan_are_not(self):
+        disabled = json.dumps({'result': 'disabled', 'spec': 1, 'agents': [{'name': 'a', 'state': 'missing'}]})
+        self.assertEqual(self.ensure('on', disabled), 0)
+        for plan in ('[]', json.dumps({'result': 'ok', 'agents': [{}]}), json.dumps({'result': 'ok', 'agents': 3})):
+            with self.assertRaises(fa.Refusal, msg=plan):
+                self.ensure('on', plan)
+        calls = []
+        real = fa.subprocess.run
+
+        def run(argv, *a, **k):
+            if argv[-2:] == ['ensure', '--plan']:
+                return mock.Mock(returncode=1)
+            calls.append(argv)
+            return real(argv, *a, **k)
+        with mock.patch.object(fa.subprocess, 'run', run), self.assertRaises(fa.StepFailed):
+            self.ensure('on')
+
+    def test_off_with_no_line_writes_nothing(self):
+        self.ensure('off')
+        self.assertEqual(self.config.read_text(), 'profile: work\n')
+
+    def test_a_repeated_key_a_linked_config_and_a_failed_apply(self):
+        self.config.write_text('agent_swarm_ensure_enabled: false\nagent_swarm_ensure_enabled: false\n')
+        with self.assertRaises(fa.Refusal):
+            self.ensure('on')
+        self.config.write_text('x: 1\n')
+        with self.assertRaises(fa.StepFailed) as caught:
+            self.ensure('on', make_exit=2)
+        self.assertEqual(self.config.read_text(), 'x: 1\n')  # a failed apply never leaves the switch on
+        self.assertIn('put back', str(caught.exception))
+        self.config.unlink()
+        self.config.symlink_to(self.tmp / 'elsewhere')
+        with self.assertRaises(fa.Refusal):
+            self.ensure('on')
+
+    def test_the_checkout_must_be_clean_pushed_and_have_an_upstream_for_on_and_off(self):
+        (self.root / 'new.txt').write_text('x')
+        for state in ('on', 'off'):
+            with self.assertRaises(fa.Refusal, msg=state) as caught:
+                self.ensure(state)
+            self.assertIn('uncommitted', str(caught.exception))
+        self.git('add', 'new.txt')
+        self.git('commit', '-q', '-m', 'second')
+        for state in ('on', 'off'):
+            with self.assertRaises(fa.Refusal, msg=state) as caught:
+                self.ensure(state)
+            self.assertIn('ahead of its upstream', str(caught.exception))
+        self.git('branch', '--unset-upstream')
+        for state in ('on', 'off'):
+            with self.assertRaises(fa.Refusal, msg=state) as caught:
+                self.ensure(state)
+            self.assertIn('no upstream', str(caught.exception))
+        self.assertEqual(self.config.read_text(), 'profile: work\n')
+        self.assertFalse([l for l in self.logged() if l.startswith('make')])
+
+    def test_a_key_in_a_form_this_cannot_edit_is_refused_not_misreported(self):
+        for text in ('  agent_swarm_ensure_enabled: true\n', 'x: {agent_swarm_ensure_enabled: true}\n',
+                     'agent_swarm_ensure_enabled: # keep\n  true\n', 'agent_swarm_ensure_enabled: maybe\n',
+                     'agent_swarm_ensure_enabled:\n'):
+            self.config.write_text(text)
+            for state in ('on', 'off'):
+                with self.assertRaises(fa.Refusal, msg=(text, state)):
+                    self.ensure(state)
+            self.assertEqual(self.config.read_text(), text)
+        self.config.write_text('# agent_swarm_ensure_enabled: true is the example\nx: 1\n')  # a comment is no key
+        self.assertEqual(self.ensure('on'), 0)
+
+    def test_adding_the_line_to_a_crlf_file_uses_crlf(self):
+        with open(self.config, 'w', newline='') as handle:
+            handle.write('a: 1\r\n')
+        self.ensure('on')
+        with open(self.config, newline='') as handle:
+            self.assertEqual(handle.read(), 'a: 1\r\nagent_swarm_ensure_enabled: true\r\n')
+
+    def test_a_state_the_plan_gate_does_not_know_is_refused_and_dead_is_known(self):
+        with self.assertRaises(fa.Refusal):
+            self.ensure('on', json.dumps({'result': 'ok', 'agents': [{'name': 'mon', 'state': 'unrecognized'}]}))
+        self.assertEqual(self.ensure('on', json.dumps({'result': 'ok', 'agents': [{'name': 'mon', 'state': 'dead'}]})), 0)
+
+    def test_off_with_no_config_still_applies_so_the_timer_goes(self):
+        self.config.unlink()
+        self.assertEqual(self.ensure('off'), 0)
+        self.assertIn('make apply CHUNK=agents_swarm NOSUDO=1 NOKEY=1', self.logged())
+        self.assertFalse(self.config.exists())
+
+    def test_an_escaped_quoted_key_is_refused_and_pyyaml_vouches_for_the_result(self):
+        self.config.write_text('"agent_swarm_ensure_ena\\u0062led": true\n')
+        for state in ('on', 'off'):
+            with self.assertRaises(fa.Refusal, msg=state):
+                self.ensure(state)
+        self.config.write_text('profile: work\n')
+        with mock.patch.object(fa, 'parsed_switch', return_value=False), self.assertRaises(fa.Refusal) as caught:
+            self.ensure('on')  # the parser still reads off after the edit
+        self.assertIn('still read', str(caught.exception))
+        self.assertEqual(self.config.read_text(), 'profile: work\n')
+        self.assertEqual(fa.parsed_switch('agent_swarm_ensure_enabled: true\n'), True)
+        self.assertEqual(fa.parsed_switch('x: 1\n'), None)
+        self.config.write_text('"agent_swarm_ensure_ena\\u0062led": true\n')
+        with self.assertRaises(fa.Refusal):  # off with nothing to rewrite still checks what the parser reads
+            fa.write_config(self.config, False)
+        self.config.write_text("agent_swarm_ensure_enabled: true\n'x\\y': 1\n")  # a single-quoted backslash is a plain one
+        self.assertEqual(fa.write_config(self.config, False)[1], "agent_swarm_ensure_enabled: false\n'x\\y': 1\n")
+        self.assertEqual(fa.parsed_switch("a: !unsafe {b: 1}\nagent_swarm_ensure_enabled: true\n"), True)
+        self.config.write_text("agent_swarm_ensure_enabled: true\n\"agent_swarm_ensure_ena\\u0062led\": 'false'\n")
+        with self.assertRaises(fa.Refusal):  # a string 'false' is not the switch turned on
+            fa.write_config(self.config, True)
+        self.assertEqual(fa.parsed_switch("goprivate: !unsafe 'git.example.internal'\nagent_swarm_ensure_enabled: true\n"), True)  # as in config.yml
+        with self.assertRaises(fa.Refusal):
+            fa.parsed_switch('a: [1\n')
+        self.config.write_text("goprivate: !unsafe 'git.example.internal'\n")
+        self.assertEqual(self.ensure('on'), 0)
+
+    def test_a_failed_apply_takes_back_only_its_own_edit_and_a_missing_make_counts_as_failed(self):
+        self.config.write_text('x: 1\n')
+        with mock.patch.dict(os.environ, {'FAKE_PLAN': PLAN_OK, 'FAKE_PLAN_EXIT': '0'}):
+            with self.assertRaises(fa.StepFailed):
+                fa.ensure(mock.Mock(state='on'), out=self.out.append, home=self.home, root=self.root,
+                          make=str(self.tmp / 'no-such-make'))
+            self.assertEqual(self.config.read_text(), 'x: 1\n')
+            self.config.write_text('agent_swarm_ensure_enabled: true\n')  # already on: the failed apply changes nothing of it
+            with self.assertRaises(fa.StepFailed) as caught:
+                self.ensure('on', make_exit=2)
+            self.assertIn('fleet-ensure-off', str(caught.exception))
+            self.assertEqual(self.config.read_text(), 'agent_swarm_ensure_enabled: true\n')
+            # an owner edit during the apply is not erased
+            self.config.write_text('x: 1\n')
+            real = fa.subprocess.run
+
+            def run(argv, *a, **k):
+                if argv[0] == str(self.tmp / 'make'):
+                    self.config.write_text(self.config.read_text() + 'owner: edit\n')
+                return real(argv, *a, **k)
+            with mock.patch.object(fa.subprocess, 'run', run), self.assertRaises(fa.StepFailed) as caught:
+                self.ensure('on', make_exit=2)
+        self.assertIn('left alone', str(caught.exception))
+        self.assertIn('owner: edit', self.config.read_text())
+
+    def test_the_git_check_ignores_git_variables_and_fsmonitor(self):
+        other = self.tmp / 'clean-copy'
+        subprocess.run(['git', 'clone', '-q', str(self.tmp / 'remote.git'), str(other)], check=True, capture_output=True)
+        (self.root / 'dirty.txt').write_text('x')
+        with mock.patch.dict(os.environ, {'GIT_WORK_TREE': str(other), 'GIT_DIR': str(other / '.git')}), \
+                self.assertRaises(fa.Refusal) as caught:
+            self.ensure('on')
+        self.assertIn('uncommitted', str(caught.exception))
+        seen = []
+        real = fa.subprocess.run
+
+        def spy(argv, *a, **k):
+            if argv[0] == 'git':
+                seen.append(argv)
+            return real(argv, *a, **k)
+        (self.root / 'dirty.txt').unlink()
+        with mock.patch.object(fa.subprocess, 'run', spy):
+            self.ensure('on')
+        self.assertTrue(seen and all('core.fsmonitor=false' in a for a in seen), seen)
+
+    def test_main_exit_codes(self):
+        out = mock.Mock()
+        with mock.patch.object(sys, 'stderr', out):
+            self.assertEqual(fa.main(['agents', '--choice', 'nothing-here']), 2)
+            self.assertEqual(fa.main(['agents', '--choice', 'none', '--machine', 'bad name!']), 2)
+            with mock.patch.object(fa, 'agents', side_effect=fa.StepFailed('x')):
+                self.assertEqual(fa.main(['agents', '--choice', 'none']), 1)
+            with mock.patch.object(fa, 'ensure', side_effect=OSError('x')):
+                self.assertEqual(fa.main(['ensure', 'on']), 1)
+
+
+class RestageSafetyTests(Case):
+    def test_a_newer_dangling_link_never_costs_the_only_old_copy(self):
+        staged = self.staging / 'swarm'
+        staged.rename(self.staging / 'swarm.old.1')
+        (self.staging / 'swarm.old.2').symlink_to(self.tmp / 'nowhere')
+        os.utime(self.staging / 'swarm.old.2', (4102444800, 4102444800), follow_symlinks=False)
+        with mock.patch.object(fa, 'validate_choice', side_effect=[('macos', DIGEST), fa.Refusal('no')]), self.assertRaises(fa.Refusal):
+            self.agents('none')
+        self.assertEqual((staged / 'swarm.yml').read_text(), 'old: spec\n')  # the copy came back and stays
+
+    def test_two_restages_at_once_are_refused_not_interleaved(self):
+        lock = fa.lock_staging(self.staging)
+        self.addCleanup(lock.close)
+        with self.assertRaises(fa.Refusal) as caught:
+            self.agents('none')
+        self.assertIn('another make fleet-agents', str(caught.exception))
+        self.assertEqual((self.staging / 'swarm/swarm.yml').read_text(), 'old: spec\n')
+
+    def test_the_staged_copy_is_private_and_a_nested_link_is_refused(self):
+        self.agents('monitor')
+        staged = self.staging / 'swarm'
+        self.assertEqual(staged.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((staged / 'prompts').stat().st_mode & 0o777, 0o700)
+        self.assertEqual((staged / 'swarm.yml').stat().st_mode & 0o777, 0o600)
+        (self.choices / 'monitor/prompts/evil.md').symlink_to('/etc/passwd')
+        with mock.patch.object(fa, 'choice_folder', return_value=self.choices / 'monitor'), self.assertRaises(fa.Refusal):
+            self.agents('monitor')  # the copy is checked again, in case a link appeared after the first look
+        self.assertEqual((staged / 'swarm.yml').read_text(), 'agents: [monitor]\n')
+
+
+if __name__ == '__main__':
+    unittest.main()

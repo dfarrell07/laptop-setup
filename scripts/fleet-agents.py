@@ -1,0 +1,411 @@
+#!/usr/bin/env python3
+"""The owner's two small steps around `make fleet-sign`, with no touch and no root.
+
+  make fleet-agents CHOICE=none|mac-setup|monitor|monitor+mac-setup [MACHINE=<this machine's agent_swarm_machine>]
+      Restages the agent set: copies ~/.local/state/fleet-staging/swarm-choices/CHOICE/ (swarm.yml and prompts/) over
+      ~/.local/state/fleet-staging/swarm/, after `agent-swarm validate --spec` accepts the copy for this machine. A choice that does
+      not validate, or that validates for another machine than MACHINE, is refused and staging is not touched. It prints the
+      spec digest and the next command (`make fleet-sign KEY=...`); signing stays the owner's.
+  make fleet-ensure-on | fleet-ensure-off
+      Sets `agent_swarm_ensure_enabled` in config.yml (one idempotent line) and applies the agents_swarm chunk (no sudo, no
+      secret), in the checkout the command runs from (its config.yml), which must be clean and not ahead of its upstream. `on`
+      refuses unless `agent-swarm ensure --plan` is clean for the applied, signed spec (exit 0, no blocked row, at least one
+      standing agent); a failed apply takes back the line this run turned on (unless config.yml changed meanwhile). The repository default stays off.
+
+Exit status: 0 done, 1 a step failed, 2 usage or a refusal before anything changed. Python standard library only.
+"""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parent.parent
+CHOICES = ('none', 'mac-setup', 'monitor', 'monitor+mac-setup')
+MACHINE_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$')
+SWITCH = 'agent_swarm_ensure_enabled'
+PLAN_STATES = ('running', 'started', 'missing', 'dead', 'blocked')
+MAX_FILES = 500
+MAX_BYTES = 1 << 20
+
+
+class Refusal(Exception):
+    """Something is wrong before any change: exit 2."""
+
+
+class StepFailed(Exception):
+    """A step ran and failed: exit 1."""
+
+
+def home_dir(home=None):
+    return Path(home) if home else Path(os.environ['HOME'])
+
+
+def swarm_tool(home):
+    """The installed agent-swarm (what the agents_swarm chunk puts in ~/.local/bin), else this repository's copy."""
+    installed = home / '.local/bin/agent-swarm'
+    if installed.is_file() and os.access(installed, os.X_OK):
+        return [str(installed)]
+    return [sys.executable, '-I', str(ROOT / 'roles/claude/files/agent-swarm.py')]
+
+
+def clean_env():
+    return {k: v for k, v in os.environ.items() if k != 'AGENT_START_DEPTH'}
+
+
+def plain_tree(folder):
+    """Every file under folder, as relative names; refuses links and special files, too many or too large files."""
+    names = []
+    total = 0
+    for base, dirs, files in os.walk(folder, followlinks=False):
+        for name in dirs + files:
+            path = Path(base) / name
+            mode = path.lstat().st_mode
+            if stat.S_ISLNK(mode) or not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+                raise Refusal(f'{path} is a link or not a plain file')
+            if stat.S_ISREG(mode):
+                names.append(path.relative_to(folder).as_posix())
+                total += path.lstat().st_size
+    if len(names) > MAX_FILES or total > MAX_BYTES * 8:
+        raise Refusal(f'{folder} holds too many or too large files')
+    return sorted(names)
+
+
+def choice_folder(home, choice):
+    if choice not in CHOICES:
+        raise Refusal(f'CHOICE {choice!r} is not one of {", ".join(CHOICES)}')
+    folder = home / '.local/state/fleet-staging/swarm-choices' / choice
+    if folder.is_symlink() or not folder.is_dir():
+        raise Refusal(f'{folder} is missing or not a plain folder: nothing restaged')
+    if not (folder / 'swarm.yml').is_file() or (folder / 'swarm.yml').is_symlink():
+        raise Refusal(f'{folder}/swarm.yml is missing')
+    plain_tree(folder)
+    return folder
+
+
+def validate_choice(home, folder, machine):
+    """Run `agent-swarm validate --spec folder`; returns (machine, digest) it reports. Refuses on any failure."""
+    result = subprocess.run(swarm_tool(home) + ['validate', '--spec', str(folder)], capture_output=True, text=True,
+                            env=clean_env(), timeout=120)
+    found = re.search(r'^ok machine=(\S+) digest=([0-9a-f]{64})\b', result.stdout, re.M)
+    if result.returncode != 0 or not found:
+        tail = (result.stdout + result.stderr).strip().splitlines()[-8:]
+        raise Refusal('agent-swarm validate refuses this choice, so nothing is restaged:\n  ' + '\n  '.join(tail))
+    if machine and found.group(1) != machine:
+        raise Refusal(f'the choice validates for machine {found.group(1)}, not {machine}: run this on {machine}')
+    return found.group(1), found.group(2)
+
+
+class FolderLock:
+    def __init__(self, fd):
+        self.fd = fd
+
+    def close(self):
+        if self.fd is not None:
+            os.close(self.fd)  # closing releases the flock
+            self.fd = None
+
+
+def lock_staging(staging):
+    """One restage at a time: two would delete each other's working copies. The lock is on the folder itself: a lock file
+    could be replaced under its holder, a folder cannot."""
+    fd = os.open(staging, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        raise Refusal('another make fleet-agents is running: wait for it')
+    return FolderLock(fd)
+
+
+def private_modes(folder):
+    os.chmod(folder, 0o700)
+    for base, dirs, files in os.walk(folder, followlinks=False):
+        for name in dirs:
+            if not (Path(base) / name).is_symlink():
+                os.chmod(Path(base) / name, 0o700)
+        for name in files:
+            if not (Path(base) / name).is_symlink():
+                os.chmod(Path(base) / name, 0o600)
+
+
+def restage(home, folder, machine, validate=None):
+    """Copy the choice beside the staged folder, validate THAT copy (so the printed digest is of the staged bytes), then swap by
+    rename. Returns (machine, digest). Leftovers of an earlier interrupted swap are tidied first; a missing swarm/ whose old copy
+    survives is put back before anything else. The swap leaves swarm/ missing for two renames: do not run make fleet-sign in
+    that moment (it refuses and can be run again)."""
+    validate = validate or validate_choice
+    staging = home / '.local/state/fleet-staging'
+    target = staging / 'swarm'
+    if staging.is_symlink() or not staging.is_dir():
+        raise Refusal(f'{staging} is missing or not a plain folder')
+    lock = lock_staging(staging)
+    try:
+        return restage_locked(staging, target, folder, machine, home, validate)
+    finally:
+        lock.close()
+
+
+def restage_locked(staging, target, folder, machine, home, validate):
+    leftovers = sorted(staging.glob('swarm.old.*'), key=lambda p: p.lstat().st_mtime)
+    if not (target.exists() or target.is_symlink()):
+        real = [p for p in leftovers if p.is_dir() and not p.is_symlink()]
+        if real:
+            os.rename(real[-1], target)  # a swap was cut between its two renames: the newest old spec comes back
+            leftovers.remove(real[-1])
+    for stale in leftovers + sorted(staging.glob('swarm.new.*')):
+        if stale.is_symlink():
+            stale.unlink()
+        elif stale.is_dir():
+            shutil.rmtree(stale, ignore_errors=True)
+    new = Path(tempfile.mkdtemp(dir=staging, prefix='swarm.new.'))
+    old = staging / f'swarm.old.{os.getpid()}'
+    try:
+        shutil.copytree(folder, new, symlinks=True, dirs_exist_ok=True)  # a link stays a link, for plain_tree to refuse
+        plain_tree(new)
+        private_modes(new)
+        found = validate(home, new, machine)
+        if target.is_symlink():
+            target.unlink()  # a link there is replaced, never followed
+        elif target.exists():
+            os.rename(target, old)
+        os.rename(new, target)
+    except BaseException:
+        shutil.rmtree(new, ignore_errors=True)
+        if old.exists() and not target.exists():
+            os.rename(old, target)
+        raise
+    if old.exists():
+        shutil.rmtree(old, ignore_errors=True)
+    return found
+
+
+def agents(args, out=print, home=None):
+    home = home_dir(home)
+    folder = choice_folder(home, args.choice)
+    machine, digest = validate_choice(home, folder, args.machine)  # a first look: refuse early, before anything is copied
+    machine, digest = restage(home, folder, args.machine)
+    out(f'staged choice {args.choice} for {machine}: digest {digest}')
+    out('next, in this order: make fleet-sign KEY=~/.ssh/id_..._sk.pub (two touches; it shows the spec and prompts first), '
+        'then the make fleet-post-sign line it prints, then make fleet-ensure-on')
+    return 0
+
+
+SWITCH_RE = re.compile(r"""^(["']?)agent_swarm_ensure_enabled\1[ \t]*:[ \t]*([^#\r\n]*?)([ \t]*#[^\r\n]*)?(?=\r?$)""", re.M)
+
+
+def set_switch(text, value):
+    """The config.yml text with exactly one top-level `agent_swarm_ensure_enabled: true|false` line holding value, keeping a
+    trailing comment and the line ending; the key may be quoted. Refuses a repeated key, a key in any other form (indented, in a
+    flow mapping) and a value that is not plain true or false (an empty one with the value on the next line included): edit
+    those by hand. Off with no key writes nothing."""
+    found = list(SWITCH_RE.finditer(text))
+    mentions = [line for line in text.splitlines() if SWITCH in line.split('#', 1)[0]]
+    if len(mentions) != len(found):
+        raise Refusal(f'{SWITCH} appears in config.yml in a form this does not edit (indented or in a flow mapping): fix it by hand')
+    if len(found) > 1:
+        raise Refusal(f'{SWITCH} appears {len(found)} times in config.yml: keep one and run this again')
+    if found and found[0].group(2).strip().strip('"\'').lower() not in ('true', 'false'):
+        raise Refusal(f'{SWITCH} in config.yml is not plain true or false: fix it by hand')
+    if re.search(r'^"[^"\n]*\\[^"\n]*"?[ \t]*:', text, re.M):  # only a double-quoted key can hold an escape
+        raise Refusal('config.yml has a quoted key with an escape in it: this cannot tell it from the switch; fix it by hand')
+    word = 'true' if value else 'false'
+    if found:
+        return SWITCH_RE.sub(lambda m: f'{m.group(1)}{SWITCH}{m.group(1)}: {word}{m.group(3) or ""}', text, count=1)
+    if not value:
+        return text  # off is the default: nothing to write
+    eol = '\r\n' if '\r\n' in text else '\n'
+    return text + ('' if text.endswith('\n') or not text else eol) + f'{SWITCH}: {word}{eol}'
+
+
+def read_config(config):
+    if config.is_symlink() or not config.is_file():
+        raise Refusal(f'{config} is missing or is a symbolic link')
+    with open(config, newline='') as handle:
+        return handle.read()  # newline='': a CRLF file keeps its line endings
+
+
+def save_config(config, text):
+    fd, tmp = tempfile.mkstemp(dir=config.parent, prefix=config.name + '.fleet-agents.')
+    try:
+        with os.fdopen(fd, 'w', newline='') as handle:
+            handle.write(text)
+        os.chmod(tmp, config.stat().st_mode & 0o777)
+        os.replace(tmp, config)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def parsed_switch(text):
+    """The switch as the repository's own YAML parser reads it (True, False, or None when unset); 'unknown' without PyYAML."""
+    try:
+        import yaml
+    except ImportError:
+        return 'unknown'
+    class Loader(yaml.SafeLoader):
+        pass
+
+    # config.yml marks literal values with `!unsafe`: read any tag as the plain value it wraps (nothing is constructed)
+    def tagged(loader, suffix, node):
+        if isinstance(node, yaml.MappingNode):
+            return loader.construct_mapping(node, deep=True)
+        if isinstance(node, yaml.SequenceNode):
+            return loader.construct_sequence(node, deep=True)
+        return loader.construct_scalar(node)
+
+    Loader.add_multi_constructor('!', tagged)
+    try:
+        data = yaml.load(text, Loader=Loader)  # noqa: S506 (SafeLoader subclass)
+    except yaml.YAMLError:
+        raise Refusal('config.yml is not valid YAML: fix it first')
+    return data.get(SWITCH) if isinstance(data, dict) else None
+
+
+def write_config(config, value):
+    """Sets the switch; returns (the text it replaced, the text it wrote), or (None, None) when nothing changed. With PyYAML
+    (the venv has it) the new text must parse to the wanted value, whatever form the key had."""
+    old = read_config(config)
+    new = set_switch(old, value)
+    seen = parsed_switch(new)  # also when nothing changes: off with no visible key must not hide a key the parser reads
+    if seen != 'unknown' and not (seen is True if value else seen in (False, None)):
+        raise Refusal(f'config.yml would still read {SWITCH}: {seen!r} after the edit: fix the key by hand')
+    if new == old:
+        return None, None
+    save_config(config, new)
+    return old, new
+
+
+def put_back(config, before, written):
+    """Undo this run's edit after a failed apply, unless config.yml changed meanwhile (then it is left alone and said so).
+    The compare and the replace are not one step: a save by hand in that instant is lost (a window of microseconds, in a
+    run the owner started and is watching)."""
+    try:
+        if read_config(config) == written:
+            save_config(config, before)
+            return 'config.yml is put back as it was'
+    except (OSError, Refusal):
+        pass
+    return f'config.yml changed meanwhile and was left alone: check {SWITCH} in it'
+
+
+def plan_is_clean(home):
+    """`agent-swarm ensure --plan --json` for the applied spec: (clean, why). Fails closed on any shape it does not know."""
+    result = subprocess.run(swarm_tool(home) + ['ensure', '--plan', '--json'], capture_output=True, text=True,
+                            env=clean_env(), timeout=120)
+    try:
+        data = json.loads(result.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return False, 'agent-swarm ensure --plan printed no result: ' + (result.stderr.strip()[-200:] or 'nothing')
+    rows = data.get('agents') if isinstance(data, dict) else None
+    if not isinstance(rows, list) or not all(isinstance(r, dict) and isinstance(r.get('name'), str) and
+                                             isinstance(r.get('state'), str) for r in rows):
+        return False, 'agent-swarm ensure --plan printed a result this does not understand'
+    if result.returncode != 0 or data.get('result') not in ('ok', 'disabled'):
+        return False, f"agent-swarm ensure --plan: {data.get('result')} (exit {result.returncode})"
+    if any(row['state'] not in PLAN_STATES for row in rows):
+        return False, 'agent-swarm ensure --plan printed a state this does not know'
+    if any(row['state'] == 'blocked' for row in rows):
+        return False, 'a standing agent is blocked: look at `agent-swarm ensure --plan`'
+    if not rows:
+        return False, 'the applied spec has no standing agent (keepalive: true) for this machine: nothing to ensure'
+    return True, f"{data.get('spec')} standing, {data.get('running')} running, {data.get('missing')} missing"
+
+
+def git_out(root, *argv):
+    """git in the checkout, with no GIT_* variable from the caller (GIT_WORK_TREE could point at another tree) and no fsmonitor."""
+    env = {k: v for k, v in clean_env().items() if not k.startswith('GIT_')}
+    result = subprocess.run(['git', '-C', str(root), '-c', 'core.fsmonitor=false', '--no-optional-locks', *argv], capture_output=True,
+                            text=True, env=env, timeout=60)
+    return result.returncode, result.stdout.strip()
+
+
+def checkout_state(root):
+    """The apply deploys this checkout: it must be clean (config.yml is ignored) and hold nothing its upstream lacks."""
+    code, dirty = git_out(root, 'status', '--porcelain')
+    if code != 0:
+        raise Refusal(f'{root} is not a git checkout that git can read')
+    if dirty:
+        raise Refusal(f'{root} has uncommitted changes: commit or discard them first, so the apply deploys what was reviewed')
+    code, ahead = git_out(root, 'rev-list', '--count', '@{upstream}..HEAD')
+    if code != 0:
+        raise Refusal(f'{root} has no upstream branch to compare with: check out a pushed branch (make pull)')
+    if ahead != '0':
+        raise Refusal(f'{root} is {ahead} commit(s) ahead of its upstream: push or drop them first')
+
+
+def ensure(args, out=print, home=None, root=None, make='make'):
+    home = home_dir(home)
+    root = Path(root) if root else ROOT
+    value = args.state == 'on'
+    config = root / 'config.yml'
+    checkout_state(root)
+    if value:
+        clean, why = plan_is_clean(home)
+        if not clean:
+            raise Refusal(f'{why}: the switch stays off; apply a signed spec with standing agents first')
+        out(f'ensure plan is clean ({why})')
+    out(f'config.yml: {config}')
+    if value or config.is_file() or config.is_symlink():
+        before, written = write_config(config, value)
+        out(f'{SWITCH}: {"true" if value else "false"} in config.yml' + ('' if before is not None else ' (already so)'))
+    else:
+        before = written = None
+        out(f'no config.yml: {SWITCH} is already off; applying so the timer goes')
+    try:
+        failed = subprocess.run([make, 'apply', 'CHUNK=agents_swarm', 'NOSUDO=1', 'NOKEY=1'], cwd=root).returncode != 0
+    except OSError:
+        failed = True
+    if failed:
+        if value and before is not None:
+            what = put_back(config, before, written)  # a switch this run turned on must not stay on after a failed apply
+            raise StepFailed(f'make apply CHUNK=agents_swarm NOSUDO=1 NOKEY=1 failed: {what}; '
+                             'if the apply got part way, run `make fleet-ensure-off`')
+        raise StepFailed('make apply CHUNK=agents_swarm NOSUDO=1 NOKEY=1 failed: config.yml keeps its current '
+                         f'{SWITCH} line; run it again, or `make fleet-ensure-off` to be sure it is off')
+    if value:
+        after = subprocess.run(swarm_tool(home) + ['ensure', '--plan'], env=clean_env())
+        if after.returncode != 0:
+            raise StepFailed('applied, but agent-swarm ensure --plan now fails: run `make fleet-ensure-off` and look at it')
+    out('done: ' + ('the ensure timer starts missing standing agents (3 starts a day each at most)' if value
+                    else 'ensure is off: nothing is started'))
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest='command', required=True)
+    one = sub.add_parser('agents')
+    one.add_argument('--choice', required=True)
+    one.add_argument('--machine', default='')
+    two = sub.add_parser('ensure')
+    two.add_argument('state', choices=('on', 'off'))
+    args = parser.parse_args(argv)
+    try:
+        if args.command == 'agents':
+            if args.machine and not MACHINE_RE.match(args.machine):
+                raise Refusal(f'MACHINE {args.machine!r} is not a plain name')
+            return agents(args)
+        return ensure(args)
+    except Refusal as err:
+        print(f'refused: {err}', file=sys.stderr)
+        return 2
+    except StepFailed as err:
+        print(f'failed: {err}', file=sys.stderr)
+        return 1
+    except (OSError, subprocess.SubprocessError) as err:
+        print(f'failed: {err}', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
