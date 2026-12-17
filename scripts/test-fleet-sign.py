@@ -119,7 +119,7 @@ class FleetSign(Case):
         self.assertEqual(stat.S_IMODE((base / 'swarm').stat().st_mode), 0o700)
         key = str(self.home / '.ssh/id_ed25519_sk')
         self.assertEqual([c.split(' ', 1)[0] + ' ' + c.split(' ')[1] for c in self.calls()],
-                         ['make apply', 'make apply', 'make apply', 'delegate-cron validate', 'delegate-cron sign',
+                         ['make apply', 'make apply', 'make apply', 'delegate-cron check', 'delegate-cron validate', 'delegate-cron sign',
                           'delegate-cron verify', 'make apply', 'delegate-cron check', 'agent-swarm validate', 'agent-swarm sign',
                           'agent-swarm verify', 'agent-swarm apply'])
         catalog = hashlib.sha256((base / 'delegate-cron/catalog.yml').read_bytes()).hexdigest()
@@ -307,6 +307,15 @@ class FleetSign(Case):
             self.assertEqual(self.go(), 1, self.text())
         self.assertIn('FAILED at delegate-cron sign', self.text())
         self.assertFalse(marker.exists(), 'the signer itself refused, before signing')
+
+    def test_a_failing_first_check_stops_before_any_touch(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        (self.home / '.local/bin/delegate-cron').write_text(
+            '#!/bin/sh\necho "delegate-cron $*" >> "$FLEET_LOG"\n[ "$1" = check ] && { echo "FAIL  delegate run does not know DELEGATE_SCHEDULED"; exit 1; }\nexit 0\n')
+        self.assertEqual(self.go(), 1, self.text())
+        self.assertIn('FAILED at delegate-cron check (first)', self.text())
+        self.assertEqual([c for c in self.calls() if c.startswith('delegate-cron')], ['delegate-cron check'])
+        self.assertFalse((self.home / '.config/laptop-setup/delegate-cron/catalog.yml.sig').exists())
 
     def test_a_failed_swarm_verify_keeps_the_catalog_signature(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
