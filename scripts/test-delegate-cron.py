@@ -1611,6 +1611,10 @@ class HarvestTests(Base):
         self.assertEqual(self.outcome_of('1. a finding\n', expect='any'), 'ok')
         self.assertEqual(self.outcome_of('', expect='any'), 'no-result')
 
+    def test_an_answer_saying_the_run_failed_is_no_result_whatever_is_expected(self):
+        for expect in ('any', 'verdict'):
+            self.assertEqual(self.outcome_of('**FAILED:** the checkout is missing\n', expect=expect), 'no-result', expect)
+
     def test_expect_is_validated(self):
         self.env.write_catalog([task(expect='verdict'), task('t2', expect='maybe')], sign=False)
         code, out, err = self.env.cli('validate')

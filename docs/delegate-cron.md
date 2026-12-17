@@ -229,7 +229,8 @@ they pass the task's `expect`:
 - `any` (always used for elastic runs, and set on the shipped example tasks, whose prompts answer with a numbered findings
   list or "no findings"): the answer is not empty.
 
-An empty or missing answer fails both. The outcome is then `no-result`: a failed run. It shows in `status` and in the log,
+An empty or missing answer fails both, and so does a first line starting `FAILED:`.
+The outcome is then `no-result`: a failed run. It shows in `status` and in the log,
 the files are kept under `results/` (with `no-result` in `outcome`), and it backs the task off like a failed start (5, 10, then
 20 minutes before the next try; elastic 5, 10, 20, 30). The next run that is `ok` clears the count.
 
