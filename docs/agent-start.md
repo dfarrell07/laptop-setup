@@ -219,10 +219,11 @@ private or unconfirmed remote, or anything unknown on a work machine.
   query, fragment, extra path or odd user information is not open, because git and the parser could read it differently. A
   work org beats an open entry on every name `gh` returns (the repository, its parent and its source), and a `work_dirs`
   folder is open only under that rule. A nested repository without a remote, a folder that cannot be read, a link leaving the
-  tree, more than 20000 folders, or a `core.sshCommand`, `core.gitProxy` or `GIT_SSH*` transport that the URL does not
-  show make it not open; a work remote found anywhere in the tree still makes it `internal`. The list is in
-  `group_vars/all/vars.yml`, extended in `config.yml`, and the common role writes it to `machine.json` as `open_orgs`.
-  Nothing is open by a guess, a name or the profile; `gh` is asked at every start and every launch, nothing is kept, so a
+  tree, more than 20000 folders, or a transport the URL does not show (`core.sshCommand`, `core.gitProxy`, `GIT_SSH*`, or
+  such or `insteadOf` config in `GIT_CONFIG_*`, in any repository it reads) make it not open; a work remote found anywhere
+  in the tree still makes it `internal`. The list is in `group_vars/all/vars.yml`, extended in `config.yml`, and the common
+  role writes it to `machine.json` as `open_orgs`. Nothing is open by a guess, a name or the profile; `gh` is asked at every
+  start and every launch, nothing is kept, so a
   transfer or a repository made private is seen at once. A new worktree must fit the mark too.
 - **A declared mark is never looser than the folder's:** `open` needs a folder that is open (not a guess); `internal` is refused
   on a folder confirmed personal; `personal` is refused on a folder that is internal, and on `*/personal2` the folder must be
