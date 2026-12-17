@@ -403,8 +403,13 @@ def atomic_write(target, data, mode):
         raise
 
 
+def config_after(text, signer):
+    """config.yml as a run leaves it (both switches on, the key trusted); the refusals of a config this cannot edit are made here."""
+    return add_signer(set_bool(set_bool(text, 'delegate_cron_enabled'), 'agent_swarm_enabled'), signer)
+
+
 def write_config(config, text, signer):
-    new = add_signer(set_bool(set_bool(text, 'delegate_cron_enabled'), 'agent_swarm_enabled'), signer)
+    new = config_after(text, signer)
     if new != text:
         atomic_write(config, new.encode(), config.stat().st_mode & 0o777)
 
@@ -588,7 +593,8 @@ def preview(home, root, now, out):
     """The values `make fleet-sign` would show for the staging as it is now, and the fleet-post-sign line it would print. Reads only: no
     key, no touch, no install, no config.yml write."""
     try:
-        read_config(root / 'config.yml')  # the refusals a real run makes before it shows anything
+        # the refusals a real run makes before it shows anything, with a stand-in key (none of them depend on which key)
+        config_after(read_config(root / 'config.yml'), 'ssh-sk-placeholder PREVIEWKEYPLACEHOLDER preview')
         staged, notes, digests, cron = prepare(home, root, now)
     except Refusal as err:
         out(f'fleet-sign-preview: refused, as fleet-sign would: {safe(err)}')
@@ -641,7 +647,7 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
         if result.returncode != 0 or not result.stdout.strip():
             raise Refusal('ssh-keygen -l cannot read the public key')
         stale = stale_files(home, staged)
-        after = add_signer(set_bool(set_bool(config_text, 'delegate_cron_enabled'), 'agent_swarm_enabled'), signer)
+        after = config_after(config_text, signer)
         env = {**os.environ, 'PATH': f'{home}/.local/bin:{os.environ.get("PATH", "")}', 'SSH_ASKPASS_REQUIRE': 'never'}
         show(home, staged, signer, result.stdout.strip(), stale, notes, out, signer_lines(after), digests)
         try:
