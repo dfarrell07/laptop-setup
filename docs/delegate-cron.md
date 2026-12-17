@@ -137,6 +137,10 @@ folder: any process of your user can change it. An `@LIVE_PROOF@` cron placehold
 time 40 minutes ahead (each machine has its own catalog); any other `@NAME@` left is refused; a re-run raises the catalog's
 generation past the one already accepted. It refuses when `config.yml` sets `delegate_cron_dir`, `agent_swarm_dir` or
 `agent_fleet_dir`. A step that fails leaves `config.yml` updated; run it again after the fix.
+To know the owner step before the run, `make fleet-sign-preview` (no key, no touch, nothing installed or written) prints the catalog sha256
+and swarm digest the screen will show for the staging as it is now, with the generation bump applied (so the staged `catalog.yml`'s own
+hash is not the screen value), and the `make fleet-post-sign` line. It is the same code as the run. A catalog with `@LIVE_PROOF@` holds a
+time that moves with the clock, so its sha256 is right only for that minute; the preview says so.
 Afterwards `python3 scripts/accept-post-sign.py --expect-catalog SHA --expect-swarm SHA` checks, without sudo, that the signature took
 and the machine runs what was shown. Both values are required: the catalog sha256, and the swarm's signing digest (the `digest` line
 shown before the `yes`; the swarm.yml file sha is refused, since it leaves out the prompts). It checks the installed catalog against the
