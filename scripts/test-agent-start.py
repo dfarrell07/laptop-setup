@@ -2714,8 +2714,40 @@ class AgentStartSwarm(AgentStartBase):
         return subprocess.run(['bash', '-c', f'exec -a {shlex.quote(f"{interpreter or "python3"} -I {py} run")} bash -c ' + shlex.quote(cmd)],
                               env=self.env(**env), capture_output=True, text=True, cwd=self.work, timeout=60)
 
+    def bypass_extra(self, *more):
+        """The arguments a swarm bypass session needs: the mark, the mode and a pinned posture file."""
+        posture = self.work / 'posture.json'
+        posture.write_text('{"permissions": {"deny": ["Bash(git push:*)"]}}\n')
+        posture.chmod(0o600)
+        return ['--via', 'swarm', '--mode', 'bypass', '--settings', str(posture), *more]
+
+    def test_a_swarm_bypass_needs_a_posture_file_and_a_worktree_of_its_own(self):
+        repo = self.repo()
+        bare = ['--via', 'swarm', '--mode', 'bypass']
+        result = self.as_swarm(*self.run_args(dir=repo, extra=bare, name='np'))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('needs a --settings posture file', result.stderr)
+        for flag in ('--here', '--no-worktree'):
+            result = self.as_swarm(*self.run_args(dir=repo, extra=self.bypass_extra(flag), name='nw'))
+            self.assertEqual(result.returncode, 2, flag + result.stdout + result.stderr)
+            self.assertIn('always gets a new worktree', result.stderr, flag)
+        self.assertEqual(self.sessions(), [])
+        self.assertFalse((self.home / 'calls').exists())
+        # at launch too: a state directory without the posture file or the worktree is not launched
+        result = self.as_swarm(*self.run_args(dir=repo, extra=self.bypass_extra(), name='ok'))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for field in ('settings', 'worktree'):
+            meta = (self.state() / 'claude-personal-src-ok/meta').read_text()
+            self.assertIn(f'\n{field}=', meta)
+            forged = self.forge('claude-personal-src-ok')
+            (forged / 'meta').write_text(re.sub(rf'(?m)^{field}=.*\n', '', (forged / 'meta').read_text()))
+            (forged / 'meta.sum').write_text(self.digest(forged))
+            result = self.start('_launch', str(forged), script='agent-start-bypass')
+            self.assertNotEqual(result.returncode, 0, field)
+            self.assertIn('needs the posture file and the new worktree', result.stderr, field)
+
     def test_a_swarm_session_runs_in_bypass_when_the_machine_switch_is_on_and_the_swarm_asks(self):
-        result = self.as_swarm(*self.run_args(dir=self.repo(), extra=['--via', 'swarm', '--mode', 'bypass'], name='b1'))
+        result = self.as_swarm(*self.run_args(dir=self.repo(), extra=self.bypass_extra(), name='b1'))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         argv = self.call('claude')[0]
         self.assertEqual(argv[:3], ['--permission-mode', 'bypassPermissions', '--no-chrome'])
@@ -2776,12 +2808,12 @@ class AgentStartSwarm(AgentStartBase):
         (spaced / 'python3').symlink_to(os.path.realpath(sys.executable))
         repo = self.repo()
         for i, interpreter in enumerate((str(spaced / 'python3'), None)):
-            result = self.as_swarm(*self.run_args(dir=repo, extra=['--via', 'swarm', '--mode', 'bypass'], name=f'sp{i}'),
+            result = self.as_swarm(*self.run_args(dir=repo, extra=self.bypass_extra(), name=f'sp{i}'),
                                    interpreter=interpreter)
             self.assertEqual(result.returncode, 0, str(interpreter) + result.stdout + result.stderr)
 
     def test_a_swarm_bypass_stays_claude_only_and_never_gets_chrome(self):
-        extra = ['--via', 'swarm', '--mode', 'bypass']
+        extra = self.bypass_extra()
         for pair in ('codex/personal', 'agy/personal'):
             result = self.as_swarm(*self.run_args(pair, extra=extra))
             self.assertNotEqual(result.returncode, 0)
@@ -2795,7 +2827,7 @@ class AgentStartSwarm(AgentStartBase):
 
     def test_restart_and_resume_of_a_swarm_bypass_session_come_only_from_the_swarms_program(self):
         name = 'claude-personal-src-b3'
-        result = self.as_swarm(*self.run_args(dir=self.repo(), extra=['--via', 'swarm', '--mode', 'bypass'], name='b3'))
+        result = self.as_swarm(*self.run_args(dir=self.repo(), extra=self.bypass_extra(), name='b3'))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         handoff = self.home / '.local/state/agent-handoff/named-Fix_CI-0123456789.md'
         handoff.parent.mkdir(parents=True, exist_ok=True)
@@ -2816,7 +2848,7 @@ class AgentStartSwarm(AgentStartBase):
             self.assertEqual((newest / 'argv').read_text().split('\0')[:2], ['--permission-mode', 'bypassPermissions'], args[0])
 
     def test_launch_checks_the_swarm_bypass_switch_again_from_the_state(self):
-        result = self.as_swarm(*self.run_args(dir=self.repo(), extra=['--via', 'swarm', '--mode', 'bypass'], name='b2'))
+        result = self.as_swarm(*self.run_args(dir=self.repo(), extra=self.bypass_extra(), name='b2'))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         # the same state directory, launched by an agent-start whose switch is off (the render was changed back)
         forged = self.forge('claude-personal-src-b2')

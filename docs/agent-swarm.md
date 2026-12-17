@@ -275,6 +275,11 @@ the user-level deny list, so read the posture of each bypass entry before the `y
 treated as on, when `config.yml` reads but not as one answer (it does not parse, or the key is set both ways); a file it cannot read at
 all stops it before the screen. It reads `config.yml`, not what is deployed, so after a hand edit of `~/.local/bin/agent-start` look at
 `SWARM_ALLOW_BYPASS=` there too. codex and agy entries stay `auto` only. The staged spec ships `mode: auto`.
+
+`agent-start` also refuses a swarm bypass session without a pinned `--settings` posture file (the draft-only one the swarm passes) and
+with `--here` or `--no-worktree`: it always gets a new worktree, and launch checks both are recorded. `-e agent_swarm_allow_bypass=...`
+is refused by the wrapper. The machine switch lives in `config.yml`, which an agent with file access could edit, so the signed spec
+(the owner's touch) is the gate that counts, not the switch alone.
 `make fleet-sign` prints the switch's value from `config.yml` and every staged `mode: bypass` entry before the `yes`, and again
 after the listing: an agent the parser reads as `bypass` is labelled "parsed agent", a line that only mentions the word "text scan".
 The staged spec is

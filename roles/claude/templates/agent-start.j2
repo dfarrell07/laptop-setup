@@ -1326,6 +1326,11 @@ run() {
 		die "refused: --via swarm cannot be combined with --mode bypass unless agent_swarm_allow_bypass is on" 2
 	[ "$VIA" != swarm ] || [ "$MODE" != bypass ] || case $pair in claude/*) ;; *) die "refused: a swarm session runs in --mode bypass on a claude pair only" 2 ;; esac
 	[ "$VIA" != swarm ] || [ "$MODE" != bypass ] || swarm_caller || die "refused: --via swarm --mode bypass is only for agent-swarm (docs/agent-swarm.md)" 2
+	# a swarm bypass session keeps the owner's deny list (the draft-only posture file the swarm passes) and works in a worktree of its own
+	[ "$VIA" != swarm ] || [ "$MODE" != bypass ] || [ -n "$settings" ] ||
+		die "refused: a swarm session in --mode bypass needs a --settings posture file (the draft-only one; docs/agent-swarm.md)" 2
+	[ "$VIA" != swarm ] || [ "$MODE" != bypass ] || { [ -n "$wt" ] && [ -z "$here" ]; } ||
+		die "refused: a swarm session in --mode bypass always gets a new worktree (not --here or --no-worktree)" 2
 	if [ "$MODE" = bypass ] && [ "$VIA" != swarm ]; then
 		manager_caller || die "refused: --mode bypass is only for agentd (docs/agentd.md)" 2
 		VIA=manager
@@ -1846,6 +1851,9 @@ launch() {
 	personal2_data "$pair" "$M_group" "$M_group_guessed"
 	internal_pair "$pair" "$M_content"
 	mode_args
+	# the posture file and the worktree a swarm bypass session was made with (run refused it without them)
+	[ "$VIA" != swarm ] || [ "$MODE" != bypass ] || { [ -n "$M_settings" ] && [ -n "$M_worktree" ]; } ||
+		die "refused: a swarm session in --mode bypass needs the posture file and the new worktree run records ($sdir/meta)" 2
 	case $chrome in
 	'') chrome=--no-chrome ;; # even where a home turned Claude in Chrome on for every session
 	1)
