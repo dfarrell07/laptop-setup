@@ -560,7 +560,7 @@ auto_group() { # $1 the folder, $2 --content to ask for open, internal or person
 	local out err rc tmpdir=$STATE hint='--group work' kinds='work or personal'
 	[ -z "${2:-}" ] || { hint='--content internal' kinds='open, internal or personal'; }
 	GUESSED=''
-	[ -x "$DATA_GROUP" ] || die "data-group not available ($DATA_GROUP: make apply CHUNK=agents): pass --group work"
+	[ -x "$DATA_GROUP" ] || die "data-group not available ($DATA_GROUP: make apply CHUNK=agents): pass $hint"
 	[ -z "$CHECK" ] || tmpdir=${TMPDIR:-/tmp} # check leaves nothing in the state directory
 	if [ -z "$CHECK" ]; then
 		err=$(mktemp "$tmpdir/group.XXXXXX") || die "cannot create a temporary file in $tmpdir"
@@ -1340,6 +1340,9 @@ EOF2
 	fi
 	[ -z "$chrome" ] || [ -z "$GUESSED" ] ||
 		die "refused: --chrome needs a group data-group confirms, and only the machine's profile says personal: run it from a repo of yours, or without --chrome" 2
+	# --chrome acts as the owner's personal data: a declared mark needs a folder data-group confirms as personal
+	[ -z "$chrome" ] || [ -z "$content" ] || { [ "$FOLDER" = personal ] && [ -z "$FOLDER_GUESSED" ]; } ||
+		die "refused: --chrome needs a folder data-group confirms as the owner's personal data, and it reads $dir as ${FOLDER_GUESSED:+only guessed as }$FOLDER: run it without --chrome" 2
 	if [ -n "$chrome" ]; then
 		# after --group auto is resolved; VIA (bypass) or AGENT_START_CALLER (any run agentd starts) mark the
 		# manager path
@@ -1434,12 +1437,12 @@ EOF4
 			local again rc=0
 			[ -d "$start" ] || {
 				abort_wt
-				die "refused: ${sub%/} does not exist at $base, so its worktree cannot be judged: pass --group work"
+				die "refused: ${sub%/} does not exist at $base, so its worktree cannot be judged: pass ${content:+--content internal}${content:---group work}"
 			}
 			again=$(env -u AGENT_DATA_GROUP "$DATA_GROUP" --dir "$start" 2>/dev/null) || rc=$?
 			if [ "$rc" != 4 ] && { [ "$rc" != 0 ] || [ "$again" != work ]; }; then
 				abort_wt
-				die "refused: only the machine's profile says $dir is personal, but its new worktree reads differently: pass --group work"
+				die "refused: only the machine's profile says $dir is personal, but its new worktree reads differently: pass ${content:+--content internal}${content:---group work}"
 			fi
 		fi
 		if [ -n "$content" ]; then
@@ -1448,7 +1451,7 @@ EOF4
 			[ -d "$start" ] && seen=$(folder_content "$start")
 			content_fits "$content" "${seen:-unknown}" || {
 				abort_wt
-				die "refused: $dir was judged for --content $content, but its new worktree reads as ${seen:-unknown}: pass --content internal"
+				die "refused: $dir was judged for --content $content, but its new worktree reads as ${seen:-unknown}: pass a stricter --content, or another folder"
 			}
 		fi
 		seed_trust "$top" "$wtpath" "$start" 1 || {

@@ -4709,6 +4709,17 @@ class AgentStartContent(AgentStartBase):
         self.says('personal')
         self.assertEqual(self.check('claude/personal2', 'personal').returncode, 0)
 
+    def test_chrome_with_a_declared_mark_needs_a_folder_confirmed_personal(self):
+        self.machine('personal')
+        args = self.run_args('claude/personal', content='personal', extra=['--chrome'])[1:]
+        self.says('open')
+        out = self.start('check', *args, script='agent-start-personal')
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('--chrome needs a folder data-group confirms', out.stderr)
+        self.says('personal')
+        out = self.start('check', *args, script='agent-start-personal')
+        self.assertNotIn('--chrome needs a folder data-group confirms', out.stderr)
+
     def test_internal_can_be_declared_inside_a_submodule_and_nothing_else(self):
         sup = self.repo()
         git('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', str(self.work / 'origin.git'), 'subm', cwd=sup)

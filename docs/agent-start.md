@@ -147,8 +147,9 @@ agent-start list | stalled | status S | attach S | stop [--if-no-typing] [--if-d
   `--pair claude/personal` (the extension is signed in to the personal Claude account; never personal2), `--mode auto` (which stops for
   sends, payments, terms and signatures; never `dontAsk` or a bypass), `--group`
   equal to the profile's context (`agents_chrome_context`: `--group work` on a work machine;
-  `--group auto` counts as what `data-group` resolves it to), and not from agentd (`AGENT_START_CALLER`
-  set, or a manager session's recorded `via=manager`; a `--via swarm` session is not the manager). Refused where
+  `--group auto` counts as what `data-group` resolves it to; with `--content` the folder must be confirmed personal, not open),
+  and not from agentd (`AGENT_START_CALLER` set, or a manager session's recorded `via=manager`; a `--via swarm` session is
+  not the manager). Refused where
   `chrome-agents --policy` says to ask first (`agents_chrome_ask_first`, true on personal machines by default). `run` and
   the session's launch both check this, except the caller variable, which only `run` sees. Every other Claude session,
   the manager's bypass sessions included, gets `--no-chrome`, so a home with `claudeInChromeDefaultEnabled: true` cannot load it either;
@@ -194,9 +195,9 @@ A `--keep` session is skipped too.
 ## Data classes: `--content`
 
 `--content open|internal|personal|auto` (instead of `--group`; give one) is the session's data mark, the same three words as
-delegate's `--content`. `data-group --dir D --content` answers it for the folder, and the table below is the one place the
-rules live: the code reads them, nothing else repeats them. Policy of the owner, 2026-12-17: upstream open-source work is
-`open` and may run on a work or a personal account, internal-only work is `internal` and runs on work accounts only, and
+delegate's `--content`. `data-group --dir D --content` answers it for the folder, and the table below holds the rules.
+Policy of the owner, 2026-12-17: upstream open-source work is `open` and may run on a work or a personal account,
+internal-only work is `internal` and runs on work accounts only, and
 personal data runs on personal accounts only.
 
 | Mark | The folder is | Pairs that take it |

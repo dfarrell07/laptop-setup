@@ -636,6 +636,7 @@ class DataGroupTests(unittest.TestCase):
         self.env['GIT_CONFIG_PARAMETERS'] = "'commit.gpgsign=false'"  # an agent launcher's own setting is harmless
         self.assertEqual(self.answer_content(top), (0, 'open'))
         for env in ({'GIT_SSH_COMMAND': 'x'}, {'GIT_CONFIG_PARAMETERS': "'core.sshcommand=x'"},
+                    {'GIT_CONFIG_PARAMETERS': "'include.path'='/x/inc.cfg'"}, {'GIT_CONFIG_SYSTEM': '/x/inc.cfg'},
                     {'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'url.https://internal.invalid/.insteadOf', 'GIT_CONFIG_VALUE_0': 'x'}):
             saved = dict(self.env)
             self.env.update(env)
@@ -661,6 +662,13 @@ class DataGroupTests(unittest.TestCase):
         self.repo('priv2/f', 'https://github.com/me/lib')
         self.vis('me/lib', private='true', parent='acme/lib', source='acme/lib')
         self.assertEqual(self.answer_content(own), (0, 'internal'))
+
+    def test_a_local_path_remote_is_never_open_whatever_it_mirrors(self):
+        self.machine(open_orgs=['github.com/up'], work_dirs=['~/job'])
+        top = self.repo('job/nm', 'https://github.com/up/lib')
+        mirror = self.repo('job/mirror-src', 'https://github.com/up/lib')
+        self.repo('job/nm/n', str(mirror))
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
 
     def test_a_work_org_beats_an_open_one_and_a_plain_folder_is_never_open(self):
         self.machine(open_orgs=['github.com/up'], work_orgs=['up'], work_dirs=['~/job'])
