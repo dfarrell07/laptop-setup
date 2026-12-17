@@ -323,7 +323,32 @@ def signer_lines(text):
     return found
 
 
-def show(home, staged, signer, fingerprint, stale, notes, out, signers=(), digests=None):
+def agent_summary(root, files):
+    """One line per agent of the staged spec, parsed (machine, name, pair, group, mode, posture, how it runs, folder), so the owner reads the
+    effect and not only the YAML. [] when the spec cannot be parsed: swarm_digest refuses such a spec before the yes."""
+    try:
+        spec = importlib.util.spec_from_file_location('fleet_sign_agent_swarm', root / 'roles/claude/files/agent-swarm.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        data = module.parse_yaml(files.get('swarm.yml', b''))
+        lines = []
+        for machine, body in (data.get('machines') or {}).items():
+            for agent in (body or {}).get('agents') or []:
+                if not isinstance(agent, dict):
+                    continue
+                pair = str(agent.get('pair'))
+                posture = agent.get('posture') or ('draft-only' if pair.startswith('claude/') else 'normal')
+                runs = [f'schedule {s.get("id")} {s.get("cron")}' for s in agent.get('schedules') or [] if isinstance(s, dict)]
+                if agent.get('keepalive'):
+                    runs.append('kept running')
+                lines.append(f'  {machine}/{agent.get("name")}: {pair}, group {agent.get("group")}, mode {agent.get("mode") or "auto"}, posture {posture}, '
+                             f'{"; ".join(runs) or "no schedule"}, dir {agent.get("dir")}')
+        return [esc(line.encode()) for line in lines]
+    except Exception:  # an unparsable spec is refused by swarm_digest before the yes
+        return []
+
+
+def show(home, staged, signer, fingerprint, stale, notes, out, signers=(), digests=None, agents=()):
     out(f'Key to trust and sign with: {fingerprint}')
     out(f'  comment: {" ".join(signer.split()[2:]) or "(none)"}')
     out('agent_swarm_allowed_signers after this run (every key here is trusted by the scheduler and the agent set):')
@@ -349,6 +374,10 @@ def show(home, staged, signer, fingerprint, stale, notes, out, signers=(), diges
                 out(f'  {line}')
         if name in (digests or {}):
             out(f'  digest   {digests[name]}  (the signing step is refused for any other)')
+        if name == 'swarm':
+            out(f'  agents in the staged spec ({len(agents)}; the YAML below is what is signed):' if agents else '  agents in the staged spec: none')
+            for line in agents:
+                out(line)
         for rel in [DIRS[name]] + [rel for rel in files if rel != DIRS[name]]:
             out(f'\n--- {name}/{rel} ---\n{esc(files[rel])}\n--- end {rel} ---')
     out('\nconfig.yml: delegate_cron_enabled: true, agent_swarm_enabled: true, and this key in agent_swarm_allowed_signers')
@@ -692,7 +721,8 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
         stale = stale_files(home, staged)
         after = config_after(config_text, signer)
         env = {**os.environ, 'PATH': f'{home}/.local/bin:{os.environ.get("PATH", "")}', 'SSH_ASKPASS_REQUIRE': 'never'}
-        show(home, staged, signer, result.stdout.strip(), stale, notes, out, signer_lines(after), digests)
+        show(home, staged, signer, result.stdout.strip(), stale, notes, out, signer_lines(after), digests,
+             agents=agent_summary(root, staged['swarm']))
         try:
             answer = ask('Type yes to install and sign exactly what is printed above: ').strip()
         except EOFError:
