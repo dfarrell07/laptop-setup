@@ -376,7 +376,7 @@ def ensure(args, out=print, home=None, root=None, make='make'):
     if value:
         clean, why = plan_is_clean(home)
         if not clean:
-            raise Refusal(f'{why}: the switch stays off; apply a signed spec with standing agents first')
+            raise Refusal(f'{why}: config.yml is not changed; apply a signed spec with standing agents first')
         out(f'ensure plan is clean ({why})')
     out(f'config.yml: {config}')
     if value or config.is_file() or config.is_symlink():
@@ -398,7 +398,9 @@ def ensure(args, out=print, home=None, root=None, make='make'):
                          f'{SWITCH} line; run it again, or `make fleet-ensure-off` to be sure it is off')
     if value:
         clean, why = plan_is_clean(home, on=True)
-        subprocess.run(swarm_tool(home) + ['ensure', '--plan'], env=clean_env())  # shown to the owner; the judgement is the JSON plan's
+        shown = subprocess.run(swarm_tool(home) + ['ensure', '--plan'], env=clean_env()).returncode  # shown to the owner
+        if clean and shown != 0:
+            clean, why = False, f'the plan shown to you exited {shown} although the JSON plan was clean'
         if not clean:
             raise StepFailed(f'applied, but the ensure plan does not show ensure working ({why}): run `make fleet-ensure-off` and look at it')
     out('done: ' + ('the ensure timer starts missing standing agents (3 starts a day each at most)' if value
