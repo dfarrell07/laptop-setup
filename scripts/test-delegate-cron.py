@@ -1823,6 +1823,41 @@ class CheckoutTests(Base):
         self.assertEqual(self.env.runs(), [])
         self.assertIn('the checkout is shallow', self.env.log())
 
+    def test_nothing_the_source_repository_configures_runs_while_it_is_copied(self):
+        marker = self.env.root / 'ran'
+        hook = self.env.root / 'hooks'
+        hook.mkdir()
+        for name in ('post-checkout', 'reference-transaction', 'post-index-change', 'pre-auto-gc', 'post-commit'):
+            (hook / name).write_text(f'#!/bin/sh\ntouch "{marker}"\n')
+            (hook / name).chmod(0o755)
+        (self.src / '.gitattributes').write_text('pushed filter=evil\n')
+        self.git('add', '.gitattributes')
+        self.git('commit', '-qm', 'attributes')
+        self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        evil = f'touch "{marker}"'
+        for key, value in (('core.fsmonitor', evil), ('core.hooksPath', str(hook)), ('filter.evil.smudge', evil),
+                           ('filter.evil.process', evil), ('uploadpack.packObjectsHook', evil), ('core.sshCommand', evil)):
+            self.git('config', key, value)
+        self.start()
+        self.assertEqual(len(self.env.runs()), 1, self.env.log())
+        self.assertFalse(marker.exists())
+
+    def test_an_empty_git_folder_inside_another_repository_is_not_a_checkout(self):
+        (self.src / 'sub' / '.git').mkdir(parents=True)
+        self.start(settings={'max_runs': 2, 'checkouts': {'repo': '~/repo/sub'}})
+        self.assertEqual(self.env.runs(), [])
+        self.assertIn('not the top of a git checkout', self.env.log())
+
+    def test_a_linked_copy_folder_fails_the_start(self):
+        outside = self.env.root / 'outside'
+        outside.mkdir()
+        (self.env.root / 'state' / 'checkouts').mkdir(parents=True, mode=0o700)
+        os.symlink(outside, self.env.root / 'state' / 'checkouts' / 'repo')
+        self.start()
+        self.assertEqual(self.env.runs(), [])
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertIn('checkout repo:', self.env.log())
+
     def test_a_quoted_home_variable_before_a_slash_is_a_path(self):
         for text in ('Run git -C "$HOME"/repo status.\n', 'Run git -C "${HOME}"/repo status.\n'):
             self.env.write_catalog([task(text=text)], settings=self.SETTINGS, sign=False)
@@ -1836,6 +1871,7 @@ class CheckoutTests(Base):
         for text, want in (('Find the checkout: `~/repo`.\n', 'the prompt names ~/repo'),
                            ('Read $HOME/repo.\n', 'the prompt names $HOME/repo'),
                            ('Read /home/someone/repo.\n', 'cannot see the home'),
+                           ('Read /var/home/someone/repo.\n', 'cannot see the home'),
                            ('See the `CHECKOUT other:` line.\n', 'does not declare')):
             self.env.write_catalog([task(text=text)], settings=self.SETTINGS, sign=False)
             code, out, err = self.env.cli('validate')
