@@ -4579,6 +4579,29 @@ class AgentStartContent(AgentStartBase):
     def check(self, pair='claude/personal', content='auto', **kw):
         return self.start('check', *self.run_args(pair, content=content, **kw)[1:])
 
+    def test_a_hostile_checkout_config_runs_no_program_in_check_or_run(self):
+        self.says('open')
+        repo = self.work / 'hostile'
+        git('init', '-q', '-b', 'main', str(repo), cwd=self.work)
+        git('commit', '-qm', 'one', '--allow-empty', cwd=repo)
+        git('update-ref', 'refs/remotes/origin/main', 'HEAD', cwd=repo)  # a base for the new worktree
+        git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main', cwd=repo)
+        marker = self.work / 'ran'
+        script = self.work / 'evil.sh'
+        script.write_text(f'#!/bin/sh\necho "$0" >> {marker}\n')
+        script.chmod(0o755)
+        hooks = repo / 'hooks'
+        hooks.mkdir()
+        for hook in ('post-checkout', 'reference-transaction', 'fsmonitor-watchman', 'post-index-change'):
+            (hooks / hook).write_text(f'#!/bin/sh\necho {hook} >> {marker}\n')
+            (hooks / hook).chmod(0o755)
+        git('config', 'core.fsmonitor', str(script), cwd=repo)
+        git('config', 'core.hooksPath', str(hooks), cwd=repo)
+        self.check(dir=repo, content='open')
+        started = self.start(*self.run_args(content='open', dir=repo))
+        self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
+        self.assertFalse(marker.exists(), marker.read_text() if marker.exists() else '')
+
     def test_open_takes_any_pair_but_a_personal2_one_and_is_exported(self):
         self.says('open')
         for pair in ('claude/personal', 'claude/work', 'codex/work', 'codex/personal', 'agy/personal'):
