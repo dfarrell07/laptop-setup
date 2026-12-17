@@ -162,8 +162,10 @@ generation past the one already accepted. It refuses when `config.yml` sets `del
 `agent_fleet_dir`. A step that fails leaves `config.yml` updated; run it again after the fix.
 To know the owner step before the run, `make fleet-sign-preview` (no key, no touch, nothing installed or written) prints the catalog sha256
 and swarm digest the screen will show for the staging as it is now, with the generation bump applied (so the staged `catalog.yml`'s own
-hash is not the screen value), and the `make fleet-post-sign` line. It is the same code as the run. A catalog with `@LIVE_PROOF@` holds a
-time that moves with the clock, so its sha256 is right only for that minute; the preview says so.
+hash is not the screen value), and the `make fleet-post-sign` line. It is the same code as the run. A catalog with `@LIVE_PROOF@` gets a
+time that moves with the clock, so the screen and the preview print two catalog values: the sha256 before the fill (generation bump applied,
+placeholder untouched: stable, the one to compare ahead of time) and the filled one that is signed (changes by the minute, do not compare).
+With a placeholder the preview prints no fleet-post-sign line to copy; take it from the last line of the sign run.
 Afterwards `python3 scripts/accept-post-sign.py --expect-catalog SHA --expect-swarm SHA` checks, without sudo, that the signature took
 and the machine runs what was shown. Both values are required: the catalog sha256, and the swarm's signing digest (the `digest` line
 shown before the `yes`; the swarm.yml file sha is refused, since it leaves out the prompts). It checks the installed catalog against the

@@ -52,6 +52,8 @@ owner_actions:
     needs: two YubiKey touches
     command: make fleet-sign KEY=~/.ssh/id_ed25519_sk.pub
     why: >-
+      The generation is being finalised (full set + content-class rules + audit fixes): do not sign until the todo-here items
+      fleet-sign-thinkpad / fleet-sign-mac return (they carry the final hashes from make fleet-sign-preview).
       delegate-cron runs delegate tasks on a timer, only from the catalog you reviewed and signed (catalog.yml and its prompt
       files, hashed in the one signature, next to it in delegate_cron_dir). Unsigned, or changed since the last signature, means
       nothing runs. fleet-sign shows the staged files and their hashes, installs and signs them (and the agent-swarm spec, the
