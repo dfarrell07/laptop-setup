@@ -14,7 +14,8 @@ Agents stage the unsigned delegate-cron catalog and the agent-swarm spec in ~/.l
      chunks agents, agents_swarm and delegate_cron with NOKEY=1 NOSUDO=1;
   3. installs the bytes it printed into ~/.config/laptop-setup/{delegate-cron,swarm}/ (0700 folders, 0600 files) and removes any
      other file under prompts/ there, so each tree equals staging;
-  4. `delegate-cron validate`, `sign --expect-sha256 SHA256` (the catalog's sha256 as printed above), `verify`, then the
+  4. `delegate-cron check` (a FAIL line, such as a delegate that ignores DELEGATE_SCHEDULED, stops it before any touch),
+     `delegate-cron validate`, `sign --expect-sha256 SHA256` (the catalog's sha256 as printed above), `verify`, then the
      delegate_cron apply again (it removes the lapse burner once it sees a verified catalog), `check`, then `agent-swarm validate`,
      `sign --expect-sha256 DIGEST`, `verify`, `apply`: two touches, back to
      back. DIGEST is what agent-swarm's own digest function gives for the staged bytes (the repository's copy, computed in this
@@ -580,6 +581,8 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
             install(home, staged, stale)
             touches = 0
             for step, argv, interactive in (
+                    # before any touch: a FAIL line (a delegate that ignores DELEGATE_SCHEDULED) stops here, with nothing signed
+                    ('delegate-cron check (first)', ['delegate-cron', 'check'], False),
                     ('delegate-cron validate', ['delegate-cron', 'validate'], False),
                     ('delegate-cron sign (touch the key)',
                      ['delegate-cron', 'sign', '--key', str(private), '--expect-sha256', sha(staged['delegate-cron']['catalog.yml'])], True),

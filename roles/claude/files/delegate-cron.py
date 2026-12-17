@@ -3238,7 +3238,7 @@ def main(argv=None):
     for name in ('pause', 'resume'):
         p = sub.add_parser(name, help='%s starting runs' % name)
         p.add_argument('--elastic', action='store_true', help='elastic only')
-    sub.add_parser('check', help='PASS/WARN health lines')
+    sub.add_parser('check', help='PASS/WARN/FAIL health lines; exit 1 on a FAIL')
     sub.add_parser('hashes', help='sha256 of every file under prompts/ (for the catalog)')
     sub.add_parser('token-set', help='save a read-only GitHub token for prefetch (asked for, never shown)')
     sub.add_parser('token-check', help='ask GitHub whether the saved token works')
