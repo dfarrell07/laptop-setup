@@ -531,7 +531,8 @@ pair_env() {
 # MODEARGS: the explicit permission flags for HARNESS and MODE. Mode bypass, the owner's own launcher flags
 # (dotfiles_claude_launcher_args, dotfiles_codex_launcher_args, dotfiles_gemini_launcher_args), is accepted only on
 # the manager path: from agentd (manager_caller) in run, and from a state directory run recorded as the
-# manager's (via=manager) in _launch. Every other caller gets "unknown --mode".
+# manager's (via=manager) in _launch. A claude session of agent-swarm (via=swarm) gets it too, behind the machine switch
+# agent_swarm_allow_bypass and a signed spec. Every other caller gets "unknown --mode".
 mode_args() {
 	case $HARNESS:$MODE:${VIA:-} in
 	claude:default:* | claude:acceptEdits:* | claude:plan:* | claude:auto:* | claude:dontAsk:*) MODEARGS="--permission-mode $MODE" ;;
