@@ -120,7 +120,7 @@ elif cmd == 'status':
     sys.exit(cfg.get('status', {}).get(name, cfg.get('status_default', 124)))
 elif cmd == 'pick':
     if not cfg.get('has_pick', True):
-        print("delegate: error: argument cmd: invalid choice: 'pick'", file=sys.stderr)
+        print('delegate: unknown command pick; see delegate --help', file=sys.stderr)
         sys.exit(2)
     if '--help' in argv:
         flags = ' [--web {on,off}]' if cfg.get('pick_web', True) else ''
