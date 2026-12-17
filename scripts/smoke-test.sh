@@ -617,6 +617,14 @@ else
 fi
 unset _acli_site
 
+# Positively a container (a --container run, the container runtime's marker files, or systemd-detect-virt): used by the Drive
+# checks and the dev-container checks below.
+_in_container=false
+if [[ -n "$CONTAINER" || -f /run/.containerenv || -f /.dockerenv ]] ||
+   { $IS_LINUX && command -v systemd-detect-virt &>/dev/null && systemd-detect-virt --container --quiet; }; then
+  _in_container=true
+fi
+
 # Drive sync (docs/drive-sync.md): a token per account (only its presence is read) and a push job that has not failed:
 # the systemd user unit on Linux, the LaunchAgent's last exit status on macOS.
 _drive_label=com.laptop-setup.drive-sync-push
@@ -694,12 +702,16 @@ _drive_foreign_sections() {
 # Is a push job loaded or running right now (not just enabled or present as a file)? The units, and the LaunchAgent in either
 # launchd domain. Only an explicit "not there" answer counts as no: systemctl is-active must say inactive or failed (a unit that
 # does not exist is inactive), launchctl print must say rc 113 "Could not find ..."; activating, active, reloading, an empty
-# answer or any other error is a job (or a state nobody can vouch for), so returns 0 and the caller fails.
+# answer or any other error is a job (or a state nobody can vouch for), so returns 0 and the caller fails. One exception: inside
+# a positively detected container (CI's Molecule containers) systemctl --user often has no manager to ask and answers nothing at
+# all; with no user manager nothing is loaded, so an empty answer there counts as inactive (any other answer still counts as a
+# job, and on a real machine an empty answer still fails). Unit files left behind are caught by the checks that follow.
 _drive_job_active() {
   local u st o
   if $IS_LINUX; then
     for u in drive-sync-push.timer drive-sync-push.service; do
       st=$(systemctl --user is-active "$u" 2>/dev/null) || true
+      if [[ -z $st ]] && $_in_container; then continue; fi
       [[ $st == inactive || $st == failed ]] || return 0
     done
     return 1
@@ -2106,12 +2118,7 @@ if [[ -f "$_drc" ]]; then
 else record "direnvrc" "FAIL" "$_drc not deployed — run: make dotfiles"; fi
 unset _drc
 
-# A dev container receives its session environment from the host.
-_in_container=false
-if [[ -n "$CONTAINER" || -f /run/.containerenv || -f /.dockerenv ]] ||
-   { $IS_LINUX && command -v systemd-detect-virt &>/dev/null && systemd-detect-virt --container --quiet; }; then
-  _in_container=true
-fi
+# A dev container receives its session environment from the host (_in_container is set before the Drive checks).
 # environment.d containers.conf (KIND + Podman socket — systemd environment.d generator, needed by make kind)
 if $IS_LINUX && $_in_container; then
   record "env-d-containers" "SKIP" "uses the host session environment"

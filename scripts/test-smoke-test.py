@@ -2813,7 +2813,7 @@ class DriveSyncSmokeTests(unittest.TestCase):
 
     def run_block(self, linux, profile='personal', accounts='owner', job='', systemd='', container='',
                   command=False, ro='', ro_conf='', pull=True, conf='.config/rclone/drive-sync.conf', marker=True,
-                  marker_text=None, conf_mode=None, tools=()):
+                  marker_text=None, conf_mode=None, tools=(), in_container=False):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
         start = source.index('# Drive sync (docs/drive-sync.md): a token per account')
         end = source.index('unset _drive_accounts', start)
@@ -2868,7 +2868,7 @@ class DriveSyncSmokeTests(unittest.TestCase):
                 (home / '.config/systemd/user/drive-sync-push.timer').write_text('')
             result = subprocess.run([BASH, '-eu', '-o', 'pipefail', '-c',
                 'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; };'
-                f' IS_LINUX={str(linux).lower()} CONTAINER={container!r} _drive_accounts=$DA _drive_ro_accounts=$DRO'
+                f' IS_LINUX={str(linux).lower()} CONTAINER={container!r} _in_container={str(in_container).lower()} _drive_accounts=$DA _drive_ro_accounts=$DRO'
                 f' _drive_conf={str(home / conf)!r}'
                 f' profile={profile!r};\n' + source[start:end]],
                 env={'PATH': str(stubs), 'HOME': str(home), 'JOB': job, 'SYSTEMD': systemd, 'DA': accounts, 'DRO': ro},
@@ -3115,7 +3115,7 @@ class DriveSyncSmokeTests(unittest.TestCase):
                     (stubs / name).write_text('#!/bin/sh\nexit 1\n')
                     (stubs / name).chmod(0o755)
                 result = subprocess.run([BASH, '-eu', '-o', 'pipefail', '-c',
-                    'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }; IS_LINUX=true CONTAINER= _drive_accounts= '
+                    'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }; IS_LINUX=true CONTAINER= _in_container=false _drive_accounts= '
                     f'_drive_ro_accounts= _drive_conf={home}/none.conf profile={profile};\n' + source[start:end]],
                     env={'PATH': str(stubs), 'HOME': str(home)}, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -3155,6 +3155,31 @@ class DriveSyncSmokeTests(unittest.TestCase):
         # a personal machine's own job is expected
         self.assertEqual(self.run_block(True, systemd='is-active:drive-sync-push.timer is-enabled:drive-sync-push.timer')
                          ['drive-sync-push'], 'PASS ')
+
+    def test_a_container_with_no_user_manager_has_no_push_job_but_a_real_machine_fails_closed(self):
+        work = dict(profile='work', accounts='', ro='owner', ro_conf=self.RO_OK)
+        silent = 'error:drive-sync-push.timer error:drive-sync-push.service'  # systemctl --user cannot reach a manager
+        # a positively detected container (CI's Molecule): nothing to ask means nothing loaded
+        got = self.run_block(True, systemd=silent, in_container=True, **work)
+        self.assertEqual(got['drive-sync-push'], 'PASS not applicable (work machine)')
+        self.assertEqual(got['drive-pull-readonly'], 'PASS ')
+        # ... but a manager that answers still counts, and so does a deployed unit file or command
+        for state in ('activating', 'is-active'):
+            got = self.run_block(True, systemd=f'{state}:drive-sync-push.timer', in_container=True, **work)
+            self.assertTrue(got['drive-sync-push'].startswith('FAIL a personal Drive push job is loaded'), got)
+        got = self.run_block(True, systemd=silent + ' unitfile', in_container=True, **work)
+        self.assertEqual(got['drive-pull-readonly'][:4], 'FAIL', got)
+        self.assertIn('a push job exists on a work machine', got['drive-pull-readonly'])
+        got = self.run_block(True, systemd=silent, command=True, in_container=True, **work)
+        self.assertTrue(got['drive-sync-push'].startswith('WARN leftover'), got)
+        # no container detected: the same silence fails, as before
+        got = self.run_block(True, systemd=silent, **work)
+        self.assertTrue(got['drive-sync-push'].startswith('FAIL a personal Drive push job is loaded'), got)
+        self.assertTrue(got['drive-pull-readonly'].startswith('FAIL a push job is loaded'), got)
+        # the detection runs before the Drive checks and is the one the later checks use
+        src = (ROOT / 'scripts/smoke-test.sh').read_text()
+        self.assertLess(src.index('\n_in_container=false\n'), src.index('# Drive sync (docs/drive-sync.md): a token per account'))
+        self.assertEqual(src.count('_in_container=false'), 1)
 
     def test_the_config_is_read_from_drive_sync_config(self):
         work = dict(profile='work', accounts='', ro='owner')
