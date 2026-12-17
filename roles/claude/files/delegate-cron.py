@@ -3121,15 +3121,15 @@ def cmd_check(args, settings):
             has = lists_flag(usage, flag)  # every run is started with --confine: a delegate without it refuses them all
             line('PASS' if has else 'WARN', 'delegate run %s %s' % ('has' if has else 'lacks (update delegate)', flag))
         knows = usage_knows_scheduled(usage)  # delegate #194: older, it ignores the variable and could use another person's account
-        line('PASS' if knows else 'WARN', 'delegate run %s' % ('knows ' + SCHEDULED_MARK if knows else
+        line('PASS' if knows else 'FAIL', 'delegate run %s' % ('knows ' + SCHEDULED_MARK if knows else
                                                                'does not know %s (update delegate: nothing is started)' % SCHEDULED_MARK))
         pick_usage = delegate_call(settings, ['pick', '--help'], CALL_TIMEOUT, usage=True)[1]
         has_pick = 'usage: delegate pick' in pick_usage
         line('PASS' if has_pick else 'WARN', 'delegate pick %s' % ('available' if has_pick else 'missing: elastic stays off'))
         if has_pick:
             knows = usage_knows_scheduled(pick_usage)
-            line('PASS' if knows else 'WARN', 'delegate pick %s' % ('knows ' + SCHEDULED_MARK if knows else
-                                                                   'does not know %s (update delegate: elastic stays off)' % SCHEDULED_MARK))
+            line('PASS' if knows else 'FAIL', 'delegate pick %s' % ('knows ' + SCHEDULED_MARK if knows else
+                                                                   'does not know %s (update delegate: elastic is skipped until then)' % SCHEDULED_MARK))
         for flag in ('--web', '--confine') if has_pick else ():  # elastic asks pick with both
             has = flag in pick_usage
             line('PASS' if has else 'WARN', 'delegate pick %s %s' % ('has' if has else 'lacks (update delegate: elastic stays off)', flag))
@@ -3182,7 +3182,7 @@ def cmd_check(args, settings):
         line('PASS', '%d run(s) going' % running_count(state))
     except (CronError, OSError) as exc:
         line('WARN', 'state: %s' % exc)
-    return 0
+    return 1 if bad[0] else 0  # only FAIL lines (a delegate that ignores DELEGATE_SCHEDULED) make it non-zero
 
 
 def main(argv=None):

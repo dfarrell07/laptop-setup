@@ -21,7 +21,7 @@ delegate-cron status [--json]         # trust, runs going, each task's last outc
 delegate-cron results [ID]            # paths of a task's result folders (per item for a prefetch task), never their text
 delegate-cron run ID                  # start one task now (trusted catalog, overlap and cap rules apply)
 delegate-cron pause | resume [--elastic]  # stop or allow new starts; results are still collected
-delegate-cron check                   # PASS/WARN lines about this machine; always exits 0
+delegate-cron check                   # PASS/WARN lines about this machine; exits 1 only when a line says FAIL
 delegate-cron hashes                  # the sha256 of every prompt, for editing the catalog
 delegate-cron token-set               # a GitHub token for the prefetch fetchers (prompted, or on stdin); prints only its length
 delegate-cron token-check             # ask GitHub how much of the token's rate limit is left (never prints the token)
@@ -257,7 +257,7 @@ elastic `pick` delegate-cron reads `delegate run --help` (or `pick --help`) and 
 `DELEGATE_SCHEDULED=1:` line (claude-skills #197). Any other result (an old usage, delegate missing, unrunnable or slow, no such
 command) stops the start: nothing is staged or started, the task counts a failure (backs off, is not stopped) and the log says
 why, for an old delegate `delegate does not know DELEGATE_SCHEDULED (update delegate)`; elastic skips with a backoff, not off for
-good. `check` shows the same as a WARN. Update delegate with `claude plugin marketplace update claude-skills`. No other
+good. `check` shows the same as a FAIL. Update delegate with `claude plugin marketplace update claude-skills`. No other
 `DELEGATE_*` variable is passed.
 
 A start is written to the state (a reservation) before `delegate run` is called. If the tick dies after delegate started the run,
