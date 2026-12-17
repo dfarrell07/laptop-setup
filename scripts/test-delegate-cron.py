@@ -1842,12 +1842,18 @@ class CheckoutTests(Base):
         os.symlink(outside, root / 'linkedname')  # a link as a repository folder
         (root / 'bad name!').mkdir()
         (root / 'bad name!' / 'old').mkdir()
-        os.utime(root / 'repo', (at - 90000, at - 90000))
+        (root / 'bad name!' / 'old' / 'blob').write_bytes(b'x' * 300)
+        for path in (root / 'repo', root / 'bad name!', root / 'bad name!' / 'old', outside / 'keep', outside, root / 'linkedname'):
+            os.utime(path, (at - 90000, at - 90000), follow_symlinks=False)
+        os.utime(root / 'repo' / 'linked', (at - 90000, at - 90000), follow_symlinks=False)  # old by every measure
         ctx = types.SimpleNamespace(state_dir=str(self.env.root / 'state'), log=lambda _m: None, state={'logged': {}})
         with mock.patch.object(self.env.dc, 'CHECKOUT_TOTAL_MAX', 1):
+            self.env.dc.prune_checkout_total(ctx, at, str(root))
             self.env.dc.prune_checkouts(ctx, at)
-        self.assertEqual(sorted(p.name for p in (outside / 'keep').iterdir()), ['blob'])
-        self.assertTrue((root / 'bad name!' / 'old').is_dir())
+        self.assertEqual(sorted(p.name for p in (outside / 'keep').iterdir()), ['blob'])  # a link is never followed
+        self.assertTrue((root / 'repo' / 'linked').is_symlink())
+        self.assertTrue((root / 'linkedname').is_symlink())
+        self.assertTrue((root / 'bad name!' / 'old' / 'blob').is_file())  # a name that is no repository folder is left alone
 
     def test_a_run_gets_only_the_checkouts_its_prompt_names(self):
         other = self.env.home / 'other'
