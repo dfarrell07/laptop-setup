@@ -141,7 +141,7 @@ class RoleTaskTests(unittest.TestCase):
             state.write_text('{"trustedWorkspaces": []}')
             busy = home / 'broken.json'
             busy.write_text('{not json')
-            variables = {key: shared[key] for key in ['agents_trust_repos', 'agents_trusted_dirs_extra',
+            variables = {key: shared[key] for key in ['agents_trust_repos', 'agents_trusted_dirs_extra', 'agent_monitor_dir',
                                                      'agents_trusted_dirs']}
             variables.update({
                 'ansible_facts': {'user_dir': name}, 'role_path': str(ROOT / 'roles/antigravity'),
