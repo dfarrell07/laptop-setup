@@ -108,10 +108,10 @@ FAKE = """#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_LOG"
 case "$1" in
   run)
-    case "$*" in *"--group personal "*) ;; *)
-      echo "delegate: --group auto in $(pwd): not a confirmed group" >&2; exit 1 ;; esac
+    case "$*" in *"--content personal "*) ;; *)
+      echo "delegate: no --content personal given: refusing" >&2; exit 1 ;; esac
     for arg in "$@"; do case "$arg" in
-      run|--group|personal|--kind|audit|--target|claude:personal2|--prompt-file|--lapse-only|/*) ;;
+      run|--content|personal|--kind|audit|--target|claude:personal2|--prompt-file|--lapse-only|/*) ;;
       *) echo "usage: delegate run [options]" >&2
          echo "delegate: error: unrecognized arguments: $arg" >&2; exit 2 ;;
     esac; done
@@ -229,7 +229,7 @@ class BurnerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout + result.stderr, '')
         run, wait = self.env.calls_made()
-        self.assertEqual(run, f'run --group personal --kind audit --target claude:personal2 '
+        self.assertEqual(run, f'run --content personal --kind audit --target claude:personal2 '
                               f'--lapse-only --prompt-file {self.env.prompt_dir}/01-name1.txt')
         self.assertNotIn('--write', run)
         self.assertNotIn('--in-place', run)
@@ -355,7 +355,7 @@ class BurnerTests(unittest.TestCase):
         self.assertEqual(self.env.read('lapse-burner-results.log'), '')
 
     def test_the_fake_delegate_rejects_unknown_flags(self):
-        result = subprocess.run([str(self.env.fake), 'run', '--group', 'personal', '--bogus'],
+        result = subprocess.run([str(self.env.fake), 'run', '--content', 'personal', '--bogus'],
                                 capture_output=True, text=True, env={'FAKE_LOG': str(self.env.calls)})
         self.assertEqual(result.returncode, 2)
 
@@ -363,7 +363,7 @@ class BurnerTests(unittest.TestCase):
         cwd_log = self.env.tmp.name + '/cwd'
         self.env.run(cwd='/', FAKE_CWD_LOG=cwd_log)
         self.assertEqual(Path(cwd_log).read_text(), '/\n')
-        self.assertEqual(len(self.env.read('lapse-burner-results.log').splitlines()), 1)  # the fake refuses --group auto
+        self.assertEqual(len(self.env.read('lapse-burner-results.log').splitlines()), 1)  # the fake refuses a run without --content personal
 
     def test_run_directory_is_the_first_line_of_the_real_run_output(self):
         out = run_out(self.env.rundir, notes=('first note', 'second note'))
