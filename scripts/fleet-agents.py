@@ -10,8 +10,12 @@
       Sets `agent_swarm_ensure_enabled` in config.yml (one idempotent line) and applies the agents_swarm chunk (no sudo, no
       secret), in the checkout the command runs from (its config.yml), which must be clean and not ahead of its upstream. `on`
       refuses unless `agent-swarm ensure --plan` is clean for the applied, signed spec (exit 0, no blocked row, at least one
-      standing agent); after the apply the plan must read ok with a standing agent (and enabled / start_possible true where agent-swarm reports them)
-      or the command fails and says to run fleet-ensure-off; a failed apply takes back the line this run turned on (unless config.yml changed meanwhile). The repository default stays off.
+      standing agent, and reports start_possible); after the apply the plan must read ok with a standing agent, enabled and start_possible
+      true, or the command fails and says to run fleet-ensure-off. A failed or stopped apply, a plan that cannot be read, ctrl-C and
+      SIGTERM or SIGHUP anywhere after the edit begins take back the line this run turned on and apply again; when config.yml cannot
+      be put back (it changed meanwhile, or the save failed) nothing more is run and the message says to run `make fleet-ensure-off`.
+      A stopped apply is ended with its whole process group (SIGTERM, then SIGKILL after a minute) before the second one starts.
+      The repository default stays off.
 
 Exit status: 0 done, 1 a step failed, 2 usage or a refusal before anything changed. Python standard library only.
 """
@@ -22,10 +26,12 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parent.parent
 CHOICES = ('none', 'mac-setup', 'monitor', 'monitor+mac-setup')
@@ -303,15 +309,81 @@ def write_config(config, value):
 
 def put_back(config, before, written):
     """Undo this run's edit after a failed apply, unless config.yml changed meanwhile (then it is left alone and said so).
-    The compare and the replace are not one step: a save by hand in that instant is lost (a window of microseconds, in a
-    run the owner started and is watching)."""
+    Returns (what to say, restored): restored is True only when the file was written back as it was (a failed save, a changed file or a
+    stop leaves it False). The compare and the replace
+    are not one step: a save by hand in that instant is lost (a window of microseconds, in a run the owner started and is watching)."""
     try:
         if read_config(config) == written:
             save_config(config, before)
-            return 'config.yml is put back as it was'
+            return 'config.yml is put back as it was', True
     except (OSError, Refusal):
         pass
-    return f'config.yml changed meanwhile and was left alone: check {SWITCH} in it'
+    except KeyboardInterrupt:
+        return f'stopped while config.yml was put back: check {SWITCH} in it', False
+    return f'config.yml was left alone (it changed meanwhile, or could not be written): check {SWITCH} in it', False
+
+
+def stop_signals():
+    """SIGTERM and SIGHUP end the run the way ctrl-C does, so the way back below runs. A signal that was ignored on entry (nohup)
+    stays ignored. Returns what to restore (nothing off the main thread)."""
+    def stop(signum, _frame):
+        raise KeyboardInterrupt(f'signal {signum}')
+    done = []
+    try:
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(sig) != signal.SIG_IGN:
+                done.append((sig, signal.signal(sig, stop)))
+    except ValueError:
+        pass
+    return done
+
+
+GROUP_WAIT = 60  # seconds a stopped apply's process group gets after SIGTERM, before SIGKILL
+
+
+def group_gone(pgid):
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    return False
+
+
+def stop_group(proc):
+    """Ends the apply and everything it started (make, ansible and its children share one process group): SIGTERM, up to GROUP_WAIT
+    seconds, then SIGKILL. Returns only when no process of the group is left, so a second apply never runs beside the first. Another
+    stop signal while this waits is ignored: the group is dealt with first."""
+    pgid = proc.pid
+    for sig, wait in ((signal.SIGTERM, GROUP_WAIT), (signal.SIGKILL, 10)):
+        deadline = time.monotonic() + wait
+        try:
+            os.killpg(pgid, sig)
+        except ProcessLookupError:
+            pass
+        while time.monotonic() < deadline:
+            try:
+                proc.poll()  # reaps the leader: a zombie leader keeps the group alive for killpg
+                if group_gone(pgid):
+                    return
+                time.sleep(0.1)
+            except KeyboardInterrupt:
+                pass
+
+
+def run_apply(make, root):
+    """The agents_swarm apply: True when it succeeded. A failure to start it, or a stop (ctrl-C, SIGTERM, SIGHUP), is a failure, and a
+    stop ends the apply's whole process group and waits for it first (ansible keeps running when only make is killed)."""
+    try:
+        proc = subprocess.Popen([make, 'apply', 'CHUNK=agents_swarm', 'NOSUDO=1', 'NOKEY=1'], cwd=root, process_group=0)
+    except OSError:
+        return False
+    try:
+        return proc.wait() == 0
+    except BaseException:  # KeyboardInterrupt, from the keyboard or the handlers above
+        stop_group(proc)
+        return False
 
 
 def applied_digest(home):
@@ -405,48 +477,58 @@ def ensure(args, out=print, home=None, root=None, make='make'):
             raise Refusal('agent-swarm status does not show a verified applied spec: config.yml is not changed; apply a signed spec first')
         out(f'ensure plan is clean ({why}); applied spec {expect[:12]}')
     out(f'config.yml: {config}')
-    if value or config.is_file() or config.is_symlink():
-        before, written = write_config(config, value)
-        out(f'{SWITCH}: {"true" if value else "false"} in config.yml' + ('' if before is not None else ' (already so)'))
-    else:
-        before = written = None
-        out(f'no config.yml: {SWITCH} is already off; applying so the timer goes')
+    before = written = None
+    restore = stop_signals()
+    problem = None
     try:
-        failed = subprocess.run([make, 'apply', 'CHUNK=agents_swarm', 'NOSUDO=1', 'NOKEY=1'], cwd=root).returncode != 0
-    except OSError:
-        failed = True
-    if failed:
-        if value and before is not None:
-            what = put_back(config, before, written)  # a switch this run turned on must not stay on after a failed apply
-            raise StepFailed(f'make apply CHUNK=agents_swarm NOSUDO=1 NOKEY=1 failed: {what}; '
-                             'if the apply got part way, run `make fleet-ensure-off`')
-        raise StepFailed('make apply CHUNK=agents_swarm NOSUDO=1 NOKEY=1 failed: config.yml keeps its current '
-                         f'{SWITCH} line; run it again, or `make fleet-ensure-off` to be sure it is off')
-    if value:
-        problem = None
         try:
-            clean, why = plan_is_clean(home, on=True, expect=expect)  # the one plan checked is the one shown below
-            if not clean:
-                problem = why
-        except (Exception, KeyboardInterrupt) as err:  # a timeout, a missing tool or ctrl-C after the timer was turned on: same way back
-            problem = f'the plan could not be read: {type(err).__name__}'
-            why = problem
-        if problem:
-            if before is None:  # the switch was already on before this run: nothing of this run's to take back
-                raise StepFailed(f'the ensure plan does not show ensure working ({problem}): the switch was already on; '
-                                 'run `make fleet-ensure-off` and look at it')
-            what = put_back(config, before, written)  # back to the state before this run, timer included
+            if value or config.is_file() or config.is_symlink():
+                before, written = write_config(config, value)
+                out(f'{SWITCH}: {"true" if value else "false"} in config.yml' + ('' if before is not None else ' (already so)'))
+            else:
+                out(f'no config.yml: {SWITCH} is already off; applying so the timer goes')
+            if not run_apply(make, root):
+                raise StepFailed('make apply CHUNK=agents_swarm NOSUDO=1 NOKEY=1 failed or was stopped')
+            if value:
+                clean, why = plan_is_clean(home, on=True, expect=expect)  # the one plan checked is the one shown below
+                if not clean:
+                    raise StepFailed(f'the ensure plan does not show ensure working ({why})')
+                out(f'ensure plan after the apply: {why}')
+        except Refusal:
+            raise  # nothing of this run was written
+        except StepFailed as err:
+            problem = str(err)
+        except BaseException as err:  # a timeout, a missing tool, ctrl-C or SIGTERM after the edit began: the same way back
+            problem = f'stopped ({str(err) or "ctrl-C"})' if isinstance(err, KeyboardInterrupt) else (
+                f'the plan could not be read: {type(err).__name__}')
+        if problem is not None:  # the stop handlers stay until the way back is done
             try:
-                again = subprocess.run([make, 'apply', 'CHUNK=agents_swarm', 'NOSUDO=1', 'NOKEY=1'], cwd=root).returncode == 0
-            except (OSError, KeyboardInterrupt):
-                again = False
-            tail = ('and applied again, so the timer follows the switch put back' if again else
-                    'but the second apply failed or was stopped: run `make fleet-ensure-off` so the timer matches')
-            raise StepFailed(f'the ensure plan does not show ensure working ({problem}): {what} {tail}; look at `agent-swarm ensure --plan`')
-        out(f'ensure plan after the apply: {why}')
+                said = way_back(make, root, config, value, before, written, problem)
+            except KeyboardInterrupt:
+                said = f'{problem}: stopped again on the way back; check {SWITCH} in config.yml and run `make fleet-ensure-off`'
+            raise StepFailed(said)
+    finally:
+        for sig, handler in restore:
+            signal.signal(sig, handler)
     out('done: ' + ('the ensure timer starts missing standing agents (3 starts a day each at most)' if value
                     else 'ensure is off: nothing is started'))
     return 0
+
+
+def way_back(make, root, config, value, before, written, headline):
+    """The message for a step that failed or was stopped after config.yml may have been edited; for `on`, the edit is taken back
+    and the timer applied again, unless the file could not be put back (then nothing more is run and the owner is told how to be sure)."""
+    off = 'run `make fleet-ensure-off` so the switch and the timer are both off'
+    if not value:
+        return f'{headline}: config.yml keeps its current {SWITCH} line; run it again, or `make fleet-ensure-off` to be sure it is off'
+    if before is None:
+        return f'{headline}: the switch was already on or the edit was not finished; {off}, and look at `agent-swarm ensure --plan`'
+    what, restored = put_back(config, before, written)
+    if not restored:
+        return f'{headline}: {what}; no second apply was run; {off}'
+    if run_apply(make, root):
+        return f'{headline}: {what} and applied again, so the timer follows the switch put back; look at `agent-swarm ensure --plan`'
+    return f'{headline}: {what}, but the second apply failed or was stopped; {off}'
 
 
 def main(argv=None):

@@ -5,11 +5,7 @@ decision. The user story: run it, run the first command it shows, run it again, 
 
 Agents on any account on the machine can also add their own items (a health agent's "restore the YubiKey backup slot")
 with `todo-here add`; `make owner-todo` (to be renamed `make todo-here`) shows them beside the chunk steps, after the logins (a
-`login-NAME` item from this account for a login already listed shows once, and so does any item of the owner's own account whose
-command (a leading `cd DIR &&` ignored) is that of a listed step, its text kept as a note; an unreadable queue is a "Can't tell"
-line). A queued command that cannot be pasted as it stands gets a `WARNING, fix the step` note: empty, naming the stale
-`~/src/dfarrell07/laptop-setup` clone, prose such as "(only if ...)" or "see ..." (not for a browser step, whose command may be a page
-and an instruction), or a `make` target with no `cd` into a checkout.
+`login-NAME` item from this account for a login already listed shows once; an unreadable queue is a "Can't tell" line).
 Commands, safety model and limits: [todo-here.md](todo-here.md).
 
 ## How it worked before this design (steps 1 and 2 replace it)
