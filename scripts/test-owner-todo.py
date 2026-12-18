@@ -284,53 +284,6 @@ class TodoQueueTests(unittest.TestCase):
         self.assertEqual(result['todo_notes'], [])
         self.assertEqual(self.names(todo.build({'chunks': []}, {'logins': []}, CATALOG, list(CATALOG), rollout)), [])
 
-    def test_a_queued_step_with_the_command_of_a_listed_login_is_shown_once_with_its_words_as_a_note(self):
-        rows = [{'name': 'acli', 'title': 'Jira', 'state': 'missing'}]
-        queue = {'items': [
-            {'id': 'jira-relogin', 'uid': os.geteuid(), 'needs': ['browser login'], 'what': 'Renew Jira', 'command': 'cd ~/laptop-setup && relogin acli',
-             'why': 'ends soon'},
-            {'id': 'other', 'needs': ['x'], 'what': 'w', 'command': 'relogin acli2', 'why': ''},
-            {'id': 'nocmd', 'needs': ['x'], 'what': 'w', 'command': '', 'why': ''}]}
-        result = self.merged(rows, queue)
-        self.assertEqual(self.names(result), ['acli', 'other', 'nocmd'])
-        self.assertTrue(result['items'][0]['note'].startswith('todo-here jira-relogin: '), result['items'][0]['note'])
-        self.assertTrue(result['items'][0]['note'].endswith('| ends soon'), result['items'][0]['note'])
-
-    def test_commands_that_cannot_be_pasted_are_flagged_on_the_step(self):
-        bad = ['', 'make yubikey-sync', 'cd ~/src/dfarrell07/laptop-setup && make x', 'cd ~/laptop-setup && make a (only if not joined)',
-               'see docs/foundation.md', 'edit ~/x']
-        good = ['cd ~/laptop-setup && make yubikey-sync', 'drive-pull auth owner', 'chrome-agents https://github.com/login']
-        for command in bad:
-            self.assertTrue(todo.command_problem(command), command)
-        for command in good:
-            self.assertEqual(todo.command_problem(command), '', command)
-        self.assertEqual(todo.command_problem('open https://gitlab.example/keys and remove it', 'browser login'), '')
-        self.assertTrue(todo.command_problem('', 'browser login'))
-        queue = {'items': [{'id': 'a', 'needs': ['x'], 'what': 'w', 'command': 'make yubikey-sync', 'why': 'because'}]}
-        note = self.merged([], queue)['items'][0]['note']
-        self.assertTrue(note.startswith('WARNING, fix the step: make runs'), note)
-        self.assertTrue(note.endswith('because'), note)
-
-    def test_a_mirror_for_another_machine_is_not_hidden_behind_a_listed_step(self):
-        actions = {'notes': act(probe={'argv': ['p']}, command='make agent-notes-init')}
-        probe = lambda p, state: ('todo', '')
-        queue = {'items': [{'id': 'notes-mac', 'needs': ['x'], 'what': 'ON THE MAC: set up the notes store', 'uid': os.geteuid(),
-                            'command': 'cd ~/laptop-setup && make agent-notes-init', 'why': 'Mac step'}]}
-        same = {'items': [dict(queue['items'][0], id='notes-here', what='Set up the notes store')]}
-        with mock.patch.object(rollout, 'host_is_linux', return_value=True):
-            mac = todo.build({'chunks': []}, {'logins': []}, CATALOG, list(CATALOG), rollout, actions=actions, acks={}, probe=probe, queue=queue)
-            here = todo.build({'chunks': []}, {'logins': []}, CATALOG, list(CATALOG), rollout, actions=actions, acks={}, probe=probe, queue=same)
-        self.assertEqual(len(mac['items']), 2)
-        self.assertEqual(len(here['items']), 1)
-        self.assertIn('cd ~/laptop-setup && make agent-notes-init', here['items'][0]['note'])  # its words and command are kept whole
-        self.assertIn('Set up the notes store', here['items'][0]['note'])
-
-    def test_make_with_c_is_a_runnable_command_and_a_flagged_step_says_so_on_the_next_line(self):
-        self.assertEqual(todo.command_problem('make -C ~/laptop-setup yubikey-sync'), '')
-        item = {'kind': 'todo', 'name': 'a', 'command': 'make x', 'why': 'w', 'problem': True}
-        self.assertIn('WARNING', todo.next_text(item))
-        self.assertNotIn('WARNING', todo.next_text(dict(item, problem=False)))
-
     def test_a_same_named_task_with_another_command_is_not_hidden(self):
         rows = [{'name': 'acli', 'state': 'missing'}]
         other = {'items': [{'id': 'login-acli', 'needs': ['browser login'], 'what': 'x', 'command': 'something else', 'why': ''}]}
@@ -368,8 +321,8 @@ class TodoQueueTests(unittest.TestCase):
                             'what': 'Restore the slot', 'command': '', 'why': ''}]}
         result = self.merged([], queue)
         label = 'Next (todo-here item restore [work, health]): '
-        self.assertIn('Restore the slot', todo.render(result))  # no command: the step is flagged and says what it is
-        self.assertTrue(todo.brief(result).endswith('Restore the slot'))
+        self.assertIn(label + 'Restore the slot', todo.render(result))
+        self.assertTrue(todo.brief(result).endswith(label + 'Restore the slot'))
         queue['items'][0]['command'] = 'make x' * 60  # a long command: the label is before it, so the command is the whole end of the line
         self.assertTrue(todo.render(self.merged([], queue)).split('\n')[0].endswith(': ' + 'make x' * 60))
 
@@ -444,7 +397,7 @@ class TodoQueueTests(unittest.TestCase):
             logins.write_text('{"logins": []}')
             queue.write_text('{"items": []}')
             none = write_registry(directory, 'owner_actions: {}\n')
-            row = {'id': 'restore-slot', 'needs': ['in person'], 'what': 'Restore', 'command': 'make -C ~/laptop-setup x', 'why': 'y'}
+            row = {'id': 'restore-slot', 'needs': ['in person'], 'what': 'Restore', 'command': 'make x', 'why': 'y'}
             steps = iter([{'items': [row]}, {'items': []}])
             def edit(_):
                 queue.write_text(json.dumps(next(steps)))
@@ -453,7 +406,7 @@ class TodoQueueTests(unittest.TestCase):
                 todo.main(['--watch', '--rounds', '3', '--state', str(state), '--logins', str(logins), '--todo', str(queue), '--actions', str(none)])
             text = out.getvalue()
             self.assertEqual(text.count('Nothing needs you'), 2)
-            self.assertEqual(text.count('Next (todo-here item restore-slot): make -C ~/laptop-setup x'), 1)
+            self.assertEqual(text.count('Next (todo-here item restore-slot): make x'), 1)
 
     def test_the_spool_signature_sees_an_item_added_in_an_account_folder(self):
         with tempfile.TemporaryDirectory() as directory:

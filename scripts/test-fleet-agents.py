@@ -6,9 +6,11 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from unittest import mock
 import unittest
 
@@ -35,13 +37,31 @@ case "$1" in
     prev=; for a in "$@"; do
       if [ "$prev" = --expect-applied ] && [ "$a" != "${FAKE_APPLIED:-%s}" ]; then echo '{"result": "unverified", "agents": []}'; exit 1; fi
       prev=$a; done
+    if [ -f "$FLEET_LOG.applied" ] && [ -n "$FAKE_HANG" ]; then touch "$FLEET_LOG.hung"; exec sleep 30; fi
     if [ -f "$FLEET_LOG.applied" ] && [ -n "$FAKE_PLAN_AFTER" ]; then echo "${FAKE_PLAN_AFTER}"; exit ${FAKE_PLAN_EXIT:-0}; fi
     [ -n "$FAKE_PLAN_ERR" ] && echo "$FAKE_PLAN_ERR" >&2
     echo "${FAKE_PLAN}"; exit ${FAKE_PLAN_EXIT:-0};;
 esac
 exit 0
 ''' % (DIGEST, DIGEST, DIGEST)
-MAKE = '#!/bin/sh\necho "make $*" >> "$FLEET_LOG"\ntouch "$FLEET_LOG.applied"\nexit ${FAKE_MAKE_EXIT:-0}\n'
+# the nth `make apply`: FAKE_STOP_n=SIGNAL sends that signal to the python process that started it and then hangs (FAKE_ORPHAN: with a
+# child that ignores the signals and writes to the log a second later); FAKE_MAKE_EXIT_2 is the exit status of the second apply
+MAKE = '''#!/bin/sh
+echo "make $*" >> "$FLEET_LOG"
+touch "$FLEET_LOG.applied"
+n=$(cat "$FLEET_LOG.n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FLEET_LOG.n"
+eval "stop=\\${FAKE_STOP_$n:-}"
+if [ -n "$stop" ]; then
+  if [ -n "$FAKE_ORPHAN" ]; then
+    ( trap '' TERM HUP INT; touch "$FLEET_LOG.ready$n"; sleep ${FAKE_ORPHAN_SLEEP:-1}; echo "late write of apply $n" >> "$FLEET_LOG" ) &
+    i=0; while [ ! -e "$FLEET_LOG.ready$n" ] && [ $i -lt 200 ]; do sleep 0.1; i=$((i+1)); done
+  fi
+  kill -$stop $PPID
+  sleep 30
+fi
+[ "$n" = 2 ] && [ -n "$FAKE_MAKE_EXIT_2" ] && exit $FAKE_MAKE_EXIT_2
+exit ${FAKE_MAKE_EXIT:-0}
+'''
 PLAN_OK = json.dumps({'result': 'ok', 'spec': 1, 'running': 0, 'missing': 1, 'start_possible': True,
                       'agents': [{'name': 'mon', 'state': 'missing'}]})
 PLAN_ON = json.dumps({**json.loads(PLAN_OK), 'enabled': True, 'start_possible': True})  # what a plan after `ensure on` must say
@@ -339,23 +359,144 @@ class EnsureTests(Case):
                     return real(*args, **kwargs)
                 with mock.patch.object(fa, 'plan_is_clean', plan), self.assertRaises(fa.StepFailed) as caught:
                     self.ensure('on')
-                self.assertIn('could not be read', str(caught.exception))
+                self.assertIn('stopped' if isinstance(error, KeyboardInterrupt) else 'could not be read', str(caught.exception))
                 self.assertIn('put back', str(caught.exception))
                 self.assertEqual(self.config.read_text(), 'profile: work\n')
                 self.assertEqual(len([l for l in self.logged() if l.startswith('make apply')]), 2)
         # the second apply failing too: the owner is told the way out
         self.config.write_text('profile: work\n')
-        calls = []
-
-        def run(argv, **kwargs):
-            calls.append(argv)
-            return mock.Mock(returncode=0 if len(calls) == 1 else 1)
-        with mock.patch.object(fa, 'plan_is_clean', side_effect=[(True, 'ok'), subprocess.TimeoutExpired('x', 1)]), \
-                mock.patch.object(fa, 'applied_digest', return_value=DIGEST), mock.patch.object(fa.subprocess, 'run', run), \
-                mock.patch.object(fa, 'checkout_state'), \
+        Path(str(self.log) + '.n').unlink(missing_ok=True)
+        with mock.patch.dict(os.environ, {'FAKE_MAKE_EXIT_2': '1'}), \
+                mock.patch.object(fa, 'plan_is_clean', side_effect=[(True, 'ok'), subprocess.TimeoutExpired('x', 1)]), \
+                mock.patch.object(fa, 'applied_digest', return_value=DIGEST), mock.patch.object(fa, 'checkout_state'), \
                 self.assertRaises(fa.StepFailed) as caught:
-            fa.ensure(mock.Mock(state='on'), out=self.out.append, home=self.home, root=self.root, make='make')
+            fa.ensure(mock.Mock(state='on'), out=self.out.append, home=self.home, root=self.root, make=str(self.tmp / 'make'))
         self.assertIn('make fleet-ensure-off', str(caught.exception))
+
+    def stopped_run(self, make_exit=0, **env):
+        self.config.write_text('profile: work\n')
+        for name in ('', '.applied', '.n'):
+            Path(str(self.log) + name).unlink(missing_ok=True)
+        with mock.patch.dict(os.environ, env), self.assertRaises(fa.StepFailed) as caught:
+            self.ensure('on', make_exit=make_exit)
+        return str(caught.exception)
+
+    def test_a_signal_in_the_first_apply_takes_the_switch_back_and_applies_again(self):
+        for sig in ('TERM', 'HUP') + (('INT',) if signal.getsignal(signal.SIGINT) is signal.default_int_handler else ()):
+            with self.subTest(signal=sig):
+                message = self.stopped_run(FAKE_STOP_1=sig)
+                self.assertIn('stopped', message)
+                self.assertIn('so the timer follows the switch put back', message)
+                self.assertEqual(self.config.read_text(), 'profile: work\n')
+                self.assertEqual(len([l for l in self.logged() if l.startswith('make apply')]), 2)
+
+    def test_a_stopped_first_apply_is_gone_with_its_children_before_the_second_starts(self):
+        with mock.patch.object(fa, 'GROUP_WAIT', 20):
+            message = self.stopped_run(FAKE_STOP_1='TERM', FAKE_ORPHAN='1')
+        lines = self.logged()
+        self.assertIn('late write of apply 1', lines, 'the child that ignores SIGTERM was waited for, then ended or finished')
+        applies = [n for n, l in enumerate(lines) if l.startswith('make apply')]
+        self.assertEqual(len(applies), 2, lines)
+        self.assertLess(lines.index('late write of apply 1'), applies[1], lines)
+        self.assertIn('so the timer follows the switch put back', message)
+
+    def test_a_child_that_never_ends_is_killed_after_the_wait(self):
+        started = time.monotonic()
+        with mock.patch.object(fa, 'GROUP_WAIT', 1):
+            message = self.stopped_run(FAKE_STOP_1='TERM', FAKE_ORPHAN='1', FAKE_ORPHAN_SLEEP='30')
+        self.assertLess(time.monotonic() - started, 25)
+        self.assertNotIn('late write of apply 1', self.logged())  # killed before it wrote
+        self.assertIn('so the timer follows the switch put back', message)
+
+    def test_a_signal_in_the_second_apply_still_leaves_the_switch_back_and_says_fleet_ensure_off(self):
+        message = self.stopped_run(make_exit=2, FAKE_STOP_2='TERM')  # apply 1 fails, the put back's apply is stopped
+        self.assertEqual(self.config.read_text(), 'profile: work\n')
+        self.assertIn('the second apply failed or was stopped', message)
+        self.assertTrue(message.rstrip().endswith('so the switch and the timer are both off'), message)
+
+    def test_a_signal_that_was_ignored_on_entry_stays_ignored(self):
+        old = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        try:
+            restore = fa.stop_signals()
+            try:
+                self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
+                self.assertNotEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+            finally:
+                for sig, handler in restore:
+                    signal.signal(sig, handler)
+        finally:
+            signal.signal(signal.SIGHUP, old)
+
+    def test_a_stop_while_config_is_put_back_counts_as_not_put_back(self):
+        real = fa.save_config
+        saves = []
+
+        def save(config, text):
+            saves.append(text)
+            if len(saves) > 1:
+                raise KeyboardInterrupt('signal 15')
+            return real(config, text)
+        with mock.patch.object(fa, 'save_config', save):
+            message = self.stopped_run(make_exit=2)
+        self.assertIn('stopped while config.yml was put back', message)
+        self.assertNotIn('timer follows', message)
+        self.assertTrue(message.rstrip().endswith('so the switch and the timer are both off'), message)
+        self.assertEqual(len([l for l in self.logged() if l.startswith('make apply')]), 1)
+
+    def test_a_put_back_that_cannot_save_runs_no_second_apply_and_says_fleet_ensure_off(self):
+        real = fa.save_config
+        saves = []
+
+        def save(config, text):
+            saves.append(text)
+            if len(saves) > 1:  # the put back
+                raise OSError('read-only')
+            return real(config, text)
+        for make_exit, plan_after in ((2, None), (0, json.dumps({**json.loads(PLAN_ON), 'start_possible': False}))):
+            with self.subTest(make_exit=make_exit):
+                self.config.write_text('profile: work\n')
+                self.log.unlink(missing_ok=True)
+                saves.clear()
+                Path(str(self.log) + '.applied').unlink(missing_ok=True)
+                with mock.patch.object(fa, 'save_config', save), self.assertRaises(fa.StepFailed) as caught:
+                    self.ensure('on', make_exit=make_exit, after=plan_after)
+                message = str(caught.exception)
+                self.assertNotIn('timer follows', message)
+                self.assertNotIn('applied again', message)
+                self.assertTrue(message.rstrip().endswith('so the switch and the timer are both off'), message)
+                self.assertIn('make fleet-ensure-off', message)
+                self.assertEqual(len([l for l in self.logged() if l.startswith('make apply')]), 1)
+
+    def test_sigterm_while_the_plan_is_read_after_the_apply_takes_the_switch_back(self):
+        code = ('import importlib.util, sys, types\n'
+                'from pathlib import Path\n'
+                'spec = importlib.util.spec_from_file_location("fa", sys.argv[1])\n'
+                'fa = importlib.util.module_from_spec(spec); sys.modules["fa"] = fa; spec.loader.exec_module(fa)\n'
+                'try:\n'
+                '    fa.ensure(types.SimpleNamespace(state="on"), home=Path(sys.argv[2]), root=Path(sys.argv[3]), make=sys.argv[4])\n'
+                'except fa.StepFailed as err:\n'
+                '    print("FAILED:", err)\n')
+        env = {**os.environ, 'FAKE_PLAN': PLAN_OK, 'FAKE_PLAN_AFTER': PLAN_ON, 'FAKE_HANG': '1'}
+        child = subprocess.Popen([sys.executable, '-I', '-c', code, str(ROOT / 'scripts/fleet-agents.py'), str(self.home), str(self.root),
+                                  str(self.tmp / 'make')], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        try:
+            for _ in range(200):
+                if Path(str(self.log) + '.hung').exists() or child.poll() is not None:
+                    break
+                time.sleep(0.1)
+            self.assertTrue(Path(str(self.log) + '.hung').exists(), 'the plan after the apply never started')
+            child.send_signal(signal.SIGTERM)
+            out, err = child.communicate(timeout=60)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.communicate()
+        self.assertEqual(child.returncode, 0, err)
+        self.assertIn('FAILED:', out)
+        self.assertIn('stopped', out)
+        self.assertIn('so the timer follows the switch put back', out)
+        self.assertEqual(self.config.read_text(), 'profile: work\n')
+        self.assertEqual(len([l for l in self.logged() if l.startswith('make apply')]), 2)
 
     def test_no_verified_applied_spec_refuses_before_config_is_touched(self):
         for status in ('{"applied": null, "verified": false}', '{"applied": "%s", "verified": false}' % DIGEST, 'not json',
@@ -487,13 +628,13 @@ class EnsureTests(Case):
             self.assertEqual(self.config.read_text(), 'agent_swarm_ensure_enabled: true\n')
             # an owner edit during the apply is not erased
             self.config.write_text('x: 1\n')
-            real = fa.subprocess.run
+            real = fa.subprocess.Popen
 
-            def run(argv, *a, **k):
+            def popen(argv, *a, **k):
                 if argv[0] == str(self.tmp / 'make'):
                     self.config.write_text(self.config.read_text() + 'owner: edit\n')
                 return real(argv, *a, **k)
-            with mock.patch.object(fa.subprocess, 'run', run), self.assertRaises(fa.StepFailed) as caught:
+            with mock.patch.object(fa.subprocess, 'Popen', popen), self.assertRaises(fa.StepFailed) as caught:
                 self.ensure('on', make_exit=2)
         self.assertIn('left alone', str(caught.exception))
         self.assertIn('owner: edit', self.config.read_text())

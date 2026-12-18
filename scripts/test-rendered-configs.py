@@ -2669,7 +2669,7 @@ class RenderedConfigTests(unittest.TestCase):
                           'esac\n',
                 'pgrep': '[ "$1 $3 $4 $5" = "-u -f -- /(krunkit|vfkit) .*/machine/[a-z]*/podman-machine-default-" ] &&\n'
                          '[ "$2" = "$(id -u)" ] && [ -n "${VMPID:-}" ] && echo "$VMPID"\n',
-                'top': '[ "$1 $2 $3 $4 $5 $6" = "-l 1 -pid $VMPID -stats mem" ] || exit 2\nprintf "PID MEM\\n%s\\n" "$MEM"\n',
+                'top': '[ "$*" = "-l 1 -pid 4242 -stats mem" ] || exit 2\nprintf "PID MEM\\n%s\\n" "$MEM"\n',
                 # a lock named in $HELD is busy (75); otherwise logs it and runs the rest
                 'lockf': '[ "$1 $2 $3 $4" = "-k -s -t 0" ] || exit 2\n'
                          '[ -n "${LOCKF_RC:-}" ] && exit "$LOCKF_RC"\n'
@@ -2690,10 +2690,8 @@ class RenderedConfigTests(unittest.TestCase):
                 log.write_text('')
                 if trimmed:
                     (d / 'trimmed').touch()  # trimmed this hour: the log shows only the recycle
-                # the default VM pid is this test's own process, never a real krunkit; the stubborn case takes 20 s
-                result = subprocess.run(['sh', str(script)], capture_output=True, text=True, timeout=60,
-                                        env={'PATH': f'{d}/bin:/usr/bin:/bin', 'LOG': str(log), 'VMPID': str(os.getpid()),
-                                             **env})
+                result = subprocess.run(['sh', str(script)], capture_output=True, text=True, timeout=30,
+                                        env={'PATH': f'{d}/bin:/usr/bin:/bin', 'LOG': str(log), 'VMPID': '4242', **env})
                 return result.returncode, result.stdout, log.read_text()
             self.assertEqual(run(MEM='12G'), (0, '', ''))  # 12288 MB: not over
             self.assertEqual(run(MEM='9000M+'), (0, '', ''))
@@ -2715,30 +2713,12 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertTrue(out.endswith(' restarting podman-machine-default failed (1)\n'), out)
             os.utime(recycled, (time.time() - 7 * 3600,) * 2)
             rc, out, logged = run(MEM='20G', STOP_RC='1')
-            self.assertEqual((rc, logged), (0, restarted))  # a failed stop: the VM process is gone, so it starts
-            self.assertNotIn('failed', out)
+            self.assertEqual((rc, logged), (0, locks + 'stop podman-machine-default\n'))  # no start after a failed stop
+            self.assertTrue(out.endswith(' restarting podman-machine-default failed (1)\n'), out)
             os.utime(recycled, (time.time() - 7 * 3600,) * 2)
             rc, out, logged = run(MEM='20G', LOCKF_RC='73')  # a lock file that cannot be opened
             self.assertEqual((rc, out.split(' ', 2)[2], logged), (0, 'restarting podman-machine-default failed (73)\n', ''))
             self.assertGreater(recycled.stat().st_mtime, time.time() - 60)  # logged once per interval, not every check
-            # a VM process that outlives the stop is ended before the start: TERM, or KILL when it ignores TERM
-            (d / 'krunkit').write_text('#!/bin/sh\n[ "$1" = stubborn ] && trap "" TERM\nwhile :; do sleep 1; done\n')
-            (d / 'krunkit').chmod(0o755)
-            for kind in ('polite', 'stubborn'):
-                vm = subprocess.Popen([str(d / 'krunkit'), kind], start_new_session=True)
-                try:
-                    time.sleep(0.5)
-                    os.utime(recycled, (time.time() - 7 * 3600,) * 2)
-                    started = time.time()
-                    rc, out, logged = run(MEM='20G', VMPID=str(vm.pid))
-                    self.assertEqual((rc, logged), (0, restarted), kind)
-                    self.assertIsNotNone(vm.wait(timeout=5), kind)
-                    self.assertEqual(vm.returncode, -9 if kind == 'stubborn' else -15)
-                    self.assertGreater(time.time() - started, 19 if kind == 'stubborn' else 9)
-                    self.assertNotIn('failed', out)
-                finally:
-                    if vm.poll() is None:
-                        os.killpg(vm.pid, signal.SIGKILL)
             os.utime(recycled, (time.time() - 7 * 3600,) * 2)
             (d / 'hold').touch()
             self.assertEqual(run(MEM='20G'), (0, '', ''))  # on hold: left alone

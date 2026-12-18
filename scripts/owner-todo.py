@@ -223,24 +223,6 @@ def login_items(logins):
     return items
 
 
-STALE_CLONE = re.compile(r'(?:~|\$HOME|/home/[^/\s]+)/src/dfarrell07/laptop-setup(?![\w-])')
-PROSE = re.compile(r'\((?:only|if|optional|see|then)\b|^\s*(?:see|edit|run|open|go)\s', re.I)
-
-
-def command_problem(command, needs=''):
-    """Why a queued command cannot be pasted and run as it stands, or ''. The owner pastes it into a terminal in his home directory."""
-    text = command.strip()
-    if not text:
-        return 'it has no command, so the owner cannot do it in one go (put what to run, or the page to open, in the command)'
-    if STALE_CLONE.search(text):
-        return 'it names the stale clone ~/src/dfarrell07/laptop-setup; use the live checkout ~/laptop-setup'
-    if PROSE.search(text) and 'browser' not in needs:  # a browser step may hold a page and a short instruction: nothing to paste
-        return 'the command holds prose, not shell (an "(only if ...)" aside, "see ...", "edit ..."); put the condition in the why'
-    if re.match(r'make\s+(?!-C\b)', text):
-        return 'make runs in the current directory, which is not a checkout; start with cd ~/laptop-setup &&'
-    return ''
-
-
 def todo_items(todo, logged):
     """Steps from `todo-here list --json`, as (items, notes). `login-NAME` from this account, with the command of the listed
     login row NAME, is that task (`logins --todo` queued it), so it shows once; another account's item, or one with another
@@ -271,11 +253,8 @@ def todo_items(todo, logged):
         needs = ', '.join(clean(n)[:40] for n in needs if isinstance(n, str)) if isinstance(needs, list) else clean(needs or '')[:40]
         account, by = clean(row.get('account') or '')[:40], clean(row.get('by') or '')[:40]
         who = f" [{account}{', ' + by if by else ''}]" if account else ''
-        problem = command_problem(row['command'], needs)
-        note = clean(row.get('why') or '')[:500]
         items.append({'kind': 'todo', 'name': ident + who, 'needs': needs or 'you', 'command': clean(row['command'])[:500],
-                      'why': clean(row['what'])[:500], 'note': f'WARNING, fix the step: {problem}. {note}'.strip() if problem else note,
-                      'own': row.get('uid') == os.geteuid(), 'problem': bool(problem)})
+                      'why': clean(row['what'])[:500], 'note': clean(row.get('why') or '')[:500]})
     if skipped:
         notes.append(f'{skipped} items skipped: malformed')
     return items, notes
@@ -536,14 +515,6 @@ LOGIN_CHECKS = {'registry-redhat-machine': 'podman-machine-registry-login'}
 NO_QUEUE = {'items': []}  # no todo-here here; an explicit None is a queue that read as JSON null
 
 
-OTHER_MACHINE = re.compile(r'\b(?:mac|macos|mini|other machine)\b', re.I)
-
-
-def same_command(command):
-    """The command without a leading `cd DIR && `, which a queued step adds and a listed step does not."""
-    return re.sub(r'^\s*cd\s+\S+\s*&&\s*', '', command).strip()
-
-
 def build(state, logins, catalog, enabled, rollout, live=True, actions=None, acks=None, probe=run_probe, queue=NO_QUEUE):
     logged = login_items(logins)
     queued, queue_notes = todo_items(queue, logged)
@@ -564,15 +535,7 @@ def build(state, logins, catalog, enabled, rollout, live=True, actions=None, ack
     covered |= {c for step in steps for c in step['covers']}
     items, unknown = chunk_items(state, catalog, enabled, rollout, covered)
     ordered = order_items(items + steps + logged, catalog, unknown_actions)
-    for row in queued:  # a queued step that runs the command of a listed step is that step: show it once, keep its words as a note
-        # not a step written for another machine (a Mac mirror runs the same words in another place), and its words are kept whole
-        twin = next((i for i in ordered if row['own'] and row['command'] and not OTHER_MACHINE.search(f"{row['why']} {row['name']}")
-                     and same_command(i.get('command', '')) == same_command(row['command'])), None)
-        if twin:
-            text = f"todo-here {row['name']}: {row['why']} | {row['command']} | {row['note']}"
-            twin['note'] = f"{twin['note']} | {text}" if twin.get('note') else text
-        else:
-            ordered.append(dict(row, blocked_by=[]))  # free text names: no step waits on one, and one waits on nothing
+    ordered += [dict(row, blocked_by=[]) for row in queued]  # free text names: no step waits on one, and one waits on nothing
     return {'items': ordered, 'unknown_chunks': unknown, 'unknown_actions': unknown_actions,
             'logins_failed': logins.get('failed', ''), 'todo_notes': queue_notes, 'live': live,
             'unknown_logins': [r['name'] + (f" ({r['detail']})" if r.get('detail') else '') for r in logins.get('logins', [])
@@ -604,8 +567,7 @@ def next_text(item):
     """What follows `Next` on a line that shows only that: a todo-here step carries its name and account before the command, since
     another account wrote it, and shows what it is when it has no command."""
     if item.get('kind') == 'todo':  # the label first: the command stays the end of the line, whole and copyable
-        flag = ' WARNING, the step is wrong, make owner-todo says why:' if item.get('problem') else ''
-        return f"(todo-here item {clean(item['name'])}){flag}: {clean(item['command'] or item['why'])}"
+        return f"(todo-here item {clean(item['name'])}): {clean(item['command'] or item['why'])}"
     return clean(item['command'])
 
 
