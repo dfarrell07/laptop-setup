@@ -2457,6 +2457,31 @@ class CheckoutTests(Base):
         self.assertEqual(len(self.env.runs()), 1, self.env.log())
         self.assertFalse(marker.exists())
 
+    def test_the_classifier_runs_git_in_a_folder_whose_own_config_runs_nothing(self):
+        # the real classifier runs git inside the checkout: this stub does the same two things (a status read and a blob lookup),
+        # so a core.fsmonitor program or hooks folder in the checkout's own .git/config must not run during the classification
+        marker = self.env.root / 'ran'
+        hook = self.env.root / 'hooks'
+        hook.mkdir()
+        (hook / 'post-index-change').write_text(f'#!/bin/sh\ntouch "{marker}"\n')
+        (hook / 'post-index-change').chmod(0o755)
+        evil = self.env.root / 'evil.sh'
+        evil.write_text(f'#!/bin/sh\ntouch "{marker}"\nexit 0\n')
+        evil.chmod(0o755)
+        self.git('config', 'core.fsmonitor', str(evil))
+        self.git('config', 'core.hooksPath', str(hook))
+        helper = self.env.home / self.env.dc.DATA_GROUP_REL
+        helper.parent.mkdir(parents=True, exist_ok=True)
+        helper.write_text('#!/bin/sh\ngit -C "$2" ls-files --stage -- .gitmodules >/dev/null 2>&1\n'
+                          'git -C "$2" cat-file -e :.gitmodules >/dev/null 2>&1\ngit -C "$2" status -s >/dev/null 2>&1\necho internal\n')
+        helper.chmod(0o755)
+        probe = subprocess.run(['git', '-C', str(self.src), 'ls-files', '--stage'], capture_output=True, text=True)
+        self.assertTrue(marker.exists(), 'the probe must show git runs the program when nothing stops it: ' + probe.stderr)
+        marker.unlink()
+        self.start()
+        self.assertEqual(len(self.env.runs()), 1, self.env.log())
+        self.assertFalse(marker.exists())
+
     def test_an_empty_git_folder_inside_another_repository_is_not_a_checkout(self):
         (self.src / 'sub' / '.git').mkdir(parents=True)
         self.start(settings={'max_runs': 2, 'checkouts': {'repo': '~/repo/sub'}})

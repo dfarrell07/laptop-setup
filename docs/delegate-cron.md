@@ -100,17 +100,19 @@ that is missing, too old to know `--content` and `--strict`, not a file of yours
 confirmed also fails the start: exit 4 (`--strict` answers nothing that only the machine profile gave) and exit 5 (`internal`
 only because a GitHub fork check failed) are refused, not read as `internal`. Apply the agent-start change before signing a
 catalog that has checkouts. The folder asked about is the resolved one that is then copied; the classifier runs there with your
-home, your own `bin` first on a fixed `PATH`, the two session-bus variables and nothing else of the environment, and its answer
+home, your own `bin` first on a fixed `PATH`, the two session-bus variables and nothing else of the environment (plus git settings that
+stop the folder's own `core.fsmonitor` and hooks folder from running: the classifier runs git there), and its answer
 is kept for one scheduler command, bound to the folder and the GitHub repository its own origin names: a folder re-pointed in place is
 asked about again; the fetch takes that repository, not the origin read a second time (a folder whose origin names another one gets
 no copy), and the origin is read again when the copy is granted (a change in between refuses it). Nothing about a
 folder's past class is kept: the copy is always of a fresh fetch from the remote the folder names now. `delegate-cron check`
-asks the same question for each checkout a task prompt or an elastic prompt names, in a catalog not yet signed too (the classifier only
-reads) and fails when it cannot be answered or
+asks the same question for each checkout a task prompt or an elastic prompt names, in a catalog not yet signed too (the classifier
+runs git there, with the settings above) and fails when it cannot be answered or
 when a task's content may not read that folder's class, so a catalog whose checkout tasks would never start is not signed. A
 folder with no readable GitHub remote gets no copy and fails `check`. The remote is read before and after the class is asked, and
 again when the copy is granted. A change to the folder between the question and the copy by another process of your user is not
-prevented, nor is a copy folder of the same commit that such a process planted in the scheduler's own state folder.
+prevented (the classifier reads the remotes itself, so a process that points the origin at a public repository while it runs and back
+before it ends is not seen either), nor is a copy folder of the same commit that such a process planted in the scheduler's own state folder.
 
 This needs a delegate that has `--confine` (`delegate-cron check` says); an older one refuses every run, which counts as a
 failure and is tried again, never run unconfined.

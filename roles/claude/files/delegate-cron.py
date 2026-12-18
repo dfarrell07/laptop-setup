@@ -1722,6 +1722,10 @@ def checkout_class(ctx, name, real, ident, env=None):
         # (the user's own bin comes first: it holds the managed GitHub client guard that stops the GitHub client prompting for a login)
         run_env = {'HOME': home, 'PATH': os.path.join(home, '.local', 'bin') + ':/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin',
                'LANG': 'C.UTF-8'}
+        # the classifier runs git inside the owner's checkout, and a checkout's own .git/config can name programs git then runs
+        # (core.fsmonitor, a hooks folder): command-line config outranks that file, so these hold whatever the folder says
+        run_env.update({'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_COUNT': '2', 'GIT_CONFIG_KEY_0': 'core.fsmonitor',
+                        'GIT_CONFIG_VALUE_0': 'false', 'GIT_CONFIG_KEY_1': 'core.hooksPath', 'GIT_CONFIG_VALUE_1': os.devnull})
         for key in ('DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR'):  # that guard reaches the user's session bus through these
             if os.environ.get(key):
                 run_env[key] = os.environ[key]
@@ -3511,7 +3515,7 @@ def cmd_check(args, settings):
                 line('PASS', 'checkout %s is at origin/main %s' % (name, head[:12]))
             if name not in naming:
                 continue
-            # the question a start asks, so a catalog whose checkout tasks would all be refused is not signed (the classifier only reads)
+            # the question a start asks, so a catalog whose checkout tasks would all be refused is not signed (the classifier runs git there with the folder's own program settings off)
             try:
                 real = os.path.realpath(checkout_path(ctx, path))
                 ident = checkout_identity(ctx, real, prefetch_module().Env())
