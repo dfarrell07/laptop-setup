@@ -252,6 +252,14 @@ class Preview(Case):
         self.assertIn('refused, as fleet-sign would', '\n'.join(out))
         self.assertEqual(self.go(), 2)
 
+    def test_the_preview_refuses_a_staging_that_is_not_what_the_repository_renders(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        self.fake_stager('return {"catalog.yml": b"tasks: [a-task]\\n", "prompts/review.md": b"review\\n"}')
+        code, out = self.preview()
+        self.assertEqual(code, 2)
+        self.assertIn('not what the repository renders for', '\n'.join(out))
+        self.assertEqual(self.go(), 2)
+
 
 class FleetSign(Case):
     def test_the_plain_sign_screen_has_no_bypass_section_and_one_line_that_the_run_applies_its_own_chunks(self):
