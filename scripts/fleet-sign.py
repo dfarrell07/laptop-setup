@@ -11,7 +11,9 @@ Agents stage the unsigned delegate-cron catalog and the agent-swarm spec in ~/.l
      the instant of a signature and back, cannot be ruled out by a same-user program: the signers' own digest lines at the touch
      are the last check);
      Before that `yes` the staged delegate-cron files are compared, in memory, with what the repository's scripts/stage-delegate-cron.py
-     renders for this machine (the live-proof time and the generation aside): a hand-edited or stale staging is refused;
+     renders for this machine (the generation aside): a hand-edited or stale staging is refused, and so is any staging that holds
+     an @LIVE_PROOF@ placeholder (the stager never writes one). Only the delegate-cron files are compared: the swarm spec and
+     prompts come from the owner's own swarm choices and are compared to nothing;
   2. sets delegate_cron_enabled, agent_swarm_enabled and the key in agent_swarm_allowed_signers in config.yml, then applies the
      chunks agents, agents_swarm and delegate_cron with NOKEY=1 NOSUDO=1;
   3. installs the bytes it printed into ~/.config/laptop-setup/{delegate-cron,swarm}/ (0700 folders, 0600 files) and removes any
