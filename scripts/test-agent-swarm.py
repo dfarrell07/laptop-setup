@@ -45,7 +45,7 @@ SSH_KEYGEN = shutil.which('ssh-keygen')
 MARKER = 'PROMPT-TEXT-NEVER-PRINTED-5c1e'
 # agent-start's own refusals, as the real check prints them
 REFUSED_PARTNER = 'runs only on a profile: personal machine'
-REFUSED_WORK_DATA = 'holds work data'
+REFUSED_WORK_DATA = 'holds internal data'
 # a well-formed touch-key public key blob (type, 32 key bytes, application), built here: no real key
 SK_KEY = base64.b64encode(b''.join(struct.pack('>I', len(part)) + part for part in (
     b'sk-ssh-ed25519@openssh.com', bytes(range(32)), b'ssh:'))).decode()
@@ -3097,7 +3097,7 @@ class RealAgentStart(SwarmBase):
         self.machine('personal')
         self.agent().update(pair='claude/personal', person='owner', dir='~/src/proj')
         self.write_spec()
-        self.env['DATA_GROUP_SAYS'] = 'work'
+        self.env['DATA_GROUP_SAYS'] = 'internal'
         errors, _ = self.check(level=SWARM.HOST)
         self.assertTrue(any('agent-start check refused' in e and REFUSED_WORK_DATA in e for e in errors), errors)
 

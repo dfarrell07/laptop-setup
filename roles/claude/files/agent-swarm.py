@@ -82,7 +82,7 @@ ENSURE_MAX_STARTS = 3  # starts of one standing agent ensure makes in ENSURE_WIN
 ENSURE_WINDOW = 86400
 TITLE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 '_.,&():-]{0,59}\Z")  # agent-start --title, before the word count
 # sha256 of the shipped posture-draft-only.json: validate and status show a same-user edit of the deployed copy
-POSTURE_SHA256 = '3ab89f026897f6e9b295989343181a763f5649c308f0acf13d4f6603ae4590c4'
+POSTURE_SHA256 = 'a901519d5ae91889ccbfa8517645bd18990826c26ad18c0b81de405cae643c06'
 LOCK_WAIT = 10  # seconds apply waits for another apply
 NAME_BUDGET = 40  # agent-start's --name cap; the swarm passes <agent>-<sched>-<7 base36 characters>
 
@@ -2306,7 +2306,14 @@ def cmd_ensure(args, settings):
             row['starts_left'] = 0 if book.get('damaged') else max(0, ENSURE_MAX_STARTS - used)
         # true only when ensure could start any standing agent that goes missing: on, a sound ledger, a roster, no blocked
         # session, starts left for each agent and the host checks of a real run (folders and roots) passing: the same ones
-        host_ok = not validate(spec.data, spec, settings, HOST, settings['machine'])[0].errors if out['agents'] else False
+        host_cache = []
+
+        def host_errors():  # asked once per run: it runs the launcher's own check for every agent
+            if not host_cache:
+                host_cache.append(validate(spec.data, spec, settings, HOST, settings['machine'])[0].errors)
+            return host_cache[0]
+        # only a plan, or a run that has something to start (which asks anyway), pays for the host checks: a quiet tick does not
+        host_ok = (not host_errors()) if out['agents'] and (plan_only or todo) else bool(out['agents'])
         out['start_possible'] = bool(enabled and not book.get('damaged') and out['agents'] and host_ok
                                      and all(r['state'] != 'blocked' and r['starts_left'] > 0 and os.path.isdir(r['dir'])
                                              for r in out['agents']))
@@ -2316,10 +2323,9 @@ def cmd_ensure(args, settings):
                 say('error: ensure starts sessions: run it from a terminal or a timer, not inside an agent-start session',
                     sys.stderr)
                 return finish(1)
-            host, _ = validate(spec.data, spec, settings, HOST, settings['machine'])
-            if host.errors:
+            if host_errors():
                 out['result'] = 'unverified'
-                for line in host.errors:
+                for line in host_errors():
                     say('error: ' + line, sys.stderr)
                 return finish(1)
             _, applied, _ = state_paths(settings)
