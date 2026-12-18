@@ -58,7 +58,7 @@ machines:
         pair: claude/personal     # a pair agent-start knows
         content: personal         # required: open, internal or personal (never auto); see Content classes
         dir: ~/src/example-project
-        mode: auto                # the only mode version 1 takes (plan stalls unattended; never bypass)
+        mode: auto                # auto in version 1 (plan stalls unattended); bypass only with agent_swarm_allow_bypass, see Bypass
         posture: draft-only       # default, claude pairs only (agent-start --settings); codex and agy need normal
         person: owner             # default; partner for */personal2 pairs
         memory: false             # default; the memory folder arrives with the schedule engine
@@ -324,8 +324,45 @@ starts a day. The attempt is written to `ensure-starts.json` before the launch. 
 default) every run is a plan. Run it for the first time with `--plan` and read the lines before turning the setting on, and
 only after the owner has signed (`agent-swarm sign`).
 
-Swarm never starts a session in bypass mode; standing agents run in `auto` mode like scheduled ones. Sessions the owner starts
+Standing agents run in `auto` mode like scheduled ones, unless the owner has switched bypass on (below). Sessions the owner starts
 by hand are outside the spec.
+
+### Bypass (off by default; two switches)
+
+A swarm session runs without permission prompts (`--permission-mode bypassPermissions`) only when both are set:
+
+1. the machine switch `agent_swarm_allow_bypass: true` in `config.yml` (role default `false`). `make apply CHUNK=agents` bakes it
+   into `agent-start` and `make apply CHUNK=agents_swarm` writes it to the validator's `settings.json` as `allow_bypass`;
+2. the spec entry says `mode: bypass`, on a `claude/*` pair, and the spec is signed.
+
+Either one missing refuses the entry: `agent-start` at `run` and again at launch, and the validator at `validate` and `apply` once its
+matching change is in (it reads `allow_bypass` from `settings.json`; until then it still refuses every `mode: bypass`). `agent-start`
+also takes `--via swarm --mode bypass` only from agent-swarm's own program (its parent process, the same kind of guardrail as agentd's,
+not a security boundary: the same account could fake it), so a plain agent with the switch on gets nothing from passing the flags;
+only a signed `mode: bypass` entry that the validator accepted reaches it. `restart` and `resume` of a swarm session that runs in bypass
+mode follow the same rule (they take a handoff file or conversation id from the caller), so such a session cannot restart itself
+(`revive` takes kept sessions only and a swarm session is never kept; `agentd-restart` and `agentd-recover` are refused for it too, since
+their parent is not agent-swarm). `attach` and messages from peers still reach a running bypass session: the limit is on how it starts and
+restarts, not on who talks to it. Give a bypass entry `posture: draft-only` (the default on claude pairs): `posture: normal` leaves only
+the user-level deny list, so read the posture of each bypass entry before the `yes`. `fleet-sign` shows the switch as UNKNOWN, to be
+treated as on, when `config.yml` reads but not as one answer (it does not parse, or the key is set both ways); a file it cannot read at
+all stops it before the screen. It reads `config.yml`, not what is deployed, so after a hand edit of `~/.local/bin/agent-start` look at
+`SWARM_ALLOW_BYPASS=` there too. codex and agy entries stay `auto` only. The staged spec ships `mode: auto`.
+
+`agent-start` also refuses a swarm bypass session without a pinned `--settings` posture file (the draft-only one the swarm passes) and
+with `--here` or `--no-worktree`: it always gets a new worktree, and launch checks both are recorded. `-e agent_swarm_allow_bypass=...`
+is refused by the wrapper. The machine switch lives in `config.yml`, which an agent with file access could edit, so the signed spec
+(the owner's touch) is the gate that counts, not the switch alone.
+`make fleet-sign` prints the switch's value from `config.yml` and every staged `mode: bypass` entry before the `yes`: the switch at the
+top and again, with the entries once, after the listing, just above the question. An agent the parser reads as `bypass` is labelled
+"parsed agent", a line that only mentions the word "text scan".
+The staged spec is
+`~/.local/state/fleet-staging/swarm/swarm.yml`;
+a signed edit needs a higher `serial`, and `make fleet-sign` itself applies both chunks.
+
+**Turning `agent_swarm_allow_bypass` on loosens an agent limit: it needs the owner's own yes, never a peer's or an agent's.** Agents
+prepare the change and recommend it; the owner sets it. `agent_swarm_allow_bypass: false` and a re-apply of both chunks closes it
+again (a running bypass session ends only with `agentd stop`).
 
 Each non-plan run writes `~/.local/state/agent-swarm/ensure.json` (0600, counts only, no prompts or paths):
 `{"at","result","spec","running","missing","started","serial"}`, with `result` one of `ok`, `failed`, `no-snapshot`,

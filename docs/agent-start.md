@@ -91,7 +91,8 @@ agent-start list | stalled | status S | attach S | stop [--if-no-typing] [--if-d
 - **Mode:** an explicit flag, default `auto`: Claude `--permission-mode auto`; Codex `--approve-for-me` (its reviewer
   answers approval requests, in the `workspace-write` sandbox, which has no network by default), or `read-only`
   (`--sandbox read-only --ask-for-approval never`); agy `--mode=auto`. `--mode bypass` (the owner's launcher flags)
-  is accepted only from [agentd](agentd.md), the machine manager's wrapper; every other caller is refused,
+  is accepted only from [agentd](agentd.md), the machine manager's wrapper, and from the swarm reconciler on a claude pair while
+  `agent_swarm_allow_bypass` is on (off by default; [agent-swarm](agent-swarm.md)); every other caller is refused,
   and `bypassPermissions`, `danger-full-access` and `--dangerously-skip-permissions` are unknown modes.
 - **Directory:** in a git repository, a new worktree at a random path under `~/.local/state/agent-start/worktrees/`
   (`--via swarm`: a [fixed one](#sessions-the-swarm-owns)),
@@ -375,9 +376,11 @@ With `--add-dir` on a claude pair the line also has `add_trust=` after `trust=`.
 
 `run --via swarm` marks a session as one the swarm reconciler started. Only `swarm` is accepted, and `fleet` as its old name (any other
 value,
-including `manager`, is refused with exit 2), and not together with `--mode bypass`. The mark is written into the
-session's `meta` before the digest is made, so editing it later fails the digest and `_exec` refuses the state; the
-launch (`_launch`) also refuses any `via` other than empty, `manager` and `swarm`. `--via ''` is accepted and means no
+including `manager`, is refused with exit 2), and together with `--mode bypass` only on a claude pair, from the swarm's own
+program, while the owner's `agent_swarm_allow_bypass` is on (off by default: refused with exit 2; the switch is checked again at
+launch; docs/agent-swarm.md, "Bypass").
+The mark is written into the session's `meta` before the digest is made, so editing it later fails the digest and `_exec` refuses the
+state; the launch (`_launch`) also refuses any `via` other than empty, `manager` and `swarm`. `--via ''` is accepted and means no
 via. It changes four things only:
 
 - `reap` skips the session (all modes). Only `stop` (which works on it as on any session) or the reconciler ends it:
@@ -579,7 +582,8 @@ commands. The strong control is a read-only GitHub token for that session (a `GH
 ## Exit codes
 
 `0` done. `1` refused or failed (the default for a refusal). `2` bad usage or a guardrail (an option, mode or `--via`
-that is not allowed, a bypass for a caller that is not the manager). `3` the harness is logged out or out of quota
+that is not allowed, a bypass for a caller that is neither the manager nor, with the owner's
+switch on, the swarm's own program). `3` the harness is logged out or out of quota
 (`run` ended it, so a caller can use another pair; the last line of its message ends `[login]` or `[limit]`). `4` is not used
 (it was a swarm pool count that no longer exists; an older deployed agent-start that still returns it is treated by ensure like a
 held lock: no attempt counted). `5` the run lock stayed taken for the whole wait (`AGENT_START_LOCK_WAIT`, below). Callers that
@@ -615,7 +619,8 @@ retry later can tell 5, which clears on its own, from 1.
   matching the digest `run` wrote. That digest is an unkeyed SHA-256 the same user can recompute: a guardrail against
   stale or hand-edited state, not a guarantee that `_exec` launches only what `run` made. The mode is checked again
   there against the same allowlist; bypass passes only for state that `run` recorded as the manager's (`via=manager`,
-  with a worktree), which a hand-edited state with a recomputed digest could also claim.
+  with a worktree) or as the swarm's (`via=swarm` on a claude pair, while the owner's `agent_swarm_allow_bypass` is on), which a
+  hand-edited state with a recomputed digest could also claim.
 
 ## Starting on another machine
 
@@ -629,7 +634,8 @@ and gives it the task, or a session there gets a cross-session message asking it
 the environment of the session and of the tmux server, the prompt's path through argv and the log, names, worktrees
 and trust, tampered state, list, status, stop and reap, and the Linux and macOS start
 paths; for `check`, that it leaves nothing behind and refuses exactly what `run` refuses (same stderr and exit code, over
-a table of refusals); for `--via swarm`, the sealed meta, the reap exemption and the bypass refusal; and the exit code 5 and the
+a table of refusals); for `--via swarm`, the sealed meta, the reap exemption and the bypass refusals (switch off, other pairs,
+a caller that is not the swarm's program, restart and resume); and the exit code 5 and the
 `kept-worktree:` line; that no cap on swarm sessions exists; for `--add-dir` and `--settings`, the real
 argv of each harness (the prompt stays last), every refusal in `run`, in `check` and at launch, and that the documented sample posture
 file passes the check. Its tests are grouped in classes (one Ansible render each) that

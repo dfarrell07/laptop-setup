@@ -931,6 +931,15 @@ class WrapperTests(unittest.TestCase):
         result, _ = self.run_wrapper(args=('-e', 'git_repos_pull=true'))  # the list's inputs stay settable
         self.assertNotIn('rejected by VERIFY_AND_RUN', result.stderr)
 
+    def test_the_swarm_bypass_switch_cannot_be_set_from_extra_vars(self):
+        for args in (('-e', 'agent_swarm_allow_bypass=true'), ('-eagent_swarm_allow_bypass=true',),
+                     ('--extra-vars={"agent_swarm_allow_bypass": true}',)):
+            with self.subTest(args=args):
+                result, ran = self.run_wrapper(args=args)
+                self.assertFalse(ran, result.stdout + result.stderr)
+                self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
+                self.assertIn("protected key 'agent_swarm_allow_bypass' rejected by VERIFY_AND_RUN", result.stderr)
+
     def test_step_cannot_skip_the_pre_flight_tasks(self):
         """--step asks before each task and 'n' skips it, pre_tasks included: the --start-at-task bypass by prompt."""
         for args in (('--step',), ('--ste',), ('--step', '--check')):

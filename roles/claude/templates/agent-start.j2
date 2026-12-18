@@ -18,6 +18,9 @@ P2_CODEX_ON={{ 1 if codex_personal2_enabled | bool else 0 }}
 P2_AGY_ON={{ 1 if antigravity_personal2_enabled | bool else 0 }}
 # 0 where the agents Chrome profile may be used without asking (chrome-agents --policy); anything unclear asks first
 CHROME_ASK_FIRST={{ 0 if agents_chrome_ask_first | string | lower in ['false', 'no', '0'] else 1 }}
+# 1 only where the owner set agent_swarm_allow_bypass (default off; anything unclear is off): a swarm session may then run in
+# --mode bypass, on a claude pair, when its spec entry says mode: bypass (docs/agent-swarm.md). The first of two switches
+SWARM_ALLOW_BYPASS={{ 1 if agent_swarm_allow_bypass | default(false) | string | lower in ['true', 'yes'] else 0 }}
 # Failing open/xdg-open stand-ins (agent_getty.yml): a signed-out agy opens a browser sign-in on every call
 NOBROWSER={{ _claude_no_browser_dir | quote }}
 # Agent temp root on disk (agent_tmp.yml), as the shell launchers' agent_tmpdir uses: Linux /tmp is a small tmpfs
@@ -528,7 +531,8 @@ pair_env() {
 # MODEARGS: the explicit permission flags for HARNESS and MODE. Mode bypass, the owner's own launcher flags
 # (dotfiles_claude_launcher_args, dotfiles_codex_launcher_args, dotfiles_gemini_launcher_args), is accepted only on
 # the manager path: from agentd (manager_caller) in run, and from a state directory run recorded as the
-# manager's (via=manager) in _launch. Every other caller gets "unknown --mode".
+# manager's (via=manager) in _launch. A claude session of agent-swarm (via=swarm) gets it too, behind the machine switch
+# agent_swarm_allow_bypass and a signed spec. Every other caller gets "unknown --mode".
 mode_args() {
 	case $HARNESS:$MODE:${VIA:-} in
 	claude:default:* | claude:acceptEdits:* | claude:plan:* | claude:auto:* | claude:dontAsk:*) MODEARGS="--permission-mode $MODE" ;;
@@ -536,6 +540,11 @@ mode_args() {
 	codex:auto:*) MODEARGS='--approve-for-me' ;; # Codex's own reviewer answers approvals, in workspace-write
 	agy:accept-edits:* | agy:auto:* | agy:plan:*) MODEARGS="--mode=$MODE" ;;
 	claude:bypass:manager) MODEARGS='--permission-mode bypassPermissions' ;;
+	# a swarm session: only while agent_swarm_allow_bypass is on, and for claude alone; checked again at launch from the recorded state
+	claude:bypass:swarm)
+		[ "$SWARM_ALLOW_BYPASS" = 1 ] || die "refused: --via swarm cannot be combined with --mode bypass unless agent_swarm_allow_bypass is on" 2
+		MODEARGS='--permission-mode bypassPermissions' ;;
+	codex:bypass:swarm | agy:bypass:swarm) die "refused: a swarm session runs in --mode bypass on a claude pair only" 2 ;;
 	codex:bypass:manager) MODEARGS='--ask-for-approval=never --sandbox=danger-full-access' ;;
 	agy:bypass:manager) MODEARGS='--mode=accept-edits --dangerously-skip-permissions' ;;
 	*:bypass:*) die "refused: --mode bypass is only for agentd (docs/agentd.md)" 2 ;;
@@ -554,6 +563,43 @@ manager_caller() {
 	args=${args#"${args%%[! ]*}"}
 	case $args in "/bin/bash $MANAGER start "* | "bash $MANAGER start "*) return 0 ;; esac
 	return 1
+}
+
+# Whether the swarm's own program called this run: its parent process is agent-swarm.py (run by the agent-swarm wrapper). The same
+# kind of guardrail as manager_caller, for the same reason: a plain agent passing --via swarm --mode bypass by accident or on a
+# relayed instruction gets nothing, so the signed spec's `mode: bypass` entry (which agent-swarm checks) is the only way in.
+SWARM_PY=$HOME/.local/libexec/agent-swarm/agent-swarm.py
+swarm_caller() {
+	local args interp a1 a2 exe
+	if [ -r "/proc/$PPID/cmdline" ] && exe=$(readlink "/proc/$PPID/exe" 2>/dev/null) && [ -n "$exe" ]; then
+		# Linux: the real argument vector (NUL-separated) and the real program, which `exec -a` cannot fake: argv[0] is the
+		# interpreter, then -I and the script as their own arguments
+		case ${exe##*/} in *[Pp]ython*) ;; *) return 1 ;; esac
+		{ IFS= read -r -d '' _; IFS= read -r -d '' a1; IFS= read -r -d '' a2; } <"/proc/$PPID/cmdline"
+		[ "$a1" = -I ] && [ "$a2" = "$SWARM_PY" ] && return 0
+		return 1
+	fi
+	args=$(ps -ww -o args= -p "$PPID" 2>/dev/null) || return 1
+	args=${args#"${args%%[! ]*}"}
+	# macOS: <interpreter> -I <script> [arguments] from ps, whose interpreter path may hold spaces: cut at the first " -I <script>"
+	# and not at the first space; a prefix with its own options (python3 -c x -I ...) is not the swarm's program
+	case "$args " in *" -I $SWARM_PY "*) ;; *) return 1 ;; esac
+	interp=${args%% -I "$SWARM_PY"*}
+	case $interp in *" -"* | "") return 1 ;; esac
+	case ${interp##*/} in *[Pp]ython*) return 0 ;; esac
+	return 1
+}
+
+# restart and resume take their input from the caller (a handoff file, a conversation id): a swarm session that runs in bypass
+# mode is driven that way only by the swarm's own program, so the signed entry stays the one way to start it or give it a new first prompt (attach and messages from peers still reach it).
+# revive reads the conversation id from the session's own state and does not come here.
+swarm_bypass_caller_only() {
+	local sdir=$STATE/$1
+	known "$1"
+	valid_sdir "$sdir" || return 0 # resume_session refuses it with its own message
+	meta_load "$sdir"
+	[ "$M_via" = swarm ] && [ "$M_mode" = bypass ] || return 0
+	swarm_caller || die "refused: $1 is a swarm session in --mode bypass; only agent-swarm restarts or resumes it (docs/agent-swarm.md)" 2
 }
 
 # --group auto: data-group (roles/claude/files/agent-data-group.py) decides from the folder (work_orgs, work_dirs
@@ -1276,8 +1322,17 @@ run() {
 	case $via in '') ;; swarm | fleet) VIA=swarm ;; *) die "refused: --via takes only swarm" 2 ;; esac # fleet: the old name
 	[ -z "$keep" ] || [ "$VIA" != swarm ] || die "refused: --keep cannot be combined with --via swarm" 2
 	[ -z "$keep" ] || case $pair in claude/*) ;; *) die "refused: --keep takes only a claude pair" 2 ;; esac
-	[ -z "$VIA" ] || [ "$MODE" != bypass ] || die "refused: --via swarm cannot be combined with --mode bypass" 2
-	if [ "$MODE" = bypass ]; then
+	# a swarm session's bypass is the owner's second switch (agent_swarm_allow_bypass), and never the manager's path
+	[ "$VIA" != swarm ] || [ "$MODE" != bypass ] || [ "$SWARM_ALLOW_BYPASS" = 1 ] ||
+		die "refused: --via swarm cannot be combined with --mode bypass unless agent_swarm_allow_bypass is on" 2
+	[ "$VIA" != swarm ] || [ "$MODE" != bypass ] || case $pair in claude/*) ;; *) die "refused: a swarm session runs in --mode bypass on a claude pair only" 2 ;; esac
+	[ "$VIA" != swarm ] || [ "$MODE" != bypass ] || swarm_caller || die "refused: --via swarm --mode bypass is only for agent-swarm (docs/agent-swarm.md)" 2
+	# a swarm bypass session keeps the owner's deny list (the draft-only posture file the swarm passes) and works in a worktree of its own
+	[ "$VIA" != swarm ] || [ "$MODE" != bypass ] || [ -n "$settings" ] ||
+		die "refused: a swarm session in --mode bypass needs a --settings posture file (the draft-only one; docs/agent-swarm.md)" 2
+	[ "$VIA" != swarm ] || [ "$MODE" != bypass ] || { [ -n "$wt" ] && [ -z "$here" ]; } ||
+		die "refused: a swarm session in --mode bypass always gets a new worktree (not --here or --no-worktree)" 2
+	if [ "$MODE" = bypass ] && [ "$VIA" != swarm ]; then
 		manager_caller || die "refused: --mode bypass is only for agentd (docs/agentd.md)" 2
 		VIA=manager
 		# the manager path always works in a fresh worktree
@@ -1682,6 +1737,14 @@ resume_session() {
 	[ "$kind" = resume ] || [ "$M_via" = swarm ] || [ -n "$M_keep" ] || [ ! -e "$RESULTS/$s.md" ] || die "refused: $s wrote its result, so it is done"
 	start=$(meta_get "$sdir" start)
 	[ -d "$start" ] && [ ! -L "$start" ] || die "refused: its folder $start is gone, so the conversation has nowhere to continue"
+	# a swarm or manager session works in the worktree run made: a real folder (no link in the way) under $STATE/worktrees, and
+	# its start folder inside it, so a link put there cannot take the resumed session to another place
+	if [ "$M_via" = swarm ] || [ "$M_via" = manager ]; then
+		local wtroot wtreal startreal
+		wtroot=$(abspath "$STATE/worktrees") && wtreal=$(abspath "$M_worktree") && startreal=$(abspath "$start") &&
+			[ -n "$M_worktree" ] && [ ! -L "$M_worktree" ] && under "$wtreal" "$wtroot" && under "$startreal" "$wtreal" ||
+			die "refused: the start folder of $s is not inside the worktree run made for it ($M_worktree)"
+	fi
 	title=$M_title
 	[ -z "$title" ] || valid_title "$title" || die "refused: title in $sdir/meta"
 	SESSION=$s
@@ -1797,6 +1860,9 @@ launch() {
 	personal2_data "$pair" "$M_group" "$M_group_guessed"
 	internal_pair "$pair" "$M_content"
 	mode_args
+	# the posture file and the worktree a swarm bypass session was made with (run refused it without them)
+	[ "$VIA" != swarm ] || [ "$MODE" != bypass ] || { [ -n "$M_settings" ] && [ -n "$M_worktree" ]; } ||
+		die "refused: a swarm session in --mode bypass needs the posture file and the new worktree run records ($sdir/meta)" 2
 	case $chrome in
 	'') chrome=--no-chrome ;; # even where a home turned Claude in Chrome on for every session
 	1)
@@ -2392,9 +2458,11 @@ restart)
 		RESTART_TRANSCRIPT=$8 RESTART_SIZE=${10}
 		case $RESTART_SIZE in '' | *[!0-9]*) die "usage: --size takes a number of bytes" 2 ;; esac
 	fi
+	swarm_bypass_caller_only "$2"
 	resume_session "$2" "$4" "${6:-}" restart ;;
 resume)
 	{ [ $# = 4 ] || { [ $# = 6 ] && [ "$5" = --pid ] && [ -n "$6" ]; }; } && [ "$3" = --session-id ] || die "usage: agent-start resume S --session-id UUID [--pid P]" 2
+	swarm_bypass_caller_only "$2"
 	resume_session "$2" "$4" "${6:-}" ;;
 _exec) [ $# = 2 ] || exit 2; exec_session "$2" ;;
 _launch) [ $# = 2 ] || exit 2; launch "$2" ;;
