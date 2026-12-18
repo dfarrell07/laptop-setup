@@ -557,7 +557,16 @@ where you keep your own, `chmod 600` it and pass it with `--settings`.
       "Bash(git --work-tree=* push *)",
       "Bash(env git push*)",
       "Bash(env * git push*)",
-      "Bash(command git push*)"
+      "Bash(command git push*)",
+      "Bash(gh alias set:*)",
+      "Bash(gh alias import:*)",
+      "Bash(gh extension:*)",
+      "Bash(git -c alias.*)",
+      "Bash(gh repo deploy-key:*)",
+      "Bash(gh ssh-key:*)",
+      "Bash(gh gpg-key:*)",
+      "Bash(gh cache delete:*)",
+      "Bash(gh project:*)"
     ]
   }
 }

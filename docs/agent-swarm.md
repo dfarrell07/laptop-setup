@@ -178,9 +178,9 @@ A long-lived agent is one `keepalive` entry in `swarm.yml` and one prompt file. 
    refuses a title that is over the limits with the suffix, or equal to another agent's once it is added, and an `internal` title
    that ends in `-open` or `-personal` (it would be the launch title of an open or personal agent, and a spec signed later could
    then inherit its handoff). The rule starts with the first signed spec: a standing agent already started under such a title (none
-   exists yet) keeps its handoff, and a new agent of another class must not take the same launch title. A session you name by hand with such an ending, in the same
-   checkout as a `worktree: false` agent that launches under that name, shares its handoff (the launcher checks names against running
-   sessions only, and a handoff file carries no class): do not name sessions that way. Kept files are
+   exists yet) keeps its handoff, and a new agent of another class must not take the same launch title. A session you name by hand
+   with such an ending, in the same checkout as a `worktree: false` agent that launches under that name, shares its handoff (the
+   launcher checks names against running sessions only, and a handoff file carries no class): do not name sessions that way. Kept files are
    separate already (`agents-open` for `open`); a class change still leaves the old agent's kept files with the old agent.
 2. Raise `serial`, then run `agent-swarm validate --syntax-only` (inside an agent session) or `agent-swarm validate` and
    `agent-swarm plan` at a terminal, and commit the spec with `-s`.
@@ -289,7 +289,7 @@ calls them:
 
 With `--json`, `enabled`, `ledger` (`ok` or `damaged`), `start_possible` and each agent's `starts_left` say whether a start could
 happen now: the switch is on, the start ledger is sound, no session is blocked, every agent has starts left in the day and its folder
-exists (the host checks of a real run are not repeated in a plan).
+exists (a plan runs the same host checks as a real run; a run with nothing to start does not).
 
 `agent-swarm ensure [--plan] [--json] [--expect-applied DIGEST]` reads only the verified applied snapshot (never the spec folder) and,
 for each standing agent on this machine, looks for a session of the agent's name in `agent-start list`:
