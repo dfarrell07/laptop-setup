@@ -156,8 +156,9 @@ installed files it will remove, the spec's digest (each signer refuses a catalog
 every key that will be trusted; it waits for a typed `yes`, then trusts the key, enables both,
 applies the chunks (no sudo), installs exactly the bytes it printed and signs both with two touches, checking the installed
 files before and after each signature (a signature over files that changed is removed). Read the printed text, not the staging
-folder: any process of your user can change it. An `@LIVE_PROOF@` cron placeholder in this machine's catalog is filled with a
-time 40 minutes ahead (each machine has its own catalog); any other `@NAME@` left is refused; a re-run raises the catalog's
+folder: any process of your user can change it. The staged delegate-cron files must equal what the repository's stager renders for
+this machine (the generation aside), so a staging that holds an `@LIVE_PROOF@` or any other `@NAME@` placeholder is refused (the stager
+writes none); the swarm spec is compared to nothing; a re-run raises the catalog's
 generation past the one already accepted. It refuses when `config.yml` sets `delegate_cron_dir`, `agent_swarm_dir` or
 `agent_fleet_dir`. A step that fails leaves `config.yml` updated; run it again after the fix.
 To know the owner step before the run, `make fleet-sign-preview` (no key, no touch, nothing installed or written) prints the catalog sha256
