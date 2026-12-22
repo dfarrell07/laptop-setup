@@ -43,7 +43,7 @@ def item(ident='send-lgtm-42', **extra):
             'ready_evidence': 'gh pr view 42: green on abc1234', 'context': CONTEXT,
             'options': [{'what': 'send /lgtm', 'cost': '1 min', 'risk': 'low', 'reversible': 'yes'},
                         {'what': 'do nothing', 'cost': 'PR waits', 'risk': 'none'}],
-            'recommendation': 'send /lgtm now', 'cost_to_decide': 1, 'recheck_by': '2026-12-20'}
+            'recommendation': 'send /lgtm now', 'cost_to_decide': 1, 'recheck_by': (datetime.date.today() + datetime.timedelta(days=30)).isoformat()}
     base.update(extra)
     return base
 
