@@ -255,7 +255,8 @@ cwd_of() {
   if [ -d "/proc/$1" ]; then
     readlink "/proc/$1/cwd" 2>/dev/null
   else
-    lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1
+    # macOS keeps lsof in /usr/sbin, which a stripped PATH may lack
+    PATH="$PATH:/usr/sbin:/sbin" lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1
   fi
 }
 # Another provisioning, pull or vault run in this checkout (syntax checks and task listings aside): one that names a
