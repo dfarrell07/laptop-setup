@@ -207,7 +207,7 @@ class Env(object):
     """A temporary home with a catalog folder, a fake delegate, a software signing key and a fresh copy of the script."""
 
     def __init__(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix='dc-test-'))
+        self.tmp = Path(tempfile.mkdtemp(prefix='dc-test-')).resolve()  # the tool names real paths: macOS /var is /private/var
         os.chmod(self.tmp, 0o700)
         self.home = self.tmp / 'home'
         self.home.mkdir(mode=0o700)
