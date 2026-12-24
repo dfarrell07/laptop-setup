@@ -11,8 +11,9 @@ import unittest
 
 import yaml
 
-# macOS has no timeout in /usr/bin or /bin: the step under test needs GNU's (coreutils, or gtimeout), so its directory is added
-_timeout = shutil.which('timeout', path='/usr/bin:/bin') or shutil.which('timeout') or shutil.which('gtimeout')
+# macOS has no timeout in /usr/bin or /bin: the step under test calls GNU's by that name (coreutils gnubin, which the Makefile
+# puts on PATH), so its directory is added
+_timeout = shutil.which('timeout', path='/usr/bin:/bin') or shutil.which('timeout')
 TIMEOUT_DIR = '' if not _timeout or os.path.dirname(_timeout) in ('/usr/bin', '/bin') else ':' + os.path.dirname(_timeout)
 
 ROOT = Path(__file__).resolve().parent.parent
