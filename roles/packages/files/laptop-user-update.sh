@@ -92,7 +92,8 @@ if [[ -n $container ]] && command -v distrobox >/dev/null && podman container ex
   # user bus (no XDG_RUNTIME_DIR) skips the scope.
   scope=()
   command -v systemd-run >/dev/null && [[ -n ${XDG_RUNTIME_DIR:-} ]] && scope=(systemd-run --user --scope --quiet --)
-  step distrobox "${scope[@]}" timeout --kill-after=30 "${LAPTOP_UPDATE_CONTAINER_TIMEOUT:-30m}" distrobox upgrade "$container"
+  # ${scope[@]+...}: an empty array is unbound under set -u in bash 3.2
+  step distrobox ${scope[@]+"${scope[@]}"} timeout --kill-after=30 "${LAPTOP_UPDATE_CONTAINER_TIMEOUT:-30m}" distrobox upgrade "$container"
   if ((step_rc == 124 || step_rc == 137)); then
     # Most likely the timeout (or its kill after 30 s) stopped only the client. The dnf transaction inside is left to
     # finish: killing an rpm transaction midway leaves a half-applied rpmdb, and stopping the container would do the
