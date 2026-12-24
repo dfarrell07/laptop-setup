@@ -1390,12 +1390,12 @@ class PrefetchTicks(TickBase):
         self.assertEqual(token_line, 'SNAP-TOKEN: ' + token)
         self.assertIn('[snap %s]' % token, check)
         snap = first[len('SNAP: '):]
-        parts = Path(snap).relative_to(self.env.root / 'state' / 'snap').parts
+        parts = Path(snap).resolve().relative_to((self.env.root / 'state' / 'snap').resolve()).parts  # macOS /var is /private/var
         self.assertEqual((parts[0], parts[2]), ('merges', 'main'))
         self.assertTrue(os.path.isdir(os.path.join(snap, 'repo', '.git')))
         self.assertEqual(oct(os.stat(snap).st_mode & 0o777), '0o700')
         running = self.env.state()['running'][0]
-        self.assertEqual((running['item'], running['snap']), ('main', snap))
+        self.assertEqual((running['item'], os.path.realpath(running['snap'])), ('main', os.path.realpath(snap)))
         # the run is the same read-only call as any other
         argv = runs[0]['argv']
         self.assertIn('--confine', argv)
