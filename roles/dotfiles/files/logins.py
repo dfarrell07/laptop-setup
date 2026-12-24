@@ -38,7 +38,7 @@ class ProbeUnknown(Exception):
 def kill_group(process):
     try:
         os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):  # gone already; macOS answers EPERM for an exited leader's group
         pass
 
 

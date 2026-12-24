@@ -507,6 +507,17 @@ sys.exit(int(os.environ.get('ACLI_RC', '0')))
         row = json.loads(result.stdout)['logins'][0]
         self.assertEqual((row['state'], row['detail']), ('unknown', 'probe timed out'))
 
+    def test_kill_group_ignores_a_group_that_already_exited(self):
+        """macOS answers EPERM, Linux ESRCH, for the group of a leader that has exited: neither is a probe failure."""
+        spec = importlib.util.spec_from_file_location('logins', TOOL)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        process = subprocess.Popen(['true'], start_new_session=True)
+        time.sleep(.5)  # exited, not yet waited for
+        module.kill_group(process)
+        process.wait()
+        module.kill_group(process)
+
     def test_github_keyring_guard_leaves_macos_unchanged(self):
         spec = importlib.util.spec_from_file_location('logins', TOOL)
         module = importlib.util.module_from_spec(spec)
@@ -1806,6 +1817,7 @@ class RenderingTests(unittest.TestCase):
         self.assertEqual(log.read_text().splitlines(), ['arm --hours 1', 'disarm'])
         # a second Ctrl-C, or one that comes only now, must not stop the disarm itself
         release = control.parent / 'release'  # disarm lasts until the signal is sent
+        release.unlink(missing_ok=True)  # a leftover from an earlier subtest would end disarm before the signal
         control.write_text('#!/bin/sh\n'
                            f'echo "$*" >> {shlex.quote(str(log))}\n'
                            '[ "$1" != disarm ] || { i=0; '
