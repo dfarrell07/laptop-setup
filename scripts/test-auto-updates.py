@@ -11,6 +11,10 @@ import unittest
 
 import yaml
 
+# macOS has no timeout in /usr/bin or /bin: the step under test needs GNU's (coreutils, or gtimeout), so its directory is added
+_timeout = shutil.which('timeout', path='/usr/bin:/bin') or shutil.which('timeout') or shutil.which('gtimeout')
+TIMEOUT_DIR = '' if not _timeout or os.path.dirname(_timeout) in ('/usr/bin', '/bin') else ':' + os.path.dirname(_timeout)
+
 ROOT = Path(__file__).resolve().parent.parent
 ANSIBLE = ROOT / '.venv/bin/ansible-playbook'
 if not ANSIBLE.exists():
@@ -269,7 +273,7 @@ class AutoUpdateTests(unittest.TestCase):
             'case "$*" in *ExecIDs*) echo 0;; *State.Running*) echo false;; esac; exit 0'
             if container_exists else 'exit 1'))
         result = subprocess.run(['bash', str(ROOT / 'roles/packages/files/laptop-user-update.sh')] + ([container] if container else []),
-                                env={'HOME': str(home), 'PATH': '/usr/bin:/bin', **({'XDG_RUNTIME_DIR': str(home)} if runtime_dir else {}), 'LAPTOP_UPDATE_PATH': f'{bin_dir}:/usr/bin:/bin',
+                                env={'HOME': str(home), 'PATH': '/usr/bin:/bin', **({'XDG_RUNTIME_DIR': str(home)} if runtime_dir else {}), 'LAPTOP_UPDATE_PATH': f'{bin_dir}:/usr/bin:/bin{TIMEOUT_DIR}',
                                      'LAPTOP_UPDATE_PIPX_SKIP': 'yamllint ansible-lint',
                                      'LAPTOP_UPDATE_NPM': '@openai/codex ms rc tag',
                                      **({'LAPTOP_UPDATE_CONTAINER_TIMEOUT': '1'} if distrobox_hangs else {})},
