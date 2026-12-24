@@ -513,7 +513,7 @@ sys.exit(int(os.environ.get('ACLI_RC', '0')))
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         process = subprocess.Popen(['true'], start_new_session=True)
-        time.sleep(.5)  # exited, not yet waited for
+        os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)  # exited, and not reaped
         module.kill_group(process)
         process.wait()
         module.kill_group(process)
