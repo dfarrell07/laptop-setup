@@ -1284,7 +1284,7 @@ class SharedVault(unittest.TestCase):
         a = self.machine('a', 'vault_codex_api_key: secret-a\n')  # never joined: no shared vault, no clone
         runtime = self.tmp / 'xdg-run'
         runtime.mkdir(mode=0o700)
-        env = dict(self.env('a', a), XDG_RUNTIME_DIR=str(runtime))
+        env = dict(self.env('a', a), XDG_RUNTIME_DIR=str(runtime), LAPTOP_SETUP_FRAGMENT_ANY_FS='1')  # no tmpfs on macOS
         fragment = self.sealed('vault_drive_oauth_client_id: per-machine-id\n')
         probe = self.tmp / 'probe.sh'
         copy = self.tmp / 'copy'
