@@ -1075,7 +1075,7 @@ case "$*" in
     case "$*" in
       *--remove-scopes*)
         if [ -f "$STATE/remove-int-group" ]; then  # a terminal Ctrl-C reaches this gh as well as the script, once
-          /usr/bin/rm -f "$STATE/remove-int-group"
+          /bin/rm -f "$STATE/remove-int-group"
           kill -INT $PPID
           kill -INT $$
         fi
@@ -1099,7 +1099,7 @@ case "$*" in
     esac ;;
   "ssh-key add"*)
     awk '{ print $2 }' "$3" >> "$STATE/real-uploaded"
-    if [ -f "$STATE/add-signal" ]; then sig=$(cat "$STATE/add-signal"); /usr/bin/rm -f "$STATE/add-signal"; kill -"$sig" $PPID; fi  # the first add only
+    if [ -f "$STATE/add-signal" ]; then sig=$(cat "$STATE/add-signal"); /bin/rm -f "$STATE/add-signal"; kill -"$sig" $PPID; fi  # the first add only
     exit 0 ;;
   *"-i user"*)
     [ -f "$STATE/granted" ] && [ -f "$STATE/api-fail-after-grant" ] && exit 1
@@ -1418,7 +1418,7 @@ class RealUploader(Base):
         for sig, status in self.SIGNALS:
             with self.subTest(sig):
                 self.github([BLOB_A, BLOB_B], [])
-                stub = self.rm_stub(f'{self.AFTER_DROP}kill -{sig} $PPID\nexec /usr/bin/rm "$@"')
+                stub = self.rm_stub(f'{self.AFTER_DROP}kill -{sig} $PPID\nexec /bin/rm "$@"')
                 rc, out, log = self.upload(None, '', path_first=stub)  # upload() asserts the copies are gone too
                 self.assertEqual(rc, status, out)
                 self.assertIn('--remove-scopes admin:ssh_signing_key', log)
@@ -1643,7 +1643,7 @@ class RealUploader(Base):
     def test_a_signal_during_the_last_copy_stops_before_the_scope_refresh(self):
         # the bail inside snapshot() comes BEFORE the copy: only the one right before the refresh sees a signal that arrived in it
         self.github([BLOB_A, BLOB_B], [])
-        stub = self.rm_stub('kill -TERM $PPID\nexec /usr/bin/cp "$@"', tool='cp')
+        stub = self.rm_stub('kill -TERM $PPID\nexec /bin/cp "$@"', tool='cp')
         rc, out, log = self.upload(None, '', path_first=stub)
         self.assertEqual(rc, 143, out)
         self.assertNotIn('--scopes', log)
@@ -1989,18 +1989,20 @@ class Cli(Base):
 
     def test_the_real_recipe_wraps_the_exit_code_and_prints_the_script_status_last(self):
         env = self.w.env(PATH=f'{self.w.bin}:{os.environ["PATH"]}', LAPTOP_SETUP_CONFIG=str(self.w.config))
-        r = self.make('SERIALS=111 222', env=env)
+        # the Makefile puts Homebrew's bin first, ahead of the stubs and in front of a real ykman: a command-line PATH wins
+        path = f'PATH={env["PATH"]}'
+        r = self.make('SERIALS=111 222', path, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout.splitlines()[-1].split(' (')[0], 'yubikey-sync: exit 0')
         self.w.put('pin-222', 'PIN: Not set\n')
-        r = self.make('SERIALS=111 222', env=env)
+        r = self.make('SERIALS=111 222', path, env=env)
         self.assertEqual(r.returncode, 2)  # GNU make wraps the recipe's exit 1
         self.assertEqual(r.stdout.splitlines()[-1].split(' (')[0], 'yubikey-sync: exit 1')
         self.assertIn('make ssh-keys', r.stdout)
-        r = self.make('SERIALS=111 999', env=env)
+        r = self.make('SERIALS=111 999', path, env=env)
         self.assertEqual(r.returncode, 2)
         self.assertEqual(r.stdout.splitlines()[-1].split(' (')[0], 'yubikey-sync: exit 3')
-        r = self.make('APPLY=1', 'SERIALS=111 222', env=env)  # no terminal here
+        r = self.make('APPLY=1', 'SERIALS=111 222', path, env=env)  # no terminal here
         self.assertEqual(r.stdout.splitlines()[-1].split(' (')[0], 'yubikey-sync: exit 3')
         self.assertFalse((self.w.state / 'make.log').exists())
 
