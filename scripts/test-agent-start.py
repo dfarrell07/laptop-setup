@@ -986,7 +986,16 @@ class AgentStartRefusals(AgentStartBase):
         self.assertEqual([p.wait(timeout=60) for p in procs], [0, 0])
         for p in procs:
             p.communicate()
-        self.assertLess(time.monotonic() - began, 7)
+        pair = time.monotonic() - began
+        # against one run alone, so a slower host (macOS: a polling link lock) does not decide it: two runs that kept
+        # the lock through their 4 s waits would take twice one run, the overlapped pair at least 2 s less
+        self.tmux('kill-server')
+        began = time.monotonic()
+        proc = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), *self.run_args(name='solo')], env=env,
+                                cwd=self.work, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(proc.wait(timeout=60), 0)
+        proc.communicate()
+        self.assertLess(pair, 2 * (time.monotonic() - began) - 2)
 
 
 @unittest.skipUnless(TMUX, 'tmux not installed')
