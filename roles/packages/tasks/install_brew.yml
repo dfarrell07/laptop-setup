@@ -147,7 +147,7 @@
     - name: Set whether Ghostty is below its minimum version
       ansible.builtin.set_fact:
         _packages_ghostty_old: >-
-          {{ _packages_ghostty_version.rc != 0
+          {{ _packages_ghostty_version.rc != 0 or _packages_ghostty_version.stdout | trim == ''
              or _packages_ghostty_version.stdout | trim is version(packages_ghostty_min_version, '<') }}
 
     - name: Upgrade Ghostty below its minimum version (not running)
@@ -155,7 +155,11 @@
         name: ghostty
         state: upgraded
         greedy: true  # the cask auto-updates (Sparkle), which brew skips without greedy
-      when: _packages_ghostty_old | bool and _packages_ghostty_running.rc != 0
+      # check mode installs no cask, so a missing app there is not upgraded (the module would fail on it)
+      when:
+        - _packages_ghostty_old | bool
+        - _packages_ghostty_running.rc != 0
+        - _packages_ghostty_version.rc == 0 or not ansible_check_mode
       register: _packages_ghostty_upgrade
       retries: 2
       delay: 15
@@ -183,6 +187,7 @@
       ansible.builtin.assert:
         that:
           - _packages_ghostty_version_after.rc == 0
+          - _packages_ghostty_version_after.stdout | trim != ''
           - _packages_ghostty_version_after.stdout | trim is version(packages_ghostty_min_version, '>=')
         fail_msg: >-
           {{ ('Ghostty is ' ~ (_packages_ghostty_version_after.stdout | trim))
