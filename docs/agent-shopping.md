@@ -67,3 +67,15 @@ ThinkPad: nothing for shopping (use the Mac); step 4 there if scripted logins ar
 ## Checking
 
 `agent-shop-ready` lists `ok`, `gap` and `owner` lines; it exits 1 only on a `gap` (a missing tool an apply fixes).
+
+## Rehearsal without an account (2026-12-24)
+
+Rehearsed the read-only half of the flow with `playwright-cli` on a public practice shop (books.toscrape.com), with no sign-in and no
+purchase. Lessons for a real product page:
+
+- `snapshot --depth 4` shows the title and description but hides the price, stock and option rows, which sit deeper in the page.
+  `--depth 8` shows them. Read the price and availability from the snapshot before any cart step, and read them again in the cart.
+- Public pages work with the headless browser; sites behind a bot check (Cloudflare, as on brunswickcc.edu and Mindbody) do not, and
+  are never bypassed: those go through the signed-in Claude in Chrome route above.
+- The cart, address and payment read-back need a shop account, so they stay untested until the owner's sign-in step; the rest of the
+  flow (find the product, read price and stock) is checked.
