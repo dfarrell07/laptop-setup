@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -1543,6 +1544,14 @@ class AgentManagerAttachTests(AgentManagerFixture, unittest.TestCase):
         self.assertIn('nothing is attached', self.manager('bg', s).stdout)
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
+
+        def drain():  # macOS ptys hold little: an unread one stalls the tmux client before it can detach
+            try:
+                while os.read(master, 65536):
+                    pass
+            except OSError:
+                pass
+        threading.Thread(target=drain, daemon=True).start()
         proc = subprocess.Popen([str(self.home / '.local/bin/agentd'), 'fg', s], env=self.env(), cwd=self.mgr_dir,
                                 stdin=slave, stdout=slave, stderr=slave,
                                 start_new_session=True)
