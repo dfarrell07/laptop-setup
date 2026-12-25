@@ -78,6 +78,7 @@ CRON_FIELDS = (('minute', 0, 59), ('hour', 0, 23), ('day of month', 1, 31), ('mo
 DEFAULT_MAX_RUNS = 2
 DEFAULT_TIMEOUT_MIN = 50  # a filler run's limit; the prompts' own budgets are 15, 25 or 35 minutes
 STUCK_EXTRA_MIN = 10
+SLEEP_GAP = 300  # seconds between two ticks that mean the machine slept: that time is not a run's (its own limit stops too)
 SCAN_CAP_MIN = 48 * 60  # a tick never looks further back than this
 RUN_TIMEOUT = 120  # `delegate run` starts in the background and prints the run directory at once
 CALL_TIMEOUT = 60
@@ -1275,6 +1276,8 @@ def _clean_run(raw, runs_root, staged_dir, launching, snap_dir):
     if not valid_rundir(runs_root, raw.get('dir')):
         return None
     out.update(dir=raw['dir'], started=started)
+    if _num(raw.get('asleep')) is not None:
+        out['asleep'] = raw['asleep']
     return out
 
 
@@ -2404,14 +2407,18 @@ def record_reviewed(ctx, run):
 
 def harvest(ctx):
     """Look at every running run: `delegate status DIR` (0 ok, 1 failed, 124 running). A finished one is copied and
-    recorded; one older than its timeout plus STUCK_EXTRA_MIN is recorded stuck and let go (never killed)."""
+    recorded; one that is still going after its limit is over is recorded stuck and let go (never killed). delegate may give a
+    run two full limits: one whose account ran out part way is started again on the next account."""
     still = []
+    gap = now() - ctx.state.get('last_tick', now())
     for run in ctx.state['running']:
+        if gap > SLEEP_GAP:
+            run['asleep'] = run.get('asleep', 0) + int(gap)
         code, _out, _why = delegate_call(ctx.settings, ['status', run['dir']], CALL_TIMEOUT)
-        age = now() - run['started']
+        age = now() - run['started'] - run.get('asleep', 0)
         outcome = {0: 'ok', 1: 'failed'}.get(code)
         if outcome is None:
-            limit = 60 * (run.get('timeout_min', DEFAULT_TIMEOUT_MIN) + STUCK_EXTRA_MIN)
+            limit = 60 * (2 * run.get('timeout_min', DEFAULT_TIMEOUT_MIN) + STUCK_EXTRA_MIN)
             if code == 2 and not os.path.isdir(run['dir']):
                 outcome = 'lost'
             elif age > limit:
