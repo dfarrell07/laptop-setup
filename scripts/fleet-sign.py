@@ -221,6 +221,14 @@ def unlisted_changes(root):
     return sorted(rel for rel in committed.keys() | found.keys() if committed.get(rel) != found.get(rel))
 
 
+def last_fetch(root):
+    code, path = git_out(root, 'rev-parse', '--git-path', 'FETCH_HEAD')
+    try:
+        return 'fetched ' + datetime.fromtimestamp((root / path).stat().st_mtime).strftime('%Y-%m-%d %H:%M') if code == 0 else 'unknown'
+    except OSError:
+        return 'never fetched since the clone'
+
+
 def checkout_state(root):
     """(what to tell the owner about the checkout, whether it is main as GitHub had it at the last fetch: no local change, no commit
     of its own and none missing). The commit can be compared with main on GitHub from any device; a hash an agent wrote down cannot say more."""
@@ -243,6 +251,7 @@ def checkout_state(root):
     text = f'this checkout is at {commit}: ' + ('; '.join(problems) if problems else 'main, with no local change')
     if behind != '0':
         text += f'; {behind} commit(s) behind origin/main (make pull)'
+    text += f'; origin/main as this checkout knows it: {last_fetch(root)}'  # nothing here asks GitHub, so an old one hides newer commits
     return safe(text), not problems and behind == '0'
 
 
