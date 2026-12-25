@@ -12,9 +12,9 @@ Agents stage the unsigned delegate-cron catalog and the agent-swarm spec in ~/.l
      are the last check);
      Before that `yes` the staged delegate-cron files are compared, in memory, with what the repository's scripts/stage-delegate-cron.py
      renders for this machine (the generation aside). When they differ (staged before a `make pull`) and this checkout is on main
-     with no local change or unpushed commit, the repository's render is what is shown and signed, and staging is written again after
-     the `yes`; in any other checkout a stale or hand-edited staging is refused, and so is any staging that holds an @LIVE_PROOF@
-     placeholder (the stager never writes one). The screen names the commit it renders: the commit is what to compare with main on
+     with no local change or unpushed commit and not known to be behind, the repository's render is what is shown and signed, and
+     staging is written again after the `yes`; in any other checkout a stale or hand-edited staging is refused, and so is any staging
+     that holds an @LIVE_PROOF@ placeholder (the stager never writes one). The screen names the commit it renders: the commit is what to compare with main on
      GitHub. Only the delegate-cron files are compared: the swarm spec and prompts come from the owner's own swarm choices and are
      compared to nothing, but the spec must pass the check `agent-swarm sign` makes (validate at the files level: mode bypass, an
      unknown key, a missing serial, a file over its size cap or too long a schedule prompt are refused here);
@@ -207,9 +207,23 @@ def git_out(root, *argv):
     return result.returncode, result.stdout.strip()
 
 
+def unlisted_changes(root):
+    """The files the catalog is rendered from (the stager and its prompts) that are not what HEAD holds, whatever `git status` says: it
+    leaves out ignored files, files marked assume-unchanged or skip-worktree, and with status.showUntrackedFiles=no every new one."""
+    stager, prompts = 'scripts/stage-delegate-cron.py', 'roles/claude/files/lapse-prompts'
+    here = [stager] + sorted(f'{prompts}/{path.name}' for path in (root / prompts).glob('*.txt'))
+    code, tree = git_out(root, 'ls-tree', '-r', 'HEAD', '--', stager, prompts)
+    committed = {line.split('\t', 1)[1]: line.split()[2] for line in tree.splitlines() if line.endswith(('.py', '.txt'))}
+    hashed, blobs = git_out(root, 'hash-object', '--no-filters', '--', *here)
+    if code != 0 or hashed != 0:
+        return ['cannot be compared with HEAD']
+    found = dict(zip(here, blobs.split()))
+    return sorted(rel for rel in committed.keys() | found.keys() if committed.get(rel) != found.get(rel))
+
+
 def checkout_state(root):
     """(what to tell the owner about the checkout, whether it is main as GitHub had it at the last fetch: no local change, no commit
-    of its own). The commit can be compared with main on GitHub from any device; a hash an agent wrote down cannot say more."""
+    of its own and none missing). The commit can be compared with main on GitHub from any device; a hash an agent wrote down cannot say more."""
     code, commit = git_out(root, 'log', '-1', '--format=%h of %cs, "%s"')
     if code != 0:
         return f'{root} is not a git checkout that git can read', False
@@ -217,6 +231,8 @@ def checkout_state(root):
     code, dirty = git_out(root, 'status', '--porcelain')
     if code != 0 or dirty:
         problems.append('LOCAL CHANGES (' + ', '.join(dirty.split('\n')[:3]) + ')' if dirty else 'git status failed')
+    elif hidden := unlisted_changes(root):
+        problems.append('LOCAL CHANGES that git status does not list (' + ', '.join(hidden[:3]) + ')')
     code, upstream = git_out(root, 'rev-parse', '--abbrev-ref', '@{upstream}')
     if code != 0 or upstream != 'origin/main':
         problems.append('not tracking origin/main')
@@ -227,7 +243,7 @@ def checkout_state(root):
     text = f'this checkout is at {commit}: ' + ('; '.join(problems) if problems else 'main, with no local change')
     if behind != '0':
         text += f'; {behind} commit(s) behind origin/main (make pull)'
-    return safe(text), not problems
+    return safe(text), not problems and behind == '0'
 
 
 def fill_live_proof(staged, now):
@@ -852,7 +868,7 @@ def prepare(home, root, now):
     if differ and not on_main:
         raise Refusal(f'the staged delegate-cron files are not what the repository renders for {machine} (hand-edited, or '
                       f'staged before the repository changed): {safe("; ".join(differ[:5]))}{more}. '
-                      f'Only a clean main is staged again by itself, and {where}. Get it there (make pull), or run '
+                      f'Only a clean, current main is staged again by itself, and {where}. Get it there (make pull), or run '
                       'python3 scripts/stage-delegate-cron.py to stage this checkout as it is')
     if restage:
         staged['delegate-cron'] = dict(sorted(want.items()))
