@@ -2219,6 +2219,10 @@ class Ensure(Snapshot):
         env.start()
         self.addCleanup(env.stop)
         os.environ.pop('AGENT_START_DEPTH', None)
+        # a machine that started long ago: a CI runner may be minutes old, and starts before the boot do not count
+        patcher = mock.patch.object(SWARM, 'boot_time', lambda: 0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.stub.write_text(STUB_ENSURE)
         self.log = self.tmp / 'calls'
         self.listing = self.tmp / 'list'
@@ -2238,9 +2242,10 @@ class Ensure(Snapshot):
 
     def mutant(self, *markers):
         module = mutate(*markers)  # the signing tests use a software key: the mutant takes it too
-        patcher = mock.patch.object(module, 'ALLOWED_KEY_TYPES', SWARM.ALLOWED_KEY_TYPES)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for name in ('ALLOWED_KEY_TYPES', 'boot_time'):
+            patcher = mock.patch.object(module, name, getattr(SWARM, name))
+            patcher.start()
+            self.addCleanup(patcher.stop)
         return module
 
     def sessions(self, line=''):
@@ -2650,6 +2655,37 @@ class Ensure(Snapshot):
         self.log.write_text('')
         self.ensure(module=mutant)
         self.assertEqual(len(self.calls()), 1)
+
+    def test_starts_that_a_reboot_ended_do_not_use_up_the_day(self):
+        now = time.time()
+        starts = {'chief': [now - 9000, now - 6000, now - 300]}
+        self.book(starts=starts)
+        with mock.patch.object(SWARM, 'boot_time', lambda: now - 120):  # the third restart of the day
+            _, data, _ = self.ensure('--plan', expect=0)
+            self.assertEqual((data['start_possible'], data['agents'][0]['starts_left']), (True, 3))
+            _, data, _ = self.ensure(expect=0)
+            self.assertEqual((data['started'], len(self.calls())), (1, 1))
+            for _ in range(2):
+                self.ensure(expect=0)
+            _, data, _ = self.ensure(expect=1)  # but three starts in this boot are three, as ever
+            self.assertEqual(data['agents'][0]['state'], 'gave-up')
+        # a machine that does not say when it started: every start of the day counts
+        self.book(starts=starts)
+        _, data, _ = self.ensure(expect=1)
+        self.assertEqual(data['agents'][0]['state'], 'gave-up')
+
+    def test_the_boot_time_is_read_from_each_system(self):
+        fresh = load()
+        if sys.platform.startswith('linux'):
+            uptime = float(Path('/proc/uptime').read_text().split()[0])
+            self.assertAlmostEqual(fresh.boot_time(), time.time() - uptime, delta=5)
+        answer = '{ sec = 1766600000, usec = 512 } Wed Dec 24 18:13:20 2025\n'
+        for out, want in ((answer, 1766600000), ('', 0), ('unknown oid\n', 0)):
+            run = subprocess.CompletedProcess([], 0, out, '')
+            with mock.patch.object(fresh.sys, 'platform', 'darwin'), mock.patch.object(fresh.subprocess, 'run', return_value=run):
+                self.assertEqual(fresh.boot_time(), want)
+        with mock.patch.object(fresh.sys, 'platform', 'linux'), mock.patch.object(fresh, 'open', side_effect=OSError, create=True):
+            self.assertEqual(fresh.boot_time(), 0)
 
     def read_book(self):
         return json.loads((self.state / SWARM.ENSURE_STARTS).read_text())
