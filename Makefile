@@ -1039,7 +1039,7 @@ fleet-sign-preview: guard-not-root
 
 # No key, no touch. Checks out origin/main in a temporary worktree and compares its preview with the hashes in the fleet-sign todo items.
 fleet-hashes-check: guard-not-root
-	@py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; "$$py" scripts/fleet-hashes-check.py --python "$$py"
+	@py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; "$$py" -I scripts/fleet-hashes-check.py --python "$$py"
 
 # No touch, no root. fleet-agents restages one of the owner's prepared agent sets (refused unless agent-swarm validate accepts it);
 # fleet-ensure-on/off set agent_swarm_ensure_enabled in config.yml and apply agents_swarm. Signing stays with fleet-sign.

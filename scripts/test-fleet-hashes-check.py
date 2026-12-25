@@ -58,7 +58,7 @@ class Parse(unittest.TestCase):
 class Main(unittest.TestCase):
     def check(self, now, pinned=(CAT, SWARM)):
         out = []
-        with mock.patch.object(fhc, 'preview_at', return_value=now), mock.patch.object(fhc, 'run'):
+        with mock.patch.object(fhc, 'preview_at', return_value=now), mock.patch.object(fhc, 'run', return_value=subprocess.CompletedProcess([], 0, stdout='', stderr='')):
             code = fhc.main(['--catalog', pinned[0], '--swarm', pinned[1]], out=out.append)
         return code, '\n'.join(out)
 
@@ -81,7 +81,7 @@ class Main(unittest.TestCase):
 
     def test_a_preview_that_cannot_run_is_two_not_a_match(self):
         out = []
-        with mock.patch.object(fhc, 'preview_at', side_effect=fhc.Unknown('refused')), mock.patch.object(fhc, 'run'):
+        with mock.patch.object(fhc, 'preview_at', side_effect=fhc.Unknown('refused')), mock.patch.object(fhc, 'run', return_value=subprocess.CompletedProcess([], 0, stdout='', stderr='')):
             code = fhc.main(['--catalog', CAT, '--swarm', SWARM], out=out.append)
         self.assertEqual(code, 2)
         self.assertIn('cannot tell', out[0])
@@ -135,6 +135,65 @@ class RealGit(unittest.TestCase):
             self.make_repo(repo, SWARM)
             with self.assertRaises(fhc.Unknown):
                 fhc.preview_at('no-such-ref', 'python3', repo / 'config.yml', repo)
+
+
+class Attacks(unittest.TestCase):
+    """Scheduler QA's attacks on the first version: a crash or a stale ref must never read as OK or as 'moved'."""
+
+    def run_main(self, run_side, pins=('--catalog', CAT, '--swarm', SWARM), now=(CAT, SWARM)):
+        out = []
+        with mock.patch.object(fhc, 'run', side_effect=run_side), mock.patch.object(fhc, 'preview_at', return_value=now):
+            code = fhc.main(list(pins), out=out.append)
+        return code, '\n'.join(out)
+
+    def test_a_failed_fetch_is_cannot_tell_not_ok(self):
+        code, text = self.run_main(lambda cmd, **kw: subprocess.CompletedProcess(cmd, 128, stdout='', stderr='no route'))
+        self.assertEqual(code, 2, text)
+        self.assertIn('fetch failed', text)
+
+    def test_a_fetch_is_not_needed_for_a_local_ref(self):
+        calls = []
+
+        def fake(cmd, **kw):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 128, stdout='', stderr='')
+        code, _ = self.run_main(fake, pins=('--ref', 'HEAD', '--catalog', CAT, '--swarm', SWARM))
+        self.assertEqual(code, 0)
+        self.assertEqual(calls, [])
+
+    def test_a_crash_is_two_never_one(self):
+        out = []
+        with mock.patch.object(fhc, 'pins', side_effect=ValueError('boom')):
+            self.assertEqual(fhc.main([], out=out.append), 2)
+        self.assertIn('cannot tell', out[0])
+
+    def test_a_missing_program_a_timeout_and_an_os_error_are_unknown(self):
+        for exc in (FileNotFoundError('todo-here'), PermissionError('x'), subprocess.TimeoutExpired('x', 1)):
+            with mock.patch.object(subprocess, 'run', side_effect=exc), self.assertRaises(fhc.Unknown):
+                fhc.run(['todo-here', 'list'])
+
+    def test_an_unwritable_tmpdir_is_unknown(self):
+        with mock.patch.object(tempfile, 'mkdtemp', side_effect=PermissionError('tmp')), self.assertRaises(fhc.Unknown):
+            fhc.preview_at('HEAD', 'python3', Path('/nonexistent/config.yml'), Path('/nonexistent'))
+
+    def test_an_item_whose_name_only_starts_with_the_id_is_not_matched(self):
+        text = (f'dfarrell: fleet-sign-thinkpad-old  [YubiKey touch]  Old\n    why: catalog sha256 {OTHER} and swarm digest {OTHER}\n'
+                f'dfarrell: fleet-sign-thinkpad  [YubiKey touch]  Sign\n    why: catalog sha256 {CAT} and swarm digest {SWARM}\n')
+        self.assertEqual(fhc.parse_todo(text, 'fleet-sign-thinkpad'), (CAT, SWARM))
+
+    def test_two_hash_pairs_in_one_item_are_ambiguous(self):
+        text = f'dfarrell: fleet-sign-thinkpad  [YubiKey touch]  Sign\n    why: catalog sha256 {CAT} and swarm digest {SWARM}; was catalog sha256 {OTHER} and swarm digest {OTHER}\n'
+        with self.assertRaises(fhc.Unknown):
+            fhc.parse_todo(text, 'fleet-sign-thinkpad')
+
+    def test_the_same_pair_twice_is_not_ambiguous(self):
+        text = f'dfarrell: fleet-sign-thinkpad  [x]  Sign\n    why: catalog sha256 {CAT} and swarm digest {SWARM} (catalog sha256 {CAT})\n'
+        self.assertEqual(fhc.parse_todo(text, 'fleet-sign-thinkpad'), (CAT, SWARM))
+
+    def test_sigterm_runs_the_cleanup(self):
+        with self.assertRaises(SystemExit) as raised:
+            fhc._terminate(15, None)
+        self.assertEqual(raised.exception.code, 143)
 
 
 if __name__ == '__main__':

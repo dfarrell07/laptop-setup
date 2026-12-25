@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -46,39 +47,61 @@ def parse_todo(text, ident):
     """(catalog, swarm) pinned in the why of todo item `ident` from `todo-here list` output; None when the item is not listed."""
     block = None
     for chunk in re.split(r'\n(?=\S)', text):
-        if ident in chunk.split('\n', 1)[0]:
+        if re.search(r'(?<![\w.-])' + re.escape(ident) + r'(?![\w.-])', chunk.split('\n', 1)[0]):
             block = chunk
             break
     if block is None:
         return None
-    catalog, swarm = TODO_CATALOG_RE.search(block), TODO_SWARM_RE.search(block)
-    if not catalog or not swarm:
+    catalogs, swarms = set(TODO_CATALOG_RE.findall(block)), set(TODO_SWARM_RE.findall(block))
+    if not catalogs or not swarms:
         raise Unknown(f'todo item {ident} carries no catalog sha256 and swarm digest to compare with')
-    return catalog.group(1), swarm.group(1)
+    if len(catalogs) > 1 or len(swarms) > 1:
+        raise Unknown(f'todo item {ident} carries more than one catalog sha256 or swarm digest: ambiguous, fix the item first')
+    return catalogs.pop(), swarms.pop()
 
 
-def run(cmd, **kw):
-    return subprocess.run(cmd, capture_output=True, text=True, check=False, **kw)
+def run(cmd, timeout=60, **kw):
+    """A finished process; a missing program, an OS error or a timeout is Unknown, never a crash that reads as 'moved'."""
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=timeout, **kw)
+    except subprocess.TimeoutExpired:
+        raise Unknown(f'{cmd[0]} did not finish within {timeout} s') from None
+    except OSError as err:
+        raise Unknown(f'could not run {cmd[0]}: {err}') from None
 
 
 def preview_at(ref, python, config, repo):
     """The preview of `ref`'s own tree: a detached worktree with this checkout's config.yml, removed afterwards."""
-    scratch = Path(tempfile.mkdtemp(prefix='fleet-hashes-', dir=os.environ.get('TMPDIR') or None))
+    try:
+        scratch = Path(tempfile.mkdtemp(prefix='fleet-hashes-', dir=os.environ.get('TMPDIR') or None))
+    except OSError as err:
+        raise Unknown(f'no scratch folder: {err}') from None
     tree = scratch / 'tree'
     try:
+        run(['git', '-C', str(repo), 'worktree', 'prune'])  # a worktree an earlier killed run left registered
         added = run(['git', '-C', str(repo), 'worktree', 'add', '--detach', str(tree), ref])
         if added.returncode != 0:
             raise Unknown(f'git worktree add {ref} failed: {added.stderr.strip()[:300]}')
         if config.is_file():
-            shutil.copyfile(config, tree / 'config.yml')
-            (tree / 'config.yml').chmod(0o600)
-        done = run([python, str(tree / 'scripts/fleet-sign.py'), '--preview'], cwd=tree)
+            try:
+                shutil.copyfile(config, tree / 'config.yml')
+                (tree / 'config.yml').chmod(0o600)
+            except OSError as err:
+                raise Unknown(f'could not copy {config}: {err}') from None
+        done = run([python, str(tree / 'scripts/fleet-sign.py'), '--preview'], timeout=300, cwd=tree)
         if done.returncode != 0:
             raise Unknown(f'fleet-sign --preview at {ref} exited {done.returncode}:\n' + (done.stdout + done.stderr)[-800:])
         return parse_preview(done.stdout)
     finally:
-        run(['git', '-C', str(repo), 'worktree', 'remove', '--force', str(tree)])
+        try:
+            run(['git', '-C', str(repo), 'worktree', 'remove', '--force', str(tree)])
+        except Unknown:
+            pass
         shutil.rmtree(scratch, ignore_errors=True)
+        try:
+            run(['git', '-C', str(repo), 'worktree', 'prune'])
+        except Unknown:
+            pass
 
 
 def pins(args):
@@ -86,7 +109,7 @@ def pins(args):
         if not (args.catalog and args.swarm):
             raise Unknown('give --catalog and --swarm together')
         return args.catalog, args.swarm
-    listed = run(['todo-here', 'list'])
+    listed = run(['todo-here', 'list'], timeout=30)
     if listed.returncode != 0:
         raise Unknown('todo-here list failed: ' + listed.stderr.strip()[:200])
     found = parse_todo(listed.stdout, args.item)
@@ -95,7 +118,22 @@ def pins(args):
     return found
 
 
+def _terminate(signum, _frame):
+    raise SystemExit(128 + signum)  # so the `finally` that removes the worktree and the config copy runs
+
+
 def main(argv=None, out=print):
+    """Exit 0 equal, 1 moved, 2 cannot tell: any other failure is 2, so a crash never reads as 'the hashes moved'."""
+    try:
+        return check(argv, out)
+    except Unknown as err:
+        out(f'fleet-hashes-check: cannot tell: {err}')
+    except Exception as err:  # noqa: BLE001
+        out(f'fleet-hashes-check: cannot tell: unexpected {type(err).__name__}: {err}')
+    return 2
+
+
+def check(argv, out):
     parser = argparse.ArgumentParser(prog='fleet-hashes-check', description=__doc__.splitlines()[0])
     parser.add_argument('--ref', default='origin/main', help='the tree to preview (default origin/main)')
     parser.add_argument('--item', default='fleet-sign-thinkpad', help='the todo-here item that carries the pinned hashes')
@@ -105,13 +143,12 @@ def main(argv=None, out=print):
     parser.add_argument('--python', default=sys.executable, help='a python with PyYAML')
     args = parser.parse_args(argv)
     repo = Path(args.repo)
-    try:
-        pinned = pins(args)
-        run(['git', '-C', str(repo), 'fetch', '-q'])
-        now = preview_at(args.ref, args.python, repo / 'config.yml', repo)
-    except Unknown as err:
-        out(f'fleet-hashes-check: cannot tell: {err}')
-        return 2
+    pinned = pins(args)
+    if args.ref.startswith(('origin/', 'refs/remotes/')):  # a stale remote-tracking ref is the false assurance this exists to stop
+        fetched = run(['git', '-C', str(repo), 'fetch', '-q'])
+        if fetched.returncode != 0:
+            raise Unknown('git fetch failed, so ' + args.ref + ' may be stale: ' + fetched.stderr.strip()[:200])
+    now = preview_at(args.ref, args.python, repo / 'config.yml', repo)
     names = ('catalog sha256', 'swarm digest')
     moved = [(n, p, c) for n, p, c in zip(names, pinned, now) if p != c]
     if not moved:
@@ -125,4 +162,6 @@ def main(argv=None, out=print):
 
 
 if __name__ == '__main__':
+    for _sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(_sig, _terminate)
     sys.exit(main())
