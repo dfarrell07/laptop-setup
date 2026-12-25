@@ -1123,10 +1123,10 @@ class SmokeCheckTests(unittest.TestCase):
             # exit 1: the store is not set up (the owner's touch); agent-review then waits for it, without running
             unset = run(NOTES_RC='1', REVIEW_RC='9')
             self.assertTrue(unset['agent-notes'].startswith('WARN '), unset)
-            self.assertIn('(owner step)', unset['agent-notes'])  # the marker the auto-apply status reads
+            self.assertTrue(unset['agent-notes'].endswith(' (owner step)'), unset)  # the suffix the auto-apply status reads
             self.assertIn('make agent-notes-init', unset['agent-notes'])
             self.assertTrue(unset['agent-review'].startswith('WARN '), unset)
-            self.assertIn('(owner step', unset['agent-review'])
+            self.assertTrue(unset['agent-review'].endswith(' (owner step)'), unset)
             self.assertNotIn('exit 9', unset['agent-review'])
             self.assertTrue(run(NOTES_RC='2')['agent-notes'].startswith('FAIL '))  # broken keys
             failing = run(NOTES_RC='3')  # a store that exists but whose check fails: broken, not the owner's step
