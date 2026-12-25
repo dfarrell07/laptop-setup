@@ -514,6 +514,7 @@ start() {
 	inside_roots "$dir" || die "refused: --dir $dir is not inside $ROOTS (agentd_roots)"
 	# The legacy --group form never asks agent-start whether a folder holds work data, so a personal pair could be started on
 	# internal data: a work account is the only pair that takes it, so every other pair needs the folder to read as not internal
+	# (the work pairs are in MANAGER_ALLOWED_PAIRS on a work-profile machine, and agent-start's own work-pair check judges them)
 	if [ -n "$group" ]; then
 		case $pair in
 		claude/work | codex/work) ;;
