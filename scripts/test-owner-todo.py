@@ -788,16 +788,20 @@ class ActionTests(unittest.TestCase):
         items, result = self.drive_step('profile: personal\ndrive_sync_accounts: owner\n', '')
         self.assertEqual([u['name'] for u in result['unknown_actions']], ['drive-sync-setup'])
 
-    def cron_step(self, config, script, chunks=(), enabled=None):
-        """The tracked delegate-cron-sign step, probed by the real script against a config.yml text and a stub `delegate-cron`."""
+    def cron_step(self, config, script, chunks=(), enabled=None, swarm='exit 9'):
+        """The tracked delegate-cron-sign step, probed by the real script against a config.yml text and stubs of `delegate-cron` and
+        `agent-swarm`."""
         entry = todo.load_actions((todo.ACTIONS,))['delegate-cron-sign']
         with tempfile.TemporaryDirectory() as directory:
             conf = Path(directory) / 'config.yml'
             conf.write_text(config)
-            stub = Path(directory) / 'delegate-cron'
-            stub.write_text(f"#!/bin/sh\n[ \"$*\" = 'verify' ] || exit 3\n{script}\n")  # only `verify` answers
-            stub.chmod(0o700)
-            probe = dict(entry['probe'], argv=[*entry['probe']['argv'], '--config', str(conf), '--delegate-cron', str(stub)])
+            argv = [*entry['probe']['argv'], '--config', str(conf)]
+            for name, body in (('delegate-cron', script), ('agent-swarm', swarm)):
+                stub = Path(directory) / name
+                stub.write_text(f"#!/bin/sh\n[ \"$*\" = 'verify' ] || exit 3\n{body}\n")  # only `verify` answers
+                stub.chmod(0o700)
+                argv += ['--' + name, str(stub)]
+            probe = dict(entry['probe'], argv=argv)
             real = lambda p, state: todo.run_probe(probe, state)
             result = todo.build({'chunks': list(chunks), 'host': []}, {'logins': []}, CATALOG, enabled or list(CATALOG), rollout,
                                 actions={'delegate-cron-sign': entry}, acks={}, probe=real)
@@ -817,6 +821,17 @@ class ActionTests(unittest.TestCase):
         for config in ('', 'delegate_cron_enabled: false\n', 'delegate_cron_enabled: no\n'):
             items, result = self.cron_step(config, 'exit 1')  # the stub would say todo: the probe must not even ask
             self.assertEqual((items, result['unknown_actions']), ([], []), config)
+
+    def test_the_delegate_cron_step_stays_while_the_agent_set_is_not_signed(self):
+        both = 'delegate_cron_enabled: true\nagent_swarm_enabled: true\n'  # fleet-sign ended between its two touches
+        items, _ = self.cron_step(both, 'exit 0', swarm='echo "swarm.sig is missing"; exit 1')
+        self.assertEqual([(i['name'], i['evidence']) for i in items], [('delegate-cron-sign', 'swarm.sig is missing')])
+        self.assertEqual(self.cron_step(both, 'exit 0', swarm='exit 0')[0], [])
+        items, result = self.cron_step('delegate_cron_enabled: true\nagent_swarm_enabled: false\n', 'exit 0', swarm='exit 1')
+        self.assertEqual((items, result['unknown_actions']), ([], []))
+        swarm_only = 'delegate_cron_enabled: false\nagent_swarm_enabled: true\n'
+        self.assertEqual(len(self.cron_step(swarm_only, 'exit 1', swarm='exit 1')[0]), 1)
+        self.assertEqual(self.cron_step(swarm_only, 'exit 1', swarm='exit 0')[0], [])
 
     def test_the_delegate_cron_step_is_hidden_when_the_chunk_is_off_here(self):
         config = 'delegate_cron_enabled: true\n'
