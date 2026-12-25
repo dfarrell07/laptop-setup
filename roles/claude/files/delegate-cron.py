@@ -130,9 +130,9 @@ ARTIFACTS_FILE = 'agent_artifacts.py'
 ARTIFACTS_BASES = {'jobs': 'jobs', 'elastic': 'elastic-jobs'}  # below the catalog folder
 TEST_MARKER = 'test-marker'  # a file in state/ that lets DELEGATE_CRON_TEST_BASE point the fetchers at a local fake
 SNAP_KEEP_SECONDS = 7 * 86400
-CHECKOUT_KEEP_SECONDS = 86400  # an unused checkout copy is made again when wanted; a run lasts an hour at most
+CHECKOUT_KEEP_SECONDS = 86400  # an unused checkout copy is made again when wanted
 CHECKOUT_TOTAL_MAX = 2 * 1024 ** 3  # all checkout copies together; the oldest go first, none newer than CHECKOUT_BUSY_SECONDS
-CHECKOUT_BUSY_SECONDS = 7200  # a run started on a copy is over by then (its time limit is an hour at most)
+CHECKOUT_BUSY_SECONDS = 7200  # a copy this new is kept whatever the total; one a run going may read is kept at any age
 SNAP_TOTAL_MAX = 4 * 1024 ** 3  # all snapshots together; the oldest not in use go first
 MIRRORS_MAX = 6 * 1024 ** 3  # all cached mirrors together; the least recently fetched go first
 CAP_CHECK_SECONDS = 1800  # sizes are measured this often, not every tick
@@ -1822,9 +1822,17 @@ def checkout_copies(ctx, checkouts, content):
     return made
 
 
+def checkouts_held_from(ctx, ts):
+    """The time from which a checkout copy may be one that a run still going reads (a run that slept can be days old): a copy is
+    made, or marked used, in the tick that starts its run."""
+    starts = [r['started'] for r in ctx.state.get('running', [])] + [r['at'] for r in ctx.state.get('launching', [])]
+    return min(starts + [ts]) - UNIT_TIMEOUT
+
+
 def prune_checkouts(ctx, ts):
-    """Remove checkout copies (and unfinished ones) no run has started on for CHECKOUT_KEEP_SECONDS."""
+    """Remove checkout copies (and unfinished ones) no run has started on for CHECKOUT_KEEP_SECONDS and none going may read."""
     root = os.path.join(ctx.state_dir, 'checkouts')
+    held = checkouts_held_from(ctx, ts)
     if not real_dir(root):
         return
     for name in os.listdir(root):
@@ -1841,7 +1849,7 @@ def prune_checkouts(ctx, ts):
                 if not real_dir(path):
                     continue
                 if not entry.startswith('.gone-'):
-                    if ts - os.lstat(path).st_mtime <= CHECKOUT_KEEP_SECONDS:
+                    if os.lstat(path).st_mtime >= min(held, ts - CHECKOUT_KEEP_SECONDS):
                         continue
                     gone = os.path.join(folder, '.gone-' + entry.lstrip('.'))
                     os.rename(path, gone)  # out of the way first: an interrupted removal leaves no copy under a commit's name
@@ -1854,7 +1862,7 @@ def prune_checkouts(ctx, ts):
 
 def prune_checkout_total(ctx, ts, root):
     """Keep all checkout copies under CHECKOUT_TOTAL_MAX: past it, remove the oldest copies first, never one a run may still be
-    reading (newer than CHECKOUT_BUSY_SECONDS). Measured every CAP_CHECK_SECONDS."""
+    reading (checkouts_held_from) or one newer than CHECKOUT_BUSY_SECONDS. Measured every CAP_CHECK_SECONDS."""
     if now() - ctx.state['logged'].get('checkout-cap-checked', 0) < CAP_CHECK_SECONDS:
         return
     ctx.state['logged']['checkout-cap-checked'] = int(now())
@@ -1881,10 +1889,11 @@ def prune_checkout_total(ctx, ts, root):
             except OSError:
                 continue
     total = sum(c[2] for c in copies)
+    held = checkouts_held_from(ctx, ts)
     for mtime, path, size in sorted(copies):
         if total <= CHECKOUT_TOTAL_MAX:
             break
-        if ts - mtime <= CHECKOUT_BUSY_SECONDS:
+        if mtime >= min(held, ts - CHECKOUT_BUSY_SECONDS):
             continue
         try:
             gone = os.path.join(os.path.dirname(path), '.gone-' + os.path.basename(path).lstrip('.'))

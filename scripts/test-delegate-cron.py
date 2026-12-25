@@ -2201,6 +2201,19 @@ class CheckoutTests(Base):
         self.assertEqual(sorted(os.listdir(root / 'repo')), ['.gone-late', 'busy'])
         real_rmtree(root / 'repo' / '.gone-late')
 
+    def test_a_run_the_machine_slept_through_keeps_the_copy_it_reads(self):
+        self.start()
+        copy = self.copy_of(self.env.runs()[0]['argv'])
+        os.utime(copy, (self.at(6, 30), self.at(6, 30)))  # the clock of the tests, not the machine's
+        monday = self.at(6, 0) + 3 * 86400
+        with mock.patch.object(self.env.dc, 'CHECKOUT_TOTAL_MAX', 1):
+            self.env.tick(monday)
+        self.assertEqual(len(self.env.state()['running']), 1)
+        self.assertTrue((copy / 'pushed').is_file())
+        self.env.finish(0)
+        self.env.tick(monday + 60)  # over: the copy is an old one like any other
+        self.assertFalse(copy.exists())
+
     def test_the_cap_and_the_age_prune_never_follow_a_link_out_of_the_checkouts_folder(self):
         at = self.at(6, 0)
         outside = self.env.root / 'outside'
