@@ -12,12 +12,16 @@ by the Scheduler session (Agent Config 4).
 - Every run is confined (`--confine`, web off unless the task says so) and reads only what the catalog grants. A task that names a
   `CHECKOUT` gets a copy of that repository's `origin/main` made from a fresh GitHub fetch, bound to the folder's remote identity
   and classified by agent-start's folder classifier; a folder with a non-GitHub origin, or no fetch (offline), fails closed (the start
-  is tried again). See `docs/delegate-cron.md`, "What a run can read".
+  is tried again). Because that classifier calls the owner's own checkouts personal, the stager renders a task that names a checkout
+  as `content: personal` (since the content-class fix; the elastic pool is staged personal too), not `open`. Status on 2026-12-25:
+  main's stager does not have that fix yet, so a catalog staged from main still says `open` for those tasks and is refused at
+  start. See `docs/delegate-cron.md`, "What a run can read".
+- Delegate reads `DELEGATE_SCHEDULED` now, and delegate-cron starts nothing from a delegate that lacks its usage line (section 8).
 - New commands: `check` (health lines, including the checkout and classifier questions), `accepted` (read-only JSON of the accepted
   generation and digest), `hashes`, `runtimes`. New fetchers: `evpn-open-prs`, `jira-issues`.
 - Signing goes through `make fleet-sign`, which compares the staged catalog and swarm spec with the repository's render and signs
-  both; `make fleet-sign-preview` shows the hashes first without a key. Swarm content classes and `launch_title` belong to
-  agent-swarm, not to this scheduler.
+  both with two touches (catalog, then spec); `make fleet-sign-preview` shows the hashes first without a key. Swarm content
+  classes and `launch_title` belong to agent-swarm, not to this scheduler.
 - The review prompts write `cursor.txt` and `findings.md`; the scheduler copies the findings into the results and records each run's
   seconds against its limit (`runtimes.tsv`).
 
@@ -32,7 +36,7 @@ run out, not the first**. The goals, in priority order:
 
 1. **Never spend the anchor on scheduled work, and never stall because the anchor is gone.** The scheduler has no account and no
    LLM of its own and names no account. It asks `delegate` for a run and delegate picks.
-2. **Safe when nobody is watching.** The owner is sometimes away for a week with no network. A scheduled run is read-only, uses
+2. **Safe when nobody is watching.** The machine may be offline for a week. A scheduled run is read-only, uses
    only prompts the owner approved with a touch key, and cannot be redirected by anything that is not already the owner's account.
 3. **Honest about what it did.** A run that gave no answer is a failure, a skipped run still runs once when the machine is back,
    and the state can be read without reading code (`status --json`, a watcher).
@@ -67,7 +71,8 @@ Components:
   `sign`, `verify`, `status`, `results`, `run`, `pause`, `resume`, `check`, `hashes`, `runtimes`, `accepted`, `token-set`,
   `token-check`).
 - **The catalog** (`catalog.yml`, its signature, `prompts/`): what to run and when. Lives outside the checkout, in the owner's
-  config folder. Signed with a touch key (sk-ssh-ed25519) by `delegate-cron sign`; ticks need no key.
+  config folder. Signed with a touch key (sk-ssh-ed25519); ticks need no key. The owner signs through `make fleet-sign KEY=...`
+  (two touches: this catalog, then the swarm spec), not by calling `delegate-cron sign` alone.
 - **`delegate`**: the existing tool that picks an account and starts a run. delegate-cron calls it as a subprocess and reads only
   its exit code and a run folder.
 - **`delegate-cron-prefetch.py`**: an optional module, loaded only when a task has a `prefetch:` block. It reads public GitHub
@@ -246,7 +251,10 @@ only the catalog folder) and to refuse a stale catalog put back (the `generation
 - The signature covers `catalog.yml`; prompts are protected by the sha256 pinned inside it.
 - `ssh-keygen` is called by absolute path, only if root-owned and not group- or world-writable.
 - Only `DELEGATE_SCHEDULED=1` is passed to delegate of the `DELEGATE_*` knobs, so a variable in the timer's environment cannot widen
-  a scheduled run. It is a marker: delegate does not read it and paces every caller alike.
+  a scheduled run. Delegate reads it and refuses another person's account for the call. An older delegate ignores it, so before
+  every start and every elastic `pick` delegate-cron checks that `delegate run --help` (or `pick --help`) prints the
+  `DELEGATE_SCHEDULED=1:` usage line, and starts nothing without it (the task counts a failure and backs off). `check` fails on the
+  same condition.
 - What delegate prints is never logged or stored, only its exit code and a fixed category.
 - Runs are confined (`--confine`) and read-only for the owner's work: no `--diverse`, no `--target` on a clock task, and the only
   folders a run may write are its own run folder and its kept artifacts (`--allow-write`). A checkout is a copy of `origin/main`,
@@ -268,7 +276,7 @@ only the catalog folder) and to refuse a stale catalog put back (the `generation
   clears each when the cause is gone (there is no `missed`: a late task runs once, D4). It
   exists because the scheduler only notices a missing tick when it ticks; something outside it has to notice silence.
 
-## Test strategy and QA findings
+## 10. Test strategy and QA findings
 
 Written by Scheduler QA (Agent Config 5). State as of 2026-12-15, on `dffb0620` plus the open fixes the Scheduler lists.
 
@@ -282,11 +290,11 @@ Three layers, each answering a different question:
    time with the first suite's fake `delegate`, behave sensibly as a whole, and does the real `delegate-cron-watch` read its real
    `status --json` correctly? It loads the first suite's `Env` (a temporary HOME, a software signing key, a fake `delegate` steered by
    `cfg.json`); `DC_TEST_FILE` overrides where that file is.
-3. `scripts/test-delegate-cron-watch.py` (45 tests, mine): the watcher alone, with a fake `delegate-cron` and `todo-here`: every
-   finding, its todo entry and its clearing, a dead scheduler, hostile status values.
+3. `scripts/test-delegate-cron-watch.py` (70 tests on 2026-12-25; 45 when this was written, mine): the watcher alone, with a fake
+   `delegate-cron` and `todo-here`: every finding, its todo entry and its clearing, a dead scheduler, hostile status values.
 
 Mutation spot-checks (below) check the tests themselves: undo one fix in a scratch copy, run the suite, and a mutant that survives is a
-fix nothing guards. The script is `mutate.py` in the Scheduler QA scratchpad (it takes a `git archive` of the branch).
+fix nothing guards.
 
 ### The scenario tests and why each exists (rule: a task that fell due while the machine was off runs once when it is back, however late)
 
@@ -361,8 +369,8 @@ tests show only that the scheduler never asks for one. The live `SNAP:` smoke wa
 - **No real delegate in the tests.** The fake delegate shows the scheduler never names an account, not that delegate's pick is right.
 - **Detached workers** depend on the unit file's `KillMode=process` (Linux) and `AbandonProcessGroup` (macOS); checked by hand once
   and by text tests, not by a real long-lived unit.
-- **`SNAP:` compliance is checked once each** on codex, claude and agy (D3), not proven for every model; an answer that ignores
-  the header ends `no-result` and the item is fetched again.
+- **`SNAP:` compliance was checked once each** on codex, claude and agy (D3; agy no longer runs confined tasks), not proven for
+  every model; an answer that ignores the header ends `no-result` and the item is fetched again.
 - **Answer check is shallow** (section 6).
 - **Size bounds** are soft: snapshots 4 GB, mirrors 6 GB and checkout copies 2 GB, measured every 30 minutes (D7), not at every write.
 - **Prefetch depends on GitHub's API and tarball endpoints**; a changed redirect host makes a snapshot's checkouts fail (recorded,
@@ -394,7 +402,8 @@ files; that stays the live smoke's job (D3).
 agent that no test covers. A scratch catalog, run from a transient systemd unit with `KillMode=process` and the service's `PATH`,
 fetched this repository with `git-main-since` and started a real run on codex: the worker outlived the unit, and the answer
 carried the `[snap TOKEN]` line with the right head commit, subject and counts. The same staged prompt run on claude and agy
-passed too. The first catalog is still minimal (D11).
+passed too (agy is historical: a confined run no longer picks an agy account, so it is not rechecked). The first catalog is
+still minimal (D11).
 
 **D4. No catch-up window (owner's decision).** Options considered: keep 2 hours; widen to 6 to 24; none. The laptop is asleep or
 offline for many hours at a time, so any limit drops runs the owner wanted. Chosen: no limit. A task whose cron fell due while the
@@ -426,8 +435,13 @@ shipped with the prefetch hook but no module, so a catalog with a `prefetch:` bl
 **D9 (OWNER). A GitHub token for the fetchers.** Options: none (60 requests an hour; the Submariner snapshots would hit that), or a
 fine-grained token with read-only access to public repositories and no other permission. Recommended: the token. It is stored in
 `github-token` (mode 0600) beside the catalog and sent only to `api.github.com`. The exact steps are in `docs/delegate-cron.md`
-once the core PR is merged; the owner's part is to create the token and run `delegate-cron token-set`.
+(the core PR is merged); the owner's part is to create the token and run `delegate-cron token-set`.
+Status (2026-12-25): token not set, awaiting the owner. The first catalog needs none, so this does not block D11.
 
 **D11 (OWNER). Turning it on.** The chunk is off by default and the first signed catalog needs the owner's touch key. Recommended: a
-minimal catalog first (one daily read-only review, plus a prefetch task once piece 2 is in), watched for a few days, then the full
-Submariner set. The catalog and prompts are prepared and validated; the owner's part is one `delegate-cron sign` with a touch.
+minimal catalog first (the first catalog is two weekday reviews of recent merges, with no prefetch and no token), watched for a few
+days, then the full Submariner set with prefetch. The catalog and prompts are prepared and validated; the owner's part is
+`make fleet-sign KEY=~/.ssh/id_ed25519_sk.pub`, which shows the staged catalog and swarm spec with their sha256 and signs both with
+two touches (catalog, then swarm spec); `make fleet-sign-preview` shows the hashes first, `make fleet-hashes-check` compares them with
+main, and `make fleet-post-sign` checks the result afterwards (`docs/delegate-cron.md`, "Setting it up").
+Status (2026-12-25): catalog not signed, awaiting the owner's signing touch.
