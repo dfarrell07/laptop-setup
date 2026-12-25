@@ -22,7 +22,7 @@ first, then enough of what is wrong to check it, then a proposal that has been t
 
 Shape of one finding:
 
-> Severity: blocking | minor.
+> Severity: blocking | minor (internal findings only, not in a comment posted on someone else's PR).
 > Impact: (what goes wrong, for whom).
 > Evidence: (file:line, the command, the output).
 > Proposal: (a suggestion block or diff), tested with (what you ran): (result).
@@ -30,7 +30,7 @@ Shape of one finding:
 ## Writing any finding (reviewer panels, audits, scheduled reviews)
 
 Owner feedback, 2026-12-25 (condensed): the same order applies to every review finding, not only comments on another
-person's PR. Items 4 to 6 above apply only to comments posted on another person's PR.
+person's PR. Items 4 to 6 of the list above apply only to comments posted on another person's PR.
 
 1. **Impact first:** what breaks, for whom, how likely.
 2. **Then only what a reader needs to verify it:** the exact file:line, or the command or probe and its output. No story

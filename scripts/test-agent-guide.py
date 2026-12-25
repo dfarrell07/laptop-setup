@@ -99,6 +99,7 @@ class ShippedGuideTests(unittest.TestCase):
         self.assertIn('`agent-guide show NAME`', text)
         self.assertIn("into its guide by pull request", text)
         self.assertIn("or writing any review finding", text)
+        self.assertIn("A panel prompt you write states the finding form", text)
 
 
 if __name__ == '__main__':
