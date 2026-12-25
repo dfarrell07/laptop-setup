@@ -257,8 +257,10 @@ neither is a file mode (every agent runs as the same user).
 - **Same-user changes after the check.** The prompt copy a start uses (0600, in a private folder) and the posture file it passes are
   read by `agent-start` by path after swarm verified them; a process of the owner's own user that rewrites one in that window
   reaches the agent. That user can already edit the launcher and the state, so this is detection (`status`), not prevention.
-- **Posture deny globs over-deny.** A rule such as `git --git-dir=* push` also matches a read-only command that merely ends in the
-  word `push` (`git --git-dir=.git log --grep push`). The error is on the safe side: a read is refused, never a write allowed.
+- **Posture deny globs over-deny.** A rule such as `git --git-dir=* push` also matches a read-only command that merely
+  ends in the word `push` (`git --git-dir=.git log --grep push`). The error is on the safe side: a read is refused,
+  never a write allowed. So is every `gh api` call with `-X`, `--method`, `-f` or `-F`, reads included (`-X GET`,
+  `graphql -f query=...`): use a plain `gh api PATH` or `gh pr view --json`.
 - **The second person's data** is separated per account home and per folder, not by unix permissions: all of it belongs to
   one unix user.
 - **`agent-start check` cannot predict everything:** refusals that depend on the worktree it would create happen at fire time.
@@ -348,10 +350,10 @@ the 3, so three failures in a row on this schedule (one slow boot can do it) sto
 them is 24 hours old (`gave-up`); a refused one (the account, a held agent-start lock, a full pool on an older
 agent-start) is refunded. On macOS check the job with
 `launchctl print gui/$(id -u)/com.<user>.claude-agent-swarm-ensure`.
-With the setting false (the default) no timer exists: the apply stops and removes it. The timer calls `agent-swarm ensure` directly, not the `agentd fleet ensure` wrapper (which needs a clean
-`--plan` read by hand first), so turn the setting on only after `agent-swarm ensure --plan` reads right and the owner
-has signed. It needs the user manager at boot (linger on Linux); the same account's `agent-start-revive` resumes kept
-sessions at login.
+With the setting false (the default) no timer exists: the apply stops and removes it. The timer calls `agent-swarm
+ensure` directly, not the `agentd fleet ensure` wrapper (which needs a clean `--plan` read by hand first), so turn the
+setting on only after `agent-swarm ensure --plan` reads right and the owner has signed. It needs the user manager at
+boot (linger on Linux); the same account's `agent-start-revive` resumes kept sessions at login.
 
 Limits of `ensure`: it hands agent-start the snapshot's copy of the prompt, which agent-start opens again at launch, and it
 stops a dead session by name after reading the list again just before (agent-start has no conditional stop). Both leave a
@@ -377,6 +379,17 @@ agent-start's own rule (case, spacing and trailing punctuation ignored), and its
 6. For standing agents: `agent-swarm ensure --plan`, then set `agent_swarm_ensure_enabled: true` and
    `make apply CHUNK=agents_swarm NOSUDO=1 NOKEY=1`; `make fleet-ensure-on` does these (it refuses unless the plan is clean) and
    `make fleet-ensure-off` undoes them.
+
+Where sessions started by hand already do the standing agents' work, close them between steps 5 and 6. `ensure` never stops one:
+a session agent-start runs under the same session name (dead ones included) is `blocked`, and `fleet-ensure-on` refuses while
+one is; one with the same title only makes agent-start refuse the start until it is closed; and one agent-start did not start
+(a plain `claude`, the app) is not seen at all, so the agent would run twice. For each:
+
+1. Find them: `agent-start list` (those without `+swarm` in PAIR), and the second table of `agentd list` for the others.
+2. Have it commit its work to a branch, save its handoff and say what `agent-handoff path` prints.
+3. End it: `agent-start stop SESSION` at a terminal for the first kind, `/exit` in the session for the second.
+4. Once `ensure` has started the agent, message it that handoff path and the branch: its own folder is new, so it does not
+   find the earlier file by itself. From then on its restarts do.
 
 Agents may run `validate`, `plan`, `verify`, `status`, `results` and `ensure --plan` and propose spec edits; only the owner
 signs.

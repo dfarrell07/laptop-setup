@@ -120,13 +120,13 @@ So keep `/rename` for sessions started by hand. To rename an agent-start session
 **A changed standing agent in the spec.** `ensure` finds an agent by session name only. A change that keeps that name (a
 new `title`, a `dir` whose last part reads the same once other characters become `_`, or any other field) leaves the
 running session as it is, and restarts keep its recorded title, folder and flags. A change that gives a new name (`name`,
-`pair`, or the last part of `dir`) makes `ensure` try to start a second session: it never stops the old one, which holds a swarm
-slot and its title. Either way:
+`pair`, or the last part of `dir`) makes `ensure` try to start a second session: it never stops the old one, which keeps
+its title. Either way:
 
 1. Pause anything that runs `ensure` on a timer, and let a run in progress finish.
-2. Check that the new start can succeed. `ensure` starts an agent at most three times in 24 hours per spec name, counting
-   a start refused for a held title (`~/.local/state/agent-swarm/ensure-starts.json`): if the name the spec will have has
-   used all three, wait. `agent-start list` must show no other session with the new session name, and no other running
+2. Check that the new start can succeed. `ensure` starts an agent at most three times in 24 hours (since the last boot) per
+   spec name: if the name the spec will have has used all three, remove `~/.local/state/agent-swarm/ensure-starts.json`
+   once you know why. `agent-start list` must show no other session with the new session name, and no other running
    session with the new title.
 3. Have the session commit its work to a branch (its worktree is normally detached) and save its handoff. Note the branch
    and its repository, the handoff path, and the files `agent-swarm results <name>` lists.
