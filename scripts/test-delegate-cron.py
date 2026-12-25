@@ -1824,6 +1824,22 @@ class HarvestTests(Base):
         self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'ok')
         self.assertEqual(len(list((self.env.root / 'results' / 't1').glob('*/1.md'))), 1)
 
+    def test_time_asleep_is_no_part_of_what_a_run_took(self):
+        for secs, looks, low, high in ((16500, (33, 34), 300, 420),  # the lid was closed over it at 06:34
+                                       (45, (), 45, 45)):  # it was over in 45 seconds, before the lid was closed
+            self.setUp()
+            self.env.cfg({'status_text': json.dumps({'secs': secs}) + '\n'})
+            self.start_one(timeout_min=10)
+            for minute in looks:
+                self.env.tick(self.at(6, minute))
+            if looks:
+                self.env.tick(self.at(11, 0))
+            self.env.finish(1)
+            self.env.tick(self.at(11, 2))
+            took = self.env.state()['tasks']['t1']['last']['secs']
+            self.assertTrue(low <= took <= high, took)
+            self.assertIn('\tno\t', (self.env.root / 'runtimes.tsv').read_text())
+
     def test_a_run_that_never_ends_is_stuck_after_a_sleep_too(self):
         self.start_one(timeout_min=10)
         self.env.tick(self.at(11, 0))

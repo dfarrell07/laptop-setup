@@ -2241,12 +2241,14 @@ def status_seconds(data):
 
 def run_time(run, outcome, ts, ran):
     """(seconds the run took, its limit in minutes, whether it hit the limit). delegate's own timing when it wrote one, else
-    the time from our start to this harvest (which can be a minute late)."""
+    the time from our start to this harvest (which can be a minute late), without the time the machine slept."""
     limit = run.get('timeout_min', DEFAULT_TIMEOUT_MIN)
     timed = [value for value in ran if value is not None]
     secs = int(max(timed)) if timed else 0
     if secs <= 0:  # no figure, or the 0 delegate writes for a run it stopped: the time from our start to this harvest
         secs = max(0, int(ts - run['started']))
+    if 0 < run.get('asleep', 0) < secs:  # both are wall-clock times; a sleep longer than the run itself came after it
+        secs = min(secs, max(0, int(ts - run['started'] - run['asleep'])))
     return secs, limit, outcome != 'ok' and secs >= HIT_LIMIT * 60 * limit
 
 
