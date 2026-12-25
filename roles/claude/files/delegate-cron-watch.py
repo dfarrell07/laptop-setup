@@ -18,7 +18,8 @@ Findings (id: when):
   paused        delegate-cron is paused (nothing new starts)
   elastic-off   the elastic filler stopped itself
   elastic-failing  the elastic filler's last FAIL_STREAK or more runs in a row were failed, no-result, stuck or lost
-                (status --json `elastic.bad`: its runs have no task entry, so this is the only sign)
+                (status --json `elastic.bad`: its runs have no task entry, so this is the only sign); not while the
+                filler is off, paused or not in the catalog (`elastic_enabled` false)
 
 A finding that needs the owner at the machine (untrusted, stopped, stale-clock, unavailable) is also added to `todo-here` and
 removed when it clears; an add or a removal that fails is tried again on the next run. Every finding appearing or clearing is
@@ -168,7 +169,9 @@ def find_problems(data, why, before, tracked):
     if isinstance(elastic, dict) and elastic.get('off'):
         found['elastic-off'] = 'the elastic filler turned itself off'
     bad = elastic.get('bad') if isinstance(elastic, dict) else None
-    if isinstance(bad, int) and not isinstance(bad, bool) and bad >= FAIL_STREAK:
+    # a filler that is off, paused or no longer in the catalog starts nothing, so its old streak would never clear
+    resting = data.get('elastic_enabled') is False or data.get('paused') or data.get('paused_elastic') or 'elastic-off' in found
+    if isinstance(bad, int) and not isinstance(bad, bool) and bad >= FAIL_STREAK and not resting:
         found['elastic-failing'] = 'the last %d elastic runs in a row failed or brought no result' % bad
     valid = sorted((str(k), v) for k, v in data['tasks'].items() if ID_RE.match(str(k)) and isinstance(v, dict))
     for task_id, view in valid[:MAX_TASKS]:
