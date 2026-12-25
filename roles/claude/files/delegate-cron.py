@@ -38,6 +38,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 import yaml
 
@@ -2269,6 +2270,12 @@ SNAP_HEADER = ('SNAP: %s\nSNAP-TOKEN: %s\n'
                'Scheduler check: put "[snap %s]" at the end of the first line of your answer, or the answer is recorded as no-result.\n')
 
 
+def visible(line):
+    """Does the line hold a character that can be read: not white space, a control or format character (NUL, an escape, a
+    zero-width space) or the mark for a byte that is not UTF-8?"""
+    return any(not (ch.isspace() or ch == '\ufffd' or unicodedata.category(ch) in ('Cc', 'Cf')) for ch in line)
+
+
 def result_ok(expect, texts, token=None):
     """Is a finished run's result real? Every answer file (N.md) must have text; with expect 'verdict' its first non-blank
     line must start with `VERDICT:` (markdown emphasis around it is fine). A run that wrote its findings elsewhere and
@@ -2277,10 +2284,10 @@ def result_ok(expect, texts, token=None):
     if not texts:
         return False
     for data in texts:
-        text = data.decode('utf-8', 'replace')
-        if not text.strip():
-            return False
-        first = next(line for line in text.splitlines() if line.strip())
+        text = data.decode('utf-8', 'replace').replace('\ufeff', '')
+        if not any(visible(line) for line in text.splitlines()):
+            return False  # NULs from a crashed write, zero-width marks or bytes that are not UTF-8 are no answer
+        first = next(line for line in text.splitlines() if visible(line))
         if FAILED_RE.match(first):  # the run says it could not do the work: not a result, whatever the task expects
             return False
         if expect == 'verdict' and not VERDICT_RE.match(first):

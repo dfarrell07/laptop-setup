@@ -2424,6 +2424,18 @@ class HarvestTests(Base):
         self.assertEqual(self.outcome_of('1. a finding\n', expect='any'), 'ok')
         self.assertEqual(self.outcome_of('', expect='any'), 'no-result')
 
+    def test_an_answer_of_only_invisible_characters_is_no_result(self):
+        # a crashed write leaves NULs; a byte-order mark, zero-width spaces or bytes that are not UTF-8 are no answer either
+        for text in ('\x00\x00\x00\n', '\ufeff\n', '\u200b \u200b\n\u2060', '\ufeff\n\x00\n', '\x1b\x07\r\n'):
+            self.assertEqual(self.outcome_of(text, expect='any'), 'no-result', repr(text))
+        ok = self.env.dc.result_ok
+        self.assertFalse(ok('any', [b'\xff\xfe\xfd\n']))
+        self.assertFalse(ok('any', [b'\xef\xbb\xbf\x00']))
+        self.assertTrue(ok('any', ['\ufeff1. a finding\n'.encode()]))
+
+    def test_a_verdict_after_a_byte_order_mark_is_ok(self):
+        self.assertEqual(self.outcome_of('\ufeffVERDICT: clean\n'), 'ok')
+
     def test_an_answer_saying_the_run_failed_is_no_result_whatever_is_expected(self):
         for expect in ('any', 'verdict'):
             for text in ('**FAILED:** the checkout is missing\n', '**FAILED**: the checkout is missing\n'):
