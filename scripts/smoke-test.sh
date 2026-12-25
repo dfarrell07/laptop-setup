@@ -2417,7 +2417,9 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY && [[ -z "${ONLY:-}" || "${ONLY:-}" =
       [[ -f "$HOME/.config/user-tmpfiles.d/agent-tmp.conf" ]] ||
         _at_msg+=("no tmpfiles rule ~/.config/user-tmpfiles.d/agent-tmp.conf (make apply CHUNK=agents)")
       systemctl --user is-active --quiet agent-tmp-clean.timer 2>/dev/null ||
-        _at_msg+=("agent-tmp-clean.timer is not active (make apply CHUNK=agents)")
+        _at_msg+=("agent-tmp-clean.timer is not active (make apply CHUNK=agents NOKEY=1 NOSUDO=1)")
+      systemctl --user is-active --quiet agent-orphan-reap.timer 2>/dev/null ||
+        _at_msg+=("agent-orphan-reap.timer is not active (make apply CHUNK=agents NOKEY=1 NOSUDO=1)")
     elif ! launchctl print "gui/$(id -u)/com.laptop-setup.agent-tmp-clean" &>/dev/null &&
          ! launchctl print "user/$(id -u)/com.laptop-setup.agent-tmp-clean" &>/dev/null; then
       _at_msg+=("LaunchAgent com.laptop-setup.agent-tmp-clean not loaded (make apply CHUNK=agents NOKEY=1 NOSUDO=1)")
@@ -2430,6 +2432,23 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY && [[ -z "${ONLY:-}" || "${ONLY:-}" =
       record "agent-tmp" "WARN" "$(printf '%s; ' "${_at_msg[@]}" | sed 's/; $//')$_at_step"; fi
   fi
   unset _at _at_msg _at_kb _at_free_kb _at_use _at_owner _at_step
+fi
+
+# Shared memory: tmpfs files and the memory of a qemu VM with a memfd backend count as Shmem but show in no df. On
+# 2026-12-17 one such VM pinned 30 GB of a 62 GB machine and memory pressure killed background jobs in six sessions.
+# Over 16 GB (a lab VM sized at 12 GiB is deliberate): WARN, naming the biggest qemu process.
+if $IS_LINUX && [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY && [[ -z "${ONLY:-}" || "${ONLY:-}" == *",shared-memory,"* ]]; then
+  _sm_kb=$(awk '/^Shmem:/ {print $2}' "${SMOKE_MEMINFO:-/proc/meminfo}" 2>/dev/null) || true
+  if [[ ! "$_sm_kb" =~ ^[0-9]+$ ]]; then
+    record "shared-memory" "SKIP" "Shmem is not readable from ${SMOKE_MEMINFO:-/proc/meminfo}"
+  elif (( _sm_kb > 16 * 1024 * 1024 )); then
+    _sm_vm=$(ps -eo rss=,pid=,args= 2>/dev/null | awk '$3 ~ /qemu-system|qemu-kvm/ {print}' | sort -rn | head -n 1 |
+      awk '{m=""; for (i=4; i<=NF; i++) if ($i == "-m") m=$(i+1); printf "biggest VM: pid %s, %d GB resident%s", $2, $1/1048576, (m == "" ? "" : ", -m " m)}') || true
+    record "shared-memory" "WARN" "Shmem is $((_sm_kb / 1048576)) GB (tmpfs and memfd VMs, not in df); ${_sm_vm:-no qemu process: check /dev/shm and /run/user}. Stop or shrink the VM (podman machine stop NAME, podman machine set --memory N NAME)"
+  else
+    record "shared-memory" "PASS" "Shmem is $((_sm_kb / 1024)) MB"
+  fi
+  unset _sm_kb _sm_vm
 fi
 
 # Delegate budget log (agents chunk: roles/claude/tasks/delegate_budget.yml; docs/agent-config.md § "Delegate budget log"):

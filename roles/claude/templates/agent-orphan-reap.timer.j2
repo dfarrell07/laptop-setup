@@ -1,0 +1,10 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Look for processes that agent sessions left behind, every half hour
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=30min
+
+[Install]
+WantedBy=timers.target

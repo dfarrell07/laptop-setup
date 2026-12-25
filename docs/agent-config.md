@@ -312,6 +312,18 @@ temp to `~/tmp/t` on disk, for agents only:
 - `make smoke-test` reports `agent-tmp`: WARN when the root holds over 20 GB or over 10% of the free space on its
   file system, when `/tmp` is over 80% used, of space or inodes (Linux), or when the tmpfiles rule, the timer or the
   LaunchAgent is missing.
+- Orphaned agent processes: `agent-tmp-clean` removes files only. A job whose session ended can live on (a 2026-12-25
+  sampling script had run 9.6 days at 5.4 GB). `~/.local/bin/agent-orphan-reap`, every 30 minutes from
+  `agent-orphan-reap.timer` (Linux), ends a process only when all hold: it is the user's, its parent is pid 1 or the
+  user's own `systemd`, its working directory is inside the agent temp root, it is at least 3 days old and holds at least
+  2 GB resident, and it is not a VM or browser (qemu, podman, conmon, crun, runc, chrome, firefox, libvirt, virtqemud,
+  krunkit, gvproxy, chromium), none of its descendants is one, and its working directory has no file `.keep-running` (create
+  one for a job meant to run for days). It refuses a `--root` that is `/` or the home or above. It sends SIGTERM to it
+  and its descendants, waits 10 s, then SIGKILL to those whose start time is unchanged. It logs to
+  `~/.local/state/laptop-setup/orphan-reap.log`; `--dry-run` only prints. Tune with `--min-age-days`, `--min-rss-mb`, `--root`.
+  `make smoke-test` reports `agent-tmp` WARN when the timer is not active, and `shared-memory` WARN when Shmem is
+  over 16 GB, naming the biggest qemu process: a podman machine's memory backend counts as Shmem and does not show
+  in `df` of any tmpfs (`podman machine set --memory` sizes it).
 - Agent file modes: `agent-start` and `agent-getty` keep umask 077 for their own logs and state, but the harness they
   start (a started session, a getty daemon and the sessions it starts) runs under 022 where no one else can enter
   `$HOME` (no access for others, and for the group only when it is the user's own private group; a symlinked `$HOME`
