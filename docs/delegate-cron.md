@@ -169,8 +169,9 @@ placeholder untouched: stable, the one to compare ahead of time) and the filled 
 With a placeholder the preview prints no fleet-post-sign line to copy; take it from the last line of the sign run.
 Before the owner signs, `make fleet-hashes-check` (no key, no touch) previews what `origin/main` would render (a temporary worktree and this
 checkout's `config.yml`) and compares the two values with the ones in the open `fleet-sign-*` todo item: exit 0 when equal, 1 when a change
-on main moved them (it prints the values the item must then carry), 2 when it cannot tell. Run it after every merge to main until the
-owner has signed.
+on main moved them (it prints the values the item must then carry), 2 when it cannot tell (a failed fetch, a missing tool, a timeout, an
+item with two hash pairs). Run it after every merge to main until the owner has signed. `--ref HEAD` after `make pull` previews the exact
+tree his screen will show, which differs from `origin/main` when the checkout carries local commits.
 Afterwards `python3 scripts/accept-post-sign.py --expect-catalog SHA --expect-swarm SHA` checks, without sudo, that the signature took
 and the machine runs what was shown. Both values are required: the catalog sha256, and the swarm's signing digest (the `digest` line
 shown before the `yes`; the swarm.yml file sha is refused, since it leaves out the prompts). It checks the installed catalog against the
