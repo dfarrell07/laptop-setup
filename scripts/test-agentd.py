@@ -816,13 +816,13 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
     def test_run_hands_a_one_off_to_delegate_and_list_shows_its_state(self):
         self.fake_delegate()
         src = self.repo()
-        result = self.run_one_off('--content', 'internal', '--dir', str(src), env={'ANTHROPIC_BASE_URL': 'http://x'})
+        result = self.run_one_off('--content', 'personal', '--dir', str(src), env={'ANTHROPIC_BASE_URL': 'http://x'})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         run = self.home / '.cache/delegate/runs/20990101T000000-abc123'
         self.assertIn(f'run: {run.name}\nresult: {run}\n', result.stdout)
         self.assertNotIn('delegate wait', result.stdout)  # the manager may not run it
         self.assertEqual(self.delegated('argv'), ['run', '--kind', 'review', '--prompt-file', str(self.prompt.resolve()),
-                                                  '--content', 'internal'])
+                                                  '--content', 'personal'])
         self.assertEqual(self.delegated('cwd'), [str(src.resolve())])
         # the manager's own home and session must not reach delegate
         self.assertEqual([v for v in self.delegated('env') if v.startswith(('CLAUDE', 'ANTHROPIC'))], [])
@@ -904,6 +904,54 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         # mutation: without the check on the repository's top folder, delegate runs there
         self.mutated('agentd', ' && inside_roots "$top"', '')
         self.assertEqual(self.manager(*base, '--dir', str(nested)).returncode, 0)
+
+    def test_run_in_a_folder_takes_the_folders_class_and_refuses_a_looser_mark(self):
+        self.fake_delegate()
+        src = self.repo()
+        for says, given, ok, mark in (('personal', None, True, 'personal'), ('internal', None, True, 'internal'),
+                                      ('open', None, True, 'open'), ('open', 'internal', True, 'internal'),
+                                      ('personal', 'open', False, None), ('internal', 'open', False, None),
+                                      ('internal', 'personal', False, None), ('personal', 'internal', False, None)):
+            self.data_group_says(f'echo {says}\n')
+            (self.home / 'delegate.calls').unlink(missing_ok=True)
+            result = self.run_one_off('--dir', str(src), *(('--content', given) if given else ()))
+            self.assertEqual(result.returncode == 0, ok, (says, given, result.stderr))
+            if ok:
+                self.assertEqual(self.delegated('argv')[-2:], ['--content', mark], (says, given))
+            else:
+                self.assertIn('may not read', result.stderr, (says, given))
+                self.assertFalse((self.home / 'delegate.calls').exists(), (says, given))
+
+    def test_run_in_a_folder_data_group_cannot_judge_starts_nothing(self):
+        self.fake_delegate()
+        src = self.repo()
+        for body in ('echo "unknown" >&2; exit 2\n', 'echo maybe\n', 'echo open; exit 6\n'):
+            self.data_group_says(body)
+            result = self.run_one_off('--dir', str(src), '--content', 'open')
+            self.assertNotEqual(result.returncode, 0, body)
+            self.assertIn('data-group cannot say', result.stderr, body)
+        self.data_group.unlink()
+        self.assertIn('data-group cannot say', self.run_one_off('--dir', str(src)).stderr)
+        self.assertFalse((self.home / 'delegate.calls').exists())
+
+    def test_empty_and_repeated_flags_are_refused_in_run_and_start(self):
+        self.fake_delegate()
+        src = self.repo()
+        start = ['start', '--kind', 'interactive', '--pair', 'claude/personal', '--dir', str(src), '--name', 't1',
+                 '--title', 'Daniel Test', '--prompt-file', str(self.prompt)]
+        cases = [(('--content', ''), 'needs a value'), (('--content', 'open', '--content', 'personal'), 'given twice'),
+                 (('--effort', 'lookup'), 'given twice')]
+        for args, why in cases:
+            result = self.run_one_off(*args)
+            self.assertNotEqual(result.returncode, 0, args)
+            self.assertIn(why, result.stderr, args)
+        for args, why in ((('--content', ''), 'needs a value'), (('--group', '', '--content', 'open'), 'needs a value'),
+                          (('--content', 'open', '--content', 'personal'), 'given twice'),
+                          (('--group', 'work', '--content', 'open'), 'separate marks')):
+            result = self.manager(*start, *args)
+            self.assertNotEqual(result.returncode, 0, args)
+            self.assertIn(why, result.stderr, args)
+        self.assertTrue(self.no_calls())
 
     def test_run_says_when_delegate_starts_nothing_and_tries_nothing_else(self):
         self.fake_delegate(rc=3)
@@ -3473,7 +3521,7 @@ class LegacyGroupCallerTests(unittest.TestCase):
     ALLOWED = {'roles/claude/templates/chrome-agents.py.j2', 'docs/chrome.md', 'docs/agent-start.md', 'docs/agentd.md',
                'roles/claude/templates/agent-start.j2', 'roles/claude/templates/agentd.j2',
                'docs/handoff-agent-config-2026-12-13.md', 'roles/common/files/agent-baseline.md'}
-    CALL = re.compile(r'(agent-start (run|start)|agentd (start|run)|delegate run)\b[^\n]*--group\b')
+    CALL = re.compile(r'(agent-start (run|start|check)|agentd (start|run)|delegate run)\b[^\n]*--group\b')
 
     def test_no_shipped_caller_passes_the_legacy_group_mark(self):
         files = subprocess.run(['git', 'ls-files', 'roles', 'docs', 'scripts'], cwd=ROOT, capture_output=True, text=True,
@@ -3483,10 +3531,10 @@ class LegacyGroupCallerTests(unittest.TestCase):
             if name in self.ALLOWED or name.startswith('scripts/test-') or not (ROOT / name).is_file():
                 continue
             try:
-                lines = (ROOT / name).read_text().splitlines()
+                lines = re.sub(r'\\\n\s*', ' ', (ROOT / name).read_text()).splitlines()  # a line continued with a backslash is one
             except UnicodeDecodeError:
                 continue
-            found += [f'{name}:{n}' for n, line in enumerate(lines, 1) if self.CALL.search(line)]
+            found += [f'{name}: {line.strip()[:80]}' for n, line in enumerate(lines, 1) if self.CALL.search(line)]
         self.assertEqual(found, [], 'use --content (open|internal|personal|auto): delegate ignores --group')
 
     def test_the_allowed_callers_still_hold_the_legacy_mark_for_a_reason(self):
