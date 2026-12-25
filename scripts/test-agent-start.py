@@ -3133,10 +3133,12 @@ class AgentStartSwarm(AgentStartBase):
                         (sdir / f).unlink(missing_ok=True)
         # in a pane of its name: only in its own start folder, and a resume or restart mark only when resume_session sealed it
         self.assertIn('the folder it started in', self.pane_launch(name, sdir, self.work))
-        for mark, value in (('resume', uuid), ('restart', str(handoff))):
+        for mark, value in (('resume', uuid), ('restart', str(handoff)), ('run', uuid)):
             (sdir / mark).write_text(value + '\n')
             self.assertIn(f'its {mark} mark is not one agent-start recorded', self.pane_launch(name, sdir, start))
             (sdir / mark).unlink(missing_ok=True)
+        # and with no mark at all, in its own pane and its own start folder: run's one-time mark was taken by the first launch
+        self.assertIn('launches only with the one-time mark run or resume sealed for it', self.pane_launch(name, sdir, start))
         self.assertEqual(self.claude_calls(), 1)
         # the sealed mark is taken once: resume makes it, the launch uses it and drops it from the meta (a harness that stays)
         (self.bin / 'claude').write_text(STUB.format(name='claude'))
@@ -3149,6 +3151,136 @@ class AgentStartSwarm(AgentStartBase):
         (sdir / 'resume').write_text(uuid + '\n')
         self.assertIn('its resume mark is not one agent-start recorded', self.pane_launch(name, sdir, start))
         self.assertEqual(self.claude_calls(), 2)
+
+    def all_claude_argv(self):
+        calls = self.home / 'calls'
+        return [(c / 'argv').read_text().split('\0') for c in calls.glob('claude-*') if (c / 'argv').exists()] if calls.exists() else []
+
+    def test_a_swarm_bypass_launch_takes_only_the_prompt_run_read(self):
+        name, short = 'claude-personal-src-pr', 'pr'
+        # data-group is asked again at launch (the content recheck), before the prompt is read: it rewrites the prompt then
+        # (only once run has sealed the session's environment: run's own questions come before that)
+        self.data_group.write_text('#!/bin/sh\n[ ! -e "$HOME/race" ] || [ ! -e "$(cat "$HOME/race.after")" ] || '
+                                   'echo OTHER-PROMPT > "$(cat "$HOME/race")"\necho personal\n')
+        (self.home / 'race').write_text(str(self.prompt))
+        (self.home / 'race.after').write_text(str(self.state() / name / 'env'))
+        repo = self.repo()
+        refused = self.as_swarm(*self.run_args(dir=repo, extra=self.bypass_extra(), name=short, content='personal'))
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn('is not the prompt run read for it', refused.stderr)
+        self.assertFalse(any('OTHER-PROMPT' in ''.join(argv) for argv in self.all_claude_argv()))
+        self.assertEqual(self.claude_calls(), 0)
+        # with the prompt left alone it starts, and its meta holds the sha256 of what was passed on
+        (self.home / 'race').unlink()
+        self.prompt.write_text('the task\n')
+        ok = self.as_swarm(*self.run_args(dir=repo, extra=self.bypass_extra(), name='pq', content='personal'))
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        meta = (self.state() / 'claude-personal-src-pq/meta').read_text()
+        self.assertIn('\nprompt_sha=' + hashlib.sha256(b'the task').hexdigest() + '\n', meta)
+        self.assertNotIn('\nmark=', meta)  # taken by the launch
+        self.assertFalse((self.state() / 'claude-personal-src-pq/run').exists())
+
+    def test_another_repository_put_at_a_swarm_bypass_sessions_worktree_path_is_refused(self):
+        name, sdir, start, worktree = self.ended_swarm_bypass('ar')
+        other = self.work / 'other-ar'
+        other.mkdir()
+        git('init', '-q', str(other), cwd=self.work)
+        shutil.rmtree(worktree)
+        shutil.copytree(other, worktree, symlinks=True)
+        Path(start).mkdir(parents=True, exist_ok=True)
+        refused = self.as_swarm('resume', name, '--session-id', '0b7c1f52-93aa-4c1e-8d5e-2f4a6b7c8d9e')
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn('is not a worktree of', refused.stderr)
+        self.assertEqual(self.claude_calls(), 1)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), '/proc names the real program only on Linux')
+    def test_a_caller_path_with_another_python3_or_lying_tools_is_not_the_swarm(self):
+        fake = self.home / 'fakebin'
+        fake.mkdir(parents=True)
+        (fake / 'python3').symlink_to(shutil.which('xargs'))
+        for tool in ('readlink', 'realpath'):
+            (fake / tool).write_text(f'#!/bin/sh\necho {os.path.realpath(sys.executable)}\n')
+            (fake / tool).chmod(0o755)
+        args = self.run_args(dir=self.repo(), extra=self.bypass_extra(), name='fp')
+        py = self.swarm_py()
+        py.parent.mkdir(parents=True, exist_ok=True)
+        py.write_text(self.SWARM_STUB)
+        env = self.env(PATH=f'{fake}:{self.env()["PATH"]}')
+        # xargs -I <the swarm's program> runs agent-start as its child, with argv[1] -I and argv[2] the program, as python3 would
+        for argv0 in (str(fake / 'python3'), shutil.which('xargs')):
+            result = subprocess.run([argv0, '-I', str(py), '/bin/bash', str(self.out / 'agent-start-bypass'), *args], input='x\n',
+                                    env=env, capture_output=True, text=True, cwd=self.work, timeout=60)
+            self.refused(result, '--via swarm --mode bypass is only for agent-swarm')
+        self.assertEqual(self.sessions(), [])
+
+    def test_a_mark_file_written_after_launch_read_the_sealed_one_is_refused(self):
+        name, short = 'claude-personal-src-rc', 'rc'
+        result = self.as_swarm(*self.run_args(dir=self.repo(), extra=self.bypass_extra(), name=short, content='personal'))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.call('claude')
+        self.tmux('kill-server')
+        sdir = self.state() / name
+        uuid, other = '0b7c1f52-93aa-4c1e-8d5e-2f4a6b7c8d9e', '1c8d2a63-04bb-4d2f-9e6f-3a5b7c8d9e0f'
+        # data-group is asked again at launch after the mark checks (the content recheck): it writes another resume mark then
+        self.data_group.write_text('#!/bin/sh\n[ ! -e "$HOME/race" ] || printf "%s\\n" ' + other + ' > "$(cat "$HOME/race")"\n'
+                                   'echo personal\n')
+        (self.home / 'race').write_text(str(sdir / 'resume'))
+        refused = self.as_swarm('resume', name, '--session-id', uuid)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn('a resume or restart mark appeared', refused.stderr)
+        self.assertFalse(any(other in argv for argv in self.all_claude_argv()))
+        self.assertEqual(len(self.all_claude_argv()), 1)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'holds the flock that Linux runs use')
+    def test_a_worktree_swapped_for_a_link_while_resume_waits_for_the_lock_is_refused(self):
+        name, sdir, start, worktree = self.ended_swarm_bypass('lw')
+        lock = open(self.state() / 'lock.flock', 'a')
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        out = {}
+        resuming = threading.Thread(target=lambda: out.update(r=self.as_swarm('resume', name, '--session-id',
+                                                                               '0b7c1f52-93aa-4c1e-8d5e-2f4a6b7c8d9e')))
+        try:
+            resuming.start()
+            time.sleep(2)  # past the checks before the lock, waiting for it
+            self.assertTrue(resuming.is_alive())
+            aside = self.work / 'elsewhere-lw'
+            shutil.move(worktree, str(aside))
+            Path(worktree).symlink_to(aside)
+        finally:
+            lock.close()
+        resuming.join(timeout=60)
+        self.assertNotEqual(out['r'].returncode, 0, out['r'].stdout)
+        self.assertIn('is not inside the worktree run made for it', out['r'].stderr)
+        self.assertEqual(self.claude_calls(), 1)
+
+    def test_resume_of_a_swarm_bypass_session_with_an_unreadable_state_still_asks_for_the_caller(self):
+        name, sdir, _, _ = self.ended_swarm_bypass('ur')
+        sdir.chmod(0o755)  # valid_sdir fails: the early caller check lets it through, resume_session refuses it
+        try:
+            refused = self.start('resume', name, '--session-id', '0b7c1f52-93aa-4c1e-8d5e-2f4a6b7c8d9e', script='agent-start-bypass')
+        finally:
+            sdir.chmod(0o700)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn('refused', refused.stderr)
+        self.assertEqual(self.claude_calls(), 1)
+        refused = self.start('resume', name, '--session-id', '0b7c1f52-93aa-4c1e-8d5e-2f4a6b7c8d9e', script='agent-start-bypass')
+        self.assertIn('only agent-swarm restarts or resumes it', refused.stderr)
+        self.assertEqual(self.claude_calls(), 1)
+
+    def test_resume_of_a_managers_bypass_session_seals_no_mark(self):
+        name = 'claude-personal-src-mb'
+        result = self.as_manager(*self.run_args(dir=self.repo(), extra=['--mode', 'bypass'], name='mb'))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.call('claude')
+        self.tmux('kill-server')
+        uuid = '0b7c1f52-93aa-4c1e-8d5e-2f4a6b7c8d9e'
+        ok = self.start('resume', name, '--session-id', uuid)
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertTrue(wait_for(lambda: self.claude_calls() == 2))
+        argv = [a for a in self.all_claude_argv() if '--resume' in a][0]
+        self.assertEqual(argv[argv.index('--resume') + 1], uuid)
+        self.assertIn('bypassPermissions', argv)
+        self.assertNotIn('\nmark=', (self.state() / name / 'meta').read_text())
 
     def test_a_swarm_bypass_run_on_a_folder_that_is_not_a_repository_is_refused_before_anything_starts(self):
         for step in ('run', 'check'):

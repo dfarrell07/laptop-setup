@@ -1370,6 +1370,28 @@ class FleetSign(Case):
         self.assertRegex(self.text(), r'still working on apply agents, \d+s so far \(at: claude : Deploy a slow thing\): no touch needed')
         self.assertIn('can take several minutes', self.text())
 
+    def test_a_config_edited_while_the_chunks_apply_signs_nothing(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        (self.home / '.local/bin/make').write_text(
+            '#!/bin/sh\necho "$(basename "$0") $*" >> "$FLEET_LOG"\n'
+            f'echo "agent_swarm_allow_bypass: true" >> {self.config}\n')
+        self.assertEqual(self.go(), 1, self.text())
+        self.assertIn('config.yml changed while the chunks were applied', self.text())
+        self.assertFalse(any('sign' in c for c in self.calls()), self.calls())
+
+    def test_an_installed_agent_start_with_the_switch_not_as_shown_signs_nothing(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        installed = self.home / '.local/bin/agent-start'
+        for line, rc in (('SWARM_ALLOW_BYPASS=1\n', 1), ('', 1), ('SWARM_ALLOW_BYPASS=0\nSWARM_ALLOW_BYPASS=1\n', 1),
+                         ('SWARM_ALLOW_BYPASS=0\n', 0)):
+            self.out.clear()
+            self.log.write_text('')
+            installed.write_text('#!/bin/bash\n' + line)
+            self.assertEqual(self.go(), rc, line + self.text())
+            if rc:
+                self.assertIn('the installed agent-start has SWARM_ALLOW_BYPASS=', self.text())
+                self.assertFalse(any('sign' in c for c in self.calls()), self.calls())
+
     def test_each_touch_is_announced_before_the_signer_runs(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         self.assertEqual(self.go(), 0, self.text())

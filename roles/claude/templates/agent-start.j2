@@ -595,17 +595,17 @@ manager_caller() {
 # accident or on a relayed instruction, but anything running as this user can run the deployed agent-swarm.py (which it can also
 # edit) or rewrite its own process listing; docs/agent-swarm.md says what it does and does not stop.
 swarm_caller() {
-	local args interp a1 a2 exe want py
+	# the system's own tools, never ones the caller's PATH finds first (a python3 that is another program, a readlink that lies)
+	local PATH=/usr/bin:/bin:/usr/sbin:/sbin
+	local args interp a1 a2 exe
+	# only the python3 Ansible found when it rendered this script (TRUST_PY): without it no caller is the swarm's program
+	case $TRUST_PY in /*) [ -x "$TRUST_PY" ] || return 1 ;; *) return 1 ;; esac
 	if [ "$(uname -s)" = Linux ] || [ -d /proc/self ]; then
 		# Linux: the real argument vector (NUL-separated) and the real program, which `exec -a` cannot fake: argv[0] is the
-		# interpreter, then -I and the script as their own arguments. The program must be the python3 the wrapper runs
-		# (TRUST_PY, else python3 on PATH), resolved; nothing readable here means no
+		# interpreter, then -I and the script as their own arguments. The program must be TRUST_PY, resolved; nothing
+		# readable here means no
 		[ -r "/proc/$PPID/cmdline" ] && exe=$(readlink "/proc/$PPID/exe" 2>/dev/null) && [ -n "$exe" ] || return 1
-		want=
-		for py in "$TRUST_PY" "$(command -v python3 2>/dev/null)"; do
-			[ -n "$py" ] && [ -x "$py" ] && [ "$(realpath "$py" 2>/dev/null)" = "$exe" ] && want=1
-		done
-		[ -n "$want" ] || return 1
+		[ "$(realpath "$TRUST_PY" 2>/dev/null)" = "$exe" ] || return 1
 		{ IFS= read -r -d '' _; IFS= read -r -d '' a1; IFS= read -r -d '' a2; } <"/proc/$PPID/cmdline" || return 1
 		[ "$a1" = -I ] && [ "$a2" = "$SWARM_PY" ] && return 0
 		return 1
@@ -619,23 +619,25 @@ swarm_caller() {
 	interp=${args%% -I "$SWARM_PY"*}
 	case $interp in /*) ;; *) return 1 ;; esac
 	case $interp in *" -"*) return 1 ;; esac
-	case ${interp##*/} in python | python3 | python3.[0-9] | python3.[0-9][0-9]) return 0 ;; esac
-	return 1
+	# TRUST_PY, as the path it was started by or resolved
+	[ "$interp" = "$TRUST_PY" ] || [ "$interp" = "$(realpath "$TRUST_PY" 2>/dev/null)" ]
 }
 
 # restart and resume take their input from the caller (a handoff file, a conversation id): a swarm session that runs in bypass
 # mode is driven that way only by the swarm's own program, so the signed entry stays the one way to start it or give it a new first prompt (attach and messages from peers still reach it).
-# revive reads the conversation id from the session's own state; it asks here too, though a swarm session is never a kept one.
+# This is an early exit, before restart reads its handoff; the check that counts is the one resume_session makes from the meta it
+# goes on with (swarm_bypass_refusal), so a state directory unreadable here and readable there cannot skip it.
+swarm_bypass_refusal() { echo "refused: $1 is a swarm session in --mode bypass; only agent-swarm restarts or resumes it (docs/agent-swarm.md)"; }
 swarm_bypass_caller_only() {
 	local sdir=$STATE/$1
 	known "$1"
 	valid_sdir "$sdir" || return 0 # resume_session refuses it with its own message
 	meta_load "$sdir"
 	[ "$M_via" = swarm ] && [ "$M_mode" = bypass ] || return 0
-	swarm_caller || die "refused: $1 is a swarm session in --mode bypass; only agent-swarm restarts or resumes it (docs/agent-swarm.md)" 2
+	swarm_caller || die "$(swarm_bypass_refusal "$1")" 2
 }
 
-# Whether a swarm or manager session in bypass ($2, state directory $1, its meta in M_*) still has the place run made for it: the
+# Whether a swarm session ($2, state directory $1, its meta in M_*) still has the place run made for it: the
 # worktree $STATE/worktrees/<session>.<six letters or digits>, a real folder (no link in the way, nor at $STATE or $STATE/worktrees)
 # that is not the worktrees folder itself, and its start folder inside it. BYPASS_WHY says why not.
 bypass_place() {
@@ -647,7 +649,13 @@ bypass_place() {
 	case ${M_worktree##*.} in *[!A-Za-z0-9]*) return 1 ;; esac
 	[ -d "$M_worktree" ] && [ ! -L "$M_worktree" ] && [ -d "$start" ] && [ ! -L "$start" ] || return 1
 	wtroot=$(abspath "$STATE/worktrees") && wtreal=$(abspath "$M_worktree") && startreal=$(abspath "$start") || return 1
-	[ "$wtreal" != "$wtroot" ] && under "$wtreal" "$wtroot" && under "$startreal" "$wtreal"
+	[ "$wtreal" != "$wtroot" ] && under "$wtreal" "$wtroot" && under "$startreal" "$wtreal" || return 1
+	# and it is a worktree of the repository run recorded, not another one put at that path: the same git common directory
+	BYPASS_WHY="$M_worktree is not a worktree of $M_repo, the repository run made it from"
+	local mine theirs
+	mine=$(git -C "$M_worktree" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && [ -n "$mine" ] &&
+		theirs=$(git -C "$M_repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && [ -n "$theirs" ] &&
+		mine=$(abspath "$mine") && theirs=$(abspath "$theirs") && [ "$mine" = "$theirs" ]
 }
 
 # --group auto: data-group (roles/claude/files/agent-data-group.py) decides from the folder (work_orgs, work_dirs
@@ -738,7 +746,7 @@ meta_get() { sed -n "s/^$2=//p" "$1/meta" | head -n 1; }
 meta_load() {
 	local k v line
 	M_pair='' M_mode='' M_via='' M_group='' M_content='' M_group_guessed='' M_worktree='' M_repo='' M_trusted='' M_prompt='' M_report_to=''
-	M_chrome='' M_model='' M_title='' M_settings='' M_settings_sha='' M_add_dir='' M_trusted_add='' M_add_main='' M_keep='' M_mark=''
+	M_chrome='' M_model='' M_title='' M_settings='' M_settings_sha='' M_add_dir='' M_trusted_add='' M_add_main='' M_keep='' M_mark='' M_prompt_sha=''
 	# M_add_dir, M_trusted_add, M_add_main: every such line, one per line
 	while IFS= read -r line; do
 		k=${line%%=*} v=''
@@ -749,7 +757,7 @@ meta_load() {
 		worktree) [ -n "$M_worktree" ] || M_worktree=$v ;; repo) [ -n "$M_repo" ] || M_repo=$v ;;
 		trusted) [ -n "$M_trusted" ] || M_trusted=$v ;; prompt) [ -n "$M_prompt" ] || M_prompt=$v ;;
 		report_to) [ -n "$M_report_to" ] || M_report_to=$v ;; chrome) [ -n "$M_chrome" ] || M_chrome=$v ;;
-		keep) [ -n "$M_keep" ] || M_keep=$v ;; mark) [ -n "$M_mark" ] || M_mark=$v ;; model) [ -n "$M_model" ] || M_model=$v ;; title) [ -n "$M_title" ] || M_title=$v ;;
+		keep) [ -n "$M_keep" ] || M_keep=$v ;; mark) [ -n "$M_mark" ] || M_mark=$v ;; prompt_sha) [ -n "$M_prompt_sha" ] || M_prompt_sha=$v ;; model) [ -n "$M_model" ] || M_model=$v ;; title) [ -n "$M_title" ] || M_title=$v ;;
 		settings) [ -n "$M_settings" ] || M_settings=$v ;; settings_sha) [ -n "$M_settings_sha" ] || M_settings_sha=$v ;;
 		add_dir) M_add_dir=$M_add_dir$v$'\n' ;; trusted_add) M_trusted_add=$M_trusted_add$v$'\n' ;;
 		add_main) M_add_main=$M_add_main$v$'\n' ;;
@@ -1133,6 +1141,8 @@ lock_yield() { use_flock || sleep 0.25; }
 sha_of() {
 	if command -v sha256sum >/dev/null; then sha256sum -- "$1"; else shasum -a 256 -- "$1"; fi | cut -d ' ' -f 1
 }
+# the sha256 of text $1 as launch passes it on (what "$(cat FILE)" holds)
+sha_text() { printf '%s' "$1" | if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -d ' ' -f 1; }
 
 # Pin the posture file: run's --settings FILE ($settings) is copied into the session's own folder as a 0600 file, the COPY
 # is checked, and the copy's path and sha256 are what meta records and claude gets, so a file the session (or anyone) edits
@@ -1167,6 +1177,7 @@ write_meta() {
 		[ -z "$model" ] || printf 'model=%s\n' "$model"
 		[ -z "$title" ] || printf 'title=%s\n' "$title"
 		[ -z "$settings" ] || printf 'settings=%s\nsettings_sha=%s\n' "$settings" "$settings_sha"
+		[ -z "$run_mark" ] || printf 'mark=run:%s\nprompt_sha=%s\n' "$run_mark" "$prompt_sha"
 		[ -z "$adddirs" ] || printf '%s' "$adddirs" | while IFS= read -r n; do printf 'add_dir=%s\n' "$n"; done
 		[ -z "$ADD_MAINS" ] || printf '%s' "$ADD_MAINS" | while IFS= read -r n; do printf 'add_main=%s\n' "$n"; done
 		[ -z "$GUESSED" ] || printf 'group_guessed=1\n'
@@ -1511,6 +1522,13 @@ EOF4
 	case $dir$prompt in *[[:cntrl:]]*) die "paths with control characters are not supported" 2 ;; esac
 	command -v tmux >/dev/null || die "tmux is not installed"
 	SESSION=$(printf '%s-%s-%s' "${pair%/*}-${pair#*/}" "$(basename "$dir")" "$name" | tr -c 'A-Za-z0-9_-' '_')
+	# a swarm bypass session launches once from what run set up: a one-time mark sealed in its meta (with $sdir/run), and the
+	# prompt as run read it, so a launch replayed by hand from the state, or with another prompt, starts nothing
+	run_mark='' prompt_sha=''
+	if [ "$VIA:$MODE" = swarm:bypass ]; then
+		run_mark=$(new_uuid) || die "cannot make a launch mark"
+		prompt_sha=$(sha_text "$(cat -- "$prompt")") || die "cannot read $prompt"
+	fi
 	if [ "$HARNESS" != claude ]; then # only Claude sessions message back
 		[ -z "$reported" ] || echo "warning: --report-to is ignored: $HARNESS sessions do not message back (read $RESULTS/$SESSION.md)" >&2
 		report=''
@@ -1520,7 +1538,7 @@ EOF4
 	fi
 	if [ -n "$CHECK" ]; then # everything above is run's own validation; nothing below happens
 		[ ! -L "$STATE" ] || die "refused: $STATE is a symbolic link"
-		[ ! -L "$STATE/worktrees" ] || die "refused: $STATE/worktrees is a symbolic link"
+		[ "$VIA:$MODE" != swarm:bypass ] || [ ! -L "$STATE/worktrees" ] || die "refused: $STATE/worktrees is a symbolic link"
 		check_where "$dir" "$wt" "$here"
 		ADD_TRUST_STATE=''
 		check_add_trust
@@ -1530,7 +1548,8 @@ EOF4
 
 	mkdir -p "$STATE" "$RESULTS" "$STATE/worktrees" || die "cannot create $STATE"
 	[ ! -L "$STATE" ] || die "refused: $STATE is a symbolic link"
-	[ ! -L "$STATE/worktrees" ] || die "refused: $STATE/worktrees is a symbolic link" # where every new worktree goes
+	# where a swarm bypass session's new worktree goes (bypass_place checks it again at resume and launch)
+	[ "$VIA:$MODE" != swarm:bypass ] || [ ! -L "$STATE/worktrees" ] || die "refused: $STATE/worktrees is a symbolic link"
 	local sdir=$STATE/$SESSION wtpath='' start=$dir top='' sub='' base='' basec='' result=$RESULTS/$SESSION.md
 	lock
 	load_live
@@ -1656,6 +1675,7 @@ EOF4
 		[ -z "$report" ] || printf '%s\0' "AGENT_REPORT_TO=$report"
 	} > "$sdir/env.new"
 	seal "$sdir" env "$sdir/env.new"
+	[ -z "$run_mark" ] || printf '%s\n' "$run_mark" > "$sdir/run" || { cleanup "$SESSION" >/dev/null 2>&1; die "cannot write $sdir/run"; }
 
 	spawn_tmux || { cleanup "$SESSION" >/dev/null 2>&1; die "could not start tmux session $SESSION"; }
 	unlock
@@ -1809,12 +1829,13 @@ resume_session() {
 	[ "$kind" = resume ] || [ "$M_via" = swarm ] || [ -n "$M_keep" ] || [ ! -e "$RESULTS/$s.md" ] || die "refused: $s wrote its result, so it is done"
 	start=$(meta_get "$sdir" start)
 	[ -d "$start" ] && [ ! -L "$start" ] || die "refused: its folder $start is gone, so the conversation has nowhere to continue"
-	# a manager session, and a swarm session with a worktree or in bypass, works in the worktree run made for it (bypass_place), so
-	# a link put there or an edited worktree= cannot take the resumed session to another place; a swarm session in auto mode with
-	# no worktree (worktree: false, or a folder that is no repository) resumes in its plain folder
+	# a swarm session with a worktree or in bypass works in the worktree run made for it (bypass_place), so a link put there or an
+	# edited worktree= cannot take the resumed session to another place; a swarm session in auto mode with no worktree
+	# (worktree: false, or a folder that is no repository) resumes in its plain folder. Other sessions are as they were.
 	local bypass=''
-	[ "$M_mode" = bypass ] && { [ "$M_via" = swarm ] || [ "$M_via" = manager ]; } && bypass=1
-	if [ "$M_via" = manager ] || { [ "$M_via" = swarm ] && { [ -n "$M_worktree" ] || [ -n "$bypass" ]; }; }; then
+	[ "$M_via:$M_mode" = swarm:bypass ] && bypass=1
+	[ -z "$bypass" ] || swarm_caller || die "$(swarm_bypass_refusal "$s")" 2
+	if [ "$M_via" = swarm ] && { [ -n "$M_worktree" ] || [ -n "$bypass" ]; }; then
 		bypass_place "$sdir" "$s" || die "refused: $BYPASS_WHY"
 	fi
 	[ "$M_via" != swarm ] || [ -z "$M_keep" ] || die "refused: keep=1 with via=swarm in $sdir/meta (a swarm session is never kept)" 2
@@ -1868,7 +1889,7 @@ resume_session() {
 	for k in failed screen; do
 		[ ! -e "$RESULTS/$s.$k" ] || mv "$RESULTS/$s.$k" "$RESULTS/$s-$(date +%s)-$$.$k"
 	done
-	rm -f "$sdir/resume" "$sdir/restart" # a mark an earlier launch never read
+	rm -f "$sdir/resume" "$sdir/restart" "$sdir/run" # a mark an earlier launch never read
 	# the place again, after the wait for the lock and for the harness to end, right before the new pane starts
 	[ -z "$bypass" ] || bypass_place "$sdir" "$s" || { unlock; die "refused: $BYPASS_WHY"; }
 	printf '%s\n' "$id" > "$sdir/$kind" || { unlock; die "cannot write $sdir/$kind"; }
@@ -1973,20 +1994,28 @@ launch() {
 		[ "$VIA" != swarm ] || [ "$MODE" != bypass ] || [ "$M_settings_sha" = "$SWARM_POSTURE_SHA256" ] ||
 			die "refused: a swarm session in --mode bypass needs the shipped draft-only posture file ($sdir/meta)" 2
 	fi
-	# a bypass session (mode_args let only the swarm's and the manager's through) starts only as run or resume_session set it up:
-	# in the pane spawn_tmux made for it (_exec keeps that pane's process id through its exec, so this is that process), in the
-	# folder run recorded inside the worktree run made for it, and with a resume or restart mark only as sealed in its meta
-	if [ "$MODE" = bypass ]; then
+	# a swarm bypass session starts only as run or resume_session set it up: in the pane spawn_tmux made for it (_exec keeps that
+	# pane's process id through its exec, so this is that process), in the folder run recorded inside the worktree run made for
+	# it, and only with the one-time mark run or resume sealed in its meta for this launch (run, resume or restart). Each mark
+	# file is read once, here, and the values kept; a mark file found later is refused. The manager's bypass sessions are as
+	# they were.
+	local sealed='' mark_resume='' mark_restart='' mark_run='' k v
+	if [ "$VIA:$MODE" = swarm:bypass ]; then
+		sealed=1
 		[ "$(t display-message -p -t "=$session:" '#{pane_pid}' 2>/dev/null)" = "$$" ] ||
 			die "refused: a session in --mode bypass runs only in its own tmux pane, and this is not the pane agent-start started for it" 2
 		bypass_place "$sdir" "$session" || die "refused: $BYPASS_WHY" 2
 		[ "$(pwd -P)" = "$(abspath "$(meta_get "$sdir" start)")" ] ||
 			die "refused: a session in --mode bypass runs only in the folder it started in ($(meta_get "$sdir" start))" 2
-		local k
-		for k in resume restart; do
-			[ ! -e "$sdir/$k" ] || [ "$M_mark" = "$k:$(head -n 1 "$sdir/$k")" ] ||
-				die "refused: its $k mark is not one agent-start recorded (mark= in $sdir/meta)" 2
+		for k in resume restart run; do
+			[ -e "$sdir/$k" ] || continue
+			v=$(head -n 1 "$sdir/$k")
+			[ -n "$v" ] && [ "$M_mark" = "$k:$v" ] || die "refused: its $k mark is not one agent-start recorded (mark= in $sdir/meta)" 2
+			rm -f "$sdir/$k" || die "cannot remove $sdir/$k"
+			case $k in resume) mark_resume=$v ;; restart) mark_restart=$v ;; run) mark_run=$v ;; esac
 		done
+		[ -n "$mark_resume$mark_restart$mark_run" ] ||
+			die "refused: a swarm session in --mode bypass launches only with the one-time mark run or resume sealed for it (mark= in $sdir/meta)" 2
 		# taken once: a mark file written again later finds no sealed mark
 		if [ -n "$M_mark" ]; then
 			grep -v '^mark=' "$sdir/meta" > "$sdir/meta.new" && seal "$sdir" meta "$sdir/meta.new" ||
@@ -2032,7 +2061,15 @@ EOF3
 	fi
 	# resume left the session id of the conversation to continue; the harness gets it and no first message
 	local resume=''
-	if [ -e "$sdir/resume" ]; then
+	if [ -n "$sealed" ]; then
+		[ ! -e "$sdir/resume" ] && [ ! -e "$sdir/restart" ] && [ ! -e "$sdir/run" ] ||
+			die "refused: a resume or restart mark appeared in $sdir after launch read the sealed one" 2
+		if [ -n "$mark_resume" ]; then
+			[ "$HARNESS" = claude ] || die "refused: $sdir/resume in a $HARNESS session"
+			resume=$mark_resume
+			valid_uuid "$resume" || die "refused: $sdir/resume does not hold a session id"
+		fi
+	elif [ -e "$sdir/resume" ]; then
 		[ "$HARNESS" = claude ] || die "refused: $sdir/resume in a $HARNESS session"
 		resume=$(head -n 1 "$sdir/resume")
 		valid_uuid "$resume" || die "refused: $sdir/resume does not hold a session id"
@@ -2051,7 +2088,13 @@ EOF3
 	fi
 	# restart left the handoff: a new conversation, told to continue from it instead of from the prompt
 	unset AGENT_START_RESTART # only this launch's own, never one the tmux server carried over
-	if [ -e "$sdir/restart" ]; then
+	if [ -n "$sealed" ]; then
+		if [ -n "$mark_restart" ]; then
+			restart=$mark_restart
+			valid_handoff "$restart" || die "refused: $sdir/restart does not name a handoff"
+			export AGENT_START_RESTART=$restart
+		fi
+	elif [ -e "$sdir/restart" ]; then
 		restart=$(head -n 1 "$sdir/restart")
 		valid_handoff "$restart" || die "refused: $sdir/restart does not name a handoff"
 		rm -f "$sdir/restart"
@@ -2062,6 +2105,9 @@ EOF3
 		text="This session was restarted fresh to keep its context small: the earlier conversation is gone. Read your handoff at $restart and continue the work it describes. Your original task prompt is $prompt; read it only for what the handoff lacks."
 	else
 		text=$(cat -- "$prompt") || die "cannot read $prompt"
+		# a swarm bypass session's first prompt is the one run read: the bytes taken here, not the file read again
+		[ -z "$sealed" ] || { [ -n "$M_prompt_sha" ] && [ "$(sha_text "$text")" = "$M_prompt_sha" ]; } ||
+			die "refused: $prompt is not the prompt run read for it (prompt_sha in $sdir/meta)" 2
 	fi
 	local lead='When you are done, write a short summary of the outcome to'
 	[ "$VIA" != swarm ] || [ -z "$title" ] || lead='When you finish a task, append a short summary to' # a standing agent (it has a title) is not a one-shot task
@@ -2471,6 +2517,7 @@ revive() {
 		valid_uuid "$id" || { echo "cannot revive $s: no conversation id recorded" >&2; rc=1; continue; }
 		if [ -n "$dry" ]; then echo "would revive $s"; continue; fi
 		log "revive $s"
+		# defence in depth: kept() leaves swarm sessions out, so this check finds none today
 		(swarm_bypass_caller_only "$s" && REVIVE=1 resume_session "$s" "$id") || rc=1
 	done
 	return "$rc"

@@ -868,6 +868,25 @@ def write_staging(home, want):
         raise StepFailed(f'stage again: {err}') from None
 
 
+def applied_switch_refusal(home, root, after, shown):
+    """The applies read config.yml again as they ran: an edit made while they ran must not turn the swarm's bypass switch on behind
+    a screen that showed it off, nor be sealed by the touches that follow. config.yml must still be what was written, and the
+    installed agent-start must carry the switch as shown (a missing agent-start starts no session at all)."""
+    if read_config(root / 'config.yml') != after:
+        raise StepFailed('config.yml changed while the chunks were applied: nothing is signed; run make fleet-sign again')
+    try:
+        text = (home / '.local/bin/agent-start').read_text(errors='replace')
+    except FileNotFoundError:
+        return
+    lines = re.findall(r'^SWARM_ALLOW_BYPASS=(\S*)', text, re.M)
+    if shown == 'unknown':
+        return  # shown as unknown, to be read as on: either value is what the screen said could be
+    want = '1' if shown is True else '0'
+    if lines != [want]:
+        raise StepFailed(f'the installed agent-start has SWARM_ALLOW_BYPASS={",".join(lines) or "(none)"}, not the {want} shown: '
+                         'nothing is signed; run make fleet-sign again')
+
+
 def verify_installed(home, staged):
     """The installed trees are exactly what the owner was shown."""
     bad, why = [], []
@@ -1196,6 +1215,8 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
                 step = f'apply {chunk}'
                 out(f'fleet-sign: {step} (no sudo, no touch; can take several minutes on a busy machine) ...')
                 run(step, [make, 'apply', f'CHUNK={chunk}', 'NOKEY=1', 'NOSUDO=1'], log, env, cwd=root, out=out)
+            step = 'config.yml and the switch as shown'
+            applied_switch_refusal(home, root, after, bypass[0])
             step = 'install'
             install(home, staged, stale)
             touches = 0
