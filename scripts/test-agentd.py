@@ -624,6 +624,15 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         self.assertNotIn('the session is ended for you', argv[-1])
         self.assertTrue(cwd.endswith(claim['session']) or str(repo) in cwd or 'worktrees' in cwd, cwd)
 
+    def test_a_developer_is_not_started_on_an_internal_folder(self):
+        _, ident = self.issue_setup()
+        self.data_group_says('echo internal\n')  # a work repository, or one made private since
+        self.assertEqual(self.request('--repo', 'proj', ident).returncode, 0)
+        done = self.manager('upkeep')
+        self.assertIn('does not take internal data', done.stderr)
+        self.assertNotEqual(self.claims()[0]['state'], 'started')
+        self.assertTrue(self.no_calls())
+
     def test_talk_resumes_and_attaches_the_claims_developer_and_upkeep_releases_a_closed_one(self):
         _, ident = self.issue_setup()
         tool = [sys.executable, '-I', str(self.home / '.local/bin/agent-issue')]
@@ -933,6 +942,20 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         self.assertEqual(self.delegated('argv')[-2:], ['--content', 'internal'])
         self.assertIn('may not read', self.run_one_off('--dir', str(src), '--content', 'open').stderr)
 
+    def test_the_legacy_group_mark_never_puts_internal_data_on_a_personal_pair(self):
+        src = self.repo()
+        args = ['start', '--pair', 'claude/personal', '--dir', str(src), '--name', 't1', '--title', 'Daniel Test',
+                '--prompt-file', str(self.prompt)]
+        for body in ('echo internal\n', 'echo internal; exit 5\n', 'echo maybe\n', 'exit 2\n', 'exit 4\n'):
+            self.data_group_says(body)
+            for group in ('work', 'auto', 'personal'):
+                result = self.manager(*args, '--group', group)
+                self.assertNotEqual(result.returncode, 0, (body, group))
+                self.assertIn('needs a folder data-group reads as open or personal', result.stderr, (body, group))
+        self.assertTrue(self.no_calls())
+        self.data_group_says('echo personal\n')
+        self.assertEqual(self.manager(*args, '--group', 'work').returncode, 0)
+
     def test_run_in_a_folder_data_group_cannot_judge_starts_nothing(self):
         self.fake_delegate()
         src = self.repo()
@@ -958,7 +981,8 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
             self.assertIn(why, result.stderr, args)
         for args, why in ((('--content', ''), 'needs a value'), (('--group', '', '--content', 'open'), 'needs a value'),
                           (('--content', 'open', '--content', 'personal'), 'given twice'),
-                          (('--group', 'work', '--content', 'open'), 'separate marks')):
+                          (('--group', 'work', '--content', 'open'), 'separate marks'),
+                          (('--content=open',), 'unknown option')):
             result = self.manager(*start, *args)
             self.assertNotEqual(result.returncode, 0, args)
             self.assertIn(why, result.stderr, args)
@@ -3544,9 +3568,11 @@ class LegacyGroupCallerTests(unittest.TestCase):
     deliberate: chrome-agents (`--chrome` needs the work context, which `--content` cannot say) and the docs of the legacy form."""
 
     ALLOWED = {'roles/claude/templates/chrome-agents.py.j2', 'docs/chrome.md', 'docs/agent-start.md', 'docs/agentd.md',
-               'roles/claude/templates/agent-start.j2', 'roles/claude/templates/agentd.j2',
                'docs/handoff-agent-config-2026-12-13.md', 'roles/common/files/agent-baseline.md'}
-    CALL = re.compile(r'(agent-start (run|start|check)|agentd (start|run)|delegate run)\b[^\n]*--group\b')
+    # the two launchers parse the legacy flag themselves: only a call they make to another tool is checked, whatever its quoting
+    PARSERS = {'roles/claude/templates/agent-start.j2', 'roles/claude/templates/agentd.j2'}
+    CALL = re.compile(r"""(agent-start['"]?,?\s*['"]?(run|start|check)|agentd['"]?,?\s*['"]?(start|run)|delegate['"]?,?\s*['"]?run)\b[^\n]*['"]?--group\b""")
+    PARSER_CALL = re.compile(r'("\$(AGENT_START|DELEGATE|DATA_GROUP)")[^\n]*--group\b')
 
     def test_no_shipped_caller_passes_the_legacy_group_mark(self):
         files = subprocess.run(['git', 'ls-files', 'roles', 'docs', 'scripts'], cwd=ROOT, capture_output=True, text=True,
@@ -3555,11 +3581,12 @@ class LegacyGroupCallerTests(unittest.TestCase):
         for name in files:
             if name in self.ALLOWED or name.startswith('scripts/test-') or not (ROOT / name).is_file():
                 continue
+            pattern = self.PARSER_CALL if name in self.PARSERS else self.CALL
             try:
                 lines = re.sub(r'\\\n\s*', ' ', (ROOT / name).read_text()).splitlines()  # a line continued with a backslash is one
             except UnicodeDecodeError:
                 continue
-            found += [f'{name}: {line.strip()[:80]}' for n, line in enumerate(lines, 1) if self.CALL.search(line)]
+            found += [f'{name}: {line.strip()[:80]}' for n, line in enumerate(lines, 1) if pattern.search(line)]
         self.assertEqual(found, [], 'use --content (open|internal|personal|auto): delegate ignores --group')
 
     def test_the_allowed_callers_still_hold_the_legacy_mark_for_a_reason(self):
