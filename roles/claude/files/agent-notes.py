@@ -245,29 +245,47 @@ _verified = {}      # state dir -> {key: bool}, loaded once per process
 _verified_dirty = set()
 
 
+def load_verified(path):
+    """The saved results, or {} when the file is missing, not JSON, or not ours alone: the cache decides what `read` calls
+    verified, so only a regular file the user owns, in a folder the user owns, that nobody else can write, is believed."""
+    try:
+        for check in (path.parent, path):
+            st = os.lstat(check)
+            if st.st_uid != os.geteuid() or st.st_mode & 0o022:
+                return {}
+        data = json.loads(read_small(path, 8 << 20))
+    except (Broken, ValueError, OSError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def verify_cache(p):
     path = p['state'] / 'verified.json'
     if path not in _verified:
-        try:
-            data = json.loads(read_small(path, 8 << 20))
-            _verified[path] = data if isinstance(data, dict) else {}
-        except (Broken, ValueError, OSError):
-            _verified[path] = {}
+        _verified[path] = load_verified(path)
     return path, _verified[path]
 
 
 def flush_verified():
     for path in list(_verified_dirty):
         cache = _verified[path]
-        if len(cache) > VERIFIED_CAP:
-            cache.clear()
         try:
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            tmp = path.with_name(path.name + f'.{os.getpid()}.tmp')
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, 'w') as out:
-                out.write(json.dumps(cache))
-            os.replace(tmp, path)
+            merged = load_verified(path)       # another process may have saved results since this one started
+            merged.update(cache)
+            if len(merged) > VERIFIED_CAP:
+                merged = dict(cache) if len(cache) <= VERIFIED_CAP else {}
+            fd, tmp = tempfile.mkstemp(prefix='verified.json.', suffix='.tmp', dir=str(path.parent))
+            try:
+                with os.fdopen(fd, 'w') as out:
+                    out.write(json.dumps(merged))
+                os.replace(tmp, path)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                raise
         except OSError:
             pass
     _verified_dirty.clear()
@@ -276,30 +294,39 @@ def flush_verified():
 atexit.register(flush_verified)
 
 
+VERIFY_RUNS = 0     # ssh-keygen verify runs in this process (cache hits do not count)
+DEFINITE_NO = re.compile(rb'verification failed|incorrect signature|No principal matched|parse signature|Invalid signature')
+
+
 def verify(p, sig_b64, data, cached=True):
-    """One `ssh-keygen -Y verify` run. Results (good and bad) are remembered by a hash of the signer file, signature and data, so
-    a pile of planted notes with well-formed names costs one run each, ever, not one per read."""
+    """One `ssh-keygen -Y verify` run. Results are remembered by a hash of the signer file, signature and data, so a pile of
+    planted notes with well-formed names costs one run each, ever, not one per read. The run uses a copy of the exact signer
+    bytes the hash covers. A "no" is remembered only when ssh-keygen says the signature is wrong, never after a tool failure."""
+    global VERIFY_RUNS
     try:
         sig = base64.b64decode(sig_b64, validate=True)
     except ValueError:
         return False
+    try:
+        signers = (p['config'] / 'allowed_signers').read_bytes()
+    except OSError:
+        signers = b''
     key = None
     if cached:
-        try:
-            signers = (p['config'] / 'allowed_signers').read_bytes()
-        except OSError:
-            signers = b''
         key = hashlib.sha256(signers + b'\0' + sig + b'\0' + data).hexdigest()
         path, cache = verify_cache(p)
         if key in cache:
-            return bool(cache[key])
+            return cache[key] is True
     with tempfile.TemporaryDirectory(prefix='agent-notes-') as tmp:
         sigfile = Path(tmp) / 'sig'
         sigfile.write_bytes(sig)
-        done = run(['ssh-keygen', '-Y', 'verify', '-f', str(p['config'] / 'allowed_signers'), '-I', PRINCIPAL,
+        signfile = Path(tmp) / 'allowed_signers'
+        signfile.write_bytes(signers)
+        VERIFY_RUNS += 1
+        done = run(['ssh-keygen', '-Y', 'verify', '-f', str(signfile), '-I', PRINCIPAL,
                     '-n', NAMESPACE, '-s', str(sigfile)], data)
     good = done.returncode == 0
-    if key is not None and done.returncode in (0, 255, 1):     # a real answer, not a missing or crashed tool
+    if key is not None and (good or (done.returncode in (1, 255) and DEFINITE_NO.search(done.stderr))):
         cache[key] = good
         _verified_dirty.add(path)
     return good
@@ -341,7 +368,7 @@ def entry_files(root, area, newest=None):
             yield top / m / name
 
 
-RECOVERY_TRIES = 25
+RECOVERY_VERIFIES = 500     # ssh-keygen runs one counter recovery may spend; past it the answer is unknown, not low
 
 
 def last_counter(p, mid, area, store):
@@ -352,27 +379,25 @@ def last_counter(p, mid, area, store):
     value = None
     try:
         text = (p['state'] / f'counter-{area}').read_text().strip()
-        if re.fullmatch(r'[0-9]{1,9}', text):
+        if re.fullmatch(r'[0-9]{1,8}', text):
             value = int(text)
-    except OSError:
+    except (OSError, ValueError):
         pass
+    # names only, every month folder: a planted far-future folder must not hide a newer note of ours in an older month
     if value is not None and not any(
             int(NAME.fullmatch(f.name).group(2)) > value
-            for root in (p['spool'], p['repo']) for f in entry_files(root, area, newest=2)
+            for root in (p['spool'], p['repo']) for f in entry_files(root, area)
             if NAME.fullmatch(f.name).group(1) == mid):
         return value
     best = value or 0
     check_signers(p)
+    runs_at_start = VERIFY_RUNS
     for root in (p['spool'], p['repo']):
-        tries = 0  # a flood of planted names costs at most this many ssh-keygen runs per root
         # newest first: once one note verifies, every older name fails the `<= best` test and costs no ssh-keygen run
         for f in sorted(entry_files(root, area), key=lambda f: int(NAME.fullmatch(f.name).group(2)), reverse=True):
             m = NAME.fullmatch(f.name)
             if m.group(1) != mid or int(m.group(2)) <= best:
                 continue
-            tries += 1
-            if tries > RECOVERY_TRIES:
-                break
             try:
                 blob = read_file(f, store['max_entry_bytes'])
             except OSError:
@@ -382,9 +407,12 @@ def last_counter(p, mid, area, store):
                 continue
             header, header_bytes, sig, ciphertext = parsed
             relpath = f.relative_to(root).as_posix()
-            if (header['author'] == mid and header['area'] == area and header['counter'] == int(m.group(2))
-                    and verify(p, sig, signed_bytes(store['repo_id'], relpath, header_bytes, ciphertext))):
-                best = int(m.group(2))
+            if header['author'] == mid and header['area'] == area and header['counter'] == int(m.group(2)):
+                if VERIFY_RUNS - runs_at_start >= RECOVERY_VERIFIES:
+                    raise Broken(f'counter recovery for {area}: more than {RECOVERY_VERIFIES} notes of this machine need checking '
+                                 '(the results are saved; run it again), or the counter file is lost')
+                if verify(p, sig, signed_bytes(store['repo_id'], relpath, header_bytes, ciphertext)):
+                    best = int(m.group(2))
     return best
 
 
@@ -418,7 +446,7 @@ def secret_in(value, depth=0):
     return False
 
 
-CONTROLS = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]')  # all but tab, newline, return
+CONTROLS = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]')  # all but tab, newline, return
 
 
 def controls_in(value, depth=0):
@@ -758,7 +786,7 @@ def git(p, mid, *args, ok=(0,), limit=1 << 20):
     cmd = ['git', '-C', str(p['repo']), '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false',
            '-c', 'pull.rebase=false', '-c', 'core.fsmonitor=false', '-c', 'core.protectNTFS=true', '-c', 'core.protectHFS=true',
            '-c', 'fetch.fsckObjects=true', '-c', 'transfer.fsckObjects=true', '-c', 'protocol.ext.allow=never',
-           '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', *args]
+           '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'core.fsync=all', '-c', 'core.fsyncMethod=fsync', *args]
     try:
         proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=git_env(p, mid),
                                 start_new_session=True)
@@ -809,14 +837,15 @@ def write_health(p, state, detail='', next_try=0):
     os.replace(tmp, p['state'] / 'remote-health.json')
 
 
-STALE_LOCK_SECONDS = GIT_SECONDS + 30
+STALE_LOCK_SECONDS = 600     # far longer than any git run here lasts (GIT_SECONDS), so a lock this old has no owner
 
 
 def clear_stale_locks(p):
     """git lock files left by a git that was killed (a crash, the power). Only this program writes to the checkout and the sync
     lock is held here, so a lock older than any git run can last is stale and would fail every sync from then on."""
     git_dir = p['repo'] / '.git'
-    for rel in ('index.lock', 'HEAD.lock', 'refs/heads/main.lock', 'refs/remotes/origin/main.lock', 'shallow.lock'):
+    for rel in ('index.lock', 'HEAD.lock', 'refs/heads/main.lock', 'refs/remotes/origin/main.lock', 'shallow.lock',
+                'ORIG_HEAD.lock', 'packed-refs.lock'):
         f = git_dir / rel
         try:
             if f.is_file() and not f.is_symlink() and time.time() - f.stat().st_mtime > STALE_LOCK_SECONDS:
@@ -826,9 +855,13 @@ def clear_stale_locks(p):
             pass
 
 
+GIT_BATCH = 200     # paths per git call
+
+
 def move_spool(p, store, mid):
     """Move this machine's spooled notes into the checkout and commit them as one commit. Returns (moved, blocked): the names moved, and how many of this machine's own notes could not move."""
     areas, moved, sources, left = set(), [], [], 0
+    signers_ok = False
     for area in sorted(store['areas']):
         for f in entry_files(p['spool'], area):
             name = NAME.fullmatch(f.name)
@@ -840,6 +873,13 @@ def move_spool(p, store, mid):
             if parsed is None or name.group(1) != mid or parsed[0]['author'] != mid or parsed[0]['area'] != area:
                 continue        # not ours (or not a note): stays, and is not a sync failure
             rel = f.relative_to(p['spool']).as_posix()
+            if not signers_ok:
+                check_signers(p)
+                signers_ok = True
+            if not verify(p, parsed[2], signed_bytes(store['repo_id'], rel, parsed[1], parsed[3])):
+                left += 1       # a note of ours that does not verify must not travel as if it did
+                log_line(p, f'spool note {rel} does not verify and stays in the spool')
+                continue
             dest = p['repo'] / rel
             if any(os.path.islink(d) or (os.path.lexists(d) and not os.path.isdir(d)) for d in (dest.parent.parent, dest.parent)):
                 left += 1
@@ -857,9 +897,13 @@ def move_spool(p, store, mid):
             moved.append(rel)
             areas.add(area)
     if moved:
-        git(p, mid, 'add', '--', *moved)
-        code, _, _ = git(p, mid, 'diff', '--cached', '--quiet', '--', *moved, ok=(0, 1))
-        if code == 1:
+        changed = False
+        for i in range(0, len(moved), GIT_BATCH):     # a long argument list can pass the system's limit
+            batch = moved[i:i + GIT_BATCH]
+            git(p, mid, 'add', '--', *batch)
+            code, _, _ = git(p, mid, 'diff', '--cached', '--quiet', '--', *batch, ok=(0, 1))
+            changed = changed or code == 1
+        if changed:
             git(p, mid, 'commit', '-q', '-s', '-m', 'note: ' + ', '.join(sorted(areas)))
         for f in sources:       # only now: until the commit exists the spool copy is the only safe one
             os.unlink(f)
@@ -944,6 +988,13 @@ def pull_and_push(p, store, mid, tries):
     raise Offline('offline', f'the push lost the race {tries} times')
 
 
+def offline_exit(p, e):
+    write_health(p, e.kind, str(e), int(time.time()) + AUTH_BACKOFF if e.kind == 'auth' else 0)
+    log_line(p, f'remote {e.kind}: {e}')
+    print(f'agent-notes: the remote is not reachable ({e.kind}); notes are safe in the checkout', file=sys.stderr)
+    return 5
+
+
 def sync(quick=False):
     """Spool -> checkout -> remote. 0 in step, 5 when only the remote part failed (notes are safe in the checkout)."""
     p = paths()
@@ -964,18 +1015,20 @@ def sync(quick=False):
         except BlockingIOError:
             return 0
         stamp.touch()
-        if (p['repo'] / '.git' / 'MERGE_HEAD').exists():
-            git(p, mid, 'merge', '--abort', ok=(0, 128))
-        _, branch, _ = git(p, mid, 'symbolic-ref', '--short', 'HEAD', ok=(0, 128))
-        if branch.decode().strip() != 'main':
-            raise Broken('the checkout is not on main')
-        clear_stale_locks(p)
         try:
+            clear_stale_locks(p)        # first: a stale lock would also fail the abort below
+            if (p['repo'] / '.git' / 'MERGE_HEAD').exists():
+                git(p, mid, 'merge', '--abort', ok=(0, 1, 128))
+            _, branch, _ = git(p, mid, 'symbolic-ref', '--short', 'HEAD', ok=(0, 128))
+            if branch.decode().strip() != 'main':
+                raise Broken('the checkout is not on main')
             moved, left = move_spool(p, store, mid)
-        except Broken as e:
+        except Offline as e:
+            return offline_exit(p, e)
+        except (Broken, OSError) as e:
             write_health(p, 'broken', str(e))
             log_line(p, f'broken: {e}')
-            raise
+            raise Broken(str(e))
         if moved:
             log_line(p, f'{len(moved)} note(s) moved into the checkout')
         health = read_health(p)
@@ -996,10 +1049,7 @@ def sync(quick=False):
             log_line(p, f'broken: {e}')
             raise
         except Offline as e:
-            write_health(p, e.kind, str(e), int(time.time()) + AUTH_BACKOFF if e.kind == 'auth' else 0)
-            log_line(p, f'remote {e.kind}: {e}')
-            print(f'agent-notes: the remote is not reachable ({e.kind}); notes are safe in the checkout', file=sys.stderr)
-            return 5
+            return offline_exit(p, e)
         if left:
             text = f'{left} note(s) stay in the spool and are not synced (see sync.log): a directory in the checkout is a link or a file, or a name clashes'
             write_health(p, 'stuck', text)
