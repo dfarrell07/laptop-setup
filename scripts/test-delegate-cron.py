@@ -1821,9 +1821,16 @@ class TickTests(Base):
             self.env.tick(self.at(6, 41))
         self.assertIn('let go', self.env.log())
         self.assertFalse(Path(old).exists())
-        self.assertEqual(len(calls), 2)  # only now is the task started again
         last = json.loads(self.env.cli('status', '--json')[1])['tasks']['t1']['last']
         self.assertEqual((last['outcome'], last['run']), ('lost', None))  # status says the start never happened
+        # a delegate that hangs (a login it waits for) is not called again at once: the lost start backs off like a failed run
+        self.assertEqual((len(calls), self.env.state()['tasks']['t1'].get('bad')), (1, 1))
+        with patch:
+            self.env.tick(self.at(6, 45))
+        self.assertEqual(len(calls), 1)
+        with patch:
+            self.env.tick(self.at(6, 47))
+        self.assertEqual(len(calls), 2)  # only now is the task started again
 
     def test_a_reservation_with_a_time_that_is_not_a_real_one_is_still_let_go(self):
         # NaN or infinity (json reads both) or a time far ahead never passes the grace test: the task would be blocked forever
@@ -1844,6 +1851,8 @@ class TickTests(Base):
             with patch:
                 self.env.tick(self.at(6, 41))
             self.assertIn('let go', self.env.log(), bad)
+            with patch:
+                self.env.tick(self.at(6, 47))  # after the lost start's back-off
             self.assertEqual(len(calls), 2, bad)
 
     def test_a_run_listed_twice_is_harvested_and_counted_once(self):
