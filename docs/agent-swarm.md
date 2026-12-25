@@ -327,11 +327,12 @@ exit 1. The folder of a standing agent has an ASCII name. A start that agent-sta
 (another run holds its lock, a session started by hand still has the title) does not count toward the 3 starts a day,
 nor does one refused because the account is logged out or out of quota (agent-start's exit 3): every run asks again (two
 agents per account and model, then the others wait), so the agents start by themselves within 5 minutes of the sign-in
-or the reset. A session that already runs when its login goes shows as running and stays on that message until it gets
-another one: `agentd list` marks it stalled, and `agentd stop NAME` has the next run start it again from its handoff.
-The attempt is written to `ensure-starts.json` before the launch. With `agent_swarm_ensure_enabled: false` (the default)
-every run is a plan. Run it for the first time with `--plan` and read the lines before turning the setting on, and only
-after the owner has signed (`agent-swarm sign`).
+or the reset. Only a start whose screen shows the message within about 2 seconds is refused so. A session that shows it
+later, or whose login or usage runs out while it works, counts as running and can stay on that message, after the reset
+too, until it gets another one: `agentd list` marks it stalled, and `agentd stop NAME` has the next run start it again
+from its handoff. The attempt is written to `ensure-starts.json` before the launch. With
+`agent_swarm_ensure_enabled: false` (the default) every run is a plan. Run it for the first time with `--plan` and read
+the lines before turning the setting on, and only after the owner has signed (`agent-swarm sign`).
 
 Swarm never starts a session in bypass mode; standing agents run in `auto` mode like scheduled ones. Sessions the owner starts
 by hand are outside the spec.
