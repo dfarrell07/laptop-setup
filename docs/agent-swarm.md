@@ -377,13 +377,15 @@ only a signed `mode: bypass` entry that the validator accepted reaches it. `rest
 mode follow the same rule (they take a handoff file or conversation id from the caller), so such a session cannot restart itself
 (`revive` takes kept sessions only and a swarm session is never kept; `agentd-restart` and `agentd-recover` are refused for it too, since
 their parent is not agent-swarm). `attach` and messages from peers still reach a running bypass session: the limit is on how it starts and
-restarts, not on who talks to it. Give a bypass entry `posture: draft-only` (the default on claude pairs): `posture: normal` leaves only
-the user-level deny list, so read the posture of each bypass entry before the `yes`. `fleet-sign` shows the switch as UNKNOWN, to be
-treated as on, when `config.yml` reads but not as one answer (it does not parse, or the key is set both ways); a file it cannot read at
-all stops it before the screen. It reads `config.yml`, not what is deployed, so after a hand edit of `~/.local/bin/agent-start` look at
+restarts, not on who talks to it. A bypass entry must have `posture: draft-only` (the default on claude pairs): `agent-start` refuses a
+swarm bypass session whose `--settings` file is not byte for byte the shipped draft-only posture file (its sha256 is baked into the
+launcher), so `posture: normal` cannot start in bypass. Read the posture of each bypass entry before the `yes` all the same. `fleet-sign`
+shows the switch as UNKNOWN, to be treated as on, when `config.yml` reads but not as one answer (it does not parse, or the key is set
+both ways); a file it cannot read at all
+stops it before the screen. It reads `config.yml`, not what is deployed, so after a hand edit of `~/.local/bin/agent-start` look at
 `SWARM_ALLOW_BYPASS=` there too. codex and agy entries stay `auto` only. The staged spec ships `mode: auto`.
 
-`agent-start` also refuses a swarm bypass session without a pinned `--settings` posture file (the draft-only one the swarm passes) and
+`agent-start` also refuses a swarm bypass session without the pinned `--settings` posture file (the shipped draft-only one) and
 with `--here` or `--no-worktree`: it always gets a new worktree, and launch checks both are recorded. `-e agent_swarm_allow_bypass=...`
 is refused by the wrapper. The machine switch lives in `config.yml`, which an agent with file access could edit, so the signed spec
 (the owner's touch) is the gate that counts, not the switch alone.
