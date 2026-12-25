@@ -326,7 +326,7 @@ refuses, such as an `open` folder while `gh` is logged out) is not started, uses
 after a serial was applied is `unverified`, exit 1). A same-name session the swarm did not start makes the run `failed`:
 the agent stays down until the owner looks. That holds for `--plan` and with the switch off too, so a first `--plan` can
 exit 1. The folder of a standing agent has an ASCII name. A start that agent-start refuses before it launches anything
-(another run holds its lock, a session started by hand still has the title) does not count toward the 3 starts a day,
+(another run holds its lock, a session started by hand has the title it starts with) does not count toward the 3 starts a day,
 nor does one refused because the account is logged out or out of quota (agent-start's exit 3): every run asks again (two
 agents per account and model, then the others wait), and once an hour after six such refusals of an agent in a row, since
 each is a launch. So the agents start by themselves within an hour of the sign-in or the reset; `agentd start NAME` starts
@@ -386,8 +386,10 @@ agent-start's own rule (case, spacing and trailing punctuation ignored), and its
 
 Where sessions started by hand already do the standing agents' work, close them between steps 5 and 6. `ensure` never stops one:
 a session agent-start runs under the same session name (dead ones included) is `blocked`, and `fleet-ensure-on` refuses while
-one is; one with the same title only makes agent-start refuse the start until it is closed; and one agent-start did not start
-(a plain `claude`, the app) is not seen at all, so the agent would run twice. For each:
+one is. One with the declared title makes agent-start refuse only the start of an `internal` agent, until it is closed: an
+`open` or `personal` one starts as `<title>-open` or `<title>-personal`, so both run, and `ensure --plan` warns of it in the
+agent's line. And one agent-start did not start (a plain `claude`, the app) is not seen at all, so the agent would run
+twice. For each:
 
 1. Find them: `agent-start list` (those without `+swarm` in PAIR), and the second table of `agentd list` for the others.
 2. Have it commit its work to a branch, save its handoff and say what `agent-handoff path` prints.

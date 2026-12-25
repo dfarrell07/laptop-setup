@@ -2800,6 +2800,15 @@ class AgentStartSwarm(AgentStartBase):
         session, why, code = start()
         self.assertEqual((session, code, words in why), (None, 1, True), why)
         self.start('stop', self.sessions()[0])
+        # one with the declared title alone is not refused: both run, and ensure's plan finds it in the real list
+        self.started(name='byhand', extra=['--title', agent['title']])
+        self.assertEqual(start(), ('claude-personal-src-chief', '', 0))
+        with mock.patch.dict(os.environ, self.env(), clear=True):
+            listed = swarm.agent_start_sessions({'agent_start': str(self.out / 'agent-start')})
+        self.assertEqual(len(listed), 2)
+        self.assertEqual(swarm.twins(agent, listed), [s for s in self.sessions() if s.endswith('-byhand')])
+        for session in self.sessions():
+            self.start('stop', session)
         for body, want in (('echo "Not logged in"\nexec sleep 300\n', 3), ('echo "Not logged in"\nexit 3\n', 1)):
             (self.bin / 'claude').write_text('#!/bin/bash\n' + body)  # one that exits, whatever it says, is a failed start
             session, why, code = start()
