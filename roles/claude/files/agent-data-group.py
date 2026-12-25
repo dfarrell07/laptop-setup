@@ -521,18 +521,25 @@ def common_dir(d, *opts):
     return os.path.realpath(path if os.path.isabs(path) else os.path.join(d, path))
 
 
-def transport_override(d, *opts, shared=False):
+def transport_override(d, *opts, shared=None):
     """Whether git at d reaches remotes or objects through something the URL does not show (core.sshCommand, core.gitProxy,
     GIT_SSH, a remote helper, an LFS endpoint or agent, a filter program, config set in the environment). A repository git
-    cannot ask counts too: it is not known to be clean. `shared`: d is a linked worktree of the folder's own repository,
-    whose shared config is judged with the folder itself, so only what is its own (config.worktree, .lfsconfig) is read."""
+    cannot ask counts too: it is not known to be clean. `shared`: the shared git directory when d is a linked worktree of
+    the folder's own repository: the `branch.*.remote` lines that file itself holds (`git push -u URL` leaves them) are the
+    folder's own state, judged with the folder; every other line counts, includes (onbranch, gitdir) and config.worktree too."""
     if env_override():
         return True
-    if shared:
-        status, out = (git_run(d, *opts, "config", "--worktree", "--get-regexp", TRANSPORT_KEYS)
-                       if git_out(d, *opts, "config", "--bool", "extensions.worktreeConfig") == "true\n" else (1, ""))
-    else:
-        status, out = git_run(d, *opts, "config", "--get-regexp", TRANSPORT_KEYS)
+    status, out = git_run(d, *opts, "config", "--show-origin", "--get-regexp", TRANSPORT_KEYS)
+    lines = []
+    for line in out.splitlines():
+        origin, _, line = line.partition("\t")
+        if shared and line.lower().startswith("branch.") and origin.startswith("file:") and \
+                os.path.realpath(os.path.join(d, origin[5:])) == os.path.join(shared, "config"):
+            continue
+        lines.append(line)
+    out = "\n".join(lines)
+    if status == 0 and not lines:
+        status = 1
     if status not in (0, 1) or (status == 0 and any(odd_value(line) for line in out.splitlines() if line.strip())):
         return True
     # a committed .lfsconfig points LFS elsewhere, from the work tree, the index or HEAD (a bare repository has HEAD only)
@@ -574,7 +581,7 @@ def nested_remotes(cwd, written, limit=20000, places=None):
     own_common = common_dir(top, *topts)  # a linked worktree of this repository shares its config and remotes
 
     def same_repo(path, *opts):
-        return own_common is not None and common_dir(path, *opts) == own_common
+        return own_common if own_common is not None and common_dir(path, *opts) == own_common else None
 
     def fail(err):
         nonlocal ok

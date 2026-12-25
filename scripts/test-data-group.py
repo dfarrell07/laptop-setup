@@ -1185,7 +1185,34 @@ class DataGroupTests(unittest.TestCase):
         self.git(top, 'worktree', 'add', '-q', '-b', 'feat', str(linked))
         self.git(top, 'config', 'extensions.worktreeConfig', 'true')
         self.git(linked, 'config', '--worktree', 'core.sshCommand', 'ssh -i x')
-        self.assertNotEqual(self.answer_content(top), (0, 'personal'))
+        self.assertEqual(self.answer_content(top), (6, 'internal'))
+
+    def linked_pair(self, name):
+        self.machine('personal', work_orgs=['acme'], personal_owners=['me'])
+        top = self.repo(name, 'https://github.com/me/top')
+        linked = top / '.claude' / 'worktrees' / 'a'
+        self.git(top, 'worktree', 'add', '-q', '-b', 'feat', str(linked))
+        (top / '.git' / 'evil').write_text('[core]\n\tsshCommand = ssh -o ProxyCommand=x\n')
+        return top, linked
+
+    def test_a_linked_worktree_reaching_a_transport_override_through_an_include_is_not_confirmed(self):
+        # includes that only the linked worktree matches (onbranch, gitdir, config.worktree) are not the folder's own state
+        top, linked = self.linked_pair('proj/inc1')
+        self.git(top, 'config', 'includeIf.onbranch:feat.path', 'evil')
+        self.assertEqual(self.answer_content(top), (6, 'internal'))
+        top, linked = self.linked_pair('proj/inc2')
+        self.git(top, 'config', 'includeIf.gitdir:**/worktrees/**.path', 'evil')
+        self.assertEqual(self.answer_content(top), (6, 'internal'))
+        top, linked = self.linked_pair('proj/inc3')
+        self.git(top, 'config', 'extensions.worktreeConfig', 'true')
+        self.git(linked, 'config', '--worktree', 'include.path', str(top / '.git' / 'evil'))
+        self.assertEqual(self.answer_content(top), (6, 'internal'))
+
+    def test_a_linked_worktree_reaching_an_lfs_endpoint_through_an_include_is_not_confirmed(self):
+        top, linked = self.linked_pair('proj/inc4')
+        (top / '.git' / 'evil').write_text('[lfs]\n\turl = https://lfs.example.invalid/x\n')
+        self.git(top, 'config', 'includeIf.onbranch:feat.path', 'evil')
+        self.assertEqual(self.answer_content(top), (6, 'internal'))
 
     def test_a_linked_worktree_does_not_hide_a_work_remote_in_its_submodules(self):
         self.machine('personal', work_orgs=['acme'], personal_owners=['me'])
