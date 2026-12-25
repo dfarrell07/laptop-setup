@@ -189,6 +189,8 @@ def remotes(d, written, *opts):
     """The remote URLs of the repository at d, as git uses them (after insteadOf); `written` collects them as the
     config writes them."""
     written.extend(config_values(d, r"^remote\..*\.(url|pushurl)$", opts=opts))
+    # a branch whose remote is a URL (`git push -u URL`) names that host as a remote does, so a work one makes the folder work
+    written.extend(v for v in config_values(d, r"^branch\..*\.(push)?remote$", opts=opts) if parse_remote(v))
     return urls_in(git_need(d, *opts, "remote", "-v"))
 
 
