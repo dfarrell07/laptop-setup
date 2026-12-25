@@ -18,6 +18,13 @@ machines:
             cron: "30 7 * * 1-5"  # quote cron: a leading * would read as a YAML alias
             prompts: [prompts/review.md]
             timeout: 30m
+      - name: chief  # a standing agent: no schedules, kept running by `agent-swarm ensure`
+        pair: claude/personal
+        content: personal
+        dir: ~/src/example-project
+        keepalive: true
+        title: Chief of staff
+        prompt: prompts/chief.md
   example-desktop:
     partner_dirs: [~/src/partner]
     agents:
