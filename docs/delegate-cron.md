@@ -161,8 +161,9 @@ files before and after each signature (a signature over files that changed is re
 folder: any process of your user can change it. The staged delegate-cron files must equal what the repository's stager renders for
 this machine (the generation aside), so a staging that holds an `@LIVE_PROOF@` or any other `@NAME@` placeholder is refused (the stager
 writes none); the swarm spec is compared to nothing; a re-run raises the catalog's
-generation past the one already accepted. It refuses when `config.yml` sets `delegate_cron_dir`, `agent_swarm_dir` or
-`agent_fleet_dir`. A step that fails leaves `config.yml` updated; run it again after the fix.
+generation past the one already accepted (also when the bytes are unchanged but the scheduler accepted another catalog at that
+generation), and any generation conflict still left stops it before the first touch, with nothing signed. It refuses when
+`config.yml` sets `delegate_cron_dir`, `agent_swarm_dir` or `agent_fleet_dir`. A step that fails leaves `config.yml` updated; run it again after the fix.
 To know the owner step before the run, `make fleet-sign-preview` (no key, no touch, nothing installed or written) prints the catalog sha256
 and swarm digest the screen will show for the staging as it is now, with the generation bump applied (so the staged `catalog.yml`'s own
 hash is not the screen value), and the `make fleet-post-sign` line. It is the same code as the run. A catalog with `@LIVE_PROOF@` gets a

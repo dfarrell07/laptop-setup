@@ -791,6 +791,61 @@ class FleetSign(Case):
         self.assertEqual((self.home / '.config/laptop-setup/delegate-cron/catalog.yml').read_text(), 'generation: 10\ntasks: []\n')
         self.assertTrue((state / 'state.json').exists(), 'the scheduler state stays')
 
+    def test_an_unchanged_catalog_at_the_accepted_generation_with_another_accepted_digest_is_raised(self):
+        # installed and staged bytes equal, at the generation the scheduler accepted, but it accepted another catalog there:
+        # signing these bytes again would make a catalog its verify refuses (delegate-cron.py check_generation)
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('generation: 2\ntasks: []\n')
+        folder = self.home / '.config/laptop-setup/delegate-cron'
+        (folder / 'state').mkdir(parents=True)
+        (folder / 'catalog.yml').write_text('generation: 2\ntasks: []\n')
+        (folder / 'state/state.json').write_text('{"generation": 2, "gen_digest": "%s"}' % ('a' * 64))
+        self.assertEqual(self.go(), 0, self.text())
+        self.assertEqual((folder / 'catalog.yml').read_text(), 'generation: 3\ntasks: []\n')
+        self.assertIn('generation raised from 2 to 3', self.text())
+
+    def test_an_unchanged_catalog_the_scheduler_accepted_at_its_generation_is_not_raised(self):
+        body = b'generation: 2\ntasks: []\n'
+        self.stage.joinpath('delegate-cron/catalog.yml').write_bytes(body)
+        folder = self.home / '.config/laptop-setup/delegate-cron'
+        (folder / 'state').mkdir(parents=True)
+        (folder / 'catalog.yml').write_bytes(body)
+        (folder / 'state/state.json').write_text('{"generation": 2, "gen_digest": "%s"}' % hashlib.sha256(body).hexdigest())
+        self.assertEqual(self.go(), 0, self.text())
+        self.assertEqual((folder / 'catalog.yml').read_bytes(), body)
+        self.assertNotIn('generation raised', self.text())
+
+    def test_a_generation_conflict_left_before_the_touch_refuses_without_signing(self):
+        # the scheduler moves on after the yes (here: past the generation shown): nothing may be signed that its verify refuses
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('generation: 2\ntasks: []\n')
+        state = self.home / '.config/laptop-setup/delegate-cron/state'
+
+        def ask(_prompt):
+            state.mkdir(parents=True, exist_ok=True)
+            (state / 'state.json').write_text('{"generation": 7, "gen_digest": "%s"}' % ('b' * 64))
+            return 'yes'
+        self.assertEqual(self.go(ask=ask), 1, self.text())
+        self.assertIn('generation 2 is older than the 7 the scheduler accepted', self.text())
+        self.assertFalse(any(' sign ' in c for c in self.calls()), self.calls())
+        self.assertFalse((self.home / '.config/laptop-setup/delegate-cron/catalog.yml.sig').exists())
+
+    def test_the_generation_conflict_check_names_each_conflict(self):
+        home = self.home
+        folder = home / '.config/laptop-setup/delegate-cron/state'
+        folder.mkdir(parents=True)
+        body = b'generation: 4\ntasks: []\n'
+        for state, want in (('{"generation": 5}', 'generation 4 is older than the 5'),
+                            ('{"generation": 4, "gen_digest": "%s"}' % ('c' * 64), 'generation 4 is already used by another catalog'),
+                            ('{"generation": 4, "gen_digest": "%s"}' % hashlib.sha256(body).hexdigest(), None),
+                            ('{"generation": 3, "gen_digest": "%s"}' % ('c' * 64), None),
+                            ('not json', None)):
+            with self.subTest(state=state):
+                (folder / 'state.json').write_text(state)
+                why = fs.generation_conflict(home, body)
+                if want is None:
+                    self.assertIsNone(why)
+                else:
+                    self.assertIn(want, why)
+
     def test_the_tools_run_from_the_installed_folder_not_the_path(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         other = self.tmp / 'other'
