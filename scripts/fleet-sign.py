@@ -1099,11 +1099,13 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
             note += ('; PARTIAL: the delegate-cron catalog is signed and verified (its scheduler can now run tasks) but the swarm is NOT '
                      'confirmed applied (check `agent-swarm status`), so no standing agents are confirmed from this run; fix the cause and '
                      'run it again (the catalog stays as signed)')
-        if cron_live and swarm_live and not bad:
+        done = cron_live and swarm_live and not bad
+        if done:
             note += ('; both signatures are in place and applied, so no touch is left: after the fix an agent can finish with '
                      '`make apply CHUNK=delegate_cron NOKEY=1 NOSUDO=1` and `delegate-cron check`')
         why = 'interrupted (ctrl-c)' if interrupted else safe(err)
-        out(f'fleet-sign: FAILED at {step}: {why}{note}; output in {logpath}; config.yml is already updated, run again after fixing it')
+        out(f'fleet-sign: FAILED at {step}: {why}{note}; output in {logpath}; config.yml is already updated'
+            + ('' if done else ', run again after fixing it'))
         return 130 if interrupted else 1
     catalog_sha, swarm_sha = sha(staged['delegate-cron']['catalog.yml']), digests['swarm']
     swarm_file = sha(staged['swarm'][DIRS['swarm']])
