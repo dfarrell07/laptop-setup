@@ -1943,6 +1943,47 @@ class HarvestTests(Base):
         self.env.tick(self.at(6, 20))
         self.assertEqual(len(self.env.runs()), 1)
 
+    def test_a_full_disk_at_the_harvest_keeps_the_old_state_whole_and_the_failure_is_recorded_once_it_has_room(self):
+        self.start_one()
+        state_path = self.env.root / 'state' / 'state.json'
+        before = state_path.read_bytes()
+        self.env.finish(1)
+
+        def full(_fd):
+            raise OSError(28, 'No space left on device')
+
+        with mock.patch.object(self.env.dc.os, 'fsync', full):
+            self.env.dc.NOW[0] = self.at(6, 31)
+            code, _out, err = self.env.cli('tick')
+        self.assertEqual(code, 0)
+        self.assertIn('tick failed', err)
+        self.assertEqual(state_path.read_bytes(), before)  # the old state, whole: never a half-written file
+        self.assertEqual([p.name for p in state_path.parent.iterdir() if p.name.endswith('.tmp')], [])
+        self.assertIn('tick failed', self.env.log())
+        self.env.tick(self.at(6, 32))  # room again: the failure is recorded, and once
+        self.assertEqual(self.env.state()['running'], [])
+        self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'failed')
+        folders = sorted((self.env.root / 'results' / 't1').iterdir())
+        self.assertEqual(len(folders), 1, [p.name for p in folders])
+        self.assertTrue((folders[0] / 'outcome').read_text().startswith('failed\n'))
+        self.assertEqual(len((self.env.root / 'runtimes.tsv').read_text().splitlines()), 1)
+
+    def test_a_run_harvested_again_after_a_failed_save_keeps_its_verdict(self):
+        self.env.cfg({'result_text': 'VERDICT: blocking (1) see x.py:1\n'})
+        self.start_one()
+        self.env.finish(0)
+
+        def full(_fd):
+            raise OSError(28, 'No space left on device')
+
+        with mock.patch.object(self.env.dc.os, 'fsync', full):
+            self.env.dc.NOW[0] = self.at(6, 31)
+            self.env.cli('tick')
+        self.env.tick(self.at(6, 32))
+        last = self.env.state()['tasks']['t1']['last']
+        self.assertEqual((last['outcome'], last.get('verdict')), ('ok', 'blocking'), last)
+        self.assertEqual(len(list((self.env.root / 'results' / 't1').iterdir())), 1)
+
     def test_a_run_folder_that_vanished_is_recorded_lost(self):
         self.start_one()
         shutil.rmtree(self.env.state()['running'][0]['dir'])
