@@ -1083,7 +1083,7 @@ agents-report: guard-not-root
 
 # The swarm side of the fleet after the touch, in a throwaway home with a fake agent-start, make and systemctl: starts nothing real.
 rehearse-fleet: guard-not-root
-	@py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; "$$py" -I scripts/rehearse-fleet.py $(if $(KEEP),--keep)
+	@py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; "$$py" -I scripts/rehearse-fleet.py $(if $(filter-out 0,$(KEEP)),--keep)
 
 # A private local page of the staged and installed scheduled jobs, rebuilt from those files on every run; OPEN=0: build only.
 schedule-review: guard-not-root
