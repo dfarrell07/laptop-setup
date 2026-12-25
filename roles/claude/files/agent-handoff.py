@@ -57,14 +57,18 @@ OWNER_HOLD = re.compile(
     r"(?:ok|okay|go-ahead|go|call|approval|decision|confirmation|answer)\b"
     r"|\bneeds? (?:your|daniel's|the owner's) (?:ok|okay|go-ahead|call|approval|decision|confirmation)\b"
     r"|\b(?:want|would you like) me to\b[^?\n]{0,160}\?|\b(?:shall|should) I\b[^?\n]{0,160}\?"
-    r"|\bok(?:ay)? to\b[^?\n]{0,120}\?", re.I)
-# What only the owner can give; a reply naming one is a real hold (~/.claude/CLAUDE.md working agreements).
+    r"|\bok(?:ay)? to\b[^?\n]{0,120}\?|\b(?:awaiting|pending) (?:your|daniel's|the owner's)\b"
+    r"|\blet me know if you(?:'d)? (?:want|like) me to\b|\bsay the word\b", re.I)
+# What only the owner can give, or a step costly to undo; a reply tail naming one is a real hold (~/.claude/CLAUDE.md).
 OWNER_TRIGGER = re.compile(
-    r"\b(?:yubikey|touch|security key|root|sudo|password|passphrase|pin|log ?in|sign[- ]?in|sso|browser|kinit|2fa|mfa|"
-    r"money|pay|payment|purchase|buy|spend|billing|invoice|email|mail|slack|chat|comments?|lgtm|approve|on your behalf|"
-    r"(?:sent|posted) as (?:you|him|daniel)|in your name|product (?:choice|decision)|upstream|open (?:pr|pull request)|"
-    r"someone else's|others(?=')|reboot|in person|physically|console|loosen\w*|allow rule|deny rule|"
-    r"repo(?:sitory)? settings|owner-only|only (?:you|daniel|the owner) can)\b"
+    r"\b(?:yubikey|security key|(?:a|your|one|key) touch|touch (?:the|your) key|root password|as root|root access|sudo|"
+    r"password|passphrase|(?:browser|sso|web) login|log ?in|sign[- ]?in|kinit|2fa|mfa|credentials?|tokens?|vpn|"
+    r"money|payments?|purchase|billing|invoice|spend|irreversible|costly to reverse|cannot be undone|delet(?:e|es|ed|ing)|"
+    r"force-push\w*|email|slack|comment on|post (?:a |the )?comments?|lgtm|on your behalf|(?:sent|posted) as (?:you|him|daniel)|"
+    r"in your name|product (?:choice|decision)|upstream (?:pr|pull request|repo\w*|maintainers?)|someone else's|others(?=')|"
+    r"their (?:pr|thread|repo)|reboot|in person|physically|at the console|loosen\w*|allow rule|deny rule|"
+    r"repo(?:sitory)? settings|owner-only|only (?:you|daniel|the owner) can)\b|(?-i:\bPIN\b)|/approve\b"
+    r"|\bpush\w*\b[^.\n]{0,40}\bopen (?:pr|pull request)\b"
     r"|\bmerges?\b[^.\n]{0,80}\b(?:stays?|kept|keeps?|rests?|is|are|remains?) (?:with|for|up to) (?:you|daniel|the owner)\b"
     r"|\b(?:repo|repository)(?:'s)? (?:own )?(?:rule|restriction)", re.I)
 # a shell watcher that loops on sleep with no deadline (agent-wait and the guard hook's own rule: background-guard.py)
@@ -718,10 +722,10 @@ def owner_hold(hook, p):
         return None
     if not STANDING.search(p.read_text(errors="replace")):
         return None
-    reply = last_reply(hook["transcript_path"])
-    if not OWNER_HOLD.search(reply[-700:]) or OWNER_TRIGGER.search(reply):
+    tail = last_reply(hook["transcript_path"])[-700:]
+    if not OWNER_HOLD.search(tail) or OWNER_TRIGGER.search(tail):
         return None
-    held = p.with_suffix(".held")  # shared with standing_hold: one send-back per stretch of work
+    held = p.with_suffix(".owner-held")  # its own marker: standing_hold still asks on its own schedule
     if held.exists() and time.time() - held.stat().st_mtime < HOLD_EVERY:
         return None  # asked a moment ago: never trap a session
     held.touch()
@@ -1054,7 +1058,9 @@ def stop_output(hook):
     out = restart_monitor(hook, p)
     if out:
         return out
-    reason = None if restart_pending(hook) else owner_hold(hook, p) or standing_hold(hook, p) or idle_hold(hook)
+    # each check keeps its own rate limit; all that fire go back together, since the re-stop carries stop_hook_active
+    reason = None if restart_pending(hook) else \
+        " ".join(r for r in (owner_hold(hook, p), standing_hold(hook, p), idle_hold(hook)) if r) or None
     if reason:
         if restart_cancel(hook.get("session_id")) == "claimed":
             return None  # an executor took the marker and is restarting this session: no hold, let it go idle

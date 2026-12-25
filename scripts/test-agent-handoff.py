@@ -532,7 +532,7 @@ class AgentHandoffTests(unittest.TestCase):
             held = self.stop_waiting(session, text, background_tasks=busy)
             self.assertEqual(held.get('decision'), 'block', text)
             self.assertIn('named owner-only trigger', held['reason'])
-            path.with_suffix('.held').unlink()
+            path.with_suffix('.owner-held').unlink()
 
     def test_stop_lets_a_hold_end_that_names_an_owner_only_trigger(self):
         session, path = self.standing_session()
@@ -543,7 +543,7 @@ class AgentHandoffTests(unittest.TestCase):
                      "Should I post the review comments on others' PRs?", 'Want me to push to the open PR?',
                      'Done. PR 12 merged and applied.', 'Which option do you want?'):
             self.assertEqual(self.stop_waiting(session, text, background_tasks=busy), {}, text)
-        self.assertFalse(path.with_suffix('.held').exists())
+        self.assertFalse(path.with_suffix('.owner-held').exists())
 
     def test_stop_owner_hold_needs_standing_work_a_named_session_and_one_try(self):
         text = 'Fix committed; push held for your OK.'
@@ -557,8 +557,49 @@ class AgentHandoffTests(unittest.TestCase):
         self.assertEqual(self.stop_waiting(session, text, background_tasks=busy)['decision'], 'block')
         self.assertEqual(self.stop_waiting(session, text, background_tasks=busy), {})  # asked a moment ago: never trap it
         self.assertEqual(self.run_it('done').returncode, 0)
-        os.utime(path.with_suffix('.held'), (0, 0))
+        os.utime(path.with_suffix('.owner-held'), (0, 0))
         self.assertEqual(self.stop_waiting(session, text, background_tasks=busy), {})  # a finished handoff
+
+    def test_stop_owner_hold_leaves_the_other_checks_their_turn(self):
+        text = 'Fix committed; push held for your OK.'
+        busy = [{'id': 'b1', 'type': 'shell', 'status': 'running', 'command': 'make gate'}]
+        session, path = self.standing_session()
+        self.assertIn('named owner-only trigger', self.stop_waiting(session, text, background_tasks=busy)['reason'])
+        # the job ended: the standing-work check still asks, on its own marker
+        self.assertIn('nothing would wake you', self.stop_waiting(session, 'Gate passed.')['reason'])
+        # both at once go back together, since the re-stop carries stop_hook_active
+        session, path = self.standing_session()
+        for marker in path.parent.glob('*held*'):
+            marker.unlink()
+        reason = self.stop_waiting(session, text)['reason']
+        self.assertIn('named owner-only trigger', reason)
+        self.assertIn('nothing would wake you', reason)
+
+    def test_stop_owner_hold_with_a_watcher_that_never_ends_gives_both_reasons(self):
+        session, _ = self.standing_session()
+        waiter = {'id': 'b1', 'type': 'shell', 'status': 'running', 'command': 'until [ -f x ]; do sleep 5; done'}
+        reason = self.stop_waiting(session, 'Gate running; push held for your OK.', background_tasks=[waiter])['reason']
+        self.assertIn('named owner-only trigger', reason)
+        self.assertIn('no deadline', reason)
+
+    def test_stop_owner_hold_reads_triggers_and_holds_only_in_the_tail(self):
+        busy = [{'id': 'b1', 'type': 'shell', 'status': 'running', 'command': 'make gate'}]
+        session, path = self.standing_session()
+        far = 'x' * 800
+        held = self.stop_waiting(session, f'Found the root cause in the parser. {far} Fix committed; held for your OK.',
+                                 background_tasks=busy)
+        self.assertEqual(held.get('decision'), 'block')  # "root cause" is no root password
+        path.with_suffix('.owner-held').unlink()
+        self.assertEqual(self.stop_waiting(session, f'It needs a YubiKey touch. {far} Held for your OK.',
+                                           background_tasks=busy).get('decision'), 'block')  # trigger too far back
+        path.with_suffix('.owner-held').unlink()
+        self.assertEqual(self.stop_waiting(session, f'Push held for your OK. {far} Gate passed.', background_tasks=busy), {})
+        for text in ('Let me know if you want me to tag it.', 'Tag v2 pending your OK.', 'Say the word and I tag it.'):
+            self.assertEqual(self.stop_waiting(session, text, background_tasks=busy).get('decision'), 'block', text)
+            path.with_suffix('.owner-held').unlink()
+        for text in ('Held for your OK: it would force-push main.', 'Want me to delete the old branch?',
+                     'Held for your OK: the token needs rotating.'):
+            self.assertEqual(self.stop_waiting(session, text, background_tasks=busy), {}, text)
 
     def test_stop_reads_only_the_end_of_a_long_transcript(self):
         Path(self.run_it('path').stdout.strip()).write_text('goal\n')
