@@ -247,7 +247,7 @@ private or unconfirmed remote, or anything unknown on a work machine.
   personal under `auto`, as `--group auto` guesses.
   Legacy `--chrome --group personal` without `--content` does not look into nested repositories.
   A checkout whose `.gitmodules` was edited or emptied after it was committed shows only the edited copy. A branch whose
-  `branch.*.remote` is a URL (as `git push -u` with a URL leaves) never reads open: it fails closed.
+  `branch.*.remote` is a URL (as `git push -u` with a URL leaves) never reads open: it fails closed. A work-org URL there makes the folder internal, as a remote would, for a linked worktree's shared config too.
   The folder's own `core.sshCommand`, `core.gitProxy` and similar keys are read for `open` only; `personal` is judged by the
   remote's owner.
   A folder git cannot judge (an unreadable repository or `.gitmodules` in it) prints `internal` and exits 6 (class unknown):

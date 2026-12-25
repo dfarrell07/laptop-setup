@@ -1179,6 +1179,43 @@ class DataGroupTests(unittest.TestCase):
         self.assertEqual(self.answer_content(top), (0, 'personal'))
         self.assertEqual(self.answer(top), (0, 'personal'))
 
+    def test_a_work_url_as_a_branch_remote_makes_a_linked_worktrees_folder_internal(self):
+        self.machine('personal', work_orgs=['acme'], personal_owners=['me'])
+        top = self.repo('proj/top3', 'https://github.com/me/top')
+        self.git(top, 'config', 'branch.feat.remote', 'https://github.com/acme/x')
+        self.git(top, 'worktree', 'add', '-q', '-b', 'feat', str(top / '.claude' / 'worktrees' / 'a'))
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
+        self.git(top, 'config', 'branch.feat.remote', 'https://github.com/acme/x')
+        self.git(top, 'config', 'branch.feat.pushremote', 'https://github.com/me/top.git')
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
+
+    def test_a_linked_worktree_of_another_repository_with_a_url_branch_remote_stays_unconfirmed(self):
+        self.machine('personal', work_orgs=['acme'], personal_owners=['me'])
+        top = self.repo('proj/top4', 'https://github.com/me/top')
+        other = self.repo('elsewhere/other', 'https://github.com/me/other')
+        self.git(other, 'config', 'branch.feat.remote', 'https://github.com/me/other.git')
+        self.git(other, 'worktree', 'add', '-q', '-b', 'feat', str(top / 'nested'))
+        self.assertEqual(self.answer_content(top), (6, 'internal'))
+
+    def test_a_linked_worktree_of_a_bare_top_repository_is_judged_by_it(self):
+        self.machine('personal', work_orgs=['acme'], personal_owners=['me'])
+        src = self.repo('proj/src5', 'https://github.com/me/top')
+        bare = self.home / 'proj' / 'bare5.git'
+        subprocess.run(['git', 'clone', '-q', '--bare', str(src), str(bare)], check=True, capture_output=True)
+        self.git(bare, 'remote', 'set-url', 'origin', 'https://github.com/me/top')
+        self.git(bare, 'config', 'branch.feat.remote', 'https://github.com/me/top.git')
+        self.git(bare, 'worktree', 'add', '-q', '-b', 'feat', str(bare / 'wt'))
+        self.assertEqual(self.answer_content(bare), (0, 'personal'))
+        self.git(bare, 'config', 'branch.feat.remote', 'https://github.com/acme/x')
+        self.assertEqual(self.answer_content(bare), (0, 'internal'))
+
+    def test_a_nested_git_file_pointing_at_the_folders_own_git_dir_is_judged_with_it(self):
+        self.machine('personal', work_orgs=['acme'], personal_owners=['me'])
+        top = self.repo('proj/top6', 'https://github.com/me/top')
+        (top / 'sub').mkdir()
+        (top / 'sub' / '.git').write_text(f'gitdir: {top / ".git"}\n')
+        self.assertEqual(self.answer_content(top), (0, 'personal'))
+
     def test_a_linked_worktree_with_its_own_transport_override_is_not_confirmed(self):
         self.machine('personal', work_orgs=['acme'], personal_owners=['me'])
         top = self.repo('proj/top2', 'https://github.com/me/top')
