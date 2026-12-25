@@ -1282,7 +1282,7 @@ def _clean_run(raw, runs_root, staged_dir, launching, snap_dir):
     if not valid_rundir(runs_root, raw.get('dir')):
         return None
     out.update(dir=raw['dir'], started=started)
-    for key in ('asleep', 'due'):
+    for key in ('asleep', 'looked', 'due'):
         if _num(raw.get(key)) is not None:
             out[key] = raw[key]
     return out
@@ -2437,10 +2437,12 @@ def harvest(ctx):
     recorded; one that is still going after its limit is over is recorded stuck and let go (never killed). delegate may give a
     run two full limits: one whose account ran out part way is started again on the next account."""
     still = []
-    gap = now() - ctx.state.get('last_tick', now())
     for run in ctx.state['running']:
+        # since the last tick, or the start or a look after it (`delegate-cron run`, a tick that was killed): no time counts twice
+        gap = now() - max(ctx.state.get('last_tick', 0), run.get('looked', run['started']))
         if gap > SLEEP_GAP:
             run['asleep'] = run.get('asleep', 0) + int(gap)
+        run['looked'] = int(now())
         code, _out, _why = delegate_call(ctx.settings, ['status', run['dir']], CALL_TIMEOUT)
         age = now() - run['started'] - run.get('asleep', 0)
         outcome = {0: 'ok', 1: 'failed'}.get(code)

@@ -1832,6 +1832,27 @@ class HarvestTests(Base):
         self.assertEqual(self.env.state()['running'], [])
         self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'stuck')
 
+    def test_only_the_part_of_a_gap_that_a_run_lived_through_is_slept_time(self):
+        self.env.write_catalog([task(timeout_min=10)])
+        self.env.tick(self.at(6, 0))
+        self.assertEqual(self.env.cli('run', 't1')[0], 0)  # by hand, eight hours later, before any tick
+        self.env.edit_state(lambda state: state['running'][0].update(started=int(self.at(14, 0))))
+        self.env.tick(self.at(14, 1))
+        self.assertEqual(self.env.state()['running'][0].get('asleep', 0), 0)
+        for minute in range(5, 34, 4):
+            self.env.tick(self.at(14, minute))
+        self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'stuck')
+
+    def test_a_sleep_is_counted_once_when_a_look_saves_the_state_before_the_next_tick(self):
+        # `delegate-cron run` looks at the runs and saves, but is no tick; a tick killed in a long fetch has saved too
+        self.start_one(timeout_min=10)
+        self.env.write_catalog([task(timeout_min=10), task('t2', cron='0 5 * * 1')])
+        self.env.dc.NOW[0] = self.at(14, 0)
+        self.assertEqual(self.env.cli('run', 't2')[0], 0)
+        self.env.tick(self.at(14, 1))
+        run = [r for r in self.env.state()['running'] if r['id'] == 't1'][0]
+        self.assertLessEqual(run['asleep'], 7.5 * 3600 + 60)
+
     def test_a_failed_run_is_tried_once_more_and_no_third_time(self):
         self.start_one(cron='30 6 * * 2')  # weekly: without a second try the week is lost
         self.env.finish(1)
