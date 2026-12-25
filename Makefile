@@ -2,7 +2,7 @@
        dotfiles packages repos notes \
        ssh desktop system repos_dnf redhat containers claude codex container \
        container-rebuild csb-audit ssh-keys github-ssh-keys vault-init vault-import vault-edit vault-view pull vault-share-init vault-join vault-add-key \
-       vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token drive-connect agent-notes-init vault-merge acli-token acli-login fleet-sign fleet-sign-preview fleet-hashes-check fleet-post-sign fleet-agents fleet-ensure-on fleet-ensure-off schedule-review yubikey-check yubikey-sync update hooks pw-migrate agent-cred-setup agent-cred-add agent-cred-check gate worktree-prep agents-report \
+       vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token drive-connect agent-notes-init vault-merge acli-token acli-login fleet-sign fleet-sign-preview fleet-hashes-check fleet-post-sign fleet-agents fleet-ensure-on fleet-ensure-off schedule-review yubikey-check yubikey-sync update hooks pw-migrate agent-cred-setup agent-cred-add agent-cred-check gate worktree-prep agents-report rehearse-fleet \
        smoke-test-container smoke-test-user logins relogin owner-todo owner-ack \
        ci syntax-check shellcheck markdownlint commitlint check-vars-sync \
        test-scripts test-poller test-gitleaks test-% \
@@ -213,6 +213,7 @@ help:
 	@echo "  fleet-sign-preview  The catalog sha256, swarm digest and fleet-post-sign line a fleet-sign run would show now (no key, no touch, read-only)"
 	@echo "  fleet-post-sign CATALOG=sha256 SWARM=digest [RUN=task]  Read-only check, after fleet-sign, of what it installed (fleet-sign prints the line)"
 	@echo "  fleet-ensure-on | fleet-ensure-off  Set agent_swarm_ensure_enabled and apply agents_swarm (on needs a clean ensure --plan)"
+	@echo "  rehearse-fleet     Run the swarm steps after fleet-sign in a throwaway home with fakes (KEEP=1 keeps it); docs/fleet-rehearsal.md"
 	@echo "  schedule-review        Local page of every scheduled job: prompt, schedule, account rule, findings"
 	@echo "  acli-login             Log acli in to Jira from the vault (no sudo; from a desktop session)"
 	@echo "  vault-add-key [NOPIN=1] Enrol the plugged-in YubiKey (vault-remove-key RECIPIENT=age1...: drop one, new password)"
@@ -783,6 +784,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-fleet-agents.py' \
 	'.venv/bin/python3 -I scripts/test-agents-report.py' \
 	'.venv/bin/python3 -I scripts/test-agents-swarm-paths.py' \
+	'.venv/bin/python3 -I scripts/test-rehearse-fleet.py' \
 	'.venv/bin/python3 -I scripts/test-yubikey-check.py' \
 	'.venv/bin/python3 -I scripts/test-schedule-review.py' \
 	'.venv/bin/python3 -I scripts/test-agent-artifacts.py' \
@@ -1078,6 +1080,10 @@ fleet-ensure-off: guard-not-root
 # state, what it is doing and which are IDLE. Output is for the owner only: redirect it under ~/.local/state/agent-start/results, never commit it.
 agents-report: guard-not-root
 	@py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; set --; [ "$(origin FORMAT)" = "command line" ] && [ "$$FORMAT" = json ] && set -- --json; [ "$(origin HTML)" = "command line" ] && [ -n "$$HTML" ] && set -- "$$@" --html "$$HTML"; [ "$(origin IDLE_HOURS)" = "command line" ] && [ -n "$$IDLE_HOURS" ] && set -- "$$@" --idle-hours "$$IDLE_HOURS"; "$$py" -I scripts/agents-report.py "$$@"
+
+# The swarm side of the fleet after the touch, in a throwaway home with a fake agent-start, make and systemctl: starts nothing real.
+rehearse-fleet: guard-not-root
+	@py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; "$$py" -I scripts/rehearse-fleet.py $(if $(KEEP),--keep)
 
 # A private local page of the staged and installed scheduled jobs, rebuilt from those files on every run; OPEN=0: build only.
 schedule-review: guard-not-root
