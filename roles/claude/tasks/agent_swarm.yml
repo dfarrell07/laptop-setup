@@ -129,6 +129,7 @@
         - {src: agent-swarm-posture-draft-only.json, dest: posture-draft-only.json, mode: "0600"}
         - {src: agent-swarm-example/swarm.yml, dest: example/swarm.yml, mode: "0600"}
         - {src: agent-swarm-example/prompts/review.md, dest: example/prompts/review.md, mode: "0600"}
+        - {src: agent-swarm-example/prompts/chief.md, dest: example/prompts/chief.md, mode: "0600"}
 
     # Only the touch keys pinned here can sign a spec apply accepts; the namespace keeps an ssh login signature out
     - name: Write agent-swarm's allowed signers

@@ -466,6 +466,21 @@ class Validator(SwarmBase):
         report, _ = SWARM.validate(spec.data, spec, self.settings, SWARM.FILES)
         self.assertEqual(report.errors, [])
 
+    def test_the_example_shows_a_standing_agent_and_the_role_deploys_every_file_of_it(self):
+        # docs/agent-swarm.md shows `chief` beside `review`; the example a reader copies must show both kinds of agent
+        example = ROOT / 'roles/claude/files/agent-swarm-example'
+        self.settings['home'] = str(self.home)
+        _, result = SWARM.validate(yaml.safe_load((example / 'swarm.yml').read_text()), None, self.settings, SWARM.SYNTAX)
+        standing = [a for a in result['example-laptop'] if a.get('keepalive')]
+        self.assertEqual([(a['name'], a['title'], a['prompt']) for a in standing],
+                         [('chief', 'Chief of staff', 'prompts/chief.md')])
+        files = sorted(str(p.relative_to(example)) for p in example.rglob('*') if p.is_file())
+        self.assertEqual(files, ['prompts/chief.md', 'prompts/review.md', 'swarm.yml'])
+        deploy = [t for t in [t for t in yaml.safe_load(TASKS.read_text()) if t.get('name') == 'Agent-swarm files'][0]['block']
+                  if t['name'] == "Deploy agent-swarm's script and the example spec"][0]['loop']
+        deployed = sorted(i['src'][len('agent-swarm-example/'):] for i in deploy if i['src'].startswith('agent-swarm-example/'))
+        self.assertEqual(deployed, files)
+
     def copy_example(self):
         target = self.tmp / 'example'
         shutil.copytree(ROOT / 'roles/claude/files/agent-swarm-example', target)
