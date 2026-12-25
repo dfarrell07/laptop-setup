@@ -112,7 +112,9 @@ agent-notes 1
 - Signature checks (one `ssh-keygen` run each) are remembered in `verified.json` (hash of signer file, signature and data, so a
   changed signer file starts fresh; the check runs against a copy of exactly those signer bytes), so planted notes with
   well-formed names cost one run each, not one per read. The cache keeps at most 50,000 answers (the newest half when full).
-  A "no" is saved only when `ssh-keygen` says the signature is wrong, never after a tool failure.
+  A "no" is saved only when `ssh-keygen` says the signature is wrong and a fixed known-good signature (built into the
+  tool, a throwaway key) still verifies right after it, so neither a tool failure nor a signature that forges an error
+  message is taken for a verdict.
   The cache is believed only when the file and its folder belong to the user and nobody else can
   write them, and only for the value `true`; whoever can write it as the user could already change `allowed_signers`. `append`
   refuses control characters in a payload (C0 except tab, newline and carriage return; C1; bidirectional marks, overrides and

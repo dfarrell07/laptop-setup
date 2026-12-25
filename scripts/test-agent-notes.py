@@ -1210,7 +1210,7 @@ class CrashAndJunk(NotesCase):
         real_run = mod.run
 
         def counting(cmd, data=b''):
-            if cmd[0] == 'ssh-keygen' and cmd[2] == 'verify':
+            if cmd[0] == 'ssh-keygen' and cmd[2] == 'verify' and data != mod.CONTROL_DATA:   # the known-good check is not a note
                 calls.append(1)
             return real_run(cmd, data)
         mod.run = counting
@@ -1336,6 +1336,23 @@ class CrashAndJunk(NotesCase):
         with self.assertRaises(mod.Broken):
             mod.last_counter(p, mid, 'review', store)
         self.assertEqual(mod.last_counter(p, mid, 'review', store), 0, 'none of them verifies; the first three were remembered')
+
+    def test_a_forged_signature_naming_a_tool_error_is_still_a_remembered_no(self):
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        mod = self.module()
+        p = mod.paths()
+        store, mid = mod.need_setup(p)
+        self.counter_file(self.m1).unlink()
+        real_run = mod.run
+
+        def forged(cmd, data=b''):       # the signature's own text chooses what ssh-keygen prints on stderr
+            if cmd[0] == 'ssh-keygen' and cmd[2] == 'verify' and data != mod.CONTROL_DATA:
+                return subprocess.CompletedProcess(
+                    cmd, 255, b'Could not verify signature.\n', b'sshsig_check_hashalg: unsupported hash algorithm "Out of memory"\n')
+            return real_run(cmd, data)
+        mod.run = forged
+        self.assertEqual(mod.last_counter(p, mid, 'review', store), 0, 'the known-good check passes, so this is a plain no')
+        self.assertTrue(mod.tool_is_healthy())
 
     def test_recovery_stops_when_ssh_keygen_gives_no_clear_answer(self):
         self.m1.append('review', 'a', 'item', {'n': 1})

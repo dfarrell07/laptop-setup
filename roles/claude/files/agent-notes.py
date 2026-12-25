@@ -295,16 +295,32 @@ atexit.register(flush_verified)
 
 
 VERIFY_RUNS = 0     # ssh-keygen verify runs in this process (cache hits do not count)
-# ssh-keygen's own verdict on a signature (a wrong key, namespace, text or data): exit 255 and this line, without an open or
-# memory error before it
+# ssh-keygen's own verdict on a signature (a wrong key, namespace, hash name, text or data): exit 255 and this line. What else
+# it prints can be chosen by whoever forged the signature, so a "no" is believed only when a known-good signature still
+# verifies right after it (the tool is healthy), never from words in its output.
 DEFINITE_NO = re.compile(rb'Could not verify signature')
-TOOL_TROUBLE = re.compile(rb'Unable to open|[Cc]annot allocate|[Oo]ut of memory|Too many open|No space left|Killed')
+CONTROL_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM73Bt8dhk0485gXt7J4S9R+/VZxe7gbC6Urer7uIEXM'
+CONTROL_DATA = b'agent-notes tool check'
+CONTROL_SIG = 'LS0tLS1CRUdJTiBTU0ggU0lHTkFUVVJFLS0tLS0KVTFOSVUwbEhBQUFBQVFBQUFETUFBQUFMYzNOb0xXVmtNalUxTVRrQUFBQWd6dmNHM3gyR1RUanptQmUzc25oTDFINzlWbgpGN3VCc0xwU3Q2dnU0Z1Jjd0FBQUFMWVdkbGJuUXRibTkwWlhNQUFBQUFBQUFBQm5Ob1lUVXhNZ0FBQUZNQUFBQUxjM05vCkxXVmtNalUxTVRrQUFBQkEvV3dIUi9YTjdGUGtBcnBkN0xXam5MSk4xZU1TVEFZelZHdUoyUE9YNUk1VVB2UHpvbTVIVVAKa2UrcEhjeCtBeTlZTklrRWpRbjNEYXhWV29SN0hwQ0E9PQotLS0tLUVORCBTU0ggU0lHTkFUVVJFLS0tLS0K'
+
+
+def tool_is_healthy():
+    """True when ssh-keygen verifies a fixed, known-good signature just now (a throwaway key made only for this check)."""
+    with tempfile.TemporaryDirectory(prefix='agent-notes-') as tmp:
+        sigfile = Path(tmp) / 'sig'
+        sigfile.write_bytes(base64.b64decode(CONTROL_SIG))
+        signfile = Path(tmp) / 'allowed_signers'
+        signfile.write_text('%s %s\n' % (PRINCIPAL, CONTROL_KEY))
+        done = run(['ssh-keygen', '-Y', 'verify', '-f', str(signfile), '-I', PRINCIPAL, '-n', NAMESPACE, '-s', str(sigfile)],
+                   CONTROL_DATA)
+    return done.returncode == 0
 
 
 def verify(p, sig_b64, data, cached=True, strict=False):
     """One `ssh-keygen -Y verify` run. Results are remembered by a hash of the signer file, signature and data, so a pile of
     planted notes with well-formed names costs one run each, ever, not one per read. The run uses a copy of the exact signer
-    bytes the hash covers. A "no" is remembered only when ssh-keygen says the signature is wrong, never after a tool failure;
+    bytes the hash covers. A "no" is remembered only when ssh-keygen says the signature is wrong and a known-good signature still
+    verifies right after (so no tool failure, and no forged wording, is taken for a verdict);
     with `strict` a tool failure raises Broken instead of answering no."""
     global VERIFY_RUNS
     try:
@@ -331,7 +347,7 @@ def verify(p, sig_b64, data, cached=True, strict=False):
                     '-n', NAMESPACE, '-s', str(sigfile)], data)
     good = done.returncode == 0
     said = done.stdout + b'\n' + done.stderr     # ssh-keygen puts its verdict line on stdout and the reason on stderr
-    definite = good or (done.returncode in (1, 255) and DEFINITE_NO.search(said) and not TOOL_TROUBLE.search(said))
+    definite = good or (done.returncode in (1, 255) and DEFINITE_NO.search(said) is not None and tool_is_healthy())
     if strict and not definite:
         raise Broken('ssh-keygen gave no clear answer on a signature: ' + tidy(said))
     if key is not None and definite:
