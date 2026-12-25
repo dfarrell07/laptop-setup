@@ -381,8 +381,8 @@ agent-start's own rule (case, spacing and trailing punctuation ignored), and its
    the owner a spec closes the gap between reading and signing: a changed spec is refused before the touch.
 5. `agent-swarm apply`, then `agent-swarm status`.
 6. For standing agents: `agent-swarm ensure --plan`, then set `agent_swarm_ensure_enabled: true` and
-   `make apply CHUNK=agents_swarm NOSUDO=1 NOKEY=1`; `make fleet-ensure-on` does these (it refuses unless the plan is clean) and
-   `make fleet-ensure-off` undoes them.
+   `make apply CHUNK=agents_swarm NOSUDO=1 NOKEY=1`; `make fleet-ensure-on` does these (it refuses unless the plan is
+   clean, and names an agent that cannot start) and `make fleet-ensure-off` undoes them.
 
 Where sessions started by hand already do the standing agents' work, close them between steps 5 and 6. `ensure` never stops one:
 a session agent-start runs under the same session name (dead ones included) is `blocked`, and `fleet-ensure-on` refuses while
