@@ -2242,6 +2242,20 @@ class AgentManagerRestartTests(AgentManagerFixture, unittest.TestCase):
         self.assertTrue(all(x.startswith('--dir ') and x.endswith(' --content') for x in asked), asked)
         self.assertEqual(self.call('claude')[1]['AGENT_DATA_GROUP'], 'personal')
 
+    def test_an_explicit_content_mark_is_passed_through_and_checked_against_the_folder(self):
+        src = self.repo()
+        args = ['start', '--pair', 'claude/personal', '--dir', str(src), '--name', 't1', '--prompt-file', str(self.prompt)]
+        self.data_group_says('echo personal\n')
+        result = self.manager(*args, '--content', 'personal')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.call('claude')[1]['AGENT_DATA_GROUP'], 'personal')
+        # a folder holding work data is refused on a personal pair, whatever the mark says
+        self.data_group_says('echo internal\n')
+        for mark in ('internal', 'personal', 'open'):
+            result = self.manager(*args, '--content', mark)
+            self.assertNotEqual(result.returncode, 0, mark)
+            self.assertRegex(result.stderr, 'does not take internal data|which a session marked|holds internal data|is internal, not open', mark)
+
     def test_group_auto_refuses_without_a_clear_answer(self):
         src = self.repo()
         args = ['start', '--pair', 'claude/personal', '--dir', str(src), '--name', 't1', '--prompt-file',
