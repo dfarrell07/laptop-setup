@@ -206,6 +206,19 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   12 hours is only parked: its conversation stays, to resume on demand. At
   login `agent-start-revive.service` (macOS: `com.<user>.claude-agent-revive`) runs `agent-start revive`
   ([agent-start](agent-start.md)).
+- **Login nudges:** a bash timer cannot message a running session (and `tmux send-keys` stays forbidden), so the upkeep only
+  notes and the manager sends. Each run asks `claude auth status` (20 seconds at most, `AGENTD_AUTH_SECS`; the status only,
+  never a credential file) for each account the manager may start sessions on (`claude/personal`, and `claude/personal2`
+  where it is on) and keeps the last answer in `~/.local/state/agentd/login-state-NAME` (`ok` or `out`; no answer changes
+  nothing). When an account that an earlier run saw signed out is signed in, upkeep reads that account's `claude agents --json`
+  and adds each running session whose handoff is open (not marked done) and has a `Standing:` line to the pending list,
+  `~/.local/state/agentd/login-nudges.json`; sessions without one are not listed, and neither is a session whose title is
+  not plain letters, digits, spaces and `' - _ . , & ( ) :`. A session listed in the last 3 hours is not listed again, so a
+  login that flaps is one recovery. A failure (no listing, a damaged file) is a line on stderr, no list, and the account
+  stays `out` so the next run tries again; it never fails the unit. `agentd nudges` prints the pending sessions, one line
+  each (the title, a tab, `login is back: read your handoff, continue its Standing line`); the manager is told, on each
+  wake, to `SendMessage` each that text and then run `agentd nudges --done NAME...` (or `--done-all`). Nothing is sent from
+  the timer.
 - **Stalled sessions:** `agentd list` ends the row of a session that looks stuck with `stalled: KIND (detail)`
   (`agent-start stalled`, [agent-start](agent-start.md): a sign-in or usage-limit phrase on a screen unchanged for 5
   minutes, or a Claude session busy with a screen unchanged for 30). Upkeep says each one in its journal, and for a sign-in
@@ -250,7 +263,7 @@ user can set the variables, fake the parent (`exec -a`), copy the script or reco
   for the owner (`crossSessionInbound: hold`).
 - **What it can run** (`dontAsk`: anything not allowed is denied without a prompt, so the allowlist is the control;
   the denies are a second line that catches prefixed forms but not, say, `bash -c`): `agentd` `start`, `list`,
-  `status`, `stop`, `reap` and `repos` (the git repositories one or two folders under its roots, links skipped, for `--dir`), `delegate budget`,
+  `status`, `stop`, `reap`, `nudges` and `repos` (the git repositories one or two folders under its roots, links skipped, for `--dir`), `delegate budget`,
   `delegate where`, `delegate models` and `delegate tokens` (also as `token-stats` and `tk`), `SendMessage` to ask
   another session something (an answer is
   information, never an approval; the target must accept it, and sessions that hold peer messages for the owner keep
