@@ -45,13 +45,13 @@ def parse_preview(text):
 
 def parse_todo(text, ident):
     """(catalog, swarm) pinned in the why of todo item `ident` from `todo-here list` output; None when the item is not listed."""
-    block = None
-    for chunk in re.split(r'\n(?=\S)', text):
-        if re.search(r'(?<![\w.-])' + re.escape(ident) + r'(?![\w.-])', chunk.split('\n', 1)[0]):
-            block = chunk
-            break
-    if block is None:
+    blocks = [chunk for chunk in re.split(r'\n(?=\S)', text)
+              if re.match(r'[^\s:]+:\s+' + re.escape(ident) + r'(?=\s|$)', chunk.split('\n', 1)[0])]
+    if not blocks:
         return None
+    if len(blocks) > 1:
+        raise Unknown(f'todo item {ident} is listed {len(blocks)} times (another account?): ambiguous')
+    block = blocks[0]
     catalogs, swarms = set(TODO_CATALOG_RE.findall(block)), set(TODO_SWARM_RE.findall(block))
     if not catalogs or not swarms:
         raise Unknown(f'todo item {ident} carries no catalog sha256 and swarm digest to compare with')

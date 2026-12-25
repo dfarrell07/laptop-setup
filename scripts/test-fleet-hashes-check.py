@@ -186,6 +186,15 @@ class Attacks(unittest.TestCase):
                 f'dfarrell: fleet-sign-thinkpad  [YubiKey touch]  Sign\n    why: catalog sha256 {CAT} and swarm digest {SWARM}\n')
         self.assertEqual(fhc.parse_todo(text, 'fleet-sign-thinkpad'), (CAT, SWARM))
 
+    def test_an_item_that_only_mentions_the_id_in_its_text_is_not_matched(self):
+        text = f'dfarrell: other  [x]  see fleet-sign-thinkpad first\n    why: catalog sha256 {OTHER} and swarm digest {OTHER}\n'
+        self.assertIsNone(fhc.parse_todo(text, 'fleet-sign-thinkpad'))
+
+    def test_the_same_id_listed_twice_is_ambiguous(self):
+        item = f'dfarrell: fleet-sign-thinkpad  [x]  Sign\n    why: catalog sha256 {CAT} and swarm digest {SWARM}\n'
+        with self.assertRaises(fhc.Unknown):
+            fhc.parse_todo(item + item, 'fleet-sign-thinkpad')
+
     def test_two_hash_pairs_in_one_item_are_ambiguous(self):
         text = f'dfarrell: fleet-sign-thinkpad  [YubiKey touch]  Sign\n    why: catalog sha256 {CAT} and swarm digest {SWARM}; was catalog sha256 {OTHER} and swarm digest {OTHER}\n'
         with self.assertRaises(fhc.Unknown):
