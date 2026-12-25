@@ -74,7 +74,13 @@ class Case(unittest.TestCase):
             'spec.loader.exec_module(m)\nprint(m.load_spec(sys.argv[2]).digest)\n')
         (self.root / 'roles/claude/files').mkdir(parents=True)
         shutil.copy(ROOT / 'roles/claude/files/agent-swarm.py', self.root / 'roles/claude/files/agent-swarm.py')
+        shutil.copy(ROOT / 'roles/claude/files/delegate-cron.py', self.root / 'roles/claude/files/delegate-cron.py')
         self.fake_stager()
+
+    def override_keygen(self, tool, body):
+        """Replace trusted_ssh_keygen in the fake repository's copy of `tool` (agent-swarm or delegate-cron) with `body`."""
+        path = self.root / f'roles/claude/files/{tool}.py'
+        path.write_text(path.read_text() + f'\n\ndef trusted_ssh_keygen(sign=False):\n    {body}\n')
 
     def fake_stager(self, render=None):
         """The repository's stage-delegate-cron.py in the fake repository: by default it renders exactly what the fixture staged
@@ -827,6 +833,44 @@ class FleetSign(Case):
         self.assertIn('generation 2 is older than the 7 the scheduler accepted', self.text())
         self.assertFalse(any(' sign ' in c for c in self.calls()), self.calls())
         self.assertFalse((self.home / '.config/laptop-setup/delegate-cron/catalog.yml.sig').exists())
+
+    def test_both_signatures_use_the_one_trusted_ssh_keygen_and_the_screen_names_it(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        self.override_keygen('delegate-cron', "return '/usr/bin/ssh-keygen' if sign else '/x'")
+        self.override_keygen('agent-swarm', "return '/usr/bin/ssh-keygen' if sign else '/x'")
+        self.assertEqual(self.go(), 0, self.text())
+        self.assertIn('both signatures use /usr/bin/ssh-keygen', self.text())
+
+    def test_signers_that_would_use_different_ssh_keygen_copies_refuse_before_the_yes(self):
+        # e.g. macOS: the scheduler signs with a package manager's copy, an agent-swarm that does not would use Apple's
+        self.override_keygen('delegate-cron', "return '/opt/homebrew/bin/ssh-keygen'")
+        self.override_keygen('agent-swarm', "return '/usr/bin/ssh-keygen'")
+        asked = []
+        self.assertEqual(self.go(ask=lambda p: asked.append(p) or 'yes'), 2, self.text())
+        self.assertIn('different ssh-keygen', self.text())
+        self.assertIn('/opt/homebrew/bin/ssh-keygen', self.text())
+        self.assertEqual((asked, self.calls()), ([], []), 'refused before the yes, nothing run')
+        self.out.clear()
+        self.assertEqual(self.go('--preview'), 2, self.text())
+        self.assertIn('different ssh-keygen', self.text())
+
+    def test_a_signer_with_no_trusted_ssh_keygen_refuses_before_the_yes(self):
+        for tool in ('delegate-cron', 'agent-swarm'):
+            with self.subTest(tool=tool):
+                for name in ('agent-swarm.py', 'delegate-cron.py'):
+                    shutil.copy(ROOT / 'roles/claude/files' / name, self.root / 'roles/claude/files' / name)
+                self.out.clear()
+                self.override_keygen(tool, "raise RuntimeError('no trusted ssh-keygen here')")
+                self.assertEqual(self.go(), 2, self.text())
+                self.assertIn(f'{tool} sign has no trusted ssh-keygen', self.text())
+                self.assertEqual(self.calls(), [])
+
+    def test_a_swarm_tool_without_the_trusted_selection_refuses_before_the_yes(self):
+        path = self.root / 'roles/claude/files/agent-swarm.py'
+        path.write_text(path.read_text() + '\n\ndel trusted_ssh_keygen\n')  # an agent-swarm that would find ssh-keygen through PATH
+        self.assertEqual(self.go(), 2, self.text())
+        self.assertIn('agent-swarm sign', self.text())
+        self.assertEqual(self.calls(), [])
 
     def test_the_generation_conflict_check_names_each_conflict(self):
         home = self.home
