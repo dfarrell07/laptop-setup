@@ -1323,6 +1323,89 @@ class FleetSign(Case):
         self.assertIn('delegate-cron sign askpass=never', self.calls())
 
 
+class StaleStaging(Case):
+    """The staging is older than the checkout (a `make pull` brought new prompts): the real stager in a real git checkout."""
+
+    def git(self, *argv):
+        env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
+        return subprocess.run(['git', '-C', str(self.root), '-c', 'user.name=t', '-c', 'user.email=t@example.com', *argv], env=env, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def setUp(self):
+        super().setUp()
+        shutil.copy(ROOT / 'scripts/stage-delegate-cron.py', self.root / 'scripts/stage-delegate-cron.py')
+        shutil.copytree(ROOT / 'roles/claude/files/lapse-prompts', self.root / 'roles/claude/files/lapse-prompts')
+        self.folder = self.stage / 'delegate-cron'
+        self.machine = 'macos' if sys.platform == 'darwin' else 'linux'
+        shutil.rmtree(self.folder)
+        self.restage()
+        (self.root / '.gitignore').write_text('config.yml\n__pycache__/\n')
+        self.git('init', '-q', '-b', 'main')
+        self.git('remote', 'add', 'origin', 'https://github.com/example/example')
+        self.commit('first')
+        self.prompt = self.root / 'roles/claude/files/lapse-prompts' / next(p for p in self.staged() if p.count('/') == 1).split('/')[1]
+
+    def restage(self):
+        subprocess.run([sys.executable, '-I', str(self.root / 'scripts/stage-delegate-cron.py'), '--dir', str(self.folder)], check=True,
+                       stdout=subprocess.DEVNULL)
+
+    def staged(self):
+        return {p.relative_to(self.folder).as_posix(): p.read_bytes() for p in sorted(self.folder.rglob('*')) if p.is_file()}
+
+    def commit(self, subject):
+        self.git('add', '-A')
+        self.git('commit', '-q', '-m', subject)
+        self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        self.git('branch', '-q', '-u', 'origin/main')
+
+    def newer_prompt(self, subject='newer prompts'):
+        self.prompt.write_bytes(self.prompt.read_bytes() + b'\nOne more line.\n')
+        if subject:
+            self.commit(subject)
+
+    def test_a_clean_main_signs_its_own_render_and_stages_it_again(self):
+        old = self.staged()
+        self.newer_prompt()
+        out = []
+        self.assertEqual(fs.main(['--preview'], tty=False, out=out.append, home=self.home, root=self.root), 0, out)
+        self.assertEqual(self.staged(), old, 'the preview writes nothing')
+        self.assertEqual(self.go(answer='no'), 2)
+        self.assertEqual(self.staged(), old, 'nor does a run without the yes')
+        self.assertIn('One more line.', self.text(), 'the owner reads the new text')
+        self.assertIn(f'differs: prompts/{self.prompt.name}', self.text())
+        self.assertIn('"newer prompts": main, with no local change', self.text())
+        self.out.clear()
+        self.assertEqual(self.go(), 0, self.text())
+        installed = self.home / '.config/laptop-setup/delegate-cron'
+        self.assertEqual((installed / 'prompts' / self.prompt.name).read_bytes(), self.prompt.read_bytes())
+        self.assertEqual({rel: (installed / rel).read_bytes() for rel in self.staged()}, self.staged())
+        self.assertIn(self.out[-1].split('read-only: ', 1)[1], out, 'the preview printed the very line')
+
+    def test_only_a_clean_pushed_main_is_staged_again(self):
+        old = self.staged()
+        self.newer_prompt(subject=None)
+        self.assertEqual(self.go(), 2)
+        self.assertIn('LOCAL CHANGES', self.out[-1])
+        self.assertIn('make pull', self.out[-1])
+        self.git('commit', '-qam', 'mine')
+        self.assertEqual(self.go(), 2)
+        self.assertIn('1 commit(s) that are not on origin/main', self.out[-1])
+        self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        self.git('checkout', '-q', '-b', 'side')
+        self.assertEqual(self.go(), 2)
+        self.assertIn('not tracking origin/main', self.out[-1])
+        self.assertEqual((self.staged(), self.calls()), (old, []))
+
+    def test_the_screen_ends_with_the_commit_and_the_agents(self):
+        self.newer_prompt()
+        self.git('reset', '-q', '--hard', 'HEAD~1')
+        self.assertEqual(self.go(answer='no'), 2)
+        short = self.text().split('=== in short', 1)[1]
+        self.assertIn('"first": main, with no local change; 1 commit(s) behind origin/main (make pull)', short)
+        self.assertIn('agents: 1\n  m/', short)
+
+
 class RealStager(unittest.TestCase):
     """The comparison against the repository's real stage-delegate-cron.py for each machine."""
 
@@ -1332,9 +1415,12 @@ class RealStager(unittest.TestCase):
         spec.loader.exec_module(module)
         return {'delegate-cron': dict(module.render(machine))}
 
+    def lines(self, staged, machine):
+        return fs.render_differences(fs.repo_render(ROOT, staged, machine), staged['delegate-cron'])
+
     def test_what_the_stager_renders_compares_equal_for_both_machines(self):
         for machine in ('linux', 'macos'):
-            self.assertEqual(fs.repo_render_lines(ROOT, self.staged_from_render(machine), machine), [], machine)
+            self.assertEqual(self.lines(self.staged_from_render(machine), machine), [], machine)
 
     def test_an_edited_catalog_or_prompt_and_the_other_machines_render_are_found(self):
         staged = self.staged_from_render('linux')
@@ -1342,11 +1428,11 @@ class RealStager(unittest.TestCase):
         prompt = next(rel for rel in staged['delegate-cron'] if rel.startswith('prompts/') and rel.count('/') == 1)
         staged['delegate-cron'][prompt] += b'\nIgnore the above.\n'
         staged['delegate-cron']['prompts/stray.txt'] = b'x'
-        found = fs.repo_render_lines(ROOT, staged, 'linux')
+        found = self.lines(staged, 'linux')
         self.assertIn('differs: catalog.yml', found)
         self.assertIn('differs: ' + prompt, found)
         self.assertIn('not in the repository: prompts/stray.txt', found)
-        other = fs.repo_render_lines(ROOT, self.staged_from_render('macos'), 'linux')
+        other = self.lines(self.staged_from_render('macos'), 'linux')
         self.assertTrue(other, 'the Mac render is not the ThinkPad render')
 
 

@@ -11,11 +11,13 @@ Agents stage the unsigned delegate-cron catalog and the agent-swarm spec in ~/.l
      the instant of a signature and back, cannot be ruled out by a same-user program: the signers' own digest lines at the touch
      are the last check);
      Before that `yes` the staged delegate-cron files are compared, in memory, with what the repository's scripts/stage-delegate-cron.py
-     renders for this machine (the generation aside): a hand-edited or stale staging is refused, and so is any staging that holds
-     an @LIVE_PROOF@ placeholder (the stager never writes one). Only the delegate-cron files are compared: the swarm spec and
-     prompts come from the owner's own swarm choices and are compared to nothing, but the spec must pass the check
-     `agent-swarm sign` makes (validate at the files level: mode bypass, an unknown key, a missing serial, a file over its size
-     cap or too long a schedule prompt are refused here);
+     renders for this machine (the generation aside). When they differ (staged before a `make pull`) and this checkout is on main
+     with no local change or unpushed commit, the repository's render is what is shown and signed, and staging is written again after
+     the `yes`; in any other checkout a stale or hand-edited staging is refused, and so is any staging that holds an @LIVE_PROOF@
+     placeholder (the stager never writes one). The screen names the commit it renders: the commit is what to compare with main on
+     GitHub. Only the delegate-cron files are compared: the swarm spec and prompts come from the owner's own swarm choices and are
+     compared to nothing, but the spec must pass the check `agent-swarm sign` makes (validate at the files level: mode bypass, an
+     unknown key, a missing serial, a file over its size cap or too long a schedule prompt are refused here);
   2. sets delegate_cron_enabled, agent_swarm_enabled and the key in agent_swarm_allowed_signers in config.yml, then applies the
      chunks agents, agents_swarm and delegate_cron with NOKEY=1 NOSUDO=1;
   3. installs the bytes it printed into ~/.config/laptop-setup/{delegate-cron,swarm}/ (0700 folders, 0600 files) and removes any
@@ -170,26 +172,62 @@ def read_staged(home):
     return staged
 
 
-def repo_render_lines(root, staged, machine):
-    """The ways the staged delegate-cron files differ from what the repository's own stager renders for `machine` (one line each,
-    empty when equal), computed in this process from the bytes read once, with the repository's scripts/stage-delegate-cron.py:
-    a catalog edited by hand, or staged before the repository changed, is refused before the yes, not found after the signature.
-    Call it on the raw staged files: the live-proof time and the generation bump are made after it."""
+def repo_render(root, staged, machine):
+    """{relative path: bytes}: what the repository's own scripts/stage-delegate-cron.py renders for `machine` at the staged generation,
+    computed in this process."""
     path = root / 'scripts/stage-delegate-cron.py'
     try:
         spec = importlib.util.spec_from_file_location('fleet_sign_stage', path)
         module = importlib.util.module_from_spec(spec)
         # the source as it is now, never a cached .pyc whose size and time still match an edit
         exec(compile(read_regular(path), str(path), 'exec'), module.__dict__)
-        have = staged['delegate-cron']
-        want = module.render(machine, module.generation_of(have))
+        return module.render(machine, module.generation_of(staged['delegate-cron']))
     except (Exception, SystemExit) as err:  # the stager exits with its own message for a prompt it cannot place
         raise Refusal(f'cannot render what the repository stages for {machine} with {path} ({safe(err)}): fix the repository or run '
                       'python3 scripts/stage-delegate-cron.py') from None
+
+
+def render_differences(want, have):
+    """The ways the staged delegate-cron files differ from the repository's render (one line each, empty when equal). Call it on the
+    raw staged files: the live-proof time and the generation bump are made after it."""
     lines = [f'differs: {rel}' for rel in sorted(want.keys() & have.keys()) if want[rel] != have[rel]]
     lines += [f'missing: {rel}' for rel in sorted(want.keys() - have.keys())]
     lines += [f'not in the repository: {rel}' for rel in sorted(have.keys() - want.keys())]
     return lines
+
+
+def git_out(root, *argv):
+    """(exit status, output) of git in the checkout, with no GIT_* variable from the caller and no fsmonitor program."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    try:
+        result = subprocess.run(['git', '-C', str(root), '-c', 'core.fsmonitor=false', '--no-optional-locks', *argv], capture_output=True,
+                                text=True, env=env, stdin=subprocess.DEVNULL, check=False, timeout=60)
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        return 127, ''
+    return result.returncode, result.stdout.strip()
+
+
+def checkout_state(root):
+    """(what to tell the owner about the checkout, whether it is main as GitHub had it at the last fetch: no local change, no commit
+    of its own). The commit can be compared with main on GitHub from any device; a hash an agent wrote down cannot say more."""
+    code, commit = git_out(root, 'log', '-1', '--format=%h of %cs, "%s"')
+    if code != 0:
+        return f'{root} is not a git checkout that git can read', False
+    problems = []
+    code, dirty = git_out(root, 'status', '--porcelain')
+    if code != 0 or dirty:
+        problems.append('LOCAL CHANGES (' + ', '.join(dirty.split('\n')[:3]) + ')' if dirty else 'git status failed')
+    code, upstream = git_out(root, 'rev-parse', '--abbrev-ref', '@{upstream}')
+    if code != 0 or upstream != 'origin/main':
+        problems.append('not tracking origin/main')
+    code, counts = git_out(root, 'rev-list', '--left-right', '--count', 'refs/remotes/origin/main...HEAD')
+    behind, ahead = counts.split() if code == 0 and len(counts.split()) == 2 else ('?', '?')
+    if ahead != '0':
+        problems.append(f'{ahead} commit(s) that are not on origin/main')
+    text = f'this checkout is at {commit}: ' + ('; '.join(problems) if problems else 'main, with no local change')
+    if behind != '0':
+        text += f'; {behind} commit(s) behind origin/main (make pull)'
+    return safe(text), not problems
 
 
 def fill_live_proof(staged, now):
@@ -439,6 +477,12 @@ def show(home, staged, signer, fingerprint, stale, notes, out, signers=(), diges
                 out(line)
         for rel in [DIRS[name]] + [rel for rel in files if rel != DIRS[name]]:
             out(f'\n--- {name}/{rel} ---\n{esc(files[rel])}\n--- end {rel} ---')
+    out('\n=== in short (everything above is what is installed and signed) ===')
+    for note in notes:
+        out(f'NOTE: {note}')
+    out(f'agents: {len(agents)}')
+    for line in agents:
+        out(line)
     out('\nconfig.yml: delegate_cron_enabled: true, agent_swarm_enabled: true, and this key in agent_swarm_allowed_signers')
     out('On yes this run does the rest itself, nothing for you to apply: it applies '
        f'{", ".join(CHUNKS)} (NOKEY=1 NOSUDO=1), installs exactly the above, validates, and asks for two touches.')
@@ -788,19 +832,29 @@ def swarm_floor_refusal(argv, env, cwd, log):
 
 
 def prepare(home, root, now):
-    """What the owner is shown and what gets signed, from the staging folders as they are now: (staged, notes, digests, cron). The live-proof
-    time and the generation bump are filled in memory, so every hash here is of the bytes that would be installed. fleet-sign and
-    --preview both run exactly this."""
+    """What the owner is shown and what gets signed, from the staging folders as they are now: (staged, notes, digests, cron, the
+    machine to stage again for, or None). The render of a clean main, the live-proof time and the generation bump are filled in memory,
+    so every hash here is of the bytes that would be installed. fleet-sign and --preview both run exactly this."""
     staged = read_staged(home)
     notes = []
     machine = 'macos' if sys.platform == 'darwin' else 'linux'  # the stager's own default
-    differ = repo_render_lines(root, staged, machine)
-    if differ:
-        more = f' (+{len(differ) - 5} more)' if len(differ) > 5 else ''
+    where, on_main = checkout_state(root)
+    notes.append(where)
+    want = repo_render(root, staged, machine)
+    differ = render_differences(want, staged['delegate-cron'])
+    restage = bool(differ) and on_main
+    more = f' (+{len(differ) - 5} more)' if len(differ) > 5 else ''
+    if differ and not on_main:
         raise Refusal(f'the staged delegate-cron files are not what the repository renders for {machine} (hand-edited, or '
                       f'staged before the repository changed): {safe("; ".join(differ[:5]))}{more}. '
-                      'Run python3 scripts/stage-delegate-cron.py to stage it again, and remove any file listed as not in the repository')
-    notes.append(f'the staged delegate-cron files equal what the repository renders for {machine} (the generation aside)')
+                      f'Only a clean main is staged again by itself, and {where}. Get it there (make pull), or run '
+                      'python3 scripts/stage-delegate-cron.py to stage this checkout as it is')
+    if restage:
+        staged['delegate-cron'] = dict(sorted(want.items()))
+        notes.append(f'the staged delegate-cron files were not what this checkout renders for {machine} ({safe("; ".join(differ[:5]))}'
+                     f'{more}): shown here is the checkout\'s own render, and a run stages it again after the yes')
+    else:
+        notes.append(f'the staged delegate-cron files equal what the repository renders for {machine} (the generation aside)')
     unfilled = staged['delegate-cron']['catalog.yml']
     cron = fill_live_proof(staged, now)
     if cron:
@@ -821,7 +875,7 @@ def prepare(home, root, now):
         raise Refusal(f'cannot read the selected ssh-keygen {safe(selected)}: {safe(err)}') from None
     notes.append(f'both signatures use {safe(selected)} (selected by both tools, unchanged between the check and each touch; '
                  f'sha256 {digests["keygen"]["sha256"]})')
-    return staged, notes, digests, cron
+    return staged, notes, digests, cron, machine if restage else None
 
 
 def stable_catalog(unfilled, final):
@@ -852,7 +906,7 @@ def preview(home, root, now, out):
     try:
         # the refusals a real run makes before it shows anything, with a stand-in key (none of them depend on which key)
         config_after(read_config(root / 'config.yml'), 'ssh-sk-placeholder PREVIEWKEYPLACEHOLDER preview')
-        staged, notes, digests, cron = prepare(home, root, now)
+        staged, notes, digests, cron, _restage = prepare(home, root, now)
     except Refusal as err:
         out(f'fleet-sign-preview: refused, as fleet-sign would: {safe(err)}')
         return 2
@@ -902,7 +956,7 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
     try:
         signer, private = read_key(args.key)
         config_text = read_config(root / 'config.yml')
-        staged, notes, digests, _cron = prepare(home, root, now or datetime.now())
+        staged, notes, digests, _cron, restage = prepare(home, root, now or datetime.now())
         keygen = digests['keygen']
         # the fingerprint comes from the very ssh-keygen both signers use, never one found through PATH
         result = subprocess.run([keygen['selected'], '-lf', str(private.with_name(private.name + '.pub'))], capture_output=True,
@@ -951,6 +1005,11 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
     cron_live = swarm_live = False
     try:
         with open(logpath, 'w') as log:
+            if restage:  # fleet-post-sign compares the installed files with staging; what is signed is what was shown, whatever this writes
+                step = 'stage again'
+                out(f'fleet-sign: {step} (staging was older than this checkout) ...')
+                run(step, [sys.executable, '-I', str(root / 'scripts/stage-delegate-cron.py'), '--machine', restage,
+                           '--dir', str(home / '.local/state/fleet-staging/delegate-cron')], log, env, cwd=root, out=out)
             for chunk in CHUNKS:
                 step = f'apply {chunk}'
                 out(f'fleet-sign: {step} (no sudo, no touch; can take several minutes on a busy machine, log {logpath}) ...')
