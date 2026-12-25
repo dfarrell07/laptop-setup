@@ -201,7 +201,7 @@
   instructions or tests, linking instead of repeating; keep project facts and publishing
   exceptions local.
 - Job guides: `agent-guide list` names the owner's standing guidance per kind of job; before such a job, run
-  `agent-guide show NAME` (`review-comments` before drafting review comments on someone else's PR). His feedback on how that
+  `agent-guide show NAME` (`review-comments` before drafting review comments on someone else's PR or writing any review finding). His feedback on how that
   one job is done goes into its guide by pull request, dated, in his words; general working rules still go into this file.
 - Start a heavy job that is not one of laptop-setup's make targets (a lab run, a big build or test suite) as
   `heavy-wait && CMD` where `heavy-wait` is installed: it waits while memory is short, by default at most 30 minutes (then
