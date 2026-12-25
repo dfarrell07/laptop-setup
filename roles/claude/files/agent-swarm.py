@@ -2324,27 +2324,30 @@ def cmd_ensure(args, settings):
             row['starts_left'] = 0 if book.get('damaged') else max(0, ENSURE_MAX_STARTS - used)
         # true only when ensure could start any standing agent that goes missing: on, a sound ledger, a roster, no blocked
         # session, starts left for each agent and the host checks of a real run (folders and roots) passing: the same ones
-        host_cache = []
+        host_cache = {}
 
-        def host_errors():  # asked once per run: it runs the launcher's own check for every agent
-            if not host_cache:
-                host_cache.append(validate(spec.data, spec, settings, HOST, settings['machine'])[0].errors)
-            return host_cache[0]
-        # only a plan, or a run that has something to start (which asks anyway), pays for the host checks: a quiet tick does not
-        host_ok = (not host_errors()) if out['agents'] and (plan_only or todo) else bool(out['agents'])
+        def host_errors(agent):
+            """What this machine says against one agent (its folder, the launcher's own check), asked once per run. Each agent
+            is judged alone: one whose folder is gone or which gh cannot confirm does not keep the others down."""
+            if agent['name'] not in host_cache:
+                found = Report()
+                host_checks(found, [agent], spec, settings)
+                host_cache[agent['name']] = found.errors
+            return host_cache[agent['name']]
+        # a plan asks for every agent, a run only for the ones it is to start: a quiet tick pays for no host checks
+        host_ok = bool(standing) and not any([host_errors(a) for a in (standing if plan_only else [t[0] for t in todo])])
         out['start_possible'] = bool(enabled and not book.get('damaged') and out['agents'] and host_ok
                                      and all(r['state'] != 'blocked' and r['starts_left'] > 0 and os.path.isdir(r['dir'])
                                              for r in out['agents']))
+        if plan_only:
+            for agent, row in zip(standing, out['agents']):
+                if host_errors(agent) and row['state'] in ('missing', 'dead'):
+                    row['why'] = 'cannot start: ' + host_errors(agent)[0]
         if not plan_only and todo:
             if os.environ.get('AGENT_START_DEPTH'):
                 out['result'] = 'failed'
                 say('error: ensure starts sessions: run it from a terminal or a timer, not inside an agent-start session',
                     sys.stderr)
-                return finish(1)
-            if host_errors():
-                out['result'] = 'unverified'
-                for line in host_errors():
-                    say('error: ' + line, sys.stderr)
                 return finish(1)
             _, applied, _ = state_paths(settings)
 
@@ -2356,6 +2359,12 @@ def cmd_ensure(args, settings):
                     out['result'] = 'failed'
             refused_accounts = {}  # (pair, model): agents its account refused in this run
             for agent, row, dead in todo:
+                if host_errors(agent):
+                    row['why'] = host_errors(agent)[0]
+                    out['result'] = 'failed'
+                    for line in host_errors(agent):
+                        say('error: ' + line, sys.stderr)
+                    continue
                 account = (agent['pair'], agent['model'])
                 if refused_accounts.get(account, 0) >= 2:  # two agents said so: it is the account, and the rest would only ask again
                     row['why'] = '%s is logged out or out of quota: started once it works again' % agent['pair']

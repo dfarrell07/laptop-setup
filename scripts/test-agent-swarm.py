@@ -3004,10 +3004,29 @@ class Ensure(Snapshot):
         shutil.rmtree(self.root / 'other')
         errors, _ = self.check(SWARM, SWARM.HOST)
         self.assertTrue(any('does not exist' in e for e in errors), errors)
-        # the spec no longer fits this machine: ensure fails closed and starts nothing
+        # that agent fails closed: it is not started, uses none of its starts, and the plan names the reason too
         _, data, _ = self.ensure(expect=1)
-        self.assertEqual((data['result'], data['spec']), ('unverified', 1))  # rev is scheduled, chief standing
-        self.assertEqual(self.calls(), [])
+        self.assertEqual((data['result'], data['spec'], data['missing']), ('failed', 1, 1))  # rev is scheduled, chief standing
+        self.assertIn('does not exist', data['agents'][0]['why'])
+        self.assertEqual((self.calls(), self.read_book()['starts']), ([], {}))
+        _, data, _ = self.ensure('--plan', expect=0)
+        self.assertIn('cannot start: agent chief: dir', data['agents'][0]['why'])
+
+    def test_one_agent_that_cannot_start_here_does_not_keep_the_others_down(self):
+        # as when gh cannot confirm one open repository, or a folder was moved: only that agent waits
+        (self.root / 'moved').mkdir()
+        self.data['machines']['m1']['agents'].insert(1, dict(CHIEF, name='lost', title='Lost', dir='~/src/moved'))
+        self.data['serial'] = 2
+        self.write_spec()
+        self.sign()
+        self.apply()
+        self.log.write_text('')
+        (self.root / 'moved').rmdir()
+        shutil.rmtree(self.root / 'proj')  # a scheduled agent's folder does not matter to ensure
+        _, data, err = self.ensure(expect=1)
+        self.assertEqual((data['result'], [a['state'] for a in data['agents']]), ('failed', ['missing', 'started']))
+        self.assertIn('agent lost: dir', err)
+        self.assertEqual(len(self.calls()), 1)
 
     def test_a_named_ensure_starts_that_agent_only_and_leaves_the_board_file_alone(self):
         second = dict(CHIEF, name='second', title='Second Chief')
