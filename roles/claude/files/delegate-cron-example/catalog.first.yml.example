@@ -13,7 +13,7 @@ tasks:
   - id: merges-laptop-setup
     cron: "30 6 * * 1-5"
     prompt: prompts/01-laptop-setup-recent-merges.txt
-    sha256: 0238ea24359f647de20e4176d2a70971ce30674e083d0754880c3f2b765736a0
+    sha256: d177c7b8072cdd7231bad3bce7131766fb129b7aae4e2e2f4a634866743f3542
     kind: review
     content: open
     expect: any
@@ -21,7 +21,7 @@ tasks:
   - id: merges-claude-skills
     cron: "45 6 * * 1-5"
     prompt: prompts/02-claude-skills-recent-merges.txt
-    sha256: 70c158db398fb205bc8bd572a41ebd07a44ec1be6aebb2f52dd30a59a080c4c7
+    sha256: 72946751b58b754fecccced585030363cd9df767c38e497257a5a1228071ddd8
     kind: review
     content: open
     expect: any
