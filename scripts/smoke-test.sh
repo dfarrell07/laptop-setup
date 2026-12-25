@@ -2584,8 +2584,9 @@ if command -v zsh &>/dev/null && [[ -f "$HOME/.zshrc" ]]; then
     [[ $_f == *RC-BAD:* ]] || continue  # anywhere: startup output without a trailing newline precedes the first
     _f=${_f##*RC-BAD:}
     [[ -n "$_f" ]] && _rc_bad+=("shell function $_f starts claude without --remote-control (check ~/.config/zsh/local.zsh)")
-  done < <(zsh -i -c 'for f in ${(k)functions}; do for l in "${(@f)functions[$f]}"; do
-             [[ $f != claude && ($l == *"claude --"* || $l == *"command claude "*) && $l != *--remote-control* ]] &&
+  done < <(zsh -i -c 're="(^|[[:space:];&|(])claude[[:space:]]+--"
+             for f in ${(k)functions}; do for l in "${(@f)functions[$f]}"; do
+             [[ $f != claude && ($l =~ $re || $l == *"command claude "*) && $l != *--remote-control* ]] &&
                { print -r -- "RC-BAD:$f"; break; }; done; done' \
            </dev/null 2>/dev/null || true)
 fi
@@ -2593,6 +2594,7 @@ if (( ${#_rc_bad[@]} == 0 )); then record "claude-remote-control" "PASS"
 else record "claude-remote-control" "WARN" "$(IFS=';'; echo "${_rc_bad[*]}")"; fi
 unset _csi_dirs _claude_extra_dirs _rc_bad _f _rc_homes _cd _claude_home _claude_home2 _claude_home2_off
 # agent-getty (docs/agent-getty.md): each pair agent_getty_pairs lists runs in its tmux server, and a Claude pair's
+  # "claude --" must be a command word: ".claude --chrome", the config dir argument of claude_personal, is not
 # daemon's status line shows Connected to Remote Control. agy runs its own daemon, and the pairs not possible yet are
 # skipped. On Linux the unit keeps tmux's sockets in $XDG_RUNTIME_DIR/tmux (agent-getty@.service), which only
 # interactive shells export: set it here too, for ssh, cron and make verify.

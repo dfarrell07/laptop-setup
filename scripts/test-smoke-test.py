@@ -2441,7 +2441,10 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
                 'bad() { claude --dangerously-skip-permissions "$@"; }',
                 'bad2() { command claude "$@"; }',
                 'claude() { command claude "$@"; }',  # the instance guard passes everything through
-                'note() { echo "run make claude first"; }', '']))
+                'note() { echo "run make claude first"; }',
+                # the config dir ends in .claude: that is an argument of the launcher, not claude's own --flag
+                'cper() { claude_personal /home/u/.claude --chrome "$@"; }',
+                'clauded() { claude_personal /home/u/.claude --chrome "$@"; }', '']))
             script = ('record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }\n_csi_dirs=()\n'
                       '_claude_home=; _claude_home2=; _claude_home2_off=${HOME2_OFF:-false}\n' + source[start:end])
             out = subprocess.run(['bash', '-eu', '-o', 'pipefail', '-c', script], env=dict(os.environ, HOME=directory),
@@ -2449,7 +2452,7 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
             self.assertTrue(out.startswith('claude-remote-control WARN'), out)
             self.assertIn('shell function bad starts', out)
             self.assertIn('shell function bad2 starts', out)
-            for fine in ('good', 'claude', 'note'):
+            for fine in ('good', 'claude', 'note', 'cper', 'clauded'):
                 self.assertNotIn(f'function {fine} ', out)
             self.assertNotIn('Restored session', out)
             (home / '.zshrc').write_text('good() { claude --remote-control "$@"; }\n')
