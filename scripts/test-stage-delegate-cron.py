@@ -182,6 +182,11 @@ class PrefetchTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, 'acli'):
                 stage.render('macos')
 
+    def test_a_jira_task_naming_a_checkout_is_refused(self):
+        with mock.patch.object(stage, 'names_checkout', return_value=True):
+            with self.assertRaisesRegex(SystemExit, 'Jira task'):
+                stage.render('linux')
+
     def test_the_checkout_pattern_is_delegate_crons_own(self):
         source = (ROOT / 'roles/claude/files/delegate-cron.py').read_text()
         self.assertIn('CHECKOUT_LINE_RE = re.compile(r%r)' % stage.CHECKOUT_LINE_RE.pattern, source)

@@ -119,6 +119,8 @@ def render(machine, generation=1):
         jira = bool(prefetch) and prefetch['fetcher'] == 'jira-issues'
         if jira and machine != 'linux':
             raise SystemExit('%s: jira-issues reads through acli, signed in on the ThinkPad only' % ident)
+        if jira and names_checkout(data):  # internal content is refused a personal checkout: such a task would never start
+            raise SystemExit('%s: a Jira task (internal content) may not name a CHECKOUT line' % ident)
         lines += [
             '  - id: %s' % ident,
             '    cron: "%s"' % cron,
