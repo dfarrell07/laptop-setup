@@ -222,6 +222,47 @@ class WorkflowGuardTests(unittest.TestCase):
         # a cancelled run's aggregator fails, which must not open a "failed on main" issue
         self.assertTrue(workflow['jobs']['notify-failure']['if'].startswith('!cancelled() && failure() && '))
 
+    @unittest.skipUnless(shutil.which('jq'), 'jq is not installed')
+    def test_a_macos_job_that_never_got_a_runner_files_no_issue(self):
+        step = next(step for step in yaml.safe_load((ROOT / '.github/workflows/molecule.yml').read_text())['jobs'][
+            'notify-failure']['steps'] if step.get('name') == 'Create or update the failure issue')
+
+        def job(name, conclusion, runner='GitHub Actions 1', steps=3):
+            return {'name': name, 'conclusion': conclusion, 'runner_name': runner, 'steps': [{}] * steps}
+
+        always = [job('Detect Changes', 'success'), job('All Molecule Checks Pass', 'failure'),
+                  job('Create Issue on Failure', None)]
+        starved = job('Molecule (macOS)', 'cancelled', None, 0)
+        cases = [('starved', [starved], False),
+                 ('starved in the weekly schedule', [starved], True),
+                 ('starved and a real failure', [starved, job('Molecule (Fedora)', 'failure')], True),
+                 ('macOS ran and failed', [job('Molecule (macOS)', 'failure')], True),
+                 ('macOS ran and hit its time limit', [job('Molecule (macOS)', 'cancelled')], True),
+                 ('another job without a runner', [starved, job('Molecule (Fedora)', 'cancelled', None, 0)], True),
+                 ('another job not reported yet', [starved, job('Molecule (Fedora)', None)], True),
+                 ('the jobs cannot be read', None, True)]
+        with tempfile.TemporaryDirectory(prefix='molecule-notify-') as directory:
+            root = Path(directory)
+            gh = root / 'gh'
+            gh.write_text('#!/bin/sh\ncase "$1 $2" in\n'
+                          "'issue list') ;;\n'issue create') echo filed >> \"$FILED\" ;;\n"
+                          'api*) [ -f "$JOBS" ] || exit 1; jq -r "$4" "$JOBS" ;;\nesac\n')
+            gh.chmod(0o755)
+            for name, jobs, files in cases:
+                with self.subTest(name):
+                    fixture, filed = root / 'jobs.json', root / 'filed'
+                    fixture.unlink(missing_ok=True)
+                    filed.unlink(missing_ok=True)
+                    if jobs is not None:
+                        fixture.write_text(json.dumps({'jobs': always + jobs}))
+                    env = dict(os.environ, PATH=f'{root}{os.pathsep}{os.environ["PATH"]}', JOBS=str(fixture), FILED=str(filed),
+                               GH_REPO='o/r', EVENT_NAME='schedule' if 'schedule' in name else 'push', SHA='0' * 40,
+                               GITHUB_RUN_ID='1', GITHUB_RUN_ATTEMPT='1', GITHUB_SERVER_URL='https://github.com', GITHUB_REPOSITORY='o/r')
+                    result = subprocess.run(['bash', '-e', '-c', step['run']], env=env, capture_output=True, text=True,
+                                            check=False)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(filed.exists(), files, result.stdout + result.stderr)
+
     def test_repository_scripts_run_after_the_security_checks(self):
         """A step running a large repository script could rewrite $GITHUB_PATH or a downloaded tool for later steps."""
         names = [step['name'] for step in JOBS['repository-guards']['steps']]
