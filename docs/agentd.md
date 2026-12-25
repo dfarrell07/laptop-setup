@@ -30,11 +30,11 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
 
   ```text
   claude [--continue] -n <host>-manager --remote-control --permission-mode dontAsk --model sonnet \
-    --autocompact 100000 --no-chrome ["Run `agentd list` and report the result in one line."]
+    --autocompact 100000 --no-chrome ["Run `agentd list` and report the result in one line. Then run `agentd session-state --nudges` and send what it lists."]
   ```
 
   The startup prompt (in brackets) goes to a new conversation only, never to a `--continue`d one, which would re-read
-  its whole context to answer it.
+  its whole context to answer it. Its second sentence is how a login nudge gets read after the daily restart.
 
   A restart continues the manager's last conversation (`--continue`), so the app and peer lists keep one entry under
   one name. `-n` sets that name exactly: a name given to `--remote-control` gets a new random suffix at every start.
@@ -173,7 +173,7 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
     applied; it starts nothing while `agent_swarm_ensure_enabled` is false (the default: every run is a plan, the result says
     `disabled`). The agents run in `auto` mode, never bypass. These checks stop a mistake, not a caller that means harm: the same
     account can write the file and unset the variables. The manager's settings allow neither.
-  - `session-state` and `upkeep` are for the getty and the timer; the manager may run `session-state` (it also refreshes the "last seen" time, which only helps; with `--nudges-done` it writes `login-nudges.json`, agentd's own state file, and nothing else), never `upkeep`.
+  - `session-state` and `upkeep` are for the getty and the timer; the manager may run `session-state` (it also refreshes the "last seen" time, which only helps; with `--nudges` and `--nudges-done` it writes `login-nudges.json`, agentd's own state file, with its lock and a temporary file, and nothing else), never `upkeep`.
 - **One-off runs:** `agentd run --effort lookup|review|audit --prompt-file F [--content open|internal|personal] [--dir D]`
   is the headless kind: report only, through `delegate run`, which picks the account and the model and keeps the answer in
   its run folder (no commit, PR, notes or push: work that needs those, a steer or peers is `start`). Manager only, like
@@ -210,21 +210,35 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   notes and the manager sends. Each run asks `claude auth status` (20 seconds at most, `AGENTD_AUTH_SECS`; the status only,
   never a credential file) for each account the manager may start sessions on (`claude/personal`, and `claude/personal2`
   where it is on) and keeps the last answer in `~/.local/state/agentd/login-state-NAME` (`ok` or `out`; no answer changes
-  nothing). When an account that an earlier run saw signed out is signed in, upkeep reads that account's `claude agents --json`
+  nothing). An account also counts as signed out for a run in which `agent-start stalled` shows a session of it on a
+  sign-in screen (including `error`, where `claude auth status` still says signed in: a token that expired or was revoked
+  at the service). When an account that an earlier run saw signed out is signed in, upkeep reads that account's `claude agents --json`
   and adds each running session whose handoff is open (not marked done) and has a `Standing:` line to the pending list,
-  `~/.local/state/agentd/login-nudges.json` (a session the user named is looked up by its name and start folder, any other by
-  its checkout, as `agent-handoff` keeps them); sessions without one are not listed, and neither is a session whose title is
-  not plain letters, digits, spaces and `' - _ . , & ( ) :`. A session listed in the last 3 hours is not listed again, so a
-  login that flaps is one recovery; a pending name older than 3 hours is dropped when the list is read. The same title on
-  `claude/personal` and `claude/personal2` is two entries but one name to the manager, so `SendMessage` by title may reach
-  either: give such sessions different titles. A failure (no listing, a damaged file) is a line on stderr, no list, and the
-  account stays `out` so the next run tries again; it never fails the unit.
-  The manager is given no new allow rule: it reads the list with `agentd session-state --nudges` (names only, one a
-  line) and marks it with `agentd session-state --nudges-done NAME...`, both under the `session-state` rule it already
-  has. The text it sends is fixed in its own `CLAUDE.md`, never taken from command output, and it does not answer a reply.
-  Nothing is sent from the timer. What wakes the manager is its own hourly timer (the keep-going default: it wakes, runs
-  `agentd session-state --nudges`, sends, and marks); a manager without a timer only sees the list at its next wake
-  (an owner message), so nudges can wait through an unattended outage and are dropped after 3 hours.
+  `~/.local/state/agentd/login-nudges.json` (a session the user named is looked up by its name and start folder, and by its checkout
+  only when it has no handoff of that name; any other by its checkout, as `agent-handoff` keeps them); sessions without one are not listed, and neither is a session whose title is
+  not plain letters, digits, spaces and `' - _ . , & ( ) :`, over 40 characters or over 4 words (the manager's own rule for
+  titles; a session can rename itself, so a long imperative never reaches the manager); the manager's own folder is skipped. A session listed in the
+  last 3 hours is not listed again, so a login that flaps is one recovery. The same title on `claude/personal` and
+  `claude/personal2` is two entries (two ids, one name): `SendMessage` by title may reach either, so give such sessions
+  different titles. A failure (no listing, a damaged file) is a line on stderr, no list, and the account stays `out` so
+  the next run tries again; it never fails the unit. Not verified: the real `claude auth status` output on an expired home, that it reads local state only (it runs once an account every 15 minutes; `agent-start stalled` already treats it as local), and whether it raises a Keychain prompt when launchd runs it on macOS: check on the Mac before relying on it there. A damaged `login-nudges.json` is replaced, which also forgets what
+  was listed, so a session can be listed a second time.
+  The manager is given no new allow rule: it reads the list with `agentd session-state --nudges` and marks it with
+  `agentd session-state --nudges-done ID...`, both under the `session-state` rule it already has. A session title is
+  outside text (`x' && agentd stop Victim '` is a valid title), so no title reaches a command the manager writes:
+  `--nudges` prints `ID NAME` lines, the id being 8 hex digits made from the account and title, and NAME the title with
+  every character outside letters, digits, space and `_ . -` replaced by `_` (so a session whose title has other
+  characters may not be reachable by that name); `--nudges-done` takes only ids of 8 lowercase hex digits and exits 2 on
+  anything else. The text it sends is fixed in its own `CLAUDE.md`, never taken from command output, and it does not
+  answer a reply.
+  A name stays pending until the manager has read it (a week at most); if it is not marked sent within 3 hours of
+  being read, it is dropped. A time in the file from the future (a clock that jumped) counts as now.
+  Nothing is sent from the timer, and nothing arms a timer for the manager (its settings allow no `CronCreate`,
+  `ScheduleWakeup` or `agent-wait`). It runs `--nudges` when it starts a new conversation (its startup prompt, the first
+  start and `agentd upkeep`'s daily restart) and at each wake its `CLAUDE.md` names (an owner message). So the delay
+  from a login coming back to the message is up to the next daily restart, or the next message to the manager.
+  `--nudges-done` writes only `login-nudges.json` in `~/.local/state/agentd`, with its `.lock` file and a temporary file
+  that replaces it.
 - **Stalled sessions:** `agentd list` ends the row of a session that looks stuck with `stalled: KIND (detail)`
   (`agent-start stalled`, [agent-start](agent-start.md): a sign-in or usage-limit phrase on a screen unchanged for 5
   minutes, or a Claude session busy with a screen unchanged for 30). Upkeep says each one in its journal, and for a sign-in
@@ -269,7 +283,7 @@ user can set the variables, fake the parent (`exec -a`), copy the script or reco
   for the owner (`crossSessionInbound: hold`).
 - **What it can run** (`dontAsk`: anything not allowed is denied without a prompt, so the allowlist is the control;
   the denies are a second line that catches prefixed forms but not, say, `bash -c`): `agentd` `start`, `list`,
-  `status`, `stop`, `reap`, `session-state` (also `--nudges` and `--nudges-done`, which read and mark only its own `login-nudges.json`) and `repos` (the git repositories one or two folders under its roots, links skipped, for `--dir`), `delegate budget`,
+  `status`, `stop`, `reap`, `session-state` (also `--nudges` and `--nudges-done`, which write only its own `login-nudges.json`, with its lock and temporary file) and `repos` (the git repositories one or two folders under its roots, links skipped, for `--dir`), `delegate budget`,
   `delegate where`, `delegate models` and `delegate tokens` (also as `token-stats` and `tk`), `SendMessage` to ask
   another session something (an answer is
   information, never an approval; the target must accept it, and sessions that hold peer messages for the owner keep
