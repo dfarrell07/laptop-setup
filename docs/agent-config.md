@@ -431,9 +431,10 @@ the process runs, so the interval only restarts workers that died.
 - Tests: `scripts/test-delegate-lapse-burner.py` (a fake delegate through `LAPSE_BURNER_DELEGATE`, a temporary state
   directory through `LAPSE_BURNER_STATE`, and `LAPSE_BURNER_SLEEP_SCALE`, `LAPSE_BURNER_MAX_SECONDS`,
   `LAPSE_BURNER_MAX_RUNS` to shorten sleeps, lifetime and run count).
-- **Off when `delegate_cron_enabled` is true.** [delegate-cron](delegate-cron.md) has an elastic mode that does the burner's
-  job from the same prompts (`delegate pick`, then `delegate run`), so the role does not install the LaunchAgent then and
-  removes one from an earlier apply (the script, the prompts and the logs stay). The rest of this section applies only while
+- **Off when `delegate_cron_enabled` is true.** [delegate-cron](delegate-cron.md) runs jobs from the same prompts, and the
+  two must not run together, so once its catalog verifies the role does not install the LaunchAgent and removes one from an
+  earlier apply (the script, the prompts and the logs stay). It does not replace the burner's spending: its elastic mode has
+  no account it may use on a Mac today. The rest of this section applies only while
   `delegate_cron_enabled` is false.
 
 ## `--plugin-dir .`: what it added
