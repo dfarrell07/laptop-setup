@@ -78,6 +78,7 @@ CRON_FIELDS = (('minute', 0, 59), ('hour', 0, 23), ('day of month', 1, 31), ('mo
 DEFAULT_MAX_RUNS = 2
 DEFAULT_TIMEOUT_MIN = 50  # a filler run's limit; the prompts' own budgets are 15, 25 or 35 minutes
 STUCK_EXTRA_MIN = 10
+CLASSIFY_TIMEOUT = 180  # seconds for the folder classifier: cold on a busy machine it took over 60
 SLEEP_GAP = 300  # seconds between two ticks that mean the machine slept: that time is not a run's (its own limit stops too)
 SCAN_CAP_MIN = 48 * 60  # a tick never looks further back than this
 RUN_TIMEOUT = 120  # `delegate run` starts in the background and prints the run directory at once
@@ -1742,7 +1743,7 @@ def checkout_class(ctx, name, real, ident, env=None):
             if os.environ.get(key):
                 run_env[key] = os.environ[key]
         run = subprocess.run([helper, '--dir', real, '--content', '--strict'], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                             timeout=60, env=run_env, cwd=home)
+                             timeout=CLASSIFY_TIMEOUT, env=run_env, cwd=home)
     except (OSError, UnicodeError, subprocess.SubprocessError):
         raise CronError('checkout %s: the folder class could not be read (%s is missing, not ours or did not run)'
                         % (name, DATA_GROUP_REL))
