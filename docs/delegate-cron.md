@@ -218,7 +218,8 @@ copies a prepared set from `~/.local/state/fleet-staging/swarm-choices/CHOICE/` 
 `agent-swarm validate --spec` accepts it for this machine (a refused choice leaves staging as it was; do not run `fleet-sign`
 in the moment of the swap, it refuses and can be run again); it prints the digest and the next steps. Once a spec with standing
 agents is signed and applied, `make fleet-ensure-on` checks that
-`agent-swarm ensure --plan` is clean, writes one `agent_swarm_ensure_enabled: true` line to `config.yml`, applies `agents_swarm`
+`agent-swarm ensure --plan` is clean and that no agent it would start has a signed-out account (`logins --json`; three failed starts
+would keep the agent down for a day), writes one `agent_swarm_ensure_enabled: true` line to `config.yml`, applies `agents_swarm`
 (no sudo, no vault secret) and shows the plan it checked (the same JSON plan, pinned to the applied spec read before the change with
 `--expect-applied`), failing unless that plan reads `ok` (not `disabled`) with a standing agent and `enabled` and `start_possible` both
 reported true (an agent-swarm that does not report them fails it); `make fleet-ensure-off` turns it back off. Neither needs a touch. Both
