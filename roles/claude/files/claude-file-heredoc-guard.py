@@ -354,8 +354,9 @@ def word_pairs(text, shown):
     shown = shown[:len(text)]
     pairs = []
     for m in re.finditer(r'\S+', shown):
-        words = shell_words(text[m.start():m.end()])
-        pairs.append((words[0] if len(words) == 1 else text[m.start():m.end()], m.group(0)))
+        span = text[m.start():m.end()]
+        words = shell_words(span) if re.search(r'[\'"\\]', span) else [span]  # a plain word needs no quote parsing
+        pairs.append((words[0] if len(words) == 1 else span, m.group(0)))
     return pairs
 
 
@@ -367,14 +368,16 @@ def removal_command(text, shown):
     tokens = [word for word, _ in pairs]
     i = 0
     while i < len(tokens):
-        tokens[i] = re.sub(r'^(?:\$\(|[(`\\{])+', '', tokens[i])  # only the command word is cleaned, not the arguments
-        t = os.path.basename(tokens[i])
+        if tokens[i][:1] in ('$', '(', '`', '\\', '{'):  # only the command word is cleaned, not the arguments
+            tokens[i] = re.sub(r'^(?:\$\(|[(`\\{])+', '', tokens[i])
+        t = os.path.basename(tokens[i]) if '/' in tokens[i] else tokens[i]
+        is_env = '=' in tokens[i] and ENV.match(tokens[i])
         if not tokens[i]:
             tokens.pop(i)
             pairs.pop(i)
-        elif ENV.match(tokens[i]) and re.search(r'=(?:\$\(|`)[^=]', tokens[i]):  # x=$(rm ...): the command is inside
+        elif is_env and re.search(r'=(?:\$\(|`)[^=]', tokens[i]):  # x=$(rm ...): the command is inside
             tokens[i] = re.split(r'=(?:\$\(|`)', tokens[i], maxsplit=1)[1]
-        elif ENV.match(tokens[i]) or t in PREFIX or t == 'nohup':
+        elif is_env or t in PREFIX or t == 'nohup':
             i += 1
         elif t == 'sudo':
             i += 1
