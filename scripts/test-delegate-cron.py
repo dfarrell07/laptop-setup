@@ -2895,6 +2895,18 @@ class ElasticTests(Base):
         self.assertIsNotNone(state['tasks']['t1']['pending'])
         self.assertEqual([run['elastic'] for run in state['running']], [True])
 
+    def test_a_machine_with_no_account_for_filler_says_so(self):
+        # what the real pick prints on a Mac: a confined, scheduled run leaves only the account it never asks for filler
+        self.catalog()
+        self.env.cfg({'pick': {'action': 'skip', 'target': None, 'accounts': []}})
+        self.env.tick(self.at(10, 0))
+        self.assertIn('on, but no account on this machine may take a filler run', self.env.cli('status')[1])
+        self.assertIn('WARN  elastic starts nothing: no account', self.env.cli('check')[1])
+        self.assertIn('no account on this machine may take a filler run', self.env.log())
+        self.env.cfg({'pick': {'action': 'skip', 'accounts': [{'target': 'agy:personal', 'verdict': 'blocked'}]}})
+        self.env.tick(self.at(11, 0))
+        self.assertNotIn('no account', self.env.cli('status')[1] + self.env.cli('check')[1])
+
     def test_elastic_goes_on_beside_a_stopped_task(self):
         self.env.write_catalog([task(cron='30 6 * * *')], settings={
             'max_runs': 2, 'elastic': {'enabled': True, 'workers': 1, 'prompts': 'elastic', 'content': 'open'}},
