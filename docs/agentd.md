@@ -186,7 +186,7 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   its code and tries nothing else. Each run is recorded in `~/.local/state/agentd/headless/`, and `agentd list` ends with a
   table of the last 7 days' (ID, AGE, STATE `running`, `ok`, `failed`, `gone` or `unknown`, RESULT folder; `stalled: no result` after
   2 hours). The manager's permissions include `run`; reading the result is not included.
-- **Upkeep:** `agentd-upkeep.timer` runs every 15 minutes (macOS: `com.<user>.claude-agentd-upkeep`). Each
+- **Upkeep:** `agentd-upkeep.timer` runs every 15 minutes (macOS: `com.<user>.claude-agentd-upkeep`); the Linux service stops a run after 10 minutes (`TimeoutStartSec`). Each
   run records when `claude agents --json` last listed the manager (`~/.local/state/agentd/last-seen`). From
   04:00 it restarts the manager once a day, only when it shows `idle`, and otherwise tries again the next run. When the
   manager is not listed and its pane sits on Claude's first-run, theme or login screen (the home is signed out, or the
@@ -207,12 +207,13 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   login `agent-start-revive.service` (macOS: `com.<user>.claude-agent-revive`) runs `agent-start revive`
   ([agent-start](agent-start.md)).
 - **Login nudges:** a bash timer cannot message a running session (and `tmux send-keys` stays forbidden), so the upkeep only
-  notes and the manager sends. Each run asks `claude auth status` (20 seconds at most, `AGENTD_AUTH_SECS`; the status only,
+  notes and the manager sends. Each run asks `claude auth status` (20 seconds at most, the whole process group killed and its pipe closed, so a helper that left the group cannot hold the run; `AGENTD_AUTH_SECS`; the status only,
   never a credential file) for each account the manager may start sessions on (`claude/personal`, and `claude/personal2`
   where it is on) and keeps the last answer in `~/.local/state/agentd/login-state-NAME` (`ok` or `out`; no answer changes
   nothing). An account also counts as signed out for a run in which `agent-start stalled` shows a session of it on a
-  sign-in screen (including `error`, where `claude auth status` still says signed in: a token that expired or was revoked
-  at the service). When an account that an earlier run saw signed out is signed in, upkeep reads that account's `claude agents --json`
+  sign-in screen of kind `login`, which `agent-start` reports only where it was told the account is signed out; a screen
+  that only quotes a sign-in phrase (kind `error` or `unchecked`) does not count, so a token that expired at the service while
+  `claude auth status` still says signed in is not caught). When an account that an earlier run saw signed out is signed in, upkeep reads that account's `claude agents --json`
   and adds each running session whose handoff is open (not marked done) and has a `Standing:` line to the pending list,
   `~/.local/state/agentd/login-nudges.json` (a session the user named is looked up by its name and start folder, and by its checkout
   only when it has no handoff of that name; any other by its checkout, as `agent-handoff` keeps them); sessions without one are not listed, and neither is a session whose title is
@@ -220,7 +221,7 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   titles; a session can rename itself, so a long imperative never reaches the manager); the manager's own folder is skipped. A session listed in the
   last 3 hours is not listed again, so a login that flaps is one recovery. The same title on `claude/personal` and
   `claude/personal2` is two entries (two ids, one name): `SendMessage` by title may reach either, so give such sessions
-  different titles. A failure (no listing, a damaged file) is a line on stderr, no list, and the account stays `out` so
+  different titles. A failure (no listing, a damaged file: unreadable JSON, nested too deep, or anything but a plain file) is a line on stderr, no list, and the account stays `out` so
   the next run tries again; it never fails the unit. Not verified: the real `claude auth status` output on an expired home, that it reads local state only (it runs once an account every 15 minutes; `agent-start stalled` already treats it as local), and whether it raises a Keychain prompt when launchd runs it on macOS: check on the Mac before relying on it there. A damaged `login-nudges.json` is replaced, which also forgets what
   was listed, so a session can be listed a second time.
   The manager is given no new allow rule: it reads the list with `agentd session-state --nudges` and marks it with

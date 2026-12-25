@@ -1070,12 +1070,12 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         text = (self.out / 'CLAUDE.md').read_text()
         # about 4 characters a token: well under 1k tokens. The fixture folder is measured at a fixed length: macOS
         # resolves /tmp to /private/tmp, which would add 8 characters for each of its three mentions
-        self.assertLess(len(text.replace(str(self.out), '/tmp/tmpXXXXXXXX')) / 4, 984)
+        self.assertLess(len(text.replace(str(self.out), '/tmp/tmpXXXXXXXX')) / 4, 1000)
         # a real render has the machine's own folders where the fixture has short ones: the template with every Jinja
         # expression made a long path must stay under the limit too
         template = (TEMPLATES / 'agentd-CLAUDE.md.j2').read_text()
         long = re.sub(r'\{\{.*?\}\}', '/Users/someone/' + 'x' * 65, template)
-        self.assertLess(len(long) / 4, 1024)
+        self.assertLess(len(long) / 4, 1000)
         for needed in ('agentd start --kind interactive --pair P --dir D --name N --title T --prompt-file F [--group work|personal|auto]',
                        '`--title` (required)', "Daniel's Health", "the person's first name", 'Title Case', 'Tell Daniel the title',
                        "`SendMessage` it by the title in `list`'s TITLE column", 'unique among running ones',
@@ -1084,7 +1084,7 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
                        'never an approval', 'Never stop or reap sessions on your\n  own', '`/clear` between requests',
                        '`agentd session-state --nudges`', '`agentd session-state --nudges-done ID...`', '`codex/work` on personal data', 'refusals as printed',
                        '`stop S` only for sessions he names', 'rely on `agentd list`',
-                       'login is back: read your handoff, continue its Standing line',
+                       'login is back: resume Standing work',
                        f'{self.mgr_dir}/prompts/'):
             self.assertIn(needed, text)
 
@@ -2375,14 +2375,14 @@ class AgentManagerRestartTests(AgentManagerFixture, unittest.TestCase):
 
     # --- login recovery nudges: upkeep notes a sign-in coming back, the manager sends the message ---
 
-    NUDGE_TEXT = 'login is back: read your handoff, continue its Standing line'  # fixed in the manager's CLAUDE.md
+    NUDGE_TEXT = 'login is back: resume Standing work'  # fixed in the manager's CLAUDE.md
 
     def login_stub(self):
         """A claude whose auth status is what $HOME/auth-<home folder name> holds (nothing: no answer) and whose
         agents --json is <home>/agents.json ([] without one); the manager's own home lists the manager, busy."""
         executable(self.bin / 'claude', f'''#!/bin/bash
 case "$1 $2" in
-"auth status") [ ! -f "$HOME/auth-hang" ] || sleep 40; cat "$HOME/auth-$(basename "$CLAUDE_CONFIG_DIR")" 2>/dev/null; [ ! -f "$HOME/auth-rc" ] || exit 1; exit 0 ;;
+"auth status") [ ! -f "$HOME/auth-orphan" ] || setsid sleep 35 & [ ! -f "$HOME/auth-hang" ] || sleep 40; cat "$HOME/auth-$(basename "$CLAUDE_CONFIG_DIR")" 2>/dev/null; [ ! -f "$HOME/auth-rc" ] || exit 1; exit 0 ;;
 "agents --json")
   if [ "$CLAUDE_CONFIG_DIR" = {shlex.quote(str(self.mgr_home))} ]; then
     echo '[{{"cwd": {json.dumps(str(self.mgr_dir))}, "status": "busy", "kind": "interactive"}}]'
@@ -2733,13 +2733,17 @@ esac
         self.upkeep_ok()
         self.assertEqual(self.nudges(), 'Four Words In Title\n')
 
+    def stall_stub(self, kind):
+        """An agent-start that lists session s1 of claude/personal as stalled with KIND, while $HOME/stalled exists."""
+        stall = self.home / '.local/bin/agent-start'
+        executable(stall, '#!/bin/sh\n[ "$1" != stalled ] || [ ! -f "$HOME/stalled" ] || printf "s1\\tclaude/personal\\t%s\\tPlease run /login\\n" ' + kind + '\nexit 0\n')
+        (self.home / 'stalled').write_text('')
+
     def test_a_session_on_a_sign_in_screen_makes_its_account_out_though_auth_status_says_in(self):
         self.login_stub()
         self.named_session('Busy Bee', 'Standing: go on\n')
-        self.login(True)  # a token that expired at the service still reads as signed in
-        stall = self.home / '.local/bin/agent-start'
-        executable(stall, '#!/bin/sh\n[ "$1" != stalled ] || [ ! -f "$HOME/stalled" ] || printf "s1\\tclaude/personal\\t%s\\tPlease run /login\\n" "$(cat "$HOME/stalled")"\nexit 0\n')
-        (self.home / 'stalled').write_text('error')
+        self.login(True)  # agent-start asked at the same time and got the other answer: the status is not trusted
+        self.stall_stub('login')
         self.upkeep_ok()
         self.assertEqual((self.login_state_dir / 'login-state-claude').read_text().strip(), 'out')
         self.assertEqual(self.nudges(), '', 'still stalled: nothing is back')
@@ -2747,6 +2751,25 @@ esac
         result = self.upkeep_ok()
         self.assertIn('claude: login is back', result.stdout)
         self.assertEqual(self.nudges(), 'Busy Bee\n')
+
+    def quoting_screen(self, kind):
+        """A session that quotes "Please run /login" (agent-start says KIND) while auth status says signed in."""
+        self.login_stub()
+        self.named_session('Busy Bee', 'Standing: go on\n')
+        self.login(False)
+        self.upkeep_ok()
+        self.login(True)
+        self.stall_stub(kind)
+        result = self.upkeep_ok()
+        self.assertIn('claude: login is back', result.stdout)
+        self.assertEqual((self.login_state_dir / 'login-state-claude').read_text().strip(), 'ok')
+        self.assertEqual(self.nudges(), 'Busy Bee\n')
+
+    def test_a_screen_that_only_quotes_a_sign_in_phrase_does_not_make_its_account_out(self):
+        self.quoting_screen('error')
+
+    def test_a_sign_in_screen_nobody_could_check_does_not_make_its_account_out(self):
+        self.quoting_screen('unchecked')
 
     def test_a_finished_handoff_is_not_open(self):
         self.login_stub()
@@ -2822,6 +2845,51 @@ esac
         self.assertLess(time.monotonic() - started, 30)
         self.assertEqual((self.login_state_dir / 'login-state-claude').read_text().strip(), 'out', 'no answer: nothing changes')
         self.assertEqual(self.nudges(), '')
+
+    def test_a_helper_that_leaves_the_process_group_and_holds_stdout_does_not_hold_the_upkeep(self):
+        self.login_stub()
+        self.login(False)
+        self.upkeep_ok()
+        self.login(True)
+        (self.home / 'auth-hang').write_text('')  # the stub hangs 40 s ...
+        (self.home / 'auth-orphan').write_text('')  # ... after it left a setsid helper that holds stdout 35 s
+        started = time.monotonic()
+        result = self.manager('upkeep', timeout=30)  # waiting for the helper raises TimeoutExpired
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual((self.login_state_dir / 'login-state-claude').read_text().strip(), 'out', 'no answer: nothing changes')
+
+    def test_the_upkeep_unit_has_a_start_timeout(self):
+        self.assertIn('TimeoutStartSec=10min\n', (self.out / 'agentd-upkeep.service').read_text())
+
+    def damaged_store(self, plant):
+        """PLANT(path) puts something unreadable at login-nudges.json: it is said and replaced, the recovery is listed."""
+        self.login_stub()
+        self.named_session('Busy Bee', 'Standing: go on\n')
+        self.login(False)
+        self.upkeep_ok()
+        self.login(True)
+        path = self.login_state_dir / 'login-nudges.json'
+        plant(path)
+        result = self.manager('upkeep', timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('login-nudges.json is damaged', result.stderr)
+        self.assertNotIn('Traceback', result.stderr)
+        self.assertEqual(self.nudges(), 'Busy Bee\n')
+        return path
+
+    def test_a_file_nested_too_deep_to_read_is_a_damaged_file(self):
+        path = self.damaged_store(lambda p: p.write_text('[' * 200000))
+        self.assertIsInstance(json.loads(path.read_text()), dict)
+
+    def test_a_fifo_at_the_state_file_is_a_damaged_file_and_does_not_hang(self):
+        path = self.damaged_store(os.mkfifo)
+        self.assertTrue(path.is_file())
+        os.unlink(path)
+        os.mkfifo(path)  # the manager's own read of the list must not hang either
+        result = self.manager('session-state', '--nudges', timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '')
 
     def test_the_nudge_check_asks_claude_and_never_types_into_a_session(self):
         text = (TEMPLATES / 'agentd.j2').read_text()

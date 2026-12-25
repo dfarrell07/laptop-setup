@@ -893,9 +893,11 @@ check_stalls() {
 		echo "$s stalled: $kind ($detail)"
 		case $kind in login | unchecked | error) ;; *) continue ;; esac
 		login=$(login_name "$pair") || continue
-		# a session on a sign-in screen says its account is signed out, even where claude auth status says signed in (a token
-		# that expired or was revoked at the service): check_logins counts the account as out
-		case $STALLED_LOGINS in *" $login "*) ;; *) STALLED_LOGINS="$STALLED_LOGINS$login " ;; esac
+		# a session on a sign-in screen of kind login says its account is signed out: check_logins counts the account as out.
+		# Not error or unchecked: agent-start only saw a sign-in phrase on a screen, which a session may merely quote
+		if [ "$kind" = login ]; then
+			case $STALLED_LOGINS in *" $login "*) ;; *) STALLED_LOGINS="$STALLED_LOGINS$login " ;; esac
+		fi
 		[ "$kind" != error ] || continue
 		id=agentd-stalled-$login
 		# no answer about the account: keep an item from an earlier run, add none
@@ -918,14 +920,24 @@ check_stalls() {
 # a name made safe to show: a title is outside text), sends each its fixed text (in its CLAUDE.md, never from here) and
 # marks it sent by id (`--nudges-done`). A session listed in the last 3 hours is not listed again, so a login that
 # flaps is one recovery. Everything is data in the state folder: it survives a restart. Names, states and folders only.
-# A run with a deadline, stdout passed on: $1 seconds, then the command
+# A run with a deadline, its stdout passed on: $1 seconds, then the command. After the deadline the whole process group is
+# killed and the pipe closed unread: a helper that left the group (setsid) may hold it open for ever, and the $(...) around
+# this would wait for it. Status 124 past the deadline
 DEADLINE_PY='import os, signal, subprocess, sys
-p = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+p = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
 try:
-    sys.exit(p.wait(timeout=float(sys.argv[1])))
+    out = p.communicate(timeout=float(sys.argv[1]))[0]
 except subprocess.TimeoutExpired:
-    os.killpg(p.pid, signal.SIGKILL)
-    sys.exit(124)'
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    p.stdout.close()
+    p.wait()
+    sys.exit(124)
+sys.stdout.buffer.write(out)
+sys.exit(p.returncode if p.returncode >= 0 else 1)'
 IFS= read -r -d '' NUDGES_PY <<'PY' || true
 import fcntl
 import hashlib
@@ -934,6 +946,7 @@ import importlib.util
 import json
 import os
 import re
+import stat
 import sys
 import time
 
@@ -981,15 +994,19 @@ class Store:
         self.lock = lock(state)
         self.data = {"pending": {}, "listed": {}}
         try:
-            with open(self.path) as handle:
+            # not a plain file (a FIFO would hang the open) is a damaged file; O_NONBLOCK keeps a FIFO from blocking
+            fd = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK)
+            with os.fdopen(fd) as handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    raise ValueError("not a plain file")
                 data = json.load(handle)
             if not (isinstance(data, dict) and isinstance(data.get("pending"), dict) and isinstance(data.get("listed"), dict)):
                 raise ValueError("not the expected shape")
             self.data = data
         except FileNotFoundError:
             pass
-        except (OSError, ValueError) as error:
-            say("%s is damaged (%s): starting it again, so a session may be listed twice" % (self.path, error))
+        except Exception as error:  # anything the file can cause, such as nesting too deep to read (RecursionError)
+            say("%s is damaged (%s): starting it again, so a session may be listed twice" % (self.path, type(error).__name__ if isinstance(error, RecursionError) else error))
         for key, value in list(self.data["listed"].items()):
             if isinstance(value, int) and value > now:
                 self.data["listed"][key] = now
