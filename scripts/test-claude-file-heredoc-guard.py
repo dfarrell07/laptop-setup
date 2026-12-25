@@ -303,20 +303,35 @@ class FileHeredocGuardTests(unittest.TestCase):
                         'for m in ${(f)maps}; do echo $m; done',
                         'for q in ${(s:,:)${p#*:}}; do echo $q; done',
                         'echo ${(j:,:)arr}', 'echo ${(kv)map}', 'echo ${(@)arr}', 'x=${(P)name}',
-                        "echo '${(z)h}' | awk 'length>1'"]:  # quoted text is read the same way, as with $$(
+                        "echo '${(z)h}' | awk 'length>1'",  # quoted text is read the same way, as with $$(
+                        'echo ${(@f)"$(ls)"}', 'for p in ${(s/ /)line}; do :; done',
+                        'echo ${(s:,:)${p#*:}}',
+                        'echo ${(' + 'j:,:' * 12 + ')arr}']:  # a flag group over 24 characters
             with self.subTest(command=command[:40]):
                 self.assertEqual(decide(command, says='zsh parameter-expansion flags'), 'deny')
 
     def test_plain_parameter_expansions_pass(self):
         for command in ['echo ${x}', 'echo ${x#a}', 'echo ${x%b}', 'echo ${x:-d}', 'echo ${#arr[@]}', 'echo ${arr[@]}',
                         'echo "${x//a/b}"', 'echo $(date)', 'echo $((1 + 2))', 'echo $(( (1 + 2) * 3 ))',
-                        'grep -n "^(" f']:
+                        'grep -n "^(" f',
+                        # JavaScript template literals: no zsh name follows the closing parenthesis
+                        "node -e 'console.log(`${(a+b)}`)'",
+                        "node -e 'console.log(`${(x || 0).toFixed(2)}`)'",
+                        'echo ${arr[(i)foo]}']:  # subscript flags: not known to prompt
             with self.subTest(command=command[:40]):
                 self.assertEqual(decide(command), 'pass')
+        start = time.monotonic()
+        self.assertEqual(decide('echo ' + '${(' * 20000), 'pass')  # a run of openers is scanned once
+        self.assertLess(time.monotonic() - start, 3)
+
+    def test_zsh_flag_reason_names_the_file_routes(self):
+        for says in ['git commit -F FILE', 'body-file FILE', 'Grep tool']:
+            self.assertEqual(decide('echo ${(z)x}', says=says), 'deny')
 
     def test_rmdir_of_the_working_directory_is_denied(self):
         for command in ['rmdir .', 'rmdir ./', 'rmdir ..', 'rmdir -p .', 'cd x && rmdir .', 'sudo rmdir .',
-                        'rmdir a . b']:
+                        'rmdir a . b', 'rmdir ./.', 'rmdir .//', 'rmdir ../..', 'rmdir ../.', 'rmdir "."', 'rmdir a/..',
+                        'rmdir ././']:
             with self.subTest(command=command):
                 self.assertEqual(decide(command, says='working directory'), 'deny')
 
@@ -324,14 +339,23 @@ class FileHeredocGuardTests(unittest.TestCase):
         # The agent that probed the guard with a path nobody has asked 2026-12-16 (5cfeb1a5), and its neighbours.
         for command in ['rm -rf /nonexistent-guard', 'rm /foo', 'rm -f /tmp', 'rm -rf /tmp/', 'rm -rf /*', 'rm -rf /',
                         'rmdir /nonexistent', 'sudo rm -rf /home', 'cd x; rm -rf "/var"', 'env X=1 rm -f /opt/',
-                        'rm -rf /a/b /c', 'rm -rf -- /srv']:
+                        'rm -rf /a/b /c', 'rm -rf -- /srv',
+                        # normalised first: these all name the root or a root-level path
+                        'rm -rf //', 'rm -rf ///', 'rmdir //', 'rm -rf /tmp/..', 'rm -rf /usr/../', 'rm -rf /tmp/../tmp',
+                        'rm -rf /.', 'rm -rf //tmp',
+                        # a command word the masked words do not show
+                        '(rm -rf /tmp)', 'x=$(rm -rf /tmp)', '`rm -rf /tmp`','\\rm -rf /tmp', '{ rm -rf /tmp; }',
+                        'nice rm -rf /tmp', 'nice -n 5 rm -rf /tmp', 'nohup rm -rf /tmp', 'timeout 5 rm -rf /tmp',
+                        'timeout -s KILL 5 rm -rf /tmp', 'sudo nice rm -rf /tmp', '\\rmdir /tmp']:
             with self.subTest(command=command):
                 self.assertEqual(decide(command, says='root-level'), 'deny')
 
     def test_deeper_or_relative_removals_pass(self):
         for command in ['rm -rf /home/u/tmp/t/a', 'rm /a/b', 'rmdir /a/b', 'rm -f result.txt', 'rm -rf a/b',
                         'rmdir sub', 'rmdir ./sub', 'rm -f ./foo', 'echo rm /foo', 'git rm -f /foo', 'ls /tmp',
-                        'rm -f /dev/null', 'rm -v /a/b >> /foo', 'rm /a/b 2>/foo']:
+                        'rm -f /dev/null', 'rm -v /a/b >> /foo', 'rm /a/b 2>/foo',
+                        "bash -c 'rm -rf /a/b'", '(rm -rf /a/b)', '\\rm /a/b', 'nice -n 5 rm /a/b', 'timeout 5 rm /a/b',
+                        'rm -rf /tmp/../a/b', 'rm -rf //a/b', 'rmdir ../sub', 'rmdir a/../b', 'echo nice rm /tmp']:
             with self.subTest(command=command):
                 self.assertEqual(decide(command), 'pass')
 
