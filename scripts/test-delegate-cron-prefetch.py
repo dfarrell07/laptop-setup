@@ -2019,7 +2019,7 @@ class SubmBase(unittest.TestCase):
                                                                             'conclusion': 'success',
                                                                             'completed_at': ago(1)}]})
         self.route('%s/commits/%s/status' % (r, head), {'statuses': [{'context': 'prow', 'state': 'success',
-                                                                      'description': 'ok'}]})
+                                                                      'description': 'ok', 'updated_at': ago(1)}]})
 
     def threads(self, nodes):
         self.route('/graphql', {'data': {'repository': {'pullRequest': {'reviewThreads': {'nodes': nodes}}}}})
@@ -2147,6 +2147,7 @@ class SubmOpenPrs(SubmBase):
         checks = self.readj(*p1, 'checks.json')
         self.assertEqual(checks['check_runs'][0]['conclusion'], 'success')
         self.assertEqual(checks['statuses'][0]['context'], 'prow')
+        self.assertTrue(checks['statuses'][0]['updated_at'])  # when a push or a rerun last happened
         self.assertFalse(self.exists(*p1, 'commits.json'))  # prompt 01 has no commits file
         # a bot's PR: meta and checks only
         p4 = ('daily', 'prs', 'submariner', '4')

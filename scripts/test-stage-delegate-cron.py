@@ -235,9 +235,19 @@ class PrefetchTests(unittest.TestCase):
                 self.assertIn('if that one is no longer in the snapshot, start at the next', text)
                 self.assertIn('keep that cursor\'s `covered:` keys as they are', text)
 
-    def test_a_skipped_units_ci_is_still_read(self):
-        for path in SNAP_FILES[:-2]:  # CI often ends after its head was reviewed
-            self.assertIn('fails now and is in no kept `findings.md` is a new finding', path.read_text(), path.name)
+    def test_the_review_prompts_hold_the_owners_review_rules(self):
+        by_number = {path.name[:2]: path.read_text() for path in SNAP_FILES}
+        for number in ('40', '41', '42', '43', '44'):
+            text = by_number[number]
+            with self.subTest(number):
+                self.assertIn('only what a maintainer would act on', text)
+                self.assertIn('first why it matters (what breaks, for whom), then what is wrong', text)
+                self.assertIn('`Action: <who> <the concrete change you propose>`', text)
+                self.assertRegex(text, 'fails now and is in no kept `findings.md` is a new finding')  # CI ends after the head was reviewed
+                self.assertIn('opened over 30 days ago', text)
+        for number in ('40', '42', '43', '44'):
+            self.assertIn('A merge conflict or `needs-rebase` is not a finding', by_number[number], number)
+            self.assertNotRegex(by_number[number], 'conflict with (each other|main)')
 
     def test_prompt_41_keys_backport_prs_tags_and_release_definitions_and_runs_daily(self):
         text = (stage.PROMPTS / '41-subm-release-health.txt').read_text()

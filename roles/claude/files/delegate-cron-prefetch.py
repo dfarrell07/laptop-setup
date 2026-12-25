@@ -1336,7 +1336,8 @@ def write_pr(snap, repo, dirname, pull, with_commits=False, light=False):
             'check_runs': [{'name': r.get('name'), 'status': r.get('status'), 'conclusion': r.get('conclusion'),
                             'completed_at': r.get('completed_at')}
                            for r in (runs or {}).get('check_runs') or [] if isinstance(r, dict)],
-            'statuses': [{'context': s.get('context'), 'state': s.get('state'), 'description': cut(s.get('description'), 300)}
+            'statuses': [{'context': s.get('context'), 'state': s.get('state'), 'description': cut(s.get('description'), 300),
+                          'updated_at': s.get('updated_at')}
                          for s in (status or {}).get('statuses') or [] if isinstance(s, dict)]})
     if with_commits and not light:
         got = snap.step(what + ' commits', api_pages, env, '/repos/%s/pulls/%d/commits' % (repo, number), 100)
