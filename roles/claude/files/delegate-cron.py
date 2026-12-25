@@ -1432,7 +1432,8 @@ def clean_state(state, runs_root, staged_dir, snap_dir):
             st['recent_walls'] = [w for w in st.get('recent_walls', []) if w[1] <= future // 60]
         out['tasks'][task_id] = st
     elastic = state.get('elastic') if isinstance(state.get('elastic'), dict) else {}
-    out['elastic'] = _clean_holder(elastic, ('skips', 'bad', 'index', 'next_try', 'cooldown_until'), ('off', 'no_account'), future)
+    out['elastic'] = _clean_holder(elastic, ('skips', 'bad', 'fails', 'index', 'next_try', 'cooldown_until'), ('off', 'no_account'),
+                                   future)
     for key, launching in (('running', False), ('launching', True)):
         entries = state.get(key) if isinstance(state.get(key), list) else []
         out[key] = []
@@ -3116,8 +3117,15 @@ def process_elastic(ctx, cat, ts, deadline):
     except ValueError:
         obj = None
     el['no_account'] = isinstance(obj, dict) and obj.get('accounts') == []  # it looked at none: no reset will change that
+    if not isinstance(obj, dict):
+        # a signed-out or broken delegate (exit 1, 126, 127, a timeout, no JSON) is not "nothing spare": counted, so that a
+        # streak of them is a watcher finding (`elastic.fails`) and not a filler that is silently idle for ever
+        el['fails'] = el.get('fails', 0) + 1
+        elastic_skip(ctx, el, ts, 'pick exit %d' % code if code else 'pick printed no answer')
+        return
     if not pick_says_go(obj):
-        elastic_skip(ctx, el, ts, NO_FILLER if el['no_account'] else 'nothing spare' if code == 0 else 'pick exit %d' % code)
+        el['fails'] = 0  # a delegate that answers no is working
+        elastic_skip(ctx, el, ts, NO_FILLER if el['no_account'] else 'nothing spare')
         return
     target = obj.get('target')
     if not (isinstance(target, str) and TARGET_RE.match(target)):
@@ -3147,6 +3155,7 @@ def process_elastic(ctx, cat, ts, deadline):
         ctx.log('elastic: delegate run gave no usable run folder (%s): looking for the run next tick' % detail)
     elif outcome == 'started':
         el['skips'] = 0
+        el['fails'] = 0
         el['cooldown_until'] = int(ts + ELASTIC_COOLDOWN)
         ctx.log('elastic started %s: %s' % (name, detail))
     elif outcome == 'stopped':
@@ -3154,6 +3163,8 @@ def process_elastic(ctx, cat, ts, deadline):
         ctx.log('elastic STOPPED, off until resume or a new catalog: %s' % detail)
     else:
         el['index'] = index  # the same prompt next time
+        if outcome == 'failed':
+            el['fails'] = el.get('fails', 0) + 1
         elastic_skip(ctx, el, ts, detail)
 
 

@@ -18,7 +18,8 @@ Findings (id: when):
   paused        delegate-cron is paused (nothing new starts)
   elastic-off   the elastic filler stopped itself
   elastic-failing  the elastic filler's last FAIL_STREAK or more runs in a row were failed, no-result, stuck or lost
-                (status --json `elastic.bad`: its runs have no task entry, so this is the only sign); not while the
+                (status --json `elastic.bad`: its runs have no task entry, so this is the only sign), or `pick` or the
+                start failed that many times in a row (`elastic.fails`: a signed-out or broken delegate); not while the
                 filler is off, paused or not in the catalog (`elastic_enabled` false)
 
 A finding that needs the owner at the machine (untrusted, stopped, stale-clock, unavailable) is also added to `todo-here` and
@@ -173,6 +174,11 @@ def find_problems(data, why, before, tracked):
     resting = data.get('elastic_enabled') is False or data.get('paused') or data.get('paused_elastic') or 'elastic-off' in found
     if isinstance(bad, int) and not isinstance(bad, bool) and bad >= FAIL_STREAK and not resting:
         found['elastic-failing'] = 'the last %d elastic runs in a row failed or brought no result' % bad
+    # `pick` or `delegate run` failing before any run exists (a signed-out or broken delegate): no run outcome shows it
+    fails = elastic.get('fails') if isinstance(elastic, dict) else None
+    if isinstance(fails, int) and not isinstance(fails, bool) and fails >= FAIL_STREAK and not resting \
+            and 'elastic-failing' not in found:
+        found['elastic-failing'] = 'the elastic filler failed to ask or start %d times in a row' % fails
     valid = sorted((str(k), v) for k, v in data['tasks'].items() if ID_RE.match(str(k)) and isinstance(v, dict))
     for task_id, view in valid[:MAX_TASKS]:
         if view.get('stopped'):

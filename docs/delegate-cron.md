@@ -483,6 +483,8 @@ When `pick` looked at no account at all, `status` and `check` say `no account on
 rule on a Mac today: a confined run cannot use `agy` or `codex` there, a scheduled one never uses another person's account, and
 `pick` never offers `claude:personal`, the account delegate keeps for sessions. The Mac's timed tasks run on that one account
 alone, and wait while its week is at or below delegate's `ANCHOR_FLOOR` (30% left).
+A `pick` that fails or prints no JSON, or a start that fails (a signed-out or broken delegate), waits the same and is counted in
+`elastic.fails`, which the watcher reports from 3 in a row; a `pick` that answers no, or a start, clears it.
 Otherwise it runs the next prompt of `prompts/<folder>/*.txt` (rotating, hash pinned in `elastic_sha256`) through
 `delegate run`, at most `workers` at a time, never takes the last free slot (a due clock task always finds one) and waits 60
 seconds after a start. A delegate without `pick` turns elastic off with one warning. An elastic run refused with exit 2 or 4 turns
@@ -603,7 +605,7 @@ by the unit as failed; `--quiet` prints nothing when well).
 | `failing:ID` | `delegate run` (or a prefetch) failed to start the task 3 times in a row (`fails`) | no |
 | `failed:ID` | last outcome `failed`, `no-result`, `stuck`, `lost` or `expired` (a queued item that waited too long) | no |
 | `starved:ID` | due, or with fetched work queued, for 24 hours of watched time and not started, while ticks are fresh | no |
-| `elastic-failing` | the last 3+ elastic runs in a row went bad (`elastic.bad`), while it is on, unpaused and in the catalog | no |
+| `elastic-failing` | 3+ elastic runs in a row went bad (`elastic.bad`) or failed to `pick` or start (`elastic.fails`), while on | no |
 | `paused`, `elastic-off` | someone paused it; the elastic filler stopped itself | no |
 
 Every finding appearing or clearing is one line in `~/.local/state/delegate-cron-watch/alerts.log`. While `delegate-cron` itself

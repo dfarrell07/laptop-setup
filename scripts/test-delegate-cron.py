@@ -150,6 +150,9 @@ elif cmd == 'pick':
         sys.exit(2)
     if cfg.get('noise'):
         print(cfg['noise'], file=sys.stderr)
+    if cfg.get('pick_code'):  # a broken or signed-out delegate: no JSON, a failing exit
+        print('delegate: not logged in', file=sys.stderr)
+        sys.exit(cfg['pick_code'])
     if cfg.get('pick_swap'):  # a file changes while `pick` runs
         open(cfg['pick_swap']['path'], 'w').write(cfg['pick_swap']['text'])
     print(json.dumps(cfg.get('pick', {'action': 'skip', 'targets': []})))
@@ -3407,6 +3410,30 @@ class ElasticTests(Base):
             t = self.env.state()['elastic']['next_try']
         self.assertEqual(seen, [300, 600, 1200, 1800, 1800, 1800, 1800])
         self.assertEqual(len(self.env.runs()), 0)
+
+    def test_a_pick_or_start_that_keeps_failing_is_counted_and_a_healthy_no_clears_it(self):
+        # a signed-out or broken delegate must not look like "nothing spare" for ever: the watcher reads `elastic.fails`
+        self.catalog()
+        t = self.at(10, 0)
+        for code in (127, 1, 126):
+            self.env.cfg({'pick_code': code})
+            self.env.tick(t)
+            t = self.env.state()['elastic']['next_try']
+        self.assertEqual(self.env.state()['elastic'].get('fails'), 3)
+        self.assertEqual(self.env.runs(), [])
+        self.env.cfg({'pick_code': 0, 'pick': {'action': 'skip'}})
+        self.env.tick(t)
+        self.assertEqual(self.env.state()['elastic'].get('fails', 0), 0)
+        t = self.env.state()['elastic']['next_try']
+        self.env.cfg({'pick': GO, 'run_codes': [127, 1]})  # pick says go, the start fails each time
+        for _ in range(2):
+            self.env.tick(t)
+            t = self.env.state()['elastic']['next_try']
+        self.assertEqual(self.env.state()['elastic'].get('fails'), 2)
+        self.env.finish(124)
+        self.env.tick(t)
+        self.assertEqual(len(self.env.runs()), 3)
+        self.assertEqual(self.env.state()['elastic'].get('fails', 0), 0)  # a start clears it
 
     def test_an_empty_target_list_is_a_skip(self):
         self.catalog()
