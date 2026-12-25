@@ -62,8 +62,10 @@ OWNER_HOLD = re.compile(
 # What only the owner can give, or a step costly to undo; a reply tail naming one is a real hold (~/.claude/CLAUDE.md).
 OWNER_TRIGGER = re.compile(
     r"\b(?:yubikey|security key|(?:a|your|one|key) touch|touch (?:the|your) key|root password|as root|root access|sudo|"
-    r"password|passphrase|(?:browser|sso|web) login|log ?in|sign[- ]?in|kinit|2fa|mfa|credentials?|tokens?|vpn|"
-    r"money|payments?|purchase|billing|invoice|spend|irreversible|costly to reverse|cannot be undone|delet(?:e|es|ed|ing)|"
+    r"password|passphrase|(?:browser|sso|web) login|log ?in|sign[- ]?in|kinit|2fa|mfa|credentials?|vpn|"
+    r"(?:api|access|auth|gh|github|new|expired) tokens?|tokens? (?:expired|scopes?)|token scopes?|rotat\w*|"
+    r"money|payments?|purchase|billing|invoice|spend|irreversible|costly to reverse|cannot be undone|"
+    r"delet(?:e|es|ed|ing)\b[^.\n]{0,30}\b(?:branch(?:es)?|repo\w*|data|files?|accounts?|database)|"
     r"force-push\w*|email|slack|comment on|post (?:a |the )?comments?|lgtm|on your behalf|(?:sent|posted) as (?:you|him|daniel)|"
     r"in your name|product (?:choice|decision)|upstream (?:pr|pull request|repo\w*|maintainers?)|someone else's|others(?=')|"
     r"their (?:pr|thread|repo)|reboot|in person|physically|at the console|loosen\w*|allow rule|deny rule|"
@@ -1062,6 +1064,7 @@ def stop_output(hook):
     reason = None if restart_pending(hook) else \
         " ".join(r for r in (owner_hold(hook, p), standing_hold(hook, p), idle_hold(hook)) if r) or None
     if reason:
+        # on "claimed" each check that fired has set its marker though nothing is sent: harmless, the session restarts
         if restart_cancel(hook.get("session_id")) == "claimed":
             return None  # an executor took the marker and is restarting this session: no hold, let it go idle
         return {"decision": "block", "reason": reason}
