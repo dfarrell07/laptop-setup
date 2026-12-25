@@ -137,6 +137,8 @@ elif cmd == 'pick':
     if not cfg.get('has_pick', True):
         print('delegate: unknown command pick; see delegate --help', file=sys.stderr)
         sys.exit(2)
+    if '--help' in argv and cfg.get('pick_help_code'):  # a broken install: no usage, a failing exit
+        sys.exit(cfg['pick_help_code'])
     if '--help' in argv:
         flags = ' [--web {on,off}]' if cfg.get('pick_web', True) else ''
         flags += ' [--confine]' if cfg.get('pick_confine', True) else ''
@@ -3449,6 +3451,27 @@ class ElasticTests(Base):
         self.env.tick(t)
         self.assertEqual(len(self.env.runs()), 3)
         self.assertEqual(self.env.state()['elastic'].get('fails', 0), 0)  # a start clears it
+
+    def test_a_missing_or_broken_delegate_is_counted_but_an_old_one_is_not(self):
+        # the usage probe catches these before `pick` runs: a machine with only the filler must still get a finding
+        self.catalog()
+        fake = Path(self.env.settings['delegate'])
+        t = self.at(10, 0)
+        fake.rename(fake.with_name('gone'))
+        self.env.tick(t)
+        fake.with_name('gone').rename(fake)
+        self.assertEqual(self.env.state()['elastic'].get('fails'), 1)
+        t = self.env.state()['elastic']['next_try']
+        self.env.cfg({'pick_help_code': 127})
+        for _ in range(2):
+            self.env.tick(t)
+            t = self.env.state()['elastic']['next_try']
+        self.assertEqual(self.env.state()['elastic'].get('fails'), 3)
+        self.assertEqual(self.env.calls('pick'), [])
+        self.env.cfg({'pick_help_code': 0, 'has_scheduled': False})  # an old delegate: it answers, it needs an update
+        self.env.tick(t)
+        self.assertEqual(self.env.state()['elastic'].get('fails'), 3)
+        self.assertIn('update delegate', self.env.log())
 
     def test_an_empty_target_list_is_a_skip(self):
         self.catalog()

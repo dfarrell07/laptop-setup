@@ -1710,6 +1710,10 @@ def scheduled_refusal(ctx, command):
     known = ctx.__dict__.setdefault('scheduled_known', {})
     if command not in known:
         code, usage, why = delegate_call(ctx.settings, [command, '--help'], CALL_TIMEOUT, usage=True)
+        # missing, cannot run, timed out, or no usage at all (a wrapper whose plugin is gone exits 126 or 127): broken, not old
+        ctx.__dict__.setdefault('scheduled_broken', set()).discard(command)
+        if why or code in (126, 127) or not usage.strip():
+            ctx.scheduled_broken.add(command)
         if why in ('not installed', 'could not run', 'timed out'):
             known[command] = 'delegate %s (cannot read its usage)' % ('is not installed' if why == 'not installed' else
                                                                        'could not run' if why == 'could not run' else 'timed out')
@@ -3104,6 +3108,8 @@ def process_elastic(ctx, cat, ts, deadline):
         return
     refusal = scheduled_refusal(ctx, 'pick')
     if refusal:
+        if 'pick' in ctx.__dict__.get('scheduled_broken', ()):
+            el['fails'] = el.get('fails', 0) + 1  # a broken delegate, as below; an old one asks for an update in the log
         elastic_skip(ctx, el, ts, refusal)
         return
     code, out, _why = delegate_call(ctx.settings, ['pick', '--kind', 'review', '--content', cfg['content'], '--json',
