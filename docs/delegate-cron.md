@@ -606,6 +606,7 @@ repository. It refuses a linked folder, signs and installs nothing.
 A task whose prompt names a `CHECKOUT name:` line (and the elastic pool, when any filler prompt does) is rendered `content: personal`:
 the folder classifier reads the owner's repositories as personal data, and `delegate-cron check` refuses an open or internal task that names one.
 Those runs start on personal accounts only; tasks without a checkout keep their class (`open`; the Jira tasks `internal`).
+The elastic pool is one content for all its prompts, so every filler run is personal too: no filler on a work account. A second pool for checkout-free prompts would be a design change.
 A `TASKS` entry may carry a `prefetch` mapping (fetcher and flat parameters), rendered under the task; its prompt (40 to 46: the
 Submariner and EVPN pull request reviews, release health, release management, FBC and addon, and the two Jira reviews) starts at
 the tick's `SNAP:` line and is never filler. A `jira-issues` task is rendered `content: internal` and only for `linux`: staging it
