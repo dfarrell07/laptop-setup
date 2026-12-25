@@ -890,6 +890,7 @@ def notify_text(row, tier):
         when = 'is about to end'
     else:
         days, hours = divmod(max(0, left) // 3600, 24)
+        hours = hours if days else max(1, hours)  # under an hour left still says "1 hour", never 0
         when = f"ends in {days} day{'s' * (days != 1)}" if days else f"ends in {hours} hour{'s' * (hours != 1)}"
     return (f"{row['title']} login {when}"[:120],
             f"Renew it at a terminal: relogin {shlex.quote(row['name'])}. "
