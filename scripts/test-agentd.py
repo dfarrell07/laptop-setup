@@ -629,7 +629,8 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         self.assertNotIn('the session is ended for you', argv[-1])
         self.assertTrue(cwd.endswith(claim['session']) or str(repo) in cwd or 'worktrees' in cwd, cwd)
 
-    def test_a_developer_is_not_started_on_an_internal_folder(self):
+    def test_a_developer_is_not_started_on_an_internal_folder_by_agent_starts_own_check(self):
+        # pins the fixer launch (--content auto): the refusal itself is agent-start's, not agentd's legacy-group check
         _, ident = self.issue_setup()
         self.data_group_says('echo internal\n')  # a work repository, or one made private since
         self.assertEqual(self.request('--repo', 'proj', ident).returncode, 0)
@@ -951,14 +952,19 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         src = self.repo()
         args = ['start', '--pair', 'claude/personal', '--dir', str(src), '--name', 't1', '--title', 'Daniel Test',
                 '--prompt-file', str(self.prompt)]
-        for body in ('echo internal\n', 'echo internal; exit 5\n', 'echo maybe\n', 'exit 2\n', 'exit 4\n'):
+        for body in ('echo internal\n', 'echo internal; exit 5\n', 'echo internal; exit 6\n', 'echo maybe\n', 'exit 2\n', 'exit 4\n',
+                     'exit 127\n'):
             self.data_group_says(body)
             for group in ('work', 'auto', 'personal'):
                 result = self.manager(*args, '--group', group)
                 self.assertNotEqual(result.returncode, 0, (body, group))
                 self.assertIn('needs a folder data-group reads as open or personal', result.stderr, (body, group))
         self.assertTrue(self.no_calls())
-        self.data_group_says('echo personal\n')
+        self.data_group.unlink()  # no data-group at all
+        for group in ('work', 'auto', 'personal'):
+            self.assertNotEqual(self.manager(*args, '--group', group).returncode, 0, group)
+        self.assertTrue(self.no_calls())
+        executable(self.data_group, '#!/bin/sh\necho personal\n')
         self.assertEqual(self.manager(*args, '--group', 'work').returncode, 0)
 
     def test_run_in_a_folder_data_group_cannot_judge_starts_nothing(self):
@@ -3576,12 +3582,12 @@ class LegacyGroupCallerTests(unittest.TestCase):
         for name in files:
             if name in self.ALLOWED or name.startswith('scripts/test-') or not (ROOT / name).is_file():
                 continue
-            pattern = self.PARSER_CALL if name in self.PARSERS else self.CALL
+            patterns = (self.PARSER_CALL,) if name in self.PARSERS else (self.CALL, self.PARSER_CALL)
             try:
                 lines = re.sub(r'\\\n\s*', ' ', (ROOT / name).read_text()).splitlines()  # a line continued with a backslash is one
             except UnicodeDecodeError:
                 continue
-            found += [f'{name}: {line.strip()[:80]}' for n, line in enumerate(lines, 1) if pattern.search(line)]
+            found += [f'{name}: {line.strip()[:80]}' for n, line in enumerate(lines, 1) if any(p.search(line) for p in patterns)]
         self.assertEqual(found, [], 'use --content (open|internal|personal|auto): delegate ignores --group')
 
     def test_the_allowed_callers_still_hold_the_legacy_mark_for_a_reason(self):
