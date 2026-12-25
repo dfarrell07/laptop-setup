@@ -314,19 +314,20 @@ name that is not a standing agent of the applied spec, or nothing applied yet, i
 `--plan` it exits 0 only when that agent is running or was started: a dead session still inside its 10 minutes (`agentd
 stop NAME` clears it sooner) or the switch being off exits 1 and the line says which.
 
-It fails closed: a snapshot whose signature or digest no longer verifies, a spec that no longer fits this machine
-(folders) or a call from inside an agent-start session starts nothing and exits 1. Nothing applied yet is `no-snapshot`:
-nothing to ensure, exit 0 (a removed `applied/current` after a serial was applied is `unverified`, exit 1). A same-name
-session the swarm did not start makes the run `failed`: the agent stays down until the owner looks. That holds for
-`--plan` and with the switch off too, so a first `--plan` can exit 1. The folder of a standing agent has an ASCII name.
-A start refused because another run holds agent-start's lock does not count toward the 3 starts a day, nor does one
-refused because the account is logged out or out of quota (agent-start's exit 3): every run asks again (two agents per
-account and model, then the others wait), so the agents start by themselves within 5 minutes of the sign-in or the
-reset. A session that already runs when its login goes shows as running and stays on that message until it gets another
-one: `agentd list` marks it stalled, and `agentd stop NAME` has the next run start it again from its handoff. The
-attempt is written to `ensure-starts.json` before the launch. With `agent_swarm_ensure_enabled: false` (the default)
-every run is a plan. Run it for the first time with `--plan` and read the lines before turning the setting on, and only
-after the owner has signed (`agent-swarm sign`).
+It fails closed: a snapshot whose signature or digest no longer verifies or a call from inside an agent-start session
+starts nothing and exits 1. An agent that no longer fits this machine (its folder, or whatever `agent-start check`
+refuses, such as an `open` folder while `gh` is logged out) is not started, uses none of its starts and makes the run
+`failed`; the others start. Nothing applied yet is `no-snapshot`: nothing to ensure, exit 0 (a removed `applied/current`
+after a serial was applied is `unverified`, exit 1). A same-name session the swarm did not start makes the run `failed`:
+the agent stays down until the owner looks. That holds for `--plan` and with the switch off too, so a first `--plan` can
+exit 1. The folder of a standing agent has an ASCII name. A start refused because another run holds agent-start's lock
+does not count toward the 3 starts a day, nor does one refused because the account is logged out or out of quota
+(agent-start's exit 3): every run asks again (two agents per account and model, then the others wait), so the agents
+start by themselves within 5 minutes of the sign-in or the reset. A session that already runs when its login goes shows
+as running and stays on that message until it gets another one: `agentd list` marks it stalled, and `agentd stop NAME`
+has the next run start it again from its handoff. The attempt is written to `ensure-starts.json` before the launch. With
+`agent_swarm_ensure_enabled: false` (the default) every run is a plan. Run it for the first time with `--plan` and read
+the lines before turning the setting on, and only after the owner has signed (`agent-swarm sign`).
 
 Swarm never starts a session in bypass mode; standing agents run in `auto` mode like scheduled ones. Sessions the owner starts
 by hand are outside the spec.
