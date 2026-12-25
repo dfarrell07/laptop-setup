@@ -50,8 +50,8 @@ Each agent's status is one of: GitOps-managed today (signed, and applied by agen
    script (two touches). Nothing runs from an unsigned file.
 6. **Until a catalog verifies, an enabled old spender stays.** The macOS lapse burner is off by default; when enabled, it is removed only
    when `delegate-cron verify` exits 0.
-7. **Swarm-started agents never run bypass.** The swarm accepts mode `auto` only. Letting one skip permission checks would
-   loosen agent limits, which is the owner's decision, not a spec option.
+7. **Swarm-started agents run in `auto`.** Letting one skip permission checks loosens agent limits, which is the owner's decision:
+   it takes a machine switch that is off by default as well as a signed entry ([agent-swarm.md](agent-swarm.md), "Bypass").
 
 ## Validation (what "working" means)
 

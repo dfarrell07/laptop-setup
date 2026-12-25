@@ -171,7 +171,7 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
     only once that file names the applied spec and with nothing applied since: the first run, and the first after each new signed
     spec, is a plan to read. It is refused while `AGENT_START_DEPTH` or `DELEGATE_DEPTH` is set (a plan is not), and with nothing
     applied; it starts nothing while `agent_swarm_ensure_enabled` is false (the default: every run is a plan, the result says
-    `disabled`). The agents run in `auto` mode, never bypass. These checks stop a mistake, not a caller that means harm: the same
+    `disabled`). The agents run in `auto` mode (bypass only under the owner's `agent_swarm_allow_bypass`, [agent-swarm](agent-swarm.md)). These checks stop a mistake, not a caller that means harm: the same
     account can write the file and unset the variables. The manager's settings allow neither.
   - `session-state` and `upkeep` are for the getty and the timer; the manager may run `session-state` (it also refreshes the "last seen" time, which only helps), never `upkeep`.
 - **One-off runs:** `agentd run --effort lookup|review|audit --prompt-file F [--content open|internal|personal] [--dir D]`
@@ -228,7 +228,7 @@ The gate is `agentd start`'s own check (the manager's home and folder) plus the 
 deny in every other Claude home. Behind it, agent-start accepts `--mode bypass` only when
 `AGENT_START_CALLER=agentd` is set and its parent process is `~/.local/bin/agentd start`, still refuses
 `--here` and `--no-worktree` then, and records it as `via=manager` in the session's state, which `_exec` requires (with
-a worktree) before it launches a bypass session. Every other caller keeps agent-start's no-bypass rule. These are
+a worktree) before it launches a bypass session. The one other bypass caller is the swarm's own program, only on a claude pair and only while the owner's `agent_swarm_allow_bypass` is on ([agent-swarm](agent-swarm.md)); every other caller keeps agent-start's no-bypass rule. These are
 guardrails against an agent asking for bypass by mistake or on a relayed instruction, not a security boundary: the same
 user can set the variables, fake the parent (`exec -a`), copy the script or recompute the state's digest.
 
@@ -304,7 +304,7 @@ after a reboot, restart the pair and note it on the issue.
 `scripts/test-agentd.py`: the pane command, account, seeded trust and the absence of any send-keys answer
 (stub claude, real tmux); the folder's CLAUDE.md and permissions; the role run against a scratch home and the policy's
 `agentd start` and `run` denies; `run`'s flags, folders, caller, scrubbed environment and records (stub delegate); wrapper refusals (another session, roots, links, `--here`, prompt files outside
-`prompts/`); the relayed header and `--report-to ''`; bypass only through agentd, and no worktree opt-out even
+`prompts/`); the relayed header and `--report-to ''`; bypass only through agentd (and the swarm's program under its two switches), and no worktree opt-out even
 with a faked parent; `--group auto` with a stub delegate; the idle-only restart; the units and plists on both systems;
 and the smoke check (badges, last seen, checksums). `scripts/test-agentd-startstop.py`: `start NAME` and `stop NAME`. These guards are also removed in a copy of the script to show
 their test fails without them: the manager-only check, the roots check, the prompt folder check, agent-start's parent

@@ -475,6 +475,93 @@ class FleetSign(Case):
         self.assertIn(f'agent-swarm sign --key {key} --expect-sha256 {digest}', self.calls())
         self.assertFalse(any(c.startswith('agent-swarm validate --spec') for c in self.calls()), 'no tool and no temporary folder')
 
+    def bypass_spec(self, mode='bypass'):
+        self.stage_spec()
+        self.stage.joinpath('swarm/swarm.yml').write_text(
+            f'machines:\n  m:\n    agents:\n      - name: chief\n        pair: claude/personal\n        mode: {mode}\n'
+            '        prompt: prompts/a.md\n')
+
+    def test_the_sign_screen_shows_the_bypass_switch_and_every_bypass_entry_before_the_yes(self):
+        self.bypass_spec()
+        seen = []
+        self.assertEqual(self.go(ask=lambda prompt: seen.append(self.text()) or 'no'), 2)
+        text = self.text()
+        self.assertIn('swarm bypass: agent_swarm_allow_bypass in config.yml is off (default)', text)
+        self.assertIn('BYPASS (parsed agent) in the staged spec, machine m: agent chief: mode bypass', text)
+        self.assertIn('BYPASS (text scan, may be a comment) in the staged spec, line 6: mode: bypass', text)
+        self.assertIn('  m/chief: claude/personal, group None, mode bypass, posture draft-only', text)  # the agent's own line says it too
+        self.assertIn('refused while agent_swarm_allow_bypass is off', text)
+        self.assertNotIn('BOTH SWITCHES ARE ON', text)
+        # the switch is on the screen twice (top, and with the entries just above the question); the entries once
+        self.assertEqual(seen[0].count('swarm bypass:'), 2)
+        for entry in ('BYPASS (parsed agent)', 'BYPASS (text scan'):
+            self.assertEqual(seen[0].count(entry), 1, entry)
+        self.assertLess(seen[0].index('swarm bypass:'), seen[0].index('=== delegate-cron'))
+        self.assertGreater(seen[0].index('BYPASS (parsed agent)'), seen[0].index('=== swarm'))
+        # the closing line is what the run does, not a command for the owner to run
+        self.assertIn('nothing for you to apply', seen[0])
+        self.assertNotIn('Then: make apply', seen[0])
+
+    def test_with_the_machine_switch_on_the_screen_says_both_are_on(self):
+        self.bypass_spec()
+        self.config.write_text('profile: work\nagent_swarm_allow_bypass: true\n')
+        self.go(answer='no')
+        text = self.text()
+        self.assertIn('agent_swarm_allow_bypass in config.yml is ON', text)
+        self.assertIn('BOTH SWITCHES ARE ON', text)
+        self.assertIn('agent_swarm_allow_bypass: true', self.config.read_text())  # left as the owner set it
+
+    def test_a_comment_that_says_bypass_does_not_make_the_both_on_claim(self):
+        self.stage_spec()
+        self.stage.joinpath('swarm/swarm.yml').write_text(
+            '# never bypass\nmachines:\n  m:\n    agents:\n      - name: chief\n        pair: claude/personal\n        prompt: prompts/a.md\n')
+        self.config.write_text('profile: work\nagent_swarm_allow_bypass: true\n')
+        self.go(answer='no')
+        text = self.text()
+        self.assertIn('BYPASS (text scan, may be a comment) in the staged spec, line 1: # never bypass', text)
+        self.assertIn('No agent parses as mode bypass', text)
+        self.assertNotIn('BOTH SWITCHES ARE ON', text)
+        self.assertNotIn('parsed agent', text)
+
+    def test_an_unknown_switch_with_a_parsed_entry_does_not_claim_both_are_on(self):
+        self.bypass_spec()
+        self.config.write_text('agent_swarm_allow_bypass: true\nagent_swarm_allow_bypass: false\n')
+        self.go(answer='no')
+        text = self.text()
+        self.assertIn('is UNKNOWN', text)
+        self.assertIn('The switch is UNKNOWN: if it is on', text)
+        self.assertNotIn('BOTH SWITCHES ARE ON', text)
+
+    def test_a_yaml_escape_cannot_hide_a_bypass_mode(self):
+        self.bypass_spec(mode='"by\\x70ass"')
+        self.go(answer='no')
+        self.assertIn('BYPASS (parsed agent) in the staged spec, machine m: agent chief: mode bypass', self.text())
+
+    def test_a_spec_with_no_bypass_prints_one_line_about_an_off_switch_and_nothing_more(self):
+        self.stage_spec()
+        self.go(answer='no')
+        text = self.text()
+        self.assertIn('swarm bypass: agent_swarm_allow_bypass in config.yml is off (default)', text)
+        self.assertEqual(text.count('swarm bypass:'), 1)
+        self.assertNotIn('BYPASS in the staged spec', text)
+
+    def test_the_switch_reader_takes_any_line_that_says_on(self):
+        for text, want in (('', False), ('agent_swarm_allow_bypass: false\n', False), ('agent_swarm_allow_bypass: true\n', True),
+                           ('agent_swarm_allow_bypass: "yes" # why\n', True),
+                           ('agent_swarm_allow_bypass: false\nagent_swarm_allow_bypass: true\n', 'unknown'),
+                           ('agent_swarm_allow_bypass: true\nagent_swarm_allow_bypass: false\n', 'unknown'),
+                           ('agent_swarm_allow_bypass: true\nagent_swarm_allow_bypass: yes\n', True),
+                           ('agent_swarm_allow_bypass: !unsafe false\n', False), ('agent_swarm_allow_bypass: !unsafe true\n', True),
+                           ('  agent_swarm_allow_bypass: true\n', True), ('# agent_swarm_allow_bypass: true\n', False),
+                           ('{agent_swarm_allow_bypass: true}\n', True), ('{profile: work, "agent_swarm_allow_bypass": yes}\n', True),
+                           ('---\nprofile: work\n---\nagent_swarm_allow_bypass: true\n', True),
+                           ('agent_swarm_allow_bypass: maybe\n', True), ('agent_swarm_allow_bypass_x: true\n', False),
+                           ('x: !unsafe "{{ a }}"\nagent_swarm_allow_bypass: on\n', True),
+                           ('x: !unsafe "{{ a }}"\nagent_swarm_allow_bypass: !unsafe "true"\n', True),
+                           ('x: !unsafe "{{ a }}"\nagent_swarm_allow_bypass: false\n', False),
+                           ('? agent_swarm_allow_bypass\n: yes\n', True), ('a: [\n', 'unknown')):
+            self.assertEqual(fs.bypass_switch(text), want, text)
+
     def test_the_digest_covers_the_prompts_the_spec_names_and_only_those(self):
         self.stage_spec()
         staged = fs.read_staged(self.home)
