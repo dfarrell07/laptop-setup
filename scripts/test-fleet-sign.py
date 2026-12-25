@@ -42,8 +42,7 @@ class Case(unittest.TestCase):
         self.swarm_tool()
         (bin_dir / 'ssh-keygen').write_text('#!/bin/sh\n[ -n "$FLEET_NOKEYGEN" ] && exit 1\necho "256 SHA256:FAKEFINGERPRINT test-key (ED25519-SK)"\n')
         (bin_dir / 'ssh-keygen').chmod(0o755)
-        self.addCleanup(setattr, fs, 'SSH_KEYGEN', fs.SSH_KEYGEN)
-        fs.SSH_KEYGEN = str(bin_dir / 'ssh-keygen')
+        self.keygen = bin_dir / 'ssh-keygen'
         old_path = os.environ['PATH']
         os.environ['PATH'] = f'{bin_dir}:{old_path}'
         self.addCleanup(os.environ.__setitem__, 'PATH', old_path)
@@ -75,9 +74,10 @@ class Case(unittest.TestCase):
         (self.root / 'roles/claude/files').mkdir(parents=True)
         shutil.copy(ROOT / 'roles/claude/files/agent-swarm.py', self.root / 'roles/claude/files/agent-swarm.py')
         shutil.copy(ROOT / 'roles/claude/files/delegate-cron.py', self.root / 'roles/claude/files/delegate-cron.py')
-        # the real trusted_ssh_keygen checks the host's ssh-keygen ownership: only the explicit keygen tests exercise it
+        # the real trusted_ssh_keygen checks the host's ssh-keygen ownership: only the explicit keygen tests exercise it; both
+        # select the fake one, which the fingerprint call then uses too
         for tool in ('delegate-cron', 'agent-swarm'):
-            self.override_keygen(tool, "return '/usr/bin/ssh-keygen' if sign else '/x'")
+            self.override_keygen(tool, f"return {str(self.keygen)!r} if sign else '/x'")
         self.fake_stager()
 
     def override_keygen(self, tool, body):
@@ -889,10 +889,8 @@ class FleetSign(Case):
 
     def test_both_signatures_use_the_one_trusted_ssh_keygen_and_the_screen_names_it(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
-        self.override_keygen('delegate-cron', "return '/usr/bin/ssh-keygen' if sign else '/x'")
-        self.override_keygen('agent-swarm', "return '/usr/bin/ssh-keygen' if sign else '/x'")
         self.assertEqual(self.go(), 0, self.text())
-        self.assertIn('both signatures use /usr/bin/ssh-keygen', self.text())
+        self.assertIn(f'both signatures use {self.keygen} (selected by both tools, unchanged between the check and each touch', self.text())
 
     def test_signers_that_would_use_different_ssh_keygen_copies_refuse_before_the_yes(self):
         # e.g. macOS: the scheduler signs with a package manager's copy, an agent-swarm that does not would use Apple's
@@ -942,6 +940,143 @@ class FleetSign(Case):
                     self.assertIsNone(why)
                 else:
                     self.assertIn(want, why)
+
+    def test_the_key_fingerprint_comes_from_the_selected_ssh_keygen_not_the_path(self):
+        selected = self.tmp / 'selected/ssh-keygen'
+        selected.parent.mkdir()
+        selected.write_text('#!/bin/sh\necho "256 SHA256:SELECTEDKEYGEN test-key (ED25519-SK)"\n')
+        selected.chmod(0o755)
+        for tool in ('delegate-cron', 'agent-swarm'):
+            self.override_keygen(tool, f'return {str(selected)!r}')
+        self.assertEqual(self.go(answer='no'), 2, self.text())
+        self.assertIn('SHA256:SELECTEDKEYGEN', self.text())
+        self.assertNotIn('FAKEFINGERPRINT', self.text(), 'the ssh-keygen first on PATH is not used')
+
+    def test_the_ssh_keygen_sha256_is_shown_with_the_values_just_above_the_yes(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        seen = []
+        self.assertEqual(self.go(ask=lambda p: seen.append(list(self.out)) or 'no'), 2, self.text())
+        want = hashlib.sha256(self.keygen.read_bytes()).hexdigest()
+        self.assertTrue(any(f'ssh-keygen sha256    {want}' in line for line in seen[0][-3:]), seen[0][-4:])
+
+    def test_an_ssh_keygen_changed_after_the_check_refuses_the_touch(self):
+        # rewritten in place (new bytes), or swapped for a link to an identical copy (same bytes, another file)
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        copy = self.tmp / 'copy/ssh-keygen'
+        for change in ('rewrite', 'relink'):
+            with self.subTest(change=change):
+                self.out.clear()
+                self.log.write_text('')
+
+                def ask(_prompt):
+                    if change == 'rewrite':
+                        self.keygen.write_text(self.keygen.read_text() + '# changed\n')
+                    else:
+                        copy.parent.mkdir()
+                        shutil.copy2(self.keygen, copy)
+                        self.keygen.unlink()
+                        self.keygen.symlink_to(copy)
+                    return 'yes'
+                self.assertEqual(self.go(ask=ask), 1, self.text())
+                self.assertIn('FAILED at delegate-cron sign', self.text())
+                self.assertIn('changed since the check before the yes', self.text())
+                self.assertFalse(any(' sign ' in c for c in self.calls()), self.calls())
+
+    def test_an_ssh_keygen_changed_between_the_touches_stops_before_the_second(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        tool = self.home / '.local/bin/delegate-cron'
+        tool.write_text(FAKE_TOOL.replace('exit 0\n', f'[ "$1" = sign ] && echo "# changed" >> {self.keygen}\nexit 0\n'))
+        self.assertEqual(self.go(), 1, self.text())
+        self.assertIn('FAILED at agent-swarm sign', self.text())
+        self.assertIn('changed since the check before the yes', self.text())
+        self.assertIn('PARTIAL', self.text())
+        self.assertFalse(any(c.startswith('agent-swarm sign') for c in self.calls()), self.calls())
+
+    def test_a_reused_generation_the_scheduler_accepted_says_so(self):
+        # an earlier run installed and signed generation 2 and the scheduler took exactly those bytes: not "not taken yet"
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('generation: 1\ntasks: [x]\n')
+        folder = self.home / '.config/laptop-setup/delegate-cron'
+        (folder / 'state').mkdir(parents=True)
+        body = b'generation: 2\ntasks: [x]\n'
+        (folder / 'catalog.yml').write_bytes(body)
+        (folder / 'state/state.json').write_text('{"generation": 2, "gen_digest": "%s"}' % hashlib.sha256(body).hexdigest())
+        self.assertEqual(self.go(), 0, self.text())
+        self.assertIn('generation raised from 1 to 2 (as an earlier run installed it; the scheduler accepted this catalog', self.text())
+        self.assertNotIn('has not taken it yet', self.text())
+        self.assertEqual((folder / 'catalog.yml').read_bytes(), body)
+
+    def test_a_generation_conflict_the_bump_left_is_refused_before_the_yes(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('generation: 2\ntasks: []\n')
+        state = self.home / '.config/laptop-setup/delegate-cron/state'
+        state.mkdir(parents=True)
+        (state / 'state.json').write_text('{"generation": 7}')
+        before, asked = self.config.read_text(), []
+        with mock.patch.object(fs, 'bump_generation', return_value=None):  # a bump that leaves the conflict
+            self.assertEqual(self.go(ask=lambda p: asked.append(p) or 'yes'), 2, self.text())
+        self.assertIn('generation 2 is older than the 7 the scheduler accepted', self.text())
+        self.assertEqual((asked, self.calls(), self.config.read_text()), ([], [], before))
+
+    def interrupt_at(self, target, then=None):
+        """fs.run raising KeyboardInterrupt at step `target`; with `then`, after the step ran and `then()` was called."""
+        real = fs.run
+
+        def run(step, argv, log, env, **kwargs):
+            if step != target:
+                return real(step, argv, log, env, **kwargs)
+            if then:
+                real(step, argv, log, env, **kwargs)
+                then()
+            raise KeyboardInterrupt
+        return mock.patch.object(fs, 'run', run)
+
+    def test_ctrl_c_after_the_yes_stops_at_that_step_like_a_failure(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        base = self.home / '.config/laptop-setup'
+        catalog_sig, swarm_sig = base / 'delegate-cron/catalog.yml.sig', base / 'swarm/swarm.sig'
+        cases = (('apply agents', None, False, ()),
+                 ('install', None, False, ()),
+                 ('delegate-cron sign (touch the key)', lambda: catalog_sig.write_text('sig'), False, (catalog_sig,)),
+                 ('delegate-cron verify', lambda: catalog_sig.write_text('sig'), False, (catalog_sig,)),
+                 ('agent-swarm sign (touch the key)', None, True, (swarm_sig,)),
+                 ('agent-swarm verify', None, True, (swarm_sig,)))
+        for step, then, partial, gone in cases:
+            with self.subTest(step=step):
+                self.out.clear()
+                self.log.write_text('')
+                for sig in (catalog_sig, swarm_sig):
+                    sig.unlink(missing_ok=True)
+                if step == 'install':
+                    patch = mock.patch.object(fs, 'install', side_effect=KeyboardInterrupt)
+                else:
+                    patch = self.interrupt_at(step, then or (lambda: None))
+                with patch:
+                    self.assertEqual(self.go(), 130, self.text())
+                last = self.out[-1]
+                self.assertIn(f'FAILED at {step}: interrupted (ctrl-c)', last)
+                self.assertIn('run again', last)
+                self.assertEqual('PARTIAL' in last, partial, last)
+                for sig in gone:
+                    self.assertFalse(sig.exists(), f'{sig} not yet verified must not stay')
+                    self.assertIn(f'removed {sig.parent.name}/{sig.name}', last)
+                if step in ('apply agents', 'install'):
+                    self.assertFalse(any(' sign ' in c for c in self.calls()), self.calls())
+
+    def test_ctrl_c_or_eof_while_the_screen_is_prepared_changes_nothing(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        before = self.config.read_text()
+        for name, error, code in (('prepare', KeyboardInterrupt, 130), ('show', KeyboardInterrupt, 130), ('show', EOFError, 2)):
+            with self.subTest(name=name, error=error):
+                self.out.clear()
+                asked = []
+                with mock.patch.object(fs, name, side_effect=error):
+                    self.assertEqual(self.go(ask=lambda p: asked.append(p) or 'yes'), code, self.text())
+                self.assertEqual(self.out[-1], 'fleet-sign: nothing changed')
+                self.assertEqual((asked, self.calls(), self.config.read_text()), ([], [], before))
+        self.out.clear()
+        with mock.patch.object(fs, 'prepare', side_effect=KeyboardInterrupt):
+            self.assertEqual(self.go('--preview'), 130, self.text())
+        self.assertEqual(self.out[-1], 'fleet-sign-preview: nothing changed')
+        self.assertFalse((self.home / '.config').exists())
 
     def test_the_tools_run_from_the_installed_folder_not_the_path(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
@@ -1029,8 +1164,7 @@ class FleetSign(Case):
             raise KeyboardInterrupt
         fs.last_task = interrupt
         self.addCleanup(setattr, fs, 'last_task', real)
-        with self.assertRaises(KeyboardInterrupt):
-            self.go()
+        self.assertEqual(self.go(), 130, self.text())
         pid = int(pidfile.read_text())
         with self.assertRaises(ProcessLookupError):
             os.kill(pid, 0)

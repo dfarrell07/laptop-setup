@@ -22,7 +22,9 @@ Agents stage the unsigned delegate-cron catalog and the agent-swarm spec in ~/.l
      signed), `delegate-cron validate`, `agent-swarm validate` and `agent-swarm plan --require-apply` (the serial floor: a spec
      that apply here would refuse costs no signature); then `delegate-cron sign --expect-sha256 SHA256` (the catalog's sha256 as
      printed above), `verify`, the delegate_cron apply again (it removes the lapse burner once it sees a verified catalog),
-     `check`, and `agent-swarm sign --expect-sha256 DIGEST`, `verify`, `apply`: two touches, back to back. DIGEST is what
+     `check`, and `agent-swarm sign --expect-sha256 DIGEST`, `verify`, `apply`: two touches, back to back. Just before each touch
+     the ssh-keygen both signers selected before the yes (shown with its sha256) must still be the same file (real path, device,
+     inode, size, mtime, sha256), or nothing more is signed. DIGEST is what
      agent-swarm's own digest function gives for the staged bytes (the repository's copy, computed in this process), shown with
      the spec before the `yes`; the signer refuses, before the touch, a spec with another digest;
   5. prints one result line.
@@ -32,8 +34,9 @@ the screen will show (the generation bump included; the staged file's own hash i
 Run it again after any staged edit (a re-run raises the catalog's generation past the installed and accepted one, and past an
 unchanged catalog when the scheduler accepted another digest at its generation; a conflict still left is refused before any
 touch). Exit status: 0 done, 1 a step failed (the line says which; the log has the output; config.yml is already updated then,
-and a re-run is safe), 2 usage or a refusal before anything changed, 130 ctrl-c at the yes (nothing changed). It needs
-no root, and the key's touch is the only secret step. Python standard library only.
+and a re-run is safe), 2 usage or a refusal before anything changed, 130 ctrl-c (before the yes or at it nothing changed; after it,
+the line says where it stopped, as for 1). It needs no root, and the key's touch is the only secret step. It needs PyYAML for the
+repository modules it loads (agent-swarm.py, delegate-cron.py, the stager); the make target prefers .venv/bin/python3.
 """
 import argparse
 from datetime import datetime, timedelta
@@ -58,7 +61,6 @@ NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')
 PLACEHOLDER_RE = re.compile(rb'@[A-Za-z][A-Za-z0-9_]+@')
 DIR_OVERRIDES = ('delegate_cron_dir', 'agent_swarm_dir', 'agent_fleet_dir')
 GENERATION_RE = re.compile(rb'^generation:[ \t]*(\d+)', re.M)
-SSH_KEYGEN = '/usr/bin/ssh-keygen' if os.access('/usr/bin/ssh-keygen', os.X_OK) else 'ssh-keygen'
 SIGS = {'delegate-cron': 'catalog.yml.sig', 'swarm': 'swarm.sig'}
 TOOL_FILES = {'swarm': ('swarm.sig', 'meta.json')}
 MAX_FILES = 500
@@ -248,6 +250,9 @@ def bump_generation(home, staged):
         if catalog is staged['delegate-cron']['catalog.yml']:
             return None
         staged['delegate-cron']['catalog.yml'] = catalog
+        if held == generation and held_digest == sha(catalog):  # an earlier run signed it and the scheduler accepted these bytes
+            return (f'generation raised from {now_.group(1).decode()} to {generation} (as an earlier run installed it; the scheduler '
+                    'accepted this catalog at that generation)')
         return (f'generation raised from {now_.group(1).decode()} to {generation} (as an earlier run installed it; the scheduler '
                 'has not taken it yet)')
     if other and generation == floor:
@@ -579,6 +584,31 @@ def signing_keygen(root):
     return picked['delegate-cron']
 
 
+def keygen_identity(selected):
+    """What the selected ssh-keygen is now: the path as selected, its real path, (st_dev, st_ino, st_size, st_mtime_ns) of that
+    file and its sha256. OSError when it cannot be read."""
+    real = os.path.realpath(selected)
+    digest = hashlib.sha256()
+    with open(real, 'rb') as handle:
+        st = os.fstat(handle.fileno())
+        for block in iter(lambda: handle.read(1 << 20), b''):
+            digest.update(block)
+    return {'selected': selected, 'path': real, 'stat': (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns),
+            'sha256': digest.hexdigest()}
+
+
+def check_keygen(identity):
+    """Just before a touch: the ssh-keygen both signers selected is still the file that was checked before the yes."""
+    try:
+        now_ = keygen_identity(identity['selected'])
+    except OSError as err:
+        raise StepFailed(f'cannot read the selected ssh-keygen {safe(identity["selected"])}: {safe(err)}; nothing more '
+                         'is signed') from None
+    if now_ != identity:
+        raise StepFailed(f'the selected ssh-keygen {safe(identity["selected"])} changed since the check before the yes '
+                         f'(now {safe(now_["path"])}, sha256 {now_["sha256"]}): nothing more is signed')
+
+
 def install(home, staged, stale):
     base = home / '.config/laptop-setup'
     try:
@@ -715,7 +745,13 @@ def prepare(home, root, now):
     check_placeholders(staged)
     stable = stable_catalog(unfilled, staged['delegate-cron']['catalog.yml'])
     digests = {'swarm': swarm_digest(root, staged['swarm']), 'catalog_stable': sha(stable)}
-    notes.append(f'both signatures use {safe(signing_keygen(root))} (the trusted ssh-keygen selection)')
+    selected = signing_keygen(root)
+    try:
+        digests['keygen'] = keygen_identity(selected)
+    except OSError as err:
+        raise Refusal(f'cannot read the selected ssh-keygen {safe(selected)}: {safe(err)}') from None
+    notes.append(f'both signatures use {safe(selected)} (selected by both tools, unchanged between the check and each touch; '
+                 f'sha256 {digests["keygen"]["sha256"]})')
     return staged, notes, digests, cron
 
 
@@ -754,6 +790,10 @@ def preview(home, root, now, out):
     except OSError as err:
         out(f'fleet-sign-preview: {safe(err)}')
         return 2
+    except KeyboardInterrupt:
+        out('')
+        out('fleet-sign-preview: nothing changed')
+        return 130
     catalog_sha = sha(staged['delegate-cron']['catalog.yml'])
     out('fleet-sign-preview: what `make fleet-sign` would show now (read-only: no key, no touch, nothing installed or written)')
     for note in notes:
@@ -794,10 +834,12 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
         signer, private = read_key(args.key)
         config_text = read_config(root / 'config.yml')
         staged, notes, digests, _cron = prepare(home, root, now or datetime.now())
-        result = subprocess.run([SSH_KEYGEN, '-lf', str(private.with_name(private.name + '.pub'))], capture_output=True,
+        keygen = digests['keygen']
+        # the fingerprint comes from the very ssh-keygen both signers use, never one found through PATH
+        result = subprocess.run([keygen['selected'], '-lf', str(private.with_name(private.name + '.pub'))], capture_output=True,
                                 text=True, check=False)
         if result.returncode != 0 or not result.stdout.strip():
-            raise Refusal('ssh-keygen -l cannot read the public key')
+            raise Refusal(f'{safe(keygen["selected"])} -l cannot read the public key')
         stale = stale_files(home, staged)
         after = config_after(config_text, signer)
         env = {**os.environ, 'PATH': f'{home}/.local/bin:{os.environ.get("PATH", "")}', 'SSH_ASKPASS_REQUIRE': 'never'}
@@ -807,6 +849,7 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
         for line in catalog_lines(sha(staged['delegate-cron']['catalog.yml']), digests['catalog_stable']):
             out(f'  {line}')
         out(f'  swarm signing digest {digests["swarm"]}')
+        out(f'  ssh-keygen sha256    {keygen["sha256"]}  ({safe(keygen["path"])}, used for both touches)')
         try:
             answer = ask('Type yes to install and sign exactly what is printed above: ').strip()
         except EOFError:
@@ -824,6 +867,13 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
         return 2
     except OSError as err:
         out(f'fleet-sign: nothing changed: {safe(err)}')
+        return 2
+    except KeyboardInterrupt:  # while the screen is prepared or printed: nothing has been written yet
+        out('')
+        out('fleet-sign: nothing changed')
+        return 130
+    except EOFError:
+        out('fleet-sign: nothing changed')
         return 2
     logdir = home / '.cache/laptop-setup/logs'
     logdir.mkdir(parents=True, exist_ok=True)
@@ -867,6 +917,7 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
                     ('agent-swarm apply', ['agent-swarm', 'apply'], False)):
                 if 'sign' in step:
                     verify_installed(home, staged)  # nothing changed since the owner's yes, just before the touch
+                    check_keygen(keygen)  # nor the ssh-keygen both signers selected
                 if step.startswith('delegate-cron sign'):
                     conflict = generation_conflict(home, staged['delegate-cron']['catalog.yml'])  # the scheduler may have moved on
                     if conflict:
@@ -885,11 +936,14 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
                 swarm_live = swarm_live or step == 'agent-swarm apply'
             step = 'final check'
             verify_installed(home, staged)
-    except StepFailed as err:
+    except (StepFailed, KeyboardInterrupt) as err:
+        interrupted = isinstance(err, KeyboardInterrupt)
         removed = []
-        # a signature over files that are not the shown ones must not stay; only the failing tree's own signature goes
+        # a signature over files that are not the shown ones must not stay; only the failing tree's own signature goes (a ctrl-c
+        # during a touch may leave one that no verify has checked: it goes too)
         bad = err.names if isinstance(err, TreeChanged) else [n for t, n in (('delegate-cron', 'delegate-cron'), ('agent-swarm', 'swarm'))
-                                                              if step.startswith(t) and 'verify' in step]
+                                                              if step.startswith(t) and ('verify' in step
+                                                                                         or (interrupted and 'sign' in step))]
         for tree in bad:
             try:
                 os.unlink(installed_path(home, tree) / SIGS[tree])
@@ -901,8 +955,9 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
             note += ('; PARTIAL: the delegate-cron catalog is signed and verified (its scheduler can now run tasks) but the swarm is NOT '
                      'confirmed applied (check `agent-swarm status`), so no standing agents are confirmed from this run; fix the cause and '
                      'run it again (the catalog stays as signed)')
-        out(f'fleet-sign: FAILED at {step}: {safe(err)}{note}; output in {logpath}; config.yml is already updated, run again after fixing it')
-        return 1
+        why = 'interrupted (ctrl-c)' if interrupted else safe(err)
+        out(f'fleet-sign: FAILED at {step}: {why}{note}; output in {logpath}; config.yml is already updated, run again after fixing it')
+        return 130 if interrupted else 1
     catalog_sha, swarm_sha = sha(staged['delegate-cron']['catalog.yml']), digests['swarm']
     swarm_file = sha(staged['swarm'][DIRS['swarm']])
     out(f'fleet-sign: OK {socket_name()}: delegate-cron and swarm signed and verified (catalog sha256 {catalog_sha[:12]}, swarm signing digest '
