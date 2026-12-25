@@ -85,6 +85,41 @@
           aged. Run: systemctl --user daemon-reload && systemctl --user enable --now agent-tmp-clean.timer
       when: _claude_agent_tmp_timer.failed | default(false)
 
+    # A process an agent session left behind (parent gone, 3+ days, 2+ GB) in the agent temp root is ended; a lab's VM,
+    # container runtime or browser never (docs/agent-config.md § "Orphaned agent processes").
+    - name: Deploy agent-orphan-reap (Linux)
+      ansible.builtin.copy:
+        src: agent-orphan-reap.py
+        dest: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-orphan-reap"
+        mode: "0755"
+
+    - name: Deploy the orphan reaper units (Linux)
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "{{ ansible_facts['user_dir'] }}/.config/systemd/user/{{ item }}"
+        mode: "0644"
+      loop: [agent-orphan-reap.service, agent-orphan-reap.timer]
+      register: _claude_orphan_reap_units
+
+    - name: Enable the orphan reaper timer (Linux)
+      ansible.builtin.systemd:
+        name: agent-orphan-reap.timer
+        scope: user
+        enabled: true
+        state: started
+        daemon_reload: "{{ _claude_orphan_reap_units is changed }}"
+      register: _claude_orphan_reap_timer
+      ignore_errors: true  # no user manager (an SSH run without linger): the next run with one enables it
+
+    - name: Warn if the orphan reaper timer could not be enabled (Linux)
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: could not enable agent-orphan-reap.timer for the user manager
+          ({{ _claude_orphan_reap_timer.msg | default('no user manager') }}): processes left behind in
+          {{ _claude_agent_tmpdir }} are then never ended. Run: systemctl --user daemon-reload &&
+          systemctl --user enable --now agent-orphan-reap.timer
+      when: _claude_orphan_reap_timer.failed | default(false)
+
 - name: Age the agent temp root (macOS)
   when: is_macos
   block:

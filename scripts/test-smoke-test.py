@@ -826,6 +826,7 @@ class SmokeTests(unittest.TestCase):
             self.assertEqual(run(DF_USE='80').split()[1], 'PASS')
             self.assertIn('/tmp has used 90% of its inodes', run(DF_INODE='90'))
             self.assertIn('agent-tmp-clean.timer is not active', run(TIMER_RC='3'))
+            self.assertIn('agent-orphan-reap.timer is not active', run(TIMER_RC='3'))
             # only the owner can clear the size; anything beside it, or alone, is not theirs
             big = str(21 * 1048576)
             self.assertTrue(run(DU_KB=big).endswith('(over 20 GB) (owner step)'))
@@ -841,6 +842,39 @@ class SmokeTests(unittest.TestCase):
             # --only leaves the size walk out unless it names agent-tmp
             self.assertEqual(run(ONLY=',other,'), '')
             self.assertEqual(run(ONLY=',agent-tmp,').split()[1], 'PASS')
+
+    def test_shared_memory_warns_over_8_gb_and_names_the_biggest_qemu(self):
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('# Shared memory: tmpfs files and the memory of a qemu VM')
+        end = source.index('  unset _sm_kb _sm_vm\nfi\n', start) + len('  unset _sm_kb _sm_vm\nfi\n')
+        with tempfile.TemporaryDirectory() as directory:
+            tools = only_tools(Path(directory) / 'bin', 'awk', 'sort', 'head')
+            (tools / 'ps').write_text('#!/bin/sh\nprintf "%s\\n" "$PS_OUT"\n')
+            (tools / 'ps').chmod(0o755)
+            meminfo = Path(directory) / 'meminfo'
+
+            def run(shmem_kb='66540', linux=True, container='', system_only='false', ps_out='', only=''):
+                meminfo.write_text(f'MemTotal: 64000000 kB\nShmem: {shmem_kb} kB\n')
+                prelude = (f'record() {{ printf "%s %s %s\\n" "$1" "$2" "${{3:-}}"; }}; IS_LINUX={str(linux).lower()}; '
+                           f'CONTAINER={container}; SYSTEM_ONLY={system_only}; ONLY={only}; ')
+                result = subprocess.run([BASH, '-eu', '-o', 'pipefail', '-c', prelude + source[start:end]],
+                                        env=dict(os.environ, PATH=str(tools), SMOKE_MEMINFO=str(meminfo), PS_OUT=ps_out),
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout.strip()
+
+            self.assertEqual(run(), 'shared-memory PASS Shmem is 64 MB')
+            self.assertEqual(run(str(16 * 1048576)).split()[1], 'PASS')  # exactly 16 GB is fine
+            vms = ' 9000000  111 /usr/bin/qemu-system-x86_64 -cpu host -m 4G\n31000000 222 /usr/bin/qemu-system-x86_64 -m 32G -smp 8'
+            warned = run(str(30 * 1048576), ps_out=vms)
+            self.assertIn('shared-memory WARN Shmem is 30 GB', warned)
+            self.assertIn('biggest VM: pid 222, 29 GB resident, -m 32G', warned)
+            self.assertIn('no qemu process', run(str(30 * 1048576)))
+            self.assertEqual(run('x').split()[1], 'SKIP')  # no number
+            self.assertEqual(run(linux=False), '')
+            self.assertEqual(run(container='dev'), '')
+            self.assertEqual(run(system_only='true'), '')
+            self.assertEqual(run(only=',other,'), '')
 
     def test_auto_apply_check_reports_setup_and_the_last_run(self):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()

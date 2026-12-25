@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+# Ends a process an agent session left behind in {{ _claude_agent_tmpdir }}: its starter is gone, it is at least three days old
+# and holds 2 GB or more (docs/agent-config.md § "Orphaned agent processes"). Look first: ~/.local/bin/agent-orphan-reap --dry-run
+[Unit]
+Description=End processes that agent sessions left behind in {{ _claude_agent_tmpdir }}
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I %h/.local/bin/agent-orphan-reap --root {{ _claude_agent_tmpdir }}
+Nice=19
+IOSchedulingClass=idle
