@@ -456,8 +456,8 @@ rule on a Mac today: a confined run cannot use `agy` or `codex` there, a schedul
 alone, and wait while its week is at or below delegate's `ANCHOR_FLOOR` (30% left).
 A `pick` that fails or prints no JSON, or a start that fails (a signed-out or broken delegate), waits the same and is counted in
 `elastic.fails`, which the watcher reports from 3 in a row; a `pick` that answers no, or a start, clears it. So is a `pick --help`
-probe that finds delegate missing, unable to run, timed out, or printing no usage (exit 126 or 127); an old delegate that prints a
-usage without `pick` or `DELEGATE_SCHEDULED` is not counted: its log line asks for an update.
+probe that finds delegate missing, unable to run, timed out, exiting 126 or 127, or printing nothing; an old delegate that prints
+a usage without `pick` or `DELEGATE_SCHEDULED` is not counted: its log line asks for an update.
 Otherwise it runs the next prompt of `prompts/<folder>/*.txt` (rotating, hash pinned in `elastic_sha256`) through
 `delegate run`, at most `workers` at a time, never takes the last free slot (a due clock task always finds one) and waits 60
 seconds after a start. A delegate without `pick` turns elastic off with one warning. An elastic run refused with exit 2 or 4 turns
