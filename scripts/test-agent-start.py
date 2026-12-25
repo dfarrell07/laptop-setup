@@ -2549,14 +2549,22 @@ class AgentStartSwarm(AgentStartBase):
 
     # --- --via swarm ---
 
-    def test_via_swarm_footer_is_standing_not_one_shot(self):
-        self.started(dir=self.repo(), extra=['--via', 'swarm'], name='f1')
+    def test_via_swarm_with_a_title_gets_a_standing_footer(self):
+        self.started(dir=self.repo(), extra=['--via', 'swarm', '--title', 'Chief'], name='f1')
         argv, _, _ = self.call('claude')
         self.assertNotIn('ended for you', argv[-1])
         self.assertNotIn('Then stop:', argv[-1])
-        self.assertIn('When you finish a task, write a short summary to ', argv[-1])
         self.assertNotIn('When you are done', argv[-1])
-        self.assertIn('Then keep to your Standing: line; the swarm keeps this session running. Messages from', argv[-1])
+        self.assertIn('When you finish a task, append a short summary to ', argv[-1])
+        self.assertIn('Then keep to the `Standing:` line in your handoff; the swarm keeps this session running. Messages from',
+                      argv[-1])
+
+    def test_via_swarm_without_a_title_stays_one_shot(self):
+        self.started(dir=self.repo(), extra=['--via', 'swarm'], name='f3')
+        argv, _, _ = self.call('claude')
+        self.assertIn('When you are done, write a short summary of the outcome to ', argv[-1])
+        self.assertIn('Then stop: the session is ended for you. Messages from', argv[-1])
+        self.assertNotIn('Standing:', argv[-1])
 
     def test_plain_start_footer_stays_one_shot(self):
         self.started(dir=self.repo(), name='f2')
