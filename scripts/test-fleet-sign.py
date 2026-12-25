@@ -1296,6 +1296,34 @@ class FleetSign(Case):
             self.assertEqual(self.calls().count('delegate-cron missed'), 1)
             self.assertFalse(any(c.startswith('agent-swarm sign') for c in self.calls()))
 
+    def test_a_file_changed_while_a_missed_touch_waits_is_not_signed(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        self.failing_signer('delegate-cron', 1)
+
+        def ask(prompt):
+            if 'Press Enter' in prompt:  # the longest wait there is, and it has no limit
+                (self.home / '.config/laptop-setup/delegate-cron/prompts/review.md').write_text('something else\n')
+                return ''
+            return 'yes'
+        self.assertEqual(self.go(ask=ask), 1)
+        self.assertIn('differ from what was shown', self.out[-1])
+        self.assertEqual([c for c in self.calls() if 'delegate-cron missed' in c or ' sign' in c], ['delegate-cron missed'])
+
+    def test_a_run_again_after_a_stop_between_the_touches_keeps_the_signed_catalog(self):
+        catalog = self.stage / 'delegate-cron/catalog.yml'
+        installed = self.home / '.config/laptop-setup/delegate-cron/catalog.yml'
+        catalog.write_text('generation: 1\ntasks: []\n')
+        self.assertEqual(self.go(), 0, self.text())
+        catalog.write_text('generation: 1\ntasks: [x]\n')  # the stager keeps the staged generation, so every later run raises it
+        os.environ['FLEET_FAIL'] = 'agent-swarm sign'
+        self.assertEqual(self.go(ask=lambda prompt: 'stop' if 'Press Enter' in prompt else 'yes'), 1)
+        self.assertIn('the catalog stays as signed', self.out[-1])
+        self.assertEqual(installed.read_text(), 'generation: 2\ntasks: [x]\n')
+        del os.environ['FLEET_FAIL']
+        self.out.clear()
+        self.assertEqual(self.go(), 0, self.text())
+        self.assertEqual(installed.read_text(), 'generation: 2\ntasks: [x]\n', 'the first signature is good until the second touch too')
+
     def test_a_failure_after_both_signatures_says_no_touch_is_left(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         make = self.home / '.local/bin/make'
@@ -1415,6 +1443,15 @@ class StaleStaging(Case):
         self.assertEqual(self.go(), 2)
         self.assertIn('not tracking origin/main', self.out[-1])
         self.assertEqual((self.staged(), self.calls()), (old, []))
+
+    def test_git_variables_of_the_caller_name_no_other_checkout(self):
+        other = self.tmp / 'clean'
+        shutil.copytree(self.root, other)
+        self.newer_prompt(subject=None)
+        with mock.patch.dict(os.environ, GIT_DIR=str(other / '.git'), GIT_WORK_TREE=str(other)):
+            self.assertEqual(self.go(), 2)
+        self.assertIn('LOCAL CHANGES (', self.out[-1], 'git status looked at this checkout')
+        self.assertEqual(self.calls(), [])
 
     def test_a_change_that_git_status_does_not_list_is_no_clean_main(self):
         old = self.staged()
