@@ -94,7 +94,7 @@ class NotesCase(unittest.TestCase):
         seed = self.base / 'seed'
         sh(['git', 'clone', '-q', str(self.bare), str(seed)])
         (seed / 'store.yml').write_text(f'version: 1\nrepo_id: test-store\nage_recipient: {recipient}\n'
-                                        'areas: [review, handoff, runs]\nmax_entry_bytes: 262144\n')
+                                        'areas: [review, handoff, runs, journal, steps, facts]\nmax_entry_bytes: 262144\n')
         env = {'HOME': str(self.base), 'PATH': os.environ['PATH'], 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1',
                'GIT_AUTHOR_NAME': 'n', 'GIT_AUTHOR_EMAIL': 'n@example.invalid', 'GIT_COMMITTER_NAME': 'n',
                'GIT_COMMITTER_EMAIL': 'n@example.invalid'}
@@ -275,6 +275,76 @@ class AppendAndRead(NotesCase):
         shutil.copytree(outside, area / month)         # the same note as a real file is read
         _, rows = self.m2.read('review')
         self.assertEqual(len(rows), 1)
+
+
+class Journals(NotesCase):
+    """docs/agent-notes.md "Journals": class-prefixed keys, a timed run and a long-running agent on one key."""
+
+    KEY = 'open:cron:nightly-review'
+
+    def entry(self, run, **extra):
+        return {'run': run, 'day': '2026-12-25', 'summary': f'did {run}', 'next': 'more', **extra}
+
+    def test_a_key_reads_back_only_its_own_entries_and_classes_do_not_mix(self):
+        for key, run in ((self.KEY, 'r1'), ('personal:cron:nightly-review', 'r2'), ('open:burner:lapse', 'r3'), (self.KEY, 'r4')):
+            self.assertEqual(self.m1.append('journal', key, 'update', self.entry(run)).returncode, 0)
+        _, rows = self.m1.read('journal', '--id', self.KEY)
+        self.assertEqual([r['payload']['run'] for r in rows], ['r1', 'r4'])
+        _, rows = self.m1.read('journal', '--id', 'personal:cron:nightly-review')
+        self.assertEqual([r['payload']['run'] for r in rows], ['r2'])
+        _, rows = self.m1.read('journal', '--id', 'open:cron:nightly')  # a prefix of a key is not the key
+        self.assertEqual(rows, [])
+
+    def test_a_timed_run_and_a_long_running_agent_on_one_key_see_each_other(self):
+        self.m1.append('journal', self.KEY, 'update', self.entry('timed-1'))
+        self.m2.append('journal', self.KEY, 'update', self.entry('agent-1'))
+        self.m1.publish_spool()
+        self.m2.git('pull', '-q', 'origin', 'main')
+        self.m2.publish_spool()
+        self.m1.git('pull', '-q', 'origin', 'main')
+        for m in (self.m1, self.m2):
+            done, rows = m.read('journal', '--id', self.KEY)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(sorted((r['author'], r['payload']['run'], r['sig']) for r in rows),
+                             [('m1', 'timed-1', 'ok'), ('m2', 'agent-1', 'ok')])
+
+    def test_the_collector_pattern_is_idempotent_through_the_run_field(self):
+        def collect(run):
+            _, rows = self.m1.read('journal', '--id', self.KEY)
+            if any(r['payload'].get('run') == run for r in rows):
+                return 'skipped'
+            return 'appended' if self.m1.append('journal', self.KEY, 'update', self.entry(run)).returncode == 0 else 'failed'
+        self.assertEqual([collect('r1'), collect('r1'), collect('r2'), collect('r1')], ['appended', 'skipped', 'appended', 'skipped'])
+        _, rows = self.m1.read('journal', '--id', self.KEY)
+        self.assertEqual(len(rows), 2)
+
+    def test_the_tail_a_prefetch_takes_is_the_newest_entries_in_order(self):
+        for n in range(25):
+            self.m1.append('journal', self.KEY, 'update', self.entry(f'r{n:02d}'))
+        _, rows = self.m1.read('journal', '--id', self.KEY)
+        self.assertEqual([r['payload']['run'] for r in rows[-20:]], [f'r{n:02d}' for n in range(5, 25)])
+        _, latest = self.m1.read('journal', '--id', self.KEY, '--latest')
+        self.assertEqual([r['payload']['run'] for r in latest], ['r24'])
+
+    def test_a_refused_entry_writes_nothing_and_a_missing_setup_is_exit_4(self):
+        done = self.m1.append('journal', self.KEY, 'update', self.entry('r1', summary='token: ghp_' + 'a' * 36))
+        self.assertEqual(done.returncode, 3, done.stderr)
+        self.assertNotIn('ghp_', done.stderr)
+        self.assertEqual(self.notes(self.m1), [])
+        os.unlink(self.m1.config / 'machine')
+        self.assertEqual(self.m1.append('journal', self.KEY, 'update', self.entry('r2')).returncode, 4)
+        self.assertEqual(self.notes(self.m1), [])
+
+    def test_the_key_shapes_the_scheduler_uses_are_accepted_and_free_text_is_not(self):
+        for good in ('open:cron:TASK_1.x', 'personal:burner:lapse-subject', 'a' * 128):
+            self.assertEqual(self.m1.append('journal', good, 'update', self.entry('r')).returncode, 0, good)
+        for bad in ('a' * 129, 'open:cron:semi;colon', 'line\nbreak', '', 'open/cron/x'):
+            self.assertEqual(self.m1.append('journal', bad, 'update', self.entry('r')).returncode, 3, repr(bad))
+
+    def test_the_steps_and_facts_areas_take_a_note_and_an_unlisted_area_does_not(self):
+        for area in ('steps', 'facts'):
+            self.assertEqual(self.m1.append(area, 'key:id_rh_git', 'update', {'claim': 'x', 'checked': 'now'}).returncode, 0)
+        self.assertEqual(self.m1.append('scratch', 'k', 'update', {}).returncode, 3)
 
 
 class OwnLatest(NotesCase):

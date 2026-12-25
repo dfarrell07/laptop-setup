@@ -25,6 +25,7 @@ import secrets
 import socket
 import stat
 import sys
+import textwrap
 import unicodedata
 from datetime import datetime, timezone
 
@@ -38,10 +39,10 @@ NEEDS = ("root password", "YubiKey touch", "browser login", "in person", "reboot
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}\Z")
 UIDNAME = re.compile(r"^(0|[1-9][0-9]*)\Z")  # a per-account subdirectory of the spool
 NAME = re.compile(r"^([a-z0-9][a-z0-9-]{0,47})\.json\Z")  # an item inside it
-LIMITS = {"what": 200, "command": 400, "why": 400, "by": 60, "host": 64}
-MAX_PER_ACCOUNT = 40  # valid items added and read per account (uid)
+LIMITS = {"what": 200, "command": 400, "why": 1600, "by": 60, "host": 64}
+MAX_PER_ACCOUNT = 100  # valid items added and read per account (uid)
 MAX_OPENS = 200  # files opened per account (uid) while looking for those items
-MAX_FILE = 4096
+MAX_FILE = 8192
 DONE_LOG = ".done-log"  # in the account directory, beside the items; `done` appends a line, never read by list
 DONE_LOG_MAX = 16384  # past this the log moves to .done-log.1 (replacing the older one) and a new one starts
 ADDED = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z")  # exactly 20 characters
@@ -246,7 +247,7 @@ def validate_item(data, uid, ident):
 
 def read_json(dfd, name, uid):
     """Open one entry of the account directory dfd without following symlinks and parse it; None when it is not a regular
-    file of at most 4 KiB owned by uid, or not JSON. A hardlink is fine: it gives its creator no control over the content,
+    file of at most 8 KiB owned by uid, or not JSON. A hardlink is fine: it gives its creator no control over the content,
     and the content must still validate and carry the id in the name."""
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
@@ -556,8 +557,9 @@ def cmd_list(args):
                                                 by, item["age"]))
         if item["command"]:
             print("    run: " + show(item["command"]))
-        if item["why"]:
-            print("    why: " + show(item["why"]))
+        if item["why"]:  # a long reason (what it is, the options, the advice, the exact step) wraps under its label
+            print(textwrap.fill(show(item["why"]), width=110, initial_indent="    why: ", subsequent_indent="         ",
+                                break_long_words=False, break_on_hyphens=False))
     return 0
 
 
