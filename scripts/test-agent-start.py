@@ -24,6 +24,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -204,11 +205,11 @@ class AgentStartBase(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
 
-    def call(self, harness):
+    def call(self, harness, timeout=10):
         """The one recorded start of a stub harness: argv, environment and working directory."""
         calls = self.home / 'calls'
         self.assertTrue(wait_for(lambda: calls.exists() and any(
-            (c / 'cwd').exists() for c in calls.glob(f'{harness}-*'))), 'harness never started')
+            (c / 'cwd').exists() for c in calls.glob(f'{harness}-*')), timeout), 'harness never started')
         (call,) = [c for c in calls.glob(f'{harness}-*') if (c / 'cwd').exists()]
         env = dict(line.split('=', 1) for line in (call / 'env').read_text().splitlines() if '=' in line)
         return (call / 'argv').read_text().split('\0')[:-1], env, (call / 'cwd').read_text().strip()
@@ -2639,6 +2640,91 @@ class AgentStartSwarm(AgentStartBase):
         self.start('stop', 'claude-personal-src-p1')
         self.started(dir=src, name='p1')
         self.assertNotEqual(self.worktree('claude-personal-src-p1'), other)
+
+    def test_a_standing_agent_the_swarm_starts_comes_back_the_same_after_a_crash_and_a_reboot(self):
+        """agent-swarm's own start, list, status and stop calls against this agent-start: the harness gets the spec's mode,
+        posture file, title, folder and account, and after its process dies (and after a reboot) the swarm's stop and start
+        give it the same argv, account variables and folder again."""
+        spec = importlib.util.spec_from_file_location('agent_swarm_for_start_test', ROOT / 'roles/claude/files/agent-swarm.py')
+        swarm = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(swarm)
+        self.machine('personal')
+        src = self.repo()
+        posture = self.work / 'posture.json'
+        posture.write_text('{"permissions": {"deny": ["Bash(git push:*)"]}}\n')
+        posture.chmod(0o600)
+        settings = {'agent_start': str(self.out / 'agent-start'), 'posture_draft_only': str(posture)}
+        # a version 1 spec takes only mode auto, which is also agent-start's default; another mode agent-start takes shows
+        # that the swarm passes the agent's own mode rather than leaving it to that default
+        agent = {'name': 'chief', 'pair': 'claude/personal', 'content': 'personal', 'dir': str(src), 'title': 'Chief of Staff',
+                 'mode': 'dontAsk', 'worktree': True, 'model': 'opus', 'posture': 'draft-only'}
+        slow = 60  # waits for the harness and tmux, long enough for a loaded host
+        session = swarm.session_prefix(agent['pair'], agent['dir']) + agent['name']
+        self.assertEqual(session, 'claude-personal-src-chief')
+        account = ('CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_USE_VERTEX', 'ANTHROPIC_VERTEX_PROJECT_ID', 'AGENT_START_SESSION',
+                   'AGENT_DATA_CONTENT', 'AGENT_DATA_GROUP', 'CLAUDE_CODE_SESSION_ID', 'GOOGLE_APPLICATION_CREDENTIALS',
+                   'OPENAI_API_KEY', 'CLAUDE_CODE_BRIDGE_SESSION_ID', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDECODE')
+        # the caller's data marks differ from the agent's, so a pass-through of the caller's would show
+        env = mock.patch.dict(os.environ, self.env(AGENT_DATA_CONTENT='open', AGENT_DATA_GROUP='open'), clear=True)  # the swarm's calls run agent-start as ensure would here
+        env.start()
+        self.addCleanup(env.stop)
+
+        def launch():
+            shutil.rmtree(self.home / 'calls', ignore_errors=True)
+            self.assertEqual(swarm.start_standing(settings, agent, str(self.prompt)), (session, '', 0))
+            argv, harness_env, cwd = self.call('claude', slow)
+            return argv, {k: harness_env.get(k) for k in account}, cwd
+
+        first = launch()
+        argv, account_env, cwd = first
+        self.assertEqual(argv[:-1], ['--permission-mode', 'dontAsk', '--model', 'opus', '--no-chrome', '--settings',
+                                     str(self.state() / session / 'settings.json'), '--name', 'Chief of Staff-personal'])
+        self.assertEqual((self.state() / session / 'settings.json').read_text(), posture.read_text())
+        self.assertIn(MARKER, argv[-1])
+        self.assertEqual(account_env, {'CLAUDE_CONFIG_DIR': str(self.out / 'homes/claude'), 'CLAUDE_CODE_USE_VERTEX': '0',
+                                       'ANTHROPIC_VERTEX_PROJECT_ID': None, 'AGENT_START_SESSION': session,
+                                       'AGENT_DATA_CONTENT': 'personal', 'AGENT_DATA_GROUP': 'personal',
+                                       'CLAUDE_CODE_SESSION_ID': None, 'GOOGLE_APPLICATION_CREDENTIALS': None, 'OPENAI_API_KEY': None,
+                                       'CLAUDE_CODE_BRIDGE_SESSION_ID': None, 'CLAUDE_CODE_MESSAGING_SOCKET': None, 'CLAUDECODE': None})
+        self.assertEqual(cwd, str(self.worktree(session)))
+        self.assertEqual(swarm.agent_start_sessions(settings)[session], ('running', True))
+        self.assertEqual(swarm.session_identity(settings, session), (agent['pair'], agent['dir']))
+        self.assertTrue(swarm.resumed(settings, agent, session))
+        # a session of the same name started for another folder of the same basename is not this agent's
+        other = str(self.work / 'elsewhere/src')
+        self.assertEqual(swarm.session_prefix(agent['pair'], other) + agent['name'], session)
+        self.assertFalse(swarm.resumed(settings, dict(agent, dir=other), session))
+        refused = swarm.stop_dead(settings, agent, session)  # a running one is never stopped
+        self.assertTrue(refused and refused.startswith('agent-start stop refused (exit '), refused)
+        self.assertIn('runs again', refused)
+        self.assertEqual(self.sessions(), [session])
+
+        def stopped():
+            try:
+                return swarm.agent_start_sessions(settings).get(session, ('running',))[0] != 'running'
+            except swarm.SwarmError:  # list while the tmux server is still going away
+                return False
+
+        def crash():  # the harness process dies
+            pid = int(next((self.home / 'calls').glob('claude-*')).name.split('-')[1])
+            os.kill(pid, signal.SIGKILL)
+
+        def reboot():  # no tmux server and no exit code
+            self.tmux('kill-server')
+            self.assertTrue(wait_for(stopped, slow))
+            (self.state() / session / 'exited').unlink(missing_ok=True)  # after the pane is gone, so nothing rewrites it
+        for what, end, ended in (('crash', crash, 'exited'), ('reboot', reboot, 'ended')):
+            with self.subTest(what):
+                end()
+                self.assertTrue(wait_for(stopped, slow))
+                state, by_swarm = swarm.agent_start_sessions(settings)[session]
+                self.assertTrue(by_swarm, state)
+                self.assertTrue(state.startswith(ended), state)
+                self.assertEqual(swarm.session_identity(settings, session), (agent['pair'], agent['dir']))
+                self.assertFalse(swarm.resumed(settings, agent, session))
+                self.assertIsNone(swarm.stop_dead(settings, agent, session))
+                self.assertEqual(launch(), first)
+                self.assertTrue(swarm.resumed(settings, agent, session))
 
     def test_via_swarm_moves_no_folder_it_cannot_and_removes_nothing(self):
         src = self.repo()
