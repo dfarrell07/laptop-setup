@@ -2105,6 +2105,19 @@ def read_ensure_book(settings):
     return {'starts': {}, 'dead': {}}
 
 
+def boot_time():
+    """The epoch this machine started at, or 0 when it does not say (every start of the day then counts)."""
+    try:
+        if sys.platform == 'darwin':
+            run = subprocess.run(['/usr/sbin/sysctl', '-n', 'kern.boottime'], stdin=subprocess.DEVNULL, capture_output=True,
+                                 text=True, timeout=10)
+            return int(re.match(r'\{ sec = ([0-9]+),', run.stdout).group(1))
+        with open('/proc/stat', encoding='ascii', errors='replace') as handle:
+            return int(next(line.split()[1] for line in handle if line.startswith('btime ')))
+    except (OSError, ValueError, AttributeError, IndexError, StopIteration, subprocess.SubprocessError):
+        return 0
+
+
 def write_ensure_file(settings, data):
     replace_file(settings['state_dir'], ENSURE_FILE, json.dumps(data, sort_keys=True) + '\n')
 
@@ -2264,6 +2277,11 @@ def cmd_ensure(args, settings):
             return finish(1)
         book = read_ensure_book(settings)
         now = time.time()
+        since_boot = boot_time()
+
+        def recent_starts(name):
+            """The starts the cap counts: the last day's, since this boot (a session a restart ended did not fail)."""
+            return [t for t in book['starts'].get(name, []) if now - t < ENSURE_WINDOW and t >= since_boot]
 
         def save_book():
             if book.get('damaged'):
@@ -2302,7 +2320,7 @@ def cmd_ensure(args, settings):
         # what a caller (fleet-agents after an apply) needs to know before it trusts the timer to start anything
         out['ledger'] = 'damaged' if book.get('damaged') else 'ok'
         for row in out['agents']:
-            used = len([t for t in book['starts'].get(row['name'], []) if now - t < ENSURE_WINDOW])
+            used = len(recent_starts(row['name']))
             row['starts_left'] = 0 if book.get('damaged') else max(0, ENSURE_MAX_STARTS - used)
         # true only when ensure could start any standing agent that goes missing: on, a sound ledger, a roster, no blocked
         # session, starts left for each agent and the host checks of a real run (folders and roots) passing: the same ones
@@ -2347,7 +2365,7 @@ def cmd_ensure(args, settings):
                     row['why'] = '%s is damaged: remove it to start again' % ENSURE_STARTS
                     out['result'] = 'failed'
                     continue
-                recent = [t for t in book['starts'].get(agent['name'], []) if now - t < ENSURE_WINDOW]
+                recent = recent_starts(agent['name'])
                 book['starts'][agent['name']] = recent
                 if len(recent) >= ENSURE_MAX_STARTS:
                     row.update(state='gave-up', why='started %d times in the last day' % len(recent))

@@ -303,7 +303,7 @@ for each standing agent on this machine, looks for a session of the agent's name
 - a swarm session of that name started on another pair or `--dir` (the name holds only the folder's basename, so an agent of
   an earlier spec can hold it), or one `agent-start status` does not answer for: `blocked` too. Its stop of a dead session
   names both and only a dead one (`agent-start stop --if-dead --if-swarm`), so one resumed or replaced meanwhile is left alone;
-- started 3 times in 24 hours: `gave-up` (the cause needs a person; the line says so).
+- started 3 times in 24 hours without a reboot since: `gave-up` (the cause needs a person; the line says so).
 
 A standing agent with a worktree starts in the same folder every time ([agent-start](agent-start.md#sessions-the-swarm-owns)),
 so under an unchanged name and title it finds the handoff its earlier session left. The worktree itself is fresh:
@@ -334,18 +334,21 @@ by hand are outside the spec.
 Each non-plan run writes `~/.local/state/agent-swarm/ensure.json` (0600, counts only, no prompts or paths):
 `{"at","result","spec","running","missing","started","serial"}`, with `result` one of `ok`, `failed`, `no-snapshot`,
 `unverified`, `disabled`. Board rows read it. `agentd fleet status` shows the applied spec and each agent's state,
-`agentd fleet ensure [--plan]` wraps `ensure` (a run needs a clean `--plan` of the applied spec first; `ensure --expect-applied DIGEST`
-acts only on that snapshot), and `agentd list` has SPEC, MACHINE and ATTACHED columns ([agentd](agentd.md)).
-While `agent_swarm_ensure_enabled` is true, `agent-swarm-ensure.timer` (a user timer on Linux, a LaunchAgent on macOS) runs
-`agent-swarm ensure` 2 minutes after boot or login (on macOS 5 minutes after the agent loads) and every 5 minutes, so a standing
-agent comes back after a reboot or a crash within the 3-starts-a-day cap. A launch that fails also uses one of the 3, so three
-failures in a row on this schedule (one slow boot can do it) stop further starts until the oldest of them is 24 hours old
-(`gave-up`); a start refused for the account, a held agent-start lock (or a full pool on an older agent-start) is refunded. On macOS check the job with
-`launchctl print gui/$(id -u)/com.<user>.claude-agent-swarm-ensure`.
-With the setting false (the default) no timer exists: the apply stops and removes it. The timer calls `agent-swarm ensure`
-directly, not the `agentd fleet ensure` wrapper (which needs a clean `--plan` read by hand first), so turn the setting on only
-after `agent-swarm ensure --plan` reads right and the owner has signed. It needs the user manager at boot (linger on Linux); the
-same account's `agent-start-revive` resumes kept sessions at login.
+`agentd fleet ensure [--plan]` wraps `ensure` (a run needs a clean `--plan` of the applied spec first; `ensure
+--expect-applied DIGEST` acts only on that snapshot), and `agentd list` has SPEC, MACHINE and ATTACHED columns
+([agentd](agentd.md)). While `agent_swarm_ensure_enabled` is true, `agent-swarm-ensure.timer` (a user timer on Linux, a
+LaunchAgent on macOS) runs `agent-swarm ensure` 2 minutes after boot or login (on macOS 5 minutes after the agent loads)
+and every 5 minutes, so a standing agent comes back after a reboot or a crash within the 3-starts-a-day cap. Starts
+before the machine's last boot do not count, so restarts of the machine never use the cap up; its dead sessions keep
+their 10 minutes, so after a reboot the agents are back in about 12 to 20 minutes. A launch that fails also uses one of
+the 3, so three failures in a row on this schedule (one slow boot can do it) stop further starts until the oldest of
+them is 24 hours old (`gave-up`); a start refused for the account, a held agent-start lock (or a full pool on an older
+agent-start) is refunded. On macOS check the job with
+`launchctl print gui/$(id -u)/com.<user>.claude-agent-swarm-ensure`. With the setting false (the default) no timer exists: the apply stops and
+removes it. The timer calls `agent-swarm ensure` directly, not the `agentd fleet ensure` wrapper (which needs a clean
+`--plan` read by hand first), so turn the setting on only after `agent-swarm ensure --plan` reads right and the owner
+has signed. It needs the user manager at boot (linger on Linux); the same account's `agent-start-revive` resumes kept
+sessions at login.
 
 Limits of `ensure`: it hands agent-start the snapshot's copy of the prompt, which agent-start opens again at launch, and it
 stops a dead session by name after reading the list again just before (agent-start has no conditional stop). Both leave a
