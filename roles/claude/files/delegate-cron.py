@@ -2256,12 +2256,26 @@ def result_stamp(path_parent, ts):
     return name
 
 
+def stamp_order(name, ts=None):
+    """The sort key of a result folder's name (STAMP_RE), oldest first: its time, then its number within that second (-10 is
+    after -9). A name more than a day ahead of now, made while the clock was wrong, sorts before every other: kept as newest it
+    would outlive every result made once the clock is right, and each new one would be pruned at once."""
+    stamp_text, _, number = name.partition('-')
+    try:
+        made = datetime.datetime.strptime(stamp_text, '%Y%m%dT%H%M%SZ').replace(tzinfo=datetime.timezone.utc).timestamp()
+    except ValueError:
+        made = 0.0
+    if made > (now() if ts is None else ts) + 86400:
+        made = -1.0
+    return (made, int(number) if number.isdigit() else 1, name)
+
+
 def prune_results(folder, keep):
     try:
-        names = sorted(os.listdir(folder))
+        names = os.listdir(folder)
     except OSError:
         return
-    names = [n for n in names if STAMP_RE.match(n)]  # only the folders this script made
+    names = sorted((n for n in names if STAMP_RE.match(n)), key=stamp_order)  # only the folders this script made
     for name in names[:-keep] if len(names) > keep else []:
         path = os.path.join(folder, name)
         if real_dir(path):
@@ -3558,13 +3572,13 @@ def cmd_results(args, settings):
     groups = [args.id] if args.id else sorted(os.listdir(ctx.results_dir)) if os.path.isdir(ctx.results_dir) else []
     for group in groups:
         folder = os.path.join(ctx.results_dir, group)
-        names = sorted(os.listdir(folder), reverse=True) if os.path.isdir(folder) else []
+        names = sorted(os.listdir(folder), key=stamp_order, reverse=True) if os.path.isdir(folder) else []
         if args.id and not names:
             say('no results for %s' % group)
         for name in (names if args.id else names[:1]):
             path = os.path.join(folder, name)
             if not STAMP_RE.match(name) and os.path.isdir(path):  # a prefetched task: results/<id>/<item>/<stamp>/
-                stamps = sorted((n for n in os.listdir(path) if STAMP_RE.match(n)), reverse=True)
+                stamps = sorted((n for n in os.listdir(path) if STAMP_RE.match(n)), key=stamp_order, reverse=True)
                 for stamp_name in (stamps if args.id else stamps[:1]):
                     say(result_line(os.path.join(path, stamp_name)))
                 continue

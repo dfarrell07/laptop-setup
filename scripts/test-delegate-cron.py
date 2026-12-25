@@ -1855,6 +1855,31 @@ class TickTests(Base):
         self.assertEqual((st['last']['outcome'], st.get('bad')), ('failed', 1))
         self.assertIn('1 malformed entry dropped', self.env.log())
 
+    def test_results_kept_from_a_clock_that_ran_ahead_are_pruned_before_the_new_one(self):
+        # a clock that was years ahead for a while named its result folders after that time: once it is right again they must
+        # not outlive every new result (by name a new one is the oldest, so it was removed the moment it was made)
+        folder = self.env.root / 'results' / 't1'
+        folder.mkdir(parents=True)
+        for n in range(self.env.dc.KEEP_RESULTS):
+            (folder / ('20301215T0600%02dZ' % n)).mkdir()
+        self.start_one()
+        self.env.finish(0)
+        self.env.tick(self.at(6, 31))
+        last = self.env.state()['tasks']['t1']['last']
+        self.assertEqual(last['outcome'], 'ok')
+        self.assertTrue(Path(last['results']).is_dir())
+        self.assertEqual(len([p for p in folder.iterdir()]), self.env.dc.KEEP_RESULTS)
+        self.assertFalse((folder / '20301215T060000Z').exists())
+
+    def test_results_of_one_second_are_pruned_in_the_order_they_were_made(self):
+        folder = self.env.tmp / 'res'
+        folder.mkdir()
+        names = ['20261215T060000Z'] + ['20261215T060000Z-%d' % n for n in range(2, 13)]
+        for name in names:
+            (folder / name).mkdir()
+        self.env.dc.prune_results(str(folder), 3)
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), sorted(names[-3:]))
+
     def test_a_run_folder_that_is_not_the_reserved_launch_is_not_adopted(self):
         self.env.write_catalog()
         self.env.tick(self.at(6, 0))
