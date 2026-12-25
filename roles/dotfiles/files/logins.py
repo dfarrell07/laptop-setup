@@ -623,7 +623,8 @@ def read_entries(path):
             value = entry.get(field, '')
             if not isinstance(value, str) or any(ord(character) < 32 or ord(character) == 127 for character in value):
                 raise ValueError
-        if not isinstance(entry.get('args', {}), dict) or not isinstance(entry.get('refreshable'), bool):
+        if (not isinstance(entry.get('args', {}), dict) or not isinstance(entry.get('refreshable'), bool)
+                or not isinstance(entry.get('notify', False), bool)):
             raise ValueError
         for value in (entry.get('warn_days', 5), entry.get('args', {}).get('timeout', 20)):
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
@@ -866,6 +867,85 @@ def sync_todo(rows):
     return not failed
 
 
+# A login whose catalog entry says `notify` also reaches the owner as a desktop notification: the todo-here and review
+# lists only help when he looks at them, and an unnoticed sign-in end stopped every agent session for a week.
+NOTIFY_SOON_SECONDS = 2 * 86400  # from here on the notice is urgent and repeats
+NOTIFY_REPEAT_SECONDS = {1: None, 2: 12 * 3600, 3: 24 * 3600}  # per tier: None is once
+
+
+def notify_tier(row, tracked):
+    """1: expiring (the first warning, the entry's warn_days ahead), 2: under two days left, 3: ended (only for a login
+    this check already warned about; one that was never working is the todo list's business), 0: nothing to say."""
+    if row['state'] == 'expiring':
+        return 2 if row['left_seconds'] is not None and row['left_seconds'] < NOTIFY_SOON_SECONDS else 1
+    return 3 if row['state'] == 'missing' and tracked else 0
+
+
+def notify_text(row, tier):
+    """Catalog text and the time left only, never a probe's output."""
+    left = row['left_seconds']
+    if tier == 3:
+        when = 'has ended'
+    elif left is None:
+        when = 'is about to end'
+    else:
+        days, hours = divmod(max(0, left) // 3600, 24)
+        when = f"ends in {days} day{'s' * (days != 1)}" if days else f"ends in {hours} hour{'s' * (hours != 1)}"
+    return (f"{row['title']} login {when}"[:120],
+            f"Renew it at a terminal: relogin {shlex.quote(row['name'])}. "
+            f"{row['blocks'] or 'Agents that use it stop working until then.'}"[:300])
+
+
+def send_notification(title, body, urgent):
+    """A desktop notification; False when none could be shown (no notifier, no session). Argument lists only."""
+    if sys.platform == 'darwin':
+        argv = ['osascript', '-e', 'on run argv', '-e', 'display notification (item 1 of argv) with title (item 2 of argv)',
+                '-e', 'end run', body, title]
+    else:
+        argv = ['notify-send', '-a', 'logins', '-u', 'critical' if urgent else 'normal', '--', title, body]
+    try:
+        return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def sync_notifications(entries, rows, now=None):
+    """Tell the owner about each `notify` login that is expiring: once when the warning window opens, every 12 hours
+    under two days, daily once it has ended, until a check finds it working. What was told when is kept in
+    logins-notified.json beside the status file (a notice that could not be shown is tried again at the next check)."""
+    now = time.time() if now is None else now
+    watched = {entry['name'] for entry in entries if entry.get('notify')}
+    path = status_directory() / 'logins-notified.json'
+    try:
+        record = json.loads(path.read_text())
+        if not isinstance(record, dict):
+            raise ValueError
+    except (OSError, ValueError):
+        record = {}
+    new = {name: seen for name, seen in record.items()
+           if name in watched and isinstance(seen, dict) and not any(
+               row['name'] == name and row['state'] in ('ok', 'n/a') for row in rows)}
+    for row in rows:
+        if row['name'] not in watched:
+            continue
+        seen = new.get(row['name'], {})
+        tier = notify_tier(row, row['name'] in new)
+        last_tier, last_at = seen.get('tier', 0), seen.get('at', 0)
+        repeat = NOTIFY_REPEAT_SECONDS.get(tier)
+        if tier and (tier > last_tier or (repeat is not None and now - last_at >= repeat)):
+            title, body = notify_text(row, tier)
+            if send_notification(title, body, tier > 1):
+                new[row['name']] = {'tier': tier, 'at': int(now)}
+            elif row['name'] not in new:
+                new[row['name']] = {'tier': 0, 'at': 0}  # tracked, so that its end is still reported
+    if new != record:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            path.write_text(json.dumps(new, indent=2) + '\n')
+        except OSError:
+            print('logins: could not write the notification record', file=sys.stderr)
+
+
 REVIEW_SECONDS = 300  # all of one run's calls: the scheduled unit has its own limit
 REVIEW_NEEDS = {'root password': 'root', 'YubiKey touch': 'touch', 'browser login': 'browser', 'in person': 'in-person'}
 
@@ -1093,6 +1173,7 @@ def main():
     if options.todo:
         sync_todo(rows)
         sync_review(rows)  # --todo is never a named run, so every login is here
+        sync_notifications(entries, rows)
     if options.json:
         print(json.dumps(result, indent=2))
     elif not options.status_file or relogin:
