@@ -91,6 +91,7 @@ make agent-notes-init       # this machine's shared agent-notes setup: one YubiK
 make vault-merge FILE=path [FORCE=1] [DRY_RUN=1] [ADD_AUTH_KEYS=1]  # merge a private YAML fragment into the local vault with one touch
 make acli-token | acli-login  # Atlassian token into the vault (asked for, never shown), then the acli login; no sudo
 make fleet-sign KEY=~/.ssh/id_..._sk.pub  # once per machine: shows the staged scheduler catalog and agent-swarm spec (sha256), then installs and signs both (two touches); docs/delegate-cron.md
+make agents-report [FORMAT=json] [HTML=file] [IDLE_HOURS=6]  # every agent on both machines: state, what it does, which are IDLE; read-only; docs/agent-swarm.md
 make yubikey-check [SERIALS="A B"]  # are two plugged-in YubiKeys equivalent (vault recipients, SSH, signers)? read-only, no touch; docs/yubikeys.md
 make yubikey-sync [SERIALS="A B"] [APPLY=1]  # the guided fix for yubikey-check: print the plan, or APPLY=1 walks it step by step in a terminal (PIN/touch prompts are the targets' own); docs/yubikeys.md
 make vault-import FROM=host:path  # new machine, existing vault: writes vault-pass.sh, fetches the encrypted vault, tests a key
