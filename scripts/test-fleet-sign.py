@@ -834,6 +834,36 @@ class FleetSign(Case):
         self.assertFalse(any(' sign ' in c for c in self.calls()), self.calls())
         self.assertFalse((self.home / '.config/laptop-setup/delegate-cron/catalog.yml.sig').exists())
 
+    def test_a_run_that_failed_after_the_install_does_not_raise_the_generation_again(self):
+        # the rehearsal: the preview shows generation 2, a run installs it and fails before any signature, the next run must
+        # show the same generation and sha256, not generation 3 (the unsigned install is no generation the scheduler holds)
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('generation: 1\ntasks: [x]\n')
+        folder = self.home / '.config/laptop-setup/delegate-cron'
+        folder.mkdir(parents=True)
+        (folder / 'catalog.yml').write_text('generation: 1\ntasks: []\n')
+        want = hashlib.sha256(b'generation: 2\ntasks: [x]\n').hexdigest()
+        self.assertEqual(self.go('--preview'), 0, self.text())
+        self.assertIn(f'catalog sha256       {want}', self.text())
+        with mock.patch.dict(os.environ, {'FLEET_FAIL': 'delegate-cron check'}):
+            self.assertEqual(self.go(), 1, self.text())
+        self.assertEqual((folder / 'catalog.yml').read_text(), 'generation: 2\ntasks: [x]\n', 'run 1 installed generation 2')
+        for extra in (('--preview',), ()):
+            with self.subTest(extra=extra):
+                self.out.clear()
+                self.assertEqual(self.go(*extra), 0, self.text())
+                self.assertIn(f'catalog sha256       {want}', self.text())
+                self.assertNotIn('generation: 3', self.text())
+        self.assertEqual((folder / 'catalog.yml').read_text(), 'generation: 2\ntasks: [x]\n')
+
+    def test_an_earlier_install_at_a_generation_the_scheduler_passed_is_still_raised(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('generation: 1\ntasks: [x]\n')
+        folder = self.home / '.config/laptop-setup/delegate-cron'
+        (folder / 'state').mkdir(parents=True)
+        (folder / 'catalog.yml').write_text('generation: 2\ntasks: [x]\n')
+        (folder / 'state/state.json').write_text('{"generation": 4}')
+        self.assertEqual(self.go(), 0, self.text())
+        self.assertEqual((folder / 'catalog.yml').read_text(), 'generation: 5\ntasks: [x]\n')
+
     def test_both_signatures_use_the_one_trusted_ssh_keygen_and_the_screen_names_it(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         self.override_keygen('delegate-cron', "return '/usr/bin/ssh-keygen' if sign else '/x'")

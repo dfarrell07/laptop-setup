@@ -160,7 +160,8 @@ folder: any process of your user can change it. The staged delegate-cron files m
 this machine (the generation aside), so a staging that holds an `@LIVE_PROOF@` or any other `@NAME@` placeholder is refused (the stager
 writes none); the swarm spec is compared to nothing; a re-run raises the catalog's
 generation past the one already accepted (also when the bytes are unchanged but the scheduler accepted another catalog at that
-generation), and any generation conflict still left stops it before the first touch, with nothing signed. Before the `yes` it
+generation; after a run that stopped past the install, the same staging keeps the generation that run installed and showed), and any
+generation conflict still left stops it before the first touch, with nothing signed. Before the `yes` it
 also checks that both signers pick the same trusted ssh-keygen (`trusted_ssh_keygen(sign=True)` in `delegate-cron.py` and in
 `agent-swarm.py`; on macOS a package manager's copy, which can use a security key) and refuses if either has none. It refuses when
 `config.yml` sets `delegate_cron_dir`, `agent_swarm_dir` or `agent_fleet_dir`. A step that fails leaves `config.yml` updated; run it

@@ -233,12 +233,23 @@ def bump_generation(home, staged):
         return None  # `delegate-cron validate` reports a catalog without a generation
     floor, why = accepted_floor(home, old)
     generation = int(now_.group(1))
+    found = GENERATION_RE.search(old) if old else None
+    if found and int(found.group(1)) > generation:
+        # an earlier run installed these bytes at a raised generation and stopped before the scheduler took them (a failed
+        # step after the install): take that generation back, not one more, so a re-run shows what the preview showed
+        same = GENERATION_RE.sub(f'generation: {found.group(1).decode()}'.encode(), catalog, count=1)
+        if same == old:
+            catalog, generation = same, int(found.group(1))
     held, held_digest = accepted_state(home)
     # equal bytes at the floor need no bump only if the scheduler accepted these very bytes there (or no digest is recorded):
     # another digest at that generation is refused by its verify (delegate-cron.py check_generation)
     other = held == generation and held_digest is not None and held_digest != sha(catalog)
     if floor is None or generation > floor or (old == catalog and generation == floor and not other):
-        return None
+        if catalog is staged['delegate-cron']['catalog.yml']:
+            return None
+        staged['delegate-cron']['catalog.yml'] = catalog
+        return (f'generation raised from {now_.group(1).decode()} to {generation} (as an earlier run installed it; the scheduler '
+                'has not taken it yet)')
     if other and generation == floor:
         why = f'the scheduler accepted another catalog at generation {generation}'
     new = floor + 1
