@@ -400,7 +400,7 @@ tools). Update delegate with `claude plugin marketplace update claude-skills`. N
 A start is written to the state (a reservation) before `delegate run` is called. If the tick dies after delegate started the run,
 or `delegate run` exits 0 with output that names no run folder, or times out, the next tick looks in `~/.cache/delegate/runs` for a
 folder started after the reservation, from the same working folder, whose `prompt.md` begins with the bytes that were staged, and
-adopts it, so a run is not started twice. A reservation with no such folder is dropped after five minutes and recorded `lost`. A
+adopts it, so a run is not started twice. A reservation with no such folder is dropped after five minutes, recorded `lost` and backed off. A
 run counts against `max_runs` from the reservation on. `delegate status DIR` is read once per tick and never waits (0 ok, 1
 failed, 124 running). A run still going after twice its `timeout_min` plus ten minutes is recorded `stuck` and let go; it is never
 killed. (Twice, because delegate starts a run again with a full limit when its account runs out part way. Time the machine slept
@@ -643,7 +643,7 @@ manager says the watcher's timer is not running or its last run crashed. A catal
 - **`task X STOPPED`:** delegate refused the call (exit 2 or 4). Read the log line, fix the catalog, sign, `resume`.
 - **A `stuck` outcome:** the run outlived two of its limits. Look at `delegate status` for it; it was not killed. `stuck` and `lost`
   (the run folder is gone) back the task off like a failure. `lost` with no run folder in `status` is a start that never
-  confirmed: nothing to back off, a due task or the next fetch tries again.
+  confirmed (a delegate that hung, on a login say): it backs off the same way, then a due task or the next fetch tries again.
 - **An `expired` outcome:** a fetched item waited a day for a run and was let go with its snapshot; the next fetch makes it
   again. The log says what held it (no account, `max_runs`, failed starts).
 - **`catalog not trusted` with `generation N is older than`:** an earlier signed catalog is in place. Sign the current one with

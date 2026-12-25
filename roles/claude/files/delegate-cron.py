@@ -2183,6 +2183,7 @@ def reconcile_launches(ctx):
             holder['last'] = {'outcome': 'lost', 'at': int(now()), 'run': None}
             if res.get('item'):
                 holder['last']['item'] = res['item']
+            note_outcome(ctx, res, 'lost')  # a delegate that hangs (on a login, say) is not called again at once, every time
             ctx.log('no run found for the unconfirmed start of %s: let go' % res['id'])
         else:
             keep.append(res)
