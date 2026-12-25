@@ -654,8 +654,8 @@ manager says the watcher's timer is not running or its last run crashed. A catal
   `--bump`.
 - **`check` warns `the last tick was N min ago`:** the timer is not running. `systemctl --user status delegate-cron.timer`
   (macOS: `launchctl print gui/$(id -u)/com.laptop-setup.delegate-cron`).
-- **`state.json` unreadable in the log:** it was moved aside as `state.json.bad-<time>` and the scan restarted from now, so
-  nothing is replayed.
+- **`state.json` unreadable in the log:** it was moved aside as `state.json.bad-<time>` (`-2` and up for more in one second; the
+  newest 5 are kept) and the scan restarted from now, so nothing is replayed.
 - **`fetch-failed` outcome:** the log line names the cause (a rate limit shows as `waiting`). Run `delegate-cron token-check`; set a
   token with `delegate-cron token-set` if calls are anonymous. It recovers by itself once GitHub answers.
 - **A tick finds a lock held:** another tick or command is working; it exits 0 and the next one runs.

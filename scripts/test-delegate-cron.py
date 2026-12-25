@@ -1560,6 +1560,21 @@ class TickTests(Base):
                 bad.unlink()
         self.assertIn('paused', other.read_text())  # the file the link named is left as it was
 
+    def test_damaged_state_files_of_one_second_are_all_kept_and_at_most_five(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        path = self.env.root / 'state' / 'state.json'
+        for n in range(2):  # two damages in the same second: the first copy is not overwritten
+            path.write_text('{ broken %d' % n)
+            self.assertEqual(self.env.tick(self.at(6, 1)), 0, n)
+        kept = sorted(p.read_text() for p in path.parent.glob('state.json.bad-*'))
+        self.assertEqual(kept, ['{ broken 0', '{ broken 1'])
+        for n in range(2, 9):
+            path.write_text('{ broken %d' % n)
+            self.assertEqual(self.env.tick(self.at(6, n)), 0, n)
+        kept = sorted(p.read_text() for p in path.parent.glob('state.json.bad-*'))
+        self.assertEqual(kept, ['{ broken %d' % n for n in range(4, 9)])  # the newest five
+
     def test_the_log_is_trimmed_and_its_lines_are_short(self):
         self.env.write_catalog()
         self.env.tick(self.at(6, 0))
