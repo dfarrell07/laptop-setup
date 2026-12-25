@@ -175,8 +175,8 @@ applies the chunks (no sudo), installs exactly the bytes it printed and signs bo
 checking the installed files before and after each signature (a signature over files that changed is removed). A missed touch or
 the wrong key costs nothing: Enter asks for that touch again. What runs after the second touch needs nobody. Read the printed
 text, not the staging folder: any process of your user can change it. The staged delegate-cron files must equal what the repository's stager renders for
-this machine (the generation aside). After a `make pull` that changed a prompt they do not: in a checkout on `main` with no local change
-and no unpushed commit, `fleet-sign` shows and signs the checkout's own render and stages it again after the `yes`, so there is no
+this machine (the generation aside). After a `make pull` that changed a prompt they do not: in a checkout on `main` with no local change,
+no unpushed commit and none known to be missing, `fleet-sign` shows and signs the checkout's own render and stages it again after the `yes`, so there is no
 step to remember; in any other checkout it refuses and says why. A staging that holds an `@LIVE_PROOF@` or any other `@NAME@`
 placeholder is refused (the stager writes none); the swarm spec is compared to no rendering but must pass the check `agent-swarm sign`
 makes, validate at the files level (mode bypass, an unknown key, a missing serial, a file over 100000 bytes or too long a schedule

@@ -1406,6 +1406,35 @@ class StaleStaging(Case):
         self.assertIn('not tracking origin/main', self.out[-1])
         self.assertEqual((self.staged(), self.calls()), (old, []))
 
+    def test_a_change_that_git_status_does_not_list_is_no_clean_main(self):
+        old = self.staged()
+        name = self.prompt.relative_to(self.root).as_posix()
+        self.newer_prompt(subject=None)
+        self.git('update-index', '--assume-unchanged', name)
+        self.assertEqual(self.go(), 2, self.text())
+        self.assertIn(f'LOCAL CHANGES that git status does not list ({name})', self.out[-1])
+        self.git('update-index', '--no-assume-unchanged', name)
+        self.git('checkout', '-q', '--', name)
+        for hide in (lambda: (self.root / '.git/info/exclude').write_text('*-zz.txt\n'),
+                     lambda: self.git('config', 'status.showUntrackedFiles', 'no')):
+            number = next(p for p in old if '/elastic/' in p).rsplit('/', 1)[1][:2]  # takes the place of one of this machine's
+            extra = self.prompt.with_name(number + '-zz.txt')
+            hide()
+            extra.write_bytes(self.prompt.read_bytes())
+            self.assertEqual(self.go(), 2, self.text())
+            self.assertIn(f'git status does not list (roles/claude/files/lapse-prompts/{extra.name})', self.out[-1])
+            (self.root / '.git/info/exclude').write_text('')
+        self.assertEqual((self.staged(), self.calls()), (old, []))
+
+    def test_a_checkout_known_to_be_behind_does_not_replace_a_newer_staging(self):
+        self.newer_prompt()
+        self.restage()  # another checkout, already pulled, staged this
+        new = self.staged()
+        self.git('reset', '-q', '--hard', 'HEAD~1')
+        self.assertEqual(self.go(), 2, self.text())
+        self.assertIn('1 commit(s) behind origin/main (make pull)', self.out[-1])
+        self.assertEqual((self.staged(), self.calls()), (new, []))
+
     def test_the_screen_ends_with_the_commit_and_the_agents(self):
         self.newer_prompt()
         self.git('reset', '-q', '--hard', 'HEAD~1')
