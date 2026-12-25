@@ -1276,8 +1276,9 @@ def _clean_run(raw, runs_root, staged_dir, launching, snap_dir):
     if not valid_rundir(runs_root, raw.get('dir')):
         return None
     out.update(dir=raw['dir'], started=started)
-    if _num(raw.get('asleep')) is not None:
-        out['asleep'] = raw['asleep']
+    for key in ('asleep', 'due'):
+        if _num(raw.get(key)) is not None:
+            out[key] = raw[key]
     return out
 
 
@@ -1307,7 +1308,7 @@ def clean_state(state, runs_root, staged_dir, snap_dir):
         if not (isinstance(task_id, str) and ID_RE.match(task_id) and isinstance(raw, dict)):
             dropped[0] += 1
             continue
-        st = _clean_holder(raw, ('pending', 'last_fired', 'fails', 'bad', 'next_try', 'start_try', 'last_started_at'), (), future)
+        st = _clean_holder(raw, ('pending', 'last_fired', 'fails', 'bad', 'next_try', 'start_try', 'last_started_at', 'retried'), (), future)
         queue = []
         for entry in (raw.get('queue') if isinstance(raw.get('queue'), list) else [])[:QUEUE_MAX]:
             fields = _clean_item(entry, task_id, snap_dir) if isinstance(entry, dict) else None
@@ -1984,8 +1985,8 @@ def promote_launch(ctx, reservation, rundir, started=None):
                              'staged': reservation['staged'], 'timeout_min': reservation['timeout_min'],
                              'elastic': reservation['elastic'], 'prompt': reservation['prompt'],
                              'expect': reservation['expect']})
-    for key in ('item', 'snap', 'commit', 'token', 'artifacts'):
-        if key in reservation:
+    for key in ('item', 'snap', 'commit', 'token', 'artifacts', 'due'):
+        if reservation.get(key) is not None:
             state['running'][-1][key] = reservation[key]
 
 
@@ -2362,6 +2363,9 @@ def note_outcome(ctx, run, outcome):
         holder['bad'] = holder.get('bad', 0) + 1
         table = ELASTIC_BACKOFF_MIN if run.get('elastic') else FAIL_BACKOFF_MIN
         holder['next_try'] = max(holder.get('next_try', 0), int(now() + 60 * backoff_minutes(table, holder['bad'])))
+        due = run.get('due')  # none for elastic, a fetched item (the next fetch makes it again) and a run started by hand
+        if outcome in ('failed', 'no-result') and due is not None and holder.get('pending') is None and holder.get('retried') != due:
+            holder['pending'] = holder['retried'] = due  # once more: the next fire of a weekly task is a week away
     elif outcome == 'ok':
         holder['bad'] = 0
 

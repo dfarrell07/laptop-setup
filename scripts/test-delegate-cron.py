@@ -1832,6 +1832,30 @@ class HarvestTests(Base):
         self.assertEqual(self.env.state()['running'], [])
         self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'stuck')
 
+    def test_a_failed_run_is_tried_once_more_and_no_third_time(self):
+        self.start_one(cron='30 6 * * 2')  # weekly: without a second try the week is lost
+        self.env.finish(1)
+        self.env.tick(self.at(6, 31))
+        self.assertEqual(len(self.env.runs()), 1)  # backed off for five minutes
+        self.env.tick(self.at(6, 37))
+        self.assertEqual(len(self.env.runs()), 2)
+        for minute in (38, 50, 59):
+            self.env.tick(self.at(6, minute))
+        self.assertEqual(len(self.env.runs()), 2)
+        self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'failed')
+        self.env.finish(0)
+        self.env.tick(self.at(6, 30, (2026, 12, 22)))  # the next fire has its own two tries
+        self.assertEqual(len(self.env.runs()), 3)
+
+    def test_a_failed_run_started_by_hand_or_followed_by_a_new_fire_adds_no_try(self):
+        self.env.write_catalog([task()])
+        self.env.tick(self.at(6, 0))
+        self.assertEqual(self.env.cli('run', 't1')[0], 0)
+        self.env.finish(1)
+        self.env.tick(self.at(6, 10))
+        self.env.tick(self.at(6, 20))
+        self.assertEqual(len(self.env.runs()), 1)
+
     def test_a_run_folder_that_vanished_is_recorded_lost(self):
         self.start_one()
         shutil.rmtree(self.env.state()['running'][0]['dir'])

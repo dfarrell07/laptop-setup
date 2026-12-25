@@ -309,7 +309,9 @@ they pass the task's `expect`:
 An empty or missing answer fails both, and so does a first line starting `FAILED:`.
 The outcome is then `no-result`: a failed run. It shows in `status` and in the log,
 the files are kept under `results/` (with `no-result` in `outcome`), and it backs the task off like a failed start (5, 10, then
-20 minutes before the next try; elastic 5, 10, 20, 30). The next run that is `ok` clears the count.
+20 minutes before the next try; elastic 5, 10, 20, 30). The next run that is `ok` clears the count. A `failed` or `no-result` run
+of a scheduled fire is tried once more after that wait, unless a newer fire came first: a weekly task would otherwise lose its week.
+A fetched item is not: the next fetch makes it again.
 
 ## What delegate's answers mean
 
