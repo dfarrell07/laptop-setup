@@ -14,6 +14,7 @@ import fcntl
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -1831,6 +1832,36 @@ class TickTests(Base):
         self.assertEqual(len(calls), 2)  # only now is the task started again
         last = json.loads(self.env.cli('status', '--json')[1])['tasks']['t1']['last']
         self.assertEqual((last['outcome'], last['run']), ('lost', None))  # status says the start never happened
+
+    def test_a_reservation_with_a_time_that_is_not_a_real_one_is_still_let_go(self):
+        # NaN or infinity (json reads both) or a time far ahead never passes the grace test: the task would be blocked forever
+        for bad in (float('nan'), float('inf'), time.time() + 10 ** 9):
+            self.setUp()
+            self.env.write_catalog()
+            self.env.tick(self.at(6, 0))
+            calls, patch = self.timed_out_start()
+            with patch:
+                self.env.tick(self.at(6, 30))
+            self.edit_state(lambda d: d['launching'][0].update(real=bad))
+            with patch:
+                self.env.tick(self.at(6, 31))
+            reserved = self.env.state()['launching']
+            self.assertEqual(len(reserved), 1, bad)
+            self.assertTrue(math.isfinite(reserved[0]['real']) and reserved[0]['real'] <= time.time(), bad)
+            self.edit_state(lambda d: d['launching'][0].update(real=time.time() - 1000))
+            with patch:
+                self.env.tick(self.at(6, 41))
+            self.assertIn('let go', self.env.log(), bad)
+            self.assertEqual(len(calls), 2, bad)
+
+    def test_a_run_listed_twice_is_harvested_and_counted_once(self):
+        self.start_one()
+        self.edit_state(lambda d: d['running'].append(dict(d['running'][0])))
+        self.env.finish(1)
+        self.env.tick(self.at(6, 31))
+        st = self.env.state()['tasks']['t1']
+        self.assertEqual((st['last']['outcome'], st.get('bad')), ('failed', 1))
+        self.assertIn('1 malformed entry dropped', self.env.log())
 
     def test_a_run_folder_that_is_not_the_reserved_launch_is_not_adopted(self):
         self.env.write_catalog()

@@ -27,6 +27,7 @@ import getpass
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import pwd
 import re
@@ -1356,8 +1357,10 @@ def _clean_run(raw, runs_root, staged_dir, launching, snap_dir):
                 and isinstance(raw.get('sha'), str) and HEX_RE.match(raw['sha']) and _num(raw.get('size')) is not None
                 and isinstance(raw.get('real'), (int, float)) and not isinstance(raw['real'], bool)):
             return None
-        out.update(at=started, nonce=raw['nonce'], sha=raw['sha'], size=raw['size'], real=float(raw['real']),
-                   due=_num(raw.get('due')))
+        real = float(raw['real'])
+        if not (math.isfinite(real) and real <= time.time() + 3600):
+            real = time.time()  # NaN, infinity or a time far ahead would never pass the grace test: the grace starts now
+        out.update(at=started, nonce=raw['nonce'], sha=raw['sha'], size=raw['size'], real=real, due=_num(raw.get('due')))
         return out
     if not valid_rundir(runs_root, raw.get('dir')):
         return None
@@ -1433,8 +1436,14 @@ def clean_state(state, runs_root, staged_dir, snap_dir):
     for key, launching in (('running', False), ('launching', True)):
         entries = state.get(key) if isinstance(state.get(key), list) else []
         out[key] = []
+        dirs = set()
         for raw in entries:
             entry = _clean_run(raw, runs_root, staged_dir, launching, snap_dir)
+            if entry is not None and not launching:
+                if entry['dir'] in dirs:
+                    entry = None  # one run listed twice would be harvested and counted twice, and hold two slots
+                else:
+                    dirs.add(entry['dir'])
             if entry is None:
                 dropped[0] += 1
             else:
