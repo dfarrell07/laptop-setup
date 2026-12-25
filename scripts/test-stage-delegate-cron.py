@@ -182,6 +182,10 @@ class PrefetchTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, 'acli'):
                 stage.render('macos')
 
+    def test_the_checkout_pattern_is_delegate_crons_own(self):
+        source = (ROOT / 'roles/claude/files/delegate-cron.py').read_text()
+        self.assertIn('CHECKOUT_LINE_RE = re.compile(r%r)' % stage.CHECKOUT_LINE_RE.pattern, source)
+
     def test_a_task_or_pool_naming_a_checkout_is_staged_personal_and_the_others_keep_their_class(self):
         for machine in ('linux', 'macos'):
             folder, tasks = self.staged(machine)

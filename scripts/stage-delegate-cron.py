@@ -72,7 +72,7 @@ def names_checkout(data):
     """True when the prompt names a `CHECKOUT name:` line. The folder classifier reads every checkout here as personal data
     (the owner's repositories sit under no open org), and delegate-cron check refuses an open task that names one, so such a
     task is staged personal: it runs on personal accounts only."""
-    return bool(CHECKOUT_LINE_RE.search(data.decode()))
+    return bool(CHECKOUT_LINE_RE.search(data.decode('utf-8', 'replace')))
 
 
 def filler_machine(number):
