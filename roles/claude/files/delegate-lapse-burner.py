@@ -49,6 +49,7 @@ Before a run it refreshes origin/main of the two checkouts the prompts read (at 
 fetch, so a stale checkout would be reviewed as if current. Public HTTPS only, no credentials, global git config off
 (an insteadOf rule could turn it into an SSH fetch that waits for a hardware key); failures are ignored.
 """
+import contextlib
 import fcntl
 import math
 import os
@@ -56,11 +57,13 @@ import random
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import unicodedata
 
 TARGET = 'claude:personal2'
 DEFAULT_WORKERS = 1  # the role's claude_lapse_burner_workers sets it; more than one needs delegate 0.38.5
@@ -116,6 +119,7 @@ JOURNAL_ASK = (
     'it. Skip ground it lists as checked unless the code there changed since. Your first line stays `VERDICT: ...`. End '
     'your answer with a section headed `JOURNAL:` with three short lists: checked (areas and commit), found, still open.\n'
 )
+JOURNAL_KEEP_DAYS, JOURNAL_KEEP_BYTES = 30, 1_000_000  # day files kept per journal: the newest, within both limits
 JOURNAL_IDS = {
     'laptop-setup-security':
         'security-claims vault-scripts agent-guards role-ssh-dotfiles role-system',
@@ -321,13 +325,14 @@ def journal_subject(name):
 
 
 def journal_folder(name):
-    """This prompt's journal directory, or None while journals are off or the name is not a plain subject."""
+    """This prompt's journal directory, or None while journals are off, the name is no plain subject or the folder is a link."""
     root = os.path.expanduser(JOURNAL_DIR)
     subject = journal_subject(name)
     if not os.path.isdir(root) or not re.fullmatch(r'[a-z0-9][a-z0-9-]*', subject):
         return None
     ident = next((i for i, areas in JOURNAL_IDS.items() if subject in areas.split()), subject)
-    return os.path.join(root, ident)
+    folder = os.path.join(root, ident)
+    return None if os.path.islink(folder) else folder
 
 
 def read_text(path, limit):
@@ -338,6 +343,60 @@ def read_text(path, limit):
         return ''
 
 
+@contextlib.contextmanager
+def journal_guard(folder):
+    """Hold the journal folder against other threads and burner processes, as append() holds a log. Callers log outside it:
+    note() takes LOG_LOCK too."""
+    with LOG_LOCK:
+        lock = os.open(os.path.join(folder, '.guard'), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(lock)
+
+
+def journal_read(path, limit, tail=False):
+    """Up to `limit` bytes (the last ones when `tail`) of a regular file that is not a link; nothing otherwise."""
+    if os.path.islink(path):
+        return b''
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return b''
+    with os.fdopen(fd, 'rb') as handle:
+        size = os.fstat(handle.fileno())
+        if not stat.S_ISREG(size.st_mode):
+            return b''
+        if tail:
+            handle.seek(max(0, size.st_size - limit))
+        return handle.read(limit)
+
+
+def journal_clean(text):
+    """The text without control characters (but newlines and tabs) and invisible format characters, which could hide a tag."""
+    return ''.join(c for c in text if c in '\n\t' or unicodedata.category(c) not in ('Cc', 'Cf'))
+
+
+def journal_days(folder):
+    return sorted((n for n in os.listdir(folder) if re.fullmatch(r'\d{4}-\d\d-\d\d\.md', n)), reverse=True)
+
+
+def journal_prune(folder):
+    """Drop the oldest day files beyond JOURNAL_KEEP_DAYS or JOURNAL_KEEP_BYTES; the newest always stays."""
+    total = 0
+    for i, day in enumerate(journal_days(folder)):
+        try:
+            total += os.lstat(os.path.join(folder, day)).st_size
+        except OSError:
+            continue
+        if i and (i >= JOURNAL_KEEP_DAYS or total > JOURNAL_KEEP_BYTES):
+            try:
+                os.unlink(os.path.join(folder, day))
+            except OSError:
+                pass
+
+
 def journal_prompt(state, worker, prompt, name):
     """The prompt file for one run: the prompt itself, or a private copy with its journal after it."""
     folder = journal_folder(name)
@@ -346,21 +405,17 @@ def journal_prompt(state, worker, prompt, name):
     try:
         with open(prompt, encoding='utf-8') as handle:
             text = handle.read()
-        journal = read_text(os.path.join(folder, 'summary.md'), JOURNAL_SUMMARY_BYTES)
-        journal = journal.encode()[:JOURNAL_SUMMARY_BYTES].decode('utf-8', 'ignore')
-        days = b''  # the newest entries, over as many day files as fit
-        for day in sorted((n for n in (os.listdir(folder) if os.path.isdir(folder) else [])
-                           if re.fullmatch(r'\d{4}-\d\d-\d\d\.md', n)), reverse=True):
-            try:
-                with open(os.path.join(folder, day), 'rb') as handle:
-                    handle.seek(max(0, os.fstat(handle.fileno()).st_size - JOURNAL_DAYS_BYTES))
-                    days = handle.read(JOURNAL_DAYS_BYTES) + days
-            except OSError:
-                continue
-            if len(days) >= JOURNAL_DAYS_BYTES:
-                break
-        journal += '\n' + days[-JOURNAL_DAYS_BYTES:].decode('utf-8', 'ignore')
-        journal = re.sub(r'<[\s/]*journal\b', '[journal', journal, flags=re.I)  # an entry must not end the data block
+        journal, days = b'', b''
+        if os.path.isdir(folder):
+            with journal_guard(folder):
+                journal = journal_read(os.path.join(folder, 'summary.md'), JOURNAL_SUMMARY_BYTES)
+                for day in journal_days(folder):  # the newest entries, over as many day files as fit
+                    days = journal_read(os.path.join(folder, day), JOURNAL_DAYS_BYTES, tail=True) + days
+                    if len(days) >= JOURNAL_DAYS_BYTES:
+                        break
+        journal = journal.decode('utf-8', 'ignore') + '\n' + days[-JOURNAL_DAYS_BYTES:].decode('utf-8', 'ignore')
+        # an entry must not end the data block
+        journal = re.sub(r'<[\s/]*journal\b', '[journal', journal_clean(journal), flags=re.I)
         copy = os.path.join(state, 'lapse-burner.prompt%d.txt' % worker)
         write_atomic(copy, text + JOURNAL_ASK + 'This run covers the area `%s`.\n' % journal_subject(name) +
                      '\n<journal>\n%s\n</journal>\n' % (journal.strip() or 'no earlier runs'))
@@ -380,12 +435,20 @@ def journal_append(state, name, result):
     if not heads:
         note(state, 'run %s has no JOURNAL: section' % name)
         return
+    entry = journal_clean('## Run %s %s\narea %s\n\n%s\n\n' % (
+        stamp(), result, journal_subject(name), text[heads[-1].start():][:8000].rstrip())).encode('utf-8')
     try:
         os.makedirs(folder, mode=0o700, exist_ok=True)
-        path = os.path.join(folder, time.strftime('%Y-%m-%d', time.gmtime()) + '.md')
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-            handle.write('## Run %s %s\narea %s\n\n%s\n\n' % (stamp(), result, journal_subject(name), text[heads[-1].start():][:8000].rstrip()))
+        with journal_guard(folder):
+            fd = os.open(os.path.join(folder, time.strftime('%Y-%m-%d', time.gmtime()) + '.md'),
+                         os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            try:
+                view = memoryview(entry)
+                while view:  # one write in practice; the guard keeps a short one from meeting another run's
+                    view = view[os.write(fd, view):]
+            finally:
+                os.close(fd)
+            journal_prune(folder)
     except OSError as err:
         note(state, 'journal not written for %s: %s' % (name, one_line(err)))
 
