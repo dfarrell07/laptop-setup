@@ -26,6 +26,10 @@ The fourth shape is a command whose own side effect is an operating-system promp
 prompt-free-agents.md): `sfltool` (macOS asks for an administrator password), `osascript` that scripts another application
 (macOS asks whether Terminal may control this Mac; granting it is never right), and `rm` or `sh -c '... rm ...'` with a
 run-time (`$`) target, which Claude Code's removal check cannot verify. Each denial names the command to use instead.
+
+The fifth shapes came out of the 2026-12-25 prompt audit, where each made the removal check ask and sat 120 s: zsh
+parameter-expansion flags (`${(z)x}`, `${(k)m}`, `${(s:,:)x}`) anywhere in the command, `rmdir .` (or `..`), and `rm` or
+`rmdir` of `/` or of `/` plus one path component (`/tmp`, `/nonexistent-guard`).
 """
 import json
 import os
@@ -54,7 +58,13 @@ MAKE_REASON = ('Keep make\'s $$( and $${ out of Bash commands: Claude Code\'s re
                'scratchpad file with the Write tool and run that file (python3 -I FILE, bash FILE); for a commit '
                'or PR message, pass the file (git commit -F FILE, gh ... --body-file FILE); to change a Makefile, '
                'use the Edit tool; to search for them, use the Grep tool.')
-SFLTOOL_REASON = ('Do not run sfltool: macOS asks for an administrator password in a dialog nobody can answer. Read the '
+# zsh parameter-expansion flags: ${(z)x}, ${(k)m}, ${(f)t}, ${(s:,:)x}, ${(j:,:)a}, ${(@)a}
+ZSH_FLAG = re.compile(r'\$\{\([^)\n]{1,24}\)')
+ZSH_FLAG_REASON = ('Do not use zsh parameter-expansion flags such as ${(z)x}, ${(k)m}, ${(f)t} or ${(s:,:)x}: Claude Code '
+                   'cannot be sure it read them the way the shell will and asks a person, even in bypass mode, so the '
+                   'command waits and does not run. Split with `set -- $(...)` or `while read -r line`, or write the '
+                   'logic as a python3 file with the Write tool and run that file.')
+SFLTOOL_REASON =('Do not run sfltool: macOS asks for an administrator password in a dialog nobody can answer. Read the '
                   'Background Items state with `plutil -p` on the launch agent plist or `launchctl print gui/$(id -u)`.')
 OSASCRIPT = re.compile(r'system events|\btell\s+app(?:lication)?\b|\bapplication\s*\(|application\s+"', re.I)  # not JXA's currentApplication()
 OSASCRIPT_REASON = ('Do not script another application with osascript: macOS asks whether Terminal may control this Mac, '
@@ -68,6 +78,15 @@ RM_REASON = ('Give rm a literal absolute path as its own command, never a $VARIA
              'Claude Code\'s removal check cannot verify a run-time target and asks a person, even in bypass mode. '
              'Resolve the path first, print it, then run rm with it typed out; scratch under ~/tmp/t is cleaned '
              'automatically after 7 days, so leaving it is also fine.')
+RMDIR_CWD = {'.', './', '..', '../'}
+RMDIR_CWD_REASON = ('Do not rmdir the working directory or its parent (rmdir . or ..): Claude Code\'s removal check cannot '
+                    'verify it and asks a person, even in bypass mode. cd out of it and rmdir its literal absolute path '
+                    'as its own command, or leave scratch under ~/tmp/t, which is cleaned automatically after 7 days.')
+ROOT_LEVEL = re.compile(r'/(?:[^/]+/?)?')  # `/`, or `/` and one path component: /tmp, /home/, /*, /nonexistent-guard
+ROOT_LEVEL_REASON = ('Do not rm or rmdir a root-level path (/, /tmp, /home, /nonexistent-guard): Claude Code\'s removal '
+                     'check cannot verify it and asks a person, even in bypass mode, and it is never what you mean. '
+                     'Name a literal absolute path at least two components deep, such as one under ~/tmp/t, and to '
+                     'test a guard use a path under ~/tmp/t that you created.')
 REDIRECT_WORD = re.compile(r'(?:\d+|&)?[<>]')
 SHELL_WORD = re.compile(r'[^\s;&|<>()`]+')
 PARAMETER = re.compile(r'\$\{[^{}]*\}')  # the * of ${0%/*} and the [0] of ${a[0]} glob no path
@@ -312,9 +331,9 @@ def before_comment(text, shown):
     return text
 
 
-def rm_arguments(text):
+def rm_arguments(text, name='rm'):
     tokens = re.findall(r'\S+', text)
-    args = next((tokens[i + 1:] for i, t in enumerate(tokens) if os.path.basename(t) == 'rm'), [])
+    args = next((tokens[i + 1:] for i, t in enumerate(tokens) if os.path.basename(t) == name), [])
     out, skip = [], False
     for t in args:  # a redirect's target (>> "$LOG", 2>$ERR) is not removed
         if skip:
@@ -346,8 +365,14 @@ def mac_prompt(command):
                     scripted.append(bool(OSASCRIPT.search(command)))  # a heredoc body is not on this line
                 if OSASCRIPT.search(text) or (ops and scripted[0]):
                     return OSASCRIPT_REASON
-            if w[0] == 'rm' and any('$' in x for x in rm_arguments(text)):
-                return RM_REASON
+            if w[0] in ('rm', 'rmdir'):
+                targets = [x.strip('\'"') for x in rm_arguments(text, w[0])]
+                if any('$' in x for x in targets) and w[0] == 'rm':
+                    return RM_REASON
+                if w[0] == 'rmdir' and any(x in RMDIR_CWD for x in targets):
+                    return RMDIR_CWD_REASON
+                if any(ROOT_LEVEL.fullmatch(x) for x in targets):
+                    return ROOT_LEVEL_REASON
             if runs_shell_string(w):
                 if '\n' not in command:
                     found = RM_RUNTIME.search(text)
@@ -375,6 +400,8 @@ def main():
         reason = REASON
     elif MAKE_DOLLAR.search(command):
         reason = MAKE_REASON
+    elif ZSH_FLAG.search(command):
+        reason = ZSH_FLAG_REASON
     else:
         reason = GLOB_REASON if glob_before_dotdot(command) else mac_prompt(command)
     if reason:

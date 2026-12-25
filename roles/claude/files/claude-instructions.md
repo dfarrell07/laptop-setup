@@ -7,9 +7,15 @@
     after a `cd`), `./*`, subdirectory globs, or home, `/tmp`, the working directory or its parents.
   - Write files with the Write tool, never a `cat`/`tee` heredoc in Bash (a hook denies it). Keep make's
     `$$(` and `$${` out of Bash commands, quoted or not (a hook denies them): put such text in a file.
-    Run a program longer than a few lines from a scratchpad file. Avoid zsh-only syntax such as `${${x#a}%b}`.
+    Run a program longer than a few lines from a scratchpad file. Avoid zsh-only syntax such as `${${x#a}%b}`
+    and the parameter flags `${(z)x}`, `${(k)m}`, `${(f)t}`, `${(s:,:)x}` (a hook denies them): use `set -- $(...)`,
+    `while read -r`, or a python3 file. A hook also denies `rmdir .` and `rm`/`rmdir` of `/` or `/x`.
 - Don't probe credential or other-profile paths, even with `ls` or `test`: deny rules refuse the whole
-  command.
+  command, including the harmless parts of a compound one. Instead: read the repository source (`roles/dotfiles`
+  for ssh config), `make verify CHUNK=ssh_client`, `make yubikey-check`, `ListAgents` or `delegate where` for
+  accounts, `todo-here` or your handoff for open steps, `NOSUDO=1 NOKEY=1` instead of a `sudo -n` probe.
+- A hold or a question to the owner needs a named owner-only trigger: a YubiKey touch, a root password, a
+  browser login, his own decision, money, or a message sent as him. With none, decide, act and say which you chose.
 - Give every subagent a model: `haiku` for search and lookups, `sonnet` for tests and
   implementation chunks. `opus` for any review (panels from any session; the owner accepts the cost) and for
   judgment work in an opus session.
