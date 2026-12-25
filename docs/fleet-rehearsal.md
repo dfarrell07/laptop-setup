@@ -18,7 +18,9 @@ Owner at the machine, in the checkout that holds `config.yml` (the checkout is c
 
 1. `make fleet-agents CHOICE=monitor MACHINE=<agent_swarm_machine>` only to change which agents are staged. It needs
    `~/.local/state/fleet-staging/swarm-choices/CHOICE/`; without that folder skip the step (staging is signed as it is).
-2. `make fleet-sign-preview`: prints the two values the next screen shows and the `fleet-post-sign` line. No touch.
+2. `make fleet-sign-preview`: prints the two values the next screen shows. It prints the `fleet-post-sign` line only when the catalog
+   has no `@LIVE_PROOF@` placeholder; otherwise take that line from the last line of the `fleet-sign` run, because the filled catalog
+   (the one signed) has a different sha256 from the stable one the preview shows. No touch.
 3. `make fleet-sign KEY=~/.ssh/id_ed25519_sk.pub`: shows the values, a typed `yes`, then two YubiKey touches (catalog, swarm). The one step
    the owner must do.
 4. `make fleet-post-sign CATALOG=<sha256> SWARM=<digest>` (the line `fleet-sign` printed). Read-only. Allow up to 4 minutes after the
@@ -28,6 +30,10 @@ Owner at the machine, in the checkout that holds `config.yml` (the checkout is c
    applied digest.
 6. Then, with no human step: the user timer runs `agent-swarm ensure` 2 minutes after the user manager starts and 5 minutes after each
    run ends. The first run starts every standing agent; `agent-swarm ensure --plan` and `~/.local/state/agent-swarm/ensure.json` show it.
+
+`--staging DIR` rehearses a copy of a real staging (`DIR/swarm`). It must be one machine's spec whose agent folders are `~/` paths;
+anything else exits 2. The copy is not checked against the real `agent-start`: the fake launcher applies only its own rules (pair,
+content, mode, folder), so `make fleet-sign-preview` and the real `agent-swarm validate` stay the check for a real staging.
 
 Everything from step 4 on needs no touch, no root and no prompt. A step needs a human only at step 3 and when the first-time setup is
 missing (below).
