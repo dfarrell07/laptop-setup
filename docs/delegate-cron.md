@@ -296,8 +296,8 @@ elastic_sha256:                   # one entry per prompts/<folder>/*.txt
   same task replaces it. The first trusted tick only sets the starting point, so a freshly signed catalog does not replay history.
   Time spent paused, or with an edited catalog waiting to be signed, counts as time away: after `resume` or the new signature each
   task with a fire in that gap runs once.
-- **Overlap.** A task with a run still going skips its next occurrence (`skipped-overlap`). `max_runs` is a cap, not a skip: a due
-  task waits and starts when a slot frees.
+- **Overlap.** A task with a run still going skips its next occurrence (`skipped-overlap`), unless that run is the second try of a
+  failed one: then the occurrence starts after it. `max_runs` is a cap, not a skip: a due task waits and starts when a slot frees.
 
 ## A run with no answer
 

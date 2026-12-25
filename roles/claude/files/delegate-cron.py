@@ -2819,7 +2819,10 @@ def process_clock(ctx, cat, ts, deadline):
             continue
         if any(r['id'] == task['id'] and not r.get('elastic') for r in state['launching']):
             continue  # a start of this task is not confirmed yet: it is settled (adopted or let go) before another is made
-        if any(r['id'] == task['id'] and not r.get('elastic') for r in state['running']):
+        going = [r for r in state['running'] if r['id'] == task['id'] and not r.get('elastic')]
+        if any(r.get('due') is not None and r['due'] == st.get('retried') for r in going):
+            continue  # the second try of an older fire: this one starts after it, or its failure would cost two fires
+        if going:
             st['last'] = {'outcome': 'skipped-overlap', 'at': int(ts), 'run': None, 'for': pending * 60}
             st['last_fired'] = pending
             st['pending'] = None
