@@ -2321,6 +2321,8 @@ def result_ok(expect, texts, token=None):
         if not any(visible(line) for line in text.splitlines()):
             return False  # NULs from a crashed write, zero-width marks or bytes that are not UTF-8 are no answer
         first = next(line for line in text.splitlines() if visible(line))
+        while first and (first[0].isspace() or unicodedata.category(first[0]) == 'Cf'):
+            first = first[1:]  # zero-width marks before the verdict
         if FAILED_RE.match(first):  # the run says it could not do the work: not a result, whatever the task expects
             return False
         if expect == 'verdict' and not VERDICT_RE.match(first):

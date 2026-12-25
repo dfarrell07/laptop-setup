@@ -2538,6 +2538,10 @@ class HarvestTests(Base):
     def test_a_verdict_after_a_byte_order_mark_is_ok(self):
         self.assertEqual(self.outcome_of('\ufeffVERDICT: clean\n'), 'ok')
 
+    def test_a_verdict_after_a_zero_width_mark_is_ok(self):
+        for mark in ('\u200b', '\u2060', '\u200e', '\u200b\u200b**'):
+            self.assertEqual(self.outcome_of(mark + 'VERDICT: clean\n', expect='verdict'), 'ok', repr(mark))
+
     def test_an_answer_saying_the_run_failed_is_no_result_whatever_is_expected(self):
         for expect in ('any', 'verdict'):
             for text in ('**FAILED:** the checkout is missing\n', '**FAILED**: the checkout is missing\n'):
