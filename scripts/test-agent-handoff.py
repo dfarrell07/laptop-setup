@@ -600,6 +600,16 @@ class AgentHandoffTests(unittest.TestCase):
         for text in ('Held for your OK: it would force-push main.', 'Want me to delete the old branch?',
                      'Held for your OK: the token needs rotating.'):
             self.assertEqual(self.stop_waiting(session, text, background_tasks=busy), {}, text)
+        for text in ('Context is at 90k tokens; held for your OK.', 'Deleted the stale test; held for your OK.'):
+            self.assertEqual(self.stop_waiting(session, text, background_tasks=busy).get('decision'), 'block', text)
+            path.with_suffix('.owner-held').unlink()
+
+    def test_stop_joins_standing_and_idle_reasons_and_lets_the_re_stop_end(self):
+        session, _ = self.standing_session()
+        reason = self.stop_waiting(session, 'I will push once the gate is green.')['reason']
+        self.assertIn('nothing would wake you', reason)
+        self.assertIn('Nothing will wake you', reason)
+        self.assertEqual(self.stop_waiting(session, 'I will push once the gate is green.', stop_hook_active=True), {})
 
     def test_stop_reads_only_the_end_of_a_long_transcript(self):
         Path(self.run_it('path').stdout.strip()).write_text('goal\n')
