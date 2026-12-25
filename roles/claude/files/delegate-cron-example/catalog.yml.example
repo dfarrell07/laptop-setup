@@ -23,7 +23,7 @@ tasks:
   - id: merges-laptop-setup
     cron: "30 6 * * 1-5"
     prompt: prompts/01-laptop-setup-recent-merges.txt
-    sha256: 7707bb7d455b6e92d8b8957d053cf0751a4214c787d6267d5ea332c6670e5640
+    sha256: 925e7263419e1498db972b13acfc92f6026401fde7d253dbb91a0e224e124e2d
     kind: review
     content: open
     expect: any
@@ -31,7 +31,7 @@ tasks:
   - id: merges-claude-skills
     cron: "45 6 * * 1-5"
     prompt: prompts/02-claude-skills-recent-merges.txt
-    sha256: 83d93717103bcb3c095c5a7e6797e95c5c2386b144bfd20d29a5857fc95a7bf8
+    sha256: e4082274633a5aafeff133cb64b6fa1b85a354e48fa71346b2989d47fc4c9a78
     kind: review
     content: open
     expect: any
@@ -39,7 +39,7 @@ tasks:
   - id: security-claims
     cron: "0 5 * * 1"
     prompt: prompts/18-laptop-setup-security-claims.txt
-    sha256: 6fc6ca7c3ac7fc101d4506eeb065c3a7925eb9308f931a1c91c6709833eee26a
+    sha256: a698275d7be29d5a620d27c22f394ecc6f847a9f04c7629b5525d7c66178933c
     kind: review
     content: open
     expect: any
@@ -47,7 +47,7 @@ tasks:
   - id: vault-scripts
     cron: "0 5 * * 3"
     prompt: prompts/17-laptop-setup-vault-scripts.txt
-    sha256: d36f08e745f0e74943b9473d745501ad347492e281f58b70f608ee94ea0a00c3
+    sha256: dd97dbaaf5ba3ccd69fd2834f57d26d77075d6b0e6c3264fc4b55b08389430b3
     kind: review
     content: open
     expect: any
@@ -55,7 +55,7 @@ tasks:
   - id: macos-branches
     cron: "0 5 * * 1"
     prompt: prompts/22-laptop-setup-macos-branches.txt
-    sha256: f8a07de4435871da1aad0fd98196669ab719cf4eea2aa1f43878143a8f64f775
+    sha256: f91d5b4a94d752f45e5416fab477bbc97690c6f12740ba3defb58c8bd94ad114
     kind: review
     content: open
     expect: any
@@ -63,49 +63,49 @@ tasks:
   - id: agent-launchers
     cron: "0 5 * * 4"
     prompt: prompts/25-laptop-setup-agent-start-manager.txt
-    sha256: d4b387ba79abe8c3b8cf454ae8932675f6263a2a9d8d5d74c2bd8d7fd9c50ff4
+    sha256: 43d6732149b6f44b11268ef5f72fef0c4a14cc884cb4f6e9e0c3945c53d8150c
     kind: review
     content: open
     expect: any
 
 # The elastic prompts (prompts/elastic/*.txt), pinned the same way.
 elastic_sha256:
-  01-laptop-setup-recent-merges.txt: 7707bb7d455b6e92d8b8957d053cf0751a4214c787d6267d5ea332c6670e5640
-  02-claude-skills-recent-merges.txt: 83d93717103bcb3c095c5a7e6797e95c5c2386b144bfd20d29a5857fc95a7bf8
-  03-laptop-setup-role-system.txt: 763aa30fb80a0a152d51f71ee331aee586ed2e0eba3f9694f0c3ea751606fd7d
-  04-laptop-setup-role-packages.txt: 583fc9f01a9bad6362efc9094bfa557f686a1085467794bcd3b61673877cffde
-  05-laptop-setup-role-claude.txt: 72d08dc9af3f570c5cf727921782109deceb7f7564a2160c6ea08495963f6c93
-  06-laptop-setup-role-ssh-dotfiles.txt: cc2635fe2ac1f4ad7da8dc7e98b8a8c4fc72c70d374986762c999ea85bedf770
-  07-laptop-setup-role-containers.txt: 06199db7d81e04998cbcd950eeaa8f34ce69911a729f3803f289b1103534c7ae
-  08-laptop-setup-role-desktop-drive.txt: 44895bb4ed23b8e5f333dfe32b281515708b32e7a458a1e0cdb157e0ce7a3020
-  09-laptop-setup-role-repos-notes.txt: 5ae5497ef24b4d5b1a71e5bce288806feb1a3a6a5dd847a0c31aaccb800f6db0
-  10-laptop-setup-role-redhat-dnf.txt: c8885f0a39978047291361ed77b3a4885a77f0e0f6a2c881823a086406312362
-  11-laptop-setup-role-idempotence.txt: 4b353814bef886bc34428f8371b98042d02b1162940c6e609c7724b561f2b357
-  12-laptop-setup-defaults-vs-config.txt: 01a7a718077f714128a6ff3b2d3809f783cf125d72a281b07bb68215340cff9e
-  13-laptop-setup-make-targets.txt: 12d97281f32e0665f7dbe70031d8f2a1b418de2646320796833830e425f1fbe3
-  14-laptop-setup-shell-scripts.txt: bc8488236c5da1869dd8565478b58f7f168877631af0abc7cca52503dffc0109
-  15-laptop-setup-python-scripts.txt: 9dddf070c575d73e710e8f66811edefb35b820436498602fe0e0ded73c4e4f11
-  16-laptop-setup-agent-guards.txt: fea152d6d334f4c4fc41ca18a6189f75a54caf16bf2925550e57ebe2ecc7129b
-  17-laptop-setup-vault-scripts.txt: d36f08e745f0e74943b9473d745501ad347492e281f58b70f608ee94ea0a00c3
-  18-laptop-setup-security-claims.txt: 6fc6ca7c3ac7fc101d4506eeb065c3a7925eb9308f931a1c91c6709833eee26a
-  19-laptop-setup-ci-workflows.txt: 8b8a3feb8ba4615d8cf3102227b033996f2a640cf598624da7728ea798fca8c2
-  20-laptop-setup-molecule.txt: 520a66a12028e192c373dc9b62fa0442054f0bdd2143b241cc693eb1373d50cf
-  21-laptop-setup-chrome-bookmarks.txt: 41832c87f7a5ff7ca74b85ce4243ca0cb589e609be98d9a970a50890f6fba4f7
-  22-laptop-setup-macos-branches.txt: f8a07de4435871da1aad0fd98196669ab719cf4eea2aa1f43878143a8f64f775
-  23-laptop-setup-doc-drift-agents.txt: b8b93aa3493327907d02410ff9510bd73d6869882f1970e9f18bad5889cd2d04
-  24-laptop-setup-doc-drift-ops.txt: bc9b9e0ac7517687880a20a186c3badac0035dac7ac941800a950560ec776583
-  25-laptop-setup-agent-start-manager.txt: d4b387ba79abe8c3b8cf454ae8932675f6263a2a9d8d5d74c2bd8d7fd9c50ff4
-  26-laptop-setup-delegate-configs.txt: 5a3ef2df0bf8272177257d23737fdd8c83af0fbeb40884232f9c5e3fca7754b5
-  27-laptop-setup-agent-state-tools.txt: 6465ab1a1ad73426ca8dccd052e84e4beeb35a9cd2a0f8e26a5a534520f77bea
-  28-claude-skills-accuracy-delegate-peers.txt: acb429ce3f795f6e11f7e0e7531e9a7593586ac8f4b45592f08980e8ae04a120
-  29-claude-skills-accuracy-jira-notes.txt: 82a3809d018b78266a031ede5a5e2b5ee6be0246ce39257da01ab2e30487c5ba
-  30-claude-skills-accuracy-cve-career.txt: 42d10677ba54f67a65ce123bb16a350ddeaa961509eaba4353f6bae7358a94b6
-  31-claude-skills-hooks-plugin.txt: 8777c6d751c382d0e83875fda7d4660bd013ec20cae433212c4ed06873a9e36b
-  32-claude-skills-script-audit.txt: 4317ab86500375804ecc6bf1ab8905b60346646e548ae3a1f132a3ac162ad2a3
-  33-laptop-setup-run-agent-tests.txt: 97788b685c97221138312d0c556b757cb13079203e5a305779e67a04a65307dc
-  34-laptop-setup-run-vault-tests.txt: ea16c668421e5b8b89db4221de75ac0041a869f25772c197cd0a7dc7582774ba
-  35-laptop-setup-run-owner-tests.txt: a4d37c5181880d42d0891d1699014ac1a70a1fd6d9801bde0c3b142b0a8362bf
-  36-laptop-setup-run-chrome-tests.txt: 439d237b7022839d5e1b354c30168c404f39508f22a2732fcf7d6de5b2ddc82e
-  37-laptop-setup-run-template-tests.txt: ba29346bf730b3f15e4507ae5f41579ab74780b62c18dd6fc422a50e521d8e9c
-  38-laptop-setup-test-gaps.txt: 71008218abd2c440746b27b554044a97ba95bb0d4d8086699072c1634c574644
-  39-claude-skills-run-tests.txt: 24cd814764d4edb7ee2abf76242a44d74e2bcf92b9c518ac64312eda1b13ad28
+  01-laptop-setup-recent-merges.txt: 925e7263419e1498db972b13acfc92f6026401fde7d253dbb91a0e224e124e2d
+  02-claude-skills-recent-merges.txt: e4082274633a5aafeff133cb64b6fa1b85a354e48fa71346b2989d47fc4c9a78
+  03-laptop-setup-role-system.txt: 36ab25722ccfec0c3eeb75343c138b62604473e39eec0b7d3fe08373e0cd55b2
+  04-laptop-setup-role-packages.txt: 9ae3c9a3d61c6a7f90146e5e8dfe1d50ad36f38ff7272e1c4615ac482cf01175
+  05-laptop-setup-role-claude.txt: 3c5212ac38c2d532b25b4492e7e045b465738f95b81722a29fd68cf18b28fbe1
+  06-laptop-setup-role-ssh-dotfiles.txt: 37db8ac7ea1efbedfaa85ca0c4179117a8aa35bde97656158d017d0386f742da
+  07-laptop-setup-role-containers.txt: b2609ea7d1f818d142145c76d042dc9361f3343b108b7151c41962f8b42bd0a1
+  08-laptop-setup-role-desktop-drive.txt: b0b8e75c6ecc03101e5a3e9771a2f6dc092f80864e901ebe25dfcbe1a14f1780
+  09-laptop-setup-role-repos-notes.txt: 4e17bafb760f081b50e56c1530b4cbf6c08431d4e51273c222770e5ecd06b891
+  10-laptop-setup-role-redhat-dnf.txt: d3391b371838fdc6d7740e69df92efd073611324f600f80f12e4d89e80f46fd4
+  11-laptop-setup-role-idempotence.txt: 9fb75d0d5185fef2bd62756afc7592f55d4c4650356eb0128ea2b2f2d4c80460
+  12-laptop-setup-defaults-vs-config.txt: 5590d8a0356ec7b773bf18080189d124f0e7c13a64541759a96823b1eb30466b
+  13-laptop-setup-make-targets.txt: 11fca7a49fc666cfac4efa4362bd83b7fc2342402da3922dd6101618fc669bdf
+  14-laptop-setup-shell-scripts.txt: 84ae75c78876baa2908d6295c7dea183264ff40698aa51ef3e4524d77e1de366
+  15-laptop-setup-python-scripts.txt: d4bb318f1ed7c0455990d9b3756caccf163cdbbeb55da680de07b4c513474188
+  16-laptop-setup-agent-guards.txt: 0d030f60c9887c8dec4f933b5be21adeddd09baa6555e40682888ecb18bb97fa
+  17-laptop-setup-vault-scripts.txt: dd97dbaaf5ba3ccd69fd2834f57d26d77075d6b0e6c3264fc4b55b08389430b3
+  18-laptop-setup-security-claims.txt: a698275d7be29d5a620d27c22f394ecc6f847a9f04c7629b5525d7c66178933c
+  19-laptop-setup-ci-workflows.txt: 45635bb07de3870d263fd18b7e8ec5c4574efef1955842d490da70d8ba0287fc
+  20-laptop-setup-molecule.txt: 4168389c2c544756183007ab7004e89278cafc1827591b3faf4d311d2db98e55
+  21-laptop-setup-chrome-bookmarks.txt: a0c403181841571cf2324d499000f0f6a428eb000b579c52a36fa5bad959fd65
+  22-laptop-setup-macos-branches.txt: f91d5b4a94d752f45e5416fab477bbc97690c6f12740ba3defb58c8bd94ad114
+  23-laptop-setup-doc-drift-agents.txt: fd0a5e7d45d2098584017c9469a9621363e62f74ddbb2f998a4b2028fc5c79bd
+  24-laptop-setup-doc-drift-ops.txt: 205263abce3476960fdf45ce070f15bdf591cf8f866eaa2af9cfb323d4815345
+  25-laptop-setup-agent-start-manager.txt: 43d6732149b6f44b11268ef5f72fef0c4a14cc884cb4f6e9e0c3945c53d8150c
+  26-laptop-setup-delegate-configs.txt: d7b7dd9e6b08ebae5851de4f808acf898acdce7362ca4b7ff6eec7caae4b881c
+  27-laptop-setup-agent-state-tools.txt: 5645609363594ead4fbbc1c5dedf5b23aac3efd25f6b3d78d05ad6f53646c6cb
+  28-claude-skills-accuracy-delegate-peers.txt: c473d74c909f48f42d90944c39a97547d46addae0e88a1901e9a381030ea1230
+  29-claude-skills-accuracy-jira-notes.txt: f772de26f3aa7ef12d00c9b884de0fab0070807ca3b7bd0366136965af61d0bd
+  30-claude-skills-accuracy-cve-career.txt: bf620d4c628924746dd0051356d4b606e5b0cb2e79f3c98c005ffa1786123ea3
+  31-claude-skills-hooks-plugin.txt: cbb5eb18d8cc72be6045374e9a4999ee0b5cf28f785f9d18afd053161b9b0332
+  32-claude-skills-script-audit.txt: 008bda70b806a7a2f6224ebb6a831ebe5a5783541e94a17cc82eadaae9ca5478
+  33-laptop-setup-run-agent-tests.txt: 43e4f55266329f2ed36850d53da905162904136c19575281d3dd4fa2c1f33cb0
+  34-laptop-setup-run-vault-tests.txt: ce38bbdc142ee18c94cee6d4d2f2595d677a8ebf0e9148ab05a9ccf21ad4b6ae
+  35-laptop-setup-run-owner-tests.txt: 984adf7f54530a0ffa63bd11f307da846a421da7b668aed788a64744a0076ea7
+  36-laptop-setup-run-chrome-tests.txt: 0a6ab3b444a5ad2088e18eb6e62b30452b47f75cf5792595f46c9c34d54843ea
+  37-laptop-setup-run-template-tests.txt: 918c7bd7d7e89ba11184b12c2d2d843a4b573b9b47556651eff6047853eb2e10
+  38-laptop-setup-test-gaps.txt: 1241d6acd0e84cb54383ff62a0e1aad4779f1c1295831bf850c93340f1c90f75
+  39-claude-skills-run-tests.txt: d0ad48ac71dceb832cd9d38683a302a132abf6eaa78056119b4a2bc0d7a8adae
