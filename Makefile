@@ -782,6 +782,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-fleet-hashes-check.py' \
 	'.venv/bin/python3 -I scripts/test-fleet-agents.py' \
 	'.venv/bin/python3 -I scripts/test-agents-report.py' \
+	'.venv/bin/python3 -I scripts/test-agents-swarm-paths.py' \
 	'.venv/bin/python3 -I scripts/test-yubikey-check.py' \
 	'.venv/bin/python3 -I scripts/test-schedule-review.py' \
 	'.venv/bin/python3 -I scripts/test-agent-artifacts.py' \

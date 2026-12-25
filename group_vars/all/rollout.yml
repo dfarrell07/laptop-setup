@@ -204,7 +204,9 @@ rollout_catalog:
     secrets: false
     desc: agent-swarm, the owner's signed spec of each machine's agents (validator, signer, snapshot; docs/agent-swarm.md)
     paths: [roles/claude/tasks/main.yml, roles/claude/defaults/main.yml, roles/claude/tasks/agent_swarm.yml,
-            roles/claude/files/agent-swarm.py, roles/claude/files/agent-swarm-example/**, roles/claude/templates/agent-swarm.j2,
+            roles/claude/files/agent-swarm.py, roles/claude/files/agent_artifacts.py, roles/claude/files/agent-swarm-example/**,
+            roles/claude/files/agent-swarm-posture-draft-only.json, roles/claude/templates/agent-swarm*.j2,
+            roles/claude/tasks/launchd_load.yml, roles/claude/tasks/launchd_cleanup.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
             common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
             common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
