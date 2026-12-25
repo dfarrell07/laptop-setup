@@ -262,7 +262,7 @@ additional fields and use `checked_at` to detect stale data (for example after t
 from its SessionStart hook. Elsewhere, inspect `logins` or the status file.
 `logins --lines` reads the same file and prints one line per login that needs the owner, with the time left
 (`NAME expires in 5 days: run relogin NAME`, `NAME has expired: ...`, `NAME needs a login: ...`), and nothing when all is
-fine. `delegate tokens` shows these lines under its NEEDS ACTION block.
+fine.
 
 ## Keeping todo-here in step (`logins --todo`)
 
