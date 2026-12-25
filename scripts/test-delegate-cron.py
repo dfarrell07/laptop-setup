@@ -2085,6 +2085,73 @@ class HarvestTests(Base):
         self.assertEqual(len(folders), 1, [p.name for p in folders])
         self.assertTrue((folders[0] / 'outcome').read_text().startswith('failed\n'))
         self.assertEqual(len((self.env.root / 'runtimes.tsv').read_text().splitlines()), 1)
+        secs = self.env.state()['tasks']['t1']['last']['secs']  # the figure of the reused folder, not lost with the state
+        self.assertIn('seconds %d\n' % secs, (folders[0] / 'outcome').read_text())
+        self.assertEqual(secs, 60)
+
+    def full_disk_tick(self, when):
+        def full(_fd):
+            raise OSError(28, 'No space left on device')
+        with mock.patch.object(self.env.dc.os, 'fsync', full):
+            self.env.dc.NOW[0] = when
+            code, _out, err = self.env.cli('tick')
+        self.assertIn('tick failed', err)
+
+    def test_the_next_finished_run_of_a_task_gets_its_own_result_folder(self):
+        self.start_one()
+        self.env.finish(0)
+        self.env.tick(self.at(6, 31))
+        self.env.tick(self.at(6, 30, day=(2026, 12, 16)))  # the next day's run
+        self.env.tick(self.at(6, 31, day=(2026, 12, 16)))
+        folders = sorted((self.env.root / 'results' / 't1').iterdir())
+        self.assertEqual(len(folders), 2, [p.name for p in folders])
+        dirs = [(f / 'outcome').read_text().splitlines()[2] for f in folders]
+        self.assertEqual(len(set(dirs)), 2, dirs)  # each folder is of its own run: another run's folder is never reused
+        self.assertEqual(len((self.env.root / 'runtimes.tsv').read_text().splitlines()), 2)
+
+    def test_a_run_ending_after_a_stuck_record_that_was_not_saved_gets_its_answer_copied(self):
+        self.start_one(timeout_min=10)  # stuck after 2 * 10 + 10 awake minutes: looks at most SLEEP_GAP apart
+        self.env.cfg({'status_default': 124})
+        for minute in range(34, 60, 4):
+            self.env.tick(self.at(6, minute))
+        self.full_disk_tick(self.at(7, 2))  # recorded stuck in a result folder, but the state still holds the run
+        self.env.finish(0)
+        self.env.tick(self.at(7, 3))
+        self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'ok')
+        outcomes = sorted((f / 'outcome').read_text().split('\n')[0] for f in (self.env.root / 'results' / 't1').iterdir())
+        self.assertEqual(outcomes, ['ok', 'stuck'])
+
+    def test_a_tick_that_dies_after_the_outcome_file_adds_the_one_missing_runtimes_line_next_time(self):
+        self.start_one()
+        self.env.finish(1)
+
+        class Killed(BaseException):
+            pass
+
+        def dies(*_args):
+            raise Killed()  # the tick is killed (or the power goes) between the outcome file and the runtimes line
+        with mock.patch.object(self.env.dc, 'note_runtime', dies), self.assertRaises(Killed):
+            self.env.dc.NOW[0] = self.at(6, 31)
+            self.env.cli('tick')
+        folders = sorted((self.env.root / 'results' / 't1').iterdir())
+        self.assertEqual(len(folders), 1)
+        self.assertTrue((folders[0] / 'outcome').read_text().startswith('failed\n'))  # written before the runtimes line
+        self.assertFalse((self.env.root / 'runtimes.tsv').exists())
+        self.env.tick(self.at(6, 32))
+        self.assertEqual(len(list((self.env.root / 'results' / 't1').iterdir())), 1)
+        self.assertEqual(len((self.env.root / 'runtimes.tsv').read_text().splitlines()), 1)
+        self.env.tick(self.at(6, 33))
+        self.assertEqual(len((self.env.root / 'runtimes.tsv').read_text().splitlines()), 1)
+
+    def test_a_run_that_slept_records_its_awake_time_when_delegate_timed_nothing(self):
+        self.start_one(timeout_min=10)  # the fake's 1.status carries no seconds
+        self.env.cfg({'status_default': 124})
+        self.env.tick(self.at(6, 35))  # 5 awake minutes
+        self.env.tick(self.at(9, 0))  # asleep in between: adds nothing
+        self.env.finish(0)
+        self.env.tick(self.at(9, 1))
+        self.assertEqual(self.env.state()['tasks']['t1']['last']['secs'], 360)
+        self.assertRegex((self.env.root / 'runtimes.tsv').read_text(), r'\tt1\tok\t360\t10\t')
 
     def test_a_run_harvested_again_after_a_failed_save_keeps_its_verdict(self):
         self.env.cfg({'result_text': 'VERDICT: blocking (1) see x.py:1\n'})
