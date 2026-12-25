@@ -1324,6 +1324,65 @@ class CrashAndJunk(NotesCase):
         self.assertIn('counter recovery', str(raised.exception))
         self.assertEqual(mod.last_counter(p, mid, 'review', store), 1, 'the three answers are kept, so the next run finishes')
 
+    def test_notes_signed_by_another_key_are_remembered_so_recovery_goes_on(self):
+        self.rekey(self.m1)
+        for n in range(5):
+            self.m1.append('review', f'o{n}', 'item', {'n': n})
+        mod = self.module()
+        mod.RECOVERY_VERIFIES = 3
+        p = mod.paths()
+        store, mid = mod.need_setup(p)
+        self.counter_file(self.m1).unlink()
+        with self.assertRaises(mod.Broken):
+            mod.last_counter(p, mid, 'review', store)
+        self.assertEqual(mod.last_counter(p, mid, 'review', store), 0, 'none of them verifies; the first three were remembered')
+
+    def test_recovery_stops_when_ssh_keygen_gives_no_clear_answer(self):
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        mod = self.module()
+        p = mod.paths()
+        store, mid = mod.need_setup(p)
+        self.counter_file(self.m1).unlink()
+        real_run = mod.run
+
+        def failing(cmd, data=b''):
+            if cmd[0] == 'ssh-keygen' and cmd[2] == 'verify':
+                return subprocess.CompletedProcess(cmd, 255, b'', b'Out of memory\n')
+            return real_run(cmd, data)
+        mod.run = failing
+        with self.assertRaises(mod.Broken) as raised:
+            mod.last_counter(p, mid, 'review', store)
+        self.assertIn('no clear answer', str(raised.exception))
+        mod.run = real_run
+        self.assertEqual(mod.last_counter(p, mid, 'review', store), 1)
+
+    def test_the_check_runs_against_a_copy_of_the_signer_bytes_the_hash_covers(self):
+        mod = self.module()
+        p = mod.paths()
+        sig = mod.sign(p, b'data')
+        seen = []
+        real_run = mod.run
+
+        def spy(cmd, data=b''):
+            if cmd[0] == 'ssh-keygen' and cmd[2] == 'verify':
+                seen.append(cmd[cmd.index('-f') + 1])
+            return real_run(cmd, data)
+        mod.run = spy
+        self.assertTrue(mod.verify(p, sig, b'data'))
+        self.assertNotEqual(seen[0], str(p['config'] / 'allowed_signers'))
+
+    def test_the_cache_drops_its_older_half_past_the_cap_not_everything(self):
+        mod = self.module()
+        p = mod.paths()
+        mod.VERIFIED_CAP = 10
+        path, cache = mod.verify_cache(p)
+        for n in range(15):
+            cache[f'{n:064x}'] = False
+        mod._verified_dirty.add(path)
+        mod.flush_verified()
+        saved = json.loads(path.read_text())
+        self.assertEqual(sorted(saved), [f'{n:064x}' for n in range(10, 15)])
+
     def test_a_tool_failure_is_not_remembered_as_a_bad_signature(self):
         mod = self.module()
         p = mod.paths()
@@ -1332,7 +1391,7 @@ class CrashAndJunk(NotesCase):
 
         def failing(cmd, data=b''):
             if cmd[0] == 'ssh-keygen' and cmd[2] == 'verify':
-                return subprocess.CompletedProcess(cmd, 255, b'', b'Could not verify signature.\n')
+                return subprocess.CompletedProcess(cmd, 255, b'', b'Unable to open allowed keys file\nCould not verify signature.\n')
             return real_run(cmd, data)
         mod.run = failing
         self.assertFalse(mod.verify(p, sig, b'data'))
@@ -1352,6 +1411,10 @@ class CrashAndJunk(NotesCase):
         mod._verified.clear()
         self.assertFalse(mod.verify(p, sig, b'forged'), 'a world-writable cache is not believed')
         os.chmod(cache, 0o600)
+        os.chmod(cache.parent, 0o777)
+        mod._verified.clear()
+        self.assertFalse(mod.verify(p, sig, b'forged'), 'a cache in a folder others can write is not believed')
+        os.chmod(cache.parent, 0o700)
         mod._verified.clear()
         self.assertTrue(mod.verify(p, sig, b'forged'), 'a private cache is (the user can already change allowed_signers)')
         cache.write_text(json.dumps({k: 'false' for k in forged}))

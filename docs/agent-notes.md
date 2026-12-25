@@ -106,12 +106,14 @@ agent-notes 1
   a plain number (at most 8 digits) and no note of ours in any month folder is numbered above it (names only); if it is lost,
   damaged or rolled back (a restored backup) the counter restarts above the highest counter among this machine's notes in the
   spool and the checkout whose signature verifies (a name alone counts for nothing, so a planted file cannot move the counter).
-  A recovery that would need more than 500 signature checks stops with an error and keeps its answers, so the next run goes
-  on; it never returns a number that may be too low. A counter over 99,999,999 is refused as used up.
+  A recovery that would need more than 500 signature checks, or in which `ssh-keygen` gives no clear answer, stops with an
+  error and keeps its answers, so the next run goes on; it never returns a number that may be too low.
+  A counter over 99,999,999 is refused as used up.
 - Signature checks (one `ssh-keygen` run each) are remembered in `verified.json` (hash of signer file, signature and data, so a
   changed signer file starts fresh; the check runs against a copy of exactly those signer bytes), so planted notes with
-  well-formed names cost one run each, not one per read. A "no" is saved only when `ssh-keygen` says the signature is wrong,
-  never after a tool failure. The cache is believed only when the file and its folder belong to the user and nobody else can
+  well-formed names cost one run each, not one per read. The cache keeps at most 50,000 answers (the newest half when full).
+  A "no" is saved only when `ssh-keygen` says the signature is wrong, never after a tool failure.
+  The cache is believed only when the file and its folder belong to the user and nobody else can
   write them, and only for the value `true`; whoever can write it as the user could already change `allowed_signers`. `append`
   refuses control characters in a payload (C0 except tab, newline and carriage return; C1; bidirectional marks, overrides and
   isolates; line and paragraph separators), and `read` prints ASCII-only JSON.

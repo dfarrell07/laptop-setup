@@ -86,7 +86,7 @@ class TodoHereTests(unittest.TestCase):
         self.assertEqual(oct(path.stat().st_mode & 0o777), '0o644')
         self.assertEqual([p.name for p in self.spool.iterdir()], [str(UID)])
         self.assertEqual(oct(path.parent.stat().st_mode & 0o777), '0o755')
-        self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])  # no temp file left
+        self.assertEqual([p.name for p in path.parent.iterdir() if p.name != '.lock'], [path.name])  # no temp file left
         data = self.listed()
         self.assertEqual(data['ignored'], 0)
         item = data['items'][0]
@@ -348,7 +348,7 @@ class TodoHereTests(unittest.TestCase):
         data = self.listed()
         self.assertEqual(sorted(i['id'] for i in data['items']), [f'agent-{i:02d}' for i in range(40)])
         self.assertEqual(data['ignored'], 0)
-        self.assertEqual([p.name for p in self.sub().iterdir() if not p.name.endswith('.json')], [])
+        self.assertEqual([p.name for p in self.sub().iterdir() if not p.name.endswith('.json') and p.name != '.lock'], [])
 
     def test_two_adders_cannot_both_take_the_last_slot(self):
         for i in range(todo_here.MAX_PER_ACCOUNT - 1):
@@ -360,6 +360,21 @@ class TodoHereTests(unittest.TestCase):
             self.assertEqual(done, 1 if _round == 0 else 0, results)
             self.assertEqual(len(list(self.sub().glob('*.json'))), todo_here.MAX_PER_ACCOUNT)
             self.assertEqual(self.listed()['ignored'], 0)
+
+    def test_a_lock_held_by_someone_else_makes_add_give_up_with_a_message(self):
+        import fcntl
+        self.assertEqual(self.add('first').returncode, 0)
+        fd = os.open(self.sub() / '.lock', os.O_RDWR)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        out = self.add('blocked')
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn('holds the lock', out.stderr)
+        self.assertFalse((self.sub() / 'blocked.json').exists())
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        self.assertEqual(self.add('blocked').returncode, 0)
+        self.assertEqual(self.listed()['ignored'], 0, 'the lock file is not an ignored entry')
+        self.assertEqual(oct((self.sub() / '.lock').stat().st_mode & 0o777), '0o600')
 
     def test_an_item_between_four_and_eight_kib_round_trips(self):
         out = self.run_it('add', 'fat', '--needs', 'reboot', '--what', '\u20ac' * 200, '--command', '\u20ac' * 400,
@@ -379,7 +394,7 @@ class TodoHereTests(unittest.TestCase):
         self.assertEqual(len(items), 1)
         self.assertRegex(items[0]['why'], r'^version \d+ y{800}$')
         self.assertEqual(self.listed()['ignored'], 0)
-        self.assertEqual([p.name for p in self.sub().iterdir()], ['held-step.json'])
+        self.assertEqual([p.name for p in self.sub().iterdir() if p.name != '.lock'], ['held-step.json'])
 
     def test_a_long_reason_with_options_is_kept_whole_and_wraps_in_the_listing(self):
         why = ' '.join(f'Option {n}: do the thing number {n} which costs a little and changes the setup;' for n in range(1, 20))
@@ -532,7 +547,7 @@ class TodoHereTests(unittest.TestCase):
         self.assertIn(f'spool/{UID} is not owned by that account', str(ctx.exception))
         self.assertIn('refusing to add', str(ctx.exception))
         self.assertIn(f'mv {self.spool}/{UID} {self.spool}/.removed-{UID}', str(ctx.exception))
-        self.assertEqual(list(self.sub().iterdir()), [])
+        self.assertEqual([p for p in self.sub().iterdir() if p.name != '.lock'], [])
         os.chmod(self.sub(), 0o777)  # a writable one is refused too, from a real run
         out = self.add()
         self.assertEqual(out.returncode, 2)
@@ -889,7 +904,7 @@ class TodoHereTests(unittest.TestCase):
             with mock.patch.object(os, 'fsync', side_effect=exc):
                 with self.assertRaises(exc):
                     self.add_in_process()
-            self.assertEqual(list(self.sub().iterdir()), [])
+            self.assertEqual([p for p in self.sub().iterdir() if p.name != '.lock'], [])
 
     def test_directory_is_fsynced_and_unsupported_is_ignored(self):
         real_fsync = os.fsync

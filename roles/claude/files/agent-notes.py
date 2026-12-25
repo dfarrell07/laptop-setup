@@ -273,8 +273,8 @@ def flush_verified():
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             merged = load_verified(path)       # another process may have saved results since this one started
             merged.update(cache)
-            if len(merged) > VERIFIED_CAP:
-                merged = dict(cache) if len(cache) <= VERIFIED_CAP else {}
+            if len(merged) > VERIFIED_CAP:      # keep the newest half (insertion order), never everything
+                merged = dict(list(merged.items())[-(VERIFIED_CAP // 2):])
             fd, tmp = tempfile.mkstemp(prefix='verified.json.', suffix='.tmp', dir=str(path.parent))
             try:
                 with os.fdopen(fd, 'w') as out:
@@ -295,13 +295,17 @@ atexit.register(flush_verified)
 
 
 VERIFY_RUNS = 0     # ssh-keygen verify runs in this process (cache hits do not count)
-DEFINITE_NO = re.compile(rb'verification failed|incorrect signature|No principal matched|parse signature|Invalid signature')
+# ssh-keygen's own verdict on a signature (a wrong key, namespace, text or data): exit 255 and this line, without an open or
+# memory error before it
+DEFINITE_NO = re.compile(rb'Could not verify signature')
+TOOL_TROUBLE = re.compile(rb'Unable to open|[Cc]annot allocate|[Oo]ut of memory|Too many open|No space left|Killed')
 
 
-def verify(p, sig_b64, data, cached=True):
+def verify(p, sig_b64, data, cached=True, strict=False):
     """One `ssh-keygen -Y verify` run. Results are remembered by a hash of the signer file, signature and data, so a pile of
     planted notes with well-formed names costs one run each, ever, not one per read. The run uses a copy of the exact signer
-    bytes the hash covers. A "no" is remembered only when ssh-keygen says the signature is wrong, never after a tool failure."""
+    bytes the hash covers. A "no" is remembered only when ssh-keygen says the signature is wrong, never after a tool failure;
+    with `strict` a tool failure raises Broken instead of answering no."""
     global VERIFY_RUNS
     try:
         sig = base64.b64decode(sig_b64, validate=True)
@@ -313,7 +317,7 @@ def verify(p, sig_b64, data, cached=True):
         signers = b''
     key = None
     if cached:
-        key = hashlib.sha256(signers + b'\0' + sig + b'\0' + data).hexdigest()
+        key = hashlib.sha256(b'%d:%d:%d:' % (len(signers), len(sig), len(data)) + signers + sig + data).hexdigest()
         path, cache = verify_cache(p)
         if key in cache:
             return cache[key] is True
@@ -326,7 +330,11 @@ def verify(p, sig_b64, data, cached=True):
         done = run(['ssh-keygen', '-Y', 'verify', '-f', str(signfile), '-I', PRINCIPAL,
                     '-n', NAMESPACE, '-s', str(sigfile)], data)
     good = done.returncode == 0
-    if key is not None and (good or (done.returncode in (1, 255) and DEFINITE_NO.search(done.stderr))):
+    said = done.stdout + b'\n' + done.stderr     # ssh-keygen puts its verdict line on stdout and the reason on stderr
+    definite = good or (done.returncode in (1, 255) and DEFINITE_NO.search(said) and not TOOL_TROUBLE.search(said))
+    if strict and not definite:
+        raise Broken('ssh-keygen gave no clear answer on a signature: ' + tidy(said))
+    if key is not None and definite:
         cache[key] = good
         _verified_dirty.add(path)
     return good
@@ -411,7 +419,7 @@ def last_counter(p, mid, area, store):
                 if VERIFY_RUNS - runs_at_start >= RECOVERY_VERIFIES:
                     raise Broken(f'counter recovery for {area}: more than {RECOVERY_VERIFIES} notes of this machine need checking '
                                  '(the results are saved; run it again), or the counter file is lost')
-                if verify(p, sig, signed_bytes(store['repo_id'], relpath, header_bytes, ciphertext)):
+                if verify(p, sig, signed_bytes(store['repo_id'], relpath, header_bytes, ciphertext), strict=True):
                     best = int(m.group(2))
     return best
 
@@ -845,7 +853,7 @@ def clear_stale_locks(p):
     lock is held here, so a lock older than any git run can last is stale and would fail every sync from then on."""
     git_dir = p['repo'] / '.git'
     for rel in ('index.lock', 'HEAD.lock', 'refs/heads/main.lock', 'refs/remotes/origin/main.lock', 'shallow.lock',
-                'ORIG_HEAD.lock', 'packed-refs.lock'):
+                'ORIG_HEAD.lock', 'packed-refs.lock', 'AUTO_MERGE.lock'):
         f = git_dir / rel
         try:
             if f.is_file() and not f.is_symlink() and time.time() - f.stat().st_mtime > STALE_LOCK_SECONDS:
@@ -970,7 +978,7 @@ def pull_and_push(p, store, mid, tries):
             try:
                 git(p, mid, 'merge', '-q', '--no-edit', '--no-verify', sha)
             except Broken as e:
-                git(p, mid, 'merge', '--abort', ok=(0, 128))
+                git(p, mid, 'merge', '--abort', ok=(0, 1, 128))
                 raise SyncRefused(f'the merge failed ({e})')
         write_atomic(p['state'] / 'accepted', (sha + '\n').encode())
         _, ahead, _ = git(p, mid, 'rev-list', '--count', f'{sha}..HEAD')
@@ -1044,14 +1052,14 @@ def sync(quick=False):
             write_health(p, 'refused', str(e))
             log_line(p, f'refused: {e}')
             raise Broken(str(e))
-        except Broken as e:
+        except (Broken, OSError) as e:
             write_health(p, 'broken', str(e))
             log_line(p, f'broken: {e}')
-            raise
+            raise Broken(str(e))
         except Offline as e:
             return offline_exit(p, e)
         if left:
-            text = f'{left} note(s) stay in the spool and are not synced (see sync.log): a directory in the checkout is a link or a file, or a name clashes'
+            text = f'{left} note(s) stay in the spool and are not synced (see sync.log): a directory in the checkout is a link or a file, a name clashes, or a note does not verify (check allowed_signers, or remove the bad note from the spool)'
             write_health(p, 'stuck', text)
             raise Broken(text)
         write_health(p, 'ok')

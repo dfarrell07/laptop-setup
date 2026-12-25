@@ -27,6 +27,7 @@ import socket
 import stat
 import sys
 import textwrap
+import time
 import unicodedata
 from datetime import datetime, timezone
 
@@ -42,6 +43,8 @@ UIDNAME = re.compile(r"^(0|[1-9][0-9]*)\Z")  # a per-account subdirectory of the
 NAME = re.compile(r"^([a-z0-9][a-z0-9-]{0,47})\.json\Z")  # an item inside it
 LIMITS = {"what": 200, "command": 400, "why": 1600, "by": 60, "host": 64}
 MAX_PER_ACCOUNT = 100  # valid items added and read per account (uid)
+LOCK_NAME = ".lock"  # the adders' lock file in each account directory (never an item)
+LOCK_SECONDS = 10  # how long add waits for the account directory lock
 MAX_OPENS = 200  # files opened per account (uid) while looking for those items
 MAX_FILE = 8192
 DONE_LOG = ".done-log"  # in the account directory, beside the items; `done` appends a line, never read by list
@@ -392,7 +395,7 @@ def scan_spool(sfd, directory, notes):
                 notes.append("ignored: " + problem)
             continue
         try:
-            inner = [n for n in os.listdir(dfd) if n not in (DONE_LOG, DONE_LOG + ".1") and not n.startswith(".tmp-")]
+            inner = [n for n in os.listdir(dfd) if n not in (DONE_LOG, DONE_LOG + ".1") and not n.startswith(".tmp-") and n != LOCK_NAME]
             found = valid_items(dfd, uid, candidates(dfd, inner, uid))
         except OSError as exc:
             ignored += 1
@@ -461,17 +464,31 @@ def age_text(added, now):
 def store_item(args, dfd, sub_path, uid, needs, fields):
     """Write the item into the verified account directory dfd, atomically, all relative to the descriptor. The quota check and
     the rename happen under one lock on the directory, so two adders cannot both take the last slot."""
-    try:
-        fcntl.flock(dfd, fcntl.LOCK_EX)
+    lock_fd = None
+    try:    # a private lock file in the directory: the directory itself is world-readable, so anyone could hold a flock on it
+        lock_fd = os.open(LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=dfd)
+        if os.fstat(lock_fd).st_uid != uid or not stat.S_ISREG(os.fstat(lock_fd).st_mode):
+            os.close(lock_fd)
+            lock_fd = None
     except OSError:
-        pass        # a filesystem without flock: the quota may be off by the number of racing adders
+        lock_fd = None      # no lock file: the quota may be off by the number of racing adders
+    deadline = time.monotonic() + LOCK_SECONDS
+    while lock_fd is not None:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.monotonic() > deadline:
+                os.close(lock_fd)
+                raise SpoolError("another process holds the lock on %s; try again" % sub_path)
+            time.sleep(0.02)
+        except OSError:
+            break       # a filesystem without flock
     try:
         store_item_locked(args, dfd, sub_path, uid, needs, fields)
     finally:
-        try:
-            fcntl.flock(dfd, fcntl.LOCK_UN)
-        except OSError:
-            pass
+        if lock_fd is not None:
+            os.close(lock_fd)       # closing drops the lock
 
 
 def store_item_locked(args, dfd, sub_path, uid, needs, fields):
