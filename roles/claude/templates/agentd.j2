@@ -953,7 +953,7 @@ import time
 HOLD = 3 * 3600  # seconds a name the manager has read stays pending, and a listed one is not queued again: a login that flaps is one recovery
 KEEP = 7 * 86400  # seconds a name never read stays pending, and a listing is remembered
 TITLE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 '_.,&():-]{0,39}")  # a session title's characters, at most 40 and (below) 4 words, as the manager is told
-UNSAFE = re.compile(r"[^A-Za-z0-9 _.-]")  # what a name shown to the manager may not hold: no quote, operator or bracket
+UNSAFE = re.compile(r"[^A-Za-z0-9 '_.-]")  # what a name shown to the manager may not hold: no operator, bracket or $ ` ". It keeps the apostrophe ("Daniel's Health"): the name goes only to SendMessage, never to a command
 ID = re.compile(r"[0-9a-f]{8}")
 USAGE = "usage: agentd session-state [--nudges | --nudges-done ID...]"
 

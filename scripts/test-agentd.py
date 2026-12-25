@@ -2435,7 +2435,7 @@ esac
         self.assertEqual(result.returncode, 0, result.stderr)
         names = []
         for line in result.stdout.splitlines():
-            self.assertRegex(line, r'^[0-9a-f]{8} [A-Za-z0-9 _.-]+$')
+            self.assertRegex(line, r"^[0-9a-f]{8} [A-Za-z0-9 '_.-]+$")
             names.append(line[9:])
         return ''.join(name + '\n' for name in names)
 
@@ -2456,7 +2456,7 @@ esac
         self.assertFalse((self.login_state_dir / 'login-nudges.json').exists())
         self.login(True)
         result = self.upkeep_ok()
-        self.assertEqual(self.nudges(), "Bulleted One\nDaniel_s Health\n")
+        self.assertEqual(self.nudges(), "Bulleted One\nDaniel's Health\n")
         self.assertIn('claude: login is back', result.stdout)
         # a later run with the login still ok neither adds nor repeats anything
         self.named_session('Late Comer', 'Standing: x\n')
@@ -2619,23 +2619,98 @@ esac
         hostile = "x' && stop '"  # both halves would match an allow rule (session-state:*, stop:*) if quoted
         longer = "x' && agentd stop Victim '"  # the same attack in full: over 4 words, so never listed at all
         titles = ("Daniel's Health", 'Ops (Mac) & Notes', hostile)
-        for title in titles + (longer,):
+        never = ('Cost $5 `id`', 'Say "hi" | tee')  # outside the title character set: never listed
+        for title in titles + (longer,) + never:
             self.named_session(title, 'Standing: go on\n')
         self.login(False)
         self.upkeep_ok()
         self.login(True)
         self.upkeep_ok()
         shown = self.manager('session-state', '--nudges').stdout
-        for char in "'&():;$`\"|<>":
-            self.assertNotIn(char, shown, 'no quote, operator or bracket of a title reaches the manager')
+        for char in "&():;$`\"|<>":
+            self.assertNotIn(char, shown, 'no operator or bracket of a title reaches the manager')
         self.assertNotIn(hostile, shown)
         self.assertNotIn('Victim', shown)
-        self.assertIn(f"{self.nid(hostile)} x_ __ stop _\n", shown)
-        self.assertIn(f"{self.nid(titles[0])} Daniel_s Health\n", shown)
+        self.assertIn(f"{self.nid(hostile)} x' __ stop '\n", shown)  # the apostrophe stays: the name goes only to SendMessage
+        self.assertIn(f"{self.nid(titles[0])} Daniel's Health\n", shown)  # as the session is named: SendMessage can reach it
         self.assertIn(f"{self.nid(titles[1])} Ops _Mac_ _ Notes\n", shown)
         self.assertEqual(len(shown.splitlines()), 3)
         self.assertEqual(self.nudges('--done', *titles).strip(), 'marked sent: ' + ', '.join(self.nid(t) for t in titles))
         self.assertEqual(self.nudges(), '')
+
+    def test_a_name_read_twice_keeps_its_first_hold(self):
+        self.login_stub()
+        self.named_session('Busy Bee', 'Standing: go on\n')
+        self.login(False)
+        self.upkeep_ok()
+        self.login(True)
+        self.upkeep_ok()
+        path = self.login_state_dir / 'login-nudges.json'
+        self.assertEqual(self.nudges(), 'Busy Bee\n')  # read, not marked sent
+        for hours in (2, 2.9):  # two hours on, read again: still listed, and its hold did not start over
+            data = json.loads(path.read_text())
+            for entry in data['pending'].values():
+                entry['read'] = int(time.time() - hours * 3600)
+            path.write_text(json.dumps(data))
+            self.assertEqual(self.nudges(), 'Busy Bee\n')
+            data = json.loads(path.read_text())
+            for entry in data['pending'].values():
+                self.assertLess(entry['read'], time.time() - (hours * 3600 - 60), 'a second read does not restart the hold')
+        for entry in data['pending'].values():
+            entry['read'] = int(time.time() - 3.1 * 3600)
+        path.write_text(json.dumps(data))
+        self.assertEqual(self.nudges(), '', 'three hours after the first read it is dropped')
+
+    def helper_code(self):
+        """The Python helper of the rendered agentd (NUDGES_PY), to run on its own."""
+        text = (self.out / 'agentd').read_text()
+        start = text.index("<<'PY' || true\n", text.index("read -r -d '' NUDGES_PY")) + len("<<'PY' || true\n")
+        return text[start:text.index('\nPY\n', start)]
+
+    def test_the_login_state_steps_wait_for_the_lock(self):
+        import fcntl
+        code = self.helper_code()
+        state = self.home / '.local/state/agentd'
+        state.mkdir(parents=True, exist_ok=True)
+        (state / 'login-state-claude').write_text('out\n')
+        with open(state / 'login-nudges.lock', 'a') as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            procs = {mode: subprocess.Popen([sys.executable, '-I', '-c', code, str(state), mode, 'claude', 'ok'],
+                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                     for mode in ('flip', 'commit')}
+            time.sleep(1.5)
+            for mode, proc in procs.items():
+                self.assertIsNone(proc.poll(), f'{mode} ran without the lock')
+            self.assertEqual((state / 'login-state-claude').read_text(), 'out\n', 'commit wrote without the lock')
+        for mode, proc in procs.items():
+            out, err = proc.communicate(timeout=30)
+            self.assertEqual(proc.returncode, 0, err)
+        self.assertEqual((state / 'login-state-claude').read_text(), 'ok\n')
+
+    def patched_agentd(self, old, new):
+        """A copy of the rendered agentd with one line of it changed, beside the real one's folder."""
+        text = (self.out / 'agentd').read_text()
+        self.assertEqual(text.count(old), 1, old)
+        path = self.work / 'agentd-patched'
+        executable(path, text.replace(old, new))
+        return path
+
+    def test_each_of_the_two_id_checks_refuses_a_bad_id_on_its_own(self):
+        self.login_stub()
+        bash_check = '[[ $id =~ ^[0-9a-f]{8}$ ]] || die "$usage" 2'
+        python_check = 'if not ids or not all(ID.fullmatch(i) for i in ids):'
+        bad = ("x' && agentd stop Victim '", '0123ABCD', '0123abc')
+        for name, old, new in (('the bash check alone', python_check, 'if not ids:'),
+                               ('the Python check alone', bash_check, ':')):
+            path = self.patched_agentd(old, new)
+            for arg in bad:
+                result = subprocess.run([str(path), 'session-state', '--nudges-done', arg], env=self.env(),
+                                        capture_output=True, text=True, cwd=self.mgr_dir, timeout=60)
+                self.assertEqual(result.returncode, 2, (name, arg, result.stderr))
+                self.assertIn('usage: agentd session-state', result.stderr, (name, arg))
+            ok = subprocess.run([str(path), 'session-state', '--nudges-done', '0123abcd'], env=self.env(),
+                                capture_output=True, text=True, cwd=self.mgr_dir, timeout=60)
+            self.assertEqual(ok.returncode, 0, (name, ok.stderr))  # a good id passes either check
 
     def test_a_session_nobody_named_is_found_by_its_checkouts_handoff(self):
         self.login_stub()
