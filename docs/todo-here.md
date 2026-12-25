@@ -36,9 +36,15 @@ todo-here path                         # print the spool directory
 - **Needs** (`--needs`, repeatable or a comma list): `root password`, `YubiKey touch`, `browser login`, `in person`,
   `reboot`, and `review` (a pull request waiting for the owner, or a developer that is stuck: agentd adds these for
   [developer agents](agent-issue.md)).
-- **Text fields**: `--what` (required, 200 characters), `--command` (400), `--why` (400), `--by` (60, who is asking).
-  The tool adds the time and the short hostname. At most 40 items per account (counted from the files that account
-  really owns), 4 KiB per item.
+- **Text fields**: `--what` (required, 200 characters), `--command` (400), `--why` (1600), `--by` (60, who is asking).
+  The tool adds the time and the short hostname. At most 100 items per account (counted from the files that account
+  really owns), 8 KiB per item. `--why` has room for what the step is, why it matters, the options with what each changes
+  and costs, the recommendation and the exact step; `list` wraps it under its label.
+- **Many agents at once**: each item is its own file, written under a temporary name and renamed into place, so agents adding
+  at the same time never share a file: different IDs both land, the same ID leaves one whole item (the last rename wins),
+  and a reader never sees a half-written item. Agents on one account share the 100-item limit; a full account is a refusal
+  (exit 1, nothing written), never a silent drop. Keep one ID per need and re-add it to keep a held item current. Tests:
+  `test_many_agents_adding_at_once_lose_and_duplicate_nothing` and its neighbours.
 - **Who cleared an item**: each `done` appends a line (time, ID, the item's `by` in quotes, the agent session name and the first 8
   characters of the Claude session id) to `.done-log` in the account's own directory, `$(todo-here path)/<uid>/.done-log`;
   at 16 KiB it moves to `.done-log.1`. `--by` is only a label and any session running as the account can clear any of
@@ -85,9 +91,9 @@ Any account can write to the spool, so everything read from it is treated as unt
   `<ID>.json` names owned by the account are considered. All later reads, writes, renames, unlinks and fsyncs go through
   that descriptor (`dir_fd`), so
   swapping the directory for a symlink afterwards has no effect. Each file is opened with `O_NOFOLLOW` and must be a regular file of at
-  most 4 KiB owned by that account, with valid JSON whose `id` matches the name. Anything else is skipped and counted: the
+  most 8 KiB owned by that account, with valid JSON whose `id` matches the name. Anything else is skipped and counted: the
   reader prints one warning line with the count. As defence in depth, entries sharing an inode are opened once and an
-  account is read until 40 valid items, opening at most 200 files. Hardlinks are not special-cased: they can only be
+  account is read until 100 valid items, opening at most 200 files. Hardlinks are not special-cased: they can only be
   planted where the account itself can write, and the content must still match the name.
 - Text is validated on write and again on read against an allowlist of Unicode categories: letters (L), numbers (N),
   punctuation (P), symbols (S) and the ASCII space. `add` first converts the text to NFC (so accents pasted from macOS
@@ -124,7 +130,7 @@ Any account can write to the spool, so everything read from it is treated as unt
 - **Squatting.** On a machine where the spool does not exist yet, another account could create the path first. The role
   refuses to adopt it, `add` refuses it and `list` warns; the check uses the owner uid baked in at deploy time, so a copy
   of the tool made some other way relies on the owner of the file instead.
-- **Denial of service.** The per-account limit of 40 items is enforced by the tool, not the filesystem: an account that
+- **Denial of service.** The per-account limit of 100 items is enforced by the tool, not the filesystem: an account that
   bypasses the tool can fill the spool with top-level files or directories, or create `<victim uid>` first (that account's
   `add` then refuses; see Where it lives). Top-level files are never read and cannot reach another account's items or
   quota, and a per-account subdirectory only its owner can write to, so nobody else can plant files or hardlinks among

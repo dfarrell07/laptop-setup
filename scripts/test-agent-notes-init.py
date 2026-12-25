@@ -196,7 +196,7 @@ class AgentNotesInit(unittest.TestCase):
         self.assertTrue(repo['private'])
         self.assertEqual(repo['keys'], [{'key': entry['deploy_pub'], 'read_only': False}])
         self.assertEqual([r['type'] for r in repo['rulesets'][0]['rules']], ['deletion', 'non_fast_forward'])
-        self.assertIn('areas: [review, handoff, machine, runs, journal, project]', self.remote_git('show', 'main:store.yml'))
+        self.assertIn('areas: [review, handoff, machine, runs, journal, project, steps, facts]', self.remote_git('show', 'main:store.yml'))
         conf = self.conf('a')
         self.assertEqual(conf.stat().st_mode & 0o777, 0o700)
         self.assertEqual({f.name: f.stat().st_mode & 0o777 for f in conf.iterdir()}, dict.fromkeys(

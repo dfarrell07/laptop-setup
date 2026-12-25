@@ -39,7 +39,7 @@ FIELDS = {
     'deploy_key': re.compile(r'[A-Za-z0-9+/]{100,4000}={0,2}'),
     'deploy_pub': PUBLIC_RE,
 }
-AREAS = ('review', 'handoff', 'machine', 'runs', 'journal', 'project')   # fixed for the life of a store: sync refuses a change
+AREAS = ('review', 'handoff', 'machine', 'runs', 'journal', 'project', 'steps', 'facts')   # fixed for the life of a store: sync refuses a change
 STORE_CAP = 262144
 FILES = ('machine', 'identity.age', 'signer_ed25519', 'deploy_key', 'allowed_signers', 'pins.yml', 'store.yml')
 RULESET = 'agent-notes main'

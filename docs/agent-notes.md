@@ -32,9 +32,37 @@ author is reported on stderr and is never fatal.
 | --- | --- | --- |
 | `review` | `item update verify answer intent resolve drop` | the owner's review list (`agent-review`) |
 | `handoff` | `item update` | session handoffs: id = machine and handoff file name, the newest note is current |
+| `journal` | `item update` | per-job journals of scheduled runs and long-running agents (see "Journals") |
+| `steps` | `item update` | owner-step ledger: id = todo-here item ID; payload state (added, cleared, held, dropped), by, why, evidence |
+| `facts` | `item update` | verified facts: id = subject key such as `key:id_rh_git`; payload claim, evidence, checked-at, invalid-after |
+| `runs`, `machine`, `project` | `item update` | per-run records, per-machine state, per-project notes |
 | others in `store.yml` | `item update` | whatever the store lists |
 
 An `id` is 1-128 characters of letters, digits and `. _ : + space -`. `--ref` links an event to an earlier one by its event id.
+
+## Journals
+
+A journal is the memory of one recurring job: the timed runs of a scheduled task (delegate-cron, the lapse burner) and a
+long-running agent on the same job read and write the same key in area `journal`.
+
+- Key (the note `id`): the class, the kind and the name, `open:cron:TASKID` or `personal:burner:SUBJECT`; never free text. Letters,
+  digits and `. _ : + space -`, at most 128 characters. Work data of the `internal` class never enters the store (it is a private
+  personal repository): that journal stays in the run folder.
+- The store cannot keep classes apart: every process holding the keys reads every note. The class prefix is a convention that the
+  scheduler's collect and prefetch steps enforce: a run reads only its own class (a `personal` run may also read `open`, never the
+  reverse).
+- Entry: event `update`, payload `{"run": "<run folder name>", "day": "YYYY-MM-DD", "summary": "...", "next": "..."}`, one per
+  run, no secrets (`append` exit 3 refuses secret-looking text and writes nothing).
+- A scheduled run never writes the store itself. It writes `journal.md` in its run folder, and the scheduler's collect step appends it,
+  after `agent-notes read --area journal --id KEY --json` shows no entry with that `run`, so collecting twice adds one entry. Exit 3
+  keeps `journal.md` with the finding `journal refused by policy`, with no retry; exit 2 or 4 keeps it as `journal pending` for the
+  next collect.
+- A run reads at most the newest 20 entries of its key, cut to 8 KB, that the prefetch step puts into its snapshot
+  (`agent-notes read --area journal --id KEY --json | tail -n 20`). Exit 4 (no store here) means no journal section, never a failed run.
+- A long-running agent on the same job uses the same key through `append` and `read` directly, so each sees the other's entries after
+  a sync (the reader's own spool at once).
+- Nothing about journals is in the signed catalog or swarm spec: the key convention lives in the scheduler's code and this page.
+  Tests: `Journals` in `scripts/test-agent-notes.py`.
 
 ## What `append` refuses
 

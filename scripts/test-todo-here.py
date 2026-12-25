@@ -183,13 +183,13 @@ class TodoHereTests(unittest.TestCase):
 
     # limits and validation
     def test_per_uid_limit_blocks_new_ids_but_not_replacement(self):
-        for i in range(40):
+        for i in range(100):
             self.assertEqual(self.add(f'item-{i}').returncode, 0)
-        out = self.add('item-40')
+        out = self.add('item-100')
         self.assertEqual(out.returncode, 1)
-        self.assertIn('40 items', out.stderr)
+        self.assertIn('100 items', out.stderr)
         self.assertEqual(self.add('item-3').returncode, 0)
-        self.assertEqual(len(self.listed()['items']), 40)
+        self.assertEqual(len(self.listed()['items']), 100)
 
     def test_rejected_inputs(self):
         cases = {
@@ -207,7 +207,7 @@ class TodoHereTests(unittest.TestCase):
             'empty what': ('ok', 'reboot', '  ', 'what'),
             'long what': ('ok', 'reboot', 'x' * 201, 'what'),
             'long command': ('ok', 'reboot', 'w', 'command', 'x' * 401),
-            'long why': ('ok', 'reboot', 'w', 'why', 'x' * 401),
+            'long why': ('ok', 'reboot', 'w', 'why', 'x' * 1601),
             'long by': ('ok', 'reboot', 'w', 'by', 'x' * 61),
             'github token': ('ok', 'reboot', 'use ghp_' + 'a' * 36, 'what'),
             'sk key': ('ok', 'reboot', 'w', 'command', 'export K=sk-' + 'a' * 30),
@@ -321,11 +321,58 @@ class TodoHereTests(unittest.TestCase):
         self.assertIn('bot', line)
 
     def test_file_size_limit(self):
-        # 4-byte characters: 200 + 400 + 400 characters cannot fit in 4 KiB
+        # 4-byte characters: 200 + 400 + 1600 characters cannot fit in 8 KiB
         out = self.run_it('add', 'big', '--needs', 'reboot', '--what', '\U0001F600' * 200, '--command', '\U0001F600' * 400,
-                          '--why', '\U0001F600' * 400)
+                          '--why', '\U0001F600' * 1600)
         self.assertEqual(out.returncode, 1)
-        self.assertIn('4096', out.stderr)
+        self.assertIn('8192', out.stderr)
+
+    def spawn(self, ident, *extra):
+        return subprocess.Popen([sys.executable, '-I', str(SCRIPT), 'add', ident, '--needs', 'review', '--what', 'Review it', *extra],
+                                env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def test_many_agents_adding_at_once_lose_and_duplicate_nothing(self):
+        procs = [self.spawn(f'agent-{i:02d}', '--why', f'reason {i}', '--by', f'session {i}') for i in range(40)]
+        readers = [subprocess.Popen([sys.executable, '-I', str(SCRIPT), 'list', '--json'], env=self.env, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True) for _ in range(5)]
+        for proc in procs:
+            out, err = proc.communicate(timeout=60)
+            self.assertEqual(proc.returncode, 0, err)
+        for reader in readers:  # a reader running beside the writers never fails and never sees a half-written item
+            out, err = reader.communicate(timeout=60)
+            self.assertEqual(reader.returncode, 0, err)
+            data = json.loads(out)
+            self.assertEqual(data['ignored'], 0)
+            for item in data['items']:
+                self.assertEqual(item['why'], 'reason ' + str(int(item['id'].split('-')[1])))
+        data = self.listed()
+        self.assertEqual(sorted(i['id'] for i in data['items']), [f'agent-{i:02d}' for i in range(40)])
+        self.assertEqual(data['ignored'], 0)
+        self.assertEqual([p.name for p in self.sub().iterdir() if not p.name.endswith('.json')], [])
+
+    def test_several_agents_re_adding_one_id_leave_exactly_one_whole_item(self):
+        procs = [self.spawn('held-step', '--why', f'version {i} ' + 'y' * 800) for i in range(12)]
+        for proc in procs:
+            out, err = proc.communicate(timeout=60)
+            self.assertEqual(proc.returncode, 0, err)
+        items = self.listed()['items']
+        self.assertEqual(len(items), 1)
+        self.assertRegex(items[0]['why'], r'^version \d+ y{800}$')
+        self.assertEqual(self.listed()['ignored'], 0)
+        self.assertEqual([p.name for p in self.sub().iterdir()], ['held-step.json'])
+
+    def test_a_long_reason_with_options_is_kept_whole_and_wraps_in_the_listing(self):
+        why = ' '.join(f'Option {n}: do the thing number {n} which costs a little and changes the setup;' for n in range(1, 20))
+        self.assertGreater(len(why), 1000)
+        self.assertLessEqual(len(why), 1600)
+        self.assertEqual(self.add('long-why', '--why', why).returncode, 0)
+        self.assertEqual(self.listed()['items'][0]['why'], why)
+        out = self.run_it('list')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        lines = [ln for ln in out.stdout.splitlines() if ln.startswith('    why: ') or ln.startswith('         ')]
+        self.assertGreater(len(lines), 5)
+        self.assertTrue(all(len(ln) <= 110 for ln in lines))
+        self.assertEqual(' '.join(ln.strip() for ln in lines).replace('why: ', '', 1), why)
 
     # safety of the spool and of what is read
     def test_account_comes_from_file_owner_not_json(self):
@@ -379,12 +426,12 @@ class TodoHereTests(unittest.TestCase):
         self.assertEqual([i['id'] for i in self.listed()['items']], ['fresh'])
 
     def test_add_limit_counts_only_valid_items(self):
-        for i in range(40):
-            self.write_item(f'{UID}/v{i:02d}.json', id=f'v{i:02d}')
+        for i in range(100):
+            self.write_item(f'{UID}/v{i:03d}.json', id=f'v{i:03d}')
         out = self.add('one-too-many')
         self.assertEqual(out.returncode, 1)
-        self.assertIn('already 40', out.stderr)
-        self.assertEqual(self.add('v03').returncode, 0)  # replacing an existing one is fine
+        self.assertIn('already 100', out.stderr)
+        self.assertEqual(self.add('v003').returncode, 0)  # replacing an existing one is fine
 
     def test_names_with_leading_zeros_are_ignored(self):
         for name in (f'0{UID}', '00'):
@@ -591,10 +638,10 @@ class TodoHereTests(unittest.TestCase):
         self.assertEqual((oct(sub.stat().st_mode & 0o777), sub.stat().st_uid), ('0o755', UID))
 
     def test_oversize_file_is_ignored(self):
-        # every field is valid; only the JSON whitespace pushes the file past 4096 bytes
+        # every field is valid; only the JSON whitespace pushes the file past 8192 bytes
         path = self.sub() / f'big.json'
-        path.write_text(json.dumps(self.valid(id='big')) + ' ' * 5000)
-        self.assertGreater(path.stat().st_size, 4096)
+        path.write_text(json.dumps(self.valid(id='big')) + ' ' * 9000)
+        self.assertGreater(path.stat().st_size, 8192)
         self.write_item(f'{UID}/small.json', id='small')
         data = self.listed()
         self.assertEqual(([i['id'] for i in data['items']], data['ignored']), (['small'], 1))
@@ -615,11 +662,11 @@ class TodoHereTests(unittest.TestCase):
         self.assertEqual((data['items'], data['ignored']), ([], 1))
 
     def test_entry_limit(self):
-        # 45 valid items of one account: the per-account cap, not validity, drops the last five
-        for i in range(45):
+        # 105 valid items of one account: the per-account cap, not validity, drops the last five
+        for i in range(105):
             self.write_item(f'{UID}/n{i:03d}.json', id=f'n{i:03d}')
         items, ignored = todo_here.load_items(str(self.spool))
-        self.assertEqual((len(items), ignored), (40, 5))
+        self.assertEqual((len(items), ignored), (100, 5))
         self.assertEqual(items[0]['id'], 'n000')
 
     def test_planted_top_level_files_are_ignored(self):
