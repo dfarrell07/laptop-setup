@@ -54,7 +54,8 @@ MACHINE = 'rehearsal'
 SWITCH = 'agent_swarm_ensure_enabled'
 UNITS = ('agent-swarm-ensure.service', 'agent-swarm-ensure.timer')
 SK_TYPE = 'sk-ssh-ed25519@openssh.com'
-SYSTEM_MAKE = shutil.which('make') or '/usr/bin/make'
+# the system make by its absolute path, never whatever PATH finds first (a shim in ~/.local/bin, Homebrew's gmake on macOS)
+SYSTEM_MAKE = '/usr/bin/make' if os.access('/usr/bin/make', os.X_OK) else (shutil.which('make') or '/usr/bin/make')
 
 STANDING = [
     {'name': 'chief', 'title': 'Chief', 'pair': 'claude/personal', 'content': 'personal', 'dir': '~/src/proj', 'mode': 'auto',
@@ -78,8 +79,10 @@ def load(name, default):
         return json.load(open(os.path.join(BASE, name)))
     except (OSError, ValueError):
         return default
-def save(name, data):
-    json.dump(data, open(os.path.join(BASE, name), 'w'))
+def save(name, data):  # write then rename: the rehearsal reads these files while a fake is running
+    target = os.path.join(BASE, name)
+    json.dump(data, open(target + '.tmp%d' % os.getpid(), 'w'))
+    os.replace(target + '.tmp%d' % os.getpid(), target)
 def flags(args):
     out, i = {}, 0
     while i < len(args):
@@ -97,7 +100,21 @@ cmd = argv[0] if argv else ''
 f = flags(argv[1:])
 rc = 0
 if cmd == 'check':
-    print('ok pair=%s content=%s mode=%s trust=trusted' % (f.get('pair'), f.get('content'), f.get('mode')))
+    pair = str(f.get('pair', ''))
+    problems = []
+    if not re.fullmatch(r'(claude|codex|agy)/[a-z0-9]+', pair):
+        problems.append('unknown pair %r' % pair)
+    if f.get('content') not in ('open', 'internal', 'personal'):
+        problems.append('unknown content %r' % f.get('content'))
+    if f.get('mode') != 'auto':
+        problems.append('unknown mode %r' % f.get('mode'))
+    if not os.path.isdir(os.path.expanduser(str(f.get('dir', '')))):
+        problems.append('no such folder %r' % f.get('dir'))
+    if problems:
+        sys.stderr.write('agent-start check: refused: ' + '; '.join(problems) + '\\n')
+        rc = 1
+    else:
+        print('ok pair=%s content=%s mode=%s trust=trusted' % (f.get('pair'), f.get('content'), f.get('mode')))
 elif cmd == 'list':
     print('SESSION STATE RESULT STARTED AGE IDLE PAIR TITLE DIR')
     for name, s in sorted(sessions.items()):
@@ -177,10 +194,15 @@ import json, os, sys
 path = '@AS@/timers.json'
 timers = json.load(open(path)) if os.path.exists(path) else []
 if sys.argv[1:3] == ['--user', 'enable']:
+    unit = os.path.join(os.environ['HOME'], '.config/systemd/user', sys.argv[-1])
+    if not os.path.isfile(unit):
+        sys.stderr.write('Failed to enable unit: Unit file %s does not exist.\\n' % sys.argv[-1])
+        sys.exit(1)
     timers = sorted(set(timers + [sys.argv[-1]]))
 elif sys.argv[1:3] == ['--user', 'disable']:
     timers = [t for t in timers if t != sys.argv[-1]]
-json.dump(timers, open(path, 'w'))
+json.dump(timers, open(path + '.tmp', 'w'))
+os.replace(path + '.tmp', path)
 open('@AS@/systemctl-calls', 'a').write(' '.join(sys.argv[1:]) + '\\n')
 '''
 
@@ -316,24 +338,43 @@ class Sandbox:
             sub.chmod(0o700 if sub.is_dir() else 0o600)
 
     def copy_staging(self, source):
+        """Rehearse a copy of the real staging. A copy that is not one machine's valid spec, or names a folder outside `~/`, is
+        refused (SystemExit, which main reports as exit 2) before any agent folder is created. The copy is not checked against the
+        real agent-start: only the fake's own rules apply (docs/fleet-rehearsal.md)."""
         import yaml
-        shutil.copytree(source / 'swarm', self.staged)
-        data = yaml.safe_load((self.staged / 'swarm.yml').read_text())
-        (self.machine,) = list(data['machines'])
-        self.settings['machine'] = self.machine
+        try:
+            shutil.copytree(source / 'swarm', self.staged, symlinks=True)
+            data = yaml.safe_load((self.staged / 'swarm.yml').read_text())
+            (machine,) = list(data['machines'])
+            agents = data['machines'][machine]['agents']
+            home = self.home.resolve()
+            dirs = []
+            for a in agents:
+                raw = str(a['dir'])
+                target = (home / raw[2:]).resolve() if raw.startswith('~/') else None
+                if target is None or not target.is_relative_to(home):
+                    raise SystemExit(f'agent {a.get("name")}: dir {raw!r} is not a folder under ~/; refused')
+                dirs.append(target)
+            self.agents = [a['name'] for a in agents if a.get('keepalive')]
+        except SystemExit:
+            raise
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as err:
+            raise SystemExit(f"the staging is not one machine's swarm spec ({type(err).__name__}: {err})")
+        self.machine = machine
+        self.settings['machine'] = machine
         self.write(self.libexec / 'settings.json', json.dumps(self.settings))
-        agents = data['machines'][self.machine]['agents']
-        self.agents = [a['name'] for a in agents if a.get('keepalive')]
-        for a in agents:
-            Path(str(a['dir']).replace('~', str(self.home), 1)).mkdir(parents=True, exist_ok=True, mode=0o700)
+        for target in dirs:
+            target.mkdir(parents=True, exist_ok=True, mode=0o700)
         for sub in (self.home / 'src').rglob('*'):
             sub.chmod(0o700)
 
+    def git_env(self):
+        return {'HOME': str(self.home), 'PATH': '/usr/bin:/bin', 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_SYSTEM': '/dev/null',
+                'GIT_AUTHOR_NAME': 'r', 'GIT_AUTHOR_EMAIL': 'r@example.invalid', 'GIT_COMMITTER_NAME': 'r',
+                'GIT_COMMITTER_EMAIL': 'r@example.invalid'}
+
     def git(self, *argv, cwd=None):
-        env = {'HOME': str(self.home), 'PATH': '/usr/bin:/bin', 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_SYSTEM': '/dev/null',
-               'GIT_AUTHOR_NAME': 'r', 'GIT_AUTHOR_EMAIL': 'r@example.invalid', 'GIT_COMMITTER_NAME': 'r',
-               'GIT_COMMITTER_EMAIL': 'r@example.invalid'}
-        done = subprocess.run(['git', *argv], cwd=cwd or self.checkout, env=env, capture_output=True, text=True)
+        done = subprocess.run(['git', *argv], cwd=cwd or self.checkout, env=self.git_env(), capture_output=True, text=True)
         if done.returncode:
             raise SystemExit('git %s failed: %s' % (' '.join(argv), done.stderr.strip()))
         return done.stdout
@@ -342,7 +383,7 @@ class Sandbox:
         """A checkout of the repository's own Makefile and scripts/fleet-agents.py with an origin it is level with, and a config.yml
         the way the owner's is: ignored, one line the owner wrote and a comment."""
         origin = self.work / 'origin.git'
-        subprocess.run(['git', 'init', '-q', '--bare', '-b', 'main', str(origin)], check=True)
+        subprocess.run(['git', 'init', '-q', '--bare', '-b', 'main', str(origin)], check=True, env=self.git_env(), capture_output=True)
         self.checkout.mkdir(mode=0o700)
         self.git('init', '-q', '-b', 'main')
         (self.checkout / 'scripts').mkdir()
@@ -386,7 +427,10 @@ class Sandbox:
 
     def timer_enabled(self):
         path = self.fake / 'timers.json'
-        return bool(path.exists() and 'agent-swarm-ensure.timer' in json.loads(path.read_text()))
+        try:
+            return 'agent-swarm-ensure.timer' in json.loads(path.read_text())
+        except (OSError, ValueError):  # absent, or caught while a fake rewrites it
+            return False
 
     def tick(self):
         """What the user timer does every 5 minutes: the service's own ExecStart, with its Environment and WorkingDirectory, in an
@@ -487,12 +531,18 @@ class Rehearsal:
         self.sb = sandbox
         self.out = out
         self.results = []
+        self.skipped = []
         self.stage_name = ''
 
     def check(self, name, ok, detail=''):
         self.results.append((bool(ok), f'{self.stage_name}: {name}', detail))
         self.out(('PASS ' if ok else 'FAIL ') + f'{self.stage_name}: {name}' + ('' if ok or not detail else f'  [{str(detail)[-400:]}]'))
         return bool(ok)
+
+    def skip(self, why):
+        """A stage or part that could not run here: shown, never counted as a pass."""
+        self.skipped.append(f'{self.stage_name}: {why}')
+        self.out(f'SKIP {self.stage_name}: {why}')
 
     def stage(self, name):
         self.stage_name = name
@@ -520,7 +570,7 @@ class Rehearsal:
         self.stage('stage')
         choices = sb.home / '.local/state/fleet-staging/swarm-choices'
         if not choices.is_dir():
-            self.check('no choices staged (a copied staging): restaging skipped', True)
+            self.skip('no swarm-choices staged (a copied staging): make fleet-agents is not rehearsed')
             return
         before = sb.spec_files(sb.staged)
         rc, out, err = sb.make('fleet-agents', 'CHOICE=monitor', 'MACHINE=other')
@@ -541,6 +591,10 @@ class Rehearsal:
         digest = sb.digest_of(sb.staged)
         self.check('validate prints the digest fleet-sign shows as SWARM=', found and found.group(2) == digest, out)
         sb.install_spec(sb.staged)
+        rc, out, err = sb.swarm_cmd('validate')
+        self.check('validate of the installed, unsigned spec is ok (fleet-sign runs it before the touch)', rc == 0, out + err)
+        rc, out, err = sb.swarm_cmd('plan', '--require-apply')
+        self.check('plan --require-apply of the unsigned spec is clean (fleet-sign runs it before the touch)', rc == 0, out + err)
         rc, out, err = sb.swarm_cmd('apply')
         self.check('an unsigned spec is not applied', rc == 1 and 'no swarm.sig' in err, out + err)
         for label, flags, key, key_type, why in (
@@ -558,8 +612,6 @@ class Rehearsal:
         self.check('the signature covers the shown digest', signed == digest)
         rc, out, err = sb.swarm_cmd('verify')
         self.check('verify accepts the touch signature', rc == 0 and digest in out, out + err)
-        rc, out, err = sb.swarm_cmd('plan', '--require-apply')
-        self.check('plan --require-apply (fleet-sign runs it before the touch) is clean', rc == 0, out + err)
         rc, out, err = sb.swarm_cmd('apply')
         self.check('apply snapshots the signed spec', rc == 0 and 'applied' in out, out + err)
         rc, out, err = sb.swarm_cmd('status', '--json')
@@ -638,6 +690,9 @@ class Rehearsal:
     def stage_restart(self):
         sb = self.sb
         self.stage('restart')
+        if len(sb.agents) < 2:
+            self.skip('restart checks need two standing agents (one to fail, one to still start)')
+            return
         agent = sb.agents[0]
         other = sb.agents[1]
         session = sb.session_of(agent)
@@ -861,7 +916,7 @@ class Rehearsal:
                    rc != 0 and 'fleet-ensure-off' in err and sb.config.read_bytes() == before['config'], out + err)
         rc, out, err = sb.make('fleet-ensure-off')
         self.check('make fleet-ensure-off then clears the leftovers', rc == 0 and sb.machine_state() == before, out + err)
-        leftovers = subprocess.run(['pgrep', '-f', str(sb.bin / 'make')], capture_output=True, text=True).stdout.split()
+        leftovers = subprocess.run(['pgrep', '-f', str(sb.bin / 'make')], capture_output=True, text=True, env={'PATH': '/usr/bin:/bin'}).stdout.split()
         self.check('no apply process is left behind', not leftovers, leftovers)
 
     def stage_again(self):
@@ -910,19 +965,28 @@ def main(argv=None):
         return 2
     try:
         sandbox = Sandbox(work, args.staging)
-    except (OSError, subprocess.SubprocessError, SystemExit) as err:
+        if not sandbox.agents:
+            raise SystemExit('the spec has no standing agent (keepalive: true) to rehearse')
+    except (Exception, SystemExit) as err:  # a spec this cannot rehearse is a usage error, not a failed check
         print(f'rehearse-fleet: could not build the sandbox: {err}', file=sys.stderr)
+        if not args.keep:
+            shutil.rmtree(work, ignore_errors=True)
         return 2
+    rehearsal = Rehearsal(sandbox)
     try:
-        rehearsal = Rehearsal(sandbox)
         ok = rehearsal.run_all()
+    except Exception as err:  # noqa: BLE001  a stage that raised is a failed rehearsal, named
+        print(f'FAIL rehearse-fleet: stage {rehearsal.stage_name!r} raised {type(err).__name__}: {err}', file=sys.stderr)
+        rehearsal.results.append((False, f'{rehearsal.stage_name}: raised {type(err).__name__}', str(err)))
+        ok = False
     finally:
         if args.keep:
             print(f'sandbox kept: {sandbox.work}')
         else:
             shutil.rmtree(sandbox.work, ignore_errors=True)
     total = len(rehearsal.results)
-    print(f'rehearse-fleet: {total - len(rehearsal.failed)}/{total} checks passed')
+    print(f'rehearse-fleet: {total - len(rehearsal.failed)}/{total} checks passed' +
+          (f', {len(rehearsal.skipped)} skipped' if rehearsal.skipped else ''))
     return 0 if ok else 1
 
 

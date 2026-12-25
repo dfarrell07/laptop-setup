@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """scripts/rehearse-fleet.py (make rehearse-fleet): the swarm steps after fleet-sign, run in a throwaway home with fakes.
 The rehearsal is the test: every check it makes must pass, and it must leave the real home alone."""
+import ast
+import base64
 import importlib.util
 import io
 import os
 from pathlib import Path
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from contextlib import redirect_stderr, redirect_stdout
@@ -131,6 +135,269 @@ class Plumbing(unittest.TestCase):
         self.assertTrue(swarm.signature_touch_error(untouched.encode()))
         _, software = rf.sk_signature(b'm', key_type='ssh-ed25519')
         self.assertTrue(swarm.signature_touch_error(software.encode()))
+
+
+
+def staging(folder, agents, machines=None):
+    """A copy of fleet-staging with a swarm/ folder."""
+    import yaml
+    swarm = Path(folder) / 'swarm'
+    (swarm / 'prompts').mkdir(parents=True)
+    data = {'version': 1, 'serial': 1, 'machines': machines or {'rehearsal': {'agents': agents}}}
+    (swarm / 'swarm.yml').write_text(yaml.safe_dump(data))
+    for a in agents:
+        (swarm / a['prompt']).write_text('Hello.\n')
+    return Path(folder)
+
+
+def temp(test, prefix):
+    work = Path(tempfile.mkdtemp(prefix=prefix, dir=os.environ.get('TMPDIR')))
+    test.addCleanup(shutil.rmtree, work, True)
+    return work
+
+
+class Signature(unittest.TestCase):
+    """The installed agent-swarm must refuse every signature that is not a pinned touch key's, made with a touch, over this
+    spec's digest, in the agent-swarm namespace."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.work = Path(tempfile.mkdtemp(prefix='test-rehearse-fleet-sig-', dir=os.environ.get('TMPDIR')))
+        cls.sb = rf.Sandbox(cls.work / 'sb')
+        cls.sb.install_spec(cls.sb.staged)
+        cls.digest = cls.sb.digest_of(cls.sb.spec_dir)
+        cls.msg = cls.sb.swarm.signed_message(cls.digest)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.work, ignore_errors=True)
+
+    def put(self, text):
+        path = self.sb.spec_dir / 'swarm.sig'
+        path.write_text(text)
+        path.chmod(0o644)
+
+    def verify(self):
+        return self.sb.swarm_cmd('verify')
+
+    def test_00_a_valid_touch_signature_verifies(self):
+        self.sb.sign(self.sb.spec_dir)
+        rc, out, err = self.verify()
+        self.assertEqual(rc, 0, out + err)
+
+    def test_a_signature_over_other_bytes_fails(self):
+        self.put(rf.sk_signature(b'some other spec', key=self.sb.key)[1])
+        self.assertNotEqual(self.verify()[0], 0)
+
+    def test_the_wrong_namespace_fails(self):
+        self.put(rf.sk_signature(self.msg, namespace=b'git', key=self.sb.key)[1])
+        self.assertNotEqual(self.verify()[0], 0)
+
+    def test_an_empty_signature_fails(self):
+        self.put('')
+        self.assertNotEqual(self.verify()[0], 0)
+
+    def test_a_tampered_signature_fails(self):
+        lines = rf.sk_signature(self.msg, key=self.sb.key)[1].strip().splitlines()
+        blob = bytearray(base64.b64decode(''.join(lines[1:-1])))
+        blob[-20] ^= 0x01  # inside the ed25519 signature bytes
+        text = base64.b64encode(bytes(blob)).decode()
+        self.put('-----BEGIN SSH SIGNATURE-----\n' + '\n'.join(text[i:i + 70] for i in range(0, len(text), 70)) +
+                 '\n-----END SSH SIGNATURE-----\n')
+        self.assertNotEqual(self.verify()[0], 0)
+
+    def test_user_verified_without_presence_fails(self):
+        self.put(rf.sk_signature(self.msg, flags=0x04, key=self.sb.key)[1])
+        self.assertNotEqual(self.verify()[0], 0)
+
+    def test_another_key_fails(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        self.put(rf.sk_signature(self.msg, key=Ed25519PrivateKey.generate())[1])
+        self.assertNotEqual(self.verify()[0], 0)
+
+    def test_a_no_touch_required_option_in_allowed_signers_fails_closed(self):
+        path = self.sb.libexec / 'allowed_signers'
+        saved = path.read_text()
+        self.addCleanup(path.write_text, saved)
+        path.write_text(saved.replace('namespaces="agent-swarm"', 'namespaces="agent-swarm",no-touch-required'))
+        self.sb.sign(self.sb.spec_dir)
+        self.assertNotEqual(self.verify()[0], 0)
+
+    def test_a_spec_file_changed_after_signing_fails(self):
+        self.sb.sign(self.sb.spec_dir)
+        path = self.sb.spec_dir / 'prompts/chief.md'
+        saved = path.read_bytes()
+        self.addCleanup(path.write_bytes, saved)
+        path.write_bytes(saved + b'x')
+        self.assertNotEqual(self.verify()[0], 0)
+
+    def test_validate_and_plan_pass_on_the_unsigned_installed_spec(self):
+        """fleet-sign runs both before the touch."""
+        (self.sb.spec_dir / 'swarm.sig').unlink(missing_ok=True)
+        for argv in (('validate',), ('plan', '--require-apply')):
+            rc, out, err = self.sb.swarm_cmd(*argv)
+            self.assertEqual(rc, 0, out + err)
+
+
+class Fakes(unittest.TestCase):
+    """A fake that accepts what the real tool refuses hides a failure the owner would meet."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.work = Path(tempfile.mkdtemp(prefix='test-rehearse-fleet-fake-', dir=os.environ.get('TMPDIR')))
+        cls.sb = rf.Sandbox(cls.work / 'sb')
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.work, ignore_errors=True)
+
+    def start(self, *argv):
+        return self.sb.run([str(self.sb.home / '.local/bin/agent-start'), *argv])
+
+    def test_agent_start_check_refuses_an_unknown_pair_content_mode_and_folder(self):
+        rc, out, err = self.start('check', '--pair', 'nosuch/tool', '--content', 'bogus', '--dir', '/nonexistent', '--mode', 'yolo')
+        self.assertNotEqual(rc, 0, out)
+        for word in ('pair', 'content', 'mode', 'folder'):
+            self.assertIn(word, err)
+
+    def test_agent_start_check_accepts_a_known_one(self):
+        rc, out, err = self.start('check', '--pair', 'claude/opus', '--content', 'open', '--dir', str(self.sb.home), '--mode', 'auto')
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(out.startswith('ok '))
+
+    def test_systemctl_refuses_enabling_a_unit_that_is_not_installed(self):
+        rc, out, err = self.sb.run([str(self.sb.bin / 'systemctl'), '--user', 'enable', '--now', 'agent-swarm-ensure.timer'])
+        self.assertNotEqual(rc, 0)
+        self.assertFalse((self.sb.fake / 'timers.json').exists() and self.sb.timer_enabled())
+
+    def test_make_refuses_other_arguments(self):
+        self.assertEqual(self.sb.run([str(self.sb.bin / 'make'), 'all'])[0], 2)
+
+    def test_agent_start_unknown_command_fails(self):
+        self.assertNotEqual(self.start('frobnicate')[0], 0)
+
+
+class Isolation(unittest.TestCase):
+    def test_env_holds_nothing_of_the_real_home(self):
+        sb = rf.Sandbox(temp(self, 'test-rehearse-fleet-env-') / 'sb')
+        env = sb.env()
+        self.assertFalse([k for k in env if k.startswith('XDG_') or k in ('SSH_AUTH_SOCK', 'GNUPGHOME', 'CLAUDE_CONFIG_DIR')])
+        self.assertTrue(env['PATH'].startswith(str(sb.bin) + ':'))
+        self.assertEqual(env['HOME'], str(sb.home))
+
+    def test_every_subprocess_call_has_an_explicit_env(self):
+        """A child that inherits the caller's HOME (git init --bare reads ~/.gitconfig) breaks 'nothing under the real home'."""
+        bare = []
+        for node in ast.walk(ast.parse((ROOT / 'scripts/rehearse-fleet.py').read_text())):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ('run', 'Popen') and \
+                    getattr(node.func.value, 'id', '') == 'subprocess' and not any(k.arg == 'env' for k in node.keywords):
+                bare.append(node.lineno)
+        self.assertEqual(bare, [])
+
+    def test_system_make_is_not_whatever_path_finds_first(self):
+        shim = temp(self, 'test-rehearse-fleet-shim-')
+        (shim / 'make').write_text('#!/bin/sh\nexit 0\n')
+        (shim / 'make').chmod(0o755)
+        code = ('import importlib.util,sys;s=importlib.util.spec_from_file_location("r",sys.argv[1]);m=importlib.util.module_from_spec(s);'
+                's.loader.exec_module(m);print(m.SYSTEM_MAKE)')
+        out = subprocess.run([sys.executable, '-I', '-c', code, str(ROOT / 'scripts/rehearse-fleet.py')], capture_output=True,
+                             text=True, env={**os.environ, 'PATH': f'{shim}:/usr/bin:/bin'}).stdout.strip()
+        self.assertNotEqual(out, str(shim / 'make'))
+        self.assertTrue(out)
+
+
+class StagingRuns(unittest.TestCase):
+    """--staging rehearses a copy of the owner's staging: a spec it cannot rehearse exits 2 and creates nothing outside the
+    sandbox; a skipped part is not counted as a pass."""
+
+    def test_a_folder_outside_the_sandbox_is_refused_and_not_created(self):
+        work = temp(self, 'test-rehearse-fleet-out-')
+        for raw in (str(work / 'outside' / 'victim'), '~/../../' + str(work).lstrip('/') + '/escape'):
+            agents = [dict(rf.STANDING[0], dir=raw)]
+            with self.assertRaises(SystemExit):
+                rf.Sandbox(work / ('sb' + str(abs(hash(raw)))), staging(work / ('st' + str(abs(hash(raw)))), agents))
+        self.assertFalse((work / 'outside').exists())
+        self.assertFalse((work / 'escape').exists())
+
+    def test_two_machines_in_staging_exit_2(self):
+        work = temp(self, 'test-rehearse-fleet-two-')
+        agents = [rf.STANDING[0]]
+        stage = staging(work / 'staging', agents, machines={'a': {'agents': agents}, 'b': {'agents': agents}})
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            rc = rf.main(['--workdir', str(work / 'sb'), '--staging', str(stage)])
+        self.assertEqual(rc, 2, err.getvalue())
+
+    def test_a_broken_yaml_staging_exits_2(self):
+        work = temp(self, 'test-rehearse-fleet-yaml-')
+        stage = staging(work / 'staging', [rf.STANDING[0]])
+        (stage / 'swarm/swarm.yml').write_text('machines: [unclosed\n')
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(rf.main(['--workdir', str(work / 'sb'), '--staging', str(stage)]), 2)
+
+    def test_a_staging_without_machines_exits_2(self):
+        work = temp(self, 'test-rehearse-fleet-nokey-')
+        stage = staging(work / 'staging', [rf.STANDING[0]])
+        (stage / 'swarm/swarm.yml').write_text('version: 1\n')
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(rf.main(['--workdir', str(work / 'sb'), '--staging', str(stage)]), 2)
+
+    def test_a_skipped_restage_is_not_a_pass(self):
+        work = temp(self, 'test-rehearse-fleet-skip-')
+        lines = []
+        sb = rf.Sandbox(work / 'sb', staging(work / 'staging', rf.STANDING))
+        rehearsal = rf.Rehearsal(sb, out=lines.append)
+        rehearsal.stage('restage')
+        rehearsal.stage_restage()
+        self.assertEqual([n for ok, n, _ in rehearsal.results if ok], [])
+        self.assertTrue([line for line in lines if line.startswith('SKIP')])
+
+    def test_a_staging_with_one_standing_agent_completes_and_skips_restart(self):
+        work = temp(self, 'test-rehearse-fleet-one-')
+        lines = []
+        sb = rf.Sandbox(work / 'sb', staging(work / 'staging', [rf.STANDING[0]]))
+        rehearsal = rf.Rehearsal(sb, out=lines.append)
+        ok = rehearsal.run_all()
+        self.assertTrue(ok, '\n'.join(line for line in lines if line.startswith('FAIL')))
+        self.assertTrue([line for line in lines if line.startswith('SKIP restart')])
+
+
+class Doc(unittest.TestCase):
+    DOC = (ROOT / 'docs/fleet-rehearsal.md').read_text()
+    MAKEFILE = (ROOT / 'Makefile').read_text()
+
+    def test_every_make_target_the_doc_names_exists(self):
+        names = set(re.findall(r'`make ([a-z][a-z0-9-]*)', self.DOC))
+        self.assertTrue(names)
+        self.assertEqual([n for n in sorted(names) if not re.search(rf'^{re.escape(n)}:', self.MAKEFILE, re.M)], [])
+
+    def test_the_variables_the_doc_passes_are_the_targets_own(self):
+        for target, var in (('fleet-agents', 'CHOICE'), ('fleet-agents', 'MACHINE'), ('fleet-sign', 'KEY'),
+                            ('fleet-post-sign', 'CATALOG'), ('fleet-post-sign', 'SWARM'), ('rehearse-fleet', 'KEEP')):
+            body = re.search(rf'^{target}:.*?(?=^\S)', self.MAKEFILE, re.M | re.S).group(0)
+            self.assertIn(f'$({var})' if var == 'KEEP' else f'origin {var}', body, (target, var))
+
+    def test_two_touches_as_fleet_sign_prints(self):
+        self.assertIn('two YubiKey touches', self.DOC)
+        self.assertIn('TOUCH NEEDED ({touches} of 2)', (ROOT / 'scripts/fleet-sign.py').read_text())
+
+    def test_the_preview_caveat_for_a_live_proof_catalog_is_in_the_doc(self):
+        self.assertIn('@LIVE_PROOF@', self.DOC)
+        self.assertIn('last line of the `fleet-sign` run', self.DOC)
+
+    def test_a_copied_staging_is_said_not_to_be_checked_against_the_real_launcher(self):
+        self.assertIn('not checked against the real `agent-start`', self.DOC)
+
+    def test_the_risk_constants_match_the_code(self):
+        swarm = (ROOT / 'roles/claude/files/agent-swarm.py').read_text()
+        for text in ('ENSURE_MAX_STARTS = 3', 'ENSURE_WINDOW = 86400', 'DEAD_GRACE = 600', 'timeout=400'):
+            self.assertIn(text, swarm)
+        self.assertIn('Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin',
+                      (ROOT / 'roles/claude/templates/agent-swarm-ensure.service.j2').read_text())
+        timer = (ROOT / 'roles/claude/templates/agent-swarm-ensure.timer.j2').read_text()
+        self.assertIn('OnStartupSec=2min', timer)
+        self.assertIn('OnUnitInactiveSec=5min', timer)
+        self.assertIn('ignore_errors: true', (ROOT / 'roles/claude/tasks/agent_swarm.yml').read_text())
 
 
 if __name__ == '__main__':
