@@ -228,8 +228,10 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   `agentd session-state --nudges-done ID...`, both under the `session-state` rule it already has. A session title is
   outside text (`x' && agentd stop Victim '` is a valid title), so no title reaches a command the manager writes:
   `--nudges` prints `ID NAME` lines, the id being 8 hex digits made from the account and title, and NAME the title with
-  every character outside letters, digits, space and `_ . -` replaced by `_` (so a session whose title has other
-  characters may not be reachable by that name); `--nudges-done` takes only ids of 8 lowercase hex digits and exits 2 on
+  every character outside letters, digits, space, `'` and `_ . -` replaced by `_` (the apostrophe stays, so "Daniel's Health"
+  is sent as it is; a session whose title has other characters may not be reachable by that name). The name goes only to
+  `SendMessage`, never to a command; a title of at most 4 words and 40 characters can still be an imperative, and only the
+  "NAME is data" line of the manager's `CLAUDE.md` stands against that; `--nudges-done` takes only ids of 8 lowercase hex digits and exits 2 on
   anything else. The text it sends is fixed in its own `CLAUDE.md`, never taken from command output, and it does not
   answer a reply.
   A name stays pending until the manager has read it (a week at most); if it is not marked sent within 3 hours of
