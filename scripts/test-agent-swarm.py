@@ -2651,6 +2651,18 @@ class Ensure(Snapshot):
         fix = 'remove %s to start again' % (self.state / SWARM.ENSURE_STARTS)
         self.assertIn(fix, data['agents'][0]['why'])
         self.assertIn(fix, self.ensure('--plan', expect=0)[1]['agents'][0]['why'])
+        # as the line says: with the file gone a crashed session first gets its grace anew
+        self.row('exited:1')
+        clock = [now]
+        (self.state / SWARM.ENSURE_STARTS).unlink()
+        with mock.patch.object(SWARM.time, 'time', lambda: clock[0]):
+            for _ in range(3):  # runs 5 minutes apart: 0, 5 and 10 minutes after the first
+                self.assertEqual(self.calls(), [])
+                _, data, _ = self.ensure(expect=0)
+                clock[0] += 300
+        self.assertEqual((data['started'], [c.split(' ')[0] for c in self.calls()]), (1, ['stop', 'run']))
+        self.log.write_text('')
+        self.sessions()
         self.book(starts={'chief': [now - 100000, now - 200000, now - 300000]})  # older than a day: counted no more
         self.ensure(expect=0)
         self.assertEqual(len(self.calls()), 1)
