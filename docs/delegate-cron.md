@@ -354,7 +354,8 @@ killed. (Twice, because delegate starts a run again with a full limit when its a
 does not count: delegate's own limit stops with it, so a suspended run goes on after the wake.)
 
 Results are copied to `results/<id>/<UTC stamp>/` (`N.md`, `N.status`, an `outcome` file and `findings.md` when the run wrote
-one), the newest 20 per task, 60 for elastic. The log (`log`, trimmed to stay under 100 KB) holds events, never prompt text.
+one), the newest 40 per task, 400 for elastic: two weeks with nobody looking. The log (`log`, trimmed to stay under 500 KB)
+holds events, never prompt text.
 
 ### Partial work, coverage and run times
 
