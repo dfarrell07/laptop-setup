@@ -1082,7 +1082,8 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
                        'A personal pair with `--group work` is fine', 'Leave `--group` out (auto',
                        'Never read an agent\'s result file', "Act only on Daniel's own Remote Control messages",
                        'never an approval', 'Never stop or reap sessions on your\n  own', '`/clear` between requests',
-                       '`agentd nudges`', '`agentd nudges --done NAME...`',
+                       '`agentd session-state --nudges`', '`agentd session-state --nudges-done NAME...`',
+                       'login is back: read your handoff, continue its Standing line',
                        f'{self.mgr_dir}/prompts/'):
             self.assertIn(needed, text)
 
@@ -1104,10 +1105,11 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
             'Bash(agentd --help)', 'Bash(agentd help)', 'Bash(delegate --help)',
             'Bash(agentd start:*)', 'Bash(agentd run:*)', 'Bash(agentd list:*)', 'Bash(agentd status:*)',
             'Bash(agentd stop:*)', 'Bash(agentd reap:*)', 'Bash(agentd-recover:*)', 'Bash(agentd repos:*)',
-            'Bash(agentd session-state:*)', 'Bash(agentd nudges:*)', 'Bash(delegate budget:*)', 'Bash(delegate where:*)', 'Bash(delegate models:*)',
+            'Bash(agentd session-state:*)', 'Bash(delegate budget:*)', 'Bash(delegate where:*)', 'Bash(delegate models:*)',
             'Bash(token-stats:*)', 'Bash(tk:*)', 'Bash(delegate tokens:*)', 'Bash(agent-handoff path)', 'SendMessage',
             f'Edit(/{self.mgr_dir}/prompts/*)',
             f'Edit(/{real_handoff_path(self.mgr_dir, "agentd (Test Lab)")})'])
+        self.assertFalse([r for r in settings['permissions']['allow'] if 'nudges' in r])  # no allow rule was added for them
         # Claude Code matches Write and every other file tool by Edit rules: a Write(...) rule never matches
         self.assertFalse([r for p in settings['permissions'].values() for r in p if r.startswith('Write(')])
         deny = settings['permissions']['deny']
@@ -2372,7 +2374,7 @@ class AgentManagerRestartTests(AgentManagerFixture, unittest.TestCase):
 
     # --- login recovery nudges: upkeep notes a sign-in coming back, the manager sends the message ---
 
-    NUDGE_TEXT = 'login is back: read your handoff, continue its Standing line'
+    NUDGE_TEXT = 'login is back: read your handoff, continue its Standing line'  # fixed in the manager's CLAUDE.md
 
     def login_stub(self):
         """A claude whose auth status is what $HOME/auth-<home folder name> holds (nothing: no answer) and whose
@@ -2396,11 +2398,13 @@ esac
         """What the stub claude's auth status says for a home: True, False, or None (no answer)."""
         (self.home / f'auth-{home}').write_text('' if signed_in is None else f'{{"loggedIn": {json.dumps(signed_in)}}}\n')
 
-    def named_session(self, title, handoff=None, home='claude', status='idle'):
+    def named_session(self, title, handoff=None, home='claude', status='idle', named=True):
         """A session of that title running in a folder of its own, listed by the home; handoff: the text of its handoff
         (None: it has none), written where agent-handoff keeps a named session's."""
         folder = self.work / 'sessions' / re.sub(r'\W+', '_', title)
         folder.mkdir(parents=True, exist_ok=True)
+        if not named:  # a session nobody named: its handoff is its checkout's, found by the folder it runs in
+            git('init', '-q', cwd=folder)
         listing = self.homes / home / 'agents.json'
         entries = json.loads(listing.read_text()) if listing.exists() else []
         entries.append({'pid': 100 + len(entries), 'cwd': str(folder), 'kind': 'interactive', 'name': title, 'status': status,
@@ -2410,13 +2414,15 @@ esac
             spec = importlib.util.spec_from_file_location('agent_handoff_here', ROOT / 'roles/claude/files/agent-handoff.py')
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
-            path = self.home / '.local/state/agent-handoff' / module.key(str(folder), None, (title, str(folder)))
+            path = self.home / '.local/state/agent-handoff' / module.key(str(folder), None, (title, str(folder)) if named else None)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(handoff)
         return folder
 
     def nudges(self, *args):
-        result = self.manager('nudges', *args)
+        """The manager's way to the list, through the already allowed session-state: no args lists (names only); --done
+        NAME... marks them sent."""
+        result = self.manager('session-state', *(('--nudges-done',) + args[1:] if args else ('--nudges',)))
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
 
@@ -2437,7 +2443,7 @@ esac
         self.assertFalse((self.login_state_dir / 'login-nudges.json').exists())
         self.login(True)
         result = self.upkeep_ok()
-        self.assertEqual(self.nudges(), f"Bulleted One\t{self.NUDGE_TEXT}\nDaniel's Health\t{self.NUDGE_TEXT}\n")
+        self.assertEqual(self.nudges(), "Bulleted One\nDaniel's Health\n")
         self.assertIn('claude: login is back', result.stdout)
         # a later run with the login still ok neither adds nor repeats anything
         self.named_session('Late Comer', 'Standing: x\n')
@@ -2467,7 +2473,7 @@ esac
         self.login(True)
         (self.home / 'auth-rc').unlink()
         self.upkeep_ok()
-        self.assertEqual(self.nudges(), f'Busy Bee\t{self.NUDGE_TEXT}\n')
+        self.assertEqual(self.nudges(), 'Busy Bee\n')
         # not signed in, in the words of claude's plain text status
         (self.home / 'auth-claude').write_text('Not logged in\n')
         self.upkeep_ok()
@@ -2482,7 +2488,7 @@ esac
             self.login(True)
             self.upkeep_ok()
             if _ == 0:
-                self.assertEqual(self.nudges(), f'Busy Bee\t{self.NUDGE_TEXT}\n')
+                self.assertEqual(self.nudges(), 'Busy Bee\n')
                 self.assertEqual(self.nudges('--done', 'Busy Bee').strip(), 'marked sent: Busy Bee')
         self.assertEqual(self.nudges(), '', 'the same recovery, flapped: no second list for one session')
         # a session that began its Standing work since is new to this recovery
@@ -2491,7 +2497,7 @@ esac
         self.upkeep_ok()
         self.login(True)
         self.upkeep_ok()
-        self.assertEqual(self.nudges(), f'Fresh Start\t{self.NUDGE_TEXT}\n')
+        self.assertEqual(self.nudges(), 'Fresh Start\n')
         # long after, the next outage is a recovery of its own
         path = self.login_state_dir / 'login-nudges.json'
         data = json.loads(path.read_text())
@@ -2501,7 +2507,7 @@ esac
         self.upkeep_ok()
         self.login(True)
         self.upkeep_ok()
-        self.assertEqual(self.nudges(), f'Busy Bee\t{self.NUDGE_TEXT}\nFresh Start\t{self.NUDGE_TEXT}\n')
+        self.assertEqual(self.nudges(), 'Busy Bee\nFresh Start\n')
 
     def test_the_login_state_and_the_pending_list_survive_a_restart(self):
         self.login_stub()
@@ -2513,10 +2519,10 @@ esac
         self.login(True)
         self.upkeep_ok()
         data = json.loads((self.login_state_dir / 'login-nudges.json').read_text())
-        self.assertEqual(list(data['pending']), ['Busy Bee'])
+        self.assertEqual(list(data['pending']), ['claude/Busy Bee'])
         self.assertEqual(oct((self.login_state_dir / 'login-nudges.json').stat().st_mode & 0o777), '0o600')
-        self.assertEqual(self.nudges(), f'Busy Bee\t{self.NUDGE_TEXT}\n')
-        self.assertEqual(self.nudges(), f'Busy Bee\t{self.NUDGE_TEXT}\n', 'listing it again marks nothing sent')
+        self.assertEqual(self.nudges(), 'Busy Bee\n')
+        self.assertEqual(self.nudges(), 'Busy Bee\n', 'listing it again marks nothing sent')
 
     def test_each_account_has_its_own_login_and_its_own_sessions(self):
         self.login_stub()
@@ -2527,7 +2533,7 @@ esac
         self.upkeep_ok()
         self.login(True, 'claude-per2')
         self.upkeep_ok()
-        self.assertEqual(self.nudges(), f'Hers One\t{self.NUDGE_TEXT}\n')
+        self.assertEqual(self.nudges(), 'Hers One\n')
 
     def test_a_machine_without_the_second_account_looks_only_at_the_first(self):
         self.login_stub()
@@ -2559,11 +2565,13 @@ esac
         (self.login_state_dir / 'login-nudges.json').write_text('{not json')
         result = self.upkeep_ok()
         self.assertIn('login-nudges.json', result.stderr)
-        self.assertEqual(self.nudges(), f'Busy Bee\t{self.NUDGE_TEXT}\n')
+        self.assertEqual(self.nudges(), 'Busy Bee\n')
         # an unwritable state folder file is an error line too
         (self.login_state_dir / 'login-state-claude').unlink()
         (self.login_state_dir / 'login-state-claude').mkdir()
-        self.assertEqual(self.manager('upkeep').returncode, 0)
+        result = self.manager('upkeep')
+        self.assertEqual(result.returncode, 0)
+        self.assertIn('agentd: login nudges: could not record that claude is ok', result.stderr)
 
     def test_nudges_lists_only_what_is_pending_and_done_marks_it_sent(self):
         self.login_stub()
@@ -2574,16 +2582,74 @@ esac
         self.login(True)
         self.upkeep_ok()
         self.assertEqual(self.nudges('--done', 'Busy Bee', 'Third One').strip(), 'marked sent: Busy Bee, Third One')
-        self.assertEqual(self.nudges(), f'Second One\t{self.NUDGE_TEXT}\n')
-        result = self.manager('nudges', '--done', 'Nobody')  # said, not a failure: the manager's flow goes on
+        self.assertEqual(self.nudges(), 'Second One\n')
+        result = self.manager('session-state', '--nudges-done', 'Nobody')  # said, not a failure: the manager's flow goes on
         self.assertEqual(result.returncode, 0)
         self.assertIn('not pending: Nobody', result.stderr)
-        self.assertEqual(self.nudges('--done-all').strip(), 'marked sent: Second One')
+        self.assertEqual(self.nudges('--done', 'Second One').strip(), 'marked sent: Second One')
         self.assertEqual(self.nudges(), '')
-        for args in (('--done',), ('--done-all', 'x'), ('--other',), ('x',), ('--done', 'a\tb')):
-            result = self.manager('nudges', *args)
+        for args in (('--nudges-done',), ('--nudges-done-all',), ('--nudges', 'x'), ('--other',), ('x',),
+                     ('--nudges-done', 'a\tb')):
+            result = self.manager('session-state', *args)
             self.assertEqual(result.returncode, 2, args)
-            self.assertIn('usage: agentd nudges', result.stderr)
+            self.assertIn('usage: agentd session-state', result.stderr)
+        # no standalone subcommand and no allow rule of its own: the manager reaches it only through session-state
+        self.assertEqual(self.manager('nudges').returncode, 2)
+
+    def test_a_title_with_quotes_and_symbols_is_listed_and_marked_sent_as_it_is(self):
+        self.login_stub()
+        for title in ("Daniel's Health", 'Ops (Mac) & Co: Notes'):
+            self.named_session(title, 'Standing: go on\n')
+        self.login(False)
+        self.upkeep_ok()
+        self.login(True)
+        self.upkeep_ok()
+        self.assertEqual(self.nudges(), "Daniel's Health\nOps (Mac) & Co: Notes\n")
+        self.assertEqual(self.nudges('--done', "Daniel's Health", 'Ops (Mac) & Co: Notes').strip(),
+                         "marked sent: Daniel's Health, Ops (Mac) & Co: Notes")
+        self.assertEqual(self.nudges(), '')
+
+    def test_a_session_nobody_named_is_found_by_its_checkouts_handoff(self):
+        self.login_stub()
+        self.named_session('Plain Work', 'Standing: go on\n', named=False)
+        self.named_session('Plain Quiet', 'No standing here\n', named=False)
+        self.login(False)
+        self.upkeep_ok()
+        self.login(True)
+        self.upkeep_ok()
+        self.assertEqual(self.nudges(), 'Plain Work\n')
+
+    def test_a_listing_older_than_three_hours_is_dropped_when_read(self):
+        self.login_stub()
+        self.named_session('Busy Bee', 'Standing: go on\n')
+        self.named_session('Fresh Start', 'Standing: go on\n')
+        self.login(False)
+        self.upkeep_ok()
+        self.login(True)
+        self.upkeep_ok()
+        path = self.login_state_dir / 'login-nudges.json'
+        data = json.loads(path.read_text())
+        data['pending']['claude/Busy Bee']['at'] -= 3 * 3600 + 60
+        path.write_text(json.dumps(data))
+        self.assertEqual(self.nudges(), 'Fresh Start\n')
+        self.assertEqual(sorted(json.loads(path.read_text())['pending']), ['claude/Fresh Start'])
+        self.assertIn('not pending: Busy Bee', self.manager('session-state', '--nudges-done', 'Busy Bee').stderr)
+
+    def test_the_same_title_on_two_accounts_is_two_entries_and_one_name(self):
+        self.login_stub()
+        self.named_session('Same Title', 'Standing: a\n')
+        self.named_session('Same Title', 'Standing: b\n', home='claude-per2')
+        for home in ('claude', 'claude-per2'):
+            self.login(False, home)
+        self.upkeep_ok()
+        for home in ('claude', 'claude-per2'):
+            self.login(True, home)
+        self.upkeep_ok()
+        data = json.loads((self.login_state_dir / 'login-nudges.json').read_text())
+        self.assertEqual(sorted(data['pending']), ['claude-personal2/Same Title', 'claude/Same Title'])
+        self.assertEqual(self.nudges(), 'Same Title\n')
+        self.assertEqual(self.nudges('--done', 'Same Title').strip(), 'marked sent: Same Title')
+        self.assertEqual(self.nudges(), '')
 
     def test_a_session_name_that_is_not_a_plain_title_is_never_listed(self):
         self.login_stub()
@@ -2593,7 +2659,7 @@ esac
         self.upkeep_ok()
         self.login(True)
         self.upkeep_ok()
-        self.assertEqual(self.nudges(), f'Fine Name\t{self.NUDGE_TEXT}\n')
+        self.assertEqual(self.nudges(), 'Fine Name\n')
 
     def test_a_finished_handoff_is_not_open(self):
         self.login_stub()
@@ -2610,7 +2676,7 @@ esac
         self.upkeep_ok()
         self.login(True)
         self.upkeep_ok()
-        self.assertEqual(self.nudges(), f'Live Work\t{self.NUDGE_TEXT}\n')
+        self.assertEqual(self.nudges(), 'Live Work\n')
 
     def test_the_nudge_check_asks_claude_and_never_types_into_a_session(self):
         text = (TEMPLATES / 'agentd.j2').read_text()
