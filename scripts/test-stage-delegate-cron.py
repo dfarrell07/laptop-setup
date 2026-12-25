@@ -182,6 +182,20 @@ class PrefetchTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, 'acli'):
                 stage.render('macos')
 
+    def test_a_task_or_pool_naming_a_checkout_is_staged_personal_and_the_others_keep_their_class(self):
+        for machine in ('linux', 'macos'):
+            folder, tasks = self.staged(machine)
+            catalog = yaml.safe_load((folder / 'catalog.yml').read_text())
+            for ident, cron, path, prefetch in stage.plan(machine)[0]:
+                named = bool(stage.CHECKOUT_LINE_RE.search(path.read_text()))
+                want = 'internal' if prefetch and prefetch['fetcher'] == 'jira-issues' else 'personal' if named else 'open'
+                self.assertEqual(tasks[ident]['content'], want, (machine, ident))
+            filler = stage.plan(machine)[1]
+            self.assertEqual(catalog['settings']['elastic']['content'],
+                             'personal' if any(stage.CHECKOUT_LINE_RE.search(p.read_text()) for p in filler) else 'open', machine)
+        self.assertEqual(yaml.safe_load((self.staged('macos')[0] / 'catalog.yml').read_text())['settings']['elastic']['content'],
+                         'personal')
+
     def test_each_snapshot_prompt_has_one_small_budget_progress_and_start(self):
         for path in FILES:  # the one rule: a prompt starts at the SNAP: lines when its number is SNAP_FIRST or more
             self.assertEqual('`SNAP:` line' in path.read_text(), path in SNAP_FILES, path.name)

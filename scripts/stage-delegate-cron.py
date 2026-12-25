@@ -55,6 +55,7 @@ CHECKOUTS = {
 FILLER_LIMIT_MIN = 50  # delegate-cron's DEFAULT_TIMEOUT_MIN, the limit every filler run gets
 GRACE_MIN = 15  # a timed task's limit is its prompt's own budget plus this; filler runs get delegate-cron's default (50)
 BUDGET_RE = re.compile(r'^Budget: up to ([0-9]+) minutes(?=[,.;:]? |[,.;:]?$)', re.M)
+CHECKOUT_LINE_RE = re.compile(r'CHECKOUT ([A-Za-z0-9._-]+):')  # delegate-cron's own pattern for a prompt that names a checkout
 BUDGET_WORD_RE = re.compile(r'^\s*Budget', re.M | re.I)  # every line that tries to be one
 
 
@@ -65,6 +66,13 @@ def timeout_min(path, data):
         raise SystemExit('%s: want one line "Budget: up to N minutes" with N from 1 to %d (the limit is N + %d, at most 60)'
                          % (path.name, 60 - GRACE_MIN, GRACE_MIN))
     return int(found[0]) + GRACE_MIN
+
+
+def names_checkout(data):
+    """True when the prompt names a `CHECKOUT name:` line. The folder classifier reads every checkout here as personal data
+    (the owner's repositories sit under no open org), and delegate-cron check refuses an open task that names one, so such a
+    task is staged personal: it runs on personal accounts only."""
+    return bool(CHECKOUT_LINE_RE.search(data.decode()))
 
 
 def filler_machine(number):
@@ -100,7 +108,7 @@ def render(machine, generation=1):
         '    enabled: %s' % ('true' if FILLER_ENABLED[machine] else 'false'),
         '    workers: 1',
         '    prompts: elastic',
-        '    content: open',
+        '    content: %s' % ('personal' if any(names_checkout(path.read_bytes()) for path in filler) else 'open'),
         '  checkouts:',
         *['    %s: %s' % item for item in sorted(CHECKOUTS[machine].items())],
         'tasks:',
@@ -117,7 +125,7 @@ def render(machine, generation=1):
             '    prompt: prompts/%s' % path.name,
             '    sha256: %s' % digest(data),
             '    kind: review',
-            '    content: %s' % ('internal' if jira else 'open'),  # Jira text is not public
+            '    content: %s' % ('internal' if jira else 'personal' if names_checkout(data) else 'open'),  # Jira text is not public
             '    timeout_min: %d' % timeout_min(path, data),
             '    expect: verdict',
         ]
