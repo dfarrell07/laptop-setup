@@ -1,0 +1,72 @@
+# Fleet rehearsal: the steps after the touch
+
+`make rehearse-fleet` runs the swarm side of the owner's steps after `make fleet-sign` in a throwaway home, with a fake `agent-start`, a
+fake `make` for the one `agents_swarm` apply and a fake `systemctl`. It reads and writes nothing under the real home and starts no real
+agent. `KEEP=1` leaves the sandbox in place. `scripts/test-rehearse-fleet.py` runs it as a test (it is in `make test-scripts`).
+
+What it runs, unmodified: `agent-swarm` (validate, verify, apply, status, ensure), `scripts/fleet-agents.py` through the repository's own
+Makefile targets (`fleet-agents`, `fleet-ensure-on`, `fleet-ensure-off`), and the `ExecStart` of the real service unit template, with only
+the unit's own `Environment` and `WorkingDirectory`. What is replaced: the YubiKey touch (a software key signs the way a touch key does,
+with the user-presence flag set; the same script refuses an unsigned spec, a signature without the flag, a software key type and a key
+that is not pinned), the Ansible apply (the fake `make` sets `ensure_enabled` in the settings from `config.yml` and writes or removes the
+units; the tasks themselves are in `scripts/test-agent-swarm.py`) and `systemctl`.
+
+## The steps, in order
+
+Owner at the machine, in the checkout that holds `config.yml` (the checkout is clean, has an upstream and is not ahead of it:
+`make pull` first):
+
+1. `make fleet-agents CHOICE=monitor MACHINE=<agent_swarm_machine>` only to change which agents are staged. It needs
+   `~/.local/state/fleet-staging/swarm-choices/CHOICE/`; without that folder skip the step (staging is signed as it is).
+2. `make fleet-sign-preview`: prints the two values the next screen shows and the `fleet-post-sign` line. No touch.
+3. `make fleet-sign KEY=~/.ssh/id_ed25519_sk.pub`: shows the values, a typed `yes`, then two YubiKey touches (catalog, swarm). The one step
+   the owner must do.
+4. `make fleet-post-sign CATALOG=<sha256> SWARM=<digest>` (the line `fleet-sign` printed). Read-only. Allow up to 4 minutes after the
+   signature before the scheduler's own `status` is judged.
+5. `make fleet-ensure-on` (after `CHOICE=none`: `make fleet-ensure-off`). It refuses unless `agent-swarm ensure --plan` is clean and a
+   start is possible, edits one line in `config.yml`, applies `agents_swarm` (no sudo, no vault) and re-reads the plan pinned to the
+   applied digest.
+6. Then, with no human step: the user timer runs `agent-swarm ensure` 2 minutes after the user manager starts and 5 minutes after each
+   run ends. The first run starts every standing agent; `agent-swarm ensure --plan` and `~/.local/state/agent-swarm/ensure.json` show it.
+
+Everything from step 4 on needs no touch, no root and no prompt. A step needs a human only at step 3 and when the first-time setup is
+missing (below).
+
+## What the rehearsal checks (and how it is covered)
+
+| Claim | Where |
+| --- | --- |
+| Signature verifies; unsigned, untouched, software-key and unpinned signatures are refused | stage `sign` |
+| Spec edited after signing no longer verifies; the running snapshot stays the signed one; an older serial is refused | stage `tamper` |
+| Changed snapshot prompt, posture file, snapshot signature or applied pointer: nothing starts, exit 1 | stage `tamper` |
+| Switch off: ensure only plans (`disabled`); no timer, no units | stage `off` |
+| `fleet-ensure-on`: one config line, one apply, units and timer follow, first tick starts all agents once, second starts none | stage `on` |
+| Exited agent restarts after the 10 minute grace (stop, then start); vanished session at once; foreign session `blocked` | stage `restart` |
+| A failed start exits 1 and the next agent still starts; the third start in a day is `gave-up` | stage `restart` |
+| Failing, failing-late, SIGTERM-stopped and doubly failing apply leave the machine as before (PR 701) | stage `rollback` |
+| Every owner step twice changes nothing the second time | stage `again` |
+
+Not covered here: the scheduled-task path of delegate-cron (Scheduler QA), the real `make apply`, a real user manager, real
+`agent-start` and tmux.
+
+## Silent-failure and human-needed risks, ranked
+
+1. Three starts in 24 hours is the cap per agent and every restart counts, so an agent that dies three times is `gave-up`: ensure exits 1
+   (a failed unit, nothing else shows it) and starts nothing until the ledger ages out (24 hours). `agent-swarm ensure --plan` shows
+   `gave-up`; `make fleet-ensure-on` then refuses because `start_possible` is false, which looks like a fault in the make target.
+2. The apply enables the timer with `ignore_errors` and a debug warning: with no user manager (no linger, no session) the switch is on
+   and `fleet-ensure-on` passes, but nothing ticks. Check `systemctl --user is-active agent-swarm-ensure.timer` after step 5
+   (`loginctl show-user $USER -p Linger` must say `yes`; it does on the ThinkPad).
+3. `agents_swarm` did not list `agent_artifacts.py`, the posture file, the ensure unit templates or the launchd task files in its catalog
+   paths, so a change to them did not make `make state` call the chunk pending (fixed in this change).
+4. A start run from inside an agent session is refused (`AGENT_START_DEPTH` set): the timer never has it, but `agent-swarm ensure`
+   typed in an agent's shell does and exits 1 when it has something to start. `fleet-agents.py` drops the variable for its own reads;
+   the Scheduler handoff notes `agent-swarm validate` needing `env -u AGENT_START_DEPTH` too (the launcher check it runs).
+5. `fleet-ensure-on` and `fleet-ensure-off` run in the checkout you are in: in a checkout without `config.yml` they edit and apply
+   the wrong one (the ThinkPad's is `~/laptop-setup`, not the `~/src` clone). A dirty or ahead checkout is refused, with nothing changed.
+6. The timer's `PATH` is `~/.local/bin:~/.npm-global/bin:/usr/local/bin:/usr/bin:/bin`: `agent-start`, `tmux`, `git` and `claude` are
+   found there on the ThinkPad; a tool installed elsewhere is not found by a tick, only by a terminal.
+7. One tick starts the missing agents one after the other (400 seconds each at most); a slow launcher delays the rest and the next
+   tick starts only when the run has ended.
+8. The standing prompts are signed, so a prompt change means a new serial, a new touch pair and `fleet-sign` again; ensure keeps
+   running the old applied snapshot meanwhile (`agent-swarm status` shows `spec: changed`).
