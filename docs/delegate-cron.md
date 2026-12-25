@@ -174,9 +174,11 @@ every key that will be trusted; it waits for a typed `yes`, then trusts the key,
 applies the chunks (no sudo), installs exactly the bytes it printed and signs both with two touches, one right after the other,
 checking the installed files before and after each signature (a signature over files that changed is removed). A missed touch or
 the wrong key costs nothing: Enter asks for that touch again. What runs after the second touch needs nobody. Read the printed
-text, not the staging folder: any process of your user can change it. The staged delegate-cron files must equal what the repository's stager renders for
+text, not the staging folder: any process of your user can change it. The staged delegate-cron files must equal what
+the repository's stager renders for
 this machine (the generation aside). After a `make pull` that changed a prompt they do not: in a checkout on `main` with no local change,
-no unpushed commit and none known to be missing, `fleet-sign` shows and signs the checkout's own render and stages it again after the `yes`, so there is no
+no unpushed commit and none known to be missing, `fleet-sign` shows and signs the checkout's own render and stages it
+again after the `yes`, so there is no
 step to remember; in any other checkout it refuses and says why. A staging that holds an `@LIVE_PROOF@` or any other `@NAME@`
 placeholder is refused (the stager writes none); the swarm spec is compared to no rendering but must pass the check `agent-swarm sign`
 makes, validate at the files level (mode bypass, an unknown key, a missing serial, a file over 100000 bytes or too long a schedule
@@ -204,7 +206,8 @@ hash. The swarm spec is private to the machine and has no outside copy, so readi
 
 To know the values before the run, `make fleet-sign-preview` (no key, no touch, nothing installed or written) prints the catalog sha256
 and swarm digest the screen will show for the staging as it is now, with the generation bump applied (so the staged `catalog.yml`'s own
-hash is not the screen value), and the `make fleet-post-sign` line. It is the same code as the run, so it is no second opinion on it. A catalog with `@LIVE_PROOF@` gets a
+hash is not the screen value), and the `make fleet-post-sign` line. It is the same code as the run, so it is no
+second opinion on it. A catalog with `@LIVE_PROOF@` gets a
 time that moves with the clock, so the screen and the preview print two catalog values: the sha256 before the fill (generation bump applied,
 placeholder untouched: stable, the one to compare ahead of time) and the filled one that is signed (changes by the minute, do not compare).
 With a placeholder the preview prints no fleet-post-sign line to copy; take it from the last line of the sign run.
