@@ -2567,8 +2567,12 @@ class Ensure(Snapshot):
         folder = Path(data['agents'][0]['dir'])
         folder.rename(str(folder) + '.gone')
         self.addCleanup(lambda: Path(str(folder) + '.gone').exists() and Path(str(folder) + '.gone').rename(folder))
-        _, data, _ = self.ensure('--plan')
-        self.assertFalse(data['start_possible'])
+        for line, why in (('', 'cannot start: agent chief: dir'), ('running', 'cannot start again: agent chief: dir')):
+            self.row(line) if line else self.sessions()
+            _, data, _ = self.ensure('--plan')
+            self.assertFalse(data['start_possible'])
+            self.assertTrue(data['agents'][0]['why'].startswith(why), data)  # what make fleet-ensure-on refuses by
+        self.sessions()
         Path(str(folder) + '.gone').rename(folder)
         # the folder replaced by a link to a folder: it exists, but a real run refuses it, so the plan must say so too
         folder.rename(str(folder) + '.real')

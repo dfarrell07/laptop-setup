@@ -2364,10 +2364,11 @@ def cmd_ensure(args, settings):
                     '(it holds the counts of every agent here)' % (len(day_starts(agent)), os.path.join(state, ENSURE_STARTS)))
         if plan_only:
             for agent, row in zip(standing, out['agents']):
-                if row['state'] in ('missing', 'dead') and host_errors(agent):
-                    row['why'] = 'cannot start: ' + host_errors(agent)[0]
-                elif row['state'] in ('missing', 'dead') and not row['starts_left'] and not book.get('damaged'):
-                    row['why'] = 'cannot start: ' + gave_up(agent['name'])
+                cannot = 'cannot start again: ' if row['state'] == 'running' else 'cannot start: '  # fleet-agents looks for it
+                if row['state'] != 'blocked' and host_errors(agent):
+                    row['why'] = cannot + host_errors(agent)[0]
+                elif row['state'] != 'blocked' and not row['starts_left'] and not book.get('damaged'):
+                    row['why'] = cannot + gave_up(agent['name'])
                 elif row['state'] in ('missing', 'dead') and asked_later(agent['name']):
                     row['why'] = asked_later(agent['name'])
         if not plan_only and todo:

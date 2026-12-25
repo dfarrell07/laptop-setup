@@ -421,6 +421,9 @@ def plan_is_clean(home, on=False, expect=None, need_start=False):
         return False, f"agent-swarm ensure --plan: {data.get('result')} (exit {result.returncode})"
     if any(row['state'] not in PLAN_STATES for row in rows):
         return False, 'agent-swarm ensure --plan printed a state this does not know'
+    for row in rows if on or need_start else ():  # one agent is enough for start_possible to be false after the apply
+        if str(row.get('why')).startswith('cannot start'):
+            return False, f"{row['name']} {row['why']}"
     if on:
         if data.get('result') != 'ok':
             return False, f"the plan says {data.get('result')}, not ok: ensure is not on"
@@ -470,7 +473,7 @@ def ensure(args, out=print, home=None, root=None, make='make'):
     if value:
         clean, why = plan_is_clean(home, need_start=True)
         if not clean:
-            raise Refusal(f'{why}: config.yml is not changed' + ('' if 'start_possible' in why else
+            raise Refusal(f'{why}: config.yml is not changed' + ('' if 'start_possible' in why or 'cannot start' in why else
                                                                   '; apply a signed spec with standing agents first'))
         expect = applied_digest(home)
         if expect is None:

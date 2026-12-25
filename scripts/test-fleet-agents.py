@@ -334,6 +334,21 @@ class EnsureTests(Case):
         self.assertIn('already on', str(caught.exception))
         self.assertEqual(self.config.read_text(), 'agent_swarm_ensure_enabled: true\n')
 
+    def test_an_agent_that_cannot_start_is_named_before_any_edit(self):
+        # with the switch off the plan has start_possible false for every spec: the row alone tells
+        for state, why in (('missing', 'cannot start: agent lost: dir /x does not exist'),
+                           ('running', 'cannot start again: started 3 times in the last day: fix the cause')):
+            plan = json.dumps({'result': 'disabled', 'spec': 2, 'start_possible': False, 'agents': [
+                {'name': 'mon', 'state': 'running', 'why': ''}, {'name': 'lost', 'state': state, 'why': why}]})
+            with self.assertRaises(fa.Refusal) as caught:
+                self.ensure('on', plan)
+            self.assertEqual(str(caught.exception), f'lost {why}: config.yml is not changed')
+            self.assertEqual(self.config.read_text(), 'profile: work\n')
+            self.assertFalse([l for l in self.logged() if l.startswith('make')])
+        # another note on a row (an account that is asked later) is no reason to refuse
+        waits = {'agents': [{'name': 'mon', 'state': 'missing', 'why': 'logged out: asked again in 9 min'}]}
+        self.assertEqual(self.ensure('on', json.dumps({**json.loads(PLAN_ON), **waits})), 0)
+
     def test_a_plan_without_start_possible_is_refused_before_any_edit_and_says_what_it_waits_for(self):
         plan = {**json.loads(PLAN_OK)}
         del plan['start_possible']
