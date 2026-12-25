@@ -306,6 +306,8 @@ class FileHeredocGuardTests(unittest.TestCase):
                         "echo '${(z)h}' | awk 'length>1'",  # quoted text is read the same way, as with $$(
                         'echo ${(@f)"$(ls)"}', 'for p in ${(s/ /)line}; do :; done',
                         'echo ${(s:,:)${p#*:}}',
+                        'echo ${(%):-%n}', 'echo "${(%):-%x}"', 'echo ${(P)#name}',
+                        'echo ${(s.(.)x}', 'echo ${(s:):)x}',  # a separator with an unbalanced parenthesis
                         'echo ${(' + 'j:,:' * 12 + ')arr}']:  # a flag group over 24 characters
             with self.subTest(command=command[:40]):
                 self.assertEqual(decide(command, says='zsh parameter-expansion flags'), 'deny')
@@ -331,7 +333,7 @@ class FileHeredocGuardTests(unittest.TestCase):
     def test_rmdir_of_the_working_directory_is_denied(self):
         for command in ['rmdir .', 'rmdir ./', 'rmdir ..', 'rmdir -p .', 'cd x && rmdir .', 'sudo rmdir .',
                         'rmdir a . b', 'rmdir ./.', 'rmdir .//', 'rmdir ../..', 'rmdir ../.', 'rmdir "."', 'rmdir a/..',
-                        'rmdir ././']:
+                        'rmdir ././', '(rmdir ..)', 'x=$(rmdir ..)', '`rmdir .`']:
             with self.subTest(command=command):
                 self.assertEqual(decide(command, says='working directory'), 'deny')
 
@@ -343,6 +345,7 @@ class FileHeredocGuardTests(unittest.TestCase):
                         # normalised first: these all name the root or a root-level path
                         'rm -rf //', 'rm -rf ///', 'rmdir //', 'rm -rf /tmp/..', 'rm -rf /usr/../', 'rm -rf /tmp/../tmp',
                         'rm -rf /.', 'rm -rf //tmp',
+                        '$(rm -rf /tmp/..)', '(rm -rf /tmp/x/..)', 'echo hi\nrm -rf /tmp', "x='a\nb'\nrm -rf /tmp",
                         'rm -rf "/tmp"', "rm -rf '/tmp'", 'rm -rf "/My Dir"', 'rm -rf /My\\ Dir',
                         'rm -rf /tmp "',  # an unbalanced quote falls back to splitting on whitespace
                         # a command word the masked words do not show
@@ -358,6 +361,12 @@ class FileHeredocGuardTests(unittest.TestCase):
                         'rm -f /dev/null', 'rm -v /a/b >> /foo', 'rm /a/b 2>/foo',
                         "bash -c 'rm -rf /a/b'", '(rm -rf /a/b)', '\\rm /a/b', 'nice -n 5 rm /a/b', 'timeout 5 rm /a/b',
                         'rm -rf /tmp/../a/b', 'rm -rf //a/b', 'rmdir ../sub', 'rmdir a/../b', 'echo nice rm /tmp',
+                        # text inside quotes is not a command, even on a later line of a multi-line string
+                        'git commit -s -m "Guard: deny more shapes\n\nrm -rf /tmp is now denied"',
+                        'git commit -m "Guard tweak\n\nrm \\"$x\\" is denied"',
+                        'gh pr comment 1 --body "Notes:\nrmdir .. now denied"',
+                        "echo 'line1\nrmdir .'", "echo 'line1\n(rm -rf /tmp)'", "echo 'line1\n\\rm -rf /'",
+                        "echo 'line1\n$(rm -rf /tmp/..)'", 'echo "a\n`rmdir .`"',
                         # a quoted path with a space is one word
                         'rm -f "/My Dir/file.txt"', "rm -f '/My Dir/file.txt'", 'rmdir "/My Dir/sub"',
                         'rm -f /My\\ Dir/file.txt']:
