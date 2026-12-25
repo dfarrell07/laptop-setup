@@ -326,8 +326,9 @@ the agent stays down until the owner looks. That holds for `--plan` and with the
 exit 1. The folder of a standing agent has an ASCII name. A start that agent-start refuses before it launches anything
 (another run holds its lock, a session started by hand still has the title) does not count toward the 3 starts a day,
 nor does one refused because the account is logged out or out of quota (agent-start's exit 3): every run asks again (two
-agents per account and model, then the others wait), so the agents start by themselves within 5 minutes of the sign-in
-or the reset. Only a start whose screen shows the message within about 2 seconds is refused so. A session that shows it
+agents per account and model, then the others wait), and once an hour after six such refusals of an agent in a row, since
+each is a launch. So the agents start by themselves within an hour of the sign-in or the reset; `agentd start NAME` starts
+one at once. Only a start whose screen shows the message within about 2 seconds is refused so. A session that shows it
 later, or whose login or usage runs out while it works, counts as running and can stay on that message, after the reset
 too, until it gets another one: `agentd list` marks it stalled, and `agentd stop NAME` has the next run start it again
 from its handoff. The attempt is written to `ensure-starts.json` before the launch. With

@@ -80,6 +80,8 @@ ENSURE_FILE = 'ensure.json'  # in the state folder: the last ensure run, counts 
 ENSURE_STARTS = 'ensure-starts.json'  # in the state folder: when ensure last started each standing agent
 ENSURE_MAX_STARTS = 3  # starts of one standing agent ensure makes in ENSURE_WINDOW seconds, then it gives up
 ENSURE_WINDOW = 86400
+ENSURE_ASKS = 6  # starts in a row an agent's account may refuse (each one is a launch) before ensure asks once an hour
+ENSURE_ASK_AGAIN = 3600
 TITLE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 '_.,&():-]{0,59}\Z")  # agent-start --title, before the word count
 # sha256 of the shipped posture-draft-only.json: validate and status show a same-user edit of the deployed copy
 POSTURE_SHA256 = 'a901519d5ae91889ccbfa8517645bd18990826c26ad18c0b81de405cae643c06'
@@ -2082,11 +2084,13 @@ def resumed(settings, agent, session):
 
 
 def read_ensure_book(settings):
-    """{'starts': {agent: [epoch, ...]}, 'dead': {agent: epoch}}: what ensure did, to cap restarts and time a grace."""
+    """{'starts': {agent: [epoch, ...]}, 'refused': {agent: [epoch, ...]}, 'dead': {agent: epoch}}: what ensure did, to cap
+    restarts, space out the ones an account refuses and time a grace."""
     path = os.path.join(settings['state_dir'], ENSURE_STARTS)
     try:
         book = json.loads(read_file_nofollow(path, MAX_FILE).decode('utf-8'))
-        if not (isinstance(book, dict) and isinstance(book.get('starts'), dict) and isinstance(book.get('dead'), dict)):
+        if not (isinstance(book, dict) and isinstance(book.get('starts'), dict) and isinstance(book.get('dead'), dict)
+                and isinstance(book.setdefault('refused', {}), dict)):  # a book older than `refused` has none
             raise ValueError('not the expected object')
 
         def number(value):
@@ -2095,14 +2099,17 @@ def read_ensure_book(settings):
             if not -1e12 < value < 1e12:  # also NaN and infinity
                 raise ValueError('a time out of range')
             return True
-        return {'starts': dict((k, [t for t in v if number(t)]) for k, v in book['starts'].items() if isinstance(v, list)),
+
+        def times(key):
+            return dict((k, [t for t in v if number(t)]) for k, v in book[key].items() if isinstance(v, list))
+        return {'starts': times('starts'), 'refused': times('refused'),
                 'dead': dict((k, v) for k, v in book['dead'].items() if number(v))}
     except (FileNotFoundError, Missing):
         pass
     except (OSError, ValueError, OverflowError, RecursionError, SwarmError):
         say('warning: %s is damaged: nothing is started until it is removed' % path, sys.stderr)
-        return {'starts': {}, 'dead': {}, 'damaged': True}
-    return {'starts': {}, 'dead': {}}
+        return {'starts': {}, 'refused': {}, 'dead': {}, 'damaged': True}
+    return {'starts': {}, 'refused': {}, 'dead': {}}
 
 
 def boot_time():
@@ -2283,6 +2290,14 @@ def cmd_ensure(args, settings):
             """The starts the cap counts: the last day's, since this boot (a session a restart ended did not fail)."""
             return [t for t in book['starts'].get(name, []) if now - t < ENSURE_WINDOW and t >= since_boot]
 
+        def asked_later(agent):
+            """Why an agent whose account refused its last ENSURE_ASKS starts is not started now, or ''. A named run asks."""
+            asked = book['refused'].get(agent, [])
+            if name or len(asked) < ENSURE_ASKS or not 0 <= now - asked[-1] < ENSURE_ASK_AGAIN:
+                return ''
+            return 'logged out or out of quota at the last %d starts: asked again in %d min (agentd start %s asks now)' % (
+                len(asked), (ENSURE_ASK_AGAIN - (now - asked[-1])) // 60 + 1, agent)
+
         def save_book():
             if book.get('damaged'):
                 return False
@@ -2347,6 +2362,8 @@ def cmd_ensure(args, settings):
                     row['why'] = 'cannot start: ' + host_errors(agent)[0]
                 elif row['state'] in ('missing', 'dead') and not row['starts_left'] and not book.get('damaged'):
                     row['why'] = 'cannot start: ' + gave_up
+                elif row['state'] in ('missing', 'dead') and asked_later(agent['name']):
+                    row['why'] = asked_later(agent['name'])
         if not plan_only and todo:
             if os.environ.get('AGENT_START_DEPTH'):
                 out['result'] = 'failed'
@@ -2368,6 +2385,10 @@ def cmd_ensure(args, settings):
                     out['result'] = 'failed'
                     for line in host_errors(agent):
                         say('error: ' + line, sys.stderr)
+                    continue
+                if asked_later(agent['name']):
+                    row['why'] = asked_later(agent['name'])
+                    out['result'] = 'failed'
                     continue
                 account = (agent['pair'], agent['model'])
                 if refused_accounts.get(account, 0) >= 2:  # two agents said so: it is the account, and the rest would only ask again
@@ -2440,8 +2461,9 @@ def cmd_ensure(args, settings):
                     out['result'] = 'failed'
                     if code == 3:
                         refused_accounts[account] = refused_accounts.get(account, 0) + 1
-                    # not a failed attempt: the account is logged out or out of quota (3; it starts at the first run after that is
-                    # over), the lock is held (5), an older agent-start still says its pool is full (4), or agent-start refused
+                        book['refused'][agent['name']] = (book['refused'].get(agent['name'], []) + [now])[-ENSURE_ASKS:]
+                    # not a failed attempt: the account is logged out or out of quota (3; it starts once that is over, see
+                    # asked_later), the lock is held (5), an older agent-start still says its pool is full (4), or agent-start refused
                     # before it launched anything (a running session has the title, the trust file is busy)
                     if code in (3, 4, 5) or '): agent-start: refused: ' in why:
                         cancel(recent, row, now)
@@ -2449,6 +2471,7 @@ def cmd_ensure(args, settings):
                     row.update(state='started', session=session or row['session'])
                     out['started'] += 1
                     book['dead'].pop(agent['name'], None)
+                    book['refused'].pop(agent['name'], None)
             if not save_book() and not book.get('damaged'):
                 out['result'] = 'failed'
         elif not plan_only and not save_book() and not book.get('damaged'):  # nothing to start: keep the dead-since times

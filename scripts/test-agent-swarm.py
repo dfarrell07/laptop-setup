@@ -2798,7 +2798,7 @@ class Ensure(Snapshot):
             self.book(dead={'chief': time.time() - SWARM.DEAD_GRACE - 5})
             _, data, _ = self.ensure(expect=code)
             self.assertEqual((data['agents'][0]['state'], self.calls()), (state, []))
-            self.assertEqual(self.read_book(), {'starts': {'chief': []}, 'dead': {}})
+            self.assertEqual(self.read_book(), {'starts': {'chief': []}, 'refused': {}, 'dead': {}})
         # a failed second listing says nothing: the attempt is taken back and the dead-since time stays
         (self.tmp / 'list2').unlink()
         self.log.write_text('')
@@ -2806,12 +2806,12 @@ class Ensure(Snapshot):
         self.book(dead={'chief': since})
         _, data, _ = self.ensure(env={'AF_LIST_FAIL2': '1'}, expect=1)
         self.assertEqual((data['result'], self.calls()), ('failed', []))
-        self.assertEqual(self.read_book(), {'starts': {'chief': []}, 'dead': {'chief': since}})
+        self.assertEqual(self.read_book(), {'starts': {'chief': []}, 'refused': {}, 'dead': {'chief': since}})
         # output that is not text is the same: a failed listing, the attempt taken back
         self.log.write_text('')
         _, data, _ = self.ensure(env={'AF_LIST_BAD2': '1'}, expect=1)
         self.assertEqual((data['result'], self.calls()), ('failed', []))
-        self.assertEqual(self.read_book(), {'starts': {'chief': []}, 'dead': {'chief': since}})
+        self.assertEqual(self.read_book(), {'starts': {'chief': []}, 'refused': {}, 'dead': {'chief': since}})
         # mutant: no second look
         mutant = self.mutant(("                    if again is False or again is None or again[0] == 'running' or not again[1]:\n",
                               "                    if False:\n"))
@@ -2889,6 +2889,35 @@ class Ensure(Snapshot):
         _, data, _ = self.ensure(module=mutant, expect=1)
         self.assertEqual(data['agents'][0]['state'], 'gave-up')
 
+    def test_an_account_that_keeps_refusing_is_asked_once_an_hour(self):
+        # each refusal is a launch: agent-start may also take a working account for a signed-out one, at every run
+        clock = [time.time()]
+        with mock.patch.object(SWARM.time, 'time', lambda: clock[0]):
+            for _ in range(30):  # two and a half hours, a run every 5 minutes
+                _, data, _ = self.ensure(env={'AF_RUN_RC': '3'}, expect=1)
+                self.assertEqual((data['result'], data['agents'][0]['state']), ('failed', 'missing'))
+                clock[0] += 300
+            _, data, _ = self.ensure(expect=1)
+            self.assertEqual(len(self.calls()), SWARM.ENSURE_ASKS + 2)
+            self.assertIn('logged out or out of quota at the last 6 starts: asked again in ', data['agents'][0]['why'])
+            _, data, _ = self.ensure('--plan', expect=0)  # the plan says why the agent is down too
+            self.assertIn('asked again in ', data['agents'][0]['why'])
+            _, data, _ = self.ensure('chief', env={'AF_RUN_RC': '3'}, expect=1)  # a named run (agentd start) asks at once
+            self.assertEqual(len(self.calls()), SWARM.ENSURE_ASKS + 3)
+            clock[0] += SWARM.ENSURE_ASK_AGAIN - 1
+            self.ensure(expect=1)
+            self.assertEqual(len(self.calls()), SWARM.ENSURE_ASKS + 3)
+            clock[0] += 1
+            _, data, _ = self.ensure(expect=0)  # signed in again
+            self.assertEqual((data['started'], self.read_book()['refused']), (1, {}))
+        # mutant: the refusals are not kept, so every run launches it
+        mutant = self.mutant(('+ [now])[-ENSURE_ASKS:]', ')[-ENSURE_ASKS:]'))
+        self.book()
+        self.log.write_text('')
+        for _ in range(8):
+            self.ensure(module=mutant, env={'AF_RUN_RC': '3'}, expect=1)
+        self.assertEqual(len(self.calls()), 8)
+
     def test_a_refusal_before_anything_was_launched_uses_no_start(self):
         # an earlier session the owner started by hand still has the title: once it is closed, the next run starts the agent
         says = 'refused: --title Chief of Staff is already the title or name of a running session (agent-start list); use another'
@@ -2905,7 +2934,8 @@ class Ensure(Snapshot):
 
     def test_a_damaged_book_starts_nothing_and_is_not_overwritten(self):
         for text in ('{"starts": 5, "dead": {}}', 'not json', '[]', '{"starts": {}, "dead": {"chief": 1e999}}',
-                     '{"starts": {"chief": [NaN]}, "dead": {}}', '{"starts": {"chief": [-1e13]}, "dead": {}}'):
+                     '{"starts": {"chief": [NaN]}, "dead": {}}', '{"starts": {}, "dead": {}, "refused": 5}',
+                     '{"starts": {"chief": [-1e13]}, "dead": {}}'):
             (self.state / SWARM.ENSURE_STARTS).write_text(text)
             _, data, err = self.ensure(expect=1)
             self.assertEqual((data['result'], self.calls()), ('failed', []))
