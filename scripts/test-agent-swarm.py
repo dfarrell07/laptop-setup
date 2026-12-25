@@ -2930,7 +2930,7 @@ class Ensure(Snapshot):
                 clock[0] += 300
             _, data, _ = self.ensure(expect=1)
             self.assertEqual(len(self.calls()), SWARM.ENSURE_ASKS + 2)
-            self.assertIn('logged out or out of quota at the last 6 starts: asked again in ', data['agents'][0]['why'])
+            self.assertIn('refused at the last 6 starts (logged out, out of quota or a rule of agent-start): asked again in ', data['agents'][0]['why'])
             _, data, _ = self.ensure('--plan', expect=0)  # the plan says why the agent is down too
             self.assertIn('asked again in ', data['agents'][0]['why'])
             _, data, _ = self.ensure('chief', env={'AF_RUN_RC': '3'}, expect=1)  # a named run (agentd start) asks at once
@@ -2987,6 +2987,43 @@ class Ensure(Snapshot):
         for says in ('x failed: refused at launch: --chrome needs a confirmed group', 'x: claude exited at once (rc 1)'):
             self.ensure(env={'AF_RUN_RC': '1', 'AF_RUN_SAYS': says}, expect=1)
         self.assertEqual(len(self.read_book()['starts']['chief']), 2)
+
+    def test_a_refusal_of_the_agent_is_asked_once_an_hour_not_every_five_minutes(self):
+        # a content mark, a personal-only folder: agent-start refuses at once, for a cause that stays until a person acts
+        refusal = 'refused: /x was judged for --content personal, but its new worktree reads as work: pass a stricter --content'
+        says = refusal
+        clock = [time.time()]
+        with mock.patch.object(SWARM.time, 'time', lambda: clock[0]):
+            for _ in range(30):  # two and a half hours, a run every 5 minutes
+                _, data, _ = self.ensure(env={'AF_RUN_RC': '1', 'AF_RUN_SAYS': says}, expect=1)
+                self.assertEqual((data['result'], data['agents'][0]['state']), ('failed', 'missing'))
+                clock[0] += 300
+            self.assertEqual(len(self.calls()), SWARM.ENSURE_ASKS + 2)  # not 30 launches
+            self.assertEqual(self.read_book()['starts']['chief'], [])  # none of them a failed attempt: the agent is not given up on
+            _, data, _ = self.ensure(expect=1)
+            self.assertIn('asked again in ', data['agents'][0]['why'])
+            self.assertEqual(len(self.calls()), SWARM.ENSURE_ASKS + 2)
+            _, data, _ = self.ensure('--plan', expect=0)
+            self.assertIn('asked again in ', data['agents'][0]['why'])
+            clock[0] += SWARM.ENSURE_ASK_AGAIN
+            _, data, _ = self.ensure(expect=0)  # the cause is gone
+            self.assertEqual((data['started'], self.read_book()['refused']), (1, {}))
+        # the lock and a hand-started session with the title are no refusal of the agent: the next run asks again
+        for code, says in ((1, 'refused: --title Chief of Staff is already the title or name of a running session (agent-start list); '
+                               'use another'),
+                           (5, 'another agent-start has held /x/lock.flock for 20 s (AGENT_START_LOCK_WAIT)')):
+            self.book()
+            self.log.write_text('')
+            for _ in range(SWARM.ENSURE_ASKS + 2):
+                self.ensure(env={'AF_RUN_RC': str(code), 'AF_RUN_SAYS': says}, expect=1)
+            self.assertEqual((len(self.calls()), self.read_book()['refused']), (SWARM.ENSURE_ASKS + 2, {}), says)
+        # mutant: the refusal is only taken back, so every run launches again
+        mutant = self.mutant(("asks = code == 3 or (refusal and not held_title)\n", "asks = code == 3\n"))
+        self.book()
+        self.log.write_text('')
+        for _ in range(SWARM.ENSURE_ASKS + 2):
+            self.ensure(module=mutant, env={'AF_RUN_RC': '1', 'AF_RUN_SAYS': refusal}, expect=1)
+        self.assertEqual(len(self.calls()), SWARM.ENSURE_ASKS + 2)  # the real code stops at ENSURE_ASKS for an hour
 
     def test_a_damaged_book_starts_nothing_and_is_not_overwritten(self):
         for text in ('{"starts": 5, "dead": {}}', 'not json', '[]', '{"starts": {}, "dead": {"chief": 1e999}}',

@@ -81,7 +81,7 @@ ENSURE_STARTS = 'ensure-starts.json'  # in the state folder: when ensure last st
 ENSURE_MAX_STARTS = 3  # starts of one standing agent ensure makes in ENSURE_WINDOW seconds and one boot, then it gives up
 ENSURE_DAY_STARTS = 12  # and in ENSURE_WINDOW over all boots: an agent that takes the machine down is not started for ever
 ENSURE_WINDOW = 86400
-ENSURE_ASKS = 6  # starts in a row an agent's account may refuse (each one is a launch) before ensure asks once an hour
+ENSURE_ASKS = 6  # refusals of an agent's start (its account, a content mark; each is a launch) since its last start, then once an hour
 ENSURE_ASK_AGAIN = 3600
 TITLE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 '_.,&():-]{0,59}\Z")  # agent-start --title, before the word count
 # sha256 of the shipped posture-draft-only.json: validate and status show a same-user edit of the deployed copy
@@ -2318,7 +2318,8 @@ def cmd_ensure(args, settings):
             asked = book['refused'].get(agent, [])
             if name or len(asked) < ENSURE_ASKS or not 0 <= now - asked[-1] < ENSURE_ASK_AGAIN:
                 return ''
-            return 'logged out or out of quota at the last %d starts: asked again in %d min (agentd start %s asks now)' % (
+            return 'refused at the last %d starts (logged out, out of quota or a rule of agent-start): asked again in %d min ' \
+                '(agentd start %s asks now and shows why)' % (
                 len(asked), (ENSURE_ASK_AGAIN - (now - asked[-1])) // 60 + 1, agent)
 
         def save_book():
@@ -2487,13 +2488,17 @@ def cmd_ensure(args, settings):
                 if session is None:
                     row['why'] = why
                     out['result'] = 'failed'
+                    refusal = '): agent-start: refused: ' in why  # before it launched anything
+                    held_title = 'is already the title or name of a running session' in why  # a hand-started one: closed soon
                     if code == 3:
                         refused_accounts[account] = refused_accounts.get(account, 0) + 1
+                    asks = code == 3 or (refusal and not held_title)
+                    if asks:  # the same cause stays until a person acts (a login, a mark, a folder): ask once an hour
                         book['refused'][agent['name']] = (book['refused'].get(agent['name'], []) + [now])[-ENSURE_ASKS:]
                     # not a failed attempt: the account is logged out or out of quota (3; it starts once that is over, see
                     # asked_later), the lock is held (5), an older agent-start still says its pool is full (4), or agent-start refused
-                    # before it launched anything (a running session has the title, the trust file is busy)
-                    if code in (3, 4, 5) or '): agent-start: refused: ' in why:
+                    # before it launched anything (a content mark, a personal-only folder, the trust file busy)
+                    if code in (3, 4, 5) or refusal:
                         cancel(recent, row, now)
                 else:
                     row.update(state='started', session=session or row['session'])

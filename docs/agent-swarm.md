@@ -326,12 +326,14 @@ refuses, such as an `open` folder while `gh` is logged out) is not started, uses
 `failed`; the others start. Nothing applied yet is `no-snapshot`: nothing to ensure, exit 0 (a removed `applied/current`
 after a serial was applied is `unverified`, exit 1). A same-name session the swarm did not start makes the run `failed`:
 the agent stays down until the owner looks. That holds for `--plan` and with the switch off too, so a first `--plan` can
-exit 1. The folder of a standing agent has an ASCII name. A start that agent-start refuses before it launches anything
-(another run holds its lock, a session started by hand has the title it starts with) does not count toward the 3 starts a day,
-nor does one refused because the account is logged out or out of quota (agent-start's exit 3): every run asks again (two
-agents per account and model, then the others wait), and once an hour after six such refusals of an agent in a row, since
-each is a launch. So the agents start by themselves within an hour of the sign-in or the reset; `agentd start NAME` starts
-one at once. Only a start whose screen shows the message within about 2 seconds is refused so. A session that shows it
+exit 1. The folder of a standing agent has an ASCII name. A start that agent-start refuses before it launches anything does
+not count toward the 3 starts a day, nor does one refused because the account is logged out or out of quota (agent-start's
+exit 3). Another run holding its lock or a session started by hand with the title it starts with is asked again at every
+run. Any other refusal (the exit 3 ones, a content mark, a folder that is personal only) is asked again at every run
+(two agents per account and model, then the others wait) until six have been refused since the agent's last successful
+start; after that ensure asks once an hour, since each is a launch (a worktree made and removed). So the agents start by
+themselves within an hour of the sign-in, the reset or the fix; `agentd start NAME` starts one at once and shows the
+message. Only a start whose screen shows the message within about 2 seconds is refused so. A session that shows it
 later, or whose login or usage runs out while it works, counts as running and can stay on that message, after the reset
 too, until it gets another one: `agentd list` marks it stalled, and `agentd stop NAME` has the next run start it again
 from its handoff. The attempt is written to `ensure-starts.json` before the launch. With
