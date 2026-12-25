@@ -2496,7 +2496,7 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
       ${_an_to[@]+"${_an_to[@]}"} "$_an_bin" check &>/dev/null </dev/null || _an_rc=$?
       case $_an_rc in
         0) ;;
-        1) _an_msg+=("the shared notes store is not set up on this machine (owner step): the owner runs make agent-notes-init (one YubiKey touch)") ;;
+        1) _an_msg+=("the shared notes store is not set up on this machine: the owner runs make agent-notes-init (one YubiKey touch)") ;;
         # "timed out" is deliberate: the check did not run, which the auto-apply status counts as a failure, not a warning
         124) _an_msg+=("agent-notes check timed out") ;;
         *) _an_msg+=("agent-notes check failed (exit $_an_rc): run agent-notes check"); _an_broken=1 ;;
@@ -2512,20 +2512,24 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     fi
     if (( ${#_an_msg[@]} == 0 )); then record "agent-notes" "PASS"
     elif (( _an_rc == 2 || _an_broken )); then record "agent-notes" "FAIL" "$(printf '%s; ' "${_an_msg[@]}" | sed 's/; $//')"
-    else record "agent-notes" "WARN" "$(printf '%s; ' "${_an_msg[@]}" | sed 's/; $//')"; fi
+    else
+      # the marker ends the detail: laptop-auto-apply.sh reads " (owner step)" only as a suffix
+      _an_step=''
+      (( _an_rc == 1 )) && _an_step=' (owner step)'
+      record "agent-notes" "WARN" "$(printf '%s; ' "${_an_msg[@]}" | sed 's/; $//')$_an_step"; fi
     _ar_bin="$HOME/.local/bin/agent-review" _ar_rc=0
     if [[ ! -x "$_ar_bin" ]]; then
       record "agent-review" "FAIL" "$_ar_bin is missing (make apply CHUNK=agents)"
     elif (( _an_rc != 0 || ${#_an_msg[@]} > 0 )); then
       if (( _an_rc == 1 && ! _an_broken )); then
-        record "agent-review" "WARN" "waiting for the shared notes store (owner step: make agent-notes-init)"
+        record "agent-review" "WARN" "waiting for the shared notes store: the owner runs make agent-notes-init (owner step)"
       else record "agent-review" "WARN" "waiting for the agent-notes check to pass first"; fi
     else
       AGENT_NOTES="$_an_bin" ${_an_to[@]+"${_an_to[@]}"} "$_ar_bin" list &>/dev/null </dev/null || _ar_rc=$?
       if (( _ar_rc == 0 )); then record "agent-review" "PASS"
       else record "agent-review" "FAIL" "agent-review list failed (exit $_ar_rc): run agent-review list"; fi
     fi
-    unset _an_msg _an_rc _an_bin _an_to _an_tb _an_broken _ar_bin _ar_rc
+    unset _an_msg _an_rc _an_bin _an_to _an_tb _an_broken _an_step _ar_bin _ar_rc
   fi
 fi
 
