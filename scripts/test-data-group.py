@@ -1167,6 +1167,34 @@ class DataGroupTests(unittest.TestCase):
         self.git(bare2, '--git-dir=.', 'config', 'submodule.library.url', 'https://github.com/up/lib')
         self.assertEqual(self.answer_content(bare2)[1], 'internal')  # no remote of its own
 
+    def test_a_linked_worktree_inside_the_folder_is_judged_by_its_own_repository(self):
+        # a Claude Code subagent worktree under <repo>/.claude/worktrees shares the repository's config, which a
+        # `git push -u URL` fills with branch.*.remote URLs: that is the folder's own state, not an unreadable nested repo
+        self.machine('personal', work_orgs=['acme'], personal_owners=['me'])
+        top = self.repo('proj/top', 'https://github.com/me/top')
+        self.git(top, 'config', 'branch.feat.remote', 'https://github.com/me/top.git')
+        linked = top / '.claude' / 'worktrees' / 'agent-1'
+        self.git(top, 'worktree', 'add', '-q', '-b', 'feat', str(linked))
+        self.assertEqual(self.answer_content(top), (0, 'personal'))
+        self.assertEqual(self.answer(top), (0, 'personal'))
+
+    def test_a_linked_worktree_with_its_own_transport_override_is_not_confirmed(self):
+        self.machine('personal', work_orgs=['acme'], personal_owners=['me'])
+        top = self.repo('proj/top2', 'https://github.com/me/top')
+        linked = top / '.claude' / 'worktrees' / 'agent-2'
+        self.git(top, 'worktree', 'add', '-q', '-b', 'feat', str(linked))
+        self.git(top, 'config', 'extensions.worktreeConfig', 'true')
+        self.git(linked, 'config', '--worktree', 'core.sshCommand', 'ssh -i x')
+        self.assertNotEqual(self.answer_content(top), (0, 'personal'))
+
+    def test_a_linked_worktree_does_not_hide_a_work_remote_in_its_submodules(self):
+        self.machine('personal', work_orgs=['acme'], personal_owners=['me'])
+        top = self.repo('proj/top3', 'https://github.com/me/top')
+        linked = top / '.claude' / 'worktrees' / 'agent-3'
+        self.git(top, 'worktree', 'add', '-q', '-b', 'feat', str(linked))
+        (linked / '.gitmodules').write_text('[submodule "s"]\n\tpath = s\n\turl = https://github.com/acme/secret\n')
+        self.assertEqual(self.answer_content(top)[1], 'internal')
+
     def test_a_nested_clone_with_a_transport_override_is_not_confirmed_personal(self):
         self.machine('personal', work_orgs=['acme'], personal_owners=['me'])
         top = self.repo('proj/to', 'https://github.com/me/top')
