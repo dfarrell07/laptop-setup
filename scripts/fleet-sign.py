@@ -58,6 +58,7 @@ import tempfile
 import time
 
 DIRS = {'delegate-cron': 'catalog.yml', 'swarm': 'swarm.yml'}
+STAGED_BY = {'delegate-cron': 'python3 scripts/stage-delegate-cron.py', 'swarm': 'make fleet-agents CHOICE=... (its usage line names them)'}
 CHUNKS = ('agents', 'agents_swarm', 'delegate_cron')
 # the roles' own pattern (roles/claude/tasks/delegate_cron.yml, agent_swarm.yml), and no character that could break a YAML string
 SIGNER_RE = re.compile(r'^sk-ssh-ed25519@openssh\.com AAAA[A-Za-z0-9+/]+={0,3}(?: [ -~]{1,100})?\Z')
@@ -143,6 +144,9 @@ def read_staged(home):
     staged = {}
     for name, main_file in DIRS.items():
         folder = base / name
+        nothing = f'nothing is staged for {name}: run {STAGED_BY[name]}, then this again'
+        if not os.path.lexists(folder):
+            raise Refusal(f'{folder} is missing: {nothing}')
         plain_dir(folder, 'staging folder')
         files = {}
         def walk_error(err):
@@ -167,7 +171,7 @@ def read_staged(home):
                 raise Refusal(f'too many files in {folder}')
             files[rel.as_posix()] = read_regular(path)
         if main_file not in files:
-            raise Refusal(f'{folder / main_file} is missing: nothing is staged for {name}')
+            raise Refusal(f'{folder / main_file} is missing: {nothing}')
         staged[name] = files
     return staged
 

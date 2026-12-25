@@ -1333,6 +1333,15 @@ class FleetSign(Case):
         self.assertIn('delegate-cron sign askpass=never', self.calls())
 
 
+    def test_with_nothing_staged_the_refusal_names_the_command_that_stages(self):
+        for name, command in (('swarm', 'make fleet-agents CHOICE='), ('delegate-cron', 'python3 scripts/stage-delegate-cron.py')):
+            for empty in (shutil.rmtree, lambda folder: folder.mkdir()):  # the folder gone, then there with nothing in it
+                empty(self.stage / name)
+                self.assertEqual(self.go(), 2)
+                self.assertIn(f'nothing is staged for {name}: run {command}', self.out[-1])
+        self.assertEqual(self.calls(), [])
+
+
 class StaleStaging(Case):
     """The staging is older than the checkout (a `make pull` brought new prompts): the real stager in a real git checkout."""
 
