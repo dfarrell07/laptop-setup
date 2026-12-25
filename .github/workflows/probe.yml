@@ -1,0 +1,43 @@
+name: Probe
+on:
+  push:
+    branches: [cloud/ci-probe]
+concurrency:
+  group: probe
+  cancel-in-progress: true
+permissions: {}
+jobs:
+  timeout:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: sleep 200
+  long:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: sleep ${{ endsWith(github.event.head_commit.message, 'long') && 240 || 5 }}
+  legs:
+    needs: long
+    if: needs.long.outputs.legs != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - run: 'true'
+  after-timeout:
+    needs: [timeout]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "${{ needs.timeout.result }}"; exit 1
+  after-skipped:
+    needs: [long, legs]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "${{ needs.legs.result }}"
+  after-long:
+    needs: [long]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "${{ needs.long.result }}"
