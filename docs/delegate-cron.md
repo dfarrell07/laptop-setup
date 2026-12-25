@@ -623,6 +623,10 @@ manager says the watcher's timer is not running or its last run crashed. A catal
 - **`fetch-failed` outcome:** the log line names the cause (a rate limit shows as `waiting`). Run `delegate-cron token-check`; set a
   token with `delegate-cron token-set` if calls are anonymous. It recovers by itself once GitHub answers.
 - **A tick finds a lock held:** another tick or command is working; it exits 0 and the next one runs.
+- **A full disk:** a tick whose state cannot be saved logs `tick failed` (or says it on stderr) and leaves the last saved
+  `state.json` whole: it is written to a new file and renamed. The next tick that can save does that tick's work again; a
+  finished run whose results were already copied is recorded from that copy, not copied and counted twice. While it lasts no
+  tick is recorded, so the watcher reports `stale-clock`.
 
 ## Before a long absence
 

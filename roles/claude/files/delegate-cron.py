@@ -2341,6 +2341,38 @@ def note_runtime(ctx, run, outcome, secs, limit, hit, findings):
         pass  # the numbers are for tuning: losing a line costs nothing
 
 
+def harvested_before(folder, run):
+    """(folder, outcome) of a complete result folder this script already made for this very run, or None. A harvest copies the
+    results and only then saves the state; when that save fails (a full disk) the next tick harvests the run again."""
+    try:
+        names = sorted((n for n in os.listdir(folder) if STAMP_RE.match(n)), reverse=True)
+    except OSError:
+        return None
+    wanted = 'run %s' % run['dir']
+    for name in names:
+        try:
+            fd = os.open(os.path.join(folder, name, 'outcome'), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            continue
+        try:
+            data, _ = _read_fd(fd, MAX_FILE, 'outcome')
+        except (CronError, OSError):
+            continue
+        finally:
+            os.close(fd)
+        lines = data.decode('utf-8', 'replace').splitlines()
+        if len(lines) < 3 or wanted not in lines[1:4] or lines[0] not in ('ok', 'failed', 'stuck', 'no-result'):
+            continue
+        run['verdict'] = None  # the verdict line, when the kept answer had one: status and results show it as the first time
+        for line in lines:
+            if line.startswith('seconds ') and line[8:].isdigit():
+                run['secs'] = int(line[8:])
+            elif line.startswith('verdict ') and line[8:] in VERDICTS and lines[0] == 'ok':
+                run['verdict'] = line[8:]
+        return os.path.join(folder, name), lines[0]
+    return None
+
+
 def copy_results(ctx, run, outcome, ts):
     """Copy the run's result files to results/<id>/<UTC stamp>/ and keep the newest KEEP_RESULTS of them.
     -> (folder, outcome): an 'ok' run whose answer is empty or not what the task expects comes back 'no-result'."""
@@ -2352,6 +2384,9 @@ def copy_results(ctx, run, outcome, ts):
         if not ITEM_RE.match(run['item']):
             raise CronError('not an item name: %s' % one_line(run['item'], 40))
         folder = own_dir(os.path.join(folder, run['item']))  # results/<id>/<item>/<stamp>/
+    earlier = harvested_before(folder, run)
+    if earlier:  # a harvest whose state could not be saved (a full disk): the same run is not copied and counted twice
+        return earlier
     dest = os.path.join(folder, result_stamp(folder, ts))
     os.mkdir(dest, 0o700)
     texts = []
