@@ -207,6 +207,16 @@ class Watch(unittest.TestCase):
             done = self.run_watch()
             self.assertEqual('failing:merges' in done.stdout, flagged, (fails, done.stdout))
 
+    def test_an_elastic_filler_whose_runs_keep_failing_is_named_from_the_third_bad_run(self):
+        # elastic runs record their outcome only in status `elastic.bad` (no task entry): failed or empty runs must not pass quietly
+        for bad, flagged in ((0, False), (2, False), (3, True), (7, True), ('3', False), (True, False)):
+            self.set_status(status(elastic={'bad': bad}))
+            done = self.run_watch()
+            self.assertEqual('elastic-failing:' in done.stdout, flagged, (bad, done.stdout))
+            self.assertEqual(done.returncode, 1 if flagged else 0, bad)
+        self.assertEqual(self.todo_calls(), [])
+        self.assertEqual(sum('elastic-failing' in line for line in self.alerts()), 2)  # appearing and clearing: one line each
+
     def test_fails_of_a_wrong_type_are_ignored(self):
         for fails in ('3', True, -1, None, 3.5, [3]):
             self.set_status(status(tasks={'merges': waiting(fails=fails)}))

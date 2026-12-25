@@ -17,6 +17,8 @@ Findings (id: when):
                 watcher saw with the machine awake counts; a wait that long means no account had room or every start failed
   paused        delegate-cron is paused (nothing new starts)
   elastic-off   the elastic filler stopped itself
+  elastic-failing  the elastic filler's last FAIL_STREAK or more runs in a row were failed, no-result, stuck or lost
+                (status --json `elastic.bad`: its runs have no task entry, so this is the only sign)
 
 A finding that needs the owner at the machine (untrusted, stopped, stale-clock, unavailable) is also added to `todo-here` and
 removed when it clears; an add or a removal that fails is tried again on the next run. Every finding appearing or clearing is
@@ -59,7 +61,7 @@ BAD_OUTCOMES = ('failed', 'no-result', 'stuck', 'lost', 'expired')
 TASK_KINDS = ('stopped', 'failed', 'failing', 'starved')
 CONFIRM_KINDS = ('stale-clock', 'unavailable')  # shown only when seen on two runs in a row
 ID_RE = re.compile(r'\A[a-z0-9-]{1,40}\Z')
-FINDING_RE = re.compile(r'\A(?:untrusted|unavailable|stale-clock|paused|elastic-off|(?:stopped|failed|failing|starved):[a-z0-9-]{1,40})\Z')
+FINDING_RE = re.compile(r'\A(?:untrusted|unavailable|stale-clock|paused|elastic-off|elastic-failing|(?:stopped|failed|failing|starved):[a-z0-9-]{1,40})\Z')
 LOG_LIMIT = 200000
 
 # finding kind -> what the owner has to do at the machine, or None when a log line is enough
@@ -165,6 +167,9 @@ def find_problems(data, why, before, tracked):
     elastic = data.get('elastic')
     if isinstance(elastic, dict) and elastic.get('off'):
         found['elastic-off'] = 'the elastic filler turned itself off'
+    bad = elastic.get('bad') if isinstance(elastic, dict) else None
+    if isinstance(bad, int) and not isinstance(bad, bool) and bad >= FAIL_STREAK:
+        found['elastic-failing'] = 'the last %d elastic runs in a row failed or brought no result' % bad
     valid = sorted((str(k), v) for k, v in data['tasks'].items() if ID_RE.match(str(k)) and isinstance(v, dict))
     for task_id, view in valid[:MAX_TASKS]:
         if view.get('stopped'):
