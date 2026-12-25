@@ -253,14 +253,16 @@ private or unconfirmed remote, or anything unknown on a work machine.
   personal under `auto`, as `--group auto` guesses.
   Legacy `--chrome --group personal` without `--content` does not look into nested repositories.
   A checkout whose `.gitmodules` was edited or emptied after it was committed shows only the edited copy. A branch whose
-  `branch.*.remote` is a URL (as `git push -u` with a URL leaves) never reads open: it fails closed. A work-org URL there makes the folder internal, as a remote would, for a linked worktree's shared config too.
+  `branch.*.remote` is a URL (as `git push -u` with a URL leaves) never reads open: it fails closed. A work-org URL there makes the
+  folder internal, as a remote would, for a linked worktree's shared config too.
   The folder's own `core.sshCommand`, `core.gitProxy` and similar keys are read for `open` only; `personal` is judged by the
   remote's owner.
   A folder git cannot judge (an unreadable repository or `.gitmodules` in it) prints `internal` and exits 6 (class unknown):
   launchers refuse it and a strict caller never sees 0
   (unless `work_dirs` already makes the folder work).
-  A linked worktree of the folder's own repository (such as a subagent's under `.claude/worktrees`) shares its config: it is judged with
-  the folder, and only the `branch.*.remote` lines that shared config itself holds are left out: anything else (an include, `config.worktree`, `.lfsconfig`, its `.gitmodules`) still counts.
+  A linked worktree of the folder's own repository (such as a subagent's under `.claude/worktrees`) shares its config: it is
+  judged with the folder, and only the `branch.*.remote` lines that shared config itself holds are left out: anything else
+  (an include, `config.worktree`, `.lfsconfig`, its `.gitmodules`) still counts.
   A symlink inside the folder to a parent of a `work_dirs` folder (`/`, `~`) makes the folder work: over-strict, on purpose.
   The mark is about the REMOTE and where the clone came from, not the files in it. `open` also needs the repository to share
   history with the GitHub repository each remote names (one of its root commits is there, asked of `gh`): a `git init` with
