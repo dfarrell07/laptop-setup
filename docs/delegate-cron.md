@@ -167,6 +167,10 @@ hash is not the screen value), and the `make fleet-post-sign` line. It is the sa
 time that moves with the clock, so the screen and the preview print two catalog values: the sha256 before the fill (generation bump applied,
 placeholder untouched: stable, the one to compare ahead of time) and the filled one that is signed (changes by the minute, do not compare).
 With a placeholder the preview prints no fleet-post-sign line to copy; take it from the last line of the sign run.
+Before the owner signs, `make fleet-hashes-check` (no key, no touch) previews what `origin/main` would render (a temporary worktree and this
+checkout's `config.yml`) and compares the two values with the ones in the open `fleet-sign-*` todo item: exit 0 when equal, 1 when a change
+on main moved them (it prints the values the item must then carry), 2 when it cannot tell. Run it after every merge to main until the
+owner has signed.
 Afterwards `python3 scripts/accept-post-sign.py --expect-catalog SHA --expect-swarm SHA` checks, without sudo, that the signature took
 and the machine runs what was shown. Both values are required: the catalog sha256, and the swarm's signing digest (the `digest` line
 shown before the `yes`; the swarm.yml file sha is refused, since it leaves out the prompts). It checks the installed catalog against the

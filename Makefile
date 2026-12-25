@@ -2,7 +2,7 @@
        dotfiles packages repos notes \
        ssh desktop system repos_dnf redhat containers claude codex container \
        container-rebuild csb-audit ssh-keys github-ssh-keys vault-init vault-import vault-edit vault-view pull vault-share-init vault-join vault-add-key \
-       vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token drive-connect agent-notes-init vault-merge acli-token acli-login fleet-sign fleet-sign-preview fleet-post-sign fleet-agents fleet-ensure-on fleet-ensure-off schedule-review yubikey-check yubikey-sync update hooks pw-migrate agent-cred-setup agent-cred-add agent-cred-check gate worktree-prep \
+       vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token drive-connect agent-notes-init vault-merge acli-token acli-login fleet-sign fleet-sign-preview fleet-hashes-check fleet-post-sign fleet-agents fleet-ensure-on fleet-ensure-off schedule-review yubikey-check yubikey-sync update hooks pw-migrate agent-cred-setup agent-cred-add agent-cred-check gate worktree-prep \
        smoke-test-container smoke-test-user logins relogin owner-todo owner-ack \
        ci syntax-check shellcheck markdownlint commitlint check-vars-sync \
        test-scripts test-poller test-gitleaks test-% \
@@ -196,6 +196,7 @@ help:
 	@echo "  yubikey-sync [SERIALS=\"A B\"] [APPLY=1]  The guided fix for what yubikey-check shows: print the plan, or with APPLY=1 walk it step by step in a terminal"
 	@echo "  fleet-sign KEY=~/.ssh/id_..._sk.pub  Install and sign the staged scheduler catalog and agent swarm (two touches)"
 	@echo "  fleet-agents CHOICE=none|mac-setup|monitor|monitor+mac-setup [MACHINE=<agent_swarm_machine>]  Restage the agent set (validated first; no touch)"
+	@echo "  fleet-hashes-check  Does origin/main still render the hashes in the fleet-sign todo (exit 1: moved; read-only, no key)"
 	@echo "  fleet-sign-preview  The catalog sha256, swarm digest and fleet-post-sign line a fleet-sign run would show now (no key, no touch, read-only)"
 	@echo "  fleet-post-sign CATALOG=sha256 SWARM=digest [RUN=task]  Read-only check, after fleet-sign, of what it installed (fleet-sign prints the line)"
 	@echo "  fleet-ensure-on | fleet-ensure-off  Set agent_swarm_ensure_enabled and apply agents_swarm (on needs a clean ensure --plan)"
@@ -765,6 +766,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-agentd-startstop.py' \
 	'.venv/bin/python3 -I scripts/test-agent-swarm.py' \
 	'.venv/bin/python3 -I scripts/test-fleet-sign.py' \
+	'.venv/bin/python3 -I scripts/test-fleet-hashes-check.py' \
 	'.venv/bin/python3 -I scripts/test-fleet-agents.py' \
 	'.venv/bin/python3 -I scripts/test-yubikey-check.py' \
 	'.venv/bin/python3 -I scripts/test-schedule-review.py' \
@@ -1034,6 +1036,10 @@ fleet-sign: guard-not-root
 # Read-only: prints the catalog sha256 and swarm digest fleet-sign would show for the staging as it is now (same code path), and the fleet-post-sign line.
 fleet-sign-preview: guard-not-root
 	@py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; "$$py" -I scripts/fleet-sign.py --preview
+
+# No key, no touch. Checks out origin/main in a temporary worktree and compares its preview with the hashes in the fleet-sign todo items.
+fleet-hashes-check: guard-not-root
+	@py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; "$$py" scripts/fleet-hashes-check.py --python "$$py"
 
 # No touch, no root. fleet-agents restages one of the owner's prepared agent sets (refused unless agent-swarm validate accepts it);
 # fleet-ensure-on/off set agent_swarm_ensure_enabled in config.yml and apply agents_swarm. Signing stays with fleet-sign.
