@@ -7,5 +7,6 @@ Description=Restart the machine manager once a day while it is idle
 
 [Service]
 Type=oneshot
+TimeoutStartSec=10min
 Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=/bin/bash %h/.local/bin/agentd upkeep
