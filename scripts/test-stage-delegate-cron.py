@@ -97,6 +97,16 @@ class PlanTests(unittest.TestCase):
                 self.assertIn('the newest 40 when more wait' if path.name[:2] in ('01', '02') else 'one line marked `known`',
                               path.read_text())
 
+    def test_the_files_a_laptop_setup_prompt_names_exist(self):
+        for path in FILES:
+            if '-laptop-setup-' not in path.name:
+                continue
+            named = re.findall(r'(?<![\w./*-])((?:docs|roles|scripts|common|group_vars|molecule)/[\w.*/-]*[\w*]|test-[\w*-]+\.(?:py|sh))',
+                               path.read_text())
+            for name in sorted(set(named)):
+                with self.subTest(path.name, name=name):
+                    self.assertTrue(list(ROOT.glob(name if '/' in name else 'scripts/' + name)), name)
+
     def test_a_prompt_without_one_budget_line_is_refused(self):
         with self.assertRaises(SystemExit):
             stage.timeout_min(Path('x.txt'), b'no budget here\n')

@@ -1,6 +1,6 @@
 Read-only review. Do not modify the repository. After the VERDICT line described at the end, write findings as a numbered list ordered by severity (blocking, minor, note), each with file:line and how you verified it; if you find nothing, say so.
 
-Target: the template and input-guard test suites of laptop-setup (test-sshd-template.py, test-sysctl-template.py, test-chrony-template.py, test-rendered-configs.py, test-ansible-input-guards.py, test-critical-assertions.py, test-module-args.py, test-config-parser.py).
+Target: the template and input-guard test suites of laptop-setup (in scripts/: test-sshd-template.py, test-sysctl-template.py, test-chrony-template.py, test-rendered-configs.py, test-ansible-input-guards.py, test-critical-assertions.py, test-module-args.py, test-config-parser.py).
 
 Budget: up to 35 minutes, a limit and not a target: stop as soon as the work is done, and do not pad. Read whole files, not excerpts, and follow each claim to the code that backs it before you report it. A run that is stopped (time, or an account limit) loses its final answer, so work as Progress says.
 

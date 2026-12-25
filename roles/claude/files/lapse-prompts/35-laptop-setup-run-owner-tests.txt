@@ -1,6 +1,6 @@
 Read-only review. Do not modify the repository. After the VERDICT line described at the end, write findings as a numbered list ordered by severity (blocking, minor, note), each with file:line and how you verified it; if you find nothing, say so.
 
-Target: the rollout and state test suites of laptop-setup (test-owner-todo.py, test-machine-state.py, test-rollout.py, test-smoke-test.py, test-logins.py, test-auto-updates.py, test-pull.py).
+Target: the rollout, fleet and state test suites of laptop-setup (in scripts/: test-accept-*.py, test-fleet-*.py, test-*delegate-*.py, test-owner-todo.py, test-machine-state.py, test-rollout.py, test-smoke-test.py, test-logins.py, test-auto-updates.py, test-pull.py).
 
 Budget: up to 35 minutes, a limit and not a target: stop as soon as the work is done, and do not pad. Read whole files, not excerpts, and follow each claim to the code that backs it before you report it. A run that is stopped (time, or an account limit) loses its final answer, so work as Progress says.
 

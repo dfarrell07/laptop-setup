@@ -10,7 +10,7 @@ Start: read the newest `cursor.txt` in the kept folder (the folder with the larg
 Method:
 1. Find the checkout: the path on the `CHECKOUT claude-skills:` line at the top of this prompt. If there is no such line, answer with the single line `FAILED: no checkout` and stop. No network is needed and none is allowed.
 2. Work on a snapshot so the checkout stays untouched: `mkdir -p "$TMPDIR/snap" && git -C <checkout> archive origin/main | tar -x -C "$TMPDIR/snap"` (HEAD if origin/main is missing). Read files and run tests only in the snapshot; ask git for history and commits with `git -C <checkout>` (the checkout is a full copy with history, so `git log`, `git show` and `git ls-files` work there, and the snapshot has no `.git`); scratch files go only under $TMPDIR.
-3. Read skills/delegate/SKILL.md with its references and skills/delegate/scripts (delegate-cli, delegate.sh, budget.py, models.py, report.py); read skills/peers/SKILL.md and scripts/peers.py.
+3. Read skills/delegate/SKILL.md with its references and skills/delegate/scripts; read skills/peers/SKILL.md and scripts/peers.py.
 4. Compare each claim with the code: flags and subcommands that do not exist, exit codes, file paths, environment variables, output formats, defaults (models, kinds, timeouts, quota floors), and behaviour the code has that SKILL.md never mentions but a caller needs. Check the frontmatter description says when to use the skill and when not to.
 Report: findings ordered by severity, each with file:line in the snapshot, what is wrong or untrue, and how you verified it (the lines read, or the command run and its output). Drop any finding that has no file:line evidence. Close with one line on what you covered and what you skipped (as in `covered:` and `next:`).
 

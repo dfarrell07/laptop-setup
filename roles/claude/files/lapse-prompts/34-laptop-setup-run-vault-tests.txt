@@ -1,6 +1,6 @@
 Read-only review. Do not modify the repository. After the VERDICT line described at the end, write findings as a numbered list ordered by severity (blocking, minor, note), each with file:line and how you verified it; if you find nothing, say so.
 
-Target: the vault and secrets test suites of laptop-setup (test-vault-*.py, test-yubikey-lib.py, test-keyless.py, test-pw-migrate.py, test-gitleaks-config.py).
+Target: the vault and secrets test suites of laptop-setup (in scripts/: test-vault-*.py, test-*yubikey*.py, test-ssh-keys.py, test-usb-add.py, test-keyring-ctl.py, test-keyless.py, test-pw-migrate.py, test-gitleaks-config.py).
 
 Budget: up to 35 minutes, a limit and not a target: stop as soon as the work is done, and do not pad. Read whole files, not excerpts, and follow each claim to the code that backs it before you report it. A run that is stopped (time, or an account limit) loses its final answer, so work as Progress says.
 
