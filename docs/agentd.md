@@ -179,7 +179,7 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   its run folder (no commit, PR, notes or push: work that needs those, a steer or peers is `start`). Manager only, like
   `start`, with the same prompts folder, and no other delegate flag: `--target` would pick the account, `--in-place` and
   `--write` would let it change files. `--content` is delegate's (personal never on a work account, internal only on one,
-  delegate's default without it: open, or `$DELEGATE_CONTENT`). D, a git repository that lies, with its top folder, inside `agentd_roots`, is what the run reads, as
+  without it delegate's default holds (open, or `$DELEGATE_CONTENT`), except that with `--dir` the run takes the folder's class from data-group; a mark looser than the folder, or a folder data-group cannot judge, is refused, and an empty or repeated flag is exit 2). D, a git repository that lies, with its top folder, inside `agentd_roots`, is what the run reads, as
   delegate's throwaway snapshot; without it the run starts in `~/.local/state/agentd/headless-work`, an empty repository of
   its own (so a home kept in git is not what delegate snapshots), never in the manager's folder. delegate runs without the manager's `CLAUDE*` and `ANTHROPIC*` variables, so it is not run or measured
   as the manager's account. When delegate starts nothing (no account has room, the content rule), `run` says so, exits with
@@ -341,7 +341,7 @@ after a reboot, restart the pair and note it on the issue.
 (stub claude, real tmux); the folder's CLAUDE.md and permissions; the role run against a scratch home and the policy's
 `agentd start` and `run` denies; `run`'s flags, folders, caller, scrubbed environment and records (stub delegate); wrapper refusals (another session, roots, links, `--here`, prompt files outside
 `prompts/`); the relayed header and `--report-to ''`; bypass only through agentd, and no worktree opt-out even
-with a faked parent; `--group auto` with a stub delegate; the idle-only restart; the units and plists on both systems;
+with a faked parent; `--content auto` with a stub agent-start; the idle-only restart; the units and plists on both systems;
 and the smoke check (badges, last seen, checksums). `scripts/test-agentd-startstop.py`: `start NAME` and `stop NAME`. These guards are also removed in a copy of the script to show
 their test fails without them: the manager-only check, the roots check, the prompt folder check, agent-start's parent
 check and worktree check, and the idle check; `test-agent-start.py` covers `reap --ended-only` the same way.

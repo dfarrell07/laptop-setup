@@ -31,6 +31,7 @@ AGENT_RESTART=$HOME/.local/bin/agentd-restart
 STATE=$HOME/.local/state/agentd
 TODO=$HOME/.local/bin/todo-here # the owner's list of steps only they can do (docs/todo-here.md)
 DELEGATE=$HOME/.local/bin/delegate
+DATA_GROUP=$HOME/.local/libexec/agent-start/data-group # the folder's data class (docs/agent-start.md)
 ISSUE=$HOME/.local/bin/agent-issue # the issues and developer claims (docs/agent-issue.md)
 ISSUE_POSTURE=$HOME/.config/laptop-setup/agent-issue-posture.json # what a developer is denied: merges, main, requests
 HEADLESS_SECS=7200 # a run with no result for this long is said to be stalled
@@ -378,12 +379,14 @@ empty_repo() {
 # A one-off: report only, through delegate, with these flags and no others (--target, --in-place and --write would pick
 # the account or let it write)
 headless_run() {
-	local effort='' prompt='' content='' dir='' top mdir work out rc run id
+	local effort='' prompt='' content='' dir='' top mdir work out rc run id seen='' got
 	manager_only run
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--effort | --prompt-file | --content | --dir)
-			[ $# -ge 2 ] || die "$1 needs a value" 2
+			[ $# -ge 2 ] && [ -n "$2" ] || die "$1 needs a value" 2
+			case " $seen " in *" $1 "*) die "$1 given twice" 2 ;; esac
+			seen="$seen $1"
 			case $1 in
 			--effort) effort=$2 ;; --prompt-file) prompt=$2 ;; --content) content=$2 ;; --dir) dir=$2 ;;
 			esac
@@ -403,6 +406,18 @@ headless_run() {
 			die "refused: --dir $dir is not in a git repository (without --dir the run starts in an empty folder)"
 		inside_roots "$dir" && inside_roots "$top" || die "refused: --dir $dir is not inside $ROOTS (agentd_roots)"
 		work=$dir
+		# delegate trusts the mark it is given, so the folder must fit it: a run with no mark takes the folder's class, and a mark
+		# looser than the folder (open on work or personal data) is refused; a folder data-group cannot judge is refused
+		got=$(env -u AGENT_DATA_GROUP -u AGENT_DATA_CONTENT "$DATA_GROUP" --dir "$dir" --content 2>/dev/null)
+		rc=$?
+		[ "$rc" != 5 ] || rc=0 # internal, though gh could not check a fork: the strict answer holds
+		[ "$rc" = 0 ] && case $got in open | internal | personal) ;; *) rc=1 ;; esac
+		[ "$rc" = 0 ] || die "refused: data-group cannot say what data $dir holds (exit $rc): run it from a folder it confirms, or without --dir"
+		[ -n "$content" ] || content=$got
+		case $content:$got in
+		open:open | internal:open | internal:internal | personal:open | personal:personal) ;;
+		*) die "refused: data-group says $dir holds $got data, which a run marked --content $content may not read: omit --content to take the folder's class" ;;
+		esac
 	else
 		work=$STATE/headless-work
 	fi
@@ -453,12 +468,14 @@ headless_list() {
 }
 
 start() {
-	local pair='' dir='' name='' title='' prompt='' group='' content='' kind='' ok='' tmp rc mdir allowed err login
+	local pair='' dir='' name='' title='' prompt='' group='' content='' kind='' ok='' tmp rc mdir allowed err login seen=''
 	manager_only start # only the manager starts bypass agents
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--kind | --pair | --dir | --name | --title | --prompt-file | --group | --content)
-			[ $# -ge 2 ] || die "$1 needs a value" 2
+			[ $# -ge 2 ] && [ -n "$2" ] || die "$1 needs a value" 2
+			case " $seen " in *" $1 "*) die "$1 given twice" 2 ;; esac
+			seen="$seen $1"
 			case $1 in
 			--kind) kind=$2 ;; --pair) pair=$2 ;; --dir) dir=$2 ;; --name) name=$2 ;; --title) title=$2 ;; --prompt-file) prompt=$2 ;; --group) group=$2 ;; --content) content=$2 ;;
 			esac
