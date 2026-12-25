@@ -44,7 +44,9 @@
   only after the user, or instructions they wrote, approve pushing that work; that covers
   later pushes until a PR has been opened from the branch (check before each push, in the
   upstream repo too for a fork), after which pushes need a new approval for that PR, which
-  covers its later pushes. With other agent sessions in the repo, push only your own branch,
+  covers its later pushes. For a PR an agent opened from his fork, once he has approved pushing that work, its later
+  pushes need no new approval, except after an `lgtm` or approving review (see Deferred changes).
+  With other agent sessions in the repo, push only your own branch,
   warn them before a force-push and use `--force-with-lease`. Pushes to the user's own
   GitHub repos and forks go over HTTPS with gh's credentials, whatever the remote's URL
   form; a push to any other GitHub owner goes over SSH (`git pushsk` forces SSH). An SSH
@@ -72,7 +74,7 @@
 - On the user's own PRs, do these without asking (pushing keeps its own rules): keep title and
   description accurate after each push; where the repo takes `/verified`, post `/verified by CI`
   once CI is green on the current head and CI-run tests cover the change; `/retest` when CI failed on
-  infra, not the change.
+  infra, or once per head when the cause is unclear (not when the change caused it).
 - On the user's own repositories (laptop-setup, claude-skills, repo-foundation, house, health and similar; not forks kept for
   upstream PRs, and not other people's repos) these are your calls, decided by you and mentioned after (owner, 2026-12-16):
   releases and tags (the version number, whether to tag, the GitHub release), Dependabot and dependency bumps, opening PRs,
