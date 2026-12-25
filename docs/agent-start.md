@@ -253,6 +253,8 @@ private or unconfirmed remote, or anything unknown on a work machine.
   A folder git cannot judge (an unreadable repository or `.gitmodules` in it) prints `internal` and exits 6 (class unknown):
   launchers refuse it and a strict caller never sees 0
   (unless `work_dirs` already makes the folder work).
+  A linked worktree of the folder's own repository (such as a subagent's under `.claude/worktrees`) shares its config: it is judged with
+  the folder, and only what is its own (`config.worktree`, `.lfsconfig`, its `.gitmodules`) is read again.
   A symlink inside the folder to a parent of a `work_dirs` folder (`/`, `~`) makes the folder work: over-strict, on purpose.
   The mark is about the REMOTE and where the clone came from, not the files in it. `open` also needs the repository to share
   history with the GitHub repository each remote names (one of its root commits is there, asked of `gh`): a `git init` with

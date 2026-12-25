@@ -511,13 +511,28 @@ def odd_value(line):
     return True
 
 
-def transport_override(d, *opts):
+def common_dir(d, *opts):
+    """The shared git directory of the repository at d (a linked worktree's is its parent's), links resolved; None when git
+    cannot say."""
+    out = git_out(d, *opts, "rev-parse", "--git-common-dir")
+    if not out or not chomp(out):
+        return None
+    path = chomp(out)
+    return os.path.realpath(path if os.path.isabs(path) else os.path.join(d, path))
+
+
+def transport_override(d, *opts, shared=False):
     """Whether git at d reaches remotes or objects through something the URL does not show (core.sshCommand, core.gitProxy,
     GIT_SSH, a remote helper, an LFS endpoint or agent, a filter program, config set in the environment). A repository git
-    cannot ask counts too: it is not known to be clean."""
+    cannot ask counts too: it is not known to be clean. `shared`: d is a linked worktree of the folder's own repository,
+    whose shared config is judged with the folder itself, so only what is its own (config.worktree, .lfsconfig) is read."""
     if env_override():
         return True
-    status, out = git_run(d, *opts, "config", "--get-regexp", TRANSPORT_KEYS)
+    if shared:
+        status, out = (git_run(d, *opts, "config", "--worktree", "--get-regexp", TRANSPORT_KEYS)
+                       if git_out(d, *opts, "config", "--bool", "extensions.worktreeConfig") == "true\n" else (1, ""))
+    else:
+        status, out = git_run(d, *opts, "config", "--get-regexp", TRANSPORT_KEYS)
     if status not in (0, 1) or (status == 0 and any(odd_value(line) for line in out.splitlines() if line.strip())):
         return True
     # a committed .lfsconfig points LFS elsewhere, from the work tree, the index or HEAD (a bare repository has HEAD only)
@@ -556,6 +571,10 @@ def nested_remotes(cwd, written, limit=20000, places=None):
         else:
             break
     urls, seen, real, ok = [], 0, os.path.realpath(root), not transport_override(top, *topts)
+    own_common = common_dir(top, *topts)  # a linked worktree of this repository shares its config and remotes
+
+    def same_repo(path, *opts):
+        return own_common is not None and common_dir(path, *opts) == own_common
 
     def fail(err):
         nonlocal ok
@@ -587,15 +606,16 @@ def nested_remotes(cwd, written, limit=20000, places=None):
                 opts = ("--git-dir=.",) if bare else ()
                 found = with_local_remotes(here, mine, written, *opts)  # its own remotes; none: a repository nothing is known of
                 every = bare_submodule_urls(here, written) if bare else repo_urls(here, mine, written)  # and its submodules
-                if any(os.path.isdir(x) and transport_override(x) for x in dict.fromkeys(mine) if x != here):
+                if any(os.path.isdir(x) and transport_override(x, shared=same_repo(x)) for x in dict.fromkeys(mine) if x != here):
                     ok = False  # a local mirror or a git dir that rewrites where it fetches from
                     NESTED_UNREADABLE.append(here)
                 urls.extend(found)
                 if isinstance(every, list):
                     urls.extend(every)
-                if not found or not isinstance(every, list) or transport_override(here, *opts):
+                odd = transport_override(here, *opts, shared=not bare and same_repo(here))
+                if not found or not isinstance(every, list) or odd:
                     ok = False
-                    if not isinstance(every, list) or transport_override(here, *opts):
+                    if not isinstance(every, list) or odd:
                         NESTED_UNREADABLE.append(here)  # one that cannot be judged: nothing about the folder is confirmed
             except Unreadable:
                 ok = False
