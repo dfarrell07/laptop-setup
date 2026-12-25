@@ -1303,6 +1303,7 @@ class FleetSign(Case):
         self.assertEqual(self.go(), 1)
         self.assertIn('FAILED at apply delegate_cron again', self.out[-1])
         self.assertIn('no touch is left', self.out[-1])
+        self.assertNotIn('run again', self.out[-1], 'that would ask for both touches')
         self.assertNotIn('PARTIAL', self.out[-1])
 
     def test_a_ctrl_c_during_a_quiet_step_kills_the_step(self):
