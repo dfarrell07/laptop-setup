@@ -158,9 +158,10 @@ Fastest route, once per machine, when agents have staged the catalog and the swa
 prints them in full (the catalog, the spec and every prompt) with each file's full sha256, whether it is new or changed, the
 installed files it will remove, the spec's digest (each signer refuses a catalog or spec that differs from what was shown) and
 every key that will be trusted; it waits for a typed `yes`, then trusts the key, enables both,
-applies the chunks (no sudo), installs exactly the bytes it printed and signs both with two touches, checking the installed
-files before and after each signature (a signature over files that changed is removed). Read the printed text, not the staging
-folder: any process of your user can change it. The staged delegate-cron files must equal what the repository's stager renders for
+applies the chunks (no sudo), installs exactly the bytes it printed and signs both with two touches, one right after the other,
+checking the installed files before and after each signature (a signature over files that changed is removed). A missed touch or
+the wrong key costs nothing: Enter asks for that touch again. What runs after the second touch needs nobody. Read the printed
+text, not the staging folder: any process of your user can change it. The staged delegate-cron files must equal what the repository's stager renders for
 this machine (the generation aside), so a staging that holds an `@LIVE_PROOF@` or any other `@NAME@` placeholder is refused (the stager
 writes none); the swarm spec is compared to no rendering but must pass the check `agent-swarm sign` makes, validate at the files level
 (mode bypass, an unknown key, a missing serial, a file over 100000 bytes or too long a schedule prompt refuse before the `yes`, in the

@@ -23,11 +23,12 @@ Agents stage the unsigned delegate-cron catalog and the agent-swarm spec in ~/.l
   4. before any touch, `delegate-cron check` (a FAIL line, such as a delegate that ignores DELEGATE_SCHEDULED, stops it with nothing
      signed), `delegate-cron validate`, `agent-swarm validate` and `agent-swarm plan --require-apply` (the serial floor: a spec
      that apply here would refuse costs no signature); then `delegate-cron sign --expect-sha256 SHA256` (the catalog's sha256 as
-     printed above), `verify`, the delegate_cron apply again (it removes the lapse burner once it sees a verified catalog),
-     `check`, and `agent-swarm sign --expect-sha256 DIGEST`, `verify`, `apply`: two touches, back to back. Just before each touch
-     the ssh-keygen both signers selected before the yes (shown with its sha256) must still be the same file (real path, device,
-     inode, size, mtime, sha256), or nothing more is signed. DIGEST is what
-     agent-swarm's own digest function gives for the staged bytes (the repository's copy, computed in this process), shown with
+     printed above), `verify`, `agent-swarm sign --expect-sha256 DIGEST`, `verify`, `apply`: two touches, back to back. A touch that
+     fails (none in time, another key plugged in) is asked for again after Enter, so it does not cost the applies. Last, with no
+     touch left, the delegate_cron apply again (it removes the lapse burner once it sees a verified catalog) and `check`. Just
+     before each touch the ssh-keygen both signers selected before the yes (shown with its sha256) must still be the same file
+     (real path, device, inode, size, mtime, sha256), or nothing more is signed. DIGEST is
+     what agent-swarm's own digest function gives for the staged bytes (the repository's copy, computed in this process), shown with
      the spec before the `yes`; the signer refuses, before the touch, a spec with another digest;
   5. prints one result line.
 `make fleet-sign-preview` (`--preview`, no key or touch) runs the same preparation read-only and prints the catalog sha256 and swarm digest
@@ -721,6 +722,38 @@ def run(step, argv, log, env, cwd=None, interactive=False, out=print):
         raise StepFailed(f'{step} exited {code}')
 
 
+def ready_to_sign(home, staged, keygen, cron):
+    """Just before each try of a touch: the ssh-keygen both signers selected is still that file, and for the catalog the scheduler
+    has not accepted another one at its generation meanwhile."""
+    check_keygen(keygen)
+    conflict = generation_conflict(home, staged['delegate-cron']['catalog.yml']) if cron else None
+    if conflict:
+        raise StepFailed(conflict)
+
+
+def sign_step(step, argv, log, env, cwd, out, ask, check, ready):
+    """One signature. The key waits about half a minute for its touch, and the applies before it take minutes: a signer that fails is
+    run again when the owner presses Enter, and any other answer stops the run. check: the installed files are still the shown ones,
+    just before each try and after it (a changed tree means the signature is not to be trusted). ready: the rest that must hold
+    just before each try."""
+    while True:
+        check()
+        ready()
+        try:
+            run(step, argv, log, env, cwd=cwd, interactive=True, out=out)
+        except StepFailed as err:
+            try:
+                answer = ask('fleet-sign: no signature (no touch in time, or another key plugged in? the lines above say). Press Enter to try '
+                             'this touch again, or type stop: ')
+            except EOFError:
+                raise err from None
+            if answer.strip():
+                raise
+        else:
+            check()
+            return
+
+
 def swarm_floor_refusal(argv, env, cwd, log):
     """Why `agent-swarm apply` would refuse the installed spec (`plan --require-apply` exits nonzero then; an older tool without the flag
     exits 2, so it refuses too), or None only when that plan exits 0. Run before the first
@@ -929,30 +962,23 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
                     ('delegate-cron sign (touch the key)',
                      ['delegate-cron', 'sign', '--key', str(private), '--expect-sha256', sha(staged['delegate-cron']['catalog.yml'])], True),
                     ('delegate-cron verify', ['delegate-cron', 'verify'], False),
-                    # an apply that sees the verified catalog removes the lapse burner (only then does the scheduler own the runs)
-                    ('apply delegate_cron again', [make, 'apply', 'CHUNK=delegate_cron', 'NOKEY=1', 'NOSUDO=1'], False),
-                    ('delegate-cron check', ['delegate-cron', 'check'], False),
                     ('agent-swarm sign (touch the key)',
                      ['agent-swarm', 'sign', '--key', str(private), '--expect-sha256', digests['swarm']], True),
                     ('agent-swarm verify', ['agent-swarm', 'verify'], False),
-                    ('agent-swarm apply', ['agent-swarm', 'apply'], False)):
-                if 'sign' in step:
-                    verify_installed(home, staged)  # nothing changed since the owner's yes, just before the touch
-                    check_keygen(keygen)  # nor the ssh-keygen both signers selected
-                if step.startswith('delegate-cron sign'):
-                    conflict = generation_conflict(home, staged['delegate-cron']['catalog.yml'])  # the scheduler may have moved on
-                    if conflict:
-                        raise StepFailed(conflict)
+                    ('agent-swarm apply', ['agent-swarm', 'apply'], False),
+                    # an apply that sees the verified catalog removes the lapse burner (only then does the scheduler own the runs)
+                    ('apply delegate_cron again', [make, 'apply', 'CHUNK=delegate_cron', 'NOKEY=1', 'NOSUDO=1'], False),
+                    ('delegate-cron check', ['delegate-cron', 'check'], False)):
                 if argv[0] in ('delegate-cron', 'agent-swarm'):
                     argv = [str(home / '.local/bin' / argv[0]), *argv[1:]]  # the installed tool, not whatever PATH finds first
                 if interactive:
                     touches += 1
                     out(f'fleet-sign: >>> TOUCH NEEDED ({touches} of 2): {step}. Watch the YubiKey; touch it when it blinks. <<<')
+                    sign_step(step, argv, log, env, root, out, ask, lambda: verify_installed(home, staged),
+                              lambda cron=step.startswith('delegate-cron'): ready_to_sign(home, staged, keygen, cron))
                 else:
-                    out(f'fleet-sign: {step} ...')
-                run(step, argv, log, env, cwd=root, interactive=interactive, out=out)
-                if 'sign' in step:
-                    verify_installed(home, staged)  # nor while it was signed: a changed tree means do not trust the signature
+                    out(f'fleet-sign: {step}' + (' (no touch left: you can go) ...' if step.startswith('apply') else ' ...'))
+                    run(step, argv, log, env, cwd=root, out=out)
                 cron_live = cron_live or step == 'delegate-cron verify'
                 swarm_live = swarm_live or step == 'agent-swarm apply'
             step = 'final check'
@@ -976,6 +1002,9 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
             note += ('; PARTIAL: the delegate-cron catalog is signed and verified (its scheduler can now run tasks) but the swarm is NOT '
                      'confirmed applied (check `agent-swarm status`), so no standing agents are confirmed from this run; fix the cause and '
                      'run it again (the catalog stays as signed)')
+        if cron_live and swarm_live and not bad:
+            note += ('; both signatures are in place and applied, so no touch is left: after the fix an agent can finish with '
+                     '`make apply CHUNK=delegate_cron NOKEY=1 NOSUDO=1` and `delegate-cron check`')
         why = 'interrupted (ctrl-c)' if interrupted else safe(err)
         out(f'fleet-sign: FAILED at {step}: {why}{note}; output in {logpath}; config.yml is already updated, run again after fixing it')
         return 130 if interrupted else 1

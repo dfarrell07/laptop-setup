@@ -310,8 +310,9 @@ class FleetSign(Case):
         key = str(self.home / '.ssh/id_ed25519_sk')
         self.assertEqual([c.split(' ', 1)[0] + ' ' + c.split(' ')[1] for c in self.calls()],
                          ['make apply', 'make apply', 'make apply', 'delegate-cron check', 'delegate-cron validate',
-                          'agent-swarm validate', 'agent-swarm plan', 'delegate-cron sign', 'delegate-cron verify', 'make apply',
-                          'delegate-cron check', 'agent-swarm sign', 'agent-swarm verify', 'agent-swarm apply'])
+                          'agent-swarm validate', 'agent-swarm plan', 'delegate-cron sign', 'delegate-cron verify',
+                          'agent-swarm sign', 'agent-swarm verify', 'agent-swarm apply', 'make apply', 'delegate-cron check'],
+                         'no slow apply between the two touches')
         catalog = hashlib.sha256((base / 'delegate-cron/catalog.yml').read_bytes()).hexdigest()
         self.assertIn(f'delegate-cron sign --key {key} --expect-sha256 {catalog}', self.calls())
         digest = self.real_digest(self.home / '.config/laptop-setup/swarm')
@@ -1234,6 +1235,54 @@ class FleetSign(Case):
         self.assertIn('(1 of 2): delegate-cron sign', lines[touch[0]])
         self.assertIn('(2 of 2): agent-swarm sign', lines[touch[1]])
         self.assertLess(touch[0], touch[1])
+
+    def failing_signer(self, tool, times):
+        """`tool sign` fails the first `times` calls, as a missed touch does, and then behaves as before."""
+        path, count = self.home / '.local/bin' / tool, self.tmp / 'tries'
+        shutil.move(path, path.with_name(tool + '.real'))
+        path.write_text(f'#!/bin/sh\nif [ "$1" = sign ]; then\n  echo x >> {count}\n'
+                        f'  [ "$(wc -l < {count})" -gt {times} ] || {{ echo "{tool} missed" >> "$FLEET_LOG"; exit 1; }}\nfi\n'
+                        f'. {path}.real\n')
+        path.chmod(0o755)
+
+    def test_a_missed_touch_is_asked_for_again_without_a_second_apply(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        for tool in ('delegate-cron', 'agent-swarm'):
+            with self.subTest(tool=tool):
+                self.log.write_text('')
+                (self.tmp / 'tries').unlink(missing_ok=True)
+                self.failing_signer(tool, 2)
+                asked = []
+                answers = iter(['yes', '', ''])
+                self.assertEqual(self.go(ask=lambda prompt: asked.append(prompt) or next(answers)), 0, self.text())
+                self.assertEqual(self.calls().count(f'{tool} missed'), 2)
+                self.assertEqual(self.calls().count('make apply CHUNK=agents NOKEY=1 NOSUDO=1'), 1)
+                self.assertIn('Press Enter to try this touch again', asked[1])
+                shutil.move(self.home / '.local/bin' / (tool + '.real'), self.home / '.local/bin' / tool)
+
+    def test_a_missed_touch_stops_on_any_other_answer_or_a_closed_input(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        self.failing_signer('delegate-cron', 9)
+
+        def closed(prompt):
+            if 'Press Enter' in prompt:
+                raise EOFError
+            return 'yes'
+        for ask in (closed, lambda prompt: 'stop' if 'Press Enter' in prompt else 'yes'):
+            self.log.write_text('')
+            self.assertEqual(self.go(ask=ask), 1)
+            self.assertIn('FAILED at delegate-cron sign', self.out[-1])
+            self.assertEqual(self.calls().count('delegate-cron missed'), 1)
+            self.assertFalse(any(c.startswith('agent-swarm sign') for c in self.calls()))
+
+    def test_a_failure_after_both_signatures_says_no_touch_is_left(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        make = self.home / '.local/bin/make'
+        make.write_text(FAKE_TOOL.replace('exit 0', '[ "$(grep -c delegate_cron "$FLEET_LOG")" -gt 1 ] && exit 4\nexit 0'))
+        self.assertEqual(self.go(), 1)
+        self.assertIn('FAILED at apply delegate_cron again', self.out[-1])
+        self.assertIn('no touch is left', self.out[-1])
+        self.assertNotIn('PARTIAL', self.out[-1])
 
     def test_a_ctrl_c_during_a_quiet_step_kills_the_step(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
