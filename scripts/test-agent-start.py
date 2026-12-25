@@ -2856,6 +2856,34 @@ class AgentStartSwarm(AgentStartBase):
 
     # --- reap and stop ---
 
+    def test_agent_swarm_ensure_can_tell_a_refused_start_from_a_failed_one(self):
+        """ensure gives a refused start back by exit 3 or by the words "agent-start: refused: ": reworded here only, a title
+        held by a session started by hand would again use up the agent's three starts of the day."""
+        spec = importlib.util.spec_from_file_location('agent_swarm_for_refusals', ROOT / 'roles/claude/files/agent-swarm.py')
+        swarm = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(swarm)
+        agent = {'name': 'chief', 'pair': 'claude/personal', 'content': 'personal', 'dir': str(self.repo()), 'title': 'Chief',
+                 'mode': 'auto', 'worktree': True, 'model': None, 'posture': 'normal'}
+        self.machine('personal')
+        claude = (self.bin / 'claude').read_text()
+
+        def start():
+            with mock.patch.dict(os.environ, self.env(), clear=True):
+                return swarm.start_standing({'agent_start': str(self.out / 'agent-start')}, agent, str(self.prompt))
+        words = '): agent-start: refused: '  # as cmd_ensure looks for them
+        self.started(name='byhand', extra=['--title', swarm.launch_title(agent)])
+        session, why, code = start()
+        self.assertEqual((session, code, words in why), (None, 1, True), why)
+        self.start('stop', self.sessions()[0])
+        for body, want in (('echo "Not logged in"\nexec sleep 300\n', 3), ('echo "Not logged in"\nexit 3\n', 1)):
+            (self.bin / 'claude').write_text('#!/bin/bash\n' + body)  # one that exits, whatever it says, is a failed start
+            session, why, code = start()
+            self.assertEqual((session, code, words in why), (None, want, False), why)
+            if want == 1:  # after exit 3 agent-start left nothing
+                self.start('stop', 'claude-personal-src-chief')
+        (self.bin / 'claude').write_text(claude)
+        self.assertEqual(start(), ('claude-personal-src-chief', '', 0))
+
     def test_reap_never_takes_a_swarm_session_but_stop_still_does(self):
         self.started(name='plain')
         self.started(name='swarm', extra=['--via', 'swarm'])
