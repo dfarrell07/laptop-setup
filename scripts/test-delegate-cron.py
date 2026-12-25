@@ -2679,6 +2679,31 @@ class CheckoutTests(Base):
         code, out, err = self.env.cli('check')
         self.assertNotIn('FAIL', out)
 
+    def test_a_slow_classifier_is_waited_for_up_to_three_minutes_then_a_clear_failure(self):
+        # a cold classifier on a busy machine took over 60 s: `check` (fleet-sign's second check) must wait for it, not fail
+        self.env.write_catalog([task(content='internal', text=self.PROMPT)], settings=self.SETTINGS)
+        real = subprocess.run
+        waits = []
+
+        def slow(secs):
+            def run(argv, *args, **kw):
+                if '--strict' not in argv:
+                    return real(argv, *args, **kw)
+                waits.append(kw.get('timeout'))
+                if kw.get('timeout') is None or kw['timeout'] < secs:  # the helper would still be working at the deadline
+                    raise subprocess.TimeoutExpired(argv, kw.get('timeout'))
+                return real(argv, *args, **kw)
+            return run
+        with mock.patch.object(self.env.dc.subprocess, 'run', slow(120)):
+            code, out, err = self.env.cli('check')
+        self.assertIn('PASS  checkout repo holds internal data', out)
+        self.assertNotIn('FAIL', out)
+        self.assertEqual(set(waits), {180})
+        with mock.patch.object(self.env.dc.subprocess, 'run', slow(200)):
+            code, out, err = self.env.cli('check')
+        self.assertIn('FAIL  checkout repo: the folder class could not be read', out)
+        self.assertEqual(code, 1)
+
     def test_check_makes_nothing_under_the_catalog_folder(self):
         self.start(tasks=[task(content='internal', text=self.PROMPT)])
         root = Path(self.env.settings['catalog_dir'])
