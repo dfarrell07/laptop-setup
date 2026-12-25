@@ -164,8 +164,8 @@
   for a reset or fall back to a weaker model for budget reasons, run `tk` and go by it, not by your own reading of a refusal, a
   nudge, `delegate budget` or a number you remember; name what `tk` showed when you report the decision. `tk` answers how much is
   left; where work is routed is still decided by the delegate steer, the pace and lapse rules above and below, and delegate's own
-  refusals; the pace and lapse rules read their figure from `tk` too. It does not change delegate's content marks or when a
-  built-in subagent is allowed. Use plain `tk` (cache-only);
+  refusals, and it does not change delegate's content marks or when a built-in subagent is allowed. The pace and lapse
+  rules read their figure from `tk` too. Use plain `tk` (cache-only);
   never `--fresh` or `--probe-shared` for this check, which make real requests. If `tk` is missing or errors, use `delegate budget`
   and say so. If `tk` and what you see disagree (`tk` shows room and delegate refuses, or the reverse), that is a `tk` bug: report
   it with the exact commands and output (where `agent-issue` is installed, `agent-issue add --repo laptop-setup`; else to the Agent
