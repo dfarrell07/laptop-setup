@@ -820,6 +820,11 @@ def launch_title(agent):
     return '%s-%s' % (title.rstrip(" .,&():'-_"), agent['content'])  # trailing punctuation is no part of a title (agent-start)
 
 
+def title_key(title):
+    """What agent-start's title_taken compares titles by."""
+    return ' '.join(title.casefold().split()).rstrip(" .,&():'-_")
+
+
 def title_error(title):
     """agent-start --title's rules: one to four words, 1-60 characters, a limited alphabet, not a slug."""
     if not isinstance(title, str) or not TITLE_RE.match(title):
@@ -915,7 +920,7 @@ def validate(spec_data, spec, settings, level, machine=None):
                         report.error(awhere, 'session name %s is also the name of another standing agent here' % resolved)
                     sessions_named.add(resolved)
                 if out['title']:
-                    norm = ' '.join(launch_title(out).casefold().split()).rstrip(" .,&():'-_")  # agent-start's title_taken
+                    norm = title_key(launch_title(out))
                     if norm in titles:
                         report.error(awhere, 'title %s belongs to another agent on this machine' % out['title'])
                     titles.add(norm)
@@ -2038,7 +2043,8 @@ DEAD_GRACE = 600  # seconds a session may sit dead (exited or ended) before ensu
 
 
 def agent_start_sessions(settings):
-    """{session: (state, started by the swarm)} from `agent-start list` (the PAIR column ends in +swarm for the swarm's)."""
+    """{session: (state, started by the swarm, title)} from `agent-start list` (the PAIR column ends in +swarm for the
+    swarm's; a title of over 28 characters is cut there)."""
     try:
         run = subprocess.run([settings['agent_start'], 'list'], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                              timeout=60)
@@ -2049,9 +2055,10 @@ def agent_start_sessions(settings):
             run.returncode, (run.stderr.strip().splitlines() or ['no message'])[-1][:200]))
     sessions = {}
     for line in run.stdout.splitlines()[1:]:
-        fields = line.split()
+        fields = line.split(None, 7)
         if len(fields) >= 7:
-            sessions[fields[0]] = (fields[1], fields[6].endswith('+swarm'))
+            title = ''.join(fields[7:]).split(' /')[0].strip()  # it holds spaces but no /; the folder follows
+            sessions[fields[0]] = (fields[1], fields[6].endswith('+swarm'), title)
     return sessions
 
 
@@ -2081,7 +2088,18 @@ def resumed(settings, agent, session):
         found = agent_start_sessions(settings).get(session)
     except SwarmError:
         return False
-    return found == ('running', True) and session_identity(settings, session) == (agent['pair'], agent['dir'])
+    return bool(found) and found[:2] == ('running', True) and session_identity(settings, session) == (agent['pair'], agent['dir'])
+
+
+def twins(agent, sessions):
+    """The running sessions with the agent's declared title that the swarm did not start, when it starts under another one
+    (launch_title): agent-start then refuses neither, and both would do the same work."""
+    title = agent['title']
+    if launch_title(agent) == title:
+        return []
+    listed = title if len(title) <= 28 else title[:25] + '...'
+    return sorted(s for s, found in sessions.items()
+                  if found[0] == 'running' and not found[1] and title_key(found[2]) == title_key(listed))
 
 
 def read_ensure_book(settings):
@@ -2371,6 +2389,10 @@ def cmd_ensure(args, settings):
                     row['why'] = cannot + gave_up(agent['name'])
                 elif row['state'] in ('missing', 'dead') and asked_later(agent['name']):
                     row['why'] = asked_later(agent['name'])
+                beside = ', '.join(twins(agent, sessions))
+                if row['state'] != 'blocked' and beside:  # a warning only: nothing is refused for it
+                    row['why'] += ('; ' if row['why'] else '') + (
+                        'warning: %s, not started by the swarm, has its title and can run beside it: close that first' % beside)
         if not plan_only and todo:
             if os.environ.get('AGENT_START_DEPTH'):
                 out['result'] = 'failed'

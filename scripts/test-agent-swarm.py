@@ -2949,6 +2949,31 @@ class Ensure(Snapshot):
             self.ensure(module=mutant, env={'AF_RUN_RC': '3'}, expect=1)
         self.assertEqual(len(self.calls()), 8)
 
+    def test_the_plan_warns_of_a_hand_started_session_with_the_agents_title_and_blocks_nothing(self):
+        # the agent starts as "Chief of Staff-personal", so agent-start lets both run
+        def listed(name, title, pair='claude/personal', state='running'):
+            return '%-40s %-9s no 2026-12-16T04:55:29Z 5m 1m %-22s %-28s /home/x/my /proj\n' % (name, state, pair, title)
+        self.sessions(listed('claude-personal-proj-byhand', 'chief of  staff.'))
+        _, data, _ = self.ensure('--plan', expect=0)
+        row, = data['agents']
+        self.assertTrue(row['why'].startswith('warning: claude-personal-proj-byhand, not started by the swarm'), row)
+        self.assertEqual((data['result'], row['state'], data['start_possible']), ('ok', 'missing', True))
+        _, data, _ = self.ensure(expect=0)
+        self.assertEqual((data['started'], data['agents'][0]['why']), (1, ''))
+        for line in (listed('claude-personal-proj-x', 'Chief of Staff-personal'),  # that one agent-start refuses itself
+                     listed('claude-personal-proj-x', 'Chief'), listed('claude-personal-proj-x', '-'),
+                     listed('claude-personal-proj-x', 'Chief of Staff', pair='claude/work+swarm'),  # another spec agent
+                     listed('claude-personal-proj-x', 'Chief of Staff', state='exited:0')):
+            self.sessions(line)
+            self.assertEqual(self.ensure('--plan', expect=0)[1]['agents'][0]['why'], '', line)
+        long = 'Chief of Staff-and-everything-else'
+        agent = {'title': long, 'content': 'open'}
+        self.sessions(listed('claude-personal-proj-byhand', long[:25] + '...'))  # as agent-start list cuts it
+        with mock.patch.dict(os.environ, self.env):
+            sessions = SWARM.agent_start_sessions(self.settings)
+        self.assertEqual(SWARM.twins(agent, sessions), ['claude-personal-proj-byhand'])
+        self.assertEqual(SWARM.twins(dict(agent, content='internal'), sessions), [])  # the same title: refused there
+
     def test_a_refusal_before_anything_was_launched_uses_no_start(self):
         # an earlier session the owner started by hand still has the title: once it is closed, the next run starts the agent
         says = 'refused: --title Chief of Staff is already the title or name of a running session (agent-start list); use another'
