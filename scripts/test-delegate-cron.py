@@ -1932,6 +1932,26 @@ class HarvestTests(Base):
         self.env.tick(t + 120 + 361)  # harvests: ok clears the count
         self.assertEqual(self.env.state()['tasks']['t1']['bad'], 0)
 
+    def test_a_verdict_is_shown_by_status_and_results_as_one_of_three_words(self):
+        for text, word in (('VERDICT: blocking (2) see x.py:1\n', 'blocking'), ('**VERDICT:** minor, 1\n', 'minor'),
+                           ('\n`VERDICT: clean` nothing\n', 'clean'), ('VERDICT: ok %s\n' % MARKER, None)):
+            self.setUp()
+            self.env.cfg({'result_text': text})
+            self.start_one()
+            self.env.finish(0)
+            self.env.tick(self.at(6, 31))
+            self.assertEqual(self.env.state()['tasks']['t1']['last'].get('verdict'), word, text)
+            shown = self.env.cli('status')[1] + self.env.cli('results')[1] + self.env.cli('results', 't1')[1]
+            self.assertEqual(shown.count('verdict'), 3 if word else 0, shown)
+            self.assertIn('ok, verdict %s' % word if word else 'last ok (', shown)
+            self.assertNotIn('see x.py', shown)
+            self.assertNotIn(MARKER, shown)
+            self.env.tick(self.at(6, 32))  # kept by the state as it is read back
+            self.assertEqual(json.loads(self.env.cli('status', '--json')[1])['tasks']['t1']['last'].get('verdict'), word)
+
+    def test_the_worst_of_several_answers_is_the_verdict(self):
+        self.assertEqual(self.env.dc.worst_verdict([b'VERDICT: minor', b'VERDICT: blocking (1)', b'VERDICT: clean']), 'blocking')
+
     def test_results_lists_paths_not_text(self):
 
         self.start_one()
