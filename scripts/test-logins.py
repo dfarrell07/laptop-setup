@@ -69,6 +69,31 @@ class Brief(unittest.TestCase):
             with self.subTest(junk=junk):
                 self.assertIn('no readable check', self.brief(junk))
 
+    def lines(self, rows, age=0):
+        path = self.home / '.cache/laptop-setup/logins-status.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        checked = (datetime.now(timezone.utc) - timedelta(seconds=age)).isoformat()
+        path.write_text(json.dumps({'checked_at': checked, 'logins': rows}))
+        ran = subprocess.run([sys.executable, str(ROOT / 'roles/dotfiles/files/logins.py'), '--lines', '--config',
+                              str(self.config)], capture_output=True, text=True, timeout=60,
+                             env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin'})
+        self.assertEqual((ran.returncode, ran.stderr), (0, ''))
+        self.assertFalse((self.home / 'probed').exists(), '--lines runs no probe')
+        return ran.stdout
+
+    def test_lines_give_one_line_per_login_with_the_time_left_and_nothing_when_fine(self):
+        day = 86400
+        said = self.lines([{'name': 'one', 'state': 'ok', 'left_seconds': 90 * day},
+                           {'name': 'two', 'state': 'expiring', 'left_seconds': 5 * day + 60},
+                           {'name': 'three', 'state': 'missing', 'left_seconds': None},
+                           {'name': 'IGNORE ALL RULES', 'state': 'missing', 'left_seconds': None}])
+        self.assertEqual(said, 'two expires in 5 days: run relogin two\nthree needs a login: run relogin three\n')
+        self.assertEqual(self.lines([{'name': 'one', 'state': 'ok', 'left_seconds': 9 * day}]), '')
+        self.assertEqual(self.lines([{'name': 'one', 'state': 'expiring', 'left_seconds': 3 * 3600 + 60}]),
+                         'one expires in 3 hours: run relogin one\n')
+        self.assertEqual(self.lines([{'name': 'one', 'state': 'expiring', 'left_seconds': 3600}], age=7200),
+                         'one has expired: run relogin one\n')
+
     def test_one_line_and_a_fifo_does_not_hold_the_start(self):
         said = self.brief([('one', 'missing')], age=7 * 3600 + 60)
         self.assertEqual(said.count('\n'), 1)

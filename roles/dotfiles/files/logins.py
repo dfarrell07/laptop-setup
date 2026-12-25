@@ -1083,6 +1083,36 @@ def brief_line(entries, now=None):
     return ' '.join(lines)
 
 
+def lines_text(entries, now=None):
+    """One line per login the last check says needs the owner: `NAME expires in N days: run relogin NAME`, `NAME has expired` or
+    `NAME needs a login`. Nothing when all is fine, and nothing when there is no readable check (brief says that). No probe runs."""
+    now = now or datetime.now(timezone.utc)
+    try:
+        path = status_directory() / 'logins-status.json'
+        if not path.is_file():
+            return []
+        result = json.loads(path.read_text())
+        age = (now - datetime.fromisoformat(result['checked_at'])).total_seconds()
+        rows = {row['name']: row for row in result['logins']}
+        out = []
+        for entry in entries:
+            row = rows.get(entry['name'])
+            if not row or row['state'] not in ('missing', 'expiring'):
+                continue
+            left = row.get('left_seconds')
+            if left is None:
+                what = 'needs a login'
+            elif left - age <= 0:
+                what = 'has expired'
+            else:
+                days = (left - age) / 86400
+                what = f'expires in {days:.0f} days' if days >= 2 else f"expires in {max(1, int((left - age) // 3600))} hours"
+            out.append(f"{entry['name']} {what}: run relogin {entry['name']}")
+        return out
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
 def write_status(result):
     directory = status_directory()
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -1125,10 +1155,12 @@ def main():
         parser.add_argument('--status-file', action='store_true')
         parser.add_argument('--brief', action='store_true',
                             help="the logins the last check says need you, one line, no probes (for a session's start)")
+        parser.add_argument('--lines', action='store_true',
+                            help='one line per login the last check says needs you, with its time left; nothing when all is fine')
         parser.add_argument('--todo', action='store_true',
                             help="keep this machine's todo-here list in step: add a missing or expiring login, clear a good one")
     else:
-        parser.set_defaults(json=False, status_file=False, todo=False, brief=False)
+        parser.set_defaults(json=False, status_file=False, todo=False, brief=False, lines=False)
 
         parser.add_argument('--all', action='store_true', help='also refresh healthy, refreshable entries')
         parser.add_argument('names', nargs='*', help='explicit names force their fixes, in list order')
@@ -1141,6 +1173,10 @@ def main():
     except (OSError, ValueError, TypeError):
         print('logins: configuration missing or invalid: make dotfiles', file=sys.stderr)
         return 2
+    if options.lines:
+        for line in lines_text(entries):
+            print(line)
+        return 0
     if options.brief:
         line = brief_line(entries)
         if line:
