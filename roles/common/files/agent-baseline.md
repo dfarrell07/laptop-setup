@@ -42,8 +42,9 @@
   never to a repo someone else owns, even with write access. Push only after the user, or instructions they wrote,
   approve pushing that work; that covers later pushes until a PR has been opened from the branch (check before each
   push, in the upstream repo too for a fork), after which pushes need a new approval for that PR, which covers its later
-  pushes. With other agent sessions in the repo, push only your own branch, warn them before a force-push and use
-  `--force-with-lease`. Pushes to the user's own GitHub repos and forks go over HTTPS with gh's credentials, whatever the
+  pushes. For a PR an agent opened from his fork, once he has approved pushing that work, its later pushes need no new
+  approval, except after an `lgtm` or approving review (see Deferred changes). With other agent sessions in the repo,
+  push only your own branch, warn them before a force-push and use `--force-with-lease`. Pushes to the user's own GitHub repos and forks go over HTTPS with gh's credentials, whatever the
   remote's URL form; a push to any other GitHub owner goes over SSH (`git pushsk` forces SSH). An SSH push needs a
   YubiKey touch: say so first; a hang or timeout means an untouched key, not an auth failure. Never skip push hooks
   (`--no-verify`, `-c core.hooksPath=`): the pre-push hook keeps token pushes off repos the user does not own.
@@ -62,7 +63,7 @@
   his YubiKey touch, root, money, a message sent as him (mail, chat, a comment on someone else's thread) or a real
   product choice he would care about. On his own PRs, in any repository, without asking (pushing keeps its own rules): keep title and
   description accurate after each push; where the repo takes `/verified`, post `/verified by CI` once CI is green on the
-  current head and CI-run tests cover the change; `/retest` when CI failed on infra, not the change. On his forks kept
+  current head and CI-run tests cover the change; `/retest` when CI failed on infra, or once per head when the cause is unclear (not when the change caused it). On his forks kept
   for upstream PRs, pushing a new branch, or one with no open PR, is also standing approval; opening the upstream PR,
   pushing to a branch that backs an open PR, comments on others' threads and other people's repos still need him, and a
   push to any PR with an approval such as `lgtm` resets it, so name that when asking. On public repos with other
