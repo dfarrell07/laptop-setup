@@ -320,7 +320,7 @@ A fetched item is not: the next fetch makes it again.
 | Exit | Meaning | What delegate-cron does |
 | --- | --- | --- |
 | 0 | started; the run folder is on the `next:` line | records the run |
-| 3 | no allowed account has room | waiting, not a failure: tries again every tick until an account has room |
+| 3 | no allowed account has room | waiting, not a failure: asks again every 5 minutes until an account has room |
 | 2 | usage error: a config or scheduler bug | stops that task, logs loudly, never retries (one exception, below) |
 | 4 | content class refused: a catalog bug | stops that task, logs loudly |
 | other | a failure | backs off 5, 10, then 20 minutes |
@@ -404,9 +404,10 @@ Otherwise it runs the next prompt of `prompts/<folder>/*.txt` (rotating, hash pi
 `delegate run`, at most `workers` at a time, never takes the last free slot (a due clock task always finds one) and waits 60
 seconds after a start. A delegate without `pick` turns elastic off with one warning. An elastic run refused with exit 2 or 4 turns
 it off until a changed catalog is signed. The prompt is read again after `pick` returns and its hash checked against
-`elastic_sha256` before it is staged; a file that changed in between is skipped. Elastic starts nothing while a clock task is due
-and waiting. Pause only elastic with `delegate-cron pause --elastic`, and resume only it with `delegate-cron resume --elastic`
-(the clock tasks' state is left alone).
+`elastic_sha256` before it is staged; a file that changed in between is skipped. Elastic starts nothing while a clock
+task is due and could start; one that is stopped, or waits for an account or a retry, does not hold it (an internal task whose
+work accounts are out of budget can wait for days). Pause only elastic with `delegate-cron pause --elastic`, and resume only it
+with `delegate-cron resume --elastic` (the clock tasks' state is left alone).
 
 ## Prefetch: a snapshot of public GitHub data before the run
 

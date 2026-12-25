@@ -136,6 +136,7 @@ CAP_CHECK_SECONDS = 1800  # sizes are measured this often, not every tick
 QUEUE_MAX_AGE = 24 * 3600  # a fetched item that has found no free slot for this long is let go (the next fetch makes it again)
 QUEUE_MAX = 20
 RATE_WAIT_MIN = 15
+ROOM_WAIT_MIN = 5  # between two asks for an account: delegate reads an account's usage at most this often
 RECENT_WALL_MIN = 360  # minutes a fired wall-clock minute is remembered (a fall-back repeats within the hour or two)
 CLOCK_STEP_MIN = 60  # a step back of at most this many minutes does not make the scan start again
 RECENT_WALL_KEEP = 130  # how many are kept: a per-minute cron fires 60 times in the hour a fall-back repeats
@@ -2134,6 +2135,7 @@ def try_task(ctx, cat, task, ts, due=None, entry=None):
     elif outcome == 'unconfirmed':
         ctx.log('task %s: delegate run gave no usable run folder (%s): looking for the run next tick' % (label, detail))
     elif outcome == 'waiting':
+        st[retry_key] = int(ts + 60 * ROOM_WAIT_MIN)
         ctx.log_once('wait:' + task['id'], 'task %s waiting: no account has room (%s)' % (label, detail))
     elif outcome == 'stopped':
         st['stopped'] = detail
@@ -2848,6 +2850,15 @@ def elastic_skip(ctx, el, ts, reason):
     ctx.log_once('elastic-skip', 'elastic skipped, next look in %d min: %s' % (wait, reason))
 
 
+def could_start(st, ts):
+    """Is work of this task held up by nothing but a slot? Not when the task is stopped, or waits for an account or a retry:
+    that can last days (an account of its content class out of budget) and must not hold the filler too."""
+    if st.get('stopped'):
+        return False
+    return bool((st.get('queue') and st.get('start_try', 0) <= ts)
+                or (st.get('pending') is not None and not st.get('queue') and st.get('next_try', 0) <= ts))
+
+
 def process_elastic(ctx, cat, ts, deadline):
     state, el = ctx.state, ctx.state['elastic']
     cfg = cat.elastic
@@ -2855,8 +2866,8 @@ def process_elastic(ctx, cat, ts, deadline):
         return
     if running_count(state, True) >= cfg['workers'] or running_count(state) >= cat.max_runs - 1:
         return  # the last free slot is kept for the clock tasks
-    if any(ctx.task_state(t['id']).get('pending') is not None or ctx.task_state(t['id']).get('queue') for t in cat.tasks):
-        return  # clock work is due and waits for a slot or a retry: it goes first, elastic only uses what is spare
+    if any(could_start(ctx.task_state(t['id']), ts) for t in cat.tasks):
+        return  # clock work is due and waits for a slot: it goes first, elastic only uses what is spare
     if ts < el.get('cooldown_until', 0) or ts < el.get('next_try', 0) or time.monotonic() > deadline:
         return
     good, problems = elastic_prompts(ctx, cat)

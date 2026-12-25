@@ -1648,7 +1648,7 @@ class PrefetchQueue(TickBase):
         self.assertEqual(len(st['queue']), 2)
         self.assertEqual(self.env.state()['running'], [])
         self.env.cfg({'accounts': {'agy:personal': 'ok'}})
-        self.env.tick(self.at(6, 31))
+        self.env.tick(self.at(6, 35))
         self.assertEqual(len(self.env.state()['running']), 2)
         self.assertNotIn('queue', self.env.state()['tasks']['prs'])
 
@@ -1674,7 +1674,7 @@ class PrefetchQueue(TickBase):
         entry = self.env.state()['tasks']['prs']['queue'][0]
         self.catalog(self.prefetch_task('prs', dict(PRS, max_items_per_day=7)))  # re-signed with another definition
         self.env.cfg({'accounts': {'agy:personal': 'ok'}})
-        self.env.tick(self.at(6, 31))
+        self.env.tick(self.at(6, 35))
         self.assertEqual(self.env.state()['running'], [])
         self.assertNotIn('queue', self.env.state()['tasks']['prs'])
         self.assertFalse(os.path.exists(entry['snap']))

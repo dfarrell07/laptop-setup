@@ -845,21 +845,21 @@ class TickTests(Base):
         self.assertEqual(len(self.env.runs()), 1)
         self.assertIn('superseded', self.env.log())
 
-    def test_exit_3_waits_and_retries_until_the_window_ends_without_backoff(self):
+    def test_exit_3_waits_and_asks_again_every_five_minutes(self):
         self.env.write_catalog()
         self.env.tick(self.at(6, 0))
         self.env.cfg({'run_codes': [3, 3, 3]})
-        for m in (30, 31, 32):
+        for m in range(30, 43):  # delegate reads an account's usage every five minutes: asking each minute learns nothing
             self.env.tick(self.at(6, m))
-        self.assertEqual(len(self.env.runs()), 3)  # tried every tick, no backoff
+        self.assertEqual(len(self.env.runs()), 3)
         state = self.env.state()['tasks']['t1']
         self.assertFalse(state.get('fails'))
         self.assertFalse(state.get('stopped'))
         self.assertEqual(state['pending'], int(self.at(6, 30) // 60))
-        self.env.tick(self.at(6, 33))  # delegate has room again
+        self.env.tick(self.at(6, 45))  # delegate has room again
         self.assertEqual(len(self.env.runs()), 4)
         self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'started')
-        self.assertEqual(self.env.log().count('waiting: no account has room'), 1)  # one line per reason per 10 minutes
+        self.assertEqual(self.env.log().count('waiting: no account has room'), 2)  # one line per reason per 10 minutes
 
     def test_waiting_has_no_time_limit_and_runs_once_when_an_account_has_room(self):
         self.env.write_catalog()
@@ -873,7 +873,7 @@ class TickTests(Base):
         self.assertNotEqual((self.env.state()['tasks']['t1'].get('last') or {}).get('outcome'), 'missed')
         refused = len(self.env.runs())  # each refused try is a call that made no run
         self.env.cfg({'accounts': {'claude:personal': 'ok'}})
-        self.env.tick(self.at(18, 32))
+        self.env.tick(self.at(18, 36))
         self.assertEqual(len(self.env.runs()), refused + 1)
         self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'started')
         self.assertIsNone(self.env.state()['tasks']['t1']['pending'])
@@ -1720,11 +1720,11 @@ class TickTests(Base):
         self.env.tick(self.at(6, 30))
         self.assertIsNotNone(self.env.state()['tasks']['t1']['pending'])
         self.env.cfg({'run_codes': []})
-        self.env.tick(self.at(6, 20))  # ten minutes back: the 06:30 occurrence is kept, and runs now
+        self.env.tick(self.at(6, 20))  # ten minutes back: the 06:30 occurrence is kept, and runs once its wait is over
+        self.env.tick(self.at(6, 35))
         self.assertEqual(len(self.env.runs()), 2)
         self.assertIsNone(self.env.state()['tasks']['t1']['pending'])
-        self.env.tick(self.at(6, 21))
-        self.env.tick(self.at(6, 31))
+        self.env.tick(self.at(6, 36))
         self.assertEqual(len(self.env.runs()), 2)
 
     def test_a_long_sleep_on_a_wildcard_cron_logs_one_line_for_the_superseded(self):
@@ -2863,11 +2863,33 @@ class ElasticTests(Base):
         self.assertEqual(self.env.state()['elastic']['skips'], 1)
         self.assertEqual(len(self.env.calls('pick')), 1)
 
-    def test_elastic_does_not_start_while_clock_work_is_pending(self):
+    def test_elastic_goes_on_while_a_clock_task_waits_for_an_account_of_its_own_class(self):
+        # an internal task whose work accounts are out of budget waits for days: the filler's accounts are not its accounts
+        self.env.write_catalog([task(cron='30 6 * * *', content='internal')], settings={
+            'max_runs': 2, 'elastic': {'enabled': True, 'workers': 1, 'prompts': 'elastic', 'content': 'open'}},
+            elastic=self.elastic)
+        self.env.tick(self.at(6, 0))
+        self.env.cfg({'accounts': {'agy:personal': 'ok'}, 'pick': GO})
+        self.env.tick(self.at(6, 30))
+        state = self.env.state()
+        self.assertIsNotNone(state['tasks']['t1']['pending'])
+        self.assertEqual([run['elastic'] for run in state['running']], [True])
+
+    def test_elastic_goes_on_beside_a_stopped_task(self):
+        self.env.write_catalog([task(cron='30 6 * * *')], settings={
+            'max_runs': 2, 'elastic': {'enabled': True, 'workers': 1, 'prompts': 'elastic', 'content': 'open'}},
+            elastic=self.elastic)
+        self.env.tick(self.at(6, 0))
+        self.env.cfg({'run_codes': [2], 'pick': GO})
+        self.env.tick(self.at(6, 30))
+        self.assertTrue(self.env.state()['tasks']['t1']['stopped'])
+        self.assertEqual([run['elastic'] for run in self.env.state()['running']], [True])
+
+    def test_elastic_does_not_start_while_clock_work_could(self):
         self.env.write_catalog([task(cron='30 6 * * *')], settings={
             'max_runs': 3, 'elastic': {'enabled': True, 'workers': 1, 'prompts': 'elastic', 'content': 'open'}},
             elastic=self.elastic)
-        self.env.cfg({'run_codes': [3]})  # no account has room for the clock task: it stays pending
+        self.env.cfg({'run_output': 'no folder named'})  # the start is not confirmed: the clock task stays pending
         self.env.tick(self.at(6, 0))
         picks = len(self.env.calls('pick'))
         self.assertEqual(picks, 1)  # nothing was pending yet: elastic asked
@@ -2939,7 +2961,7 @@ class NoLlmTests(Base):
         self.env.tick(self.at(6, 30))
         self.assertEqual(self.env.state()['running'], [])
         self.env.cfg({'accounts': {'claude:personal': 'blocked', 'agy:personal': 'ok'}})
-        self.env.tick(self.at(6, 31))
+        self.env.tick(self.at(6, 35))
         self.assertEqual(len(self.env.state()['running']), 1)
 
     def test_a_clock_task_names_no_account_and_turns_web_off(self):
