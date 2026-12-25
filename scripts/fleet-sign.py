@@ -539,6 +539,35 @@ def swarm_digest(root, files):
     return module.digest({'swarm.yml': raw, **{rel: files[rel] for rel in refs}})
 
 
+def signing_keygen(root):
+    """The one ssh-keygen both touches use, checked in this process before the yes: the catalog signer's trusted selection
+    (trusted_ssh_keygen(sign=True) in the repository's delegate-cron.py, the file the delegate_cron chunk installs) and the swarm
+    signer's (the same name in agent-swarm.py). Refused when either cannot pick one, or when they differ (on macOS a package
+    manager's copy, which can use a security key, against Apple's, which cannot)."""
+    picked = {}
+    for tool in ('delegate-cron', 'agent-swarm'):
+        path = root / f'roles/claude/files/{tool}.py'
+        keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # loading the module must not write a __pycache__ into the checkout
+        try:
+            spec = importlib.util.spec_from_file_location(f'fleet_sign_{tool.replace("-", "_")}_keygen', path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            select = module.trusted_ssh_keygen
+        except Exception as err:
+            raise Refusal(f'cannot load the trusted ssh-keygen selection of {tool} sign from {path} ({safe(err)}): run with a Python '
+                          'that has PyYAML, such as .venv/bin/python3 scripts/fleet-sign.py --key ...') from None
+        finally:
+            sys.dont_write_bytecode = keep
+        try:
+            picked[tool] = select(sign=True)
+        except Exception as err:  # the tool's own CronError or SwarmError
+            raise Refusal(f'{tool} sign has no trusted ssh-keygen: {safe(err)}') from None
+    if picked['delegate-cron'] != picked['agent-swarm']:
+        raise Refusal(f'the two signatures would use different ssh-keygen copies (catalog {safe(picked["delegate-cron"])}, swarm '
+                      f'{safe(picked["agent-swarm"])}): nothing is signed until both select the same one')
+    return picked['delegate-cron']
+
+
 def install(home, staged, stale):
     base = home / '.config/laptop-setup'
     try:
@@ -674,7 +703,9 @@ def prepare(home, root, now):
         raise Refusal(conflict)
     check_placeholders(staged)
     stable = stable_catalog(unfilled, staged['delegate-cron']['catalog.yml'])
-    return staged, notes, {'swarm': swarm_digest(root, staged['swarm']), 'catalog_stable': sha(stable)}, cron
+    digests = {'swarm': swarm_digest(root, staged['swarm']), 'catalog_stable': sha(stable)}
+    notes.append(f'both signatures use {safe(signing_keygen(root))} (the trusted ssh-keygen selection)')
+    return staged, notes, digests, cron
 
 
 def stable_catalog(unfilled, final):

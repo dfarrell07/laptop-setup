@@ -993,7 +993,9 @@ def allowed_signers_lines(path):
 
 def trusted_ssh_keygen(sign=False):
     """The absolute path of a system ssh-keygen (never one found through PATH, which the caller's environment decides):
-    a regular executable owned by root, or for signing also by the user, that no group or other can write."""
+    a regular executable owned by root, or for signing also by the user, that no group or other can write.
+    The one shared selection: fleet-sign checks before the first touch that both signers (this one and agent-swarm's) pick the
+    same copy; load this file (importlib) and call it rather than keeping a copy of the rule. Raises CronError for none."""
     allowed = TRUSTED_UIDS + ((os.getuid(),) if sign else ())
     paths = SSH_KEYGEN_PATHS + (SSH_KEYGEN_SIGN_EXTRA if sign else ())
     if sign and sys.platform == 'darwin':  # Apple's copy cannot use a security key: a package manager's goes first
