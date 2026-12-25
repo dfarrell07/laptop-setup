@@ -25,8 +25,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      ansible: ${{ steps.filter.outputs.ansible }}
-      macos: ${{ steps.filter.outputs.macos }}
+      legs: ${{ steps.filter.outputs.legs }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -40,79 +39,76 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # The scenarios, one runner each. A pull request starts only those whose gate (default ansible) its paths
+          # switch on: a runner that starts just to skip every step still waits its turn in the queue.
+          # Longest first: GitHub starts a run's jobs in roughly this order, and runners are scarce. Successful macOS
+          # runs take 14-23 min; run_timeout ends the Molecule step first, so a hang fails the step and its log
+          # survives (a job timeout deletes it).
+          LEGS: |
+            [{"scenario": "macos", "runner": "macos-15", "timeout": 40, "run_timeout": 25, "name": "macOS", "gate": "macos"},
+             {"scenario": "debian", "runner": "ubuntu-24.04", "timeout": 30, "name": "Debian"},
+             {"scenario": "fedora", "runner": "ubuntu-24.04", "timeout": 30, "name": "Fedora"},
+             {"scenario": "packages-binaries", "runner": "ubuntu-24.04", "timeout": 45, "name": "packages-binaries", "gate": "packages"},
+             {"scenario": "rocky", "runner": "ubuntu-24.04", "timeout": 30, "name": "Rocky Linux 10"},
+             {"scenario": "ssti-guard", "runner": "ubuntu-24.04", "timeout": 10, "name": "config template injection"},
+             {"scenario": "distrobox-role", "runner": "ubuntu-24.04", "timeout": 30, "name": "distrobox-role"},
+             {"scenario": "container-offline", "runner": "ubuntu-24.04", "timeout": 30, "name": "container-offline rescue path"},
+             {"scenario": "container", "runner": "ubuntu-24.04", "timeout": 30, "name": "container provisioning"},
+             {"scenario": "container-offline-distrobox", "runner": "ubuntu-24.04", "timeout": 30,
+              "name": "container-offline-distrobox rescue path"}]
         run: |
-          if [ "${EVENT_NAME}" != "pull_request" ]; then
-            printf 'ansible=true\nmacos=true\n' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          ANSIBLE_PATHS='^(roles/|common/|group_vars/|secrets/|inventory/|site\.yml|pre-flight\.yml|ansible\.cfg|default\.config\.yml'
-          ANSIBLE_PATHS+='|requirements\.yml|requirements-test\.(txt|lock)|molecule/|scripts/'
-          ANSIBLE_PATHS+='|collections-dist/|Makefile$|\.github/scripts/'
-          ANSIBLE_PATHS+='|\.github/workflows/molecule\.yml|\.github/actions/)'
-          # What the macOS scenario reads: its CI setup, its own and the shared molecule files, the roles it converges,
-          # the vars, and the few files outside those that they run or load. Nothing else runs macOS on a PR; a push to
-          # main always does, so a path missing here is caught there (test-workflow-guards.py checks this list).
-          MACOS_PATHS='^(\.github/(actions|scripts)/|\.github/workflows/molecule\.yml$|molecule/(macos|shared)/'
-          MACOS_PATHS+='|common/|group_vars/|inventory/|secrets/|collections-dist/|default\.config\.yml$|ansible\.cfg$'
-          MACOS_PATHS+='|requirements\.yml$|requirements-test\.(txt|lock)$'
+          # What every scenario reads: the CI setup, the shared molecule files, the vars, and the few scripts they run or
+          # load, with what those load in turn. A script that no scenario reads (a test suite, an agent tool) runs none of
+          # them on a PR. A push to main always runs them all, so a path missing here is caught there
+          # (test-workflow-guards.py checks these lists).
+          SHARED_PATHS='\.github/(actions|scripts)/|\.github/workflows/molecule\.yml$|molecule/shared/'
+          SHARED_PATHS+='|common/|group_vars/|inventory/|secrets/|collections-dist/|default\.config\.yml$|ansible\.cfg$'
+          SHARED_PATHS+='|\.gpg-enforcement$|requirements\.yml$|requirements-test\.(txt|lock)$'
+          SHARED_PATHS+='|scripts/(smoke-test\.sh|vault-pass-ci\.sh|vault-lock\.py|vault-path\.sh|vault-shared\.sh|yubikey-lib\.sh'
+          SHARED_PATHS+='|parse-config\.py|verify-ansible-args\.sh|secret-vars\.json|validate-ssh-keys\.py'
+          SHARED_PATHS+='|verify-collections\.sh|gpg-policy\.sh|machine-lock\.py)$'
+          ANSIBLE_PATHS="^(${SHARED_PATHS}|molecule/|roles/|site\.yml|pre-flight\.yml|Makefile\$)"
+          # The macOS runners are the scarcest: only its own files and the roles it converges run that scenario.
+          MACOS_PATHS="^(${SHARED_PATHS}|molecule/macos/"
           MACOS_PATHS+='|roles/(common|packages|ssh|dotfiles|git_repos|notes|containers|desktop|claude|codex)/'
-          MACOS_PATHS+='|roles/system/defaults/|roles/system/templates/chrony-nts\.conf\.j2$'
-          MACOS_PATHS+='|scripts/(smoke-test\.sh|vault-pass-ci\.sh|vault-lock\.py|vault-path\.sh|vault-shared\.sh|yubikey-lib\.sh'
-          MACOS_PATHS+='|parse-config\.py|validate-ssh-keys\.py|verify-collections\.sh|gpg-policy\.sh|machine-lock\.py)$)'
-          # --no-renames: a moved file must also show under the path it left
-          changed_paths=$(git diff --name-only --no-renames "${BASE_SHA}...${HEAD_SHA}")
-          ansible_paths=$(grep -E "$ANSIBLE_PATHS" <<< "$changed_paths" || true)
-          if [ -n "$ansible_paths" ]; then
-            echo "ansible=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ansible=false" >> "$GITHUB_OUTPUT"
+          MACOS_PATHS+='|roles/system/defaults/|roles/system/templates/chrony-nts\.conf\.j2$)'
+          PACKAGES_PATHS="^(${SHARED_PATHS}|molecule/packages-binaries/|roles/packages/)"
+          gates='{"ansible": true, "macos": true, "packages": true}'
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            # --no-renames: a moved file must also show under the path it left
+            changed_paths=$(git -c core.quotePath=off diff --name-only --no-renames "${BASE_SHA}...${HEAD_SHA}")
+            gate() { if grep -Eq "$1" <<< "$changed_paths"; then echo true; else echo false; fi; }
+            gates=$(printf '{"ansible": %s, "macos": %s, "packages": %s}' \
+              "$(gate "$ANSIBLE_PATHS")" "$(gate "$MACOS_PATHS")" "$(gate "$PACKAGES_PATHS")")
           fi
-          if grep -Eq "$MACOS_PATHS" <<< "$ansible_paths"; then
-            echo "macos=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "macos=false" >> "$GITHUB_OUTPUT"
-          fi
+          legs=$(jq -c --argjson gates "$gates" 'map(select($gates[.gate // "ansible"]))' <<< "$LEGS")
+          echo "legs=$legs" | tee -a "$GITHUB_OUTPUT"
 
   molecule:
     name: Molecule (${{ matrix.name }})
     needs: changes
-    # A scenario whose gate is off (matrix.gate, default ansible: documentation-only PRs; macos: no path the macOS
-    # scenario uses changed) runs no steps and still reports success, on an ubuntu runner, not the small macOS pool.
-    runs-on: ${{ needs.changes.outputs[matrix.gate || 'ansible'] == 'true' && matrix.runner || 'ubuntu-24.04' }}
+    # Skipped only when the changed paths reach no scenario (a documentation-only PR); all-molecule-pass checks that.
+    if: needs.changes.outputs.legs != '[]'
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Longest first: GitHub starts a run's jobs in roughly this order, and runners are scarce. Successful macOS
-          # runs take 14-23 min; run_timeout ends the Molecule step first, so a hang fails the step and its log
-          # survives (a job timeout deletes it).
-          - {scenario: macos, runner: macos-15, timeout: 40, run_timeout: 25, name: macOS, gate: macos}
-          - {scenario: debian, runner: ubuntu-24.04, timeout: 30, name: Debian}
-          - {scenario: fedora, runner: ubuntu-24.04, timeout: 30, name: Fedora}
-          - {scenario: packages-binaries, runner: ubuntu-24.04, timeout: 45, name: packages-binaries}
-          - {scenario: rocky, runner: ubuntu-24.04, timeout: 30, name: Rocky Linux 10}
-          - {scenario: ssti-guard, runner: ubuntu-24.04, timeout: 10, name: config template injection}
-          - {scenario: distrobox-role, runner: ubuntu-24.04, timeout: 30, name: distrobox-role}
-          - {scenario: container-offline, runner: ubuntu-24.04, timeout: 30, name: container-offline rescue path}
-          - {scenario: container, runner: ubuntu-24.04, timeout: 30, name: container provisioning}
-          - {scenario: container-offline-distrobox, runner: ubuntu-24.04, timeout: 30, name: container-offline-distrobox rescue path}
+        include: ${{ fromJSON(needs.changes.outputs.legs) }}
     steps:
       - name: Check out the repository
-        if: needs.changes.outputs[matrix.gate || 'ansible'] == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up CI environment
-        if: needs.changes.outputs[matrix.gate || 'ansible'] == 'true'
         uses: ./.github/actions/ci-setup
 
       - name: Cache npm downloads for the Codex install (macOS)
         # The codex role's npm install fetches the pinned Codex archives (one about 70 MB) from the registry. npm checks
         # every cached archive against the registry's sha512 integrity, which the role first matches to the committed
         # roles/codex/files/package-lock.json, so a cached copy installs only if it is the reviewed archive.
-        if: needs.changes.outputs[matrix.gate || 'ansible'] == 'true' && runner.os == 'macOS'
+        if: runner.os == 'macOS'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ~/.npm/_cacache
@@ -126,7 +122,7 @@ jobs:
         # the runner's DNS server, even for 127.0.0.1 (per-zone /etc/resolver files did not help). Converge,
         # idempotence and verify each gather once. The one reader of the hostname, agent_getty_host
         # (roles/claude/defaults/main.yml), becomes molecule-macos, a valid daemon-name prefix; CI sets no agent_getty_pairs.
-        if: needs.changes.outputs[matrix.gate || 'ansible'] == 'true' && runner.os == 'macOS'
+        if: runner.os == 'macOS'
         run: |
           name=molecule-macos
           sudo scutil --set HostName "$name"
@@ -137,7 +133,7 @@ jobs:
         # Anonymous Docker Hub pulls from the shared runners get refused ("too many requests") and whole runs go red.
         # mirror.gcr.io caches Docker Hub. The scenarios pin images by digest, so the mirror cannot substitute one, and
         # podman falls back to docker.io when the mirror lacks an image. podman info fails here on a bad config.
-        if: needs.changes.outputs[matrix.gate || 'ansible'] == 'true' && runner.os == 'Linux'
+        if: runner.os == 'Linux'
         run: |
           mkdir -p "$HOME/.config/containers/registries.conf.d"
           printf '%s\n' '[[registry]]' 'location = "docker.io"' 'mirror-by-digest-only = true' \
@@ -146,7 +142,6 @@ jobs:
           podman info --format '{{json .Registries}}'
 
       - name: Run Molecule ${{ matrix.name }} scenario
-        if: needs.changes.outputs[matrix.gate || 'ansible'] == 'true'
         timeout-minutes: ${{ matrix.run_timeout || matrix.timeout }}
         env:
           SCENARIO: ${{ matrix.scenario }}
@@ -170,17 +165,19 @@ jobs:
       - changes
       - molecule
     steps:
-      # Documentation-only PRs report successful platform jobs without provisioning.
       - name: Verify required jobs succeeded
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
-          # Neither job has an `if:` (doc-only PRs and the macOS path filter skip steps, not jobs), so any result
-          # other than success, including skipped and cancelled, fails. test-workflow-guards.py runs this.
+          # Any result other than success fails, including skipped and cancelled. The one exception: the scenarios are
+          # skipped because Detect Changes succeeded and listed none. test-workflow-guards.py runs this.
           python3 -c '
           import json, os, sys
           needs = json.loads(os.environ["NEEDS"])
-          bad = [j + ": " + v["result"] for j, v in needs.items() if v["result"] != "success"]
+          changes = needs.get("changes") or {}
+          none = changes.get("result") == "success" and (changes.get("outputs") or {}).get("legs") == "[]"
+          bad = [j + ": " + v["result"] for j, v in needs.items() if v["result"] != "success"
+                 and not (j == "molecule" and v["result"] == "skipped" and none)]
           if not needs or bad:
               print("::error::Required jobs not successful: " + (", ".join(bad) or "no jobs reported"))
               sys.exit(1)
