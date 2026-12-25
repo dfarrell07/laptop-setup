@@ -1530,6 +1530,23 @@ class TickTests(Base):
         self.assertEqual(self.env.tick(self.at(6, 31)), 0)
         self.assertTrue(list((self.env.root / 'state').glob('state.json.bad-*')))
 
+    def test_an_empty_huge_or_linked_state_file_is_moved_aside_not_trusted(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        path = self.env.root / 'state' / 'state.json'
+        other = self.env.tmp / 'other-state.json'
+        other.write_text(path.read_text().replace('"seen"', '"paused": true, "seen"'))  # whole and well formed, but elsewhere
+        for n, damage in enumerate((lambda: path.write_text(''), lambda: path.write_bytes(b'{"tasks": {}, "x": "' + b'a' * 10 ** 7 + b'"}'),
+                                    lambda: (path.unlink(), path.symlink_to(other)))):
+            damage()
+            self.assertEqual(self.env.tick(self.at(6, 1 + n)), 0, n)
+            self.assertEqual(len(list(path.parent.glob('state.json.bad-*'))), 1, n)
+            self.assertFalse(path.is_symlink(), n)
+            self.assertFalse(self.env.state().get('paused'), n)
+            for bad in path.parent.glob('state.json.bad-*'):
+                bad.unlink()
+        self.assertIn('paused', other.read_text())  # the file the link named is left as it was
+
     def test_the_log_is_trimmed_and_its_lines_are_short(self):
         self.env.write_catalog()
         self.env.tick(self.at(6, 0))
