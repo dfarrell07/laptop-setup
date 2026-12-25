@@ -242,7 +242,9 @@ private or unconfirmed remote, or anything unknown on a work machine.
   Under the legacy `--group work` (or `auto` resolving to work), a `claude/work` or `codex/work` pair refuses a folder (`--dir`, each
   `--add-dir`, the new worktree, and again at launch for the recorded folders and the working directory) that the `--content` question
   confirms as the owner's personal data. It is not a guarantee: a folder data-group cannot judge, or reads as internal on a guess
-  (no repository, gh unavailable), passes, as the legacy form always did. Use `--content internal` for the strict check.
+  (no repository, gh unavailable) or a missing data-group, passes, as the legacy form always did: this differs from the refusal
+  of the `--content` form on purpose, since the check only adds a question the legacy form never asked. Use `--content internal` for
+  the strict check.
 - **The prompt is the caller's:** the mark is the folder's. The prompt file and the text it holds are not classified, so a
   caller that puts non-public text in the prompt of a session it marks `open` (or `auto` resolving to it) vouches for it.
 - **Limits, by design:** the mark is about where the clone came from. Local commits that were never published in an allowlisted

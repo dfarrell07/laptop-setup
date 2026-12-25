@@ -4862,6 +4862,35 @@ class AgentStartContent(AgentStartBase):
         self.says('open', rc=2)
         self.assertEqual(self.start('check', *self.run_args('claude/work', 'work', dir=mine)[1:]).returncode, 0)
 
+    def test_a_legacy_group_auto_that_resolves_to_work_asks_about_the_folders_at_run_time(self):
+        mine, plain = self.folder('mine-dir'), self.folder('plain-dir')
+        # the group question reads work for every folder; the content question reads only mine-dir as personal
+        self.data_group.write_text('#!/bin/sh\ncase "$*" in *--content*) case "$2" in *mine*) echo personal ;; *) echo internal ;; esac ;; *) echo work ;; esac\n')
+        self.data_group.chmod(0o755)
+        for folder, extra, ok in ((plain, [], True), (plain, ['--add-dir', str(mine)], False), (mine, [], False)):
+            result = self.start('check', *self.run_args('claude/work', 'auto', dir=folder, extra=extra)[1:])
+            self.assertEqual(result.returncode == 0, ok, (folder, extra, result.stderr))
+            if not ok:
+                self.assertEqual(result.returncode, 2)
+                self.assertIn('does not take personal data, and data-group reads', result.stderr)
+
+    def test_a_legacy_group_work_start_without_a_worktree_asks_about_its_folders(self):
+        self.by_folder(mine='personal')
+        mine, plain = self.folder('mine-dir'), self.folder('plain-dir')
+        for folder, extra in ((mine, []), (plain, ['--add-dir', str(mine)])):
+            result = self.start(*self.run_args('claude/work', 'work', dir=folder, extra=['--no-worktree', *extra]))
+            self.assertEqual(result.returncode, 2, (folder, result.stderr))
+            self.assertIn('does not take personal data, and data-group reads', result.stderr)
+        self.assertFalse(list((self.state() / 'sessions').glob('*')) if (self.state() / 'sessions').exists() else [])
+
+    def test_a_legacy_group_work_start_passes_when_data_group_is_missing(self):
+        # the check only adds a question the legacy form never asked, so no answer leaves the old behaviour (unlike the
+        # --content form, which refuses): a missing binary is not a reason to stop a start that worked before
+        args = self.run_args('claude/work', 'work', dir=self.folder('plain-dir'))[1:]
+        self.data_group.unlink()
+        result = self.start('check', *args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_a_legacy_group_work_session_refuses_a_new_worktree_that_reads_personal(self):
         src = self.repo()
         # the folder reads internal; the new worktree (its remotes differ, say) reads as the owner's personal data

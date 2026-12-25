@@ -1365,8 +1365,10 @@ EOF2
 		case $pair in */personal2) [ "$group" != personal ] || content_recheck personal "$pair" "$adddirs" refused ;; esac
 		case $pair in */personal2) [ "$group" != personal ] || [ "$(folder_content "$dir")" = personal ] ||
 			die "refused: $pair takes only data data-group confirms as the owner's personal data, and $dir is not confirmed so by the --content question (it may hold a nested work repository): use another pair" 2 ;; esac
-	else
-		# an explicit --group work never asked data-group, so a work account could be started on the owner's personal data
+	fi
+	# the legacy --group work (or auto resolving to work) never asked data-group about the folders, so a work account could be
+	# started on the owner's personal data: --dir and each --add-dir are asked here, as --content does
+	if [ -z "$content" ] && [ "$group" = work ]; then
 		d=$(work_pair_personal "$pair" "$dir"$'\n'"$adddirs") &&
 			die "refused: $pair (a work account) does not take personal data, and data-group reads $d as the owner's personal data: use a personal pair" 2
 	fi
