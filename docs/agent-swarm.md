@@ -265,7 +265,10 @@ neither is a file mode (every agent runs as the same user).
 - **The second person's data** is separated per account home and per folder, not by unix permissions: all of it belongs to
   one unix user.
 - **`agent-start check` cannot predict everything:** refusals that depend on the worktree it would create happen at fire time.
-- **A signature is per spec, not per machine:** a signed spec is valid on every machine listed in it.
+- **A signature is per spec, not per machine:** a signed spec is valid on every machine listed in it. The `fleet-sign` screen
+  shows only this machine's `agent_swarm_allow_bypass`; another listed machine reads its own.
+- **A session's sealed state has no key:** `meta.sum` is an unkeyed SHA-256, so the one-time launch mark and `prompt_sha=`
+  stop a replay of a launch, not a process of the same user that writes a bypass state folder and recomputes the digest.
 
 ## The old name
 
@@ -384,7 +387,9 @@ What each check stops, and what it does not:
   (`ansible_playbook_python`): after an apply from a worktree whose `.venv` is later deleted, the test refuses every caller, so
   bypass is off until the next apply from a checkout that keeps it (it fails closed). It runs the system's own `uname` and `ps`
   from `/usr/bin` and `/bin`, not the caller's PATH, and on Linux compares `/proc/<parent>/exe` with `TRUST_PY` by `[[ -ef ]]`,
-  a shell keyword. On Linux it reads `/proc`, so `exec -a` renaming does not pass, and an
+  a shell keyword. `-ef` compares the binary, not how it was started: any process of that python passes when its arguments
+  are `-I` and the `agent-swarm.py` path, a venv whose `python` links to it included, as does code a `.pth` file in its
+  site-packages loads before the script runs. On Linux it reads `/proc`, so `exec -a` renaming does not pass, and an
   unreadable `/proc` entry is a refusal; macOS has only `ps`, which a renamed process fools. It stops a plain agent passing the
   flags by accident or on a relayed instruction. It does not stop anything running as this user on purpose: that can run or edit
   the user-owned `agent-swarm.py`, rewrite its own argv on macOS, rewrite the argument memory of a real python process, load code
@@ -405,14 +410,17 @@ in the same conversation, and once it ends `ensure` starts it afresh.
 
 Launch checks. These apply to swarm sessions in bypass mode only; the manager's (agentd's) bypass sessions start and resume as
 before, and a swarm `auto` session that has a worktree gets only the resume check of the worktree's path shape and that its start
-folder is still in it (no link or repository identity check, as `run` takes a linked `$STATE/worktrees` for it).
+folder is still in it (no link or repository identity check, as `run` takes a linked `$STATE/worktrees` for it). So an `auto`
+session still resumes after `$STATE/worktrees` is replaced by a link, by design: it keeps its permission prompts.
 The launch step of a swarm bypass session runs only in the tmux pane `agent-start` made for it (the pane's process is the launch),
 in the start folder recorded for it, inside the worktree `run` made for that session (`$STATE/worktrees/<session>.<suffix>`, not
 linked, with no link at `$STATE/worktrees` or `$STATE`, and a worktree of the repository `run` recorded: the same git common
 directory), and only with a one-time mark that `run`, or `resume_session` for a resume or restart, sealed into its state; launch
 reads each mark file once and takes the mark, and a mark file that appears after that is a refusal. A fresh launch also passes on
 the first prompt only when its bytes have the sha256 `run` sealed (`prompt_sha=`). So replaying the launch from the state folder
-by hand, with or without an edited prompt, starts nothing unless the sealed state is forged (its digest recomputed). The pinned
+by hand, with or without an edited prompt, is refused. That holds against a replay, not against forgery by the same account:
+`meta.sum` is an unkeyed SHA-256, so a process of the owner's user can write `mode=bypass`, a mark, a `run` file and a
+`prompt_sha=` into a state folder, recompute the digest and launch. The pinned
 posture copy is checked by sha256 at launch and read by claude a moment later: a swap in between by the same user is not stopped.
 `run` and `check` refuse a swarm
 bypass on a folder that is not a git repository (it needs a new worktree), with `--here` or `--no-worktree`, or without the pinned
@@ -426,9 +434,9 @@ after the screen applies nothing. After the chunks are applied, and before eithe
 deployed `~/.local/bin/agent-start`: a `config.yml` changed while they ran, or a `SWARM_ALLOW_BYPASS=` line that is not the value
 shown, signs nothing. codex and agy entries stay `auto` only. The staged spec ships `mode: auto`.
 
-`make fleet-sign` prints the switch's value from `config.yml` and every staged `mode: bypass` entry before the `yes`: the switch at the
-top and again, with the entries once, after the listing, just above the question. An agent the parser reads as `bypass` is labelled
-"parsed agent" with its posture, each mention of the word on a line "text scan".
+`make fleet-sign` prints this machine's switch from its `config.yml` (other listed machines read their own) and every staged
+`mode: bypass` entry before the `yes`: the switch at the top and again, with the entries once, after the listing, just above the question.
+An agent the parser reads as `bypass` is labelled "parsed agent" with its posture, each mention of the word on a line "text scan".
 The staged spec is
 `~/.local/state/fleet-staging/swarm/swarm.yml`;
 a signed edit needs a higher `serial`, and `make fleet-sign` itself applies both chunks.

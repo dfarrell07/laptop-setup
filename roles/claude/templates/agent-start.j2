@@ -1528,7 +1528,8 @@ EOF4
 	command -v tmux >/dev/null || die "tmux is not installed"
 	SESSION=$(printf '%s-%s-%s' "${pair%/*}-${pair#*/}" "$(basename "$dir")" "$name" | tr -c 'A-Za-z0-9_-' '_')
 	# a swarm bypass session launches once from what run set up: a one-time mark sealed in its meta (with $sdir/run), and the
-	# prompt as run read it, so a launch replayed by hand from the state, or with another prompt, starts nothing
+	# prompt as run read it, so a launch replayed by hand from the state, or with another prompt, is refused (a replay;
+	# the same user forging the state and recomputing its unkeyed digest is not stopped)
 	run_mark='' prompt_sha=''
 	if [ "$VIA:$MODE" = swarm:bypass ]; then
 		run_mark=$(new_uuid) || die "cannot make a launch mark"
@@ -1899,7 +1900,8 @@ resume_session() {
 	# the place again, after the wait for the lock and for the harness to end, right before the new pane starts
 	[ -z "$bypass" ] || bypass_place "$sdir" "$s" || { unlock; die "refused: $BYPASS_WHY"; }
 	printf '%s\n' "$id" > "$sdir/$kind" || { unlock; die "cannot write $sdir/$kind"; }
-	# a bypass session's launch takes the mark only as sealed in its meta too, so a mark file written by hand starts nothing
+	# a bypass session's launch takes the mark only as sealed in its meta too, so a mark file written by hand alone is
+	# refused (against a replay, not against forgery of the meta by the same account)
 	if [ -n "$bypass" ]; then
 		{ grep -v '^mark=' "$sdir/meta"; printf 'mark=%s:%s\n' "$kind" "$id"; } > "$sdir/meta.new" && seal "$sdir" meta "$sdir/meta.new" ||
 			{ rm -f "$sdir/$kind"; unlock; die "cannot record the $kind mark in $sdir/meta"; }

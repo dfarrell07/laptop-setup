@@ -566,7 +566,8 @@ def show_bypass(on, entries, out, summary=False):
     only for an agent the parser reads as mode bypass; a line that merely mentions the word (a comment) is labelled as text.
     With summary, only the switch and a pointer: the entries are listed once, below the files, where the yes is asked."""
     state = 'UNKNOWN (config.yml cannot be read as one answer; treat it as ON)' if on == 'unknown' else 'ON' if on else 'off (default)'
-    out(f'swarm bypass: {BYPASS_KEY} in config.yml is {state}; this run does not change it')
+    out(f"swarm bypass: this machine's switch, {BYPASS_KEY} in config.yml, is {state}; this run does not change it "
+        "(the signature covers every machine in the spec, and each reads its own switch, not shown here)")
     if summary:
         if entries:
             out(f'  {len(entries)} staged line(s) mention bypass: listed once, after the files, just above the question.')
@@ -579,7 +580,8 @@ def show_bypass(on, entries, out, summary=False):
     elif parsed and on == 'unknown':
         out('  The switch is UNKNOWN: if it is on, the agent(s) above will run without permission prompts. Fix config.yml first.')
     elif parsed:
-        out(f'  The entries above are refused while {BYPASS_KEY} is off.')
+        out(f'  The entries above are refused on this machine while {BYPASS_KEY} is off here; another machine with it on '
+            'runs its own.')
     if parsed:
         out("  Under bypass, draft-only is only prefix Bash deny rules: bash -c 'git push', env git push, git --no-pager push "
             'and a token read are not denied.')

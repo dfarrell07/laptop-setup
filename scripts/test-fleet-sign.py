@@ -474,11 +474,11 @@ class FleetSign(Case):
         seen = []
         self.assertEqual(self.go(ask=lambda prompt: seen.append(self.text()) or 'no'), 2)
         text = self.text()
-        self.assertIn('swarm bypass: agent_swarm_allow_bypass in config.yml is off (default)', text)
+        self.assertIn("swarm bypass: this machine's switch, agent_swarm_allow_bypass in config.yml, is off (default)", text)
         self.assertIn('BYPASS (parsed agent) in the staged spec, machine m: agent chief: mode bypass', text)
         self.assertIn('BYPASS (text scan, may be a comment) in the staged spec, line 6: mode: bypass', text)
         self.assertIn('  m/chief: claude/personal, group None, mode bypass, posture draft-only', text)  # the agent's own line says it too
-        self.assertIn('refused while agent_swarm_allow_bypass is off', text)
+        self.assertIn('refused on this machine while agent_swarm_allow_bypass is off here', text)
         self.assertNotIn('BOTH SWITCHES ARE ON', text)
         # the switch is on the screen twice (top, and with the entries just above the question); the entries once
         self.assertEqual(seen[0].count('swarm bypass:'), 2)
@@ -495,7 +495,7 @@ class FleetSign(Case):
         self.config.write_text('profile: work\nagent_swarm_allow_bypass: true\n')
         self.go(answer='no')
         text = self.text()
-        self.assertIn('agent_swarm_allow_bypass in config.yml is ON', text)
+        self.assertIn('agent_swarm_allow_bypass in config.yml, is ON', text)
         self.assertIn('BOTH SWITCHES ARE ON', text)
         self.assertIn('agent_swarm_allow_bypass: true', self.config.read_text())  # left as the owner set it
 
@@ -520,6 +520,25 @@ class FleetSign(Case):
         self.assertIn('The switch is UNKNOWN: if it is on', text)
         self.assertNotIn('BOTH SWITCHES ARE ON', text)
 
+    def test_a_config_that_does_not_parse_shows_the_switch_as_unknown_to_be_treated_as_on(self):
+        self.bypass_spec()
+        self.config.write_text('profile: work\nagent_swarm_allow_bypass: false\nbroken: [unclosed\n')
+        self.go(answer='no')
+        text = self.text()
+        self.assertIn("this machine's switch, agent_swarm_allow_bypass in config.yml, is UNKNOWN (config.yml cannot be read as one "
+                      'answer; treat it as ON)', text)
+        self.assertIn('The switch is UNKNOWN: if it is on', text)
+        self.assertNotIn('is off (default)', text)
+
+    def test_a_bypass_mode_in_any_case_is_found_by_the_parser_and_the_text_scan(self):
+        for mode in ('ByPass', 'BYPASS'):
+            with self.subTest(mode=mode):
+                self.bypass_spec(mode=mode)
+                self.go(answer='no')
+                text = self.text()
+                self.assertIn(f'BYPASS (parsed agent) in the staged spec, machine m: agent chief: mode {mode}', text)
+                self.assertIn(f'BYPASS (text scan, may be a comment) in the staged spec, line 6: mode: {mode}', text)
+
     def test_a_yaml_escape_cannot_hide_a_bypass_mode(self):
         self.bypass_spec(mode='"by\\x70ass"')
         self.go(answer='no')
@@ -529,7 +548,7 @@ class FleetSign(Case):
         self.stage_spec()
         self.go(answer='no')
         text = self.text()
-        self.assertIn('swarm bypass: agent_swarm_allow_bypass in config.yml is off (default)', text)
+        self.assertIn("swarm bypass: this machine's switch, agent_swarm_allow_bypass in config.yml, is off (default)", text)
         self.assertEqual(text.count('swarm bypass:'), 1)
         self.assertNotIn('BYPASS in the staged spec', text)
 
