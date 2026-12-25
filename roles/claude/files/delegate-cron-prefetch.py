@@ -1552,6 +1552,19 @@ def release_branches(env):
     return names, rel + ['devel']
 
 
+def fetch_releases(snap, active):
+    """The releases repository as text: its default branch under releases/ and, since a z-stream's definition is only on its
+    release branch, each active release branch it has under releases-by-branch/<branch>/."""
+    branch = default_branch(snap, RELEASES_REPO)
+    if branch:
+        fetch_tree(snap, RELEASES_REPO, branch, 'releases')
+    listed = snap.step('branches ' + RELEASES_REPO, api_pages, snap.env, '/repos/%s/branches' % RELEASES_REPO)
+    present = [b.get('name') for b in listed or [] if isinstance(b, dict)]
+    for name in active:
+        if RELEASE_BRANCH_RE.match(name) and name in present:
+            fetch_tree(snap, RELEASES_REPO, name, 'releases-by-branch/' + name)
+
+
 def branch_health(snap, repo, branch):
     env = snap.env
     quoted = urllib.parse.quote(branch, safe='')
@@ -1644,9 +1657,7 @@ def fetch_subm_release_health(env, params, state_dir, snap_root, task):
                                         for t in got if isinstance(t, dict)]
     snap.repos.append(RELEASES_REPO)
     snap.put_json('tags.json', tags)
-    branch = default_branch(snap, RELEASES_REPO)
-    if branch:
-        fetch_tree(snap, RELEASES_REPO, branch, 'releases')
+    fetch_releases(snap, active)
     snap.finish({'active_branches': active})
     return Result([Item('health', item)])
 
@@ -1704,9 +1715,8 @@ def fetch_subm_fbc_addon(env, params, state_dir, snap_root, task):
             if write_pr(snap, repo, alias, pull, with_commits=True):
                 written.append(pr_key(repo, pull))
                 folders[written[-1]] = alias
-    branch = default_branch(snap, RELEASES_REPO)
-    if branch:
-        fetch_tree(snap, RELEASES_REPO, branch, 'releases')
+    _names, active = snap.step('release branches', release_branches, env) or ([], [])
+    fetch_releases(snap, active)
     snap.finish({'trigger': trigger})
     return Result([Item('fbc-addon', item, seen_commit(state_dir, task, written, listed_keys, folders))])
 

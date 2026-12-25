@@ -429,11 +429,14 @@ hash adoption already matches), not on stdin.
   - `subm-open-prs`: item `daily`, the open PRs of 12 `submariner-io` repositories updated in 24 hours (25 at most, people before
     bots), with the base branch of up to 12 of them under `repos/<repo>/<base>/`.
   - `subm-release-health`: item `health`, the four newest `release-0.N` branches and `devel` of 8 repositories:
-    `branches.json`, `gomod/`, `merged/<repo>.json` (14 days), `tags.json`, open backport PRs, and `releases/`.
+    `branches.json`, `gomod/`, `merged/<repo>.json` (14 days), `tags.json`, open backport PRs, and the `releases` repository:
+    its default branch under `releases/` and its active release branches, the only place a z-stream is defined, under
+    `releases-by-branch/<branch>/`.
   - `subm-release-mgmt`: item `srm`, open PRs of `stolostron/submariner-release-management` updated in 48 hours (15 at most, with
     `commits.json`) and its `main` branch under `srm/`.
-  - `subm-fbc-addon`: item `fbc-addon`, `submariner-operator-fbc`, `submariner-addon` and `releases` plus their PRs of 48 hours
-    (10 each). `trigger: weekly` (default) always makes the snapshot; `trigger: pr-changed` only when such a PR exists.
+  - `subm-fbc-addon`: item `fbc-addon`, `submariner-operator-fbc`, `submariner-addon` and `releases` (laid out as above) plus the
+    PRs of the first two of 48 hours (10 each). `trigger: weekly` (default) always makes the snapshot; `trigger: pr-changed`
+    only when such a PR exists.
 - `evpn-open-prs`: item `daily`, public GitHub data in the same layout and manifest as the Submariner fetchers. `repos` (1 to 5
   `OWNER/NAME`, default `openshift/evpn-gateway-appliance`), `related_search` (default true) and `max_items` (1 to 50, default 25).
   The open PRs of those repositories updated in 48 hours (people before bots), `prs/<repo>/<n>/`, and the default and base

@@ -2389,6 +2389,8 @@ class SubmReleaseHealth(SubmBase):
         self.route('/repos/submariner-io/releases/tags', [{'name': 'v0.20.0', 'commit': {'sha': SHA1}}])
         self.route('/repos/submariner-io/releases', {'default_branch': 'devel'})
         self.tarball('submariner-io/releases', 'devel', make_tar({'releases/v0.20.yaml': b'version: v0.20\n'}))
+        self.route('/repos/submariner-io/releases/branches', [{'name': n} for n in ('devel', 'release-0.20', 'release-0.15')])
+        self.tarball('submariner-io/releases', 'release-0.20', make_tar({'releases/v0.20.1.yaml': b'version: v0.20.1\n'}))
 
     def test_branches_runs_merges_tags_and_the_releases_checkout(self):
         self.standard()
@@ -2414,6 +2416,9 @@ class SubmReleaseHealth(SubmBase):
         self.assertEqual(self.readj('health', 'tags.json')['releases'], [{'name': 'v0.20.0', 'sha': SHA1}])
         self.assertEqual(self.readj('health', 'tags.json')['lighthouse'], [{'name': 'v0.20.1', 'sha': SHA2}])
         self.assertEqual(self.read('health', 'releases', 'releases', 'v0.20.yaml'), 'version: v0.20\n')
+        # a z-stream's definition is only on its release branch; release-0.15 is no longer active
+        self.assertEqual(self.read('health', 'releases-by-branch', 'release-0.20', 'releases', 'v0.20.1.yaml'), 'version: v0.20.1\n')
+        self.assertEqual(os.listdir(os.path.join(self.snap, 'health', 'releases-by-branch')), ['release-0.20'])
         # the open backport PR (base release-0.19) has meta and checks only; the devel one has nothing
         pr = os.path.join(self.snap, 'health', 'prs', 'submariner', '7')
         self.assertEqual(sorted(os.listdir(pr)), ['checks.json', 'meta.json'])
@@ -2477,6 +2482,9 @@ class SubmReleaseMgmtAndFbc(SubmBase):
                 self.pr_api(repo, p['number'], p['head']['sha'], base='main')
         self.route('/repos/submariner-io/releases', {'default_branch': 'devel'})
         self.tarball('submariner-io/releases', 'devel', make_tar({'r.yaml': b'r\n'}))
+        self.route('/repos/submariner-io/submariner/branches', [{'name': n} for n in ('devel', 'release-0.20')])
+        self.route('/repos/submariner-io/releases/branches', [{'name': n} for n in ('devel', 'release-0.20')])
+        self.tarball('submariner-io/releases', 'release-0.20', make_tar({'z.yaml': b'z\n'}))
         self.threads([])
 
     def test_the_weekly_snapshot_is_made_even_with_no_pr(self):
