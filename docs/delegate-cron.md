@@ -382,8 +382,17 @@ The same folder carries the coverage cursor. After each unit of work (a file, a 
 (`covered:` and `next:`). A scheduled job's folder is kept across runs, so the next run reads the newest `cursor.txt` among the
 kept run folders and continues at its `next:`, wrapping to the start after the last unit. Nothing fixed such as "the ten largest
 files" is read any more: every file gets its turn. The two merge reviews (01, 02) review the commits after the one in `next:`
-and answer `VERDICT: clean` (`nothing new`) when there are none. A run that is stopped before it is published (a `stuck` one)
-leaves its cursor behind, and the next run starts from the previous one.
+(the newest 40 when more wait: the reviews by file cover the rest) and answer `VERDICT: clean` (`nothing new`) when there are none.
+
+Every finding counts in the verdict of one finished answer. A run ends its `findings.md` with the line `reported` right before
+it answers, so a kept file without that line is from a run that was cut: the next run copies those findings to its own file and
+gives them like new ones, also when it skips their unit. After that a finding that still holds in a unit a run reads is one line,
+`still open`, that does not set the verdict. The scheduler does not read the line: a run whose answer it records `no-result` has
+still marked its findings.
+
+A test that cannot run confined (no tmux, unix socket, passwd entry, module, program, network, home or writable `/tmp`) is no
+finding when its error line names that: the answer lists it once in `covered:` as `not run`. A run that is
+stopped before it is published (a `stuck` one) leaves its cursor behind, and the next run starts from the previous one.
 
 Each prompt states its own budget (`Budget: up to N minutes`: 15 for light checks, 25 for code reviews, 35 for suites), and the
 run stops when the work is done. A timed task's `timeout_min` is that budget plus 15, set by `scripts/stage-delegate-cron.py`;
@@ -518,7 +527,8 @@ How it behaves:
   the folder under `prs/` and the full head); a cursor matches on the head, so a comment or label on an unchanged head is recorded
   by the carried-forward line. The prompts write `cursor.txt` at the end of every run, also when every pull request was skipped; a
   run that wrote none records nothing and is fetched again. A CI result that finishes after the last ok run does not change the
-  head or update time, so it is not reviewed again until the pull request changes.
+  head or update time, so it is not seen until the next snapshot; there the prompts still read the checks of every pull request
+  they skip and report a failure no kept `findings.md` has.
 - **Time:** a fetch runs inside one tick and is not cut short; a slow GitHub can hold the tick lock for minutes, and the next ticks
   skip while it does.
 - **The module** `delegate-cron-prefetch.py` sits next to the script (mode 0700, owned by you, not group- or world-writable, or it
