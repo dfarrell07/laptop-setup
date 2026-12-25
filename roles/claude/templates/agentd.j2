@@ -132,7 +132,7 @@ fleet status   the applied swarm spec and its agents on this machine: signature,
                its kind (standing or scheduled), pair and, for a standing one, running or not. Read-only; the source is
                agent-swarm status --json and agent-swarm ensure --plan --json (never writes anything). Exits 1 when
                agent-swarm reports an error, the plan exits non-zero (a failed or blocked agent) or it prints no JSON.
-fleet ensure [--plan]  start the standing agents that are not running (agent-swarm ensure: mode auto, never bypass).
+fleet ensure [--plan]  start the standing agents that are not running (agent-swarm ensure).
                --plan starts nothing: it says what a run would do, and records a clean plan of the applied spec (a file in
                ~/.local/state/agentd; an agent session's plan is not recorded). A run needs that record for the same applied spec,
                and is made of that spec only (a spec applied since is refused); it does nothing but plan while

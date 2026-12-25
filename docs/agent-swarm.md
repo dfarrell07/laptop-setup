@@ -369,29 +369,50 @@ A swarm session runs without permission prompts (`--permission-mode bypassPermis
    into `agent-start` and `make apply CHUNK=agents_swarm` writes it to the validator's `settings.json` as `allow_bypass`;
 2. the spec entry says `mode: bypass`, on a `claude/*` pair, and the spec is signed.
 
+**Today the validator refuses every `mode: bypass` whatever the switch says**: it does not read `allow_bypass` yet, so until a
+change to `agent-swarm.py` makes it do so, turning the switch on starts nothing in bypass.
+
 Either one missing refuses the entry: `agent-start` at `run` and again at launch, and the validator at `validate` and `apply` once its
 matching change is in (it reads `allow_bypass` from `settings.json`; until then it still refuses every `mode: bypass`). `agent-start`
-also takes `--via swarm --mode bypass` only from agent-swarm's own program (its parent process, the same kind of guardrail as agentd's,
-not a security boundary: the same account could fake it), so a plain agent with the switch on gets nothing from passing the flags;
-only a signed `mode: bypass` entry that the validator accepted reaches it. `restart` and `resume` of a swarm session that runs in bypass
-mode follow the same rule (they take a handoff file or conversation id from the caller), so such a session cannot restart itself
-(`revive` takes kept sessions only and a swarm session is never kept; `agentd-restart` and `agentd-recover` are refused for it too, since
-their parent is not agent-swarm). `attach` and messages from peers still reach a running bypass session: the limit is on how it starts and
-restarts, not on who talks to it. A bypass entry must have `posture: draft-only` (the default on claude pairs): `agent-start` refuses a
-swarm bypass session whose `--settings` file is not byte for byte the shipped draft-only posture file (its sha256 is baked into the
-launcher), so `posture: normal` cannot start in bypass. Read the posture of each bypass entry before the `yes` all the same. `fleet-sign`
-shows the switch as UNKNOWN, to be treated as on, when `config.yml` reads but not as one answer (it does not parse, or the key is set
-both ways); a file it cannot read at all
-stops it before the screen. It reads `config.yml`, not what is deployed, so after a hand edit of `~/.local/bin/agent-start` look at
-`SWARM_ALLOW_BYPASS=` there too. codex and agy entries stay `auto` only. The staged spec ships `mode: auto`.
+never sees the signed spec: it checks only the switch baked into it and that its caller looks like agent-swarm's own program.
 
-`agent-start` also refuses a swarm bypass session without the pinned `--settings` posture file (the shipped draft-only one) and
-with `--here` or `--no-worktree`: it always gets a new worktree, and launch checks both are recorded. `-e agent_swarm_allow_bypass=...`
-is refused by the wrapper. The machine switch lives in `config.yml`, which an agent with file access could edit, so the signed spec
-(the owner's touch) is the gate that counts, not the switch alone.
+What each check stops, and what it does not:
+
+- **The caller test** takes `--via swarm --mode bypass` only from a parent process that is the python3 the agent-swarm wrapper runs
+  (resolved), with `-I` and the deployed `agent-swarm.py` path (fixed at render) as its first arguments. On Linux it reads
+  `/proc`, so `exec -a` renaming does not pass, and an unreadable `/proc` entry is a refusal; macOS has only `ps`, which a renamed
+  process fools. It stops a plain agent passing the flags by accident or on a relayed instruction. It does not stop anything
+  running as this user on purpose: that can run or edit the user-owned `agent-swarm.py`, or rewrite its own argv on macOS.
+- **The two switches** are guardrails while the switch is on: `config.yml` and the deployed `agent-start` are files the same account
+  can edit, so the owner's signature on the spec is what records his decision, not a lock an agent cannot pick.
+- **`posture: draft-only`** under bypass is only prefix Bash deny rules. `bash -c 'git push'`, `env git push`,
+  `git --no-pager push` and a token read are not denied; there is no prompt left to catch them.
+
+`restart` and `resume` of a swarm session that runs in bypass mode follow the caller test too (they take a handoff file or
+conversation id from the caller), so such a session cannot restart itself; `agentd-restart` and `agentd-recover` are refused for it,
+since their parent is not agent-swarm. A swarm session is never a kept one, whatever its state says (`keep=1` with `via=swarm` is
+refused), so `revive` does not reach it either. `attach` and messages from peers still reach a running bypass session: the limit is
+on how it starts and restarts, not on who talks to it.
+`agent-swarm` has no restart of its own, so a bypass session is not restarted from its handoff when its context fills: it goes on
+in the same conversation, and once it ends `ensure` starts it afresh.
+
+Launch checks. The launch step of a swarm bypass session runs only in the tmux pane `agent-start` made for it (the pane's process is
+the launch), in the start folder recorded for it, inside the worktree `run` made for that session (`$STATE/worktrees/<session>.<suffix>`,
+not linked, with no link at `$STATE/worktrees` or `$STATE`), and with a resume or restart mark that `resume_session` sealed into its
+state and launch takes once; so replaying the launch from the state folder by hand starts nothing. `run` and `check` refuse a swarm
+bypass on a folder that is not a git repository (it needs a new worktree), with `--here` or `--no-worktree`, or without the pinned
+`--settings` file whose bytes are the shipped draft-only posture (its sha256 is baked into the launcher), so `posture: normal`
+cannot start in bypass. Read the posture of each bypass entry before the `yes` all the same. `-e agent_swarm_allow_bypass=...` is
+refused by the wrapper.
+
+`fleet-sign` shows the switch as UNKNOWN, to be treated as on, when `config.yml` reads but not as one answer (it does not parse, the
+key is set both ways, or the value is vaulted); a file it cannot read at all stops it before the screen, and a `config.yml` changed
+after the screen applies nothing. It reads `config.yml`, not what is deployed, so after a hand edit of `~/.local/bin/agent-start`
+look at `SWARM_ALLOW_BYPASS=` there too. codex and agy entries stay `auto` only. The staged spec ships `mode: auto`.
+
 `make fleet-sign` prints the switch's value from `config.yml` and every staged `mode: bypass` entry before the `yes`: the switch at the
 top and again, with the entries once, after the listing, just above the question. An agent the parser reads as `bypass` is labelled
-"parsed agent", a line that only mentions the word "text scan".
+"parsed agent" with its posture, each mention of the word on a line "text scan".
 The staged spec is
 `~/.local/state/fleet-staging/swarm/swarm.yml`;
 a signed edit needs a higher `serial`, and `make fleet-sign` itself applies both chunks.

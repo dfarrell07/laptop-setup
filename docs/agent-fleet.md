@@ -51,7 +51,8 @@ Each agent's status is one of: GitOps-managed today (signed, and applied by agen
 6. **Until a catalog verifies, an enabled old spender stays.** The macOS lapse burner is off by default; when enabled, it is removed only
    when `delegate-cron verify` exits 0.
 7. **Swarm-started agents run `auto`.** Bypass for a claude agent is off unless the owner turns on `agent_swarm_allow_bypass` and signs a
-   `mode: bypass` entry (docs/agent-swarm.md); it loosens agent limits, which is the owner's decision, not a spec option.
+   `mode: bypass` entry (docs/agent-swarm.md); it loosens agent limits, which is the owner's decision, not a spec option. Both
+   switches are guardrails the same account could forge, and draft-only under bypass is only prefix deny rules.
 
 ## Validation (what "working" means)
 

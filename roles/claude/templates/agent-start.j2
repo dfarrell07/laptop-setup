@@ -32,6 +32,7 @@ AGENT_TMP={{ _claude_agent_tmpdir | quote }}
 UNSIGNED="'commit.gpgsign=false' 'tag.gpgsign=false'"
 CHROME_CONTEXT={{ 'work' if agents_chrome_context == 'work' else 'personal' }} # the --group a --chrome session needs
 TRUST_PY={{ ansible_facts.get('python', {}).get('executable', 'python3') | quote }} # Ansible's own python3
+SWARM_PY={{ _claude_swarm_py | quote }} # the swarm's own program, fixed at render (swarm_caller)
 {% raw %}
 AGY_HOME=$HOME/.gemini # gper's home
 AGY_HOME2=$HOME/.gemini-per2 # gper2's home (personal machines)
@@ -589,34 +590,42 @@ manager_caller() {
 	return 1
 }
 
-# Whether the swarm's own program called this run: its parent process is agent-swarm.py (run by the agent-swarm wrapper). The same
-# kind of guardrail as manager_caller, for the same reason: a plain agent passing --via swarm --mode bypass by accident or on a
-# relayed instruction gets nothing, so the signed spec's `mode: bypass` entry (which agent-swarm checks) is the only way in.
-SWARM_PY=$HOME/.local/libexec/agent-swarm/agent-swarm.py
+# Whether the parent process looks like the swarm's own program (agent-swarm.py at its rendered path, run by the agent-swarm
+# wrapper). A guardrail against mistakes, not a security boundary: it stops a plain agent passing --via swarm --mode bypass by
+# accident or on a relayed instruction, but anything running as this user can run the deployed agent-swarm.py (which it can also
+# edit) or rewrite its own process listing; docs/agent-swarm.md says what it does and does not stop.
 swarm_caller() {
-	local args interp a1 a2 exe
-	if [ -r "/proc/$PPID/cmdline" ] && exe=$(readlink "/proc/$PPID/exe" 2>/dev/null) && [ -n "$exe" ]; then
+	local args interp a1 a2 exe want py
+	if [ "$(uname -s)" = Linux ] || [ -d /proc/self ]; then
 		# Linux: the real argument vector (NUL-separated) and the real program, which `exec -a` cannot fake: argv[0] is the
-		# interpreter, then -I and the script as their own arguments
-		case ${exe##*/} in *[Pp]ython*) ;; *) return 1 ;; esac
-		{ IFS= read -r -d '' _; IFS= read -r -d '' a1; IFS= read -r -d '' a2; } <"/proc/$PPID/cmdline"
+		# interpreter, then -I and the script as their own arguments. The program must be the python3 the wrapper runs
+		# (TRUST_PY, else python3 on PATH), resolved; nothing readable here means no
+		[ -r "/proc/$PPID/cmdline" ] && exe=$(readlink "/proc/$PPID/exe" 2>/dev/null) && [ -n "$exe" ] || return 1
+		want=
+		for py in "$TRUST_PY" "$(command -v python3 2>/dev/null)"; do
+			[ -n "$py" ] && [ -x "$py" ] && [ "$(realpath "$py" 2>/dev/null)" = "$exe" ] && want=1
+		done
+		[ -n "$want" ] || return 1
+		{ IFS= read -r -d '' _; IFS= read -r -d '' a1; IFS= read -r -d '' a2; } <"/proc/$PPID/cmdline" || return 1
 		[ "$a1" = -I ] && [ "$a2" = "$SWARM_PY" ] && return 0
 		return 1
 	fi
 	args=$(ps -ww -o args= -p "$PPID" 2>/dev/null) || return 1
 	args=${args#"${args%%[! ]*}"}
 	# macOS: <interpreter> -I <script> [arguments] from ps, whose interpreter path may hold spaces: cut at the first " -I <script>"
-	# and not at the first space; a prefix with its own options (python3 -c x -I ...) is not the swarm's program
+	# and not at the first space; a prefix with its own options (python3 -c x -I ...) is not the swarm's program, nor is an
+	# interpreter that is not an absolute path to a python
 	case "$args " in *" -I $SWARM_PY "*) ;; *) return 1 ;; esac
 	interp=${args%% -I "$SWARM_PY"*}
-	case $interp in *" -"* | "") return 1 ;; esac
-	case ${interp##*/} in *[Pp]ython*) return 0 ;; esac
+	case $interp in /*) ;; *) return 1 ;; esac
+	case $interp in *" -"*) return 1 ;; esac
+	case ${interp##*/} in python | python3 | python3.[0-9] | python3.[0-9][0-9]) return 0 ;; esac
 	return 1
 }
 
 # restart and resume take their input from the caller (a handoff file, a conversation id): a swarm session that runs in bypass
 # mode is driven that way only by the swarm's own program, so the signed entry stays the one way to start it or give it a new first prompt (attach and messages from peers still reach it).
-# revive reads the conversation id from the session's own state and does not come here.
+# revive reads the conversation id from the session's own state; it asks here too, though a swarm session is never a kept one.
 swarm_bypass_caller_only() {
 	local sdir=$STATE/$1
 	known "$1"
@@ -624,6 +633,21 @@ swarm_bypass_caller_only() {
 	meta_load "$sdir"
 	[ "$M_via" = swarm ] && [ "$M_mode" = bypass ] || return 0
 	swarm_caller || die "refused: $1 is a swarm session in --mode bypass; only agent-swarm restarts or resumes it (docs/agent-swarm.md)" 2
+}
+
+# Whether a swarm or manager session in bypass ($2, state directory $1, its meta in M_*) still has the place run made for it: the
+# worktree $STATE/worktrees/<session>.<six letters or digits>, a real folder (no link in the way, nor at $STATE or $STATE/worktrees)
+# that is not the worktrees folder itself, and its start folder inside it. BYPASS_WHY says why not.
+bypass_place() {
+	local wtroot wtreal startreal start
+	start=$(meta_get "$1" start)
+	BYPASS_WHY="the start folder of $2 is not inside the worktree run made for it ($M_worktree)"
+	if [ -L "$STATE" ] || [ -L "$STATE/worktrees" ]; then BYPASS_WHY="$STATE/worktrees is a symbolic link"; return 1; fi
+	case $M_worktree in "$STATE/worktrees/$2".??????) ;; *) return 1 ;; esac
+	case ${M_worktree##*.} in *[!A-Za-z0-9]*) return 1 ;; esac
+	[ -d "$M_worktree" ] && [ ! -L "$M_worktree" ] && [ -d "$start" ] && [ ! -L "$start" ] || return 1
+	wtroot=$(abspath "$STATE/worktrees") && wtreal=$(abspath "$M_worktree") && startreal=$(abspath "$start") || return 1
+	[ "$wtreal" != "$wtroot" ] && under "$wtreal" "$wtroot" && under "$startreal" "$wtreal"
 }
 
 # --group auto: data-group (roles/claude/files/agent-data-group.py) decides from the folder (work_orgs, work_dirs
@@ -714,7 +738,7 @@ meta_get() { sed -n "s/^$2=//p" "$1/meta" | head -n 1; }
 meta_load() {
 	local k v line
 	M_pair='' M_mode='' M_via='' M_group='' M_content='' M_group_guessed='' M_worktree='' M_repo='' M_trusted='' M_prompt='' M_report_to=''
-	M_chrome='' M_model='' M_title='' M_settings='' M_settings_sha='' M_add_dir='' M_trusted_add='' M_add_main='' M_keep=''
+	M_chrome='' M_model='' M_title='' M_settings='' M_settings_sha='' M_add_dir='' M_trusted_add='' M_add_main='' M_keep='' M_mark=''
 	# M_add_dir, M_trusted_add, M_add_main: every such line, one per line
 	while IFS= read -r line; do
 		k=${line%%=*} v=''
@@ -725,7 +749,7 @@ meta_load() {
 		worktree) [ -n "$M_worktree" ] || M_worktree=$v ;; repo) [ -n "$M_repo" ] || M_repo=$v ;;
 		trusted) [ -n "$M_trusted" ] || M_trusted=$v ;; prompt) [ -n "$M_prompt" ] || M_prompt=$v ;;
 		report_to) [ -n "$M_report_to" ] || M_report_to=$v ;; chrome) [ -n "$M_chrome" ] || M_chrome=$v ;;
-		keep) [ -n "$M_keep" ] || M_keep=$v ;; model) [ -n "$M_model" ] || M_model=$v ;; title) [ -n "$M_title" ] || M_title=$v ;;
+		keep) [ -n "$M_keep" ] || M_keep=$v ;; mark) [ -n "$M_mark" ] || M_mark=$v ;; model) [ -n "$M_model" ] || M_model=$v ;; title) [ -n "$M_title" ] || M_title=$v ;;
 		settings) [ -n "$M_settings" ] || M_settings=$v ;; settings_sha) [ -n "$M_settings_sha" ] || M_settings_sha=$v ;;
 		add_dir) M_add_dir=$M_add_dir$v$'\n' ;; trusted_add) M_trusted_add=$M_trusted_add$v$'\n' ;;
 		add_main) M_add_main=$M_add_main$v$'\n' ;;
@@ -1274,6 +1298,8 @@ check_where() {
 		return 0
 	fi
 	[ "$VIA" != manager ] || die "refused: agentd sessions need a git repository with origin/HEAD, origin/main or origin/master (got $1)"
+	[ "$VIA" != swarm ] || [ "$MODE" != bypass ] ||
+		die "refused: a swarm session in --mode bypass needs a git repository for its new worktree (got $1)" 2
 	real=$(cd -P "$1" && pwd) || die "refused: cannot enter $1"
 	project=$(git -C "$real" rev-parse --show-toplevel 2>/dev/null) || project=$real
 	[ "$(trust_state "$real")" = untrusted ] || return 0
@@ -1464,6 +1490,9 @@ EOF2
 	mode_args
 	if [ -n "$settings" ]; then
 		check_settings "$settings"
+		# check refuses what run would: a swarm bypass takes only the shipped draft-only bytes (pin_settings checks the copy again)
+		[ "$VIA" != swarm ] || [ "$MODE" != bypass ] || [ "$SETTINGS_SHA" = "$SWARM_POSTURE_SHA256" ] ||
+			die "refused: a swarm session in --mode bypass needs the shipped draft-only posture file; the --settings file is not it" 2
 		settings=$SETTINGS_REAL
 		# a posture file in a folder the session works in could be edited by it: keep it outside them all (the copy run
 		# pins is of the file as it is now)
@@ -1491,6 +1520,7 @@ EOF4
 	fi
 	if [ -n "$CHECK" ]; then # everything above is run's own validation; nothing below happens
 		[ ! -L "$STATE" ] || die "refused: $STATE is a symbolic link"
+		[ ! -L "$STATE/worktrees" ] || die "refused: $STATE/worktrees is a symbolic link"
 		check_where "$dir" "$wt" "$here"
 		ADD_TRUST_STATE=''
 		check_add_trust
@@ -1500,6 +1530,7 @@ EOF4
 
 	mkdir -p "$STATE" "$RESULTS" "$STATE/worktrees" || die "cannot create $STATE"
 	[ ! -L "$STATE" ] || die "refused: $STATE is a symbolic link"
+	[ ! -L "$STATE/worktrees" ] || die "refused: $STATE/worktrees is a symbolic link" # where every new worktree goes
 	local sdir=$STATE/$SESSION wtpath='' start=$dir top='' sub='' base='' basec='' result=$RESULTS/$SESSION.md
 	lock
 	load_live
@@ -1583,6 +1614,8 @@ EOF4
 		}
 	else
 		[ "$VIA" != manager ] || die "refused: agentd sessions need a git repository with origin/HEAD, origin/main or origin/master (got $dir)"
+		[ "$VIA" != swarm ] || [ "$MODE" != bypass ] ||
+			die "refused: a swarm session in --mode bypass needs a git repository for its new worktree (got $dir)" 2
 		top=''
 		local real project repo=''
 		real=$(cd -P "$dir" && pwd) || die "refused: cannot enter $dir"
@@ -1776,15 +1809,15 @@ resume_session() {
 	[ "$kind" = resume ] || [ "$M_via" = swarm ] || [ -n "$M_keep" ] || [ ! -e "$RESULTS/$s.md" ] || die "refused: $s wrote its result, so it is done"
 	start=$(meta_get "$sdir" start)
 	[ -d "$start" ] && [ ! -L "$start" ] || die "refused: its folder $start is gone, so the conversation has nowhere to continue"
-	# a swarm or manager session in bypass works in the worktree run made: a real folder (no link in the way) under $STATE/worktrees,
-	# and its start folder inside it, so a link put there cannot take the resumed session to another place (an auto session has
-	# a plain folder or none, and resumes there)
-	if [ "$M_mode" = bypass ] && { [ "$M_via" = swarm ] || [ "$M_via" = manager ]; }; then
-		local wtroot wtreal startreal
-		wtroot=$(abspath "$STATE/worktrees") && wtreal=$(abspath "$M_worktree") && startreal=$(abspath "$start") &&
-			[ -n "$M_worktree" ] && [ ! -L "$M_worktree" ] && under "$wtreal" "$wtroot" && under "$startreal" "$wtreal" ||
-			die "refused: the start folder of $s is not inside the worktree run made for it ($M_worktree)"
+	# a manager session, and a swarm session with a worktree or in bypass, works in the worktree run made for it (bypass_place), so
+	# a link put there or an edited worktree= cannot take the resumed session to another place; a swarm session in auto mode with
+	# no worktree (worktree: false, or a folder that is no repository) resumes in its plain folder
+	local bypass=''
+	[ "$M_mode" = bypass ] && { [ "$M_via" = swarm ] || [ "$M_via" = manager ]; } && bypass=1
+	if [ "$M_via" = manager ] || { [ "$M_via" = swarm ] && { [ -n "$M_worktree" ] || [ -n "$bypass" ]; }; }; then
+		bypass_place "$sdir" "$s" || die "refused: $BYPASS_WHY"
 	fi
+	[ "$M_via" != swarm ] || [ -z "$M_keep" ] || die "refused: keep=1 with via=swarm in $sdir/meta (a swarm session is never kept)" 2
 	title=$M_title
 	[ -z "$title" ] || valid_title "$title" || die "refused: title in $sdir/meta"
 	SESSION=$s
@@ -1793,6 +1826,7 @@ resume_session() {
 	load_live
 	# stopped or reaped while this waited for the lock
 	if ! valid_sdir "$sdir" || [ ! -d "$start" ]; then unlock; die "refused: $s was stopped meanwhile"; fi
+	[ -z "$bypass" ] || bypass_place "$sdir" "$s" || { unlock; die "refused: $BYPASS_WHY"; }
 	# revive never stops a running session: another revive, or the owner, may have started it since it looked
 	if [ -n "${REVIVE:-}" ] && alive "$s"; then unlock; echo "running: $s"; return 0; fi
 	if alive "$s"; then
@@ -1835,7 +1869,14 @@ resume_session() {
 		[ ! -e "$RESULTS/$s.$k" ] || mv "$RESULTS/$s.$k" "$RESULTS/$s-$(date +%s)-$$.$k"
 	done
 	rm -f "$sdir/resume" "$sdir/restart" # a mark an earlier launch never read
+	# the place again, after the wait for the lock and for the harness to end, right before the new pane starts
+	[ -z "$bypass" ] || bypass_place "$sdir" "$s" || { unlock; die "refused: $BYPASS_WHY"; }
 	printf '%s\n' "$id" > "$sdir/$kind" || { unlock; die "cannot write $sdir/$kind"; }
+	# a bypass session's launch takes the mark only as sealed in its meta too, so a mark file written by hand starts nothing
+	if [ -n "$bypass" ]; then
+		{ grep -v '^mark=' "$sdir/meta"; printf 'mark=%s:%s\n' "$kind" "$id"; } > "$sdir/meta.new" && seal "$sdir" meta "$sdir/meta.new" ||
+			{ rm -f "$sdir/$kind"; unlock; die "cannot record the $kind mark in $sdir/meta"; }
+	fi
 	spawn_tmux || { rm -f "$sdir/$kind"; unlock; die "could not start tmux session $s"; }
 	# this launch's own pane, read while the lock still keeps another from taking the name
 	pane=$(t display-message -p -t "=$s:" '#{pane_pid}' 2>/dev/null)
@@ -1895,6 +1936,7 @@ launch() {
 	model=$M_model title=$M_title
 	case $model in *[!]A-Za-z0-9._@:[-]* | -*) die "refused: model=$model in $sdir/meta" ;; esac
 	[ -z "$title" ] || valid_title "$title" || die "refused: title in $sdir/meta"
+	[ "$VIA" != swarm ] || [ -z "$M_keep" ] || die "refused: keep=1 with via=swarm in $sdir/meta (a swarm session is never kept)" 2
 
 	pair_setup "$pair"
 	personal2_data "$pair" "$M_group" "$M_group_guessed"
@@ -1930,6 +1972,26 @@ launch() {
 			die "refused: $settings changed since run pinned it (settings_sha in $sdir/meta)"
 		[ "$VIA" != swarm ] || [ "$MODE" != bypass ] || [ "$M_settings_sha" = "$SWARM_POSTURE_SHA256" ] ||
 			die "refused: a swarm session in --mode bypass needs the shipped draft-only posture file ($sdir/meta)" 2
+	fi
+	# a bypass session (mode_args let only the swarm's and the manager's through) starts only as run or resume_session set it up:
+	# in the pane spawn_tmux made for it (_exec keeps that pane's process id through its exec, so this is that process), in the
+	# folder run recorded inside the worktree run made for it, and with a resume or restart mark only as sealed in its meta
+	if [ "$MODE" = bypass ]; then
+		[ "$(t display-message -p -t "=$session:" '#{pane_pid}' 2>/dev/null)" = "$$" ] ||
+			die "refused: a session in --mode bypass runs only in its own tmux pane, and this is not the pane agent-start started for it" 2
+		bypass_place "$sdir" "$session" || die "refused: $BYPASS_WHY" 2
+		[ "$(pwd -P)" = "$(abspath "$(meta_get "$sdir" start)")" ] ||
+			die "refused: a session in --mode bypass runs only in the folder it started in ($(meta_get "$sdir" start))" 2
+		local k
+		for k in resume restart; do
+			[ ! -e "$sdir/$k" ] || [ "$M_mark" = "$k:$(head -n 1 "$sdir/$k")" ] ||
+				die "refused: its $k mark is not one agent-start recorded (mark= in $sdir/meta)" 2
+		done
+		# taken once: a mark file written again later finds no sealed mark
+		if [ -n "$M_mark" ]; then
+			grep -v '^mark=' "$sdir/meta" > "$sdir/meta.new" && seal "$sdir" meta "$sdir/meta.new" ||
+				die "cannot drop the mark from $sdir/meta"
+		fi
 	fi
 	while IFS= read -r d; do
 		[ -n "$d" ] || continue
@@ -2372,7 +2434,8 @@ new_uuid() {
 }
 
 # Whether session $1 was started with --keep, from a state directory that is still as run made it
-kept() { [ "$(meta_get "$STATE/$1" keep)" = 1 ] && valid_sdir "$STATE/$1"; }
+# a swarm session is never kept (run refuses --keep with --via swarm), whatever an edited meta says
+kept() { [ "$(meta_get "$STATE/$1" keep)" = 1 ] && [ "$(meta_get "$STATE/$1" via)" != swarm ] && valid_sdir "$STATE/$1"; }
 
 # A kept session need not run: reap parks a finished one (the process ends, its record and worktree stay) and revive
 # continues it. With S, that one session, whenever asked. Without, at login: the ones cut off with no result yet, their
@@ -2408,7 +2471,7 @@ revive() {
 		valid_uuid "$id" || { echo "cannot revive $s: no conversation id recorded" >&2; rc=1; continue; }
 		if [ -n "$dry" ]; then echo "would revive $s"; continue; fi
 		log "revive $s"
-		(REVIVE=1 resume_session "$s" "$id") || rc=1
+		(swarm_bypass_caller_only "$s" && REVIVE=1 resume_session "$s" "$id") || rc=1
 	done
 	return "$rc"
 }

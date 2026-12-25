@@ -477,6 +477,7 @@ class FleetSign(Case):
         self.assertIn('swarm bypass: agent_swarm_allow_bypass in config.yml is off (default)', text)
         self.assertIn('BYPASS (parsed agent) in the staged spec, machine m: agent chief: mode bypass', text)
         self.assertIn('BYPASS (text scan, may be a comment) in the staged spec, line 6: mode: bypass', text)
+        self.assertIn('  m/chief: claude/personal, group None, mode bypass, posture draft-only', text)  # the agent's own line says it too
         self.assertIn('refused while agent_swarm_allow_bypass is off', text)
         self.assertNotIn('BOTH SWITCHES ARE ON', text)
         # the switch is on the screen twice (top, and with the entries just above the question); the entries once
@@ -546,8 +547,39 @@ class FleetSign(Case):
                            ('x: !unsafe "{{ a }}"\nagent_swarm_allow_bypass: on\n', True),
                            ('x: !unsafe "{{ a }}"\nagent_swarm_allow_bypass: !unsafe "true"\n', True),
                            ('x: !unsafe "{{ a }}"\nagent_swarm_allow_bypass: false\n', False),
-                           ('? agent_swarm_allow_bypass\n: yes\n', True), ('a: [\n', 'unknown')):
+                           ('? agent_swarm_allow_bypass\n: yes\n', True), ('a: [\n', 'unknown'),
+                           # a vaulted value is not something this can read: never off
+                           ('  agent_swarm_allow_bypass: !vault |\n    $ANSIBLE_VAULT;1.1;AES256\n    6131\n', 'unknown'),
+                           ('{agent_swarm_allow_bypass: !vault "x"}\n', 'unknown')):
             self.assertEqual(fs.bypass_switch(text), want, text)
+
+    def test_a_config_changed_after_the_screen_applies_nothing(self):
+        self.bypass_spec()
+
+        def edit(_prompt):
+            self.config.write_text('profile: work\nagent_swarm_allow_bypass: true\n')
+            return 'yes'
+        self.assertEqual(self.go(ask=edit), 2)
+        self.assertIn('config.yml changed after it was shown', self.text())
+        self.assertFalse(any(c.startswith('make apply') for c in self.calls()), self.calls())
+
+    def test_a_malformed_machine_before_a_bypass_one_does_not_hide_it(self):
+        self.stage_spec()
+        self.stage.joinpath('swarm/swarm.yml').write_text(
+            'machines:\n  a: x\n  m:\n    agents:\n      - name: chief\n        pair: claude/personal\n        mode: "by\\x70ass"\n'
+            '        prompt: prompts/a.md\n')
+        entries = fs.bypass_entries(self.root, {'swarm.yml': self.stage.joinpath('swarm/swarm.yml').read_bytes()})
+        self.assertIn(('parsed', 'machine m', 'agent chief: mode bypass, posture draft-only'), entries)
+
+    def test_a_bypass_line_is_one_line_and_every_mention_is_shown(self):
+        raw = ('machines:\n  m:\n    agents:\n      - name: "chief\\nBYPASS fake"\n        pair: claude/personal\n'
+               '        mode: bypass\n        posture: normal\n        prompt: prompts/a.md  # bypass' + 'x' * 300 + ' bypass\n')
+        entries = fs.bypass_entries(self.root, {'swarm.yml': raw.encode()})
+        parsed = [e for e in entries if e[0] == 'parsed']
+        self.assertEqual(len(parsed), 1, entries)
+        self.assertNotIn('\n', parsed[0][2])
+        self.assertIn('posture normal', parsed[0][2])
+        self.assertEqual(len([e for e in entries if e == ('text', 'line 8', e[2])]), 2, entries)
 
     def test_the_digest_covers_the_prompts_the_spec_names_and_only_those(self):
         self.stage_spec()
