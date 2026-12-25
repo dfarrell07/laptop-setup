@@ -89,6 +89,14 @@ class PlanTests(unittest.TestCase):
                     self.assertIn('is not a finding: name it once on a closing line `not runnable here:`', text)
                 self.assertNotIn('report it as a finding and go on', text)
 
+    def test_a_checkout_prompt_reads_the_earlier_findings(self):
+        for path in FILES:
+            if path in SNAP_FILES:
+                continue
+            with self.subTest(path.name):  # the merge reviews get new commits each time, some days more than a run can read
+                self.assertIn('the newest 40 when more wait' if path.name[:2] in ('01', '02') else 'one line marked `known`',
+                              path.read_text())
+
     def test_a_prompt_without_one_budget_line_is_refused(self):
         with self.assertRaises(SystemExit):
             stage.timeout_min(Path('x.txt'), b'no budget here\n')
