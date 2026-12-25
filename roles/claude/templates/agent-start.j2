@@ -21,6 +21,9 @@ CHROME_ASK_FIRST={{ 0 if agents_chrome_ask_first | string | lower in ['false', '
 # 1 only where the owner set agent_swarm_allow_bypass (default off; anything unclear is off): a swarm session may then run in
 # --mode bypass, on a claude pair, when its spec entry says mode: bypass (docs/agent-swarm.md). The first of two switches
 SWARM_ALLOW_BYPASS={{ 1 if agent_swarm_allow_bypass | default(false) | string | lower in ['true', 'yes'] else 0 }}
+# sha256 of the shipped draft-only posture file (agent-swarm-posture-draft-only.json; the same value as POSTURE_SHA256 in
+# agent-swarm.py, a test keeps them equal): a swarm session in --mode bypass runs only with a --settings file of exactly these bytes
+SWARM_POSTURE_SHA256=a901519d5ae91889ccbfa8517645bd18990826c26ad18c0b81de405cae643c06
 # Failing open/xdg-open stand-ins (agent_getty.yml): a signed-out agy opens a browser sign-in on every call
 NOBROWSER={{ _claude_no_browser_dir | quote }}
 # Agent temp root on disk (agent_tmp.yml), as the shell launchers' agent_tmpdir uses: Linux /tmp is a small tmpfs
@@ -1121,6 +1124,11 @@ pin_settings() {
 	) || return $?
 	settings=$sdir/settings.json
 	settings_sha=$(sha_of "$settings")
+	# a swarm bypass session keeps the owner's deny list: not any posture file, only the shipped draft-only bytes
+	if [ "$VIA" = swarm ] && [ "$MODE" = bypass ] && [ "$settings_sha" != "$SWARM_POSTURE_SHA256" ]; then
+		echo "agent-start: refused: a swarm session in --mode bypass needs the shipped draft-only posture file; the --settings file is not it" >&2
+		return 2
+	fi
 }
 
 # The session's meta and its digest from run's variables; written again as items (the worktree, a trust) are created
@@ -1768,9 +1776,10 @@ resume_session() {
 	[ "$kind" = resume ] || [ "$M_via" = swarm ] || [ -n "$M_keep" ] || [ ! -e "$RESULTS/$s.md" ] || die "refused: $s wrote its result, so it is done"
 	start=$(meta_get "$sdir" start)
 	[ -d "$start" ] && [ ! -L "$start" ] || die "refused: its folder $start is gone, so the conversation has nowhere to continue"
-	# a swarm or manager session works in the worktree run made: a real folder (no link in the way) under $STATE/worktrees, and
-	# its start folder inside it, so a link put there cannot take the resumed session to another place
-	if [ "$M_via" = swarm ] || [ "$M_via" = manager ]; then
+	# a swarm or manager session in bypass works in the worktree run made: a real folder (no link in the way) under $STATE/worktrees,
+	# and its start folder inside it, so a link put there cannot take the resumed session to another place (an auto session has
+	# a plain folder or none, and resumes there)
+	if [ "$M_mode" = bypass ] && { [ "$M_via" = swarm ] || [ "$M_via" = manager ]; }; then
 		local wtroot wtreal startreal
 		wtroot=$(abspath "$STATE/worktrees") && wtreal=$(abspath "$M_worktree") && startreal=$(abspath "$start") &&
 			[ -n "$M_worktree" ] && [ ! -L "$M_worktree" ] && under "$wtreal" "$wtroot" && under "$startreal" "$wtreal" ||
@@ -1919,6 +1928,8 @@ launch() {
 		check_settings "$settings" copy
 		[ -n "$M_settings_sha" ] && [ "$(sha_of "$settings")" = "$M_settings_sha" ] ||
 			die "refused: $settings changed since run pinned it (settings_sha in $sdir/meta)"
+		[ "$VIA" != swarm ] || [ "$MODE" != bypass ] || [ "$M_settings_sha" = "$SWARM_POSTURE_SHA256" ] ||
+			die "refused: a swarm session in --mode bypass needs the shipped draft-only posture file ($sdir/meta)" 2
 	fi
 	while IFS= read -r d; do
 		[ -n "$d" ] || continue

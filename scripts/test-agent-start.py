@@ -2854,9 +2854,41 @@ class AgentStartSwarm(AgentStartBase):
     def bypass_extra(self, *more):
         """The arguments a swarm bypass session needs: the mark, the mode and a pinned posture file."""
         posture = self.work / 'posture.json'
-        posture.write_text('{"permissions": {"deny": ["Bash(git push:*)"]}}\n')
+        shutil.copy(ROOT / 'roles/claude/files/agent-swarm-posture-draft-only.json', posture)
         posture.chmod(0o600)
         return ['--via', 'swarm', '--mode', 'bypass', '--settings', str(posture), *more]
+
+    def test_the_pinned_posture_sha_is_the_shipped_files_and_the_validators(self):
+        shipped = hashlib.sha256((ROOT / 'roles/claude/files/agent-swarm-posture-draft-only.json').read_bytes()).hexdigest()
+        self.assertIn(f'\nSWARM_POSTURE_SHA256={shipped}\n', (ROOT / 'roles/claude/templates/agent-start.j2').read_text())
+        self.assertIn(f"POSTURE_SHA256 = '{shipped}'", (ROOT / 'roles/claude/files/agent-swarm.py').read_text())
+
+    def test_a_swarm_bypass_takes_only_the_shipped_posture_bytes_at_run_and_at_launch(self):
+        repo = self.repo()
+        # any other file, even one with a deny rule, is refused and leaves nothing behind
+        other = self.work / 'own.json'
+        other.write_text('{"permissions": {"deny": ["Bash(git push:*)"]}}\n')
+        other.chmod(0o600)
+        result = self.as_swarm(*self.run_args(dir=repo, extra=['--via', 'swarm', '--mode', 'bypass', '--settings', str(other)], name='ow'))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('needs the shipped draft-only posture file', result.stderr)
+        self.assertEqual(self.sessions(), [])
+        self.assertFalse((self.home / 'calls').exists())
+        # the shipped file is taken; a launch from a state directory pinned with other bytes is refused
+        result = self.as_swarm(*self.run_args(dir=repo, extra=self.bypass_extra(), name='sh'))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        forged = self.forge('claude-personal-src-sh')
+        settings = forged / 'settings.json'
+        settings.write_text('{"permissions": {"deny": ["Bash(git push:*)"]}}\n')
+        settings.chmod(0o600)
+        meta = re.sub(r'(?m)^settings_sha=.*$', f'settings_sha={hashlib.sha256(settings.read_bytes()).hexdigest()}',
+                      (forged / 'meta').read_text())
+        meta = re.sub(r'(?m)^settings=.*$', f'settings={settings}', meta)
+        (forged / 'meta').write_text(meta)
+        (forged / 'meta.sum').write_text(self.digest(forged))
+        result = self.start('_launch', str(forged), script='agent-start-bypass')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('needs the shipped draft-only posture file', result.stderr)
 
     def test_a_swarm_bypass_needs_a_posture_file_and_a_worktree_of_its_own(self):
         repo = self.repo()
@@ -3001,6 +3033,22 @@ class AgentStartSwarm(AgentStartBase):
         refused = self.as_swarm('resume', name, '--session-id', uuid)
         self.assertNotEqual(refused.returncode, 0, refused.stdout)
         self.assertIn('is not inside the worktree run made for it', refused.stderr)
+
+    def test_resume_and_restart_of_an_auto_swarm_session_in_a_plain_folder_need_no_worktree(self):
+        name = 'claude-personal-src-au'
+        result = self.as_swarm(*self.run_args(dir=self.repo(), extra=['--via', 'swarm', '--no-worktree'], name='au'))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        meta = (self.state() / name / 'meta').read_text()
+        self.assertIn('\nmode=auto\n', meta)
+        self.assertNotRegex(meta, r'(?m)^worktree=.+$')
+        handoff = self.home / '.local/state/agent-handoff/named-Fix_CI-0123456789.md'
+        handoff.parent.mkdir(parents=True, exist_ok=True)
+        handoff.write_text('goal: MARK-HANDOFF\n')
+        uuid = '0b7c1f52-93aa-4c1e-8d5e-2f4a6b7c8d9e'
+        for args in (('restart', name, '--handoff', str(handoff)), ('resume', name, '--session-id', uuid)):
+            ok = self.as_swarm(*args)
+            self.assertEqual(ok.returncode, 0, args[0] + ok.stdout + ok.stderr)
+            self.assertNotIn('inside the worktree run made', ok.stderr)
 
     def test_launch_checks_the_swarm_bypass_switch_again_from_the_state(self):
         result = self.as_swarm(*self.run_args(dir=self.repo(), extra=self.bypass_extra(), name='b2'))
