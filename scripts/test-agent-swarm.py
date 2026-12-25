@@ -2191,7 +2191,7 @@ class Snapshot(Signatures):
 STUB_ENSURE = '''#!/bin/bash
 printf '%s\\n' "$*" >> "$AF_LOG"
 case $1 in
-check) echo "ok pair=claude/personal content=personal mode=auto trust=trusted" ;;
+check) echo "${AF_CHECK:-ok pair=claude/personal content=personal mode=auto trust=trusted}" ;;
 list) if [ -n "$AF_LIST_BAD2" ] && [ "$(grep -c '^list' "$AF_LOG")" -ge 2 ]; then printf '\\377\\n'; exit 0; fi
      if [ -n "$AF_LIST_FAIL2" ] && [ "$(grep -c '^list' "$AF_LOG")" -ge 2 ]; then echo "list failed" >&2; exit 1; fi
      if [ -f "$AF_LIST2" ] && [ "$(grep -c '^list' "$AF_LOG")" -ge 2 ]; then cat "$AF_LIST2"; else cat "$AF_LIST"; fi ;;
@@ -2960,8 +2960,7 @@ class Ensure(Snapshot):
         self.assertEqual((data['result'], row['state'], data['start_possible']), ('ok', 'missing', True))
         _, data, _ = self.ensure(expect=0)
         self.assertEqual((data['started'], data['agents'][0]['why']), (1, ''))
-        for line in (listed('claude-personal-proj-x', 'Chief of Staff-personal'),  # that one agent-start refuses itself
-                     listed('claude-personal-proj-x', 'Chief'), listed('claude-personal-proj-x', '-'),
+        for line in (listed('claude-personal-proj-x', 'Chief'), listed('claude-personal-proj-x', '-'),
                      listed('claude-personal-proj-x', 'Chief of Staff', pair='claude/work+swarm'),  # another spec agent
                      listed('claude-personal-proj-x', 'Chief of Staff', state='exited:0')):
             self.sessions(line)
@@ -2973,6 +2972,49 @@ class Ensure(Snapshot):
             sessions = SWARM.agent_start_sessions(self.settings)
         self.assertEqual(SWARM.twins(agent, sessions), ['claude-personal-proj-byhand'])
         self.assertEqual(SWARM.twins(dict(agent, content='internal'), sessions), [])  # the same title: refused there
+
+    def test_the_plan_names_a_hand_started_session_that_holds_the_title_agent_start_would_refuse(self):
+        def listed(name, title, pair='claude/personal', state='running'):
+            return '%-40s %-9s no 2026-12-16T04:55:29Z 5m 1m %-22s %-28s /home/x/my /proj\n' % (name, state, pair, title)
+        # a personal agent starts as "Chief of Staff-personal": a session by hand with that title is refused at the start
+        self.sessions(listed('claude-personal-proj-byhand', 'Chief of Staff-personal'))
+        code, data, _ = self.ensure('--plan')
+        row, = data['agents']
+        self.assertEqual(code, 0)
+        self.assertTrue(row['why'].startswith('cannot start: claude-personal-proj-byhand, not started by the swarm'), row)
+        self.assertIn('Chief of Staff-personal', row['why'])
+        self.assertFalse(data['start_possible'])
+        self.assertEqual(self.calls(), [])
+        # an internal agent starts under its declared title, where twins() says nothing: the same session refuses it too
+        agent = dict(CHIEF, content='internal', pair='claude/work')
+        sessions = {'claude-work-proj-byhand': ('running', False, 'chief of  staff.'),
+                    'claude-work-proj-theirs': ('running', True, 'Chief of Staff'), 'x': ('exited:1', False, 'Chief of Staff')}
+        self.assertEqual(SWARM.twins(agent, sessions), [])
+        self.assertEqual(SWARM.title_holders(agent, sessions), ['claude-work-proj-byhand'])
+        self.assertEqual(SWARM.title_holders(dict(agent, content='personal'), sessions), [])  # it starts as ...-personal
+        self.env['AF_CHECK'] = 'ok pair=claude/work content=internal mode=auto trust=trusted'
+        self.data['machines']['m1']['agents'] = [agent]
+        self.data['serial'] = 2
+        self.write_spec()
+        self.sign()
+        self.apply()
+        self.sessions(listed('claude-work-proj-byhand', 'Chief of Staff', pair='claude/work'))
+        _, data, _ = self.ensure('--plan')
+        self.assertTrue(data['agents'][0]['why'].startswith('cannot start: claude-work-proj-byhand'), data)
+        self.assertFalse(data['start_possible'])
+        self.sessions()
+        self.assertTrue(self.ensure('--plan', expect=0)[1]['start_possible'])
+
+    def test_plan_and_ensure_plan_show_the_launch_title_and_the_session_name(self):
+        self.data['machines']['m1']['agents'].append(dict(CHIEF, name='chief2', title='Chief Two'))
+        self.write_spec()
+        code, out, err = self.cli('plan')
+        self.assertIn('title "Chief Two-personal", session claude-personal-other-chief2', out, err)
+        _, data, _ = self.ensure('--plan', expect=0)
+        row, = data['agents']
+        self.assertEqual((row['title'], row['session']), ('Chief of Staff-personal', CHIEF_SESSION))
+        code, out, _ = self.cli('ensure', '--plan')
+        self.assertIn('  missing chief (session %s, title "Chief of Staff-personal")' % CHIEF_SESSION, out)
 
     def test_a_refusal_before_anything_was_launched_uses_no_start(self):
         # an earlier session the owner started by hand still has the title: once it is closed, the next run starts the agent

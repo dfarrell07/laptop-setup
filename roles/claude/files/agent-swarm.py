@@ -1562,7 +1562,8 @@ def plan_lines(new, new_spec, old, old_spec):
         if a is None:
             lines.append('+ agent %s (%s, content %s, %s, posture %s, %s)'
                          % (name, b['pair'], b['content'], b['dir'], b['posture'],
-                            'standing' if b.get('keepalive') else '%d schedule(s)' % len(b['schedules'])))
+                            'standing, title "%s", session %s' % (launch_title(b), session_prefix(b['pair'], b['dir']) + name)
+                            if b.get('keepalive') else '%d schedule(s)' % len(b['schedules'])))
             for s in b['schedules']:
                 lines.append('+   schedule %s/%s cron "%s" prompts %s' % (name, s.get('id'), s.get('cron'),
                                                                         ', '.join(s.get('prompts') or [])))
@@ -2097,9 +2098,20 @@ def twins(agent, sessions):
     title = agent['title']
     if launch_title(agent) == title:
         return []
-    listed = title if len(title) <= 28 else title[:25] + '...'
     return sorted(s for s, found in sessions.items()
-                  if found[0] == 'running' and not found[1] and title_key(found[2]) == title_key(listed))
+                  if found[0] == 'running' and not found[1] and title_key(found[2]) == title_key(listed_title(title)))
+
+
+def listed_title(title):
+    """A title as `agent-start list` shows it: of over 28 characters it is cut there."""
+    return title if len(title) <= 28 else title[:25] + '...'
+
+
+def title_holders(agent, sessions):
+    """The running sessions the swarm did not start with the title the agent starts under (launch_title, which for internal content
+    is the declared one, where twins has none): agent-start refuses the start while one of them runs."""
+    wanted = title_key(listed_title(launch_title(agent)))
+    return sorted(s for s, found in sessions.items() if found[0] == 'running' and not found[1] and title_key(found[2]) == wanted)
 
 
 def read_ensure_book(settings):
@@ -2218,7 +2230,8 @@ def cmd_ensure(args, settings):
                 settings['machine'], out['result'], out['spec'], out['running'], out['missing'], out['started'],
                 '; plan only' if plan_only else ''))
             for a in out['agents']:
-                say('  %s %s%s' % (a['state'], a['name'], ': ' + a['why'] if a.get('why') else ''))
+                say('  %s %s%s%s' % (a['state'], a['name'], ' (session %s, title "%s")' % (a['session'], a['title']) if a.get('title')
+                                    else '', ': ' + a['why'] if a.get('why') else ''))
         if not args.plan and not name and not refused:  # a plan changes nothing, the file included; nor does a refused digest
             try:
                 write_ensure_file(settings, dict((k, out[k]) for k in ('at', 'result', 'spec', 'running', 'missing',
@@ -2336,7 +2349,7 @@ def cmd_ensure(args, settings):
             session = session_prefix(agent['pair'], agent['dir']) + agent['name']
             found = sessions.get(session)
             row = {'name': agent['name'], 'session': session, 'state': 'missing', 'why': '', 'pair': agent['pair'],
-                   'dir': agent['dir']}
+                   'dir': agent['dir'], 'title': launch_title(agent)}
             if found and not found[1]:
                 row.update(state='blocked', why='a session of that name that the swarm did not start is there: left alone')
             elif found and session_identity(settings, session) != (agent['pair'], agent['dir']):
@@ -2374,7 +2387,11 @@ def cmd_ensure(args, settings):
             return host_cache[agent['name']]
         # a plan asks for every agent, a run only for the ones it is to start: a quiet tick pays for no host checks
         host_ok = bool(standing) and not any([host_errors(a) for a in (standing if plan_only else [t[0] for t in todo])])
+        # a session started by hand with the title an agent that is not running would start under: agent-start refuses that start
+        held = dict((a['name'], title_holders(a, sessions)) for a, r in zip(standing, out['agents'])
+                    if r['state'] in ('missing', 'dead'))
         out['start_possible'] = bool(enabled and not book.get('damaged') and out['agents'] and host_ok
+                                     and not any(held.values())
                                      and all(r['state'] != 'blocked' and r['starts_left'] > 0 and os.path.isdir(r['dir'])
                                              for r in out['agents']))
 
@@ -2386,6 +2403,9 @@ def cmd_ensure(args, settings):
                 cannot = 'cannot start again: ' if row['state'] == 'running' else 'cannot start: '  # fleet-agents looks for it
                 if row['state'] != 'blocked' and host_errors(agent):
                     row['why'] = cannot + host_errors(agent)[0]
+                elif held.get(agent['name']):
+                    row['why'] = cannot + '%s, not started by the swarm, has the title %s starts under: agent-start refuses it until that is closed' % (
+                        ', '.join(held[agent['name']]), row['title'])
                 elif row['state'] != 'blocked' and not row['starts_left'] and not book.get('damaged'):
                     row['why'] = cannot + gave_up(agent['name'])
                 elif row['state'] in ('missing', 'dead') and asked_later(agent['name']):

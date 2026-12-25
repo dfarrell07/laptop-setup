@@ -389,9 +389,12 @@ agent-start's own rule (case, spacing and trailing punctuation ignored), and its
 
 Where sessions started by hand already do the standing agents' work, close them between steps 5 and 6. `ensure` never stops one:
 a session agent-start runs under the same session name (dead ones included) is `blocked`, and `fleet-ensure-on` refuses while
-one is. One with the declared title makes agent-start refuse only the start of an `internal` agent, until it is closed: an
-`open` or `personal` one starts as `<title>-open` or `<title>-personal`, so both run, and `ensure --plan` warns of it in the
-agent's line. And one agent-start did not start (a plain `claude`, the app) is not seen at all, so the agent would run
+one is. One with the title the agent starts under makes agent-start refuse the start until it is closed: for an `internal` agent
+that is the declared title, and `ensure --plan` says `cannot start:` in the agent's line (and `start_possible` is false,
+so `fleet-ensure-on` refuses). An `open` or `personal` agent starts as `<title>-open` or `<title>-personal`, so a session
+with the declared title can run beside it, and `ensure --plan` only warns of it. `plan` and `ensure --plan` show the
+launch title and the session name a standing agent starts with, since they decide which handoff it picks up.
+And one agent-start did not start (a plain `claude`, the app) is not seen at all, so the agent would run
 twice. For each:
 
 1. Find them: `agent-start list` (those without `+swarm` in PAIR), and the second table of `agentd list` for the others.
