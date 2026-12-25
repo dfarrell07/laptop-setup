@@ -217,6 +217,15 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.todo_calls(), [])
         self.assertEqual(sum('elastic-failing' in line for line in self.alerts()), 2)  # appearing and clearing: one line each
 
+    def test_an_elastic_filler_whose_pick_or_start_keeps_failing_is_named_too(self):
+        # a signed-out or broken delegate makes `pick` or `run` fail before any run exists: `elastic.fails`, not `bad`
+        for fails, flagged in ((0, False), (2, False), (3, True), (8, True), ('3', False), (True, False)):
+            self.set_status(status(elastic={'fails': fails}))
+            done = self.run_watch()
+            self.assertEqual('elastic-failing:' in done.stdout, flagged, (fails, done.stdout))
+        self.set_status(status(elastic={'fails': 5}, paused_elastic=True))
+        self.assertNotIn('elastic-failing', self.run_watch().stdout)
+
     def test_an_elastic_streak_is_not_shown_while_the_filler_is_off_paused_or_gone_from_the_catalog(self):
         for how in (dict(elastic={'bad': 5, 'off': True}), dict(elastic={'bad': 5}, paused_elastic=True),
                     dict(elastic={'bad': 5}, paused=True), dict(elastic={'bad': 5}, elastic_enabled=False)):
