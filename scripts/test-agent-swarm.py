@@ -2724,6 +2724,10 @@ class Ensure(Snapshot):
         fix = 'remove %s to start again' % (self.state / SWARM.ENSURE_STARTS)
         self.assertIn(fix, data['agents'][0]['why'])
         self.assertIn(fix, self.ensure('--plan', expect=0)[1]['agents'][0]['why'])
+        # and where to read why the starts failed, and when it lifts by itself (the docs say the same)
+        for why in (data['agents'][0]['why'], self.ensure('--plan', expect=0)[1]['agents'][0]['why']):
+            self.assertIn('read why in %s/.local/state/agent-start/agent-start.log' % self.home, why)
+            self.assertIn('lifts by itself 24 hours after its oldest start', why)
         # as the line says: with the file gone a crashed session first gets its grace anew
         self.row('exited:1')
         clock = [now]

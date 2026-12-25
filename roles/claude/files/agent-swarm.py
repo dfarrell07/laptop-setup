@@ -2430,8 +2430,10 @@ def cmd_ensure(args, settings):
                                              for r in out['agents']))
 
         def gave_up(agent):
-            return ('started %d times in the last day: fix the cause, then remove %s to start again within 20 minutes '
-                    '(it holds the counts of every agent here)' % (len(day_starts(agent)), os.path.join(state, ENSURE_STARTS)))
+            return ('started %d times in the last day: read why in %s, fix the cause, then remove %s to start again within 20 '
+                    'minutes (it holds the counts of every agent here); the cap lifts by itself 24 hours after its oldest start'
+                    % (len(day_starts(agent)), os.path.join(settings['home'], '.local/state/agent-start/agent-start.log'),
+                       os.path.join(state, ENSURE_STARTS)))
         if plan_only:
             for agent, row in zip(standing, out['agents']):
                 cannot = 'cannot start again: ' if row['state'] == 'running' else 'cannot start: '  # fleet-agents looks for it
