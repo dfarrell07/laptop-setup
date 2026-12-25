@@ -305,8 +305,8 @@ for each standing agent on this machine, looks for a session of the agent's name
 - a swarm session of that name started on another pair or `--dir` (the name holds only the folder's basename, so an agent of
   an earlier spec can hold it), or one `agent-start status` does not answer for: `blocked` too. Its stop of a dead session
   names both and only a dead one (`agent-start stop --if-dead --if-swarm`), so one resumed or replaced meanwhile is left alone;
-- started 3 times in 24 hours without a reboot since: `gave-up`. The cause needs a person: once it is fixed, remove
-  `~/.local/state/agent-swarm/ensure-starts.json` (the line says so) and the next run starts the agent.
+- started 3 times in 24 hours without a reboot since, or 12 times over all boots: `gave-up`. The cause needs a person: once it is
+  fixed, remove `~/.local/state/agent-swarm/ensure-starts.json` (the line says so) and the next run starts the agent.
 
 A standing agent with a worktree starts in the same folder every time ([agent-start](agent-start.md#sessions-the-swarm-owns)),
 so under an unchanged name and title it finds the handoff its earlier session left. The worktree itself is fresh:
@@ -346,9 +346,9 @@ Each non-plan run writes `~/.local/state/agent-swarm/ensure.json` (0600, counts 
 ([agentd](agentd.md)). While `agent_swarm_ensure_enabled` is true, `agent-swarm-ensure.timer` (a user timer on Linux, a
 LaunchAgent on macOS) runs `agent-swarm ensure` 2 minutes after boot or login (on macOS 5 minutes after the agent loads)
 and every 5 minutes, so a standing agent comes back after a reboot or a crash within the 3-starts-a-day cap. Starts
-before the machine's last boot do not count, so restarts of the machine never use the cap up; its dead sessions keep
-their 10 minutes, so after a reboot the agents are back in about 12 to 20 minutes. A launch that fails also uses one of
-the 3, so three failures in a row on this schedule (one slow boot can do it) stop further starts until the oldest of
+before the machine's last boot count only toward a cap of 12 a day, which stops an agent that takes the machine down each
+time, so ordinary restarts of the machine do not use the 3 up; its dead sessions keep their 10 minutes, so after a
+reboot the agents are back in about 12 to 20 minutes. A launch that fails also uses one of the 3, so three failures in a row on this schedule (one slow boot can do it) stop further starts until the oldest of
 them is 24 hours old (`gave-up`); a refused one (the account, a held agent-start lock, a full pool on an older
 agent-start) is refunded. On macOS check the job with
 `launchctl print gui/$(id -u)/com.<user>.claude-agent-swarm-ensure`.

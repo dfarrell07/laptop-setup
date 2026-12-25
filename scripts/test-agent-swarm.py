@@ -2678,6 +2678,21 @@ class Ensure(Snapshot):
         _, data, _ = self.ensure(expect=1)
         self.assertEqual(data['agents'][0]['state'], 'gave-up')
 
+    def test_an_agent_that_takes_the_machine_down_is_given_up_on_after_twelve_starts_in_a_day(self):
+        clock = [time.time()]
+        with mock.patch.object(SWARM.time, 'time', lambda: clock[0]), mock.patch.object(SWARM, 'boot_time', lambda: clock[0] - 120):
+            for _ in range(SWARM.ENSURE_DAY_STARTS):  # each boot starts it once, and it ends the boot
+                self.ensure(expect=0)
+                clock[0] += 900
+            _, data, _ = self.ensure('--plan', expect=0)
+            self.assertEqual((data['start_possible'], data['agents'][0]['starts_left']), (False, 0))
+            _, data, _ = self.ensure(expect=1)
+            self.assertEqual((data['agents'][0]['state'], len(self.calls())), ('gave-up', SWARM.ENSURE_DAY_STARTS))
+            self.assertIn('started 12 times in the last day', data['agents'][0]['why'])
+            self.assertEqual(len(self.read_book()['starts']['chief']), SWARM.ENSURE_DAY_STARTS)  # none forgotten at a boot
+            clock[0] += SWARM.ENSURE_WINDOW
+            self.ensure(expect=0)
+
     def test_the_boot_time_is_read_from_each_system(self):
         fresh = load()
         if sys.platform.startswith('linux'):
