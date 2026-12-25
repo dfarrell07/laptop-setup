@@ -79,7 +79,12 @@ def preview_at(ref, python, config, repo):
     tree = scratch / 'tree'
     try:
         run(['git', '-C', str(repo), 'worktree', 'prune'])  # a worktree an earlier killed run left registered
-        added = run(['git', '-C', str(repo), 'worktree', 'add', '--detach', str(tree), ref])
+        if ref.startswith('-'):
+            raise Unknown(f'{ref!r} is not a ref')
+        resolved = run(['git', '-C', str(repo), 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}'])
+        if resolved.returncode != 0:
+            raise Unknown(f'{ref} is not a commit here: {resolved.stderr.strip()[:200]}')
+        added = run(['git', '-C', str(repo), 'worktree', 'add', '--detach', '--', str(tree), resolved.stdout.strip()])
         if added.returncode != 0:
             raise Unknown(f'git worktree add {ref} failed: {added.stderr.strip()[:300]}')
         if config.is_file():

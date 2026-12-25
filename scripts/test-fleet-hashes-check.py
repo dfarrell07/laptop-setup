@@ -102,7 +102,7 @@ class RealGit(unittest.TestCase):
     """The ref's own scripts/fleet-sign.py runs, not the checkout's: a change committed there is what is previewed."""
 
     def git(self, repo, *args):
-        subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', *args],
+        subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', *args],
                        check=True, capture_output=True)
 
     def make_repo(self, root, digest):
@@ -175,6 +175,11 @@ class Attacks(unittest.TestCase):
     def test_an_unwritable_tmpdir_is_unknown(self):
         with mock.patch.object(tempfile, 'mkdtemp', side_effect=PermissionError('tmp')), self.assertRaises(fhc.Unknown):
             fhc.preview_at('HEAD', 'python3', Path('/nonexistent/config.yml'), Path('/nonexistent'))
+
+    def test_a_ref_that_looks_like_an_option_is_unknown(self):
+        for ref in ('--orphan', '-f', '-bfoo'):
+            with self.assertRaises(fhc.Unknown):
+                fhc.preview_at(ref, 'python3', Path('/nonexistent/config.yml'), ROOT)
 
     def test_an_item_whose_name_only_starts_with_the_id_is_not_matched(self):
         text = (f'dfarrell: fleet-sign-thinkpad-old  [YubiKey touch]  Old\n    why: catalog sha256 {OTHER} and swarm digest {OTHER}\n'
