@@ -343,6 +343,8 @@ class FileHeredocGuardTests(unittest.TestCase):
                         # normalised first: these all name the root or a root-level path
                         'rm -rf //', 'rm -rf ///', 'rmdir //', 'rm -rf /tmp/..', 'rm -rf /usr/../', 'rm -rf /tmp/../tmp',
                         'rm -rf /.', 'rm -rf //tmp',
+                        'rm -rf "/tmp"', "rm -rf '/tmp'", 'rm -rf "/My Dir"', 'rm -rf /My\\ Dir',
+                        'rm -rf /tmp "',  # an unbalanced quote falls back to splitting on whitespace
                         # a command word the masked words do not show
                         '(rm -rf /tmp)', 'x=$(rm -rf /tmp)', '`rm -rf /tmp`','\\rm -rf /tmp', '{ rm -rf /tmp; }',
                         'nice rm -rf /tmp', 'nice -n 5 rm -rf /tmp', 'nohup rm -rf /tmp', 'timeout 5 rm -rf /tmp',
@@ -355,7 +357,10 @@ class FileHeredocGuardTests(unittest.TestCase):
                         'rmdir sub', 'rmdir ./sub', 'rm -f ./foo', 'echo rm /foo', 'git rm -f /foo', 'ls /tmp',
                         'rm -f /dev/null', 'rm -v /a/b >> /foo', 'rm /a/b 2>/foo',
                         "bash -c 'rm -rf /a/b'", '(rm -rf /a/b)', '\\rm /a/b', 'nice -n 5 rm /a/b', 'timeout 5 rm /a/b',
-                        'rm -rf /tmp/../a/b', 'rm -rf //a/b', 'rmdir ../sub', 'rmdir a/../b', 'echo nice rm /tmp']:
+                        'rm -rf /tmp/../a/b', 'rm -rf //a/b', 'rmdir ../sub', 'rmdir a/../b', 'echo nice rm /tmp',
+                        # a quoted path with a space is one word
+                        'rm -f "/My Dir/file.txt"', "rm -f '/My Dir/file.txt'", 'rmdir "/My Dir/sub"',
+                        'rm -f /My\\ Dir/file.txt']:
             with self.subTest(command=command):
                 self.assertEqual(decide(command), 'pass')
 

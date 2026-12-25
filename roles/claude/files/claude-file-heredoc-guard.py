@@ -36,6 +36,7 @@ import json
 import os
 import posixpath
 import re
+import shlex
 import sys
 
 # <<EOF, <<-'EOF', <<"END-PY", <<\EOF, <<E"OF", <<$'EOF'; not the <<< of a here-string. The whole word is the delimiter
@@ -338,10 +339,19 @@ def before_comment(text, shown):
     return text
 
 
+def shell_words(text):
+    """The words of a command segment with quotes and backslashes removed ("/My Dir/f" is one word); split on
+    whitespace alone when a quote is left open."""
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return re.findall(r'\S+', text)
+
+
 def removal_command(text):
     """(name, arguments) when the command of this segment is rm or rmdir, written as `(rm`, `$(rm`, a backtick, or `\\rm`
     (the masked words hide a backslash), or behind nice, nohup, timeout N, sudo, env or a shell keyword; else None."""
-    tokens = re.findall(r'\S+', text)
+    tokens = shell_words(text)
     i = 0
     while i < len(tokens):
         tokens[i] = re.sub(r'^(?:\$\(|[(`\\{])+', '', tokens[i])  # only the command word is cleaned, not the arguments
@@ -366,13 +376,16 @@ def removal_command(text):
         else:
             break
     if i < len(tokens) and os.path.basename(tokens[i]) in ('rm', 'rmdir'):
-        return os.path.basename(tokens[i]), rm_arguments(' '.join(tokens[i:]), os.path.basename(tokens[i]))
+        return os.path.basename(tokens[i]), removal_arguments(tokens[i + 1:])
     return None
 
 
 def rm_arguments(text, name='rm'):
-    tokens = re.findall(r'\S+', text)
-    args = next((tokens[i + 1:] for i, t in enumerate(tokens) if os.path.basename(t) == name), [])
+    tokens = shell_words(text)
+    return removal_arguments(next((tokens[i + 1:] for i, t in enumerate(tokens) if os.path.basename(t) == name), []))
+
+
+def removal_arguments(args):
     out, skip = [], False
     for t in args:  # a redirect's target (>> "$LOG", 2>$ERR) is not removed
         if skip:
