@@ -775,6 +775,7 @@ class DataGroupTests(unittest.TestCase):
         self.machine(open_orgs=['github.com/up'])
         top = self.repo('proj/s', 'https://github.com/up/lib')
         self.git(top, 'config', 'filter.lfs.process', 'git-lfs filter-process')  # git-lfs's own filter is harmless
+        self.git(top, 'config', 'filter.lfs.smudge', 'git-lfs smudge -- %f')
         self.assertEqual(self.answer_content(top), (0, 'open'))
         for key, value in (('lfs.standalonetransferagent', 'w'), ('lfs.customtransfer.w.path', '/bin/fetch'),
                            ('filter.x.process', '/bin/fetch'), ('remote.origin.lfspushurl', 'https://work.invalid/l')):
@@ -1218,6 +1219,9 @@ class DataGroupTests(unittest.TestCase):
         # git prints the second line of a value without its key: it must not be dropped as an empty line
         self.machine(open_orgs=['github.com/up'])
         for n, (key, value) in enumerate((('filter.x.smudge', 'git-lfs smudge\n/usr/bin/id'),
+                                          ('filter.x.smudge', 'git-lfs smudge\rbranch.q a;id'),
+                                          ('filter.x.smudge', 'git-lfs smudge\u2028branch.q a;id'),
+                                          ('filter.x.smudge', 'git-lfs smudge -- %f; id'),
                                           ('branch.main.remote', 'origin\nhttps://evil.example/x'))):
             top = self.repo(f'proj/ml{n}', 'https://github.com/up/lib')
             self.assertEqual(self.answer_content(top), (0, 'open'))

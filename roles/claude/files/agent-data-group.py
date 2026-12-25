@@ -500,6 +500,10 @@ TRANSPORT_KEYS = (r"^(core\.(sshcommand|gitproxy)|remote\..*\.(vcs|lfsurl|lfspus
 LFS_KEYS = r"^(lfs\..*url|remote\..*\.lfs(push)?url)$"
 
 
+# the filter commands `git lfs install` writes; git runs a filter through a shell, so anything after them would run too
+LFS_FILTER = re.compile(r"git-lfs (?:(?:smudge|clean)(?: --skip)? -- %f|filter-process(?: --skip)?)")
+
+
 def odd_value(line):
     """Whether a `git config --get-regexp` line is not the harmless kind: a branch's remote that is only a name, or a
     filter that is git-lfs's own."""
@@ -507,7 +511,7 @@ def odd_value(line):
     if key.lower().startswith("branch."):
         return bool(re.search(r"[/:\\]", value))
     if key.lower().startswith("filter."):
-        return not value.startswith("git-lfs ")
+        return not LFS_FILTER.fullmatch(value)
     return True
 
 
@@ -534,16 +538,15 @@ def transport_override(d, *opts, shared=None):
     lines = []
     for origin, entry in zip(fields[0::2], fields[1::2]):
         key, _, value = entry.partition("\n")
-        if "\n" in value:
+        if value.splitlines() not in ([value], []):  # any line break (\n, \r, \x1c, U+2028 ...): the lines are judged apart
             return True
         if shared and key.lower().startswith("branch.") and origin.startswith("file:") and \
                 os.path.realpath(os.path.join(d, origin[5:])) == os.path.realpath(os.path.join(shared, "config")):
             continue
         lines.append(f"{key} {value}")
-    out = "\n".join(lines)
     if status == 0 and not lines:
         status = 1
-    if status not in (0, 1) or (status == 0 and any(odd_value(line) for line in out.splitlines() if line.strip())):
+    if status not in (0, 1) or (status == 0 and any(odd_value(line) for line in lines)):
         return True
     # a committed .lfsconfig points LFS elsewhere, from the work tree, the index or HEAD (a bare repository has HEAD only)
     for source in ((["-f", ".lfsconfig"] if not opts and os.path.lexists(os.path.join(d, ".lfsconfig")) else []),
