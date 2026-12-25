@@ -320,14 +320,15 @@ refuses, such as an `open` folder while `gh` is logged out) is not started, uses
 `failed`; the others start. Nothing applied yet is `no-snapshot`: nothing to ensure, exit 0 (a removed `applied/current`
 after a serial was applied is `unverified`, exit 1). A same-name session the swarm did not start makes the run `failed`:
 the agent stays down until the owner looks. That holds for `--plan` and with the switch off too, so a first `--plan` can
-exit 1. The folder of a standing agent has an ASCII name. A start refused because another run holds agent-start's lock
-does not count toward the 3 starts a day, nor does one refused because the account is logged out or out of quota
-(agent-start's exit 3): every run asks again (two agents per account and model, then the others wait), so the agents
-start by themselves within 5 minutes of the sign-in or the reset. A session that already runs when its login goes shows
-as running and stays on that message until it gets another one: `agentd list` marks it stalled, and `agentd stop NAME`
-has the next run start it again from its handoff. The attempt is written to `ensure-starts.json` before the launch. With
-`agent_swarm_ensure_enabled: false` (the default) every run is a plan. Run it for the first time with `--plan` and read
-the lines before turning the setting on, and only after the owner has signed (`agent-swarm sign`).
+exit 1. The folder of a standing agent has an ASCII name. A start that agent-start refuses before it launches anything
+(another run holds its lock, a session started by hand still has the title) does not count toward the 3 starts a day,
+nor does one refused because the account is logged out or out of quota (agent-start's exit 3): every run asks again (two
+agents per account and model, then the others wait), so the agents start by themselves within 5 minutes of the sign-in
+or the reset. A session that already runs when its login goes shows as running and stays on that message until it gets
+another one: `agentd list` marks it stalled, and `agentd stop NAME` has the next run start it again from its handoff.
+The attempt is written to `ensure-starts.json` before the launch. With `agent_swarm_ensure_enabled: false` (the default)
+every run is a plan. Run it for the first time with `--plan` and read the lines before turning the setting on, and only
+after the owner has signed (`agent-swarm sign`).
 
 Swarm never starts a session in bypass mode; standing agents run in `auto` mode like scheduled ones. Sessions the owner starts
 by hand are outside the spec.
@@ -343,10 +344,10 @@ and every 5 minutes, so a standing agent comes back after a reboot or a crash wi
 before the machine's last boot do not count, so restarts of the machine never use the cap up; its dead sessions keep
 their 10 minutes, so after a reboot the agents are back in about 12 to 20 minutes. A launch that fails also uses one of
 the 3, so three failures in a row on this schedule (one slow boot can do it) stop further starts until the oldest of
-them is 24 hours old (`gave-up`); a start refused for the account, a held agent-start lock (or a full pool on an older
+them is 24 hours old (`gave-up`); a refused one (the account, a held agent-start lock, a full pool on an older
 agent-start) is refunded. On macOS check the job with
-`launchctl print gui/$(id -u)/com.<user>.claude-agent-swarm-ensure`. With the setting false (the default) no timer exists: the apply stops and
-removes it. The timer calls `agent-swarm ensure` directly, not the `agentd fleet ensure` wrapper (which needs a clean
+`launchctl print gui/$(id -u)/com.<user>.claude-agent-swarm-ensure`.
+With the setting false (the default) no timer exists: the apply stops and removes it. The timer calls `agent-swarm ensure` directly, not the `agentd fleet ensure` wrapper (which needs a clean
 `--plan` read by hand first), so turn the setting on only after `agent-swarm ensure --plan` reads right and the owner
 has signed. It needs the user manager at boot (linger on Linux); the same account's `agent-start-revive` resumes kept
 sessions at login.

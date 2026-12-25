@@ -2197,7 +2197,7 @@ list) if [ -n "$AF_LIST_BAD2" ] && [ "$(grep -c '^list' "$AF_LOG")" -ge 2 ]; the
      if [ -f "$AF_LIST2" ] && [ "$(grep -c '^list' "$AF_LOG")" -ge 2 ]; then cat "$AF_LIST2"; else cat "$AF_LIST"; fi ;;
 run) [ -z "$AF_BOOK" ] || cp "$AF_BOOK" "$AF_LOG.book" 2>/dev/null
      [ -z "$AF_NOSESSION" ] || exit 0
-     if [ "${AF_RUN_RC:-0}" != 0 ]; then echo "agent-start: refused" >&2; exit "$AF_RUN_RC"; fi
+     if [ "${AF_RUN_RC:-0}" != 0 ]; then echo "agent-start: ${AF_RUN_SAYS:-x exited at once}" >&2; exit "$AF_RUN_RC"; fi
      echo "dir: /x"; echo "session: claude-personal-other-chief"; echo "log: /y" ;;
 status) printf 'session: %s\\nstate: running\\npair=%s\\ndir=%s\\nvia=swarm\\nresult: none\\nlast screen:\\ndir=/no\\n' \\
        "$2" "${AF_PAIR:-claude/personal}" "$AF_DIR" ;;
@@ -2705,7 +2705,7 @@ class Ensure(Snapshot):
             self.ensure(module=mutant)
         self.assertEqual(len(self.calls()), 4)
 
-    def test_the_attempt_is_on_disk_before_the_launch_and_a_refused_one_still_counts(self):
+    def test_the_attempt_is_on_disk_before_the_launch_and_a_failed_one_still_counts(self):
         self.ensure(env={'AF_RUN_RC': '1'}, expect=1)
         self.assertEqual(len(self.read_book()['starts']['chief']), 1)
         seen = json.loads(Path(str(self.log) + '.book').read_text())  # the book as the launcher saw it
@@ -2878,12 +2878,26 @@ class Ensure(Snapshot):
         _, data, _ = self.ensure(expect=0)
         self.assertEqual((data['result'], data['started']), ('ok', 6))
         # mutant: a refused account counts as a failed attempt, so the agents stay down for a day after the sign-in
-        mutant = self.mutant(('if code in (3, 4, 5):', 'if code in (4, 5):'))
+        mutant = self.mutant(('if code in (3, 4, 5) or', 'if code in (4, 5) or'))
         self.book()
         for _ in range(3):
             self.ensure(module=mutant, env={'AF_RUN_RC': '3'}, expect=1)
         _, data, _ = self.ensure(module=mutant, expect=1)
         self.assertEqual(data['agents'][0]['state'], 'gave-up')
+
+    def test_a_refusal_before_anything_was_launched_uses_no_start(self):
+        # an earlier session the owner started by hand still has the title: once it is closed, the next run starts the agent
+        says = 'refused: --title Chief of Staff is already the title or name of a running session (agent-start list); use another'
+        for _ in range(4):
+            _, data, _ = self.ensure(env={'AF_RUN_RC': '1', 'AF_RUN_SAYS': says}, expect=1)
+            self.assertIn('is already the title', data['agents'][0]['why'])
+        self.assertEqual(self.read_book()['starts']['chief'], [])
+        self.ensure(expect=0)
+        # a session that was launched and refused by its own launch, or that exited, is a failed attempt
+        self.book()
+        for says in ('x failed: refused at launch: --chrome needs a confirmed group', 'x: claude exited at once (rc 1)'):
+            self.ensure(env={'AF_RUN_RC': '1', 'AF_RUN_SAYS': says}, expect=1)
+        self.assertEqual(len(self.read_book()['starts']['chief']), 2)
 
     def test_a_damaged_book_starts_nothing_and_is_not_overwritten(self):
         for text in ('{"starts": 5, "dead": {}}', 'not json', '[]', '{"starts": {}, "dead": {"chief": 1e999}}',

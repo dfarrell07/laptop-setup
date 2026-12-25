@@ -2437,8 +2437,9 @@ def cmd_ensure(args, settings):
                     if code == 3:
                         refused_accounts[account] = refused_accounts.get(account, 0) + 1
                     # not a failed attempt: the account is logged out or out of quota (3; it starts at the first run after that is
-                    # over), the lock is held (5), or an older agent-start still says its pool is full (4)
-                    if code in (3, 4, 5):
+                    # over), the lock is held (5), an older agent-start still says its pool is full (4), or agent-start refused
+                    # before it launched anything (a running session has the title, the trust file is busy)
+                    if code in (3, 4, 5) or '): agent-start: refused: ' in why:
                         cancel(recent, row, now)
                 else:
                     row.update(state='started', session=session or row['session'])
