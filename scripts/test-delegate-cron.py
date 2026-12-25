@@ -1211,30 +1211,30 @@ class TickTests(Base):
         for i in range(2000):
             ctx.log('line %d %s' % (i, 'x' * 300))
         size = (self.env.root / 'log').stat().st_size
-        self.assertLessEqual(size, 100000)
+        self.assertLessEqual(size, self.env.dc.LOG_MAX)
         ctx.log('y' * 5000)
         lines = (self.env.root / 'log').read_text().splitlines()
         self.assertTrue(all(len(l) <= 400 for l in lines))
         self.assertIn('line 1999', lines[-2])
         ctx.log('z' * 300)
-        self.assertLessEqual((self.env.root / 'log').stat().st_size, 100000)
-        self.assertLess((self.env.root / 'log').stat().st_size, 100000 - 300 + 1)
+        self.assertLessEqual((self.env.root / 'log').stat().st_size, self.env.dc.LOG_MAX)
+        self.assertLess((self.env.root / 'log').stat().st_size, self.env.dc.LOG_MAX - 300 + 1)
 
     def test_the_log_drops_to_the_keep_size_when_it_passes_the_cap(self):
         ctx = self.env.dc.Ctx(self.env.settings)
         ctx.prepare()
         line = 'x' * 300
-        for _ in range(400):
+        for _ in range(1700):
             ctx.log(line)
         size = (self.env.root / 'log').stat().st_size
-        self.assertLessEqual(size, 100000)
+        self.assertLessEqual(size, self.env.dc.LOG_MAX)
         self.assertGreater(size, 0)
         sizes = set()
         for _ in range(300):
             ctx.log(line)
             sizes.add((self.env.root / 'log').stat().st_size)
-        self.assertLessEqual(max(sizes), 100000)
-        self.assertLessEqual(min(sizes), 61000)  # a trim happened: down to about the keep size
+        self.assertLessEqual(max(sizes), self.env.dc.LOG_MAX)
+        self.assertLessEqual(min(sizes), self.env.dc.LOG_KEEP + 1000)  # a trim happened: down to about the keep size
 
     def test_prompt_text_never_reaches_the_log_or_the_state(self):
         self.start_one(text='Review %s now.\n' % MARKER)
@@ -1788,16 +1788,16 @@ class HarvestTests(Base):
         folder = next((self.env.root / 'results' / 't1').iterdir())
         self.assertTrue((folder / 'outcome').read_text().startswith('failed\n'))
 
-    def test_results_are_pruned_to_the_newest_twenty(self):
+    def test_results_are_pruned_to_the_newest_forty(self):
         folder = self.env.root / 'results' / 't1'
         folder.mkdir(parents=True, mode=0o700)
-        for i in range(25):
-            (folder / ('2026010%dT000000Z' % 1 if False else '20260101T0000%02dZ' % i)).mkdir()
+        for i in range(45):
+            (folder / ('20260101T0000%02dZ' % i)).mkdir()
         self.start_one()
         self.env.finish(0)
         self.env.tick(self.at(6, 31))
         names = sorted(p.name for p in folder.iterdir())
-        self.assertEqual(len(names), 20)
+        self.assertEqual(len(names), 40)
         self.assertEqual(names[0], '20260101T000006Z')  # the oldest went
         self.assertTrue(names[-1].startswith('20261215'))
 
@@ -1992,7 +1992,7 @@ class HarvestTests(Base):
     def test_pruning_removes_only_folders_this_script_made(self):
         folder = self.env.root / 'results' / 't1'
         folder.mkdir(parents=True, mode=0o700)
-        for i in range(25):
+        for i in range(45):
             (folder / ('20260101T0000%02dZ' % i)).mkdir()
         (folder / '0-precious').mkdir()  # sorts before every stamp: the oldest
         (folder / '0-precious' / 'notes.txt').write_text('mine')
@@ -2003,7 +2003,7 @@ class HarvestTests(Base):
         self.env.tick(self.at(6, 31))
         names = sorted(p.name for p in folder.iterdir())
         stamps = [n for n in names if re.match(r'^\d{8}T\d{6}Z(-\d+)?$', n)]
-        self.assertEqual(len(stamps), 20)
+        self.assertEqual(len(stamps), 40)
         self.assertEqual((folder / '0-precious' / 'notes.txt').read_text(), 'mine')
         for kept in ('20260101T000000Z.keep', 'not-a-stamp-20260101T000001Z'):
             self.assertIn(kept, names)
@@ -2833,17 +2833,17 @@ class ElasticTests(Base):
         report = self.env.dc.validate(self.env.dc.load_catalog(self.env.settings), self.env.settings)
         self.assertTrue(any('b.txt changed' in e for e in report.errors))
 
-    def test_results_go_under_the_elastic_folder_pruned_to_sixty(self):
+    def test_results_go_under_the_elastic_folder_pruned_to_its_own_number(self):
         self.catalog()
         folder = self.env.root / 'results' / 'elastic'
         folder.mkdir(parents=True, mode=0o700)
-        for i in range(62):
+        for i in range(402):
             (folder / ('20260101T0000%02dZ-%d' % (i % 60, i))).mkdir()
         self.env.cfg({'pick': GO})
         self.env.tick(self.at(10, 0))
         self.env.finish(0)
         self.env.tick(self.at(10, 2))
-        self.assertEqual(len(list(folder.iterdir())), 60)
+        self.assertEqual(len(list(folder.iterdir())), 400)
         self.assertFalse((self.env.root / 'results' / 'elastic-a').exists())
 
     def test_plan_shows_the_next_prompt_in_the_rotation(self):

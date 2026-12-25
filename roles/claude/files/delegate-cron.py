@@ -86,14 +86,16 @@ TICK_DEADLINE = 240  # seconds into a tick after which no new run is started
 FAIL_BACKOFF_MIN = (5, 10, 20)
 ELASTIC_BACKOFF_MIN = (5, 10, 20, 30)
 ELASTIC_COOLDOWN = 60
-KEEP_RESULTS = 20
-KEEP_ELASTIC_RESULTS = 60
+# results and log cover two weeks with nobody looking: 28 runs of a twice-daily task and their second tries, about 25 filler
+# runs and 25 KB of log a day
+KEEP_RESULTS = 40
+KEEP_ELASTIC_RESULTS = 400
 RUNTIMES_FILE = 'runtimes.tsv'
 CURSOR_FILE = 'cursor.txt'  # a prompt's resume cursor in its artifacts folder; its `covered:` line says what a run reviewed
 FINDINGS_FILE = 'findings.md'  # what a run writes as it goes in its artifacts folder; copied to the result folder
 HIT_LIMIT = 0.9  # a run that did not finish ok after this share of its limit is counted as having hit it
-LOG_MAX = 100000
-LOG_KEEP = 60000
+LOG_MAX = 500000
+LOG_KEEP = 400000
 LOG_LINE = 400
 LOG_QUIET = 600  # one log line per reason in this many seconds
 MAX_RESULT_FILE = 2000000
