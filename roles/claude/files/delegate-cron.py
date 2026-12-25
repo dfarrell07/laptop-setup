@@ -1532,7 +1532,8 @@ class Ctx(object):
         fresh = False
         self.damaged = False
         try:
-            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)  # never wait on a FIFO put there
+            # never wait on a FIFO put there, and never take a link to some other file as the state (ELOOP: moved aside)
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
             try:
                 if not stat.S_ISREG(os.fstat(fd).st_mode):
                     raise ValueError('not a plain file')
