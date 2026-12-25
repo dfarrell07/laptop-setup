@@ -295,7 +295,7 @@ atexit.register(flush_verified)
 
 
 VERIFY_RUNS = 0     # ssh-keygen verify runs in this process (cache hits do not count)
-# ssh-keygen's own verdict on a signature (a wrong key, namespace, hash name, text or data): exit 255 and this line. What else
+# ssh-keygen's own verdict on a signature (a wrong key, namespace, hash name, text or data): exit 255 (or 1) and this line. What else
 # it prints can be chosen by whoever forged the signature, so a "no" is believed only when a known-good signature still
 # verifies right after it (the tool is healthy), never from words in its output.
 DEFINITE_NO = re.compile(rb'Could not verify signature')
