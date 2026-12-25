@@ -287,12 +287,52 @@ class FileHeredocGuardTests(unittest.TestCase):
                         'echo rm $x', 'ls $HOME', "grep 'tell application' notes.md",
                         "bash -c 'git rm $x'", "bash -c 'echo rm $x'", 'rm -v /a/b >> "$LOG"', 'rm -f /a/b 2>"$ERR"',
                         "osascript -e 'display notification \"tell apple\"'",
-                        'rm -f /home/u/a  # then $HOME', 'rm /a # $x', 'env X=$Y rm /a', 'sudo -n rm -f /a',
+                        'rm -f /home/u/a  # then $HOME', 'rm /a/b # $x', 'env X=$Y rm /a/b', 'sudo -n rm -f /a/b',
                         'bash -o pipefail -c "echo $HOME"', 'bash script.sh $X', 'sh -c "rm -rf /a; echo $x"',
                         "osascript -l JavaScript -e 'var a = Application.currentApplication(); "
                         "a.includeStandardAdditions = true; a.displayNotification(\"x\")'",
                         "osascript <<EOF\ndisplay notification \"done\"\nEOF"]:
             with self.subTest(command=command[:40]):
+                self.assertEqual(decide(command), 'pass')
+
+    def test_zsh_parameter_flags_are_denied(self):
+        # Each is a command that made Claude Code's removal check ask a person (120 s timeout, nothing ran) in the
+        # 2026-12-25 prompt audit, shortened; the rest are cheap shapes of the same text.
+        for command in ['for l in ${(z)h}; do echo $l; done',
+                        'for k in ${(k)old}; do echo $k; done',
+                        'for m in ${(f)maps}; do echo $m; done',
+                        'for q in ${(s:,:)${p#*:}}; do echo $q; done',
+                        'echo ${(j:,:)arr}', 'echo ${(kv)map}', 'echo ${(@)arr}', 'x=${(P)name}',
+                        "echo '${(z)h}' | awk 'length>1'"]:  # quoted text is read the same way, as with $$(
+            with self.subTest(command=command[:40]):
+                self.assertEqual(decide(command, says='zsh parameter-expansion flags'), 'deny')
+
+    def test_plain_parameter_expansions_pass(self):
+        for command in ['echo ${x}', 'echo ${x#a}', 'echo ${x%b}', 'echo ${x:-d}', 'echo ${#arr[@]}', 'echo ${arr[@]}',
+                        'echo "${x//a/b}"', 'echo $(date)', 'echo $((1 + 2))', 'echo $(( (1 + 2) * 3 ))',
+                        'grep -n "^(" f']:
+            with self.subTest(command=command[:40]):
+                self.assertEqual(decide(command), 'pass')
+
+    def test_rmdir_of_the_working_directory_is_denied(self):
+        for command in ['rmdir .', 'rmdir ./', 'rmdir ..', 'rmdir -p .', 'cd x && rmdir .', 'sudo rmdir .',
+                        'rmdir a . b']:
+            with self.subTest(command=command):
+                self.assertEqual(decide(command, says='working directory'), 'deny')
+
+    def test_root_level_removals_are_denied(self):
+        # The agent that probed the guard with a path nobody has asked 2026-12-16 (5cfeb1a5), and its neighbours.
+        for command in ['rm -rf /nonexistent-guard', 'rm /foo', 'rm -f /tmp', 'rm -rf /tmp/', 'rm -rf /*', 'rm -rf /',
+                        'rmdir /nonexistent', 'sudo rm -rf /home', 'cd x; rm -rf "/var"', 'env X=1 rm -f /opt/',
+                        'rm -rf /a/b /c', 'rm -rf -- /srv']:
+            with self.subTest(command=command):
+                self.assertEqual(decide(command, says='root-level'), 'deny')
+
+    def test_deeper_or_relative_removals_pass(self):
+        for command in ['rm -rf /home/u/tmp/t/a', 'rm /a/b', 'rmdir /a/b', 'rm -f result.txt', 'rm -rf a/b',
+                        'rmdir sub', 'rmdir ./sub', 'rm -f ./foo', 'echo rm /foo', 'git rm -f /foo', 'ls /tmp',
+                        'rm -f /dev/null', 'rm -v /a/b >> /foo', 'rm /a/b 2>/foo']:
+            with self.subTest(command=command):
                 self.assertEqual(decide(command), 'pass')
 
     def test_other_tools_and_bad_input_pass(self):
