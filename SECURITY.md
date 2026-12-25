@@ -111,11 +111,11 @@ shellcheck (syntax), a CI behavioral scan, and owner review.
 ## Supply-Chain Validation
 
 Branch protection on main requires the aggregates `All Checks Pass` and `All Molecule Checks Pass` (and `Check Markdown Links`). Each
-aggregate fails unless every job in its `needs:` succeeded; skipped or cancelled counts as failure, and `scripts/test-workflow-guards.py`
-checks that every other job of the workflow is in that list. Most checks are named steps of the Repository Guards and Ansible Checks jobs,
-each step prefixed with the check's name. The supply-chain checks are `GPG Signature Verification` (signoff, plus signatures when
-enforced), `Node Lint` (signoff, commit conventions, npm lockfile), `Secret Detection`, `Script Integrity Check` and the collections
-checks. A failed push to main opens or updates a `bug` issue.
+aggregate fails unless every job in its `needs:` succeeded; skipped or cancelled counts as failure (except Molecule scenarios skipped
+because the changed paths reach none), and `scripts/test-workflow-guards.py` checks that every other job of the workflow is in that list.
+Most checks are named steps of the Repository Guards and Ansible Checks jobs, each step prefixed with the check's name. The supply-chain
+checks are `GPG Signature Verification` (signoff, plus signatures when enforced), `Node Lint` (signoff, commit conventions, npm lockfile),
+`Secret Detection`, `Script Integrity Check` and the collections checks. A failed push to main opens or updates a `bug` issue.
 
 ## Supply-Chain Commits: -s vs -S
 

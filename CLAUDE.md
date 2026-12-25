@@ -198,9 +198,9 @@ runs `git_repos` for one `repo_category`. `make help` lists everything; scenario
   `MERGED <repo>#N <sha>`, the sha to hand to whoever applies it on another machine. It prints what it waits for, and while a job
   is queued it cancels the PR's superseded runs. `--no-merge` only waits.
 - Molecule scenarios (Podman, no libvirt): fedora, rocky, debian, container, container-offline, container-offline-distrobox,
-  distrobox-role, packages-binaries, ssti-guard; macos needs a macOS runner; vm needs `make bootstrap-test`. CI runs lint plus these on
-  every PR and skips molecule for doc-only PRs. On a PR the macOS scenario runs only when a file it reads changes (`MACOS_PATHS` in
-  molecule.yml, checked by `scripts/test-workflow-guards.py`); a push to main always runs it, and cancels the run before it.
+  distrobox-role, packages-binaries, ssti-guard; macos needs a macOS runner; vm needs `make bootstrap-test`. A PR runs a scenario only
+  when a file it reads changes (`*_PATHS` in molecule.yml, checked by `scripts/test-workflow-guards.py`): docs and scripts no scenario
+  reads start none. A push to main always runs them all, and cancels the run before it.
 - Third-party GitHub Actions are SHA-pinned; actionlint, zizmor and gitleaks are SHA256-verified binary downloads. Branch protection on
   main requires only the `All Checks Pass` / `All Molecule Checks Pass` aggregates and `Check Markdown Links` (jobs can be
   renamed or sharded if the aggregates still cover them), and not up-to-date branches: merge once a PR's own CI is green; rebase
