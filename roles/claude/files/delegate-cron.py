@@ -2279,13 +2279,16 @@ def stamp_order(name, ts=None):
     return (made, int(number) if number.isdigit() else 1, name)
 
 
-def prune_results(folder, keep):
+def prune_results(folder, keep, new=None):
+    """Keep the newest `keep` result folders. `new`, the one just made, is always one of them: a clock that ran ahead by less
+    than a day names older folders after a later time than it."""
     try:
         names = os.listdir(folder)
     except OSError:
         return
-    names = sorted((n for n in names if STAMP_RE.match(n)), key=stamp_order)  # only the folders this script made
-    for name in names[:-keep] if len(names) > keep else []:
+    names = sorted((n for n in names if STAMP_RE.match(n) and n != new), key=stamp_order)  # only the folders this script made
+    keep -= 1 if new else 0
+    for name in names[:max(len(names) - keep, 0)]:
         path = os.path.join(folder, name)
         if real_dir(path):
             shutil.rmtree(path, ignore_errors=True)
@@ -2555,7 +2558,7 @@ def copy_results(ctx, run, outcome, ts):
     os.rename(tmp, os.path.join(dest, 'outcome'))
     note_runtime(ctx, run, outcome, secs, limit, hit, findings)
     mark_noted(dest)
-    prune_results(folder, KEEP_ELASTIC_RESULTS if run.get('elastic') else KEEP_RESULTS)
+    prune_results(folder, KEEP_ELASTIC_RESULTS if run.get('elastic') else KEEP_RESULTS, os.path.basename(dest))
     return dest, outcome
 
 

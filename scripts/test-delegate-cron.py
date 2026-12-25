@@ -1908,6 +1908,21 @@ class TickTests(Base):
         self.assertEqual(len([p for p in folder.iterdir()]), self.env.dc.KEEP_RESULTS)
         self.assertFalse((folder / '20301215T060000Z').exists())
 
+    def test_the_new_result_is_kept_after_a_clock_that_ran_a_few_hours_ahead(self):
+        # under a day ahead the old folders still sort as newest: the one just made must not be the one pruned
+        folder = self.env.root / 'results' / 't1'
+        folder.mkdir(parents=True)
+        ahead = time.strftime('%Y%m%dT%H%M', time.gmtime(self.at(6, 31) + 12 * 3600))
+        for n in range(self.env.dc.KEEP_RESULTS):
+            (folder / ('%s%02dZ' % (ahead, n))).mkdir()
+        self.start_one()
+        self.env.finish(0)
+        self.env.tick(self.at(6, 31))
+        last = self.env.state()['tasks']['t1']['last']
+        self.assertTrue(Path(last['results']).is_dir())
+        self.assertEqual(len([p for p in folder.iterdir()]), self.env.dc.KEEP_RESULTS)
+        self.assertFalse((folder / ('%s00Z' % ahead)).exists())
+
     def test_results_of_one_second_are_pruned_in_the_order_they_were_made(self):
         folder = self.env.tmp / 'res'
         folder.mkdir()
