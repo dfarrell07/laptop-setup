@@ -2339,10 +2339,14 @@ def cmd_ensure(args, settings):
         out['start_possible'] = bool(enabled and not book.get('damaged') and out['agents'] and host_ok
                                      and all(r['state'] != 'blocked' and r['starts_left'] > 0 and os.path.isdir(r['dir'])
                                              for r in out['agents']))
+        gave_up = 'started %d times in the last day: fix the cause, then remove %s to start again' % (
+            ENSURE_MAX_STARTS, os.path.join(state, ENSURE_STARTS))
         if plan_only:
             for agent, row in zip(standing, out['agents']):
-                if host_errors(agent) and row['state'] in ('missing', 'dead'):
+                if row['state'] in ('missing', 'dead') and host_errors(agent):
                     row['why'] = 'cannot start: ' + host_errors(agent)[0]
+                elif row['state'] in ('missing', 'dead') and not row['starts_left'] and not book.get('damaged'):
+                    row['why'] = 'cannot start: ' + gave_up
         if not plan_only and todo:
             if os.environ.get('AGENT_START_DEPTH'):
                 out['result'] = 'failed'
@@ -2377,7 +2381,7 @@ def cmd_ensure(args, settings):
                 recent = recent_starts(agent['name'])
                 book['starts'][agent['name']] = recent
                 if len(recent) >= ENSURE_MAX_STARTS:
-                    row.update(state='gave-up', why='started %d times in the last day' % len(recent))
+                    row.update(state='gave-up', why=gave_up)
                     out['result'] = 'failed'
                     continue
                 recent.append(now)
