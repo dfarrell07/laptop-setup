@@ -277,6 +277,43 @@ class PrefetchTests(unittest.TestCase):
         self.assertTrue(set(SNAP_FILES) <= timed)
 
 
+class CheckoutClassTests(unittest.TestCase):
+    """cmd_check refuses a catalog whose task names a checkout holding more private data than the task's content may read."""
+    # what the folder classifier says of each checkout, stubbed: laptop-setup holds the private CLAUDE.local.md, so it is never open
+    CLASSES = {'both personal': {'laptop-setup': 'personal', 'claude-skills': 'personal'},
+               'claude-skills open': {'laptop-setup': 'personal', 'claude-skills': 'open'}}
+
+    def staged_naming(self, machine):
+        """(settings checkouts, {checkout: [(who, content)]}) of the folder staged for `machine`, as cmd_check computes them."""
+        base = Path(tempfile.mkdtemp(prefix='stage-cc-')).resolve()
+        self.addCleanup(shutil.rmtree, base, True)
+        folder = base / 'home' / 'dc'
+        folder.parent.mkdir(mode=0o700)
+        stage.stage(machine, folder)
+        module = types.ModuleType('delegate_cron')
+        module.__file__ = str(CRON_SCRIPT)
+        exec(compile(CRON_SCRIPT.read_text(), str(CRON_SCRIPT), 'exec'), module.__dict__)  # noqa: S102 (the script under test)
+        home = folder.parent
+        module._HOME['path'] = str(home)
+        settings = {'catalog_dir': str(folder), 'allowed_signers': str(home / 'x'), 'home': str(home)}
+        cat = module.load_catalog(settings, signature=False)
+        self.assertIsInstance(cat.checkouts, dict, machine)
+        return module, cat.checkouts, module.tasks_naming_checkouts(cat, settings)
+
+    def test_every_staged_task_naming_a_checkout_may_read_it(self):
+        for machine in ('linux', 'macos'):
+            module, checkouts, naming = self.staged_naming(machine)
+            self.assertTrue(naming, machine)  # the prompts do name checkouts: an empty answer would make this pass for nothing
+            for name in naming:
+                self.assertIn(name, checkouts, '%s: a prompt names checkout %s, which settings.checkouts lacks' % (machine, name))
+            for table, classes in self.CLASSES.items():
+                refused = ['%s (%s content) names checkout %s, which holds %s data: it would never start'
+                           % (who, content, name, classes[name])
+                           for name, named in sorted(naming.items()) for who, content in named
+                           if not module.checkout_allowed(classes[name], content)]
+                self.assertFalse(refused, '%s, %s: make check would FAIL on the staged catalog:\n%s' % (machine, table, '\n'.join(refused)))
+
+
 class FolderTests(unittest.TestCase):
     def setUp(self):
         self.folder = Path(tempfile.mkdtemp(prefix='stage-dc-')).resolve()
