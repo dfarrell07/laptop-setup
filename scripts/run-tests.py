@@ -9,7 +9,6 @@ suites use private temporary directories, so they are safe to run side by side.
 parallel jobs); --list prints the commands that would run instead of running them.
 """
 import argparse
-import ast
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
 import re
@@ -20,25 +19,28 @@ import time
 
 
 # Seconds of test time per suite, summed over its split pieces: medians of what make test-scripts printed in the Script
-# Tests slices of eight CI runs on 2026-12-16 (four commands at once on a 4-CPU runner, suites of 15 s or more). They
+# Tests slices of seven CI runs on 2026-12-25 (four commands at once on a 4-CPU runner, suites of 15 s or more). They
 # balance --shard and order the start; a suite missing here counts DEFAULT_WEIGHT and still runs. Refresh them when a
 # suite is added or grows. A runner can be 1.6 times slower than another, which no weights predict, and a slice can
 # never finish before its longest single command does.
 WEIGHTS = {
-    'test-agentd.py': 1140, 'test-laptop-migration.py': 744, 'test-agent-start.py': 694, 'test-browser-cli.py': 505,
-    'test-vault-shared.py': 467, 'test-ansible-input-guards.py': 408, 'test-keyless.py': 354,
-    'test-repos-dnf.py': 302, 'test-config-parser.py': 287, 'test-rendered-configs.py': 259, 'test-logins.py': 243,
-    'test-workstation-audit.py': 222, 'test-vault-merge.py': 171, 'test-agent-config-sync.py': 160,
-    'test-aerospace-terminal.py': 141, 'test-agent-getty.py': 120, 'test-auto-apply.py': 114,
-    'test-smoke-test.py': 111, 'test-git-repos.py': 105, 'test-delegate-cron-scenarios.py': 101,
-    'test-drive-sync.py': 92, 'test-auto-updates.py': 86, 'test-checkout-guard.py': 75, 'test-chrome.py': 75,
-    'test-agent-tmp.py': 61, 'test-agent-swarm.py': 59, 'test-agents-chrome-profile.py': 59, 'test-agent-wait.py': 58,
-    'test-delegate-cron-prefetch.py': 51, 'test-rollout.py': 51, 'test-vault-signing-key.py': 50,
-    'test-agent-notes-init.py': 49, 'test-vault-ssh-auth-keys.py': 46, 'test-agent-notes.py': 46,
-    'test-agent-layout.py': 45, 'test-delegate-cron.py': 45, 'test-claude-privacy.py': 43, 'test-pull.py': 33,
-    'test-delegate-cron-watch.py': 32, 'test-podman-distrobox.py': 31, 'test-chrome-bookmarks-curated.py': 30,
-    'test-vault-acli-token.py': 28, 'test-agent-handoff.py': 27, 'test-delegate-lapse-burner.py': 25,
-    'test-machine-board.py': 24, 'test-agentd-recover.py': 22, 'test-net-menu.py': 18, 'test-var-override.sh': 15,
+    'test-drive-sync.py': 970, 'test-laptop-migration.py': 811, 'test-agent-start.py': 671,
+    'test-rendered-configs.py': 618, 'test-agentd.py': 533, 'test-browser-cli.py': 517, 'test-vault-shared.py': 467,
+    'test-ansible-input-guards.py': 407, 'test-keyless.py': 327, 'test-workstation-audit.py': 261,
+    'test-config-parser.py': 234, 'test-repos-dnf.py': 234, 'test-logins.py': 226, 'test-aerospace-terminal.py': 199,
+    'test-vault-merge.py': 197, 'test-agent-config-sync.py': 184, 'test-agent-getty.py': 125,
+    'test-auto-updates.py': 124, 'test-auto-apply.py': 122, 'test-smoke-test.py': 120,
+    'test-delegate-cron-scenarios.py': 116, 'test-delegate-cron.py': 109, 'test-agent-swarm.py': 102,
+    'test-git-repos.py': 94, 'test-delegate-cron-prefetch.py': 87, 'test-rollout.py': 77,
+    'test-checkout-guard.py': 72, 'test-data-group.py': 66, 'test-chrome.py': 65, 'test-agent-tmp.py': 62,
+    'test-agents-chrome-profile.py': 61, 'test-agent-wait.py': 59, 'test-agent-notes-init.py': 50,
+    'test-agent-layout.py': 44, 'test-vault-ssh-auth-keys.py': 44, 'test-agent-notes.py': 42,
+    'test-vault-signing-key.py': 40, 'test-claude-privacy.py': 38, 'test-pull.py': 34, 'test-agent-handoff.py': 32,
+    'test-delegate-lapse-burner.py': 31, 'test-delegate-cron-watch.py': 28, 'test-machine-board.py': 28,
+    'test-chrome-bookmarks-curated.py': 26, 'test-podman-distrobox.py': 26, 'test-agentd-recover.py': 22,
+    'test-fleet-sign.py': 22, 'test-yubikey-sync.py': 22, 'test-agent-issue.py': 21, 'test-yubikey-check.py': 21,
+    'test-net-menu.py': 19, 'test-vault-acli-token.py': 19, 'test-machine-state.py': 18,
+    'test-accept-post-sign.py': 16,
 }
 DEFAULT_WEIGHT = 10
 
@@ -59,34 +61,37 @@ def shard(commands, index, count):
     return [command for position, command in enumerate(commands) if owner[position] == index - 1]
 
 
+# Prints one line per test, as unittest itself loads them: the class (alone when it has a setUpClass, so its shared
+# fixture is built once) or Class.method. Nothing for a suite with a setUpModule or a test it cannot name.
+LIST_TESTS = '''
+import importlib.util, sys, unittest
+spec = importlib.util.spec_from_file_location("suite", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+def walk(suite):
+    for item in suite:
+        yield from walk(item) if isinstance(item, unittest.TestSuite) else [item]
+units = []
+for test in walk(unittest.defaultTestLoader.loadTestsFromModule(module)):
+    case = type(test)
+    if hasattr(module, "setUpModule") or getattr(module, case.__name__, None) is not case:
+        sys.exit()
+    shared = case.setUpClass.__func__ is not unittest.TestCase.setUpClass.__func__
+    units.append(case.__name__ if shared else f"{case.__name__}.{test._testMethodName}")
+print("\\n".join(dict.fromkeys(units)))
+'''
+
+
 def split(command):
     """`python3 scripts/test-x.py` -> one command per test method, so a long suite spreads across CPUs. A class with
-    setUpClass runs as one command, so its shared fixture is built once."""
+    setUpClass runs as one command. unittest's own loader lists the tests, so inherited ones are never dropped; a suite
+    it cannot list runs whole."""
     parts = command.split()
     script = next((part for part in parts if part.endswith('.py')), None)
     if script is None:
         return [command]
-    tree = ast.parse(open(script, encoding='utf-8').read())
-    if any(isinstance(node, ast.FunctionDef) and node.name == 'setUpModule' for node in tree.body):
-        return [command]
-    tests, units = [], []
-    for node in tree.body:
-        if not isinstance(node, ast.ClassDef):
-            continue
-        methods = [f'{node.name}.{item.name}' for item in node.body
-                   if isinstance(item, ast.FunctionDef) and item.name.startswith('test')]
-        tests += methods
-        shared = any(isinstance(item, ast.FunctionDef) and item.name == 'setUpClass' for item in node.body)
-        units += [node.name] if shared and methods else methods
-    # Cross-check with unittest's own loader: tests inherited from another module are invisible to ast, and a
-    # split that misses them would silently skip them, so such a suite runs whole.
-    loader = ('import importlib.util, sys, unittest\n'
-              'spec = importlib.util.spec_from_file_location("suite", sys.argv[1])\n'
-              'module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)\n'
-              'print(unittest.defaultTestLoader.loadTestsFromModule(module).countTestCases())')
-    counted = subprocess.run([parts[0], '-c', loader, script], capture_output=True, text=True, check=False)
-    if counted.returncode or counted.stdout.strip() != str(len(tests)):
-        return [command]
+    listed = subprocess.run([parts[0], '-B', '-c', LIST_TESTS, script], capture_output=True, text=True, check=False)
+    units = listed.stdout.split() if listed.returncode == 0 else []
     return [f'{command} {unit}' for unit in units] or [command]
 
 

@@ -374,6 +374,35 @@ class ScriptTestShardTests(unittest.TestCase):
                 self.assertEqual(sorted(sum(slices, [])), sorted(commands))
                 self.assertEqual(slices, [shard(commands, index, count) for index in range(1, count + 1)])
 
+    def test_split_names_inherited_tests_and_keeps_a_shared_fixture_in_one_command(self):
+        with tempfile.TemporaryDirectory() as directory:
+            suite = Path(directory) / 'test-x.py'
+            body = ('import unittest\n'
+                    'class Base(unittest.TestCase):\n    def test_a(self): pass\n    def test_b(self): pass\n'
+                    'class Child(Base):\n    pass\n'
+                    'class Shared(Base):\n    @classmethod\n    def setUpClass(cls): pass\n'
+                    'class SharedToo(Shared):\n    def test_c(self): pass\n')
+            command = f'{sys.executable} -I {suite}'
+            split = load_runner().split
+            suite.write_text(body)
+            self.assertEqual(split(command), [f'{command} {unit}' for unit in (
+                'Base.test_a', 'Base.test_b', 'Child.test_a', 'Child.test_b', 'Shared', 'SharedToo')])
+            for whole in (body + 'def setUpModule(): pass\n', body + 'Child = type("Hidden", (Base,), {})\n', body + 'raise SystemExit(1)\n', ''):
+                with self.subTest(suite=whole[-30:]):
+                    suite.write_text(whole)
+                    self.assertEqual(split(command), [command], 'a suite it cannot list runs whole')
+
+    def test_every_suite_marked_to_split_really_splits(self):
+        """The fallback to one command is silent: two of these suites ran whole while listed here."""
+        names = re.search(r'(?m)^TEST_SPLIT := ((?:.*\\\n)*.*)', (ROOT / 'Makefile').read_text())[1].replace('\\', '').split()
+        self.assertGreater(len(names), 10)
+        listed = self.listed()
+        for name in names:
+            with self.subTest(suite=name):
+                commands = [command for command in listed if f'scripts/{name}' in command]
+                self.assertTrue(commands)
+                self.assertEqual([command for command in commands if command.endswith(name)], [])
+
     def test_ci_slices_together_run_exactly_the_full_suite_list(self):
         job = JOBS['script-tests']
         shards = job['strategy']['matrix']['shard']
