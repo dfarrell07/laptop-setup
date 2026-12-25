@@ -49,16 +49,16 @@ owner_actions:
     keep_na: true
     probe: {argv: [scripts/drive-sync-setup.py], python: true}
   delegate-cron-sign:
-    needs: two YubiKey touches
-    command: make fleet-sign KEY=~/.ssh/id_ed25519_sk.pub
+    needs: two YubiKey touches and a typed yes
+    command: make pull && make fleet-sign KEY=~/.ssh/id_ed25519_sk.pub
     why: >-
-      Compare the sign screen's catalog sha256 "before the live-proof fill" and swarm digest with the todo-here items
-      fleet-sign-thinkpad / fleet-sign-mac (they carry the hashes from make fleet-sign-preview); sign only if they match.
-      delegate-cron runs delegate tasks on a timer, only from the catalog you reviewed and signed (catalog.yml and its prompt
-      files, hashed in the one signature, next to it in delegate_cron_dir). Unsigned, or changed since the last signature, means
-      nothing runs. fleet-sign shows the staged files and their hashes, installs and signs them (and the agent-swarm spec, the
-      second touch); run it again after every catalog or prompt change (or only `delegate-cron sign --key ~/.ssh/id_ed25519_sk`
-      for a catalog edit); checking the signature needs no touch and no network
+      Scheduled reviews run only from the catalog you signed, and agents start only from the agent set you signed; unsigned, or changed
+      since, nothing runs. This shows all of it, waits for a typed yes, installs it (some minutes, no password) and then asks for
+      the two touches one after the other; Enter tries a missed one again. Before the yes, check the short list the screen ends
+      with: the commit is the newest on main at GitHub and has no local change, and the agents are the ones you want. The
+      catalog sha256 and swarm digest above the question must match the todo-here item fleet-sign-thinkpad or fleet-sign-mac. Run it
+      again after a prompt, schedule or agent set change. An agent does the rest, with no touch: the make fleet-post-sign
+      line it prints, then make fleet-ensure-on once Claude is signed in here
     for: delegate_cron
     probe: {argv: [scripts/delegate-cron-setup.py], python: true}
   delegate-cron-health:
