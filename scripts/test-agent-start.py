@@ -2566,6 +2566,22 @@ class AgentStartSwarm(AgentStartBase):
 
     # --- --via swarm ---
 
+    def test_via_swarm_footer_is_standing_not_one_shot(self):
+        self.started(dir=self.repo(), extra=['--via', 'swarm'], name='f1')
+        argv, _, _ = self.call('claude')
+        self.assertNotIn('ended for you', argv[-1])
+        self.assertNotIn('Then stop:', argv[-1])
+        self.assertIn('When you finish a task, write a short summary to ', argv[-1])
+        self.assertNotIn('When you are done', argv[-1])
+        self.assertIn('Then keep to your Standing: line; the swarm keeps this session running. Messages from', argv[-1])
+
+    def test_plain_start_footer_stays_one_shot(self):
+        self.started(dir=self.repo(), name='f2')
+        argv, _, _ = self.call('claude')
+        self.assertIn('write a short summary of the outcome to ', argv[-1])
+        self.assertIn('Then stop: the session is ended for you. Messages from', argv[-1])
+        self.assertNotIn('Standing:', argv[-1])
+
     def test_via_swarm_is_sealed_in_meta_forces_no_worktree_and_follows_no_manager_rule(self):
         src = self.repo()
         self.started(dir=src, extra=['--via', 'swarm'], name='f1')
