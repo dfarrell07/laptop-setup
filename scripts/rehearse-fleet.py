@@ -437,6 +437,11 @@ class Sandbox:
         book['dead'] = {k: v - seconds for k, v in book['dead'].items()}
         path.write_text(json.dumps(book))
 
+    def snapshot_dir(self, digest):
+        """The folder of the applied snapshot: applied/<digest>-<time>-<pid> (status shows the digest alone)."""
+        found = sorted(p for p in (self.state / 'applied').iterdir() if p.name.startswith(digest + '-'))
+        return found[-1] if found else self.state / 'applied' / 'missing'
+
     def clear_ledger(self):
         """What a person does once a launcher fault is fixed: the day's start count goes (each restart counts, so a long rehearsal
         would otherwise run its own agents out of starts)."""
@@ -598,7 +603,8 @@ class Rehearsal:
         self.check('the checkout is still clean (config.yml is ignored)', sb.git('status', '--porcelain') == '')
         for name, needle in (('agent-swarm-ensure.service', 'ExecStart=/bin/bash %h/.local/bin/agent-swarm ensure'),
                              ('agent-swarm-ensure.timer', 'OnUnitInactiveSec=5min')):
-            self.check(f'{name} is the repository\'s template', needle in (sb.home / '.config/systemd/user' / name).read_text())
+            unit = sb.home / '.config/systemd/user' / name
+            self.check(f'{name} is the repository\'s template', unit.is_file() and needle in unit.read_text())
         # the timer's first run
         result = sb.tick()
         rc, out, err = result if result else (None, '', 'no timer')
@@ -615,9 +621,8 @@ class Rehearsal:
             prompt = Path(flags.get('--prompt-file', ''))
             if flags.get('--via') != 'swarm' or flags.get('--mode') != 'auto' or not str(prompt).startswith(str(sb.state / 'prompts')):
                 bad.append(argv)
-            if call.get('prompt') is None or not call['prompt'].startswith(
-                    (sb.state / 'applied' / snapshot['applied'] / 'prompts' / (flags['--name'] + '.md')).read_text()
-                    if (sb.state / 'applied' / snapshot['applied'] / 'prompts' / (flags['--name'] + '.md')).exists() else ''):
+            signed = sb.snapshot_dir(snapshot['applied']) / 'prompts' / (flags['--name'] + '.md')
+            if not signed.is_file() or call.get('prompt') is None or not call['prompt'].startswith(signed.read_text()):
                 bad.append(('prompt', flags.get('--name')))
         self.check('each start is --via swarm, mode auto, from a private prompt copy that begins with the signed prompt', not bad, bad)
         posture = [c for c in starts if '--settings' in c['argv']]
@@ -687,13 +692,15 @@ class Rehearsal:
         for _ in range(2):
             sb.tick()
         count = len(sb.starts())
-        sb.set_cfg()
-        rc, out, err = sb.tick()
+        sb.set_cfg()  # the launcher works again, and still is not asked: the day's starts are used
+        rc, live, err = sb.ensure_json()
+        row = [r for r in (live or {}).get('agents', []) if r['name'] == agent]
+        self.check('the third failure in a day gives up: even a working launcher is not asked again, exit 1',
+                   rc == 1 and len(sb.starts()) == count and row and row[0]['state'] == 'gave-up', (err, live))
         data = json.loads(sb.swarm_cmd('ensure', '--plan', '--json')[1].strip().splitlines()[-1])
         row = [r for r in data['agents'] if r['name'] == agent][0]
-        self.check('the third failure in a day gives up: even a working launcher is not asked again, exit 1',
-                   rc == 1 and len(sb.starts()) == count and row['state'] == 'gave-up' or row['starts_left'] == 0, (out + err, row))
-        self.check('and the plan says no start is possible, which is what fleet-ensure-on checks', data.get('start_possible') is False, data)
+        self.check('and the plan says no start is possible (starts_left 0), which is what fleet-ensure-on checks',
+                   data.get('start_possible') is False and row['starts_left'] == 0, data)
         # a person clears the ledger once the cause is fixed
         (sb.state / 'ensure-starts.json').unlink()
         rc, out, err = sb.tick()
@@ -709,7 +716,7 @@ class Rehearsal:
         count = len(sb.starts())
         snapshot = json.loads(sb.swarm_cmd('status', '--json')[1].strip().splitlines()[-1])['applied']
         applied = sb.state / 'applied'
-        folder = [p for p in applied.iterdir() if p.name.startswith(snapshot)][0]
+        folder = sb.snapshot_dir(snapshot)
 
         def refused(label, expect=('unverified', 'failed')):
             rc, out, err = sb.tick()
@@ -834,7 +841,9 @@ class Rehearsal:
         deadline = time.time() + 60
         while time.time() < deadline and len(sb.calls('make-calls.jsonl')) <= n:
             time.sleep(0.2)
-        time.sleep(0.5)  # the hanging apply has made its changes
+        deadline = time.time() + 60
+        while time.time() < deadline and not (sb.timer_enabled() and sb.machine_state()['ensure_enabled']):
+            time.sleep(0.2)  # the hanging apply has made its changes
         mid = sb.machine_state()
         os.kill(proc.pid, signal.SIGTERM)
         try:
@@ -852,7 +861,7 @@ class Rehearsal:
                    rc != 0 and 'fleet-ensure-off' in err and sb.config.read_bytes() == before['config'], out + err)
         rc, out, err = sb.make('fleet-ensure-off')
         self.check('make fleet-ensure-off then clears the leftovers', rc == 0 and sb.machine_state() == before, out + err)
-        leftovers = subprocess.run(['pgrep', '-f', str(sb.fake)], capture_output=True, text=True).stdout.split()
+        leftovers = subprocess.run(['pgrep', '-f', str(sb.bin / 'make')], capture_output=True, text=True).stdout.split()
         self.check('no apply process is left behind', not leftovers, leftovers)
 
     def stage_again(self):

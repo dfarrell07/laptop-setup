@@ -43,7 +43,7 @@ missing (below).
 | `fleet-ensure-on`: one config line, one apply, units and timer follow, first tick starts all agents once, second starts none | stage `on` |
 | Exited agent restarts after the 10 minute grace (stop, then start); vanished session at once; foreign session `blocked` | stage `restart` |
 | A failed start exits 1 and the next agent still starts; the third start in a day is `gave-up` | stage `restart` |
-| Failing, failing-late, SIGTERM-stopped and doubly failing apply leave the machine as before (PR 701) | stage `rollback` |
+| A failing, failing-late or SIGTERM-stopped apply leaves the machine as before (PR 701); when the second apply fails too, `config.yml` is back and the message says to run `make fleet-ensure-off` | stage `rollback` |
 | Every owner step twice changes nothing the second time | stage `again` |
 
 Not covered here: the scheduled-task path of delegate-cron (Scheduler QA), the real `make apply`, a real user manager, real
@@ -52,8 +52,9 @@ Not covered here: the scheduled-task path of delegate-cron (Scheduler QA), the r
 ## Silent-failure and human-needed risks, ranked
 
 1. Three starts in 24 hours is the cap per agent and every restart counts, so an agent that dies three times is `gave-up`: ensure exits 1
-   (a failed unit, nothing else shows it) and starts nothing until the ledger ages out (24 hours). `agent-swarm ensure --plan` shows
-   `gave-up`; `make fleet-ensure-on` then refuses because `start_possible` is false, which looks like a fault in the make target.
+   (a failed unit, nothing else shows it) and starts nothing until the ledger ages out (24 hours). A live `agent-swarm ensure` shows
+   `gave-up`; `ensure --plan --json` shows `starts_left: 0` and `start_possible: false`, and `make fleet-ensure-on` then refuses (or, after
+   its apply, rolls back), which looks like a fault in the make target.
 2. The apply enables the timer with `ignore_errors` and a debug warning: with no user manager (no linger, no session) the switch is on
    and `fleet-ensure-on` passes, but nothing ticks. Check `systemctl --user is-active agent-swarm-ensure.timer` after step 5
    (`loginctl show-user $USER -p Linger` must say `yes`; it does on the ThinkPad).
@@ -62,8 +63,9 @@ Not covered here: the scheduled-task path of delegate-cron (Scheduler QA), the r
 4. A start run from inside an agent session is refused (`AGENT_START_DEPTH` set): the timer never has it, but `agent-swarm ensure`
    typed in an agent's shell does and exits 1 when it has something to start. `fleet-agents.py` drops the variable for its own reads;
    the Scheduler handoff notes `agent-swarm validate` needing `env -u AGENT_START_DEPTH` too (the launcher check it runs).
-5. `fleet-ensure-on` and `fleet-ensure-off` run in the checkout you are in: in a checkout without `config.yml` they edit and apply
-   the wrong one (the ThinkPad's is `~/laptop-setup`, not the `~/src` clone). A dirty or ahead checkout is refused, with nothing changed.
+5. `fleet-ensure-on` and `fleet-ensure-off` run in the checkout you are in: in a checkout with another `config.yml` (a clone with its
+   own) they act on that one, not the one the machine is applied from (the ThinkPad's is `~/laptop-setup`, not the `~/src` clone). A
+   dirty or ahead checkout is refused, with nothing changed.
 6. The timer's `PATH` is `~/.local/bin:~/.npm-global/bin:/usr/local/bin:/usr/bin:/bin`: `agent-start`, `tmux`, `git` and `claude` are
    found there on the ThinkPad; a tool installed elsewhere is not found by a tick, only by a terminal.
 7. One tick starts the missing agents one after the other (400 seconds each at most); a slow launcher delays the rest and the next
