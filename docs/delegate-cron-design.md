@@ -1,8 +1,25 @@
 # delegate-cron: design
 
-Status: for the owner's review. It describes the scheduler as built on the branch `agents/delegate-cron` (nothing of it is merged
-yet) and the decisions still open. The operator's manual is `docs/delegate-cron.md` on that branch; this file is the why. The
-test-strategy section was written by Scheduler QA (Agent Config 5); the rest by the Scheduler session (Agent Config 4).
+Status: for the owner's review. It was written on 2026-12-15 about the scheduler on the branch `agents/delegate-cron`; that has
+since been merged to main, and the "Changes since this was written" list below says where main now differs. The operator's manual
+is `docs/delegate-cron.md`; this file is the why. The test-strategy section was written by Scheduler QA (Agent Config 5); the rest
+by the Scheduler session (Agent Config 4).
+
+**Changes since this was written** (checked against main on 2026-12-25; the sections below carry the matching corrections):
+
+- Content classes: a task's `content` may be `open`, `internal` or `personal` (section 3); `personal` with `web: true` needs a `guard`.
+  Delegate's data-group classes decide which account may take each (see `docs/agent-swarm.md`, content classes).
+- Every run is confined (`--confine`, web off unless the task says so) and reads only what the catalog grants. A task that names a
+  `CHECKOUT` gets a copy of that repository's `origin/main` made from a fresh GitHub fetch, bound to the folder's remote identity
+  and classified by agent-start's folder classifier; a folder with a non-GitHub origin, or no fetch (offline), fails closed (the start
+  is tried again). See `docs/delegate-cron.md`, "What a run can read".
+- New commands: `check` (health lines, including the checkout and classifier questions), `accepted` (read-only JSON of the accepted
+  generation and digest), `hashes`, `runtimes`. New fetchers: `evpn-open-prs`, `jira-issues`.
+- Signing goes through `make fleet-sign`, which compares the staged catalog and swarm spec with the repository's render and signs
+  both; `make fleet-sign-preview` shows the hashes first without a key. Swarm content classes and `launch_title` belong to
+  agent-swarm, not to this scheduler.
+- The review prompts write `cursor.txt` and `findings.md`; the scheduler copies the findings into the results and records each run's
+  seconds against its limit (`runtimes.tsv`).
 
 ## 1. The problem and the goals
 
@@ -22,8 +39,9 @@ run out, not the first**. The goals, in priority order:
 4. **Boring.** One process per minute, no daemon, no network of its own, state in one JSON file. When it is wrong it should be wrong
    in the direction of doing nothing.
 
-Non-goals: it does not edit anything (every run is read-only); it is not a general job runner (it starts `delegate run` only); it
-does not defend against a compromised owner account (see 8).
+Non-goals: it does not edit anything (a run changes nothing of the owner's work: it writes only its own run folder and kept
+artifacts); it is not a general job runner (it starts `delegate run` only); it does not defend against a compromised owner
+account (see 8).
 
 ## 2. Architecture
 
@@ -46,14 +64,15 @@ does not defend against a compromised owner account (see 8).
 Components:
 
 - **`delegate-cron.py`** (installed as `~/.local/bin/delegate-cron`): the tick and the operator commands (`validate`, `plan`,
-  `sign`, `verify`, `status`, `results`, `run`, `pause`, `resume`, `check`, `token-set`, `token-check`).
+  `sign`, `verify`, `status`, `results`, `run`, `pause`, `resume`, `check`, `hashes`, `runtimes`, `accepted`, `token-set`,
+  `token-check`).
 - **The catalog** (`catalog.yml`, its signature, `prompts/`): what to run and when. Lives outside the checkout, in the owner's
   config folder. Signed with a touch key (sk-ssh-ed25519) by `delegate-cron sign`; ticks need no key.
 - **`delegate`**: the existing tool that picks an account and starts a run. delegate-cron calls it as a subprocess and reads only
   its exit code and a run folder.
 - **`delegate-cron-prefetch.py`**: an optional module, loaded only when a task has a `prefetch:` block. It reads public GitHub
   data into a snapshot folder before the run (section 5).
-- **`delegate-cron-watch`** (Scheduler QA's patch, not in this branch's first commits): a second timer that reads
+- **`delegate-cron-watch`** (Scheduler QA's patch, now on main): a second timer that reads
   `status --json` and raises findings to the owner's todo list (section 9).
 - **The role** (`roles/claude`, chunk `delegate_cron`, off by default): installs the script, wrapper, units, settings and the
   allowed-signers file, and removes them when turned off.
@@ -62,9 +81,10 @@ Components:
 that starts, does its few seconds of work, saves state and exits has no memory except the state file, so a crash, a reboot or a
 sleeping laptop all look the same: the next tick reads the state and carries on.
 
-**Why it makes no network call itself.** A scheduler that can only run `delegate` and `ssh-keygen` has a small blast radius and a
-source file that can be grepped for forbidden words (a test does). GitHub access lives in the prefetch module, which is loaded only
-on demand and has its own source tests (hosts allowed, one `subprocess.run`, the token used in one place).
+**Why it makes no network call itself.** A scheduler that can only run `delegate` and `ssh-keygen` (and, for a task that names a
+checkout, agent-start's folder classifier) has a small blast radius and a source file that can be grepped for forbidden words (a
+test does). GitHub access, the checkout fetch included, lives in the prefetch module, which is loaded only on demand and has its
+own source tests (hosts allowed, one `subprocess.run`, the token used in one place).
 
 **Why the prompt is passed as a file, not on stdin.** The scheduler writes the checked prompt bytes to a new read-only file under
 `state/staged/` and hands delegate its path. The hash check and the file delegate reads are then the same bytes, and the file's
@@ -74,8 +94,9 @@ deviation, reported to the lead.
 ## 3. Scheduling model
 
 **Tasks.** Each task has a cron expression (five fields, or `@hourly` and friends), a prompt pinned by sha256, a `kind`
-(`lookup`, `review`, `audit`: how demanding, which sets the model tier), a `content` class (`open` or `internal`; `personal` is
-refused) and a timeout. Catalog limits: at most 60 tasks, `max_runs` 1 to 4 runs at once.
+(`lookup`, `review`, `audit`: how demanding, which sets the model tier), a `content` class (`open`, `internal` or `personal`;
+`personal` with `web: true` needs a `guard`), a timeout, and optionally `web`, `guard` and `expect`. Catalog limits: at most 60
+tasks, `max_runs` 1 to 4 runs at once.
 
 **Occurrences, not events.** A tick does not "fire" anything. It computes which cron minutes fell between the last scan and now and
 records the newest as the task's one `pending` occurrence (older ones are logged as superseded). `process_clock` then tries to
@@ -88,18 +109,22 @@ once when the machine is back, however long it has been, never a backlog".
 **Overlap and caps.** A task with a run still going skips its next occurrence (`skipped-overlap`); two copies of one review help
 nobody. `max_runs` is a cap on concurrent runs, not a skip: a due task waits for a slot.
 
-**Account selection.** Delegate-cron never says which account. It calls `delegate run --kind K --content C --prompt-file F` and
+**Account selection.** Delegate-cron never says which account for a clock task. It calls `delegate run --kind K --content C
+--prompt-file F --confine` (plus `--web off`, `--guard` and `--allow-read`/`--allow-write` folders as the task needs) and
 delegate answers by exit code: 0 started, 3 no allowed account has room (wait, not a failure), 2 or 4 a scheduler or catalog bug
 (stop that task), anything else a failure (back off). `content: internal` runs only on work accounts, enforced by delegate, and
 a scenario test proves internal work with only personal accounts never starts anywhere.
 *Why this shape:* the requirement "the anchor goes last" is delegate's pacing policy, which already knows every account's quota.
 Duplicating it in the scheduler would make two policies to keep in step. The scheduler's job is to be a good client: ask once per
-tick, treat "no room" as normal, and never pin a target. A test with the anchor blocked proves the scheduler still starts every
+tick, treat "no room" as normal, and never pin a target for a clock task (a filler run names exactly the account `delegate
+pick` chose, so it cannot fall back to the account kept for last). A test with the anchor blocked proves the scheduler still starts every
 due task.
 
 **Elastic mode.** Optional. A tick with no due work asks `delegate pick` whether any account has quota to spare, and if so runs the
-next of a rotating set of useful prompts (never taking the last free slot, so a due clock task always finds one). It replaces the
-macOS "lapse burner", which burned spare quota with no purpose. Elastic waits 5, 10, 20, then 30 minutes between empty answers.
+next of a rotating set of useful prompts (never taking the last free slot, so a due clock task always finds one). It is meant to
+replace the macOS "lapse burner", which burned spare quota with no purpose; the role stops the burner only once `delegate-cron
+verify` exits 0 (a signed, current catalog), so a lapsing account is never left with neither.
+Elastic waits 5, 10, 20, then 30 minutes between empty answers.
 
 **Prefetch items.** A task with `prefetch:` fetches its data at its cron fire and turns it into zero or more items; each item gets
 its own snapshot and its own run (section 5).
@@ -134,9 +159,10 @@ the confirm save but before the occurrence was consumed made a run that finished
 A reviewing agent should not need network or a token. The module fetches public GitHub data into a read-only snapshot folder before
 the run; the run's prompt starts with `SNAP: <absolute path>` followed by the pinned prompt bytes.
 
-- **Fetchers:** `git-main-since`, `github-open-prs`, `github-readiness` (one repository each) and four Submariner fetchers
+- **Fetchers:** `git-main-since`, `github-open-prs`, `github-readiness` (one repository each), four Submariner fetchers
   (`subm-open-prs`, `subm-release-health`, `subm-release-mgmt`, `subm-fbc-addon`) that build the folders the Submariner prompts read:
-  per-PR meta, diff (cut at 200 KB), reviews, review threads, checks; branch health; and text-only checkouts.
+  per-PR meta, diff (cut at 200 KB), reviews, review threads, checks; branch health; and text-only checkouts, `evpn-open-prs` in
+  the same layout, and `jira-issues` (Jira text through `acli`, `content: internal` only, not public GitHub data).
 - **Outcomes:** `nothing-to-do` (no run, no snapshot), `fetch-failed` (back off 5, 10, 20 minutes), `waiting` (rate limit, 15
   minutes). In a Submariner snapshot a failed step is recorded in `manifest.json` under `errors` and the snapshot goes on, so the
   agent can say what it could not see; a rate limit is not recorded, the whole fetch waits.
@@ -147,6 +173,9 @@ the run; the run's prompt starts with `SNAP: <absolute path>` followed by the pi
   token. Extraction takes regular text files only: no links, devices, `..`, `vendor/`, `.git/` or `node_modules/`, caps on file
   size, file count and total size. Git runs with no user config, hooks, prompts or submodules, over https only; the local mirror is
   the one place the file transport is allowed (round-2 finding: it was blocked for the scheduler's own mirror in production).
+  A `CHECKOUT` copy for a task is made only from a fresh fetch of `main` from the GitHub repository the folder's origin names now
+  (no token, no credential helper, 20 seconds); the folder's class comes from agent-start's classifier and must fit the task's
+  `content` (docs/delegate-cron.md, "What a run can read").
 - **Queue:** fetched items wait for a run slot, at most 20 per task, and are let go after 24 hours with their snapshot. Snapshots are
   pruned after 7 days.
 
@@ -219,7 +248,9 @@ only the catalog folder) and to refuse a stale catalog put back (the `generation
 - Only `DELEGATE_SCHEDULED=1` is passed to delegate of the `DELEGATE_*` knobs, so a variable in the timer's environment cannot widen
   a scheduled run. It is a marker: delegate does not read it and paces every caller alike.
 - What delegate prints is never logged or stored, only its exit code and a fixed category.
-- Runs are read-only: no `--target`, no `--diverse`, nothing that asks for write access.
+- Runs are confined (`--confine`) and read-only for the owner's work: no `--diverse`, no `--target` on a clock task, and the only
+  folders a run may write are its own run folder and its kept artifacts (`--allow-write`). A checkout is a copy of `origin/main`,
+  never the owner's folder.
 - The same-user limit is stated, not hidden: another process of the owner could replace the staged file between write and read, or
   reset the generation by deleting state. Closing that needs a different user or a different machine and is out of scope.
 
@@ -228,11 +259,13 @@ only the catalog folder) and to refuse a stale catalog put back (the `generation
 - `delegate-cron status [--json]`: trust, runs going, each task's last outcome, `fails`, `pending_since`, stopped, elastic.
 - `delegate-cron results [ID]`: paths of result folders (per item for prefetch tasks), never their text. Results are kept: the
   newest 20 per task, 60 for elastic.
-- `delegate-cron check`: PASS/WARN about this machine (last tick age, token, tools).
+- `delegate-cron check`: PASS/WARN/FAIL lines about this machine (last tick age, token, tools, delegate's flags, the folder class
+  of each named checkout); exit 1 only on a FAIL.
 - The log, trimmed under 100 KB, holds events, never prompt text. Repeated conditions log once per period (`log_once`), a long sleep
   on a wildcard cron logs one summary line, not one per minute.
-- **The watcher** (Scheduler QA, separate timer): reads `status --json` and raises `todo-here` entries for: `failing:ID`, `stopped`,
-  `missed`, `starved`, `stale-clock` (no tick for 10 minutes), `untrusted`, `paused`, and clears each when the cause is gone. It
+- **The watcher** (Scheduler QA, separate timer): reads `status --json` and raises `todo-here` entries for: `failing:ID`, `stopped:ID`,
+  `failed:ID`, `starved:ID`, `stale-clock` (no tick for 10 minutes), `untrusted`, `unavailable`, `paused`, `elastic-off`, and
+  clears each when the cause is gone (there is no `missed`: a late task runs once, D4). It
   exists because the scheduler only notices a missing tick when it ticks; something outside it has to notice silence.
 
 ## Test strategy and QA findings
@@ -331,12 +364,13 @@ tests show only that the scheduler never asks for one. The live `SNAP:` smoke wa
 - **`SNAP:` compliance is checked once each** on codex, claude and agy (D3), not proven for every model; an answer that ignores
   the header ends `no-result` and the item is fetched again.
 - **Answer check is shallow** (section 6).
-- **No aggregate size bound** on the mirror cache and a snapshot's total beyond per-operation caps.
-- **Prefetch depends on GitHub's API and tarball endpoints**; a changed redirect host makes the checkouts fail (recorded, the
-  snapshot goes on).
+- **Size bounds** are soft: snapshots 4 GB, mirrors 6 GB and checkout copies 2 GB, measured every 30 minutes (D7), not at every write.
+- **Prefetch depends on GitHub's API and tarball endpoints**; a changed redirect host makes a snapshot's checkouts fail (recorded,
+  the snapshot goes on). A task's own `CHECKOUT` copy depends on a fresh fetch of `main` from github.com over https: an origin that
+  is not GitHub, or no network, gives no copy and the start fails closed and is tried again (it is never served from an old ref).
 - **Missed occurrences are not replayed one by one**: a week-long absence yields one run per task (the latest due), by design (D4).
 - **A late run reviews today's data, not the data of the day it was due**: prefetch fetches at start time.
-- **macOS** paths are tested with stubs, not on a Mac in CI for the burner cleanup (`bootout` failure is not handled yet).
+- **macOS** paths are tested with stubs, not on a Mac in CI for the burner cleanup (a `bootout` failure now stops the apply, D8).
 
 ## 12. Decisions
 
@@ -383,9 +417,9 @@ of repositories.
 **D8. macOS burner removal when `bootout` fails (QA finding 9): the apply fails with a clear message.** The alternative, removing
 the plist anyway, can leave both the burner and delegate-cron running. Lands in the core PR.
 
-**D10. How it lands: in pieces.** (1) core: scheduler, role, rollout paths, docs; (2) prefetch with the Submariner fetchers; (3) the
-watcher (Scheduler QA's patch). Each goes through the review panel and CI before merge. The core ships with the prefetch hook but no
-module, so a catalog with a `prefetch:` block is refused until piece 2 lands.
+**D10. How it lands: in pieces (all three are now on main).** (1) core: scheduler, role, rollout paths, docs; (2) prefetch with
+the Submariner fetchers; (3) the watcher (Scheduler QA's patch). Each goes through the review panel and CI before merge. The core
+shipped with the prefetch hook but no module, so a catalog with a `prefetch:` block was refused until piece 2 landed.
 
 ### Needs the owner
 
