@@ -306,7 +306,9 @@ for each standing agent on this machine, looks for a session of the agent's name
   an earlier spec can hold it), or one `agent-start status` does not answer for: `blocked` too. Its stop of a dead session
   names both and only a dead one (`agent-start stop --if-dead --if-swarm`), so one resumed or replaced meanwhile is left alone;
 - started 3 times in 24 hours without a reboot since, or 12 times over all boots: `gave-up`. The cause needs a person: once it is
-  fixed, remove `~/.local/state/agent-swarm/ensure-starts.json` (the line says so) and the next run starts the agent.
+  fixed, remove `~/.local/state/agent-swarm/ensure-starts.json` (the line says so). The agent starts within 20
+  minutes: the file also holds since when its session is dead, so that one gets its 10 minutes anew (`agentd stop NAME`
+  clears it sooner). It holds the counts of every agent here: another one that keeps crashing gets new starts too.
 
 A standing agent with a worktree starts in the same folder every time ([agent-start](agent-start.md#sessions-the-swarm-owns)),
 so under an unchanged name and title it finds the handoff its earlier session left. The worktree itself is fresh:

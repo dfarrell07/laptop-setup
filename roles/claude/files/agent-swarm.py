@@ -2360,8 +2360,8 @@ def cmd_ensure(args, settings):
                                              for r in out['agents']))
 
         def gave_up(agent):
-            return 'started %d times in the last day: fix the cause, then remove %s to start again' % (
-                len(day_starts(agent)), os.path.join(state, ENSURE_STARTS))
+            return ('started %d times in the last day: fix the cause, then remove %s to start again within 20 minutes '
+                    '(it holds the counts of every agent here)' % (len(day_starts(agent)), os.path.join(state, ENSURE_STARTS)))
         if plan_only:
             for agent, row in zip(standing, out['agents']):
                 if row['state'] in ('missing', 'dead') and host_errors(agent):
