@@ -2670,7 +2670,7 @@ class Ensure(Snapshot):
         self.assertEqual(len(self.calls()), 4)
 
     def test_the_attempt_is_on_disk_before_the_launch_and_a_refused_one_still_counts(self):
-        self.ensure(env={'AF_RUN_RC': '3'}, expect=1)
+        self.ensure(env={'AF_RUN_RC': '1'}, expect=1)
         self.assertEqual(len(self.read_book()['starts']['chief']), 1)
         seen = json.loads(Path(str(self.log) + '.book').read_text())  # the book as the launcher saw it
         self.assertEqual(len(seen['starts']['chief']), 1)
@@ -2679,7 +2679,7 @@ class Ensure(Snapshot):
                               "                if False:\n                    recent.remove(now)\n"))
         Path(str(self.log) + '.book').unlink()
         self.book()
-        self.ensure(env={'AF_RUN_RC': '3'}, module=mutant)
+        self.ensure(env={'AF_RUN_RC': '1'}, module=mutant)
         seen = json.loads(Path(str(self.log) + '.book').read_text())
         self.assertEqual(seen['starts'].get('chief', []), [])
 
@@ -2822,6 +2822,32 @@ class Ensure(Snapshot):
         _, data, _ = self.ensure(env={'AF_RUN_RC': '4'}, expect=1)
         self.assertEqual(data['result'], 'failed')
         self.assertEqual(self.read_book()['starts']['chief'], [])
+
+    def test_a_signed_out_account_uses_no_starts_and_the_agents_come_back_once_it_works(self):
+        # a restart while claude is logged out (or at its weekly limit): agent-start answers 3 at every run until it is over
+        for n in range(1, 6):
+            self.data['machines']['m1']['agents'].append(dict(CHIEF, name='chief%d' % n, title='Chief %d' % n))
+        self.data['machines']['m1']['agents'][-1]['model'] = 'sonnet'  # a limit can be one model's: it is asked for itself
+        self.data['serial'] = 2
+        self.write_spec()
+        self.sign()
+        self.apply()
+        for _ in range(5):
+            self.log.write_text('')
+            _, data, _ = self.ensure(env={'AF_RUN_RC': '3'}, expect=1)
+            self.assertEqual((data['result'], {a['state'] for a in data['agents']}), ('failed', {'missing'}))
+            self.assertEqual(len(self.calls()), 3)  # two agents of one account and model settle it for the others
+            self.assertEqual(sum('is logged out or out of quota' in a['why'] for a in data['agents']), 3)
+        self.assertFalse(any(self.read_book()['starts'].values()))
+        _, data, _ = self.ensure(expect=0)
+        self.assertEqual((data['result'], data['started']), ('ok', 6))
+        # mutant: a refused account counts as a failed attempt, so the agents stay down for a day after the sign-in
+        mutant = self.mutant(('if code in (3, 4, 5):', 'if code in (4, 5):'))
+        self.book()
+        for _ in range(3):
+            self.ensure(module=mutant, env={'AF_RUN_RC': '3'}, expect=1)
+        _, data, _ = self.ensure(module=mutant, expect=1)
+        self.assertEqual(data['agents'][0]['state'], 'gave-up')
 
     def test_a_damaged_book_starts_nothing_and_is_not_overwritten(self):
         for text in ('{"starts": 5, "dead": {}}', 'not json', '[]', '{"starts": {}, "dead": {"chief": 1e999}}',
