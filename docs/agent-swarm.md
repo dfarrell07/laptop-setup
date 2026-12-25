@@ -428,6 +428,30 @@ timer, off until `agent_swarm_ensure_enabled` is set). The monitor also needs th
 (`agent_monitor_dir`, below `agent_swarm_roots` and pre-trusted by `agents_trusted_dirs`); with a signed catalog it has
 results to read. Sign the monitor with the request path in place, in one signing with `mac-setup` or in a later serial.
 
+## Agents report
+
+`make agents-report [FORMAT=json] [HTML=file] [IDLE_HOURS=6]` (`scripts/agents-report.py`) prints one report of every agent on both
+machines: swarm long-lived agents (declared and running), hand-started and Remote Control sessions, scheduled cron tasks, the elastic
+filler and the machine jobs. Per row it shows the kind, account or pair, content class, posture or mode, state (running, idle, waiting,
+stopped, not started, off), last activity and what it is doing now (the newest `Standing:` line of its handoff, else the handoff
+heading; never transcript text), then an IDLE flag: no activity for `IDLE_HOURS` (default 6). Read-only, no sudo, no touch. The output
+is for the owner: redirect it under `~/.local/state/agent-start/results`, never into the repository.
+
+- **This machine, live:** `agentd list` (both tables), `agent-swarm status`, the staged and installed swarm specs and delegate-cron
+  catalogs, `delegate-cron status`, the handoff files in `~/.local/state/agent-handoff`, the user's systemd timers (launchd on
+  macOS), `claude agents --json` of the running account (a session `agentd` calls unknown can show as waiting for a prompt) and
+  `todo-here list`.
+- **The other machine:** only what it published to the shared notes store ([agent-machines](agent-machines.md)): its fleet-state
+  line and its mirrored handoffs, plus the newest `agents-gitops-inventory-*.md` in the results folder as a checklist of what must
+  appear. Those rows say `stale`, carry the time of the record and show the state `unknown`: a record cannot tell whether a
+  session is alive, so such a row is never IDLE. Without the store on this machine (`make agent-notes-init`) the other machine
+  shows only the inventory's declared entries.
+- **unknown is not idle:** a source that cannot be read shows `unknown`; the idle flag needs a known last-activity time (the
+  screen's last change, a busy session, or the handoff's last save, named in the reason). Scheduled tasks and machine jobs are
+  `n/a`: a task whose catalog is unsigned is `not started`, not idle.
+
+Tested by `scripts/test-agents-report.py` with fake tools and a temporary home.
+
 ## Verification
 
 `make verify CHUNK=agents_swarm` runs the `agent-swarm` smoke check (the wrapper runs and the shipped example passes
