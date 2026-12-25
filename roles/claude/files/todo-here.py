@@ -17,6 +17,7 @@ Python 3.9 standard library only (macOS /usr/bin/python3).
 """
 import argparse
 import errno
+import fcntl
 import json
 import os
 import pwd
@@ -409,7 +410,13 @@ def scan_spool(sfd, directory, notes):
 def own_names(dfd, uid):
     """The item names that count against this uid's limit: its valid items only, as load_items would read them."""
     try:
-        inner = os.listdir(dfd)
+        # A fresh descriptor for the listing: on btrfs a directory descriptor opened before another adder's rename does not
+        # list that new entry, so the count under the lock would miss it and two adders could take the last slot.
+        fresh = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=dfd)
+        try:
+            inner = os.listdir(fresh)
+        finally:
+            os.close(fresh)
     except OSError:
         return []
     return [item["file"].split("/", 1)[1] for item in valid_items(dfd, uid, candidates(dfd, inner, uid))]
@@ -452,7 +459,22 @@ def age_text(added, now):
 
 
 def store_item(args, dfd, sub_path, uid, needs, fields):
-    """Write the item into the verified account directory dfd, atomically, all relative to the descriptor."""
+    """Write the item into the verified account directory dfd, atomically, all relative to the descriptor. The quota check and
+    the rename happen under one lock on the directory, so two adders cannot both take the last slot."""
+    try:
+        fcntl.flock(dfd, fcntl.LOCK_EX)
+    except OSError:
+        pass        # a filesystem without flock: the quota may be off by the number of racing adders
+    try:
+        store_item_locked(args, dfd, sub_path, uid, needs, fields)
+    finally:
+        try:
+            fcntl.flock(dfd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+
+
+def store_item_locked(args, dfd, sub_path, uid, needs, fields):
     final = "%s.json" % args.id
     mine = own_names(dfd, uid)
     if final not in mine and len(mine) >= MAX_PER_ACCOUNT:
