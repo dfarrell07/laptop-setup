@@ -43,7 +43,9 @@ todo-here path                         # print the spool directory
 - **Many agents at once**: each item is its own file, written under a temporary name and renamed into place, so agents adding
   at the same time never share a file: different IDs both land, the same ID leaves one whole item (the last rename wins),
   and a reader never sees a half-written item. Agents on one account share the 100-item limit; a full account is a refusal
-  (exit 1, nothing written), never a silent drop. Keep one ID per need and re-add it to keep a held item current. Tests:
+  (exit 1, nothing written), never a silent drop. The count and the write run under a `flock` on a private `.lock` file in the
+  account's directory (a holder that never lets go makes `add` give up after 10 seconds with a message), so two adders cannot both
+  take the last slot. Keep one ID per need and re-add it to keep a held item current. Tests:
   `test_many_agents_adding_at_once_lose_and_duplicate_nothing` and its neighbours.
 - **Who cleared an item**: each `done` appends a line (time, ID, the item's `by` in quotes, the agent session name and the first 8
   characters of the Claude session id) to `.done-log` in the account's own directory, `$(todo-here path)/<uid>/.done-log`;
