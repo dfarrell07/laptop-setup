@@ -96,9 +96,18 @@ agent-notes 1
 - The event id is the first 32 hex characters of `sha256(header NUL ciphertext)`.
 - Timestamps order notes for display and are never used to decide trust.
 - The counter is per author and area, kept under `flock` and reserved (fsynced) before the note is written, so a failure
-  between the two leaves a gap that `read` reports, never two notes with one number. If its file is lost it restarts above the
-  highest counter among this machine's notes in the spool and the checkout notes whose signature verifies (a name alone counts
-  for nothing, so a planted file cannot move the counter); a counter over 99,999,999 is refused as used up.
+  between the two leaves a gap that `read` reports, never two notes with one number. The counter file is trusted only while it is
+  a plain number and no note of ours in the newest two months is numbered above it; if it is lost, damaged or rolled back (a
+  restored backup) the counter restarts above the highest counter among this machine's notes in the spool and the checkout whose
+  signature verifies (a name alone counts for nothing, so a planted file cannot move the counter; at most 25 checks per
+  place); a counter over 99,999,999 is refused as used up.
+- Signature checks (one `ssh-keygen` run each) are remembered in `verified.json` (hash of signer file, signature and data, so a
+  changed signer file starts fresh), so planted notes with well-formed names cost one run each, not one per read. `append`
+  refuses control characters (C0, C1, bidirectional overrides) in a payload, and `read` prints ASCII-only JSON.
+- A sync clears git lock files older than two minutes (a killed git leaves them; only this tool writes the checkout). A failure
+  shows in `status` as `remote: broken`, and notes that cannot leave the spool (a month folder in the checkout is a link or a
+  file, or a name clashes) as `remote: stuck`, with exit 2; both are never reported as `ok`. `check` also refuses an
+  `identity.age` or `deploy_key` that others can read.
 - Only notes at exactly `AREA/YYYY-MM/NAME.note` are read; links, FIFOs, other names, files over the store's size cap and
   headers with an impossible time or counter are skipped and counted on stderr.
 
@@ -114,6 +123,7 @@ agent-notes 1
 | `~/.local/share/agent-notes/repo/` | the checkout; `store.yml` at its root: `version: 1`, `repo_id`, `age_recipient`, `areas`, size cap |
 | `~/.config/agent-notes/deploy_key` | optional ssh key used for the remote only (written by the setup) |
 | `~/.local/state/agent-notes/` | `spool/` (not yet in the checkout), `counter-AREA`, `lock`, `sync.*`, `accepted`, `remote-health.json` |
+| `~/.local/state/agent-notes/verified.json` | remembered signature checks (a cache; safe to delete) |
 
 The checkout is whatever its writers put there, so it never decides who may read a note or whose key signs: `store.yml` in it is
 used only if `pins.yml` holds the same `repo_id` and `age_recipient` (a native `age1...` key; plugin recipients are refused), the
