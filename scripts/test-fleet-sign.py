@@ -1436,6 +1436,21 @@ class StaleStaging(Case):
         self.assertIn('1 commit(s) behind origin/main (make pull)', self.out[-1])
         self.assertEqual((self.staged(), self.calls()), (new, []))
 
+    def test_a_pull_while_the_owner_reads_leaves_what_was_shown_in_staging(self):
+        self.newer_prompt()
+        (self.folder / 'prompts/notes.md').write_text('x')  # not one of the stager's *.txt: it goes too
+        shown = self.prompt.read_bytes()
+
+        def ask(prompt):
+            self.newer_prompt()
+            return 'yes'
+        self.assertEqual(self.go(ask=ask), 0, self.text())
+        self.assertIn('not in the repository: prompts/notes.md', self.text())
+        installed = self.home / '.config/laptop-setup/delegate-cron'
+        self.assertEqual(self.staged(), {rel: (installed / rel).read_bytes() for rel in self.staged()})
+        self.assertEqual(self.staged()[f'prompts/{self.prompt.name}'], shown)
+        self.assertNotIn('prompts/notes.md', self.staged())
+
     def test_the_screen_ends_with_the_commit_and_the_agents(self):
         self.newer_prompt()
         self.git('reset', '-q', '--hard', 'HEAD~1')

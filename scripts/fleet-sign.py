@@ -733,6 +733,19 @@ def install(home, staged, stale):
     verify_installed(home, staged)
 
 
+def write_staging(home, want):
+    """Make the staged delegate-cron files exactly `want`, the render the owner was shown: the checkout may have moved on since."""
+    folder = home / '.local/state/fleet-staging/delegate-cron'
+    try:
+        for rel in read_staged(home)['delegate-cron'].keys() - want.keys():  # it refuses a link anywhere below
+            (folder / rel).unlink()
+        for rel, data in want.items():
+            (folder / rel).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            atomic_write(folder / rel, data, 0o600)
+    except (OSError, Refusal) as err:
+        raise StepFailed(f'stage again: {err}') from None
+
+
 def verify_installed(home, staged):
     """The installed trees are exactly what the owner was shown."""
     bad, why = [], []
@@ -863,7 +876,7 @@ def swarm_floor_refusal(argv, env, cwd, log):
 
 def prepare(home, root, now):
     """What the owner is shown and what gets signed, from the staging folders as they are now: (staged, notes, digests, cron, the
-    machine to stage again for, or None). The render of a clean main, the live-proof time and the generation bump are filled in memory,
+    render to stage after the yes, or None). The render of a clean main, the live-proof time and the generation bump are filled in memory,
     so every hash here is of the bytes that would be installed. fleet-sign and --preview both run exactly this."""
     staged = read_staged(home)
     notes = []
@@ -905,7 +918,7 @@ def prepare(home, root, now):
         raise Refusal(f'cannot read the selected ssh-keygen {safe(selected)}: {safe(err)}') from None
     notes.append(f'both signatures use {safe(selected)} (selected by both tools, unchanged between the check and each touch; '
                  f'sha256 {digests["keygen"]["sha256"]})')
-    return staged, notes, digests, cron, machine if restage else None
+    return staged, notes, digests, cron, want if restage else None
 
 
 def stable_catalog(unfilled, final):
@@ -1035,11 +1048,10 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
     cron_live = swarm_live = False
     try:
         with open(logpath, 'w') as log:
-            if restage:  # fleet-post-sign compares the installed files with staging; what is signed is what was shown, whatever this writes
+            if restage:  # fleet-post-sign compares the installed files with staging
                 step = 'stage again'
-                out(f'fleet-sign: {step} (staging was older than this checkout) ...')
-                run(step, [sys.executable, '-I', str(root / 'scripts/stage-delegate-cron.py'), '--machine', restage,
-                           '--dir', str(home / '.local/state/fleet-staging/delegate-cron')], log, env, cwd=root, out=out)
+                out(f'fleet-sign: {step} (staging differed from this checkout) ...')
+                write_staging(home, restage)
             for chunk in CHUNKS:
                 step = f'apply {chunk}'
                 out(f'fleet-sign: {step} (no sudo, no touch; can take several minutes on a busy machine, log {logpath}) ...')
