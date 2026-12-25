@@ -24,6 +24,7 @@ Files (all under HOME, nothing else is read):
 Exit codes: 0 done, 5 (sync) the remote was not reached and the notes wait in the checkout, 2 usage or a broken setup, 3 refused by policy (nothing written), 4 not configured or spool full (nothing written).
 """
 import argparse
+import atexit
 import base64
 import fcntl
 import hashlib
@@ -239,17 +240,69 @@ def sign(p, data):
     return base64.b64encode(done.stdout).decode()
 
 
-def verify(p, sig_b64, data):
+VERIFIED_CAP = 50000
+_verified = {}      # state dir -> {key: bool}, loaded once per process
+_verified_dirty = set()
+
+
+def verify_cache(p):
+    path = p['state'] / 'verified.json'
+    if path not in _verified:
+        try:
+            data = json.loads(read_small(path, 8 << 20))
+            _verified[path] = data if isinstance(data, dict) else {}
+        except (Broken, ValueError, OSError):
+            _verified[path] = {}
+    return path, _verified[path]
+
+
+def flush_verified():
+    for path in list(_verified_dirty):
+        cache = _verified[path]
+        if len(cache) > VERIFIED_CAP:
+            cache.clear()
+        try:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + f'.{os.getpid()}.tmp')
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, 'w') as out:
+                out.write(json.dumps(cache))
+            os.replace(tmp, path)
+        except OSError:
+            pass
+    _verified_dirty.clear()
+
+
+atexit.register(flush_verified)
+
+
+def verify(p, sig_b64, data, cached=True):
+    """One `ssh-keygen -Y verify` run. Results (good and bad) are remembered by a hash of the signer file, signature and data, so
+    a pile of planted notes with well-formed names costs one run each, ever, not one per read."""
     try:
         sig = base64.b64decode(sig_b64, validate=True)
     except ValueError:
         return False
+    key = None
+    if cached:
+        try:
+            signers = (p['config'] / 'allowed_signers').read_bytes()
+        except OSError:
+            signers = b''
+        key = hashlib.sha256(signers + b'\0' + sig + b'\0' + data).hexdigest()
+        path, cache = verify_cache(p)
+        if key in cache:
+            return bool(cache[key])
     with tempfile.TemporaryDirectory(prefix='agent-notes-') as tmp:
         sigfile = Path(tmp) / 'sig'
         sigfile.write_bytes(sig)
         done = run(['ssh-keygen', '-Y', 'verify', '-f', str(p['config'] / 'allowed_signers'), '-I', PRINCIPAL,
                     '-n', NAMESPACE, '-s', str(sigfile)], data)
-    return done.returncode == 0
+    good = done.returncode == 0
+    if key is not None and done.returncode in (0, 255, 1):     # a real answer, not a missing or crashed tool
+        cache[key] = good
+        _verified_dirty.add(path)
+    return good
 
 
 def encrypt(recipient, data):
@@ -273,12 +326,12 @@ def month_dirs(top):
         return []
 
 
-def entry_files(root, area):
-    """`.note` files at exactly root/area/YYYY-MM/NAME.note, never following links."""
+def entry_files(root, area, newest=None):
+    """`.note` files at exactly root/area/YYYY-MM/NAME.note, never following links (`newest`: only that many latest months)."""
     top = root / area
     if top.is_symlink():
         return
-    for m in month_dirs(top):
+    for m in (month_dirs(top) if newest is None else month_dirs(top)[-newest:]):
         try:
             with os.scandir(top / m) as it:
                 names = sorted(e.name for e in it if NAME.fullmatch(e.name) and e.is_file(follow_symlinks=False))
@@ -288,36 +341,50 @@ def entry_files(root, area):
             yield top / m / name
 
 
+RECOVERY_TRIES = 25
+
+
 def last_counter(p, mid, area, store):
-    """The highest counter this machine used in `area`: the counter file, or when it is gone the names of this machine's notes
-    in the spool (ours) and the checkout notes that verify as this machine's (a planted name must not set the counter)."""
+    """The highest counter this machine used in `area`. The counter file counts when it holds a plain number and no note of
+    ours in the newest two months of the spool or the checkout is numbered above it (a file restored from a backup is
+    older than the notes); otherwise it is the highest of this machine's notes whose signature verifies (a planted name
+    must not set the counter, in the spool as in the checkout)."""
+    value = None
     try:
-        return int((p['state'] / f'counter-{area}').read_text().strip() or 0)
-    except (OSError, ValueError):
+        text = (p['state'] / f'counter-{area}').read_text().strip()
+        if re.fullmatch(r'[0-9]{1,9}', text):
+            value = int(text)
+    except OSError:
         pass
-    best = 0
-    for f in entry_files(p['spool'], area):
-        m = NAME.fullmatch(f.name)
-        if m.group(1) == mid:
-            best = max(best, int(m.group(2)))
+    if value is not None and not any(
+            int(NAME.fullmatch(f.name).group(2)) > value
+            for root in (p['spool'], p['repo']) for f in entry_files(root, area, newest=2)
+            if NAME.fullmatch(f.name).group(1) == mid):
+        return value
+    best = value or 0
     check_signers(p)
-    # newest first: once one note verifies, every older name fails the `<= best` test and costs no ssh-keygen run
-    for f in sorted(entry_files(p['repo'], area), key=lambda f: int(NAME.fullmatch(f.name).group(2)), reverse=True):
-        m = NAME.fullmatch(f.name)
-        if m.group(1) != mid or int(m.group(2)) <= best:
-            continue
-        try:
-            blob = read_file(f, store['max_entry_bytes'])
-        except OSError:
-            continue
-        parsed = parse_note(blob) if blob is not None and len(blob) <= store['max_entry_bytes'] else None
-        if parsed is None:
-            continue
-        header, header_bytes, sig, ciphertext = parsed
-        relpath = f.relative_to(p['repo']).as_posix()
-        if (header['author'] == mid and header['area'] == area and header['counter'] == int(m.group(2))
-                and verify(p, sig, signed_bytes(store['repo_id'], relpath, header_bytes, ciphertext))):
-            best = int(m.group(2))
+    for root in (p['spool'], p['repo']):
+        tries = 0  # a flood of planted names costs at most this many ssh-keygen runs per root
+        # newest first: once one note verifies, every older name fails the `<= best` test and costs no ssh-keygen run
+        for f in sorted(entry_files(root, area), key=lambda f: int(NAME.fullmatch(f.name).group(2)), reverse=True):
+            m = NAME.fullmatch(f.name)
+            if m.group(1) != mid or int(m.group(2)) <= best:
+                continue
+            tries += 1
+            if tries > RECOVERY_TRIES:
+                break
+            try:
+                blob = read_file(f, store['max_entry_bytes'])
+            except OSError:
+                continue
+            parsed = parse_note(blob) if blob is not None and len(blob) <= store['max_entry_bytes'] else None
+            if parsed is None:
+                continue
+            header, header_bytes, sig, ciphertext = parsed
+            relpath = f.relative_to(root).as_posix()
+            if (header['author'] == mid and header['area'] == area and header['counter'] == int(m.group(2))
+                    and verify(p, sig, signed_bytes(store['repo_id'], relpath, header_bytes, ciphertext))):
+                best = int(m.group(2))
     return best
 
 
@@ -348,6 +415,22 @@ def secret_in(value, depth=0):
                 return True
             if secret_in(v, depth + 1):
                 return True
+    return False
+
+
+CONTROLS = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]')  # all but tab, newline, return
+
+
+def controls_in(value, depth=0):
+    """A decoded JSON value with a control or bidirectional-override character in a string or a key."""
+    if depth > 20:
+        return True
+    if isinstance(value, str):
+        return bool(CONTROLS.search(value))
+    if isinstance(value, list):
+        return any(controls_in(v, depth + 1) for v in value)
+    if isinstance(value, dict):
+        return any(controls_in(k, depth + 1) or controls_in(v, depth + 1) for k, v in value.items())
     return False
 
 
@@ -385,6 +468,8 @@ def check_payload(area, item_id, event, ref, raw, store):
         raise Refused('the payload holds a NUL character')
     if SECRET.search(text) or SECRET.search(item_id) or secret_in(payload):
         raise Refused('the payload looks like it holds a secret')
+    if controls_in(payload):
+        raise Refused('the payload holds a control or text-direction character')
     return payload
 
 
@@ -576,7 +661,7 @@ def read_notes(area, item_id=None, since=None, latest=False, include_bad=False, 
                 newest[r['id']] = r
         records = list(newest.values())
     for r in records:
-        out.write(json.dumps(r, sort_keys=True, ensure_ascii=False) + '\n')
+        out.write(json.dumps(r, sort_keys=True) + '\n')  # ASCII only: a note from elsewhere cannot drive a terminal
     if bad:
         listed = sum(1 for r in records if r['sig'] == 'bad')
         err.write(f'agent-notes: {bad} note(s) in {area} failed verification ({listed} listed, the rest left out)\n')
@@ -610,14 +695,15 @@ def check():
         for name in ('signer_ed25519', 'allowed_signers', 'identity.age'):
             if not (p['config'] / name).is_file():
                 return 2, [f'broken: {name} is missing in {p["config"]}']
-        if (p['config'] / 'signer_ed25519').stat().st_mode & 0o077:
-            return 2, ['broken: signer_ed25519 must not be readable by others (chmod 600)']
+        for name in ('signer_ed25519', 'identity.age', 'deploy_key'):
+            if (p['config'] / name).is_file() and (p['config'] / name).stat().st_mode & 0o077:
+                return 2, [f'broken: {name} must not be readable by others (chmod 600)']
         check_signers(p)
         probe = b'agent-notes check probe'
         sig = sign(p, signed_bytes(store['repo_id'], 'check/probe', b'{}', probe))
-        if not verify(p, sig, signed_bytes(store['repo_id'], 'check/probe', b'{}', probe)):
+        if not verify(p, sig, signed_bytes(store['repo_id'], 'check/probe', b'{}', probe), cached=False):
             return 2, ['broken: allowed_signers does not hold the public half of signer_ed25519']
-        if verify(p, sig, signed_bytes(store['repo_id'], 'check/other', b'{}', probe)):
+        if verify(p, sig, signed_bytes(store['repo_id'], 'check/other', b'{}', probe), cached=False):
             return 2, ['broken: a signature still verified for another path']
         if decrypt(p, encrypt(store['age_recipient'], probe)) != probe:
             return 2, ['broken: identity.age does not decrypt what store.yml age_recipient encrypts']
@@ -723,8 +809,25 @@ def write_health(p, state, detail='', next_try=0):
     os.replace(tmp, p['state'] / 'remote-health.json')
 
 
+STALE_LOCK_SECONDS = GIT_SECONDS + 30
+
+
+def clear_stale_locks(p):
+    """git lock files left by a git that was killed (a crash, the power). Only this program writes to the checkout and the sync
+    lock is held here, so a lock older than any git run can last is stale and would fail every sync from then on."""
+    git_dir = p['repo'] / '.git'
+    for rel in ('index.lock', 'HEAD.lock', 'refs/heads/main.lock', 'refs/remotes/origin/main.lock', 'shallow.lock'):
+        f = git_dir / rel
+        try:
+            if f.is_file() and not f.is_symlink() and time.time() - f.stat().st_mtime > STALE_LOCK_SECONDS:
+                f.unlink()
+                log_line(p, f'removed a stale git lock: {rel}')
+        except OSError:
+            pass
+
+
 def move_spool(p, store, mid):
-    """Move this machine's spooled notes into the checkout and commit them as one commit. Returns (areas, left)."""
+    """Move this machine's spooled notes into the checkout and commit them as one commit. Returns (moved, blocked): the names moved, and how many of this machine's own notes could not move."""
     areas, moved, sources, left = set(), [], [], 0
     for area in sorted(store['areas']):
         for f in entry_files(p['spool'], area):
@@ -735,8 +838,7 @@ def move_spool(p, store, mid):
                 blob = None
             parsed = parse_note(blob) if blob is not None and len(blob) <= store['max_entry_bytes'] else None
             if parsed is None or name.group(1) != mid or parsed[0]['author'] != mid or parsed[0]['area'] != area:
-                left += 1
-                continue
+                continue        # not ours (or not a note): stays, and is not a sync failure
             rel = f.relative_to(p['spool']).as_posix()
             dest = p['repo'] / rel
             if any(os.path.islink(d) or (os.path.lexists(d) and not os.path.isdir(d)) for d in (dest.parent.parent, dest.parent)):
@@ -867,7 +969,13 @@ def sync(quick=False):
         _, branch, _ = git(p, mid, 'symbolic-ref', '--short', 'HEAD', ok=(0, 128))
         if branch.decode().strip() != 'main':
             raise Broken('the checkout is not on main')
-        moved, left = move_spool(p, store, mid)
+        clear_stale_locks(p)
+        try:
+            moved, left = move_spool(p, store, mid)
+        except Broken as e:
+            write_health(p, 'broken', str(e))
+            log_line(p, f'broken: {e}')
+            raise
         if moved:
             log_line(p, f'{len(moved)} note(s) moved into the checkout')
         health = read_health(p)
@@ -883,11 +991,19 @@ def sync(quick=False):
             write_health(p, 'refused', str(e))
             log_line(p, f'refused: {e}')
             raise Broken(str(e))
+        except Broken as e:
+            write_health(p, 'broken', str(e))
+            log_line(p, f'broken: {e}')
+            raise
         except Offline as e:
             write_health(p, e.kind, str(e), int(time.time()) + AUTH_BACKOFF if e.kind == 'auth' else 0)
             log_line(p, f'remote {e.kind}: {e}')
             print(f'agent-notes: the remote is not reachable ({e.kind}); notes are safe in the checkout', file=sys.stderr)
             return 5
+        if left:
+            text = f'{left} note(s) stay in the spool and are not synced (see sync.log): a directory in the checkout is a link or a file, or a name clashes'
+            write_health(p, 'stuck', text)
+            raise Broken(text)
         write_health(p, 'ok')
     return 0
 

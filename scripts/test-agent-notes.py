@@ -726,8 +726,8 @@ class CheckAndStatus(NotesCase):
         path = self.m1.repo / 'store.yml'
         good = path.read_text()
         for bad in (good.replace('262144', '-5'), good.replace('262144', '[1, 2]'), good.replace('262144', '0'),
-                    good.replace('262144', '99999999999'), good.replace('[review, handoff, runs]', '[../etc]'),
-                    good.replace('[review, handoff, runs]', '[/abs]'), good + 'x' * 70000):
+                    good.replace('262144', '99999999999'), good.replace('[review, handoff, runs, journal, steps, facts]', '[../etc]'),
+                    good.replace('[review, handoff, runs, journal, steps, facts]', '[/abs]'), good + 'x' * 70000):
             path.write_text(bad)
             done = self.m1.run('check')
             self.assertEqual(done.returncode, 2, (bad[-40:], done.stdout, done.stderr))
@@ -1045,7 +1045,7 @@ class Sync(NotesCase):
         outside.mkdir()
         os.symlink(outside, month)
         done = self.sync(self.m1)
-        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.returncode, 2, done.stderr)     # the sync reports it: the note is stranded
         self.assertEqual(list(outside.iterdir()), [])
         self.assertEqual(self.notes(self.m1), [note])
 
@@ -1127,6 +1127,143 @@ class Sync(NotesCase):
         self.assertEqual(len(self.notes(self.m1)), 1)
         self.assertEqual(self.sync(self.m1).returncode, 0)
         self.assertEqual(self.notes(self.m1), [])
+
+
+class CrashAndJunk(NotesCase):
+    """What a second reviewer's attack found: stale git locks, stranded notes, a wrong counter file, planted junk, controls."""
+
+    def counter_file(self, m, area='review'):
+        return m.home / '.local/state/agent-notes' / f'counter-{area}'
+
+    def test_a_stale_git_lock_is_cleared_and_the_sync_goes_through(self):
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        for rel in ('index.lock', 'refs/heads/main.lock'):
+            lock = self.m1.repo / '.git' / rel
+            lock.write_text('')
+            os.utime(lock, (time.time() - 3600, time.time() - 3600))
+        done = self.m1.run('sync')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.notes(self.m1), [])
+        self.assertFalse((self.m1.repo / '.git' / 'index.lock').exists())
+
+    def test_a_fresh_git_lock_is_left_alone_and_the_failure_shows_in_status(self):
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        (self.m1.repo / '.git' / 'index.lock').write_text('')
+        done = self.m1.run('sync')
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertTrue((self.m1.repo / '.git' / 'index.lock').exists())
+        self.assertEqual(len(self.notes(self.m1)), 1, 'the note stays in the spool')
+        self.assertEqual(json.loads(self.m1.run('status', '--json').stdout)['remote'], 'broken')
+
+    def test_a_note_stranded_by_a_linked_month_directory_is_reported_not_ok(self):
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        month = self.notes(self.m1)[0].parent.name
+        (self.m1.repo / 'review').mkdir(exist_ok=True)
+        (self.m1.repo / 'review' / month).symlink_to(self.base)
+        done = self.m1.run('sync')
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn('stay in the spool', done.stderr)
+        self.assertEqual(len(self.notes(self.m1)), 1)
+        self.assertEqual(json.loads(self.m1.run('status', '--json').stdout)['remote'], 'stuck')
+
+    def test_a_rolled_back_counter_file_does_not_reuse_a_number(self):
+        for n in range(3):
+            self.m1.append('review', f'a{n}', 'item', {'n': n})
+        self.assertEqual(self.m1.run('sync').returncode, 0)
+        self.counter_file(self.m1).write_text('1\n')     # restored from an old backup
+        self.m1.append('review', 'late', 'item', {'n': 9})
+        done, rows = self.m1.read('review')
+        self.assertEqual(sorted(r['counter'] for r in rows), [1, 2, 3, 4], done.stderr)
+        self.assertEqual(self.counter_file(self.m1).read_text().strip(), '4')
+
+    def test_a_rolled_back_counter_file_beside_spooled_notes_does_not_reuse_a_number(self):
+        for n in range(3):
+            self.m1.append('review', f'a{n}', 'item', {'n': n})
+        self.counter_file(self.m1).write_text('1\n')
+        self.m1.append('review', 'late', 'item', {'n': 9})
+        _, rows = self.m1.read('review')
+        self.assertEqual(sorted(r['counter'] for r in rows), [1, 2, 3, 4])
+
+    def test_a_damaged_counter_file_is_rebuilt_from_the_notes(self):
+        for n in range(2):
+            self.m1.append('review', f'a{n}', 'item', {'n': n})
+        for bad in ('-5\n', '', 'x\n', '99999999999999999999\n'):
+            self.counter_file(self.m1).write_text(bad)
+            self.m1.append('review', 'again', 'item', {'bad': bad.strip() or 'empty'})
+        _, rows = self.m1.read('review')
+        self.assertEqual(sorted(r['counter'] for r in rows), [1, 2, 3, 4, 5, 6])
+        self.assertEqual(len(self.notes(self.m1)), 6)
+
+    def test_a_planted_spool_name_does_not_move_the_counter(self):
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        real = self.notes(self.m1)[0]
+        (real.parent / 'm1-00000092-aaaaaaaaaaaa.note').write_bytes(b'junk')
+        self.counter_file(self.m1).unlink()
+        self.m1.append('review', 'b', 'item', {'n': 2})
+        _, rows = self.m1.read('review')
+        self.assertEqual(sorted(r['counter'] for r in rows), [1, 2])
+
+    def test_junk_with_valid_names_costs_one_signature_check_each_ever(self):
+        mod = self.module()
+        p = mod.paths()
+        calls = []
+        real_run = mod.run
+
+        def counting(cmd, data=b''):
+            if cmd[0] == 'ssh-keygen' and cmd[2] == 'verify':
+                calls.append(1)
+            return real_run(cmd, data)
+        mod.run = counting
+        sig = mod.sign(p, b'something else')
+        for _ in range(2):
+            for n in range(20):
+                self.assertFalse(mod.verify(p, sig, f'other {n}'.encode()))
+        self.assertEqual(len(calls), 20, 'the second pass is answered from the cache')
+        mod.flush_verified()
+        cache = self.m1.home / '.local/state/agent-notes/verified.json'
+        self.assertEqual(oct(cache.stat().st_mode & 0o777), '0o600')
+        mod._verified.clear()                      # a new process reads the file
+        self.assertFalse(mod.verify(p, sig, b'other 3'))
+        self.assertEqual(len(calls), 20)
+        self.assertTrue(mod.verify(p, sig, b'something else'))
+        self.assertEqual(len(calls), 21)
+
+    def test_a_changed_signer_file_does_not_reuse_cached_answers(self):
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        self.assertEqual(len(self.m1.read('review')[1]), 1)
+        self.trust(Path(f'{self.keygen("other")}.pub').read_text().split()[1])
+        done, rows = self.m1.read('review')
+        self.assertEqual(rows, [], 'with another signer key the note no longer verifies')
+        self.assertIn('failed verification', done.stderr)
+
+    def test_control_and_direction_characters_are_refused(self):
+        for text in ('a\u009bb', 'a\u202eb', 'a\x1bb', 'a\u2066b', 'a\x7fb'):
+            done = self.m1.append('review', 'c', 'item', {'t': text})
+            self.assertEqual(done.returncode, 3, (text, done.stderr))
+            done = self.m1.append('review', 'c', 'item', {text: 1})
+            self.assertEqual(done.returncode, 3, (text, done.stderr))
+        self.assertEqual(self.m1.append('review', 'ok', 'item', {'t': 'tab\tand\nnewline and \u00e9'}).returncode, 0)
+        _, rows = self.m1.read('review')
+        self.assertEqual(rows[0]['payload']['t'], 'tab\tand\nnewline and \u00e9')
+
+    def test_read_prints_ascii_only(self):
+        self.m1.append('review', 'u', 'item', {'t': 'caf\u00e9 \u2713'})
+        raw = self.m1.run('read', '--area', 'review', '--json').stdout
+        raw.encode('ascii')
+        self.assertEqual(json.loads(raw)['payload']['t'], 'caf\u00e9 \u2713')
+
+    def test_check_refuses_keys_others_can_read(self):
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        for name in ('identity.age', 'signer_ed25519'):
+            path = self.m1.config / name
+            os.chmod(path, 0o644)
+            done = self.m1.run('check')
+            self.assertEqual(done.returncode, 2, (name, done.stdout))
+            self.assertIn(name, done.stdout)
+            os.chmod(path, 0o600)
+        (self.m1.config / 'deploy_key').write_text('key')
+        os.chmod(self.m1.config / 'deploy_key', 0o644)
+        self.assertEqual(self.m1.run('check').returncode, 2)
 
 
 class SmokeCheckTests(unittest.TestCase):
