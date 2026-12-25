@@ -371,7 +371,8 @@ A start is written to the state (a reservation) before `delegate run` is called.
 or `delegate run` exits 0 with output that names no run folder, or times out, the next tick looks in `~/.cache/delegate/runs` for a
 folder started after the reservation, from the same working folder, whose `prompt.md` begins with the bytes that were staged, and
 adopts it, so a run is not started twice. A reservation with no such folder is dropped after five minutes, recorded `lost` and backed off. A
-run counts against `max_runs` from the reservation on. `delegate status DIR` is read once per tick and never waits (0 ok, 1
+lost start raises the task's run streak `bad` (the back-off and `failed:ID`), not its start streak `fails`.
+A run counts against `max_runs` from the reservation on. `delegate status DIR` is read once per tick and never waits (0 ok, 1
 failed, 124 running). A run still going after twice its `timeout_min` plus ten minutes is recorded `stuck` and let go; it is never
 killed. (Twice, because delegate starts a run again with a full limit when its account runs out part way. Time the machine slept
 does not count: delegate's own limit stops with it, so a suspended run goes on after the wake.)
@@ -577,7 +578,7 @@ by the unit as failed; `--quiet` prints nothing when well).
 | `failing:ID` | `delegate run` (or a prefetch) failed to start the task 3 times in a row (`fails`) | no |
 | `failed:ID` | last outcome `failed`, `no-result`, `stuck`, `lost` or `expired` (a queued item that waited too long) | no |
 | `starved:ID` | due, or with fetched work queued, for 24 hours of watched time and not started, while ticks are fresh | no |
-| `elastic-failing` | 3+ elastic runs in a row went bad (`elastic.bad`) or failed to `pick` or start (`elastic.fails`), while on | no |
+| `elastic-failing` | 3+ elastic runs in a row bad (`elastic.bad`), or not started (`elastic.fails`); on, unpaused, in the catalog | no |
 | `paused`, `elastic-off` | someone paused it; the elastic filler stopped itself | no |
 
 Every finding appearing or clearing is one line in `~/.local/state/delegate-cron-watch/alerts.log`. While `delegate-cron` itself
