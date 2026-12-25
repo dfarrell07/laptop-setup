@@ -451,6 +451,23 @@ internal_pair() {
 	case $1 in claude/work | codex/work) ;; *) die "refused: $1 does not take internal data (--content internal, or auto resolving to it): internal work runs on claude/work or codex/work" 2 ;; esac
 }
 
+# The first of the folders in $2 (one per line) that data-group confirms as the owner's personal data when pair $1 is a work
+# account (claude/work, codex/work), which takes none: the legacy --group form never asked, only --content does. Prints
+# nothing for another pair, and for a folder data-group cannot judge (the legacy form needs no data-group). Returns 0 when found.
+work_pair_personal() {
+	local d
+	case $1 in claude/work | codex/work) ;; *) return 1 ;; esac
+	while IFS= read -r d; do
+		[ -n "$d" ] || continue
+		[ "$(folder_content "$d")" = personal ] || continue
+		printf '%s\n' "$d"
+		return 0
+	done <<EOF6
+$2
+EOF6
+	return 1
+}
+
 # The mark data-group --content gives folder $1: open, internal or personal; guess where only the machine's profile says
 # personal; unknown where it cannot say. Never dies: callers judge it with content_fits.
 folder_content() {
@@ -1352,6 +1369,10 @@ EOF2
 		case $pair in */personal2) [ "$group" != personal ] || content_recheck personal "$pair" "$adddirs" refused ;; esac
 		case $pair in */personal2) [ "$group" != personal ] || [ "$(folder_content "$dir")" = personal ] ||
 			die "refused: $pair takes only data data-group confirms as the owner's personal data, and $dir is not confirmed so by the --content question (it may hold a nested work repository): use another pair" 2 ;; esac
+	else
+		# an explicit --group work never asked data-group, so a work account could be started on the owner's personal data
+		d=$(work_pair_personal "$pair" "$dir"$'\n'"$adddirs") &&
+			die "refused: $pair (a work account) does not take personal data, and data-group reads $d as the owner's personal data: use a personal pair" 2
 	fi
 	[ -z "$chrome" ] || [ -z "$GUESSED" ] ||
 		die "refused: --chrome needs a group data-group confirms, and only the machine's profile says personal: run it from a repo of yours, or without --chrome" 2
@@ -1474,6 +1495,11 @@ EOF4
 		*/personal2) [ "$group" != personal ] || strict=1 ;;
 		esac
 		[ -z "$chrome" ] || [ -z "$content" ] || strict=1
+		# a legacy --group work session on a work account: the new worktree may not read as personal either
+		if [ -z "$content" ] && d=$(work_pair_personal "$pair" "$start"); then
+			abort_wt
+			die "refused: $pair (a work account) does not take personal data, and the new worktree $d reads as the owner's personal data: use a personal pair" 2
+		fi
 		if [ -n "$strict" ]; then
 			seen=''
 			[ -d "$start" ] && seen=$(folder_content "$start")
@@ -1847,6 +1873,13 @@ EOF3
 		[ "$PWD" = "$sfold" ] || sfold=$sfold$'\n'$PWD
 		content_recheck "$M_content" "$pair" "$sfold"$'\n'"$M_add_dir" "refused at launch" "$([ "$chrome" != --chrome ] || echo strict)"
 	else
+		# legacy --group on a work account: no folder may read as the owner's personal data (and a recorded personal group is refused)
+		case $pair:$M_group in claude/work:personal | codex/work:personal) die "refused at launch: $pair (a work account) does not take personal data (group=personal in $sdir/meta)" 2 ;; esac
+		local wfold
+		wfold=$(meta_get "$sdir" start)
+		case $wfold$PWD in *[[:cntrl:]]*) die "refused at launch: a folder name with a control character" 2 ;; esac
+		d=$(work_pair_personal "$pair" "$wfold"$'\n'"$PWD"$'\n'"$M_add_dir") &&
+			die "refused at launch: $pair (a work account) does not take personal data, and data-group reads $d as the owner's personal data" 2
 		# legacy --group on a personal2 pair: the folders must still read confirmed personal (the --content question walks nested repositories)
 		case $pair:$M_group in
 		*/personal2:personal)

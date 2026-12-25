@@ -90,6 +90,9 @@ done
 exec {find} "$@"
 '''
 
+DEFAULT_DATA_GROUP = '#!/bin/sh\necho personal\n'
+
+
 @unittest.skipUnless(TMUX, 'tmux not installed')
 class AgentStartBase(unittest.TestCase):
     """The rendered scripts, stub harnesses and helpers every group below shares. The groups are classes of their
@@ -154,7 +157,7 @@ class AgentStartBase(unittest.TestCase):
         # an explicit --group personal asks data-group: by default it confirms
         self.data_group = self.home / '.local/libexec/agent-start/data-group'
         self.data_group.parent.mkdir(parents=True, exist_ok=True)
-        self.data_group.write_text('#!/bin/sh\necho personal\n')
+        self.data_group.write_text(DEFAULT_DATA_GROUP)
         self.data_group.chmod(0o755)
         # tmux and systemd-run record how they are called; the real tmux does the work, unless told to fail
         (self.bin / 'tmux').write_text(
@@ -197,6 +200,9 @@ class AgentStartBase(unittest.TestCase):
 
     def run_args(self, pair='claude/personal', group='work', name='t1', extra=(), dir=None, content=None):
         mark = ['--content', content] if content else ['--group', group]
+        if not content and group == 'work' and pair.endswith('/work') and self.data_group.read_text() == DEFAULT_DATA_GROUP:
+            # a work account takes work data: the folder reads as internal (the --content question) and work (the legacy one)
+            self.data_group.write_text('#!/bin/sh\ncase "$*" in *--content*) echo internal ;; *) echo work ;; esac\n')
         return ['run', '--pair', pair, *mark, '--dir', str(dir or self.dir), '--name', name,
                 '--prompt-file', str(self.prompt), *extra]
 
@@ -4973,6 +4979,58 @@ class AgentStartContent(AgentStartBase):
         result = self.start('_launch', str(self.forge(S)))
         self.assertIn('refused at launch', result.stderr)
         self.assertIn('which a session marked --content open may not hold', result.stderr)
+
+    def test_a_legacy_group_work_session_on_a_work_account_refuses_personal_data(self):
+        self.by_folder(mine='personal')
+        mine, plain = self.folder('mine-dir'), self.folder('plain-dir')
+        for pair in ('claude/work', 'codex/work'):
+            for folder, extra, ok in ((plain, [], True), (mine, [], False), (plain, ['--add-dir', str(mine)], False),
+                                      (plain, ['--add-dir', str(plain)], True)):
+                result = self.start('check', *self.run_args(pair, 'work', dir=folder, extra=extra)[1:])
+                self.assertEqual(result.returncode == 0, ok, (pair, folder, extra, result.stderr))
+                if not ok:
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn('does not take personal data, and data-group reads', result.stderr)
+        # a personal pair on the same folder is untouched, and a folder data-group cannot judge keeps the legacy form working
+        self.assertEqual(self.start('check', *self.run_args('claude/personal', 'work', dir=mine)[1:]).returncode, 0)
+        self.says('open', rc=2)
+        self.assertEqual(self.start('check', *self.run_args('claude/work', 'work', dir=mine)[1:]).returncode, 0)
+
+    def test_a_legacy_group_work_session_refuses_a_new_worktree_that_reads_personal(self):
+        src = self.repo()
+        # the folder reads internal; the new worktree (its remotes differ, say) reads as the owner's personal data
+        self.data_group.write_text('#!/bin/sh\n[ "$3" = --content ] || exit 2\ncase $2 in */worktrees/*) echo personal ;; *) echo internal ;; esac\n')
+        self.data_group.chmod(0o755)
+        result = self.start(*self.run_args('claude/work', 'work', dir=src))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('the new worktree', result.stderr)
+        self.assertIn('reads as the owner\'s personal data', result.stderr)
+        self.assertEqual(list((self.state() / 'worktrees').iterdir()), [])  # no worktree left behind
+
+    def test_a_legacy_group_work_launch_asks_again_about_the_folders(self):
+        self.says('internal')
+        self.started('claude/work', 'work', extra=['--keep'])
+        self.says('personal')  # the folder was moved, or its repository changed, since
+        result = self.start('_launch', str(self.forge('claude-work-my_proj-t1')))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('refused at launch: claude/work (a work account) does not take personal data, and data-group reads', result.stderr)
+        self.says('internal')
+        result = self.start('_launch', str(self.forge('claude-work-my_proj-t1', group='personal')))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('group=personal in', result.stderr)
+
+    def test_a_legacy_group_work_launch_asks_about_each_folder_it_starts_in(self):
+        mine, other = self.folder('mine-dir'), self.folder('elsewhere')
+        self.by_folder(mine='internal')
+        self.started('claude/work', 'work', extra=['--keep', '--add-dir', str(mine)])
+        sess = 'claude-work-my_proj-t1'
+        # answers by folder name: only the one folder asked about reads personal, the rest are open
+        for word, cwd in (('mine-dir', None), ('my.proj', None), ('elsewhere', other)):
+            self.by_folder(**{word: 'personal'})
+            result = self.start('_launch', str(self.forge(sess)), cwd=cwd)
+            self.assertEqual(result.returncode, 2, (word, result.stderr))
+            self.assertIn('does not take personal data, and data-group reads', result.stderr, word)
+            self.assertIn(word, result.stderr, word)
 
     def test_launch_checks_the_internal_rule_again_from_the_state(self):
         self.says('open')
