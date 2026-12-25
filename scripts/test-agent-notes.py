@@ -1237,7 +1237,7 @@ class CrashAndJunk(NotesCase):
         self.assertIn('failed verification', done.stderr)
 
     def test_control_and_direction_characters_are_refused(self):
-        for text in ('a\u009bb', 'a\u202eb', 'a\x1bb', 'a\u2066b', 'a\x7fb'):
+        for text in ('a\u009bb', 'a\u202eb', 'a\x1bb', 'a\u2066b', 'a\x7fb', 'a\u200fb', 'a\u061cb', 'a\u2028b'):
             done = self.m1.append('review', 'c', 'item', {'t': text})
             self.assertEqual(done.returncode, 3, (text, done.stderr))
             done = self.m1.append('review', 'c', 'item', {text: 1})
@@ -1264,6 +1264,234 @@ class CrashAndJunk(NotesCase):
         (self.m1.config / 'deploy_key').write_text('key')
         os.chmod(self.m1.config / 'deploy_key', 0o644)
         self.assertEqual(self.m1.run('check').returncode, 2)
+
+
+    # ---- round 1 review of the fixes: counter recovery, cache, locks, health, batches
+
+    def forged(self, m, counter):
+        """A parseable note of m with its header counter changed: the name and header agree, the signature does not."""
+        real = self.notes(m)[0]
+        blob = real.read_bytes()
+        magic = b'agent-notes 1\n'
+        header, rest = blob[len(magic):].split(b'\n', 1)
+        fields = json.loads(header)
+        fields['counter'] = counter
+        return magic + json.dumps(fields, sort_keys=True).encode() + b'\n' + rest
+
+    def test_a_counter_file_that_is_too_big_or_not_text_is_not_trusted(self):
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        for bad in (b'100000000\n', b'\xff\xfe\x00', b'\xc3\x28'):
+            self.counter_file(self.m1).write_bytes(bad)
+            done = self.m1.append('review', 'again', 'item', {'bad': bad.hex()})
+            self.assertEqual(done.returncode, 0, (bad, done.stderr))
+        _, rows = self.m1.read('review')
+        self.assertEqual(sorted(r['counter'] for r in rows), [1, 2, 3, 4])
+
+    def test_future_month_folders_do_not_hide_a_rolled_back_counter(self):
+        for n in range(3):
+            self.m1.append('review', f'a{n}', 'item', {'n': n})
+        self.assertEqual(self.m1.run('sync').returncode, 0)
+        blob = b'junk'
+        for month in ('9999-11', '9999-12'):
+            self.planted(f'review/{month}/m2-00000001-aaaaaaaaaaaa.note', blob, self.m1)
+        self.counter_file(self.m1).write_text('1\n')
+        self.m1.append('review', 'late', 'item', {'n': 9})
+        _, rows = self.m1.read('review')
+        self.assertEqual(sorted(r['counter'] for r in rows if r['author'] == 'm1'), [1, 2, 3, 4])
+
+    def test_junk_with_high_counters_does_not_defeat_counter_recovery(self):
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        month = self.notes(self.m1)[0].parent.name
+        for n in range(40):
+            self.planted(f'review/{month}/m1-{99999000 + n:08d}-{n:012x}.note', b'junk', self.m1)
+        self.counter_file(self.m1).unlink()
+        self.assertEqual(self.m1.append('review', 'b', 'item', {'n': 2}).returncode, 0)
+        _, rows = self.m1.read('review')
+        self.assertEqual(sorted(r['counter'] for r in rows), [1, 2])
+
+    def test_counter_recovery_that_runs_out_of_checks_says_so_and_goes_on_next_time(self):
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        month = self.notes(self.m1)[0].parent.name
+        for n in range(5):
+            self.planted(f'review/{month}/m1-{1000 + n:08d}-{n:012x}.note', self.forged(self.m1, 1000 + n), self.m1)
+        mod = self.module()
+        mod.RECOVERY_VERIFIES = 3
+        p = mod.paths()
+        store, mid = mod.need_setup(p)
+        self.counter_file(self.m1).unlink()
+        with self.assertRaises(mod.Broken) as raised:
+            mod.last_counter(p, mid, 'review', store)
+        self.assertIn('counter recovery', str(raised.exception))
+        self.assertEqual(mod.last_counter(p, mid, 'review', store), 1, 'the three answers are kept, so the next run finishes')
+
+    def test_a_tool_failure_is_not_remembered_as_a_bad_signature(self):
+        mod = self.module()
+        p = mod.paths()
+        sig = mod.sign(p, b'data')
+        real_run = mod.run
+
+        def failing(cmd, data=b''):
+            if cmd[0] == 'ssh-keygen' and cmd[2] == 'verify':
+                return subprocess.CompletedProcess(cmd, 255, b'', b'Could not verify signature.\n')
+            return real_run(cmd, data)
+        mod.run = failing
+        self.assertFalse(mod.verify(p, sig, b'data'))
+        mod.run = real_run
+        self.assertTrue(mod.verify(p, sig, b'data'), 'the failed run left no "no" behind')
+
+    def test_the_cache_is_ignored_when_others_can_write_it_and_only_true_counts(self):
+        mod = self.module()
+        p = mod.paths()
+        sig = mod.sign(p, b'data')
+        self.assertFalse(mod.verify(p, sig, b'forged'))
+        mod.flush_verified()
+        cache = self.m1.home / '.local/state/agent-notes/verified.json'
+        forged = {k: True for k in json.loads(cache.read_text())}
+        cache.write_text(json.dumps(forged))
+        os.chmod(cache, 0o666)
+        mod._verified.clear()
+        self.assertFalse(mod.verify(p, sig, b'forged'), 'a world-writable cache is not believed')
+        os.chmod(cache, 0o600)
+        mod._verified.clear()
+        self.assertTrue(mod.verify(p, sig, b'forged'), 'a private cache is (the user can already change allowed_signers)')
+        cache.write_text(json.dumps({k: 'false' for k in forged}))
+        mod._verified.clear()
+        self.assertFalse(mod.verify(p, sig, b'forged'), 'only the value true counts')
+
+    def test_flushes_from_two_processes_are_merged(self):
+        mod = self.module()
+        p = mod.paths()
+        sig = mod.sign(p, b'data')
+        self.assertFalse(mod.verify(p, sig, b'one'))
+        mod.flush_verified()
+        mod._verified.clear()
+        self.assertFalse(mod.verify(p, sig, b'two'))     # loads the saved file, adds a key
+        cache = self.m1.home / '.local/state/agent-notes/verified.json'
+        other = json.loads(cache.read_text())
+        other['0' * 64] = True                           # another process saved meanwhile
+        cache.write_text(json.dumps(other))
+        mod.flush_verified()
+        saved = json.loads(cache.read_text())
+        self.assertEqual(len(saved), 3)
+        self.assertEqual([x for x in os.listdir(cache.parent) if x.endswith('.tmp')], [])
+
+    def test_the_signer_change_test_sees_a_cache_hit_first(self):
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        self.assertEqual(len(self.m1.read('review')[1]), 1)
+        cache = self.m1.home / '.local/state/agent-notes/verified.json'
+        self.assertTrue(json.loads(cache.read_text()), 'the first read saved its answer')
+        mod = self.module()
+        calls = []
+        real_run = mod.run
+        mod.run = lambda cmd, data=b'': (calls.append(cmd[2]), real_run(cmd, data))[1]
+        p = mod.paths()
+        store, mid = mod.need_setup(p)
+        note = self.notes(self.m1)[0]
+        header, header_bytes, sig, ciphertext = mod.parse_note(note.read_bytes())
+        signed = mod.signed_bytes(store['repo_id'], note.relative_to(p['spool']).as_posix(), header_bytes, ciphertext)
+        self.assertTrue(mod.verify(p, sig, signed))
+        self.assertNotIn('verify', calls, 'answered from the cache')
+        self.trust(Path(f'{self.keygen("other2")}.pub').read_text().split()[1])
+        self.assertFalse(mod.verify(p, sig, signed))
+        self.assertIn('verify', calls, 'another signer file is another question')
+
+    def test_a_stale_orig_head_lock_is_cleared(self):
+        self.m2.append('review', 'b', 'item', {'n': 2})
+        self.assertEqual(self.m2.run('sync').returncode, 0)
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        lock = self.m1.repo / '.git' / 'ORIG_HEAD.lock'
+        lock.write_text('')
+        os.utime(lock, (time.time() - 3600, time.time() - 3600))
+        done = self.m1.run('sync')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse(lock.exists())
+        self.assertEqual(len(self.m1.read('review')[1]), 2)
+
+    def test_a_stale_lock_is_cleared_before_a_merge_is_aborted(self):
+        self.m2.append('review', 'b', 'item', {'n': 2})
+        self.assertEqual(self.m2.run('sync').returncode, 0)
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        self.assertEqual(self.m1.run('sync').returncode, 0)
+        self.m2.append('review', 'c', 'item', {'n': 3})
+        self.assertEqual(self.m2.run('sync').returncode, 0)
+        self.m1.git('fetch', '-q', 'origin', 'main')
+        self.m1.git('-c', 'user.name=n', '-c', 'user.email=n@example.invalid', 'merge', '--no-commit', '--no-ff', 'FETCH_HEAD')
+        self.assertTrue((self.m1.repo / '.git' / 'MERGE_HEAD').exists())
+        lock = self.m1.repo / '.git' / 'refs/heads/main.lock'
+        lock.write_text('')
+        os.utime(lock, (time.time() - 3600, time.time() - 3600))
+        done = self.m1.run('sync')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse((self.m1.repo / '.git' / 'MERGE_HEAD').exists())
+        self.assertEqual(json.loads(self.m1.run('status', '--json').stdout)['remote'], 'ok')
+
+    def test_a_checkout_not_on_main_shows_broken_in_status(self):
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        self.m1.git('checkout', '-q', '-b', 'other')
+        done = self.m1.run('sync')
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertEqual(json.loads(self.m1.run('status', '--json').stdout)['remote'], 'broken')
+
+    def test_a_write_error_while_moving_notes_shows_broken_in_status(self):
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        month = self.notes(self.m1)[0].parent.name
+        (self.m1.repo / 'review' / month).mkdir(parents=True)
+        os.chmod(self.m1.repo / 'review' / month, 0o500)
+        try:
+            if os.access(self.m1.repo / 'review' / month, os.W_OK):
+                self.skipTest('the directory stays writable (root)')
+            done = self.m1.run('sync')
+        finally:
+            os.chmod(self.m1.repo / 'review' / month, 0o700)
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertEqual(json.loads(self.m1.run('status', '--json').stdout)['remote'], 'broken')
+
+    def test_a_git_timeout_while_moving_notes_is_offline_not_a_traceback(self):
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        mod = self.module()
+
+        def slow(*args, **kwargs):
+            raise mod.Offline('offline', 'git add did not finish')
+        mod.move_spool = slow
+        self.assertEqual(mod.sync(), 5)
+        self.assertEqual(json.loads(self.m1.run('status', '--json').stdout)['remote'], 'offline')
+
+    def test_a_spool_note_that_does_not_verify_stays_and_is_reported(self):
+        self.rekey(self.m1)
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        done = self.m1.run('sync')
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertEqual(len(self.notes(self.m1)), 1)
+        self.assertEqual(list((self.m1.repo / 'review').rglob('*.note')) if (self.m1.repo / 'review').exists() else [], [])
+        self.assertEqual(json.loads(self.m1.run('status', '--json').stdout)['remote'], 'stuck')
+
+    def test_many_notes_go_into_the_checkout_in_batches_as_one_commit(self):
+        for n in range(5):
+            self.m1.append('review', f'a{n}', 'item', {'n': n})
+        mod = self.module()
+        mod.GIT_BATCH = 2
+        calls = []
+        real_git = mod.git
+        mod.git = lambda p, mid, *a, **k: (calls.append(a[0]), real_git(p, mid, *a, **k))[1]
+        self.assertEqual(mod.sync(), 0)
+        self.assertEqual(calls.count('add'), 3)
+        self.assertEqual(len(self.notes(self.m1)), 0)
+        self.assertEqual(len(list((self.m1.repo / 'review').rglob('*.note'))), 5)
+        self.assertEqual(self.m1.git('log', '--oneline', '--grep=^note:').stdout.decode().count('\n'), 1)
+
+    def test_git_runs_with_full_fsync(self):
+        mod = self.module()
+        seen = []
+        real = mod.subprocess.Popen
+
+        def spy(cmd, *a, **k):
+            seen.append(cmd)
+            return real(cmd, *a, **k)
+        mod.subprocess.Popen = spy
+        self.addCleanup(setattr, mod.subprocess, 'Popen', real)
+        mod.git(mod.paths(), 'm1', 'status', '--short')
+        self.assertIn('core.fsync=all', seen[0])
+        self.assertIn('core.fsyncMethod=fsync', seen[0])
 
 
 class SmokeCheckTests(unittest.TestCase):

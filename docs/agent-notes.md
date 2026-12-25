@@ -40,6 +40,9 @@ author is reported on stderr and is never fatal.
 
 An `id` is 1-128 characters of letters, digits and `. _ : + space -`. `--ref` links an event to an earlier one by its event id.
 
+The areas are fixed when the store is created (first `make agent-notes-init`); init refuses a store whose areas differ from its own
+(`other_store`), so a store made with fewer areas is recreated, not migrated. No store exists before that first init.
+
 ## Journals
 
 A journal is the memory of one recurring job: the timed runs of a scheduled task (delegate-cron, the lapse burner) and a
@@ -48,7 +51,10 @@ long-running agent on the same job read and write the same key in area `journal`
 - Key (the note `id`): the class, the kind and the name, `open:cron:TASKID` or `personal:burner:SUBJECT`; never free text. Letters,
   digits and `. _ : + space -`, at most 128 characters. Work data of the `internal` class never enters the store (it is a private
   personal repository): that journal stays in the run folder.
-- The store cannot keep classes apart: every process holding the keys reads every note. The class prefix is a convention that the
+- This contract is agreed with the scheduler and takes effect when its collect and prefetch steps land; until then nothing writes
+  journals but hand-made `append` calls.
+- The store cannot keep classes apart: every account that holds the store's keys reads every class, so this is policy, not
+  encryption. The class prefix is a convention that the
   scheduler's collect and prefetch steps enforce: a run reads only its own class (a `personal` run may also read `open`, never the
   reverse).
 - Entry: event `update`, payload `{"run": "<run folder name>", "day": "YYYY-MM-DD", "summary": "...", "next": "..."}`, one per
@@ -97,16 +103,23 @@ agent-notes 1
 - Timestamps order notes for display and are never used to decide trust.
 - The counter is per author and area, kept under `flock` and reserved (fsynced) before the note is written, so a failure
   between the two leaves a gap that `read` reports, never two notes with one number. The counter file is trusted only while it is
-  a plain number and no note of ours in the newest two months is numbered above it; if it is lost, damaged or rolled back (a
-  restored backup) the counter restarts above the highest counter among this machine's notes in the spool and the checkout whose
-  signature verifies (a name alone counts for nothing, so a planted file cannot move the counter; at most 25 checks per
-  place); a counter over 99,999,999 is refused as used up.
+  a plain number (at most 8 digits) and no note of ours in any month folder is numbered above it (names only); if it is lost,
+  damaged or rolled back (a restored backup) the counter restarts above the highest counter among this machine's notes in the
+  spool and the checkout whose signature verifies (a name alone counts for nothing, so a planted file cannot move the counter).
+  A recovery that would need more than 500 signature checks stops with an error and keeps its answers, so the next run goes
+  on; it never returns a number that may be too low. A counter over 99,999,999 is refused as used up.
 - Signature checks (one `ssh-keygen` run each) are remembered in `verified.json` (hash of signer file, signature and data, so a
-  changed signer file starts fresh), so planted notes with well-formed names cost one run each, not one per read. `append`
-  refuses control characters (C0, C1, bidirectional overrides) in a payload, and `read` prints ASCII-only JSON.
-- A sync clears git lock files older than two minutes (a killed git leaves them; only this tool writes the checkout). A failure
-  shows in `status` as `remote: broken`, and notes that cannot leave the spool (a month folder in the checkout is a link or a
-  file, or a name clashes) as `remote: stuck`, with exit 2; both are never reported as `ok`. `check` also refuses an
+  changed signer file starts fresh; the check runs against a copy of exactly those signer bytes), so planted notes with
+  well-formed names cost one run each, not one per read. A "no" is saved only when `ssh-keygen` says the signature is wrong,
+  never after a tool failure. The cache is believed only when the file and its folder belong to the user and nobody else can
+  write them, and only for the value `true`; whoever can write it as the user could already change `allowed_signers`. `append`
+  refuses control characters in a payload (C0 except tab, newline and carriage return; C1; bidirectional marks, overrides and
+  isolates; line and paragraph separators), and `read` prints ASCII-only JSON.
+- A sync first clears git lock files older than ten minutes (a killed git leaves them; only this tool writes the checkout, and a git
+  here is killed after 90 seconds), then aborts a half-done merge. A failure shows in `status` as `remote: broken` (or its
+  own kind for a network error), and notes that cannot leave the spool (a month folder in the checkout is a link or a file, a
+  name clashes, or the note's signature does not verify) as `remote: stuck`, with exit 2; neither is reported as `ok`. Notes move
+  into the checkout in batches of 200 paths per git call, and git runs with `core.fsync=all`. `check` also refuses an
   `identity.age` or `deploy_key` that others can read.
 - Only notes at exactly `AREA/YYYY-MM/NAME.note` are read; links, FIFOs, other names, files over the store's size cap and
   headers with an impossible time or counter are skipped and counted on stderr.
