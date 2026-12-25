@@ -81,6 +81,14 @@ class PlanTests(unittest.TestCase):
                 self.assertNotRegex(text, r'(ten|eight|five|four) (largest|riskiest)|Pick the four|about 12 minutes')
                 self.assertNotIn('a cut run returns nothing', text)
 
+    def test_a_prompt_that_runs_suites_does_not_report_the_sandbox(self):
+        for path in FILES:
+            text = path.read_text()
+            with self.subTest(path.name):
+                if re.search(r'\b[Rr]un (the|both|each|python3|`python3)\b.*(suite|check-vars)', text) or 'run-' in path.name:
+                    self.assertIn('is not a finding: name it once on a closing line `not runnable here:`', text)
+                self.assertNotIn('report it as a finding and go on', text)
+
     def test_a_prompt_without_one_budget_line_is_refused(self):
         with self.assertRaises(SystemExit):
             stage.timeout_min(Path('x.txt'), b'no budget here\n')

@@ -364,7 +364,8 @@ The same folder carries the coverage cursor. After each unit of work (a file, a 
 (`covered:` and `next:`). A scheduled job's folder is kept across runs, so the next run reads the newest `cursor.txt` among the
 kept run folders and continues at its `next:`, wrapping to the start after the last unit. Nothing fixed such as "the ten largest
 files" is read any more: every file gets its turn. The two merge reviews (01, 02) review the commits after the one in `next:`
-and answer `VERDICT: clean` (`nothing new`) when there are none. A run that is stopped before it is published (a `stuck` one)
+and answer `VERDICT: clean` (`nothing new`) when there are none. A suite that cannot run confined (no module,
+program, network, home or writable `/tmp`) is no finding: the answer names it once as `not runnable here:`. A run that is stopped before it is published (a `stuck` one)
 leaves its cursor behind, and the next run starts from the previous one.
 
 Each prompt states its own budget (`Budget: up to N minutes`: 15 for light checks, 25 for code reviews, 35 for suites), and the
