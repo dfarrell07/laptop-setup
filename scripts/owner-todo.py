@@ -25,6 +25,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 from pathlib import Path
 
@@ -272,7 +273,7 @@ def todo_items(todo, logged):
         account, by = clean(row.get('account') or '')[:40], clean(row.get('by') or '')[:40]
         who = f" [{account}{', ' + by if by else ''}]" if account else ''
         problem = command_problem(row['command'], needs)
-        note = clean(row.get('why') or '')[:500]
+        note = clean(row.get('why') or '')[:1600]  # todo-here's own cap on why; a held step carries its options and recommendation
         items.append({'kind': 'todo', 'name': ident + who, 'needs': needs or 'you', 'command': clean(row['command'])[:500],
                       'why': clean(row['what'])[:500], 'note': f'WARNING, fix the step: {problem}. {note}'.strip() if problem else note,
                       'own': row.get('uid') == os.geteuid(), 'problem': bool(problem)})
@@ -609,6 +610,16 @@ def next_text(item):
     return clean(item['command'])
 
 
+def wrap_detail(detail, width=110):
+    """The detail line cut at 110 columns. A part between ' | ' that fits on a line stays whole (it may be a command to
+    paste); only a longer part, such as a long reason, breaks at its spaces."""
+    glue = '\x01'  # clean() has removed every control character, so this one is free
+    parts = [p.replace(' ', glue) if len(p) <= width - 4 else p for p in detail.split(' | ')]
+    wrapped = textwrap.wrap(' | '.join(parts), width=width, initial_indent='    ', subsequent_indent='    ',
+                            break_long_words=False, break_on_hyphens=False)
+    return [line.replace(glue, ' ') for line in wrapped]
+
+
 def render(result):
     lines = []
     items = result['items']
@@ -640,7 +651,7 @@ def render(result):
         lines.append(clean(f"- {item['name']} ({item['needs']}): {item['command']}{wait}"))
         detail = ' | '.join(x for x in (item.get('evidence', ''), item['why'], item['note']) if x)
         if detail:
-            lines.append(clean(f'    {detail}'))
+            lines.extend(wrap_detail(clean(detail)))
     if result.get('unknown_logins'):
         lines.append(f"Can't tell: {', '.join(clean(n) for n in result['unknown_logins'])} (login status unknown); make logins checks them.")
     for note in result.get('todo_notes', []):

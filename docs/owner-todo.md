@@ -113,6 +113,8 @@ no prompt: exit 0 = done, 1 = todo, anything else = unknown, 5 s timeout.
 - Probe commands run as an argument list, never through a shell, from the tracked registry or the per-machine one
   (`~/.local/state/laptop-setup/owner-actions.yml`, same format); a `python` probe is limited to `scripts/*.py` of the checkout.
   Command and reason text may not contain control characters (a command is one line), and what is printed is cleaned of them too.
+  A todo-here step's reason is shown whole up to 1600 characters (todo-here's own cap), wrapped at 110 columns, so a held step can
+  carry its options and recommendation.
 - Decisions with no machine probe (for example the LUKS slot question) are `ask` steps the owner clears with
   `make owner-ack ID=x`, which records the answer under `~/.local/state/laptop-setup/` with an expiry (default 90 days),
   so an old answer comes back as a question.

@@ -325,6 +325,39 @@ class TodoQueueTests(unittest.TestCase):
         self.assertIn('cd ~/laptop-setup && make agent-notes-init', here['items'][0]['note'])  # its words and command are kept whole
         self.assertIn('Set up the notes store', here['items'][0]['note'])
 
+    def test_a_queued_step_with_extra_commands_stays_beside_the_listed_step(self):
+        actions = {'notes': act(probe={'argv': ['p']}, command='make agent-notes-init')}
+        probe = lambda p, state: ('todo', '')
+        queue = {'items': [
+            {'id': 'agent-notes-init-thinkpad', 'needs': ['x'], 'what': 'Set up notes', 'uid': os.geteuid(),
+             'command': 'cd ~/laptop-setup && make agent-notes-init', 'why': 'first touch'},
+            {'id': 'agent-notes-init-mac', 'needs': ['x'], 'what': 'Set up notes on the Mac', 'uid': os.geteuid(),
+             'command': 'make vault-join && make agent-notes-init', 'why': 'join first'}]}
+        with mock.patch.object(rollout, 'host_is_linux', return_value=True):
+            result = todo.build({'chunks': []}, {'logins': []}, CATALOG, list(CATALOG), rollout, actions=actions, acks={}, probe=probe, queue=queue)
+        names = [i['name'] for i in result['items']]
+        self.assertNotIn('agent-notes-init-thinkpad', names)
+        self.assertIn('agent-notes-init-mac', names)
+        self.assertEqual(len(names), 2)
+
+    def test_a_long_why_is_shown_whole_and_wrapped(self):
+        why = ' '.join(f'word{n:03d}' for n in range(190))[:1500]
+        queue = {'items': [{'id': 'held', 'needs': ['x'], 'what': 'w', 'command': 'cd ~/laptop-setup && make yubikey-sync', 'why': why}]}
+        result = self.merged([], queue)
+        text = todo.render(result)
+        lines = text.splitlines()
+        lines = lines[next(n for n, line in enumerate(lines) if line.startswith('- held')) + 1:]
+        self.assertGreater(len(lines), 1)
+        self.assertTrue(all(len(line) <= 110 for line in lines))
+        self.assertEqual(' '.join(line.strip() for line in lines), 'w | ' + why)
+        longer = self.merged([], {'items': [dict(queue['items'][0], why='x' * 2000)]})['items'][0]['note']
+        self.assertEqual(len(longer), 1600)  # todo-here's own cap on a reason
+
+    def test_a_command_copied_into_a_listed_step_is_not_split_across_lines(self):
+        glue = todo.wrap_detail('a ' * 60 + '| cd ~/laptop-setup && make agent-notes-init | ' + 'b ' * 60)
+        self.assertTrue(any('cd ~/laptop-setup && make agent-notes-init' in line for line in glue), glue)
+        self.assertTrue(all(len(line) <= 110 for line in glue))
+
     def test_make_with_c_is_a_runnable_command_and_a_flagged_step_says_so_on_the_next_line(self):
         self.assertEqual(todo.command_problem('make -C ~/laptop-setup yubikey-sync'), '')
         item = {'kind': 'todo', 'name': 'a', 'command': 'make x', 'why': 'w', 'problem': True}
