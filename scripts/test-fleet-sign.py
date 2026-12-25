@@ -400,14 +400,14 @@ class FleetSign(Case):
     def test_the_screen_summarises_each_agent_before_the_yaml(self):
         (self.stage / 'swarm/swarm.yml').write_text(
             'version: 1\nserial: 2\nmachines:\n  m:\n    agents:\n'
-            '      - {name: chief, pair: claude/personal, group: personal, dir: ~/src/p, keepalive: true, title: Chief, prompt: prompts/a.md}\n'
+            '      - {name: chief, pair: claude/personal, content: personal, dir: ~/src/p, keepalive: true, title: Chief, prompt: prompts/a.md}\n'
             '      - {name: scan, pair: codex/work, group: work, dir: ~/src/w, posture: normal,'
             ' schedules: [{id: daily, cron: "30 7 * * 1-5", prompts: [prompts/a.md]}]}\n')
         self.assertEqual(self.go(answer='no'), 2)
         text = self.text()
         self.assertIn('agents in the staged spec (2; the YAML below is what is signed):', text)
-        self.assertIn('  m/chief: claude/personal, group personal, mode auto, posture draft-only, kept running, dir ~/src/p', text)
-        self.assertIn('  m/scan: codex/work, group work, mode auto, posture normal, schedule daily 30 7 * * 1-5, dir ~/src/w', text)
+        self.assertIn('  m/chief: claude/personal, content personal, mode auto, posture draft-only, kept running, dir ~/src/p', text)
+        self.assertIn('  m/scan: codex/work, content work, mode auto, posture normal, schedule daily 30 7 * * 1-5, dir ~/src/w', text)
         self.assertLess(text.index('m/chief'), text.index('--- swarm/swarm.yml ---'))
 
     def test_the_screen_says_so_when_the_spec_has_no_agents(self):
@@ -1226,6 +1226,15 @@ class FleetSign(Case):
         self.out.clear()
         self.assertEqual(self.go(), 1)
         self.assertEqual([line[-1] for line in self.out if line.startswith('fleet-sign:   | ')], ['7', '8', '9'])
+
+    def test_a_folder_that_is_not_trusted_is_on_the_screen_before_the_touches(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        tool = self.home / '.local/bin/agent-swarm'
+        warning = 'warning: agent mon: folder trust is untrusted: a fire may be refused until the folder is trusted'
+        tool.write_text(tool.read_text().replace('#!/bin/sh\n', f'#!/bin/sh\n[ "$1" = validate ] && echo "{warning}" >&2\n', 1))
+        self.assertEqual(self.go(), 0, self.text())
+        self.assertLess(self.out.index(f'fleet-sign:   | {warning}'), next(i for i, line in enumerate(self.out) if 'TOUCH NEEDED' in line))
+        self.assertEqual(self.text().count('fleet-sign:   | '), 1, 'no other line of a step that passed')
 
     def test_a_quiet_slow_apply_says_it_is_alive_and_where_it_is(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')

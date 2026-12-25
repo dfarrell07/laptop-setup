@@ -421,7 +421,7 @@ def signer_lines(text):
 
 
 def agent_summary(root, files):
-    """One line per agent of the staged spec, parsed (machine, name, pair, group, mode, posture, how it runs, folder), so the owner reads the
+    """One line per agent of the staged spec, parsed (machine, name, pair, content class, mode, posture, how it runs, folder), so the owner reads the
     effect and not only the YAML. [] when the spec cannot be parsed: swarm_digest refuses such a spec before the yes."""
     try:
         spec = importlib.util.spec_from_file_location('fleet_sign_agent_swarm', root / 'roles/claude/files/agent-swarm.py')
@@ -438,7 +438,7 @@ def agent_summary(root, files):
                 runs = [f'schedule {s.get("id")} {s.get("cron")}' for s in agent.get('schedules') or [] if isinstance(s, dict)]
                 if agent.get('keepalive'):
                     runs.append('kept running')
-                lines.append(f'  {machine}/{agent.get("name")}: {pair}, group {agent.get("group")}, mode {agent.get("mode") or "auto"}, posture {posture}, '
+                lines.append(f'  {machine}/{agent.get("name")}: {pair}, content {agent.get("content") or agent.get("group")}, mode {agent.get("mode") or "auto"}, posture {posture}, '
                              f'{"; ".join(runs) or "no schedule"}, dir {agent.get("dir")}')
         return [esc(line.encode()) for line in lines]
     except Exception:  # an unparsable spec is refused by swarm_digest before the yes
@@ -737,14 +737,18 @@ def last_task(logpath):
     return safe(found[-1]) if found else ''
 
 
-def cause_lines(logpath, start):
-    """Why a quiet step failed, from its own part of the log: its FAIL, ERROR or fatal lines, else its last ones."""
+def step_lines(logpath, start):
+    """The non-empty lines a quiet step wrote to the log from offset `start`."""
     try:
         with open(logpath, 'rb') as handle:
             handle.seek(start)
-            lines = [line.rstrip() for line in handle.read().decode('utf-8', 'replace').splitlines() if line.strip()]
+            return [line.rstrip() for line in handle.read().decode('utf-8', 'replace').splitlines() if line.strip()]
     except OSError:
         return []
+
+
+def cause_lines(lines):
+    """Why a quiet step failed: its FAIL, ERROR or fatal lines, else its last ones."""
     named = [line for line in lines if re.match(r'(FAIL|ERROR|NOT TRUSTED|fatal:|error:)', line)]
     return [safe(line[:300]) for line in (named[:4] or lines[-3:])]
 
@@ -776,9 +780,10 @@ def run(step, argv, log, env, cwd=None, interactive=False, out=print):
             child.wait()
         raise
     if code != 0:
-        for line in [] if interactive else cause_lines(log.name, start):
+        for line in [] if interactive else cause_lines(step_lines(log.name, start)):
             out(f'fleet-sign:   | {line}')
         raise StepFailed(f'{step} exited {code}')
+    return [] if interactive else step_lines(log.name, start)
 
 
 def ready_to_sign(home, staged, keygen, cron):
@@ -1026,7 +1031,9 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
                     ('agent-swarm validate', ['agent-swarm', 'validate'], False)):
                 argv = [str(home / '.local/bin' / argv[0]), *argv[1:]]
                 out(f'fleet-sign: {step} (before any touch) ...')
-                run(step, argv, log, env, cwd=root, out=out)
+                for line in run(step, argv, log, env, cwd=root, out=out):
+                    if line.startswith('warning:') and 'trust' in line:  # yours to answer, in that folder: an agent cannot
+                        out(f'fleet-sign:   | {safe(line[:300])}')
             step = 'agent-swarm plan (serial floor)'
             out(f'fleet-sign: {step} (before any touch) ...')
             why = swarm_floor_refusal([swarm_tool, 'plan', '--require-apply'], env, root, log)
