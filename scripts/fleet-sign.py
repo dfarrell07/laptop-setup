@@ -29,9 +29,11 @@ Agents stage the unsigned delegate-cron catalog and the agent-swarm spec in ~/.l
 `make fleet-sign-preview` (`--preview`, no key or touch) runs the same preparation read-only and prints the catalog sha256 and swarm digest
 the screen will show (the generation bump included; the staged file's own hash is not that value) and the fleet-post-sign line. With an
 @LIVE_PROOF@ placeholder both print the stable sha256 before the fill, and the filled one that is signed, which moves with the clock.
-Run it again after any staged edit (a re-run raises the catalog's generation past the installed one). Exit status: 0 done, 1 a
-step failed (the line says which; the log has the output; config.yml is already updated then, and a re-run is safe), 2 usage or a
-refusal before anything changed. It needs no root, and the key's touch is the only secret step. Python standard library only.
+Run it again after any staged edit (a re-run raises the catalog's generation past the installed and accepted one, and past an
+unchanged catalog when the scheduler accepted another digest at its generation; a conflict still left is refused before any
+touch). Exit status: 0 done, 1 a step failed (the line says which; the log has the output; config.yml is already updated then,
+and a re-run is safe), 2 usage or a refusal before anything changed. It needs no root, and the key's touch is the only secret
+step. Python standard library only.
 """
 import argparse
 from datetime import datetime, timedelta
@@ -230,11 +232,30 @@ def bump_generation(home, staged):
     if not now_:
         return None  # `delegate-cron validate` reports a catalog without a generation
     floor, why = accepted_floor(home, old)
-    if floor is None or int(now_.group(1)) > floor or (old == catalog and int(now_.group(1)) == floor):
+    generation = int(now_.group(1))
+    held, held_digest = accepted_state(home)
+    # equal bytes at the floor need no bump only if the scheduler accepted these very bytes there (or no digest is recorded):
+    # another digest at that generation is refused by its verify (delegate-cron.py check_generation)
+    other = held == generation and held_digest is not None and held_digest != sha(catalog)
+    if floor is None or generation > floor or (old == catalog and generation == floor and not other):
         return None
+    if other and generation == floor:
+        why = f'the scheduler accepted another catalog at generation {generation}'
     new = floor + 1
     staged['delegate-cron']['catalog.yml'] = GENERATION_RE.sub(f'generation: {new}'.encode(), catalog, count=1)
     return f'generation raised from {now_.group(1).decode()} to {new} ({why})'
+
+
+def accepted_state(home):
+    """(generation, gen_digest) the scheduler's state file holds, each None when absent or not valid."""
+    try:
+        state = json.loads(read_regular(installed_path(home, 'delegate-cron') / 'state/state.json', 4000000))
+        value, digest = state.get('generation'), state.get('gen_digest')
+    except (Refusal, ValueError, AttributeError, RecursionError):
+        return None, None
+    value = value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+    digest = digest if isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest) else None
+    return value, digest
 
 
 def accepted_floor(home, old):
@@ -243,13 +264,27 @@ def accepted_floor(home, old):
     found = GENERATION_RE.search(old) if old else None
     if found:
         floors.append((int(found.group(1)), f'the installed catalog is generation {found.group(1).decode()}'))
-    try:
-        value = json.loads(read_regular(installed_path(home, 'delegate-cron') / 'state/state.json', 4000000)).get('generation')
-        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-            floors.append((value, f'the scheduler accepted generation {value}'))
-    except (Refusal, ValueError, AttributeError, RecursionError):
-        pass
+    value, _digest = accepted_state(home)
+    if value is not None:
+        floors.append((value, f'the scheduler accepted generation {value}'))
     return max(floors) if floors else (None, '')
+
+
+def generation_conflict(home, catalog):
+    """None, or why the scheduler's verify would refuse `catalog` (the bytes to be signed) for its generation, judged as
+    delegate-cron.py check_generation does: older than the generation it accepted, or that generation with another digest."""
+    found = GENERATION_RE.search(catalog)
+    held, held_digest = accepted_state(home)
+    if not found or held is None:
+        return None
+    generation = int(found.group(1))
+    if generation < held:
+        return (f'catalog generation {generation} is older than the {held} the scheduler accepted: nothing is signed '
+                '(run make fleet-sign again, which raises the generation)')
+    if generation == held and held_digest is not None and held_digest != sha(catalog):
+        return (f'catalog generation {generation} is already used by another catalog the scheduler accepted: nothing is signed '
+                '(run make fleet-sign again, which raises the generation)')
+    return None
 
 
 def installed_tree(home, name):
@@ -634,6 +669,9 @@ def prepare(home, root, now):
     bumped = bump_generation(home, staged)
     if bumped:
         notes.append(bumped)
+    conflict = generation_conflict(home, staged['delegate-cron']['catalog.yml'])
+    if conflict:
+        raise Refusal(conflict)
     check_placeholders(staged)
     stable = stable_catalog(unfilled, staged['delegate-cron']['catalog.yml'])
     return staged, notes, {'swarm': swarm_digest(root, staged['swarm']), 'catalog_stable': sha(stable)}, cron
@@ -779,6 +817,10 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
                     ('agent-swarm apply', ['agent-swarm', 'apply'], False)):
                 if 'sign' in step:
                     verify_installed(home, staged)  # nothing changed since the owner's yes, just before the touch
+                if step.startswith('delegate-cron sign'):
+                    conflict = generation_conflict(home, staged['delegate-cron']['catalog.yml'])  # the scheduler may have moved on
+                    if conflict:
+                        raise StepFailed(conflict)
                 if argv[0] in ('delegate-cron', 'agent-swarm'):
                     argv = [str(home / '.local/bin' / argv[0]), *argv[1:]]  # the installed tool, not whatever PATH finds first
                 if interactive:
