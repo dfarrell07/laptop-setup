@@ -86,6 +86,14 @@ class ShippedGuideTests(unittest.TestCase):
         self.assertEqual(order, sorted(order))
         self.assertIn('Post nothing without approval', text)
 
+    def test_the_review_guide_also_sets_the_form_of_every_reviewer_finding(self):
+        text = (GUIDES / 'review-comments.md').read_text()
+        section = text[text.index('## Writing any finding'):]
+        order = [section.index(word) for word in ('**Impact first:**', '**Then only what a reader needs', '**Then the proposal:**',
+                                                   '**Blocking apart from minor.**', '**One finding per item.**',
+                                                   '**Never pad.**', '**Say what you did not check**')]
+        self.assertEqual(order, sorted(order))
+
     def test_the_baseline_points_every_agent_at_the_command_and_the_feedback_rule(self):
         text = ' '.join(BASELINE.read_text().split())
         self.assertIn('`agent-guide show NAME`', text)

@@ -1,7 +1,7 @@
 ---
 job: review-comments
-purpose: how an agent writes review comments (drafts for the owner to approve) on someone else's pull request
-updated: 2026-12-15
+purpose: how an agent writes review comments on someone else's pull request, and how any reviewer writes a finding
+updated: 2026-12-25
 ---
 
 # Review comments
@@ -25,3 +25,17 @@ Shape of one finding:
 > Impact: (what goes wrong, for whom).
 > Evidence: (file:line, the command, the output).
 > Proposal: (a suggestion block or diff), tested with (what you ran): (result).
+
+## Writing any finding (reviewer panels, audits, scheduled reviews)
+
+Owner feedback, 2026-12-25 (condensed): the same order applies to every review finding, not only comments on another
+person's PR.
+
+1. **Impact first:** what breaks, for whom, how likely, and the severity.
+2. **Then only what a reader needs to verify it:** the exact file:line, or the command or probe and its output. No story
+   of how you found it.
+3. **Then the proposal:** the smallest fix, and the test that shows it works.
+4. **Blocking apart from minor.** Say which each finding is; list blocking ones first.
+5. **One finding per item.** Do not fold two problems into one.
+6. **Never pad.** No praise, no recap of the change, no filler. No findings is a valid answer: say "no findings".
+7. **Say what you did not check**, in one closing line.
