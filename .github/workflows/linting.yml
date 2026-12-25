@@ -801,7 +801,9 @@ jobs:
     name: All Checks Pass
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    if: always()
+    # Runs whatever the needed jobs gave, but not in a cancelled run: with always() this job of a superseded run still
+    # waited for a runner, and the newer commit's run waited for it. GitHub reports it as cancelled then, never passed.
+    if: ${{ !cancelled() }}
     needs:
       - script-tests
       - ansible-checks

@@ -160,7 +160,9 @@ jobs:
     name: All Molecule Checks Pass
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    if: always()
+    # Runs whatever the needed jobs gave, but not in a cancelled run: with always() this job of a superseded run still
+    # waited for a runner, and the newer commit's run waited for it. GitHub reports it as cancelled then, never passed.
+    if: ${{ !cancelled() }}
     needs:
       - changes
       - molecule
@@ -187,7 +189,7 @@ jobs:
     name: Create Issue on Failure
     needs: [all-molecule-pass]
     # The weekly schedule and pushes to main: a merge that breaks main gets an issue, not just a red commit. Not for a
-    # run a newer push cancelled: its aggregator fails, and that is nothing broken.
+    # run a newer push cancelled, where nothing is broken.
     if: '!cancelled() && failure() && (github.event_name == ''schedule'' || github.event_name == ''push'')'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
