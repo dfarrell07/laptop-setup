@@ -603,8 +603,10 @@ manager says the watcher's timer is not running or its last run crashed. A catal
 - **A tick finds a lock held:** another tick or command is working; it exits 0 and the next one runs.
 - **A full disk:** a tick whose state cannot be saved logs `tick failed` (or says it on stderr) and leaves the last saved
   `state.json` whole: it is written to a new file and renamed. The next tick that can save does that tick's work again; a
-  finished run whose results were already copied is recorded from that copy, not copied and counted twice. While it lasts no
-  tick is recorded, so the watcher reports `stale-clock`.
+  finished run whose results were already copied is recorded from that copy, not copied and counted twice (one recorded
+  `stuck` that has since ended gets a folder of its own, with its answer). Work that tick started again, such as a
+  prefetch, is done twice: wasteful, but nothing is lost. While it lasts no tick is recorded, so the watcher reports
+  `stale-clock`.
 
 ## Before a long absence
 

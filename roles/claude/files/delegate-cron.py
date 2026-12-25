@@ -2315,9 +2315,24 @@ def note_runtime(ctx, run, outcome, secs, limit, hit, findings):
         pass  # the numbers are for tuning: losing a line costs nothing
 
 
-def harvested_before(folder, run):
-    """(folder, outcome) of a complete result folder this script already made for this very run, or None. A harvest copies the
-    results and only then saves the state; when that save fails (a full disk) the next tick harvests the run again."""
+RUNTIME_NOTED = 'runtime noted'
+
+
+def mark_noted(dest):
+    """Say in the result folder's outcome file that its runtimes.tsv line is written (a failure here at worst repeats the line)."""
+    try:
+        fd = os.open(os.path.join(dest, 'outcome'), os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'a') as handle:
+            handle.write(RUNTIME_NOTED + '\n')
+    except OSError:
+        pass
+
+
+def harvested_before(folder, run, outcome):
+    """{'dest', 'outcome', 'secs', 'limit', 'hit', 'findings', 'noted', 'verdict'} of a complete result folder this script
+    already made for this very run (its `outcome` file names the run's folder), or None. A harvest copies the results and only
+    then saves the state; when that save fails (a full disk) the next tick harvests the run again. A folder recorded `stuck` is
+    not reused for a run that has since ended: the answer it brought is copied to a folder of its own."""
     try:
         names = sorted((n for n in os.listdir(folder) if STAMP_RE.match(n)), reverse=True)
     except OSError:
@@ -2337,13 +2352,23 @@ def harvested_before(folder, run):
         lines = data.decode('utf-8', 'replace').splitlines()
         if len(lines) < 3 or wanted not in lines[1:4] or lines[0] not in ('ok', 'failed', 'stuck', 'no-result'):
             continue
-        run['verdict'] = None  # the verdict line, when the kept answer had one: status and results show it as the first time
+        if lines[0] == 'stuck' and outcome != 'stuck':
+            continue
+        found = {'dest': os.path.join(folder, name), 'outcome': lines[0], 'secs': 0,
+                 'limit': run.get('timeout_min', DEFAULT_TIMEOUT_MIN), 'hit': False, 'findings': 0, 'noted': False, 'verdict': None}
         for line in lines:
-            if line.startswith('seconds ') and line[8:].isdigit():
-                run['secs'] = int(line[8:])
-            elif line.startswith('verdict ') and line[8:] in VERDICTS and lines[0] == 'ok':
-                run['verdict'] = line[8:]
-        return os.path.join(folder, name), lines[0]
+            key, _, value = line.partition(' ')
+            if key in ('seconds', 'limit_min') and value.isdigit():
+                found['secs' if key == 'seconds' else 'limit'] = int(value)
+            elif key == 'hit_limit':
+                found['hit'] = value == 'yes'
+            elif key == 'findings' and value.split(' ')[0].isdigit():
+                found['findings'] = int(value.split(' ')[0])
+            elif key == 'verdict' and value in VERDICTS and lines[0] == 'ok':
+                found['verdict'] = value  # status and results show it as they did after the first harvest
+            elif line == RUNTIME_NOTED:
+                found['noted'] = True
+        return found
     return None
 
 
@@ -2358,9 +2383,13 @@ def copy_results(ctx, run, outcome, ts):
         if not ITEM_RE.match(run['item']):
             raise CronError('not an item name: %s' % one_line(run['item'], 40))
         folder = own_dir(os.path.join(folder, run['item']))  # results/<id>/<item>/<stamp>/
-    earlier = harvested_before(folder, run)
+    earlier = harvested_before(folder, run, outcome)
     if earlier:  # a harvest whose state could not be saved (a full disk): the same run is not copied and counted twice
-        return earlier
+        run['secs'], run['hit_limit'], run['verdict'] = earlier['secs'], earlier['hit'], earlier['verdict']
+        if not earlier['noted']:
+            note_runtime(ctx, run, earlier['outcome'], earlier['secs'], earlier['limit'], earlier['hit'], earlier['findings'])
+            mark_noted(earlier['dest'])
+        return earlier['dest'], earlier['outcome']
     dest = os.path.join(folder, result_stamp(folder, ts))
     os.mkdir(dest, 0o700)
     copied = 0
@@ -2403,8 +2432,10 @@ def copy_results(ctx, run, outcome, ts):
     secs, limit, hit = run_time(run, outcome, ts, ran)
     run['secs'], run['hit_limit'] = secs, hit
     run['verdict'] = worst_verdict(texts) if outcome == 'ok' else None
-    note_runtime(ctx, run, outcome, secs, limit, hit, findings)
-    out = os.open(os.path.join(dest, 'outcome'), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    # the outcome file first, whole (written aside, then renamed), and the runtimes line after it, marked in that file once
+    # written: a tick that dies between the two leaves a folder the next harvest reuses and adds the one missing line to
+    tmp = os.path.join(dest, '.outcome.tmp')
+    out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(out, 'w') as handle:
         handle.write('%s\nid %s\nrun %s\nstarted %s\nended %s\n' % (outcome, run['id'], run['dir'], stamp(run['started']),
                                                                     stamp(ts)))
@@ -2416,6 +2447,9 @@ def copy_results(ctx, run, outcome, ts):
             handle.write('verdict %s\n' % run['verdict'])
         if run.get('item'):
             handle.write('item %s\n' % run['item'])
+    os.rename(tmp, os.path.join(dest, 'outcome'))
+    note_runtime(ctx, run, outcome, secs, limit, hit, findings)
+    mark_noted(dest)
     prune_results(folder, KEEP_ELASTIC_RESULTS if run.get('elastic') else KEEP_RESULTS)
     return dest, outcome
 
