@@ -75,6 +75,9 @@ class Case(unittest.TestCase):
         (self.root / 'roles/claude/files').mkdir(parents=True)
         shutil.copy(ROOT / 'roles/claude/files/agent-swarm.py', self.root / 'roles/claude/files/agent-swarm.py')
         shutil.copy(ROOT / 'roles/claude/files/delegate-cron.py', self.root / 'roles/claude/files/delegate-cron.py')
+        # the real trusted_ssh_keygen checks the host's ssh-keygen ownership: only the explicit keygen tests exercise it
+        for tool in ('delegate-cron', 'agent-swarm'):
+            self.override_keygen(tool, "return '/usr/bin/ssh-keygen' if sign else '/x'")
         self.fake_stager()
 
     def override_keygen(self, tool, body):
