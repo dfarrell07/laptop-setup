@@ -2722,6 +2722,23 @@ class Ensure(Snapshot):
         with mock.patch.object(fresh.sys, 'platform', 'linux'), mock.patch.object(fresh, 'open', side_effect=OSError, create=True):
             self.assertEqual(fresh.boot_time(), 0)
 
+    def test_the_boot_time_parsers_read_proc_stat_and_sysctl_text(self):
+        fresh = load()  # the others replace boot_time: this one reads the text each system gives
+        stat_text = 'cpu  1 2 3 4\nintr 5\nbtime 1766600000\nprocesses 9\n'
+        for text, want in ((stat_text, 1766600000), ('cpu  1 2\nprocesses 9\n', 0), ('btime soon\n', 0), ('btime\n', 0), ('', 0)):
+            with mock.patch.object(fresh.sys, 'platform', 'linux'), \
+                    mock.patch.object(fresh, 'open', mock.mock_open(read_data=text), create=True):
+                self.assertEqual(fresh.boot_time(), want, text)
+        for out, want in (('{ sec = 1766600000, usec = 512 } Wed Dec 24 18:13:20 2025\n', 1766600000),
+                          ('{ sec = abc, usec = 1 }\n', 0), ('{ usec = 1, sec = 5 }\n', 0)):
+            run = subprocess.CompletedProcess([], 0, out, '')
+            with mock.patch.object(fresh.sys, 'platform', 'darwin'), mock.patch.object(fresh.subprocess, 'run', return_value=run) as call:
+                self.assertEqual(fresh.boot_time(), want, out)
+                self.assertEqual(call.call_args.args[0], ['/usr/sbin/sysctl', '-n', 'kern.boottime'])
+        # a run that cannot start is no boot time either
+        with mock.patch.object(fresh.sys, 'platform', 'darwin'), mock.patch.object(fresh.subprocess, 'run', side_effect=OSError):
+            self.assertEqual(fresh.boot_time(), 0)
+
     def read_book(self):
         return json.loads((self.state / SWARM.ENSURE_STARTS).read_text())
 
