@@ -46,10 +46,11 @@ missing (below).
 | Spec edited after signing no longer verifies; the running snapshot stays the signed one; an older serial is refused | stage `tamper` |
 | Changed snapshot prompt, posture file, snapshot signature or applied pointer: nothing starts, exit 1 | stage `tamper` |
 | Switch off: ensure only plans (`disabled`); no timer, no units | stage `off` |
-| `fleet-ensure-on`: one config line, one apply, units and timer follow, first tick starts all agents once, second starts none | stage `on` |
-| Exited agent restarts after the 10 minute grace (stop, then start); vanished session at once; foreign session `blocked` | stage `restart` |
+| `fleet-ensure-on`: one config line, one apply, units and timer follow; first tick starts all agents once, second none | stage `on` |
+| Exited agent restarts after the 10 minute grace (stop, then start); vanished session at once; foreign one `blocked` | stage `restart` |
 | A failed start exits 1 and the next agent still starts; the third start in a day is `gave-up` | stage `restart` |
-| A failing, failing-late or SIGTERM-stopped apply leaves the machine as before (PR 701); when the second apply fails too, `config.yml` is back and the message says to run `make fleet-ensure-off` | stage `rollback` |
+| A failing, failing-late or SIGTERM-stopped apply leaves the machine as before (PR 701) | stage `rollback` |
+| When the second apply fails too, `config.yml` is back and the message says to run `make fleet-ensure-off` | stage `rollback` |
 | Every owner step twice changes nothing the second time | stage `again` |
 
 Not covered here: the scheduled-task path of delegate-cron (Scheduler QA), the real `make apply`, a real user manager, real
