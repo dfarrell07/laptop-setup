@@ -479,14 +479,16 @@ unset _ssh_ret _ssh_err
 # and logs in fresh under the new PAM stack. macOS: 'who' output differs; skip there.
 if $IS_LINUX && command -v who &>/dev/null; then
   # Only a session that began before the newest change to the PAM files counts: one that began after it already runs
-  # the new stack. who prints the start as "YYYY-MM-DD HH:MM"; one that cannot be read or dated still counts.
+  # the new stack. who prints the start as "YYYY-MM-DD HH:MM" (a C locale: "Mon DD HH:MM", no year); one that cannot be
+  # read or dated, or that reads as in the future (a December session seen in January), still counts.
   _pam_mtime=$(stat -L -c %Y /etc/pam.d/system-auth /etc/pam.d/password-auth /etc/pam.d/sshd /etc/pam.d/sudo \
     /etc/security/faillock.conf /etc/security/pwquality.conf /etc/security/pwquality.conf.d/* 2>/dev/null | sort -n | tail -n 1) || true
   [[ "$_pam_mtime" =~ ^[0-9]+$ ]] || _pam_mtime=''
   _pts_sessions=0
+  _pts_now=$(date +%s)
   while read -r _pts_day _pts_time; do
     _pts_start=$(date -d "$_pts_day $_pts_time" +%s 2>/dev/null) || _pts_start=''
-    [[ -n "$_pam_mtime" && "$_pts_start" =~ ^[0-9]+$ ]] && (( _pts_start > _pam_mtime )) && continue
+    [[ -n "$_pam_mtime" && "$_pts_start" =~ ^[0-9]+$ ]] && (( _pts_start > _pam_mtime && _pts_start <= _pts_now )) && continue
     _pts_sessions=$((_pts_sessions + 1))
   done < <(who 2>/dev/null | awk '$2 ~ /^pts\// && $NF ~ /^\([^:]/ && $NF !~ /^\(tmux/ {print $3, $4}')
   if [[ "$_pts_sessions" -gt 0 ]]; then
@@ -495,7 +497,7 @@ if $IS_LINUX && command -v who &>/dev/null; then
   else
     record "pam-session-continuity" "PASS"
   fi
-  unset _pts_sessions _pts_day _pts_time _pts_start _pam_mtime
+  unset _pts_sessions _pts_day _pts_time _pts_start _pts_now _pam_mtime
 fi
 
 # Dev tool presence
@@ -2578,7 +2580,7 @@ if command -v zsh &>/dev/null && [[ -f "$HOME/.zshrc" ]]; then
     [[ $_f == *RC-BAD:* ]] || continue  # anywhere: startup output without a trailing newline precedes the first
     _f=${_f##*RC-BAD:}
     [[ -n "$_f" ]] && _rc_bad+=("shell function $_f starts claude without --remote-control (check ~/.config/zsh/local.zsh)")
-  done < <(zsh -i -c 're="(^|[[:space:];&|(])claude[[:space:]]+--"
+  done < <(zsh -i -c 're="(^|[[:space:];&|(/])claude[[:space:]]+--"
              for f in ${(k)functions}; do for l in "${(@f)functions[$f]}"; do
              [[ $f != claude && ($l =~ $re || $l == *"command claude "*) && $l != *--remote-control* ]] &&
                { print -r -- "RC-BAD:$f"; break; }; done; done' \
