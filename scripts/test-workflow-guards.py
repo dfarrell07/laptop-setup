@@ -272,7 +272,7 @@ class WorkflowGuardTests(unittest.TestCase):
         self.assertIn('github.event_name', workflow['concurrency']['group'])  # else a push cancels the weekly run
         self.assertEqual(workflow['concurrency']['cancel-in-progress'],
                          "${{ github.event_name == 'pull_request' || github.event_name == 'push' }}")
-        # a cancelled run's aggregator fails, which must not open a "failed on main" issue
+        # a run that a newer push cancelled must not open a "failed on main" issue
         self.assertTrue(workflow['jobs']['notify-failure']['if'].startswith('!cancelled() && failure() && '))
 
     @unittest.skipUnless(shutil.which('jq'), 'jq is not installed')
@@ -372,7 +372,8 @@ class AggregatorTests(unittest.TestCase):
             script = aggregator['steps'][-1]['run']
             needs = aggregator['needs']
             with self.subTest(workflow=workflow):
-                self.assertEqual(aggregator.get('if'), 'always()', 'the aggregator must report when a needed job fails')
+                self.assertEqual(aggregator.get('if'), '${{ !cancelled() }}',
+                                 'it must report when a needed job fails, and hold no runner in a cancelled run')
                 # Every job except the aggregator and what runs after it is needed, so no check can drop out of the gate
                 after = {job for job, value in jobs.items() if key in (value.get('needs') or [])}
                 self.assertEqual(set(needs), set(jobs) - {key} - after)
