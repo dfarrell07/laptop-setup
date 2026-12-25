@@ -2995,6 +2995,8 @@ class ElasticTests(Base):
         el = self.env.state()['elastic']
         self.assertEqual((el['last']['outcome'], el['bad']), ('no-result', 1))
         self.assertGreaterEqual(el['next_try'], t + 120 + 300)
+        data = json.loads(self.env.cli('status', '--json')[1])
+        self.assertEqual((data['elastic']['bad'], data['elastic_enabled']), (1, True))  # what the watcher reads
 
     def test_a_pick_without_web_off_is_skipped_and_elastic_comes_back(self):
         self.catalog()
@@ -4167,6 +4169,7 @@ class CommandTests(Base):
         self.assertEqual(data['trust'], 'ok')
         self.assertEqual(len(data['running']), 1)
         self.assertEqual(data['tasks']['t1']['last']['outcome'], 'started')
+        self.assertIs(data['elastic_enabled'], False)  # the watcher lets an old elastic streak rest when the filler is gone
         text = self.env.cli('status')[1]
         self.assertIn('catalog: ok', text)
         self.assertIn('running: t1', text)

@@ -3396,6 +3396,7 @@ def status_data(settings):
     cat, why = trust_error(settings, dict(state))  # a copy: looking never records a generation
     out['trust'] = 'ok' if cat else why
     if cat:
+        out['elastic_enabled'] = bool(cat.elastic['enabled'])
         today = datetime.datetime.fromtimestamp(now()).replace(second=0, microsecond=0)
         for task in cat.tasks:
             nxt = next_after(cat.crons[task['id']], today)

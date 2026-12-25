@@ -217,6 +217,14 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.todo_calls(), [])
         self.assertEqual(sum('elastic-failing' in line for line in self.alerts()), 2)  # appearing and clearing: one line each
 
+    def test_an_elastic_streak_is_not_shown_while_the_filler_is_off_paused_or_gone_from_the_catalog(self):
+        for how in (dict(elastic={'bad': 5, 'off': True}), dict(elastic={'bad': 5}, paused_elastic=True),
+                    dict(elastic={'bad': 5}, paused=True), dict(elastic={'bad': 5}, elastic_enabled=False)):
+            self.set_status(status(**how))
+            self.assertNotIn('elastic-failing', self.run_watch().stdout, how)
+        self.set_status(status(elastic={'bad': 5}, elastic_enabled=True))
+        self.assertIn('elastic-failing', self.run_watch().stdout)
+
     def test_fails_of_a_wrong_type_are_ignored(self):
         for fails in ('3', True, -1, None, 3.5, [3]):
             self.set_status(status(tasks={'merges': waiting(fails=fails)}))

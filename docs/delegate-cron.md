@@ -572,7 +572,7 @@ by the unit as failed; `--quiet` prints nothing when well).
 | `failing:ID` | `delegate run` (or a prefetch) failed to start the task 3 times in a row (`fails`) | no |
 | `failed:ID` | last outcome `failed`, `no-result`, `stuck`, `lost` or `expired` (a queued item that waited too long) | no |
 | `starved:ID` | due, or with fetched work queued, for 24 hours of watched time and not started, while ticks are fresh | no |
-| `elastic-failing` | the elastic filler's last 3 or more runs in a row were `failed`, `no-result`, `stuck` or `lost` (`elastic.bad`) | no |
+| `elastic-failing` | the last 3+ elastic runs in a row went bad (`elastic.bad`), while it is on, unpaused and in the catalog | no |
 | `paused`, `elastic-off` | someone paused it; the elastic filler stopped itself | no |
 
 Every finding appearing or clearing is one line in `~/.local/state/delegate-cron-watch/alerts.log`. While `delegate-cron` itself
