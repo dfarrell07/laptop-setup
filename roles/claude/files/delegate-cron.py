@@ -2993,7 +2993,8 @@ def tick(settings):
                 state['digest'] = cat.digest
                 for task_id, st in state['tasks'].items():
                     st.pop('stopped', None)
-                state['elastic'].pop('off', None)
+                for key in ('off', 'no_account'):  # `no_account` is only set anew by a `pick`, which a filler now off never asks
+                    state['elastic'].pop(key, None)
             state['logged'].pop('untrusted', None)
             if not state.get('paused'):
                 scan_clock(ctx, cat, ts)
@@ -3473,6 +3474,7 @@ def cmd_pause(args, settings, value):
                 st['next_try'] = 0
                 st['start_try'] = 0
             state['elastic'].pop('off', None)
+            state['elastic'].pop('no_account', None)
             state['elastic']['skips'] = 0
             state['elastic']['bad'] = 0
             state['elastic']['next_try'] = 0

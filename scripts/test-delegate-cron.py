@@ -2971,6 +2971,15 @@ class ElasticTests(Base):
         self.env.tick(self.at(11, 0))
         self.assertNotIn('no account', self.env.cli('status')[1] + self.env.cli('check')[1])
 
+    def test_no_account_for_filler_is_not_said_once_the_filler_is_signed_off(self):
+        self.catalog()
+        self.env.cfg({'pick': {'action': 'skip', 'target': None, 'accounts': []}})
+        self.env.tick(self.at(10, 0))
+        self.assertIn('no account', self.env.cli('check')[1])
+        self.catalog(enabled=False)
+        self.env.tick(self.at(10, 1))
+        self.assertNotIn('no account', self.env.cli('status')[1] + self.env.cli('check')[1])
+
     def test_elastic_goes_on_beside_a_stopped_task(self):
         self.env.write_catalog([task(cron='30 6 * * *')], settings={
             'max_runs': 2, 'elastic': {'enabled': True, 'workers': 1, 'prompts': 'elastic', 'content': 'open'}},
