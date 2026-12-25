@@ -35,7 +35,7 @@ FRESH = 3600
 TICKING = 600
 SWARM = ('ok', 'none', 'bad', 'unknown')
 TRUST = ('ok', 'untrusted', 'unknown')
-ENSURE = ('ok', 'failed', 'no-snapshot', 'unverified', 'disabled')
+ENSURE = ('ok', 'failed', 'no-snapshot', 'unverified', 'disabled', 'machine-not-in-spec')
 COUNTS = ('spec', 'running', 'missing')
 # delegate-cron's outcomes. Its state file keeps any short string there, so anything else is shown as `other`.
 OUTCOMES = ('ok', 'failed', 'started', 'unconfirmed', 'waiting', 'stopped', 'refused', 'no-result', 'lost', 'stuck',

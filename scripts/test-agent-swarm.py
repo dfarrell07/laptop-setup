@@ -2594,6 +2594,42 @@ class Ensure(Snapshot):
         _, data, _ = self.ensure('--plan')
         self.assertEqual((data['enabled'], data['start_possible']), (False, False))
 
+    def test_a_machine_that_is_not_in_the_applied_spec_is_a_failure_not_zero_standing_agents(self):
+        # a hostname change or a typo in agent_swarm_machine: the standing agents would silently never be kept alive
+        self.settings['machine'] = 'm9'
+        self.save_settings()
+        for argv in ((), ('--plan',), ('chief',)):
+            code, data, err = self.ensure(*argv)
+            self.assertEqual((code, data['result'], data['started'], data['agents']), (1, 'machine-not-in-spec', 0, []), argv)
+            self.assertIn('the applied spec has no machine m9', err)
+            self.assertIn('machines in it: m1', err)
+            self.assertIn('agent_swarm_machine', err)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(json.loads((self.state / SWARM.ENSURE_FILE).read_text())['result'], 'machine-not-in-spec')  # the board's file
+        code, out, err = self.cli('ensure')  # the text form says it too
+        self.assertEqual(code, 1)
+        self.assertIn('machine-not-in-spec', out)
+        code, out, _ = self.cli('status', '--json')
+        data = json.loads(out)
+        self.assertEqual((code, data['verified'], data['agents']), (1, False, []))
+        self.assertTrue(any('has no machine m9' in e for e in data['errors']), data['errors'])
+        code, out, _ = self.cli('status')
+        self.assertEqual(code, 1)
+        self.assertIn('error: the applied spec has no machine m9', out)
+        # a machine the spec does name, with no agents: nothing to keep alive, and that is fine
+        self.settings['machine'] = 'm1'
+        self.save_settings()
+        self.data['machines']['m1']['agents'] = []
+        self.data['serial'] = 2
+        self.write_spec()
+        self.sign()
+        self.apply()
+        _, data, _ = self.ensure(expect=0)
+        self.assertEqual((data['result'], data['spec']), ('ok', 0))
+        code, out, _ = self.cli('status', '--json')
+        data = json.loads(out)
+        self.assertEqual((code, data['verified'], data['agents']), (0, True, []))
+
     def test_the_switch_off_and_plan_start_nothing_and_a_plan_writes_nothing(self):
         self.settings['ensure_enabled'] = False
         self.save_settings()
