@@ -186,7 +186,10 @@ Three pieces, none of which needs anything from the agent but the habit:
 - **Stop hook** (`agent-handoff stop`): for a named session, sends it back once per 15 minutes when its last message promises to
   continue ("once the gate is green I will push", "waiting on CI") and no background task or cron is left, or when every running
   shell task is a loop with no deadline. A promise to wait for the user does not count. A Claude Code that does not report
-  `background_tasks` and `session_crons` is never held.
+  `background_tasks` and `session_crons` is never held. A named session whose handoff has a `Standing:` line and whose last message
+  holds for the owner ("held for your OK", "waiting on your call", "want me to push?") without naming an owner-only trigger (touch,
+  root, login, money, a message sent as him, a push to an open PR, a repository rule that keeps it with him) is sent back once per
+  10 minutes, never twice in one turn, to act on its standing authority.
 - **StopFailure hook** (`agent-handoff stop-failure`): a turn that ended on an API error (`rate_limit`, `authentication_failed`,
   `billing_error`, `server_error` ...) leaves one record per session in `~/.local/state/agent-handoff/stop-failures/` (the closed error
   kind, the session's name and folder, the time; never the error's own text, which can echo prompts or secrets; a record older than 2

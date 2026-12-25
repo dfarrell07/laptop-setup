@@ -522,6 +522,44 @@ class AgentHandoffTests(unittest.TestCase):
         self.assertEqual(self.stop_standing(session, transcript_path=str(self.home / 'missing.jsonl')), {})
         self.assertEqual(self.stop_standing(session), {})  # no transcript path in the payload
 
+    def test_stop_sends_back_a_hold_for_the_owner_that_names_no_trigger(self):
+        # prompt audit 2026-12-25, cluster 4: "held for your OK" on work the standing rules already decide
+        busy = [{'id': 'b1', 'type': 'shell', 'status': 'running', 'command': 'make gate'}]
+        for text in ('Fix committed on the branch; push held for your OK.', 'Should I push it and open a PR?',
+                     "Release notes drafted. Waiting on your call for the tag.", "This needs Daniel's confirmation.",
+                     'Gate is green. Want me to merge it?'):
+            session, path = self.standing_session()
+            held = self.stop_waiting(session, text, background_tasks=busy)
+            self.assertEqual(held.get('decision'), 'block', text)
+            self.assertIn('named owner-only trigger', held['reason'])
+            path.with_suffix('.held').unlink()
+
+    def test_stop_lets_a_hold_end_that_names_an_owner_only_trigger(self):
+        session, path = self.standing_session()
+        busy = [{'id': 'b1', 'type': 'shell', 'status': 'running', 'command': 'make gate'}]
+        for text in ('The vault step is held for your OK: it needs a YubiKey touch.',
+                     'Waiting on your approval: make apply CHUNK=sys_usbguard needs the root password.',
+                     'Merge of #63 stays with the owner; held for your OK.',
+                     "Should I post the review comments on others' PRs?", 'Want me to push to the open PR?',
+                     'Done. PR 12 merged and applied.', 'Which option do you want?'):
+            self.assertEqual(self.stop_waiting(session, text, background_tasks=busy), {}, text)
+        self.assertFalse(path.with_suffix('.held').exists())
+
+    def test_stop_owner_hold_needs_standing_work_a_named_session_and_one_try(self):
+        text = 'Fix committed; push held for your OK.'
+        busy = [{'id': 'b1', 'type': 'shell', 'status': 'running', 'command': 'make gate'}]
+        session, _ = self.standing_session('Goal: x\n')  # no Standing line
+        self.assertEqual(self.stop_waiting(session, text, background_tasks=busy), {})
+        session, _ = self.standing_session(name_source='auto')  # unnamed sessions share a handoff
+        self.assertEqual(self.stop_waiting(session, text, background_tasks=busy), {})
+        session, path = self.standing_session()
+        self.assertEqual(self.stop_waiting(session, text, background_tasks=busy, stop_hook_active=True), {})
+        self.assertEqual(self.stop_waiting(session, text, background_tasks=busy)['decision'], 'block')
+        self.assertEqual(self.stop_waiting(session, text, background_tasks=busy), {})  # asked a moment ago: never trap it
+        self.assertEqual(self.run_it('done').returncode, 0)
+        os.utime(path.with_suffix('.held'), (0, 0))
+        self.assertEqual(self.stop_waiting(session, text, background_tasks=busy), {})  # a finished handoff
+
     def test_stop_reads_only_the_end_of_a_long_transcript(self):
         Path(self.run_it('path').stdout.strip()).write_text('goal\n')
         t = self.home / 'long.jsonl'
