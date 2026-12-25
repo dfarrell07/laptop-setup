@@ -138,6 +138,8 @@ elif cmd == 'pick':
         print('delegate: unknown command pick; see delegate --help', file=sys.stderr)
         sys.exit(2)
     if '--help' in argv and cfg.get('pick_help_code'):  # a broken install: no usage, a failing exit
+        if cfg.get('pick_help_text'):
+            print(cfg['pick_help_text'], file=sys.stderr)
         sys.exit(cfg['pick_help_code'])
     if '--help' in argv:
         flags = ' [--web {on,off}]' if cfg.get('pick_web', True) else ''
@@ -2579,7 +2581,7 @@ class HarvestTests(Base):
         self.assertEqual(self.outcome_of('\ufeffVERDICT: clean\n'), 'ok')
 
     def test_a_verdict_after_a_zero_width_mark_is_ok(self):
-        for mark in ('\u200b', '\u2060', '\u200e', '\u200b\u200b**'):
+        for mark in ('\u200b', '\u2060', '\u200e', '\u200b\u200b**', '**\u200b'):
             self.assertEqual(self.outcome_of(mark + 'VERDICT: clean\n', expect='verdict'), 'ok', repr(mark))
 
     def test_an_answer_saying_the_run_failed_is_no_result_whatever_is_expected(self):
@@ -3481,8 +3483,8 @@ class ElasticTests(Base):
         fake.with_name('gone').rename(fake)
         self.assertEqual(self.env.state()['elastic'].get('fails'), 1)
         t = self.env.state()['elastic']['next_try']
-        self.env.cfg({'pick_help_code': 127})
-        for _ in range(2):
+        for text in ('', 'delegate: plugin missing'):  # silent, then a line that is not a usage: the exit code alone counts
+            self.env.cfg({'pick_help_code': 127, 'pick_help_text': text})
             self.env.tick(t)
             t = self.env.state()['elastic']['next_try']
         self.assertEqual(self.env.state()['elastic'].get('fails'), 3)
