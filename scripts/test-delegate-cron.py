@@ -1853,6 +1853,19 @@ class HarvestTests(Base):
         run = [r for r in self.env.state()['running'] if r['id'] == 't1'][0]
         self.assertLessEqual(run['asleep'], 7.5 * 3600 + 60)
 
+    def test_a_clock_put_back_after_a_jump_ahead_hides_no_hung_run(self):
+        for first in (self.at(6, 30), self.at(18, 30)):  # started before the jump, and while the clock was ahead
+            self.setUp()
+            self.env.write_catalog([task(timeout_min=10)])
+            for ts in (self.at(6, 0), first, self.at(18, 31)):
+                self.env.tick(ts)
+            for minute in range(31, 60, 4):
+                self.env.tick(self.at(6, minute))
+            self.assertEqual(len(self.env.state()['running']), 1)
+            self.env.tick(self.at(7, 3))
+            self.assertEqual(self.env.state()['running'], [])
+            self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'stuck')
+
     def test_a_failed_run_is_tried_once_more_and_no_third_time(self):
         self.start_one(cron='30 6 * * 2')  # weekly: without a second try the week is lost
         self.env.finish(1)

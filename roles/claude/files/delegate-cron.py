@@ -2447,10 +2447,12 @@ def harvest(ctx):
     run two full limits: one whose account ran out part way is started again on the next account."""
     still = []
     for run in ctx.state['running']:
+        run['started'] = min(run['started'], int(now()))  # the clock was ahead when it started
         # since the last tick, or the start or a look after it (`delegate-cron run`, a tick that was killed): no time counts twice
-        gap = now() - max(ctx.state.get('last_tick', 0), run.get('looked', run['started']))
-        if gap > SLEEP_GAP:
-            run['asleep'] = run.get('asleep', 0) + int(gap)
+        seen = run.get('looked', run['started'])
+        gap = now() - (max(ctx.state.get('last_tick', 0), seen) if seen <= now() else seen)
+        if gap > SLEEP_GAP or gap < 0:  # below 0 the clock was put back: what the jump ahead added is taken off again
+            run['asleep'] = max(0, run.get('asleep', 0) + int(gap))
         run['looked'] = int(now())
         code, _out, _why = delegate_call(ctx.settings, ['status', run['dir']], CALL_TIMEOUT)
         age = now() - run['started'] - run.get('asleep', 0)
