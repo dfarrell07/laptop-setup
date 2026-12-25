@@ -420,6 +420,16 @@ is for the owner: redirect it under `~/.local/state/agent-start/results`, never 
   screen's last change, a busy session, or the handoff's last save, named in the reason). Scheduled tasks and machine jobs are
   `n/a`: a task whose catalog is unsigned is `not started`, not idle.
 
+- **What the report reads and writes:** only regular files of the owner (no symbolic link is followed, size bounded) under the state
+  folders; `--inventory` must be a file inside `~/.local/state/agent-start/results` or the repository. Handoff and tool text is
+  cleaned before it is shown: secret-looking values (tokens, `password=` values, URL credentials, long hex or base64) are hidden, a
+  `Standing:` line is cut at about 160 characters, and markdown and HTML are escaped. `HTML=file` is written through a new 0600 file
+  in the same folder and an atomic rename, after the page is rendered. The whole run has a time limit of about 60 seconds. Bytes
+  that are not UTF-8 are replaced and named in the gaps. The command exits 1 when no source could be read.
+- **Limits:** a handoff is matched to its session by the session name only (not name plus checkout); the headless runs table of
+  `agentd list` is counted, not listed; `agentd` lists a session whose directory has a space in a way the first table cannot
+  split, and such a line is counted as not understood.
+
 Tested by `scripts/test-agents-report.py` with fake tools and a temporary home.
 
 ## Verification

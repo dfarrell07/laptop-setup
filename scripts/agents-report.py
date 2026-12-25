@@ -16,6 +16,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -33,15 +34,28 @@ STALE_SECONDS = 3600
 SCREEN_IDLE = 600
 NOTES_DAYS = 14
 TOOL_TIMEOUT = 20
+MAX_FILE = 1 << 20  # a state file larger than this is not read
+STANDING_MAX = 160
+RUN_LIMIT = 90  # seconds for the whole run: every tool call is cut to what is left of it
+DEADLINE = None  # time.monotonic() value set by main; None = no overall limit (tests, imports)
+DECODE_ISSUES = set()  # tools whose output was not valid UTF-8 (shown with replacement characters, named in the gaps)
+EPOCH_MIN, EPOCH_MAX = 946684800.0, 4102444800.0  # year 2000 to 2100: a plausible time in seconds
 KINDS = ('swarm long-lived agent', 'interactive session', 'Remote Control session', 'scheduled cron task', 'elastic filler',
          'machine job', 'declared (inventory)')
 # systemd units that belong to the agent fleet (user timers and services).
 JOB_UNITS = re.compile(r'^(agent|agentd|delegate|claude|laptop-agent|laptop-auto)[-@.]')
-TOKEN = re.compile(r'\b(?:gh[pousr]_|github_pat_|sk-|xox[abprs]-|AKIA|AIza|glpat-)[A-Za-z0-9_\-]{8,}|(?=[A-Za-z0-9+=_]*\d)(?=[A-Za-z0-9+=_]*[A-Za-z])[A-Za-z0-9+=_]{40,}')
+TOKEN = re.compile(r'\b(?:gh[pousr]_|github_pat_|sk-|xox[abprs]-|AKIA|AIza|glpat-)[A-Za-z0-9_\-]{8,}'  # known token prefixes
+                   r'|\b[0-9A-Fa-f]{20,200}\b'  # long hex (hashes, keys)
+                   r'|(?=[A-Za-z0-9+=_.\-]{0,200}\d)(?=[A-Za-z0-9+=_.\-]{0,200}[A-Za-z])[A-Za-z0-9+=_]{24,200}'  # long base64-like runs
+                   r'|\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b')  # JWT-shaped
+# `password: x`, `token=x`, `secret is x`, `api key x`, `Authorization: Bearer x`: the value after the word goes
+SECRET_WORD = re.compile(r'(?i)([A-Za-z0-9_.-]*(?:pass(?:word|wd|phrase)?|token|secret|credential|api[ _-]?key|private[ _-]?key|key|'
+                         r'authorization)[A-Za-z0-9_.-]*)(\s*[:=]\s*|\s+is\s+)(?:bearer\s+)?[^\s,;]+')
+BEARER = re.compile(r'(?i)\bbearer\s+\S+')
 FIRST = re.compile(r'^(?P<name>\S+)\s+(?P<state>running|exited:\d+|ended)\s+(?P<result>\S+)\s+(?P<started>\d{4}-\d\d-\d\dT\S+Z)\s+'
                    r'(?P<age>\S+)\s+(?P<idle>\S+)\s+(?P<pair>\S+)\s+(?P<title>.*?)\s+(?P<dir>[/~]\S*)(?P<rest>.*)$')
-SECOND = re.compile(r'^(?P<tool>\S+)\s+(?P<acct>\S+)\s+(?P<id>[0-9a-f]{8}|-)\s+(?P<name>.*?)\s+(?P<state>idle|busy|unknown)\s+'
-                    r'(?P<started>\d{4}-\d\d-\d\dT\S+Z|-)\s+(?P<age>\S+)\s+(?P<pid>\d+)\s+(?P<repo>\S+)\s+(?P<dir>\S+)\s*$')
+SECOND = re.compile(r'^(?P<tool>\S+)\s+(?P<acct>\S+)\s+(?P<id>[0-9A-Za-z-]{1,36}|-)\s+(?P<name>.*?)\s+(?P<state>idle|busy|unknown)\s+'
+                    r'(?P<started>\d{4}-\d\d-\d\dT\S+Z|-)\s+(?P<age>\S+)\s+(?P<pid>\d+)\s+(?P<repo>\S+)\s+(?P<dir>\S.*?)\s*$')
 STANDING = re.compile(r'^\s*(?:[-*]\s*)?\**Standing:\**\s*(\S.*)$')
 
 
@@ -52,15 +66,36 @@ def now():
 
 
 def run(cmd, timeout=TOOL_TIMEOUT):
-    """(exit code, stdout) of a command, or (None, reason) when it is not installed, did not run or took too long."""
+    """(exit code, stdout) of a command, or (None, reason) when it is not installed, did not run or took too long. The call is
+    cut to what is left of the overall deadline; a hung tool and its children are killed as a group."""
     tool = shutil.which(cmd[0], path=f'{HOME()}/.local/bin:{os.environ.get("PATH", "")}')
     if tool is None:
         return None, f'{cmd[0]} is not installed'
+    if DEADLINE is not None:
+        left = DEADLINE - time.monotonic()
+        if left <= 0:
+            return None, f'{cmd[0]} not run: the overall time limit of the report was reached'
+        timeout = min(timeout, left)
     try:
-        done = subprocess.run([tool, *cmd[1:]], capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError) as e:
+        proc = subprocess.Popen([tool, *cmd[1:]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+    except OSError as e:
         return None, f'{cmd[0]} did not run: {type(e).__name__}'
-    return done.returncode, done.stdout
+    try:
+        raw, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, 9)
+        except OSError:
+            proc.kill()
+        proc.communicate()
+        return None, f'{cmd[0]} did not run: it took longer than {int(timeout)}s'
+    try:
+        text = raw.decode('utf-8')
+    except UnicodeDecodeError:
+        DECODE_ISSUES.add(cmd[0])
+        text = raw.decode('utf-8', errors='replace')
+    return proc.returncode, text
 
 
 def load_board():
@@ -76,12 +111,88 @@ def load_board():
 # ---- small helpers --------------------------------------------------------------------------------------------------------
 
 def clean(text, limit=160):
-    """One printable line: control characters (terminal escapes) dropped, token-like strings and URL credentials hidden."""
-    text = ''.join(c if c.isprintable() else ' ' for c in str(text))
-    text = re.sub(r'(https?://)[^/\s@]+@', r'\1', text)
+    """One printable line: control characters (terminal escapes) dropped, secret-looking strings and URL credentials hidden.
+    The text is cut to a few times the limit first, so a huge value costs little."""
+    text = str(text)[:max(limit, 1) * 4 + 64]
+    text = ''.join(c if c.isprintable() else ' ' for c in text)
+    text = re.sub(r'(\w+://)[^/\s@]+@', r'\1', text)
+    text = re.sub(r'-----BEGIN [A-Z ]*PRIVATE KEY-----.*', '[hidden]', text)
+    text = SECRET_WORD.sub(lambda m: m.group(1) + m.group(2).rstrip() + ' [hidden]', text)
+    text = BEARER.sub('bearer [hidden]', text)
     text = TOKEN.sub('[hidden]', text)
     text = ' '.join(text.split())
     return text if len(text) <= limit else text[:limit - 3] + '...'
+
+
+def md(text):
+    """Untrusted text for markdown: no raw HTML, no link, image, emphasis, heading or table syntax."""
+    text = str(text).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+    text = re.sub(r'(?i)\b(https?|ftp)://', lambda m: m.group(1) + ':&#47;&#47;', text)
+    return re.sub(r'([\\`*_\[\]()|!#~])', r'\\\1', text)
+
+
+def epoch(value, at=None):
+    """A plausible time in seconds (year 2000 to 2100) as a float, or None: NaN, infinity, text, a bool and a millisecond epoch
+    are not times."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if value == value and EPOCH_MIN <= value <= EPOCH_MAX else None
+
+
+def text_of(value, limit=40):
+    """clean() of a value that must be a string; anything else is `unknown`."""
+    return clean(value, limit) if isinstance(value, str) and value else 'unknown'
+
+
+def parse_json(text, want):
+    """The JSON value in `text` when it is a `want` (dict or list); None for anything else, including null."""
+    try:
+        value = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    return value if isinstance(value, want) else None
+
+
+def open_dir(base, parts):
+    """A descriptor of the folder base/parts..., opened one component at a time without following a symlink below base."""
+    fd = os.open(str(base), os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        for part in parts:
+            nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def is_own_regular(st):
+    return stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid()
+
+
+def read_regular(base, parts, with_mtime=False):
+    """The bytes of the file base/parts..., which must be a regular file of this user of at most MAX_FILE bytes. No symlink is
+    followed, and a FIFO or device is refused before it is read. Raises OSError."""
+    dfd = open_dir(base, parts[:-1])
+    try:
+        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dfd)
+    finally:
+        os.close(dfd)
+    with os.fdopen(fd, 'rb') as f:
+        st = os.fstat(f.fileno())
+        if not is_own_regular(st):
+            raise OSError('not a regular file of this user')
+        data = f.read(MAX_FILE + 1)
+    if len(data) > MAX_FILE:
+        raise OSError('file is larger than the limit')
+    return (data, st.st_mtime) if with_mtime else data
+
+
+def read_home_text(*parts):
+    """Strict UTF-8 text of a file below the home folder (see read_regular); raises OSError or UnicodeDecodeError."""
+    return read_regular(HOME(), parts).decode('utf-8')
 
 
 def norm(text):
@@ -128,13 +239,17 @@ def set_idle(r, hours, at=None):
     if r.get('stale') or r['machine'] != local_label():
         r['idle'] = 'unknown'
         r['reason'] = (f'record of {ago(at - r["last"])} ago; ' if r['last'] else '') + 'its live state is not readable from here'
+    elif r['state'] == 'unknown':
+        r['idle'], r['reason'] = 'unknown', r['reason'] or 'state not readable'
     elif r['state'] in ('stopped', 'not started', 'off'):
         r['idle'], r['reason'] = 'n/a', r['reason'] or r['state']
     elif r['kind'] in ('scheduled cron task', 'elastic filler', 'machine job'):
         r['idle'], r['reason'] = 'n/a', r['reason'] or 'scheduled, not a session'
-    elif r['last'] is None:
+    elif epoch(r['last'], at) is None:
         r['idle'], r['reason'] = 'unknown', r['reason'] or 'no activity time readable'
-    elif at - r['last'] >= hours * 3600:
+    elif r['last'] > at + 300:
+        r['idle'], r['reason'] = 'unknown', 'activity time is in the future: not trusted'
+    elif at - r['last'] > hours * 3600:
         r['idle'], r['reason'] = 'IDLE', f'no activity for {ago(at - r["last"])}' + basis(r) + (f'; {r["reason"]}' if r['reason'] else '')
     else:
         r['idle'] = 'active'
@@ -143,44 +258,80 @@ def set_idle(r, hours, at=None):
 
 # ---- the local machine ----------------------------------------------------------------------------------------------------
 
-def parse_agentd(text):
-    """([agent-start rows], [other session rows]) from `agentd list`."""
+def parse_agentd(text, stats=None):
+    """([agent-start rows], [other session rows]) from `agentd list`. `stats` (a dict) is filled with: header (a session table or
+    the heading of the second one was seen), dropped (table lines that did not parse), partial (a Claude home could not be
+    listed) and runs (rows of the headless runs table, which are not read)."""
+    stats = {} if stats is None else stats
+    stats.update(header=False, dropped=0, partial=False, runs=0)
     first, second, mode = [], [], None
     for line in text.splitlines():
         if line.startswith('SESSION '):
             mode = 1
+            stats['header'] = True
         elif line.startswith('TOOL '):
             mode = 2
+            stats['header'] = True
+        elif line.startswith('Other agent sessions on this machine'):
+            mode = None
+            stats['header'] = True
+        elif line.startswith('Runs (agentd run)'):
+            mode = 3
         elif not line.strip():
-            mode = None if mode == 2 else mode
-        elif mode == 1 and (m := FIRST.match(line)):
-            first.append(m.groupdict())
-        elif mode == 2 and (m := SECOND.match(line)):
-            second.append(m.groupdict())
+            mode = None if mode in (2, 3) else mode
+        elif line.startswith('(could not list'):
+            stats['partial'] = True
+        elif line.startswith('('):
+            continue  # a footer or `(none)`
+        elif mode == 1:
+            m = FIRST.match(line)
+            if m:
+                first.append(m.groupdict())
+            else:
+                stats['dropped'] += 1
+        elif mode == 2:
+            m = SECOND.match(line)
+            if m:
+                second.append(m.groupdict())
+            else:
+                stats['dropped'] += 1
+        elif mode == 3 and not line.startswith('ID '):
+            stats['runs'] += 1
     return first, second
 
 
+HANDOFF_DIR = ('.local', 'state', 'agent-handoff')
+
+
 def handoff_index():
-    """{slug: [(md path, mtime, done mtime or None)]} of the named handoffs of this machine."""
+    """{slug: [(file name, mtime, done mtime or None)]} of the named handoffs of this machine; only regular files of this user
+    (a symlink, FIFO or other file is skipped); None when the folder cannot be read."""
     out = {}
     try:
-        names = os.listdir(HOME() / '.local/state/agent-handoff')
+        dfd = open_dir(HOME(), HANDOFF_DIR)
     except OSError:
         return None
-    for name in names:
-        m = re.fullmatch(r'named-(.+)-([0-9a-f]{10})\.md', name)
-        if not m:
-            continue
-        path = HOME() / '.local/state/agent-handoff' / name
-        try:
-            mtime = path.stat().st_mtime
-        except OSError:
-            continue
-        try:
-            done = path.with_suffix('.done').stat().st_mtime
-        except OSError:
-            done = None
-        out.setdefault(m.group(1), []).append((path, mtime, done))
+    try:
+        for name in os.listdir(dfd):
+            m = re.fullmatch(r'named-(.+)-([0-9a-f]{10})\.md', name)
+            if not m:
+                continue
+            try:
+                st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+            except OSError:
+                continue
+            if not is_own_regular(st) or epoch(st.st_mtime) is None:
+                continue
+            try:
+                done = os.stat(name[:-3] + '.done', dir_fd=dfd, follow_symlinks=False)
+                done = done.st_mtime if is_own_regular(done) else None
+            except OSError:
+                done = None
+            out.setdefault(m.group(1), []).append((name, st.st_mtime, done))
+    except OSError:
+        return None
+    finally:
+        os.close(dfd)
     return out
 
 
@@ -204,7 +355,7 @@ def handoff_status(text):
 def doing_from(text, done=False):
     standing, heading = handoff_status(text)
     if standing:
-        out = clean(standing)
+        out = clean(standing, STANDING_MAX)
     elif heading:
         out = '(no Standing line) ' + clean(heading, 120)
     else:
@@ -213,7 +364,8 @@ def doing_from(text, done=False):
 
 
 def attach_handoff(r, index, title):
-    """Fill `doing` and the last activity from the named handoff of a session, when one exists."""
+    """Fill `doing` and the last activity from the named handoff of a session, when one exists. Files are matched by the slug of
+    the session name only, so two checkouts of one name can be confused (documented limit)."""
     if index is None:
         r['doing'] = 'unknown (handoff folder unreadable)'
         return
@@ -221,9 +373,9 @@ def attach_handoff(r, index, title):
     if not found:
         r['doing'] = 'unknown (no handoff for this name)'
         return
-    path, mtime, done = max(found, key=lambda f: f[1])
+    name, mtime, done = max(found, key=lambda f: f[1])
     try:
-        text = path.read_text(encoding='utf-8', errors='replace')
+        text = read_regular(HOME(), HANDOFF_DIR + (name,)).decode('utf-8', errors='replace')
     except OSError:
         r['doing'] = 'unknown (handoff unreadable)'
         return
@@ -232,45 +384,62 @@ def attach_handoff(r, index, title):
         r['last'], r['basis'] = mtime, 'last handoff save'
 
 
-def agentd_mode(name):
-    rc, out = run(['agentd', 'status', name], timeout=10)
+def agentd_mode(name, timeout=10):
+    """The group, mode, title and pair `agentd status` gives for a session. Parsing stops at the `last screen:` line: what follows
+    is terminal text of the session, which is not trusted."""
+    rc, out = run(['agentd', 'status', name], timeout=timeout)
     info = {}
     if rc == 0:
         for line in out.splitlines():
-            if '=' in line and not line.startswith(' '):
-                key, _, value = line.partition('=')
-                info[key.strip()] = value.strip()
+            if line.startswith('last screen:'):
+                break
+            key, eq, value = line.partition('=')
+            if eq and not line.startswith(' ') and key.strip() in ('group', 'mode', 'title', 'pair'):
+                info.setdefault(key.strip(), value.strip())
     return info
 
 
 def claude_sessions():
     """{first 8 characters of a session id: its entry} from `claude agents --json` (this account only), or None."""
     rc, out = run(['claude', 'agents', '--json'], timeout=30)
-    if rc != 0:
+    data = parse_json(out, list) if rc == 0 else None
+    if data is None:
         return None
-    try:
-        return {e['sessionId'][:8]: e for e in json.loads(out) if isinstance(e, dict) and isinstance(e.get('sessionId'), str)}
-    except ValueError:
-        return None
+    return {e['sessionId'][:8]: e for e in data if isinstance(e, dict) and isinstance(e.get('sessionId'), str)}
 
 
 def collect_sessions(label, hours, report):
+    report['sessions_ok'] = False  # true only when the whole session list was read and understood
     rc, out = run(['agentd', 'list'])
     if rc != 0:
         report['sources'].append(('agentd list', f'unknown: {clean(out, 100)}'))
         return []
-    first, second = parse_agentd(out)
+    stats = {}
+    first, second = parse_agentd(out, stats)
+    if not stats['header']:
+        report['sources'].append(('agentd list', 'unknown: the output has no session table (the format changed or the tool failed)'))
+        return []
     index = handoff_index()
     claude = claude_sessions()
-    report['sources'].append(('agentd list', f'ok: {len(first)} agent-start session(s), {len(second)} other session(s)'))
+    notes = [f'{n} {what}' for n, what in ((stats['dropped'], 'line(s) not understood, so sessions may be missing'),
+                                           (1 if stats['partial'] else 0, 'Claude home(s) could not be listed'),
+                                           (stats['runs'], 'headless run(s) listed by agentd and not shown'))
+             if n]
+    report['sessions_ok'] = not (stats['dropped'] or stats['partial'])
+    report['sources'].append(('agentd list', f'ok: {len(first)} agent-start session(s), {len(second)} other session(s)'
+                              + ('; ' + '; '.join(notes) if notes else '')))
     report['sources'].append(('claude agents --json', 'ok' if claude is not None else 'unknown (not readable); waiting prompts not shown'))
     report['sources'].append(('agent-handoff files', 'ok' if index is not None else 'unknown (folder unreadable)'))
     rows = []
+    budget = max(1, min(10, 40 // max(1, len(first))))  # seconds per `agentd status`, so many sessions cannot add up to minutes
     for s in first:
         title = '' if s['title'] == '-' else s['title']
-        r = row(label, title or s['name'], 'swarm long-lived agent' if s['rest'].split()[:1] == ['swarm'] else 'interactive session',
-                account=s['pair'], source='agentd list', title=clean(title or s['name'], 80), session=clean(s['name'], 120))
-        info = agentd_mode(s['name'])
+        pair = s['pair'].split('+')
+        swarm = s['rest'].split()[:1] == ['swarm'] or 'swarm' in pair[1:]
+        r = row(label, title or s['name'], 'swarm long-lived agent' if swarm else 'interactive session',
+                account=clean('+'.join(x for x in pair if x not in ('swarm', 'keep')), 40), source='agentd list',
+                title=clean(title or s['name'], 80), session=clean(s['name'], 120))
+        info = agentd_mode(s['name'], budget) if not s['name'].startswith('-') else {}
         if info.get('title') and info['title'] != '-':  # the list cuts a title over 28 characters
             title = info['title']
             r['name'] = r['title'] = clean(title, 80)
@@ -284,17 +453,17 @@ def collect_sessions(label, hours, report):
         else:
             r['state'] = 'idle' if idle is not None and idle >= SCREEN_IDLE else 'running'
         if idle is not None and s['state'] == 'running':
-            r['last'], r['basis'] = now() - idle, 'screen last changed'
+            r['last'], r['basis'] = epoch(now() - idle), 'screen last changed'
         attach_handoff(r, index, title or s['name'])
-        if r['state'] == 'stopped':
-            r['last'] = r['last'] if r['last'] else None
         rows.append(r)
     for s in second:
         manager = s['acct'].endswith('-manager')
         unnamed = s['name'] in ('', '-')
-        r = row(label, s['id'] if unnamed and s['id'] != '-' else s['tool'] + ' session' if unnamed else s['name'], 'machine job' if manager else 'interactive session', account=clean(s['tool'] if s['acct'].lstrip('.') == s['tool'] else s['tool'] + '/' + s['acct'].lstrip('.'), 40),
-                source='agentd list', session=s['id'], title=clean(s['name'], 80))
-        entry = (claude or {}).get(s['id'])
+        r = row(label, s['id'] if unnamed and s['id'] != '-' else s['tool'] + ' session' if unnamed else s['name'],
+                'machine job' if manager else 'interactive session',
+                account=clean(s['tool'] if s['acct'].lstrip('.') == s['tool'] else s['tool'] + '/' + s['acct'].lstrip('.'), 40),
+                source='agentd list', session=clean(s['id'], 40), title=clean(s['name'], 80))
+        entry = (claude or {}).get(s['id'][:8])
         status = s['state']
         if entry and entry.get('status') in ('idle', 'busy', 'waiting'):
             status = entry['status']
@@ -313,28 +482,33 @@ def collect_sessions(label, hours, report):
     return rows
 
 
-def read_yaml(path):
+def read_yaml(parts):
+    """(mapping, '') of a YAML file below the home folder; (None, 'absent') when it is not there, (None, reason) otherwise."""
     if yaml is None:
         return None, 'PyYAML is not installed'
     try:
-        data = yaml.safe_load(Path(path).read_text(encoding='utf-8'))
-    except (OSError, yaml.YAMLError) as e:
+        data = yaml.safe_load(read_home_text(*parts))
+    except FileNotFoundError:
+        return None, 'absent'
+    except (OSError, ValueError, RecursionError, yaml.YAMLError) as e:
         return None, type(e).__name__
     return (data, '') if isinstance(data, dict) else (None, 'not a mapping')
 
 
-def spec_agents(path, machine):
+def spec_agents(parts, machine):
     """{name: entry} of the declared agents for `machine` (or the only machine in the file) in a swarm.yml."""
-    data, why = read_yaml(path)
+    data, why = read_yaml(parts)
     if data is None:
         return None, why
     machines = data.get('machines')
     if not isinstance(machines, dict) or not machines:
         return {}, ''
-    block = machines.get(machine) if machine in machines else (next(iter(machines.values())) if len(machines) == 1 else None)
+    block = machines.get(machine) if isinstance(machine, str) and machine in machines else (
+        next(iter(machines.values())) if len(machines) == 1 else None)
     out = {}
-    for entry in (block or {}).get('agents') or []:
-        if isinstance(entry, dict) and isinstance(entry.get('name'), str):
+    agents = block.get('agents') if isinstance(block, dict) else None
+    for entry in agents if isinstance(agents, list) else []:
+        if isinstance(entry, dict) and isinstance(entry.get('name'), str) and entry['name']:
             out[entry['name']] = entry
     return out, ''
 
@@ -342,37 +516,36 @@ def spec_agents(path, machine):
 def collect_swarm(label, hours, report, sessions):
     """Rows for the declared agents; a running session with the declared title is merged into its declared row."""
     rc, out = run(['agent-swarm', 'status', '--json'])
-    status = {}
-    if rc == 0:
-        try:
-            status = json.loads(out)
-        except ValueError:
-            pass
-    if not status:
+    # agent-swarm prints valid JSON and exits 1 when its status has errors (an unsigned spec): the JSON counts whatever the code
+    status = parse_json(out, dict) if rc is not None else None
+    if status is None:
         report['sources'].append(('agent-swarm status', f'unknown: {clean(out, 100)}'))
+        status = {}
     else:
-        report['sources'].append(('agent-swarm status', 'ok: applied %s, signature %s, spec %s' % (
-            status.get('applied') or 'none', status.get('signature'), status.get('spec'))))
-    machine = status.get('machine') or ''
-    applied = {a.get('name') for a in status.get('agents') or [] if isinstance(a, dict)}
-    sources = (('staged', HOME() / '.local/state/fleet-staging/swarm/swarm.yml'), ('installed', HOME() / '.config/laptop-setup/swarm/swarm.yml'))
+        errors = status.get('errors')
+        report['sources'].append(('agent-swarm status', 'ok: applied %s, signature %s, spec %s%s' % (
+            text_of(status.get('applied'), 12) if status.get('applied') else 'none', text_of(status.get('signature'), 20),
+            text_of(status.get('spec'), 30), f'; exit {rc}, {len(errors)} error(s) reported' if isinstance(errors, list) and errors else '')))
+    status_ok = bool(status)
+    machine = status.get('machine') if isinstance(status.get('machine'), str) else ''
+    applied = {a.get('name') for a in status.get('agents') or [] if isinstance(a, dict)} if isinstance(status.get('agents'), list) else set()
+    sources = (('staged', ('.local', 'state', 'fleet-staging', 'swarm', 'swarm.yml')),
+               ('installed', ('.config', 'laptop-setup', 'swarm', 'swarm.yml')))
     declared, where = {}, {}
-    for tag, path in sources:
-        if not path.is_file():
-            report['sources'].append((f'swarm spec ({tag})', 'absent'))
-            continue
-        found, why = spec_agents(path, machine)
+    for tag, parts in sources:
+        found, why = spec_agents(parts, machine)
         if found is None:
-            report['sources'].append((f'swarm spec ({tag})', f'unknown: {why}'))
+            report['sources'].append((f'swarm spec ({tag})', 'absent' if why == 'absent' else f'unknown: {why}'))
             continue
         report['sources'].append((f'swarm spec ({tag})', f'ok: {len(found)} agent(s)'))
         for name, entry in found.items():
             declared.setdefault(name, entry)
             where.setdefault(name, []).append(tag)
     unsigned = status.get('signature') in (None, 'none') or not status.get('verified')
+    known = status_ok and report.get('sessions_ok', True)
     rows, merged = [], set()
     for name, entry in declared.items():
-        title = entry.get('title') or name
+        title = entry['title'] if isinstance(entry.get('title'), str) and entry['title'] else name
         live = next((s for s in sessions if s['kind'] != 'machine job' and id(s) not in merged and norm(s['title']) == norm(title)), None)
         r = live or row(label, title, 'swarm long-lived agent', source='swarm spec')
         by_swarm = live is not None and live['kind'] == 'swarm long-lived agent'
@@ -380,15 +553,22 @@ def collect_swarm(label, hours, report, sessions):
             merged.add(id(live))
         r['kind'] = 'swarm long-lived agent'
         r['title'] = r['name'] = clean(title, 80)
-        r['account'] = clean(entry.get('pair', r['account']), 40)
-        r['content'] = clean(entry.get('content', r['content']), 20)
-        r['posture'] = clean(f'{entry.get("posture", "?")}, mode {entry.get("mode", "?")}', 40)
+        for key, field in (('pair', 'account'), ('content', 'content')):
+            if isinstance(entry.get(key), str) and entry[key]:
+                r[field] = clean(entry[key], 40 if field == 'account' else 20)
+        if isinstance(entry.get('posture'), str) and isinstance(entry.get('mode'), str):
+            r['posture'] = clean(f'{entry["posture"]}, mode {entry["mode"]}', 40)
         r['spec'] = '+'.join(where[name])
         if live is None:
-            r['state'], r['doing'] = ('stopped', 'not running') if name in applied else ('not started', 'not started')
-            r['reason'] = ('applied in the swarm snapshot but no session of that title' if name in applied else
-                           'declared in the %s spec, ' % '+'.join(where[name]) +
-                           ('signature missing: nothing runs it' if unsigned else 'not in the applied snapshot'))
+            if not known:
+                r['state'], r['doing'] = 'unknown', 'unknown'
+                r['reason'] = ('the session list could not be read completely' if status_ok else 'agent-swarm status could not be read') + \
+                    ': cannot say whether it runs'
+            else:
+                r['state'], r['doing'] = ('stopped', 'not running') if name in applied else ('not started', 'not started')
+                r['reason'] = ('applied in the swarm snapshot but no session of that title' if name in applied else
+                               'declared in the %s spec, ' % '+'.join(where[name]) +
+                               ('signature missing: nothing runs it' if unsigned else 'not in the applied snapshot'))
         else:
             r['reason'] = (r['reason'] + '; ' if r['reason'] else '') + 'declared in the %s spec; %s' % (
                 '+'.join(where[name]), 'started by the swarm' if by_swarm else 'running outside it')
@@ -396,61 +576,60 @@ def collect_swarm(label, hours, report, sessions):
     return rows + [s for s in sessions if id(s) not in merged]
 
 
-def task_rows(label, path, tag):
-    data, why = read_yaml(path)
+def task_rows(label, parts, tag):
+    data, why = read_yaml(parts)
     if data is None:
         return None, why
-    tasks = [t for t in data.get('tasks') or [] if isinstance(t, dict) and isinstance(t.get('id'), str)]
-    return {'tasks': tasks, 'elastic': ((data.get('settings') or {}).get('elastic') or {}), 'tag': tag}, ''
+    listed = data.get('tasks')
+    tasks = [t for t in listed if isinstance(t, dict) and isinstance(t.get('id'), str)] if isinstance(listed, list) else []
+    settings = data.get('settings') if isinstance(data.get('settings'), dict) else {}
+    elastic = settings.get('elastic') if isinstance(settings.get('elastic'), dict) else {}
+    return {'tasks': tasks, 'elastic': elastic, 'tag': tag}, ''
 
 
 def collect_cron(label, hours, report):
     rc, out = run(['delegate-cron', 'status', '--json'])
-    status = None
-    if rc == 0:
-        try:
-            status = json.loads(out)
-        except ValueError:
-            pass
-    trusted = bool(status) and status.get('trust') == 'ok'
+    status = parse_json(out, dict) if rc is not None else None  # the JSON counts whatever the exit code
+    trusted = status is not None and status.get('trust') == 'ok'
     if status is None:
         report['sources'].append(('delegate-cron status', f'unknown: {clean(out, 100)}'))
     else:
-        tick = status.get('last_tick')
+        tick = epoch(status.get('last_tick'))
         report['sources'].append(('delegate-cron status', 'ok: catalog %s, last tick %s' % (
-            'trusted' if trusted else 'NOT trusted (' + clean(status.get('trust'), 90) + ')',
-            f'{ago(now() - tick)} ago' if isinstance(tick, (int, float)) else 'never')))
+            'trusted' if trusted else 'NOT trusted (' + text_of(status.get('trust'), 90) + ')',
+            f'{ago(now() - tick)} ago' if tick else 'never')))
     found, where, elastic = {}, {}, {}
-    for tag, path in (('staged', HOME() / '.local/state/fleet-staging/delegate-cron/catalog.yml'),
-                      ('installed', HOME() / '.config/laptop-setup/delegate-cron/catalog.yml')):
-        if not path.is_file():
-            report['sources'].append((f'cron catalog ({tag})', 'absent'))
-            continue
-        got, why = task_rows(label, path, tag)
+    for tag, parts in (('staged', ('.local', 'state', 'fleet-staging', 'delegate-cron', 'catalog.yml')),
+                       ('installed', ('.config', 'laptop-setup', 'delegate-cron', 'catalog.yml'))):
+        got, why = task_rows(label, parts, tag)
         if got is None:
-            report['sources'].append((f'cron catalog ({tag})', f'unknown: {why}'))
+            report['sources'].append((f'cron catalog ({tag})', 'absent' if why == 'absent' else f'unknown: {why}'))
             continue
         report['sources'].append((f'cron catalog ({tag})', f'ok: {len(got["tasks"])} task(s)'))
         for t in got['tasks']:
             found.setdefault(t['id'], t)
             where.setdefault(t['id'], []).append(tag)
         elastic = elastic or got['elastic']
-    views = (status or {}).get('tasks') or {}
-    running = {r.get('id') for r in (status or {}).get('running') or [] if isinstance(r, dict)}
+    views = (status or {}).get('tasks')
+    views = views if isinstance(views, dict) else {}
+    listed = (status or {}).get('running')
+    running = {r.get('id') for r in listed if isinstance(r, dict)} if isinstance(listed, list) else set()
     rows = []
     for tid, t in found.items():
-        r = row(label, tid, 'scheduled cron task', account='delegate pick', content=clean(t.get('content', 'unknown'), 20),
+        r = row(label, tid, 'scheduled cron task', account='delegate pick', content=text_of(t.get('content'), 20),
                 posture='read-only review', source='cron catalog', spec='+'.join(where[tid]))
-        view = views.get(tid) or {}
+        view = views.get(tid) if isinstance(views.get(tid), dict) else {}
         last = view.get('last') if isinstance(view.get('last'), dict) else {}
-        if isinstance(last.get('at'), (int, float)):
-            r['last'] = last['at']
-        cron = clean(t.get('cron', '?'), 30)
+        r['last'] = epoch(last.get('at'))
+        cron = text_of(t.get('cron'), 30)
         if status is None:
             r['state'], r['doing'] = 'unknown', f'cron {cron}'
         elif not trusted:
             r['state'], r['reason'] = 'not started', 'catalog unsigned or untrusted: no run starts'
             r['doing'] = f'cron {cron}; not scheduled until signed'
+        elif 'installed' not in where[tid]:
+            r['state'], r['reason'] = 'not started', 'in the staged catalog only: not installed, so not scheduled'
+            r['doing'] = f'cron {cron}; not scheduled until installed'
         elif tid in running:
             r['state'], r['doing'] = 'running', f'cron {cron}; a run is in progress'
         else:
@@ -459,11 +638,12 @@ def collect_cron(label, hours, report):
             r['doing'] = f'cron {cron}; next {clean(view.get("next") or "?", 24)}; last {clean(last.get("outcome", "none"), 20)}'
         rows.append(r)
     if elastic:
-        r = row(label, 'elastic filler', 'elastic filler', account='delegate pick', content=clean(elastic.get('content', 'unknown'), 20),
+        r = row(label, 'elastic filler', 'elastic filler', account='delegate pick', content=text_of(elastic.get('content'), 20),
                 posture='read-only review', source='cron catalog')
-        r['state'] = 'unknown' if status is None else 'off' if not trusted else 'off' if (status.get('elastic') or {}).get('off') else 'waiting'
+        flag = status.get('elastic') if status is not None and isinstance(status.get('elastic'), dict) else {}
+        r['state'] = 'unknown' if status is None else 'off' if not trusted or flag.get('off') else 'waiting'
         r['reason'] = 'catalog unsigned or untrusted: no filler starts' if status is not None and not trusted else ''
-        r['doing'] = f'spare-quota rotation, {elastic.get("workers", "?")} worker(s), prompts {clean(elastic.get("prompts", "?"), 30)}'
+        r['doing'] = f'spare-quota rotation, {clean(elastic.get("workers", "?"), 6)} worker(s), prompts {clean(elastic.get("prompts", "?"), 30)}'
         rows.append(r)
     return rows
 
@@ -474,32 +654,44 @@ def collect_jobs(label, report):
         return jobs_launchd(label, report)
     rc, out = run(['systemctl', '--user', 'list-timers', '--all', '--output=json', '--no-pager'])
     rc2, out2 = run(['systemctl', '--user', 'list-units', '--all', '--output=json', '--no-pager'])
-    try:
-        timers, units = json.loads(out), json.loads(out2)
-    except ValueError:
+    timers = parse_json(out, list) if rc == 0 else None
+    units = parse_json(out2, list) if rc2 == 0 else None
+    if timers is None or units is None:
         report['sources'].append(('systemd user units', 'unknown: not readable'))
         return []
-    state = {u.get('unit'): u for u in units if isinstance(u, dict)}
-    rows = []
+    state = {u.get('unit'): u for u in units if isinstance(u, dict) and isinstance(u.get('unit'), str)}
+    rows, armed = [], set()
     for t in timers:
-        name = str(t.get('unit', ''))
-        if not JOB_UNITS.match(name):
+        name = t.get('unit') if isinstance(t, dict) else None
+        if not isinstance(name, str) or not JOB_UNITS.match(name):
             continue
-        svc = state.get(t.get('activates'), {})
+        activates = t.get('activates') if isinstance(t.get('activates'), str) else ''
+        armed.add(activates)
+        svc, own = state.get(activates, {}), state.get(name)
         r = row(label, name.removesuffix('.timer'), 'machine job', source='systemd', content='n/a', posture='n/a', account='n/a')
-        last, nxt = t.get('last'), t.get('next')
-        failed = svc.get('active') == 'failed'
-        r['state'] = 'stopped' if failed else 'running'
-        r['reason'] = 'last run failed' if failed else ''
-        r['last'] = last / 1e6 if isinstance(last, (int, float)) and last > 0 else None
-        r['doing'] = 'timer armed; last fired %s; next %s' % (f'{ago(now() - r["last"])} ago' if r['last'] else 'never',
-                                                               f'in {ago(nxt / 1e6 - now())}' if isinstance(nxt, (int, float)) and nxt > 0 else 'none')
+        last = t.get('last')
+        nxt = t.get('next')
+        last = epoch(last / 1e6) if isinstance(last, (int, float)) and not isinstance(last, bool) and last > 0 else None
+        nxt = epoch(nxt / 1e6) if isinstance(nxt, (int, float)) and not isinstance(nxt, bool) and nxt > 0 else None
+        # the state comes from the timer unit itself and from the service it starts
+        if own is None:
+            r['state'], r['reason'] = 'unknown', 'the timer unit is not in the unit list'
+        elif own.get('active') != 'active':
+            r['state'], r['reason'] = 'stopped', 'timer is ' + text_of(own.get('active'), 20)
+        elif svc.get('active') == 'failed':
+            r['state'], r['reason'] = 'stopped', 'last run failed'
+        elif svc.get('active') == 'active' and svc.get('sub') == 'running':
+            r['state'] = 'running'
+        else:
+            r['state'] = 'waiting'
+        r['last'] = last
+        r['doing'] = 'timer; last fired %s; next %s' % (f'{ago(now() - last)} ago' if last else 'never',
+                                                         f'in {ago(nxt - now())}' if nxt else 'none')
         rows.append(r)
     for name, u in sorted(state.items()):
-        if name.endswith('.service') and JOB_UNITS.match(name) and u.get('active') == 'active' and u.get('sub') == 'running' and '@' in name:
-            r = row(label, name.removesuffix('.service'), 'machine job', source='systemd', content='n/a', posture='n/a', account='n/a',
-                    state='running', doing='daemon running')
-            rows.append(r)
+        if name.endswith('.service') and JOB_UNITS.match(name) and name not in armed and u.get('active') == 'active' and u.get('sub') == 'running':
+            rows.append(row(label, name.removesuffix('.service'), 'machine job', source='systemd', content='n/a', posture='n/a',
+                            account='n/a', state='running', doing='service running'))
     report['sources'].append(('systemd user units', f'ok: {len(rows)} fleet job(s)'))
     return rows
 
@@ -524,19 +716,30 @@ def jobs_launchd(label, report):
 
 def collect_owner_todo(report):
     rc, out = run(['todo-here', 'list', '--json'])
-    try:
-        items = json.loads(out)['items'] if rc == 0 else None
-    except (ValueError, KeyError, TypeError):
-        items = None
-    if items is None:
+    data = parse_json(out, dict) if rc == 0 else None
+    items = data.get('items') if data is not None else None
+    if not isinstance(items, list):
         report['sources'].append(('todo-here list', 'unknown (not readable)'))
         return []
     report['sources'].append(('todo-here list', f'ok: {len(items)} item(s)'))
-    return [{'id': clean(i.get('id'), 60), 'needs': clean(', '.join(i.get('needs') or []), 60), 'what': clean(i.get('what'), 100),
-             'age': clean(i.get('age'), 10), 'by': clean(i.get('by'), 30)} for i in items if isinstance(i, dict)]
+    rows = []
+    for i in items:
+        if not isinstance(i, dict):
+            continue
+        needs = i.get('needs')
+        needs = [needs] if isinstance(needs, str) else needs if isinstance(needs, list) else []
+        rows.append({'id': clean(i.get('id'), 60), 'needs': clean(', '.join(str(n) for n in needs), 60), 'what': clean(i.get('what'), 100),
+                     'age': clean(i.get('age'), 10), 'by': clean(i.get('by'), 30)})
+    return rows
 
 
 # ---- the other machine: shared notes and the inventory --------------------------------------------------------------------
+
+def remote_label(mid, system, local):
+    """The name of another machine: its OS label when that differs from this machine's, else a label made from its machine id."""
+    name = label_of(system)
+    return name if name not in (local, 'other machine') else f'other machine {clean(mid, 20)}'
+
 
 def collect_remote(label, hours, report):
     """Rows for the other machine(s) from the shared notes store: handoffs and the fleet-state note. Stale by construction."""
@@ -547,11 +750,11 @@ def collect_remote(label, hours, report):
     except Exception as e:  # the board raises its own BoardError; any failure here is only "unknown"
         report['sources'].append(('shared notes: machine records', f'unknown: {clean(type(e).__name__ + " " + str(e), 100)}'))
         return []
-    if found is None or here is None:
+    if found is None or here is None or not isinstance(found, dict):
         report['sources'].append(('shared notes: machine records', 'unknown: the shared notes store is not set up on this machine '
                                                                    '(make agent-notes-init); the other machine cannot be read'))
         return []
-    others = {mid: v for mid, v in found.items() if mid != here}
+    others = {mid: v for mid, v in found.items() if mid != here and isinstance(v, (tuple, list)) and len(v) == 2 and isinstance(v[1], dict)}
     report['sources'].append(('shared notes: machine records', f'ok: {len(others)} other machine(s) published'))
     rows = []
     since = int(now()) - NOTES_DAYS * 86400
@@ -559,22 +762,23 @@ def collect_remote(label, hours, report):
     notes = []
     if rc == 0:
         for line in out.splitlines():
-            try:
-                n = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(n, dict) and n.get('author') in others and isinstance(n.get('id'), str) and isinstance(n.get('payload'), dict):
+            n = parse_json(line, dict)
+            if n is not None and n.get('author') in others and isinstance(n.get('id'), str) and isinstance(n.get('payload'), dict):
                 notes.append(n)
         report['sources'].append(('shared notes: handoffs', f'ok: {len(notes)} handoff note(s) of other machines in {NOTES_DAYS} days'))
     else:
         report['sources'].append(('shared notes: handoffs', f'unknown: {clean(out, 100)}'))
-    for mid, (stamp, body) in sorted(others.items()):
-        mlabel = label_of(body.get('os'))
-        seen = body.get('fleet') or {}
-        board_line = board.fleet_line(seen) if seen else 'no fleet state published'
+    for mid, (stamp, body) in sorted(others.items(), key=lambda kv: str(kv[0])):
+        mlabel = remote_label(mid, body.get('os'), label)
+        stamp = epoch(stamp)
+        seen = body.get('fleet') if isinstance(body.get('fleet'), dict) else {}
+        try:
+            board_line = board.fleet_line(seen) if seen else 'no fleet state published'
+        except Exception:
+            board_line = 'fleet state not readable'
         r = row(mlabel, 'fleet state', 'machine job', source='shared notes', content='n/a', posture='n/a', account='n/a', stale=True,
-                asof=stamp, last=stamp, state='unknown', doing=clean(board_line.strip(), 220),
-                reason=f'last published {ago(now() - stamp)} ago: a record, not live')
+                asof=stamp, last=stamp, state='unknown', doing=clean(str(board_line).strip(), 220),
+                reason=f'last published {ago(now() - stamp)} ago: a record, not live' if stamp else 'publish time unknown: a record, not live')
         rows.append(r)
         for n in notes:
             if n['author'] != mid or n['id'].endswith(':ack') or ':stop-failure:' in n['id']:
@@ -586,22 +790,44 @@ def collect_remote(label, hours, report):
             stem = n['id'].split(':', 1)[-1]
             m = re.fullmatch(r'named-(.+)-[0-9a-f]{10}', stem)
             name = clean((m.group(1).replace('_', ' ') if m else (heading or stem)), 80)
-            ts = n.get('ts') if isinstance(n.get('ts'), (int, float)) else None
+            ts = epoch(n.get('ts'))
             r = row(mlabel, name, 'interactive session', source='shared notes (handoff)', stale=True, asof=ts, last=ts,
-                    doing=clean(standing) if standing else ('(no Standing line) ' + clean(heading or '', 100)).strip(),
+                    doing=clean(standing, STANDING_MAX) if standing else ('(no Standing line) ' + clean(heading or '', 100)).strip(),
                     state='unknown', reason='')
             rows.append(r)
     return rows
 
 
-def parse_inventory(path):
-    """[(section, columns)] rows of the agent, task and job tables of the gitops inventory (a markdown file the owner keeps)."""
-    try:
-        lines = Path(path).read_text(encoding='utf-8', errors='replace').splitlines()
-    except OSError:
-        return None
+INVENTORY_DIR = ('.local', 'state', 'agent-start', 'results')
+
+
+def read_inventory(path):
+    """(text, mtime, '') of the inventory file, or (None, None, why). Only a regular file of this user inside
+    ~/.local/state/agent-start/results or this repository is read, and no symlink is followed."""
+    given = Path(os.path.abspath(path))
+    here = Path(__file__)
+    for root in (HOME().joinpath(*INVENTORY_DIR), here.resolve().parent.parent, here.absolute().parent.parent):
+        root = Path(os.path.abspath(root))
+        try:
+            parts = given.relative_to(root).parts
+        except ValueError:
+            continue
+        if not parts:
+            continue
+        try:
+            data, mtime = read_regular(root, parts, with_mtime=True)
+        except FileNotFoundError:
+            return None, None, 'absent'
+        except OSError as e:
+            return None, None, 'unreadable: ' + clean(e.strerror or type(e).__name__, 60)
+        return data.decode('utf-8', errors='replace'), mtime, ''
+    return None, None, 'refused: the inventory must be a file inside ~/.local/state/agent-start/results or the repository'
+
+
+def parse_inventory_text(text):
+    """[(section, columns)] rows of the agent, task, job and rotation tables of the gitops inventory (a markdown file)."""
     out, header = [], None
-    for line in lines:
+    for line in text.splitlines():
         if not line.startswith('|'):
             header = None
             continue
@@ -616,16 +842,19 @@ def parse_inventory(path):
     return out
 
 
+def parse_inventory(path):
+    text, _, _ = read_inventory(path)
+    return None if text is None else parse_inventory_text(text)
+
+
 def inventory_rows(path, local, report, existing):
     """Rows for inventory entries that nothing else produced, and the checklist of which entries were matched."""
-    items = parse_inventory(path)
-    if items is None:
-        report['sources'].append(('inventory checklist', f'absent or unreadable: {clean(path, 100)}'))
+    text, stamp, why = read_inventory(path)
+    if text is None:
+        report['sources'].append(('inventory checklist', f'{"absent" if why == "absent" else "unknown"}: {why} ({clean(path, 100)})'))
         return [], []
-    try:
-        stamp = Path(path).stat().st_mtime
-    except OSError:
-        stamp = None
+    items = parse_inventory_text(text)
+    stamp = epoch(stamp)
     have = {(r['machine'], norm(r['name'])) for r in existing} | {(r['machine'], norm(r['title'])) for r in existing}
     rows, checklist = [], []
     for header, c in items:
@@ -653,24 +882,35 @@ def inventory_rows(path, local, report, existing):
         machine = {'ThinkPad': 'ThinkPad', 'Mac': 'Mac'}.get(machine, machine)
         key = (machine, norm(name))
         matched = key in have
-        checklist.append({'machine': machine, 'name': clean(name, 60), 'kind': kind, 'matched': matched})
+        checklist.append({'machine': clean(machine, 20), 'name': clean(name, 60), 'kind': kind, 'matched': matched})
         if not matched:
             have.add(key)
-            rows.append(row(machine, name, kind, source='inventory', stale=True, asof=stamp, last=stamp, account=clean(pair, 30),
+            rows.append(row(clean(machine, 20), name, kind, source='inventory', stale=True, asof=stamp, last=stamp, account=clean(pair, 30),
                             content=clean(cls, 20), posture='draft-only (inventory)' if kind.startswith('swarm') else 'unknown',
                             state='unknown', doing=clean(f'{what}; inventory status: {status}', 200),
                             reason='declared in the inventory file; no live or shared-notes record found'))
+    skipped = sum(1 for h, _ in items if h == 'Rotation')
     report['sources'].append(('inventory checklist', f'ok: {len(checklist)} entries, {sum(1 for x in checklist if x["matched"])} matched '
-                                                       f'by a live or shared-notes row'))
+                                                       f'by a live or shared-notes row'
+                              + (f'; {skipped} Rotation row(s) are not agents and not shown' if skipped else '')))
     return rows, checklist
 
 
 # ---- build and render -----------------------------------------------------------------------------------------------------
 
 def default_inventory():
-    folder = HOME() / '.local/state/agent-start/results'
-    names = sorted(p for p in folder.glob('agents-gitops-inventory-*.md')) if folder.is_dir() else []
-    return names[-1] if names else None
+    """The newest agents-gitops-inventory-*.md in ~/.local/state/agent-start/results, or None."""
+    try:
+        dfd = open_dir(HOME(), INVENTORY_DIR)
+    except OSError:
+        return None
+    try:
+        names = sorted(n for n in os.listdir(dfd) if re.fullmatch(r'agents-gitops-inventory-[A-Za-z0-9._-]*\.md', n))
+    except OSError:
+        names = []
+    finally:
+        os.close(dfd)
+    return HOME().joinpath(*INVENTORY_DIR, names[-1]) if names else None
 
 
 def build(hours=IDLE_HOURS, inventory='auto', remote=True):
@@ -686,6 +926,9 @@ def build(hours=IDLE_HOURS, inventory='auto', remote=True):
     if path:
         extra, report['checklist'] = inventory_rows(path, label, report, rows)
         rows += extra
+    elif inventory == 'auto':
+        report['sources'].append(('inventory checklist', 'absent: no agents-gitops-inventory-*.md in ~/.local/state/agent-start/results; '
+                                                         'the other machine has only what shared notes give'))
     report['owner_todo'] = collect_owner_todo(report)
     for r in rows:
         if r['asof'] is not None:
@@ -694,6 +937,7 @@ def build(hours=IDLE_HOURS, inventory='auto', remote=True):
     order = {k: i for i, k in enumerate(KINDS)}
     rows.sort(key=lambda r: (r['machine'] != label, r['machine'], order.get(r['kind'], 9), r['name'].lower()))
     report['rows'] = rows
+    report.pop('sessions_ok', None)
     report['gaps'] = gaps(report)
     return report
 
@@ -709,30 +953,40 @@ def gaps(report):
                'tmux, agentd or launchd state is published (docs/agent-machines.md, "Running agents and claims: not built").')
     out.append('Remote Control sessions are shown only when `claude agents --json` of this account labels them; other accounts '
                'are not read.')
-    out.append('A named session without a Standing line in its handoff shows its heading, not its task.')
+    out.append('A named session without a Standing line in its handoff shows its heading, not its task. A handoff is matched to a '
+               'session by the session name only, so two checkouts with the same name can show each other\'s Standing line.')
+    out.append('The headless runs table of agentd (delegate runs and other one-offs) is not read, and a first-table row whose '
+               'directory has a space may not parse (it is counted in the agentd list source line).')
+    bad = sorted(n for n, s in report['sources'] if s.startswith('unknown'))
+    if bad:
+        out.append('Unreadable sources, whose rows are unknown: ' + ', '.join(bad) + '.')
+    if DECODE_ISSUES:
+        out.append('Output that was not valid UTF-8 (shown with replacement characters): ' + ', '.join(sorted(DECODE_ISSUES)) + '.')
     return out
 
 
-def cell(text):
-    return clean(text, 200).replace('|', '/')
+def cell(text, limit=200):
+    """Untrusted text as one markdown table cell: cleaned, then escaped (no raw HTML, link, emphasis or table syntax)."""
+    return md(clean(text, limit))
 
 
 def render_md(report):
     rows, hours = report['rows'], report['idle_hours']
     lines = [f'# Agents report, {when(report["generated"])}', '',
-             f'IDLE means no activity for {hours} hours. unknown means the source could not say; it is never shown as idle. '
+             f'IDLE means no activity for more than {hours} hours. unknown means the source could not say; it is never shown as idle. '
              f'Rows marked stale are records of another machine or file, with the time they are from.', '']
     states = {}
     for r in rows:
         states[r['state']] = states.get(r['state'], 0) + 1
     idle = [r for r in rows if r['idle'] == 'IDLE']
     lines.append('Summary: %d rows; %s; IDLE: %d; unknown idle state: %d.' % (
-        len(rows), ', '.join(f'{v} {k}' for k, v in sorted(states.items())), len(idle), sum(1 for r in rows if r['idle'] == 'unknown')))
+        len(rows), md(', '.join(f'{v} {clean(k, 20)}' for k, v in sorted(states.items()))), len(idle),
+        sum(1 for r in rows if r['idle'] == 'unknown')))
     lines.append('')
     for machine in dict.fromkeys(r['machine'] for r in rows):
         mine = [r for r in rows if r['machine'] == machine]
         here = ' (this machine, read live)' if machine == report['local'] else ' (from shared notes and files, stale)'
-        lines += [f'## {machine}{here}', '',
+        lines += [f'## {cell(machine)}{here}', '',
                   '| Agent | Kind | Account | Class | Mode | State | Last activity | Doing now | IDLE |',
                   '| --- | --- | --- | --- | --- | --- | --- | --- | --- |']
         for r in mine:
@@ -745,52 +999,88 @@ def render_md(report):
                                                               r['doing'], flag)) + ' |')
         lines.append('')
     if idle:
-        lines += ['## Idle agents', ''] + [f'- {r["machine"]}: {r["name"]}: {r["reason"]}' for r in idle] + ['']
+        lines += ['## Idle agents', ''] + [f'- {cell(r["machine"])}: {cell(r["name"])}: {cell(r["reason"])}' for r in idle] + ['']
     lines += ['## Waiting for the owner (todo-here, read only)', '']
-    lines += [f'- {t["id"]} [{t["needs"]}] {t["what"]} ({t["age"]})' for t in report['owner_todo']] or ['- none read']
+    lines += [f'- {cell(t["id"])} \\[{cell(t["needs"])}\\] {cell(t["what"])} ({cell(t["age"])})' for t in report['owner_todo']] or ['- none read']
     miss = [c for c in report['checklist'] if not c['matched']]
     if report['checklist']:
         lines += ['', '## Inventory checklist', '',
                   f'{len(report["checklist"]) - len(miss)} of {len(report["checklist"])} inventory entries have a live or shared-notes row; '
-                  f'{len(miss)} appear only as declared (state unknown): ' + (', '.join(f'{c["machine"]} {c["name"]}' for c in miss) or 'none') + '.']
-    lines += ['', '## Sources', ''] + [f'- {n}: {s}' for n, s in report['sources']] + ['', '## Gaps', ''] + [f'- {g}' for g in report['gaps']]
+                  f'{len(miss)} appear only as declared (state unknown): '
+                  + (', '.join(cell(f'{c["machine"]} {c["name"]}') for c in miss) or 'none') + '.']
+    lines += ['', '## Sources', ''] + [f'- {cell(n)}: {cell(s, 400)}' for n, s in report['sources']]
+    lines += ['', '## Gaps', ''] + [f'- {cell(g, 500)}' for g in report['gaps']]
     return '\n'.join(lines) + '\n'
 
 
 def render_html(report):
     head = ('Agent', 'Machine', 'Kind', 'Account', 'Class', 'Mode', 'State', 'Last activity', 'Doing now', 'IDLE')
+    esc = lambda x: html.escape(clean(x, 300), quote=True)  # noqa: E731
     body = []
     for r in report['rows']:
         last = 'unknown' if r['last'] is None else when(r['last'])
         cells = (r['name'], r['machine'], r['kind'], r['account'], r['content'], r['posture'], r['state'] + (' (stale)' if r['stale'] else ''),
                  last, r['doing'], r['idle'] + (': ' + r['reason'] if r['reason'] else ''))
-        body.append('<tr class="%s">%s</tr>' % ('idle' if r['idle'] == 'IDLE' else '', ''.join(f'<td>{html.escape(str(c))}</td>' for c in cells)))
-    sources = ''.join(f'<li>{html.escape(n)}: {html.escape(s)}</li>' for n, s in report['sources'])
+        body.append('<tr class="%s">%s</tr>' % ('idle' if r['idle'] == 'IDLE' else '', ''.join(f'<td>{esc(c)}</td>' for c in cells)))
+    sources = ''.join(f'<li>{esc(n)}: {esc(s)}</li>' for n, s in report['sources'])
     return ('<!doctype html><meta charset="utf-8"><title>Agents report</title><style>body{font:14px sans-serif;margin:1em}'
             'table{border-collapse:collapse}td,th{border:1px solid #888;padding:2px 6px;vertical-align:top}tr.idle{background:#fde}</style>'
             f'<h1>Agents report, {when(report["generated"])}</h1><table><tr>' + ''.join(f'<th>{h}</th>' for h in head) + '</tr>'
             + ''.join(body) + f'</table><h2>Sources</h2><ul>{sources}</ul>'
-            + '<h2>Gaps</h2><ul>' + ''.join(f'<li>{html.escape(g)}</li>' for g in report['gaps']) + '</ul>')
+            + '<h2>Gaps</h2><ul>' + ''.join(f'<li>{esc(g)}</li>' for g in report['gaps']) + '</ul>')
+
+
+def write_private(path, text):
+    """Write `text` to a new 0600 file next to `path` (O_EXCL, no symlink followed) and rename it over `path`: an existing file of
+    any mode ends 0600, a symlink at `path` is replaced and not followed, and a failed write leaves the old file."""
+    folder, base = os.path.split(os.path.abspath(path))
+    tmp = os.path.join(folder, f'.{base}.{os.getpid()}.{os.urandom(4).hex()}.tmp')
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, os.path.join(folder, base))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def main(argv=None):
+    global DEADLINE
     p = argparse.ArgumentParser(prog='agents-report', description=__doc__.split('\n')[0])
     p.add_argument('--json', action='store_true', help='print JSON instead of markdown')
     p.add_argument('--html', metavar='FILE', help='also write an HTML page (mode 0600)')
     p.add_argument('--idle-hours', type=float, default=IDLE_HOURS, help='hours without activity that make an agent IDLE (default 6)')
     p.add_argument('--inventory', default='auto', help='the gitops inventory markdown used as a checklist (default: the newest '
-                                                       'agents-gitops-inventory-*.md in ~/.local/state/agent-start/results; "" for none)')
+                                                       'agents-gitops-inventory-*.md in ~/.local/state/agent-start/results; "" for none; '
+                                                       'a file must be inside that folder or the repository)')
     p.add_argument('--no-remote', action='store_true', help="do not read the other machine's records from the shared notes store")
     args = p.parse_args(argv)
     if not 0 < args.idle_hours <= 24 * 365:
         p.error('--idle-hours must be between 0 and 8760')
-    report = build(args.idle_hours, args.inventory, not args.no_remote)
+    DEADLINE = time.monotonic() + RUN_LIMIT
+    try:
+        report = build(args.idle_hours, args.inventory, not args.no_remote)
+    finally:
+        DEADLINE = None
+    failed = False
     if args.html:
-        fd = os.open(args.html, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, 'w', encoding='utf-8') as f:
-            f.write(render_html(report))
+        page = render_html(report)  # rendered before anything is written
+        try:
+            write_private(args.html, page)
+        except OSError as e:
+            print(f'agents-report: cannot write {clean(args.html, 100)}: {e.strerror or type(e).__name__}', file=sys.stderr)
+            failed = True
     sys.stdout.write(json.dumps(report, indent=1, sort_keys=True) + '\n' if args.json else render_md(report))
-    return 0
+    if not any(s.startswith('ok') for _, s in report['sources']):
+        print('agents-report: every source was unreadable; nothing here is known', file=sys.stderr)
+        failed = True
+    return 1 if failed else 0
 
 
 if __name__ == '__main__':
