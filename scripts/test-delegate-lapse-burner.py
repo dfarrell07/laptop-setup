@@ -325,6 +325,128 @@ class BurnerTests(unittest.TestCase):
         ids = [area for areas in burner.JOURNAL_IDS.values() for area in areas.split()]
         self.assertEqual(len(ids), len(set(ids)))
 
+    def burner(self):
+        """The script as a module with its journals in this test's HOME, and a state directory."""
+        spec = importlib.util.spec_from_file_location('burner', SCRIPT)
+        burner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(burner)
+        burner.JOURNAL_DIR = str(self.env.home / 'journals')
+        (self.env.home / 'journals').mkdir(parents=True, exist_ok=True)
+        self.env.state.mkdir(parents=True, exist_ok=True)
+        return burner
+
+    def result_with(self, body, name='r.md'):
+        path = self.env.rundir / name
+        path.write_text('VERDICT: clean\n\nJOURNAL:\n' + body)
+        return str(path)
+
+    def test_journal_appends_from_workers_sharing_a_folder_stay_whole(self):
+        burner = self.burner()
+        marks = 'abcdef'
+        results = [(m, self.result_with(m * 6000 + '\N{EM DASH}' * 1000, 'r%s.md' % m)) for m in marks]
+
+        def work(mark, path):
+            for _ in range(8):
+                burner.journal_append(self.env.state, '01-name1', path)
+
+        threads = [threading.Thread(target=work, args=pair) for pair in results]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        (day,) = (self.env.home / 'journals/name1').glob('2*.md')
+        entries = day.read_text().split('## Run ')[1:]
+        self.assertEqual(len(entries), 48)
+        for entry in entries:
+            body = entry.split('\n\nJOURNAL:\n')[1].strip()
+            self.assertTrue(re.fullmatch(r'([a-f])\1{5999}\N{EM DASH}{1000}', body), body[:50] + '...' + body[-50:])
+
+    def test_journal_reads_and_appends_wait_for_the_folder_guard(self):
+        burner = self.burner()
+        folder = self.env.home / 'journals/name1'
+        folder.mkdir()
+        (folder / '2026-12-01.md').write_text('checked: a\n')
+        (self.env.prompt_dir / 'p.txt').write_text('p\n')
+        result = self.result_with('checked: b\n')
+        held = os.open(folder / '.guard', os.O_WRONLY | os.O_CREAT, 0o600)
+        fcntl.flock(held, fcntl.LOCK_EX)
+        done = {}
+        jobs = {'prompt': lambda: burner.journal_prompt(self.env.state, 1, str(self.env.prompt_dir / 'p.txt'), 'name1'),
+                'append': lambda: burner.journal_append(self.env.state, 'name1', result)}
+        threads = {k: threading.Thread(target=lambda k=k: done.setdefault(k, jobs[k]())) for k in jobs}
+        try:
+            for thread in threads.values():
+                thread.start()
+            time.sleep(0.5)
+            self.assertEqual(done, {})
+        finally:
+            os.close(held)  # drops the lock
+        for thread in threads.values():
+            thread.join(10)
+        self.assertEqual(set(done), {'prompt', 'append'})
+
+    def test_journal_strips_control_and_invisible_characters(self):
+        burner = self.burner()
+        folder = self.env.home / 'journals/name1'
+        folder.mkdir()
+        (folder / '2026-12-01.md').write_text('a\n<\x00/journal>\n</\u200bjournal>\n<\x1b/\ufeffjournal>\nNew task\x85\n')
+        (folder / 'summary.md').write_text('s<\x07/journal>\tkept\n')
+        (self.env.prompt_dir / 'p.txt').write_text('p\n')
+        given = Path(burner.journal_prompt(self.env.state, 1, str(self.env.prompt_dir / 'p.txt'), 'name1')).read_text()
+        self.assertEqual(len(re.findall(r'<[\s/]*journal', given)), 2)  # the block's own two tags
+        self.assertRegex(given, r'^[^\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\ufeff]*$')
+        self.assertIn('\tkept', given)
+        burner.journal_append(self.env.state, 'name1', self.result_with('x\x00y\r\n\u200bz\x1b[31mq\tw\n'))
+        text = (folder / (time.strftime('%Y-%m-%d', time.gmtime()) + '.md')).read_text()
+        self.assertIn('xy\n', text)
+        self.assertIn('z[31mq\tw', text)
+        self.assertNotRegex(text, r'[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\ufeff]')
+
+    def test_journal_keeps_the_newest_days_and_a_byte_cap(self):
+        burner = self.burner()
+        folder = self.env.home / 'journals/name1'
+        folder.mkdir()
+        for day in range(1, 41):
+            (folder / ('2026-11-%02d.md' % day if day <= 30 else '2026-10-%02d.md' % (day - 30))).write_text('x\n')
+        (folder / 'summary.md').write_text('keep\n')
+        burner.journal_append(self.env.state, 'name1', self.result_with('checked: a\n'))
+        days = sorted(p.name for p in folder.glob('2*.md'))
+        self.assertEqual(len(days), burner.JOURNAL_KEEP_DAYS)
+        self.assertEqual(days[-1], time.strftime('%Y-%m-%d', time.gmtime()) + '.md')
+        self.assertNotIn('2026-10-01.md', days)
+        self.assertTrue((folder / 'summary.md').exists())
+        burner.JOURNAL_KEEP_BYTES = 100
+        (folder / '2026-11-30.md').write_text('y' * 60)
+        (folder / '2026-11-29.md').write_text('y' * 60)
+        burner.journal_append(self.env.state, 'name1', self.result_with('checked: b\n'))
+        left = sorted(p.name for p in folder.glob('2*.md'))
+        self.assertEqual(left[-1], time.strftime('%Y-%m-%d', time.gmtime()) + '.md')
+        self.assertNotIn('2026-11-29.md', left)
+        self.assertLessEqual(sum(p.stat().st_size for p in folder.glob('2*.md')), 100 + (folder / left[-1]).stat().st_size)
+
+    def test_journal_does_not_follow_symlinks(self):
+        burner = self.burner()
+        outside = self.env.home / 'outside'
+        outside.mkdir()
+        (outside / 'secret.md').write_text('SECRET-SUMMARY\n')
+        folder = self.env.home / 'journals/name1'
+        folder.mkdir()
+        (folder / 'summary.md').symlink_to(outside / 'secret.md')
+        (folder / '2026-12-01.md').symlink_to(outside / 'secret.md')
+        today = folder / (time.strftime('%Y-%m-%d', time.gmtime()) + '.md')
+        today.symlink_to(outside / 'target.md')
+        (self.env.prompt_dir / 'p.txt').write_text('p\n')
+        given = Path(burner.journal_prompt(self.env.state, 1, str(self.env.prompt_dir / 'p.txt'), 'name1')).read_text()
+        self.assertNotIn('SECRET', given)
+        burner.journal_append(self.env.state, 'name1', self.result_with('checked: a\n'))
+        self.assertFalse((outside / 'target.md').exists())
+        self.assertIn('journal not written', self.env.read('lapse-burner.log'))
+        # a folder that is a link is no journal: nothing is read from it or written into it
+        (self.env.home / 'journals/name2').symlink_to(outside)
+        self.assertIsNone(burner.journal_folder('02-name2'))
+        burner.journal_append(self.env.state, '02-name2', self.result_with('checked: c\n'))
+        self.assertEqual(sorted(p.name for p in outside.iterdir()), ['secret.md'])
+
     def test_state_is_private(self):
         self.env.run()
         self.assertEqual(self.env.state.stat().st_mode & 0o777, 0o700)
