@@ -1303,6 +1303,11 @@ class AgentStartStartedSession(AgentStartBase):
         src = self.repo()  # the first case also has a worktree to give back
         for pair, name, screen, where in (('claude/personal', 'claude', 'Select login method:', src),
                                           ('claude/personal', 'claude', "You've hit your limit - resets 3pm", self.dir),
+                                          # Claude Code 2.1.358's other ones
+                                          ('claude/personal', 'claude', "You've hit your usage limit", self.dir),
+                                          ('claude/personal', 'claude', "You've hit your session limit", self.dir),
+                                          ('claude/personal', 'claude', "You've hit your monthly spend limit.", self.dir),
+                                          ('claude/personal', 'claude', "You've reached your Fable limit for this week.", self.dir),
                                           ('codex/personal', 'codex', "You've hit your usage limit. Try later.", self.dir),
                                           ('agy/personal', 'agy', 'Sign in with Google', self.dir)):
             (self.bin / name).write_text(f'#!/bin/bash\necho "{screen}"\nexec sleep 300\n')
@@ -1327,6 +1332,11 @@ class AgentStartStartedSession(AgentStartBase):
                                          'echo working\nexec sleep 300\n')
         result = self.start(*self.run_args(), AGENT_START_SETTLE='10')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.sessions(), [S])
+
+    def test_a_spent_fast_mode_leaves_the_session_working(self):
+        (self.bin / 'claude').write_text('#!/bin/bash\necho "You\'ve hit your fast limit"\nexec sleep 300\n')
+        self.started()
         self.assertEqual(self.sessions(), [S])
 
     def test_a_login_phrase_the_prompt_itself_holds_is_not_a_login_screen(self):
@@ -2846,8 +2856,9 @@ class AgentStartSwarm(AgentStartBase):
         script = (self.out / 'agent-start').read_text()
         phrases = re.search(r'^STUCK_SCREENS="(.*?)"$', script, re.M | re.S).group(1).splitlines()
         kind = re.search(r'^stuck_kind\(\).*$', script, re.M).group(0)
-        limits = {'Claude usage limit reached', "You've hit your limit", 'hit your usage limit', 'RESOURCE_EXHAUSTED',
-                  'exhausted your capacity'}
+        limits = {'Claude usage limit reached', "You've hit your limit", "You've hit your usage limit",
+                  "You've hit your session limit", "You've hit your monthly spend limit", "You've reached your Fable limit",
+                  'hit your usage limit', 'RESOURCE_EXHAUSTED', 'exhausted your capacity'}
         for line in phrases:
             phrase = line.split(':', 1)[1]
             out = subprocess.run(['/bin/bash', '-c', f'{kind}\nstuck_kind "$1"', 'x', phrase], capture_output=True, text=True)
