@@ -36,7 +36,7 @@ the screen will show (the generation bump included; the staged file's own hash i
 @LIVE_PROOF@ placeholder both print the stable sha256 before the fill, and the filled one that is signed, which moves with the clock.
 Run it again after any staged edit (a re-run raises the catalog's generation past the installed and accepted one, and past an
 unchanged catalog when the scheduler accepted another digest at its generation; a conflict still left is refused before any
-touch). Exit status: 0 done, 1 a step failed (the line says which; the log has the output; config.yml is already updated then,
+touch). Exit status: 0 done, 1 a step failed (the line says which, with its cause above it; the log has the output; config.yml is already updated then,
 and a re-run is safe), 2 usage or a refusal before anything changed, 130 ctrl-c (before the yes or at it nothing changed; after it,
 the line says where it stopped, as for 1). It needs no root, and the key's touch is the only secret step. It needs PyYAML for the
 repository modules it loads (agent-swarm.py, delegate-cron.py, the stager); the make target prefers .venv/bin/python3.
@@ -693,9 +693,22 @@ def last_task(logpath):
     return safe(found[-1]) if found else ''
 
 
+def cause_lines(logpath, start):
+    """Why a quiet step failed, from its own part of the log: its FAIL, ERROR or fatal lines, else its last ones."""
+    try:
+        with open(logpath, 'rb') as handle:
+            handle.seek(start)
+            lines = [line.rstrip() for line in handle.read().decode('utf-8', 'replace').splitlines() if line.strip()]
+    except OSError:
+        return []
+    named = [line for line in lines if re.match(r'(FAIL|ERROR|NOT TRUSTED|fatal:|error:)', line)]
+    return [safe(line[:300]) for line in (named[:4] or lines[-3:])]
+
+
 def run(step, argv, log, env, cwd=None, interactive=False, out=print):
     log.write(f'\n== {step}: {" ".join(argv)}\n')
     log.flush()
+    start = os.fstat(log.fileno()).st_size
     try:
         if interactive:  # the touch prompt and what the signer prints (generation, digest) go to the terminal
             result = subprocess.run(argv, env=env, cwd=cwd, stdin=None, stdout=None, stderr=None, check=False)
@@ -719,6 +732,8 @@ def run(step, argv, log, env, cwd=None, interactive=False, out=print):
             child.wait()
         raise
     if code != 0:
+        for line in [] if interactive else cause_lines(log.name, start):
+            out(f'fleet-sign:   | {line}')
         raise StepFailed(f'{step} exited {code}')
 
 
@@ -913,7 +928,7 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
             out('fleet-sign: nothing changed')
             return 130
         if answer != 'yes':
-            out('fleet-sign: nothing changed')
+            out('fleet-sign: nothing changed (only the whole word yes goes on)')
             return 2
         write_config(root / 'config.yml', config_text, signer)
     except Refusal as err:

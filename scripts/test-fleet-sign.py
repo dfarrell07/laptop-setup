@@ -1215,6 +1215,18 @@ class FleetSign(Case):
         self.assertFalse(any(c.startswith('agent-swarm') for c in self.calls()))
         self.assertFalse(any('sign' in c for c in self.calls()))
 
+    def test_a_quiet_failure_shows_its_cause_on_the_screen(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        tool = self.home / '.local/bin/delegate-cron'
+        tool.write_text('#!/bin/sh\necho "FAIL  checkout x: \033[31mno classifier"\necho "PASS  0 run(s) going"\nexit 1\n')
+        self.assertEqual(self.go(), 1)
+        self.assertEqual([line for line in self.out if line.startswith('fleet-sign:   | ')],
+                         ['fleet-sign:   | FAIL  checkout x: \\x1b[31mno classifier'])
+        tool.write_text('#!/bin/sh\nseq 9\nexit 1\n')  # no named line: the last ones
+        self.out.clear()
+        self.assertEqual(self.go(), 1)
+        self.assertEqual([line[-1] for line in self.out if line.startswith('fleet-sign:   | ')], ['7', '8', '9'])
+
     def test_a_quiet_slow_apply_says_it_is_alive_and_where_it_is(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         (self.home / '.local/bin/make').write_text(
