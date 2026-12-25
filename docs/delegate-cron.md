@@ -447,16 +447,20 @@ hash adoption already matches), not on stdin.
 - The Submariner fetchers take no `repo`; each makes one item with a `manifest.json` (`prompt`, `window_start`, `repos`,
   `truncated`, `errors`). A failed step is recorded in `errors` and the snapshot goes on (a rate limit is not: the task waits).
   Per-PR files are in `prs/<repo>/<n>/`: `meta.json`, `checks.json` and, except for dependabot, renovate and submariner-bot PRs,
-  `diff.patch` (cut at 200 KB), `reviews.json`, `threads.json`. Checkouts are text files only, from the branch tarball (no
+  `diff.patch` (cut at 200 KB), `reviews.json`, `threads.json` and `commits.json` (the newest 100). A list that GitHub cuts
+  (over 100 checks, statuses or threads) is noted in `truncated`. Checkouts are text files only, from the branch tarball (no
   `vendor`, `.git` or `node_modules`, none over 2 MB, none with NUL bytes), fetched from `codeload.github.com` without the token.
   - `subm-open-prs`: item `daily`, the open PRs of 12 `submariner-io` repositories updated in 24 hours (25 at most, people before
     bots), with the base branch of up to 12 of them under `repos/<repo>/<base>/`.
   - `subm-release-health`: item `health`, the four newest `release-0.N` branches and `devel` of 8 repositories:
-    `branches.json`, `gomod/`, `merged/<repo>.json` (14 days), `tags.json`, open backport PRs, and `releases/`.
-  - `subm-release-mgmt`: item `srm`, open PRs of `stolostron/submariner-release-management` updated in 48 hours (15 at most, with
-    `commits.json`) and its `main` branch under `srm/`.
-  - `subm-fbc-addon`: item `fbc-addon`, `submariner-operator-fbc`, `submariner-addon` and `releases` plus their PRs of 48 hours
-    (10 each). `trigger: weekly` (default) always makes the snapshot; `trigger: pr-changed` only when such a PR exists.
+    `branches.json`, `gomod/`, `merged/<repo>.json` (14 days), `tags.json`, open backport PRs, and the `releases` repository:
+    its default branch under `releases/` and its active release branches, the only place a z-stream is defined, under
+    `releases-by-branch/<branch>/`.
+  - `subm-release-mgmt`: item `srm`, open PRs of `stolostron/submariner-release-management` updated in 48 hours (15 at most)
+    and its `main` branch under `srm/`.
+  - `subm-fbc-addon`: item `fbc-addon`, `submariner-operator-fbc`, `submariner-addon` and `releases` (laid out as above) plus the
+    PRs of the first two of 48 hours (10 each). `trigger: weekly` (default) always makes the snapshot; `trigger: pr-changed`
+    only when such a PR exists.
 - `evpn-open-prs`: item `daily`, public GitHub data in the same layout and manifest as the Submariner fetchers. `repos` (1 to 5
   `OWNER/NAME`, default `openshift/evpn-gateway-appliance`), `related_search` (default true) and `max_items` (1 to 50, default 25).
   The open PRs of those repositories updated in 48 hours (people before bots), `prs/<repo>/<n>/`, and the default and base
@@ -505,8 +509,8 @@ How it behaves:
   fetched data. To make one: GitHub → Settings → Developer settings → Fine-grained personal access tokens → Generate new token,
   resource owner your own account, repository access "Public repositories (read-only)", no other permission, an expiry you can
   keep up with. Run `delegate-cron token-set`, paste it at the prompt, then `delegate-cron token-check`. Without a token the
-  Submariner fetchers (about 250 calls for the daily one) hit the 60-an-hour limit and the task shows `waiting`, tried again
-  every 15 minutes (`RATE_WAIT_MIN`). With every GitHub prefetch task of the catalog firing twice a day the worst case is about 1800
+  Submariner fetchers (about 275 calls for the daily one) hit the 60-an-hour limit and the task shows `waiting`, tried again
+  every 15 minutes (`RATE_WAIT_MIN`). With every GitHub prefetch task of the catalog firing twice a day the worst case is about 1900
   calls a day, so run `token-set` on a machine whose catalog holds them: `check` warns, naming those tasks, while no token is set.
   A pull-request task (`subm-prs`, `evpn-prs`, `subm-fbc-addon` with `trigger: pr-changed`) makes a snapshot only when a pull
   request's head or update time differs from the last ok run's; an item still being reviewed is logged as `skipped: still running`.
