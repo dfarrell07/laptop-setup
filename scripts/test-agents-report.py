@@ -4,6 +4,7 @@ Fake tools and a temporary home; nothing is installed, signed or written outside
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -825,6 +826,18 @@ class MakefileArgs(unittest.TestCase):
             done = self.make(*args)
             self.assertNotEqual(done.returncode, 0, args)
             self.assertIn(message, done.stderr, args)
+
+    def test_every_phony_name_is_a_defined_target(self):
+        """A joined or misspelled name in .PHONY (worktree-prepagents-report) silently drops both targets from it."""
+        text = (ROOT / 'Makefile').read_text()
+        block = re.search(r'^\.PHONY:(.*?)\n(?!\s)', text, re.S | re.M).group(1).replace('\\\n', ' ')
+        defined = set()
+        for line in text.splitlines():
+            found = re.match(r'^([A-Za-z0-9_.%-][^:=#\s]*(?:\s+[^:=#\s]+)*)\s*::?(?!=)', line)
+            if found:
+                defined.update(found.group(1).split())
+        self.assertEqual([name for name in block.split() if name not in defined], [])
+        self.assertIn('agents-report', block.split())
 
 
 if __name__ == '__main__':
