@@ -21,7 +21,8 @@ _logins_expanded: >-
       title='Claude (' ~ (directory | basename) ~ ')', kind='claude', args=dict(config_dir=directory),
       blocks='Claude sessions and delegate runs that use ' ~ directory,
       fix='CLAUDE_CONFIG_DIR=' ~ (directory | regex_replace('^~(?=/|$)', ansible_facts['user_dir']) | quote)
-          ~ ' claude auth login', lasts="until the sign-in's own end date (logins shows the time left)", refreshable=false)) %}
+          ~ ' claude auth login', lasts="until the sign-in's own end date (logins shows the time left)", refreshable=false,
+      warn_days=7, notify=true)) %}
   {% endif %}
   {% endfor %}
   {% endif %}
@@ -149,6 +150,8 @@ _logins_catalog:
     blocks: "Claude sessions on the personal account on this machine, and delegate runs on claude:personal"
     lasts: until the sign-in's own end date (logins shows the time left)
     refreshable: false
+    warn_days: 7
+    notify: true
   - name: claude-default-keychain
     title: Claude default macOS Keychain login
     kind: claude
@@ -157,6 +160,8 @@ _logins_catalog:
     blocks: "Claude sessions started without a config dir on this Mac"
     lasts: until the sign-in's own end date (logins shows the time left)
     refreshable: false
+    warn_days: 7
+    notify: true
     when: {os: [Darwin]}
   - name: claude-personal2
     title: Claude second personal account
@@ -168,6 +173,8 @@ _logins_catalog:
     blocks: "Claude sessions and delegate runs on the second personal account (personal2)"
     lasts: until the sign-in's own end date (logins shows the time left)
     refreshable: false
+    warn_days: 7
+    notify: true
     when: {var: _logins_personal2_enabled}
   - name: claude-agentd
     title: Claude machine manager
@@ -182,6 +189,8 @@ _logins_catalog:
     blocks: "The machine manager session: it starts and nudges the other agent sessions"
     lasts: until the sign-in's own end date (logins shows the time left)
     refreshable: false
+    warn_days: 7
+    notify: true
     when: {var: _logins_manager_enabled}
   # The codex chunk signs this home in with the vault API key; with that login turned off it is a browser sign-in
   - name: codex-work

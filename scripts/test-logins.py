@@ -387,6 +387,90 @@ sys.exit(int(os.environ.get('ACLI_RC', '0')))
                 self.assertEqual(row['left_seconds'] is not None, timed)
                 self.assertNotIn('private-account', result.stdout + result.stderr + self.run_tool([entry], env=env).stdout)
 
+    def notify_stub(self):
+        """A notify-send that logs each call as one JSON argv line and exits with NOTIFY_RC."""
+        log = self.home / 'notify-calls'
+        self.stub('notify-send', f"import json, os, sys\nwith open({str(log)!r}, 'a') as log: log.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                                 "sys.exit(int(os.environ.get('NOTIFY_RC', '0')))\n")
+        return lambda: [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    @unittest.skipIf(sys.platform == 'darwin', 'the desktop notifier differs on macOS')
+    def test_an_expiring_claude_login_reaches_the_owner_as_a_notification(self):
+        calls = self.notify_stub()
+        entry = dict(self.entry('claude', config_dir=str(self.home / '.claude')), name='claude', title='Claude personal',
+                     blocks='Claude sessions', warn_days=7, notify=True)
+        quiet = dict(entry, name='other', notify=False)
+        now = datetime.now(timezone.utc)
+
+        def check(left, rc='0', **env):
+            status = json.dumps({'loggedIn': True, 'loginExpiresAt': (now + left).isoformat()})
+            self.run_tool([entry, quiet], '--todo', env=dict({'CLAUDE_STATUS': status, 'CLAUDE_RC': rc,
+                          'XDG_CACHE_HOME': str(self.home / 'cache')}, **env))
+
+        check(timedelta(days=20))
+        self.assertEqual(calls(), [], 'a healthy login says nothing')
+        check(timedelta(days=6, hours=1))
+        self.assertEqual(calls(), [['-a', 'logins', '-u', 'normal', '--', 'Claude personal login ends in 6 days',
+                                    'Renew it at a terminal: relogin claude. Claude sessions']])
+        check(timedelta(days=5))
+        self.assertEqual(len(calls()), 1, 'the first warning is given once')
+        check(timedelta(days=1, hours=1))
+        self.assertEqual(calls()[1][:5], ['-a', 'logins', '-u', 'critical', '--'])
+        self.assertEqual(calls()[1][5], 'Claude personal login ends in 1 day')
+        check(timedelta(hours=20))
+        self.assertEqual(len(calls()), 2, 'the urgent one repeats only after 12 hours')
+        check(timedelta(days=20))  # renewed: the record is cleared, so the next end is told again
+        check(timedelta(days=3))
+        self.assertEqual(len(calls()), 3)
+        record = json.loads((self.home / 'cache/laptop-setup/logins-notified.json').read_text())
+        self.assertEqual(list(record), ['claude'], 'a login without notify is never recorded or told')
+        check(timedelta(minutes=-5))  # ended: told once more, as a login this check had warned about
+        self.assertEqual(calls()[3][5], 'Claude personal login has ended')
+
+    @unittest.skipIf(sys.platform == 'darwin', 'the desktop notifier differs on macOS')
+    def test_notifications_wait_for_a_notifier_and_skip_a_login_never_working(self):
+        calls = self.notify_stub()
+        entry = dict(self.entry('claude', config_dir=str(self.home / '.claude')), name='claude', title='Claude personal',
+                     warn_days=7, notify=True)
+        cache = {'XDG_CACHE_HOME': str(self.home / 'cache')}
+        soon = json.dumps({'loggedIn': True, 'loginExpiresAt': (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()})
+        self.run_tool([entry], '--todo', env=dict(cache, CLAUDE_STATUS='{}', CLAUDE_RC='1'))
+        self.assertEqual(calls(), [], 'a login that was never working is the todo list\'s business')
+        self.run_tool([entry], '--todo', env=dict(cache, CLAUDE_STATUS=soon, NOTIFY_RC='1'))
+        self.assertEqual(len(calls()), 1)
+        self.run_tool([entry], '--todo', env=dict(cache, CLAUDE_STATUS=soon))
+        self.assertEqual(len(calls()), 2, 'a notice that could not be shown is tried again at the next check')
+        self.run_tool([entry], '--todo', env=dict(cache, CLAUDE_STATUS=soon))
+        self.assertEqual(len(calls()), 2)
+        self.run_tool([entry], env=dict(cache, CLAUDE_STATUS=soon))
+        (self.bin / 'notify-send').unlink()
+        tomorrow = json.dumps({'loggedIn': True, 'loginExpiresAt': (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()})
+        result = self.run_tool([entry], '--todo', env=dict(cache, CLAUDE_STATUS=tomorrow))  # no notifier: no failure
+        self.assertEqual(result.returncode, 1, result.stderr)
+        bad = dict(entry, notify='yes')
+        self.assertEqual(self.run_tool([bad]).returncode, 2)
+
+    def test_notification_repeats_and_tiers_by_time(self):
+        module = self.logins_module()
+        sent = []
+        row = {'name': 'claude', 'title': 'Claude personal', 'blocks': '', 'state': 'expiring', 'left_seconds': 3600}
+        entries = [{'name': 'claude', 'notify': True}]
+        with patch.dict(os.environ, {'XDG_CACHE_HOME': str(self.home / 'cache')}), \
+                patch.object(module, 'send_notification', side_effect=lambda *a: sent.append(a) or True):
+            module.sync_notifications(entries, [row], now=1000)
+            module.sync_notifications(entries, [row], now=1000 + 11 * 3600)
+            self.assertEqual(len(sent), 1)
+            module.sync_notifications(entries, [row], now=1000 + 12 * 3600)
+            self.assertEqual(len(sent), 2)
+            self.assertEqual(sent[-1], ('Claude personal login ends in 1 hour',
+                                        'Renew it at a terminal: relogin claude. Agents that use it stop working until then.', True))
+            ended = dict(row, state='missing', left_seconds=None)
+            module.sync_notifications(entries, [ended], now=1000 + 13 * 3600)
+            module.sync_notifications(entries, [ended], now=1000 + 14 * 3600)
+            self.assertEqual([a[0] for a in sent[2:]], ['Claude personal login has ended'], 'daily after the end')
+            module.sync_notifications(entries, [ended], now=1000 + 38 * 3600)
+            self.assertEqual(len(sent), 4)
+
     @unittest.skipIf(sys.platform == 'darwin', 'the Secret Service is Linux only')
     def test_keyring_row_reports_a_locked_keyring_as_missing(self):
         control = self.home / 'keyring-ctl'

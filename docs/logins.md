@@ -166,8 +166,8 @@ account: on a work machine one of `agents_chrome_work_domains` when it lists any
 account outside them. It reads Chrome's `Local State` and that
 profile's `Preferences`; no address is printed or stored. It cannot tell an expired web session from a live one.
 
-Expiry warnings default to five days (`warn_days` per entry, including fractions). Konflux warns below
-six hours (`0.25` days); remaining lifetimes under two days are displayed in hours. OpenShift expiry uses the current token's
+Expiry warnings default to five days (`warn_days` per entry, including fractions); the Claude rows warn seven days ahead.
+Konflux warns below six hours (`0.25` days); remaining lifetimes under two days are displayed in hours. OpenShift expiry uses the current token's
 OAuthAccessToken creation time plus `expiresIn`; access denied or unsupported token formats leave the
 login ok with `expiry unknown`. The token is hashed in process to form the API resource name; neither
 value is printed, passed in argv, or included in the status file. The resource name is sent only in
@@ -287,6 +287,18 @@ and the login; the run that finds it working, or gone from the catalog, resolves
 its recheck date passes, and an item the owner declined is not added again. This is best effort: where the list is not
 set up ([agent-notes.md](agent-notes.md)), nothing is written and only `todo-here` has the step.
 
+## Expiry notifications (`notify`)
+
+The todo-here and review lists only help when the owner looks at them: in December 2026 a Claude sign-in ended unnoticed and
+stopped every agent session for about a week. A catalog entry with `notify: true` (the Claude rows, with `warn_days: 7`) therefore
+also raises a desktop notification from the same hourly `logins --todo` run, naming the time left and `relogin NAME`
+(`notify-send` on Linux; macOS `osascript` `display notification`, unverified there). It is sent once when the warning window opens,
+every 12 hours (urgent) under two days, and daily once the sign-in has ended, until a check finds it working. Only a login this
+check already warned about gets the "ended" notice; one that was never working stays the todo list's business. Notified times are
+kept in `${XDG_CACHE_HOME:-~/.cache}/laptop-setup/logins-notified.json`; a notice that could not be shown (no notifier, no session)
+is tried again at the next check. Texts come from the catalog and the time left, never from a probe. The `todo-here` item
+(`login-claude`) and the `make owner-todo` row appear at the same moment and show the same command.
+
 ## Add or customize a login
 
 Add one entry to the catalog in `group_vars/all/logins.yml` (the `_logins_catalog` entries feed
@@ -303,6 +315,7 @@ Add one entry to the catalog in `group_vars/all/logins.yml` (the `_logins_catalo
   lasts: until revoked
   refreshable: false
   warn_days: 5
+  notify: false  # also raise a desktop notification while it is expiring (default false)
   when:
     os: [Linux, Darwin]
     profile: [work, personal]
