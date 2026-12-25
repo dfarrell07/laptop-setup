@@ -2191,7 +2191,7 @@ def prune_results(folder, keep):
 VERDICT_RE = re.compile(r'[\s#>*_`-]*VERDICT:')
 FAILED_RE = re.compile(r'[\s#>*_`-]*FAILED[*_`]*:')
 VERDICTS = ('clean', 'minor', 'blocking')  # what the prompts ask for, mildest first
-VERDICT_WORD_RE = re.compile(VERDICT_RE.pattern + r'[\s*_`]*(%s)\b' % '|'.join(VERDICTS))
+VERDICT_WORD_RE = re.compile(VERDICT_RE.pattern + r'[\s*_`]*((?i:%s))\b' % '|'.join(VERDICTS))
 TOKEN8_RE = re.compile(r'[0-9a-f]{8}\Z')
 # What a prefetch run's prompt starts with: where the snapshot is, and a per-run token the answer must carry, so that an answer
 # from a model that never saw this header cannot count as a review.
@@ -2226,7 +2226,7 @@ def worst_verdict(texts):
     for data in texts:
         match = VERDICT_WORD_RE.match(data.decode('utf-8', 'replace').lstrip())
         if match:
-            found.append(match.group(1))
+            found.append(match.group(1).lower())
     return max(found, key=VERDICTS.index) if found else None
 
 

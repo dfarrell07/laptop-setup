@@ -1955,6 +1955,7 @@ class HarvestTests(Base):
 
     def test_a_verdict_is_shown_by_status_and_results_as_one_of_three_words(self):
         for text, word in (('VERDICT: blocking (2) see x.py:1\n', 'blocking'), ('**VERDICT:** minor, 1\n', 'minor'),
+                           ('VERDICT: BLOCKING (1)\n', 'blocking'),
                            ('\n`VERDICT: clean` nothing\n', 'clean'), ('VERDICT: ok %s\n' % MARKER, None)):
             self.setUp()
             self.env.cfg({'result_text': text})
