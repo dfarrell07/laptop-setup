@@ -228,10 +228,16 @@ class PrefetchTests(unittest.TestCase):
             text = path.read_text()
             with self.subTest(path.name):
                 self.assertNotIn('`covered: <', text)
-                self.assertIn('then the keys from the `covered:` line of the newest kept cursor that still match', text)
+                # a pull request leaves the window and comes back unchanged: only the older cursors still list it
+                which = 'any' if path.name[:2] in ('40', '42', '43', '44') else 'the newest'
+                self.assertIn('then the keys from the `covered:` line of %s kept cursor that still match' % which, text)
                 self.assertIn('start at the first', text)
                 self.assertIn('if that one is no longer in the snapshot, start at the next', text)
                 self.assertIn('keep that cursor\'s `covered:` keys as they are', text)
+
+    def test_a_skipped_units_ci_is_still_read(self):
+        for path in SNAP_FILES[:-2]:  # CI often ends after its head was reviewed
+            self.assertIn('fails now and is in no kept `findings.md` is a new finding', path.read_text(), path.name)
 
     def test_prompt_41_keys_backport_prs_tags_and_release_definitions_and_runs_daily(self):
         text = (stage.PROMPTS / '41-subm-release-health.txt').read_text()

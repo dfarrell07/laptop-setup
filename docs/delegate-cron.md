@@ -490,7 +490,8 @@ How it behaves:
   the folder under `prs/` and the full head); a cursor matches on the head, so a comment or label on an unchanged head is recorded
   by the carried-forward line. The prompts write `cursor.txt` at the end of every run, also when every pull request was skipped; a
   run that wrote none records nothing and is fetched again. A CI result that finishes after the last ok run does not change the
-  head or update time, so it is not reviewed again until the pull request changes.
+  head or update time, so it is not seen until the next snapshot; there the prompts still read the checks of every pull request
+  they skip and report a failure no kept `findings.md` has.
 - **Time:** a fetch runs inside one tick and is not cut short; a slow GitHub can hold the tick lock for minutes, and the next ticks
   skip while it does.
 - **The module** `delegate-cron-prefetch.py` sits next to the script (mode 0700, owned by you, not group- or world-writable, or it
