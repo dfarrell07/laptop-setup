@@ -2647,6 +2647,10 @@ class Ensure(Snapshot):
         _, data, _ = self.ensure(expect=1)
         self.assertEqual((data['result'], data['agents'][0]['state']), ('failed', 'gave-up'))
         self.assertEqual(self.calls(), [])
+        # what to do about it, there and in the plan (agentd fleet status), which otherwise shows only a missing agent
+        fix = 'remove %s to start again' % (self.state / SWARM.ENSURE_STARTS)
+        self.assertIn(fix, data['agents'][0]['why'])
+        self.assertIn(fix, self.ensure('--plan', expect=0)[1]['agents'][0]['why'])
         self.book(starts={'chief': [now - 100000, now - 200000, now - 300000]})  # older than a day: counted no more
         self.ensure(expect=0)
         self.assertEqual(len(self.calls()), 1)
