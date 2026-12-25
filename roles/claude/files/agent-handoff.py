@@ -50,6 +50,23 @@ WAIT_PROMISE = re.compile(
     r"|\b(?:waiting|wait) (?:for|on)\b(?! (?:you|your|the user|the owner|daniel|his|a decision|an answer|a reply)\b)"
     r"|\bI(?:'ll| will) (?:then )?(?:push|merge|continue|resume|check|report|rerun|re-run|"
     r"proceed|apply|land|start|run|send)\b|\b(?:will|then) (?:push|merge|continue|resume|proceed)\b", re.I)
+# A closing line that holds work for the owner: "held for your OK", "waiting on your call", "want me to push?".
+OWNER_HOLD = re.compile(
+    r"\b(?:held|holding|parked|paused) (?:for|on|until) (?:your|daniel's|the owner's)\b"
+    r"|\b(?:waiting|wait) (?:for|on) (?:your|daniel's|the owner's) "
+    r"(?:ok|okay|go-ahead|go|call|approval|decision|confirmation|answer)\b"
+    r"|\bneeds? (?:your|daniel's|the owner's) (?:ok|okay|go-ahead|call|approval|decision|confirmation)\b"
+    r"|\b(?:want|would you like) me to\b[^?\n]{0,160}\?|\b(?:shall|should) I\b[^?\n]{0,160}\?"
+    r"|\bok(?:ay)? to\b[^?\n]{0,120}\?", re.I)
+# What only the owner can give; a reply naming one is a real hold (~/.claude/CLAUDE.md working agreements).
+OWNER_TRIGGER = re.compile(
+    r"\b(?:yubikey|touch|security key|root|sudo|password|passphrase|pin|log ?in|sign[- ]?in|sso|browser|kinit|2fa|mfa|"
+    r"money|pay|payment|purchase|buy|spend|billing|invoice|email|mail|slack|chat|comments?|lgtm|approve|on your behalf|"
+    r"(?:sent|posted) as (?:you|him|daniel)|in your name|product (?:choice|decision)|upstream|open (?:pr|pull request)|"
+    r"someone else's|others(?=')|reboot|in person|physically|console|loosen\w*|allow rule|deny rule|"
+    r"repo(?:sitory)? settings|owner-only|only (?:you|daniel|the owner) can)\b"
+    r"|\bmerges?\b[^.\n]{0,80}\b(?:stays?|kept|keeps?|rests?|is|are|remains?) (?:with|for|up to) (?:you|daniel|the owner)\b"
+    r"|\b(?:repo|repository)(?:'s)? (?:own )?(?:rule|restriction)", re.I)
 # a shell watcher that loops on sleep with no deadline (agent-wait and the guard hook's own rule: background-guard.py)
 UNBOUNDED_WATCH = re.compile(r"\b(?:until|while)\b[\s\S]*\bsleep\b")
 BOUNDED_WATCH = re.compile(r"\btimeout\b|\bSECONDS\b|date\s+\+%s|\bdeadline\b|agent-wait", re.I)
@@ -692,6 +709,27 @@ def last_reply(transcript):
     return text.strip()
 
 
+def owner_hold(hook, p):
+    """Why a session with standing work must not end its turn holding for the owner when it names nothing only he can give
+    (prompt audit 2026-12-25, clusters 4 and 5: "held for your OK" on work the standing rules already decide)."""
+    if hook.get("stop_hook_active") or not isinstance(hook.get("transcript_path"), str):
+        return None  # already sent back once this turn
+    if not p or not p.is_file() or finished(p) or not named(hook.get("session_id")):
+        return None
+    if not STANDING.search(p.read_text(errors="replace")):
+        return None
+    reply = last_reply(hook["transcript_path"])
+    if not OWNER_HOLD.search(reply[-700:]) or OWNER_TRIGGER.search(reply):
+        return None
+    held = p.with_suffix(".held")  # shared with standing_hold: one send-back per stretch of work
+    if held.exists() and time.time() - held.stat().st_mtime < HOLD_EVERY:
+        return None  # asked a moment ago: never trap a session
+    held.touch()
+    return ("A hold needs a named owner-only trigger (touch, root, login, money, a message sent as him, his own decision, "
+            "a push to a branch with an open PR, a repository rule that keeps it with him). If you cannot name one, act on "
+            "your standing authority, say which you chose, and keep working.")
+
+
 def unbounded_watchers(tasks):
     """The running shell tasks that loop on sleep with no deadline: nothing makes them end if their marker never comes."""
     return [t for t in tasks if isinstance(t, dict) and t.get("type") == "shell" and t.get("status") in ("running", "starting")
@@ -1016,7 +1054,7 @@ def stop_output(hook):
     out = restart_monitor(hook, p)
     if out:
         return out
-    reason = None if restart_pending(hook) else standing_hold(hook, p) or idle_hold(hook)
+    reason = None if restart_pending(hook) else owner_hold(hook, p) or standing_hold(hook, p) or idle_hold(hook)
     if reason:
         if restart_cancel(hook.get("session_id")) == "claimed":
             return None  # an executor took the marker and is restarting this session: no hold, let it go idle
