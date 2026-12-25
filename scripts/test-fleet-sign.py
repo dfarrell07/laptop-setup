@@ -864,6 +864,26 @@ class FleetSign(Case):
         self.assertEqual(self.go(), 0, self.text())
         self.assertEqual((folder / 'catalog.yml').read_text(), 'generation: 5\ntasks: [x]\n')
 
+    def test_the_values_to_compare_are_printed_again_just_above_the_yes(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('generation: 1\ntasks: []\n')
+        seen = []
+        self.assertEqual(self.go(ask=lambda p: seen.append(list(self.out)) or 'no'), 2, self.text())
+        catalog = hashlib.sha256(b'generation: 1\ntasks: []\n').hexdigest()
+        swarm = self.real_digest(self.stage / 'swarm')
+        last = seen[0][-3:]
+        self.assertTrue(any(catalog in line for line in last), last)
+        self.assertTrue(any(f'swarm signing digest {swarm}' in line for line in last), last)
+
+    def test_ctrl_c_at_the_yes_changes_nothing_and_exits_130(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        before = self.config.read_text()
+
+        def ask(_prompt):
+            raise KeyboardInterrupt
+        self.assertEqual(self.go(ask=ask), 130, self.text())
+        self.assertEqual(self.out[-1], 'fleet-sign: nothing changed')
+        self.assertEqual((self.config.read_text(), self.calls()), (before, []))
+
     def test_both_signatures_use_the_one_trusted_ssh_keygen_and_the_screen_names_it(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         self.override_keygen('delegate-cron', "return '/usr/bin/ssh-keygen' if sign else '/x'")
