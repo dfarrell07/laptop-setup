@@ -1846,13 +1846,13 @@ class SubmBase(unittest.TestCase):
         if fail_reviews:
             self.fake.fail['%s/pulls/%d/reviews' % (r, number)] = (500, {}, b'boom')
         self.route('%s/issues/%d/comments' % (r, number), [{'user': {'login': 'carol'}, 'created_at': ago(1), 'body': 'x' * 5000}])
-        self.route('%s/pulls/%d/commits' % (r, number), [{'sha': head, 'commit': {'message': 'm' * 3000,
-                                                                              'committer': {'date': ago(3)}}}])
+        self.route('%s/pulls/%d/commits' % (r, number), [{'sha': head, 'author': {'login': user}, 'commit': {
+            'message': 'm' * 3000, 'committer': {'date': ago(3)}}}])
         self.route('%s/commits/%s/check-runs' % (r, head), {'check_runs': [{'name': 'lint', 'status': 'completed',
                                                                             'conclusion': 'success',
                                                                             'completed_at': ago(1)}]})
         self.route('%s/commits/%s/status' % (r, head), {'statuses': [{'context': 'prow', 'state': 'success',
-                                                                      'description': 'ok'}]})
+                                                                      'description': 'ok', 'updated_at': ago(1)}]})
 
     def threads(self, nodes):
         self.route('/graphql', {'data': {'repository': {'pullRequest': {'reviewThreads': {'nodes': nodes}}}}})
@@ -1924,6 +1924,7 @@ class SubmOpenPrs(SubmBase):
     def test_the_covered_line_of_a_cursor_is_read_from_its_first_line_only(self):
         self.assertEqual(pf.cursor_tokens('covered: a#1@x, b#2@y c#3@z\nnext: a#1\n'), {'a#1@x', 'b#2@y', 'c#3@z'})
         self.assertEqual(pf.cursor_tokens('next: a#1\n'), set())
+        self.assertEqual(pf.cursor_tokens('covered: a#1@x\nnext: a#1\nreported\n'), {'a#1@x'})  # a stray marker changes nothing
         self.assertEqual(pf.cursor_tokens(''), set())
         self.assertEqual(pf.key_tokens('o/r#4@h@2026-01-01T00:00:00Z'), {'o/r#4@h', 'r#4@h', 'o__r#4@h'})
         self.assertEqual(pf.key_tokens('garbage'), set())
@@ -1980,7 +1981,8 @@ class SubmOpenPrs(SubmBase):
         checks = self.readj(*p1, 'checks.json')
         self.assertEqual(checks['check_runs'][0]['conclusion'], 'success')
         self.assertEqual(checks['statuses'][0]['context'], 'prow')
-        self.assertFalse(self.exists(*p1, 'commits.json'))  # prompt 01 has no commits file
+        self.assertTrue(checks['statuses'][0]['updated_at'])  # when a push or a rerun last happened
+        self.assertEqual([c['author'] for c in self.readj(*p1, 'commits.json')], ['alice'])  # who pushed, and when
         # a bot's PR: meta and checks only
         p4 = ('daily', 'prs', 'submariner', '4')
         self.assertEqual(sorted(os.listdir(os.path.join(self.snap, *p4))), ['checks.json', 'meta.json'])
@@ -2051,7 +2053,7 @@ class SubmOpenPrs(SubmBase):
 
     def test_only_25_prs_are_kept_humans_first_and_the_rest_are_noted(self):
         pulls = [full_pull(100 + n, '%040x' % (n + 1), updated=ago(hours=1 + n * 0.01)) for n in range(23)]
-        pulls += [full_pull(200, 'a' * 40, user='renovate[bot]', updated=ago(0.1))]
+        pulls += [full_pull(200, 'a' * 40, user='red-hat-konflux-kflux-prd-rh02[bot]', updated=ago(0.1))]  # an app no list names
         pulls += [full_pull(300 + n, 'b%039x' % n, updated=ago(hours=3 + n * 0.01)) for n in range(4)]
         self.lists(submariner=pulls)
         for p in pulls:
@@ -2066,6 +2068,29 @@ class SubmOpenPrs(SubmBase):
         self.assertEqual([n['what'] for n in notes], ['submariner-io/submariner#%d' % n for n in (302, 303, 200)])
         self.assertTrue(all(n['reason'] == 'over the 25-PR cap' for n in notes))
         self.assertNotIn(302, kept)
+
+    def test_a_list_github_cuts_is_noted_and_the_newest_commits_are_kept(self):
+        self.standard()
+        base = '/repos/submariner-io/submariner'
+        self.route('%s/pulls/1' % base, dict(full_pull(1, SHA1), commits=130))
+        self.route('%s/pulls/1/commits' % base, [
+            {'sha': '%040d' % n, 'author': None, 'commit': {'author': {'name': 'n%d' % n}, 'committer': {'date': ago(1)}}}
+            for n in range(130)])  # oldest first, as GitHub lists them
+        self.route('%s/commits/%s/status' % (base, SHA1), {'total_count': 145, 'statuses': [{'context': 'prow'}] * 100})
+        self.route('%s/commits/%s/check-runs' % (base, SHA1), {'total_count': 140, 'check_runs': [{'name': 'lint'}] * 100})
+        comments = {'totalCount': 25, 'nodes': [{'author': {'login': 'b'}, 'body': 'z', 'createdAt': ago(1)}] * 20}
+        self.threads([{'path': 'f', 'line': 3, 'comments': comments}])
+        self.fake.routes['/graphql']['data']['repository']['pullRequest']['reviewThreads']['totalCount'] = 120
+        asked, original = [], pf.api_get
+        with mock.patch.object(pf, 'api_get', lambda env, path, *a, **k: (asked.append(path), original(env, path, *a, **k))[1]):
+            self.run_f('subm-open-prs')
+        self.assertIn('%s/commits/%s/status?per_page=100' % (base, SHA1), asked)
+        commits = self.readj('daily', 'prs', 'submariner', '1', 'commits.json')
+        self.assertEqual((len(commits), commits[-1]['author']), (100, 'n129'))
+        notes = {n['what']: n['reason'] for n in self.readj('daily', 'manifest.json')['truncated']}
+        for what, reason in (('check_runs', '100 of 140'), ('statuses', '100 of 145'), ('commits', '100 of 130'),
+                             ('review threads', '1 of 120'), ('comments of the thread at f:3', '20 of 25')):
+            self.assertEqual(notes.get('submariner-io/submariner#1 ' + what), 'only %s are kept' % reason)
 
     def test_hundred_page_threads_are_trimmed_under_the_400_kb_file_cap(self):
         self.standard()
@@ -2221,6 +2246,8 @@ class SubmReleaseHealth(SubmBase):
         self.route('/repos/submariner-io/releases/tags', [{'name': 'v0.20.0', 'commit': {'sha': SHA1}}])
         self.route('/repos/submariner-io/releases', {'default_branch': 'devel'})
         self.tarball('submariner-io/releases', 'devel', make_tar({'releases/v0.20.yaml': b'version: v0.20\n'}))
+        self.route('/repos/submariner-io/releases/branches', [{'name': n} for n in ('devel', 'release-0.20', 'release-0.15')])
+        self.tarball('submariner-io/releases', 'release-0.20', make_tar({'releases/v0.20.1.yaml': b'version: v0.20.1\n'}))
 
     def test_branches_runs_merges_tags_and_the_releases_checkout(self):
         self.standard()
@@ -2246,6 +2273,9 @@ class SubmReleaseHealth(SubmBase):
         self.assertEqual(self.readj('health', 'tags.json')['releases'], [{'name': 'v0.20.0', 'sha': SHA1}])
         self.assertEqual(self.readj('health', 'tags.json')['lighthouse'], [{'name': 'v0.20.1', 'sha': SHA2}])
         self.assertEqual(self.read('health', 'releases', 'releases', 'v0.20.yaml'), 'version: v0.20\n')
+        # a z-stream's definition is only on its release branch; release-0.15 is no longer active
+        self.assertEqual(self.read('health', 'releases-by-branch', 'release-0.20', 'releases', 'v0.20.1.yaml'), 'version: v0.20.1\n')
+        self.assertEqual(os.listdir(os.path.join(self.snap, 'health', 'releases-by-branch')), ['release-0.20'])
         # the open backport PR (base release-0.19) has meta and checks only; the devel one has nothing
         pr = os.path.join(self.snap, 'health', 'prs', 'submariner', '7')
         self.assertEqual(sorted(os.listdir(pr)), ['checks.json', 'meta.json'])
@@ -2304,11 +2334,14 @@ class SubmReleaseMgmtAndFbc(SubmBase):
         self.route('/repos/stolostron/submariner-addon/pulls', list(addon_pulls))
         for repo, pulls in (('stolostron/submariner-operator-fbc', fbc_pulls), ('stolostron/submariner-addon', addon_pulls)):
             self.route('/repos/' + repo, {'default_branch': 'main'})
-            self.tarball(repo, 'main', make_tar({'file.yaml': b'a: 1\n', 'vendor/skip.go': b'x'}))
+            self.tarball(repo, 'main', make_tar({'file.yaml': b'a: 1\n', 'drop-versions.json': b'{}', 'vendor/skip.go': b'x'}))
             for p in pulls:
                 self.pr_api(repo, p['number'], p['head']['sha'], base='main')
         self.route('/repos/submariner-io/releases', {'default_branch': 'devel'})
         self.tarball('submariner-io/releases', 'devel', make_tar({'r.yaml': b'r\n'}))
+        self.route('/repos/submariner-io/submariner/branches', [{'name': n} for n in ('devel', 'release-0.20')])
+        self.route('/repos/submariner-io/releases/branches', [{'name': n} for n in ('devel', 'release-0.20')])
+        self.tarball('submariner-io/releases', 'release-0.20', make_tar({'z.yaml': b'z\n'}))
         self.threads([])
 
     def test_the_weekly_snapshot_is_made_even_with_no_pr(self):
@@ -2450,7 +2483,7 @@ class EvpnOpenPrs(SubmBase):
         main = os.path.join(self.snap, 'daily', 'prs', 'evpn-gateway-appliance')
         self.assertEqual(sorted(os.listdir(main)), ['1', '4'])  # not the stale one, not the draft
         self.assertEqual(sorted(os.listdir(os.path.join(main, '1'))),
-                         ['checks.json', 'diff.patch', 'meta.json', 'reviews.json', 'threads.json'])
+                         ['checks.json', 'commits.json', 'diff.patch', 'meta.json', 'reviews.json', 'threads.json'])
         self.assertEqual(sorted(os.listdir(os.path.join(main, '4'))), ['checks.json', 'meta.json'])
         self.assertEqual(os.listdir(os.path.join(self.snap, 'daily', 'prs', 'other__tool')), ['9'])
         self.assertTrue(self.exists('daily', 'prs', 'other__tool', '9', 'diff.patch'))

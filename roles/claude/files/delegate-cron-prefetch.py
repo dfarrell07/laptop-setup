@@ -824,6 +824,7 @@ REVIEW_CAP = 1500
 COMMIT_CAP = 2000
 MAX_SUBM_DIFF = 204800
 MAX_PR_FILES = 300
+MAX_PR_COMMITS = 100
 MAX_PR_JSON = 400 * 1024
 MAX_TARBALL = 100 * 1024 * 1024
 MAX_SNAP = 800 * 1024 * 1024
@@ -836,7 +837,7 @@ MAX_NOTES = 40
 MAX_TREE_ENTRIES = 400000  # entries inspected per tarball, whatever is kept
 
 THREADS_QUERY = ('query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){'
-                 'reviewThreads(first:100){nodes{isResolved isOutdated path line comments(first:20){nodes{'
+                 'reviewThreads(first:100){totalCount nodes{isResolved isOutdated path line comments(first:20){totalCount nodes{'
                  'author{login} body createdAt}}}}}}}')
 
 
@@ -884,6 +885,11 @@ class Snap(object):
     def note(self, what, reason):
         if len(self.truncated) < MAX_NOTES:
             self.truncated.append({'what': what[:120], 'reason': reason})
+
+    def note_cut(self, what, kept, total):
+        """Note a list GitHub said is longer than what its one page gave: a failing check past the cut would read as passing."""
+        if type(total) is int and total > kept:
+            self.note(what, 'only %d of %d are kept' % (kept, total))
 
     def put(self, rel, data):
         if isinstance(data, str):
@@ -934,7 +940,7 @@ def order_prs(pulls, bots_last=True):
     """pulls = [(name, pull)], newest first, human authors before bots."""
     pulls = sorted(pulls, key=lambda c: c[1].get('updated_at') or '', reverse=True)
     if bots_last:
-        pulls.sort(key=lambda c: pr_author(c[1]) in BOT_AUTHORS)
+        pulls.sort(key=lambda c: pr_author(c[1]) in BOT_AUTHORS or pr_author(c[1]).endswith('[bot]'))
     return pulls
 
 
@@ -942,19 +948,25 @@ def review_state(reviews):
     return review_decision(reviews) or 'NONE'
 
 
-def fetch_threads(env, repo, number):
+def fetch_threads(snap, repo, number):
     owner, name = repo.split('/')
-    reply = api_get(env, '/graphql', 'application/json',
+    what = '%s#%d' % (repo, number)
+    reply = api_get(snap.env, '/graphql', 'application/json',
                     body={'query': THREADS_QUERY, 'variables': {'o': owner, 'n': name, 'p': number}})[0]
     try:
-        nodes = reply['data']['repository']['pullRequest']['reviewThreads']['nodes']
+        found = reply['data']['repository']['pullRequest']['reviewThreads']
+        nodes = found['nodes'] if isinstance(found['nodes'], list) else []
     except (KeyError, TypeError):
         raise FetchError('GraphQL gave no review threads')
+    snap.note_cut(what + ' review threads', len(nodes), found.get('totalCount'))
     out = []
-    for node in nodes if isinstance(nodes, list) else []:
+    for node in nodes:
         if not isinstance(node, dict):
             continue
-        comments = ((node or {}).get('comments') or {}).get('nodes') or []
+        listed = node.get('comments') or {}
+        comments = listed.get('nodes') or []
+        snap.note_cut('%s comments of the thread at %s:%s' % (what, node.get('path'), node.get('line')), len(comments),
+                      listed.get('totalCount'))
         out.append({'resolved': bool(node.get('isResolved')), 'outdated': bool(node.get('isOutdated')),
                     'path': node.get('path'), 'line': node.get('line'),
                     'comments': [{'author': ((c or {}).get('author') or {}).get('login'), 'created_at': (c or {}).get('createdAt'),
@@ -962,8 +974,8 @@ def fetch_threads(env, repo, number):
     return out
 
 
-def write_pr(snap, repo, dirname, pull, with_commits=False, light=False):
-    """prs/<dirname>/<n>/: meta.json, checks.json and, unless light (or a bot's PR), diff, reviews and threads."""
+def write_pr(snap, repo, dirname, pull, light=False):
+    """prs/<dirname>/<n>/: meta.json, checks.json and, unless light (or a bot's PR), diff, reviews, threads and commits."""
     env, number = snap.env, pull['number']
     what = '%s#%d' % (repo, number)
     base = 'prs/%s/%d/' % (dirname, number)
@@ -1002,7 +1014,7 @@ def write_pr(snap, repo, dirname, pull, with_commits=False, light=False):
         if got is not None:
             files = [{'filename': f.get('filename'), 'status': f.get('status'), 'additions': f.get('additions'),
                       'deletions': f.get('deletions')} for f in got if isinstance(f, dict)][:MAX_PR_FILES]
-        threads = snap.step(what + ' threads', fetch_threads, env, repo, number)
+        threads = snap.step(what + ' threads', fetch_threads, snap, repo, number)
         comments = snap.step(what + ' comments', api_pages, env, '/repos/%s/issues/%d/comments' % (repo, number), 500)
         if threads is not None or comments is not None:
             issue = [{'author': (c.get('user') or {}).get('login'), 'created_at': c.get('created_at'),
@@ -1035,21 +1047,27 @@ def write_pr(snap, repo, dirname, pull, with_commits=False, light=False):
         meta['files'] = files
     snap.put_json(base + 'meta.json', meta)
     runs = snap.step(what + ' check runs', get_data, env, '/repos/%s/commits/%s/check-runs?per_page=100' % (repo, head_sha))
-    status = snap.step(what + ' statuses', get_data, env, '/repos/%s/commits/%s/status' % (repo, head_sha))
+    status = snap.step(what + ' statuses', get_data, env, '/repos/%s/commits/%s/status?per_page=100' % (repo, head_sha))
     runs, status = (x if isinstance(x, dict) else None for x in (runs, status))
     if runs is not None or status is not None:
+        for part, key in ((runs, 'check_runs'), (status, 'statuses')):
+            snap.note_cut('%s %s' % (what, key), len((part or {}).get(key) or []), (part or {}).get('total_count'))
         snap.put_json(base + 'checks.json', {
             'check_runs': [{'name': r.get('name'), 'status': r.get('status'), 'conclusion': r.get('conclusion'),
                             'completed_at': r.get('completed_at')}
                            for r in (runs or {}).get('check_runs') or [] if isinstance(r, dict)],
-            'statuses': [{'context': s.get('context'), 'state': s.get('state'), 'description': cut(s.get('description'), 300)}
+            'statuses': [{'context': s.get('context'), 'state': s.get('state'), 'description': cut(s.get('description'), 300),
+                          'updated_at': s.get('updated_at')}
                          for s in (status or {}).get('statuses') or [] if isinstance(s, dict)]})
-    if with_commits and not light:
-        got = snap.step(what + ' commits', api_pages, env, '/repos/%s/pulls/%d/commits' % (repo, number), 100)
+    if not light:
+        got = snap.step(what + ' commits', api_pages, env, '/repos/%s/pulls/%d/commits' % (repo, number))  # oldest first, 250 at most
         if got is not None:
+            kept = got[-MAX_PR_COMMITS:]
+            snap.note_cut(what + ' commits', len(kept), full.get('commits'))
             snap.put_json(base + 'commits.json', [
                 {'sha': c.get('sha'), 'message': cut(((c.get('commit') or {}).get('message')), COMMIT_CAP),
-                 'date': (((c.get('commit') or {}).get('committer')) or {}).get('date')} for c in got if isinstance(c, dict)])
+                 'author': (c.get('author') or {}).get('login') or ((c.get('commit') or {}).get('author') or {}).get('name'),
+                 'date': (((c.get('commit') or {}).get('committer')) or {}).get('date')} for c in kept if isinstance(c, dict)])
     return True
 
 
@@ -1257,6 +1275,19 @@ def release_branches(env):
     return names, rel + ['devel']
 
 
+def fetch_releases(snap, active):
+    """The releases repository as text: its default branch under releases/ and, since a z-stream's definition is only on its
+    release branch, each active release branch it has under releases-by-branch/<branch>/."""
+    branch = default_branch(snap, RELEASES_REPO)
+    if branch:
+        fetch_tree(snap, RELEASES_REPO, branch, 'releases')
+    listed = snap.step('branches ' + RELEASES_REPO, api_pages, snap.env, '/repos/%s/branches' % RELEASES_REPO)
+    present = [b.get('name') for b in listed or [] if isinstance(b, dict)]
+    for name in active:
+        if RELEASE_BRANCH_RE.match(name) and name in present:
+            fetch_tree(snap, RELEASES_REPO, name, 'releases-by-branch/' + name)
+
+
 def branch_health(snap, repo, branch):
     env = snap.env
     quoted = urllib.parse.quote(branch, safe='')
@@ -1349,9 +1380,7 @@ def fetch_subm_release_health(env, params, state_dir, snap_root, task):
                                         for t in got if isinstance(t, dict)]
     snap.repos.append(RELEASES_REPO)
     snap.put_json('tags.json', tags)
-    branch = default_branch(snap, RELEASES_REPO)
-    if branch:
-        fetch_tree(snap, RELEASES_REPO, branch, 'releases')
+    fetch_releases(snap, active)
     snap.finish({'active_branches': active})
     return Result([Item('health', item)])
 
@@ -1370,7 +1399,7 @@ def fetch_subm_release_mgmt(env, params, state_dir, snap_root, task):
     make_dir(item)
     fetch_tree(snap, SRM_REPO, 'main', 'srm')
     for _name, pull in pulls[:15]:
-        write_pr(snap, SRM_REPO, 'srm', pull, with_commits=True)
+        write_pr(snap, SRM_REPO, 'srm', pull)
     snap.finish()
     return Result([Item('srm', item)])
 
@@ -1406,12 +1435,11 @@ def fetch_subm_fbc_addon(env, params, state_dir, snap_root, task):
         if branch:
             fetch_tree(snap, repo, branch, alias)
         for _name, pull in pulls[:10]:
-            if write_pr(snap, repo, alias, pull, with_commits=True):
+            if write_pr(snap, repo, alias, pull):
                 written.append(pr_key(repo, pull))
                 folders[written[-1]] = alias
-    branch = default_branch(snap, RELEASES_REPO)
-    if branch:
-        fetch_tree(snap, RELEASES_REPO, branch, 'releases')
+    _names, active = snap.step('release branches', release_branches, env) or ([], [])
+    fetch_releases(snap, active)
     snap.finish({'trigger': trigger})
     return Result([Item('fbc-addon', item, seen_commit(state_dir, task, written, listed_keys, folders))])
 
