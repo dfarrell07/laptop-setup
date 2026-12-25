@@ -257,6 +257,31 @@ class EnsureTests(Case):
         with self.assertRaises(fa.Refusal):
             self.ensure('off')
 
+    def test_on_is_refused_while_the_account_of_an_agent_to_start_is_signed_out(self):
+        rows = [{'name': 'mon', 'state': 'missing', 'pair': 'claude/personal'}, {'name': 'up', 'state': 'running', 'pair': 'codex/personal'}]
+        plan = json.dumps({**json.loads(PLAN_OK), 'agents': rows})
+        tool = self.home / '.local/bin/logins'
+
+        def answer(text):
+            tool.write_text("#!/bin/sh\n[ \"$*\" = --json ] || exit 9\ncat <<'E'\n%s\nE\nexit 1\n" % text)
+            tool.chmod(0o755)
+
+        def states(**logins):
+            answer(json.dumps({'logins': [{'name': name, 'state': state} for name, state in logins.items()]}))
+        before = self.config.read_text()
+        states(claude='missing')
+        with self.assertRaises(fa.Refusal) as caught:
+            self.ensure('on', plan=plan)
+        self.assertIn('relogin claude)', str(caught.exception))
+        self.assertEqual(self.config.read_text(), before)
+        self.assertFalse(any(line.startswith('make') for line in self.logged()))
+        after = json.dumps({**json.loads(PLAN_ON), 'agents': rows})
+        states(claude='expiring', **{'codex-personal': 'missing'})  # still good, and an agent that already runs
+        self.assertEqual(self.ensure('on', plan=plan, after=after), 0)
+        for odd in ('not json', '[]', '{"logins": [3]}'):  # no verdict refuses nothing
+            answer(odd)
+            self.assertEqual(self.ensure('on', plan=plan, after=after), 0, odd)
+
     def test_a_disabled_plan_is_clean_a_strange_shape_and_a_failing_after_plan_are_not(self):
         disabled = json.dumps({'result': 'disabled', 'spec': 1, 'start_possible': True, 'agents': [{'name': 'a', 'state': 'missing'}]})
         self.assertEqual(self.ensure('on', disabled, after=PLAN_ON), 0)

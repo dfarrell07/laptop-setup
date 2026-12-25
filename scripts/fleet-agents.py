@@ -10,7 +10,8 @@
       Sets `agent_swarm_ensure_enabled` in config.yml (one idempotent line) and applies the agents_swarm chunk (no sudo, no
       secret), in the checkout the command runs from (its config.yml), which must be clean and not ahead of its upstream. `on`
       refuses unless `agent-swarm ensure --plan` is clean for the applied, signed spec (exit 0, no blocked row, at least one
-      standing agent, and reports start_possible); after the apply the plan must read ok with a standing agent, enabled and start_possible
+      standing agent, and reports start_possible) and while `logins --json` says that a standing agent's account is signed out (its
+      three starts a day would go to a login screen, and the agent would stay down until the next day); after the apply the plan must read ok with a standing agent, enabled and start_possible
       true, or the command fails and says to run fleet-ensure-off. A failed or stopped apply, a plan that cannot be read, ctrl-C and
       SIGTERM or SIGHUP anywhere after the edit begins take back the line this run turned on and apply again; when config.yml cannot
       be put back (it changed meanwhile, or the save failed) nothing more is run and the message says to run `make fleet-ensure-off`.
@@ -437,8 +438,32 @@ def plan_is_clean(home, on=False, expect=None, need_start=False):
     if need_start and 'start_possible' not in data:
         return False, ('this agent-swarm cannot say whether a start is possible (its plan has no start_possible field), so ensure-on '
                        'cannot succeed until that change is in (the swarm-team pull request)')
+    gone = signed_out(home, rows) if need_start else []
+    if gone:
+        return False, (f'signed out here: {", ".join(gone)}. An agent gets 3 starts a day and one that meets a login screen uses them up, '
+                       f'so sign in first (relogin {" ".join(gone)}), then run this again')
     names = ', '.join(f"{row['name']} {row['state']}" for row in rows)
     return True, f"{data.get('spec')} standing, {data.get('running')} running, {data.get('missing')} missing: {names}"
+
+
+LOGIN_OF_PAIR = {'claude/personal': 'claude', 'claude/personal2': 'claude-personal2', 'codex/work': 'codex-work',
+                 'codex/personal': 'codex-personal', 'codex/personal2': 'codex-personal2'}  # names of group_vars/all/logins.yml
+
+
+def signed_out(home, rows):
+    """The logins (their `relogin` names) that the standing agents not running yet need and `logins --json` says are gone. An answer
+    that cannot be read, or a login it cannot tell about, refuses nothing: the plan and the timer's own limits still hold."""
+    want = {LOGIN_OF_PAIR.get(row.get('pair')) for row in rows if row['state'] not in ('running', 'started')} - {None}
+    tool = home / '.local/bin/logins'
+    if not want or not tool.is_file():
+        return []
+    try:
+        result = subprocess.run([str(tool), '--json'], capture_output=True, text=True, env=clean_env(), timeout=180,
+                                stdin=subprocess.DEVNULL)
+        entries = json.loads(result.stdout)['logins']
+        return sorted(e['name'] for e in entries if e.get('name') in want and e.get('state') == 'missing')
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+        return []
 
 
 def git_out(root, *argv):
@@ -473,8 +498,8 @@ def ensure(args, out=print, home=None, root=None, make='make'):
     if value:
         clean, why = plan_is_clean(home, need_start=True)
         if not clean:
-            raise Refusal(f'{why}: config.yml is not changed' + ('' if 'start_possible' in why or 'cannot start' in why else
-                                                                  '; apply a signed spec with standing agents first'))
+            known = any(word in why for word in ('start_possible', 'cannot start', 'relogin'))
+            raise Refusal(f'{why}: config.yml is not changed' + ('' if known else '; apply a signed spec with standing agents first'))
         expect = applied_digest(home)
         if expect is None:
             raise Refusal('agent-swarm status does not show a verified applied spec: config.yml is not changed; apply a signed spec first')
