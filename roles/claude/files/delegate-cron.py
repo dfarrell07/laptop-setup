@@ -112,6 +112,7 @@ SSH_KEYGEN_PATHS = ('/usr/bin/ssh-keygen', '/bin/ssh-keygen')
 SSH_KEYGEN_SIGN_EXTRA = ('/opt/homebrew/bin/ssh-keygen', '/usr/local/bin/ssh-keygen')
 TRUSTED_UIDS = (0,)
 START_ACTIONS = ('run', 'start')
+NO_FILLER = 'no account on this machine may take a filler run'
 STOP_CODES = (2, 4)  # delegate run: usage error (a config or scheduler bug), content class refused (a catalog bug)
 WAIT_CODE = 3  # delegate run: no allowed account has room: not a failure
 EXIT_CATEGORIES = {2: 'usage error', 3: 'no account has room', 4: 'content class refused'}  # never delegate's own words
@@ -1348,7 +1349,7 @@ def clean_state(state, runs_root, staged_dir, snap_dir):
             st['recent_walls'] = [w for w in st.get('recent_walls', []) if w[1] <= future // 60]
         out['tasks'][task_id] = st
     elastic = state.get('elastic') if isinstance(state.get('elastic'), dict) else {}
-    out['elastic'] = _clean_holder(elastic, ('skips', 'bad', 'index', 'next_try', 'cooldown_until'), ('off',), future)
+    out['elastic'] = _clean_holder(elastic, ('skips', 'bad', 'index', 'next_try', 'cooldown_until'), ('off', 'no_account'), future)
     for key, launching in (('running', False), ('launching', True)):
         entries = state.get(key) if isinstance(state.get(key), list) else []
         out[key] = []
@@ -2912,8 +2913,9 @@ def process_elastic(ctx, cat, ts, deadline):
         obj = json.loads(out) if code == 0 else None
     except ValueError:
         obj = None
+    el['no_account'] = isinstance(obj, dict) and obj.get('accounts') == []  # it looked at none: no reset will change that
     if not pick_says_go(obj):
-        elastic_skip(ctx, el, ts, 'nothing spare' if code == 0 else 'pick exit %d' % code)
+        elastic_skip(ctx, el, ts, NO_FILLER if el['no_account'] else 'nothing spare' if code == 0 else 'pick exit %d' % code)
         return
     target = obj.get('target')
     if not (isinstance(target, str) and TARGET_RE.match(target)):
@@ -3311,7 +3313,8 @@ def cmd_status(args, settings):
             + ('  queued: %s' % ' '.join(view['queued']) if view['queued'] else ''))
     el = data['elastic']
     if el:
-        say('elastic: %s%s' % ('off (%s)' % 'no usable pick or stopped' if el.get('off') else 'on',
+        say('elastic: %s%s' % ('off (%s)' % 'no usable pick or stopped' if el.get('off') else
+                               'on, but ' + NO_FILLER if el.get('no_account') else 'on',
                                ', last %s' % el['last']['outcome'] if el.get('last') else ''))
     return 0
 
@@ -3619,6 +3622,8 @@ def cmd_check(args, settings):
             line('WARN', 'stopped tasks: %s (see the log)' % ', '.join(stopped))
         if state['elastic'].get('off'):
             line('WARN', 'elastic is off (no usable delegate pick, or stopped)')
+        elif state['elastic'].get('no_account'):
+            line('WARN', 'elastic starts nothing: ' + NO_FILLER)
         line('PASS', '%d run(s) going' % running_count(state))
     except (CronError, OSError) as exc:
         line('WARN', 'state: %s' % exc)

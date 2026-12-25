@@ -412,6 +412,10 @@ checked by tests against the rendered files.
 
 With `settings.elastic.enabled`, a tick that has no due work asks `delegate pick --kind K --content C --json` whether an account
 has quota to spare. An empty `targets` list or a `skip` action means no: elastic waits 5, 10, 20, then 30 minutes between asks.
+When `pick` looked at no account at all, `status` and `check` say `no account on this machine may take a filler run`. That is the
+rule on a Mac today: a confined run cannot use `agy` or `codex` there, a scheduled one never uses another person's account, and
+`pick` never offers `claude:personal`, the account delegate keeps for sessions. The Mac's timed tasks run on that one account
+alone, and wait while its week is at or below delegate's `ANCHOR_FLOOR` (30% left).
 Otherwise it runs the next prompt of `prompts/<folder>/*.txt` (rotating, hash pinned in `elastic_sha256`) through
 `delegate run`, at most `workers` at a time, never takes the last free slot (a due clock task always finds one) and waits 60
 seconds after a start. A delegate without `pick` turns elastic off with one warning. An elastic run refused with exit 2 or 4 turns
