@@ -350,6 +350,26 @@ class TodoHereTests(unittest.TestCase):
         self.assertEqual(data['ignored'], 0)
         self.assertEqual([p.name for p in self.sub().iterdir() if not p.name.endswith('.json')], [])
 
+    def test_two_adders_cannot_both_take_the_last_slot(self):
+        for i in range(todo_here.MAX_PER_ACCOUNT - 1):
+            self.write_item(f'{UID}/fill-{i:03d}.json', id=f'fill-{i:03d}')
+        for _round in range(3):
+            procs = [self.spawn(f'race-{_round}-{i}') for i in range(6)]
+            results = [proc.communicate(timeout=60) + (proc.returncode,) for proc in procs]
+            done = sum(1 for r in results if r[2] == 0)
+            self.assertEqual(done, 1 if _round == 0 else 0, results)
+            self.assertEqual(len(list(self.sub().glob('*.json'))), todo_here.MAX_PER_ACCOUNT)
+            self.assertEqual(self.listed()['ignored'], 0)
+
+    def test_an_item_between_four_and_eight_kib_round_trips(self):
+        out = self.run_it('add', 'fat', '--needs', 'reboot', '--what', '\u20ac' * 200, '--command', '\u20ac' * 400,
+                          '--why', '\u20ac' * 1500)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        size = (self.sub() / 'fat.json').stat().st_size
+        self.assertTrue(4096 < size <= 8192, size)
+        (item,) = self.listed()['items']
+        self.assertEqual((item['what'], item['why']), ('\u20ac' * 200, '\u20ac' * 1500))
+
     def test_several_agents_re_adding_one_id_leave_exactly_one_whole_item(self):
         procs = [self.spawn('held-step', '--why', f'version {i} ' + 'y' * 800) for i in range(12)]
         for proc in procs:
