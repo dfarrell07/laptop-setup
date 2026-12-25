@@ -3253,6 +3253,19 @@ class AgentStartSwarm(AgentStartBase):
         self.assertIn('is not inside the worktree run made for it', out['r'].stderr)
         self.assertEqual(self.claude_calls(), 1)
 
+    def test_resume_session_itself_asks_for_the_swarms_caller(self):
+        # the early check (swarm_bypass_caller_only) left out of a copy of the script: resume_session, on valid state, still refuses
+        name, sdir, _, _ = self.ended_swarm_bypass('rs')
+        text = (self.out / 'agent-start-bypass').read_text()
+        early = 'swarm_bypass_caller_only() {\n'
+        self.assertEqual(text.count(early), 1)
+        (self.out / 'agent-start-noearly').write_text(text.replace(early, early + '\treturn 0\n'))
+        refused = self.start('resume', name, '--session-id', '0b7c1f52-93aa-4c1e-8d5e-2f4a6b7c8d9e', script='agent-start-noearly')
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn('only agent-swarm restarts or resumes it', refused.stderr)
+        self.assertEqual(self.claude_calls(), 1)
+        self.assertFalse((sdir / 'resume').exists())
+
     def test_resume_of_a_swarm_bypass_session_with_an_unreadable_state_still_asks_for_the_caller(self):
         name, sdir, _, _ = self.ended_swarm_bypass('ur')
         sdir.chmod(0o755)  # valid_sdir fails: the early caller check lets it through, resume_session refuses it
@@ -3302,6 +3315,21 @@ class AgentStartSwarm(AgentStartBase):
         self.assertIn('needs the shipped draft-only posture file', result.stderr)
         result = self.as_swarm('check', *self.run_args(dir=repo, extra=self.bypass_extra(), name='cf')[1:])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_an_auto_swarm_session_with_a_worktree_still_resumes_under_a_linked_worktrees_folder(self):
+        # run takes a linked $STATE/worktrees for an auto session, so resume does too: the link and repository checks are bypass only
+        name = 'claude-personal-src-lk'
+        result = self.as_swarm(*self.run_args(dir=self.repo(), extra=['--via', 'swarm'], name='lk'))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex((self.state() / name / 'meta').read_text(), r'(?m)^worktree=.+$')
+        self.call('claude')
+        self.tmux('kill-server')
+        root = self.state() / 'worktrees'
+        aside = self.work / 'worktrees-aside'
+        shutil.move(str(root), str(aside))
+        root.symlink_to(aside)
+        ok = self.as_swarm('resume', name, '--session-id', '0b7c1f52-93aa-4c1e-8d5e-2f4a6b7c8d9e')
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
 
     def test_a_linked_worktrees_folder_is_refused_for_a_swarm_bypass(self):
         repo = self.repo()

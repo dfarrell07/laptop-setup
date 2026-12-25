@@ -380,13 +380,16 @@ What each check stops, and what it does not:
 
 - **The caller test** takes `--via swarm --mode bypass` only from a parent process that is the python3 Ansible found when it
   rendered `agent-start` (`TRUST_PY`, resolved; never a `python3` the caller's PATH finds), with `-I` and the deployed
-  `agent-swarm.py` path (fixed at render) as its first arguments. It runs the system's own `readlink`, `realpath`, `uname` and
-  `ps` from `/usr/bin` and `/bin`, not the caller's PATH. On Linux it reads `/proc`, so `exec -a` renaming does not pass, and an
+  `agent-swarm.py` path (fixed at render) as its first arguments. `TRUST_PY` is the laptop-setup checkout's `.venv` python
+  (`ansible_playbook_python`): after an apply from a worktree whose `.venv` is later deleted, the test refuses every caller, so
+  bypass is off until the next apply from a checkout that keeps it (it fails closed). It runs the system's own `uname` and `ps`
+  from `/usr/bin` and `/bin`, not the caller's PATH, and on Linux compares `/proc/<parent>/exe` with `TRUST_PY` by `[[ -ef ]]`,
+  a shell keyword. On Linux it reads `/proc`, so `exec -a` renaming does not pass, and an
   unreadable `/proc` entry is a refusal; macOS has only `ps`, which a renamed process fools. It stops a plain agent passing the
   flags by accident or on a relayed instruction. It does not stop anything running as this user on purpose: that can run or edit
   the user-owned `agent-swarm.py`, rewrite its own argv on macOS, rewrite the argument memory of a real python process, load code
-  into the real python with `LD_PRELOAD`, or hand `agent-start` exported shell functions (`BASH_FUNC_...`) that replace the
-  builtins it calls.
+  into the real python with `LD_PRELOAD`, hand `agent-start` exported shell functions (`BASH_FUNC_...`) that replace the
+  builtins it calls, or set `BASH_ENV` to a file that defines replacements (`read`, `readlink`, `realpath`) before it runs.
 - **The two switches** are guardrails while the switch is on: `config.yml` and the deployed `agent-start` are files the same account
   can edit, so the owner's signature on the spec is what records his decision, not a lock an agent cannot pick.
 - **`posture: draft-only`** under bypass is only prefix Bash deny rules. `bash -c 'git push'`, `env git push`,
@@ -401,7 +404,8 @@ on how it starts and restarts, not on who talks to it.
 in the same conversation, and once it ends `ensure` starts it afresh.
 
 Launch checks. These apply to swarm sessions in bypass mode only; the manager's (agentd's) bypass sessions start and resume as
-before, and a swarm `auto` session that has a worktree gets only the resume check that its start folder is still in that worktree.
+before, and a swarm `auto` session that has a worktree gets only the resume check of the worktree's path shape and that its start
+folder is still in it (no link or repository identity check, as `run` takes a linked `$STATE/worktrees` for it).
 The launch step of a swarm bypass session runs only in the tmux pane `agent-start` made for it (the pane's process is the launch),
 in the start folder recorded for it, inside the worktree `run` made for that session (`$STATE/worktrees/<session>.<suffix>`, not
 linked, with no link at `$STATE/worktrees` or `$STATE`, and a worktree of the repository `run` recorded: the same git common

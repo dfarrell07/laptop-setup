@@ -597,15 +597,15 @@ manager_caller() {
 swarm_caller() {
 	# the system's own tools, never ones the caller's PATH finds first (a python3 that is another program, a readlink that lies)
 	local PATH=/usr/bin:/bin:/usr/sbin:/sbin
-	local args interp a1 a2 exe
+	local args interp a1 a2
 	# only the python3 Ansible found when it rendered this script (TRUST_PY): without it no caller is the swarm's program
 	case $TRUST_PY in /*) [ -x "$TRUST_PY" ] || return 1 ;; *) return 1 ;; esac
 	if [ "$(uname -s)" = Linux ] || [ -d /proc/self ]; then
 		# Linux: the real argument vector (NUL-separated) and the real program, which `exec -a` cannot fake: argv[0] is the
 		# interpreter, then -I and the script as their own arguments. The program must be TRUST_PY, resolved; nothing
 		# readable here means no
-		[ -r "/proc/$PPID/cmdline" ] && exe=$(readlink "/proc/$PPID/exe" 2>/dev/null) && [ -n "$exe" ] || return 1
-		[ "$(realpath "$TRUST_PY" 2>/dev/null)" = "$exe" ] || return 1
+		# (-ef inside [[ ]], a keyword no function replaces, compares the files /proc/PID/exe and TRUST_PY lead to)
+		[[ -r /proc/$PPID/cmdline && /proc/$PPID/exe -ef $TRUST_PY ]] || return 1
 		{ IFS= read -r -d '' _; IFS= read -r -d '' a1; IFS= read -r -d '' a2; } <"/proc/$PPID/cmdline" || return 1
 		[ "$a1" = -I ] && [ "$a2" = "$SWARM_PY" ] && return 0
 		return 1
@@ -638,18 +638,23 @@ swarm_bypass_caller_only() {
 }
 
 # Whether a swarm session ($2, state directory $1, its meta in M_*) still has the place run made for it: the
-# worktree $STATE/worktrees/<session>.<six letters or digits>, a real folder (no link in the way, nor at $STATE or $STATE/worktrees)
-# that is not the worktrees folder itself, and its start folder inside it. BYPASS_WHY says why not.
+# worktree $STATE/worktrees/<session>.<six letters or digits>, a real folder that is not the worktrees folder itself, and its
+# start folder inside it. With $3 bypass (a session in --mode bypass) also no link at $STATE or $STATE/worktrees, and the
+# worktree is one of the recorded repository's; an auto session gets only the shape and start folder check. BYPASS_WHY says why not.
 bypass_place() {
 	local wtroot wtreal startreal start
 	start=$(meta_get "$1" start)
 	BYPASS_WHY="the start folder of $2 is not inside the worktree run made for it ($M_worktree)"
-	if [ -L "$STATE" ] || [ -L "$STATE/worktrees" ]; then BYPASS_WHY="$STATE/worktrees is a symbolic link"; return 1; fi
+	if [ "${3:-bypass}" = bypass ] && { [ -L "$STATE" ] || [ -L "$STATE/worktrees" ]; }; then
+		BYPASS_WHY="$STATE/worktrees is a symbolic link"
+		return 1
+	fi
 	case $M_worktree in "$STATE/worktrees/$2".??????) ;; *) return 1 ;; esac
 	case ${M_worktree##*.} in *[!A-Za-z0-9]*) return 1 ;; esac
 	[ -d "$M_worktree" ] && [ ! -L "$M_worktree" ] && [ -d "$start" ] && [ ! -L "$start" ] || return 1
 	wtroot=$(abspath "$STATE/worktrees") && wtreal=$(abspath "$M_worktree") && startreal=$(abspath "$start") || return 1
 	[ "$wtreal" != "$wtroot" ] && under "$wtreal" "$wtroot" && under "$startreal" "$wtreal" || return 1
+	[ "${3:-bypass}" = bypass ] || return 0
 	# and it is a worktree of the repository run recorded, not another one put at that path: the same git common directory
 	BYPASS_WHY="$M_worktree is not a worktree of $M_repo, the repository run made it from"
 	local mine theirs
@@ -1527,7 +1532,8 @@ EOF4
 	run_mark='' prompt_sha=''
 	if [ "$VIA:$MODE" = swarm:bypass ]; then
 		run_mark=$(new_uuid) || die "cannot make a launch mark"
-		prompt_sha=$(sha_text "$(cat -- "$prompt")") || die "cannot read $prompt"
+		prompt_sha=$(cat -- "$prompt") || die "cannot read $prompt"
+		prompt_sha=$(sha_text "$prompt_sha")
 	fi
 	if [ "$HARNESS" != claude ]; then # only Claude sessions message back
 		[ -z "$reported" ] || echo "warning: --report-to is ignored: $HARNESS sessions do not message back (read $RESULTS/$SESSION.md)" >&2
@@ -1836,7 +1842,7 @@ resume_session() {
 	[ "$M_via:$M_mode" = swarm:bypass ] && bypass=1
 	[ -z "$bypass" ] || swarm_caller || die "$(swarm_bypass_refusal "$s")" 2
 	if [ "$M_via" = swarm ] && { [ -n "$M_worktree" ] || [ -n "$bypass" ]; }; then
-		bypass_place "$sdir" "$s" || die "refused: $BYPASS_WHY"
+		bypass_place "$sdir" "$s" "$([ -n "$bypass" ] && echo bypass || echo auto)" || die "refused: $BYPASS_WHY"
 	fi
 	[ "$M_via" != swarm ] || [ -z "$M_keep" ] || die "refused: keep=1 with via=swarm in $sdir/meta (a swarm session is never kept)" 2
 	title=$M_title
