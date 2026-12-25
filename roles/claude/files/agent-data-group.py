@@ -529,14 +529,17 @@ def transport_override(d, *opts, shared=None):
     folder's own state, judged with the folder; every other line counts, includes (onbranch, gitdir) and config.worktree too."""
     if env_override():
         return True
-    status, out = git_run(d, *opts, "config", "--show-origin", "--get-regexp", TRANSPORT_KEYS)
+    status, out = git_run(d, *opts, "config", "--show-origin", "-z", "--get-regexp", TRANSPORT_KEYS)
+    fields = out.split("\0")  # origin, then "key\nvalue", NUL-ended each: a value with a line break cannot hide its second line
     lines = []
-    for line in out.splitlines():
-        origin, _, line = line.partition("\t")
-        if shared and line.lower().startswith("branch.") and origin.startswith("file:") and \
-                os.path.realpath(os.path.join(d, origin[5:])) == os.path.join(shared, "config"):
+    for origin, entry in zip(fields[0::2], fields[1::2]):
+        key, _, value = entry.partition("\n")
+        if "\n" in value:
+            return True
+        if shared and key.lower().startswith("branch.") and origin.startswith("file:") and \
+                os.path.realpath(os.path.join(d, origin[5:])) == os.path.realpath(os.path.join(shared, "config")):
             continue
-        lines.append(line)
+        lines.append(f"{key} {value}")
     out = "\n".join(lines)
     if status == 0 and not lines:
         status = 1

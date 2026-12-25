@@ -1214,6 +1214,27 @@ class DataGroupTests(unittest.TestCase):
         self.git(top, 'config', 'includeIf.onbranch:feat.path', 'evil')
         self.assertEqual(self.answer_content(top), (6, 'internal'))
 
+    def test_a_multi_line_transport_value_is_not_confirmed(self):
+        # git prints the second line of a value without its key: it must not be dropped as an empty line
+        self.machine(open_orgs=['github.com/up'])
+        for n, (key, value) in enumerate((('filter.x.smudge', 'git-lfs smudge\n/usr/bin/id'),
+                                          ('branch.main.remote', 'origin\nhttps://evil.example/x'))):
+            top = self.repo(f'proj/ml{n}', 'https://github.com/up/lib')
+            self.assertEqual(self.answer_content(top), (0, 'open'))
+            self.git(top, 'config', key, value)
+            self.assertNotEqual(self.answer_content(top), (0, 'open'), key)
+
+    def test_a_linked_worktree_with_a_symlinked_shared_config_is_still_judged_by_its_repository(self):
+        self.machine('personal', work_orgs=['acme'], personal_owners=['me'])
+        top = self.repo('proj/sym', 'https://github.com/me/top')
+        self.git(top, 'config', 'branch.feat.remote', 'https://github.com/me/top.git')
+        real = top / '.git' / 'real-config'
+        (top / '.git' / 'config').rename(real)
+        (top / '.git' / 'config').symlink_to('real-config')
+        linked = top / '.claude' / 'worktrees' / 'a'
+        self.git(top, 'worktree', 'add', '-q', '-b', 'feat', str(linked))
+        self.assertEqual(self.answer_content(top), (0, 'personal'))
+
     def test_a_linked_worktree_does_not_hide_a_work_remote_in_its_submodules(self):
         self.machine('personal', work_orgs=['acme'], personal_owners=['me'])
         top = self.repo('proj/top3', 'https://github.com/me/top')
