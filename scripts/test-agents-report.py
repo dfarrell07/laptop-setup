@@ -214,6 +214,21 @@ class Sessions(Base):
         # idle state with no handoff and no screen time stays unknown
         self.assertEqual(by['claude-work-slackbot-usage-bot']['idle'], 'n/a')
 
+    def test_long_title_comes_from_status_and_odd_second_table_rows(self):
+        text = AGENTD.replace("Daniel's EVPN Metrics        /home", "Daniel's EVPN Metr...       /home") + \
+            'codex   .codex             -        -                              busy     -                    1d    4242     repo               /home/u/r\n'
+        self.write('.local/state/agent-handoff/named-Daniel_s_EVPN_Metrics_Extra_Long_Name-0123456789.md', '# E\nStanding: metrics\n', mtime=NOW - 5)
+        table = {('agentd', 'list'): (0, text), ('claude', 'agents'): (0, '[]'),
+                 ('agentd', 'status', 'claude-personal-evpn-long-name-evpn-corenet'): (0, "pair=x\ntitle=Daniel's EVPN Metrics Extra Long Name\n")}
+        with mock.patch.object(ar, 'run', fake_run(table)):
+            rows = ar.collect_sessions('ThinkPad', 6, self.report())
+        by = {r['name']: r for r in rows}
+        self.assertEqual(by["Daniel's EVPN Metrics Extra Long Name"]['doing'], 'metrics')
+        odd = [r for r in rows if r['name'] == 'codex session']
+        self.assertEqual(len(odd), 1)
+        self.assertEqual(odd[0]['state'], 'running')
+        self.assertIn('no name', odd[0]['doing'])
+
     def test_no_agentd_is_unknown_not_idle(self):
         report = self.report()
         with mock.patch.object(ar, 'run', fake_run({})):
@@ -245,6 +260,17 @@ class Swarm(Base):
         self.assertEqual((by['Promotion']['state'], by['Promotion']['idle']), ('not started', 'unknown'))
         self.assertIn('signature missing', by['Promotion']['reason'])
         self.assertEqual(len(rows), 5)  # three declared (one merged with its session), two other sessions
+
+    def test_swarm_started_session_is_not_called_outside(self):
+        self.write('.local/state/fleet-staging/swarm/swarm.yml', SWARM_YML)
+        sessions = [ar.row('ThinkPad', 'Scheduler', 'swarm long-lived agent', state='running', last=NOW)]
+        status = {'machine': 'box', 'applied': 'abc', 'signature': 'ok', 'verified': True, 'agents': [{'name': 'scheduler'}, {'name': 'evpn'}]}
+        with mock.patch.object(ar, 'run', fake_run({('agent-swarm', 'status'): (0, json.dumps(status))})):
+            rows = ar.collect_swarm('ThinkPad', 6, self.report(), sessions)
+        by = {r['name']: r for r in rows}
+        self.assertIn('started by the swarm', by['Scheduler']['reason'])
+        self.assertEqual(by['EVPN']['state'], 'stopped')
+        self.assertEqual(by['Promotion']['state'], 'not started')
 
     def test_bad_spec_is_unknown(self):
         self.write('.local/state/fleet-staging/swarm/swarm.yml', 'machines: [')
@@ -305,6 +331,13 @@ class Jobs(Base):
         self.assertIn('last fired 2m ago', by['agentd-upkeep']['doing'])
         self.assertEqual((by['laptop-auto-apply']['state'], by['laptop-auto-apply']['reason']), ('stopped', 'last run failed'))
         self.assertIsNone(by['laptop-auto-apply']['last'])
+
+    def test_launchd_labels(self):
+        text = 'PID\tStatus\tLabel\n123\t0\tcom.example.agentd\n-\t0\tcom.example.delegate-cron\n-\t78\tcom.example.claude-refresh\n-\t0\tcom.apple.x\n'
+        with mock.patch.object(ar, 'run', fake_run({('launchctl', 'list'): (0, text)})):
+            rows = ar.jobs_launchd('Mac', self.report())
+        self.assertEqual({r['name']: r['state'] for r in rows},
+                         {'com.example.agentd': 'running', 'com.example.delegate-cron': 'waiting', 'com.example.claude-refresh': 'stopped'})
 
 
 class Remote(Base):

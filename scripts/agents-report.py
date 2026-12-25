@@ -41,7 +41,7 @@ TOKEN = re.compile(r'\b(?:gh[pousr]_|github_pat_|sk-|xox[abprs]-|AKIA|AIza|glpat
 FIRST = re.compile(r'^(?P<name>\S+)\s+(?P<state>running|exited:\d+|ended)\s+(?P<result>\S+)\s+(?P<started>\d{4}-\d\d-\d\dT\S+Z)\s+'
                    r'(?P<age>\S+)\s+(?P<idle>\S+)\s+(?P<pair>\S+)\s+(?P<title>.*?)\s+(?P<dir>[/~]\S*)(?P<rest>.*)$')
 SECOND = re.compile(r'^(?P<tool>\S+)\s+(?P<acct>\S+)\s+(?P<id>[0-9a-f]{8}|-)\s+(?P<name>.*?)\s+(?P<state>idle|busy|unknown)\s+'
-                    r'(?P<started>\d{4}-\d\d-\d\dT\S+Z)\s+(?P<age>\S+)\s+(?P<pid>\d+)\s+(?P<repo>\S+)\s+(?P<dir>\S+)\s*$')
+                    r'(?P<started>\d{4}-\d\d-\d\dT\S+Z|-)\s+(?P<age>\S+)\s+(?P<pid>\d+)\s+(?P<repo>\S+)\s+(?P<dir>\S+)\s*$')
 STANDING = re.compile(r'^\s*(?:[-*]\s*)?\**Standing:\**\s*(\S.*)$')
 
 
@@ -271,6 +271,9 @@ def collect_sessions(label, hours, report):
         r = row(label, title or s['name'], 'swarm long-lived agent' if s['rest'].split()[:1] == ['swarm'] else 'interactive session',
                 account=s['pair'], source='agentd list', title=clean(title or s['name'], 80), session=clean(s['name'], 120))
         info = agentd_mode(s['name'])
+        if info.get('title') and info['title'] != '-':  # the list cuts a title over 28 characters
+            title = info['title']
+            r['name'] = r['title'] = clean(title, 80)
         r['content'] = clean(info.get('group', 'unknown'), 20)
         r['posture'] = clean('mode ' + info['mode'], 30) if info.get('mode') else 'unknown'
         idle = parse_idle(s['idle'])
@@ -288,7 +291,8 @@ def collect_sessions(label, hours, report):
         rows.append(r)
     for s in second:
         manager = s['acct'].endswith('-manager')
-        r = row(label, s['name'] or s['id'], 'machine job' if manager else 'interactive session', account=clean(s['tool'] if s['acct'].lstrip('.') == s['tool'] else s['tool'] + '/' + s['acct'].lstrip('.'), 40),
+        unnamed = s['name'] in ('', '-')
+        r = row(label, s['id'] if unnamed and s['id'] != '-' else s['tool'] + ' session' if unnamed else s['name'], 'machine job' if manager else 'interactive session', account=clean(s['tool'] if s['acct'].lstrip('.') == s['tool'] else s['tool'] + '/' + s['acct'].lstrip('.'), 40),
                 source='agentd list', session=s['id'], title=clean(s['name'], 80))
         entry = (claude or {}).get(s['id'])
         status = s['state']
@@ -301,7 +305,10 @@ def collect_sessions(label, hours, report):
         r['state'] = {'busy': 'running', 'idle': 'idle', 'waiting': 'waiting'}.get(status, 'unknown')
         if status == 'busy':
             r['last'], r['basis'] = now(), 'busy now'
-        attach_handoff(r, index, s['name'])
+        if unnamed:
+            r['doing'] = 'unknown (session has no name, so no handoff)'
+        else:
+            attach_handoff(r, index, s['name'])
         rows.append(r)
     return rows
 
@@ -368,6 +375,7 @@ def collect_swarm(label, hours, report, sessions):
         title = entry.get('title') or name
         live = next((s for s in sessions if s['kind'] != 'machine job' and id(s) not in merged and norm(s['title']) == norm(title)), None)
         r = live or row(label, title, 'swarm long-lived agent', source='swarm spec')
+        by_swarm = live is not None and live['kind'] == 'swarm long-lived agent'
         if live is not None:
             merged.add(id(live))
         r['kind'] = 'swarm long-lived agent'
@@ -382,7 +390,8 @@ def collect_swarm(label, hours, report, sessions):
                            'declared in the %s spec, ' % '+'.join(where[name]) +
                            ('signature missing: nothing runs it' if unsigned else 'not in the applied snapshot'))
         else:
-            r['reason'] = (r['reason'] + '; ' if r['reason'] else '') + 'declared in the %s spec; running outside it' % '+'.join(where[name])
+            r['reason'] = (r['reason'] + '; ' if r['reason'] else '') + 'declared in the %s spec; %s' % (
+                '+'.join(where[name]), 'started by the swarm' if by_swarm else 'running outside it')
         rows.append(r)
     return rows + [s for s in sessions if id(s) not in merged]
 
