@@ -486,7 +486,7 @@ manager_pane() {
 	set -- -n "$name" --remote-control --permission-mode dontAsk --model sonnet --autocompact {{ claude_agentd_compact_window | int }} --no-chrome
 	# The startup prompt is for a new conversation only: a continued one would re-read its whole context (up to 100k
 	# tokens, cache cold after a reboot) to answer it, at every start of a crash loop
-	prompt='Run `agentd list` and report the result in one line.'
+	prompt='Run `agentd list` and report the result in one line. Then run `agentd session-state --nudges` and send what it lists.'
 	# Claude keeps a folder's conversations under its path with every other character a dash. The first start has none
 	# to continue (--continue would exit), and one that cannot be continued (claude exits within 30 s) gives way to a
 	# new conversation under the same name. agentd upkeep's daily restart asks for a new one (fresh-start), to
