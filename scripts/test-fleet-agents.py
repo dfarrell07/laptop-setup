@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -281,6 +282,14 @@ class EnsureTests(Case):
         for odd in ('not json', '[]', '{"logins": [3]}'):  # no verdict refuses nothing
             answer(odd)
             self.assertEqual(self.ensure('on', plan=plan, after=after), 0, odd)
+
+    def test_every_pair_an_agent_can_have_names_a_login_of_the_catalog(self):
+        swarm = (ROOT / 'roles/claude/files/agent-swarm.py').read_text()
+        pairs = re.findall(r"'([a-z]+/[a-z0-9]+)'", re.search(r'^KNOWN_PAIRS = \((.*?)\)', swarm, re.M | re.S).group(1))
+        self.assertGreater(len(pairs), 5)
+        self.assertEqual(sorted(fa.LOGIN_OF_PAIR), sorted(pairs))
+        known = re.findall(r'^  - name: (\S+)$', (ROOT / 'group_vars/all/logins.yml').read_text(), re.M)
+        self.assertEqual(set(fa.LOGIN_OF_PAIR.values()) - set(known), set())
 
     def test_a_disabled_plan_is_clean_a_strange_shape_and_a_failing_after_plan_are_not(self):
         disabled = json.dumps({'result': 'disabled', 'spec': 1, 'start_possible': True, 'agents': [{'name': 'a', 'state': 'missing'}]})

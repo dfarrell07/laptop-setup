@@ -446,8 +446,9 @@ def plan_is_clean(home, on=False, expect=None, need_start=False):
     return True, f"{data.get('spec')} standing, {data.get('running')} running, {data.get('missing')} missing: {names}"
 
 
-LOGIN_OF_PAIR = {'claude/personal': 'claude', 'claude/personal2': 'claude-personal2', 'codex/work': 'codex-work',
-                 'codex/personal': 'codex-personal', 'codex/personal2': 'codex-personal2'}  # names of group_vars/all/logins.yml
+LOGIN_OF_PAIR = {'claude/personal': 'claude', 'claude/personal2': 'claude-personal2', 'claude/work': 'gcloud-adc',
+                 'codex/work': 'codex-work', 'codex/personal': 'codex-personal', 'codex/personal2': 'codex-personal2',
+                 'agy/personal': 'agy', 'agy/personal2': 'agy-personal2'}  # names of group_vars/all/logins.yml
 
 
 def signed_out(home, rows):
