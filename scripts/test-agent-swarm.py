@@ -2229,7 +2229,8 @@ class Ensure(Snapshot):
         self.listing.write_text(LIST_HEAD)
         self.state = self.home / '.local/state/agent-swarm'
         self.env.update(AF_LOG=str(self.log), AF_LIST=str(self.listing), AF_LIST2=str(self.tmp / 'list2'),
-                        AF_BOOK=str(self.state / 'ensure-starts.json'), AF_DIR=str(self.root / 'other'))
+                        AF_BOOK=str(self.state / 'ensure-starts.json'), AF_DIR=str(self.root / 'other'),
+                        HOME=str(self.home))  # agent-start keeps its state under $HOME, agent-swarm under the settings' home
         (self.spec / 'prompts/chief.md').write_text('Stand by.\n')
         self.data['machines']['m1']['agents'].append(dict(CHIEF))
         self.write_spec()
@@ -2593,6 +2594,37 @@ class Ensure(Snapshot):
         self.save_settings()
         _, data, _ = self.ensure('--plan')
         self.assertEqual((data['enabled'], data['start_possible']), (False, False))
+
+    def test_ensure_refuses_a_home_other_than_the_one_agent_swarm_keeps_its_state_in(self):
+        # agent-start finds sessions through $HOME, agent-swarm through the settings: with another HOME every agent reads as missing
+        self.ensure(expect=0)
+        self.log.write_text('')
+        ensure_json = self.state / SWARM.ENSURE_FILE
+        before = ensure_json.read_bytes()
+        other = self.tmp / 'home2'
+        other.mkdir()
+        link = self.tmp / 'homelink'
+        link.symlink_to(self.home)
+        for env in ({'HOME': str(other)}, {'HOME': ''}, {'HOME': 'relative/home'}):
+            for argv in ((), ('--plan',), ('chief',)):
+                code, data, err = self.ensure(*argv, env=env)
+                self.assertEqual((code, data['result'], data['started'], data['agents']), (1, 'wrong-home', 0, []), (env, argv))
+                self.assertIn('HOME', err)
+                self.assertIn(str(self.home), err)
+            self.assertEqual((self.calls(), ensure_json.read_bytes()), ([], before), env)  # the board's file is left as it was
+        with mock.patch.dict(os.environ):
+            os.environ.pop('HOME')
+            env = {k: v for k, v in self.env.items() if k != 'HOME'}
+            code, out, err = run_cli(SWARM, ['--config', str(self.config), 'ensure', '--json'], env)
+        self.assertEqual((code, json.loads(out)['result']), (1, 'wrong-home'), err)
+        self.assertEqual(ensure_json.read_bytes(), before)
+        # a link to the same folder is the same home
+        self.ensure(env={'HOME': str(link)}, expect=0)
+        # mutant: the check is gone, so the other home's lookup rewrites the board's file
+        mutant = self.mutant(("    if home_error(settings):  # before", "    if False:  # before"))
+        self.log.write_text('')
+        self.ensure(module=mutant, env={'HOME': str(other)})
+        self.assertEqual(len(self.calls()), 1)
 
     def test_a_machine_that_is_not_in_the_applied_spec_is_a_failure_not_zero_standing_agents(self):
         # a hostname change or a typo in agent_swarm_machine: the standing agents would silently never be kept alive

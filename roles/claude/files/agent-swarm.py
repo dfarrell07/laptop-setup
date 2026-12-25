@@ -2125,6 +2125,19 @@ def title_holders(agent, sessions):
     return sorted(s for s, found in sessions.items() if found[0] == 'running' and not found[1] and title_key(found[2]) == wanted)
 
 
+def home_error(settings):
+    """Why $HOME is not the home agent-swarm keeps its state in, or None. agent-swarm takes its home from the settings, but runs
+    agent-start with the caller's environment, and agent-start keeps its sessions, socket and harness homes under $HOME: with
+    another one every running agent reads as missing and a start would run beside it."""
+    mine = os.environ.get('HOME', '')
+    if not mine or not os.path.isabs(mine):
+        return 'HOME is %s, not an absolute path: ensure needs the home %s' % (mine or 'unset', settings['home'])
+    if os.path.realpath(mine) != os.path.realpath(settings['home']):
+        return ('HOME is %s, but agent-swarm keeps its state in %s and agent-start finds the sessions through $HOME: ensure '
+                'would not see the running agents. Run it with that home (as the account that owns it)' % (mine, settings['home']))
+    return None
+
+
 def read_ensure_book(settings):
     """{'starts': {agent: [epoch, ...]}, 'refused': {agent: [epoch, ...]}, 'dead': {agent: epoch}}: what ensure did, to cap
     restarts, space out the ones an account refuses and time a grace."""
@@ -2256,6 +2269,11 @@ def cmd_ensure(args, settings):
         say('error: %s' % why, sys.stderr)
         return finish(1)
 
+    if home_error(settings):  # before anything is read or locked, and the board's file stays as it was
+        out['result'] = 'wrong-home'
+        say('error: %s' % home_error(settings), sys.stderr)
+        refused.append(1)
+        return finish(1)
     if not args.plan:
         private_dir(state)
     lock_fd = None
