@@ -167,7 +167,7 @@
   refusals, and it does not change delegate's content marks or when a built-in subagent is allowed. Use plain `tk` (cache-only);
   never `--fresh` or `--probe-shared` for this check, which make real requests. If `tk` is missing or errors, use `delegate budget`
   and say so. If `tk` and what you see disagree (`tk` shows room and delegate refuses, or the reverse), that is a `tk` bug: report
-  it with the exact commands and output (where `agent-issue` is installed, `agent-issue add --repo laptop-setup`; else to the Agent
+  it with the exact commands and output (where `agent-issue` is installed, `agent-issue add --repo claude-skills`; else to the Agent
   Config session), and carry on with other work; do not quietly work around it. A subagent or delegate run puts the disagreement in
   its result instead of filing it.
   The rule changes where the budget figure comes from only: it grants no push, merge, spend or relaxed limit.
