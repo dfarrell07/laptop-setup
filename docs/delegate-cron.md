@@ -196,7 +196,8 @@ failure would (a signature not yet verified is removed) and exits 130. It refuse
 again after the fix.
 
 What to check before the `yes`, in the short list the screen ends with: the commit it names is the newest on `main` at GitHub (look from
-another device) and has no local change, and the agents listed are the ones you want. That commit is all there is to compare for
+another device; the command itself asks GitHub nothing and says when this checkout last did) and has no local change, and the agents
+listed are the ones you want. That commit is all there is to compare for
 the catalog, because it is rendered from it. A hash that an agent wrote down (a to-do, a chat) proves only that nothing changed since the
 agent looked: it goes stale with every merge, comes from the same user account, and a wrong catalog would have the matching wrong
 hash. The swarm spec is private to the machine and has no outside copy, so reading the agents and their prompts is the check.

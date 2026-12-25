@@ -1443,6 +1443,12 @@ class StaleStaging(Case):
         short = self.text().split('=== in short', 1)[1]
         self.assertIn('"first": main, with no local change; 1 commit(s) behind origin/main (make pull)', short)
         self.assertIn('agents: 1\n  m/', short)
+        self.assertIn('origin/main as this checkout knows it: never fetched', short)
+        fetched = self.root / '.git/FETCH_HEAD'
+        fetched.write_text('')
+        os.utime(fetched, (datetime(2026, 12, 1, 8, 5).timestamp(),) * 2)
+        self.assertEqual(self.go(answer='no'), 2)
+        self.assertIn('origin/main as this checkout knows it: fetched 2026-12-01 08:05', self.text(), 'how old "main" is')
 
 
 class RealStager(unittest.TestCase):
