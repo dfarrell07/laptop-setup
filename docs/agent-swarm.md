@@ -323,7 +323,9 @@ It fails closed: a snapshot whose signature or digest no longer verifies or a ca
 starts nothing and exits 1. An agent that no longer fits this machine (its folder, or whatever `agent-start check`
 refuses, such as an `open` folder while `gh` is logged out) is not started, uses none of its starts and makes the run
 `failed`; the others start. Nothing applied yet is `no-snapshot`: nothing to ensure, exit 0 (a removed `applied/current`
-after a serial was applied is `unverified`, exit 1). A same-name session the swarm did not start makes the run `failed`:
+after a serial was applied is `unverified`, exit 1). An applied spec that does not name this machine at all (the hostname
+changed, or `agent_swarm_machine` has a typo) is `machine-not-in-spec`, exit 1, and `status` reports it as an error with
+`verified: false`; a spec that names the machine with no agents is `ok`. A same-name session the swarm did not start makes the run `failed`:
 the agent stays down until the owner looks. That holds for `--plan` and with the switch off too, so a first `--plan` can
 exit 1. The folder of a standing agent has an ASCII name. A start that agent-start refuses before it launches anything does
 not count toward the 3 starts a day, nor does one refused because the account is logged out or out of quota (agent-start's
@@ -344,7 +346,7 @@ by hand are outside the spec.
 
 Each non-plan run writes `~/.local/state/agent-swarm/ensure.json` (0600, counts only, no prompts or paths):
 `{"at","result","spec","running","missing","started","serial"}`, with `result` one of `ok`, `failed`, `no-snapshot`,
-`unverified`, `disabled`. Board rows read it. `agentd fleet status` shows the applied spec and each agent's state,
+`unverified`, `disabled`, `machine-not-in-spec`. Board rows read it. `agentd fleet status` shows the applied spec and each agent's state,
 `agentd fleet ensure [--plan]` wraps `ensure` (a run needs a clean `--plan` of the applied spec first; `ensure
 --expect-applied DIGEST` acts only on that snapshot), and `agentd list` has SPEC, MACHINE and ATTACHED columns
 ([agentd](agentd.md)). While `agent_swarm_ensure_enabled` is true, `agent-swarm-ensure.timer` (a user timer on Linux, a

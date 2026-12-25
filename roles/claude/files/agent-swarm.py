@@ -1904,12 +1904,23 @@ def cmd_apply(args, settings):
 AGENT_FIELDS = ('name', 'pair', 'content', 'group', 'dir', 'mode', 'posture', 'model', 'person', 'keepalive', 'title')
 
 
+def not_in_spec(settings, result):
+    """Why this machine is not in the spec, or None. A machine the spec names with no agents is fine; one it does not name
+    (a hostname that changed, a typo in agent_swarm_machine) would otherwise look like that."""
+    if settings['machine'] in result:
+        return None
+    return ('the applied spec has no machine %s (agent_swarm_machine, from the hostname unless config.yml sets it); machines in it: '
+            '%s' % (settings['machine'], ', '.join(sorted(result)) or 'none'))
+
+
 def verified_agents(settings, spec):
     """This machine's agents of a snapshot load_current passed, for a caller that starts them, with the validator's
     defaults filled in."""
     report, result = validate(spec.data, spec, settings, SYNTAX)
     if report.errors:
         raise SwarmError('the applied snapshot no longer validates: %s' % report.errors[0])
+    if not_in_spec(settings, result):
+        raise SwarmError(not_in_spec(settings, result))
     return [dict((key, agent.get(key)) for key in AGENT_FIELDS) for agent in result.get(settings['machine'], [])]
 
 
@@ -2299,14 +2310,15 @@ def cmd_ensure(args, settings):
             for line in report.errors + ([posture_error(settings)] if posture_error(settings) else []):
                 say('error: %s' % line, sys.stderr)
             return finish(1)
-        agents = result.get(settings['machine'], [])
+        if not_in_spec(settings, result):  # not "ok, 0 standing": they would never be kept alive
+            out['result'] = 'machine-not-in-spec'
+            say('error: %s' % not_in_spec(settings, result), sys.stderr)
+            return finish(1)
+        agents = result[settings['machine']]
         if name and not any(a['name'] == name and a['keepalive'] for a in agents):
             if any(a['name'] == name for a in agents):
                 return no_such('%s is a scheduled agent, not a standing one (keepalive: true): ensure does not start it' % name)
             return no_such('no agent %s in the applied spec for %s' % (name, settings['machine']))
-        if settings['machine'] not in result:
-            out['result'] = 'ok'
-            return finish(0)
         standing = [a for a in agents if a['keepalive'] and (name is None or a['name'] == name)]
         try:
             sessions = agent_start_sessions(settings)

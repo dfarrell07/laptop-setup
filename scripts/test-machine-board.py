@@ -324,6 +324,12 @@ class Fleet(BoardCase):
         out = self.board(self.m1, 'show').stdout
         self.assertIn('swarm snapshot ok; catalog ok, ticking, last run failed 1m ago; ensure ok 0m ago, 2/3 running, 1 missing', out)
 
+    def test_an_ensure_run_for_a_machine_the_spec_does_not_name_shows(self):
+        self.healthy()
+        self.ensure(at=int(time.time()), result='machine-not-in-spec', spec=0, running=0, missing=0)
+        self.publish(self.m1)
+        self.assertIn('ensure machine-not-in-spec 0m ago', self.board(self.m1, 'show').stdout)
+
     def test_bad_states_show(self):
         self.fake('agent-swarm', {'signature': 'none', 'applied': None, 'errors': ['posture ' + self.PRIVATE]})
         self.fake('delegate-cron', {'trust': 'not signed: ' + self.PRIVATE, 'last_tick': None, 'paused': True})
