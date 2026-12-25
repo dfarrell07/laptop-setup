@@ -160,15 +160,14 @@ class SleepAndClock(Scenario):
             (self.env.root / 'results' / 't1').glob('*/outcome'))
         self.assertEqual(len(results), 1)
 
-    def test_a_run_still_going_after_its_timeout_and_ten_minutes_is_stuck_and_reported(self):
+    def test_a_run_still_going_after_two_limits_and_ten_minutes_is_stuck_and_reported(self):
         self.one_daily(timeout_min=5)
         self.env.cfg({'status_default': 124})
-        self.env.tick(self.at(6, 30))
-        self.env.tick(self.at(6, 44))
-        self.assertEqual(len(self.env.state()['running']), 1)  # 5 + 10 minutes are not over yet
-        self.env.tick(self.at(6, 46))
+        self.tick_every(self.at(6, 30), self.at(6, 49), step=2 * MIN)
+        self.assertEqual(len(self.env.state()['running']), 1)  # 2 x 5 + 10 minutes are not over yet
+        self.env.tick(self.at(6, 51))
         self.assertEqual(self.env.state()['running'], [])
-        code, out = self.watch(self.at(6, 46))
+        code, out = self.watch(self.at(6, 51))
         self.assertIn('failed:t1: task t1 last outcome stuck', out)
 
     def test_a_clock_stepped_back_an_hour_does_not_start_the_same_fire_twice(self):

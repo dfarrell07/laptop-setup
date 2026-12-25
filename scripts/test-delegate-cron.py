@@ -1803,13 +1803,34 @@ class HarvestTests(Base):
 
     def test_a_stuck_run_is_recorded_and_let_go_never_killed(self):
         self.start_one(timeout_min=10)
-        self.env.tick(self.at(6, 49))  # 19 minutes: inside timeout + 10
+        for minute in (34, 38, 42, 46, 50, 54, 58, 59):  # up to 29 minutes: inside two limits (a second account's try) + 10
+            self.env.tick(self.at(6, minute))
         self.assertEqual(len(self.env.state()['running']), 1)
-        self.env.tick(self.at(6, 51))  # 21 minutes
+        self.env.tick(self.at(7, 1))  # 31 minutes
         self.assertEqual(self.env.state()['running'], [])
         self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'stuck')
         self.assertIn('stuck', self.env.log())
         self.assertEqual([c['argv'][0] for c in self.env.calls() if c['argv'][0] not in ('run', 'status')], [])
+
+    def test_a_run_the_machine_slept_through_is_not_stuck_and_its_answer_is_collected(self):
+        # delegate's limit counts awake time only, so a suspended run goes on after the wake and finishes then
+        self.start_one(timeout_min=10)
+        self.env.tick(self.at(6, 33))
+        self.env.tick(self.at(11, 0))  # the lid was closed at 06:33
+        self.env.tick(self.at(11, 5))
+        self.assertEqual(len(self.env.state()['running']), 1)
+        self.env.finish(0)
+        self.env.tick(self.at(11, 6))
+        self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'ok')
+        self.assertEqual(len(list((self.env.root / 'results' / 't1').glob('*/1.md'))), 1)
+
+    def test_a_run_that_never_ends_is_stuck_after_a_sleep_too(self):
+        self.start_one(timeout_min=10)
+        self.env.tick(self.at(11, 0))
+        for minute in range(4, 36, 4):
+            self.env.tick(self.at(11, minute))
+        self.assertEqual(self.env.state()['running'], [])
+        self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'stuck')
 
     def test_a_run_folder_that_vanished_is_recorded_lost(self):
         self.start_one()
@@ -1929,10 +1950,12 @@ class HarvestTests(Base):
 
     def test_stuck_and_lost_runs_back_the_task_off_like_a_failure(self):
         self.start_one(timeout_min=10)
-        self.env.tick(self.at(6, 51))
+        for minute in range(4, 32, 4):
+            self.env.tick(self.at(6, 30) + minute * 60)
+        self.env.tick(self.at(7, 1))
         st = self.env.state()['tasks']['t1']
         self.assertEqual((st['last']['outcome'], st['bad']), ('stuck', 1))
-        self.assertGreaterEqual(st['next_try'], self.at(6, 51) + 300)
+        self.assertGreaterEqual(st['next_try'], self.at(7, 1) + 300)
         self.setUp()
         self.start_one()
         shutil.rmtree(self.env.state()['running'][0]['dir'])

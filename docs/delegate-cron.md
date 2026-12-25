@@ -352,7 +352,9 @@ or `delegate run` exits 0 with output that names no run folder, or times out, th
 folder started after the reservation, from the same working folder, whose `prompt.md` begins with the bytes that were staged, and
 adopts it, so a run is not started twice. A reservation with no such folder is dropped after five minutes and recorded `lost`. A
 run counts against `max_runs` from the reservation on. `delegate status DIR` is read once per tick and never waits (0 ok, 1
-failed, 124 running). A run that outlives its `timeout_min` plus ten minutes is recorded `stuck` and let go; it is never killed.
+failed, 124 running). A run still going after twice its `timeout_min` plus ten minutes is recorded `stuck` and let go; it is never
+killed. (Twice, because delegate starts a run again with a full limit when its account runs out part way. Time the machine slept
+does not count: delegate's own limit stops with it, so a suspended run goes on after the wake.)
 
 Results are copied to `results/<id>/<UTC stamp>/` (`N.md`, `N.status`, an `outcome` file and `findings.md` when the run wrote
 one), the newest 20 per task, 60 for elastic. The log (`log`, trimmed to stay under 100 KB) holds events, never prompt text.
@@ -556,7 +558,7 @@ manager says the watcher's timer is not running or its last run crashed. A catal
 - **`waiting: no account has room`:** every allowed account is at its limit. Nothing to fix; it starts when one has room. `status`
   shows how long the run has been due (`pending_since`).
 - **`task X STOPPED`:** delegate refused the call (exit 2 or 4). Read the log line, fix the catalog, sign, `resume`.
-- **A `stuck` outcome:** the run outlived its timeout. Look at `delegate status` for it; it was not killed. `stuck` and `lost`
+- **A `stuck` outcome:** the run outlived two of its limits. Look at `delegate status` for it; it was not killed. `stuck` and `lost`
   (the run folder is gone) back the task off like a failure. `lost` with no run folder in `status` is a start that never
   confirmed: nothing to back off, a due task or the next fetch tries again.
 - **An `expired` outcome:** a fetched item waited a day for a run and was let go with its snapshot; the next fetch makes it
