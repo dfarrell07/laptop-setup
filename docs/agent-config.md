@@ -413,8 +413,8 @@ the process runs, so the interval only restarts workers that died.
   way and give their prompt back like a refusal from `delegate run`; a run that started and failed does not.
   The process ends after 6 hours so a fresh start reads everything again. The script has no schedule check:
   `--lapse-only` leaves that to delegate.
-- The run is `delegate run --group personal --kind audit --target claude:personal2 --lapse-only --prompt-file F`
-  (read-only; not `--group auto`, which only guesses from the working directory, and launchd starts jobs in `/`) and
+- The run is `delegate run --content personal --kind audit --target claude:personal2 --lapse-only --prompt-file F`
+  (read-only; the mark is always given, since delegate takes a run without one as `open`) and
   `delegate wait` (up to 35 minutes). `--lapse-only` needs delegate 0.38.3 or later: it starts the run only when a fresh
   reading of the account says `shared lapse`, otherwise exits 1 with `not started: not in a lapse (...)`. The script
   never runs without it; an older delegate fails with a usage error, which is logged and backs off an hour. The run directory
@@ -617,10 +617,10 @@ more often.
   to the account with the most spare quota for its pace (so accounts drain evenly; every pool is account-wide), a
   panel (`--diverse 3`) takes one member per family and a family's repeats take its next model, and while the
   session's own Claude pool has spare a panel also suggests a built-in reviewer on the other Claude model (when that
-  week is nearly spent, delegate's hook refuses non-haiku built-in subagents and the delegate panel alone reviews). Machine
-  rules hold underneath: personal2 only where `machine.json` says personal, work content only on work-allowed
-  accounts (`delegate where` lists both groups). The shared `claude:personal2` also takes work content in delegate runs,
-  but only quota its own use would leave unspent: while its week is under a line that rises over the weekdays to 75%
+  week is nearly spent, delegate's hook refuses non-haiku built-in subagents and the delegate panel alone reviews). Two
+  rules hold underneath: personal2 only where its config home exists (on a `profile: personal` machine), and delegate's
+  `--content`: `internal` content only on work accounts, `personal` content never on one. The shared `claude:personal2`
+  takes `open` and `personal` content in delegate runs, read-only and at delegate's pace for another person's account
   (the delegate skill's `references/accounts.md` has the rules). That pacing and read-only rule are delegate's: the
   owner waived them for agent-start and agentd starts on personal2 (any harness, any mode), which keep only the
   data rule (data `data-group` confirms as personal; never work or a guess).

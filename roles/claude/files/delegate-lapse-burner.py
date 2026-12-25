@@ -15,8 +15,8 @@ interval only restarts workers that died.
 3. A worker loops: claim the next prompt file of ~/.local/share/delegate-lapse-prompts/*.txt (the rotation index in
    lapse-burner.index is shared and claimed under its own flock, so two workers never take the same prompt in a round),
    run `delegate run --content personal --kind audit --target claude:personal2 --lapse-only --prompt-file F` (no --write:
-   read-only), then `delegate wait DIR`, log the result and start the next run at once. (`--content personal`, not auto:
-   launchd starts jobs in /, where auto only guesses and delegate refuses a shared account.) `--lapse-only` (delegate
+   read-only), then `delegate wait DIR`, log the result and start the next run at once. (`--content personal` is always
+   given: delegate takes a run without a mark as `open`.) `--lapse-only` (delegate
    0.38.3 or later) makes delegate start only when a fresh reading of the account says `shared lapse`; otherwise it exits
    1 with `not started: not in a lapse (...)`. The script never runs without the flag. delegate 0.38.5 lets up to three
    such runs go at once; before that the extra workers get "busy".
