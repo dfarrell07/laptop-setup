@@ -2440,6 +2440,7 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
                 'good() { claude --remote-control --dangerously-skip-permissions "$@"; }',
                 'bad() { claude --dangerously-skip-permissions "$@"; }',
                 'bad2() { command claude "$@"; }',
+                'bad3() { ~/.local/bin/claude --dangerously-skip-permissions "$@"; }',
                 'claude() { command claude "$@"; }',  # the instance guard passes everything through
                 'note() { echo "run make claude first"; }',
                 # the config dir ends in .claude: that is an argument of the launcher, not claude's own --flag
@@ -2452,6 +2453,7 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
             self.assertTrue(out.startswith('claude-remote-control WARN'), out)
             self.assertIn('shell function bad starts', out)
             self.assertIn('shell function bad2 starts', out)
+            self.assertIn('shell function bad3 starts', out)
             for fine in ('good', 'claude', 'note', 'cper', 'clauded'):
                 self.assertNotIn(f'function {fine} ', out)
             self.assertNotIn('Restored session', out)
@@ -2507,6 +2509,8 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
             # no readable mtime, or a start that cannot be dated: the session still counts
             self.assertTrue(run(new, '').startswith('pam-session-continuity WARN 1 '))
             self.assertTrue(run('u pts/4 sometime x . 5 (100.64.0.1)', mtime).startswith('pam-session-continuity WARN 1 '))
+            # a start that reads as in the future (a December session seen in January) is not trusted: it counts
+            self.assertTrue(run('u pts/5 2099-01-01 00:00 . 6 (100.64.0.1)', mtime).startswith('pam-session-continuity WARN 1 '))
             self.assertEqual(run(console, mtime), 'pam-session-continuity PASS')
 
     def test_scripts_run_on_macos_bash_3(self):
