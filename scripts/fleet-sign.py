@@ -32,8 +32,8 @@ the screen will show (the generation bump included; the staged file's own hash i
 Run it again after any staged edit (a re-run raises the catalog's generation past the installed and accepted one, and past an
 unchanged catalog when the scheduler accepted another digest at its generation; a conflict still left is refused before any
 touch). Exit status: 0 done, 1 a step failed (the line says which; the log has the output; config.yml is already updated then,
-and a re-run is safe), 2 usage or a refusal before anything changed. It needs no root, and the key's touch is the only secret
-step. Python standard library only.
+and a re-run is safe), 2 usage or a refusal before anything changed, 130 ctrl-c at the yes (nothing changed). It needs
+no root, and the key's touch is the only secret step. Python standard library only.
 """
 import argparse
 from datetime import datetime, timedelta
@@ -803,10 +803,18 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
         env = {**os.environ, 'PATH': f'{home}/.local/bin:{os.environ.get("PATH", "")}', 'SSH_ASKPASS_REQUIRE': 'never'}
         show(home, staged, signer, result.stdout.strip(), stale, notes, out, signer_lines(after), digests,
              agents=agent_summary(root, staged['swarm']))
+        out('The values to compare, again (the screen above is long):')  # the same lines show() printed, next to the prompt
+        for line in catalog_lines(sha(staged['delegate-cron']['catalog.yml']), digests['catalog_stable']):
+            out(f'  {line}')
+        out(f'  swarm signing digest {digests["swarm"]}')
         try:
             answer = ask('Type yes to install and sign exactly what is printed above: ').strip()
         except EOFError:
             answer = ''
+        except KeyboardInterrupt:
+            out('')
+            out('fleet-sign: nothing changed')
+            return 130
         if answer != 'yes':
             out('fleet-sign: nothing changed')
             return 2
