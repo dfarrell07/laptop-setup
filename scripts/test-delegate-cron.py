@@ -1809,6 +1809,7 @@ class HarvestTests(Base):
         self.env.tick(self.at(7, 1))  # 31 minutes
         self.assertEqual(self.env.state()['running'], [])
         self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'stuck')
+        self.assertIsNone(self.env.state()['tasks']['t1'].get('pending'))  # it may still be going: no second try beside it
         self.assertIn('stuck', self.env.log())
         self.assertEqual([c['argv'][0] for c in self.env.calls() if c['argv'][0] not in ('run', 'status')], [])
 
@@ -1913,7 +1914,27 @@ class HarvestTests(Base):
         self.assertEqual(len(self.env.runs()), 3)
         self.assertEqual(self.env.state()['running'][0]['due'], int(self.at(7, 30) // 60))
 
-    def test_a_failed_run_started_by_hand_or_followed_by_a_new_fire_adds_no_try(self):
+    def test_a_newer_fire_takes_the_place_of_the_second_try(self):
+        self.start_one(cron='30,33 6 * * *')
+        self.env.finish(1)
+        self.env.tick(self.at(6, 31))
+        self.env.tick(self.at(6, 33))  # inside the five minute wait
+        self.env.tick(self.at(6, 37))
+        self.assertEqual(self.env.state()['running'][0]['due'], int(self.at(6, 33) // 60))
+        self.env.finish(0)
+        self.env.tick(self.at(6, 38))
+        self.env.tick(self.at(6, 50))
+        self.assertEqual(len(self.env.runs()), 2)
+
+    def test_a_fire_already_due_when_the_run_fails_is_not_replaced_by_a_second_try(self):
+        self.start_one()
+        newer = int(self.at(6, 32) // 60)
+        self.env.edit_state(lambda state: state['tasks']['t1'].update(pending=newer))  # the tick ended before it got to this task
+        self.env.finish(1)
+        self.env.tick(self.at(6, 33))
+        self.assertEqual(self.env.state()['tasks']['t1']['pending'], newer)
+
+    def test_a_failed_run_started_by_hand_adds_no_try(self):
         self.env.write_catalog([task()])
         self.env.tick(self.at(6, 0))
         self.assertEqual(self.env.cli('run', 't1')[0], 0)
@@ -1928,6 +1949,7 @@ class HarvestTests(Base):
         self.env.cfg({'status_default': 2})
         self.env.tick(self.at(6, 31))
         self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'lost')
+        self.assertIsNone(self.env.state()['tasks']['t1'].get('pending'))
 
     def run_with(self, text, files=1, **kwargs):
         """One task run whose answer file holds `text` (files=0: no answer file); -> the task's state once harvested."""
@@ -2015,6 +2037,13 @@ class HarvestTests(Base):
             self.assertNotIn(MARKER, shown)
             self.env.tick(self.at(6, 32))  # kept by the state as it is read back
             self.assertEqual(json.loads(self.env.cli('status', '--json')[1])['tasks']['t1']['last'].get('verdict'), word)
+
+    def test_a_failed_run_has_no_verdict_whatever_it_wrote(self):
+        self.env.cfg({'result_text': 'VERDICT: blocking (1)\n'})
+        self.start_one()
+        self.env.finish(1)
+        self.env.tick(self.at(6, 31))
+        self.assertNotIn('verdict', self.env.state()['tasks']['t1']['last'])
 
     def test_the_worst_of_several_answers_is_the_verdict(self):
         self.assertEqual(self.env.dc.worst_verdict([b'VERDICT: minor', b'VERDICT: blocking (1)', b'VERDICT: clean']), 'blocking')
@@ -2975,6 +3004,11 @@ class ElasticTests(Base):
         self.assertIsNotNone(state['tasks']['t1']['pending'])
         self.assertEqual([run['elastic'] for run in state['running']], [True])
 
+    def test_a_fetched_queue_holds_the_filler_only_when_it_could_start(self):
+        for st, held in (({'queue': [1], 'start_try': 99}, True), ({'queue': [1], 'start_try': 101}, False),
+                         ({'queue': [1], 'stopped': 'x'}, False), ({}, False)):
+            self.assertEqual(self.env.dc.could_start(st, 100), held, st)
+
     def test_a_machine_with_no_account_for_filler_says_so(self):
         # what the real pick prints on a Mac: a confined, scheduled run leaves only the account it never asks for filler
         self.catalog()
@@ -3024,13 +3058,14 @@ class ElasticTests(Base):
         self.catalog()
         self.env.tick(self.at(3, 0))
         self.edit_state(lambda d: (d['tasks'].setdefault('t1', {}).update(stopped='exit 4 (content class refused)', fails=3, next_try=int(self.at(3, 30))),
-                                   d['elastic'].update(off=True, skips=4, bad=2, next_try=int(self.at(3, 30)))))
+                                   d['elastic'].update(off=True, no_account=True, skips=4, bad=2, next_try=int(self.at(3, 30)))))
         self.env.cli('pause', '--elastic')
         self.env.cli('resume', '--elastic')
         st = self.env.state()
         self.assertEqual((st['tasks']['t1']['stopped'], st['tasks']['t1']['fails']), ('exit 4 (content class refused)', 3))  # the clock task is left alone
         self.assertEqual(st['tasks']['t1']['next_try'], int(self.at(3, 30)))
         self.assertNotIn('off', st['elastic'])
+        self.assertNotIn('no_account', st['elastic'])
         self.assertEqual((st['elastic']['skips'], st['elastic']['bad'], st['elastic']['next_try']), (0, 0, 0))
         self.env.cli('pause')
         self.env.cli('resume')
