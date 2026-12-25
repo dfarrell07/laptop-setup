@@ -480,14 +480,24 @@ unset _ssh_ret _ssh_err
 # prior authselect profile, permissive pwquality). Warn so the operator closes those sessions
 # and logs in fresh under the new PAM stack. macOS: 'who' output differs; skip there.
 if $IS_LINUX && command -v who &>/dev/null; then
-  _pts_sessions=$(who 2>/dev/null | awk '$2 ~ /^pts\// && $NF ~ /^\([^:]/ && $NF !~ /^\(tmux/ {count++} END {print count+0}')
+  # Only a session that began before the newest change to the PAM files counts: one that began after it already runs
+  # the new stack. who prints the start as "YYYY-MM-DD HH:MM"; one that cannot be read or dated still counts.
+  _pam_mtime=$(stat -L -c %Y /etc/pam.d/system-auth /etc/pam.d/password-auth /etc/pam.d/sshd /etc/pam.d/sudo \
+    /etc/security/faillock.conf /etc/security/pwquality.conf /etc/security/pwquality.conf.d/* 2>/dev/null | sort -n | tail -n 1) || true
+  [[ "$_pam_mtime" =~ ^[0-9]+$ ]] || _pam_mtime=''
+  _pts_sessions=0
+  while read -r _pts_day _pts_time; do
+    _pts_start=$(date -d "$_pts_day $_pts_time" +%s 2>/dev/null) || _pts_start=''
+    [[ -n "$_pam_mtime" && "$_pts_start" =~ ^[0-9]+$ ]] && (( _pts_start > _pam_mtime )) && continue
+    _pts_sessions=$((_pts_sessions + 1))
+  done < <(who 2>/dev/null | awk '$2 ~ /^pts\// && $NF ~ /^\([^:]/ && $NF !~ /^\(tmux/ {print $3, $4}')
   if [[ "$_pts_sessions" -gt 0 ]]; then
     record "pam-session-continuity" "WARN" \
       "${_pts_sessions} active SSH session(s) (pts) predate this provisioning run and retain the old PAM stack — log out and reconnect to activate new faillock/pwquality/authselect settings"
   else
     record "pam-session-continuity" "PASS"
   fi
-  unset _pts_sessions
+  unset _pts_sessions _pts_day _pts_time _pts_start _pam_mtime
 fi
 
 # Dev tool presence
@@ -2583,6 +2593,7 @@ for _cd in "${_rc_homes[@]}"; do
 done
 if command -v zsh &>/dev/null && [[ -f "$HOME/.zshrc" ]]; then
   # Names come behind a marker: startup files may print (macOS Terminal: "Restored session: <date>").
+  # "claude --" must be a command word: ".claude --chrome", the config dir argument of claude_personal, is not
   # shellcheck disable=SC2016  # expanded by zsh, not here
   while IFS= read -r _f; do
     [[ $_f == *RC-BAD:* ]] || continue  # anywhere: startup output without a trailing newline precedes the first
@@ -2598,7 +2609,6 @@ if (( ${#_rc_bad[@]} == 0 )); then record "claude-remote-control" "PASS"
 else record "claude-remote-control" "WARN" "$(IFS=';'; echo "${_rc_bad[*]}")"; fi
 unset _csi_dirs _claude_extra_dirs _rc_bad _f _rc_homes _cd _claude_home _claude_home2 _claude_home2_off
 # agent-getty (docs/agent-getty.md): each pair agent_getty_pairs lists runs in its tmux server, and a Claude pair's
-  # "claude --" must be a command word: ".claude --chrome", the config dir argument of claude_personal, is not
 # daemon's status line shows Connected to Remote Control. agy runs its own daemon, and the pairs not possible yet are
 # skipped. On Linux the unit keeps tmux's sockets in $XDG_RUNTIME_DIR/tmux (agent-getty@.service), which only
 # interactive shells export: set it here too, for ssh, cron and make verify.
