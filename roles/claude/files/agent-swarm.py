@@ -2336,7 +2336,13 @@ def cmd_ensure(args, settings):
                 if not save_book():
                     row['why'] = (row.get('why') or '') + ' (the attempt might not have been taken back in %s)' % ENSURE_STARTS
                     out['result'] = 'failed'
+            refused_accounts = {}  # (pair, model): agents its account refused in this run
             for agent, row, dead in todo:
+                account = (agent['pair'], agent['model'])
+                if refused_accounts.get(account, 0) >= 2:  # two agents said so: it is the account, and the rest would only ask again
+                    row['why'] = '%s is logged out or out of quota: started once it works again' % agent['pair']
+                    out['result'] = 'failed'
+                    continue
                 if book.get('damaged'):
                     row['why'] = '%s is damaged: remove it to start again' % ENSURE_STARTS
                     out['result'] = 'failed'
@@ -2401,7 +2407,11 @@ def cmd_ensure(args, settings):
                 if session is None:
                     row['why'] = why
                     out['result'] = 'failed'
-                    if code in (4, 5):  # the lock is held (5), or an older agent-start still says its pool is full (4): not a failed attempt
+                    if code == 3:
+                        refused_accounts[account] = refused_accounts.get(account, 0) + 1
+                    # not a failed attempt: the account is logged out or out of quota (3; it starts at the first run after that is
+                    # over), the lock is held (5), or an older agent-start still says its pool is full (4)
+                    if code in (3, 4, 5):
                         cancel(recent, row, now)
                 else:
                     row.update(state='started', session=session or row['session'])
