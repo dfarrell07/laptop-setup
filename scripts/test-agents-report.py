@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -20,6 +21,7 @@ _spec.loader.exec_module(ar)
 
 NOW = 1798226000.0
 SCRIPT = ROOT / 'scripts/agents-report.py'
+INV = '.local/state/agent-start/results/agents-gitops-inventory-test.md'
 
 AGENTD = '''SESSION                                  STATE     RESULT STARTED              AGE   IDLE  PAIR                   TITLE                        DIR  SPEC  MACHINE  ATTACHED
 claude-personal-laptop-setup-scheduler   running   yes    2026-12-16T02:30:00Z 9d    0m    claude/personal        Scheduler                    /home/u/wt/scheduler.x/  -  box  yes
@@ -99,7 +101,7 @@ class Base(unittest.TestCase):
     def write(self, rel, text, mtime=None):
         path = self.tmp / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
+        path.write_bytes(text) if isinstance(text, bytes) else path.write_text(text)
         if mtime is not None:
             os.utime(path, (mtime, mtime))
         return path
@@ -142,7 +144,7 @@ class Parsers(Base):
         self.assertEqual([ar.parse_idle(x) for x in ('0m', '9h', '8d', '-', None)], [0, 32400, 691200, None, None])
 
     def test_inventory_tables(self):
-        path = self.write('inv.md', INVENTORY)
+        path = self.write(INV, INVENTORY)
         items = ar.parse_inventory(path)
         self.assertEqual([(h, c[1] if h == '#' else c[0]) for h, c in items],
                          [('#', 'EVPN'), ('#', 'monitor'), ('#', 'scheduler-mac'), ('Task', 'security-claims'), ('Task', 'subm-prs'),
@@ -319,7 +321,9 @@ class Jobs(Base):
         timers = [{'unit': 'agentd-upkeep.timer', 'activates': 'agentd-upkeep.service', 'last': int((NOW - 120) * 1e6), 'next': int((NOW + 600) * 1e6)},
                   {'unit': 'laptop-auto-apply.timer', 'activates': 'laptop-auto-apply.service', 'last': 0, 'next': 0},
                   {'unit': 'unrelated.timer', 'activates': 'unrelated.service', 'last': 1, 'next': 1}]
-        units = [{'unit': 'agentd-upkeep.service', 'active': 'inactive', 'sub': 'dead'},
+        units = [{'unit': 'agentd-upkeep.timer', 'active': 'active', 'sub': 'waiting'},
+                 {'unit': 'laptop-auto-apply.timer', 'active': 'active', 'sub': 'waiting'},
+                 {'unit': 'agentd-upkeep.service', 'active': 'inactive', 'sub': 'dead'},
                  {'unit': 'laptop-auto-apply.service', 'active': 'failed', 'sub': 'failed'},
                  {'unit': 'agent-getty@codex-work.service', 'active': 'active', 'sub': 'running'}]
         table = {('systemctl', '--user', 'list-timers'): (0, json.dumps(timers)), ('systemctl', '--user', 'list-units'): (0, json.dumps(units))}
@@ -327,7 +331,7 @@ class Jobs(Base):
             rows = ar.collect_jobs('ThinkPad', self.report())
         by = {r['name']: r for r in rows}
         self.assertEqual(set(by), {'agentd-upkeep', 'laptop-auto-apply', 'agent-getty@codex-work'})
-        self.assertEqual(by['agentd-upkeep']['state'], 'running')
+        self.assertEqual(by['agentd-upkeep']['state'], 'waiting')
         self.assertIn('last fired 2m ago', by['agentd-upkeep']['doing'])
         self.assertEqual((by['laptop-auto-apply']['state'], by['laptop-auto-apply']['reason']), ('stopped', 'last run failed'))
         self.assertIsNone(by['laptop-auto-apply']['last'])
@@ -387,7 +391,7 @@ class Remote(Base):
         existing = [ar.row('ThinkPad', 'EVPN', 'swarm long-lived agent'), ar.row('ThinkPad', 'security-claims', 'scheduled cron task'),
                     ar.row('Mac', 'Scheduler (Mac)', 'interactive session')]
         report = self.report()
-        path = self.write('inv.md', INVENTORY)
+        path = self.write(INV, INVENTORY)
         rows, checklist = ar.inventory_rows(path, 'ThinkPad', report, existing)
         names = sorted((r['machine'], r['name']) for r in rows)
         self.assertEqual(names, [('Mac', 'agentd (session manager)'), ('Mac', 'monitor'), ('Mac', 'subm-prs')])
@@ -400,12 +404,12 @@ class Output(Base):
     def build(self):
         self.write('.local/state/fleet-staging/swarm/swarm.yml', SWARM_YML)
         self.write('.local/state/fleet-staging/delegate-cron/catalog.yml', CATALOG)
-        self.write('inv.md', INVENTORY)
+        self.write(INV, INVENTORY)
         table = {('agentd', 'list'): (0, AGENTD), ('agent-swarm', 'status'): (0, json.dumps({'machine': 'box', 'signature': 'none', 'agents': []})),
                  ('delegate-cron', 'status'): (0, json.dumps({'trust': 'unsigned', 'tasks': {}, 'running': []})),
                  ('todo-here', 'list'): (0, json.dumps({'items': [{'id': 'fleet-sign', 'needs': ['YubiKey touch'], 'what': 'sign', 'age': '5m'}]}))}
         with mock.patch.object(ar, 'run', fake_run(table)), mock.patch.object(ar, 'load_board', side_effect=RuntimeError('no store')):
-            return ar.build(6, str(self.tmp / 'inv.md'), True)
+            return ar.build(6, str(self.tmp / INV), True)
 
     def test_report_lists_everything_and_never_invents(self):
         report = self.build()
@@ -437,7 +441,7 @@ class Output(Base):
         self.assertIn('&lt;script&gt;', page)
 
     def test_table_cells_cannot_break_the_table(self):
-        self.assertNotIn('|', ar.cell('a | b'))
+        self.assertEqual(ar.cell('a | b'), 'a \\| b')
 
 
 class EndToEnd(Base):
@@ -465,6 +469,362 @@ class EndToEnd(Base):
         self.assertIn('\nagents-report: guard-not-root\n', make)
         self.assertIn("scripts/test-agents-report.py", make)
         self.assertIn('scripts/agents-report.py', make)
+
+
+HDR1 = AGENTD.splitlines()[0] + '\n'
+HDR2 = 'TOOL    ACCOUNT            ID       SESSION                        STATE    STARTED              AGE   PID      REPO               DIR\n'
+ROW1 = 'claude-personal-s1   running   yes    2026-12-16T02:30:00Z 9d    0m    {pair}        {title}   /home/u/wt/s1/  {spec}  box  yes\n'
+
+
+class Hardening(Base):
+    """Regressions from the review of the first version: each asserts the correct behaviour."""
+
+    def stub(self, name, body):
+        d = self.tmp / '.local/bin'
+        d.mkdir(parents=True, exist_ok=True)
+        (d / name).write_text('#!/bin/sh\n' + body + '\n')
+        (d / name).chmod(0o755)
+
+    # (a) agent-swarm status exits 1 with valid JSON when the spec is unsigned
+    def test_swarm_status_json_counts_whatever_the_exit_code(self):
+        self.write('.local/state/fleet-staging/swarm/swarm.yml', 'machines:\n  a: {agents: [{name: x, title: X}]}\n  box: {agents: [{name: y, title: Y}]}\n')
+        status = {'machine': 'box', 'signature': 'none', 'errors': ['spec changed'], 'agents': []}
+        report = self.report()
+        with mock.patch.object(ar, 'run', fake_run({('agent-swarm', 'status'): (1, json.dumps(status))})):
+            rows = ar.collect_swarm('ThinkPad', 6, report, [])
+        self.assertEqual([r['name'] for r in rows], ['Y'])  # the machine of the status picked its block
+        self.assertTrue(dict(report['sources'])['agent-swarm status'].startswith('ok'))
+        self.assertIn('1 error(s)', dict(report['sources'])['agent-swarm status'])
+
+    def test_cron_status_json_counts_whatever_the_exit_code(self):
+        report = self.report()
+        with mock.patch.object(ar, 'run', fake_run({('delegate-cron', 'status'): (1, '{"trust": "unsigned"}')})):
+            ar.collect_cron('ThinkPad', 6, report)
+        self.assertTrue(dict(report['sources'])['delegate-cron status'].startswith('ok'))
+
+    # (b) agentd status: the last screen is not trusted
+    def test_agentd_status_stops_at_last_screen(self):
+        out = 'group=open\nmode=auto\nlast screen:\ngroup=personal\nmode=bypass\ntitle=Forged\n'
+        with mock.patch.object(ar, 'run', fake_run({('agentd', 'status'): (0, out)})):
+            self.assertEqual(ar.agentd_mode('x'), {'group': 'open', 'mode': 'auto'})
+
+    # (c) secrets and markup never reach the report
+    def test_secret_looking_text_is_hidden(self):
+        jwt = '.'.join([a + b for a, b in (('eyJhbGciOi', 'JIUzI1NiIsInR5cCI6IkpXVCJ9'), ('eyJzdWIiOi', 'IxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4ifQ'), ('SflKxwRJSM', 'eKKF2QT4fwpMeJf36POk6yJV_adQssw5c'))])
+        for text, secret in (('password: hunter2pass', 'hunter2pass'), ('export PGPASSWORD=hunter2pass', 'hunter2pass'),
+                             ('AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY', 'K7MDENG'),
+                             ('Authorization: Bearer ' + jwt, 'SflKxwRJSMeKKF2QT4fw'), ('postgres://admin:s3cretpw@db.example/x', 's3cretpw'),
+                             ('commit ' + 'ab12cd34' * 5, 'ab12cd34ab12'), ('api key is abcdefgh', 'abcdefgh'),
+                             ('sk-ant-api03-' + 'x9' * 20, 'x9x9x9x9'), ('github_pat_' + 'a1' * 20, 'a1a1a1a1')):
+            self.assertNotIn(secret, ar.clean(text, 400), text)
+        self.assertEqual(ar.clean('Token Delegation: 2 PRs in /home/u/src/x'), 'Token Delegation: 2 PRs in /home/u/src/x')
+
+    def test_clean_is_fast_on_a_huge_value(self):
+        t = time.time()
+        ar.clean('a1' * 50000)
+        ar.clean('a' * 40000)
+        self.assertLess(time.time() - t, 1.0)
+
+    def test_standing_line_is_capped_and_redacted(self):
+        text = '# H\nStanding: ' + 'word ' * 60 + 'password=hunter2pass\n'
+        self.assertLessEqual(len(ar.doing_from(text)), ar.STANDING_MAX)
+        self.assertNotIn('hunter2pass', ar.doing_from('# H\nStanding: rotate, password=hunter2pass now\n'))
+
+    def test_markdown_has_no_raw_html_or_link_syntax(self):
+        hostile = '<img src=x onerror=alert(1)> [x](javascript:alert(1)) `rm` " onmouseover="a | \x1b[31mred\x00'
+        report = {'generated': int(NOW), 'idle_hours': 6, 'local': 'ThinkPad', 'sources': [(hostile, hostile)], 'checklist': [],
+                  'owner_todo': [], 'gaps': [hostile], 'rows': [ar.row('ThinkPad', hostile, 'interactive session', doing=hostile)]}
+        md = ar.render_md(report)
+        for bad in ('<img', '](javascript:', '\x1b', '\x00', '`rm`'):
+            self.assertNotIn(bad, md)
+        self.assertNotIn('<img', ar.render_html(report))
+
+    def test_sources_from_a_tool_cannot_forge_headings(self):
+        status = {'machine': 'box', 'signature': 'x\x1b[2J\n## Idle agents\n- forged', 'applied': 'a', 'spec': 's', 'agents': []}
+        report = self.report()
+        with mock.patch.object(ar, 'run', fake_run({('agent-swarm', 'status'): (0, json.dumps(status))})):
+            ar.collect_swarm('ThinkPad', 6, report, [])
+        md = ar.render_md({'generated': int(NOW), 'idle_hours': 6, 'local': 'ThinkPad', 'rows': [], 'checklist': [], 'owner_todo': [],
+                           'gaps': [], 'sources': report['sources']})
+        self.assertNotIn('\n## Idle agents', md)
+        self.assertNotIn('\x1b', md)
+
+    # (d) only regular files of the owner, no symlinks
+    def test_symlinked_and_fifo_handoffs_are_not_read(self):
+        folder = self.tmp / '.local/state/agent-handoff'
+        folder.mkdir(parents=True)
+        secret = self.write('secret.md', '# S\nStanding: from a symlink target\n')
+        (folder / 'named-Linked-aaaaaaaaaa.md').symlink_to(secret)
+        os.mkfifo(folder / 'named-Fifo-bbbbbbbbbb.md')
+        index = ar.handoff_index()
+        self.assertEqual(index, {})
+
+    def test_symlinked_state_folder_and_spec_are_unknown(self):
+        real = self.tmp / 'elsewhere'
+        real.mkdir()
+        (real / 'swarm.yml').write_text('machines:\n  box: {agents: [{name: y}]}\n')
+        (self.tmp / '.local/state/fleet-staging').mkdir(parents=True)
+        (self.tmp / '.local/state/fleet-staging/swarm').symlink_to(real)
+        report = self.report()
+        with mock.patch.object(ar, 'run', fake_run({})):
+            ar.collect_swarm('ThinkPad', 6, report, [])
+        self.assertTrue(dict(report['sources'])['swarm spec (staged)'].startswith('unknown'))
+
+    def test_non_utf8_and_oversize_spec_are_unknown(self):
+        self.write('.local/state/fleet-staging/swarm/swarm.yml', b'machines:\n  box: \xff\xfe\n')
+        self.write('.config/laptop-setup/swarm/swarm.yml', 'x: ' + 'y' * (ar.MAX_FILE + 10))
+        report = self.report()
+        with mock.patch.object(ar, 'run', fake_run({})):
+            ar.collect_swarm('ThinkPad', 6, report, [])
+        for tag in ('staged', 'installed'):
+            self.assertTrue(dict(report['sources'])[f'swarm spec ({tag})'].startswith('unknown'), tag)
+
+    def test_inventory_must_be_in_the_results_folder_or_the_repo_and_not_a_link(self):
+        outside = self.write('outside.md', INVENTORY)
+        self.assertIsNone(ar.read_inventory(outside)[0])
+        self.assertIn('refused', ar.read_inventory(outside)[2])
+        link = self.tmp / '.local/state/agent-start/results/link.md'
+        link.parent.mkdir(parents=True)
+        link.symlink_to(outside)
+        self.assertIsNone(ar.read_inventory(link)[0])
+        self.assertIn('refused', ar.read_inventory(self.tmp / '.local/state/agent-start/results/../../x.md')[2])
+        good = self.write(INV, INVENTORY)
+        self.assertIsNotNone(ar.read_inventory(good)[0])
+        self.assertEqual(ar.read_inventory(self.tmp / '.local/state/agent-start/results/none.md')[2], 'absent')
+
+    def test_missing_inventory_is_reported_absent(self):
+        with mock.patch.object(ar, 'run', fake_run({})), mock.patch.object(ar, 'load_board', side_effect=RuntimeError('x')):
+            report = ar.build(6, 'auto', True)
+        self.assertTrue(dict(report['sources'])['inventory checklist'].startswith('absent'))
+
+    # (e) the HTML file
+    def cli(self, *args, stubs=True):
+        if stubs:
+            for name, out in (('agentd', AGENTD), ('claude', '[]'), ('agent-swarm', '{}'), ('delegate-cron', '{}'),
+                              ('todo-here', '{"items": []}'), ('systemctl', '[]')):
+                self.stub(name, f"printf '%s\\n' '{out}'" if '\n' not in out else f"cat <<'EOF'\n{out}\nEOF")
+        env = {'HOME': str(self.tmp), 'PATH': '/usr/bin:/bin'}
+        return subprocess.run([sys.executable, '-I', str(SCRIPT), '--inventory', '', '--no-remote', *args], capture_output=True, text=True,
+                              env=env, timeout=120)
+
+    def test_html_existing_world_readable_file_ends_0600(self):
+        page = self.write('page.html', 'old')
+        page.chmod(0o644)
+        done = self.cli('--html', str(page))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(oct(page.stat().st_mode & 0o777), '0o600')
+        self.assertIn('<table>', page.read_text())
+        self.assertEqual([p.name for p in self.tmp.iterdir() if p.name.endswith('.tmp')], [])
+
+    def test_html_symlink_target_is_not_written_through(self):
+        victim = self.write('victim.txt', 'precious\n')
+        link = self.tmp / 'out.html'
+        link.symlink_to(victim)
+        self.cli('--html', str(link))
+        self.assertEqual(victim.read_text(), 'precious\n')
+        self.assertFalse(link.is_symlink())
+
+    def test_html_render_failure_leaves_the_old_file(self):
+        page = self.write('page.html', 'old report')
+        with mock.patch.object(ar, 'build', lambda *a: {'generated': 0, 'rows': [], 'sources': [], 'gaps': []}), \
+                mock.patch.object(ar, 'render_html', side_effect=RuntimeError('boom')):
+            with self.assertRaises(RuntimeError):
+                ar.main(['--html', str(page)])
+        self.assertEqual(page.read_text(), 'old report')
+
+    def test_html_unwritable_path_is_an_error_not_a_traceback(self):
+        done = self.cli('--html', str(self.tmp / 'no/such/dir/x.html'))
+        self.assertNotEqual(done.returncode, 0)
+        self.assertNotIn('Traceback', done.stderr)
+
+    # (f) unknown is never idle
+    def test_unknown_state_and_odd_times_are_never_idle(self):
+        self.write('.local/state/agent-handoff/named-Ghost-aaaaaaaaaa.md', '# G\nStanding: x\n', mtime=NOW - 8 * 86400)
+        text = HDR1 + '\n' + HDR2 + ('claude  .claude            e218d54b Ghost                          unknown  '
+                                    '2026-12-08T14:08:47Z 17d   18411    repo               /home/u/r\n')
+        with mock.patch.object(ar, 'run', fake_run({('agentd', 'list'): (0, text)})):
+            rows = ar.collect_sessions('ThinkPad', 6, self.report())
+        ar.set_idle(rows[0], 6, NOW)
+        self.assertEqual((rows[0]['state'], rows[0]['idle']), ('unknown', 'unknown'))
+        for last in (NOW + 86400, float('nan'), 1e20, NOW * 1000):
+            r = ar.row('ThinkPad', 'x', 'interactive session', state='running', last=last)
+            ar.set_idle(r, 6, NOW)
+            self.assertEqual(r['idle'], 'unknown', last)
+        r = ar.row('ThinkPad', 'x', 'interactive session', state='running', last=NOW - 6 * 3600)
+        ar.set_idle(r, 6, NOW)
+        self.assertEqual(r['idle'], 'active')  # IDLE is older than the limit, not equal to it
+
+    def test_unreadable_session_list_makes_swarm_rows_unknown(self):
+        self.write('.local/state/fleet-staging/swarm/swarm.yml', SWARM_YML)
+        status = {'machine': 'box', 'signature': 'ok', 'verified': True, 'agents': [{'name': 'evpn'}]}
+        for list_out in ((None, 'agentd is not installed'), (0, 'Error: something changed\n')):
+            report = self.report()
+            with mock.patch.object(ar, 'run', fake_run({('agentd', 'list'): list_out, ('agent-swarm', 'status'): (0, json.dumps(status))})):
+                sessions = ar.collect_sessions('ThinkPad', 6, report)
+                rows = ar.collect_swarm('ThinkPad', 6, report, sessions)
+            self.assertEqual({r['state'] for r in rows}, {'unknown'}, list_out)
+            self.assertTrue(dict(report['sources'])['agentd list'].startswith('unknown'))
+
+    def test_lines_agentd_list_could_not_parse_make_swarm_rows_unknown(self):
+        self.write('.local/state/fleet-staging/swarm/swarm.yml', SWARM_YML)
+        bad = HDR1 + 'this line does not look like a row\n'
+        status = {'machine': 'box', 'signature': 'ok', 'verified': True, 'agents': [{'name': 'evpn'}]}
+        report = self.report()
+        with mock.patch.object(ar, 'run', fake_run({('agentd', 'list'): (0, bad), ('agent-swarm', 'status'): (0, json.dumps(status))})):
+            rows = ar.collect_swarm('ThinkPad', 6, report, ar.collect_sessions('ThinkPad', 6, report))
+        self.assertEqual({r['state'] for r in rows}, {'unknown'})
+        self.assertIn('not understood', dict(report['sources'])['agentd list'])
+
+    # (g) wrong shapes and bad bytes
+    def test_wrong_json_shapes_give_unknown_not_a_crash(self):
+        for out in ('5', 'null', '[1]', '{"a": 1}', '"x"'):
+            for tool, call in (('claude', lambda: ar.claude_sessions()),
+                               ('agent-swarm', lambda: ar.collect_swarm('ThinkPad', 6, self.report(), [])),
+                               ('delegate-cron', lambda: ar.collect_cron('ThinkPad', 6, self.report())),
+                               ('todo-here', lambda: ar.collect_owner_todo(self.report()))):
+                with mock.patch.object(ar, 'run', fake_run({(tool,): (0, out)})):
+                    call()
+        for out in ('{"items": 5}', '{"items": [{"id": "x", "needs": [1, 2]}]}', '[]'):
+            with mock.patch.object(ar, 'run', fake_run({('todo-here',): (0, out)})):
+                ar.collect_owner_todo(self.report())
+        table = {('systemctl', '--user', 'list-timers'): (0, '{"unit": "x"}'), ('systemctl', '--user', 'list-units'): (0, '[]')}
+        with mock.patch.object(ar, 'run', fake_run(table)), mock.patch.object(ar.platform, 'system', lambda: 'Linux'):
+            self.assertEqual(ar.collect_jobs('ThinkPad', self.report()), [])
+        self.write('.config/laptop-setup/delegate-cron/catalog.yml', 'tasks:\n  - {id: t1, cron: "* * * * *"}\n')
+        with mock.patch.object(ar, 'run', fake_run({('delegate-cron',): (0, json.dumps({'trust': 'ok', 'tasks': [1], 'running': 3}))})):
+            self.assertEqual(ar.collect_cron('ThinkPad', 6, self.report())[0]['state'], 'waiting')
+
+    def test_todo_needs_string_is_not_split_into_letters(self):
+        with mock.patch.object(ar, 'run', fake_run({('todo-here',): (0, '{"items": [{"id": "x", "needs": "root"}]}')})):
+            self.assertEqual(ar.collect_owner_todo(self.report())[0]['needs'], 'root')
+
+    def test_non_string_spec_values_are_unknown(self):
+        self.write('.local/state/fleet-staging/swarm/swarm.yml',
+                   'a: &a [x, x, x]\nmachines:\n  box:\n    agents:\n      - {name: n, title: [*a], pair: *a, content: 5, mode: *a}\n')
+        with mock.patch.object(ar, 'run', fake_run({})):
+            row = ar.collect_swarm('ThinkPad', 6, self.report(), [])[0]
+        self.assertEqual((row['name'], row['account'], row['content'], row['posture']), ('n', 'unknown', 'unknown', 'unknown'))
+
+    def test_invalid_utf8_output_is_shown_with_a_gap_line(self):
+        self.stub('binout', "printf 'ok \\377\\376 bad\\n'")
+        ar.DECODE_ISSUES.clear()
+        rc, text = ar.run(['binout'])
+        self.assertEqual(rc, 0)
+        self.assertIn('bad', text)
+        self.assertIn('binout', ar.DECODE_ISSUES)
+        report = {'local': 'ThinkPad', 'rows': [], 'sources': []}
+        self.assertTrue(any('not valid UTF-8' in g for g in ar.gaps(report)))
+        ar.DECODE_ISSUES.clear()
+
+    def test_a_hung_tool_and_its_children_are_cut_at_the_timeout(self):
+        self.stub('hang', 'sleep 60 & sleep 60')
+        t = time.time()
+        rc, _ = ar.run(['hang'], timeout=2)
+        self.assertIsNone(rc)
+        self.assertLess(time.time() - t, 10)
+
+    def test_the_overall_deadline_cuts_later_calls(self):
+        self.stub('quick', 'echo hi')
+        with mock.patch.object(ar, 'DEADLINE', time.monotonic() - 1):
+            rc, why = ar.run(['quick'])
+        self.assertIsNone(rc)
+        self.assertIn('time limit', why)
+
+    def test_many_sessions_cannot_add_up_to_minutes(self):
+        lines = HDR1 + ''.join(ROW1.format(pair='claude/personal', title=f'T{i:02d}', spec='-') for i in range(30))
+        calls = []
+
+        def run(cmd, timeout=20):
+            calls.append(timeout)
+            return (0, lines) if cmd[:2] == ['agentd', 'list'] else (None, 'x')
+        with mock.patch.object(ar, 'run', run):
+            ar.collect_sessions('ThinkPad', 6, self.report())
+        self.assertLessEqual(sum(calls), 120)
+
+    def test_every_source_unknown_exits_non_zero(self):
+        done = self.cli(stubs=False)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('every source was unreadable', done.stderr)
+        self.assertIn('unknown', done.stdout)
+
+    # (i) table formats
+    def test_second_table_ids_and_swarm_keep_rows(self):
+        text = HDR1 + ROW1.format(pair='claude/personal+swarm+keep', title='Kept', spec='-') + '\n' + HDR2 + \
+            'claude  .claude            0123456789abcdef-0123 Long Id                        busy     2026-12-08T14:05:03Z 17d   14895    repo               /home/u/dir with space\n' + \
+            'codex   .codex             -        -                              busy     -                    -     4242     repo               /home/u/r\n'
+        stats = {}
+        first, second = ar.parse_agentd(text, stats)
+        self.assertEqual(stats['dropped'], 0)
+        self.assertEqual([s['id'] for s in second], ['0123456789abcdef-0123', '-'])
+        self.assertEqual(second[0]['dir'], '/home/u/dir with space')
+        with mock.patch.object(ar, 'run', fake_run({('agentd', 'list'): (0, text)})):
+            rows = ar.collect_sessions('ThinkPad', 6, self.report())
+        kept = next(r for r in rows if r['name'] == 'Kept')
+        self.assertEqual((kept['kind'], kept['account']), ('swarm long-lived agent', 'claude/personal'))
+        self.assertTrue(any(r['name'] == 'codex session' for r in rows))
+
+    def test_swarm_session_with_keep_is_not_called_outside(self):
+        self.write('.local/state/fleet-staging/swarm/swarm.yml', SWARM_YML)
+        text = HDR1 + ROW1.format(pair='claude/personal+swarm+keep', title='Scheduler', spec='-')
+        report = self.report()
+        status = {'machine': 'box', 'signature': 'ok', 'verified': True, 'agents': [{'name': 'scheduler'}]}
+        with mock.patch.object(ar, 'run', fake_run({('agentd', 'list'): (0, text), ('agent-swarm', 'status'): (0, json.dumps(status))})):
+            rows = ar.collect_swarm('ThinkPad', 6, report, ar.collect_sessions('ThinkPad', 6, report))
+        self.assertIn('started by the swarm', next(r for r in rows if r['name'] == 'Scheduler')['reason'])
+
+    def test_headless_runs_table_is_counted_not_read(self):
+        text = HDR1 + ROW1.format(pair='claude/personal', title='One', spec='-') + '\nRuns (agentd run):\nID  AGE  STATE  RESULT\nr1  5m  ok  /x\n'
+        report = self.report()
+        with mock.patch.object(ar, 'run', fake_run({('agentd', 'list'): (0, text)})):
+            ar.collect_sessions('ThinkPad', 6, report)
+        self.assertIn('1 headless run(s)', dict(report['sources'])['agentd list'])
+
+    # shared notes: machine labels come from the machine id when the OS is the same
+    def test_other_machine_with_the_same_os_is_not_this_machine(self):
+        board = type('B', (), {'machines': staticmethod(lambda: {'m1': (int(NOW), {'os': 'Linux'}), 'm2': (int(NOW), {'os': 'Linux'})}),
+                               'this_machine': staticmethod(lambda: 'm1'), 'fleet_line': staticmethod(lambda s: 'x')})
+        with mock.patch.object(ar, 'load_board', lambda: board), mock.patch.object(ar, 'run', fake_run({})):
+            rows = ar.collect_remote('ThinkPad', 6, self.report())
+        self.assertEqual({r['machine'] for r in rows}, {'other machine m2'})
+
+    def test_remote_note_with_nan_time_does_not_crash(self):
+        board = type('B', (), {'machines': staticmethod(lambda: {'m1': (int(NOW), {'os': 'Linux'}), 'm2': (float('nan'), {'os': 'Darwin'})}),
+                               'this_machine': staticmethod(lambda: 'm1'), 'fleet_line': staticmethod(lambda s: 'x')})
+        note = '{"author": "m2", "id": "m2:named-a-0123456789", "ts": NaN, "payload": {"text": "Standing: y"}}'
+        with mock.patch.object(ar, 'load_board', lambda: board), mock.patch.object(ar, 'run', fake_run({('agent-notes', 'read'): (0, note)})):
+            rows = ar.collect_remote('ThinkPad', 6, self.report())
+            for r in rows:
+                ar.set_idle(r, 6, NOW)
+        self.assertEqual({r['idle'] for r in rows}, {'unknown'})
+
+    # the cron and systemd states come from the sources
+    def test_staged_only_cron_task_is_not_scheduled_and_timer_state_is_read(self):
+        self.write('.local/state/fleet-staging/delegate-cron/catalog.yml', CATALOG)
+        self.write('.config/laptop-setup/delegate-cron/catalog.yml', CATALOG.replace('  - {id: jira-subm', '  # {id: jira-subm'))
+        with mock.patch.object(ar, 'run', fake_run({('delegate-cron',): (0, json.dumps({'trust': 'ok', 'tasks': {}, 'running': []}))})):
+            by = {r['name']: r for r in ar.collect_cron('ThinkPad', 6, self.report())}
+        self.assertEqual(by['security-claims']['state'], 'waiting')
+        timers = [{'unit': 'agentd-x.timer', 'activates': 'agentd-x.service', 'last': 0, 'next': 0}]
+        units = [{'unit': 'agentd-x.timer', 'active': 'inactive', 'sub': 'dead'}, {'unit': 'agentd-y.service', 'active': 'active', 'sub': 'running'}]
+        table = {('systemctl', '--user', 'list-timers'): (0, json.dumps(timers)), ('systemctl', '--user', 'list-units'): (0, json.dumps(units))}
+        with mock.patch.object(ar, 'run', fake_run(table)), mock.patch.object(ar.platform, 'system', lambda: 'Linux'):
+            by = {r['name']: r for r in ar.collect_jobs('ThinkPad', self.report())}
+        self.assertEqual(by['agentd-x']['state'], 'stopped')
+        self.assertEqual(by['agentd-y']['state'], 'running')  # a service without an @ is listed too
+
+
+class MakefileArgs(unittest.TestCase):
+    def make(self, *args):
+        return subprocess.run(['make', '-s', 'agents-report', *args], cwd=ROOT, capture_output=True, text=True, timeout=120,
+                              env={'PATH': os.environ['PATH'], 'HOME': os.environ.get('HOME', '/')})
+
+    def test_values_are_validated_before_any_recipe(self):
+        for args, message in ((['FORMAT=xml'], 'FORMAT takes markdown or json'), (['IDLE_HOURS=1x'], 'IDLE_HOURS takes digits only'),
+                              (['HTML=$(shell id)'], 'HTML takes a plain file path'), (["HTML=a'b"], 'HTML takes a plain file path'),
+                              (['HTML=a`b'], 'HTML takes a plain file path')):
+            done = self.make(*args)
+            self.assertNotEqual(done.returncode, 0, args)
+            self.assertIn(message, done.stderr, args)
 
 
 if __name__ == '__main__':

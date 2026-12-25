@@ -33,6 +33,18 @@ endif
 endif
 endif
 endif
+# agents-report: FORMAT, IDLE_HOURS and HTML are read raw too (a `$` in a command-line value would expand when make exports it).
+ifneq ($(filter agents-report,$(MAKECMDGOALS)),)
+ifneq ($(filter-out markdown json,$(value FORMAT)),)
+$(error agents-report: FORMAT takes markdown or json (FORMAT=json))
+endif
+ifneq ($(strip $(subst 9,,$(subst 8,,$(subst 7,,$(subst 6,,$(subst 5,,$(subst 4,,$(subst 3,,$(subst 2,,$(subst 1,,$(subst 0,,$(value IDLE_HOURS)))))))))))),)
+$(error agents-report: IDLE_HOURS takes digits only (IDLE_HOURS=12))
+endif
+ifneq ($(findstring $$,$(value HTML))$(findstring `,$(value HTML))$(findstring ',$(value HTML))$(findstring ",$(value HTML)),)
+$(error agents-report: HTML takes a plain file path (no $$, quote or backtick))
+endif
+endif
 
 # *** ORDERING CRITICAL — DO NOT MOVE THESE BLOCKS ***
 # The make -n check MUST precede 'override MAKEFLAGS :=' because:
