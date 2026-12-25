@@ -922,9 +922,17 @@ def sync_notifications(entries, rows, now=None):
             raise ValueError
     except (OSError, ValueError):
         record = {}
-    new = {name: seen for name, seen in record.items()
-           if name in watched and isinstance(seen, dict) and not any(
-               row['name'] == name and row['state'] in ('ok', 'n/a') for row in rows)}
+
+    def sound(seen):  # a hand-edited or torn record must not stop the hourly run, or silence a login
+        return (isinstance(seen, dict) and isinstance(seen.get('tier'), int) and not isinstance(seen['tier'], bool)
+                and 0 <= seen['tier'] <= 3 and isinstance(seen.get('at'), (int, float)) and not isinstance(seen['at'], bool)
+                and 0 <= seen['at'] <= now)
+    record = {name: seen for name, seen in record.items() if sound(seen)}
+    states = {row['name']: row['state'] for row in rows}
+    new = {name: seen for name, seen in record.items() if name in watched and states.get(name) != 'n/a'}
+    for name in watched:  # a working login is tracked, so that its end is reported even when no warning came first
+        if states.get(name) == 'ok':
+            new[name] = {'tier': 0, 'at': 0}
     for row in rows:
         if row['name'] not in watched:
             continue
@@ -941,9 +949,16 @@ def sync_notifications(entries, rows, now=None):
     if new != record:
         try:
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            path.write_text(json.dumps(new, indent=2) + '\n')
+            descriptor, temporary = tempfile.mkstemp(prefix='.logins-notified-', dir=path.parent)
+            try:
+                with os.fdopen(descriptor, 'w') as stream:
+                    stream.write(json.dumps(new, indent=2) + '\n')
+                os.replace(temporary, path)
+            finally:
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
         except OSError:
-            print('logins: could not write the notification record', file=sys.stderr)
+            print('logins: could not write the notification record (the notice repeats at each check until it can)', file=sys.stderr)
 
 
 REVIEW_SECONDS = 300  # all of one run's calls: the scheduled unit has its own limit
@@ -1093,20 +1108,27 @@ def lines_text(entries, now=None):
             return []
         result = json.loads(path.read_text())
         age = (now - datetime.fromisoformat(result['checked_at'])).total_seconds()
+        age = max(0, age)  # a check stamped in the future says nothing about the time left
         rows = {row['name']: row for row in result['logins']}
         out = []
         for entry in entries:
             row = rows.get(entry['name'])
-            if not row or row['state'] not in ('missing', 'expiring'):
+            if not row:
                 continue
             left = row.get('left_seconds')
+            left = None if left is None else left - age
+            soon = left is not None and left < entry.get('warn_days', 5) * 86400  # the check may be older than the window opening
+            if row['state'] not in ('missing', 'expiring') and not (row['state'] == 'ok' and soon):
+                continue
             if left is None:
                 what = 'needs a login'
-            elif left - age <= 0:
+            elif left <= 0:
                 what = 'has expired'
+            elif left >= 2 * 86400:
+                what = f'expires in {left / 86400:.0f} days'
             else:
-                days = (left - age) / 86400
-                what = f'expires in {days:.0f} days' if days >= 2 else f"expires in {max(1, int((left - age) // 3600))} hours"
+                hours = max(1, int(left // 3600))
+                what = f"expires in {hours} hour{'s' * (hours != 1)}"
             out.append(f"{entry['name']} {what}: run relogin {entry['name']}")
         return out
     except (OSError, ValueError, KeyError, TypeError):

@@ -93,6 +93,12 @@ class Brief(unittest.TestCase):
                          'one expires in 3 hours: run relogin one\n')
         self.assertEqual(self.lines([{'name': 'one', 'state': 'expiring', 'left_seconds': 3600}], age=7200),
                          'one has expired: run relogin one\n')
+        # a stale check: the login was fine then, but its end has since come near or passed
+        self.assertEqual(self.lines([{'name': 'one', 'state': 'ok', 'left_seconds': 6 * day}], age=3 * day),
+                         'one expires in 3 days: run relogin one\n')
+        self.assertEqual(self.lines([{'name': 'one', 'state': 'ok', 'left_seconds': 2 * day}], age=3 * day),
+                         'one has expired: run relogin one\n')
+        self.assertEqual(self.lines([{'name': 'one', 'state': 'expiring', 'left_seconds': 3600}]), 'one expires in 1 hour: run relogin one\n')
 
     def test_one_line_and_a_fifo_does_not_hold_the_start(self):
         said = self.brief([('one', 'missing')], age=7 * 3600 + 60)
@@ -472,6 +478,7 @@ sys.exit(int(os.environ.get('ACLI_RC', '0')))
         tomorrow = json.dumps({'loggedIn': True, 'loginExpiresAt': (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()})
         result = self.run_tool([entry], '--todo', env=dict(cache, CLAUDE_STATUS=tomorrow))  # no notifier: no failure
         self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn('Traceback', result.stderr)
         bad = dict(entry, notify='yes')
         self.assertEqual(self.run_tool([bad]).returncode, 2)
 
@@ -495,6 +502,26 @@ sys.exit(int(os.environ.get('ACLI_RC', '0')))
             self.assertEqual([a[0] for a in sent[2:]], ['Claude personal login has ended'], 'daily after the end')
             module.sync_notifications(entries, [ended], now=1000 + 38 * 3600)
             self.assertEqual(len(sent), 4)
+
+    def test_a_login_that_ends_without_a_warning_is_announced_and_a_bad_record_is_ignored(self):
+        module = self.logins_module()
+        sent = []
+        entries = [{'name': 'claude', 'notify': True}]
+        working = {'name': 'claude', 'title': 'Claude personal', 'blocks': '', 'state': 'ok', 'left_seconds': 30 * 86400}
+        ended = dict(working, state='missing', left_seconds=None)
+        with patch.dict(os.environ, {'XDG_CACHE_HOME': str(self.home / 'cache')}), \
+                patch.object(module, 'send_notification', side_effect=lambda *a: sent.append(a) or True):
+            module.sync_notifications(entries, [working], now=1000)
+            module.sync_notifications(entries, [ended], now=2000)  # the machine was off through the whole window
+            self.assertEqual([a[0] for a in sent], ['Claude personal login has ended'])
+            record = self.home / 'cache/laptop-setup/logins-notified.json'
+            for junk in ['{"claude": {"tier": "x"}}', '{"claude": {"tier": 1, "at": null}}', '{"claude": {"tier": 9, "at": 5}}',
+                         '{"claude": {"tier": 1, "at": 99999999999}}', '[1]', 'not json']:
+                with self.subTest(junk=junk):
+                    record.write_text(junk)
+                    module.sync_notifications(entries, [dict(working, state='expiring', left_seconds=3 * 86400)], now=3000)
+                    self.assertEqual(json.loads(record.read_text())['claude']['tier'], 1)
+            self.assertEqual(sorted(p.name for p in record.parent.iterdir()), ['logins-notified.json'])  # no torn temp file left
 
     @unittest.skipIf(sys.platform == 'darwin', 'the Secret Service is Linux only')
     def test_keyring_row_reports_a_locked_keyring_as_missing(self):
