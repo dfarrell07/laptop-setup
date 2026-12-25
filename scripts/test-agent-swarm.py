@@ -2202,6 +2202,7 @@ run) [ -z "$AF_BOOK" ] || cp "$AF_BOOK" "$AF_LOG.book" 2>/dev/null
 status) printf 'session: %s\\nstate: running\\npair=%s\\ndir=%s\\nvia=swarm\\nresult: none\\nlast screen:\\ndir=/no\\n' \\
        "$2" "${AF_PAIR:-claude/personal}" "$AF_DIR" ;;
 stop) [ -z "$AF_RESUMED" ] || cp "$AF_RESUMED" "$AF_LIST2"
+     [ -z "$AF_KEPT" ] || echo "kept-worktree: $AF_KEPT"
      [ "${AF_STOP_RC:-0}" = 0 ] || { echo "agent-start: cannot stop" >&2; exit "$AF_STOP_RC"; } ;;
 esac
 '''
@@ -3193,6 +3194,31 @@ class Ensure(Snapshot):
         _, data, _ = self.ensure(env={'AF_STOP_RC': '1'}, expect=1)
         self.assertEqual(self.calls(), [f'stop --if-dead --if-swarm claude/personal {self.root}/other {CHIEF_SESSION}'])
         self.assertEqual(self.read_book()['starts']['chief'], [])  # the attempt was taken back
+
+    def test_a_kept_worktree_of_the_replaced_session_is_named_in_the_row(self):
+        # agent-start stop leaves a worktree whose folder changed: its path is the only way to the work the handoff speaks of
+        kept = '/home/x/.local/state/agent-start/worktrees/claude-personal-other.AbCdEf'
+        self.row('exited:1')
+        self.book(dead={'chief': time.time() - SWARM.DEAD_GRACE - 5})
+        _, data, _ = self.ensure(env={'AF_KEPT': kept}, expect=0)
+        row = data['agents'][0]
+        self.assertEqual((row['state'], row['kept_worktree']), ('started', kept))
+        self.assertIn('worktree is kept at ' + kept, row['why'])
+        # the text form says it too, and a refused start after it keeps the path beside the reason
+        self.log.write_text('')
+        self.row('exited:1')
+        self.book(dead={'chief': time.time() - SWARM.DEAD_GRACE - 5})
+        code, out, _ = self.cli('ensure', env={'AF_KEPT': kept, 'AF_RUN_RC': '1', 'AF_RUN_SAYS': 'refused: no'})
+        self.assertIn('kept at ' + kept, out)
+        self.assertIn('refused: no', out)
+        # a stop that kept nothing, or printed a relative path, adds nothing
+        for says in ('', 'relative/path'):
+            self.log.write_text('')
+            self.row('exited:1')
+            self.book(dead={'chief': time.time() - SWARM.DEAD_GRACE - 5})
+            _, data, _ = self.ensure(env={'AF_KEPT': says}, expect=0)
+            self.assertNotIn('kept_worktree', data['agents'][0], says)
+            self.assertNotIn('kept at', data['agents'][0]['why'])
 
     def test_the_start_arguments_follow_the_agents_own_settings(self):
         agent = {'worktree': False, 'model': 'opus', 'posture': 'draft-only'}

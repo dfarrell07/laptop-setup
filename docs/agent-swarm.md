@@ -312,7 +312,9 @@ for each standing agent on this machine, looks for a session of the agent's name
 
 A standing agent with a worktree starts in the same folder every time ([agent-start](agent-start.md#sessions-the-swarm-owns)),
 so under an unchanged name and title it finds the handoff its earlier session left. The worktree itself is fresh:
-uncommitted work the handoff speaks of is in the earlier one, moved aside (`git worktree list`).
+uncommitted work the handoff speaks of is in the earlier one, moved aside (`git worktree list`). When agent-start keeps the dead
+session's worktree because its folder changed (its `kept-worktree: PATH` line), `ensure` names the path in that agent's row
+(`why`, and `kept_worktree` in `--json`): that folder holds the work.
 
 `ensure NAME` (what `agentd start NAME` runs) does the same for that one standing agent and writes no `ensure.json`. A
 name that is not a standing agent of the applied spec, or nothing applied yet, is refused (`unknown`, exit 1). Without

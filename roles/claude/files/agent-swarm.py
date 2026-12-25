@@ -2208,11 +2208,12 @@ def stop_dead(settings, agent, session):
         run = subprocess.run([settings['agent_start'], 'stop', '--if-dead', '--if-swarm', agent['pair'], agent['dir'], session],
                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
     except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
-        return 'agent-start stop could not run: %s' % exc
+        return 'agent-start stop could not run: %s' % exc, None
     if run.returncode != 0:
         return 'agent-start stop refused (exit %d): %s' % (
-            run.returncode, (run.stderr.strip().splitlines() or ['no message'])[-1][:200])
-    return None
+            run.returncode, (run.stderr.strip().splitlines() or ['no message'])[-1][:200]), None
+    kept = [line[len('kept-worktree: '):].strip() for line in run.stdout.splitlines() if line.startswith('kept-worktree: ')]
+    return None, (kept[-1] if kept and os.path.isabs(kept[-1]) else None)  # a worktree it would not remove: the owner's work
 
 
 def cmd_ensure(args, settings):
@@ -2244,6 +2245,9 @@ def cmd_ensure(args, settings):
                 row['why'] += '; agentd stop %s, then start it again, or wait for ensure to replace it' % name
             elif row['state'] == 'missing' and not enabled:
                 row['why'] = 'agent_swarm_ensure_enabled is off: nothing is started'
+        for a in out['agents']:
+            if a.get('kept_worktree'):
+                a['why'] = (a.get('why') + '; ' if a.get('why') else '') + 'the dead session\'s worktree is kept at %s' % a['kept_worktree']
         out['spec'] = len(out['agents'])
         out['running'] = sum(1 for a in out['agents'] if a['state'] in ('running', 'started'))
         out['missing'] = out['spec'] - out['running']
@@ -2512,7 +2516,9 @@ def cmd_ensure(args, settings):
                                 out['result'] = 'failed'
                         cancel(recent, row, now)
                         continue
-                    why = stop_dead(settings, agent, row['session'])
+                    why, kept = stop_dead(settings, agent, row['session'])
+                    if kept:  # the fresh session gets a new worktree: say where the old one, with its work, stayed
+                        row['kept_worktree'] = kept
                     if why and resumed(settings, agent, row['session']):  # after the last look: its own grace starts over
                         row.update(state='running', why='')
                         book['dead'].pop(agent['name'], None)
