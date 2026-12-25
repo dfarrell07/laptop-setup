@@ -108,6 +108,13 @@ class Brief(unittest.TestCase):
         path.unlink()
         os.mkfifo(path)
         self.assertIn('no readable check', self.brief())
+        self.assertEqual(subprocess.run([sys.executable, str(ROOT / 'roles/dotfiles/files/logins.py'), '--lines', '--config',
+                                         str(self.config)], capture_output=True, text=True, timeout=60,
+                                        env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin'}).stdout, '')
+
+    def test_lines_survive_an_infinite_time_left(self):
+        self.assertEqual(self.lines([{'name': 'one', 'state': 'expiring', 'left_seconds': float('inf')}]),
+                         'one needs a login: run relogin one\n')  # a time that cannot be read is no promise of time left
 
     def test_before_the_first_check(self):
         self.assertIn('no readable check', self.brief())
@@ -516,12 +523,26 @@ sys.exit(int(os.environ.get('ACLI_RC', '0')))
             self.assertEqual([a[0] for a in sent], ['Claude personal login has ended'])
             record = self.home / 'cache/laptop-setup/logins-notified.json'
             for junk in ['{"claude": {"tier": "x"}}', '{"claude": {"tier": 1, "at": null}}', '{"claude": {"tier": 9, "at": 5}}',
-                         '{"claude": {"tier": 1, "at": 99999999999}}', '[1]', 'not json']:
+                         '{"claude": {"tier": 1, "at": -5}}', '[1]', 'not json']:
                 with self.subTest(junk=junk):
                     record.write_text(junk)
                     module.sync_notifications(entries, [dict(working, state='expiring', left_seconds=3 * 86400)], now=3000)
                     self.assertEqual(json.loads(record.read_text())['claude']['tier'], 1)
             self.assertEqual(sorted(p.name for p in record.parent.iterdir()), ['logins-notified.json'])  # no torn temp file left
+
+    def test_a_clock_stepped_back_keeps_an_ended_login_tracked(self):
+        module = self.logins_module()
+        sent = []
+        entries = [{'name': 'claude', 'notify': True}]
+        ended = {'name': 'claude', 'title': 'Claude personal', 'blocks': '', 'state': 'missing', 'left_seconds': None}
+        working = dict(ended, state='ok', left_seconds=30 * 86400)
+        with patch.dict(os.environ, {'XDG_CACHE_HOME': str(self.home / 'cache')}), \
+                patch.object(module, 'send_notification', side_effect=lambda *a: sent.append(a) or True):
+            module.sync_notifications(entries, [working], now=5000)
+            module.sync_notifications(entries, [ended], now=6000)
+            module.sync_notifications(entries, [ended], now=1000)  # the clock went back: the record is kept, not dropped
+            module.sync_notifications(entries, [ended], now=1000 + 25 * 3600)  # and the daily notice goes on
+            self.assertEqual([a[0] for a in sent], ['Claude personal login has ended'] * 2)
 
     @unittest.skipIf(sys.platform == 'darwin', 'the Secret Service is Linux only')
     def test_keyring_row_reports_a_locked_keyring_as_missing(self):

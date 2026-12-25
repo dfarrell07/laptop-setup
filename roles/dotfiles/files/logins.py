@@ -917,7 +917,7 @@ def sync_notifications(entries, rows, now=None):
     watched = {entry['name'] for entry in entries if entry.get('notify')}
     path = status_directory() / 'logins-notified.json'
     try:
-        record = json.loads(path.read_text())
+        record = json.loads(path.read_text()) if path.is_file() else {}  # not a pipe, which would block the read
         if not isinstance(record, dict):
             raise ValueError
     except (OSError, ValueError):
@@ -926,8 +926,10 @@ def sync_notifications(entries, rows, now=None):
     def sound(seen):  # a hand-edited or torn record must not stop the hourly run, or silence a login
         return (isinstance(seen, dict) and isinstance(seen.get('tier'), int) and not isinstance(seen['tier'], bool)
                 and 0 <= seen['tier'] <= 3 and isinstance(seen.get('at'), (int, float)) and not isinstance(seen['at'], bool)
-                and 0 <= seen['at'] <= now)
-    record = {name: seen for name, seen in record.items() if sound(seen)}
+                and seen['at'] >= 0)
+    # a clock stepped back leaves a time after now: keep the tier, as if it was sent just now
+    stored = {name: seen for name, seen in record.items() if sound(seen)}
+    record = {name: {**seen, 'at': min(seen['at'], now)} for name, seen in stored.items()}
     states = {row['name']: row['state'] for row in rows}
     new = {name: seen for name, seen in record.items() if name in watched and states.get(name) != 'n/a'}
     for name in watched:  # a working login is tracked, so that its end is reported even when no warning came first
@@ -946,7 +948,7 @@ def sync_notifications(entries, rows, now=None):
                 new[row['name']] = {'tier': tier, 'at': int(now)}
             elif row['name'] not in new:
                 new[row['name']] = {'tier': 0, 'at': 0}  # tracked, so that its end is still reported
-    if new != record:
+    if new != stored:
         try:
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             descriptor, temporary = tempfile.mkstemp(prefix='.logins-notified-', dir=path.parent)
@@ -1116,7 +1118,7 @@ def lines_text(entries, now=None):
             if not row:
                 continue
             left = row.get('left_seconds')
-            left = None if left is None else left - age
+            left = None if left is None or not math.isfinite(left) else left - age
             soon = left is not None and left < entry.get('warn_days', 5) * 86400  # the check may be older than the window opening
             if row['state'] not in ('missing', 'expiring') and not (row['state'] == 'ok' and soon):
                 continue
@@ -1131,7 +1133,7 @@ def lines_text(entries, now=None):
                 what = f"expires in {hours} hour{'s' * (hours != 1)}"
             out.append(f"{entry['name']} {what}: run relogin {entry['name']}")
         return out
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
         return []
 
 

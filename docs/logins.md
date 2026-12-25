@@ -296,8 +296,8 @@ The todo-here and review lists only help when the owner looks at them: in Decemb
 stopped every agent session for about a week. A catalog entry with `notify: true` (the Claude rows, with `warn_days: 7`) therefore
 also raises a desktop notification from the same hourly `logins --todo` run, naming the time left and `relogin NAME`
 (`notify-send` on Linux; macOS `osascript` `display notification`, unverified there). It is sent once when the warning window opens,
-every 12 hours (urgent) under two days, and daily once the sign-in has ended, until a check finds it working. Only a login this
-check already warned about gets the "ended" notice; one that was never working stays the todo list's business. Notified times are
+every 12 hours (urgent) under two days, and daily once the sign-in has ended, until a check finds it working. Only a login
+this check saw working, or already warned about, gets the "ended" notice; one that was never working stays the todo list's business. Notified times are
 kept in `${XDG_CACHE_HOME:-~/.cache}/laptop-setup/logins-notified.json`; a notice that could not be shown (no notifier, no session)
 is tried again at the next check. Texts come from the catalog and the time left, never from a probe. The `todo-here` item
 (`login-claude`) and the `make owner-todo` row appear at the same moment and show the same command.
