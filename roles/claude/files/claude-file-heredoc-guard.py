@@ -65,7 +65,7 @@ MAKE_REASON = ('Keep make\'s $$( and $${ out of Bash commands: Claude Code\'s re
 # separator may hold parentheses), then a character zsh reads as the start of the name: JS such as `${(a+b)}` or
 # `${(x || 0).toFixed(2)}` in a template literal has none. Each branch of the loop starts with a different character,
 # so a run of `${(` with no `)` is scanned once, not once per start.
-ZSH_FLAG = re.compile(r'\$\{\((?:[^()\n]|\([^()\n]*\))+\)(?=[\w$"{@])')
+ZSH_FLAG = re.compile(r'\$\{\((?:[^()\n]|\([^()\n]*\))+\)(?=[\w$"{@:#])|\$\{\([^)\n]{1,24}\)(?=[\w$"{@:#])')
 ZSH_FLAG_REASON = ('Do not use zsh parameter-expansion flags such as ${(z)x}, ${(k)m}, ${(f)t} or ${(s:,:)x}: Claude Code '
                    'cannot be sure it read them the way the shell will and asks a person, even in bypass mode, so the '
                    'command waits and does not run. Split with `set -- $(...)` or `while read -r line`, or write the '
@@ -348,16 +348,30 @@ def shell_words(text):
         return re.findall(r'\S+', text)
 
 
-def removal_command(text):
+def word_pairs(text, shown):
+    """(word, masked word) for each whitespace-separated span of the segment: the word has its quotes removed, the masked
+    word is the same span of `shown`, where quoted text is all `_`, so a word that is only quoted text is no command."""
+    shown = shown[:len(text)]
+    pairs = []
+    for m in re.finditer(r'\S+', shown):
+        words = shell_words(text[m.start():m.end()])
+        pairs.append((words[0] if len(words) == 1 else text[m.start():m.end()], m.group(0)))
+    return pairs
+
+
+def removal_command(text, shown):
     """(name, arguments) when the command of this segment is rm or rmdir, written as `(rm`, `$(rm`, a backtick, or `\\rm`
-    (the masked words hide a backslash), or behind nice, nohup, timeout N, sudo, env or a shell keyword; else None."""
-    tokens = shell_words(text)
+    (the masked words hide a backslash), or behind nice, nohup, timeout N, sudo, env or a shell keyword; else None. Text
+    inside quotes, such as a commit message line that starts with rm, is no command: `shown` is the masked segment."""
+    pairs = word_pairs(text, shown)
+    tokens = [word for word, _ in pairs]
     i = 0
     while i < len(tokens):
         tokens[i] = re.sub(r'^(?:\$\(|[(`\\{])+', '', tokens[i])  # only the command word is cleaned, not the arguments
         t = os.path.basename(tokens[i])
         if not tokens[i]:
             tokens.pop(i)
+            pairs.pop(i)
         elif ENV.match(tokens[i]) and re.search(r'=(?:\$\(|`)[^=]', tokens[i]):  # x=$(rm ...): the command is inside
             tokens[i] = re.split(r'=(?:\$\(|`)', tokens[i], maxsplit=1)[1]
         elif ENV.match(tokens[i]) or t in PREFIX or t == 'nohup':
@@ -375,7 +389,7 @@ def removal_command(text):
             i += 1  # the duration
         else:
             break
-    if i < len(tokens) and os.path.basename(tokens[i]) in ('rm', 'rmdir'):
+    if i < len(tokens) and os.path.basename(tokens[i]) in ('rm', 'rmdir') and set(pairs[i][1]) != {'_'}:
         return os.path.basename(tokens[i]), removal_arguments(tokens[i + 1:])
     return None
 
@@ -417,13 +431,14 @@ def mac_prompt(command):
                     scripted.append(bool(OSASCRIPT.search(command)))  # a heredoc body is not on this line
                 if OSASCRIPT.search(text) or (ops and scripted[0]):
                     return OSASCRIPT_REASON
-            removal = removal_command(text)
+            removal = removal_command(text, shown[a:b])
             if not removal and w[0] in ('rm', 'rmdir'):
                 removal = (w[0], rm_arguments(text, w[0]))
             if removal:
                 name, targets = removal[0], [x.strip('\'"') for x in removal[1]]
                 if name == 'rm' and any('$' in x for x in targets):
                     return RM_REASON
+                targets = [x.rstrip(');}`') for x in targets]  # (rm -rf /tmp), $(rm ...), `rm ...`, { rm ...; }
                 paths = [posixpath.normpath(re.sub(r'^/+', '/', x)) for x in targets if x and not x.startswith('-')]
                 if name == 'rmdir' and any(RMDIR_CWD.fullmatch(x) for x in paths):
                     return RMDIR_CWD_REASON
