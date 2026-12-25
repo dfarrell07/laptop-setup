@@ -179,7 +179,7 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   its run folder (no commit, PR, notes or push: work that needs those, a steer or peers is `start`). Manager only, like
   `start`, with the same prompts folder, and no other delegate flag: `--target` would pick the account, `--in-place` and
   `--write` would let it change files. `--content` is delegate's (personal never on a work account, internal only on one,
-  without it delegate's default holds (open, or `$DELEGATE_CONTENT`), except that with `--dir` the run takes the folder's class from data-group; a mark looser than the folder, or a folder data-group cannot judge, is refused, and an empty or repeated flag is exit 2). D, a git repository that lies, with its top folder, inside `agentd_roots`, is what the run reads, as
+  without it delegate's default holds (open, or `$DELEGATE_CONTENT`), except that with `--dir` the run takes the folder's class from data-group; a mark looser than the folder, or a folder data-group cannot judge (a guess from the machine's profile alone counts as that), is refused, and an empty or repeated flag is exit 2). D, a git repository that lies, with its top folder, inside `agentd_roots`, is what the run reads, as
   delegate's throwaway snapshot; without it the run starts in `~/.local/state/agentd/headless-work`, an empty repository of
   its own (so a home kept in git is not what delegate snapshots), never in the manager's folder. delegate runs without the manager's `CLAUDE*` and `ANTHROPIC*` variables, so it is not run or measured
   as the manager's account. When delegate starts nothing (no account has room, the content rule), `run` says so, exits with

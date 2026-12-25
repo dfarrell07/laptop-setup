@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The machine manager (docs/agentd.md): agent-getty's claude/agentd pane (its command, account, trust and no
 prompt answering), the role's folder and permissions, the agentd wrapper (refusals, the relayed header, bypass
-only through it, --group auto with a stub delegate, the idle-only daily restart), the upkeep units and plists on both
+only through it, --content auto with a stub data-group, the idle-only daily restart), the upkeep units and plists on both
 systems, and the smoke check. Stub claude, delegate, systemctl and launchctl; real Ansible engine, tmux and git; no
 host changes. Each guard is also mutated to prove its test fails without it."""
 import hashlib
@@ -912,15 +912,26 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
                                       ('open', None, True, 'open'), ('open', 'internal', True, 'internal'),
                                       ('personal', 'open', False, None), ('internal', 'open', False, None),
                                       ('internal', 'personal', False, None), ('personal', 'internal', False, None)):
-            self.data_group_says(f'echo {says}\n')
+            self.data_group_says(f'echo {says}\n[ -z "$AGENT_DATA_GROUP$AGENT_DATA_CONTENT" ] || echo leaked >&2\n')
             (self.home / 'delegate.calls').unlink(missing_ok=True)
-            result = self.run_one_off('--dir', str(src), *(('--content', given) if given else ()))
+            (self.home / 'data-group.log').unlink(missing_ok=True)
+            result = self.run_one_off('--dir', str(src), *(('--content', given) if given else ()),
+                                      env={'AGENT_DATA_GROUP': 'open', 'AGENT_DATA_CONTENT': 'open'})
             self.assertEqual(result.returncode == 0, ok, (says, given, result.stderr))
+            self.assertEqual((self.home / 'data-group.log').read_text().splitlines(), [f'--dir {src.resolve()} --content'])
             if ok:
                 self.assertEqual(self.delegated('argv')[-2:], ['--content', mark], (says, given))
             else:
                 self.assertIn('may not read', result.stderr, (says, given))
                 self.assertFalse((self.home / 'delegate.calls').exists(), (says, given))
+
+    def test_run_takes_the_strict_answer_for_a_fork_gh_could_not_check(self):
+        self.fake_delegate()
+        src = self.repo()
+        self.data_group_says('echo internal; exit 5\n')
+        self.assertEqual(self.run_one_off('--dir', str(src)).returncode, 0)
+        self.assertEqual(self.delegated('argv')[-2:], ['--content', 'internal'])
+        self.assertIn('may not read', self.run_one_off('--dir', str(src), '--content', 'open').stderr)
 
     def test_run_in_a_folder_data_group_cannot_judge_starts_nothing(self):
         self.fake_delegate()
