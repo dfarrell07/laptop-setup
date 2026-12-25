@@ -81,6 +81,59 @@ class PlanTests(unittest.TestCase):
                 self.assertNotRegex(text, r'(ten|eight|five|four) (largest|riskiest)|Pick the four|about 12 minutes')
                 self.assertNotIn('a cut run returns nothing', text)
 
+    def test_the_checkout_prompts_have_one_rule_for_a_test_that_cannot_run_confined(self):
+        texts = {path.name: path.read_text() for path in FILES if path not in SNAP_FILES}
+        rules = {re.search(r'A confined run may lack .*?do not retry it\.', text).group() for text in texts.values()}
+        self.assertEqual(len(rules), 1)
+        for needle in ('unix sockets', 'the network', 'a writable /tmp', 'a module from outside the repository', 'any other failure is a finding', 'never in `cursor.txt`'):
+            self.assertIn(needle, rules.copy().pop())
+        for name, text in texts.items():
+            with self.subTest(name):
+                self.assertNotIn('report it as a finding and go on', text)
+                self.assertNotIn('not runnable here', text)  # one name for it: `not run`
+                self.assertEqual('Run each twice' in text, 'Skip the second run of a `not run` test.' in text)
+
+    def test_the_checkout_prompts_end_with_one_rule_for_writing_the_answer(self):
+        rules = {re.search(r'Stop any command still running, .*?for writing any finding\)\.', path.read_text()).group()
+                 for path in FILES if path not in SNAP_FILES}
+        self.assertEqual(len(rules), 1)
+        self.assertIn('call a finding `blocking` only if you verified it', rules.pop())
+
+    def test_every_prompt_has_the_one_rule_for_earlier_findings(self):
+        # a finding counts in the VERDICT of one finished answer, also when the run that found it was cut; then never again
+        rules = {re.search('^Earlier findings: .*$', path.read_text(), re.M).group() for path in FILES}
+        self.assertEqual(len(rules), 1)
+        for needle in ('whose last line is `reported`', 'also when its unit is skipped or gone', 'or counted in the VERDICT again',
+                       'Right before an answer with a VERDICT line, append the line `reported`'):
+            self.assertIn(needle, rules.copy().pop())
+        for path in FILES:
+            text = path.read_text()
+            with self.subTest(path.name):
+                self.assertNotIn('`known`', text)
+                self.assertEqual(text.count('still open'), 1)
+                if 'nothing new' in text:  # the short answer must not lose what a cut run left
+                    self.assertRegex(text, r'no earlier (finding|one) is left to give')
+                if path.name[:2] in ('01', '02'):  # some days bring more commits than a run can read
+                    self.assertIn('the newest 40 when more wait', text)
+
+    def test_a_suite_prompt_does_not_both_demand_and_forbid_a_sandbox_failure(self):
+        for path in FILES:
+            text = path.read_text()
+            with self.subTest(path.name):
+                self.assertNotRegex(text, r'depends on the host|or the network\.')
+                if 'the interpreter on the first line of the file' in text:
+                    self.assertIn('and the first line step 2 names', text)
+
+    def test_the_files_a_laptop_setup_prompt_names_exist(self):
+        for path in FILES:
+            if '-laptop-setup-' not in path.name:
+                continue
+            named = re.findall(r'(?<![\w./*-])((?:docs|roles|scripts|common|group_vars|molecule)/[\w.*/-]*[\w*]|test-[\w*-]+\.(?:py|sh))',
+                               path.read_text())
+            for name in sorted(set(named)):
+                with self.subTest(path.name, name=name):
+                    self.assertTrue(list(ROOT.glob(name if '/' in name else 'scripts/' + name)), name)
+
     def test_a_prompt_without_one_budget_line_is_refused(self):
         with self.assertRaises(SystemExit):
             stage.timeout_min(Path('x.txt'), b'no budget here\n')
@@ -237,6 +290,7 @@ class PrefetchTests(unittest.TestCase):
         for number in ('40', '43', '44'):  # the prompts whose cursor feeds the seen state
             self.assertIn('the full 40-character', by_number[number], number)
             self.assertIn('also when every unit was skipped', by_number[number], number)
+            self.assertIn('on that line, separated by spaces and without backticks', by_number[number], number)
         self.assertIn('`repos/<repo>/<base with / as __>/`', by_number['40'])
         for number in ('45', '46'):
             self.assertIn('`<KEY>@<updated>`', by_number[number], number)
@@ -251,10 +305,35 @@ class PrefetchTests(unittest.TestCase):
             text = path.read_text()
             with self.subTest(path.name):
                 self.assertNotIn('`covered: <', text)
-                self.assertIn('then the keys from the `covered:` line of the newest kept cursor that still match', text)
+                # a pull request leaves the window and comes back unchanged: only the older cursors still list it
+                which = 'any' if path.name[:2] in ('40', '42', '43', '44') else 'the newest'
+                self.assertIn('then the keys from the `covered:` line of %s kept cursor that still match' % which, text)
                 self.assertIn('start at the first', text)
                 self.assertIn('if that one is no longer in the snapshot, start at the next', text)
-                self.assertIn('keep that cursor\'s `covered:` keys as they are', text)
+
+    def test_the_review_prompts_hold_the_owners_review_rules(self):
+        by_number = {path.name[:2]: path.read_text() for path in SNAP_FILES}
+        for number in ('40', '41', '42', '43', '44'):
+            text = by_number[number]
+            with self.subTest(number):
+                self.assertIn('only what a maintainer would act on', text)
+                self.assertIn('first why it matters (what breaks, for whom), then what is wrong', text)
+                self.assertIn('`Action: <who> <the concrete change you propose>`', text)
+                self.assertRegex(text, 'fails now and is in no kept `findings.md` is a new finding')  # CI ends after the head was reviewed
+                self.assertIn('opened over 30 days ago', text)
+        for number in ('40', '42', '43', '44'):
+            self.assertIn('A merge conflict or `needs-rebase` is not a finding', by_number[number], number)
+            self.assertNotRegex(by_number[number], 'conflict with (each other|main)')
+            self.assertIn('no commit, review or comment by a person in the last 14 (`commits.json`', by_number[number], number)
+            self.assertIn('Whatever its key, do not review or read the checks of, only name and list in `covered:`', by_number[number], number)
+            self.assertRegex(by_number[number], r'`covered:` line of any kept cursor: it was already reviewed unchanged\. Read only its `checks\.json`')
+            self.assertIn('Dependabot, renovate and submariner-bot pull requests have no diff', by_number[number], number)
+        for number in ('40', '42'):
+            self.assertIn('no file:line evidence, except a failing check', by_number[number], number)
+        self.assertIn('except dependency bumps (give only their number)', by_number['41'])
+        self.assertIn('skip the definition checks', by_number['41'])
+        self.assertIn('`drop-versions.json`', by_number['43'])  # older releases are left out of newer catalogs by design
+        self.assertNotIn('catalog-4', by_number['43'])  # the folders are catalog-4-22, catalog-5-0
 
     def test_prompt_41_keys_backport_prs_tags_and_release_definitions_and_runs_daily(self):
         text = (stage.PROMPTS / '41-subm-release-health.txt').read_text()
