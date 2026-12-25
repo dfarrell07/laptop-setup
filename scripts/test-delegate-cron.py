@@ -1881,6 +1881,22 @@ class HarvestTests(Base):
         self.env.tick(self.at(6, 30, (2026, 12, 22)))  # the next fire has its own two tries
         self.assertEqual(len(self.env.runs()), 3)
 
+    def test_a_fire_due_during_a_second_try_starts_after_it(self):
+        self.start_one(cron='30 * * * *', timeout_min=50)
+        self.env.tick(self.at(7, 20))
+        self.env.finish(1)
+        self.env.tick(self.at(7, 21))
+        self.env.finish(124)
+        self.env.tick(self.at(7, 27))  # the second try of 06:30
+        self.env.tick(self.at(7, 30))
+        self.assertEqual(len(self.env.runs()), 2)  # never two at once
+        self.env.finish(1)
+        self.env.tick(self.at(7, 40))  # it fails too: 07:30 waits for the back-off like any start
+        self.env.finish(124)
+        self.env.tick(self.at(7, 51))
+        self.assertEqual(len(self.env.runs()), 3)
+        self.assertEqual(self.env.state()['running'][0]['due'], int(self.at(7, 30) // 60))
+
     def test_a_failed_run_started_by_hand_or_followed_by_a_new_fire_adds_no_try(self):
         self.env.write_catalog([task()])
         self.env.tick(self.at(6, 0))
