@@ -153,6 +153,19 @@ The page is rebuilt from those files on every run and holds private prompt text,
 
 ## Setting it up
 
+What the owner does at a machine, in order; an agent can do everything else.
+
+1. Trust the folder of each agent whose repository has agent files (`CLAUDE.md`, `.claude`): open Claude there once (`cper`) and answer
+   its question. For an agent that works in the folder itself, `fleet-sign` stops before the touches until this is done; for one with a
+   worktree it only shows a warning there, and the agent then cannot start.
+2. `make pull && make fleet-sign KEY=~/.ssh/id_ed25519_sk.pub`: the typed `yes`, some minutes of applies, two touches.
+3. Logins (`relogin claude`). Signing needs none and scheduled tasks wait for an account, but standing agents do need theirs before
+   `make fleet-ensure-on`. On a Mac Claude is the only account a scheduled run can use: delegate refuses a confined Codex there.
+4. `delegate-cron token-set` where the catalog reads GitHub (the Mac's), after step 2, which installs the command. Without it those
+   tasks still run, on 60 anonymous calls an hour, and `fleet-post-sign` fails its `check` line.
+
+An agent then runs the `make fleet-post-sign` line that step 2 printed and `make fleet-ensure-on`.
+
 Fastest route, once per machine, when agents have staged the catalog and the swarm spec in
 `~/.local/state/fleet-staging/{delegate-cron,swarm}/`: `make fleet-sign KEY=~/.ssh/id_ed25519_sk.pub`. It reads the staged files once and
 prints them in full (the catalog, the spec and every prompt) with each file's full sha256, whether it is new or changed, the
@@ -230,8 +243,6 @@ read at all (a timeout, a missing `agent-swarm`, ctrl-C, SIGTERM or SIGHUP, in e
 goes back off too. A stopped apply is first ended with everything it started (its whole process group: SIGTERM, then SIGKILL after a
 minute), so the second apply never runs beside it. If that second apply fails, or `config.yml` could not be put back (it changed
 meanwhile, or the save failed, and then no second apply runs), the message says to run `make fleet-ensure-off`.
-`fleet-ensure-on` cannot succeed until an `agent-swarm` whose plan reports `start_possible` is installed (the swarm-team pull request): it
-refuses before any edit, so the timer is never turned on for a moment on every try.
 The steps below are what it does by hand.
 
 1. Put the touch key's public key line (`sk-ssh-ed25519@openssh.com AAAA...`) in `agent_swarm_allowed_signers`, set
