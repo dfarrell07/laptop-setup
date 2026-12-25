@@ -138,6 +138,18 @@ class Linux(Case):
             self.assertNotIn(word, calls)
         self.assertIn('ensure --plan --expect-applied %s' % DIGEST, calls)
 
+    def test_delegate_cron_check_gets_time_for_a_slow_folder_classifier(self):
+        # `check` asks the folder classifier about each named checkout, up to CLASSIFY_TIMEOUT (180 s) each
+        real, seen = aps.run, {}
+
+        def spy(argv, *args, **kw):
+            seen[tuple(argv)] = kw.get('timeout', args[0] if args else None)
+            return real(argv, *args, **kw)
+        with mock.patch.object(aps, 'run', spy):
+            code, text = self.run_check()
+        self.assertEqual((code, self.failed(text)), (0, ''), text)
+        self.assertGreaterEqual(seen[('delegate-cron', 'check')] or 0, 900)
+
     def test_the_swarm_file_sha_is_not_the_shown_value(self):
         code, text = self.run_check(swarm=sha(SWARM))
         self.assertEqual(code, 1, text)

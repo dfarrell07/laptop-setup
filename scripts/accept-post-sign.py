@@ -47,6 +47,7 @@ RESULTS = []
 TICK_WAIT = 240  # seconds: the timer ticks every minute
 SETTLED = 600  # a tick this long after the signature began after it: one tick of at most about 5 minutes ended before
 HEX64 = re.compile(r'[0-9a-f]{64}\Z')
+CHECK_TIMEOUT = 900  # seconds for `delegate-cron check`: several cold folder classifications on a busy machine
 
 
 def report(status, check, detail):
@@ -217,7 +218,8 @@ def check_delegate_cron(ready):
     if not ready:
         report('FAIL', 'check', 'not run: status failed, and `check` would make the scheduler\'s folders its timer has not')
         return
-    code, out = run(['delegate-cron', 'check'])
+    # the folder classifier may take up to delegate-cron's CLASSIFY_TIMEOUT (180 s) for each checkout the catalog names
+    code, out = run(['delegate-cron', 'check'], timeout=CHECK_TIMEOUT)
     lines = out.splitlines()
     bad = [line for line in lines if line.startswith(('FAIL', 'WARN'))]
     if not lines:
