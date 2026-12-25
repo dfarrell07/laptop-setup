@@ -98,6 +98,7 @@ class ShippedGuideTests(unittest.TestCase):
         text = ' '.join(BASELINE.read_text().split())
         self.assertIn('`agent-guide show NAME`', text)
         self.assertIn("into its guide by pull request", text)
+        self.assertIn("or writing any review finding", text)
 
 
 if __name__ == '__main__':
