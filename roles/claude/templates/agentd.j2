@@ -20,10 +20,13 @@ LAUNCHD_LABEL={{ ('com.' ~ dotfiles_github_user ~ '.claude-getty-claude-agentd')
 PY={{ ansible_facts.get('python', {}).get('executable', 'python3') | quote }} # Ansible's own python3
 AGENTD_TERMINAL={{ agentd_terminal | quote }} # fg --window: auto, ghostty, gnome-terminal, foot or alacritty
 MACHINE={{ agent_swarm_machine | quote }} # the machine id the swarm spec names (list's MACHINE column)
+CLAUDE_PERSONAL={{ claude_default_config_dir | quote }} # the homes of the accounts MANAGER_ALLOWED_PAIRS names: the login check
+CLAUDE_PERSONAL2={{ claude_personal2_config_dir | quote }}
 {% raw %}
 AGENT_START=$HOME/.local/bin/agent-start
 AGENT_GETTY=$HOME/.local/bin/agent-getty
 AGENT_SWARM=$HOME/.local/bin/agent-swarm
+AGENT_HANDOFF=$HOME/.local/bin/agent-handoff
 AGENT_RESTART=$HOME/.local/bin/agentd-restart
 STATE=$HOME/.local/state/agentd
 TODO=$HOME/.local/bin/todo-here # the owner's list of steps only they can do (docs/todo-here.md)
@@ -47,6 +50,7 @@ usage: agentd start --kind interactive --pair P --dir D --name N --title T --pro
        agentd fg S [--window] | bg S
        agentd fleet status | fleet ensure [--plan]
        agentd restart [SELECTOR] [--dry-run] | repos | session-state | upkeep
+       agentd nudges [--done NAME... | --done-all]
        agentd request --repo R ID... | talk CLAIM
 
 start          start an interactive agent (--kind is required: interactive is steerable and shows in the app; headless,
@@ -143,7 +147,11 @@ upkeep         the timer's step, every 15 minutes (the manager may not run it: i
                agentd-stalled-NAME, cleared once no session shows one), restart the manager once a day after 04:00, only while it is idle, and a Claude
                daemon pair that runs no session and is older than the installed Claude; exits 1
                ("stuck: needs sign-in") while its pane sits on Claude's first-run, theme or login screen, and
-               ("stuck: not seen") once the manager has not shown as a session for 3 hours of runs in a row
+               ("stuck: not seen") once the manager has not shown as a session for 3 hours of runs in a row;
+               and, when a signed-out account (claude auth status) is signed in again, queue the nudges
+nudges         the sessions to tell that a sign-in is back, one line each: NAME, a tab and the text to send them with
+               SendMessage. upkeep lists, once per recovery, each running session of the account whose handoff has a
+               Standing: line; nothing is sent from here. --done NAME... or --done-all marks them sent
 Exit codes: 0 done, 2 bad usage, anything else a refusal or failure, explained on stderr.
 EOF
 }
@@ -902,8 +910,204 @@ check_stalls() {
 	return 0
 }
 
+# Login recovery nudges. agentd cannot message a running session (typing into its pane is not an option); only the manager's
+# SendMessage can. So upkeep only notes, per account, the moment a sign-in comes back (claude auth status: signed out
+# on one run, signed in on a later one) and lists the running sessions of that account whose handoff has a Standing:
+# line in ~/.local/state/agentd/login-nudges.json; the manager reads it with `agentd nudges`, sends each the text and
+# marks it sent (`agentd nudges --done`). A session listed in the last 3 hours is not listed again, so a login that
+# flaps is one recovery. Everything is data in the state folder: it survives a restart. Names, states and folders only.
+# A run with a deadline, stdout passed on: $1 seconds, then the command
+DEADLINE_PY='import os, signal, subprocess, sys
+p = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+try:
+    sys.exit(p.wait(timeout=float(sys.argv[1])))
+except subprocess.TimeoutExpired:
+    os.killpg(p.pid, signal.SIGKILL)
+    sys.exit(124)'
+IFS= read -r -d '' NUDGES_PY <<'PY' || true
+import fcntl
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import sys
+import time
+
+TEXT = "login is back: read your handoff, continue its Standing line"
+HOLD = 3 * 3600  # seconds a listed session is not listed again: a login that flaps is one recovery
+KEEP = 7 * 86400  # seconds a listing is remembered
+TITLE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 '_.,&():-]{0,59}")  # a session title's characters: a name is shown to an agent
+USAGE = "usage: agentd nudges [--done NAME... | --done-all]"
+
+
+def say(text):
+    print("agentd: login nudges: " + text, file=sys.stderr)
+
+
+def write(path, text):
+    tmp = path + ".new"
+    with open(tmp, "w") as handle:
+        handle.write(text)
+    os.replace(tmp, path)
+
+
+class Store:
+    """login-nudges.json: {"pending": {name: {"account", "at"}}, "listed": {name: epoch}}, under a lock."""
+
+    def __init__(self, state):
+        self.path = os.path.join(state, "login-nudges.json")
+        self.lock = open(os.path.join(state, "login-nudges.lock"), "a")
+        fcntl.flock(self.lock, fcntl.LOCK_EX)
+        self.data = {"pending": {}, "listed": {}}
+        try:
+            with open(self.path) as handle:
+                data = json.load(handle)
+            if not (isinstance(data, dict) and isinstance(data.get("pending"), dict) and isinstance(data.get("listed"), dict)):
+                raise ValueError("not the expected shape")
+            self.data = data
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as error:
+            say("%s is damaged (%s): starting it again" % (self.path, error))
+
+    def save(self):
+        write(self.path, json.dumps(self.data, indent=1, sort_keys=True) + "\n")
+
+
+def last_state(state, account):
+    try:
+        with open(os.path.join(state, "login-state-" + account)) as handle:
+            return handle.read().strip()
+    except OSError:
+        return ""
+
+
+def standing(handoff, entries):
+    """The names of the running sessions in entries (claude agents --json) whose handoff is open and has a Standing line."""
+    loader = importlib.machinery.SourceFileLoader("agent_handoff", handoff)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    names = set()
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("kind") != "interactive":
+            continue
+        name, cwd = entry.get("name"), entry.get("cwd")
+        if not isinstance(name, str) or not isinstance(cwd, str) or not TITLE.fullmatch(name.strip()):
+            continue
+        name = name.strip()
+        path = module.DIR / module.key(cwd, None, (name, cwd))
+        try:
+            text = path.read_text(errors="replace")
+        except OSError:
+            continue
+        if module.STANDING.search(text) and not module.finished(path):
+            names.add(name)
+    return sorted(names)
+
+
+def main(argv):
+    state, mode = argv[0], argv[1]
+    if mode == "flip":  # NAME STATUS: ok after out is a recovery
+        print("flip" if argv[3] == "ok" and last_state(state, argv[2]) == "out" else "")
+    elif mode == "commit":  # NAME STATUS
+        write(os.path.join(state, "login-state-" + argv[2]), argv[3] + "\n")
+    elif mode == "list":  # NAME HANDOFF; claude agents --json on stdin
+        entries = json.load(sys.stdin)
+        if not isinstance(entries, list):
+            raise ValueError("claude agents --json is not a list")
+        names = standing(argv[3], entries)
+        now = int(time.time())
+        store = Store(state)
+        data = store.data
+        data["listed"] = {n: t for n, t in data["listed"].items() if isinstance(t, int) and now - t < KEEP}
+        for name in names:
+            if name in data["pending"] or now - data["listed"].get(name, 0) < HOLD:
+                continue
+            data["pending"][name] = {"account": argv[2], "at": now}
+            data["listed"][name] = now
+        store.save()
+    elif mode == "show":
+        for name in sorted(Store(state).data["pending"]):
+            print(name + "\t" + TEXT)
+    elif mode in ("done", "done-all"):  # done: NAME...
+        store = Store(state)
+        pending = store.data["pending"]
+        wanted = sorted(pending) if mode == "done-all" else argv[2:]
+        sent = [n for n in wanted if pending.pop(n, None) is not None]
+        for name in wanted:
+            if name not in sent:
+                print("agentd: not pending: " + name, file=sys.stderr)
+        store.save()
+        if sent:
+            print("marked sent: " + ", ".join(sent))
+    else:
+        raise ValueError(USAGE)
+
+
+try:
+    main(sys.argv[1:])
+except (OSError, ValueError, KeyError, IndexError, ImportError, SyntaxError) as error:
+    say(str(error) or type(error).__name__)
+    sys.exit(1)
+PY
+
+# The sign-in of the account whose home is $1, as claude says: ok, out (signed out) or unknown (no answer: an error, a
+# deadline, text it does not use). The status is only read, never a credential file
+login_probe() {
+	local out
+	out=$(CLAUDE_CONFIG_DIR=$1 "$(pybin)" -I -c "$DEADLINE_PY" "${AGENTD_AUTH_SECS:-20}" "$CLAUDE_BIN" auth status 2>/dev/null) || true
+	if printf '%s\n' "$out" | grep -Eq '"loggedIn": *false|^Not logged in'; then echo out
+	elif printf '%s\n' "$out" | grep -Eq '"loggedIn": *true|^Logged in|^API key configured'; then echo ok
+	else echo unknown; fi
+}
+
+nudges_py() { "$(pybin)" -I -c "$NUDGES_PY" "$STATE" "$@"; }
+
+# For each account the manager may start sessions on: when its sign-in came back since an earlier run saw it signed out,
+# list the sessions to nudge. A failure is said and never fails the run; the account stays "out" until a listing worked, so
+# the next run tries again.
+check_logins() {
+	local pair home name state listing
+	for pair in $MANAGER_ALLOWED_PAIRS; do
+		case $pair in claude/personal) home=$CLAUDE_PERSONAL ;; claude/personal2) home=$CLAUDE_PERSONAL2 ;; *) continue ;; esac
+		name=$(login_name "$pair") || continue
+		state=$(login_probe "$home")
+		[ "$state" != unknown ] || continue
+		if [ "$(nudges_py flip "$name" "$state")" = flip ]; then
+			if ! listing=$(cd "$MANAGER_DIR" 2>/dev/null; CLAUDE_CONFIG_DIR=$home "$(pybin)" -I -c "$DEADLINE_PY" \
+				"${AGENTD_PROBE_SECS:-30}" "$CLAUDE_BIN" agents --json </dev/null 2>/dev/null); then
+				echo "agentd: login nudges: could not list the sessions of $name: no list this run" >&2
+				continue
+			fi
+			if ! printf '%s' "$listing" | nudges_py list "$name" "$AGENT_HANDOFF"; then
+				echo "agentd: login nudges: no list for $name this run" >&2
+				continue
+			fi
+			echo "$name: login is back: see agentd nudges"
+		fi
+		nudges_py commit "$name" "$state" || echo "agentd: login nudges: could not record that $name is $state" >&2
+	done
+	return 0
+}
+
+# agentd nudges [--done NAME... | --done-all]
+nudges() {
+	mkdir -p "$STATE" || die "cannot create $STATE"
+	case ${1:-} in
+	'') nudges_py show ;;
+	--done)
+		shift
+		[ $# -gt 0 ] || die "usage: agentd nudges [--done NAME... | --done-all]" 2
+		case $* in *[[:cntrl:]]*) die "usage: agentd nudges [--done NAME... | --done-all]" 2 ;; esac
+		nudges_py "done" "$@" ;;
+	--done-all) [ $# = 1 ] || die "usage: agentd nudges [--done NAME... | --done-all]" 2; nudges_py done-all ;;
+	*) die "usage: agentd nudges [--done NAME... | --done-all]" 2 ;;
+	esac
+}
+
 # Every run first restarts out-of-date idle daemon pairs (restart_stale_pairs) and looks for stalled sessions
-# (check_stalls). Then, once a day: due at 04:00 local time, then every run retries until the manager is idle. A busy or waiting manager is left alone. One that is not seen
+# (check_stalls), then notes a sign-in that came back (check_logins). Then, once a day: due at 04:00 local time, then every run retries until the manager is idle. A busy or waiting manager is left alone. One that is not seen
 # is too, but a pane on Claude's first-run, theme or login screen fails the run at once (sign-in, even when claude agents
 # --json itself fails on a signed-out home), and any other manager not seen for MISSED_LIMIT runs in a row fails it too
 # (a wedged pane, a changed prompt), over MISSED_SECS at least: systemctl --user --failed shows it, where "missing" in the journal did not. The restart
@@ -920,6 +1124,7 @@ upkeep() {
 	mkdir -p "$STATE" || die "cannot create $STATE"
 	restart_stale_pairs
 	check_stalls
+	check_logins
 	dispatch
 	# run records older than list shows
 	[ ! -d "$STATE/headless" ] || find "$STATE/headless" -type f -mtime +6 -exec rm -f {} +
@@ -1247,6 +1452,7 @@ restart) shift; exec "$AGENT_RESTART" "$@" ;;
 repos) [ $# = 1 ] || die "usage: agentd repos" 2; list_repos ;;
 session-state) [ $# = 1 ] || die "usage: agentd session-state" 2; session_state ;;
 upkeep) [ $# = 1 ] || die "usage: agentd upkeep" 2; upkeep ;;
+nudges) shift; nudges "$@" ;;
 -h | --help | help) usage ;;
 *) usage >&2; exit 2 ;;
 esac
