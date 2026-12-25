@@ -1,6 +1,7 @@
 ---
-# Sets _cron_verified: delegate-cron is on AND its catalog is signed and current, so it really spends the quota the macOS lapse
-# burner would. A cron that is on but has no verified catalog starts nothing: removing the burner then leaves no spender at all
+# Sets _cron_verified: delegate-cron is on AND its catalog is signed and current, so it really runs jobs and the macOS lapse burner
+# must stop (its spending is not replaced: the filler has no account it may use on a Mac, docs/delegate-cron.md "Elastic mode").
+# A cron that is on but has no verified catalog starts nothing: removing the burner then leaves nothing running at all
 # (a Mac was left with none from the apply that enabled it until the catalog was signed). Read-only: `delegate-cron verify` checks
 # the signature with ssh-keygen alone (no network, no touch). Missing command, unsigned, stale or changed prompt: not verified.
 - name: Check that delegate-cron has a verified catalog

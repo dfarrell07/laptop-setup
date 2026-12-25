@@ -16,7 +16,7 @@
       claude_lapse_burner_workers ({{ claude_lapse_burner_workers }}) a whole number from 1 to 3.
 
 # With delegate_cron_enabled AND a verified catalog the burner is not installed and a LaunchAgent from an earlier run is removed:
-# delegate-cron's elastic mode is its filler (docs/delegate-cron.md); claude_lapse_burner_workers then has no effect. Until the
+# the two must not run together, and nothing takes over its spending on a Mac (docs/delegate-cron.md, "Elastic mode"). Until the
 # catalog is signed the burner stays: delegate-cron starts nothing without one.
 - name: Check whether delegate-cron can take over from the lapse burner (macOS)
   ansible.builtin.include_tasks: delegate_cron_verified.yml

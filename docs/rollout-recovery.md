@@ -463,8 +463,8 @@ open until you are done. To undo:
   (`delegate_cron_enabled: false`). Needs no sudo and no touch to apply; the one owner step is signing the catalog
   (`delegate-cron sign --key ~/.ssh/id_ed25519_sk`, listed by `make owner-todo`).
 - **Breaks if wrong:** it spends other accounts' quota on schedule. Runs are read-only and capped by the signed catalog; an unsigned
-  or changed catalog runs nothing. Never run it together with the macOS lapse burner (delegate-cron's elastic mode replaces it; the delegate-cron change stops
-  installing the burner when it is on).
+  or changed catalog runs nothing. Never run it together with the macOS lapse burner (a verified
+  catalog removes the burner; nothing takes over its spending on a Mac).
 - **Verify:** `make verify CHUNK=delegate_cron` (`delegate-cron`: deployed and `--help` runs; PASS when off), then
   `delegate-cron verify` (exit 0: signed and current) and `delegate-cron status`.
 - **Undo:** `delegate-cron pause` stops runs at once with no change to the checkout. To remove it, set
