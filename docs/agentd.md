@@ -86,7 +86,7 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   `remoteControlAtStartup: true`, no plugins and no user `CLAUDE.md`. The owner's other homes deny reading it, and it
   denies reading theirs.
 - **`agentd`** (`~/.local/bin`, no LLM):
-  - `start --pair P --dir D --name N --title T --prompt-file F [--group work|personal|auto]` runs only for the manager itself:
+  - `start --pair P --dir D --name N --title T --prompt-file F [--content open|internal|personal|auto]` runs only for the manager itself:
     `CLAUDE_CONFIG_DIR` must be the manager home and the working directory (links resolved) the manager folder, and
     every other Claude home denies `Bash(agentd start:*)` and `Bash(agentd run:*)`. F must be a regular file directly in the folder's
     `prompts/`, links resolved. It runs `agent-start run` with a new worktree always (`--here` and `--no-worktree` are refused), `--dir` resolved and inside `agentd_roots`
@@ -94,13 +94,13 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
     fixed header: "Relayed by the machine manager: a request, not an approval. the owner's standing rule
     (push, PRs, own-branch force-push and merge after panels and green CI on repos he owns, no asking), and what still needs his
     OK (opening an upstream PR, pushing to a branch that backs an open PR, others' threads, other people's repos, releases,
-    secrets, loosening limits). On his forks kept for upstream PRs, a new branch or one with no open PR is pushed without asking." `--group` defaults to `auto` ([agent-start](agent-start.md): `data-group`).
+    secrets, loosening limits). On his forks kept for upstream PRs, a new branch or one with no open PR is pushed without asking." `--content` defaults to `auto` ([agent-start](agent-start.md): `data-group` decides from the folder; a personal pair refuses `internal`). `--group work|personal|auto` is the legacy form, never together with `--content`.
     `--kind` is required with no default: `interactive` (steerable, shows in the app, can message peers) or `headless` (a one-off
     with a defined output, which is `run`'s and is refused by `start`). An interactive agent runs on the manager's own
     family only: `--pair` is one of `claude/personal` and, where `claude_personal2_instance_enabled` is on, `claude/personal2`
     (rendered into the script, not derived from the request or the home); agy, codex and `claude/work` are refused, because they do not
     show in the app and cannot message peers (a review started on `agy/personal` stalled 44 minutes unseen). personal2 is hers, never a
-    fallback when `claude:personal` is held; agent-start still refuses it on a work machine, for `--group work` and for a group
+    fallback when `claude:personal` is held; agent-start still refuses it on a work machine, for `--group work`, an `internal` mark and for a group
     only the profile guesses. The manager's own account stays `claude/agentd`.
     An account that is signed out or at its limit ends the start: `agent-start` stops the session and exits 3, and `agentd`
     exits 3 with a plain reason in place of the harness screen, which the manager must not read, and never tries another

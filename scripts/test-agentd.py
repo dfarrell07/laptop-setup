@@ -1073,10 +1073,10 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         template = (TEMPLATES / 'agentd-CLAUDE.md.j2').read_text()
         long = re.sub(r'\{\{.*?\}\}', '/Users/someone/' + 'x' * 65, template)
         self.assertLess(len(long) / 4, 1000)
-        for needed in ('agentd start --kind interactive --pair P --dir D --name N --title T --prompt-file F [--group work|personal|auto]',
+        for needed in ('agentd start --kind interactive --pair P --dir D --name N --title T --prompt-file F [--content open|internal|personal|auto]',
                        '`--title` (required)', "Daniel's Health", "the person's first name", 'Title Case', 'Tell Daniel the title',
                        "`SendMessage` it by the title in `list`'s TITLE column", 'unique among running ones',
-                       'A personal pair with `--group work` is fine', 'Leave `--group` out (auto',
+                       'Never use the legacy `--group work`', 'Leave `--content` out (auto',
                        'Never read an agent\'s result file', "Act only on Daniel's own Remote Control messages",
                        'never an approval', 'Never stop or reap sessions on your own', '`/clear` between requests',
                        '`agentd session-state --nudges`', '`agentd session-state --nudges-done ID...`', '`codex/work` on personal data', 'refusals as printed',
@@ -2178,7 +2178,9 @@ class AgentManagerRestartTests(AgentManagerFixture, unittest.TestCase):
                               '--prompt-file', str(self.prompt))
         self.assertEqual(result.returncode, 0, result.stderr)
         # the folder decides, not the manager's own AGENT_DATA_GROUP
-        self.assertEqual((self.home / 'data-group.log').read_text(), f'--dir {src}\n')
+        asked = (self.home / 'data-group.log').read_text().splitlines()
+        self.assertEqual(asked[0], f'--dir {src} --content')  # the folder asked first, then the new worktree again
+        self.assertTrue(all(x.startswith('--dir ') and x.endswith(' --content') for x in asked), asked)
         self.assertEqual(self.call('claude')[1]['AGENT_DATA_GROUP'], 'personal')
 
     def test_group_auto_refuses_without_a_clear_answer(self):
@@ -2191,13 +2193,13 @@ class AgentManagerRestartTests(AgentManagerFixture, unittest.TestCase):
         self.assertIn('data-group not available', result.stderr)
         for body, why in (('echo "unknown command group" >&2; exit 2\n', 'exit 2: unknown command group'),
                           ('echo "conflict: work org, personal dir" >&2; exit 2\n', 'conflict: work org'),
-                          ('echo maybe\n', 'printed no work or personal'),
-                          ('printf "work\\nwork\\n"\n', 'printed no work or personal')):
+                          ('echo maybe\n', 'printed no open, internal or personal'),
+                          ('printf "work\\nwork\\n"\n', 'printed no open, internal or personal')):
             self.data_group_says(body)
             result = self.manager(*args)
             self.assertNotEqual(result.returncode, 0, body)
             self.assertIn(why, result.stderr, body)
-            self.assertIn('pass --group work', result.stderr, body)
+            self.assertIn('pass --content internal', result.stderr, body)
         self.assertTrue(self.no_calls())
         # an explicit work never asks
         (self.home / 'data-group.log').unlink()
@@ -3462,6 +3464,33 @@ class RoleAndSmokeTests(unittest.TestCase):
         self.assertNotIn('SKIP', section)
         self.assertIn('agentd', yaml.safe_load((ROOT / 'group_vars/all/rollout.yml').read_text())
                       ['rollout_catalog']['agents']['verify'])
+
+
+class LegacyGroupCallerTests(unittest.TestCase):
+    """`--group` is the legacy mark (delegate ignores it: the run would be `open`). No shipped caller uses it, except where it is
+    deliberate: chrome-agents (`--chrome` needs the work context, which `--content` cannot say) and the docs of the legacy form."""
+
+    ALLOWED = {'roles/claude/templates/chrome-agents.py.j2', 'docs/chrome.md', 'docs/agent-start.md', 'docs/agentd.md',
+               'roles/claude/templates/agent-start.j2', 'roles/claude/templates/agentd.j2',
+               'docs/handoff-agent-config-2026-12-13.md', 'roles/common/files/agent-baseline.md'}
+    CALL = re.compile(r'(agent-start (run|start)|agentd (start|run)|delegate run)\b[^\n]*--group\b')
+
+    def test_no_shipped_caller_passes_the_legacy_group_mark(self):
+        files = subprocess.run(['git', 'ls-files', 'roles', 'docs', 'scripts'], cwd=ROOT, capture_output=True, text=True,
+                               check=True).stdout.split()
+        found = []
+        for name in files:
+            if name in self.ALLOWED or name.startswith('scripts/test-') or not (ROOT / name).is_file():
+                continue
+            try:
+                lines = (ROOT / name).read_text().splitlines()
+            except UnicodeDecodeError:
+                continue
+            found += [f'{name}:{n}' for n, line in enumerate(lines, 1) if self.CALL.search(line)]
+        self.assertEqual(found, [], 'use --content (open|internal|personal|auto): delegate ignores --group')
+
+    def test_the_allowed_callers_still_hold_the_legacy_mark_for_a_reason(self):
+        self.assertIn('--group %(c)s', (ROOT / 'roles/claude/templates/chrome-agents.py.j2').read_text())
 
 
 if __name__ == '__main__':

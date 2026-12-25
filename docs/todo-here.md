@@ -177,7 +177,7 @@ report, so run it when the list has grown, not as a standing session:
 
 ```bash
 CHECKOUT=/path/to/laptop-setup
-agent-start run --pair claude/personal --group auto --dir "$CHECKOUT" --name todo-steward \
+agent-start run --pair claude/personal --content auto --dir "$CHECKOUT" --name todo-steward \
     --title "Todo Steward" --model sonnet --prompt-file "$CHECKOUT/docs/prompts/todo-here-steward.md"
 ```
 
