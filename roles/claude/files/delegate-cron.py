@@ -1545,11 +1545,7 @@ class Ctx(object):
         except (OSError, ValueError, RecursionError, UnicodeDecodeError):
             self.damaged = True
             if repair:
-                bad = '%s.bad-%s' % (path, time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(now())))
-                try:
-                    os.replace(path, bad)
-                except OSError:
-                    pass
+                bad = keep_damaged(path)
                 state = {'v': 1, 'seen': int(now() // 60)}  # no catch-up from before the damage
                 self.state = state
                 self.log('state.json was unreadable: moved to %s, catch-up starts from now' % os.path.basename(bad))
@@ -2254,13 +2250,40 @@ def try_task(ctx, cat, task, ts, due=None, entry=None):
 RESULT_FILE_RE = re.compile(r'[0-9]{1,3}\.(md|status)\Z')
 
 
-def result_stamp(path_parent, ts):
+def result_stamp(path_parent, ts, prefix=''):
+    """A free name `<prefix><stamp>` in path_parent, with `-N` after the stamp when one of that second is there; the part
+    after the prefix is returned."""
     base = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(ts))
     name, n = base, 1
-    while os.path.lexists(os.path.join(path_parent, name)):
+    while os.path.lexists(os.path.join(path_parent, prefix + name)):
         n += 1
         name = '%s-%d' % (base, n)
     return name
+
+
+KEEP_DAMAGED = 5
+
+
+def keep_damaged(path):
+    """Move a damaged state file aside as `<path>.bad-<stamp>[-N]` (a second damage in the same second gets its own name) and
+    keep only the newest KEEP_DAMAGED of them. The new name, or the one it would have had when the move failed."""
+    folder, prefix = os.path.dirname(path), os.path.basename(path) + '.bad-'
+    bad = os.path.join(folder, prefix + result_stamp(folder, now(), prefix))
+    try:
+        os.replace(path, bad)
+    except OSError:
+        return bad
+    try:
+        names = [n[len(prefix):] for n in os.listdir(folder) if n.startswith(prefix) and STAMP_RE.match(n[len(prefix):])]
+    except OSError:
+        return bad
+    for name in sorted(names, key=stamp_order)[:-KEEP_DAMAGED]:
+        if name != os.path.basename(bad)[len(prefix):]:
+            try:
+                os.unlink(os.path.join(folder, prefix + name))
+            except OSError:
+                pass
+    return bad
 
 
 def stamp_order(name, ts=None):
