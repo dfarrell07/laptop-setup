@@ -2218,7 +2218,7 @@ class SubmOpenPrs(SubmBase):
 
     def test_only_25_prs_are_kept_humans_first_and_the_rest_are_noted(self):
         pulls = [full_pull(100 + n, '%040x' % (n + 1), updated=ago(hours=1 + n * 0.01)) for n in range(23)]
-        pulls += [full_pull(200, 'a' * 40, user='renovate[bot]', updated=ago(0.1))]
+        pulls += [full_pull(200, 'a' * 40, user='red-hat-konflux-kflux-prd-rh02[bot]', updated=ago(0.1))]  # an app no list names
         pulls += [full_pull(300 + n, 'b%039x' % n, updated=ago(hours=3 + n * 0.01)) for n in range(4)]
         self.lists(submariner=pulls)
         for p in pulls:

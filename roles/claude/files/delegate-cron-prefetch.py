@@ -1228,7 +1228,7 @@ def order_prs(pulls, bots_last=True):
     """pulls = [(name, pull)], newest first, human authors before bots."""
     pulls = sorted(pulls, key=lambda c: c[1].get('updated_at') or '', reverse=True)
     if bots_last:
-        pulls.sort(key=lambda c: pr_author(c[1]) in BOT_AUTHORS)
+        pulls.sort(key=lambda c: pr_author(c[1]) in BOT_AUTHORS or pr_author(c[1]).endswith('[bot]'))
     return pulls
 
 
