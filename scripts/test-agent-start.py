@@ -4846,6 +4846,192 @@ class AgentStartContent(AgentStartBase):
         result = self.start('_launch', str(self.forge(S, content='internal')))
         self.assertIn('claude/personal does not take internal data', result.stderr)
 
+    def pair_machine(self, pair):
+        """The machine a pair runs on at all (a work account on a work machine, the rest on a personal one): the table
+        is about the data class, not this machine rule."""
+        self.machine('work' if pair.endswith('/work') else 'personal')
+
+    @staticmethod
+    def swarm_pair_ok(swarm, pair, content):
+        """The swarm validator's pair rule (agent-swarm.py check_content_pair): True when it reports no error."""
+        errors = []
+        report = type('Report', (), {'error': lambda self, where, text: errors.append(text)})()
+        swarm.check_content_pair(report, 'agent', content, pair)
+        return not errors
+
+    @staticmethod
+    def folder_takes(pair, content, folder):
+        """The folder half of check, which the swarm validator does not hold itself (docs/agent-start.md "A declared mark is
+        never looser than the folder's"): its HOST-level agent_start_check runs agent-start check for it."""
+        if content == 'open':
+            return folder == 'open'
+        if content == 'internal':
+            return folder != 'personal'
+        return folder != 'internal' and (folder == 'personal' or not pair.endswith('/personal2'))
+
+    def test_check_and_the_swarm_validator_agree_for_each_pair_content_and_read_folder(self):
+        """Folders data-group reads; a guessed one is test_a_guess_from_the_profile_is_never_open's."""
+        swarm = load_swarm()
+        # the folder rule depends only on the pair's account kind: one pair of each kind is enough for it (fewer calls)
+        each_kind = ('claude/personal', 'claude/work', 'codex/personal2')
+        for folder in ('open', 'internal', 'personal'):
+            self.says(folder)
+            for pair in swarm.KNOWN_PAIRS:
+                self.pair_machine(pair)
+                for content in swarm.CONTENT_CLASSES:
+                    if folder != content and pair not in each_kind:
+                        continue
+                    out = self.check(pair, content, extra=['--via', 'swarm'])
+                    validator = self.swarm_pair_ok(swarm, pair, content)
+                    if out.returncode != 0:
+                        self.assertIn('agent-start: refused:', out.stderr, (pair, content, folder))  # a refusal, not a crash
+                    if folder == content:  # only the pair rule decides: both must say the same
+                        self.assertEqual(out.returncode == 0, validator, (pair, content, folder, out.stderr))
+                    else:  # intentional: the folder rule is check's alone, so check refuses what is looser than the folder
+                        self.assertEqual(out.returncode == 0, validator and self.folder_takes(pair, content, folder),
+                                         (pair, content, folder, out.stderr))
+        # intentional: a submodule folder takes only a declared internal, a folder rule the validator leaves to check
+        sup = self.repo()
+        git('-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', str(self.work / 'origin.git'), 'subm', cwd=sup)
+        self.says('open')
+        for pair in each_kind:
+            self.pair_machine(pair)
+            for content in swarm.CONTENT_CLASSES:
+                out = self.check(pair, content, dir=sup / 'subm', extra=['--via', 'swarm'])
+                self.assertEqual(out.returncode == 0, content == 'internal' and self.swarm_pair_ok(swarm, pair, content),
+                                 (pair, content, out.stderr))
+        # intentional: the validator's pair rule does not know the machine; check refuses a second person's account on a
+        # work machine and a work account on a personal one (the HOST-level validate reports those refusals,
+        # scripts/test-agent-swarm.py RealAgentStart)
+        self.machine('work')
+        self.says('personal')
+        self.assertTrue(self.swarm_pair_ok(swarm, 'claude/personal2', 'personal'))
+        out = self.check('claude/personal2', 'personal', extra=['--via', 'swarm'])
+        self.assertIn('claude/personal2 runs only on a profile: personal machine', out.stderr)
+        self.machine('personal')
+        self.says('open')
+        self.assertTrue(self.swarm_pair_ok(swarm, 'claude/work', 'open'))
+        out = self.check('claude/work', 'open', extra=['--via', 'swarm'])
+        self.assertIn('claude/work runs only on a profile: work machine', out.stderr)
+
+    def test_the_documented_data_class_table_is_what_check_does(self):
+        doc = (ROOT / 'docs/agent-start.md').read_text()
+        section = doc[doc.index('## Data classes: `--content`'):]
+        section = section[:section.index('\n## ', 1)]
+        rows = {m.group(1): m.group(2).strip() for m in re.finditer(r'(?m)^\| `(\w+)` \|[^|]*\|([^|]*)\|$', section)}
+        self.assertEqual(sorted(rows), ['internal', 'open', 'personal'])
+        takes = {'any pair except `*/personal2`': lambda p: not p.endswith('/personal2'),
+                 '`claude/work`, `codex/work` only': lambda p: p in ('claude/work', 'codex/work'),
+                 'no work pair': lambda p: not p.endswith('/work')}
+        pairs = load_swarm().KNOWN_PAIRS  # the swarm's copy of agent-start's pair list
+        for mark, text in rows.items():
+            self.assertIn(text, takes, mark)
+            self.says(mark)  # a folder of that class, the mark declared
+            accepted = [p for p in pairs if self.pair_machine(p) or self.check(p, mark).returncode == 0]
+            self.assertEqual(accepted, [p for p in pairs if takes[text](p)], (mark, text))
+
+
+def load_swarm():
+    spec = importlib.util.spec_from_file_location('agent_swarm_for_start_test', ROOT / 'roles/claude/files/agent-swarm.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class AgentStartRealFolders(AgentStartBase):
+    """check with the real data-group (roles/claude/files/agent-data-group.py) behind it, on folders laid out as on the
+    Mac (~/src/PROJECT clones and linked worktrees of them), with scripts/test-data-group.py's stub gh and ssh."""
+
+    def setUp(self):
+        super().setUp()
+        spec = importlib.util.spec_from_file_location('data_group_tests_for_start', ROOT / 'scripts/test-data-group.py')
+        stubs = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(stubs)
+        for name, body in (('gh', stubs.GH), ('ssh', stubs.SSH)):
+            (self.bin / name).write_text(body)
+            (self.bin / name).chmod(0o755)
+        for d in ('forks', 'vis'):
+            (self.home / d).mkdir()
+        shutil.copy(ROOT / 'roles/claude/files/agent-data-group.py', self.data_group)
+        self.data_group.chmod(0o755)
+        self.work_dirs = []
+        self.profile('personal')
+
+    def profile(self, profile):
+        """The machine file in the layout the role writes (one key per line, which agent-start's reader needs)."""
+        (self.home / '.local/share/laptop-setup/machine.json').write_text(json.dumps({
+            'profile': profile, 'work_orgs': ['acme', 'gitlab.example.com'], 'personal_owners': ['Me'],
+            'open_orgs': ['github.com/submariner-io'], 'work_dirs': self.work_dirs}, indent=2))
+
+    def clone(self, name, *urls):
+        """A plain clone at ~/src/NAME (one commit, its remotes added), as test-data-group.py's repo() makes."""
+        path = self.home / 'src' / name
+        path.mkdir(parents=True)
+        git('init', '-q', '-b', 'main', str(path), cwd=self.work)
+        git('commit', '-qm', 'one', '--allow-empty', cwd=path)
+        for i, url in enumerate(urls):
+            git('remote', 'add', f'r{i}', url, cwd=path)
+        return path
+
+    def vis(self, repo, private='false'):
+        (self.home / 'vis' / repo.replace('/', '_')).write_text(f'{private}\t{repo}\t\t\n')
+
+    def check(self, pair, content, path):
+        """agent-start check on the folder itself (no new worktree: these clones have no origin/HEAD)."""
+        self.profile('work' if pair.endswith('/work') else 'personal')  # a */work pair runs only on a work machine
+        return self.start('check', '--pair', pair, '--content', content, '--dir', str(path), '--name', 't1',
+                          '--prompt-file', str(self.prompt), '--no-worktree')
+
+    def refused(self, pair, content, path):
+        out = self.check(pair, content, path)
+        self.assertNotEqual(out.returncode, 0, (pair, content))
+        self.assertIn('agent-start: refused:', out.stderr, (pair, content))  # agent-start's own refusal, not a crash
+
+    def content(self, path, pair='claude/personal'):
+        out = self.check(pair, 'auto', path)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return re.search(r' content=(\w+) ', out.stdout).group(1)
+
+    def test_a_mac_layout_clone_reads_open_internal_or_personal_by_its_remote(self):
+        public = self.clone('submariner', 'https://github.com/submariner-io/submariner')
+        scp = self.clone('submariner-ssh', 'git@github.com:submariner-io/submariner.git')
+        internal = self.clone('evpn', 'git@gitlab.example.com:team/evpn.git')
+        mine = self.clone('notes', 'https://github.com/Me/notes')
+        self.assertEqual(self.content(public), 'open')
+        self.assertEqual(self.content(scp), 'open')
+        self.assertEqual(self.content(internal, 'claude/work'), 'internal')
+        self.assertEqual(self.content(mine), 'personal')
+        # the declared marks follow: open fits the public clone only, the internal one takes no personal pair
+        ok = lambda pair, content, d: self.check(pair, content, d).returncode == 0  # noqa: E731
+        self.assertTrue(ok('claude/work', 'open', public))
+        self.refused('claude/personal', 'open', internal)
+        self.refused('claude/personal', 'auto', internal)
+        self.refused('claude/work', 'auto', mine)
+        # a public clone owned by someone else is not personal: personal2 takes only the personal_owners' own
+        tool = self.clone('tool', 'https://github.com/stranger/tool')
+        out = self.check('claude/personal', 'auto', tool)
+        self.assertIn(' guessed=1 ', out.stdout)  # personal only as the profile's guess, never confirmed
+        self.refused('claude/personal2', 'personal', tool)
+        # a private repository of the open org is no longer open
+        self.vis('submariner-io/submariner', private='true')
+        self.refused('claude/work', 'open', public)
+
+    def test_a_linked_worktree_of_a_clone_reads_as_the_clone(self):
+        self.vis('submariner-io/submariner')
+        public = self.clone('submariner', 'https://github.com/submariner-io/submariner')
+        internal = self.clone('evpn', 'git@gitlab.example.com:team/evpn.git')
+        for src, pair, mark in ((public, 'claude/personal', 'open'), (internal, 'claude/work', 'internal')):
+            for where in (src / 'wt/feature', src.parent / f'{src.name}-wt/feature'):  # under the clone, and beside it
+                git('worktree', 'add', '-q', '-b', f'b-{where.parent.name}', str(where), cwd=src)
+                self.assertEqual(self.content(where, pair), mark, where)
+        # the clone's own git dir, not a shared config, makes a linked worktree beside it work: under a work_dirs entry a
+        # clone with a personal-looking remote is still work, and so is its worktree outside that entry
+        git('remote', 'set-url', 'r0', 'https://github.com/Me/evpn', cwd=internal)
+        beside = internal.parent / 'evpn-wt/feature'
+        self.assertEqual(self.content(beside), 'personal')  # the remote alone reads personal
+        self.work_dirs = [str(internal)]
+        self.assertEqual(self.content(beside, 'claude/work'), 'internal')
+
 
 class SmokeAndFactsTests(unittest.TestCase):
     def test_smoke_check_warns_until_agent_start_runs(self):
