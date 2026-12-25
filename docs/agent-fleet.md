@@ -124,9 +124,9 @@ running session as it is, and restarts keep its recorded title, folder and flags
 its title. Either way:
 
 1. Pause anything that runs `ensure` on a timer, and let a run in progress finish.
-2. Check that the new start can succeed. `ensure` starts an agent at most three times in 24 hours (since the last boot) per
-   spec name: if the name the spec will have has used all three, remove `~/.local/state/agent-swarm/ensure-starts.json`
-   once you know why. `agent-start list` must show no other session with the new session name, and no other running
+2. Check that the new start can succeed. `ensure` starts an agent at most three times in 24 hours (since the last boot,
+   and 12 over all boots) per spec name: if the name the spec will have has used them up, remove
+   `~/.local/state/agent-swarm/ensure-starts.json` once you know why. `agent-start list` must show no other session with the new session name, and no other running
    session with the new title.
 3. Have the session commit its work to a branch (its worktree is normally detached) and save its handoff. Note the branch
    and its repository, the handoff path, and the files `agent-swarm results <name>` lists.

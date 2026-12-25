@@ -78,7 +78,8 @@ SERIAL_MAX = 2 ** 63 - 1
 KEEP_OLD = 5  # snapshots kept besides the current one
 ENSURE_FILE = 'ensure.json'  # in the state folder: the last ensure run, counts only (board rows read it)
 ENSURE_STARTS = 'ensure-starts.json'  # in the state folder: when ensure last started each standing agent
-ENSURE_MAX_STARTS = 3  # starts of one standing agent ensure makes in ENSURE_WINDOW seconds, then it gives up
+ENSURE_MAX_STARTS = 3  # starts of one standing agent ensure makes in ENSURE_WINDOW seconds and one boot, then it gives up
+ENSURE_DAY_STARTS = 12  # and in ENSURE_WINDOW over all boots: an agent that takes the machine down is not started for ever
 ENSURE_WINDOW = 86400
 ENSURE_ASKS = 6  # starts in a row an agent's account may refuse (each one is a launch) before ensure asks once an hour
 ENSURE_ASK_AGAIN = 3600
@@ -2286,9 +2287,13 @@ def cmd_ensure(args, settings):
         now = time.time()
         since_boot = boot_time()
 
-        def recent_starts(name):
-            """The starts the cap counts: the last day's, since this boot (a session a restart ended did not fail)."""
-            return [t for t in book['starts'].get(name, []) if now - t < ENSURE_WINDOW and t >= since_boot]
+        def day_starts(name):
+            return [t for t in book['starts'].get(name, []) if now - t < ENSURE_WINDOW]
+
+        def starts_left(name):
+            """What the caps leave: a session a restart ended did not fail, so the lower one counts from this boot."""
+            day = day_starts(name)
+            return max(0, min(ENSURE_MAX_STARTS - len([t for t in day if t >= since_boot]), ENSURE_DAY_STARTS - len(day)))
 
         def asked_later(agent):
             """Why an agent whose account refused its last ENSURE_ASKS starts is not started now, or ''. A named run asks."""
@@ -2335,8 +2340,7 @@ def cmd_ensure(args, settings):
         # what a caller (fleet-agents after an apply) needs to know before it trusts the timer to start anything
         out['ledger'] = 'damaged' if book.get('damaged') else 'ok'
         for row in out['agents']:
-            used = len(recent_starts(row['name']))
-            row['starts_left'] = 0 if book.get('damaged') else max(0, ENSURE_MAX_STARTS - used)
+            row['starts_left'] = 0 if book.get('damaged') else starts_left(row['name'])
         # true only when ensure could start any standing agent that goes missing: on, a sound ledger, a roster, no blocked
         # session, starts left for each agent and the host checks of a real run (folders and roots) passing: the same ones
         host_cache = {}
@@ -2354,14 +2358,16 @@ def cmd_ensure(args, settings):
         out['start_possible'] = bool(enabled and not book.get('damaged') and out['agents'] and host_ok
                                      and all(r['state'] != 'blocked' and r['starts_left'] > 0 and os.path.isdir(r['dir'])
                                              for r in out['agents']))
-        gave_up = 'started %d times in the last day: fix the cause, then remove %s to start again' % (
-            ENSURE_MAX_STARTS, os.path.join(state, ENSURE_STARTS))
+
+        def gave_up(agent):
+            return 'started %d times in the last day: fix the cause, then remove %s to start again' % (
+                len(day_starts(agent)), os.path.join(state, ENSURE_STARTS))
         if plan_only:
             for agent, row in zip(standing, out['agents']):
                 if row['state'] in ('missing', 'dead') and host_errors(agent):
                     row['why'] = 'cannot start: ' + host_errors(agent)[0]
                 elif row['state'] in ('missing', 'dead') and not row['starts_left'] and not book.get('damaged'):
-                    row['why'] = 'cannot start: ' + gave_up
+                    row['why'] = 'cannot start: ' + gave_up(agent['name'])
                 elif row['state'] in ('missing', 'dead') and asked_later(agent['name']):
                     row['why'] = asked_later(agent['name'])
         if not plan_only and todo:
@@ -2399,10 +2405,9 @@ def cmd_ensure(args, settings):
                     row['why'] = '%s is damaged: remove it to start again' % ENSURE_STARTS
                     out['result'] = 'failed'
                     continue
-                recent = recent_starts(agent['name'])
-                book['starts'][agent['name']] = recent
-                if len(recent) >= ENSURE_MAX_STARTS:
-                    row.update(state='gave-up', why=gave_up)
+                recent = book['starts'][agent['name']] = day_starts(agent['name'])
+                if not row['starts_left']:
+                    row.update(state='gave-up', why=gave_up(agent['name']))
                     out['result'] = 'failed'
                     continue
                 recent.append(now)
