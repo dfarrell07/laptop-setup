@@ -2363,6 +2363,39 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
                                  capture_output=True, text=True).stdout.strip()
             self.assertIn('.claude: remoteControlAtStartup not set', out)
 
+    def test_session_continuity_counts_only_sessions_older_than_the_pam_files(self):
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('if $IS_LINUX && command -v who &>/dev/null; then\n  # Only a session that began')
+        end = source.index('\n# Dev tool presence', start)
+        with tempfile.TemporaryDirectory() as directory:
+            tools = only_tools(Path(directory) / 'bin', 'awk', 'date', 'sort', 'tail')
+            (tools / 'who').write_text('#!/bin/sh\nprintf "%s\\n" "$WHO"\n')
+            (tools / 'stat').write_text('#!/bin/sh\n[ -n "$PAM_MTIME" ] && echo "$PAM_MTIME"\n[ -n "$PAM_MTIME" ]\n')
+            for name in ('who', 'stat'):
+                (tools / name).chmod(0o755)
+            script = ('record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; }\nIS_LINUX=true\n' + source[start:end])
+
+            def run(who, mtime):
+                env = dict(os.environ, PATH=str(tools), WHO=who, PAM_MTIME=mtime, TZ='UTC')
+                out = subprocess.run([BASH, '-eu', '-o', 'pipefail', '-c', script], env=env, capture_output=True, text=True)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                return out.stdout.strip()
+            mtime = subprocess.run(['date', '-u', '-d', '2026-12-25 13:57', '+%s'], capture_output=True, text=True,
+                                   env=dict(os.environ, TZ='UTC')).stdout.strip()
+            old = 'u pts/1 2026-12-25 13:50 . 1 (100.64.0.1)'
+            new = 'u pts/2 2026-12-25 14:30 . 2 (100.64.0.1)'
+            console = 'u tty2 2026-12-08 08:56 . 3'
+            tmux = 'u pts/3 2026-12-25 13:00 . 4 (tmux(9).%1)'
+            # a session that began after the last change to the PAM files already runs the new stack
+            self.assertEqual(run(new, mtime), 'pam-session-continuity PASS')
+            self.assertEqual(run('\n'.join([new, console, tmux]), mtime), 'pam-session-continuity PASS')
+            out = run('\n'.join([old, new]), mtime)
+            self.assertTrue(out.startswith('pam-session-continuity WARN 1 active SSH session'), out)
+            # no readable mtime, or a start that cannot be dated: the session still counts
+            self.assertTrue(run(new, '').startswith('pam-session-continuity WARN 1 '))
+            self.assertTrue(run('u pts/4 sometime x . 5 (100.64.0.1)', mtime).startswith('pam-session-continuity WARN 1 '))
+            self.assertEqual(run(console, mtime), 'pam-session-continuity PASS')
+
     def test_scripts_run_on_macos_bash_3(self):
         """macOS /bin/bash is 3.2: no ${var,,}/${var^^} case conversion, declare -A or mapfile."""
         import re
