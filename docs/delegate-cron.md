@@ -160,10 +160,16 @@ folder: any process of your user can change it. The staged delegate-cron files m
 this machine (the generation aside), so a staging that holds an `@LIVE_PROOF@` or any other `@NAME@` placeholder is refused (the stager
 writes none); the swarm spec is compared to nothing; a re-run raises the catalog's
 generation past the one already accepted (also when the bytes are unchanged but the scheduler accepted another catalog at that
-generation; after a run that stopped past the install, the same staging keeps the generation that run installed and showed), and any
+generation; after a run that stopped past the install, the same staging keeps the generation that run installed and showed, except
+with `@LIVE_PROOF@`, whose filled time differs on each run, so the generation is raised again), and any
 generation conflict still left stops it before the first touch, with nothing signed. Before the `yes` it
 also checks that both signers pick the same trusted ssh-keygen (`trusted_ssh_keygen(sign=True)` in `delegate-cron.py` and in
-`agent-swarm.py`; on macOS a package manager's copy, which can use a security key) and refuses if either has none. It refuses when
+`agent-swarm.py`; on macOS a package manager's copy, which can use a security key) and refuses if either has none; the screen names
+it with its sha256 ("selected by both tools, unchanged between the check and each touch"), the key fingerprint comes from that same
+binary, and just before each touch its real path, device, inode, size, mtime and sha256 must match the check, or nothing more is
+signed. The selection is run from the repository's copies, which the chunks install unchanged; the installed tools' own selection is
+not run again after the apply. Ctrl-C before the `yes` or at it changes nothing (exit 130); after it, the run stops at that step as a
+failure would (a signature not yet verified is removed) and exits 130. It refuses when
 `config.yml` sets `delegate_cron_dir`, `agent_swarm_dir` or `agent_fleet_dir`. A step that fails leaves `config.yml` updated; run it
 again after the fix.
 To know the owner step before the run, `make fleet-sign-preview` (no key, no touch, nothing installed or written) prints the catalog sha256
