@@ -18,7 +18,7 @@ delegate-cron sign --key KEYFILE [--bump]  # owner: one touch, writes catalog.ym
 delegate-cron sign --key KEYFILE --expect-sha256 HEX  # the same, only if catalog.yml still has the sha256 you read
 delegate-cron verify                  # signature, validation and prompt hashes: 0 trusted, 1 not
 delegate-cron status [--json]         # trust, runs going, each task's last outcome (--json: and last start), elastic
-delegate-cron results [ID]            # paths of a task's result folders (per item for a prefetch task), never their text
+delegate-cron results [ID]            # paths of a task's result folders (per item for a prefetch task), outcome and verdict, no text
 delegate-cron run ID                  # start one task now (trusted catalog, overlap and cap rules apply)
 delegate-cron pause | resume [--elastic]  # stop or allow new starts; results are still collected
 delegate-cron check                   # PASS/WARN/FAIL lines about this machine; exit 1 only on a FAIL
@@ -356,6 +356,12 @@ does not count: delegate's own limit stops with it, so a suspended run goes on a
 Results are copied to `results/<id>/<UTC stamp>/` (`N.md`, `N.status`, an `outcome` file and `findings.md` when the run wrote
 one), the newest 40 per task, 400 for elastic: two weeks with nobody looking. The log (`log`, trimmed to stay under 500 KB)
 holds events, never prompt text.
+
+`status` and `results` show an answer's verdict (`clean`, `minor` or `blocking`, the only word of it that is read), so
+`delegate-cron results ID | grep blocking` lists what to open. **Nothing sends a finding to the owner**: a run that ended
+`verdict blocking` is `ok` to the watcher, which reports only runs that did not work. The reader is the monitor agent
+([agent-issue](agent-issue.md)), where one is signed, for the repositories in `agent_issue_repos`; without it the folders wait
+for someone to look.
 
 ### Partial work, coverage and run times
 

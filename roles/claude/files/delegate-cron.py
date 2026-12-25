@@ -1178,6 +1178,8 @@ def _clean_last(value):
         out[key] = one_line(value[key], 300) if isinstance(value.get(key), str) else None
     if isinstance(value.get('item'), str) and ITEM_RE.match(value['item']):
         out['item'] = value['item']
+    if value.get('verdict') in VERDICTS:
+        out['verdict'] = value['verdict']
     return out
 
 
@@ -2178,6 +2180,8 @@ def prune_results(folder, keep):
 
 VERDICT_RE = re.compile(r'[\s#>*_`-]*VERDICT:')
 FAILED_RE = re.compile(r'[\s#>*_`-]*FAILED[*_`]*:')
+VERDICTS = ('clean', 'minor', 'blocking')  # what the prompts ask for, mildest first
+VERDICT_WORD_RE = re.compile(VERDICT_RE.pattern + r'[\s*_`]*(%s)\b' % '|'.join(VERDICTS))
 TOKEN8_RE = re.compile(r'[0-9a-f]{8}\Z')
 # What a prefetch run's prompt starts with: where the snapshot is, and a per-run token the answer must carry, so that an answer
 # from a model that never saw this header cannot count as a review.
@@ -2204,6 +2208,16 @@ def result_ok(expect, texts, token=None):
         if token and ('[snap %s]' % token) not in first:
             return False
     return True
+
+
+def worst_verdict(texts):
+    """The worst of the answers' verdicts, as one of our own three words, or None. It is all of an answer that status shows."""
+    found = []
+    for data in texts:
+        match = VERDICT_WORD_RE.match(data.decode('utf-8', 'replace').lstrip())
+        if match:
+            found.append(match.group(1))
+    return max(found, key=VERDICTS.index) if found else None
 
 
 def status_seconds(data):
@@ -2338,6 +2352,7 @@ def copy_results(ctx, run, outcome, ts):
         outcome = 'no-result'
     secs, limit, hit = run_time(run, outcome, ts, ran)
     run['secs'], run['hit_limit'] = secs, hit
+    run['verdict'] = worst_verdict(texts) if outcome == 'ok' else None
     note_runtime(ctx, run, outcome, secs, limit, hit, findings)
     out = os.open(os.path.join(dest, 'outcome'), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(out, 'w') as handle:
@@ -2347,6 +2362,8 @@ def copy_results(ctx, run, outcome, ts):
         if findings:
             handle.write('findings %d bytes%s\n' % (findings, ' (the answer is missing: these are what the run wrote)'
                                                     if outcome != 'ok' else ''))
+        if run['verdict']:
+            handle.write('verdict %s\n' % run['verdict'])
         if run.get('item'):
             handle.write('item %s\n' % run['item'])
     prune_results(folder, KEEP_ELASTIC_RESULTS if run.get('elastic') else KEEP_RESULTS)
@@ -2357,7 +2374,8 @@ def run_figures(run):
     """What copy_results measured, for the `last` record ({} when the results were not copied)."""
     if 'secs' not in run:
         return {}
-    return {'secs': run['secs'], 'limit_min': run.get('timeout_min', DEFAULT_TIMEOUT_MIN)}
+    return {'secs': run['secs'], 'limit_min': run.get('timeout_min', DEFAULT_TIMEOUT_MIN),
+            **({'verdict': run['verdict']} if run.get('verdict') else {})}
 
 
 def note_outcome(ctx, run, outcome):
@@ -3284,7 +3302,8 @@ def cmd_status(args, settings):
         say('running: %s since %s (%s)' % (run['id'], stamp(run['started']), run['dir']))
     for task_id, view in data['tasks'].items():
         last = view['last'] or {}
-        say('  %-24s next %s  last %s%s%s%s' % (task_id, view['next'], last.get('outcome', '-'),
+        say('  %-24s next %s  last %s%s%s%s%s' % (task_id, view['next'], last.get('outcome', '-'),
+                                                ', verdict ' + last['verdict'] if last.get('verdict') else '',
                                                 ' (%.1f of %d min)' % (last['secs'] / 60, last['limit_min'])
                                                 if 'secs' in last and 'limit_min' in last else '',
                                               ' (due, waiting)' if view['pending'] else '',
@@ -3333,6 +3352,20 @@ def cmd_runtimes(args, settings):
     return 0
 
 
+def result_line(path):
+    """One result folder for `results`: its path, its files and, from its outcome file, how the run ended and its verdict."""
+    files = sorted(f for f in os.listdir(path) if f.endswith('.md'))
+    facts = ''
+    try:
+        with open(os.path.join(path, 'outcome'), encoding='ascii', errors='replace') as handle:
+            lines = handle.read(4000).splitlines()
+        verdict = [line for line in lines[1:] if line in ['verdict ' + word for word in VERDICTS]]
+        facts = '  ' + ', '.join([one_line(lines[0], 24)] + verdict) if lines else ''
+    except OSError:
+        pass
+    return '%s  %s%s' % (path, ' '.join(files) or '(no result file)', facts)
+
+
 def cmd_results(args, settings):
     ctx = Ctx(settings)
     if args.id and not (args.id == 'elastic' or ID_RE.match(args.id)):
@@ -3348,11 +3381,9 @@ def cmd_results(args, settings):
             if not STAMP_RE.match(name) and os.path.isdir(path):  # a prefetched task: results/<id>/<item>/<stamp>/
                 stamps = sorted((n for n in os.listdir(path) if STAMP_RE.match(n)), reverse=True)
                 for stamp_name in (stamps if args.id else stamps[:1]):
-                    files = sorted(f for f in os.listdir(os.path.join(path, stamp_name)) if f.endswith('.md'))
-                    say('%s  %s' % (os.path.join(path, stamp_name), ' '.join(files) or '(no result file)'))
+                    say(result_line(os.path.join(path, stamp_name)))
                 continue
-            files = sorted(f for f in os.listdir(path) if f.endswith('.md'))
-            say('%s  %s' % (path, ' '.join(files) or '(no result file)'))
+            say(result_line(path))
     return 0
 
 
