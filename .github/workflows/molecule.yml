@@ -195,6 +195,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      actions: read
       issues: write
     steps:
       - name: Create or update the failure issue
@@ -204,6 +205,19 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           SHA: ${{ github.sha }}
         run: |
+          # GitHub's macOS pool sometimes assigns no runner: that job ends cancelled, with no runner and no steps, and
+          # macos-runner-retry.yml may run it again. That breaks nothing on main: a push files no issue unless
+          # something else failed. The weekly run still files, so a macOS runner that never comes back is noticed.
+          attempt="repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          if [ "${EVENT_NAME}" = push ] && jobs=$(gh api "$attempt/jobs?per_page=100" --jq '
+              [.jobs[] | select(.name != "Create Issue on Failure" and .name != "All Molecule Checks Pass"
+                                and .conclusion != "success" and .conclusion != "skipped")
+               | .name == "Molecule (macOS)" and .conclusion == "cancelled"
+                 and (.runner_name // "") == "" and (.steps | length) == 0]
+              | if length > 0 and all then "starved" else "broken" end') && [ "$jobs" = starved ]; then
+            echo '::notice::Molecule (macOS) never got a runner and nothing else failed; no issue filed'
+            exit 0
+          fi
           if [ "${EVENT_NAME}" = schedule ]; then
             TITLE="Molecule tests failed (scheduled run)"
           else
