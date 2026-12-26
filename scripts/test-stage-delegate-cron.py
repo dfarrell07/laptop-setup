@@ -85,13 +85,21 @@ class PlanTests(unittest.TestCase):
         texts = {path.name: path.read_text() for path in FILES if path not in SNAP_FILES}
         rules = {re.search(r'A confined run may lack .*?do not retry it\.', text).group() for text in texts.values()}
         self.assertEqual(len(rules), 1)
-        for needle in ('unix sockets', 'the network', 'a writable /tmp', 'a module from outside the repository', 'any other failure is a finding', 'never in `cursor.txt`'):
+        for needle in ('unix sockets', 'the network', 'a writable /tmp', 'a module from outside the repository', 'any other failure is a finding',
+                       'an assertion whose message merely mentions one', 'a connection error', 'never in `cursor.txt`'):
             self.assertIn(needle, rules.copy().pop())
         for name, text in texts.items():
             with self.subTest(name):
                 self.assertNotIn('report it as a finding and go on', text)
                 self.assertNotIn('not runnable here', text)  # one name for it: `not run`
-                self.assertEqual('Run each twice' in text, 'Skip the second run of a `not run` test.' in text)
+                self.assertNotIn('run alone', text)  # it contradicts `do not retry it`
+                self.assertEqual('Run each twice' in text, 'Skip the second run of a `not run` test' in text)
+                if 'Run each twice' in text:  # a suite that is wholly `not run` never leaves the verdict `clean`; Start counts one run
+                    self.assertIn('a wholly `not run` suite is one minor in the VERDICT', text)
+                    self.assertIn('(twice, or once if a test is `not run`) is one unit', text)
+                    self.assertIn('with step 2\'s python3 and `-I`' if 'the interpreter on the first line' in text else 'python3 -I for Python', text)
+                if 'Run suites and scripts in a copy of the snapshot' in text:  # the copy is under $TMPDIR, the snapshot is not run in
+                    self.assertIn('only in the snapshot or its $TMPDIR copy;', text)
 
     def test_the_checkout_prompts_end_with_one_rule_for_writing_the_answer(self):
         rules = {re.search(r'Stop any command still running, .*?for writing any finding\)\.', path.read_text()).group()
@@ -103,7 +111,8 @@ class PlanTests(unittest.TestCase):
         # a finding counts in the VERDICT of one finished answer, also when the run that found it was cut; then never again
         rules = {re.search('^Earlier findings: .*$', path.read_text(), re.M).group() for path in FILES}
         self.assertEqual(len(rules), 1)
-        for needle in ('whose last line is `reported`', 'also when its unit is skipped or gone', 'or counted in the VERDICT again',
+        for needle in ('whose last line is `reported`', 'or its unit is skipped or gone',
+                       'once, like a new one, also when it is in two kept files (same file:line and text)', 'or counted in the VERDICT again',
                        'Right before an answer with a VERDICT line, append the line `reported`'):
             self.assertIn(needle, rules.copy().pop())
         for path in FILES:
@@ -113,6 +122,8 @@ class PlanTests(unittest.TestCase):
                 self.assertEqual(text.count('still open'), 1)
                 if 'nothing new' in text:  # the short answer must not lose what a cut run left
                     self.assertRegex(text, r'no earlier (finding|one) is left to give')
+                if 'Write `cursor.txt` at the end of every run, also when every' in text:  # a run that wrote none records nothing
+                    self.assertIn('write `cursor.txt` as Progress says, answer `VERDICT: clean` and `nothing new`, and stop', text)
                 if path.name[:2] in ('01', '02'):  # some days bring more commits than a run can read
                     self.assertIn('the newest 40 when more wait', text)
 

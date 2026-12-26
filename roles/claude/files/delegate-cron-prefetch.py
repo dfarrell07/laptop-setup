@@ -959,18 +959,20 @@ def fetch_threads(snap, repo, number):
     except (KeyError, TypeError):
         raise FetchError('GraphQL gave no review threads')
     snap.note_cut(what + ' review threads', len(nodes), found.get('totalCount'))
-    out = []
+    out, cut_threads = [], 0
     for node in nodes:
         if not isinstance(node, dict):
             continue
         listed = node.get('comments') or {}
         comments = listed.get('nodes') or []
-        snap.note_cut('%s comments of the thread at %s:%s' % (what, node.get('path'), node.get('line')), len(comments),
-                      listed.get('totalCount'))
+        if type(listed.get('totalCount')) is int and listed['totalCount'] > len(comments):
+            cut_threads += 1
         out.append({'resolved': bool(node.get('isResolved')), 'outdated': bool(node.get('isOutdated')),
                     'path': node.get('path'), 'line': node.get('line'),
                     'comments': [{'author': ((c or {}).get('author') or {}).get('login'), 'created_at': (c or {}).get('createdAt'),
                                   'body': cut((c or {}).get('body'), REVIEW_CAP)} for c in comments]})
+    if cut_threads:  # one note for the pull request: a note per thread would crowd the check-run notes out of MAX_NOTES
+        snap.note(what, 'comments of %d of %d review threads are cut' % (cut_threads, len(out)))
     return out
 
 
