@@ -114,8 +114,9 @@ class PlanTests(unittest.TestCase):
         # a finding counts in the VERDICT of one finished answer, also when the run that found it was cut; then never again
         rules = {re.search('^Earlier findings: .*$', path.read_text(), re.M).group() for path in FILES}
         self.assertEqual(len(rules), 1)
-        for needle in ('whose last line is `reported` and that has `harvested-ok` beside it', 'also when its unit is skipped or gone',
-                       'once (same file:line and text, also when it is in two kept files)', '(an earlier try of this run) too', 'or counted in the VERDICT again',
+        for needle in ('at the top of a kept run folder, with `reported` as its last line and `harvested-ok` beside it; files in deeper folders never count',
+                       'Any other `findings.md` is from a run that was cut or lost its answer', 'also when its unit is skipped or gone',
+                       'once (same file:line and text, also when it is in two files or already in yours)', '(an earlier try of this run) too', 'or counted in the VERDICT again',
                        'Right before an answer with a VERDICT line, append the line `reported`'):
             self.assertIn(needle, rules.copy().pop())
         for path in FILES:
