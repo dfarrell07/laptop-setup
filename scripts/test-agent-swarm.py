@@ -4044,6 +4044,41 @@ class Role(unittest.TestCase):
         for text in ('gh pr view 1', 'gh apix', 'echo gh api -f', 'git log -f', 'ls -X', 'gh repo view'):
             self.assertFalse(self.rule_denies(self.OLD_GH_API_DENY, text) or self.rule_denies(self.NEW_GH_API_DENY, text), text)
 
+    def test_every_old_gh_api_rule_is_an_instance_of_one_of_the_new_ones(self):
+        # A glob is an instance of another when each string it matches the other matches: a rule is checked by filling each
+        # of its `*` with strings of every kind a command can hold there (nothing, one word, several, a quote, a flag, a
+        # newline), and by dropping the blank before a closing `*` (a matcher that lets `gh api --method *` match
+        # `gh api --method`).
+        fillers = ('', 'x', 'a b', ' ', '"q *"', "'-X'", '-f -F --input', 'repos/o/r?a=1&b=2', '\n', '$(echo)', '=')
+        shipped = json.loads((ROOT / 'roles/claude/files/agent-swarm-posture-draft-only.json').read_text())['permissions']['deny']
+        new = [rule for rule in shipped if rule.startswith('Bash(gh api')]
+        self.assertEqual(len(self.OLD_GH_API_DENY), 22)
+        seen = 0
+        for rule in self.OLD_GH_API_DENY:
+            pattern = rule[len('Bash('):-1]
+            parts = pattern.split('*')
+            variants = [parts]
+            if pattern.endswith(' *'):
+                variants.append(parts[:-2] + [parts[-2].rstrip(' '), ''])
+            for pieces in variants:
+                for fill in fillers:
+                    for second in fillers[:6]:  # the first `*` and the second one need not be alike
+                        text = pieces[0]
+                        for i, piece in enumerate(pieces[1:]):
+                            text += (fill if i == 0 else second) + piece
+                        seen += 1
+                        self.assertTrue(self.rule_denies(new, text), 'no new rule matches %r (from %s)' % (text, rule))
+        self.assertGreater(seen, 500)
+        # the spellings with no blank after the flag, and a leading word of `gh api` followed by nothing
+        for text in ('gh api -XPOST x', 'gh api x -XPOST', 'gh api -fa=b x', 'gh api x -Fa=b', 'gh api --field=x x',
+                     'gh api x --field=x', 'gh api --raw-field=a=b', 'gh api x --input=-', 'gh api --method=POST', 'gh api -X',
+                     'gh api --method', 'gh api x --method', 'gh api  -f a=b'):
+            self.assertTrue(self.rule_denies(new, text), text)
+        # what the new rules deny that the old ones did not: only a word that goes on from a flag name, which gh api has none of
+        for text, extra in (('gh api x --methods', True), ('gh api x --fieldx', True), ('gh api x --inputs', True),
+                            ('gh api x -fx', False), ('gh api x --jq .a', False), ('gh api x -H a:b', False)):
+            self.assertEqual(self.rule_denies(new, text) and not self.rule_denies(self.OLD_GH_API_DENY, text), extra, text)
+
     def test_the_wrapper_renders_and_passes_shellcheck(self):
         result = play(self.out, [{'ansible.builtin.template': {
             'src': str(ROOT / 'roles/claude/templates/agent-swarm.j2'), 'dest': str(self.out / 'agent-swarm'), 'mode': '0755'}}])
