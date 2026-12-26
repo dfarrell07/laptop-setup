@@ -25,8 +25,8 @@ account can add "restore the YubiKey backup slot" without a go-between.
 ```bash
 todo-here add restore-yubikey-slot --needs "YubiKey touch" --what "Restore the backup slot" \
     --command "cd ~/laptop-setup && make setup-yubikeys" --why "Slot 2 is empty" --by health-agent
-todo-here list [--json] [--mine]       # oldest first; --json is {"items": [...], "ignored": N}
-todo-here done restore-yubikey-slot    # alias: clear; a missing item is exit 0 with a note
+todo-here list [--json] [--mine]       # oldest first; --json is {"items": [...], "ignored": N, "notes": [...]}
+todo-here done restore-yubikey-slot    # a missing item is exit 0 with a note
 todo-here done ID --account NAME       # root, or the spool's owner (see below): another account's item
 todo-here path                         # print the spool directory
 ```
@@ -124,8 +124,6 @@ Any account can write to the spool, so everything read from it is treated as unt
 - It refuses a spool that is a symlink, not a directory, or group or other writable without the sticky bit. `add` also
   refuses, and `list` warns about, a spool owned by anyone but root or the provisioning user (the uid is baked into the
   deployed tool).
-- `scripts/owner-todo.py` can import `load_items(directory) -> (items, ignored_count)` from the tool by path; it returns
-  each valid item as a dict with all fields plus `account` and `uid`.
 
 ## Honest limits
 
