@@ -74,8 +74,8 @@ def load_catalog(registry=REGISTRY, parser=None):
             value = entry.get(field, [])
             if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
                 raise RolloutError(f'chunk {name}: {field} must be a list of strings')
-        for flag in ('linux_only', 'nosudo', 'sudo_macos'):
-            if not isinstance(entry.get(flag, flag != 'linux_only'), bool):
+        for flag in ('linux_only', 'secrets', 'sudo', 'nosudo', 'sudo_macos'):
+            if not isinstance(entry.get(flag, False), bool):
                 raise RolloutError(f'chunk {name}: {flag} must be true or false')
         full = entry.get('owner_checks_full', [])
         if not isinstance(full, list) or not set(full) <= {'linux', 'macos'}:
@@ -84,9 +84,6 @@ def load_catalog(registry=REGISTRY, parser=None):
             if need not in seen:
                 raise RolloutError(f'chunk {name}: requires {need}, which must be listed earlier')
         seen.append(name)
-    for name, entry in catalog.items():
-        if type(entry.get('secrets', False)) is not bool:
-            raise RolloutError(f'chunk {name}: secrets must be true or false')
     return catalog, data.get('rollout_enable', 'all')
 
 
