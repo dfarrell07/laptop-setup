@@ -882,6 +882,7 @@
                                       'drive-sync-push.service', 'drive-sync-push.timer',
                                       'claude-marketplace-refresh.service', 'claude-marketplace-refresh.timer',
                                       'agent-tmp-clean.service', 'agent-tmp-clean.timer',
+                                      'agent-orphan-reap.service', 'agent-orphan-reap.timer',
                                       'agent-notes-sync.service', 'agent-notes-sync.timer',
                                       'delegate-budget-log.service', 'delegate-budget-log.timer',
                                       'delegate-cron.service', 'delegate-cron.timer',
