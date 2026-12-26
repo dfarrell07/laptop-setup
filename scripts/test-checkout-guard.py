@@ -940,6 +940,15 @@ class WrapperTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
                 self.assertIn('--step rejected by VERIFY_AND_RUN', result.stderr)
 
+    def test_executable_locations_cannot_be_set_from_extra_vars(self):
+        """-e outranks what config.yml may set and the roles run these paths: refuse every one (SECURITY.md, "Executable paths")."""
+        for key in sorted(parser.FIXED_EXECUTABLE_KEYS | set(parser.ALLOWED_EXECUTABLE_VALUES)):
+            with self.subTest(key=key):
+                result, ran = self.run_wrapper(args=('-e', key + '=/tmp/x'))
+                self.assertFalse(ran, result.stdout + result.stderr)
+                self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
+                self.assertIn("protected key '%s' rejected by VERIFY_AND_RUN" % key, result.stderr)
+
     def test_a_pth_file_in_venv_cannot_end_the_check(self):
         """A .venv zz.pth calling os._exit(0) ended the check with success; with -S it never runs, and it is refused."""
         def plant(repo, _):

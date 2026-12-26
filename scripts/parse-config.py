@@ -58,10 +58,14 @@ DERIVED_FACTS = frozenset({
     'csb_detected', 'fapolicyd_enforcing', 'fapolicyd_installed', 'internal_ca_present', 'is_apt', 'is_dnf',
     'is_dnf5', 'is_fedora', 'is_rhel', 'needs_container_tier', 'network_proxied', 'proxy_url',
 })
-# The wrapper protects rollout_enable from -e only; config.yml is where it is set.
-CONFIG_SETTABLE_PROTECTED = frozenset({'rollout_enable'})
+# The wrapper protects these from -e only; config.yml is where they are set (the executable locations from an
+# allowlist, ALLOWED_EXECUTABLE_VALUES below).
+CONFIG_SETTABLE_PROTECTED = frozenset({
+    'rollout_enable', 'dotfiles_homebrew_prefix', 'desktop_sway_polkit_agent', 'desktop_i3_polkit_agent',
+})
 # Executables and install locations the roles run from a fixed place (SECURITY.md, "Executable paths"):
-# config.yml cannot point them elsewhere. transcrypt receives the notes vault password, codex the Codex API key.
+# config.yml cannot point them elsewhere, nor can -e (the wrapper's _protected_keys). transcrypt receives the notes
+# vault password, codex the Codex API key.
 FIXED_EXECUTABLE_KEYS = frozenset({
     'notes_transcrypt_bin_path', 'notes_transcrypt_linux_bin_path', 'containers_podman_bin',
     'containers_macos_machine_ensure_script', 'claude_bin_path', 'claude_queue_poller_path', 'codex_npm_prefix',
@@ -214,13 +218,13 @@ def policy_violations(data, root=ROOT):
             found.append('%s: Ansible magic variable' % ascii(key))
         elif key in FACTS_SET_BEFORE_CONFIG or key in DERIVED_FACTS:
             found.append('%s: derived at run time, not configuration' % ascii(key))
+        elif key in FIXED_EXECUTABLE_KEYS:
+            found.append('%s: an executable the roles run from a fixed location' % ascii(key))
         elif protected.fullmatch(key) and key not in CONFIG_SETTABLE_PROTECTED:
             found.append('%s: protected variable (_protected_keys in scripts/verify-ansible-args.sh)' % ascii(key))
         elif key.startswith('vault_') or key == '_secrets' or key in vault_mapped:
             found.append('%s: reserved vault or secret namespace variable; edit secrets/vault.yml with make vault-edit'
                          % ascii(key))
-        elif key in FIXED_EXECUTABLE_KEYS:
-            found.append('%s: an executable the roles run from a fixed location' % ascii(key))
         elif key in ALLOWED_EXECUTABLE_VALUES and not (
                 isinstance(data[key], str) and ALLOWED_EXECUTABLE_VALUES[key](data[key])):
             found.append('%s: not an allowed executable location (SECURITY.md, "Executable paths")' % ascii(key))

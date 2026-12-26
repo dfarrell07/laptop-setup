@@ -219,7 +219,7 @@ The wrapper (`VERIFY_AND_RUN` in the Makefile):
   overrides of the protected variables (`_protected_keys` in `scripts/verify-ansible-args.sh`): underscore-prefixed and `ansible_*`
   names, magic variables `-e` would override, such as `inventory_hostname`, `group_names` and `omit`, `git_repos_filtered` and
   `git_repos_available_dests` (the clone list after the SSH host and work-host filters, and the clone results the pull, link and hook
-  tasks run on: `-e` would outrank those `set_fact` values)
+  tasks run on: `-e` would outrank those `set_fact` values), and the executable locations under "Executable paths" below
 - canonicalizes abbreviated long options before scanning
 - turns shell tracing off and clears `BASH_XTRACEFD`, `PS4`, `SHELLOPTS`, `BASHOPTS` and 90+ other environment variables
   (`ANSIBLE_*`, `LD_*`, `PYTHON*`, `GIT_*`, Go, container and registry variables), selects the pinned vault helper only for secret tasks
@@ -232,7 +232,8 @@ values are data, not templates. The dev container play (Play 3) reuses that dict
 distrobox validators on the values it provisions with. Before that, `common/tasks/config_ssti_guard.yml` (`scripts/parse-config.py
 --policy`) rejects keys that change what runs or how: `ansible_*` (`ansible_python_interpreter`, `ansible_become_exe`, ...), every
 underscore-prefixed internal key, magic variables such as `omit`, facts Play 0 sets before the load (`real_user_home`, ...), the wrapper's
-`_protected_keys` except `rollout_enable`, and names mapped from `vault_*` values (reserved in the shared `scripts/secret-vars.json` mapping).
+`_protected_keys` except `rollout_enable` and the three executable locations it may choose from an allowlist (below), and names mapped from
+`vault_*` values (reserved in the shared `scripts/secret-vars.json` mapping).
 It also rejects C0 and C1 control characters (tab and newline included), DEL and U+2028/U+2029 in every key and value: a NUL reaches
 `/etc/sysctl.d`, where systemd reads it as a line break. `default.config.yml` is loaded by absolute path, and pre-flight refuses to run
 while a copy of either file exists in `vars/`, `common/tasks/` or `common/tasks/vars/` (Ansible's relative include search tries those
@@ -256,11 +257,12 @@ shell) must be a locale name such as `en_US.UTF-8`, `C.UTF-8` or `POSIX`, `syste
 TLP profile values (`/etc/tlp.d`) known names; `system_tmout` and the TLP charge thresholds are rendered through `| int`,
 `/etc/default/grub` gets only booleans and the allowlisted `system_kernel_lockdown`, and `/etc/login.defs` and `/etc/default/useradd`
 are parsed, not sourced. The SSH key basenames must be plain file names in `~/.ssh`, and `codex_*_config_dir` and `drive_sync_config`,
-which hold secrets, must be normalized paths inside the home. The roles repeat these checks where the values are used, so `-e` cannot
-skip them. At the point of use the notes role also requires transcrypt to be `/usr/local/bin/transcrypt`, owned by root, not group- or
-other-writable, in root-owned directories that are not group- or other-writable; on macOS, where Homebrew is owned by the user, it must
-be the Homebrew prefix's `bin/transcrypt`. User preferences that run as the user with no secret, such as `desktop_wm_browser` and
-`dotfiles_gh_editor`, stay free-form.
+which hold secrets, must be normalized paths inside the home. `-e` cannot skip these checks: the wrapper refuses every executable
+location above (the fixed ones, `dotfiles_homebrew_prefix` and the polkit agents) in `-e`, and pre-flight or the roles check the other
+values again where they are used. At the point of use the notes role also requires transcrypt to be `/usr/local/bin/transcrypt`, owned
+by root, not group- or other-writable, in root-owned directories that are not group- or other-writable; on macOS, where Homebrew is
+owned by the user, it must be the Homebrew prefix's `bin/transcrypt`. User preferences that run as the user with no secret, such as
+`desktop_wm_browser` and `dotfiles_gh_editor`, stay free-form.
 
 **Checkout tripwire.** Ansible reads far more of the checkout than the files a play names, before any task could check them:
 `group_vars/`, `host_vars/` and inventory files outrank `ansible.cfg` and the wrapper's `ANSIBLE_*` pins (a planted
