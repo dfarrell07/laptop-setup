@@ -13,9 +13,7 @@
 - Don't probe credential or other-profile paths, even with `ls` or `test`: deny rules refuse the whole
   command, including the harmless parts of a compound one. Instead: read the repository source (`roles/dotfiles`
   for ssh config), `make verify CHUNK=ssh_client`, `make yubikey-check`, `ListAgents` or `delegate where` for
-  accounts, `todo-here` or your handoff for open steps, `NOSUDO=1 NOKEY=1` instead of a `sudo -n` probe.
-- A hold or a question to the owner needs a named owner-only trigger: a YubiKey touch, a root password, a
-  browser login, his own decision, money, or a message sent as him. With none, decide, act and say which you chose.
+  accounts, `todo-here` or your handoff for open steps.
 - Give every subagent a model: `haiku` for search and lookups, `sonnet` for tests and
   implementation chunks. `opus` for any review (panels from any session; the owner accepts the cost) and for
   judgment work in an opus session.
@@ -27,6 +25,6 @@
   `nohup` or `setsid` (you would get "completed" for the launcher, and a hook denies it). For what you did not start
   (a process, a marker in a log, a PR), make `agent-wait --timeout 45m pid P | file LOG REGEX --pid P | cmd TEST | pr N` (CI) the
   background job; a loop you write has a deadline, and a marker in a file another run may rewrite is no signal. Stop
-  a job by pid, never `pkill -f` a pattern that matches your own watcher. A peer's message arrives by itself: no watcher.
+  a job by pid, never `pkill -f` a pattern that matches your own watcher.
 - After a compaction or `/clear`, a hook puts your handoff (`agent-handoff`) back into the context, so
-  keep it current; unrelated work starts after `/clear`.
+  keep it current.
