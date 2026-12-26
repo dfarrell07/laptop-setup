@@ -437,9 +437,13 @@ def safe(value):
 
 
 def esc(data):
-    """The printable text of a whole file: anything a terminal could act on (escape sequences, carriage returns) is shown as \\xNN."""
+    """Printable ASCII, newline and tab as they are; any other character is shown as \\xNN, \\uNNNN or \\UNNNNNNNN. What a terminal
+    acts on (escape sequences, carriage returns), draws as nothing (zero-width characters, variation selectors, combining marks) or
+    draws like an ASCII letter (look-alikes) is thus visible. No file that is signed holds non-ASCII text."""
     text = data.decode('utf-8', errors='backslashreplace')
-    return ''.join(ch if ch in '\n\t' or ch.isprintable() else f'\\x{ord(ch):02x}' for ch in text)
+    return ''.join(ch if ch in '\n\t' or ' ' <= ch <= '~' else
+                   f'\\x{ord(ch):02x}' if ord(ch) < 0x100 else f'\\u{ord(ch):04x}' if ord(ch) < 0x10000 else f'\\U{ord(ch):08x}'
+                   for ch in text)
 
 
 def signer_lines(text):

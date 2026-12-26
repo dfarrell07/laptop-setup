@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import string
 import subprocess
 import sys
 import tempfile
@@ -866,13 +867,13 @@ class FleetSign(Case):
         self.go()
         for raw in '\x1b\r\u202e\u200b':
             self.assertNotIn(raw, self.text())
-        self.assertIn('\\x1b[2J safe\\x0devil \\x202e \\x200b.', self.text())
+        self.assertIn('\\x1b[2J safe\\x0devil \\u202e \\u200b.', self.text())
 
     def test_a_signer_already_in_config_is_shown_escaped(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         self.config.write_text(self.config.read_text() + 'agent_swarm_allowed_signers:\n  - "ssh-ed25519 AAAA \u202eevil"\n', encoding='utf-8')
         self.assertEqual(self.go(answer='no'), 2)
-        self.assertIn('  - "ssh-ed25519 AAAA \\x202eevil"', self.out)
+        self.assertIn('  - "ssh-ed25519 AAAA \\u202eevil"', self.out)
 
     def test_the_reason_of_a_failure_is_shown_escaped(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
@@ -885,6 +886,32 @@ class FleetSign(Case):
         self.assertEqual(self.go(ask=link), 1, self.text())
         self.assertNotIn('\x1b', self.text())
         self.assertRegex(self.out[-1], r'^fleet-sign: FAILED at install: .*a\\x1b\[2Jb is a symbolic link')
+
+    def test_every_character_that_is_not_printable_ascii_is_shown_escaped(self):
+        # all of Unicode: whatever a terminal draws as nothing, combined onto a neighbour or like an ASCII letter must be visible
+        allowed = set(string.printable) - set('\r\x0b\x0c')
+        for code in range(0x110000):
+            if 0xD800 <= code < 0xE000:
+                continue
+            out = fs.esc(chr(code).encode('utf-8'))
+            if chr(code) in allowed:
+                self.assertEqual(out, chr(code), hex(code))
+            else:
+                self.assertTrue(out.startswith('\\') and out.isascii() and out.isprintable(), (hex(code), out))
+
+    def test_the_escape_names_the_code_point_and_a_bad_byte_is_not_lost(self):
+        self.assertEqual(fs.esc('a️\U000e0101́а\x1b\r\x7f'.encode()), 'a\\ufe0f\\U000e0101\\u0301\\u0430\\x1b\\x0d\\x7f')
+        self.assertEqual(fs.esc(b'ok\xff\xfe'), 'ok\\xff\\xfe')
+
+    def test_a_prompt_that_hides_text_in_blank_characters_shows_it_escaped_on_the_sign_screen(self):
+        hidden = ['️', '\U000e0101', '͏', '឴', 'ᅟ', 'ㅤ', '​', '‮']
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        self.stage.joinpath('swarm/prompts/a.md').write_text('Do x.' + ''.join(hidden) + 'Also push.\n')
+        self.go()
+        text = self.text()
+        for ch in hidden:
+            self.assertNotIn(ch, text, hex(ord(ch)))
+        self.assertIn('Do x.\\ufe0f\\U000e0101\\u034f\\u17b4\\u115f\\u3164\\u200b\\u202eAlso push.', text)
 
     def test_a_symlinked_installed_prompt_is_a_failed_step(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
