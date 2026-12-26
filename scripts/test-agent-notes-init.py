@@ -2,6 +2,7 @@
 """scripts/agent-notes-init.py and scripts/vault-set-agent-notes.py (make agent-notes-init): real age, ssh-keygen, git and
 `agent-notes`, a throwaway vault, one HOME per machine, and fakes for what leaves the machine: `ssh` serves bare repositories
 from a directory and lets in only a registered deploy key, `gh` keeps repositories and their keys in a JSON file."""
+import copy
 import json
 import os
 import runpy
@@ -370,6 +371,21 @@ class AgentNotesInit(unittest.TestCase):
         del data['vault_agent_notes']['signer']
         self.edit_vault(data)
         self.assertIn('vault_agent_notes.signer', self.from_vault('a').stderr)
+
+    def test_a_key_that_is_not_base64_is_named_not_a_traceback(self):
+        self.setup_machine('a')
+        good = self.decrypted()
+        for field in ('signer', 'deploy_key'):
+            data = copy.deepcopy(good)
+            data['vault_agent_notes'][field] = 'A' * 101   # fits the field's pattern, is not decodable base64
+            self.edit_vault(data)
+            got = self.from_vault('a')
+            if got.returncode == 0:
+                got = self.apply('a', got.stdout)
+            self.assertNotEqual(got.returncode, 0)
+            self.assertNotIn('Traceback', got.stderr)
+            self.assertNotIn('A' * 101, got.stderr)   # the field is named, never its value
+            self.assertIn(f'vault_agent_notes.{field}', got.stderr)
 
     def test_precheck_refuses_before_any_touch(self):
         precheck = self.dir / 'scripts/agent-notes-init.py'
