@@ -31,6 +31,19 @@ class MakefileDispatchTests(unittest.TestCase):
                 bad.append(f'{number}: {code[:100]}')
         self.assertEqual(bad, [], f'{PLAYBOOK} outside VERIFY_AND_RUN / RUN_AND_STAMP')
 
+    def rules(self):
+        """(target, prerequisites, recipe) of every explicit rule, continued lines joined."""
+        found = re.findall(r'(?m)^([\w.%-]+(?: [\w.%-]+)*):(?![=:])([^\n]*)\n((?:(?:\t[^\n]*)?\n)*)', MAKEFILE.replace('\\\n', ' '))
+        return [(target, needs.split('#')[0].split(), recipe) for target, needs, recipe in found]
+
+    def test_help_names_every_target(self):
+        rules = {target: recipe for target, _, recipe in self.rules()}
+        phony = re.search(r'(?m)^\.PHONY:(.*)$', MAKEFILE.replace('\\\n', ' '))[1].split()
+        internal = {'help', 'rollout-banner', 'repos-dnf'}  # repos-dnf: the older spelling of repos_dnf
+        missing = [target for target in phony if target not in internal and '%' not in target and not target.startswith('guard-')
+                   and not re.search(rf'(?<![\w-]){re.escape(target)}(?![\w-])', rules['help'])]
+        self.assertEqual(missing, [])
+
 
 if __name__ == '__main__':
     unittest.main()

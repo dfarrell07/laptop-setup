@@ -229,6 +229,8 @@ help:
 	@echo "  owner-ack ID=x         Record your answer to an owner-todo question (it comes back after its expiry)"
 	@echo "  csb-audit              Check-mode run of the common tasks with the CSB report"
 	@echo "  migration-inventory    Write a private JSON report for a laptop move"
+	@echo "  pw-migrate EXPORT=...  Import a LastPass export kept in memory into Bitwarden, then delete it (docs/password-migration.md)"
+	@echo "  agent-cred-setup | agent-cred-add NAME=x | agent-cred-check  Agent credential vault (docs/agent-vault.md)"
 	@echo "  chrome-bookmarks       Render local_bookmarks.yml as one bookmarks file per Chrome profile"
 	@echo "  chrome-bookmarks-export  Write local_bookmarks.yml from this machine's Chrome profiles (read-only)"
 	@echo "  chrome-bookmarks-backup  Every Chrome profile's bookmarks, complete, encrypted to the YubiKeys (no key needed)"
@@ -244,7 +246,7 @@ help:
 	@echo
 	@echo "Development:"
 	@echo "  lint                   shellcheck markdownlint check-vars-sync ansible-lint yamllint actionlint zizmor"
-	@echo "                         (each also runs on its own)"
+	@echo "                         (the first three, and syntax-check, also run on their own)"
 	@echo "  test                   Local tests; ci adds macOS; test-vm needs bootstrap-test first"
 	@echo "  test-<scenario>        One molecule scenario: fedora rocky debian macos container"
 	@echo "                         container-offline container-offline-distrobox distrobox-role"
