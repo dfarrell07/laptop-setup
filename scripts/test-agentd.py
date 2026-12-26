@@ -2309,10 +2309,12 @@ class AgentManagerRestartTests(AgentManagerFixture, unittest.TestCase):
             self.assertIn(why, result.stderr, body)
             self.assertIn('pass --content internal', result.stderr, body)
         self.assertTrue(self.no_calls())
-        # an explicit work never asks
+        # a legacy --group work on a personal pair asks data-group too, and goes ahead only on an open or personal answer
+        self.assertNotEqual(self.manager(*args, '--group', 'work').returncode, 0)
         (self.home / 'data-group.log').unlink()
+        self.data_group_says('echo personal\n')
         self.assertEqual(self.manager(*args, '--group', 'work').returncode, 0)
-        self.assertFalse((self.home / 'data-group.log').exists())
+        self.assertTrue((self.home / 'data-group.log').exists())
 
     def test_a_failed_restart_leaves_no_fresh_start_behind(self):
         self.agents_json({'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})
