@@ -2256,8 +2256,24 @@ class SubmOpenPrs(SubmBase):
         self.assertEqual((len(commits), commits[-1]['author']), (100, 'n129'))
         notes = {n['what']: n['reason'] for n in self.readj('daily', 'manifest.json')['truncated']}
         for what, reason in (('check_runs', '100 of 140'), ('statuses', '100 of 145'), ('commits', '100 of 130'),
-                             ('review threads', '1 of 120'), ('comments of the thread at f:3', '20 of 25')):
+                             ('review threads', '1 of 120')):
             self.assertEqual(notes.get('submariner-io/submariner#1 ' + what), 'only %s are kept' % reason)
+        self.assertEqual(notes.get('submariner-io/submariner#1'), 'comments of 1 of 1 review threads are cut')
+
+    def test_cut_thread_comments_are_one_note_per_pr_and_leave_room_for_the_check_run_notes(self):
+        self.standard()
+        base = '/repos/submariner-io/submariner'
+        self.route('%s/commits/%s/check-runs' % (base, SHA1), {'total_count': 140, 'check_runs': [{'name': 'lint'}] * 100})
+        cut = {'totalCount': 25, 'nodes': [{'author': {'login': 'b'}, 'body': 'z', 'createdAt': ago(1)}] * 20}
+        whole = {'totalCount': 1, 'nodes': [{'author': {'login': 'b'}, 'body': 'z', 'createdAt': ago(1)}]}
+        # 50 threads with cut comments: one note per thread would fill the 40 notes (MAX_NOTES) and drop the check-run note
+        self.threads([{'path': 'f', 'line': n, 'comments': cut if n % 2 else whole} for n in range(100)])
+        self.run_f('subm-open-prs')
+        notes = self.readj('daily', 'manifest.json')['truncated']
+        self.assertEqual([n['reason'] for n in notes if n['what'] == 'submariner-io/submariner#1'],
+                         ['comments of 50 of 100 review threads are cut'])
+        self.assertEqual([n['reason'] for n in notes if n['what'] == 'submariner-io/submariner#1 check_runs'], ['only 100 of 140 are kept'])
+        self.assertFalse(any('comments of the thread' in n['what'] for n in notes))
 
     def test_hundred_page_threads_are_trimmed_under_the_400_kb_file_cap(self):
         self.standard()

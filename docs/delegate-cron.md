@@ -386,12 +386,16 @@ files" is read any more: every file gets its turn. The two merge reviews (01, 02
 
 Every finding counts in the verdict of one finished answer. A run ends its `findings.md` with the line `reported` right before
 it answers, so a kept file without that line is from a run that was cut: the next run copies those findings to its own file and
-gives them like new ones, also when it skips their unit. After that a finding that still holds in a unit a run reads is one line,
-`still open`, that does not set the verdict. The scheduler does not read the line: a run whose answer it records `no-result` has
-still marked its findings.
+gives them like new ones, once each also when one is in more than one kept file (same file:line and text), and also when it skips
+their unit. After that a finding that still holds in a unit a run reads is one line, `still open`, that does not set the verdict.
+The scheduler neither reads nor strips the line. A run whose answer it records `no-result` (no `VERDICT:` line) has still marked
+its findings `reported`, and its `findings.md` is kept like any other: those findings are never published, because the next run
+counts them as reported and does not give them. They stay in that run's `findings.md` under `results/` and in the kept folder.
 
 A test that cannot run confined (no tmux, unix socket, passwd entry, module, program, network, home or writable `/tmp`) is no
-finding when its error line names that: the answer lists it once in `covered:` as `not run`. A run that is
+finding when it raises, at setup, an exception that says so (`FileNotFoundError`, `PermissionError`, `ModuleNotFoundError`, a
+connection error): the answer lists it once in `covered:` as `not run`. An assertion whose message merely mentions one of these
+is a finding, and a suite that is wholly `not run` is one minor finding, so its verdict is never `clean`. A run that is
 stopped before it is published (a `stuck` one) leaves its cursor behind, and the next run starts from the previous one.
 
 Each prompt states its own budget (`Budget: up to N minutes`: 15 for light checks, 25 for code reviews, 35 for suites), and the
