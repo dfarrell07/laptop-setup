@@ -94,14 +94,49 @@
         src: /proc/swaps
       register: _system_proc_swaps
 
+    - name: Note whether every swap device is zram
+      ansible.builtin.set_fact:
+        _system_zram_only_swap: >-
+          {{ _swap_devices | length > 0 and (_swap_devices | reject('match', '^/dev/zram[0-9]+$') | list | length == 0) }}
+      vars:
+        _swap_devices: "{{ (_system_proc_swaps.content | b64decode).splitlines()[1:] | map('split') | map('first') | list }}"
+
     - name: Use system_zram_swappiness when every swap device is zram
       ansible.builtin.set_fact:
         system_sysctl_hardening: "{{ system_sysctl_hardening | combine({'vm.swappiness': system_zram_swappiness | int}) }}"
-      vars:
-        _swap_devices: "{{ (_system_proc_swaps.content | b64decode).splitlines()[1:] | map('split') | map('first') | list }}"
+      when: _system_zram_only_swap | bool
+
+    - name: Check that zram-generator manages the swap
+      ansible.builtin.stat:
+        path: /usr/lib/systemd/zram-generator.conf
+      register: _system_zram_generator
+
+    - name: Size the zram swap device (next boot; a live resize would swap everything off first)
       when:
-        - _swap_devices | length > 0
-        - _swap_devices | reject('match', '^/dev/zram[0-9]+$') | list | length == 0
+        - _system_zram_only_swap | bool
+        - _system_zram_generator.stat.exists
+        - system_zram_size | default('', true) | string | length > 0
+      block:
+        - name: Require a plain zram-generator size expression
+          ansible.builtin.assert:
+            that: system_zram_size | string is match('^([0-9]+|ram( */ *[0-9]+)?|min\(ram( */ *[0-9]+)?, *[0-9]+\))\Z')
+            fail_msg: "system_zram_size must be a number, ram, ram / N, min(ram, N) or min(ram / N, M)"
+            quiet: true
+
+        - name: Create the zram-generator drop-in directory
+          ansible.builtin.file:
+            path: /etc/systemd/zram-generator.conf.d
+            state: directory
+            mode: "0755"
+
+        - name: Deploy the zram size drop-in
+          ansible.builtin.copy:
+            dest: /etc/systemd/zram-generator.conf.d/90-size.conf
+            content: |
+              # Managed by laptop-setup (system_zram_size).
+              [zram0]
+              zram-size = {{ system_zram_size | string }}
+            mode: "0644"
 
     - name: Merge configurable sysctl values into hardening dict
       ansible.builtin.set_fact:
