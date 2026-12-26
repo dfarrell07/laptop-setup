@@ -46,7 +46,10 @@ HEREDOC = re.compile(rf'(?<!<)<<(?!<)(-?)[ \t]*((?:{WORD_PART})+)')
 DOUBLE_QUOTED = re.compile(r'(?:[^"\\]|\\.)*')  # the rest of a double-quoted string, from just inside its opening quote
 SEGMENT = re.compile(r'&&|\|\||;|\|&|(?<!>)\|')  # not the | of >|
 ENV = re.compile(r'[A-Za-z_][A-Za-z0-9_]*=\S*$')
+BACKGROUND = re.compile(r'(?<![<>&|])&(?![>&])')  # a lone &, not that of &&, |&, 2>&1, <&3 or &>
 PREFIX = {'!', 'then', 'do', 'else', 'command', 'time', 'exec', 'env'}
+WRAPPERS = PREFIX | {'if', 'elif', 'while', 'until', 'nohup', 'setsid', 'nice', 'ionice', 'stdbuf', 'timeout', 'gtimeout'}
+WRAPPER_ARG = {'-a', '-c', '-k', '-n', '-s', '-u'}  # their options that take a separate value (nice -n 5, env -u X)
 REDIRECT_OP = re.compile(r'(?:1|&)?>>?\|?$')
 # stdout (bare, 1>, &> or >&) to a target; 2>, >&N and >(process substitution) are not file writes of the heredoc text
 REDIRECT = re.compile(r'(?:^|(?<=[\s;&|(]))(?:1|&)?>>?\|?(&?)\s*([^\s&|;<>()][^\s&|;<>]*)')
@@ -143,6 +146,34 @@ def words(segment):
     return [os.path.basename(w[0])] + w[1:] if w else []
 
 
+def unwrapped(w):
+    """What words() returns, past shell keywords (if, while), wrappers (nohup, nice -n 5, timeout 10) and their options."""
+    i, duration = 0, False
+    while i < len(w):
+        name = os.path.basename(w[i])
+        if re.match(r'-p?[vV]', w[i]):
+            return []  # command -v cat: runs nothing
+        if w[i].startswith('-'):
+            i += 2 if w[i] in WRAPPER_ARG else 1
+        elif REDIRECT_OP.match(w[i]):
+            i += 2
+        elif w[i].startswith(('>', '1>', '&>')):
+            i += 1
+        elif duration:
+            i, duration = i + 1, False
+        elif name in WRAPPERS:
+            i, duration = i + 1, name in ('timeout', 'gtimeout')
+        else:
+            return [name] + w[i + 1:]
+    return []
+
+
+def background_parts(shown, a, b):
+    """The span a..b of a masked line, then each part of it when a lone & splits it (`make & cat > f`)."""
+    at = [m.start() for m in BACKGROUND.finditer(shown, a, b)]
+    return [(a, b)] + (list(zip([a] + [i + 1 for i in at], at + [b])) if at else [])
+
+
 def is_file(target):
     return not NOT_A_FILE.match(target.strip('\'"'))
 
@@ -153,7 +184,7 @@ def writes_file(segment, original):
     blank = re.compile(r'[<>]\([^)]*\)')  # process substitution is not a file
     segment = blank.sub(lambda m: ' ' * len(m.group(0)), segment)
     original = original[:len(segment)]
-    w = words(segment)
+    w = unwrapped(words(segment))
     if w[:1] == ['cat']:
         return any(is_file(original[m.start(2):m.end(2)]) for m in REDIRECT.finditer(segment)
                    if not (m.group(1) and re.fullmatch(r'\d+|-', m.group(2))))  # >&2 is not a file
@@ -302,11 +333,13 @@ def file_heredoc(command):
         ends = [c.start() for c in cuts] + [len(shown)]
         for m in ops:
             at = max(i for i, s in enumerate(starts) if s <= m.start())
-            if writes_file(shown[starts[at]:ends[at]], plain[starts[at]:ends[at]]):
+            parts = [(a, b) for a, b in background_parts(shown, starts[at], ends[at]) if a <= m.start() < b]
+            if any(writes_file(shown[a:b], plain[a:b]) for a, b in parts):
                 return True
             piped = at < len(cuts) and cuts[at].group(0) in ('|', '|&')
-            if (piped and words(shown[starts[at]:ends[at]])[:1] == ['cat']
-                    and writes_file(shown[starts[at + 1]:ends[at + 1]], plain[starts[at + 1]:ends[at + 1]])):
+            if (piped and any(unwrapped(words(shown[a:b]))[:1] == ['cat'] for a, b in parts)
+                    and any(writes_file(shown[a:b], plain[a:b])  # the next segment, whole and up to its first &
+                            for a, b in background_parts(shown, starts[at + 1], ends[at + 1])[:2])):
                 return True  # cat <<EOF | tee file
     return False
 
@@ -423,21 +456,22 @@ def mac_prompt(command):
         cuts = list(SEGMENT.finditer(shown))
         starts = [0] + [c.end() for c in cuts]
         ends = [c.start() for c in cuts] + [len(shown)]
-        for a, b in zip(starts, ends):
+        for a, b in (part for span in zip(starts, ends) for part in background_parts(shown, *span)):
             w = command_words(words(shown[a:b]))
             if not w:
                 continue
+            name = ''.join(command_words(unwrapped(w))[:1])
             text = before_comment(line[a:b], shown[a:b])
-            if w[0] == 'sfltool':
+            if name == 'sfltool':
                 return SFLTOOL_REASON
-            if w[0] == 'osascript':
+            if name == 'osascript':
                 if ops and not scripted:
                     scripted.append(bool(OSASCRIPT.search(command)))  # a heredoc body is not on this line
                 if OSASCRIPT.search(text) or (ops and scripted[0]):
                     return OSASCRIPT_REASON
             removal = removal_command(text, shown[a:b])
-            if not removal and w[0] in ('rm', 'rmdir'):
-                removal = (w[0], rm_arguments(text, w[0]))
+            if not removal and name in ('rm', 'rmdir'):
+                removal = (name, rm_arguments(text, name))
             if removal:
                 name, targets = removal[0], [x.strip('\'"') for x in removal[1]]
                 if name == 'rm' and any('$' in x for x in targets):
