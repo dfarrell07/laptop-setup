@@ -36,7 +36,7 @@ WEIGHTS = {
     'test-agents-chrome-profile.py': 61, 'test-agent-wait.py': 59, 'test-agent-notes-init.py': 50,
     'test-agent-layout.py': 44, 'test-vault-ssh-auth-keys.py': 44, 'test-agent-notes.py': 42,
     'test-vault-signing-key.py': 40, 'test-claude-privacy.py': 38, 'test-pull.py': 34, 'test-agent-handoff.py': 32,
-    'test-delegate-lapse-burner.py': 31, 'test-delegate-cron-watch.py': 28, 'test-machine-board.py': 28,
+    'test-delegate-cron-watch.py': 28, 'test-machine-board.py': 28,
     'test-chrome-bookmarks-curated.py': 26, 'test-podman-distrobox.py': 26, 'test-agentd-recover.py': 22,
     'test-fleet-sign.py': 22, 'test-yubikey-sync.py': 22, 'test-agent-issue.py': 21, 'test-yubikey-check.py': 21,
     'test-net-menu.py': 19, 'test-vault-acli-token.py': 19, 'test-machine-state.py': 18,

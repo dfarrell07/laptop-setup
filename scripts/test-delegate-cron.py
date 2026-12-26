@@ -4977,23 +4977,17 @@ class RoleTests(unittest.TestCase):
         self.assertIn('_cron_libexec', tail)
         self.assertNotIn('_cron_catalog', tail)  # the owner's catalog, state and results are never deleted
 
-    def test_the_burner_is_not_installed_while_delegate_cron_is_on(self):
-        burner = yaml.safe_load((ROOT / 'roles/claude/tasks/delegate_lapse_burner.yml').read_text())
-        self.assertIn('not (_cron_verified | default(false) | bool)', [t.get('when') for t in burner][2])
-        self.assertTrue(any(t.get('vars', {}).get('_launchd_enabled') is False and '_cron_verified' in t.get('when', '')
-                            for t in burner))
-
-    def test_the_burner_stays_until_the_catalog_verifies(self):
-        # On but unsigned, delegate-cron starts nothing: removing the burner then leaves a lapsing account with no spender
-        for name in ('delegate_lapse_burner.yml', 'delegate_cron.yml'):
-            text = (ROOT / 'roles/claude/tasks' / name).read_text()
-            self.assertIn('delegate_cron_verified.yml', text, name)
-            self.assertNotRegex(text, r"burner[^\n]*\n(?:[^\n]*\n){0,6}[^\n]*when: _cron_on\b", name)
-        probe = yaml.safe_load((ROOT / 'roles/claude/tasks/delegate_cron_verified.yml').read_text())
-        self.assertEqual(probe[0]['ansible.builtin.command']['argv'][-1], 'verify')
-        self.assertIs(probe[0]['failed_when'], False)  # a missing command or an unsigned catalog means "not verified", not an error
-        self.assertIn('== 0', probe[1]['ansible.builtin.set_fact']['_cron_verified'])
-
+    def test_the_old_burner_is_gone_and_its_removal_does_not_wait_for_a_verified_catalog(self):
+        for gone in ('roles/claude/tasks/delegate_lapse_burner.yml', 'roles/claude/tasks/delegate_cron_verified.yml',
+                     'roles/claude/files/delegate-lapse-burner.py', 'roles/claude/templates/delegate-lapse-burner.plist.j2'):
+            self.assertFalse((ROOT / gone).exists(), gone)
+        self.assertNotIn('lapse_burner', (ROOT / 'roles/claude/tasks/main.yml').read_text())
+        self.assertNotIn('_cron_verified', TASKS.read_text())
+        wrapper = [t for t in self.tasks if t.get('name') == 'Run delegate-cron (macOS)'][0]
+        removal = [t for t in wrapper['block'] if t.get('name', '').startswith('Remove the old delegate lapse burner')]
+        self.assertEqual(len(removal), 2)
+        for task_ in removal:
+            self.assertNotIn('when', task_)  # the wrapper's is_macos only: a Mac that still has it loses it, signed or not
 
     def test_the_service_lets_a_started_run_outlive_the_tick(self):
         service = self.render('delegate-cron.service.j2')
@@ -5019,65 +5013,84 @@ class RoleTests(unittest.TestCase):
         self.assertIs(chunk['secrets'], False)
         self.assertEqual(chunk['requires'], ['packages', 'agents'])
 
-    def burner_removal(self, stub_body):
-        """Run the chunk's burner-removal task with a launchctl stub; -> (ansible result, burner plist, other plist, call log)."""
+    def burner_removal(self, stub_body, installed=True):
+        """Run the chunk's two burner-removal tasks with a launchctl stub; -> (ansible result, burner plist, other plist, call log,
+        burner script, burner prompts folder). installed=False: a Mac that never had the burner."""
         wrapper = [t for t in self.tasks if t.get('name') == 'Run delegate-cron (macOS)'][0]
         self.assertEqual(wrapper['when'], 'is_macos')
-        removal = [t for t in wrapper['block'] if t.get('name', '').startswith('Remove the delegate lapse burner')]
-        self.assertEqual(len(removal), 1)
-        task_ = dict(removal[0])
-        self.assertEqual(task_['when'], '_cron_verified | bool')
+        removal = [dict(t) for t in wrapper['block'] if t.get('name', '').startswith('Remove the old delegate lapse burner')]
+        self.assertEqual(len(removal), 2)
         home = self.out / ('home-%d' % time.monotonic_ns())
         agents = home / 'Library' / 'LaunchAgents'
         agents.mkdir(parents=True)
         burner = agents / 'com.laptop-setup.delegate-lapse-burner.plist'
-        burner.write_text('<plist/>')
         keep = agents / 'com.laptop-setup.delegate-cron.plist'
         keep.write_text('<plist/>')
+        script = home / '.local/bin/delegate-lapse-burner'
+        prompts = home / '.local/share/delegate-lapse-prompts'
+        if installed:
+            burner.write_text('<plist/>')
+            script.parent.mkdir(parents=True)
+            script.write_text('#!/bin/sh\n')
+            prompts.mkdir(parents=True)
+            (prompts / '01-x.txt').write_text('x')
         stubs = home / 'stubs'
         stubs.mkdir()
         log = home / 'launchctl.log'
         (stubs / 'launchctl').write_text('#!/bin/sh\necho "$*" >> %s\n%s' % (log, stub_body))
         os.chmod(stubs / 'launchctl', 0o755)
-        include = task_.pop('ansible.builtin.include_tasks')
+        include = removal[0].pop('ansible.builtin.include_tasks')
         self.assertEqual(include, 'launchd_cleanup.yml')
-        task_['ansible.builtin.include_tasks'] = {'file': str(ROOT / 'roles/claude/tasks' / include),
-                                                  'apply': {'tags': ['delegate_cron']}}
-        task_['tags'] = ['delegate_cron']
-        book = [{'hosts': 'localhost', 'gather_facts': False, 'tasks': [task_], 'vars': {
-            '_cron_on': True, '_cron_verified': True,
-            'ansible_facts': {'user_dir': str(home), 'user_uid': '4294967294'}}}]
+        removal[0]['ansible.builtin.include_tasks'] = {'file': str(ROOT / 'roles/claude/tasks' / include),
+                                                       'apply': {'tags': ['delegate_cron']}}
+        for task_ in removal:
+            task_['tags'] = ['delegate_cron']
+        book = [{'hosts': 'localhost', 'gather_facts': False, 'tasks': removal, 'vars': {
+            '_cron_on': True, 'ansible_facts': {'user_dir': str(home), 'user_uid': '4294967294'}}}]
         (home / 'play.yml').write_text(yaml.safe_dump(book))
         env = dict(os.environ, PATH='%s:%s' % (stubs, os.environ['PATH']), ANSIBLE_NOCOLOR='1',
                    ANSIBLE_ROLES_PATH=str(ROOT / 'roles'), ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh'))
         result = subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', '--tags', 'delegate_cron', str(home / 'play.yml')],
                                 cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=180)
-        return result, burner, keep, log
+        return result, burner, keep, log, script, prompts
 
     def test_the_macos_burner_is_removed_under_the_chunks_own_tag(self):
-        result, burner, keep, log = self.burner_removal('')
+        result, burner, keep, log, script, prompts = self.burner_removal('')
         self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])
         self.assertFalse(burner.exists())
+        self.assertFalse(script.exists())
+        self.assertFalse(prompts.exists())
         self.assertTrue(keep.exists())
         self.assertIn('bootout gui/4294967294/com.laptop-setup.delegate-lapse-burner', log.read_text())
         self.assertNotIn('delegate-cron.plist', log.read_text())
 
+    def test_a_mac_that_never_had_the_burner_applies_cleanly(self):
+        result, burner, keep, log, script, prompts = self.burner_removal('case "$1" in bootout) exit 3;; print) exit 113;; esac\n',
+                                                                         installed=False)
+        self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])
+        self.assertTrue(keep.exists())
+
     def test_a_burner_that_was_never_loaded_is_still_removed_when_bootout_fails(self):
-        result, burner, keep, log = self.burner_removal('case "$1" in bootout) exit 3;; print) exit 113;; esac\n')
+        result, burner, keep, log, script, prompts = self.burner_removal('case "$1" in bootout) exit 3;; print) exit 113;; esac\n')
         self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])
         self.assertFalse(burner.exists())
+        self.assertFalse(script.exists())
+        self.assertFalse(prompts.exists())
 
-    def test_a_burner_that_is_loaded_and_will_not_unload_stops_the_apply_and_keeps_the_plist(self):
-        result, burner, keep, log = self.burner_removal('case "$1" in bootout) exit 5;; esac\n')
+    def test_a_burner_that_is_loaded_and_will_not_unload_stops_the_apply_and_keeps_the_plist_and_script(self):
+        result, burner, keep, log, script, prompts = self.burner_removal('case "$1" in bootout) exit 5;; esac\n')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('is still loaded', result.stdout)
         self.assertTrue(burner.exists())
+        self.assertTrue(script.exists())  # never left running without its script
+        self.assertTrue(prompts.exists())
 
     def test_a_burner_whose_loaded_state_cannot_be_read_stops_the_apply_and_keeps_the_plist(self):
-        result, burner, keep, log = self.burner_removal('case "$1" in bootout) exit 5;; print) exit 1;; esac\n')
+        result, burner, keep, log, script, prompts = self.burner_removal('case "$1" in bootout) exit 5;; print) exit 1;; esac\n')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('is still loaded', result.stdout)
         self.assertTrue(burner.exists())
+        self.assertTrue(script.exists())
 
 
 if __name__ == '__main__':

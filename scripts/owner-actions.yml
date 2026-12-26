@@ -96,7 +96,7 @@ owner_actions:
     why: >-
       Agents search where they need to. macOS asks "tmux (or Python) would like to access files in your Downloads folder" on
       behalf of the process that started them: the tmux server of launchd-started agent sessions, and the Homebrew Python of
-      the lapse-burner and delegate jobs. Full Disk Access for those two answers it once; without MDM only you can grant it.
+      the delegate jobs. Full Disk Access for those two answers it once; without MDM only you can grant it.
       Both are ad-hoc signed, so an upgrade of tmux or Python drops the grant and this step comes back (docs/macos-prompts.md)
     platform: macos
     for: agents

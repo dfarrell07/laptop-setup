@@ -670,9 +670,6 @@
 - name: Delegate budget log every few hours
   ansible.builtin.include_tasks: delegate_budget.yml
 
-- name: Delegate lapse burner (macOS only)
-  ansible.builtin.include_tasks: delegate_lapse_burner.yml
-
 - name: Deploy the token-stats command (it runs delegate tokens)
   ansible.builtin.template:
     src: token-stats.j2

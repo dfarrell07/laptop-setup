@@ -126,9 +126,8 @@ pick` chose, so it cannot fall back to the account kept for last). A test with t
 due task.
 
 **Elastic mode.** Optional. A tick with no due work asks `delegate pick` whether any account has quota to spare, and if so runs the
-next of a rotating set of useful prompts (never taking the last free slot, so a due clock task always finds one). It is meant to
-replace the macOS "lapse burner", which burned spare quota with no purpose; the role stops the burner only once `delegate-cron
-verify` exits 0 (a signed, current catalog), so a lapsing account is never left with neither.
+next of a rotating set of useful prompts (never taking the last free slot, so a due clock task always finds one). It stands
+in for the macOS "lapse burner", which burned spare quota with no purpose and is gone (every `delegate_cron` apply on a Mac removes it); a Mac has no account for it yet.
 Elastic waits 5, 10, 20, then 30 minutes between empty answers.
 
 **Prefetch items.** A task with `prefetch:` fetches its data at its cron fire and turns it into zero or more items; each item gets

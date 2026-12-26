@@ -44,7 +44,7 @@ The areas are fixed when the store is created (first `make agent-notes-init`); i
 
 ## Journals
 
-A journal is the memory of one recurring job: the timed runs of a scheduled task (delegate-cron, the lapse burner) and a
+A journal is the memory of one recurring job: the timed runs of a scheduled task (delegate-cron) and a
 long-running agent on the same job read and write the same key in area `journal`.
 
 - Key (the note `id`): the class, the kind and the name, `open:cron:TASKID` or `personal:burner:SUBJECT`; never free text. Letters,

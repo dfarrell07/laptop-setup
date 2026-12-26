@@ -48,8 +48,7 @@ Each agent's status is one of: GitOps-managed today (signed, and applied by agen
    store); agentd is the executor, using the restart marker contract.
 5. **One signing command per machine.** Catalog and swarm spec are two files with two signatures; the owner signs both in one
    script (two touches). Nothing runs from an unsigned file.
-6. **Until a catalog verifies, an enabled old spender stays.** The macOS lapse burner is off by default; when enabled, it is removed only
-   when `delegate-cron verify` exits 0.
+6. **No catalog, no spender.** The macOS lapse burner is gone; spare quota is spent only by the signed catalog's elastic filler (which has no account to use on a Mac yet), and an unsigned catalog runs nothing.
 7. **Swarm-started agents never run bypass.** The swarm accepts mode `auto` only. Letting one skip permission checks would
    loosen agent limits, which is the owner's decision, not a spec option.
 

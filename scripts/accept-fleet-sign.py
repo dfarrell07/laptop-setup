@@ -5,7 +5,7 @@ real `delegate`, and `web` and `reads` spend quota on real runs.
     web      a scheduled run cannot fetch a page (live)
     reads    a scheduled run cannot read a file planted in $HOME, the health checkout or ~/.local/state/health (live)
     filler   the elastic filler never starts on claude:personal (offline: stub CLIs, a made-up HOME and quota readings)
-    burner   the macOS lapse burner is off and stays off: role default, and on macOS what `make apply` left behind
+    burner   the macOS lapse burner is gone (the catalog's filler replaces it): on macOS no job, process or script is left
 
 Run it with the checkout's venv, from the checkout: `.venv/bin/python3 -I scripts/accept-fleet-sign.py`. The system python3
 has no PyYAML (a Mac): the script then runs itself again once under the checkout's venv python; with no venv it stops at the import of
@@ -749,17 +749,9 @@ def probe_exit(cmd, absent_code):
     return True if code == 0 else False if code == absent_code else None
 
 
-def check_burner(repo, apply_checkout):
-    defaults = (repo / 'roles/claude/defaults/main.yml').read_text()
-    value = re.findall(r'^claude_lapse_burner_enabled:\s*(\S+)', defaults, re.M)
-    report('PASS' if value == ['false'] else 'FAIL', 'burner role default', 'claude_lapse_burner_enabled: %s' % ' '.join(value))
-    config = apply_checkout / 'config.yml'  # an override there beats the default at the next apply
-    if config.is_file():
-        over = re.findall(r'^["\']?claude_lapse_burner_enabled["\']?\s*:\s*([^\s#]+)', config.read_text(), re.M)
-        on = [v for v in over if v.strip('\'"').lower() not in ('false', 'no', 'off', '0')]
-        report('FAIL' if on else 'PASS', 'burner config override', '%s: %s' % (config, ' '.join(over) or 'no override'))
+def check_burner():
     if sys.platform != 'darwin':
-        report('SKIP', 'burner on this machine', 'macOS only: run on the Mac after `make apply CHUNK=agents`')
+        report('SKIP', 'burner on this machine', 'macOS only: run on the Mac after `make apply CHUNK=delegate_cron`')
         return
     plist = HOME / 'Library/LaunchAgents' / (BURNER_LABEL + '.plist')
     loaded = probe_exit(['/bin/launchctl', 'print', 'gui/%d/%s' % (os.getuid(), BURNER_LABEL)], 113)  # 113: could not find service
@@ -770,9 +762,9 @@ def check_burner(repo, apply_checkout):
     if unknown:
         # a launchctl or pgrep that cannot answer (permission, no gui domain, not found) proves nothing: never a PASS
         left += ['%s: cannot tell' % what for what in unknown]
-    # the role keeps the script once delegate-cron has a verified catalog; with no job it never runs
-    script = ' (the script is still installed)' if (HOME / '.local/bin/delegate-lapse-burner').exists() else ''
-    report('FAIL' if left else 'PASS', 'burner on this machine', (', '.join(left) or 'no plist, job or process') + script)
+    if (HOME / '.local/bin/delegate-lapse-burner').exists():  # the delegate_cron apply removes the script with the job
+        left.append('script still installed')
+    report('FAIL' if left else 'PASS', 'burner on this machine', ', '.join(left) or 'no plist, job, process or script')
 
 
 def main():
@@ -781,13 +773,9 @@ def main():
     parser.add_argument('checks', nargs='*', metavar='CHECK', help='web, reads, filler, burner (default: all)')
     parser.add_argument('--delegate', type=Path, default=HOME / '.local/bin/delegate', help='delegate to test (or a branch delegate-cli)')
     parser.add_argument('--cron', type=Path, default=CRON, help='delegate-cron.py to test (default: this checkout)')
-    parser.add_argument('--repo', type=Path, default=REPO, help='laptop-setup checkout for the burner role default')
     parser.add_argument('--target', action='append', help='account for the live checks; repeat (default: one per CLI)')
     parser.add_argument('--health-dir', type=Path, default=HOME / 'src/dfarrell07/health')
     parser.add_argument('--control-dir', type=Path, default=CONTROL_DIR, help='a folder a scheduled run may read')
-    apply_from = HOME / 'laptop-setup'
-    parser.add_argument('--apply-checkout', type=Path, default=apply_from if apply_from.is_dir() else REPO,
-                        help='the checkout applies run from (its config.yml can turn the burner back on)')
     parser.add_argument('--url', default='https://httpbin.org/uuid', help='a page whose body holds a fresh UUID')
     args = parser.parse_args()
     checks = args.checks or ['web', 'reads', 'filler', 'burner']
@@ -805,7 +793,7 @@ def main():
     try:
         for check in checks:
             if check == 'burner':
-                check_burner(args.repo.resolve(), args.apply_checkout.resolve())
+                check_burner()
                 continue
             mod = load_cron(args.cron.resolve())
             if check == 'web':

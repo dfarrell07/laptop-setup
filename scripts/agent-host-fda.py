@@ -3,7 +3,7 @@
 have Full Disk Access?
 
 On macOS a privacy prompt names the responsible process: for agents in tmux sessions started by launchd jobs (agent-start,
-getty) that is the tmux server, for lapse-burner and delegate runs it is the Homebrew Python of the launch agent. Both are
+getty) that is the tmux server, for delegate runs it is the Homebrew Python of the launch agent. Both are
 ad-hoc signed, so a grant holds for one build only and an upgrade drops it without a word.
 
 The probe starts each host the way launchd does (`launchctl submit`, no root), lets it list a folder that only Full Disk
@@ -24,7 +24,7 @@ import tempfile
 import time
 
 TMUX = ('/opt/homebrew/bin/tmux', '/usr/local/bin/tmux')
-# The PATH of the Python launch agents (roles/dotfiles/templates/logins.plist.j2, delegate-lapse-burner.plist.j2): their
+# The PATH of the Python launch agents (roles/dotfiles/templates/logins.plist.j2, delegate-cron.plist.j2): their
 # `/usr/bin/env python3` is the interpreter whose grant counts.
 AGENT_PATH = ('~/.local/bin', '~/.npm-global/bin', '~/go/bin', '~/.cargo/bin', '/opt/homebrew/bin', '/usr/local/bin')
 FOLDERS = ('Library/Mail', 'Library/Safari', 'Library/Messages')

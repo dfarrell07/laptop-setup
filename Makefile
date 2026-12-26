@@ -818,7 +818,6 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-delegate-budget-log.py' \
 	'.venv/bin/python3 -I scripts/test-claude-marketplace-refresh.py' \
 	'.venv/bin/python3 -I scripts/test-claude-unit-allowlist.py' \
-	'.venv/bin/python3 -I scripts/test-delegate-lapse-burner.py' \
 	'.venv/bin/python3 -I scripts/test-delegate-cron-watch.py' \
 	'.venv/bin/python3 -I scripts/test-stage-delegate-cron.py' \
 	'.venv/bin/python3 -I scripts/test-ansible-input-guards.py' \
