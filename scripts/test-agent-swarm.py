@@ -3377,6 +3377,13 @@ class Ensure(Snapshot):
         self.book(dead={'chief': time.time() - SWARM.DEAD_GRACE - 5})
         _, data, _ = self.ensure(module=mutant, env={'AF_KEPT': first + '\nkept-worktree: ' + last}, expect=0)
         self.assertEqual(data['agents'][0]['kept_worktree'], first)
+        # a line ends at a newline only: a CR, U+2028 or U+2029 in the path is part of it, not the end (shown escaped in the text)
+        for odd in ('\r', '\u2028', '\u2029', '\x0b', '\x1c'):
+            self.log.write_text('')
+            self.row('exited:1')
+            self.book(dead={'chief': time.time() - SWARM.DEAD_GRACE - 5})
+            _, data, _ = self.ensure(env={'AF_KEPT': kept + odd + 'FAKE'}, expect=0)
+            self.assertEqual(data['agents'][0]['kept_worktree'], kept + odd + 'FAKE', repr(odd))
         # a stop that kept nothing, or printed a relative path, adds nothing
         for says in ('', 'relative/path'):
             self.log.write_text('')
