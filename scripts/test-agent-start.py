@@ -3154,10 +3154,6 @@ class AgentStartNoSwarmCap(AgentStartBase):
 
     def test_a_leftover_slot_setting_changes_nothing(self):
         # an old config.yml may still carry the number: the template no longer reads it
-        text = (ROOT / 'roles/claude/templates/agent-start.j2').read_text()
-        self.assertNotIn('SWARM_SLOTS', text)
-        self.assertNotIn('swarm_slots', text)
-        self.assertNotIn('pool is full', text)
         for n in ('f1', 'f2', 'f3'):
             self.assertEqual(self.start(*self.run_args(name=n, extra=['--via', 'swarm']),
                                         script='agent-start-leftover').returncode, 0, n)
@@ -3167,14 +3163,6 @@ class AgentStartNoSwarmCap(AgentStartBase):
             result = self.start('check', *self.run_args(name='z', extra=extra)[1:])
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue(result.stdout.endswith('unchecked=lock,name,worktree\n'), result.stdout)
-
-    def test_the_role_has_no_slot_setting_or_assertion(self):
-        defaults = yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())
-        self.assertNotIn('agent_start_max_sessions', defaults)
-        self.assertNotIn('agent_start_swarm_slots', defaults)
-        self.assertNotIn('agent_start_fleet_slots', defaults)
-        tasks = (ROOT / 'roles/claude/tasks/agent_start.yml').read_text()
-        self.assertNotIn('swarm_slots', tasks)
 
     def test_no_fixed_swarm_cap_exists_anywhere_in_the_repository(self):
         """A count of swarm sessions, under any name, in any tracked file but the tests (which name what must not return)."""
