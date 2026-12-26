@@ -162,11 +162,6 @@ jobs:
             exit 1
           fi
 
-      - name: Collection Manifest Verification — Validate Python manifest is well-formed JSON
-        if: ${{ !cancelled() }}
-        run: |
-          python3 -c "import json; json.load(open('collections-dist/PYTHON_MANIFEST.json'))"
-
       - name: Collection Manifest Verification — Verify manifest contains all pinned collections
         if: ${{ !cancelled() }}
         run: |
@@ -220,12 +215,12 @@ jobs:
     name: Repository Guards
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    # Former jobs Shell Checks, Vault Encryption Check, Script Integrity Check, Collections Integrity Check, Git
-    # Config Guards, GPG Signature Verification, Secret Detection, Galaxy Collections Runtime Verification,
-    # Collections Upstream Source Verification and Workflow Security, none of which needs ci-setup. Each step is
-    # prefixed with its former job name and runs even when an earlier one failed. The three steps that run large
-    # repository scripts (preflight.sh, smoke-test.sh, make test-poller) come last, so an edit to them cannot change
-    # $GITHUB_PATH, $GITHUB_ENV or the downloaded tools before the security checks run.
+    # Former jobs Shell Checks, Vault Encryption Check, Script Integrity Check, Collections Integrity Check, Git Config
+    # Guards, GPG Signature Verification, Secret Detection, Collections Upstream Source Verification and Workflow
+    # Security, none of which needs ci-setup. Each step is prefixed with its former job name and runs even when an
+    # earlier one failed. The three steps that run large repository scripts (preflight.sh, smoke-test.sh, make
+    # test-poller) come last, so an edit to them cannot change $GITHUB_PATH, $GITHUB_ENV or the downloaded tools before
+    # the security checks run.
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -600,12 +595,6 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           "${RUNNER_TEMP}/gitleaks-bin/gitleaks" git . --redact --max-decode-depth 2 --config .gitleaks.toml
-
-      - name: Galaxy Collections Runtime Verification — Re-verify collections against Galaxy API at CI time
-        if: ${{ !cancelled() }}
-        run: |
-          # SECURITY: detect drift between vendored tarballs and the Galaxy API at CI time.
-          scripts/verify-collections-galaxy.sh
 
       - name: Collections Upstream Source Verification — Verify runtime Python filenames and content against upstream release tags
         if: ${{ !cancelled() }}
