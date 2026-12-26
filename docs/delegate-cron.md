@@ -402,7 +402,8 @@ files" is read any more: every file gets its turn. The two merge reviews (01, 02
 
 Every finding counts in the verdict of one finished answer. A run ends its `findings.md` with the line `reported` right before
 it answers, but it cannot know that the answer arrives. So when the scheduler records a run `ok` it writes the file `harvested-ok`
-beside that run's `findings.md` in the kept folder (only where a `findings.md` exists, and never through a link). A kept
+beside that run's `findings.md` in the kept folder (only where a `findings.md` exists, and never through a link; after any harvest it
+first removes a `harvested-ok` the run made itself). A kept
 `findings.md` counts as reported only with both the last line and the marker. Any other file is from a run that was cut, or whose
 answer was lost (`no-result`, with no `VERDICT:` line): the next run copies those findings to its own file once each (same
 file:line and text, also when one is in more than one kept file) and gives them like new ones, also when it skips their unit.

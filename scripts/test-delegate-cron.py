@@ -614,6 +614,35 @@ class ArtifactsTests(Base):
                 self.assertTrue((kept / 'findings.md').exists())  # the findings are kept, the claim that they were reported is not
                 self.assertFalse((kept / 'harvested-ok').exists())
 
+    def test_a_marker_the_run_planted_itself_is_removed_before_its_findings_are_kept(self):
+        for plant in ('file', 'folder', 'full folder', 'link'):
+            for case, answer, finish in (('no-result', '', 0), ('failed', 'x', 1), ('ok', 'VERDICT: clean\n', 0)):
+                with self.subTest('%s %s' % (plant, case)):
+                    self.setUp()
+                    self.env.cfg({'result_text': answer})
+                    prompt, job = self.start()
+                    run = self.written(prompt)
+                    (run / 'findings.md').write_text('minor: a.py:3 x\nreported\n')
+                    marker = run / 'harvested-ok'
+                    if plant == 'file':
+                        marker.write_text('')
+                    elif plant == 'link':
+                        marker.symlink_to(self.env.tmp)
+                    else:
+                        marker.mkdir()
+                        if plant == 'full folder':
+                            (marker / 'deep').mkdir()
+                            (marker / 'deep' / 'x').write_text('x')
+                    self.env.finish(finish)
+                    self.env.tick(self.at(6, 31))
+                    kept = job / 'artifacts' / 'internal' / run.name
+                    self.assertTrue((kept / 'findings.md').exists())
+                    if case == 'ok':  # the scheduler's own, fresh: a regular empty file
+                        self.assertTrue((kept / 'harvested-ok').is_file() and not (kept / 'harvested-ok').is_symlink())
+                    else:
+                        self.assertFalse(os.path.lexists(kept / 'harvested-ok'))
+                    self.assertTrue(self.env.tmp.exists())
+
     def test_a_run_without_findings_gets_no_marker_and_a_link_in_its_place_is_not_followed(self):
         kept = self.harvested('VERDICT: clean\n', findings=None)
         self.assertFalse((kept / 'harvested-ok').exists())
