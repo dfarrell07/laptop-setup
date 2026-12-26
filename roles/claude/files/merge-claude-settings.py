@@ -9,7 +9,7 @@ the existing file or the policy is not a JSON object.
 
 Merge rules: user keys are kept; permissions.deny is the de-duplicated union
 (policy entries first, retired policy entries dropped); permissions.allow/ask stay the user's; hooks keep the user's
-entries and replace earlier managed ones (a hook running the same script as a policy hook); every other policy
+entries and replace earlier managed ones (a hook running the same script as a policy hook, or a RETIRED_HOOKS one); every other policy
 key (sandbox, enableAllProjectMcpServers, crossSessionInbound, env keys) overrides
 the user's value, merging dictionaries recursively. --defaults (plugin declarations, remoteControlAtStartup)
 only adds absent keys, absent marketplace or plugin entries and an entry's absent keys (autoUpdate), so a
@@ -26,6 +26,9 @@ import time
 # Earlier policy entries that are no longer written: //proc globs break the Linux sandbox (one bind mount per process).
 RETIRED_DENY = {'%s(//proc/*/%s)' % (tool, leaf) for tool in ('Read', 'Edit')
                 for leaf in ('environ', 'cmdline', 'mem', 'maps', 'smaps', 'fd/**')}
+# Earlier policy hooks (script file names) that the policy no longer runs: a settings.json still naming one would run a
+# script that a later release stops deploying, and a missing hook script is a blocking error on every call.
+RETIRED_HOOKS = {'file-heredoc-guard.py', 'background-guard.py'}
 POLICY_KEYS = {'env', 'sandbox', 'cleanupPeriodDays', 'enableAllProjectMcpServers', 'permissions'}
 
 
@@ -85,7 +88,8 @@ def merge_hooks(current, policy_hooks):
         kept = []
         for group in existing if isinstance(existing, list) else []:
             if isinstance(group, dict) and isinstance(group.get('hooks'), list) and group['hooks']:
-                hooks = [h for h in group['hooks'] if hook_script(h) not in managed]
+                hooks = [h for h in group['hooks']
+                         if hook_script(h) not in managed and os.path.basename(hook_script(h) or '') not in RETIRED_HOOKS]
                 if not hooks:
                     continue
                 group = dict(group, hooks=hooks)

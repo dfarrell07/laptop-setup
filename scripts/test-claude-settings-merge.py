@@ -203,6 +203,17 @@ class MergeTests(unittest.TestCase):
             self.assertEqual(run(self.path, policy).returncode, 0)
             self.assertEqual(self.load()['hooks'], {'PreToolUse': kept + [guard]})
 
+    def test_a_retired_hook_is_dropped_and_the_users_neighbour_stays(self):
+        guard = {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': '/usr/bin/python3 -I /h/hooks/bash-guard.py'}]}
+        user = {'type': 'command', 'command': '/u/mine.sh'}
+        old = [{'type': 'command', 'command': '/usr/bin/python3 -I /h/hooks/%s' % name}
+               for name in ('file-heredoc-guard.py', 'background-guard.py')]
+        # one group with only retired hooks goes; one shared with a user hook keeps the user's
+        self.path.write_text(json.dumps({'hooks': {'PreToolUse': [{'matcher': 'Bash', 'hooks': old},
+                                                                  {'matcher': 'Bash', 'hooks': old[:1] + [user]}]}}))
+        self.assertEqual(run(self.path, dict(POLICY, hooks={'PreToolUse': [guard]})).stdout.strip(), 'changed')
+        self.assertEqual(self.load()['hooks'], {'PreToolUse': [{'matcher': 'Bash', 'hooks': [user]}, guard]})
+
     def test_defaults_must_be_an_object(self):
         self.assertNotEqual(run(self.path, POLICY, '--defaults', '[]').returncode, 0)
         self.assertNotEqual(run(self.path, POLICY, '--defaults').returncode, 0)
