@@ -99,6 +99,7 @@ class PlanTests(unittest.TestCase):
                     self.assertIn('(twice, or once if a test is `not run`) is one unit', text)
                     self.assertIn('with step 2\'s python3 and `-I`' if 'the interpreter on the first line' in text else 'python3 -I for Python', text)
                 if 'Run suites and scripts in a copy of the snapshot' in text:  # the copy is under $TMPDIR, the snapshot is not run in
+                    self.assertIn('`git init -q && git add -A -f` under $TMPDIR', text)  # -f: a tracked file the .gitignore names stays in
                     self.assertIn('only in the snapshot or its $TMPDIR copy;', text)
 
     def test_the_checkout_prompts_end_with_one_rule_for_writing_the_answer(self):
