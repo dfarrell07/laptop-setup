@@ -84,6 +84,9 @@ class ShippedGuideTests(unittest.TestCase):
         text = (GUIDES / 'review-comments.md').read_text()  # wording and order are the owner's to edit; these two are not
         self.assertIn('Post nothing without approval', text)
         self.assertIn('## Writing any finding', text)
+        form = text.split('## Writing any finding', 1)[1].lower()  # reviewers are sent here for the form: the section must still give it
+        for part in ('impact', 'verify', 'proposal'):
+            self.assertIn(part, form, 'the finding-form section no longer gives the %s of a finding' % part)
 
     def test_the_baseline_points_every_agent_at_the_command_and_the_feedback_rule(self):
         text = ' '.join(BASELINE.read_text().split())
