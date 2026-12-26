@@ -82,9 +82,11 @@ make test-fedora | test-rocky | test-debian | test-macos | test-container | test
 make smoke-test | smoke-test-user | smoke-test-container   # host | no sudo | distrobox
 ```
 
-Only the owner runs the targets that need root, a YubiKey touch or a login: `check`, `update`, `backup`, `usb-add`, `ssh-keys`,
-`vault-*`, `yubikey-*`, `fleet-sign`, `logins`, `relogin`, `acli-token`, `agent-notes-init`, `owner-ack`. `make help` lists every
-target (chrome-bookmarks, migration-inventory, schedule-review, agents-report, container, aide-rebaseline and the rest).
+Targets that need root, a YubiKey touch or a login are the owner's, including `check`, `update`, `system`, `usb-add`,
+`aide-rebaseline`, `ssh-keys`, `github-ssh-keys`, `vault-*`, `yubikey-sync`, `fleet-sign`, `relogin`, `acli-token`,
+`acli-login`, `agent-notes-init` and `owner-ack` (only he answers; an answer expires after 90 days unless the entry sets
+more). `make yubikey-check` and `make logins` are read-only. `make help` lists every target (preflight, bootstrap, hooks,
+backup, container, test-poller, pip-lock, chrome-bookmarks, agents-report, schedule-review and the rest).
 
 Role targets re-run one role (`make dotfiles packages ssh notes repos desktop system repos_dnf redhat containers claude codex`) and apply
 all its enabled chunks without the high-risk prompt; prefer `make apply CHUNK=x` for `sys_*` and `ssh_authorized_keys`. `make repos-<group>`
