@@ -317,9 +317,9 @@ temp to `~/tmp/t` on disk, for agents only:
   `agent-orphan-reap.timer` (Linux), ends a process only when all hold: it is the user's, its parent is pid 1 or the
   user's own `systemd`, its working directory is inside the agent temp root, it is at least 3 days old and holds at least
   2 GB resident, and it is not a VM, browser or agent (qemu, podman, conmon, crun, runc, chrome, firefox, libvirt, virtqemud,
-  krunkit, gvproxy, chromium, claude, codex, agy, node), none of its descendants is one, and neither its working directory nor
-  a descendant's has a file `.keep-running` (create one for a job meant to run for days). It refuses a `--root` that is not a
-  directory below the home. It sends SIGTERM to it
+  krunkit, gvproxy, chromium, claude, codex, agy, node; names match by prefix, so any Node job is kept), none of its
+  descendants is one, and neither its working directory nor a descendant's has a file `.keep-running` (create one for a job
+  meant to run for days). It refuses a `--root` that is not a directory below the home. It sends SIGTERM to it
   and its descendants, waits 10 s, then SIGKILL to those whose start time is unchanged. It logs to
   `~/.local/state/laptop-setup/orphan-reap.log`; `--dry-run` only prints. Tune with `--min-age-days`, `--min-rss-mb`, `--root`.
   `make smoke-test` reports `agent-tmp` WARN when the timer is not active, and `shared-memory` WARN when Shmem is

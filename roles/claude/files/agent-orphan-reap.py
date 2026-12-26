@@ -75,10 +75,10 @@ def descendants(table, pid):
 
 
 def candidates(table, proc, root, uid, min_age, min_rss_kb, ticks):
-    seconds = read(Path(proc) / 'uptime').split()
-    if not seconds:
-        return  # no clock to measure an age by: end nothing
-    uptime = float(seconds[0])
+    try:
+        uptime = float(read(Path(proc) / 'uptime').split()[0])
+    except (IndexError, ValueError):
+        return  # no readable clock to measure an age by: end nothing
     managers = {p for p, v in table.items() if v['uid'] == uid and v['comm'] == 'systemd' and v['ppid'] == 1}
     root = os.path.realpath(root)
     for pid, v in sorted(table.items()):
