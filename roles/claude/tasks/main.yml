@@ -862,6 +862,8 @@
       no_log: true
 
     # podman-prune.* are the containers role's units (containers_prune_enabled), drive-sync-push.* the drive_sync role's;
+    # agent-tmp-clean, agent-notes-sync, agent-swarm-ensure, delegate-budget-log and delegate-cron(-watch) are this role's,
+    # laptop-agent-config-sync the common role's, laptop-auto-apply, logins, owner-count and keyring-watch the dotfiles role's;
     # agent-getty@.service is agent_getty.yml's and antigravity-cli-daemon.service agy's own (agy remote-control), each
     # only while its pairs are listed (agent_getty.yml, which runs earlier, removes them otherwise);
     # claude-orchestrator.service is removed there.
@@ -878,7 +880,16 @@
                                       'podman-prune.service', 'podman-prune.timer',
                                       'laptop-user-update.service', 'laptop-user-update.timer',
                                       'drive-sync-push.service', 'drive-sync-push.timer',
-                                      'claude-marketplace-refresh.service', 'claude-marketplace-refresh.timer']
+                                      'claude-marketplace-refresh.service', 'claude-marketplace-refresh.timer',
+                                      'agent-tmp-clean.service', 'agent-tmp-clean.timer',
+                                      'agent-notes-sync.service', 'agent-notes-sync.timer',
+                                      'delegate-budget-log.service', 'delegate-budget-log.timer',
+                                      'delegate-cron.service', 'delegate-cron.timer',
+                                      'delegate-cron-watch.service', 'delegate-cron-watch.timer',
+                                      'laptop-agent-config-sync.service', 'laptop-agent-config-sync.timer',
+                                      'laptop-auto-apply.service', 'laptop-auto-apply.timer',
+                                      'logins.service', 'logins.timer', 'owner-count.service', 'owner-count.timer',
+                                      'agent-swarm-ensure.service', 'agent-swarm-ensure.timer', 'keyring-watch.service']
         + (_manager_units | default([]) if _manager_on | default(false) or ansible_check_mode else [])
         + (['agent-getty@.service'] if _getty_enabled | default([]) | length > 0 or ansible_check_mode else [])
         + (['antigravity-cli-daemon.service'] if 'agy/personal' in agent_getty_pairs | default([]) or ansible_check_mode
