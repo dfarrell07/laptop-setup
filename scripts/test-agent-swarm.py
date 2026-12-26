@@ -3305,6 +3305,16 @@ class Ensure(Snapshot):
         code, out, _ = self.cli('ensure', env={'AF_KEPT': kept, 'AF_RUN_RC': '1', 'AF_RUN_SAYS': 'refused: no'})
         self.assertIn('kept at ' + kept, out)
         self.assertIn('refused: no', out)
+        # what agent-start printed reaches a terminal in the text form: control characters (an escape sequence in a path or in the
+        # reason) are shown as \\xNN, in the path and in the reason alike; the JSON form escapes them itself
+        self.log.write_text('')
+        self.row('exited:1')
+        self.book(dead={'chief': time.time() - SWARM.DEAD_GRACE - 5})
+        code, out, _ = self.cli('ensure', env={'AF_KEPT': kept + '/\x1b]0;x\x07\x1b[2J', 'AF_RUN_RC': '1', 'AF_RUN_SAYS': 'refused: \x1b[31mred'})
+        self.assertNotIn('\x1b', out)
+        self.assertNotIn('\x07', out)
+        self.assertIn(kept + '/\\x1b]0;x\\x07\\x1b[2J', out)
+        self.assertIn('refused: \\x1b[31mred', out)
         # a stop that kept nothing, or printed a relative path, adds nothing
         for says in ('', 'relative/path'):
             self.log.write_text('')

@@ -2208,6 +2208,11 @@ def start_standing(settings, agent, prompt_path):
     return named[0], '', 0
 
 
+def shown_text(text):
+    """Text for a terminal: control characters (an escape sequence among them) as \\xNN, so what a tool printed cannot drive it."""
+    return re.sub(r'[\x00-\x08\x0b-\x1f\x7f-\x9f]', lambda m: '\\x%02x' % ord(m.group()), text)
+
+
 def shown_refusal(why):
     """A start's failure for the row: the detail of agent-start's last line cut at 300 characters."""
     head, sep, tail = why.partition('): ')
@@ -2269,8 +2274,9 @@ def cmd_ensure(args, settings):
                 settings['machine'], out['result'], out['spec'], out['running'], out['missing'], out['started'],
                 '; plan only' if plan_only else ''))
             for a in out['agents']:
-                say('  %s %s%s%s' % (a['state'], a['name'], ' (session %s, title "%s")' % (a['session'], a['title']) if a.get('title')
-                                    else '', ': ' + a['why'] if a.get('why') else ''))
+                # what agent-start printed (the reason, a kept worktree's path) is shown with its control characters as \\xNN
+                say(shown_text('  %s %s%s%s' % (a['state'], a['name'], ' (session %s, title "%s")' % (a['session'], a['title'])
+                                                if a.get('title') else '', ': ' + a['why'] if a.get('why') else '')))
         if not args.plan and not name and not refused:  # a plan changes nothing, the file included; nor does a refused digest
             try:
                 write_ensure_file(settings, dict((k, out[k]) for k in ('at', 'result', 'spec', 'running', 'missing',
