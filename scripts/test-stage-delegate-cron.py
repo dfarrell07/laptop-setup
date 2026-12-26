@@ -127,6 +127,18 @@ class PlanTests(unittest.TestCase):
                 if path.name[:2] in ('01', '02'):  # some days bring more commits than a run can read
                     self.assertIn('the newest 40 when more wait', text)
 
+    def test_the_stale_pull_request_rule_never_hides_a_head_no_kept_cursor_holds(self):
+        # a pull request opened long ago but pushed to since has a new head: it is reviewed, not listed unread
+        for path in FILES:
+            text = path.read_text()
+            if path.name[:2] not in ('40', '42', '43', '44'):
+                continue
+            with self.subTest(path.name):
+                self.assertNotIn('Whatever its key', text)
+                self.assertIn('a pull request that a kept `covered:` line holds at its current head and that was opened over 30 days ago', text)
+                self.assertIn('one whose head no kept `covered:` line holds is reviewed, however old', text)
+                self.assertIn('`author` is a GitHub login, `git_author_name` is free text', text)
+
     def test_a_suite_prompt_does_not_both_demand_and_forbid_a_sandbox_failure(self):
         for path in FILES:
             text = path.read_text()
@@ -336,7 +348,7 @@ class PrefetchTests(unittest.TestCase):
             self.assertIn('A merge conflict or `needs-rebase` is not a finding', by_number[number], number)
             self.assertNotRegex(by_number[number], 'conflict with (each other|main)')
             self.assertIn('no commit, review or comment by a person in the last 14 (`commits.json`', by_number[number], number)
-            self.assertIn('Whatever its key, do not review or read the checks of, only name and list in `covered:`', by_number[number], number)
+            self.assertIn('Do not review or read the checks of, only name and list in `covered:`, a pull request that a kept', by_number[number], number)
             self.assertRegex(by_number[number], r'`covered:` line of any kept cursor: it was already reviewed unchanged\. Read only its `checks\.json`')
             self.assertIn('Dependabot, renovate and submariner-bot pull requests have no diff', by_number[number], number)
         for number in ('40', '42'):

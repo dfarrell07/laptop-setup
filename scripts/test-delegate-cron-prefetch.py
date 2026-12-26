@@ -2253,7 +2253,7 @@ class SubmOpenPrs(SubmBase):
             self.run_f('subm-open-prs')
         self.assertIn('%s/commits/%s/status?per_page=100' % (base, SHA1), asked)
         commits = self.readj('daily', 'prs', 'submariner', '1', 'commits.json')
-        self.assertEqual((len(commits), commits[-1]['author']), (100, 'n129'))
+        self.assertEqual((len(commits), commits[-1]['author'], commits[-1]['git_author_name']), (100, None, 'n129'))
         notes = {n['what']: n['reason'] for n in self.readj('daily', 'manifest.json')['truncated']}
         for what, reason in (('check_runs', '100 of 140'), ('statuses', '100 of 145'), ('commits', '100 of 130'),
                              ('review threads', '1 of 120')):
@@ -2274,6 +2274,16 @@ class SubmOpenPrs(SubmBase):
                          ['comments of 50 of 100 review threads are cut'])
         self.assertEqual([n['reason'] for n in notes if n['what'] == 'submariner-io/submariner#1 check_runs'], ['only 100 of 140 are kept'])
         self.assertFalse(any('comments of the thread' in n['what'] for n in notes))
+
+    def test_a_commit_author_is_the_github_login_and_a_git_name_never_stands_in_for_it(self):
+        self.standard()
+        base = '/repos/submariner-io/submariner'
+        self.route('%s/pulls/1/commits' % base, [
+            {'sha': '1' * 40, 'author': None, 'commit': {'author': {'name': 'dependabot[bot]'}, 'committer': {'date': ago(1)}}},
+            {'sha': '2' * 40, 'author': {'login': 'alice'}, 'commit': {'author': {'name': 'Alice A'}, 'committer': {'date': ago(1)}}}])
+        self.run_f('subm-open-prs')
+        commits = self.readj('daily', 'prs', 'submariner', '1', 'commits.json')
+        self.assertEqual([(c['author'], c['git_author_name']) for c in commits], [(None, 'dependabot[bot]'), ('alice', 'Alice A')])
 
     def test_hundred_page_threads_are_trimmed_under_the_400_kb_file_cap(self):
         self.standard()
