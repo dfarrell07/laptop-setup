@@ -97,6 +97,8 @@ class PlanTests(unittest.TestCase):
                 if 'Run each twice' in text:  # a suite that is wholly `not run` never leaves the verdict `clean`; Start counts one run
                     self.assertIn('a wholly `not run` suite is one minor in the VERDICT', text)
                     self.assertIn('(twice, or once if a test is `not run`) is one unit', text)
+                    if 'the interpreter on the first line' in text:  # an asdf-style `#!/usr/bin/env bash` shim is not a python3
+                        self.assertIn('names, if it names a python (an `env bash` shim is not one). A confined', text)
                     self.assertIn('with step 2\'s python3 and `-I`' if 'the interpreter on the first line' in text else 'python3 -I for Python', text)
                 if 'Run suites and scripts in a copy of the snapshot' in text:  # the copy is under $TMPDIR, the snapshot is not run in
                     self.assertIn('`git init -q && git add -A -f` under $TMPDIR', text)  # -f: a tracked file the .gitignore names stays in
@@ -127,6 +129,13 @@ class PlanTests(unittest.TestCase):
                     self.assertIn('write `cursor.txt` as Progress says, answer `VERDICT: clean` and `nothing new`, and stop', text)
                 if path.name[:2] in ('01', '02'):  # some days bring more commits than a run can read
                     self.assertIn('the newest 40 when more wait', text)
+
+    def test_all_13_shebang_lookup_prompts_say_it_must_name_a_python(self):
+        named = [path.name for path in FILES if 'the interpreter on the first line of the file that' in path.read_text()]
+        self.assertEqual(len(named), 13)
+        for path in FILES:
+            if path.name in named:
+                self.assertIn('names, if it names a python (an `env bash` shim is not one). A confined', path.read_text(), path.name)
 
     def test_the_stale_pull_request_rule_never_hides_a_head_no_kept_cursor_holds(self):
         # a pull request opened long ago but pushed to since has a new head: it is reviewed, not listed unread
