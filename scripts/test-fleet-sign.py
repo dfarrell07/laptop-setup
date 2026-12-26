@@ -24,7 +24,7 @@ _spec.loader.exec_module(fs)
 PUB = 'sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIFAKEBLOBFAKEBLOBFAKEBLOBFAKEBLOBFAKEBLOBFAKE test-key'
 VALID_SWARM = ('version: 1\nserial: 1\nmachines:\n  m:\n    agents:\n'  # a spec agent-swarm validate accepts, naming prompts/a.md
                '      - {name: a, pair: claude/personal, content: personal, dir: ~/src/x, keepalive: true, title: A, prompt: prompts/a.md}\n')
-FAKE_TOOL ='#!/bin/sh\necho "$(basename "$0") $*" >> "$FLEET_LOG"\n[ "$(basename "$0") $1" = "${FLEET_FAIL:-none}" ] && exit 3\nexit 0\n'
+FAKE_TOOL = '#!/bin/sh\necho "$(basename "$0") $*" >> "$FLEET_LOG"\n[ "$(basename "$0") $1" = "${FLEET_FAIL:-none}" ] && exit 3\nexit 0\n'
 
 
 class Case(unittest.TestCase):
@@ -520,6 +520,15 @@ class FleetSign(Case):
                 self.assertIn('agent-swarm would refuse the staged swarm spec', self.text())
                 self.assertFalse(any(c.startswith(('agent-swarm', 'delegate-cron')) for c in self.calls()), 'nothing signed or installed')
                 self.assertFalse((self.home / '.config/laptop-setup/swarm').exists())
+
+    def test_a_schedule_prompt_over_the_size_limit_is_refused_before_the_yes(self):
+        self.stage_spec(prompt='x' * 99000)
+        self.stage.joinpath('swarm/swarm.yml').write_text(
+            'version: 1\nserial: 1\nmachines:\n  m:\n    agents:\n      - {name: s, pair: codex/work, content: internal, dir: ~/src/x, '
+            'schedules: [{id: daily, cron: "30 7 * * 1-5", prompts: [prompts/a.md]}]}\n')
+        self.assertEqual(self.go(answer='yes'), 2, self.text())
+        self.assertIn('prompts joined are', self.text())
+        self.assertFalse(any(c.startswith('agent-swarm') for c in self.calls()))
 
     def test_a_prompt_the_spec_names_but_is_not_staged_refuses_before_the_yes(self):
         self.stage_spec()
