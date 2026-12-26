@@ -2364,7 +2364,8 @@ def cmd_ensure(args, settings):
         since_boot = boot_time()
 
         def day_starts(name):
-            return [t for t in book['starts'].get(name, []) if now - t < ENSURE_WINDOW]
+            # not a start dated after now (a clock that was ahead): it would hold the agent for longer than the day the cap names
+            return [t for t in book['starts'].get(name, []) if 0 <= now - t < ENSURE_WINDOW]
 
         def starts_left(name):
             """What the caps leave: a session a restart ended did not fail, so the lower one counts from this boot."""
@@ -2441,11 +2442,17 @@ def cmd_ensure(args, settings):
                                              for r in out['agents']))
 
         def gave_up(agent):
-            # the cap (starts_left) counts the starts of the last day, and of those only the ones since this boot toward the 3
+            # starts_left counts the starts of the last day, and of those only the ones since this boot toward the 3: the cap of 12
+            # outlasts a reboot, the cap of 3 does not
+            day = day_starts(agent)
+            if len(day) >= ENSURE_DAY_STARTS:
+                lifts = 'the cap lifts 24 hours after the oldest of them, not at a reboot'
+            else:
+                lifts = 'the cap lifts at a reboot or 24 hours after the oldest start it counts'
             return ('started %d times in the last day: read why in %s, fix the cause, then remove %s to start again within 20 '
-                    'minutes (it holds the counts of every agent here); the cap lifts at a reboot or 24 hours after the oldest '
-                    'start it counts' % (len(day_starts(agent)), os.path.join(settings['agent_start_state'], 'agent-start.log'),
-                                         os.path.join(state, ENSURE_STARTS)))
+                    'minutes (it holds the counts of every agent here); %s' % (
+                        len(day), os.path.join(settings['agent_start_state'], 'agent-start.log'), os.path.join(state, ENSURE_STARTS),
+                        lifts))
         if plan_only:
             for agent, row in zip(standing, out['agents']):
                 cannot = 'cannot start again: ' if row['state'] == 'running' else 'cannot start: '  # fleet-agents looks for it

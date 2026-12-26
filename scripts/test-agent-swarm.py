@@ -2801,9 +2801,24 @@ class Ensure(Snapshot):
             _, data, _ = self.ensure(expect=1)
             self.assertEqual((data['agents'][0]['state'], len(self.calls())), ('gave-up', SWARM.ENSURE_DAY_STARTS))
             self.assertIn('started 12 times in the last day', data['agents'][0]['why'])
+            # a reboot lifts nothing here: it is the cap of 12 that binds, and the line must not promise it
+            self.assertIn('lifts 24 hours after the oldest of them, not at a reboot', data['agents'][0]['why'])
+            self.assertNotIn('lifts at a reboot', data['agents'][0]['why'])
             self.assertEqual(len(self.read_book()['starts']['chief']), SWARM.ENSURE_DAY_STARTS)  # none forgotten at a boot
             clock[0] += SWARM.ENSURE_WINDOW
             self.ensure(expect=0)
+
+    def test_a_start_dated_in_the_future_counts_no_more_than_a_wrong_clock_makes_it(self):
+        # a clock that was ahead (or set back) leaves starts dated after now: they must not hold the agent for more than a day
+        now = time.time()
+        self.book(starts={'chief': [now + 3 * 86400, now + 3 * 86400 + 10, now + 3 * 86400 + 20]})
+        _, data, _ = self.ensure('--plan', expect=0)
+        self.assertEqual((data['start_possible'], data['agents'][0]['starts_left']), (True, 3))
+        self.assertEqual(self.ensure(expect=0)[1]['started'], 1)
+        # and the line does not name a lift 24 hours after one of them
+        self.book(starts={'chief': [now - 100, now - 200, now - 300, now + 5 * 86400]})
+        why = self.ensure(expect=1)[1]['agents'][0]['why']
+        self.assertIn('started 3 times in the last day', why)
 
     def test_the_boot_time_is_read_from_each_system(self):
         fresh = load()

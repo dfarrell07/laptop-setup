@@ -310,8 +310,10 @@ for each standing agent on this machine, looks for a session of the agent's name
   remove `~/.local/state/agent-swarm/ensure-starts.json` (the line says so). The agent starts within 20
   minutes: the file also holds since when its session is dead, so that one gets its 10 minutes anew (`agentd stop NAME`
   clears it sooner). It holds the counts of every agent here: another one that keeps crashing gets new starts too.
-  Left alone, the cap lifts at the next reboot or 24 hours after the oldest start it counts (the line says so): the cap of 3
-  counts only the starts since the last boot, the cap of 12 all of the last day, and older ones in the file count toward neither.
+  Left alone, the cap of 3 lifts at the next reboot or 24 hours after the oldest start it counts, the cap of 12 only 24 hours after
+  the oldest start of the day: a reboot lifts nothing then, and the line says which cap binds. The cap of 3 counts only the starts
+  since the last boot, the cap of 12 all of the last day, and older ones in the file count toward neither, nor do starts dated
+  after now (a clock that was ahead) until the clock reaches them.
 
 A standing agent with a worktree starts in the same folder every time ([agent-start](agent-start.md#sessions-the-swarm-owns)),
 so under an unchanged name and title it finds the handoff its earlier session left. The worktree itself is fresh:
@@ -340,9 +342,9 @@ not count toward the 3 starts a day, nor does one refused because the account is
 exit 3). Another run holding its lock, a session started by hand with the title it starts with, and agent-start's
 trust file kept busy by a running session (found by its phrase in agent-start's whole line, not the part shown) are asked
 again at every run. A refusal because data-group gave no answer is not one of them: its exit status does not tell a flake
-from a lasting fault (git cannot read the folder), so it is asked like any other refusal below. Any other refusal (the exit 3 ones, a content mark, a folder that is personal
-only) is asked again at every run
-(two agents per account and model, then the others wait) until six have been refused since the agent's last successful
+from a lasting fault (git cannot read the folder), so it is asked like any other refusal below. Any other refusal (the exit 3
+ones, a content mark, a folder that is personal only) is asked again at every run (two agents per account and model, then the
+others wait) until six have been refused since the agent's last successful
 start; after that ensure asks once an hour, since each is a launch (a worktree made and removed). So the agents start by
 themselves within an hour of the sign-in, the reset or the fix; `agentd start NAME` starts one at once and shows the
 message. Only a start whose screen shows the message within about 2 seconds is refused so. A session that shows it
