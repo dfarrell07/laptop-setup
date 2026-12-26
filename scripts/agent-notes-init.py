@@ -139,7 +139,10 @@ def check_entry(entry):
 
 
 def private_key(entry, field):
-    text = base64.b64decode(entry[field]).decode('ascii', errors='replace')
+    try:
+        text = base64.b64decode(entry[field]).decode('ascii', errors='replace')
+    except ValueError:   # binascii.Error: a value that fits the pattern but is not base64
+        text = ''
     if not text.startswith('-----BEGIN OPENSSH PRIVATE KEY-----\n'):
         die(f'vault_agent_notes.{field} in the vault is not an OpenSSH private key: fix it with make vault-edit')
     return text
