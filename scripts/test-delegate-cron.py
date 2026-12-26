@@ -1569,6 +1569,19 @@ class TickTests(Base):
         kept = sorted(p.read_text() for p in path.parent.glob('state.json.bad-*'))
         self.assertEqual(kept, ['{ broken %d' % n for n in range(4, 9)])  # the newest five
 
+    def test_damaged_state_files_made_while_the_clock_ran_ahead_still_leave_five_with_the_new_one(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        path = self.env.root / 'state' / 'state.json'
+        for n in range(5):  # five kept copies named for a time an hour after the tick that follows
+            stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(self.at(7, 0) + n))
+            (path.parent / ('state.json.bad-' + stamp)).write_text('{ ahead %d' % n)
+        path.write_text('{ broken new')
+        self.assertEqual(self.env.tick(self.at(6, 1)), 0)
+        kept = sorted(p.read_text() for p in path.parent.glob('state.json.bad-*'))
+        self.assertEqual(len(kept), 5)
+        self.assertIn('{ broken new', kept)
+
     def test_the_log_is_trimmed_and_its_lines_are_short(self):
         self.env.write_catalog()
         self.env.tick(self.at(6, 0))
@@ -3701,7 +3714,7 @@ class ElasticTests(Base):
         self.catalog()
         self.env.tick(self.at(3, 0))
         self.edit_state(lambda d: (d['tasks'].setdefault('t1', {}).update(stopped='exit 4 (content class refused)', fails=3, next_try=int(self.at(3, 30))),
-                                   d['elastic'].update(off=True, no_account=True, skips=4, bad=2, next_try=int(self.at(3, 30)))))
+                                   d['elastic'].update(off=True, no_account=True, skips=4, bad=2, fails=3, next_try=int(self.at(3, 30)))))
         self.env.cli('pause', '--elastic')
         self.env.cli('resume', '--elastic')
         st = self.env.state()
@@ -3709,7 +3722,7 @@ class ElasticTests(Base):
         self.assertEqual(st['tasks']['t1']['next_try'], int(self.at(3, 30)))
         self.assertNotIn('off', st['elastic'])
         self.assertNotIn('no_account', st['elastic'])
-        self.assertEqual((st['elastic']['skips'], st['elastic']['bad'], st['elastic']['next_try']), (0, 0, 0))
+        self.assertEqual((st['elastic']['skips'], st['elastic']['bad'], st['elastic']['fails'], st['elastic']['next_try']), (0, 0, 0, 0))  # no stale elastic-failing
         self.env.cli('pause')
         self.env.cli('resume')
         st = self.env.state()
