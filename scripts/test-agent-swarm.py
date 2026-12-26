@@ -3337,6 +3337,18 @@ class Ensure(Snapshot):
         self.assertEqual(self.calls(), [f'stop --if-dead --if-swarm claude/personal {self.root}/other {CHIEF_SESSION}'])
         self.assertEqual(self.read_book()['starts']['chief'], [])  # the attempt was taken back
 
+    def test_a_long_refusal_is_cut_for_the_row_but_read_whole(self):
+        # the phrase past the cut still classes it; the row shows the head and 300 characters of the detail
+        long = 'refused: /%s could not be trusted: its state file stayed busy, a running session keeps writing it' % ('d' * 400)
+        _, data, _ = self.ensure(env={'AF_RUN_RC': '1', 'AF_RUN_SAYS': long}, expect=1)
+        why = data['agents'][0]['why']
+        self.assertTrue(why.startswith('agent-start run refused (exit 1): '), why)
+        self.assertEqual(len(why), len('agent-start run refused (exit 1): ') + 300, why)
+        # mutant: the row shows the whole line
+        mutant = self.mutant(("    return head + sep + tail[:300] if sep else why[:300]", "    return why"))
+        _, data, _ = self.ensure(module=mutant, env={'AF_RUN_RC': '1', 'AF_RUN_SAYS': long}, expect=1)
+        self.assertGreater(len(data['agents'][0]['why']), 400)
+
     def test_a_kept_worktree_of_the_replaced_session_is_named_in_the_row(self):
         # agent-start stop leaves a worktree whose folder changed: its path is the only way to the work the handoff speaks of
         kept = '/home/x/.local/state/agent-start/worktrees/claude-personal-other.AbCdEf'
@@ -3363,6 +3375,16 @@ class Ensure(Snapshot):
         self.assertNotIn('\x07', out)
         self.assertIn(kept + '/\\x1b]0;x\\x07\\x1b[2J', out)
         self.assertIn('refused: \\x1b[31mred', out)
+        # the C1 range (\x9b is a CSI), and the marks that reorder or hide text, are shown escaped too
+        for ch, shown in (('\x9b', '\\x9b'), ('\x85', '\\x85'), ('\u202e', '\\u202e'), ('\u2066', '\\u2066'), ('\u200f', '\\u200f'),
+                          ('\u2028', '\\u2028'), ('\u2069', '\\u2069')):
+            self.log.write_text('')
+            self.row('exited:1')
+            self.book(dead={'chief': time.time() - SWARM.DEAD_GRACE - 5})
+            code, out, _ = self.cli('ensure', env={'AF_KEPT': kept + '/a' + ch + 'b', 'AF_RUN_RC': '1', 'AF_RUN_SAYS': 'refused: x' + ch + 'y'})
+            self.assertNotIn(ch, out, repr(ch))
+            self.assertIn(kept + '/a' + shown + 'b', out)
+            self.assertIn('refused: x' + shown + 'y', out)
         # a stop that printed more than one: the last is the one it left (as the line it ends on)
         first, last = kept + '-first', kept + '-last'
         self.log.write_text('')
