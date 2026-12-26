@@ -747,9 +747,16 @@ def clear_harvested(ctx, run):
         return True
     try:
         folder = staging_run_dir(ctx, meta)
-        top = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        if os.path.realpath(folder) != os.path.abspath(folder):
+            return False  # reached through a link: nothing is chmodded or removed there, and the folder is not published
+        parent = os.open(os.path.dirname(folder), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:  # the run's folder is ours: a run that did `chmod 0 .` (or 500) cannot keep its marker that way. Its parent is not the run's.
+            if stat.S_ISDIR(os.stat(os.path.basename(folder), dir_fd=parent, follow_symlinks=False).st_mode):
+                os.chmod(os.path.basename(folder), 0o700, dir_fd=parent)
+            top = os.open(os.path.basename(folder), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        finally:
+            os.close(parent)
         try:
-            os.fchmod(top, 0o700)  # our own folder: a run that did `chmod 500 .` cannot keep its marker that way
             try:
                 os.unlink(HARVESTED_FILE, dir_fd=top)
             except FileNotFoundError:
@@ -2510,10 +2517,13 @@ def harvest(ctx):
         if outcome == 'ok' and run.get('commit'):
             record_reviewed(ctx, run)
         note_outcome(ctx, run, outcome)
-        cleared = clear_harvested(ctx, run)  # whatever the outcome: a run cannot vouch for its own answer
-        if cleared and outcome == 'ok' and run.get('verdict'):  # filler is `ok` with any text: only an answer that began with a VERDICT counts
-            mark_harvested(ctx, run)
-        settle_artifacts(ctx, run, code in (0, 1) and cleared)  # a marker that could not be removed is never published
+        if not clear_harvested(ctx, run):  # whatever the outcome: a run cannot vouch for its own answer
+            ctx.log('%s: not published: a harvested-ok could not be removed from %s' % (run['id'], run['artifacts']['run']))
+        else:
+            expect = run.get('expect') or ('any' if run.get('elastic') else 'verdict')
+            if outcome == 'ok' and (expect == 'verdict' or run.get('verdict')):  # filler is `ok` with any text: it needs a VERDICT
+                mark_harvested(ctx, run)
+            settle_artifacts(ctx, run, code in (0, 1))
         drop_staged(run.get('staged'))
         if not run.get('elastic'):
             ctx.task_state(run['id'])['last'] = {'outcome': outcome, 'at': int(now()), 'run': run['dir'],
