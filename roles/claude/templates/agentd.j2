@@ -68,7 +68,7 @@ start          start an interactive agent (--kind is required: interactive is st
                session (avoid dates and ids too); Claude shows it in /resume and Remote Control, and every pair's
                tmux window carries it.
                S, from --name, stays what status, stop and reap take. --content defaults to auto (data-group decides from the
-               folder; --group work|personal|auto is the legacy form, never with --content; on a personal pair it needs a folder data-group reads as open or personal). Only the manager itself may run it (its home and folder), and F must be a file directly
+               folder; --group work|personal|auto is the legacy form, never with --content; it needs a folder data-group reads as open or personal). Only the manager itself may run it (its home and folder), and F must be a file directly
                in the manager folder's prompts/.
 run            a one-off with a defined output (lookup, review or audit), report only: delegate run picks the account
                and the model, and the answer stays in its run folder (no commit, PR or push; work that needs those, a
@@ -512,19 +512,13 @@ start() {
 	[ -d "$dir" ] || die "refused: --dir $dir does not exist"
 	dir=$(abspath "$dir") || die "refused: cannot enter $dir"
 	inside_roots "$dir" || die "refused: --dir $dir is not inside $ROOTS (agentd_roots)"
-	# The legacy --group form never asks agent-start whether a folder holds work data, so a personal pair could be started on
-	# internal data: a work account is the only pair that takes it, so every other pair needs the folder to read as not internal
-	# (the work pairs are in MANAGER_ALLOWED_PAIRS on a work-profile machine, and agent-start's own work-pair check judges them)
+	# The legacy --group form never asks agent-start whether a folder holds work data, and every pair start allows is
+	# personal, so the folder must read as not internal (a work account is the only pair that takes internal data)
 	if [ -n "$group" ]; then
-		case $pair in
-		claude/work | codex/work) ;;
-		*)
-			got=$(env -u AGENT_DATA_GROUP -u AGENT_DATA_CONTENT "$DATA_GROUP" --dir "$dir" --content 2>/dev/null)
-			rc=$?
-			[ "$rc" != 5 ] || rc=0
-			[ "$rc" = 0 ] && case $got in open | personal) ;; *) rc=1 ;; esac
-			[ "$rc" = 0 ] || die "refused: --group $group on $pair needs a folder data-group reads as open or personal, and it cannot say that of $dir (exit $rc, or internal data): use --content" 2 ;;
-		esac
+		got=$(env -u AGENT_DATA_GROUP -u AGENT_DATA_CONTENT "$DATA_GROUP" --dir "$dir" --content 2>/dev/null)
+		rc=$?
+		[ "$rc" = 0 ] && case $got in open | personal) ;; *) rc=1 ;; esac
+		[ "$rc" = 0 ] || die "refused: --group $group needs a folder data-group reads as open or personal, and it cannot say that of $dir (exit $rc, or internal data): use --content" 2
 	fi
 	prompt_file "$prompt"
 	mkdir -p "$STATE/prompts" && chmod 700 "$STATE" "$STATE/prompts" || die "cannot create $STATE/prompts"
