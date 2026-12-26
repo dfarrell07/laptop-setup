@@ -21,9 +21,6 @@ stage = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(stage)
 FILES = sorted(stage.PROMPTS.glob('*.txt'))
 SNAP_FILES = [path for path in FILES if int(path.name[:2]) >= stage.SNAP_FIRST]  # their text starts with the tick's SNAP: lines, no checkout
-GEN_SPEC = importlib.util.spec_from_file_location('gen_example', ROOT / 'scripts/gen-delegate-cron-example.py')
-gen = importlib.util.module_from_spec(GEN_SPEC)
-GEN_SPEC.loader.exec_module(gen)
 CRON_SCRIPT = ROOT / 'roles/claude/files/delegate-cron.py'
 ENDING = (
     'Read only: change nothing outside $TMPDIR except `findings.md` and `cursor.txt` in the writable folder. No network, no web search and no `gh`, even where the run offers them.',
@@ -394,11 +391,7 @@ class PrefetchTests(unittest.TestCase):
             self.assertIn('the last %d days' % days, text, ident)
             self.assertEqual(task[3]['comments'], 1)
 
-    def test_the_example_filler_list_is_the_prompts_without_a_snapshot_header(self):
-        listed = set(re.findall(r'^  (\d\d-[\w-]+\.txt): ', gen.render(), re.M))
-        self.assertEqual(listed, {path.name for path in FILES if path not in SNAP_FILES})
-
-    def test_snapshot_prompts_are_timed_tasks_not_filler_and_not_in_the_example_filler_list(self):
+    def test_snapshot_prompts_are_timed_tasks_not_filler(self):
         filler = {path for machine in ('linux', 'macos') for path in stage.plan(machine)[1]}
         self.assertFalse(filler & set(SNAP_FILES))
         timed = {path for machine in ('linux', 'macos') for _, _, path, _ in stage.plan(machine)[0]}

@@ -223,7 +223,6 @@ rollout_catalog:
             roles/claude/tasks/delegate_lapse_burner.yml, roles/common/tasks/launchd-agent.yml,
             roles/claude/files/delegate-cron.py, roles/claude/files/delegate-cron-prefetch.py,
             roles/claude/files/delegate-cron-watch.py,
-            roles/claude/files/delegate-cron-example/**,
             roles/claude/templates/delegate-cron*.j2,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
             common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,

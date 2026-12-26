@@ -137,8 +137,7 @@ Nothing takes over the burner's spending: delegate-cron's elastic mode has no ac
 ([Elastic mode](#elastic-mode)), so a lapsing week of the shared account stays unspent there (`claude_lapse_burner_workers` then has
 no effect). The catalog folder lives
 outside the checkout. The role installs `settings.json` and an allowed-signers file next to the script (`--config` is refused while
-`settings.json` is there; the option is for tests), the example catalog and its prompts under
-`~/.local/libexec/delegate-cron/example/`.
+`settings.json` is there; the option is for tests).
 
 ## Reviewing what is scheduled
 
@@ -252,16 +251,11 @@ The steps below are what it does by hand.
 1. Put the touch key's public key line (`sk-ssh-ed25519@openssh.com AAAA...`) in `agent_swarm_allowed_signers`, set
    `delegate_cron_enabled: true` in `config.yml`, and apply: `make apply CHUNK=delegate_cron NOKEY=1 NOSUDO=1`. No root and no
    touch.
-2. Copy the first catalog into the catalog folder (two weekday reviews of recent merges, no token needed):
+2. Write this machine's catalog and prompts into the catalog folder:
 
    ```bash
-   mkdir -p ~/.config/laptop-setup/delegate-cron/prompts
-   cp ~/.local/libexec/delegate-cron/example/catalog.first.yml.example ~/.config/laptop-setup/delegate-cron/catalog.yml
-   cp ~/.local/libexec/delegate-cron/example/prompts/0[12]-*.txt ~/.config/laptop-setup/delegate-cron/prompts/
+   python3 scripts/stage-delegate-cron.py --dir ~/.config/laptop-setup/delegate-cron
    ```
-
-   `catalog.yml.example` in the same folder is the full set (six tasks and the elastic filler) to grow into, with its whole
-   `prompts` folder.
 
 3. `delegate-cron validate`, then `delegate-cron plan` to see each task's next fire.
 4. Sign it, one touch: `delegate-cron sign --key ~/.ssh/id_ed25519_sk`. Check with `delegate-cron verify` and `delegate-cron check`.
@@ -352,8 +346,7 @@ they pass the task's `expect`:
 - `verdict` (the default for a catalog task): the first non-blank line starts with `VERDICT:` (markdown emphasis such as `**`
   or `#` before it is fine). Put the instruction in the prompt: "Start the answer with one line, `VERDICT: clean`, `minor`
   or `blocking`, then the findings."
-- `any` (always used for elastic runs, and set on the shipped example tasks, whose prompts answer with a numbered findings
-  list or "no findings"): the answer is not empty.
+- `any` (always used for elastic runs): the answer is not empty.
 
 An empty or missing answer fails both, and so does a first line starting `FAILED:`.
 The outcome is then `no-result`: a failed run. It shows in `status` and in the log,
@@ -689,8 +682,6 @@ finding, its todo entry, retry and clearing, the two-looks rule, awake-time star
 state files, the folder and log safety, the unit files. `scripts/test-delegate-cron-scenarios.py` (the real script and the real
 watcher on the first file's fake `delegate`): a simulated week, blocked accounts, a machine asleep over fires, the clock stepped
 back, a run that never ends, and what the watcher says about each.
-`scripts/gen-delegate-cron-example.py` writes the example catalog from
-`roles/claude/files/lapse-prompts`; a test fails when the committed example differs.
 `scripts/stage-delegate-cron.py [--machine linux|macos]` writes one machine's catalog and prompts (exact copies, `checkouts`,
 `timeout_min` on timed tasks from each prompt's `Budget: up to N minutes` plus 15; filler runs get the default of 50) to
 `~/.local/state/fleet-staging/delegate-cron` for `make fleet-sign`. `--check` lists how the installed folder differs from the
@@ -703,6 +694,5 @@ for checkout-free prompts would be a design change.
 A `TASKS` entry may carry a `prefetch` mapping (fetcher and flat parameters), rendered under the task; its prompt (40 to 46: the
 Submariner and EVPN pull request reviews, release health, release management, FBC and addon, and the two Jira reviews) starts at
 the tick's `SNAP:` line and is never filler. A `jira-issues` task is rendered `content: internal` and only for `linux`: staging it
-for the Mac fails (`SNAP_FIRST` in the script is the first such prompt number; the generated example catalog leaves them out of
-its filler list). Each names its units by snapshot folder (`prs/<repo>/<n>/`, `issues/<KEY>/`) and records `<repo>#<n>@<head_sha>`
+for the Mac fails (`SNAP_FIRST` in the script is the first such prompt number). Each names its units by snapshot folder (`prs/<repo>/<n>/`, `issues/<KEY>/`) and records `<repo>#<n>@<head_sha>`
 (Jira: `<KEY>@<updated>`) in `cursor.txt`, so a later run skips what an overlapping window shows unchanged.

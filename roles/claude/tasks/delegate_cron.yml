@@ -64,12 +64,9 @@
         mode: "0700"
       loop:
         - "{{ _cron_libexec }}"
-        - "{{ _cron_libexec }}/example"
-        - "{{ _cron_libexec }}/example/prompts"
-        - "{{ _cron_libexec }}/example/prompts/elastic"
         - "{{ _cron_catalog }}"
 
-    - name: Deploy delegate-cron's script and the example catalog
+    - name: Deploy delegate-cron's scripts
       ansible.builtin.copy:
         src: "{{ item.src }}"
         dest: "{{ _cron_libexec }}/{{ item.dest }}"
@@ -78,19 +75,11 @@
         - {src: delegate-cron.py, dest: delegate-cron.py, mode: "0700"}
         - {src: delegate-cron-prefetch.py, dest: delegate-cron-prefetch.py, mode: "0700"}
         - {src: agent_artifacts.py, dest: agent_artifacts.py, mode: "0600"}
-        - {src: delegate-cron-example/catalog.yml.example, dest: example/catalog.yml.example, mode: "0600"}
-        - {src: delegate-cron-example/catalog.first.yml.example, dest: example/catalog.first.yml.example, mode: "0600"}
 
-    # The example's tasks and its elastic prompts are the lapse burner's prompts; the example catalog pins their hashes
-    - name: Deploy the example prompts
-      ansible.builtin.copy:
-        src: lapse-prompts/
-        dest: "{{ item }}/"
-        mode: "0600"
-        directory_mode: "0700"
-      loop:
-        - "{{ _cron_libexec }}/example/prompts"
-        - "{{ _cron_libexec }}/example/prompts/elastic"
+    - name: Remove the example catalog of earlier versions
+      ansible.builtin.file:
+        path: "{{ _cron_libexec }}/example"
+        state: absent
 
     # Only the touch keys pinned here can sign a catalog tick accepts; the namespace keeps an ssh login or an agent-swarm
     # signature out
