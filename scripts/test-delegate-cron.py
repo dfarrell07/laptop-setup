@@ -3907,6 +3907,17 @@ class SigningTests(Base):
         self.assertEqual(code, 1)
         self.assertFalse((self.env.root / 'catalog.yml.sig').exists())
 
+    def test_sign_tells_a_missing_signature_from_a_refusal(self):
+        self.env.write_catalog(sign=False)
+        for result, want, says in ((mock.Mock(returncode=255, stdout=b''), 3, 'sign failed (exit 255)'),
+                                   (subprocess.TimeoutExpired('ssh-keygen', 120), 3, 'waited 120 seconds'),
+                                   (OSError(13, 'Permission denied'), 1, 'could not run')):
+            with mock.patch.object(self.env.dc.subprocess, 'run', side_effect=[result]):
+                code, _out, err = self.env.cli('sign', '--key', str(self.env.key))
+            self.assertEqual(code, want, err)
+            self.assertIn(says, err)
+        self.assertFalse((self.env.root / 'catalog.yml.sig').exists())
+
     def test_sign_notices_a_catalog_edited_while_the_key_waits(self):
         self.env.write_catalog(sign=False)
         real = subprocess.run

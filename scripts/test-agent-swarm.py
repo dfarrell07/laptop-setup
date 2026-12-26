@@ -1289,6 +1289,16 @@ class Signatures(SwarmBase):
         self.assertIn('has no swarm.sig', err)
         self.assertFalse((self.home / '.local/state/agent-swarm/applied/current').exists())
 
+    def test_sign_tells_a_missing_signature_from_a_refusal(self):
+        for result, want, says in ((mock.Mock(returncode=255, stdout=b''), 3, 'sign failed (exit 255)'),
+                                   (subprocess.TimeoutExpired('ssh-keygen', 120), 3, 'waited 120 seconds'),
+                                   (OSError(13, 'Permission denied'), 1, 'could not run')):
+            with mock.patch.object(SWARM.subprocess, 'run', side_effect=[result]):
+                code, _, err = self.cli('sign', '--key', str(self.key))
+            self.assertEqual(code, want, err)
+            self.assertIn(says, err)
+        self.assertFalse((self.spec / 'swarm.sig').exists())
+
     def test_sign_refuses_an_invalid_spec(self):
         self.agent()['content'] = 'auto'
         self.write_spec()

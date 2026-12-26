@@ -152,6 +152,12 @@ class CronError(Exception):
     pass
 
 
+class NoSignature(CronError):
+    """`sign` got as far as ssh-keygen and it gave no signature: no touch in time, another key, a PIN. Exit status 3, so that a caller
+    can tell what another touch may cure from a refusal."""
+    status = 3
+
+
 class Missing(CronError):
     """A file or folder that does not exist (a missing catalog.yml.sig is a state, not an error)."""
 
@@ -3330,10 +3336,12 @@ def cmd_sign(args, settings):
     try:
         run = subprocess.run([keygen, '-Y', 'sign', '-f', args.key, '-n', NAMESPACE],
                              input=signed_message(cat.digest, cat.generation), stdout=subprocess.PIPE, timeout=120)
+    except subprocess.TimeoutExpired:
+        raise NoSignature('ssh-keygen -Y sign waited 120 seconds for the key')
     except (OSError, subprocess.SubprocessError) as exc:
         raise CronError('ssh-keygen -Y sign could not run: %s' % type(exc).__name__)
     if run.returncode != 0 or not run.stdout.startswith(b'-----BEGIN SSH SIGNATURE-----'):
-        raise CronError('ssh-keygen -Y sign failed (exit %d)' % run.returncode)
+        raise NoSignature('ssh-keygen -Y sign failed (exit %d)' % run.returncode)
     if load_catalog(settings, signature=False).digest != cat.digest:
         raise CronError('the catalog changed while it was being signed: sign again')
     path = settings['catalog_dir']
@@ -3844,11 +3852,11 @@ def main(argv=None):
                  'pause': lambda a, s: cmd_pause(a, s, True), 'resume': lambda a, s: cmd_pause(a, s, False)}
         return table[args.cmd](args, settings)
     except FileNotFoundError as exc:
-        message = '%s: %s' % (exc.filename, exc.strerror)
+        message, status = '%s: %s' % (exc.filename, exc.strerror), 1
     except (CronError, OSError) as exc:
-        message = str(exc)
+        message, status = str(exc), getattr(exc, 'status', 1)
     say('delegate-cron: %s' % message, sys.stderr)
-    return 1
+    return status
 
 
 if __name__ == '__main__':

@@ -118,6 +118,12 @@ class SwarmError(Exception):
     pass
 
 
+class NoSignature(SwarmError):
+    """`sign` got as far as ssh-keygen and it gave no signature: no touch in time, another key, a PIN. Exit status 3, so that a caller
+    can tell what another touch may cure from a refusal."""
+    status = 3
+
+
 class Missing(SwarmError):
     """A file or folder that does not exist (a missing swarm.sig is a state, not an error)."""
 
@@ -1798,10 +1804,12 @@ def cmd_sign(args, settings):
     try:
         run = subprocess.run([trusted_ssh_keygen(sign=True), '-Y', 'sign', '-f', args.key, '-n', NAMESPACE],
                              input=signed_message(spec.digest), stdout=subprocess.PIPE, timeout=120)
+    except subprocess.TimeoutExpired:
+        raise NoSignature('ssh-keygen -Y sign waited 120 seconds for the key')
     except (OSError, subprocess.SubprocessError) as exc:
         raise SwarmError('ssh-keygen -Y sign could not run: %s' % exc)
     if run.returncode != 0 or not run.stdout.startswith(b'-----BEGIN SSH SIGNATURE-----'):
-        raise SwarmError('ssh-keygen -Y sign failed (exit %d)' % run.returncode)
+        raise NoSignature('ssh-keygen -Y sign failed (exit %d)' % run.returncode)
     # the spec must not have changed while the key waited for its touch
     if load_spec(path).digest != spec.digest:
         raise SwarmError('the spec changed while it was being signed: sign again')
@@ -2668,13 +2676,13 @@ def main(argv=None):
         return {'validate': cmd_validate, 'plan': cmd_plan, 'sign': cmd_sign, 'verify': cmd_verify, 'apply': cmd_apply,
                 'status': cmd_status, 'results': cmd_results, 'ensure': cmd_ensure}[args.cmd](args, settings)
     except FileNotFoundError as exc:
-        message = '%s: %s' % (exc.filename, exc.strerror)
+        message, status = '%s: %s' % (exc.filename, exc.strerror), 1
     except (SwarmError, OSError) as exc:
-        message = str(exc)
+        message, status = str(exc), getattr(exc, 'status', 1)
     if args.cmd == 'status' and args.json:  # a caller parsing --json always gets an object
         say(json.dumps({'machine': None, 'errors': [message], 'verified': False, 'agents': []}, sort_keys=True))
     say('agent-swarm: %s' % message, sys.stderr)
-    return 1
+    return status
 
 
 if __name__ == '__main__':
