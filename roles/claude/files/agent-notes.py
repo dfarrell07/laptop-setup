@@ -581,13 +581,7 @@ def append(area, item_id, event, ref, raw):
         if spool_bytes(p['spool']) + len(blob) > SPOOL_CAP:
             raise NotConfigured(f'the spool is over {SPOOL_CAP // (1024 * 1024)} MB: run sync or free it')
         # the counter is reserved first: a failure after this leaves a gap that `read` reports, never two notes with one number
-        tmp_counter = p['state'] / f'counter-{area}.tmp'
-        with open(tmp_counter, 'w') as out:
-            out.write(f'{counter}\n')
-            out.flush()
-            os.fsync(out.fileno())
-        os.rename(tmp_counter, p['state'] / f'counter-{area}')
-        fsync_dir(p['state'])
+        write_atomic(p['state'] / f'counter-{area}', f'{counter}\n'.encode())
         write_atomic(p['spool'] / relpath, blob)
     spawn_quick_sync(p)
     return event_id
