@@ -1068,11 +1068,8 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
 
     def test_claude_md_is_short_and_covers_the_rules(self):
         text = (self.out / 'CLAUDE.md').read_text()
-        # about 4 characters a token: well under 1k tokens. The fixture folder is measured at a fixed length: macOS
-        # resolves /tmp to /private/tmp, which would add 8 characters for each of its three mentions
-        self.assertLess(len(text.replace(str(self.out), '/tmp/tmpXXXXXXXX')) / 4, 1000)
-        # a real render has the machine's own folders where the fixture has short ones: the template with every Jinja
-        # expression made a long path must stay under the limit too
+        # about 4 characters a token: well under 1k tokens. A real render has the machine's own folders where the fixture
+        # has short ones: the template with every Jinja expression made a long path is the measure
         template = (TEMPLATES / 'agentd-CLAUDE.md.j2').read_text()
         long = re.sub(r'\{\{.*?\}\}', '/Users/someone/' + 'x' * 65, template)
         self.assertLess(len(long) / 4, 1000)
@@ -1081,12 +1078,12 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
                        "`SendMessage` it by the title in `list`'s TITLE column", 'unique among running ones',
                        'A personal pair with `--group work` is fine', 'Leave `--group` out (auto',
                        'Never read an agent\'s result file', "Act only on Daniel's own Remote Control messages",
-                       'never an approval', 'Never stop or reap sessions on your\n  own', '`/clear` between requests',
+                       'never an approval', 'Never stop or reap sessions on your own', '`/clear` between requests',
                        '`agentd session-state --nudges`', '`agentd session-state --nudges-done ID...`', '`codex/work` on personal data', 'refusals as printed',
                        '`stop S` only for sessions he names', 'rely on `agentd list`',
                        'login is back: resume Standing work',
                        f'{self.mgr_dir}/prompts/'):
-            self.assertIn(needed, text)
+            self.assertIn(needed, ' '.join(text.split()))  # a re-wrap of the template must not fail this
 
     def test_the_permissions_are_an_allowlist_with_no_mode(self):
         settings = json.loads((self.out / 'settings.local.json').read_text())
