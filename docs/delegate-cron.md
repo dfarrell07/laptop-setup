@@ -401,12 +401,14 @@ files" is read any more: every file gets its turn. The two merge reviews (01, 02
 (the newest 40 when more wait: the reviews by file cover the rest) and answer `VERDICT: clean` (`nothing new`) when there are none.
 
 Every finding counts in the verdict of one finished answer. A run ends its `findings.md` with the line `reported` right before
-it answers, so a kept file without that line is from a run that was cut: the next run copies those findings to its own file and
-gives them like new ones, once each also when one is in more than one kept file (same file:line and text), and also when it skips
-their unit. After that a finding that still holds in a unit a run reads is one line, `still open`, that does not set the verdict.
-The scheduler neither reads nor strips the line. A run whose answer it records `no-result` (no `VERDICT:` line) has still marked
-its findings `reported`, and its `findings.md` is kept like any other: those findings are never published, because the next run
-counts them as reported and does not give them. They stay in that run's `findings.md` under `results/` and in the kept folder.
+it answers, but it cannot know that the answer arrives. So when the scheduler records a run `ok` it writes the file `harvested-ok`
+beside that run's `findings.md` in the kept folder (only where a `findings.md` exists, and never through a link). A kept
+`findings.md` counts as reported only with both the last line and the marker. Any other file is from a run that was cut, or whose
+answer was lost (`no-result`, with no `VERDICT:` line): the next run copies those findings to its own file once each (same
+file:line and text, also when one is in more than one kept file) and gives them like new ones, also when it skips their unit.
+After that a finding that still holds in a unit a run reads is one line, `still open`, that does not set the verdict. The
+scheduler never strips the `reported` line, and a run harvested before the marker existed has none, so its findings are given once
+more. A `no-result` run's own `findings.md` also stays under `results/`.
 
 A test that cannot run confined (no tmux, unix socket, passwd entry, module, program, network, home or writable `/tmp`) is no
 finding when it raises, at setup, an exception that says so (`FileNotFoundError`, `PermissionError`, `ModuleNotFoundError`, a

@@ -1530,10 +1530,10 @@ class PromptTests(unittest.TestCase):
                     self.assertIn('FAILED: no snapshot', text)
                     self.assertIn('`covered:`', text)
                     self.assertNotIn('git -C', text)
-                    self.assertLess(len(text), 8000)
+                    self.assertLess(len(text), 8200)
                 else:
                     self.assertIn('git -C <checkout> archive', text)  # a snapshot: the owner's checkout is never touched
-                    self.assertLess(len(text), 6350)
+                    self.assertLess(len(text), 6450)
                 self.assertNotRegex(text, r'/home/|/Users/|@[a-z0-9-]+\.[a-z]|token|password', 'no personal data')
                 self.assertNotRegex(text, r'github\.com|https?://', 'no network address')
                 self.assertNotRegex(text, r'--write|--in-place|git (push|commit|checkout|stash)', 'read only')
