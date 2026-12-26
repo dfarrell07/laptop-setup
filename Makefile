@@ -1000,7 +1000,7 @@ vault-drive-token: guard-not-root
 
 # Connect this machine's Drive sync in one go (scripts/drive-connect.py, docs/drive-sync.md "One command"): the OAuth
 # client from the downloaded JSON, the browser consent, one vault save of client and token, a keyless apply, a push.
-drive-connect: guard-not-root
+drive-connect: guard-not-root .venv
 	@.venv/bin/python3 -I scripts/drive-connect.py $(if $(filter command line,$(origin ACCOUNT)),--account "$$ACCOUNT") $(if $(filter command line,$(origin CLIENT_JSON)),--client-json "$$CLIENT_JSON")
 
 # Merge a mode-0600 plaintext fragment, or a FILE.age sealed to your YubiKeys (opened into a 0600 file on tmpfs that is
