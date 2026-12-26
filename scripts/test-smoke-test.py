@@ -843,7 +843,7 @@ class SmokeTests(unittest.TestCase):
             self.assertEqual(run(ONLY=',other,'), '')
             self.assertEqual(run(ONLY=',agent-tmp,').split()[1], 'PASS')
 
-    def test_shared_memory_warns_over_8_gb_and_names_the_biggest_qemu(self):
+    def test_shared_memory_warns_over_16_gb_and_names_the_biggest_qemu(self):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
         start = source.index('# Shared memory: tmpfs files and the memory of a qemu VM')
         end = source.index('  unset _sm_kb _sm_vm\nfi\n', start) + len('  unset _sm_kb _sm_vm\nfi\n')
