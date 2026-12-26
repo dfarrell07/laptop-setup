@@ -740,7 +740,7 @@ def owner_hold(hook, p):
     except FileNotFoundError:
         age = None
     if age is not None:
-        if age < HOLD_EVERY:
+        if 0 <= age < HOLD_EVERY:  # a marker dated in the future is stale, not a reason to stay quiet
             return None  # asked a moment ago: never trap a session
         stale = held.with_name(f"{held.name}.{os.getpid()}")
         try:
@@ -748,7 +748,10 @@ def owner_hold(hook, p):
         except FileNotFoundError:
             return None
         stale.unlink(missing_ok=True)
-    os.close(os.open(held, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))  # FileExistsError: another stop asked
+    try:
+        os.close(os.open(held, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    except FileExistsError:
+        return None  # another stop asked a moment ago
     return ("A hold needs a named owner-only trigger (touch, root, login, money, a message sent as him, his own decision, "
             "a push to a branch with an open PR, a repository rule that keeps it with him). If you cannot name one, act on "
             "your standing authority, say which you chose, and keep working.")

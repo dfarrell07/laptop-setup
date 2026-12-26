@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -1218,6 +1219,47 @@ class AgentHandoffTests(unittest.TestCase):
         self.assertIn('trim it to a page', out.stdout)
         bad = self.run_it('session-start', stdin='not json')
         self.assertEqual((bad.returncode, bad.stdout), (0, ''))
+
+
+class OwnerHoldClaimTests(unittest.TestCase):
+    """The owner-hold marker is claimed once: a concurrent stop that moved or recreated it first wins."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location('agent_handoff', SCRIPT)
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.handoff = Path(tmp.name) / 'h.md'
+        self.handoff.write_text('Goal: x\nStanding: keep going\n')
+        self.marker = self.handoff.with_suffix('.owner-held')
+        self.mod.named = lambda session: ('Reviews', tmp.name)
+        self.mod.last_reply = lambda transcript: 'Push held for your OK.'
+        self.hook = {'transcript_path': 'unused', 'session_id': 'session-id-1234'}
+
+    def old_marker(self, when=0):
+        self.marker.touch()
+        os.utime(self.marker, (when, when))
+
+    def test_a_marker_moved_away_by_another_stop_gives_no_reason(self):
+        self.old_marker()
+        with unittest.mock.patch.object(self.mod.os, 'rename', side_effect=FileNotFoundError):
+            self.assertIsNone(self.mod.owner_hold(self.hook, self.handoff))
+
+    def test_a_marker_recreated_before_the_claim_gives_no_reason(self):
+        self.old_marker()
+        real_open = os.open
+
+        def racing_open(path, *args):
+            os.close(real_open(path, os.O_CREAT | os.O_WRONLY))  # another stop claimed it between the stat and the create
+            return real_open(path, *args)
+        with unittest.mock.patch.object(self.mod.os, 'open', side_effect=racing_open):
+            self.assertIsNone(self.mod.owner_hold(self.hook, self.handoff))
+
+    def test_a_marker_dated_in_the_future_is_stale(self):
+        self.old_marker(time.time() + 3600)
+        self.assertIn('owner-only trigger', self.mod.owner_hold(self.hook, self.handoff))
+        self.assertIsNone(self.mod.owner_hold(self.hook, self.handoff))  # the fresh claim holds
 
 
 class ProcessStartTests(unittest.TestCase):
