@@ -170,8 +170,10 @@ class ReapTests(unittest.TestCase):
 
     def test_an_unreadable_uptime_ends_nothing(self):
         self.proc.add(100, start_day=0.5)
-        (self.proc.base / 'uptime').write_text('')
-        self.assertEqual(run(self.proc)[:2], (0, []))
+        for junk in ('', 'garbage 1\n'):
+            with self.subTest(junk=junk):
+                (self.proc.base / 'uptime').write_text(junk)
+                self.assertEqual(run(self.proc)[:2], (0, []))
 
     def test_a_family_is_logged_before_it_is_signalled(self):
         self.proc.add(100, start_day=0.5)
