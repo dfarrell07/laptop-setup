@@ -10,6 +10,7 @@ import signal
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -90,14 +91,10 @@ class ReapTests(unittest.TestCase):
                 shutil.rmtree(self.proc.base / str(pid))
                 self.proc.add(pid, start_day=9.99, rss_mb=10)
 
-        os.environ.update({'AGENT_ORPHAN_REAP_PROC': str(self.proc.base), 'AGENT_ORPHAN_REAP_UID': str(UID),
-                           'XDG_STATE_HOME': str(Path(self.tmp) / 'state')})
-        try:
-            with contextlib.redirect_stderr(io.StringIO()):
-                reap.main(['--root', str(self.proc.work)], kill=kill, sleep=lambda s: None)
-        finally:
-            for k in ('AGENT_ORPHAN_REAP_PROC', 'AGENT_ORPHAN_REAP_UID', 'XDG_STATE_HOME'):
-                os.environ.pop(k, None)
+        env = {'AGENT_ORPHAN_REAP_PROC': str(self.proc.base), 'AGENT_ORPHAN_REAP_UID': str(UID),
+               'XDG_STATE_HOME': str(Path(self.tmp) / 'state'), 'HOME': self.tmp}  # the temp root must be below the (fake) home
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stderr(io.StringIO()):
+            reap.main(['--root', str(self.proc.work)], kill=kill, sleep=lambda s: None)
         self.assertEqual(calls, [(100, signal.SIGTERM)])
 
     def test_a_parent_that_is_the_user_manager_counts_as_gone(self):
