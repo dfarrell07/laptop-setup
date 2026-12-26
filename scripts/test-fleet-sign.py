@@ -1299,7 +1299,7 @@ class FleetSign(Case):
             if 'Press Enter' in prompt:
                 raise EOFError
             return 'yes'
-        for ask in (closed, lambda prompt: 'stop' if 'Press Enter' in prompt else 'yes'):
+        for ask in (closed, *(lambda prompt, answer=answer: answer if 'Press Enter' in prompt else 'yes' for answer in ('stop', 'n'))):
             self.log.write_text('')
             self.assertEqual(self.go(ask=ask), 1)
             self.assertIn('FAILED at delegate-cron sign', self.out[-1])
@@ -1460,6 +1460,20 @@ class FleetSign(Case):
         self.assertEqual(self.go(), 0, self.text())
         self.assertEqual(installed.read_text(), 'generation: 2\ntasks: [x]\n', 'the first signature is good until the second touch too')
 
+    def test_a_file_changed_after_both_signatures_costs_that_signature_and_a_run_again(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        evil = self.home / '.config/laptop-setup/delegate-cron/prompts/evil.md'
+        (self.home / '.local/bin/delegate-cron').write_text(
+            f'#!/bin/sh\necho "delegate-cron $*" >> "$FLEET_LOG"\n[ "$1" = sign ] && echo sig > {evil.parent.parent}/catalog.yml.sig\nexit 0\n')
+        make = self.home / '.local/bin/make'
+        make.write_text(FAKE_TOOL.replace('exit 0', f'[ "$(grep -c delegate_cron "$FLEET_LOG")" -gt 1 ] && echo x > {evil}\nexit 0'))
+        self.assertEqual(self.go(), 1)
+        self.assertIn('FAILED at final check', self.out[-1])
+        self.assertIn('removed delegate-cron/catalog.yml.sig', self.out[-1])
+        self.assertIn('run again after fixing it', self.out[-1])
+        self.assertNotIn('no touch is left', self.out[-1])
+        self.assertFalse((evil.parent.parent / 'catalog.yml.sig').exists())
+
     def test_a_failure_after_both_signatures_says_no_touch_is_left(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         make = self.home / '.local/bin/make'
@@ -1607,6 +1621,27 @@ class StaleStaging(Case):
             self.assertIn(f'git status does not list (roles/claude/files/lapse-prompts/{extra.name})', self.out[-1])
             (self.root / '.git/info/exclude').write_text('')
         self.assertEqual((self.staged(), self.calls()), (old, []))
+
+    def test_a_checkout_that_git_cannot_compare_is_no_clean_main(self):
+        self.newer_prompt()
+        real = fs.git_out
+        for broken in ('ls-tree', 'hash-object'):
+            with mock.patch.object(fs, 'git_out', lambda root, *argv, broken=broken: (128, '') if argv[0] == broken else real(root, *argv)):
+                self.assertEqual(self.go(), 2, self.text())
+            self.assertIn('cannot be compared with HEAD', self.out[-1])
+        self.assertEqual(self.calls(), [])
+
+    def test_a_restage_writes_the_plain_render_not_the_raised_generation(self):
+        self.assertEqual(self.go(), 0, self.text())
+        installed = self.home / '.config/laptop-setup/delegate-cron/catalog.yml'
+        installed.write_text(re.sub(r'(?m)^generation: .*', 'generation: 7', installed.read_text()))
+        self.newer_prompt()
+        self.assertEqual(self.go(), 0, self.text())
+        self.assertIn('generation: 8\n', installed.read_text())
+        staged = self.staged()['catalog.yml']
+        self.restage()
+        self.assertEqual(staged, self.staged()['catalog.yml'])
+        self.assertIn(b'generation: 1\n', staged)
 
     def test_a_commit_subject_with_an_escape_is_shown_escaped(self):
         self.newer_prompt(subject='red \x1b[31m text')

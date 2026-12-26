@@ -869,8 +869,8 @@ def sign_step(step, argv, log, env, cwd, out, ask, check, ready, touch):
             if attempt == TOUCH_TRIES:
                 raise
             try:
-                answer = ask(f'fleet-sign: no signature for touch {touch} of 2 (try {attempt} of {TOUCH_TRIES}): it came too late, another key is '
-                             'plugged in, or the key wants a PIN. Press Enter to try this touch again, or type stop: ')
+                answer = ask(f'fleet-sign: no signature for touch {touch} of 2 (try {attempt} of {TOUCH_TRIES}): it came too late, '
+                             'or ssh-keygen refused the key (its line is above). Press Enter to try this touch again, or type stop: ')
             except EOFError:
                 raise err from None
             if answer.strip():
