@@ -249,7 +249,7 @@ class AutoUpdateTests(unittest.TestCase):
             self.assertEqual(log.read_text().splitlines()[-1], f'bootstrap gui/501 {name}/job.plist')
             self.assertRegex(run_play(home, tasks, variables), r'changed=0 ')
 
-    def run_updater(self, home, npm_rc=0, container_exists=True, outdated_fails=False, container='fedora-dev',
+    def run_updater(self, home, npm_rc=0, container_exists=True, podman_broken=False, outdated_fails=False, container='fedora-dev',
                     distrobox_hangs=False, runtime_dir=True):
         bin_dir = home / '.local/bin'
         bin_dir.mkdir(parents=True)
@@ -271,6 +271,7 @@ class AutoUpdateTests(unittest.TestCase):
              '  exit 1\nfi\n'
              f'exit {npm_rc}')
         stub(bin_dir, 'podman', f'echo "podman $*" >> {log}; ' + (
+            'echo "Error: cannot open the database" >&2; exit 125' if podman_broken else
             'case "$*" in *ExecIDs*) echo 0;; *State.Running*) echo false;; esac; exit 0'
             if container_exists else 'exit 1'))
         result = subprocess.run(['bash', str(ROOT / 'roles/packages/files/laptop-user-update.sh')] + ([container] if container else []),
@@ -317,6 +318,19 @@ class AutoUpdateTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn('== npm: FAILED to check for updates (exit 1): registry unreachable', result.stdout)
             self.assertNotIn('npm install', calls)
+
+    def test_user_updater_fails_when_podman_cannot_look_for_the_container(self):
+        with tempfile.TemporaryDirectory() as name:  # 1 is "no such container", 125 an error of podman's own
+            result, calls = self.run_updater(Path(name), podman_broken=True)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn('== distrobox: FAILED to look for fedora-dev (podman exit 125): Error: cannot open the database',
+                          result.stdout)
+            self.assertIn('FAILED: distrobox\n', result.stdout)
+            self.assertNotIn('distrobox upgrade', calls)
+        with tempfile.TemporaryDirectory() as name:
+            result, calls = self.run_updater(Path(name), container_exists=False)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertNotIn('distrobox upgrade', calls)
 
     def test_user_updater_bounds_the_container_step_and_leaves_its_dnf_alone(self):
         with tempfile.TemporaryDirectory() as name:  # a hung upgrade is cut off before the unit's own timeout
