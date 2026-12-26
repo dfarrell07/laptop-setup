@@ -106,6 +106,8 @@ ROOT_LEVEL_REASON = ('Do not rm or rmdir a root-level path (/, /tmp, /home, /non
                      'Name a literal absolute path at least two components deep, such as one under ~/tmp/t, and to '
                      'test a guard use a path under ~/tmp/t that you created.')
 PARAMETER = re.compile(r'\$\{[^{}]*\}')  # the * of ${0%/*} and the [0] of ${a[0]} glob no path
+# an extended or zsh glob group, not a subshell or a command: !(keep), *(N), @(a|b), +(x); it splits no command
+EXTGLOB = re.compile(r'(?<=[^\s;&|()])[?*+@!]?\([^()\n;&]+\)|(?<=[\w/][ \t])[?*+@!]\([^()\n;&]*\)')
 SHELL_WORD = re.compile(r'[^\s;&|<>()`]+')
 GLOB = re.compile(r'[*?\[]')
 DOTDOT = re.compile(r'/\.\.(?![^/])')  # a whole `..` component: not /..hidden
@@ -692,7 +694,8 @@ def judge(command, background, watch, bounded=False, depth=0, inside=False, whol
     text, shown = logical(command)
     for _, _, start, end, _ in substitutions(shown):  # what runs inside a substitution is a command of its own
         yield from judge(text[start:end], background, watch, bounded, depth + 1, True, whole)
-    view = blank_substitutions(shown)  # the words after a substitution stay with their command (rm -rf $(x) /tmp)
+    # the words after a substitution or a glob group stay with their command (rm -rf $(x) /tmp, rm -rf !(keep) /tmp)
+    view = EXTGLOB.sub(lambda m: '_' * len(m.group(0)), blank_substitutions(shown))
     scripted, script_rm = [], []  # found once: whether the command scripts an application / has a run-time rm anywhere
     heredoc_in = pipeline_heredocs(shown)
     for a, b in segments(view)[0]:

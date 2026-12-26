@@ -814,6 +814,12 @@ class OneScriptReadsEveryCommandOnce(unittest.TestCase):
                     ('x=$(bash -c "$S" <<EOF\nrm -rf $x\nEOF\n)', RM_RUNTIME)])
         self.passes(['X=$(osascript <<\'EOF\'\ndisplay notification "x"\nEOF\n)'])
 
+    def test_the_words_after_a_glob_group_stay_with_their_command(self):
+        # Found in cloud review: the parentheses of !(keep) and *(N) split the command, so the rest was read as a subshell.
+        self.check([('rm -rf !(keep) /tmp', ROOT_LEVEL), ('rm -rf !($KEEP)', RM_RUNTIME), ('rm -rf dist/*(N) $D', RM_RUNTIME),
+                    ('rm -rf @(a|b) /tmp', ROOT_LEVEL)])
+        self.passes(['rm -rf /a/b/!(keep)', 'ls !(a|b)', 'files=(a b c)', '(cd /a/b; ls)', 'echo $(( (1+2) * 3 ))'])
+
 
 if __name__ == '__main__':
     unittest.main()
