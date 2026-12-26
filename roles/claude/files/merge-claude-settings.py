@@ -82,12 +82,13 @@ def hook_script(hook):
     return (hook_words(hook) or [None])[-1]
 
 
-def is_retired_hook(group, hook, managed):
-    """Whether hook is an earlier copy of a retired hook of ours: a command hook in a Bash group that runs, as exactly the
-    command the policy's own hooks use (same interpreter and flags), a RETIRED_HOOKS file in the policy's hook folder. Not a
-    user's `printf %s .../background-guard.py`, a user's script of that name elsewhere, or a hook of another matcher."""
+def is_retired_hook(hook, managed):
+    """Whether hook is an earlier copy of a retired hook of ours: a command hook that runs, as exactly the command the
+    policy's own hooks use (same interpreter and flags), a RETIRED_HOOKS file in the policy's hook folder, whatever its group's
+    matcher (a missing script blocks every call it matches). Not a user's `printf %s .../background-guard.py` or a user's
+    script of that name elsewhere."""
     words = hook_words(hook)
-    if not words or hook.get('type') != 'command' or group.get('matcher') != 'Bash':
+    if not words or hook.get('type') != 'command':
         return False
     return os.path.basename(words[-1]) in RETIRED_HOOKS and any(
         words[:-1] == m[:-1] and os.path.dirname(words[-1]) == os.path.dirname(m[-1]) for m in managed)
@@ -105,7 +106,7 @@ def merge_hooks(current, policy_hooks):
         kept = []
         for group in existing if isinstance(existing, list) else []:
             if isinstance(group, dict) and isinstance(group.get('hooks'), list) and group['hooks']:
-                hooks = [h for h in group['hooks'] if hook_script(h) not in managed and not is_retired_hook(group, h, commands)]
+                hooks = [h for h in group['hooks'] if hook_script(h) not in managed and not is_retired_hook(h, commands)]
                 if not hooks:
                     continue
                 group = dict(group, hooks=hooks)
