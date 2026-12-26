@@ -232,7 +232,8 @@ class Preview(Case):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('generation: 1\ntasks: [@LIVE_PROOF@]\n')
         stable = hashlib.sha256(b'generation: 1\ntasks: [@LIVE_PROOF@]\n').hexdigest()
         _, previewed = self.preview(datetime(2026, 12, 15, 23, 50))
-        self.assertEqual(self.go(now=datetime(2026, 12, 15, 23, 59)), 0, self.text())
+        shown = []
+        self.assertEqual(self.go(now=datetime(2026, 12, 15, 23, 59), ask=lambda _prompt: shown.extend(self.out) or 'yes'), 0, self.text())
         installed = hashlib.sha256((folder / 'catalog.yml').read_bytes()).hexdigest()
         self.assertNotIn(b'@LIVE_PROOF@', (folder / 'catalog.yml').read_bytes())
         screen = '\n'.join(self.out)
@@ -241,6 +242,9 @@ class Preview(Case):
         self.assertIn(stable, screen)
         self.assertIn(f'catalog sha256 as filled and signed: {installed}', screen)  # the screen's filled value is the installed, signed one
         self.assertIn(f'--expect-sha256 {installed}', '\n'.join(self.calls()))
+        again = '\n'.join(shown[shown.index('The values to compare, again (the screen above is long):'):])  # what stands next to the yes
+        self.assertIn(f'the live-proof fill (generation bump applied): {stable}', again)
+        self.assertIn(f'catalog sha256 as filled and signed: {installed}', again)
 
     def test_the_preview_refuses_a_config_that_a_run_refuses(self):
         self.config.write_text(self.config.read_text() + 'delegate_cron_dir: /elsewhere\n')
@@ -446,9 +450,10 @@ class FleetSign(Case):
 
     def test_the_shown_bytes_are_the_installed_bytes(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
-        shown = fs.sha(b'tasks: []\n')
         self.go()
-        self.assertIn(shown, self.text(), 'the full sha256 is shown')
+        for rel, data in (('catalog.yml', b'tasks: []\n'), ('prompts/a.md', b'a\n')):
+            line = f'  new      {fs.sha(data)}  {len(data):7} B  {rel}'
+            self.assertIn(line, self.out, 'the full sha256 of each file is shown beside its name')
         self.assertIn('--- delegate-cron/catalog.yml ---\ntasks: []', self.text(), 'the catalog is printed in full')
         self.assertIn('--- swarm/prompts/a.md ---\na', self.text(), 'swarm prompts are printed in full')
         self.assertNotIn('cat ~/.local', self.text())
@@ -469,11 +474,14 @@ class FleetSign(Case):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         prompts = self.home / '.config/laptop-setup/swarm/prompts'
         prompts.mkdir(parents=True)
-        (prompts / 'old.md').write_text('stale')
+        (prompts / 'deep').mkdir()
+        for rel in ('old.md', 'deep/old.md'):
+            (prompts / rel).write_text('stale')
         (self.home / '.config/laptop-setup/swarm/swarm.sig').write_text('sig')
         self.assertEqual(self.go(), 0, self.text())
-        self.assertIn('REMOVE   prompts/old.md', self.text())
-        self.assertFalse((prompts / 'old.md').exists())
+        for rel in ('old.md', 'deep/old.md'):
+            self.assertIn(f'  REMOVE   prompts/{rel} (installed, not staged)', self.out)
+            self.assertFalse((prompts / rel).exists())
         self.assertTrue((prompts / 'a.md').exists())
         self.assertTrue((self.home / '.config/laptop-setup/swarm/swarm.sig').exists(), 'the signature stays')
 
@@ -853,10 +861,30 @@ class FleetSign(Case):
 
     def test_terminal_escapes_in_a_staged_file_are_not_printed_raw(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
-        self.stage.joinpath('swarm/prompts/a.md').write_bytes(b'prompt\n\x1b[2J\r')
+        # a carriage return overwrites the line, U+202E reverses what follows it, U+200B is invisible
+        self.stage.joinpath('swarm/prompts/a.md').write_text('prompt\n\x1b[2J safe\revil \u202e \u200b.', newline='')
         self.go()
+        for raw in '\x1b\r\u202e\u200b':
+            self.assertNotIn(raw, self.text())
+        self.assertIn('\\x1b[2J safe\\x0devil \\x202e \\x200b.', self.text())
+
+    def test_a_signer_already_in_config_is_shown_escaped(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        self.config.write_text(self.config.read_text() + 'agent_swarm_allowed_signers:\n  - "ssh-ed25519 AAAA \u202eevil"\n', encoding='utf-8')
+        self.assertEqual(self.go(answer='no'), 2)
+        self.assertIn('  - "ssh-ed25519 AAAA \\x202eevil"', self.out)
+
+    def test_the_reason_of_a_failure_is_shown_escaped(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        prompts = self.home / '.config/laptop-setup/swarm/prompts'
+
+        def link(_prompt):  # it appears after the removals were listed, so the check of what is installed names it
+            prompts.mkdir(parents=True)
+            (prompts / 'a\x1b[2Jb').symlink_to('/etc/passwd')
+            return 'yes'
+        self.assertEqual(self.go(ask=link), 1, self.text())
         self.assertNotIn('\x1b', self.text())
-        self.assertIn('\\x1b[2J', self.text())
+        self.assertRegex(self.out[-1], r'^fleet-sign: FAILED at install: .*a\\x1b\[2Jb is a symbolic link')
 
     def test_a_symlinked_installed_prompt_is_a_failed_step(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
