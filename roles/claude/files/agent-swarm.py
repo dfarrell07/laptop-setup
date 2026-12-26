@@ -2430,18 +2430,19 @@ def cmd_ensure(args, settings):
                                              for r in out['agents']))
 
         def gave_up(agent):
+            # the cap (starts_left) counts the starts of the last day, and of those only the ones since this boot toward the 3
             return ('started %d times in the last day: read why in %s, fix the cause, then remove %s to start again within 20 '
-                    'minutes (it holds the counts of every agent here); the cap lifts by itself 24 hours after its oldest start'
-                    % (len(day_starts(agent)), os.path.join(settings['home'], '.local/state/agent-start/agent-start.log'),
-                       os.path.join(state, ENSURE_STARTS)))
+                    'minutes (it holds the counts of every agent here); the cap lifts at a reboot or 24 hours after the oldest '
+                    'start it counts' % (len(day_starts(agent)), os.path.join(settings['agent_start_state'], 'agent-start.log'),
+                                         os.path.join(state, ENSURE_STARTS)))
         if plan_only:
             for agent, row in zip(standing, out['agents']):
                 cannot = 'cannot start again: ' if row['state'] == 'running' else 'cannot start: '  # fleet-agents looks for it
                 if row['state'] != 'blocked' and host_errors(agent):
                     row['why'] = cannot + host_errors(agent)[0]
                 elif held.get(agent['name']):
-                    row['why'] = cannot + '%s, not started by the swarm, has the title %s starts under: agent-start refuses it until that is closed' % (
-                        ', '.join(held[agent['name']]), row['title'])
+                    row['why'] = cannot + ('%s, not started by the swarm, has the title %s starts under: agent-start refuses it until '
+                                           'that is closed' % (', '.join(held[agent['name']]), row['title']))
                 elif row['state'] != 'blocked' and not row['starts_left'] and not book.get('damaged'):
                     row['why'] = cannot + gave_up(agent['name'])
                 elif row['state'] in ('missing', 'dead') and asked_later(agent['name']):

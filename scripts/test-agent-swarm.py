@@ -2740,9 +2740,16 @@ class Ensure(Snapshot):
         self.assertIn(fix, data['agents'][0]['why'])
         self.assertIn(fix, self.ensure('--plan', expect=0)[1]['agents'][0]['why'])
         # and where to read why the starts failed, and when it lifts by itself (the docs say the same)
+        # (the log is in the state folder the settings name, which the role derives from the account's home)
+        self.settings['agent_start_state'] = str(self.root / 'as-state')
+        self.save_settings()
         for why in (data['agents'][0]['why'], self.ensure('--plan', expect=0)[1]['agents'][0]['why']):
-            self.assertIn('read why in %s/.local/state/agent-start/agent-start.log' % self.home, why)
-            self.assertIn('lifts by itself 24 hours after its oldest start', why)
+            self.assertIn('lifts at a reboot or 24 hours after the oldest start it counts', why)
+        self.assertIn('read why in %s/agent-start.log' % (self.root / 'as-state'), self.ensure(expect=1)[1]['agents'][0]['why'])
+        self.assertIn('read why in %s/agent-start.log' % (self.root / 'as-state'),
+                      self.ensure('--plan', expect=0)[1]['agents'][0]['why'])
+        self.settings['agent_start_state'] = str(self.home / '.local/state/agent-start')
+        self.save_settings()
         # as the line says: with the file gone a crashed session first gets its grace anew
         self.row('exited:1')
         clock = [now]
