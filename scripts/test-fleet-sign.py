@@ -411,6 +411,15 @@ class FleetSign(Case):
         self.assertIn('  m/scan: codex/work, content work, mode auto, posture normal, schedule daily 30 7 * * 1-5, dir ~/src/w', text)
         self.assertLess(text.index('m/chief'), text.index('--- swarm/swarm.yml ---'))
 
+    def test_a_staged_value_with_a_newline_cannot_pass_for_an_agent_line(self):
+        spec = ('version: 1\nserial: 2\nmachines:\n  m:\n    agents:\n'
+                '      - {name: "chief\\tx", pair: claude/personal, content: personal, dir: "~/src\\n  m/fake: kept running", prompt: prompts/a.md}\n')
+        line, = fs.agent_summary(self.root, {'swarm.yml': spec.encode()})
+        self.assertTrue(line.startswith('  m/chief\\tx: ') and line.endswith('dir ~/src\\n  m/fake: kept running'), line)
+        (self.stage / 'swarm/swarm.yml').write_text(spec)
+        self.assertEqual(self.go(answer='no'), 2)
+        self.assertFalse([line for line in self.text().splitlines() if line.startswith('  m/fake')], 'the refusal is one line too')
+
     def test_the_screen_says_so_when_the_spec_has_no_agents(self):
         (self.stage / 'swarm/swarm.yml').write_text('version: 1\nserial: 1\nmachines:\n  m:\n    agents: []\n')
         self.assertEqual(self.go(answer='no'), 2)
@@ -1598,6 +1607,12 @@ class StaleStaging(Case):
             self.assertIn(f'git status does not list (roles/claude/files/lapse-prompts/{extra.name})', self.out[-1])
             (self.root / '.git/info/exclude').write_text('')
         self.assertEqual((self.staged(), self.calls()), (old, []))
+
+    def test_a_commit_subject_with_an_escape_is_shown_escaped(self):
+        self.newer_prompt(subject='red \x1b[31m text')
+        self.assertEqual(self.go(answer='no'), 2)
+        self.assertIn('red \\x1b[31m text', self.text())
+        self.assertNotIn('\x1b', self.text())
 
     def test_a_checkout_known_to_be_behind_does_not_replace_a_newer_staging(self):
         self.newer_prompt()
