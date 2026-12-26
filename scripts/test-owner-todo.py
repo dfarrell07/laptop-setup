@@ -430,14 +430,14 @@ class TodoQueueTests(unittest.TestCase):
         queue = {'items': [{'id': 'reboot', 'needs': ['x'], 'what': 'w', 'command': 'c', 'why': ''},
                            {'id': 'sys_time_dns', 'needs': ['x'], 'what': 'w', 'command': 'c', 'why': ''}]}
         actions = {'prep': act(before='sys_time_dns', probe={'argv': ['p']}, command='do prep'),
-                   'reboot': act(after=['prep'], probe={'argv': ['r']}, command='reboot now')}
+                   'reboot': act(before='sys_time_dns', probe={'argv': ['r']}, command='reboot now')}
         probe = lambda p, state: ('todo', '')
         with mock.patch.object(rollout, 'host_is_linux', return_value=True):
             result = todo.build({'chunks': [chunk('sys_time_dns', 'DIRTY', root=True)]}, {'logins': []}, CATALOG, list(CATALOG), rollout,
                                 actions=actions, acks={}, probe=probe, queue=queue)
         blocked = {(i['kind'], i['name']): i['blocked_by'] for i in result['items']}
-        self.assertEqual(blocked[('chunk', 'sys_time_dns')], ['prep'])  # only the real step blocks it, not the queued item of that name
-        self.assertEqual(blocked[('action', 'reboot')], ['prep'])
+        self.assertEqual(blocked[('chunk', 'sys_time_dns')], ['prep', 'reboot'])  # only the real steps block it, not the queued items
+        self.assertEqual(blocked[('action', 'reboot')], [])
         self.assertEqual([i['blocked_by'] for i in result['items'] if i['kind'] == 'todo'], [[], []])
 
     def test_next_and_brief_name_the_account_of_a_queued_step_and_fall_back_to_what(self):
@@ -654,8 +654,6 @@ class ActionTests(unittest.TestCase):
             for key in ('before', 'until'):
                 if entry.get(key):
                     self.assertIn(entry[key], CATALOG, f'{name}.{key}')
-            for ref in entry.get('after', []):
-                self.assertTrue(ref in CATALOG or ref in actions, f'{name}.after {ref}')
 
     def test_a_step_goes_just_before_its_chunk_and_blocks_it(self):
         actions = {'usb-add': act(before='sys_usbguard', probe={'argv': ['usb-add']}, command='make usb-add')}
@@ -664,7 +662,7 @@ class ActionTests(unittest.TestCase):
         self.assertLess(names.index('usb-add'), names.index('sys_usbguard'))
         self.assertEqual(next(i for i in result['items'] if i['name'] == 'sys_usbguard')['blocked_by'], ['usb-add'])
         self.assertEqual(todo.render(result).splitlines()[0].startswith('Next: '), True)
-        self.assertNotIn('after', todo.render(result).splitlines()[1])
+        self.assertNotIn('[after:', todo.render(result).splitlines()[1])
         self.assertIn('[after: usb-add]', todo.render(result))
 
     def test_next_is_the_first_step_that_is_not_waiting(self):
@@ -1072,6 +1070,7 @@ class ActionTests(unittest.TestCase):
             'owner_actions: {x: {needs: a, command: b, why: c}}',
             'owner_actions: {x: {needs: a, command: b, why: c, ask: true, probe: {host: h}}}',
             'owner_actions: {x: {needs: a, command: b, why: c, ask: true, shell: sh}}',
+            'owner_actions: {x: {needs: a, command: b, why: c, ask: true, after: [y]}}',
             'owner_actions: {x: {needs: a, command: b, why: c, probe: {argv: sh -c x}}}',
             'owner_actions: {x: {needs: a, command: b, why: c, probe: {host: h, check: c}}}',
             'owner_actions: {x: {needs: a, command: b, why: c, ask: true, expires_days: 0}}',
@@ -1119,35 +1118,28 @@ class ActionTests(unittest.TestCase):
             self.assertIn('x', good)
         with self.assertRaises(todo.RegistryError):
             todo.check_names({'x': act(before='sys_usbgard', ask=True)}, CATALOG)
-        with self.assertRaises(todo.RegistryError):
-            todo.check_names({'x': act(after=['nope'], ask=True)}, CATALOG)
-        todo.check_names({'x': act(after=['y'], before='sys_usbguard', ask=True), 'y': act(ask=True)}, CATALOG)
+        todo.check_names({'x': act(before='sys_usbguard', ask=True), 'y': act(before='x', ask=True)}, CATALOG)
 
     def test_steps_waiting_on_each_other_are_reported_not_hidden(self):
-        actions = {'a': act(after=['b'], ask=True, command='run a'), 'b': act(after=['a'], ask=True, command='run b')}
+        actions = {'a': act(before='b', ask=True, command='run a'), 'b': act(before='a', ask=True, command='run b')}
         out = todo.render(self.build(actions))
         self.assertIn('Next: nothing can start: these steps wait on each other (a, b)', out)
 
     def test_a_prerequisite_always_prints_above_its_dependents(self):
         names = lambda result: [i['name'] for i in result['items']]
-        after = self.build({'late': act(after=['early'], ask=True, command='run late'), 'early': act(ask=True, command='run early')})
-        self.assertEqual(names(after), ['early', 'late'])
         before = self.build({'y': act(ask=True, command='run y'), 'x': act(before='y', ask=True, command='run x')})
         self.assertEqual(names(before), ['x', 'y'])
-        chain = self.build({'c': act(after=['b'], ask=True), 'b': act(after=['a'], ask=True), 'a': act(ask=True)})
+        chain = self.build({'c': act(ask=True), 'b': act(before='c', ask=True), 'a': act(before='b', ask=True)})
         self.assertEqual(names(chain), ['a', 'b', 'c'])
-        chunks = [chunk('sys_mounts', 'PENDING', root=True), chunk('sys_remote_access', 'PENDING', root=True)]
-        later = self.build({'follow': act(after=['sys_remote_access'], before='sys_mounts', ask=True)}, chunks)
-        self.assertEqual(names(later), ['sys_remote_access', 'follow', 'sys_mounts'])
         free = self.build({'k': act(ask=True), 'j': act(ask=True)})
         self.assertEqual(names(free), ['k', 'j'])  # no dependency: the rank order stays
 
     def test_steps_waiting_in_a_cycle_keep_the_rank_order_and_nothing_hangs(self):
-        actions = {'a': act(after=['b'], ask=True), 'b': act(after=['a'], ask=True), 'c': act(after=['a'], ask=True)}
-        self.assertEqual([i['name'] for i in self.build(actions)['items']], ['a', 'b', 'c'])
+        actions = {'a': act(before='b', ask=True), 'b': act(before='a', ask=True)}
+        self.assertEqual([i['name'] for i in self.build(actions)['items']], ['a', 'b'])
         # an unrelated pair that sits out of rank order is still ordered while the cycle keeps its rank order
-        mixed = {'a': act(after=['b'], ask=True), 'b': act(after=['a'], ask=True), 'late': act(after=['early'], ask=True),
-                 'early': act(ask=True)}
+        mixed = {'a': act(before='b', ask=True), 'b': act(before='a', ask=True), 'late': act(ask=True),
+                 'early': act(before='late', ask=True)}
         self.assertEqual([i['name'] for i in self.build(mixed)['items']], ['early', 'late', 'a', 'b'])
 
     def test_answers_go_to_the_same_file_they_are_read_from_and_a_corrupt_file_is_never_overwritten(self):
@@ -1265,7 +1257,7 @@ class EpilogueTests(unittest.TestCase):
     def test_a_step_that_could_not_be_checked_still_blocks_what_must_follow_it(self):
         catalog = {'sys_usbguard': {}, 'other': {}}
         chunk = {'kind': 'chunk', 'name': 'sys_usbguard', 'needs': 'root', 'command': 'make apply CHUNK=sys_usbguard', 'why': '', 'note': ''}
-        unknown = [{'name': 'usb-add', 'evidence': 'probe timed out', 'command': 'make usb-add', 'before': 'sys_usbguard', 'after': []}]
+        unknown = [{'name': 'usb-add', 'evidence': 'probe timed out', 'command': 'make usb-add', 'before': 'sys_usbguard'}]
         ordered = todo.order_items([chunk], catalog, unknown)
         self.assertEqual(ordered[0]['blocked_by'], ["usb-add (can't tell)"])
         text = todo.render({'items': ordered, 'unknown_chunks': [], 'unknown_actions': unknown, 'checks_ran': True})
@@ -1347,10 +1339,10 @@ class EpilogueTests(unittest.TestCase):
             live.assert_not_called()
             self.assertRegex((Path(directory) / 'laptop-setup/owner-count').read_text(), r'^0 \d+ [1-9]')
 
-    def test_an_unchecked_after_dependency_blocks_and_next_names_the_step_that_blocks(self):
-        chunk_item = {'kind': 'chunk', 'name': 'sys_usbguard', 'needs': 'root', 'command': 'c', 'why': '', 'note': '', 'after': ['gate']}
-        gate = {'name': 'gate', 'evidence': 'probe timed out', 'command': 'make gate-it', 'before': None, 'after': []}
-        other = {'name': 'other', 'evidence': 'probe timed out', 'command': 'make other-it', 'before': None, 'after': []}
+    def test_next_names_the_unchecked_step_that_blocks_not_another_unchecked_one(self):
+        chunk_item = {'kind': 'chunk', 'name': 'sys_usbguard', 'needs': 'root', 'command': 'c', 'why': '', 'note': ''}
+        gate = {'name': 'gate', 'evidence': 'probe timed out', 'command': 'make gate-it', 'before': 'sys_usbguard'}
+        other = {'name': 'other', 'evidence': 'probe timed out', 'command': 'make other-it', 'before': None}
         ordered = todo.order_items([chunk_item], CATALOG, [other, gate])
         self.assertEqual(ordered[0]['blocked_by'], ["gate (can't tell)"])
         text = todo.render({'items': ordered, 'unknown_chunks': [], 'unknown_actions': [other, gate], 'checks_ran': True})
