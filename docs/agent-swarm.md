@@ -392,9 +392,7 @@ agent-start's own rule (case, spacing and trailing punctuation ignored), and its
 ## Owner workflow
 
 1. Turn it on: `agent_swarm_enabled: true`, your touch key in `agent_swarm_allowed_signers` (`cat ~/.ssh/id_ed25519_sk.pub`),
-   then `make apply CHUNK=agents_swarm NOSUDO=1` (no sudo, no key). Apply `make apply CHUNK=agents NOKEY=1 NOSUDO=1` too after
-   a pull that removed the slot count: until `agent-start` is redeployed it still answers a full pool with exit 4 (ensure counts no
-   attempt for it).
+   then `make apply CHUNK=agents_swarm NOSUDO=1` (no sudo, no key).
 2. Start from the example: copy `~/.local/libexec/agent-swarm/example/` to `agent_swarm_dir` and edit `swarm.yml` and the
    prompts there.
 3. `agent-swarm validate` on each machine the spec names, then `agent-swarm plan` to read what changes.
