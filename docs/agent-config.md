@@ -217,6 +217,9 @@ claude role installs the same script as `~/.local/bin/heavy-wait` for every othe
 suites): `heavy-wait && CMD` does the memory check alone, and under that name it runs no command, so deny rules and command
 guards still see CMD. Jobs started together can all pass it before any has grown. Containers and VMs a job starts have cgroups
 of their own, which no cap here covers. macOS has the check (the kernel's pressure level) and no caps.
+Gate etiquette (2026-12-25): the PR's checks run the same suites, so run the focused tests and `make lint` before a push and
+let the checks do the rest; a full `make gate` is for a batch of branches in one throwaway branch, not one per PR (CLAUDE.md,
+Testing and CI).
 
 ## Shared notes
 
