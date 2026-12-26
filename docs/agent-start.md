@@ -32,11 +32,9 @@ agent-start list | stalled | status S | attach S | stop [--if-no-typing] [--if-d
   named `<pair>-<dir>-<name>` (other characters become `_`). On Linux the server runs in its own systemd scope, so it
   outlives the unit of whoever started it. Every tmux client runs with the allowlisted environment only, so a new
   window (C-b c) gets nothing else either.
-- **Umask:** the harness runs under 022 where no one else can enter `$HOME` (agents write worktrees that peers must
-  read), else 077; agent-start's own logs and state stay 077. On macOS the home is 755, so Mac agents stay at 077
-  (intended; the rule and what to change are in [agent-config.md](agent-config.md) § "Agent temp space"). The
-  harness sets it itself at launch, so new sessions get it even in a tmux server that is already running; sessions
-  started before the apply stay at 077 until they end.
+- **Umask:** 022 where no one else can enter `$HOME`, else 077 (agent-start's own logs and state stay 077; the rule, the Mac case
+  and what to change are in [agent-config.md](agent-config.md) § "Agent temp space"). The harness sets it itself at launch, so
+  sessions started after an apply get it even in a tmux server that is already running; earlier ones keep 077 until they end.
 - **Account:** the pair's home, as the launchers set it: `claude/personal` (`cper`), `claude/work` (`cwork`'s
   `work-env`, Vertex), `codex/work` and `codex/personal` (`owork`, `oper`), `agy/personal` (`gper`), and on a personal machine only
   `claude/personal2`, `codex/personal2` and `agy/personal2` (`cper2`, `oper2`, `gper2`: the second person's own accounts, which
@@ -477,113 +475,15 @@ the copy's path and its sha256 in `meta` (`settings=`, `settings_sha=`, shown by
 On the `--no-worktree` path the pin comes before the folder's trust grant, so a refusal leaves no grant behind.
 Editing or deleting `FILE` afterwards changes nothing, and launch checks the copy again from that record (its path, its
 mode, the same rules and the sha256), so a copy edited after `run` is refused. agent-start deploys no posture file: the
-owner names one, and the `agents_swarm` chunk ships this sample as the swarm's `draft-only` posture.
+owner names one, and the `agents_swarm` chunk ships the `draft-only` file named below as the swarm's posture.
 
-A sample for a reviewer that may read and comment locally but must not act on GitHub or push. Outside the swarm, copy it
-where you keep your own, `chmod 600` it and pass it with `--settings`.
-
-```json
-{
-  "permissions": {
-    "deny": [
-      "Bash(gh pr review:*)",
-      "Bash(gh pr comment:*)",
-      "Bash(gh pr merge:*)",
-      "Bash(gh pr close:*)",
-      "Bash(gh api -X*)",
-      "Bash(gh api * -X*)",
-      "Bash(gh api --method *)",
-      "Bash(gh api * --method *)",
-      "Bash(gh api --method=*)",
-      "Bash(gh api * --method=*)",
-      "Bash(gh api --field *)",
-      "Bash(gh api * --field *)",
-      "Bash(gh api --field=*)",
-      "Bash(gh api * --field=*)",
-      "Bash(gh api --raw-field *)",
-      "Bash(gh api * --raw-field *)",
-      "Bash(gh api --raw-field=*)",
-      "Bash(gh api * --raw-field=*)",
-      "Bash(gh api --input *)",
-      "Bash(gh api * --input *)",
-      "Bash(gh api --input=*)",
-      "Bash(gh api * --input=*)",
-      "Bash(gh api -f*)",
-      "Bash(gh api * -f*)",
-      "Bash(gh api -F*)",
-      "Bash(gh api * -F*)",
-      "Bash(git push:*)",
-      "Bash(git -C * push)",
-      "Bash(git -C * push *)",
-      "Bash(git -c * push)",
-      "Bash(git -c * push *)",
-      "Bash(gh pr create:*)",
-      "Bash(gh pr edit:*)",
-      "Bash(gh pr ready:*)",
-      "Bash(gh pr reopen:*)",
-      "Bash(gh pr lock:*)",
-      "Bash(gh pr update-branch:*)",
-      "Bash(gh issue comment:*)",
-      "Bash(gh issue create:*)",
-      "Bash(gh issue edit:*)",
-      "Bash(gh issue close:*)",
-      "Bash(gh issue reopen:*)",
-      "Bash(gh issue delete:*)",
-      "Bash(gh issue lock:*)",
-      "Bash(gh issue transfer:*)",
-      "Bash(gh issue pin:*)",
-      "Bash(gh gist create:*)",
-      "Bash(gh gist edit:*)",
-      "Bash(gh gist delete:*)",
-      "Bash(gh release create:*)",
-      "Bash(gh release edit:*)",
-      "Bash(gh release delete:*)",
-      "Bash(gh release upload:*)",
-      "Bash(gh release delete-asset:*)",
-      "Bash(gh workflow run:*)",
-      "Bash(gh workflow enable:*)",
-      "Bash(gh workflow disable:*)",
-      "Bash(gh repo create:*)",
-      "Bash(gh repo edit:*)",
-      "Bash(gh repo delete:*)",
-      "Bash(gh repo fork:*)",
-      "Bash(gh repo rename:*)",
-      "Bash(gh repo archive:*)",
-      "Bash(gh repo sync:*)",
-      "Bash(gh secret set:*)",
-      "Bash(gh secret delete:*)",
-      "Bash(gh secret remove:*)",
-      "Bash(gh variable set:*)",
-      "Bash(gh variable delete:*)",
-      "Bash(gh run rerun:*)",
-      "Bash(gh run cancel:*)",
-      "Bash(gh run delete:*)",
-      "Bash(gh label create:*)",
-      "Bash(gh label edit:*)",
-      "Bash(gh label delete:*)",
-      "Bash(git --git-dir=* push)",
-      "Bash(git --git-dir=* push *)",
-      "Bash(git --work-tree=* push)",
-      "Bash(git --work-tree=* push *)",
-      "Bash(env git push*)",
-      "Bash(env * git push*)",
-      "Bash(command git push*)",
-      "Bash(gh alias set:*)",
-      "Bash(gh alias import:*)",
-      "Bash(gh extension:*)",
-      "Bash(git -c alias.*)",
-      "Bash(gh repo deploy-key:*)",
-      "Bash(gh ssh-key:*)",
-      "Bash(gh gpg-key:*)",
-      "Bash(gh cache delete:*)",
-      "Bash(gh project:*)"
-    ]
-  }
-}
-```
+The swarm's `draft-only` posture, for a reviewer that may read and comment locally but must not act on GitHub or push, is
+[`roles/claude/files/agent-swarm-posture-draft-only.json`](../roles/claude/files/agent-swarm-posture-draft-only.json), and a
+test passes it through `--settings`. Outside the swarm, copy it where you keep your own, `chmod 600` it and pass it with
+`--settings`.
 
 The limits are real: a deny rule on a Bash command is a guardrail, not a sandbox. The same effect is one `curl` away,
-`delegate run` reaches other accounts, and the rule patterns above are unverified against every spelling of the
+`delegate run` reaches other accounts, and the rule patterns in that file are unverified against every spelling of the
 commands. The strong control is a read-only GitHub token for that session (a `GH_TOKEN` it is started with).
 
 ## Exit codes
@@ -641,7 +541,7 @@ and trust, tampered state, list, status, stop and reap, and the Linux and macOS 
 paths; for `check`, that it leaves nothing behind and refuses exactly what `run` refuses (same stderr and exit code, over
 a table of refusals); for `--via swarm`, the sealed meta, the reap exemption and the bypass refusal; and the exit code 5 and the
 `kept-worktree:` line; that no cap on swarm sessions exists; for `--add-dir` and `--settings`, the real
-argv of each harness (the prompt stays last), every refusal in `run`, in `check` and at launch, and that the documented sample posture
+argv of each harness (the prompt stays last), every refusal in `run`, in `check` and at launch, and that the shipped swarm posture
 file passes the check. Its tests are grouped in classes (one Ansible render each) that
 `scripts/run-tests.py` runs side by side; run with no arguments the script does the same, one process per class
 (`AGENT_START_TEST_SERIAL=1`: one process, `JOBS`: how many at once). `make smoke-test` reports `agent-start` (WARN while it is missing or

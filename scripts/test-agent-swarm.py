@@ -3970,11 +3970,8 @@ class Role(unittest.TestCase):
             with self.subTest(case=case):
                 self.assertEqual((self.out / f'passed-{i}').exists(), passes)
 
-    def test_the_shipped_posture_file_is_the_documented_sample(self):
+    def test_the_shipped_posture_file_holds_only_deny_rules(self):
         shipped = json.loads((ROOT / 'roles/claude/files/agent-swarm-posture-draft-only.json').read_text())
-        doc = (ROOT / 'docs/agent-start.md').read_text()
-        block = doc.split('A sample for a reviewer that may read and comment locally', 1)[1].split('```json\n', 1)[1]
-        self.assertEqual(shipped, json.loads(block.split('```', 1)[0]))
         self.assertEqual(sorted(shipped), ['permissions'])
         self.assertEqual(sorted(shipped['permissions']), ['deny'])
 
