@@ -2195,22 +2195,26 @@ def start_standing(settings, agent, prompt_path):
             '--via', 'swarm']
     argv += session_flags(agent, settings)
     try:
-        run = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=400)
+        # bytes, decoded here, and lines end at a newline only: a CR, NEL or U+2028 inside one is part of it
+        run = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=400)
+        stdout, stderr = (b.decode('utf-8', 'replace') for b in (run.stdout, run.stderr))
     except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
         return None, 'agent-start run could not run: %s' % exc, 1
     if run.returncode != 0:
         # the whole line: cmd_ensure sorts refusals by their phrases, and cuts what it shows (shown_refusal)
-        why = (run.stderr.strip().splitlines() or run.stdout.strip().splitlines() or ['no message'])[-1][:4000]
+        why = (stderr.strip().split('\n') if stderr.strip() else stdout.strip().split('\n') if stdout.strip() else ['no message'])[-1][:4000]
         return None, 'agent-start run refused (exit %d): %s' % (run.returncode, why), run.returncode
-    named = [line[len('session: '):].strip() for line in run.stdout.splitlines() if line.startswith('session: ')]
+    named = [line[len('session: '):].strip() for line in stdout.split('\n') if line.startswith('session: ')]
     if len(named) != 1 or not named[0]:
         return None, 'agent-start run printed no session line', 1
     return named[0], '', 0
 
 
 def shown_text(text):
-    """Text for a terminal: control characters (an escape sequence among them) as \\xNN, so what a tool printed cannot drive it."""
-    return re.sub(r'[\x00-\x08\x0b-\x1f\x7f-\x9f]', lambda m: '\\x%02x' % ord(m.group()), text)
+    """Text for a terminal: control characters (an escape sequence among them) as \\xNN, and the marks that reorder or hide
+    text (bidi marks and isolates, line and paragraph separators) as \\uNNNN, so what a tool printed cannot drive it."""
+    return re.sub(r'[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]',
+                  lambda m: ('\\x%02x' if ord(m.group()) < 256 else '\\u%04x') % ord(m.group()), text)
 
 
 def shown_refusal(why):
@@ -2229,7 +2233,7 @@ def stop_dead(settings, agent, session):
         return 'agent-start stop could not run: %s' % exc, None
     if run.returncode != 0:
         return 'agent-start stop refused (exit %d): %s' % (
-            run.returncode, (stderr.strip().splitlines() or ['no message'])[-1][:200]), None
+            run.returncode, (stderr.strip().split('\n') if stderr.strip() else ['no message'])[-1][:200]), None
     # a line ends at a newline only: a CR, U+2028 or U+2029 in a path is part of it
     kept = [line[len('kept-worktree: '):].strip() for line in stdout.split('\n') if line.startswith('kept-worktree: ')]
     return None, (kept[-1] if kept and os.path.isabs(kept[-1]) else None)  # a worktree it would not remove: the owner's work
