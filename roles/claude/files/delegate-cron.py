@@ -3616,7 +3616,7 @@ def cmd_check(args, settings):
                 line('WARN', 'the GitHub token file is not usable: %s' % exc)
             else:
                 github = [t['id'] for t in cat.tasks
-                          if (t.get('prefetch') or {}).get('fetcher') not in (None, 'jira-issues', 'git-main-since')]
+                          if (t.get('prefetch') or {}).get('fetcher') not in (None, 'jira-issues')]
                 line('PASS' if token or not github else 'WARN', 'GitHub token %s' % ('is set' if token else
                      'is not set, and the catalog holds GitHub prefetch tasks (%s): they run anonymously, 60 calls an hour, and wait '
                      'whenever the limit is hit; `delegate-cron token-set`' % ', '.join(github) if github else 'is not set (no task needs it)'))
