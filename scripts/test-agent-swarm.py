@@ -2643,6 +2643,26 @@ class Ensure(Snapshot):
         self.ensure(module=mutant, env={'HOME': str(other)})
         self.assertEqual(len(self.calls()), 1)
 
+    def test_a_relative_home_is_refused_even_when_it_leads_to_the_home(self):
+        # the check of an absolute path is its own rule: a relative HOME that resolves to the settings' home passes the comparison
+        rel = os.path.relpath(self.home)
+        self.assertFalse(os.path.isabs(rel))
+        self.assertEqual(os.path.realpath(rel), os.path.realpath(self.home))
+        for mine in (rel, '', None):
+            with mock.patch.dict(os.environ, {'HOME': mine or ''}):
+                if mine is None:
+                    os.environ.pop('HOME')
+                self.assertIn('not an absolute path', SWARM.home_error(self.settings) or '', mine)
+        code, data, err = self.ensure(env={'HOME': rel})
+        self.assertEqual((code, data['result'], data['agents']), (1, 'wrong-home', []))
+        self.assertIn('not an absolute path', err)
+        with mock.patch.dict(os.environ, {'HOME': str(self.home)}):
+            self.assertIsNone(SWARM.home_error(self.settings))
+        # mutant: only an unset HOME is refused, so the relative one that leads to the home is let through
+        mutant = self.mutant(("    if not mine or not os.path.isabs(mine):", "    if not mine:"))
+        with mock.patch.dict(os.environ, {'HOME': rel}):
+            self.assertIsNone(mutant.home_error(self.settings))
+
     def test_a_machine_that_is_not_in_the_applied_spec_is_a_failure_not_zero_standing_agents(self):
         # a hostname change or a typo in agent_swarm_machine: the standing agents would silently never be kept alive
         self.settings['machine'] = 'm9'
@@ -2836,10 +2856,16 @@ class Ensure(Snapshot):
     def test_the_boot_time_parsers_read_proc_stat_and_sysctl_text(self):
         fresh = load()  # the others replace boot_time: this one reads the text each system gives
         stat_text = 'cpu  1 2 3 4\nintr 5\nbtime 1766600000\nprocesses 9\n'
-        for text, want in ((stat_text, 1766600000), ('cpu  1 2\nprocesses 9\n', 0), ('btime soon\n', 0), ('btime\n', 0), ('', 0)):
+        for text, want in ((stat_text, 1766600000), ('cpu  1 2\nprocesses 9\n', 0), ('btime soon\n', 0), ('btime\n', 0), ('', 0),
+                           ('btimes 1766600000\nbtime_x 5\n', 0)):  # only the btime line: a longer key is another one
             with mock.patch.object(fresh.sys, 'platform', 'linux'), \
                     mock.patch.object(fresh, 'open', mock.mock_open(read_data=text), create=True):
                 self.assertEqual(fresh.boot_time(), want, text)
+        # mutant: a key that merely starts with btime is taken for it
+        mutant = mutate(("if line.startswith('btime ')", "if line.startswith('btime')"))
+        with mock.patch.object(mutant.sys, 'platform', 'linux'), \
+                mock.patch.object(mutant, 'open', mock.mock_open(read_data='btimes 1766600000\n'), create=True):
+            self.assertEqual(mutant.boot_time(), 1766600000)
         for out, want in (('{ sec = 1766600000, usec = 512 } Wed Dec 24 18:13:20 2025\n', 1766600000),
                           ('{ sec = abc, usec = 1 }\n', 0), ('{ usec = 1, sec = 5 }\n', 0)):
             run = subprocess.CompletedProcess([], 0, out, '')
@@ -3315,6 +3341,20 @@ class Ensure(Snapshot):
         self.assertNotIn('\x07', out)
         self.assertIn(kept + '/\\x1b]0;x\\x07\\x1b[2J', out)
         self.assertIn('refused: \\x1b[31mred', out)
+        # a stop that printed more than one: the last is the one it left (as the line it ends on)
+        first, last = kept + '-first', kept + '-last'
+        self.log.write_text('')
+        self.row('exited:1')
+        self.book(dead={'chief': time.time() - SWARM.DEAD_GRACE - 5})
+        _, data, _ = self.ensure(env={'AF_KEPT': first + '\nkept-worktree: ' + last}, expect=0)
+        self.assertEqual(data['agents'][0]['kept_worktree'], last)
+        # mutant: the first one is taken
+        mutant = self.mutant(("(kept[-1] if kept and os.path.isabs(kept[-1]) else None)", "(kept[0] if kept and os.path.isabs(kept[0]) else None)"))
+        self.log.write_text('')
+        self.row('exited:1')
+        self.book(dead={'chief': time.time() - SWARM.DEAD_GRACE - 5})
+        _, data, _ = self.ensure(module=mutant, env={'AF_KEPT': first + '\nkept-worktree: ' + last}, expect=0)
+        self.assertEqual(data['agents'][0]['kept_worktree'], first)
         # a stop that kept nothing, or printed a relative path, adds nothing
         for says in ('', 'relative/path'):
             self.log.write_text('')
