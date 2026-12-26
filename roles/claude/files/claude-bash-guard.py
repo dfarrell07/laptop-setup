@@ -34,6 +34,7 @@ A detached job in a foreground call is not denied: the Stop hook (agent-handoff 
 nothing to wake it.
 """
 import bisect
+import functools
 import json
 import os
 import posixpath
@@ -337,32 +338,84 @@ def in_arithmetic(text):
     return inside
 
 
-def heredocs(line, shown):
-    """The << operators in a line, not the shift in $((1<<2)). Parentheses count outside quotes and comments; for a <<
-    inside double quotes, where $((...)) still expands, within that string (so each string is scanned once)."""
-    unquoted, quoted = in_arithmetic(shown), {}
-    found = []
-    for m in HEREDOC.finditer(line):
-        if shown[m.start()] == '<':
-            shift = unquoted[m.start()]
-        else:
-            q = line.rfind('"', 0, m.start()) + 1
-            if q not in quoted:
-                quoted[q] = in_arithmetic(DOUBLE_QUOTED.match(line, q).group(0))
-            shift = m.start() - q < len(quoted[q]) and quoted[q][m.start() - q]
-        if not shift:
-            found.append(m)
+def quote_contexts(line, wanted):
+    """For each position in `wanted` (the start of a << that `shown` masks as quoted): (where the double-quoted string around
+    it starts, whether it sits in a $( ... ) inside that string), or nothing where it is literal text: inside '...' or $'...',
+    a comment, after a backslash, or in no double-quoted string. One pass over the line."""
+    found, stack, i, n = {}, [['code', 0, -1]], 0, len(line)  # frames: kind, parenthesis depth, start of a string
+    while i < n:
+        kind, c = stack[-1][0], line[i]
+        if i in wanted:
+            below = [f for f in stack if f[0] == 'dq']
+            if below:
+                found[i] = below[-1][2], kind == 'code'
+        if kind == 'dq':
+            if c == '\\':
+                i += 2
+                continue
+            if c == '"':
+                stack.pop()
+            elif line.startswith('$(', i):
+                stack.append(['code', 0, -1])
+                i += 1
+        elif c == '\\':
+            i += 1
+        elif c == "'" or line.startswith("$'", i):
+            ansi = c == '$'
+            i += 1 + ansi
+            while i < n and line[i] != "'":
+                i += 2 if ansi and line[i] == '\\' else 1
+        elif c == '"':
+            stack.append(['dq', 0, i + 1])
+        elif c == '#' and (i == 0 or line[i - 1] in ' \t;&|()'):
+            break
+        elif c == '(':
+            stack[-1][1] += 1
+        elif c == ')':
+            if len(stack) > 1 and stack[-1][1] == 0:
+                stack.pop()
+            else:
+                stack[-1][1] = max(0, stack[-1][1] - 1)
+        i += 1
     return found
 
 
-def code_lines(command):
-    """(line, its masked form, its heredoc operators, the quote left open, where its comment starts) for every line that
-    is not a heredoc body; a line ending in a backslash is joined to the next."""
-    pending, quote = [], ''  # heredocs whose bodies follow (delimiter, strip tabs); a quote left open by a line
-    buf, cont_quote = '', ''
+def heredocs(line, shown):
+    """The << operators in a line, as (operator, whether it is a command substitution's inside double quotes); not the shift
+    in $((1<<2)), and not text that only looks like one ('...', a comment). Parentheses count outside quotes and comments; for
+    a << inside double quotes, where $((...)) still expands, within that string (so each string is scanned once)."""
+    unquoted, quoted, found = in_arithmetic(shown), {}, []
+    matches = list(HEREDOC.finditer(line))
+    contexts = quote_contexts(line, {m.start() for m in matches if shown[m.start()] != '<'}) if matches else {}
+    for m in matches:
+        if shown[m.start()] == '<':
+            if not unquoted[m.start()]:
+                found.append((m, False))
+            continue
+        if m.start() not in contexts:
+            continue
+        q, in_command = contexts[m.start()]
+        if q not in quoted:
+            quoted[q] = in_arithmetic(DOUBLE_QUOTED.match(line, q).group(0))
+        if not (m.start() - q < len(quoted[q]) and quoted[q][m.start() - q]):
+            found.append((m, in_command))
+    return found
+
+
+class EveryOperator:
+    def __contains__(self, operator):
+        return True
+
+
+def scan_lines(command, ignore):
+    """(rows, unterminated): the rows code_lines gives, and the (line number, offset) of each heredoc operator whose
+    delimiter never appears again. An operator in `ignore` opens no body (it is still one of a row's operators)."""
+    rows, pending, quote = [], [], ''  # heredocs whose bodies follow (delimiter, strip tabs, operator); a quote left open
+    buf, cont_quote, number = '', '', 0
     for line in command.split('\n'):  # bash ends lines at \n only, not at \r or \f
+        number += 1
         if pending:
-            delimiter, strip = pending[0]
+            delimiter, strip, _ = pending[0]
             if (line.lstrip('\t') if strip else line) == delimiter:
                 pending.pop(0)
             continue
@@ -377,16 +430,31 @@ def code_lines(command):
             shown, left, cut, _ = mask(line, quote)
         quote = left
         found = heredocs(line, shown)
-        ops = [m for m in found if shown[m.start()] == '<']  # outside quotes and comments
+        ops = [m for m, _ in found if shown[m.start()] == '<']  # outside quotes and comments
         # "$(cat <<'EOF' ...)" (a commit message): skip that body too, though the heredoc only feeds the substitution
-        pending.extend((end_word(m), m.group(1) == '-') for m in found
-                       if shown[m.start()] == '_' and '$(' in line[line.rfind('"', 0, m.start()):m.start()])
-        pending.extend((end_word(m), m.group(1) == '-') for m in ops)
-        yield line, shown, ops, quote, cut
+        opened = [m for m, in_command in found if (in_command or shown[m.start()] == '<') and (number, m.start()) not in ignore]
+        pending.extend((end_word(m), m.group(1) == '-', (number, m.start())) for m in opened)
+        rows.append((line, shown, ops, quote, cut))
     if buf:
         shown, quote, cut, _ = mask(buf, quote)
-        ops = [m for m in heredocs(buf, shown) if shown[m.start()] == '<']
-        yield buf, shown, ops, quote, cut
+        ops = [m for m, _ in heredocs(buf, shown) if shown[m.start()] == '<']
+        rows.append((buf, shown, ops, quote, cut))
+    return rows, {op for _, _, op in pending}
+
+
+@functools.lru_cache(maxsize=8)
+def code_lines(command):
+    """(line, its masked form, its heredoc operators, the quote left open, where its comment starts) for every line that
+    is not a heredoc body; a line ending in a backslash is joined to the next. A heredoc whose delimiter never appears
+    again (the << of `a[1<<2]=0`, text that only looks like one) opens no body: its lines are code, so none is skipped for
+    it; a few such passes at most, then no << opens a body."""
+    ignore = set()
+    for _ in range(4):
+        rows, unterminated = scan_lines(command, ignore)
+        if not unterminated:
+            return tuple(rows)
+        ignore |= unterminated
+    return tuple(scan_lines(command, EveryOperator())[0])
 
 
 def logical(command):

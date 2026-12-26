@@ -746,6 +746,17 @@ class OneScriptReadsEveryCommandOnce(unittest.TestCase):
         self.check([('cat <<EOF-1\nhi\nEOF-1\nmake gate &', 'remove the trailing')], background=True)
         self.passes(['cat <<EOF-1\nuntil false; do sleep 1; done\nEOF-1\nls', 'cat <<E"OF"\npkill -f gate\nEOF\nls'])
 
+    def test_text_that_only_looks_like_a_heredoc_swallows_no_later_line(self):
+        # Found in review: a "$(" or << inside '...', a comment or after a backslash was read as a heredoc, and its
+        # phantom body hid the lines after it.
+        for first in ['echo "" \'$( <<EOF\'', 'echo "" # $( <<EOF', 'echo "$(echo \'<<EOF\')"', 'echo "\\$( <<EOF"']:
+            self.check([(first + '\nrm -rf /tmp', ROOT_LEVEL), (first + '\npkill -f gate', 'TaskStop')], background=True)
+        self.passes(['cat <<EOF\nrm -rf /tmp\nEOF\nls', 'echo "$(cat <<EOF\nrm -rf /tmp\nEOF\n)"\nls'])
+
+    def test_a_shift_or_an_unclosed_heredoc_swallows_no_later_line(self):
+        for first in ['echo $(( 1\n << 2 ))', 'a[1<<2]=0', 'echo ${x:1<<2}', "cat <<$'E\\x41'\nx\nEA"]:
+            self.check([(first + '\nrm -rf /tmp', ROOT_LEVEL)])
+
 
 if __name__ == '__main__':
     unittest.main()
