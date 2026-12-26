@@ -141,6 +141,26 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(line.split(' ', 1)[1], expected)
                 self.assertNotIn('SECRET', line)
 
+    def test_a_call_that_breaks_the_logger_still_leaves_an_error_line(self):
+        fake = self.env.bin / 'delegate'
+        replies = [('not UTF-8', b'\xff{}', 'UnicodeDecodeError'), ('nested too deeply', b'[' * 200_000, 'RecursionError'),
+                   ('groups is a list', b'{"groups": [1]}', 'AttributeError'), ('a group is a number', b'{"groups": {"g": 5}}', 'TypeError'),
+                   ('a pool left of NaN', b'{"groups": {"g": [{"target": "t", "pools": [{"left": NaN}]}]}}', 'ValueError')]
+        cases = [(name, 0o755, '#!/bin/sh\ncat "$0.reply"\n', reply, error) for name, reply, error in replies]
+        cases += [('not executable', 0o644, '#!/bin/sh\n', b'', 'PermissionError'), ('no program', 0o755, '', b'', 'OSError')]
+        for name, mode, script, reply, error in cases:
+            with self.subTest(name):
+                self.env.log.unlink(missing_ok=True)
+                fake.write_text(script)
+                fake.chmod(mode)
+                Path(f'{fake}.reply').write_bytes(reply)
+                result = self.env.run()
+                self.assertEqual(result.returncode, 1)
+                self.assertTrue(self.env.log.exists(), 'no line in the log')
+                (line,) = self.env.lines()
+                self.assertEqual(line.split(' ', 1)[1], f'error: delegate budget failed ({error})')
+                self.assertIn(error, result.stderr)  # the traceback, for the journal
+
     def test_error_verdict_exit_still_logs_the_summary(self):
         result = self.env.run(FAKE_RC='1')  # delegate exits 1 for an error verdict but prints everything
         self.assertEqual(result.returncode, 1)

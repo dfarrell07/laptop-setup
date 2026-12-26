@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 
 MAX_BYTES = 200_000  # rotate above this ...
 KEEP_BYTES = 100_000  # ... down to at most this many bytes of the newest lines
@@ -152,7 +153,11 @@ def append(path, line):
 
 def main():
     stamp = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
-    body, status = run_delegate()
+    try:
+        body, status = run_delegate()
+    except Exception as err:  # delegate cannot be run, or its reply is not one summarize() can read: the log says so too
+        traceback.print_exc()
+        body, status = 'error: delegate budget failed (%s)' % type(err).__name__, 1
     try:
         append(log_path(), '%s %s' % (stamp, body))
     except OSError as err:
