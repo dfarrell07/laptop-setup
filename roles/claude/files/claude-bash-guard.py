@@ -523,9 +523,9 @@ def file_heredoc(command):
                 text[m.start():m.end()] = ' ' * (m.end() - m.start())
         shown, plain = ''.join(blank[0]), ''.join(blank[1])
         shown = blank_substitutions(shown, processes_only=True)
-        # with substitutions kept (a cat in `x=$(cat > f <<E ...)`) and blanked (`cat >> $(path) <<E`: the heredoc follows
-        # the closing parenthesis but belongs to the cat)
-        for view in (shown, blank_substitutions(shown)):
+        # with substitutions kept (a cat in `x=$(cat > f <<E ...)`), those inside another blanked (`$(cat $(x) > f <<E)`), and
+        # all blanked (`cat >> $(path) <<E`: the heredoc follows the closing parenthesis but belongs to the cat)
+        for view in dict.fromkeys([blank_below(shown, level) for level in range(4)] + [shown]):
             spans, cuts = segments(view)
             starts = [a for a, _ in spans]
             writes = {}  # one answer per segment, not one per operator in it
@@ -618,6 +618,20 @@ def blank_substitutions(shown, processes_only=False):
             fill = '_' * (end - start)
         out += [shown[last:start], fill]
         last = end
+    out.append(shown[last:])
+    return ''.join(out)
+
+
+def blank_below(shown, level):
+    """The substitutions nested `level` deep or more blanked (0: every one, 1: only those inside another), so a command
+    in a substitution is read with its own substitutions blanked at each depth."""
+    if level == 0:
+        return blank_substitutions(shown)
+    out, last = [], 0
+    for _, _, start, end, kind in substitutions(shown):
+        if kind not in '<>':
+            out += [shown[last:start], blank_below(shown[start:end], level - 1)]
+            last = end
     out.append(shown[last:])
     return ''.join(out)
 

@@ -802,6 +802,10 @@ class OneScriptReadsEveryCommandOnce(unittest.TestCase):
         self.check([('echo \'hello\n"$(cat <<EOF\n\' ; pkill -f gate ; echo "\nEOF\n"', 'TaskStop')], background=True)
         self.passes(['echo "$(cat <<EOF\nrm -rf /tmp\nEOF\n)"\nls', 'echo "$(echo "x"; cat <<EOF\nrm -rf /tmp\nEOF\n)"\nls'])
 
+    def test_a_command_inside_a_substitution_keeps_its_substitution_arguments_for_a_file_heredoc(self):
+        self.check([('$(cat $(true) > f <<EOF\nx\nEOF\n)', 'Write tool'), ('x=`cat $(true) >> f <<EOF\nx\nEOF\n`', 'Edit tool'),
+                    ('echo $(echo $(cat $(true) > f <<EOF\nx\nEOF\n))', 'Write tool')])
+
 
 if __name__ == '__main__':
     unittest.main()
