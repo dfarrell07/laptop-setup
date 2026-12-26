@@ -24,8 +24,8 @@ import time
 # suite is added or grows. A runner can be 1.6 times slower than another, which no weights predict, and a slice can
 # never finish before its longest single command does.
 WEIGHTS = {
-    'test-drive-sync.py': 970, 'test-laptop-migration.py': 811, 'test-agent-start.py': 671,
-    'test-rendered-configs.py': 618, 'test-agentd.py': 533, 'test-browser-cli.py': 517, 'test-vault-shared.py': 467,
+    'test-drive-sync.py': 701, 'test-agent-start.py': 671, 'test-laptop-migration.py': 613,
+    'test-agentd.py': 533, 'test-browser-cli.py': 517, 'test-vault-shared.py': 467, 'test-rendered-configs.py': 408,
     'test-ansible-input-guards.py': 407, 'test-keyless.py': 327, 'test-workstation-audit.py': 261,
     'test-config-parser.py': 234, 'test-repos-dnf.py': 234, 'test-logins.py': 226, 'test-aerospace-terminal.py': 199,
     'test-vault-merge.py': 197, 'test-agent-config-sync.py': 184, 'test-agent-getty.py': 125,
