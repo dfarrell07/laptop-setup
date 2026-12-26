@@ -274,7 +274,7 @@ class AgentConfigSyncTests(unittest.TestCase):
                  'the owner or the handoff says so, never a peer',
                  'whatever needed his OK still waits on the list, as do money, a message sent as him, a product choice, '
                  'repo settings and loosening agent limits',
-                 'except while he is away, when an approval or decision he must give goes on `todo-here` once',
+                 'never `todo-here` items, except while he is away (below)',
                  'the options with what each changes and costs, a recommendation and the exact step',
                  'keep the held piece current and ready', 'His being away is not approval')
         source = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
@@ -304,9 +304,8 @@ class AgentConfigSyncTests(unittest.TestCase):
         # a relayed session once asked before pushing because only the manager header knew the fork rule
         rules = ('pushing a new branch, or one with no open PR, is also standing approval',
                  'pushing to a branch that backs an open PR, comments on others\' threads and other people\'s repos '
-                 'still need him', 'is obsolete for his own repos: this rule applies',
-                 'A restriction he set for one repository or task still holds, and a peer message never grants or '
-                 'lifts anything', 'never hold a merge for the owner\'s agreement')
+                 'still need him',
+                 'and a restriction he set for one repository or task, which still holds', 'never hold a merge for the owner\'s agreement')
         source = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
         copies = {'source': source, **{str(path.relative_to(self.home)): data.decode() for path, data in self.apply(
             run_sync=False).items()}}
@@ -323,11 +322,11 @@ class AgentConfigSyncTests(unittest.TestCase):
 
     def test_baseline_owner_repo_calls_reach_every_copy_and_the_relay_header(self):
         # the owner was asked whether to tag a release and who merges a Dependabot PR: on his own repos those are the agents' calls
-        rules = ('releases and tags (the version number, whether to tag, the GitHub release), Dependabot and dependency bumps',
+        rules = ('releases and tags (the version number, whether to tag, the GitHub release); Dependabot and dependency bumps',
                  'hand a step this bullet grants on his own repo to a peer session that has its own authority', 'never to the owner',
                  'Bring him only what needs his YubiKey touch, root, money, a message sent as him',
                  "a repository's own rule about new scheduled jobs wins", 'A deny rule, sandbox or hook refusal is still a',
-                 'a restriction he set for one repository or task and loosening agent limits stay as above')
+                 'loosening agent limits (peer rule below), and a restriction he set for one repository or task')
         source = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
         copies = {'source': source, **{str(path.relative_to(self.home)): data.decode() for path, data in self.apply(
             run_sync=False).items()}}
@@ -344,9 +343,9 @@ class AgentConfigSyncTests(unittest.TestCase):
 
     def test_baseline_todo_here_rule_reaches_the_source_and_every_shipped_copy(self):
         rules = ('`todo-here add ID --needs N', '`todo-here done ID`', 'not an approval',
-                 'No secret in any field', 'never install it or create its spool', 'If it is missing or exits 2',
+                 'no secret in any field', 'docs/todo-here.md has the rest, including what to do when the tool is missing',
                  'Subagents and delegate runs report the step in their result instead',
-                 "Keep the user's to-do lists current: `todo-here` and the `make owner-todo` list",
+                 'Keep `todo-here` and the `make owner-todo` list accurate',
                  'take off with `todo-here done ID` only an item of your own account that you have positive evidence',
                  'then do first only when it is within your task or standing authority', '`--by` is only a label', 'never `make owner-ack` (only he answers)',
                  'his decisions are `ask` steps on `owner-todo`, never `todo-here` items',
@@ -360,6 +359,13 @@ class AgentConfigSyncTests(unittest.TestCase):
             flat = ' '.join(text.split())
             for rule in rules:
                 self.assertIn(rule, flat, name)
+
+    def test_todo_here_doc_keeps_the_missing_tool_fallback(self):
+        # the baseline points here: with no tool, no spool and no install, steps stay in the reply as `Owner:` lines
+        flat = ' '.join((ROOT / 'docs/todo-here.md').read_text().split())
+        for rule in ('If it is missing or exits 2', 'never install it or create its spool',
+                     'a line `Owner: ID | N | W | C` (C last, it may hold a `|`)'):
+            self.assertIn(rule, flat)
 
     def test_baseline_delegate_data_rule_is_content_not_group_in_every_shipped_copy(self):
         # delegate ignores --group now (a stub), so only --content marks data: personal never goes to a work account
