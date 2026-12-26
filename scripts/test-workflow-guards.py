@@ -421,6 +421,11 @@ class ScriptTestShardTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout.splitlines()
 
+    def test_every_suite_is_in_the_makefile_list(self):
+        listed = set(re.findall(r'scripts/(test-[\w.-]+)', '\n'.join(self.listed())))
+        elsewhere = {'test-queue-poller.sh', 'test-gitleaks-config.py'}  # steps of Repository Guards, which has their tools
+        self.assertEqual({path.name for path in (ROOT / 'scripts').glob('test-*')} - listed, elsewhere, 'add it to TEST_SCRIPTS')
+
     def test_shard_and_listing_come_only_from_the_command_line(self):
         """A SHARD or TEST_LIST left in the environment must not turn make gate into one slice or a mere listing."""
         env = {k: v for k, v in os.environ.items() if k not in ('MAKEFLAGS', 'MFLAGS', 'MAKELEVEL')}

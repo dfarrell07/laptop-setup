@@ -1773,9 +1773,6 @@ class WiringTests(unittest.TestCase):
                      'lapse-burner-results.log', 'macOS only']:
             self.assertIn(text, section)
 
-    def test_test_is_registered_in_the_makefile(self):
-        self.assertIn('scripts/test-delegate-lapse-burner.py', (ROOT / 'Makefile').read_text())
-
     def test_burner_requires_personal2_and_cleans_up_when_disabled(self):
         # off by default (owner, 2026-12-16): a machine whose config.yml says nothing stays off (an explicit config.yml value overrides)
         self.assertIs(DEFAULTS['claude_lapse_burner_enabled'], False)
