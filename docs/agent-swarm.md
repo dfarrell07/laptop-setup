@@ -10,13 +10,13 @@ scheduled agents comes in a later phase.
 
 ```text
 agent-swarm validate [--spec DIR] [--syntax-only]   # the spec, its prompt files and this machine's facts
-agent-swarm plan [--spec DIR]                       # what apply would change against the applied snapshot
+agent-swarm plan [--spec DIR] [--require-apply]     # what apply would change against the applied snapshot (exit 1 if apply would refuse)
 agent-swarm sign --key ~/.ssh/id_ed25519_sk         # owner: one touch, writes swarm.sig
 agent-swarm verify [--spec DIR]                     # swarm.sig against agent_swarm_allowed_signers
 agent-swarm apply [--spec DIR]                      # verify, validate, snapshot, switch
 agent-swarm status [--json]                         # applied digest, its signature, whether the spec folder changed
 agent-swarm results NAME                            # paths of an agent's result files, never their text
-agent-swarm ensure [--plan] [--json] [--expect-applied D]  # start the standing agents that no session runs (off until enabled)
+agent-swarm ensure [NAME] [--plan] [--json] [--expect-applied D]  # start the standing agents that no session runs (off until enabled)
 ```
 
 Exit codes: 0 done, 1 refused or invalid (every error on its own line), 2 bad usage.
@@ -34,6 +34,7 @@ swarm kind).
 | `agent_swarm_dir` | `~/.config/laptop-setup/swarm` | the spec folder: `swarm.yml`, the prompt files, `swarm.sig` |
 | `agent_swarm_roots` | `[~/src]` | an agent's `dir` must lie strictly below one of these |
 | `agent_swarm_machine` | `agent_getty_host` | this machine's key under `machines:` |
+| `agent_swarm_ensure_enabled` | `false` | switch on the 5-minute `ensure` timer (off: every run is a plan); see Standing agents |
 | `agent_swarm_allowed_signers` | `[]` | `sk-ssh-ed25519@openssh.com AAAA... comment` lines: the keys apply accepts |
 | `agent_artifacts_drive_account` | `owner` | the drive-sync account that backs up the owner's personal agents' artifacts ([agent-artifacts.md](agent-artifacts.md)) |
 
