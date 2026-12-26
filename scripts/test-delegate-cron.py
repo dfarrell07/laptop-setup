@@ -522,9 +522,9 @@ class CronTests(Base):
 class ArtifactsTests(Base):
     """The folders a scheduled run gets (docs/agent-artifacts.md)."""
 
-    def start(self, content='internal', **settings):
+    def start(self, content='internal', task_extra=None, **settings):
         self.env.settings.update(settings)
-        self.start_one(content=content)
+        self.start_one(content=content, **(task_extra or {}))
         argv = self.env.runs()[0]['argv']
         prompt = Path(argv[argv.index('--prompt-file') + 1]).read_text()
         return prompt, Path(self.env.settings['catalog_dir']) / 'jobs' / 't1'
@@ -589,10 +589,10 @@ class ArtifactsTests(Base):
         # the cursor is published for the next run, which reads it from the kept folder
         self.assertEqual((job / 'artifacts' / 'internal' / run.name / 'cursor.txt').read_text(), 'covered: a.py\nnext: b.py\n')
 
-    def harvested(self, answer, finish=0, findings='minor: a.py:3 swallows an error\nreported\n'):
+    def harvested(self, answer, finish=0, findings='minor: a.py:3 swallows an error\nreported\n', task_extra=None):
         """One run that wrote findings.md, finished and harvested; -> its published folder."""
         self.env.cfg({'result_text': answer})
-        prompt, job = self.start()
+        prompt, job = self.start(task_extra=task_extra)
         run = self.written(prompt)
         if findings is not None:
             (run / 'findings.md').write_text(findings)
@@ -613,6 +613,13 @@ class ArtifactsTests(Base):
                 kept = self.harvested(answer, finish)
                 self.assertTrue((kept / 'findings.md').exists())  # the findings are kept, the claim that they were reported is not
                 self.assertFalse((kept / 'harvested-ok').exists())
+
+    def test_a_filler_run_is_marked_only_when_its_answer_began_with_a_verdict(self):
+        for answer, marked in (('Session limit reached\n', False), ('The findings are in findings.md\n', False), ('VERDICT: clean\n', True)):
+            with self.subTest(answer):
+                self.setUp()
+                kept = self.harvested(answer, task_extra={'expect': 'any'})  # filler takes any text as an ok answer
+                self.assertEqual((kept / 'harvested-ok').exists(), marked)
 
     def test_a_marker_the_run_planted_itself_is_removed_before_its_findings_are_kept(self):
         for plant in ('file', 'folder', 'full folder', 'link'):
