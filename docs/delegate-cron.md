@@ -23,6 +23,8 @@ delegate-cron run ID                  # start one task now (trusted catalog, ove
 delegate-cron pause | resume [--elastic]  # stop or allow new starts; results are still collected
 delegate-cron check                   # PASS/WARN/FAIL lines about this machine; exit 1 only on a FAIL
 delegate-cron hashes                  # the sha256 of every prompt, for editing the catalog
+delegate-cron runtimes                # how long each task's runs took against their limit (to set the budgets)
+delegate-cron accepted                # JSON: the accepted generation and its catalog digest (read only)
 delegate-cron token-set               # a GitHub token for the prefetch fetchers (prompted, or on stdin); prints only its length
 delegate-cron token-check             # ask GitHub how much of the token's rate limit is left (never prints the token)
 delegate-cron tick                    # one tick (the timer runs this)
@@ -172,8 +174,9 @@ With a placeholder the preview prints no fleet-post-sign line to copy; take it f
 Before the owner signs, `make fleet-hashes-check` (no key, no touch) previews what `origin/main` would render (a temporary worktree and this
 checkout's `config.yml`) and compares the two values with the ones in the open `fleet-sign-*` todo item: exit 0 when equal, 1 when a change
 on main moved them (it prints the values the item must then carry), 2 when it cannot tell (a failed fetch, a missing tool, a timeout, an
-item with two hash pairs). Run it after every merge to main until the owner has signed. `--ref HEAD` after `make pull` previews the exact
-tree his screen will show, which differs from `origin/main` when the checkout carries local commits.
+item with two hash pairs). Run it after every merge to main until the owner has signed.
+`.venv/bin/python3 scripts/fleet-hashes-check.py --ref HEAD` (the make target takes no `--ref`) previews the exact tree his screen
+will show, which differs from `origin/main` when the checkout carries local commits.
 Afterwards `python3 scripts/accept-post-sign.py --expect-catalog SHA --expect-swarm SHA` checks, without sudo, that the signature took
 and the machine runs what was shown. Both values are required: the catalog sha256, and the swarm's signing digest (the `digest` line
 shown before the `yes`; the swarm.yml file sha is refused, since it leaves out the prompts). It checks the installed catalog against the
