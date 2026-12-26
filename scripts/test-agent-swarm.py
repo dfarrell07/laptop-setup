@@ -2214,8 +2214,9 @@ run) [ -z "$AF_BOOK" ] || cp "$AF_BOOK" "$AF_LOG.book" 2>/dev/null
      [ -z "$AF_NOSESSION" ] || exit 0
      if [ "${AF_RUN_RC:-0}" != 0 ]; then echo "agent-start: ${AF_RUN_SAYS:-x exited at once}" >&2; exit "$AF_RUN_RC"; fi
      echo "dir: /x"; echo "session: claude-personal-other-chief"; echo "log: /y" ;;
-status) printf 'session: %s\\nstate: running\\npair=%s\\ndir=%s\\nvia=swarm\\nresult: none\\nlast screen:\\ndir=/no\\n' \\
-       "$2" "${AF_PAIR:-claude/personal}" "$AF_DIR" ;;
+status) printf 'session: %s\\nstate: running\\npair=%s\\ndir=%s\\nvia=swarm\\n' "$2" "${AF_PAIR:-claude/personal}" "$AF_DIR"
+       [ -z "$AF_TITLE" ] || printf 'title=%s\\n' "$AF_TITLE"
+       printf 'result: none\\nlast screen:\\ndir=/no\\n' ;;
 stop) [ -z "$AF_RESUMED" ] || cp "$AF_RESUMED" "$AF_LIST2"
      [ -z "$AF_KEPT" ] || echo "kept-worktree: $AF_KEPT"
      [ "${AF_STOP_RC:-0}" = 0 ] || { echo "agent-start: cannot stop" >&2; exit "$AF_STOP_RC"; } ;;
@@ -3080,8 +3081,9 @@ class Ensure(Snapshot):
         long = 'Chief of Staff-and-everything-else'
         agent = {'title': long, 'content': 'open'}
         self.sessions(listed('claude-personal-proj-byhand', long[:25] + '...'))  # as agent-start list cuts it
-        with mock.patch.dict(os.environ, self.env):
+        with mock.patch.dict(os.environ, dict(self.env, AF_TITLE=long)):  # the whole title comes from agent-start status
             sessions = SWARM.agent_start_sessions(self.settings)
+        self.assertEqual(sessions['claude-personal-proj-byhand'][2], long)
         self.assertEqual(SWARM.twins(agent, sessions), ['claude-personal-proj-byhand'])
         self.assertEqual(SWARM.twins(dict(agent, content='internal'), sessions), [])  # the same title: refused there
 
@@ -3116,6 +3118,36 @@ class Ensure(Snapshot):
         self.assertFalse(data['start_possible'])
         self.sessions()
         self.assertTrue(self.ensure('--plan', expect=0)[1]['start_possible'])
+
+    def test_a_long_title_is_compared_whole_not_as_agent_start_list_cuts_it(self):
+        # `agent-start list` cuts a title of over 28 characters to 25 and "...": agent-start's own check compares the whole title
+        def listed(name, title):
+            return '%-40s running   no 2026-12-16T04:55:29Z 5m 1m %-22s %-28s /home/x/my /proj\n' % (
+                name, 'claude/personal', title if len(title) <= 28 else title[:25] + '...')
+
+        def declare(title):
+            self.data['machines']['m1']['agents'] = [dict(CHIEF, title=title)]
+            self.data['serial'] += 1
+            self.write_spec()
+            self.sign()
+            self.apply()
+
+        declare('Chief of Staff Assistant')  # starts as "Chief of Staff Assistant-personal": 33 characters, listed as "...Assistant-..."
+        self.sessions(listed('claude-personal-proj-byhand', 'Chief of Staff Assistant'))  # another title: not refused
+        code, data, _ = self.ensure('--plan')
+        self.assertFalse(data['agents'][0]['why'].startswith('cannot start'), data['agents'][0]['why'])
+        self.assertTrue(data['start_possible'])
+        declare('Executive Assistants Planning')  # 29 characters; the launch title has 38
+        whole = 'Executive Assistants Planning-personal'
+        for title, held in ((whole, True), ('Executive Assistants Planning-other', False)):  # the same 25 characters first
+            self.sessions(listed('claude-personal-proj-byhand', title))
+            code, data, _ = self.ensure('--plan', env={'AF_TITLE': title})
+            self.assertEqual(data['agents'][0]['why'].startswith('cannot start: claude-personal-proj-byhand'), held, title)
+            self.assertEqual(data['start_possible'], not held, title)
+        # a status that says nothing leaves the cut title: never a "cannot start" on a guess
+        self.sessions(listed('claude-personal-proj-byhand', whole))
+        _, data, _ = self.ensure('--plan')
+        self.assertFalse(data['agents'][0]['why'].startswith('cannot start'), data)
 
     def test_plan_and_ensure_plan_show_the_launch_title_and_the_session_name(self):
         self.data['machines']['m1']['agents'].append(dict(CHIEF, name='chief2', title='Chief Two'))
