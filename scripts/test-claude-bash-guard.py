@@ -601,6 +601,16 @@ class OneScriptReadsEveryCommandOnce(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(decide_bg(command, background, says=says), 'deny')
 
+    def test_osascript_and_sfltool_on_a_later_line_are_denied_like_those_on_the_first(self):
+        self.check([("echo hi\nosascript -e 'tell application \"Finder\" to quit'", 'osascript'),
+                    ("cd x\n\nmake & osascript -e 'tell app \"Finder\" to activate'", 'osascript'),
+                    ('ls\nsfltool dumpbtm', 'sfltool')])
+
+    def test_a_hash_after_a_backslash_newline_is_no_comment(self):
+        # bash joins the lines: `echo a#x; rm -rf $D` runs the rm
+        self.check([('echo a\\\n#x; rm -rf $D', 'literal absolute')])
+        self.passes(['echo a \\\n#x; rm -rf $D'])  # after a space it starts a comment
+
     def test_command_v_runs_nothing(self):
         self.passes(['command -v sfltool', 'if command -v sfltool >/dev/null; then echo yes; fi', 'command -v cat > f <<E',
                      'command -V osascript', 'command -pv rm'])
