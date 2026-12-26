@@ -94,7 +94,7 @@ class NotesCase(unittest.TestCase):
         seed = self.base / 'seed'
         sh(['git', 'clone', '-q', str(self.bare), str(seed)])
         (seed / 'store.yml').write_text(f'version: 1\nrepo_id: test-store\nage_recipient: {recipient}\n'
-                                        'areas: [review, handoff, runs, journal, steps, facts]\nmax_entry_bytes: 262144\n')
+                                        'areas: [review, handoff, journal, steps, facts, runs]\nmax_entry_bytes: 262144\n')
         env = {'HOME': str(self.base), 'PATH': os.environ['PATH'], 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1',
                'GIT_AUTHOR_NAME': 'n', 'GIT_AUTHOR_EMAIL': 'n@example.invalid', 'GIT_COMMITTER_NAME': 'n',
                'GIT_COMMITTER_EMAIL': 'n@example.invalid'}
@@ -726,8 +726,8 @@ class CheckAndStatus(NotesCase):
         path = self.m1.repo / 'store.yml'
         good = path.read_text()
         for bad in (good.replace('262144', '-5'), good.replace('262144', '[1, 2]'), good.replace('262144', '0'),
-                    good.replace('262144', '99999999999'), good.replace('[review, handoff, runs, journal, steps, facts]', '[../etc]'),
-                    good.replace('[review, handoff, runs, journal, steps, facts]', '[/abs]'), good + 'x' * 70000):
+                    good.replace('262144', '99999999999'), good.replace('[review, handoff, journal, steps, facts, runs]', '[../etc]'),
+                    good.replace('[review, handoff, journal, steps, facts, runs]', '[/abs]'), good + 'x' * 70000):
             path.write_text(bad)
             done = self.m1.run('check')
             self.assertEqual(done.returncode, 2, (bad[-40:], done.stdout, done.stderr))
