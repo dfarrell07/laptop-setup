@@ -190,8 +190,8 @@ class SharedVault(unittest.TestCase):
             env = self.env('a', self.tmp / 'machine-a')
         self.assertFalse((Path(env['PATH']) / unreadable.name).exists())
 
-    def fallback_python_env(self, repo):
-        env = self.env('a', repo)
+    def fallback_python_env(self, repo, name='a'):
+        env = self.env(name, repo)
         python = Path(env['PATH']) / 'python3'
         python.unlink(missing_ok=True)
         # Model Homebrew Python without Ansible, but keep stdlib lock handling available.
@@ -235,6 +235,40 @@ class SharedVault(unittest.TestCase):
         self.assertIn('differs', result.stderr)
         self.assertEqual((b / self.VAULT).read_bytes(), before)
         self.assertEqual(kept.read_text(), 'different preserved vault\n')
+
+    def test_a_second_machine_takes_the_published_entry_and_makes_nothing(self):
+        a = self.init_a()
+        fake = self.tmp / 'fake-gh'
+        fake.mkdir()
+        called = self.tmp / 'gh-called'
+        (fake / 'gh').write_text(f'#!/bin/sh\necho "$@" >> {called}\n[ "$2" = user ] && echo \'{{"login": "someone"}}\' && exit 0\n'
+                                 'echo "gh: Not Found (HTTP 404)" >&2\nexit 1\n')
+        (fake / 'gh').chmod(0o755)
+        env_a = self.fallback_python_env(a)
+        env_a = dict(env_a, PATH=f'{fake}:{env_a["PATH"]}')
+        seen = {name: self.tmp / f'seen-{name}' for name in 'ab'}
+        digest = ('import hashlib\n'
+                  'pathlib.Path("{}").write_text(json.dumps(\n'
+                  '    {{k: hashlib.sha256(v.encode()).hexdigest() for k, v in entry.items()}}, sort_keys=True))\n')
+        self.record_agent_notes_apply(a, digest.format(seen['a']))
+        command = ['bash', str(a / 'scripts/vault-shared.sh'), 'agent-notes', 'someone/agent-notes']
+        made = run(command, cwd=a, env=env_a, check=False)
+        self.assertEqual(made.returncode, 0, made.stderr)
+        self.assertTrue(called.exists())            # the first machine looked at GitHub before it made a new store
+        called.unlink()
+        self.shared('a', a, 'add-key', RECIPIENT=self.keys['b'][1])
+        head = run(['git', '--git-dir', str(self.remote), 'rev-parse', 'main']).stdout
+        command_b = ['bash', str(self.tmp / 'machine-b/scripts/vault-shared.sh'), 'agent-notes', 'someone/agent-notes']
+        b = self.machine('b', None)
+        self.shared('b', b, 'join')
+        self.record_agent_notes_apply(b, digest.format(seen['b']))
+        env_b = self.fallback_python_env(b, 'b')
+        env_b = dict(env_b, PATH=f'{fake}:{env_b["PATH"]}')
+        result = run(command_b, cwd=b, env=env_b, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(seen['b'].read_text(), seen['a'].read_text())     # the same keys, the same repository, the same id
+        self.assertFalse(called.exists())                                  # a later machine does without gh
+        self.assertEqual(run(['git', '--git-dir', str(self.remote), 'rev-parse', 'main']).stdout, head)    # and publishes nothing
 
     def test_each_wait_for_the_yubikey_says_so_when_it_starts(self):
         # The plugin may wait for a touch in silence: every step that needs the key prints a ">>> YubiKey:" line on
@@ -1308,6 +1342,23 @@ class SharedVault(unittest.TestCase):
         self.assertFalse(copy.exists())
         self.assertEqual(list(runtime.iterdir()), [])
 
+    def record_agent_notes_apply(self, repo, record):
+        """Swap the machine half (`agent-notes-init.py apply`) for a recorder: `record` is Python source that runs with `entry`,
+        the decoded entry. Every other use of the module (vault-set-agent-notes loads it) still reaches the real one."""
+        (repo / 'scripts/agent-notes-init.py').write_text(
+            'import importlib.util, json, os, pathlib, re, shutil, subprocess, sys\n'
+            'if sys.argv[1:] == ["apply"]:\n'
+            '    entry = json.load(sys.stdin)\n'
+            '    assert not any(entry["identity"] in v for v in os.environ.values()), "the entry reached the environment"\n'
+            + ''.join('    ' + line + '\n' for line in record.splitlines())
+            + '    sys.exit(0)\n'
+            'path = pathlib.Path(__file__).with_name("real-agent-notes-init.py")\n'
+            'spec = importlib.util.spec_from_file_location("real", path)\n'
+            'module = importlib.util.module_from_spec(spec)\n'
+            'spec.loader.exec_module(module)\n'
+            'globals().update({k: v for k, v in vars(module).items() if not k.startswith("__")})\n')
+        shutil.copy(ROOT / 'scripts/agent-notes-init.py', repo / 'scripts/real-agent-notes-init.py')
+
     def test_agent_notes_entry_is_published_before_this_machine_is_touched(self):
         a = self.init_a()
         env = self.fallback_python_env(a)
@@ -1319,21 +1370,9 @@ class SharedVault(unittest.TestCase):
         env = dict(env, PATH=f'{fake}:{env["PATH"]}')
         seen = self.tmp / 'notes-seen'
         # the machine half is tested in test-agent-notes-init.py: here it records what was on GitHub when it got the entry
-        (a / 'scripts/agent-notes-init.py').write_text(
-            'import importlib.util, json, pathlib, re, shutil, subprocess, sys\n'
-            'if sys.argv[1:] == ["apply"]:\n'
-            '    entry = json.load(sys.stdin)\n'
-            '    import os\n'
-            '    assert not any(entry["identity"] in v for v in os.environ.values()), "the entry reached the environment"\n'
-            f'    log = subprocess.check_output(["git", "--git-dir={self.remote}", "log", "-1", "--format=%s", "main"])\n'
-            f'    pathlib.Path("{seen}").write_text(log.decode() + entry["repo"])\n'
-            '    sys.exit(0)\n'
-            'path = pathlib.Path(__file__).with_name("real-agent-notes-init.py")\n'
-            'spec = importlib.util.spec_from_file_location("real", path)\n'
-            'module = importlib.util.module_from_spec(spec)\n'
-            'spec.loader.exec_module(module)\n'
-            'globals().update({k: v for k, v in vars(module).items() if not k.startswith("__")})\n')
-        shutil.copy(ROOT / 'scripts/agent-notes-init.py', a / 'scripts/real-agent-notes-init.py')
+        self.record_agent_notes_apply(a, 'log = subprocess.check_output(["git", "--git-dir=' + str(self.remote)
+                                      + '", "log", "-1", "--format=%s", "main"])\n'
+                                      f'pathlib.Path("{seen}").write_text(log.decode() + entry["repo"])\n')
         hook = self.remote / 'hooks/pre-receive'
         hook.write_text('#!/bin/sh\nexit 1\n')
         hook.chmod(0o755)
