@@ -744,6 +744,7 @@ FETCHERS = {
 REQUIRED = {'subm-open-prs': (), 'subm-release-health': (), 'subm-release-mgmt': (), 'subm-fbc-addon': (), 'evpn-open-prs': (),
             'jira-issues': ('projects',)}
 CHOICES = {'trigger': ('weekly', 'pr-changed')}
+# max_items_per_day is the engine's own limit (no fetcher here takes it yet); it stays so a fetcher can declare one
 INT_RANGE = {'max_items_per_day': (1, 20), 'max_items': (1, 50), 'window_days': (1, 30), 'max_issues': (1, 40), 'comments': (0, 3)}
 JIRA_PROJECT_RE = re.compile(r'[A-Z][A-Z0-9]{1,9}\Z')
 JIRA_COMPONENT_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9 ._/-]{0,59}\Z')
