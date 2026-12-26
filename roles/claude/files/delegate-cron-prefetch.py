@@ -1129,7 +1129,6 @@ MAX_TREE_FILES = 100000
 MAX_UNPACKED = 2 * 1024 * 1024 * 1024
 DOWNLOAD_SECONDS = 600
 MAX_NOTES = 40
-PRIORITY_NOTES = 10  # of MAX_NOTES, kept for the notes that say a check, status or commit list was cut
 MAX_TREE_ENTRIES = 400000  # entries inspected per tarball, whatever is kept
 
 THREADS_QUERY = ('query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){'
@@ -1179,17 +1178,17 @@ class Snap(object):
                     self.errors.append({'what': what[:120], 'status': exc.status or 'error', 'msg': str(exc)[:100]})
             return None
 
-    def note(self, what, reason, priority=False):
-        """Record a cut; the last PRIORITY_NOTES places are for priority notes, and finish() says how many notes were left out."""
-        if len(self.truncated) < (MAX_NOTES if priority else MAX_NOTES - PRIORITY_NOTES):
+    def note(self, what, reason):
+        """Record a cut; finish() says how many notes were left out."""
+        if len(self.truncated) < MAX_NOTES:
             self.truncated.append({'what': what[:120], 'reason': reason})
         else:
             self.notes_dropped += 1
 
-    def note_cut(self, what, kept, total, priority=False):
-        """Note a list GitHub said is longer than what its one page gave: a failing check past the cut would read as passing."""
+    def note_cut(self, what, kept, total):
+        """Note a list GitHub said is longer than what its one page gave."""
         if type(total) is int and total > kept:
-            self.note(what, 'only %d of %d are kept' % (kept, total), priority)
+            self.note(what, 'only %d of %d are kept' % (kept, total))
 
     def put(self, rel, data):
         if isinstance(data, str):
@@ -1274,9 +1273,14 @@ def fetch_threads(snap, repo, number):
                     'path': node.get('path'), 'line': node.get('line'),
                     'comments': [{'author': ((c or {}).get('author') or {}).get('login'), 'created_at': (c or {}).get('createdAt'),
                                   'body': cut((c or {}).get('body'), REVIEW_CAP)} for c in comments]})
-    if cut_threads:  # one note for the pull request: a note per thread would crowd the check-run notes out of MAX_NOTES
+    if cut_threads:  # one note for the pull request: a note per thread would crowd the others out of MAX_NOTES
         snap.note(what, 'comments of %d of %d review threads are cut' % (cut_threads, len(out)))
     return out
+
+
+def whole_count(total, kept=0):
+    """A count GitHub gave, or None when it is no number a list of `kept` can have: the prompts read None as cut."""
+    return total if type(total) is int and total >= kept else None
 
 
 def write_pr(snap, repo, dirname, pull, light=False):
@@ -1340,12 +1344,14 @@ def write_pr(snap, repo, dirname, pull, light=False):
             snap.put_json(base + 'threads.json', {'review_threads': threads, 'issue_comments': issue})
     else:
         reviews_raw = []
+    # commits_total: only one above what commits.json holds says something there, so one below it is not checked
     meta = {'number': number, 'title': full.get('title'), 'author': pr_author(full), 'base': (full.get('base') or {}).get('ref'),
             'head_sha': head_sha, 'head_repo': ((full.get('head') or {}).get('repo') or {}).get('full_name'),
             'draft': bool(full.get('draft')), 'state': full.get('state'), 'created_at': full.get('created_at'),
             'updated_at': full.get('updated_at'), 'labels': [l.get('name') for l in full.get('labels') or [] if isinstance(l, dict)],
             'mergeable_state': full.get('mergeable_state'), 'additions': full.get('additions'),
-            'deletions': full.get('deletions'), 'changed_files': full.get('changed_files'), 'body': cut(full.get('body'), TEXT_CAP),
+            'deletions': full.get('deletions'), 'changed_files': full.get('changed_files'), 'commits_total': whole_count(full.get('commits')),
+            'body': cut(full.get('body'), TEXT_CAP),
             'requested_reviewers': [r.get('login') for r in full.get('requested_reviewers') or [] if isinstance(r, dict)],
             'diff_truncated': diff_cut, 'review_state': review_state(reviews_raw)}
     if files is not None:
@@ -1354,16 +1360,21 @@ def write_pr(snap, repo, dirname, pull, light=False):
     runs = snap.step(what + ' check runs', get_data, env, '/repos/%s/commits/%s/check-runs?per_page=100' % (repo, head_sha))
     status = snap.step(what + ' statuses', get_data, env, '/repos/%s/commits/%s/status?per_page=100' % (repo, head_sha))
     runs, status = (x if isinstance(x, dict) else None for x in (runs, status))
-    if runs is not None or status is not None:
-        for part, key in ((runs, 'check_runs'), (status, 'statuses')):
-            snap.note_cut('%s %s' % (what, key), len((part or {}).get(key) or []), (part or {}).get('total_count'), priority=True)
-        snap.put_json(base + 'checks.json', {
-            'check_runs': [{'name': r.get('name'), 'status': r.get('status'), 'conclusion': r.get('conclusion'),
-                            'completed_at': r.get('completed_at')}
-                           for r in (runs or {}).get('check_runs') or [] if isinstance(r, dict)],
-            'statuses': [{'context': s.get('context'), 'state': s.get('state'), 'description': cut(s.get('description'), 300),
-                          'updated_at': s.get('updated_at')}
-                         for s in (status or {}).get('statuses') or [] if isinstance(s, dict)]})
+    # Always written, with the totals beside the lists: a failing check past a cut, or one not fetched, must not read as passing.
+    totals = {}
+    for part, key in ((runs, 'check_runs'), (status, 'statuses')):
+        kept = len((part or {}).get(key) or [])
+        total = (part or {}).get('total_count')
+        snap.note_cut('%s %s' % (what, key), kept, total)
+        totals[key + '_total'] = whole_count(total, kept)  # None: not fetched, or no count to trust
+    snap.put_json(base + 'checks.json', {
+        **totals,
+        'check_runs': [{'name': r.get('name'), 'status': r.get('status'), 'conclusion': r.get('conclusion'),
+                        'completed_at': r.get('completed_at')}
+                       for r in (runs or {}).get('check_runs') or [] if isinstance(r, dict)],
+        'statuses': [{'context': s.get('context'), 'state': s.get('state'), 'description': cut(s.get('description'), 300),
+                      'updated_at': s.get('updated_at')}
+                     for s in (status or {}).get('statuses') or [] if isinstance(s, dict)]})
     if not light:
         got = snap.step(what + ' commits', api_pages, env, '/repos/%s/pulls/%d/commits' % (repo, number))  # oldest first, 250 at most
         if got is not None:
@@ -1371,9 +1382,9 @@ def write_pr(snap, repo, dirname, pull, light=False):
             total = full.get('commits')
             if type(total) is int and total > MAX_LISTED_COMMITS:  # GitHub lists the oldest 250 only: the newest commits are not here
                 snap.note(what + ' commits', 'only %d of %d are kept: the newest of the oldest %d, so the newest %d commits are missing'
-                          % (len(kept), total, MAX_LISTED_COMMITS, total - MAX_LISTED_COMMITS), priority=True)
+                          % (len(kept), total, MAX_LISTED_COMMITS, total - MAX_LISTED_COMMITS))
             else:
-                snap.note_cut(what + ' commits', len(kept), total, priority=True)
+                snap.note_cut(what + ' commits', len(kept), total)
             snap.put_json(base + 'commits.json', [
                 {'sha': c.get('sha'), 'message': cut(((c.get('commit') or {}).get('message')), COMMIT_CAP),
                  'author': (c.get('author') or {}).get('login'),  # the GitHub login only: the git name below is free text

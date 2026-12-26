@@ -2015,10 +2015,10 @@ class SubmBase(unittest.TestCase):
         self.route('%s/issues/%d/comments' % (r, number), [{'user': {'login': 'carol'}, 'created_at': ago(1), 'body': 'x' * 5000}])
         self.route('%s/pulls/%d/commits' % (r, number), [{'sha': head, 'author': {'login': user}, 'commit': {
             'message': 'm' * 3000, 'committer': {'date': ago(3)}}}])
-        self.route('%s/commits/%s/check-runs' % (r, head), {'check_runs': [{'name': 'lint', 'status': 'completed',
+        self.route('%s/commits/%s/check-runs' % (r, head), {'total_count': 1, 'check_runs': [{'name': 'lint', 'status': 'completed',
                                                                             'conclusion': 'success',
                                                                             'completed_at': ago(1)}]})
-        self.route('%s/commits/%s/status' % (r, head), {'statuses': [{'context': 'prow', 'state': 'success',
+        self.route('%s/commits/%s/status' % (r, head), {'total_count': 1, 'statuses': [{'context': 'prow', 'state': 'success',
                                                                       'description': 'ok', 'updated_at': ago(1)}]})
 
     def threads(self, nodes):
@@ -2281,6 +2281,48 @@ class SubmOpenPrs(SubmBase):
         self.assertEqual(notes.get('submariner-io/submariner#1 commits'),
                          'only 100 of 300 are kept: the newest of the oldest 250, so the newest 50 commits are missing')
 
+    def test_every_cut_check_list_shows_in_its_own_file_however_many_pull_requests_have_one(self):
+        self.standard()
+        base = '/repos/submariner-io/submariner'
+        self.lists(submariner=[full_pull(n, '%040x' % n) for n in range(1, 26)])
+        for n in range(1, 26):  # three cut lists each: more than the notes hold
+            sha = '%040x' % n
+            self.pr_api('submariner-io/submariner', n, sha)
+            self.route('%s/pulls/%d' % (base, n), dict(full_pull(n, sha), commits=130))
+            self.route('%s/commits/%s/check-runs' % (base, sha), {'total_count': 140, 'check_runs': [{'name': 'lint'}] * 100})
+            self.route('%s/commits/%s/status' % (base, sha), {'total_count': 145, 'statuses': [{'context': 'prow'}] * 100})
+        self.run_f('subm-open-prs')
+        self.assertIn('more notes were left out', self.readj('daily', 'manifest.json')['truncated'][-1]['reason'])
+        for n in range(1, 26):
+            checks = self.readj('daily', 'prs', 'submariner', str(n), 'checks.json')
+            self.assertEqual((checks['check_runs_total'], len(checks['check_runs'])), (140, 100), n)
+            self.assertEqual((checks['statuses_total'], len(checks['statuses'])), (145, 100), n)
+            self.assertEqual(self.readj('daily', 'prs', 'submariner', str(n), 'meta.json')['commits_total'], 130, n)
+
+    def test_a_total_that_is_no_count_of_its_list_is_null_never_the_list_length(self):
+        self.standard()
+        base = '/repos/submariner-io/submariner'
+        runs = [{'name': 'lint'}] * 100
+        for total in (None, '140', 140.0, True, -1):
+            with self.subTest(total):
+                self.route('%s/commits/%s/check-runs' % (base, SHA1), {'total_count': total, 'check_runs': runs})
+                self.route('%s/pulls/1' % base, dict(full_pull(1, SHA1), commits=total))
+                self.run_f('subm-open-prs')
+                self.assertIsNone(self.readj('daily', 'prs', 'submariner', '1', 'checks.json')['check_runs_total'])
+                self.assertIsNone(self.readj('daily', 'prs', 'submariner', '1', 'meta.json')['commits_total'])
+
+    def test_a_check_list_that_was_not_fetched_has_no_total_and_a_whole_one_has_its_length(self):
+        self.standard()
+        self.fake.fail['/repos/submariner-io/submariner/commits/%s/status' % SHA1] = (500, {}, b'boom')
+        self.run_f('subm-open-prs')
+        checks = self.readj('daily', 'prs', 'submariner', '1', 'checks.json')
+        self.assertEqual((checks['statuses'], checks['statuses_total']), ([], None))
+        self.assertEqual((len(checks['check_runs']), checks['check_runs_total']), (1, 1))
+        self.fake.fail['/repos/submariner-io/submariner/commits/%s/check-runs' % SHA1] = (500, {}, b'boom')
+        self.run_f('subm-open-prs')
+        self.assertEqual(self.readj('daily', 'prs', 'submariner', '1', 'checks.json'),
+                         {'check_runs': [], 'check_runs_total': None, 'statuses': [], 'statuses_total': None})
+
     def test_cut_thread_comments_are_one_note_per_pr_and_leave_room_for_the_check_run_notes(self):
         self.standard()
         base = '/repos/submariner-io/submariner'
@@ -2323,16 +2365,16 @@ class SubmTarballs(SubmBase):
         os.makedirs(self.snap)
         return pf.Snap(self.env, self.snap, '01', 24)
 
-    def test_a_check_note_survives_45_thread_cuts_and_the_notes_left_out_are_counted(self):
+    def test_the_notes_left_out_are_counted(self):
         snap = self.snapobj()
         for n in range(45):
             snap.note_cut('o/r#%d review threads' % n, 100, 150)
-        snap.note_cut('o/r#1 check_runs', 100, 140, priority=True)
         snap.finish()
-        notes = snap.truncated
-        self.assertIn({'what': 'o/r#1 check_runs', 'reason': 'only 100 of 140 are kept'}, notes)
-        self.assertEqual(notes[-1], {'what': 'notes', 'reason': '15 more notes were left out'})
-        self.assertLessEqual(len(notes), pf.MAX_NOTES + 1)
+        self.assertEqual(len(snap.truncated), pf.MAX_NOTES + 1)
+        self.assertEqual(snap.truncated[-1], {'what': 'notes', 'reason': '5 more notes were left out'})
+
+    def test_a_count_below_its_own_list_is_no_count(self):
+        self.assertEqual([pf.whole_count(n, 100) for n in (99, 100, 101)], [None, 100, 101])
 
     def test_a_list_as_long_as_it_is_kept_leaves_no_note(self):
         snap = self.snapobj()
