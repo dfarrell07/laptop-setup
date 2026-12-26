@@ -8,7 +8,7 @@ machine and the repository is `sync`, run by a timer. Tested in `scripts/test-ag
 ## Commands
 
 ```text
-agent-notes append --area A --id ID --event E [--ref EVENT_ID]   one JSON object on stdin (at most 64 KB); prints the event id
+agent-notes append --area A --id ID --event E   one JSON object on stdin (at most 64 KB); prints the event id
 agent-notes read --area A [--id ID] [--since TS] [--latest|--own-latest] [--json]   one JSON object per line
 agent-notes check                      exit 0 ok, 1 not configured, 2 broken
 agent-notes status [--json]            configured or not, notes in the checkout and the spool, remote health
@@ -19,7 +19,7 @@ Exit codes of `append` and `read`: 0 done, 2 usage or a broken setup, 3 refused 
 this machine or the spool is full (nothing written). A caller that only mirrors something (the handoff copy) ignores a non-zero
 exit; a caller that must not lose data reads the code.
 
-`read` prints `{event_id, author, counter, ts, area, id, event, ref, payload, sig}` per note, oldest first. `--latest` keeps the
+`read` prints `{event_id, author, counter, ts, area, id, event, payload, sig}` per note, oldest first. `--latest` keeps the
 newest note per id. `--own-latest` keeps each machine's newest `update` about itself (id = author), and verifies and decrypts
 nothing older, so it stays fast as the store grows; it does not report counter gaps. `--since TS` is Unix seconds and looks back a
 further 5 minutes for clock skew. A note that fails verification is left out and counted on stderr. A counter gap or a repeat for an
@@ -37,7 +37,7 @@ author is reported on stderr and is never fatal.
 | `runs`, `machine`, `project` | `item update` | per-run records, per-machine state, per-project notes |
 | others in `store.yml` | `item update` | whatever the store lists |
 
-An `id` is 1-128 characters of letters, digits and `. _ : + space -`. `--ref` links an event to an earlier one by its event id.
+An `id` is 1-128 characters of letters, digits and `. _ : + space -`.
 
 The areas are fixed when the store is created (first `make agent-notes-init`); init refuses a store whose areas differ from its own
 (`other_store`), so a store made with fewer areas is recreated, not migrated. No store exists before that first init.
@@ -71,8 +71,8 @@ long-running agent on the same job read and write the same key in area `journal`
 
 ## What `append` refuses
 
-It refuses, writes nothing and exits 3 for: an area that `store.yml` does not list, an event the area does not allow, a bad id or
-ref, a payload that is not UTF-8 JSON (NaN, Infinity and lone surrogates are not), is not one object, holds a NUL or is over
+It refuses, writes nothing and exits 3 for: an area that `store.yml` does not list, an event the area does not allow, a bad id,
+a payload that is not UTF-8 JSON (NaN, Infinity and lone surrogates are not), is not one object, holds a NUL or is over
 64 KB, and a payload that looks like it holds a secret: private keys, age secret keys, GitHub, AWS, Slack and GitLab tokens,
 `password:`/`token:`/`secret:` values, and a string of 8 or more characters under a key named like `token`, `password`,
 `secret`, `api_key` or `credentials` (checked on the decoded JSON, so escapes do not hide it). There is no override: a caller
@@ -87,7 +87,7 @@ One file per event, `AREA/YYYY-MM/MACHINE-COUNTER-EVENTID12.note`:
 agent-notes 1
 {"area":"review","author":"m1","counter":7,"ts":1797000000,"v":1}
 <ssh signature, base64, one line>
-<age ciphertext of {"id","event","ref","payload"}>
+<age ciphertext of {"id","event","payload"}>
 ```
 
 - The header is cleartext: author (an opaque machine id such as `m1`), a per-author counter, the time and the area. Item ids,

@@ -156,8 +156,8 @@ class AppendAndRead(NotesCase):
         self.assertEqual(read.returncode, 0, read.stderr)
         self.assertEqual(len(rows), 1)
         row = rows[0]
-        self.assertEqual((row['event_id'], row['author'], row['counter'], row['area'], row['id'], row['event'], row['ref'],
-                          row['payload'], row['sig']), (event_id, 'm1', 1, 'review', 'item-1', 'item', None,
+        self.assertEqual((row['event_id'], row['author'], row['counter'], row['area'], row['id'], row['event'],
+                          row['payload'], row['sig']), (event_id, 'm1', 1, 'review', 'item-1', 'item',
                                                         {'title': 'Ask', 'n': 3}, 'ok'))
         self.assertAlmostEqual(row['ts'], time.time(), delta=60)
 
@@ -210,14 +210,10 @@ class AppendAndRead(NotesCase):
         _, rows = self.m1.read('handoff', '--since', str(int(time.time()) - 5))
         self.assertEqual(len(rows), 3)
 
-    def test_ref_links_an_event_and_must_be_an_event_id(self):
-        first = self.m1.append('review', 'item-1', 'item', {'title': 'x'}).stdout.strip()
-        done = self.m1.append('review', 'item-1', 'verify', {'status': 'current'}, '--ref', first)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        _, rows = self.m1.read('review', '--id', 'item-1')
-        self.assertEqual([r['ref'] for r in rows], [None, first])
-        done = self.m1.append('review', 'item-1', 'verify', {'status': 'current'}, '--ref', 'nothash')
-        self.assertEqual(done.returncode, 3)
+    def test_append_has_no_ref_option(self):
+        done = self.m1.append('review', 'item-1', 'verify', {'status': 'current'}, '--ref', 'x' * 32)
+        self.assertEqual(done.returncode, 2)
+        self.assertEqual(self.m1.read('review')[1], [])
 
     def test_counters_rise_and_survive_a_lost_counter_file(self):
         for n in range(3):
@@ -432,7 +428,6 @@ class Policy(NotesCase):
         self.refused('--area', 'review', '--id', 'i', '--event', 'item', stdin='{"x": Infinity}')
         self.refused('--area', 'review', '--id', 'i', '--event', 'item', stdin='{"x": "\\ud800"}')
         self.refused('--area', 'review', '--id', 'i\n', '--event', 'item')
-        self.refused('--area', 'review', '--id', 'i', '--event', 'verify', '--ref', 'a' * 32 + '\n', stdin='{"a": 1}')
 
     def test_handoff_area_takes_item_and_update(self):
         for event in ('item', 'update'):
@@ -456,7 +451,7 @@ class Policy(NotesCase):
         try:
             mod.SPOOL_CAP = 100
             with self.assertRaises(mod.NotConfigured) as caught:
-                mod.append('review', 'i', 'item', None, b'{"a": 1}')
+                mod.append('review', 'i', 'item', b'{"a": 1}')
             self.assertIn('spool is over', str(caught.exception))
         finally:
             os.environ['HOME'] = old_home
@@ -783,12 +778,12 @@ class CheckAndStatus(NotesCase):
         mod = self.module()
         p = mod.paths()
         store = mod.load_store(p)
-        good = {'id': 'x', 'event': 'item', 'ref': None, 'payload': {}}
+        good = {'id': 'x', 'event': 'item', 'payload': {}}
         cases = [('review', dict(good, event='x')), ('review', dict(good, event=[1])), ('review', dict(good, event={'a': 1})),
-                 ('handoff', dict(good, event='drop')), ('review', dict(good, ref='zz')), ('review', dict(good, payload=[])),
+                 ('handoff', dict(good, event='drop')), ('review', dict(good, payload=[])),
                  ('review', dict(good, id='')), ('review', [1]),
                  ('review', dict(good, payload={'x': '\ud800'}))]
-        cases.append(('review', {k: v for k, v in good.items() if k != 'ref'}))
+        cases += [('review', good), ('review', dict(good, ref='zz'))]     # an unknown key (an old `ref`) is ignored, not refused
         for n, (area, inner) in enumerate(cases, 1):
             header = json.dumps({'v': 1, 'author': 'm1', 'counter': n, 'ts': 1797000000, 'area': area}, sort_keys=True,
                                 separators=(',', ':')).encode()
@@ -799,8 +794,9 @@ class CheckAndStatus(NotesCase):
             self.planted(rel, b'agent-notes 1\n' + header + b'\n' + sig.encode() + b'\n' + ct, self.m1)
         done, rows = self.m1.read('handoff')
         self.assertEqual((done.returncode, rows), (0, []), done.stderr)
-        done, rows = self.m1.read('review')       # only the note without a `ref` key is readable, with ref null
-        self.assertEqual((done.returncode, [r['ref'] for r in rows], [r['counter'] for r in rows]), (0, [None], [len(cases)]), done.stderr)
+        done, rows = self.m1.read('review')       # only the two well-formed notes are readable
+        self.assertEqual((done.returncode, [r['id'] for r in rows], [r['counter'] for r in rows]),
+                         (0, ['x', 'x'], [len(cases) - 1, len(cases)]), done.stderr)
         self.assertNotIn('Traceback', done.stderr)
         self.assertIn('not readable notes', self.m1.read('review')[0].stderr)
 

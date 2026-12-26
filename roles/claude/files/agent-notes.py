@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """agent-notes: the writer and reader of the shared, signed and encrypted agent notes store (docs/agent-notes.md).
 
-  agent-notes append --area A --id ID --event E [--ref EVENT_ID]   one JSON object on stdin; writes one note into the spool
+  agent-notes append --area A --id ID --event E   one JSON object on stdin; writes one note into the spool
   agent-notes read --area A [--id ID] [--since TS] [--latest]   one JSON object per line on stdout
   agent-notes check                                                exit 0 ok, 1 not configured, 2 broken
   agent-notes status [--json]                                      what is configured and how much is waiting
   agent-notes sync [--quick]                                       spool -> checkout -> remote; exit 0, 5 remote unreachable
 
 A note is one file: a text line `agent-notes 1`, the cleartext header (JSON: version, author machine id, counter, time, area),
-an ssh signature (base64, one line) and the age ciphertext of {id, event, ref, payload}. The signature (`ssh-keygen -Y sign`,
+an ssh signature (base64, one line) and the age ciphertext of {id, event, payload}. The signature (`ssh-keygen -Y sign`,
 namespace `agent-notes`) covers `repo_id NUL relpath NUL header NUL ciphertext`, so a note copied to another path or area, or with
 another header, is refused, and it is checked before anything is decrypted. `append` never touches the network or git: it writes
 into ~/.local/state/agent-notes/spool/ and a later `sync` moves spool files into the checkout.
@@ -60,7 +60,6 @@ DEFAULT_EVENTS = {'item', 'update'}
 AREA = re.compile(r'[a-z][a-z0-9_-]{0,31}')
 ITEM = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:+ -]{0,127}')
 MACHINE = re.compile(r'[a-z0-9]{1,16}')
-EVENT_ID = re.compile(r'[0-9a-f]{32}')
 RECIPIENT = re.compile(r'age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}')
 MONTH = re.compile(r'\d{4}-(0[1-9]|1[0-2])')
 SENSITIVE_KEY = re.compile(
@@ -497,15 +496,13 @@ def no_constant(name):
     raise ValueError(name)
 
 
-def check_payload(area, item_id, event, ref, raw, store):
+def check_payload(area, item_id, event, raw, store):
     if area not in store['areas']:
         raise Refused('unknown area')
     if event not in EVENTS.get(area, DEFAULT_EVENTS):
         raise Refused('that event is not allowed in this area')
     if not ITEM.fullmatch(item_id):
         raise Refused('the id must be 1-128 characters of letters, digits and . _ : + space -')
-    if ref is not None and not EVENT_ID.fullmatch(ref):
-        raise Refused('--ref must be an event id (32 hex characters)')
     if len(raw) > CLI_CAP:
         raise Refused(f'the payload is over {CLI_CAP} bytes')
     try:
@@ -553,11 +550,11 @@ def write_atomic(dest, blob):
     fsync_dir(dest.parent)
 
 
-def append(area, item_id, event, ref, raw):
+def append(area, item_id, event, raw):
     p = paths()
     store, mid = need_setup(p)
-    payload = check_payload(area, item_id, event, ref, raw, store)
-    inner = json.dumps({'id': item_id, 'event': event, 'ref': ref, 'payload': payload}, sort_keys=True,
+    payload = check_payload(area, item_id, event, raw, store)
+    inner = json.dumps({'id': item_id, 'event': event, 'payload': payload}, sort_keys=True,
                        separators=(',', ':'), ensure_ascii=False).encode()
     p['state'].mkdir(mode=0o700, parents=True, exist_ok=True)
     p['spool'].mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -670,12 +667,11 @@ def read_notes(area, item_id=None, since=None, latest=False, out=None, err=None,
         except (ValueError, RecursionError):
             inner = None
         if not (isinstance(inner, dict) and isinstance(inner.get('id'), str) and ITEM.fullmatch(inner['id'])
-                and isinstance(inner.get('event'), str) and inner['event'] in allowed_events and (inner.get('ref') is None or (
-                    isinstance(inner['ref'], str) and EVENT_ID.fullmatch(inner['ref'])))
+                and isinstance(inner.get('event'), str) and inner['event'] in allowed_events
                 and isinstance(inner.get('payload'), dict)):
             unreadable += 1
             continue
-        record = dict(base, id=inner['id'], event=inner['event'], ref=inner.get('ref'), payload=inner['payload'], sig='ok')
+        record = dict(base, id=inner['id'], event=inner['event'], payload=inner['payload'], sig='ok')
         try:
             json.dumps(record, sort_keys=True, ensure_ascii=False).encode('utf-8')
         except (UnicodeError, RecursionError):
@@ -1116,7 +1112,6 @@ def main(argv=None):
     a.add_argument('--area', required=True)
     a.add_argument('--id', required=True)
     a.add_argument('--event', required=True)
-    a.add_argument('--ref')
     r = sub.add_parser('read')
     r.add_argument('--area', required=True)
     r.add_argument('--id')
@@ -1132,7 +1127,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     try:
         if args.cmd == 'append':
-            print(append(args.area, args.id, args.event, args.ref, sys.stdin.buffer.read(CLI_CAP + 1)))
+            print(append(args.area, args.id, args.event, sys.stdin.buffer.read(CLI_CAP + 1)))
         elif args.cmd == 'read':
             read_notes(args.area, args.id, args.since, args.latest, own_latest=args.own_latest)
         elif args.cmd == 'sync':
