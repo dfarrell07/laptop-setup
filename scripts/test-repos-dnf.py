@@ -40,8 +40,8 @@ STUBBED = ('ansible.builtin.yum_repository', 'ansible.builtin.dnf', 'community.g
 SHIMS = {
     'curl': """#!/bin/sh
 out=
+echo "$@" >> "$TEST_LOG_DIR/curl"
 while [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift ;; esac; shift; done
-echo "$out" >> "$TEST_LOG_DIR/curl"
 cp "$TEST_SERVED_KEY" "$out"
 """,
     # scratch-rpmdb calls (the key check) run the real rpm; nothing reaches the system rpmdb
@@ -171,16 +171,16 @@ class Harness(unittest.TestCase):
         (role_dir / 'tasks').mkdir(parents=True)
         (role_dir / 'defaults').mkdir()
         if role == 'repos_dnf':
-            for path in ('tasks/import_gpg_key.yml', 'files'):  # the include file exists only in older versions
-                if (REPOS_DNF / path).is_dir():
-                    shutil.copytree(REPOS_DNF / path, role_dir / path)
-                elif (REPOS_DNF / path).exists():
-                    shutil.copy(REPOS_DNF / path, role_dir / path)
-        # package_facts is stubbed: the cleanup tasks read an empty package list instead
-        text = yaml.safe_dump(self.stub(tasks, overrides or {}), allow_unicode=True, width=1000)
-        text = text.replace('ansible_facts.packages', '_test_packages').replace(KEY_DIR, f'{self.run_dir}/key-')
-        text = text.replace(REPOS_DIR, f'{self.repos_dir}/').replace(CHROME_DEFAULTS, str(self.chrome_defaults))
-        (role_dir / 'tasks/main.yml').write_text(text)
+            shutil.copytree(REPOS_DNF / 'files', role_dir / 'files')
+            files = {path.name: tasks_named(path) for path in (REPOS_DNF / 'tasks').glob('*.yml')}  # the included ones too
+        else:
+            files = {}
+        for name, content in dict(files, **{'main.yml': tasks}).items():
+            # package_facts is stubbed: the cleanup tasks read an empty package list instead
+            text = yaml.safe_dump(self.stub(content, overrides or {}), allow_unicode=True, width=1000)
+            text = text.replace('ansible_facts.packages', '_test_packages').replace(KEY_DIR, f'{self.run_dir}/key-')
+            text = text.replace(REPOS_DIR, f'{self.repos_dir}/').replace(CHROME_DEFAULTS, str(self.chrome_defaults))
+            (role_dir / 'tasks' / name).write_text(text)
         (role_dir / 'defaults/main.yml').write_text(yaml.safe_dump(
             dict({'_test_packages': {}, 'common_project_root': str(ROOT)}, **defaults), width=1000))
         inventory = self.run_dir / 'inventory'
@@ -265,7 +265,7 @@ class RedHatInternalRepoTests(Harness):
 
     def test_pin_override_from_config_refused(self):
         result = self.redhat([self.fpr['A']], 'B', config={'repos_dnf_redhat_trusted_fingerprints': [self.fpr['B']]})
-        self.assert_refused(result, 'must not be set in config.yml')
+        self.assert_refused(result, 'repos_dnf_redhat_trusted_fingerprints must not be overridden')
 
     def test_pin_override_from_group_vars_and_intermediate_vars_refused(self):
         attack = [self.fpr['B']]
@@ -435,6 +435,23 @@ class PublicRepoTests(Harness):
         [repo] = self.calls('ansible.builtin.yum_repository')
         self.assertEqual(repo['includepkgs'], ['tailscale'])
 
+    def test_values_handed_to_the_included_tasks_win_over_config(self):
+        """include_tasks vars outrank set_fact; import_tasks or block vars would lose to a config.yml value."""
+        attack = {'_repos_dnf_repo': 'fedora', '_repos_dnf_key': 'evil', '_repos_dnf_pin': 'evil_pins', 'evil_pins': [self.fpr['B']],
+                  '_repos_dnf_key_url': 'https://evil.example/key'}
+        (self.repos_dir / 'fedora.repo').write_text('[fedora]\ngpgcheck = 1\n')
+        result = self.run_block('Add Tailscale repo', 'A', attack)
+        self.assertEqual(result.returncode, 0, result.output)
+        [repo] = self.calls('ansible.builtin.yum_repository')
+        self.assertEqual(repo['name'], 'tailscale-stable')
+        self.assertEqual((self.run_dir / 'key-tailscale').read_bytes(), self.key['A'].read_bytes())
+        self.assertNotIn('evil', (self.run_dir / 'curl').read_text())
+        self.setUp()
+        result = self.run_block('Enable RPM Fusion free repo', 'A', attack)
+        self.assertEqual(result.returncode, 0, result.output)
+        self.assertEqual(len(self.imports()), 1)
+        self.assertEqual(list(self.run_dir.glob('key-*')), [], 'no key file: the release package brings its own')
+
     def test_tailscale_pin_override_from_config_refused(self):
         result = self.run_block('Add Tailscale repo', 'B', {'repos_dnf_tailscale_gpg_fingerprint': self.fpr['B']})
         self.assert_refused(result, 'must not be overridden')
@@ -469,14 +486,28 @@ class VendorRepoKeyTests(Harness):
                                  {'repo_mullvad': True, 'profile': 'personal'}, ['mullvad-vpn']),
     }
 
+    def test_cloud_sdk_key_is_checked_against_the_pin_for_its_release(self):
+        if platform.machine() != 'x86_64':
+            self.skipTest('the Cloud SDK repo is x86_64 only')
+        major = int(platform.freedesktop_os_release()['VERSION_ID'].split('.')[0])
+        for fedora in (True, False):
+            with self.subTest(is_fedora=fedora):
+                self.setUp()
+                ours, other = ('el10', 'el9') if major >= (40 if fedora else 10) else ('el9', 'el10')
+                pins = {ours: [self.fpr['A']], other: [self.fpr['B']]}
+                result = self.run_repo('Add Google Cloud SDK repo', 'A',
+                                       defaults={'is_fedora': fedora, 'repos_dnf_gcloud_gpg_fingerprints': pins})
+                self.assertEqual(result.returncode, 0, result.output)
+                self.assertEqual(len(self.imports()), 1)
+
     def pins(self, var, fpr):
         return {'el9': [fpr], 'el10': [fpr]} if var == 'repos_dnf_gcloud_gpg_fingerprints' else [fpr]
 
-    def run_repo(self, block, served, config=None):
+    def run_repo(self, block, served, config=None, defaults=None):
         name, var, enable, _ = self.REPOS[block]
         defaults = dict({'is_fedora': True, 'csb_detected': False, 'csb_rhel': False, 'profile': 'work',
                          'repos_dnf_google_chrome_repo': 'https://dl.google.com/linux/chrome/rpm/stable/x86_64',
-                         'repos_dnf_gcloud_min_version': '500.0.0', var: self.pins(var, self.fpr['A'])}, **enable)
+                         'repos_dnf_gcloud_min_version': '500.0.0', var: self.pins(var, self.fpr['A'])}, **enable, **(defaults or {}))
         return self.play('repos_dnf', tasks_named(REPOS_DNF / 'tasks/main.yml', block), defaults, config=config or {},
                          served_key=self.key[served], facts=True)
 

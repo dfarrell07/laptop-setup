@@ -1,7 +1,6 @@
 #!/bin/bash
-# Import an RPM signing key only when every key in it is pinned (roles/repos_dnf/tasks/main.yml: the Red Hat internal,
-# RPM Fusion and Tailscale keys). Every input comes from the environment, never from templated script text; the tasks
-# compute each value inline (pins read from the tracked defaults file), with no block or task var in between:
+# Import an RPM signing key only when every key in it is pinned (called by roles/repos_dnf/tasks/import_pinned_key.yml).
+# Every input comes from the environment, never from templated script text:
 #   KEY_URL  https URL of an ASCII-armored public key block
 #   PINNED   space-separated 40-hex primary fingerprints the file may hold
 #   PIN_VAR  where the pins live, for messages

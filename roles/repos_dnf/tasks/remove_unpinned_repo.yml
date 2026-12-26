@@ -1,0 +1,25 @@
+---
+# A repo file from before its key was pinned trusts a key from a URL: remove it unless it has the pinned shape (gpgcheck
+# on, gpgkey only the fixed local file, includepkgs set), so that an abort later in the block cannot leave it enabled.
+#   _repos_dnf_repo  repo id and file name
+#   _repos_dnf_key   key file name
+# Never on CSB, where the file may be IT's; there the role only ever replaces it after every check passes.
+- name: Remove a repo file that trusts more than its pinned key
+  when: not csb_detected
+  block:
+    - name: Read an existing repo file for {{ _repos_dnf_repo }}
+      ansible.builtin.slurp:
+        src: /etc/yum.repos.d/{{ _repos_dnf_repo }}.repo
+      register: _repos_dnf_existing
+      failed_when: false
+    - name: Remove a repo file that does not trust only the pinned key for {{ _repos_dnf_repo }}
+      ansible.builtin.yum_repository:
+        name: "{{ _repos_dnf_repo }}"
+        state: absent
+      when:
+        - _repos_dnf_existing.content is defined
+        - >-
+          not ((_repos_dnf_existing.content | b64decode) is search('(?m)^gpgcheck\s*=\s*1\s*$')
+          and (_repos_dnf_existing.content | b64decode) is search('(?m)^gpgkey\s*=\s*'
+          ~ (('file:///etc/pki/rpm-gpg/RPM-GPG-KEY-laptop-setup-' ~ _repos_dnf_key) | regex_escape) ~ '\s*$')
+          and (_repos_dnf_existing.content | b64decode) is search('(?m)^includepkgs\s*=\s*\S'))
