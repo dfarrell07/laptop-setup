@@ -2283,12 +2283,12 @@ def keep_damaged(path):
         names = [n[len(prefix):] for n in os.listdir(folder) if n.startswith(prefix) and STAMP_RE.match(n[len(prefix):])]
     except OSError:
         return bad
-    for name in sorted(names, key=stamp_order)[:-KEEP_DAMAGED]:
-        if name != os.path.basename(bad)[len(prefix):]:
-            try:
-                os.unlink(os.path.join(folder, prefix + name))
-            except OSError:
-                pass
+    names = sorted((n for n in names if n != os.path.basename(bad)[len(prefix):]), key=stamp_order)  # the new one is always kept
+    for name in names[:max(len(names) - (KEEP_DAMAGED - 1), 0)]:
+        try:
+            os.unlink(os.path.join(folder, prefix + name))
+        except OSError:
+            pass
     return bad
 
 
@@ -3711,6 +3711,7 @@ def cmd_pause(args, settings, value):
             state['elastic'].pop('no_account', None)
             state['elastic']['skips'] = 0
             state['elastic']['bad'] = 0
+            state['elastic']['fails'] = 0
             state['elastic']['next_try'] = 0
         ctx.log('%s%s by hand' % ('paused' if value else 'resumed', ' (elastic only)' if args.elastic else ''))
         ctx.save_state()
