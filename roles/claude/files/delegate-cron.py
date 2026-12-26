@@ -92,6 +92,7 @@ KEEP_RESULTS = 40
 KEEP_ELASTIC_RESULTS = 400
 RUNTIMES_FILE = 'runtimes.tsv'
 CURSOR_FILE = 'cursor.txt'  # a prompt's resume cursor in its artifacts folder; its `covered:` line says what a run reviewed
+HARVESTED_FILE = 'harvested-ok'  # written beside findings.md when the run's answer was recorded ok: its `reported` line is true
 FINDINGS_FILE = 'findings.md'  # what a run writes as it goes in its artifacts folder; copied to the result folder
 HIT_LIMIT = 0.9  # a run that did not finish ok after this share of its limit is counted as having hit it
 LOG_MAX = 500000
@@ -743,6 +744,30 @@ def staging_run_dir(ctx, meta):
     """The folder a run writes its artifacts to, from the launch record."""
     return os.path.join(ctx.settings['catalog_dir'], ARTIFACTS_BASES[meta['kind']], meta['name'], 'staging', meta['class'],
                         meta['run'])
+
+
+def mark_harvested(ctx, run):
+    """The run's answer reached the results: put HARVESTED_FILE beside its findings.md in its artifacts folder, so that the next run
+    counts those findings as reported. A cut run, or one whose answer was lost (`no-result`), gets none: the `reported` line it
+    wrote right before answering is then not true. Never follows a link; a run could have left anything."""
+    meta = run.get('artifacts')
+    if not meta:
+        return
+    try:
+        folder = staging_run_dir(ctx, meta)
+        if os.path.realpath(folder) != os.path.abspath(folder):
+            return
+        top = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if not stat.S_ISREG(os.stat(FINDINGS_FILE, dir_fd=top, follow_symlinks=False).st_mode):
+                return  # no findings.md, nothing to mark (and no file only for the marker)
+            os.close(os.open(HARVESTED_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=top))
+        finally:
+            os.close(top)
+    except FileNotFoundError:
+        pass
+    except (OSError, KeyError) as exc:  # a marker that is not written only means the findings are given once more
+        ctx.log('%s: harvested-ok not written: %s' % (run.get('id'), one_line(str(exc), 200)))
 
 
 def settle_artifacts(ctx, entry, finished):
@@ -2482,6 +2507,8 @@ def harvest(ctx):
         if outcome == 'ok' and run.get('commit'):
             record_reviewed(ctx, run)
         note_outcome(ctx, run, outcome)
+        if outcome == 'ok':
+            mark_harvested(ctx, run)
         settle_artifacts(ctx, run, code in (0, 1))
         drop_staged(run.get('staged'))
         if not run.get('elastic'):

@@ -589,6 +589,45 @@ class ArtifactsTests(Base):
         # the cursor is published for the next run, which reads it from the kept folder
         self.assertEqual((job / 'artifacts' / 'internal' / run.name / 'cursor.txt').read_text(), 'covered: a.py\nnext: b.py\n')
 
+    def harvested(self, answer, finish=0, findings='minor: a.py:3 swallows an error\nreported\n'):
+        """One run that wrote findings.md, finished and harvested; -> its published folder."""
+        self.env.cfg({'result_text': answer})
+        prompt, job = self.start()
+        run = self.written(prompt)
+        if findings is not None:
+            (run / 'findings.md').write_text(findings)
+        (run / 'cursor.txt').write_text('covered: a.py\nnext: b.py\n')
+        self.env.finish(finish)
+        self.env.tick(self.at(6, 31))
+        return job / 'artifacts' / 'internal' / run.name
+
+    def test_an_ok_harvest_marks_the_kept_findings_as_reported(self):
+        kept = self.harvested('VERDICT: minor, 1\n')
+        self.assertEqual((kept / 'harvested-ok').read_text(), '')
+        self.assertTrue((kept / 'findings.md').exists())
+
+    def test_a_no_result_or_cut_run_leaves_no_marker_beside_its_findings(self):
+        for case, answer, finish in (('no-result', '', 0), ('pointer', 'The findings are in findings.md\n', 0), ('failed', 'x', 1)):
+            with self.subTest(case):
+                self.setUp()
+                kept = self.harvested(answer, finish)
+                self.assertTrue((kept / 'findings.md').exists())  # the findings are kept, the claim that they were reported is not
+                self.assertFalse((kept / 'harvested-ok').exists())
+
+    def test_a_run_without_findings_gets_no_marker_and_a_link_in_its_place_is_not_followed(self):
+        kept = self.harvested('VERDICT: clean\n', findings=None)
+        self.assertFalse((kept / 'harvested-ok').exists())
+        self.setUp()
+        prompt, job = self.start()
+        run = self.written(prompt)
+        (run / 'findings.md').write_text('x\n')
+        secret = self.env.tmp / 'victim'
+        secret.write_text('keep')
+        (run / 'harvested-ok').symlink_to(secret)  # the run planted its own marker as a link
+        self.env.finish(0)
+        self.env.tick(self.at(6, 31))
+        self.assertEqual(secret.read_text(), 'keep')
+
     def test_no_findings_file_is_no_line_and_a_link_is_never_followed(self):
         prompt, _job = self.start()
         run = self.written(prompt)
