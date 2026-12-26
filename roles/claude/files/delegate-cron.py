@@ -236,15 +236,6 @@ def path_parts(path):
     return parts
 
 
-def plain_path(path):
-    if not path.startswith('/'):
-        path = os.path.join(os.getcwd(), path)
-    parts = path.split('/')
-    if '..' in parts:
-        return path
-    return '/' + '/'.join(p for p in parts if p not in ('', '.'))
-
-
 def check_system_folder(path, folder, seen):
     """A folder at or above home, or outside it, followed through links: it and every folder of its real path belong to
     root or this user and none is writable by group or others (unless sticky, /tmp)."""
@@ -1702,7 +1693,6 @@ def checkout_path(ctx, path):
 
 
 DATA_GROUP_REL = os.path.join('.local', 'libexec', 'agent-start', 'data-group')  # the folder classifier the launcher installs
-CONTENT_CLASSES = ('open', 'internal', 'personal')
 
 
 def checkout_identity(ctx, real, env=None):
@@ -1747,7 +1737,7 @@ def checkout_class(ctx, name, real, ident, env=None):
     if checkout_identity(ctx, real, env) != ident:  # the answer is of the folder as it was read: a remote moved meanwhile is another folder
         raise CronError('checkout %s: the remote of the folder changed while its class was read' % name)
     found = run.stdout.strip()
-    if run.returncode != 0 or found not in CONTENT_CLASSES:
+    if run.returncode != 0 or found not in CONTENTS:
         why = {4: ': only the machine profile supplied a class', 5: ': internal only because a GitHub fork check failed'}
         raise CronError('checkout %s: its folder class is not confirmed (the classifier exited %d%s)'
                         % (name, run.returncode, why.get(run.returncode, '')))
@@ -1785,8 +1775,6 @@ def checkout_copies(ctx, checkouts, content):
     if refusal:
         raise refusal
     for name, path in sorted(checkouts.items()):
-        if not ident[name]:  # no GitHub remote was read: there is nothing the class was read for that a fetch could be bound to
-            raise CronError('checkout %s: the folder names no readable GitHub remote, so it cannot be given to a run' % name)
         key = (name, real[name], ident[name])  # a link retargeted, or a remote changed, between two tasks of one command is another folder
         try:
             parent = os.path.join(ctx.state_dir, 'checkouts', name)
@@ -2325,7 +2313,6 @@ def copy_results(ctx, run, outcome, ts):
         folder = own_dir(os.path.join(folder, run['item']))  # results/<id>/<item>/<stamp>/
     dest = os.path.join(folder, result_stamp(folder, ts))
     os.mkdir(dest, 0o700)
-    copied = 0
     texts = []
     wanted, got = set(), set()  # the answer files (N.md) that a finished run should have, and those read
     ran = []  # the seconds delegate timed each answer at (its N.status files)
@@ -2351,7 +2338,6 @@ def copy_results(ctx, run, outcome, ts):
         out = os.open(os.path.join(dest, name), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(out, 'wb') as handle:
             handle.write(data)
-        copied += 1
         if name.endswith('.md'):
             texts.append(data)
             got.add(name[:name.index('.')])
