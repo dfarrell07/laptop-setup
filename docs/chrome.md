@@ -374,13 +374,14 @@ work machine includes `cper`; delegate runs, agent-getty and the other launchers
   `claudeInChromeDefaultEnabled: true` (set in `/config`; `claude-in-chrome-default` warns; agent-start passes
   `--no-chrome` to every session not started with `--chrome`, the launchers do not). The only hard switch is a managed `deniedMcpServers`
   policy for Claude in Chrome, which needs root and is not deployed by default.
-- `chrome-native-hosts` warns on a native messaging host (it runs outside Chrome's sandbox) added since your last apply,
+- `chrome-native-hosts` warns on a native messaging host (it runs outside Chrome's sandbox) added since the last one you accepted,
   other than Claude Code's own (recognized by its manifest: its name, only the Claude extension's origin, and
   `<Claude home>/chrome/chrome-native-host` as its target, which may resolve into Claude's install under
   `~/.local/share/claude`; so Claude updates do not warn), or on one whose target binary or allowed
-  extensions changed: each apply you run (not an automatic one) records them in
-  `~/.config/laptop-setup/native-messaging-hosts.json`, so review a warning before re-applying (a file recorded before
-  December 2026 holds no extensions until your next apply). `chrome-debug-port`
+  extensions changed: the first apply you run (not an automatic one) records every host in
+  `~/.config/laptop-setup/native-messaging-hosts.json`; after that an apply holds a new or changed host, warns and
+  records nothing until you have reviewed it and run `LAPTOP_BROWSER_HOSTS_ACCEPT=1 make apply CHUNK=agents NOKEY=1
+  NOSUDO=1` (a file recorded before December 2026 holds no extensions until an apply that records). `chrome-debug-port`
   warns when a Chromium-family browser (by exact process name), or on macOS any process started with
   `--remote-debugging-port`, listens on a TCP port (`--remote-debugging-port` hands any local process the
   whole profile); `playwright-extension` when a profile has the Playwright extension (`mmlmfjhmonkocbjadbfplnigmagldckm`).

@@ -2996,7 +2996,7 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
       if [[ -z "$_bc_out" && "$_bc_rc" != 0 ]]; then
         record "chrome-native-hosts" "WARN" "the check did not run (browser-guard.py hosts)"
       elif [[ -z "$_bc_out" ]]; then record "chrome-native-hosts" "PASS"
-      else record "chrome-native-hosts" "WARN" "${_bc_out%;} — a native host runs outside Chrome's sandbox; review it, then make apply CHUNK=agents NOKEY=1 NOSUDO=1 records it"; fi
+      else record "chrome-native-hosts" "WARN" "${_bc_out%;} — a native host runs outside Chrome's sandbox; review it, then LAPTOP_BROWSER_HOSTS_ACCEPT=1 make apply CHUNK=agents NOKEY=1 NOSUDO=1 records it"; fi
 
       # the helper prints profiles holding the extension, ?folder for a browser folder it could not list, and here
       # =status for its exit status: no output is a clean check only when it ran

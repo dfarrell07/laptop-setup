@@ -373,18 +373,17 @@
     label: "{{ item.item }}"
 
 # Native messaging hosts run outside Chrome's sandbox when an extension asks. Record the ones present at apply time
-# (attended, by the owner) with their targets' SHA-256 and the extensions they accept, so the chrome-native-hosts
-# smoke check can warn on a new host, a changed binary or another extension. An automatic apply records nothing: it
-# would accept a new host before the owner sees the warning.
+# with their targets' SHA-256 and the extensions they accept, so the chrome-native-hosts smoke check can warn on a
+# new host, a changed binary or another extension. Once a baseline exists, a new or changed host is held, not
+# recorded, until the owner has read the warning and applies with LAPTOP_BROWSER_HOSTS_ACCEPT=1. An automatic apply
+# records nothing: it would accept a new host before the owner sees the warning.
 - name: Record the browsers' native messaging hosts
   ansible.builtin.command:
-    argv:
-      - "{{ ansible_facts.get('python', {}).get('executable', 'python3') }}"
-      - -I
-      - -c
-      - "{{ lookup('ansible.builtin.file', role_path ~ '/files/browser-guard.py') }}"
-      - record
-      - "{{ ansible_facts['user_dir'] }}/.config/laptop-setup/native-messaging-hosts.json"
+    argv: >-
+      {{ [ansible_facts.get('python', {}).get('executable', 'python3'), '-I', '-c',
+          lookup('ansible.builtin.file', role_path ~ '/files/browser-guard.py'), 'record',
+          ansible_facts['user_dir'] ~ '/.config/laptop-setup/native-messaging-hosts.json']
+         + (['--accept'] if lookup('ansible.builtin.env', 'LAPTOP_BROWSER_HOSTS_ACCEPT') == '1' else []) }}
   environment:
     HOME: "{{ ansible_facts['user_dir'] }}"
   register: _nm_record
@@ -400,3 +399,13 @@
   when:
     - not ansible_check_mode
     - _nm_record.rc | default(0) != 0
+
+- name: Warn when native messaging hosts are held for review
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: native messaging hosts not recorded, they run outside Chrome's sandbox:
+      {{ _nm_record.stdout_lines[1:] | join('; ') }}. Review them, then run
+      LAPTOP_BROWSER_HOSTS_ACCEPT=1 make apply CHUNK=agents NOKEY=1 NOSUDO=1
+  when:
+    - not ansible_check_mode
+    - _nm_record.stdout | default('') is match('held')

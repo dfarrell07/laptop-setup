@@ -283,6 +283,30 @@ class GuardTests(unittest.TestCase):
         binary.write_text('two')
         self.assertEqual(sorted(line.split(':')[0] for line in self.guard('hosts', self.baseline)), ['changed', 'new'])
 
+    def test_record_holds_a_new_or_changed_host_until_accepted(self):
+        binary = self.home / 'bin/bw-host'
+        binary.parent.mkdir()
+        binary.write_text('one')
+        self.host('com.8bit.bitwarden', binary)
+        self.assertEqual(self.guard('record', self.baseline), ['changed'])  # first run: no baseline to hide anything in
+        before = self.baseline.read_bytes()
+        self.host('com.evil.host', '/tmp/evil')
+        binary.write_text('two')
+        held = self.guard('record', self.baseline)
+        self.assertEqual(held, ['held'] + self.guard('hosts', self.baseline))
+        self.assertEqual(len(held), 3)
+        self.assertEqual(self.baseline.read_bytes(), before)
+        self.assertEqual(self.guard('record', self.baseline), held)
+        self.assertEqual(self.guard('record', self.baseline, '--accept'), ['changed'])
+        self.assertNotEqual(self.baseline.read_bytes(), before)
+        self.assertEqual(self.guard('record', self.baseline), ['unchanged'])
+        # Claude Code's own host is accepted by its manifest, so it never holds
+        native = self.home / '.claude/chrome/chrome-native-host'
+        native.parent.mkdir(parents=True)
+        native.write_text('v1')
+        self.claude_host(native)
+        self.assertEqual(self.guard('record', self.baseline), ['changed'])
+
     def test_a_recorded_native_host_open_to_another_extension_is_reported(self):
         binary = self.home / 'bw-host'
         binary.write_text('one')
@@ -306,7 +330,7 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(self.guard('hosts', self.baseline), [])
         binary.write_text('two')
         self.assertEqual(len(self.guard('hosts', self.baseline)), 1)
-        self.assertEqual(self.guard('record', self.baseline), ['changed'])
+        self.assertEqual(self.guard('record', self.baseline, '--accept'), ['changed'])
         self.assertEqual(self.guard('record', self.baseline), ['unchanged'])
         self.assertEqual(self.guard('hosts', self.baseline), [])
         self.host('com.8bit.bitwarden', binary, allowed_origins=[two])
@@ -485,6 +509,14 @@ class RoleTaskTests(unittest.TestCase):
         self.assertFalse(baseline.exists())
         self.run_play(self.variables())
         self.assertEqual(list(json.loads(baseline.read_text())), [str(host)])
+        # a later new host is held with a warning, and recorded only when the owner accepts it
+        other = host.with_name('com.example.other.json')
+        other.write_text('{"path": "/opt/example/other"}')
+        self.assertIn('native messaging hosts not recorded', self.run_play(self.variables()))
+        self.assertEqual(list(json.loads(baseline.read_text())), [str(host)])
+        with mock.patch.dict(os.environ, LAPTOP_BROWSER_HOSTS_ACCEPT='1'):
+            self.assertNotIn('not recorded', self.run_play(self.variables()))
+        self.assertEqual(sorted(json.loads(baseline.read_text())), sorted([str(host), str(other)]))
 
     def test_tampered_registry_integrity_stops_the_play_and_unwires_the_old_install(self):
         self.run_play(self.variables())
