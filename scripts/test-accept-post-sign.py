@@ -289,14 +289,15 @@ class Linux(Case):
         if os.geteuid() != 0:
             self.assertIn('FAIL  catalog prompts', text)
 
-    def test_the_signed_live_proof_difference_from_the_repository_is_expected(self):
-        repo = aps.REPO
+    def test_any_difference_of_the_installed_catalog_from_the_repository_fails(self):
+        repo = aps.REPO  # the stager renders at the installed generation, so the bump fleet-sign made is no difference
         (repo / 'scripts/stage-delegate-cron.py').write_text(
             "import sys\nif '--dir' not in sys.argv:\n    print('differs: catalog.yml')\n    sys.exit(1)\n")
-        code, text = self.run_check()
-        self.assertEqual((code, self.failed(text)), (0, ''), text)
+        _code, text = self.run_check()
+        self.assertIn('FAIL  catalog vs repo', text)
+        self.assertIn('differs: catalog.yml', text)
         (repo / 'scripts/stage-delegate-cron.py').write_text(
-            "import sys\nif '--dir' not in sys.argv:\n    print('differs: catalog.yml')\n    print('differs: prompts/p.txt')\n    sys.exit(1)\n")
+            "import sys\nif '--dir' not in sys.argv:\n    print('differs: prompts/p.txt')\n    sys.exit(1)\n")
         _code, text = self.run_check()
         self.assertIn('FAIL  catalog vs repo', text)
         self.assertIn('prompts/p.txt', text)
@@ -417,9 +418,9 @@ class Linux(Case):
             _code, text = self.run_check()
         self.assertIn('FAIL  catalog prompts', text)
 
-    def test_the_installed_catalog_must_equal_the_staged_one_but_for_live_proof_and_generation(self):
-        staged = 'generation: 3\ntasks:\n  - id: alpha\n    cron: "@LIVE_PROOF@"\n  - id: beta\n'
-        signed = 'generation: 4\ntasks:\n  - id: alpha\n    cron: "55 3 17 12 *"\n  - id: beta\n'
+    def test_the_installed_catalog_must_equal_the_staged_one_but_for_the_generation(self):
+        staged = 'generation: 3\ntasks:\n  - id: alpha\n    cron: "55 3 17 12 *"\n  - id: beta\n'
+        signed = staged.replace('generation: 3', 'generation: 4')
         (self.stage / 'catalog.yml').write_text(staged)
         (self.cat / 'catalog.yml').write_text(signed)
         self.put('delegate-cron.verify', 'ok signed catalog sha256 %s\n' % sha(signed))

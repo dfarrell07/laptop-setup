@@ -29,7 +29,6 @@ ROOT = Path(__file__).resolve().parent.parent
 MAX_BYTES = 100000  # delegate-cron's MAX_FILE: it refuses anything larger
 HOME_RE = re.compile(r'(?:(?<![\w./-])(?:/Users/|/home/)|\$HOME\b|\$\{HOME\}|(?<![\w./])~/)[^\s,)`\'"]*')
 GH_RE = re.compile(r'`gh |\bgh (?:pr|api|issue|repo|run)\b')
-PLACEHOLDER = '@LIVE_PROOF@'  # the only one fleet-sign fills
 ACCOUNT_RULE = 'no account is named: delegate picks one at run time from those with room that may see this content'
 SEVERITIES = ('blocking', 'minor', 'note')
 
@@ -70,8 +69,6 @@ def digest(text):
 
 def schedule(sched, expr, now):
     """(next fire as text, runs per week or None, problem or None)."""
-    if expr == PLACEHOLDER:
-        return 'filled in at signing (one-off)', None, None
     try:
         cron = sched.parse_cron(expr)
     except sched.CronError as err:
@@ -144,11 +141,7 @@ def catalog_jobs(sched, folder, now):
 
 
 def validate(sched, folder, raw, data):
-    """delegate-cron's own reasons to refuse this catalog, with the signing placeholder filled."""
-    tasks = data.get('tasks')
-    if isinstance(tasks, list):
-        data = dict(data, tasks=[dict(task, cron='0 0 1 1 *') if isinstance(task, dict) and task.get('cron') == PLACEHOLDER
-                                 else task for task in tasks])
+    """delegate-cron's own reasons to refuse this catalog."""
     report = sched.Report()
     try:
         cat = sched.Catalog(folder, raw.encode('utf-8', 'surrogateescape'), data, None)

@@ -183,13 +183,12 @@ the repository's stager renders for
 this machine (the generation aside). After a `make pull` that changed a prompt they do not: in a checkout on `main` with no local change,
 no unpushed commit and none known to be missing, `fleet-sign` shows and signs the checkout's own render and stages it
 again after the `yes`, so there is no
-step to remember; in any other checkout it refuses and says why. The stager writes no `@LIVE_PROOF@` or other `@NAME@`
-placeholder, so a staging that holds one is treated the same way; the swarm spec is compared to no rendering but must pass the check
+step to remember; in any other checkout it refuses and says why. The stager writes no `@NAME@`
+placeholder, so a staging that holds one is refused; the swarm spec is compared to no rendering but must pass the check
 `agent-swarm sign` makes, validate at the files level (mode bypass, an unknown key, a missing serial, a file over 100000 bytes or too
 long a schedule prompt refuse before the `yes`, in the preview too); a re-run raises the catalog's
 generation past the one already accepted (also when the bytes are unchanged but the scheduler accepted another catalog at that
-generation; after a run that stopped past the install, the same staging keeps the generation that run installed and showed, except
-with `@LIVE_PROOF@`, whose filled time differs on each run, so the generation is raised again), and any
+generation; after a run that stopped past the install, the same staging keeps the generation that run installed and showed), and any
 generation conflict still left stops it before the first touch, with nothing signed. Before the `yes` it
 also checks that both signers pick the same trusted ssh-keygen (`trusted_ssh_keygen(sign=True)` in `delegate-cron.py` and in
 `agent-swarm.py`; on macOS a package manager's copy, which can use a security key) and refuses if either has none; the screen names
@@ -211,10 +210,7 @@ The swarm spec is private to the machine and has no outside copy, so reading the
 To know the values before the run, `make fleet-sign-preview` (no key, no touch, nothing installed or written) prints the catalog sha256
 and swarm digest the screen will show for the staging as it is now, with the generation bump applied (so the staged `catalog.yml`'s own
 hash is not the screen value), and the `make fleet-post-sign` line. It is the same code as the run, so it is no
-second opinion on it. A catalog with `@LIVE_PROOF@` gets a
-time that moves with the clock, so the screen and the preview print two catalog values: the sha256 before the fill (generation bump applied,
-placeholder untouched: stable, the one to compare ahead of time) and the filled one that is signed (changes by the minute, do not compare).
-With a placeholder the preview prints no fleet-post-sign line to copy; take it from the last line of the sign run.
+second opinion on it.
 Before the owner signs, `make fleet-hashes-check` (no key, no touch) previews what `origin/main` would render (a temporary worktree and this
 checkout's `config.yml`) and compares the two values with the ones in the open `fleet-sign-*` todo item: exit 0 when equal, 1 when a change
 on main moved them (it prints the values the item must then carry), 2 when it cannot tell (a failed fetch, a missing tool, a timeout, an

@@ -13,8 +13,7 @@ Agents stage the unsigned delegate-cron catalog and the agent-swarm spec in ~/.l
      Before that `yes` the staged delegate-cron files are compared, in memory, with what the repository's scripts/stage-delegate-cron.py
      renders for this machine (the generation aside). When they differ (staged before a `make pull`) and this checkout is on main
      with no local change or unpushed commit and not known to be behind, the repository's render is what is shown and signed, and
-     staging is written again after the `yes`; in any other checkout a stale or hand-edited staging is refused. A staging that holds
-     an @LIVE_PROOF@ placeholder is such a staging, since the stager never writes one. The screen names the commit it renders: the
+     staging is written again after the `yes`; in any other checkout a stale or hand-edited staging is refused. The screen names the commit it renders: the
      commit is what to compare with main on GitHub. Only the delegate-cron files are compared: the swarm spec and prompts come from
      the owner's own swarm choices and are compared to nothing, but the spec must pass the check `agent-swarm sign` makes (validate
      at the files level: mode bypass, an unknown key, a missing serial, a file over its size cap or too long a schedule prompt are
@@ -35,8 +34,7 @@ Agents stage the unsigned delegate-cron catalog and the agent-swarm spec in ~/.l
      the spec before the `yes`; the signer refuses, before the touch, a spec with another digest;
   5. prints one result line.
 `make fleet-sign-preview` (`--preview`, no key or touch) runs the same preparation read-only and prints the catalog sha256 and swarm digest
-the screen will show (the generation bump included; the staged file's own hash is not that value) and the fleet-post-sign line. With an
-@LIVE_PROOF@ placeholder both print the stable sha256 before the fill, and the filled one that is signed, which moves with the clock.
+the screen will show (the generation bump included; the staged file's own hash is not that value) and the fleet-post-sign line.
 Run it again after any staged edit (a re-run raises the catalog's generation past the installed and accepted one, and past an
 unchanged catalog when the scheduler accepted another digest at its generation; a conflict still left is refused before any
 touch). Exit status: 0 done, 1 a step failed (the line says which, with its cause above it; the log has the output; config.yml is already updated then,
@@ -45,7 +43,7 @@ the line says where it stopped, as for 1). It needs no root, and the key's touch
 repository modules it loads (agent-swarm.py, delegate-cron.py, the stager); the make target prefers .venv/bin/python3.
 """
 import argparse
-from datetime import datetime, timedelta
+from datetime import datetime
 import hashlib
 import importlib.util
 import json
@@ -194,7 +192,7 @@ def repo_render(root, staged, machine):
 
 def render_differences(want, have):
     """The ways the staged delegate-cron files differ from the repository's render (one line each, empty when equal). Call it on the
-    raw staged files: the live-proof time and the generation bump are made after it."""
+    raw staged files: the generation bump is made after it."""
     lines = [f'differs: {rel}' for rel in sorted(want.keys() & have.keys()) if want[rel] != have[rel]]
     lines += [f'missing: {rel}' for rel in sorted(want.keys() - have.keys())]
     lines += [f'not in the repository: {rel}' for rel in sorted(have.keys() - want.keys())]
@@ -268,25 +266,13 @@ def checkout_state(root):
     return safe(text), not problems and behind == '0'
 
 
-def fill_live_proof(staged, now):
-    """Fill @LIVE_PROOF@ in the staged catalog, if it has one, with a cron time 40 minutes from now ("M H d m *"), in memory, so
-    what is shown and hashed is what is signed. Each machine has its own catalog and fills its own; returns the cron or None."""
-    when = now + timedelta(minutes=40)
-    cron = f'{when.minute} {when.hour} {when.day} {when.month} *'
-    catalog = staged['delegate-cron']['catalog.yml']
-    if b'@LIVE_PROOF@' not in catalog:
-        return None
-    staged['delegate-cron']['catalog.yml'] = catalog.replace(b'@LIVE_PROOF@', cron.encode())
-    return cron
-
-
 def check_placeholders(staged):
     for name, files in staged.items():
         for rel, data in files.items():
             found = PLACEHOLDER_RE.search(data)
             if found:
-                raise Refusal(f'{name}/{rel} still holds the placeholder {found.group().decode()} (only @LIVE_PROOF@ is '
-                              'filled here; the stager fills any other)')
+                raise Refusal(f'{name}/{rel} still holds the placeholder {found.group().decode()} (the stager writes none: '
+                              'stage again with python3 scripts/stage-delegate-cron.py)')
 
 
 def sha(data):
@@ -305,7 +291,7 @@ def installed_main(home, name):
 
 
 def bump_generation(home, staged):
-    """A re-run changes the catalog (the live-proof time) but not its generation, which the scheduler then refuses: raise the
+    """A catalog with other bytes at a generation the scheduler already took is refused by it: raise the
     staged generation past the installed one, in memory, so what is shown and signed carries it. Returns a note or None."""
     old = installed_main(home, 'delegate-cron')
     catalog = staged['delegate-cron']['catalog.yml']
@@ -505,9 +491,8 @@ def show(home, staged, signer, fingerprint, stale, notes, out, signers=(), diges
             out(f'  {state:8} {sha(data)}  {len(data):7} B  {rel}')
         for rel in stale[name]:
             out(f'  REMOVE   {safe(rel)} (installed, not staged)')
-        if name == 'delegate-cron' and 'catalog_stable' in (digests or {}):
-            for line in catalog_lines(sha(files[DIRS[name]]), digests['catalog_stable']):
-                out(f'  {line}')
+        if name == 'delegate-cron' and 'swarm' in (digests or {}):
+            out(f'  catalog sha256       {sha(files[DIRS[name]])}')
         if name in (digests or {}):
             out(f'  digest   {digests[name]}  (the signing step is refused for any other)')
         if name == 'swarm':
@@ -927,9 +912,9 @@ def swarm_floor_refusal(argv, env, cwd, log):
     return None
 
 
-def prepare(home, root, now):
-    """What the owner is shown and what gets signed, from the staging folders as they are now: (staged, notes, digests, cron, the
-    render to stage after the yes, or None). The render of a clean main, the live-proof time and the generation bump are filled in memory,
+def prepare(home, root):
+    """What the owner is shown and what gets signed, from the staging folders as they are now: (staged, notes, digests, the
+    render to stage after the yes, or None). The render of a clean main and the generation bump are applied in memory,
     so every hash here is of the bytes that would be installed. fleet-sign and --preview both run exactly this."""
     staged = read_staged(home)
     notes = []
@@ -953,10 +938,6 @@ def prepare(home, root, now):
                      f'{more}): shown here is the checkout\'s own render, and a run stages it again after the yes')
     else:
         notes.append(f'the staged delegate-cron files equal what the repository renders for {machine} (the generation aside)')
-    unfilled = staged['delegate-cron']['catalog.yml']
-    cron = fill_live_proof(staged, now)
-    if cron:
-        notes.append(f'@LIVE_PROOF@ in the catalog becomes the cron time "{cron}" (40 minutes from now, local time)')
     bumped = bump_generation(home, staged)
     if bumped:
         notes.append(bumped)
@@ -964,8 +945,7 @@ def prepare(home, root, now):
     if conflict:
         raise Refusal(conflict)
     check_placeholders(staged)
-    stable = stable_catalog(unfilled, staged['delegate-cron']['catalog.yml'])
-    digests = {'swarm': swarm_digest(root, staged['swarm'], str(home)), 'catalog_stable': sha(stable)}
+    digests = {'swarm': swarm_digest(root, staged['swarm'], str(home))}
     selected = signing_keygen(root)
     try:
         digests['keygen'] = keygen_identity(selected)
@@ -973,38 +953,20 @@ def prepare(home, root, now):
         raise Refusal(f'cannot read the selected ssh-keygen {safe(selected)}: {safe(err)}') from None
     notes.append(f'both signatures use {safe(selected)} (selected by both tools, unchanged between the check and each touch; '
                  f'sha256 {digests["keygen"]["sha256"]})')
-    return staged, notes, digests, cron, want if restage else None
-
-
-def stable_catalog(unfilled, final):
-    """The value an owner step can state ahead of time: the staged catalog with the @LIVE_PROOF@ placeholder untouched and the generation
-    the signed (filled) one carries, so there is one generation decision, made on the bytes that are signed."""
-    before, after = GENERATION_RE.search(unfilled), GENERATION_RE.search(final)
-    if before and after and before.group(1) != after.group(1):
-        return GENERATION_RE.sub(f'generation: {after.group(1).decode()}'.encode(), unfilled, count=1)
-    return unfilled
-
-
-def catalog_lines(filled, stable):
-    """How the catalog sha256 is shown, on the sign screen and in the preview: with a live-proof placeholder only the sha256 before the
-    fill can be compared ahead of time, the filled one (what is signed) moves with the clock."""
-    if filled == stable:
-        return [f'catalog sha256       {filled}']
-    return [f'catalog sha256 before the live-proof fill (generation bump applied): {stable}  <- the value to compare',
-            f'catalog sha256 as filled and signed: {filled}  (changes by the minute, do not compare)']
+    return staged, notes, digests, want if restage else None
 
 
 def post_sign_line(catalog_sha, swarm_digest_):
     return f'make fleet-post-sign CATALOG={catalog_sha} SWARM={swarm_digest_}'
 
 
-def preview(home, root, now, out):
+def preview(home, root, out):
     """The values `make fleet-sign` would show for the staging as it is now, and the fleet-post-sign line it would print. Reads only: no
     key, no touch, no install, no config.yml write."""
     try:
         # the refusals a real run makes before it shows anything, with a stand-in key (none of them depend on which key)
         config_after(read_config(root / 'config.yml'), 'ssh-sk-placeholder PREVIEWKEYPLACEHOLDER preview')
-        staged, notes, digests, cron, _restage = prepare(home, root, now)
+        staged, notes, digests, _restage = prepare(home, root)
     except Refusal as err:
         out(f'fleet-sign-preview: refused, as fleet-sign would: {safe(err)}')
         return 2
@@ -1019,21 +981,14 @@ def preview(home, root, now, out):
     out('fleet-sign-preview: what `make fleet-sign` would show now (read-only: no key, no touch, nothing installed or written)')
     for note in notes:
         out(f'NOTE: {note}')
-    for line in catalog_lines(catalog_sha, digests['catalog_stable']):
-        out(line)
+    out(f'catalog sha256       {catalog_sha}')
     out(f'swarm signing digest {digests["swarm"]}')
-    if cron:
-        out('fleet-post-sign line: take it from the last line of the sign run (its CATALOG is the filled sha256, which moves with the clock); '
-            f'SWARM={digests["swarm"]}')
-        out('CAUTION: the staged catalog holds @LIVE_PROOF@, filled with a time 40 minutes after fleet-sign starts: only the sha256 '
-            'before the fill is stable and can be compared ahead of time.')
-    else:
-        out(post_sign_line(catalog_sha, digests['swarm']))
+    out(post_sign_line(catalog_sha, digests['swarm']))
     out('the generation bump reads the installed catalog and the scheduler state as they are now; a run after any change there can differ')
     return 0
 
 
-def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='make', now=None):
+def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='make'):
     parser = argparse.ArgumentParser(prog='fleet-sign', description=__doc__.splitlines()[0])
     parser.add_argument('--key', help='the touch key public file (id_..._sk.pub) next to its handle')
     parser.add_argument('--preview', action='store_true', help='print the catalog sha256, swarm digest and fleet-post-sign line a run would show')
@@ -1044,7 +999,7 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
         out('fleet-sign: run it as yourself, not root')
         return 2
     if args.preview:
-        return preview(home, root, now or datetime.now(), out)
+        return preview(home, root, out)
     if not args.key:
         parser.error('--key is required (or --preview)')
     tty = (sys.stdin.isatty() and sys.stdout.isatty()) if tty is None else tty
@@ -1054,7 +1009,7 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
     try:
         signer, private = read_key(args.key)
         config_text = read_config(root / 'config.yml')
-        staged, notes, digests, _cron, restage = prepare(home, root, now or datetime.now())
+        staged, notes, digests, restage = prepare(home, root)
         keygen = digests['keygen']
         # the fingerprint comes from the very ssh-keygen both signers use, never one found through PATH
         result = subprocess.run([keygen['selected'], '-lf', str(private.with_name(private.name + '.pub'))], capture_output=True,
@@ -1067,8 +1022,7 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
         show(home, staged, signer, result.stdout.strip(), stale, notes, out, signer_lines(after), digests,
              agents=agent_summary(root, staged['swarm']))
         out('The values to compare, again (the screen above is long):')  # the same lines show() printed, next to the prompt
-        for line in catalog_lines(sha(staged['delegate-cron']['catalog.yml']), digests['catalog_stable']):
-            out(f'  {line}')
+        out(f'  catalog sha256       {sha(staged["delegate-cron"]["catalog.yml"])}')
         out(f'  swarm signing digest {digests["swarm"]}')
         out(f'  ssh-keygen sha256    {keygen["sha256"]}  ({safe(keygen["path"])}, used for both touches)')
         try:

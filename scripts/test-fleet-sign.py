@@ -66,7 +66,7 @@ class Case(unittest.TestCase):
         stage = self.home / '.local/state/fleet-staging'
         (stage / 'delegate-cron/prompts').mkdir(parents=True)
         (stage / 'swarm/prompts').mkdir(parents=True)
-        (stage / 'delegate-cron/catalog.yml').write_text('tasks:\n  - cron: "@LIVE_PROOF@"\n')
+        (stage / 'delegate-cron/catalog.yml').write_text('tasks:\n  - cron: "0 6 * * *"\n')
         (stage / 'delegate-cron/prompts/review.md').write_text('review\n')
         (stage / 'swarm/swarm.yml').write_text(VALID_SWARM)
         (stage / 'swarm/prompts/a.md').write_text('a\n')
@@ -125,10 +125,9 @@ class Case(unittest.TestCase):
         out = subprocess.run([sys.executable, '-I', str(self.tmp / 'digest.py'), str(module_path), str(folder)], capture_output=True, text=True)
         return out.stdout.strip()
 
-    def go(self, *extra, answer='yes', tty=True, now=None, ask=None):
+    def go(self, *extra, answer='yes', tty=True, ask=None):
         return fs.main(['--key', str(self.home / '.ssh/id_ed25519_sk.pub'), *extra], tty=tty, ask=ask or (lambda _prompt: answer),
-                       out=self.out.append, home=self.home, root=self.root, make=str(self.home / '.local/bin/make'),
-                       now=now or datetime(2026, 12, 15, 23, 50))
+                       out=self.out.append, home=self.home, root=self.root, make=str(self.home / '.local/bin/make'))
 
     def calls(self):
         return self.log.read_text().splitlines()
@@ -141,9 +140,9 @@ class Preview(Case):
     def snapshot(self):
         return sorted((str(p.relative_to(self.tmp)), p.read_bytes()) for p in self.tmp.rglob('*') if p.is_file() and p != self.log)
 
-    def preview(self, now=None):
+    def preview(self):
         out = []
-        code = fs.main(['--preview'], tty=False, out=out.append, home=self.home, root=self.root, now=now or datetime(2026, 12, 15, 23, 50))
+        code = fs.main(['--preview'], tty=False, out=out.append, home=self.home, root=self.root)
         return code, out
 
     def test_the_preview_prints_the_values_and_the_post_sign_line_a_run_then_shows(self):
@@ -202,51 +201,6 @@ class Preview(Case):
         self.assertEqual(self.calls(), [])
         self.assertFalse((self.home / '.cache').exists())
 
-    def test_a_live_proof_catalog_has_a_stable_sha_before_the_fill_and_a_filled_one_that_moves_with_the_clock(self):
-        folder = self.home / '.config/laptop-setup/delegate-cron'
-        folder.mkdir(parents=True)
-        (folder / 'catalog.yml').write_text('generation: 3\ntasks: []\n')
-        self.stage.joinpath('delegate-cron/catalog.yml').write_text('generation: 3\ntasks: [@LIVE_PROOF@]\n')
-        code, out = self.preview(datetime(2026, 12, 15, 23, 50))
-        self.assertEqual(code, 0, out)
-        later_code, later = self.preview(datetime(2026, 12, 15, 23, 51))
-        self.assertEqual(later_code, 0)
-
-        def lines(output, start):
-            return [line for line in output if line.startswith(start)]
-        stable = hashlib.sha256(b'generation: 4\ntasks: [@LIVE_PROOF@]\n').hexdigest()
-        self.assertEqual(lines(out, 'catalog sha256 before'), lines(later, 'catalog sha256 before'))
-        self.assertIn(stable, lines(out, 'catalog sha256 before')[0])
-        self.assertIn('the value to compare', lines(out, 'catalog sha256 before')[0])
-        self.assertNotEqual(lines(out, 'catalog sha256 as filled'), lines(later, 'catalog sha256 as filled'))
-        self.assertIn('do not compare', lines(out, 'catalog sha256 as filled')[0])
-        self.assertEqual(lines(out, 'make fleet-post-sign'), [])  # no line to copy: its CATALOG would be the moving value
-        self.assertTrue(any(l.startswith('CAUTION') and '@LIVE_PROOF@' in l for l in out), out)
-        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
-        plain = self.preview()[1]
-        self.assertFalse(any(l.startswith('CAUTION') for l in plain))
-        self.assertEqual(len(lines(plain, 'catalog sha256')), 1)
-        self.assertEqual(len(lines(plain, 'make fleet-post-sign')), 1)
-
-    def test_the_sign_screen_shows_the_same_stable_sha_and_what_is_signed_is_the_filled_catalog_it_shows(self):
-        folder = self.home / '.config/laptop-setup/delegate-cron'
-        self.stage.joinpath('delegate-cron/catalog.yml').write_text('generation: 1\ntasks: [@LIVE_PROOF@]\n')
-        stable = hashlib.sha256(b'generation: 1\ntasks: [@LIVE_PROOF@]\n').hexdigest()
-        _, previewed = self.preview(datetime(2026, 12, 15, 23, 50))
-        shown = []
-        self.assertEqual(self.go(now=datetime(2026, 12, 15, 23, 59), ask=lambda _prompt: shown.extend(self.out) or 'yes'), 0, self.text())
-        installed = hashlib.sha256((folder / 'catalog.yml').read_bytes()).hexdigest()
-        self.assertNotIn(b'@LIVE_PROOF@', (folder / 'catalog.yml').read_bytes())
-        screen = '\n'.join(self.out)
-        self.assertEqual([l for l in previewed if l.startswith('catalog sha256 before')][0],
-                         [l.strip() for l in self.out if l.strip().startswith('catalog sha256 before')][0])
-        self.assertIn(stable, screen)
-        self.assertIn(f'catalog sha256 as filled and signed: {installed}', screen)  # the screen's filled value is the installed, signed one
-        self.assertIn(f'--expect-sha256 {installed}', '\n'.join(self.calls()))
-        again = '\n'.join(shown[shown.index('The values to compare, again (the screen above is long):'):])  # what stands next to the yes
-        self.assertIn(f'the live-proof fill (generation bump applied): {stable}', again)
-        self.assertIn(f'catalog sha256 as filled and signed: {installed}', again)
-
     def test_the_preview_refuses_a_config_that_a_run_refuses(self):
         self.config.write_text(self.config.read_text() + 'delegate_cron_dir: /elsewhere\n')
         code, out = self.preview()
@@ -263,22 +217,6 @@ class Preview(Case):
                 code, out = self.preview()
                 self.assertEqual((code, self.go()), (2, 2), out)
                 self.assertIn('refused, as fleet-sign would', '\n'.join(out))
-
-    def test_the_stable_value_follows_the_one_generation_decision_even_in_the_same_minute_as_the_last_sign(self):
-        folder = self.home / '.config/laptop-setup/delegate-cron'
-        folder.mkdir(parents=True)
-        staged = 'generation: 3\ntasks: [@LIVE_PROOF@]\n'
-        self.stage.joinpath('delegate-cron/catalog.yml').write_text(staged)
-        now = datetime(2026, 12, 15, 23, 50)
-        (folder / 'catalog.yml').write_text(staged.replace('@LIVE_PROOF@', '30 0 16 12 *'))  # what a sign at this very minute installed
-        (folder / 'prompts').mkdir()
-        code, out = self.preview(now)
-        self.assertEqual(code, 0, out)
-        stable = [l for l in out if l.startswith('catalog sha256 before')]
-        filled = [l for l in out if l.startswith('catalog sha256 as filled')]
-        # the filled catalog equals the installed one, so no bump: the stable value is generation 3 too, not 4
-        self.assertIn(hashlib.sha256(staged.encode()).hexdigest(), stable[0], out)
-        self.assertIn(hashlib.sha256(staged.replace('@LIVE_PROOF@', '30 0 16 12 *').encode()).hexdigest(), filled[0], out)
 
     def test_the_preview_refuses_what_fleet_sign_refuses(self):
         self.stage.joinpath('swarm/swarm.yml').write_text('this: [is not\n')
@@ -1266,18 +1204,13 @@ class FleetSign(Case):
         self.assertEqual(self.go(), 2)
         self.assertEqual(self.calls(), [])
 
-    def test_live_proof_fills_the_cron_time_forty_minutes_ahead(self):
-        self.assertEqual(self.go(now=datetime(2026, 12, 15, 23, 50)), 0, self.text())
-        catalog = (self.home / '.config/laptop-setup/delegate-cron/catalog.yml').read_text()
-        self.assertEqual(catalog, 'tasks:\n  - cron: "30 0 16 12 *"\n')
-        self.assertIn('"30 0 16 12 *"', self.text())
-        self.assertIn('@LIVE_PROOF@', (self.stage / 'delegate-cron/catalog.yml').read_text(), 'staging is not rewritten')
-
-    def test_another_placeholder_stays_refused_even_beside_live_proof(self):
-        self.stage.joinpath('delegate-cron/catalog.yml').write_text('a: "@LIVE_PROOF@"\nb: "@OTHER_THING@"\n')
-        self.assertEqual(self.go(), 2)
-        self.assertIn('@OTHER_THING@', self.text())
-        self.assertEqual(self.calls(), [])
+    def test_a_placeholder_in_the_staged_catalog_is_refused_whatever_its_name(self):
+        for name in ('@LIVE_PROOF@', '@OTHER_THING@'):  # nothing fills one any more: the stager writes none
+            with self.subTest(name=name):
+                self.stage.joinpath('delegate-cron/catalog.yml').write_text(f'a: "{name}"\n')
+                self.assertEqual(self.go(), 2)
+                self.assertIn(name, self.text())
+                self.assertEqual(self.calls(), [])
 
     def test_a_failed_step_stops_and_names_it(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')

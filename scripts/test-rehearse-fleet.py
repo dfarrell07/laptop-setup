@@ -381,10 +381,6 @@ class Doc(unittest.TestCase):
         self.assertIn('two YubiKey touches', self.DOC)
         self.assertIn('TOUCH NEEDED ({touches} of 2)', (ROOT / 'scripts/fleet-sign.py').read_text())
 
-    def test_the_preview_caveat_for_a_live_proof_catalog_is_in_the_doc(self):
-        self.assertIn('@LIVE_PROOF@', self.DOC)
-        self.assertIn('last line of the `fleet-sign` run', self.DOC)
-
     def test_a_copied_staging_is_said_not_to_be_checked_against_the_real_launcher(self):
         self.assertIn('not checked against the real `agent-start`', self.DOC)
 
