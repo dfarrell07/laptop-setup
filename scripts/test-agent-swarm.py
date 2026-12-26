@@ -3978,6 +3978,69 @@ class Role(unittest.TestCase):
         self.assertEqual(sorted(shipped), ['permissions'])
         self.assertEqual(sorted(shipped['permissions']), ['deny'])
 
+    # The `gh api` write-flag deny rules of the draft-only posture before the trim (one pair per spelling: the flag first, the
+    # flag after something) and the rules that replaced them. A Bash rule is a glob: `*` matches anything, and nothing else does.
+    OLD_GH_API_DENY = [f'Bash(gh api {a}{flag}{b})' for flag, b in (
+        ('-X', '*'), ('--method', ' *'), ('--method=', '*'), ('--field', ' *'), ('--field=', '*'), ('--raw-field', ' *'),
+        ('--raw-field=', '*'), ('--input', ' *'), ('--input=', '*'), ('-f', '*'), ('-F', '*'))
+        for a in ('', '* ')]
+    NEW_GH_API_DENY = ['Bash(gh api* %s*)' % flag for flag in ('-X', '--method', '--field', '--raw-field', '--input', '-f', '-F')]
+
+    @staticmethod
+    def rule_denies(rules, command):
+        for rule in rules:
+            pattern = rule[len('Bash('):-1]
+            if re.fullmatch('.*'.join(re.escape(part) for part in pattern.split('*')), command, re.S):
+                return True
+        return False
+
+    def test_the_trimmed_gh_api_rules_deny_every_spelling_the_old_ones_denied_and_nothing_a_read_needs(self):
+        verbs = ('POST', 'PUT', 'PATCH', 'DELETE', 'post', 'Put', 'pAtCh', 'delete', 'GET')  # any -X is a write form here
+        writes = [[flag, verb] for flag in ('-X', '--method') for verb in verbs]
+        writes += [[flag + verb] for flag in ('-X', '--method=') for verb in verbs]
+        for flag in ('-f', '-F', '--field', '--raw-field'):
+            writes += [[flag, 'a=b'], [flag + '=a=b'], [flag, 'a=@file'], [flag, 'a={"x": 1}']]
+            if len(flag) == 2:
+                writes.append([flag + 'a=b'])  # a short flag takes its value glued on
+        writes += [['--input', 'body.json'], ['--input=body.json'], ['--input', '-'], ['--input', '/dev/stdin']]
+        reads = [[], ['--paginate'], ['--slurp'], ['-i'], ['--include'], ['--silent'], ['--verbose'], ['--cache', '1h'],
+                 ['--jq', '.name'], ['-q', '.name'], ['--template', '{{.name}}'], ['-t', '{{.name}}'], ['--hostname', 'h.example'],
+                 ['-H', 'Accept: application/vnd.github+json'], ['--header', 'X-GitHub-Api-Version: 2022-11-28'],
+                 ['--preview', 'x'], ['-p', 'x'], ['--paginate', '--jq', '.[].number']]
+        endpoints = ['repos/o/r/pulls/1', 'user', 'repos/o/r-fork/issues?state=open&per_page=5', 'repos/o/x/contents/-f.txt',
+                     'search/issues?q=a+b', '/repos/o/r/commits/-X', 'rate_limit']
+        prefixes = ('gh api', 'gh -R o/r api')  # the second never matched: both sets leave it to the matcher's own gh handling
+
+        def command(prefix, before, endpoint, after):
+            return ' '.join([prefix, *before, endpoint, *after])
+
+        cases = []  # (command, is a write form, starts with `gh api`)
+        for prefix in prefixes:
+            for endpoint in endpoints:
+                for read in reads:
+                    cases.append((command(prefix, read, endpoint, []), False, prefix == 'gh api'))
+                    for write in writes:
+                        for before, after in ((write, read), (read, write), ([], write + read), (write + read, [])):
+                            cases.append((command(prefix, before, endpoint, after), True, prefix == 'gh api'))
+                for first in writes[::7]:  # a second write form in the other position, reordered
+                    for second in writes[3::11]:
+                        cases.append((command(prefix, first, endpoint, second), True, prefix == 'gh api'))
+        self.assertGreater(len(cases), 20000)
+        self.assertEqual(len(self.OLD_GH_API_DENY), 22)
+        for text, write, plain in cases:
+            old, new = self.rule_denies(self.OLD_GH_API_DENY, text), self.rule_denies(self.NEW_GH_API_DENY, text)
+            if old and not new:
+                self.fail('the trim stopped denying: %r' % text)
+            if write and plain and not (old and new):
+                self.fail('a write form no rule set denies: %r' % text)
+            if not write and (old or new):
+                self.fail('a read is denied (old %s, new %s): %r' % (old, new, text))
+            if not plain and (old or new):
+                self.fail('a gh -R spelling is denied by a rule meant for `gh api`: %r' % text)
+        # a case that is not a gh api command at all stays out of both
+        for text in ('gh pr view 1', 'gh apix', 'echo gh api -f', 'git log -f', 'ls -X', 'gh repo view'):
+            self.assertFalse(self.rule_denies(self.OLD_GH_API_DENY, text) or self.rule_denies(self.NEW_GH_API_DENY, text), text)
+
     def test_the_wrapper_renders_and_passes_shellcheck(self):
         result = play(self.out, [{'ansible.builtin.template': {
             'src': str(ROOT / 'roles/claude/templates/agent-swarm.j2'), 'dest': str(self.out / 'agent-swarm'), 'mode': '0755'}}])
