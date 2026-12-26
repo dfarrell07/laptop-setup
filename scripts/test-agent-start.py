@@ -2685,9 +2685,7 @@ class AgentStartSwarm(AgentStartBase):
         """agent-swarm's own start, list, status and stop calls against this agent-start: the harness gets the spec's mode,
         posture file, title, folder and account, and after its process dies (and after a reboot) the swarm's stop and start
         give it the same argv, account variables and folder again."""
-        spec = importlib.util.spec_from_file_location('agent_swarm_for_start_test', ROOT / 'roles/claude/files/agent-swarm.py')
-        swarm = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(swarm)
+        swarm = load_swarm()
         self.machine('personal')
         src = self.repo()
         posture = self.work / 'posture.json'
@@ -2903,9 +2901,7 @@ class AgentStartSwarm(AgentStartBase):
     def test_agent_swarm_ensure_can_tell_a_refused_start_from_a_failed_one(self):
         """ensure gives a refused start back by exit 3 or by the words "agent-start: refused: ": reworded here only, a title
         held by a session started by hand would again use up the agent's three starts of the day."""
-        spec = importlib.util.spec_from_file_location('agent_swarm_for_refusals', ROOT / 'roles/claude/files/agent-swarm.py')
-        swarm = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(swarm)
+        swarm = load_swarm()
         agent = {'name': 'chief', 'pair': 'claude/personal', 'content': 'personal', 'dir': str(self.repo()), 'title': 'Chief',
                  'mode': 'auto', 'worktree': True, 'model': None, 'posture': 'normal'}
         self.machine('personal')

@@ -86,11 +86,16 @@ def executable(path, text):
     path.chmod(0o755)
 
 
-def real_handoff_path(folder, title):
-    """What the deployed agent-handoff gives a session named title that started in folder: its own key() code."""
-    spec = importlib.util.spec_from_file_location('agent_handoff_real', ROOT / 'roles/claude/files/agent-handoff.py')
+def handoff_module():
+    spec = importlib.util.spec_from_file_location('agent_handoff_here', ROOT / 'roles/claude/files/agent-handoff.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+def real_handoff_path(folder, title):
+    """What the deployed agent-handoff gives a session named title that started in folder: its own key() code."""
+    module = handoff_module()
     return module.DIR / module.key(str(folder), None, (title, str(folder)))
 
 
@@ -2410,9 +2415,7 @@ esac
                         'sessionId': f'{len(entries):08d}-aaaa'})
         listing.write_text(json.dumps(entries))
         if handoff is not None:
-            spec = importlib.util.spec_from_file_location('agent_handoff_here', ROOT / 'roles/claude/files/agent-handoff.py')
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
+            module = handoff_module()
             path = self.home / '.local/state/agent-handoff' / module.key(str(folder), None, (title, str(folder)) if named else None)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(handoff)
@@ -2848,9 +2851,7 @@ esac
         self.login_stub()
         folder = self.named_session('Done Work', 'Standing: go on\n')
         self.named_session('Live Work', 'Standing: go on\n')
-        spec = importlib.util.spec_from_file_location('agent_handoff_here', ROOT / 'roles/claude/files/agent-handoff.py')
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = handoff_module()
         path = self.home / '.local/state/agent-handoff' / module.key(str(folder), None, ('Done Work', str(folder)))
         done = module.done_path(path)
         done.write_text('{}')
@@ -2861,15 +2862,9 @@ esac
         self.upkeep_ok()
         self.assertEqual(self.nudges(), 'Live Work\n')
 
-    def handoff_module(self):
-        spec = importlib.util.spec_from_file_location('agent_handoff_here', ROOT / 'roles/claude/files/agent-handoff.py')
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-
     def test_the_checkouts_handoff_counts_only_when_the_session_has_no_named_one(self):
         self.login_stub()
-        module = self.handoff_module()
+        module = handoff_module()
         handoffs = self.home / '.local/state/agent-handoff'
         for title, named in (('Named Done', 'Goal: a\n'), ('Named Quiet', 'Goal: b\nno standing work\n'),
                              ('Named Live', 'Standing: c\n')):
@@ -2892,7 +2887,7 @@ esac
 
     def test_the_manager_itself_is_never_nudged(self):
         self.login_stub()
-        module = self.handoff_module()
+        module = handoff_module()
         name = 'Manager Lab'
         listing = self.homes / 'claude' / 'agents.json'
         listing.write_text(json.dumps([{'pid': 7, 'cwd': str(self.mgr_dir), 'kind': 'interactive', 'name': name,
