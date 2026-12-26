@@ -915,5 +915,45 @@ class OneScriptReadsEveryCommandOnce(unittest.TestCase):
         self.assertEqual(decide('echo $(' + ';case ' * 100000 + ')'), 'pass')
         self.assertLess(time.monotonic() - start, 5)
 
+    def test_esac_after_a_brace_a_fi_a_done_or_in_closes_the_case(self):
+        # Found in round 6: command_position() refused these, so the substitution swallowed the rest of the line.
+        self.check([('echo $(case a in a) { echo hi; } esac); make gate &', 'background'),
+                    ('echo $(case a in a) if true; then echo hi; fi esac); make gate &', 'background'),
+                    ('echo $(case a in a) for i in 1; do echo hi; done esac); make gate &', 'background'),
+                    ('echo $(case a in esac); make gate &', 'background')], background=True)
+        self.check([('rmdir $(case a in esac) .', 'working directory'), ('cat $(case a in esac) > f <<EOF\nhi\nEOF', 'Write tool')])
+        self.check([('rmdir $(echo esac) .', 'working directory')])
+
+    def test_a_long_command_of_substitutions_is_judged_in_linear_time(self):
+        # Found in round 6: the whole command was searched again for each substitution.
+        for command in ('\n' + '$(osascript <<E)' * 4000, '\n' + '$(sh -c a)' * 5000, '$(sh -c a)' * 1500 + ' ; ' + '(;rm a*290)' * 80):
+            start = time.monotonic()
+            decide(command)
+            self.assertLess(time.monotonic() - start, 3, command[:30])
+
+    def test_a_heredoc_reaches_the_osascript_downstream_of_a_group_and_inside_every_compound_command(self):
+        # Found in round 6: only the first command after `{ cat <<EOF; } |` was marked, a redirect before the pipe or the heredoc
+        # hid the group, a `fi` or `done` ended no group, and the `)` of a case pattern closed the brace group.
+        script = '\ntell application "Finder" to quit\nEOF'
+        for head in ("{ cat <<'EOF'; } | tr a b | osascript", "{ cat <<'EOF'; } 2>/dev/null | osascript",
+                     "{ osascript; } 2>/dev/null <<'EOF'", "{ cat <<'EOF'; } | { osascript; }", "cat <<'EOF' | { echo a; osascript; }",
+                     "if true; then osascript; fi <<'EOF'", "while true; do osascript; done <<'EOF'",
+                     "for i in 1; do osascript; done <<'EOF'", "{ echo a; case x in x) true;; esac; osascript; } <<'EOF'"):
+            self.check([(head + script, 'osascript')])
+        self.passes(["{ cat; } <<'EOF'" + script + "\nosascript -e 'display notification \"hi\"'",
+                     "if true; then cat; fi <<'EOF'" + script + "\nosascript -e 'display notification \"hi\"'",
+                     "{ cat <<'EOF'; } | cat" + script + "\nosascript -e 'display notification \"hi\"'"])
+
+    def test_glob_groups_in_a_row_or_with_spaces_are_globs(self):
+        # Found in round 6: `!(a)!(b)` read the second group as a subshell and `!(a b)` was no candidate at all.
+        self.check([('rm -rf !(a)!(b) /tmp', ROOT_LEVEL), ('rm -rf !(a)(b) /tmp', ROOT_LEVEL), ('rm -rf *(a)*(b) /tmp', ROOT_LEVEL),
+                    ('rm -rf !(a b) /tmp', ROOT_LEVEL), ('!(pkill -f gate)', 'TaskStop')], background=True)
+        self.passes(['ls !(a b)', 'echo x; (cd /a; ls)'], background=True)
+
+    def test_a_brace_after_a_keyword_runs_its_command_and_a_bang_waits_only_as_a_command(self):
+        self.check([('if true; then {rm -rf /tmp}; fi', ROOT_LEVEL), ('! {rm -rf /tmp}', ROOT_LEVEL),
+                    ('for i in 1; do {pkill -f gate}; done', 'TaskStop'), ('make a & echo ! wait', 'wait')], background=True)
+        self.passes(['make a & ! wait', 'make a & if ! wait; then :; fi'], background=True)
+
 if __name__ == '__main__':
     unittest.main()

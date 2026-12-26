@@ -48,7 +48,9 @@ HEREDOC = re.compile(rf'(?<!<)<<(?!<)(-?)[ \t]*((?:{WORD_PART})+)')
 # where one command ends and the next begins: && || | |& ; newline ` ( ) a single & (not the & of 2>&1, >&2, &>f) and a
 # { or } standing alone as a word (not `${x}`, `{a,b}` or find's `{}`)
 SEPARATOR = re.compile(r'&&|\|\||\|&|[;\n`()]|(?<!>)\||(?<![<>&|])&(?![>&])|(?<![^\s;&|()`])[{}](?![^\s;&|()`])')
-GROUP_REDIRECT = re.compile(r'[^\S\n]*\d*<<(?!<)')  # { osascript; } <<EOF: the heredoc feeds the whole group
+GROUP_WORDS = re.compile(r'(?<![\w$-])(?:if|while|until|for|case|fi|done|esac)(?![\w-])')  # the words that open and close a compound command
+CLOSERS = {'{': '}', '(': ')'}
+COMPOUND_OPEN = {'if': 'fi', 'while': 'done', 'until': 'done', 'for': 'done', 'case': 'esac'}
 PIPELINE_END = re.compile(r'&&|\|\||[;\n`]|(?<![<>&|])&(?![>&])')  # SEPARATOR without |, |&, parentheses and braces
 ASSIGN = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\+?=')
 KEYWORDS = {'!', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', 'builtin'}
@@ -108,7 +110,8 @@ ROOT_LEVEL_REASON = ('Do not rm or rmdir a root-level path (/, /tmp, /home, /non
                      'test a guard use a path under ~/tmp/t that you created.')
 PARAMETER = re.compile(r'\$\{[^{}]*\}')  # the * of ${0%/*} and the [0] of ${a[0]} glob no path
 # an extended or zsh glob group, not a subshell or a command: !(keep), *(N), @(a|b), +(x); it splits no command
-GLOB_GROUP = re.compile(r'(?<![$<>])[?*+@!]?\([^()\s;&]*\)')  # a candidate: no unquoted space, so `!(rm -rf x)` is no glob
+GLOB_GROUP = re.compile(r'(?<![$<>])[?*+@!]?\([^()\n;&]*\)')  # a candidate: one that starts a command is a subshell, not a glob
+CASE_ENDERS = ('fi', 'done', 'esac', 'in')  # the words an `esac` may follow without a separator
 COMMAND_WORDS = ('then', 'do', 'else', 'elif', 'if', 'while', 'until', '!')  # after one of these a command starts
 SHELL_WORD = re.compile(r'[^\s;&|<>()`]+')
 GLOB = re.compile(r'[*?\[]')
@@ -136,7 +139,7 @@ FULL_FLAG = re.compile(r'^-(?:[a-zA-Z]*f[a-zA-Z]*|-full)$')
 KILL_REASON = ('`pkill -f` matches every command line that contains the pattern: your own watchers and other sessions\' jobs '
                'too (a `pkill -f \'gmake gate\'` killed Gym Swim\'s waiter). Stop a background job you started with TaskStop, '
                'or kill the one pid you recorded (`kill PID`).')
-WAIT_WORD = re.compile(r'(?:^|[;&|(){}\n!])[^\S\n]*(?:(?:do|then|else|elif|if)[^\S\n]+)?wait\b')  # a command, not `echo if wait`
+WAIT_WORD = re.compile(r'(?:^|[;&|(){}\n])[^\S\n]*(?:(?:do|then|else|elif|if)[^\S\n]+)?(?:![^\S\n]+)?wait\b')  # a command, not `echo if wait`
 DETACH_WORD = re.compile(r'(?:^|[;&|(){}\n])[^\S\n]*(?:nohup|setsid|disown)\b')
 PROMPT, KILL, DETACH, LOOP = range(4)  # what to say when several checks deny: the order of these
 
@@ -273,11 +276,13 @@ def stage(text, shown):
     """(name, wrappers, words) of a segment's command: the words run from the command word on. The name is '' when there
     is no command or it is quoted text with a space in it."""
     pairs = argv(text, shown)
-    if pairs and pairs[0][1][:1] == '{' and len(pairs[0][1]) > 1:  # zsh runs {rm -rf /tmp} and {sudo rm -rf /tmp} too
-        pairs[0] = pairs[0][0][1:], pairs[0][1][1:]
     if pairs and pairs[-1][1].endswith('}') and pairs[-1][1].count('}') > pairs[-1][1].count('{'):  # ... -f} is the flag -f
         pairs[-1] = pairs[-1][0][:-1], pairs[-1][1][:-1]
-    found = resolve(pairs)
+    for _ in range(4):  # zsh runs {rm -rf /tmp}, {sudo rm -rf /tmp} and `then {rm -rf /tmp}` too: the brace joins the command word
+        found = resolve(pairs)
+        if not found or pairs[found[0]][1][:1] != '{' or len(pairs[found[0]][1]) < 2:
+            break
+        pairs[found[0]] = pairs[found[0]][0][1:], pairs[found[0]][1][1:]
     if not found:
         return '', [], []
     at, chain = found
@@ -507,18 +512,21 @@ def logical(command):
     return ''.join(texts), ''.join(shows)
 
 
-def command_position(shown, at):
-    """Whether a word at `at` starts a command: first in the text, after a separator, or after a keyword (then, do, !) that
-    itself does. Scans back from `at`, so a long text costs nothing more per question."""
-    for _ in range(3):
+def command_position(shown, at, after=()):
+    """Whether a word at `at` starts a command: first in the text, after a separator (a closing brace too), or after a keyword
+    (then, do, !) that itself does; `after`: words that also count right before it (`fi`, `done`, `in` before an `esac`).
+    Scans back from `at`, so a long text costs nothing more per question."""
+    for hop in range(3):
         j = at - 1
         while j >= 0 and shown[j] in ' \t':
             j -= 1
-        if j < 0 or shown[j] in ';&|(){\n`':
+        if j < 0 or shown[j] in ';&|(){}\n`':
             return True
-        for word in COMMAND_WORDS:
+        for word in (after if hop == 0 else ()) + COMMAND_WORDS:
             start = j - len(word) + 1
             if start >= 0 and shown[start:j + 1] == word and (start == 0 or not (shown[start - 1].isalnum() or shown[start - 1] in '_-')):
+                if word in after:
+                    return True
                 at = start
                 break
         else:
@@ -527,16 +535,20 @@ def command_position(shown, at):
 
 
 def unglob(shown):
-    """The extended and zsh glob groups of the masked text (`rm -rf !(keep) /tmp`, `ls *(N)`, `x@(a|b)`) blanked to
+    """The extended and zsh glob groups of the masked text (`rm -rf !(keep) /tmp`, `ls *(N)`, `x@(a|b)`, `!(a)!(b)`) blanked to
     underscores, so they split no command. At the start of a command, or after one of its keywords, `!(x)` or `(x)` is a
     subshell, never a glob."""
+    blanked = [-1]  # where the last blanked group ended: a group right after it is one too
+
     def blank(m):
         at = m.start()
         before = shown[at - 1] if at else ' '
-        if before in ';&|(){`':
-            return m.group(0)
-        if before in ' \t\n' and (m.group(0)[0] == '(' or command_position(shown, at)):
-            return m.group(0)
+        if at != blanked[0]:
+            if before in ';&|(){`':
+                return m.group(0)
+            if before in ' \t\n' and (m.group(0)[0] == '(' or command_position(shown, at)):
+                return m.group(0)
+        blanked[0] = m.end()
         return '_' * len(m.group(0))
     return GLOB_GROUP.sub(blank, shown)
 
@@ -642,7 +654,7 @@ def closing(shown, at):
             depth -= 1
             if depth == 0:
                 return m.end(), True
-        elif not command_position(shown, m.start()):
+        elif not command_position(shown, m.start(), CASE_ENDERS if token == 'esac' else ()):
             continue  # `echo esac`, `sudo case`: a word, not the keyword
         elif token == 'case':
             cases.append(depth)
@@ -744,30 +756,71 @@ def pipeline_heredocs(view, operators):
     return has
 
 
+class Frame:
+    """A group open while group_heredocs reads: the word that closes it, whether a heredoc feeds all of it (`inherited`),
+    whether one feeds its current pipeline (`piped`), whether one sits inside it (`saw`) and its first segment."""
+    def __init__(self, closer, inherited, first):
+        self.closer, self.inherited, self.first, self.piped, self.saw = closer, inherited, first, False, False
+
+
 def group_heredocs(view, cuts, operators):
-    """The indexes of the segments a heredoc reaches through a group: the commands inside `{ osascript; } <<EOF` (and
-    `( ... ) <<EOF`), and the one after `{ cat <<EOF; } |`. One pass over the separators `cuts` of `view`."""
-    opened, fed, edges = [], set(), [0] * (len(cuts) + 2)
-    for k, cut in enumerate(cuts):
-        token = cut.group(0)
-        if token in ('(', '{'):
-            opened.append(k)
-        elif token in (')', '}') and opened:
-            first = opened.pop()
-            if GROUP_REDIRECT.match(view, cut.end()):
-                edges[first + 1] += 1  # the segments first + 1 to k
-                edges[k + 1] -= 1
-            held = bisect.bisect_left(operators, cuts[first].end())
-            if held < len(operators) and operators[held] < cut.start() and k + 1 < len(cuts):
-                pipe = cuts[k + 1]
-                if pipe.group(0) in ('|', '|&') and not view[cut.end():pipe.start()].strip():
-                    fed.add(k + 2)
+    """The indexes of the segments (of the `cuts` of `view`) a heredoc reaches through a group: the commands inside
+    `{ osascript; } <<EOF`, `( ... ) <<EOF`, `if ...; fi <<EOF` and `while ...; done <<EOF` (redirects may stand between),
+    and everything downstream of a group that holds one, `{ cat <<EOF; } 2>&1 | tr a b | osascript`. One pass over the
+    separators and the compound-command words, with a stack of the groups open; each segment is looked at once."""
+    fed, edges = set(), [0] * (len(cuts) + 2)
+
+    def holds(a, b):
+        i = bisect.bisect_left(operators, a)
+        return i < len(operators) and operators[i] < b
+
+    events = [(c.start(), c.end(), c.group(0), True) for c in cuts]
+    events += [(m.start(), m.end(), m.group(0), False) for m in GROUP_WORDS.finditer(view) if command_position(view, m.start())]
+    events.sort(key=lambda e: e[:2])
+    stack, top, seg, mark = [], Frame('', False, 0), 0, 0
+    for start, end, token, is_cut in events:
+        if is_cut:  # a separator ends the segment `seg`, which runs from the last one
+            if holds(mark, start):
+                top.piped = top.saw = True
+            if top.inherited or top.piped:
+                fed.add(seg)
+            seg, mark = seg + 1, end
+        opens = CLOSERS if is_cut else COMPOUND_OPEN
+        if token in opens:
+            stack.append(top)
+            top = Frame(opens[token], top.inherited or top.piped, seg)
+        elif token == top.closer and stack:
+            after = cuts[seg].start() if seg < len(cuts) else len(view)  # the redirects of the group, up to the next separator
+            if holds(end, after):
+                edges[top.first] += 1
+                edges[seg] -= 1
+            inner, top = top, stack.pop()
+            if inner.saw:
+                top.piped = top.saw = True  # what the group wrote feeds the rest of the pipeline
+        elif is_cut and token not in ('|', '|&'):
+            top.piped = False  # a pipeline ends here
+    if holds(mark, len(view)):
+        top.piped = True
+    if top.inherited or top.piped:
+        fed.add(seg)
     running = 0
     for i, step in enumerate(edges):
         running += step
         if running > 0:
             fed.add(i)
     return fed
+
+
+class Whole:
+    """The command a substitution sits in, heredoc bodies and all (a substitution's own text has none). What is asked of the
+    whole text is answered once, however many substitutions ask."""
+    def __init__(self, text):
+        self.text, self.found = text, {}
+
+    def has(self, pattern):
+        if pattern not in self.found:
+            self.found[pattern] = bool(pattern.search(self.text))
+        return self.found[pattern]
 
 
 def judge(command, background, watch, bounded=False, depth=0, inside=False, whole=None):
@@ -778,13 +831,12 @@ def judge(command, background, watch, bounded=False, depth=0, inside=False, whol
     if depth > MAX_DEPTH:
         yield PROMPT, NEST_REASON
         return
-    whole = whole or command
+    whole = whole or Whole(command)
     text, shown = logical(command)
     for _, _, start, end, _ in substitutions(shown):  # what runs inside a substitution is a command of its own
         yield from judge(text[start:end], background, watch, bounded, depth + 1, True, whole)
     # the words after a substitution or a glob group stay with their command (rm -rf $(x) /tmp, rm -rf !(keep) /tmp)
     view = unglob(blank_substitutions(shown))
-    scripted, script_rm = [], []  # found once: whether the command scripts an application / has a run-time rm anywhere
     operators = [m.start() for m in HEREDOC.finditer(shown)]
     heredoc_in = pipeline_heredocs(shown, operators)
     spans, cuts = segments(view)
@@ -796,9 +848,7 @@ def judge(command, background, watch, bounded=False, depth=0, inside=False, whol
         if name == 'sfltool':
             yield PROMPT, SFLTOOL_REASON
         elif name == 'osascript':
-            if (heredoc_in(a, b) or k in grouped) and not scripted:
-                scripted.append(bool(OSASCRIPT.search(whole)))  # a heredoc body is not in the text
-            if OSASCRIPT.search(seg) or (scripted and scripted[0]):
+            if OSASCRIPT.search(seg) or ((heredoc_in(a, b) or k in grouped) and whole.has(OSASCRIPT)):  # a heredoc body is not in the text
                 yield PROMPT, OSASCRIPT_REASON
         elif name in ('rm', 'rmdir'):
             reason = removal_reason(name, args)
@@ -816,12 +866,9 @@ def judge(command, background, watch, bounded=False, depth=0, inside=False, whol
                 yield from judge(words[script], background, watch, bounded or 'timeout' in chain or 'gtimeout' in chain,
                                  depth + 1)
         if shells and any(w.startswith('-') and not w.startswith('--') and 'c' in w for w in words[shells[0] + 1:]):
-            if '\n' not in whole:  # an rm with a run-time word anywhere in a script string (not only a parsed one)
-                found = RM_RUNTIME.search(seg)
-            else:  # a script may span lines: the whole command, searched once
-                if not script_rm:
-                    script_rm.append(bool(RM_RUNTIME.search(whole)))
-                found = script_rm[0]
+            # an rm with a run-time word anywhere in a script string (not only a parsed one); a script may span lines: then
+            # the whole command, searched once
+            found = whole.has(RM_RUNTIME) if '\n' in whole.text else RM_RUNTIME.search(seg)
             if found:
                 yield PROMPT, RM_REASON
     if watch and not inside:
