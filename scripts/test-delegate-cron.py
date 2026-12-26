@@ -2083,7 +2083,8 @@ class TickTests(Base):
         now = int(self.at(6, 0))
         self.env.dc.NOW[0] = now
         far = now + 10 * 86400
-        crafted = {'tasks': {'t1': {'start_try': far, 'next_try': far}}, 'elastic': {'next_try': far, 'cooldown_until': far}}
+        crafted = {'tasks': {'t1': {'start_try': far, 'next_try': far}, 't2': {'start_try': now + 600, 'next_try': now + 600}},
+                   'elastic': {'next_try': far, 'cooldown_until': far}}
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root, True)
         cleaned = self.env.dc.clean_state(crafted, root, root, root)[0]
@@ -2091,6 +2092,8 @@ class TickTests(Base):
             self.assertEqual(cleaned['tasks']['t1'][key], now + 3600, key)
         for key in ('next_try', 'cooldown_until'):
             self.assertEqual(cleaned['elastic'][key], now + 3600, key)
+        for key in ('start_try', 'next_try'):  # a time already within the hour is kept as it is
+            self.assertEqual(cleaned['tasks']['t2'][key], now + 600, key)
 
     @unittest.skipUnless(HAVE_NY, 'no tz database')
     def test_a_per_minute_cron_in_the_repeated_hour_of_a_fall_back_fires_each_wall_minute_once(self):
