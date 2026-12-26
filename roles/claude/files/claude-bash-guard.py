@@ -49,6 +49,7 @@ DOUBLE_QUOTED = re.compile(r'(?:[^"\\]|\\.)*')  # the rest of a double-quoted st
 # where one command ends and the next begins: && || | |& ; newline ` ( ) a single & (not the & of 2>&1, >&2, &>f) and a
 # { or } standing alone as a word (not `${x}`, `{a,b}` or find's `{}`)
 SEPARATOR = re.compile(r'&&|\|\||\|&|[;\n`()]|(?<!>)\||(?<![<>&|])&(?![>&])|(?<![^\s;&|()`])[{}](?![^\s;&|()`])')
+PIPELINE_END = re.compile(r'&&|\|\||[;\n`]|(?<![<>&|])&(?![>&])')  # SEPARATOR without |, |&, parentheses and braces
 PROCESS_SUBSTITUTION = re.compile(r'[<>]\([^)]*\)')
 ASSIGN = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\+?=')
 KEYWORDS = {'!', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', 'builtin'}
@@ -584,6 +585,21 @@ def unbounded_loop(shown):
     return 'sleep' in shown and any(not BOUNDED.search(m.group(1)) for m in SLEEP_LOOP.finditer(shown))
 
 
+def pipeline_heredocs(view):
+    """Returns has(a, b): whether a heredoc sits in the pipeline around view[a:b], from the last ; & && || newline or backtick
+    before it to the next one after it, so `cat <<E | osascript` and `osascript < <(cat <<E` share one and a heredoc
+    on an earlier line does not. The breaks and operators are found once, so a long command stays linear."""
+    breaks = [0] + [m.end() for m in PIPELINE_END.finditer(view)]
+    operators = [m.start() for m in HEREDOC.finditer(view)]
+
+    def has(a, b):
+        start = breaks[bisect.bisect_right(breaks, a) - 1]
+        end = breaks[bisect.bisect_right(breaks, b)] if bisect.bisect_right(breaks, b) < len(breaks) else len(view)
+        i = bisect.bisect_left(operators, start)
+        return i < len(operators) and operators[i] < end
+    return has
+
+
 def judge(command, background, watch, bounded=False, depth=0):
     """(rank, reason) for each way the command is denied; rank is PROMPT, KILL, DETACH or LOOP. `watch`: also judge what
     leaves nothing to wake the agent; `bounded`: a timeout runs this command, so its loops have a deadline."""
@@ -597,6 +613,7 @@ def judge(command, background, watch, bounded=False, depth=0):
     blanked = blank_substitutions(PROCESS_SUBSTITUTION.sub(lambda m: ' ' * len(m.group(0)), shown))
     for first, view in enumerate((shown, blanked)):
         spans, _ = segments(view)
+        heredoc_in = pipeline_heredocs(view)
         for a, b in spans:
             seg, seg_shown = text[a:b], view[a:b]
             name, chain, words = stage(seg, seg_shown)
@@ -604,7 +621,7 @@ def judge(command, background, watch, bounded=False, depth=0):
             if name == 'sfltool':
                 yield PROMPT, SFLTOOL_REASON
             elif name == 'osascript':
-                if HEREDOC.search(shown) and not scripted:
+                if heredoc_in(a, b) and not scripted:
                     scripted.append(bool(OSASCRIPT.search(command)))  # a heredoc body is not in the text
                 if OSASCRIPT.search(seg) or (scripted and scripted[0]):
                     yield PROMPT, OSASCRIPT_REASON

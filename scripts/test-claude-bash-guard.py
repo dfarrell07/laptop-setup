@@ -638,6 +638,9 @@ class OneScriptReadsEveryCommandOnce(unittest.TestCase):
         self.check([(f"cat <<'EOF' | osascript\n{script}\nEOF", 'osascript'),
                     (f"osascript < <(cat <<'EOF'\n{script}\nEOF\n)", 'osascript')])
         self.passes(["cat <<'EOF' | osascript\ndisplay notification \"hi\"\nEOF"])
+        # a heredoc that feeds another command, or an earlier line, is no script of this osascript (review of the merge)
+        self.passes([f"cat <<'EOF'\n{script}\nEOF\nosascript -e 'display notification \"hi\"'",
+                     f"cat <<'EOF' | wc -l ; osascript -e 'display notification \"hi\"'\n{script}\nEOF"])
 
     def test_arguments_after_a_substitution_stay_with_their_command(self):
         self.check([('rm -rf `true` /tmp', RM_RUNTIME), ('rm -rf <(true) /tmp', ROOT_LEVEL), ('rmdir $(pwd)/x ..', 'working directory'),
