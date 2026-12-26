@@ -8,9 +8,9 @@ gigabytes. Installed by roles/claude (Linux); runs every 30 minutes from agent-o
 - it is this user's, and its parent is init or this user's systemd manager (its starter is gone);
 - its working directory is inside the agent temp root (default ~/tmp/t), where the sessions' scratch work runs;
 - it has run for at least --min-age-days (default 3) and its resident memory is at least --min-rss-mb (default 2048);
-- it is not a VM, a container runtime or a browser (qemu, podman, conmon, crun, chrome, ...), which labs keep on purpose,
-  and none of its descendants is one either;
-- its working directory holds no file named .keep-running (put one there for a job meant to run for days).
+- it is not a VM, a container runtime, a browser or an agent (qemu, podman, conmon, crun, chrome, claude, codex, agy, node, ...),
+  which labs and sessions keep on purpose, and none of its descendants is one either;
+- neither its working directory nor a descendant's holds a file named .keep-running (put one there for a job meant to run for days).
 
 On 2026-12-25 a ping sampler left by a test run 9.6 days earlier held 5.4 GB and helped fill the machine. The process and
 its descendants get SIGTERM, then SIGKILL after 10 s. Each action is one line on stderr (the journal) and in
@@ -24,8 +24,9 @@ import time
 from pathlib import Path
 
 KEEP = ('qemu', 'podman', 'conmon', 'crun', 'runc', 'chrome', 'chromium', 'headless', 'firefox', 'libvirt', 'virtqemud', 'krunkit',
-        'gvproxy',
-        'virtiofsd', 'slirp4netns', 'pasta')
+        'gvproxy', 'virtiofsd', 'slirp4netns', 'pasta',
+        # a live agent session (its daemon has parent init too) is never an orphan, nor is a family that holds one
+        'claude', 'codex', 'agy', 'node')
 KEEP_FILE = '.keep-running'
 
 
@@ -74,7 +75,10 @@ def descendants(table, pid):
 
 
 def candidates(table, proc, root, uid, min_age, min_rss_kb, ticks):
-    uptime = float(read(Path(proc) / 'uptime').split()[0])
+    seconds = read(Path(proc) / 'uptime').split()
+    if not seconds:
+        return  # no clock to measure an age by: end nothing
+    uptime = float(seconds[0])
     managers = {p for p, v in table.items() if v['uid'] == uid and v['comm'] == 'systemd' and v['ppid'] == 1}
     root = os.path.realpath(root)
     for pid, v in sorted(table.items()):
@@ -83,10 +87,13 @@ def candidates(table, proc, root, uid, min_age, min_rss_kb, ticks):
         under = cwd == root or cwd.startswith(root.rstrip('/') + '/')
         if v['uid'] != uid or v['ppid'] not in managers | {1} or not under:
             continue
-        if age < min_age or v['rss_kb'] < min_rss_kb or v['comm'].startswith(KEEP) or (Path(cwd) / KEEP_FILE).exists():
+        if age < min_age or v['rss_kb'] < min_rss_kb or v['comm'].startswith(KEEP):
             continue
-        if any(table[kid]['comm'].startswith(KEEP) for kid in descendants(table, pid)):
-            continue  # it runs a VM or a browser: leave the whole family
+        family = [pid, *descendants(table, pid)]
+        if any(table[member]['comm'].startswith(KEEP) for member in family):
+            continue  # it runs a VM, a browser or an agent: leave the whole family
+        if any((Path(table[member]['cwd'].removesuffix(' (deleted)')) / KEEP_FILE).exists() for member in family if table[member]['cwd']):
+            continue  # a job meant to run for days: its own folder or a child's holds the file
         yield pid, v, age
 
 
@@ -101,16 +108,24 @@ def main(argv=None, kill=os.kill, sleep=time.sleep):
     uid = int(os.environ.get('AGENT_ORPHAN_REAP_UID', os.getuid()))  # the variable is for tests
     home = Path.home().resolve()
     root = Path(args.root).resolve()
-    if root == Path('/') or root == home or root in home.parents:
+    if home not in root.parents:
         print(f'agent-orphan-reap: refusing --root {root}: it must be a directory below the home', file=sys.stderr)
         return 2
     table = processes(proc)
     ticks = os.sysconf('SC_CLK_TCK') if proc == '/proc' else 100
-    lines = []
+    log = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'laptop-setup/orphan-reap.log'
+
+    def say(line):  # each family is written down before it is signalled, so a crash mid-run still leaves the record
+        print(f'agent-orphan-reap: {line}', file=sys.stderr, flush=True)
+        if not args.dry_run:
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with log.open('a') as handle:
+                handle.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}\n")
+
     for pid, v, age in candidates(table, proc, args.root, uid, args.min_age_days * 86400, args.min_rss_mb * 1024, ticks):
         family = [pid, *descendants(table, pid)]
-        lines.append(f"{'would end' if args.dry_run else 'ending'} orphan {pid} ({v['comm']}, {v['rss_kb'] // 1024} MB, "
-                     f"{int(age // 86400)} days, in {v['cwd']}): {v['cmd'][:120]}")
+        say(f"{'would end' if args.dry_run else 'ending'} orphan {pid} ({v['comm']}, {v['rss_kb'] // 1024} MB, "
+            f"{int(age // 86400)} days, in {v['cwd']}): {v['cmd'][:120]}")
         if args.dry_run:
             continue
         for sig in (signal.SIGTERM, signal.SIGKILL):
@@ -124,13 +139,6 @@ def main(argv=None, kill=os.kill, sleep=time.sleep):
                     pass
             if sig == signal.SIGTERM:
                 sleep(10)
-    for line in lines:
-        print(f'agent-orphan-reap: {line}', file=sys.stderr, flush=True)
-    if lines and not args.dry_run:
-        log = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'laptop-setup/orphan-reap.log'
-        log.parent.mkdir(parents=True, exist_ok=True)
-        with log.open('a') as handle:
-            handle.writelines(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}\n" for line in lines)
     return 0
 
 

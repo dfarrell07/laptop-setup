@@ -48,7 +48,8 @@ class FakeProc:
 
 def run(proc, *args):
     killed = []
-    env = {'AGENT_ORPHAN_REAP_PROC': str(proc.base), 'AGENT_ORPHAN_REAP_UID': str(UID), 'XDG_STATE_HOME': str(proc.base.parent / 'state')}
+    env = {'AGENT_ORPHAN_REAP_PROC': str(proc.base), 'AGENT_ORPHAN_REAP_UID': str(UID), 'XDG_STATE_HOME': str(proc.base.parent / 'state'),
+           'HOME': str(proc.base.parent)}  # the temp root must be below the (fake) home
     err = io.StringIO()
     with contextlib.redirect_stderr(err):
         old = {k: os.environ.get(k) for k in env}
@@ -144,11 +145,53 @@ class ReapTests(unittest.TestCase):
         self.assertEqual(run(self.proc)[1], [])
 
     def test_a_root_that_is_too_wide_is_refused(self):
-        for root in ('/', str(Path.home()), str(Path.home().parent)):
+        for root in ('/', '/usr', '/var', str(Path.home()), str(Path.home().parent)):
             err = io.StringIO()
             with contextlib.redirect_stderr(err):
                 self.assertEqual(reap.main(['--root', root, '--dry-run']), 2)
             self.assertIn('refusing --root', err.getvalue())
+
+    def test_a_live_agent_session_or_a_family_holding_one_is_never_ended(self):
+        for comm in ('claude', 'codex', 'agy', 'node'):
+            with self.subTest(comm=comm):
+                proc = FakeProc(tempfile.mkdtemp(prefix='orphan-reap-', dir=self.tmp))
+                proc.add(100, comm=comm, start_day=0.5)  # an agent with parent init, old and big
+                proc.add(110, start_day=0.5)  # a plain orphan that has an agent as a child
+                proc.add(111, comm=comm, ppid=110, rss_mb=100)
+                self.assertEqual(run(proc)[1], [])
+
+    def test_a_keep_running_file_in_a_childs_folder_keeps_the_family(self):
+        kept = self.proc.work / 's/kept'
+        kept.mkdir()
+        (kept / '.keep-running').write_text('')
+        self.proc.add(100, start_day=0.5)
+        self.proc.add(101, comm='sh', ppid=100, rss_mb=1, cwd=str(kept))
+        self.assertEqual(run(self.proc)[1], [])
+
+    def test_an_unreadable_uptime_ends_nothing(self):
+        self.proc.add(100, start_day=0.5)
+        (self.proc.base / 'uptime').write_text('')
+        self.assertEqual(run(self.proc)[:2], (0, []))
+
+    def test_a_family_is_logged_before_it_is_signalled(self):
+        self.proc.add(100, start_day=0.5)
+        log = Path(self.tmp) / 'state/laptop-setup/orphan-reap.log'
+        seen = []
+        env = {'AGENT_ORPHAN_REAP_PROC': str(self.proc.base), 'AGENT_ORPHAN_REAP_UID': str(UID),
+               'XDG_STATE_HOME': str(Path(self.tmp) / 'state'), 'HOME': self.tmp}
+        old = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                reap.main(['--root', str(self.proc.work)], kill=lambda pid, sig: seen.append(log.exists() and log.read_text()),
+                          sleep=lambda s: None)
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        self.assertTrue(seen and all('ending orphan 100' in text for text in seen), seen)
 
     def test_dry_run_only_prints(self):
         self.proc.add(100, start_day=0.5)
