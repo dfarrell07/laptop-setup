@@ -100,8 +100,9 @@ def run(command):
     # `python3 -I` ignores PYTHONDONTWRITEBYTECODE (set below), so a suite that imports a script with
     # spec_from_file_location would write scripts/__pycache__ mid-run, which test-checkout-guard refuses: add -B.
     shell = re.sub(r'(\bpython3(?:\.\d+)?) -I ', r'\1 -I -B ', command)
-    result = subprocess.run(shell, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                            check=False)
+    # no stdin: Ansible refuses to start on a non-blocking one, which an agent's shell can hand down
+    result = subprocess.run(shell, shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, check=False)
     return command, result.returncode, time.monotonic() - start, result.stdout
 
 

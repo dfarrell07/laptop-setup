@@ -81,6 +81,11 @@ class WorkflowGuardTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertFalse((work / '__pycache__').exists(), 'run-tests.py let a python3 -I suite write bytecode')
 
+    def test_the_runner_hands_no_stdin_to_a_suite(self):
+        result = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/run-tests.py'), '--jobs', '1', 'test -z "$(cat)"'],
+                                input='typed ahead', capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def filter_step(self):
         steps = yaml.safe_load((ROOT / '.github/workflows/molecule.yml').read_text())['jobs']['changes']['steps']
         return next(s for s in steps if s.get('id') == 'filter')
