@@ -736,6 +736,68 @@ class ArtifactsTests(Base):
                 self.assertEqual(os.stat(victim / run.name).st_mode & 0o777, 0o500)  # not chmodded through the link
                 os.chmod(victim / run.name, 0o700)
 
+    def restore_case(self, mode=0):
+        """A run folder of the given mode in a catalog folder of its own: -> (ctx, run, folder, log lines)."""
+        catalog = Path(tempfile.mkdtemp(dir=self.env.tmp))
+        folder = catalog / 'jobs' / 'n' / 'staging' / 'internal' / 'r1'
+        folder.mkdir(parents=True)
+        os.chmod(folder, mode)
+        lines = []
+        ctx = types.SimpleNamespace(settings={'catalog_dir': str(catalog)}, log=lines.append)
+        run = {'id': 't1', 'artifacts': {'kind': 'jobs', 'name': 'n', 'class': 'internal', 'run': 'r1'}}
+        self.addCleanup(lambda: os.path.isdir(folder) and os.chmod(folder, 0o700))
+        return ctx, run, folder, lines
+
+    def test_a_run_folder_gets_exactly_the_owner_mode_back(self):
+        for before in (0, 0o500, 0o777):
+            with self.subTest(oct(before)):
+                ctx, run, folder, lines = self.restore_case(before)
+                self.env.dc.restore_folder_mode(ctx, run)
+                self.assertEqual(os.stat(folder).st_mode & 0o777, 0o700)
+                self.assertEqual(lines, [])
+
+    def test_a_link_swapped_in_between_opening_the_folder_and_its_chmod_is_not_followed(self):
+        ctx, run, folder, lines = self.restore_case(0)
+        victim = self.env.tmp / 'victim-between'
+        victim.mkdir()
+        os.chmod(victim, 0o500)
+        self.addCleanup(os.chmod, victim, 0o700)
+        real_chmod = os.chmod
+
+        def swapping(path, *args, **kwargs):
+            if folder.is_dir() and not folder.is_symlink():
+                folder.rename(folder.with_name('moved-away'))
+                folder.symlink_to(victim)
+            return real_chmod(path, *args, **kwargs)
+        with mock.patch.object(os, 'chmod', swapping):
+            self.env.dc.restore_folder_mode(ctx, run)
+        self.assertEqual(os.stat(victim).st_mode & 0o777, 0o500)
+        self.assertEqual(os.stat(folder.with_name('moved-away')).st_mode & 0o777, 0o700)  # the folder that was opened is the one restored
+        os.chmod(folder.with_name('moved-away'), 0o700)
+
+    def test_a_mode_that_cannot_be_restored_is_logged_whatever_the_reason(self):
+        for error in (FileNotFoundError(2, 'No such file or directory'), ValueError('cannot use dir_fd and follow_symlinks together'),
+                      NotImplementedError('chmod: follow_symlinks unavailable'), PermissionError(1, 'Operation not permitted')):
+            with self.subTest(type(error).__name__):
+                ctx, run, folder, lines = self.restore_case(0)
+                with mock.patch.object(os, 'chmod', side_effect=error):
+                    self.env.dc.restore_folder_mode(ctx, run)
+                self.assertEqual(len(lines), 1)
+                self.assertIn('the mode of the run folder is not restored', lines[0])
+
+    def test_a_run_record_without_its_folder_names_logs_instead_of_stopping_the_harvest(self):
+        ctx, run, folder, lines = self.restore_case(0)
+        run['artifacts'] = {'kind': 'jobs'}
+        self.env.dc.restore_folder_mode(ctx, run)
+        self.assertEqual(len(lines), 1)
+        self.assertIn('not restored', lines[0])
+
+    def test_a_run_folder_that_is_gone_needs_no_restore_and_says_nothing(self):
+        ctx, run, folder, lines = self.restore_case()
+        folder.rmdir()
+        self.env.dc.restore_folder_mode(ctx, run)
+        self.assertEqual(lines, [])
+
     def test_a_run_without_findings_gets_no_marker_and_a_link_in_its_place_is_not_followed(self):
         kept = self.harvested('VERDICT: clean\n', findings=None)
         self.assertFalse((kept / 'harvested-ok').exists())

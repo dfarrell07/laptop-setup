@@ -750,11 +750,17 @@ def restore_folder_mode(ctx, run):
         folder = staging_run_dir(ctx, meta)
         if os.path.realpath(folder) != os.path.abspath(folder):
             return  # reached through a link: nothing is chmodded there
-        parent = os.open(os.path.dirname(folder), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        name = os.path.basename(folder)
         try:
-            name = os.path.basename(folder)
+            parent = os.open(os.path.dirname(folder), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            return
+        try:
             if hasattr(os, 'O_PATH'):
-                fd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=parent)
+                try:
+                    fd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=parent)
+                except FileNotFoundError:
+                    return  # no folder: nothing to restore (a failed /proc chmod below is not this, and is logged)
                 try:
                     os.chmod('/proc/self/fd/%d' % fd, 0o700)
                 finally:
@@ -763,8 +769,6 @@ def restore_folder_mode(ctx, run):
                 os.chmod(name, 0o700, dir_fd=parent, follow_symlinks=False)
         finally:
             os.close(parent)
-    except FileNotFoundError:
-        pass
     except (OSError, KeyError, ValueError, NotImplementedError) as exc:
         ctx.log('%s: the mode of the run folder is not restored: %s' % (run.get('id'), one_line(str(exc), 200)))
 
