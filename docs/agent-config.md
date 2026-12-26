@@ -457,32 +457,15 @@ the process runs, so the interval only restarts workers that died.
   no account it may use on a Mac today. The rest of this section applies only while
   `delegate_cron_enabled` is false.
 
-## `--plugin-dir .`: what it added
+## `--plugin-dir .`: dropped, and what keeps the skills
 
-Scan of 366 Git checkouts and the session directories in use (November 2026), repeated independently by a
-second reviewer. Tokens are estimated as characters / 4 of each listed name and description, the part a session
-carries until a skill is used; the real per-entry overhead is somewhat higher.
-
-| Where the session starts | Loaded by `--plugin-dir .` | Added context |
-| --- | --- | --- |
-| Ordinary repositories, subdirectories, the home directory: most sessions | Nothing, or `bin/` on PATH | 0 tokens |
-| `claude-skills` (8 skills) | Working copy replaces the installed plugin | 0-160 net in `cper`; about 420 in `cper2` |
-| Release-management checkouts (18 skills, MCP) | Working copy replaces the installed plugin | 0 net; one deferred MCP server |
-| `shipyard` (1 skill) | That skill | Under 100 |
-| Large skill repositories, not opened in the last 30 days | Up to 136 skills, commands and agents | Up to about 10,600 |
-
-No directory in use has `hooks/hooks.json`, `monitors/` or `.lsp.json`. `bin/` is real: one checkout puts eight
-build outputs on PATH, shadowing installed names. Of about 270 sessions in 30 days, about 23 started at a plugin
-root; most of the rest are ordinary repositories or headless runs. Dropping the flag saves close to nothing in
-context; it was dropped because any cloned repository could add hooks, MCP servers or PATH entries to a session,
-and work checkouts replaced installed plugins without notice.
-
-The general skills come from the installed `claude-skills` plugin, not from the flag. `delegate` and `notes`
-(and `sessions`, not yet released) are the ones most sessions want; `jira` and `work-summary` are periodic;
-`career-advocate`, `cve-agent`, `cve-jira-triage` and `personal-jira-triage` are task-specific. At audit time
-`~/.claude` had the released plugin, and inside the repository the flag swapped in a feature-branch working copy;
-`~/.claude-per2` had no plugins, so `cper2` had these skills only at the repository root, not in the
-subdirectory where most of its sessions start.
+A scan of 366 Git checkouts and 30 days of sessions (November 2026, repeated by a second reviewer) found that `--plugin-dir .`
+added 0 tokens in most sessions, under 420 in the `claude-skills` and `shipyard` checkouts, and up to about 10,600 in an
+unopened large skill repository. It was dropped because any cloned repository could add hooks, MCP servers or PATH entries to
+a session (one checkout put eight build outputs on PATH, shadowing installed names), and work checkouts replaced installed
+plugins without notice, not for the tokens. The general skills come from the installed `claude-skills` plugin, not from the
+flag; `~/.claude-per2` had no plugins at audit time, so `cper2` had them only at the repository root. Of about 270 sessions
+in 30 days, about 23 started at a plugin root, and no directory in use had `hooks/hooks.json`, `monitors/` or `.lsp.json`.
 
 What keeps them in every session without the flag:
 
