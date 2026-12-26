@@ -26,7 +26,7 @@ runs:
 
     - name: Comprehensive collection verification (TOCTOU check before install)
       # No private collection-signing material is available on ephemeral CI runners.
-      # collections-integrity independently checks the archives against Galaxy.
+      # Repository Guards (linting.yml) checks the archives against Galaxy as well.
       env:
         SKIP_GPG_VERIFY: "1"
       run: scripts/verify-collections.sh

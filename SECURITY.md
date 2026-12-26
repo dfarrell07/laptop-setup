@@ -261,8 +261,8 @@ which hold secrets, must be normalized paths inside the home. `-e` cannot skip t
 location above (the fixed ones, `dotfiles_homebrew_prefix` and the polkit agents) in `-e`, and pre-flight or the roles check the other
 values again where they are used. At the point of use the notes role also requires transcrypt to be `/usr/local/bin/transcrypt`, owned
 by root, not group- or other-writable, in root-owned directories that are not group- or other-writable; on macOS, where Homebrew is
-owned by the user, it must be the Homebrew prefix's `bin/transcrypt`. User preferences that run as the user with no secret, such as
-`desktop_wm_browser` and `dotfiles_gh_editor`, stay free-form.
+owned by the user, it must be the Homebrew prefix's `bin/transcrypt`. A user preference that runs as the user with no secret, such
+as `dotfiles_gh_editor`, stays free-form unless "User-level commands" below limits it (`desktop_wm_browser`, `desktop_terminal`).
 
 **Checkout tripwire.** Ansible reads far more of the checkout than the files a play names, before any task could check them:
 `group_vars/`, `host_vars/` and inventory files outrank `ansible.cfg` and the wrapper's `ANSIBLE_*` pins (a planted
@@ -325,12 +325,12 @@ run. **`.venv/` and `collections/` integrity rests on the same same-user trust a
 root-owned system `python3 -I -S` where it has PyYAML (Fedora), so nothing in `.venv` runs the check itself, and otherwise with `.venv`'s
 python under `-I -S`, so no `.pth` file runs first. Its refusal of `.pth` and `sitecustomize` files no installed package's `RECORD`
 lists is only a speed bump: it proves `RECORD` and the files agree, and a planted `dist-info/RECORD` listing its own `.pth`, or an
-edit to an installed module such as `yaml/__init__.py`, passes it. `verify-collections.sh` hashes only the collections' Python
-files, not `meta/runtime.yml` or their YAML. The `local_repos.yml` `dest` check is lexical: a symlinked directory under
-`git_repos_base_dir` still redirects a clone. The fix for that class is an owner decision: provision from a clone this user
-cannot write (root-owned, or on a read-only mount) whose `HEAD` is checked with `git verify-commit` against the owner's
-signing key, with its own `.venv`. We recommend it for `make all` and the `sys_*` chunks once commit signing is enforced again
-(`.gpg-enforcement`); until then the tripwire is the guard.
+edit to an installed module such as `yaml/__init__.py`, passes it. `verify-collections.sh` checks every file of the installed collections,
+but like the checker it cannot see a change made after it ran. The `local_repos.yml` `dest` check is lexical: a symlinked directory under
+`git_repos_base_dir` still redirects a clone. The fix for that class is an owner decision: provision from a clone this user cannot write
+(root-owned, or on a read-only mount) whose `HEAD` is checked with `git verify-commit` against the owner's signing key, with its own
+`.venv`. We recommend it for `make all` and the `sys_*` chunks once commit signing is enforced again (`.gpg-enforcement`); until then the
+tripwire is the guard.
 
 Each role also re-validates its critical inputs at the start of `main.yml` (for example, `roles/claude/tasks/main.yml` constrains
 `claude_install_url` to `claude.ai` or `anthropic.com`), so a skipped `pre_tasks` does not reach the installer.
@@ -414,8 +414,9 @@ suspected compromise to the [Galaxy security team](https://galaxy.ansible.com/se
    planted `scripts/json.pyc` cannot shadow the standard library; `ANSIBLE_ROLES_PATH` is the repo's `roles/` only. It covers
    tampering before the run, not a same-uid process changing files during it: callback plugins load before Play 0, and
    modules are read when first used.
-4. **CI** `collections-integrity` runs the Galaxy and runtime checks; `collections-manifest` checks the Python manifest;
-   `galaxy-recheck` and `upstream-collections-check` (`scripts/verify-vendor-tarball.sh`) compare against Galaxy and upstream release tags
+4. **CI** steps: `Collections Integrity Check` runs the Galaxy and runtime checks; `Collection Manifest Verification` checks the Python
+   manifest; `Galaxy Collections Runtime Verification` and `Collections Upstream Source Verification`
+   (`scripts/verify-vendor-tarball.sh`) compare against Galaxy and upstream release tags
 5. **Audit trail** — tarballs are committed to git, not ignored
 
 ### Upgrade procedure
@@ -670,7 +671,8 @@ their bytes depend on the local toolchain and flags, so no upstream binary hash 
 3. **GOSUMDB enforcement** (`install_go_tools.yml`) — set to `sum.golang.org` (default; override with `packages_gosumdb`), must not be
    `off` or empty, and the server must be reachable for Go tool installs to run (if unreachable, they are skipped with a warning and the
    play does not fail); CI also rejects a disabled GOSUMDB
-4. **No retry on integrity failures** — only transient `permission denied` is retried; checksum mismatches fail fast
+4. **No retry on integrity failures** — only `permission denied` and dropped connections to the module proxy (stream errors, resets,
+   timeouts) are retried; checksum mismatches fail fast
 5. **Sanity checks** — `scripts/smoke-test.sh` runs each installed Go tool's version command (gofumpt, gopls, stern, govulncheck, gci,
    golangci-lint, subctl; controller-gen and the code generators are not checked); this does not catch stealthy payloads
 6. **Isolation** — `make container` provisions the dev tier in a distrobox, which bind-mounts `$HOME` (same UID) and is not a credential
