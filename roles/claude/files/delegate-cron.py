@@ -746,6 +746,33 @@ def staging_run_dir(ctx, meta):
                         meta['run'])
 
 
+def clear_harvested(ctx, run):
+    """Remove a HARVESTED_FILE the run left in its own artifacts folder (a file, a link or a folder): only the scheduler writes it, and
+    only after an `ok` harvest. Never follows a link."""
+    meta = run.get('artifacts')
+    if not meta:
+        return
+    try:
+        folder = staging_run_dir(ctx, meta)
+        top = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            try:
+                os.unlink(HARVESTED_FILE, dir_fd=top)
+            except FileNotFoundError:
+                return
+            except (IsADirectoryError, PermissionError):  # a folder (Linux: EISDIR, macOS: EPERM)
+                try:
+                    shutil.rmtree(HARVESTED_FILE, dir_fd=top)
+                except OSError:  # a folder it made unremovable: move it out of the name instead
+                    os.rename(HARVESTED_FILE, '%s.left-by-run-%s' % (HARVESTED_FILE, secrets.token_hex(4)), src_dir_fd=top, dst_dir_fd=top)
+        finally:
+            os.close(top)
+    except FileNotFoundError:
+        pass
+    except (OSError, KeyError) as exc:
+        ctx.log('%s: a harvested-ok left by the run is not removed: %s' % (run.get('id'), one_line(str(exc), 200)))
+
+
 def mark_harvested(ctx, run):
     """The run's answer reached the results: put HARVESTED_FILE beside its findings.md in its artifacts folder, so that the next run
     counts those findings as reported. A cut run, or one whose answer was lost (`no-result`), gets none: the `reported` line it
@@ -2507,6 +2534,7 @@ def harvest(ctx):
         if outcome == 'ok' and run.get('commit'):
             record_reviewed(ctx, run)
         note_outcome(ctx, run, outcome)
+        clear_harvested(ctx, run)  # whatever the outcome: a run cannot vouch for its own answer
         if outcome == 'ok':
             mark_harvested(ctx, run)
         settle_artifacts(ctx, run, code in (0, 1))
