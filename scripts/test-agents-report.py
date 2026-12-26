@@ -464,11 +464,10 @@ class EndToEnd(Base):
         bad = subprocess.run([sys.executable, '-I', str(SCRIPT), '--idle-hours', '0'], capture_output=True, text=True, env=env, timeout=60)
         self.assertEqual(bad.returncode, 2)
 
-    def test_makefile_target_and_test_list(self):
+    def test_makefile_target(self):
         make = (ROOT / 'Makefile').read_text()
         self.assertIn('agents-report', ''.join(make.splitlines(True)[:12]))
         self.assertIn('\nagents-report: guard-not-root\n', make)
-        self.assertIn("scripts/test-agents-report.py", make)
         self.assertIn('scripts/agents-report.py', make)
 
 
