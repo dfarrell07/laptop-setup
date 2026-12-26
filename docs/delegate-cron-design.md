@@ -13,9 +13,9 @@ by the Scheduler session (Agent Config 4).
   `CHECKOUT` gets a copy of that repository's `origin/main` made from a fresh GitHub fetch, bound to the folder's remote identity
   and classified by agent-start's folder classifier; a folder with a non-GitHub origin, or no fetch (offline), fails closed (the start
   is tried again). Because that classifier calls the owner's own checkouts personal, the stager renders a task that names a checkout
-  as `content: personal` (since the content-class fix; the elastic pool is staged personal too), not `open`. Status on 2026-12-25:
-  main's stager does not have that fix yet, so a catalog staged from main still says `open` for those tasks and is refused at
-  start. See `docs/delegate-cron.md`, "What a run can read".
+  as `content: personal` (the content-class fix, merged 2026-12-25; the elastic pool is staged personal too), not `open`. A catalog
+  staged before that fix still says `open` for those tasks and is refused at start, so restage after pulling. See
+  `docs/delegate-cron.md`, "What a run can read".
 - Delegate reads `DELEGATE_SCHEDULED` now, and delegate-cron starts nothing from a delegate that lacks its usage line (section 8).
 - New commands: `check` (health lines, including the checkout and classifier questions), `accepted` (read-only JSON of the accepted
   generation and digest), `hashes`, `runtimes`. New fetchers: `evpn-open-prs`, `jira-issues`.
