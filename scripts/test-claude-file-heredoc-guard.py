@@ -329,6 +329,26 @@ class FileHeredocGuardTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(decide(command), 'pass')
 
+    def test_an_escaped_quote_in_an_ansi_c_string_does_not_hide_the_rest(self):
+        for says, commands in [
+                ('not a Bash heredoc', ["echo $'it\\'s'; cat > f <<E", "echo $'it\\'s' > n; cat <<E | tee f",
+                                        "x=$'a\\\\\\'b'; cat > f <<E", "echo $'it\\'s\\\nmore'; cat > f <<E",
+                                        "echo $'it\\'s' \\\n; cat > f <<E", "echo $$$'it\\'s'; cat > f <<E"]),
+                ('sfltool', ["echo $'it\\'s'; sfltool dumpbtm", "echo $'it\\'s'\nsfltool dumpbtm"]),
+                ('root-level', ["echo $'it\\'s'; rm -rf /tmp"]),
+                ('literal absolute', ["echo $'it\\'s'; rm -rf $D"]),
+                ('glob before', ["echo $'it\\'s'; ls a/*/../b"]),
+                # the reading that takes $'...' for '...' stays: a plain '...' after $$ or \$ ends at the first quote, and
+                # text the shell keeps inside $'...' is denied as it always was
+                ('sfltool', ["echo $$'a\\'; sfltool dumpbtm", "echo \\$'a\\'; sfltool dumpbtm", "echo $'a\\' ; sfltool x'",
+                             "echo $'it\\'s; sfltool x'"])]:
+            for command in commands:
+                with self.subTest(command=command):
+                    self.assertEqual(decide(command, says=says), 'deny')
+        for command in ["echo $'it\\'s'; make", "printf $'it\\'s\\n' > f", "echo $'sfltool\\n'; ls", "echo $'it\\'s' \"; cat > f <<E\""]:
+            with self.subTest(command=command):
+                self.assertEqual(decide(command), 'pass')
+
     def test_zsh_parameter_flags_are_denied(self):
         # Each is a command that made Claude Code's removal check ask a person (120 s timeout, nothing ran) in the
         # 2026-12-25 prompt audit, shortened; the rest are cheap shapes of the same text.
