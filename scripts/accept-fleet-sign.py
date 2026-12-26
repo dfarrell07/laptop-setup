@@ -739,10 +739,12 @@ def check_filler(mod, delegate, scratch):
 
 def probe_exit(cmd, absent_code):
     """True when the command exits 0 (found), False when it exits absent_code (cleanly not found), None for any other exit or a
-    command that cannot run: a failure of the tool is no evidence that the thing is absent (accept-post-sign.py accepts only 113)."""
+    command that cannot run or hangs past 30 s: a failure of the tool is no evidence that the thing is absent (accept-post-sign.py
+    accepts only 113). Limit: with no GUI session for this user (ssh without a console login) launchctl can also exit 113 for the
+    missing domain, so run this check from the console."""
     try:
-        code = subprocess.run(cmd, capture_output=True).returncode
-    except OSError:
+        code = subprocess.run(cmd, capture_output=True, timeout=30).returncode
+    except (OSError, subprocess.SubprocessError):  # SubprocessError covers TimeoutExpired
         return None
     return True if code == 0 else False if code == absent_code else None
 

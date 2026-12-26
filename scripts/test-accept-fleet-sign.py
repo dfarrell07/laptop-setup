@@ -663,6 +663,22 @@ class Burner(unittest.TestCase):
         self.assertEqual(self.run_check(FileNotFoundError('launchctl'), 1)[0], 'FAIL')
         self.assertEqual(self.run_check(113, PermissionError('pgrep'))[0], 'FAIL')
 
+    def test_a_tool_that_hangs_is_no_proof_either(self):
+        status, detail = self.run_check(subprocess.TimeoutExpired('launchctl', 30), 1)
+        self.assertEqual(status, 'FAIL')
+        self.assertIn('job loaded: cannot tell', detail)
+
+    def test_the_probes_are_given_a_timeout(self):
+        seen = []
+
+        def fake_run(cmd, **kwargs):
+            seen.append(kwargs.get('timeout'))
+            return types.SimpleNamespace(returncode=0)
+
+        with mock.patch.object(afs.subprocess, 'run', fake_run):
+            afs.probe_exit(['/bin/true'], 1)
+        self.assertEqual(seen, [30])
+
     def test_a_plist_alone_is_a_fail(self):
         status, detail = self.run_check(113, 1, plist=True)
         self.assertEqual(status, 'FAIL')
