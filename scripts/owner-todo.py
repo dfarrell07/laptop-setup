@@ -546,13 +546,14 @@ def same_command(command):
 
 
 def fix_in(fix, command):
-    """Whether `command` runs exactly the catalog fix `fix`: some part of it, between `&&`, `||`, `;` and `|` (a trailing ` # comment`
+    """Whether `command` runs exactly the catalog fix `fix`: some part of it, between `&&`, `;` and `|` (a trailing ` # comment`
     cut off, a leading VAR=value skipped), is the fix and nothing more. `cd ~/laptop-setup && ci-login` is; `echo ci-login`,
-    `# ci-login`, `ci-login.sh`, `ci-login-helper` and `ci-login --help` are not: the generated row stays, or takes the step as a note."""
-    if not (isinstance(fix, str) and fix.strip()):
+    `# ci-login`, `ci-login.sh`, `ci-login-helper` and `ci-login --help` are not: the generated row stays, or takes the step as a note.
+    A command with a quote, a backtick, `$(` or `||` is never a match: the fix may sit inside the text or run only when something fails."""
+    if not (isinstance(fix, str) and fix.strip()) or re.search(r'''["'`]|\$\(|\|\|''', command):
         return False
     fix = fix.strip()
-    for part in re.split(r'&&|\|\||;|\|', re.sub(r'\s#.*', '', command)):
+    for part in re.split(r'&&|;|\|', re.sub(r'\s#.*', '', command)):
         part = re.sub(r'^\s*(?:[A-Za-z_]\w*=\S*\s+)*', '', part)
         if part.strip() == fix:
             return True
