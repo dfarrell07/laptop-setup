@@ -315,7 +315,9 @@ class TodoQueueTests(unittest.TestCase):
         for command in ['ci-login', 'cd ~/laptop-setup && ci-login', 'FOO=1 ci-login', 'make x; ci-login | cat', 'ci-login # now']:
             self.assertTrue(todo.fix_in('ci-login', command), command)
         for command in ['echo ci-login', '# ci-login', 'ci-login.sh', 'ci-login-helper', 'see ci-login', 'make plan # ci-login',
-                        'open https://x/?next=ci-login', 'todo-here done ci-login', 'ci-login --help', 'ci-login --force', '']:
+                        'open https://x/?next=ci-login', 'todo-here done ci-login', 'ci-login --help', 'ci-login --force', '',
+                        'echo "foo; ci-login; bar"', "echo 'a && ci-login && b'", 'echo $(a; ci-login; b)', 'echo `a; ci-login; b`',
+                        'cd ~/laptop-setup || ci-login', 'ssh box "cd x && ci-login"']:
             self.assertFalse(todo.fix_in('ci-login', command), command)
         for fix in (None, '', '  ', 5):
             self.assertFalse(todo.fix_in(fix, 'ci-login'))
