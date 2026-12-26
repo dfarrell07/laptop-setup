@@ -386,15 +386,16 @@ files" is read any more: every file gets its turn. The two merge reviews (01, 02
 
 Every finding counts in the verdict of one finished answer. A run ends its `findings.md` with the line `reported` right before
 it answers, but it cannot know that the answer arrives. So when the scheduler records a run `ok` it writes the file `harvested-ok`
-beside that run's `findings.md` in the kept folder (only where a `findings.md` exists, and never through a link; after any harvest it
-first removes a `harvested-ok` the run made itself). A kept
-`findings.md` counts as reported only with both the last line and the marker. Any other file is from a run that was cut, or whose
+beside the `findings.md` at the top of that run's folder (only where there is one, and never through a link; after any harvest it
+first removes a `harvested-ok` the run made itself). Only that top `findings.md` counts as reported, and only with both the last line
+and the marker; files in deeper folders never count. Any other file is from a run that was cut, or whose
 answer was lost (`no-result`, with no `VERDICT:` line): the next run copies those findings to its own file once each (same
-file:line and text, also when one is in more than one kept file) and gives them like new ones, also when it skips their unit.
+file:line and text, also when one is in two files or already in its own) and gives them like new ones, also when it skips their unit.
 After that a finding that still holds in a unit a run reads is one line, `still open`, that does not set the verdict. The
 scheduler never strips the `reported` line, and a run harvested before the marker existed has none, so its findings are given once
 more. A `no-result` run's own `findings.md` also stays under `results/`. A run that delegate starts again on a second account finds
-the first try's `findings.md` in its own folder and gives those findings too.
+the first try's `findings.md` in its own folder and gives those findings too. The findings of a `stuck` run are not passed on: its
+folder is never published, because its writer may still run. They stay there and under `results/`.
 
 A test that cannot run confined (no tmux, unix socket, passwd entry, module, program, network, home or writable `/tmp`) is no
 finding when it raises, at setup, an exception that says so (`FileNotFoundError`, `PermissionError`, `ModuleNotFoundError`, a
