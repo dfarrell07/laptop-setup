@@ -255,6 +255,15 @@ class TodoHereTests(unittest.TestCase):
                      'a\u2028b', 'a\u200bb', 'a\u202eb', 'a\ue000b', 'a\u0378b', 'a\ufffeb'):
             self.assertIsNotNone(todo_here.text_problem('what', text), repr(text))
 
+    def test_the_command_is_ascii_because_the_owner_pastes_it_into_a_shell(self):
+        for text in ('cd /tmp/ѕetup && make', 'ls͏ -l', 'café --x', 'echo א/-.ב'):  # lookalike, invisible mark
+            self.assertIsNotNone(todo_here.text_problem('command', text), repr(text))
+            self.assertIsNone(todo_here.text_problem('what', text), repr(text))  # prose may keep its letters
+        self.assertIsNone(todo_here.text_problem('command', 'cd ~/laptop-setup && make apply CHUNK=x NOKEY=1'))
+        out = self.run_it('add', 'lookalike', '--needs', 'reboot', '--what', 'w', '--command', 'cd /tmp/ѕetup && make')
+        self.assertEqual(out.returncode, 1)
+        self.assertIn('ASCII', out.stderr)
+
     def test_normal_text_with_marks_is_accepted(self):
         for text in ('caf\u00e9', '\u2764\ufe0f heart', '\u0928\u092e\u0938\u094d\u0924\u0947',
                      '\u0939\u093f\u0928\u094d\u0926\u0940', 'x\u0301\u0302 two marks', '\U0001F44D\U0001F3FD thumbs'):
@@ -321,11 +330,14 @@ class TodoHereTests(unittest.TestCase):
         self.assertIn('bot', line)
 
     def test_file_size_limit(self):
-        # 4-byte characters: 200 + 400 + 1600 characters cannot fit in 8 KiB
-        out = self.run_it('add', 'big', '--needs', 'reboot', '--what', '\U0001F600' * 200, '--command', '\U0001F600' * 400,
-                          '--why', '\U0001F600' * 1600)
-        self.assertEqual(out.returncode, 1)
-        self.assertIn('8192', out.stderr)
+        # With an ASCII command the longest valid item is just under 8 KiB, so the refusal is tested with a smaller cap
+        err = io.StringIO()
+        argv = ['add', 'big', '--needs', 'reboot', '--what', '\U0001F600' * 200, '--why', '\U0001F600' * 400]
+        with mock.patch.object(todo_here, 'MAX_FILE', 1024), mock.patch.dict(os.environ, {'TODO_HERE_DIR': str(self.spool)}), \
+                contextlib.redirect_stderr(err):
+            self.assertEqual(todo_here.main(argv), 1)
+        self.assertIn('1024', err.getvalue())
+        self.assertFalse((self.sub() / 'big.json').exists())
 
     def spawn(self, ident, *extra):
         return subprocess.Popen([sys.executable, '-I', str(SCRIPT), 'add', ident, '--needs', 'review', '--what', 'Review it', *extra],
@@ -380,7 +392,7 @@ class TodoHereTests(unittest.TestCase):
         self.assertEqual(oct((self.sub() / '.lock').stat().st_mode & 0o777), '0o600')
 
     def test_an_item_between_four_and_eight_kib_round_trips(self):
-        out = self.run_it('add', 'fat', '--needs', 'reboot', '--what', '\u20ac' * 200, '--command', '\u20ac' * 400,
+        out = self.run_it('add', 'fat', '--needs', 'reboot', '--what', '\u20ac' * 200, '--command', 'x' * 400,
                           '--why', '\u20ac' * 1500)
         self.assertEqual(out.returncode, 0, out.stderr)
         size = (self.sub() / 'fat.json').stat().st_size
@@ -579,7 +591,7 @@ class TodoHereTests(unittest.TestCase):
         os.unlink(self.spool / str(UID))
         os.symlink(victim, self.spool / str(UID))  # and a symlink that is already there is refused outright
         with mock.patch.dict(os.environ, {'TODO_HERE_DIR': str(self.spool)}):
-            with self.assertRaises(todo_here.InputError):
+            with self.assertRaises(todo_here.SpoolError):  # exit 2 like add: an agent must not read it as bad input
                 todo_here.cmd_done(args)
         self.assertEqual((victim / 'x.json').read_text(), 'keep')
 
