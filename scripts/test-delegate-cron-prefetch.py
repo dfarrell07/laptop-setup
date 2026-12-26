@@ -1462,6 +1462,20 @@ class PrefetchQueue(TickBase):
         for n in (1, 2):
             self.assertTrue(self.state_file('prefetch/prs/pr-%d.json' % n).exists())
 
+    def test_a_queued_item_that_fails_to_start_holds_the_whole_queue_back_5_10_20_minutes(self):
+        self.two_prs()
+        self.catalog(self.prefetch_task('prs', PRS), max_runs=3)
+        self.env.cfg({'run_codes': [1, 1, 1, 0, 0]})
+        self.fire()
+        self.assertEqual(len(self.env.runs()), 1)  # the first item failed to start: the second is not tried behind it
+        st = self.env.state()['tasks']['prs']
+        self.assertEqual((len(st['queue']), st['fails']), (2, 1))
+        for minute, calls in ((34, 1), (35, 2), (44, 2), (45, 3), (64, 3), (65, 5)):  # 5 minutes, then 10, then 20; at 65 both start
+            self.env.tick(self.at(6, minute) if minute < 60 else self.at(7, minute - 60))
+            self.assertEqual(len(self.env.runs()), calls, minute)
+        st = self.env.state()['tasks']['prs']
+        self.assertEqual((st['fails'], st['start_try'], 'queue' in st), (0, 0, False))  # both started: the wait is cleared
+
     def test_the_daily_cap_limits_the_fetch(self):
         self.two_prs()
         self.catalog(self.prefetch_task('prs', dict(PRS, max_items_per_day=1)))
