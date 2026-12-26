@@ -182,8 +182,13 @@ runs `git_repos` for one `repo_category`. `make help` lists everything; scenario
 
 ## Testing and CI
 
-- Before committing run the focused `scripts/test-*.py` for the change (`.venv/bin/python3 scripts/test-X.py`), then `make gate`
-  (`make lint`, `make syntax-check`, `make test-scripts` and `make check-vars-sync` in parallel).
+- Before committing run the focused `scripts/test-*.py` for the change (`.venv/bin/python3 scripts/test-X.py`) and
+  `make lint` (`make syntax-check` too for Ansible changes). Do not queue a `make gate` per branch: the PR's checks (Script Tests 1-3,
+  Ansible Checks, Repository Guards, Node Lint) run the same suites and lint, and gates behind one per-user lock took hours when
+  several sessions shared a machine (2026-12-25).
+  Run `make gate` (`make lint`, `make syntax-check`, `make test-scripts` and `make check-vars-sync` in parallel) once for a batch of
+  branches: cherry-pick their commits onto current main in a throwaway branch, and split them again only if it fails. Never kill a gate that
+  holds the lock. A merge still waits for the required checks of its own PR.
   `make test-scripts` gives the Ansible test deadlines 300 s; `LAPTOP_SETUP_TEST_TIMEOUT=600` raises them on a busy host.
 - Gates in a second worktree (one per session sharing a machine): keep it on disk, not tmpfs, since it gets its own `.venv`
   and `node_modules`. Run `make worktree-prep` there: it copies `scripts/vault-pass-ci.sh` to `scripts/vault-pass.sh` (a
