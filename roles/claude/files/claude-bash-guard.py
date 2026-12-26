@@ -508,12 +508,17 @@ def file_heredoc(command):
                     writes[at] = writes_file(view[slice(*spans[at])], plain[slice(*spans[at])])
                 return writes[at]
 
+            def feeds_cat(at):
+                if ('cat', at) not in writes:
+                    piped = at < len(cuts) and cuts[at].group(0) in ('|', '|&')
+                    writes['cat', at] = piped and stage(plain[slice(*spans[at])], view[slice(*spans[at])])[0] == 'cat'
+                return writes['cat', at]
+
             for m in ops:
                 at = bisect.bisect_right(starts, m.start()) - 1
                 if writes_in(at):
                     return writes_in(at)
-                piped = at < len(cuts) and cuts[at].group(0) in ('|', '|&')
-                if piped and stage(plain[slice(*spans[at])], view[slice(*spans[at])])[0] == 'cat' and writes_in(at + 1):
+                if feeds_cat(at) and writes_in(at + 1):
                     return writes_in(at + 1)  # cat <<EOF | tee file
     return ''
 
@@ -576,7 +581,7 @@ def has_detach(shown):
 
 def unbounded_loop(shown):
     """A loop that sleeps and has no deadline, process check or timeout of its own (one elsewhere in the command is no help)."""
-    return any(not BOUNDED.search(m.group(1)) for m in SLEEP_LOOP.finditer(shown))
+    return 'sleep' in shown and any(not BOUNDED.search(m.group(1)) for m in SLEEP_LOOP.finditer(shown))
 
 
 def judge(command, background, watch, bounded=False, depth=0):

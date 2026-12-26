@@ -757,6 +757,12 @@ class OneScriptReadsEveryCommandOnce(unittest.TestCase):
         for first in ['echo $(( 1\n << 2 ))', 'a[1<<2]=0', 'echo ${x:1<<2}', "cat <<$'E\\x41'\nx\nEA"]:
             self.check([(first + '\nrm -rf /tmp', ROOT_LEVEL)])
 
+    def test_long_commands_are_read_in_linear_time(self):
+        for command in ['cat ' + '<<E ' * 5000 + '| tee /dev/null', 'echo "' + '\\"<<a ' * 3000 + '"', 'while a; ' * 4000 + 'echo hi']:
+            start = time.monotonic()
+            decide(command)
+            self.assertLess(time.monotonic() - start, 2)  # was 8 s, 9 s and 4 s
+
 
 if __name__ == '__main__':
     unittest.main()
