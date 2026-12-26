@@ -406,6 +406,8 @@ that is the declared title, and `ensure --plan` says `cannot start:` in the agen
 so `fleet-ensure-on` refuses). An `open` or `personal` agent starts as `<title>-open` or `<title>-personal`, so a session
 with the declared title can run beside it, and `ensure --plan` only warns of it. `plan` and `ensure --plan` show the
 launch title and the session name a standing agent starts with, since they decide which handoff it picks up.
+Titles are compared whole, as agent-start does: `agent-start list` cuts one of over 28 characters, so ensure reads the whole title
+from `agent-start status`, and a session whose whole title it cannot read is never reported as holding one.
 And one agent-start did not start (a plain `claude`, the app) is not seen at all, so the agent would run
 twice. For each:
 

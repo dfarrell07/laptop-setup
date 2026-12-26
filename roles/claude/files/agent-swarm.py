@@ -2056,7 +2056,8 @@ DEAD_GRACE = 600  # seconds a session may sit dead (exited or ended) before ensu
 
 def agent_start_sessions(settings):
     """{session: (state, started by the swarm, title)} from `agent-start list` (the PAIR column ends in +swarm for the
-    swarm's; a title of over 28 characters is cut there)."""
+    swarm's). A title of over 28 characters is cut there, so its whole one is read from `agent-start status`: agent-start's own
+    title check compares whole titles, and a cut one would match a different title that begins alike."""
     try:
         run = subprocess.run([settings['agent_start'], 'list'], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                              timeout=60)
@@ -2070,13 +2071,14 @@ def agent_start_sessions(settings):
         fields = line.split(None, 7)
         if len(fields) >= 7:
             title = ''.join(fields[7:]).split(' /')[0].strip()  # it holds spaces but no /; the folder follows
+            if len(title) == 28 and title.endswith('...'):
+                title = (session_facts(settings, fields[0]) or {}).get('title') or title
             sessions[fields[0]] = (fields[1], fields[6].endswith('+swarm'), title)
     return sessions
 
 
-def session_identity(settings, session):
-    """(pair, --dir) a session was started with, from `agent-start status`, or None when it does not say. The session name
-    holds only the folder's basename and the agent's name, so it alone does not tell one agent's session from another's."""
+def session_facts(settings, session):
+    """The meta lines (pair, dir, title, ...) of `agent-start status`, or None when it does not answer."""
     try:
         run = subprocess.run([settings['agent_start'], 'status', session], stdin=subprocess.DEVNULL, capture_output=True,
                              encoding='utf-8', errors='replace', timeout=60)  # the screen's lines are cut by bytes
@@ -2091,7 +2093,14 @@ def session_identity(settings, session):
         key, sep, value = line.partition('=')
         if sep:
             facts.setdefault(key, value)
-    return facts.get('pair'), facts.get('dir')
+    return facts
+
+
+def session_identity(settings, session):
+    """(pair, --dir) a session was started with, from `agent-start status`, or None when it does not say. The session name
+    holds only the folder's basename and the agent's name, so it alone does not tell one agent's session from another's."""
+    facts = session_facts(settings, session)
+    return None if facts is None else (facts.get('pair'), facts.get('dir'))
 
 
 def resumed(settings, agent, session):
@@ -2110,18 +2119,13 @@ def twins(agent, sessions):
     if launch_title(agent) == title:
         return []
     return sorted(s for s, found in sessions.items()
-                  if found[0] == 'running' and not found[1] and title_key(found[2]) == title_key(listed_title(title)))
-
-
-def listed_title(title):
-    """A title as `agent-start list` shows it: of over 28 characters it is cut there."""
-    return title if len(title) <= 28 else title[:25] + '...'
+                  if found[0] == 'running' and not found[1] and title_key(found[2]) == title_key(title))
 
 
 def title_holders(agent, sessions):
     """The running sessions the swarm did not start with the title the agent starts under (launch_title, which for internal content
     is the declared one, where twins has none): agent-start refuses the start while one of them runs."""
-    wanted = title_key(listed_title(launch_title(agent)))
+    wanted = title_key(launch_title(agent))
     return sorted(s for s, found in sessions.items() if found[0] == 'running' and not found[1] and title_key(found[2]) == wanted)
 
 
