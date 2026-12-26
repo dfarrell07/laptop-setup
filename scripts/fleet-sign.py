@@ -357,6 +357,11 @@ def safe(value):
         return esc(str(value).encode('utf-8', 'backslashreplace'))
 
 
+def one_line(value):
+    """safe(), with a newline shown as \\n too: for text taken from the spec, which must not print a second line of its own."""
+    return safe(value).replace('\n', '\\n')
+
+
 def esc(data):
     """Printable text: anything a terminal could act on (escape sequences, carriage returns) is shown as \\xNN."""
     text = data.decode('utf-8', errors='backslashreplace')
@@ -553,21 +558,21 @@ def swarm_digest(root, files, home=None):
         data = module.parse_yaml(raw)
         refs = module.prompt_refs(data)
     except Exception as err:  # the module's SwarmError for a spec it cannot parse
-        raise Refusal(f'the staged swarm.yml cannot be read: {safe(err)}') from None
+        raise Refusal(f'the staged swarm.yml cannot be read: {one_line(err)}') from None
     missing = [rel for rel in refs if rel not in files]
     if missing:
-        raise Refusal(f'the staged swarm.yml names prompts that are not staged: {safe(", ".join(missing))}')
+        raise Refusal(f'the staged swarm.yml names prompts that are not staged: {one_line(", ".join(missing))}')
     big = [rel for rel, body in files.items() if rel in refs + ['swarm.yml'] and len(body) > module.MAX_FILE]
     if big:  # load_spec's read cap, which the files-level validate does not repeat
-        raise Refusal(f'agent-swarm would refuse the staged swarm file(s) over {module.MAX_FILE} bytes: {safe(", ".join(sorted(big)))}')
+        raise Refusal(f'agent-swarm would refuse the staged swarm file(s) over {module.MAX_FILE} bytes: {one_line(", ".join(sorted(big)))}')
     try:  # the check `agent-swarm sign` makes (validate at the files level, no host checks): a spec it would refuse is no spec to sign
         spec = module.Spec(None, data, {'swarm.yml': raw, **{rel: files[rel] for rel in refs}}, None)
-        report, _ = module.validate(data, spec, {'home': home or str(Path.home())}, module.FILES)
+        report, _ = module.validate(data, spec, {'home': os.path.realpath(home or Path.home())}, module.FILES)
     except Exception as err:
-        raise Refusal(f'the staged swarm.yml cannot be checked: {safe(err)}') from None
+        raise Refusal(f'the staged swarm.yml cannot be checked: {one_line(err)}') from None
     if report.errors:
         more = f' (+{len(report.errors) - 3} more)' if len(report.errors) > 3 else ''
-        raise Refusal(f'agent-swarm would refuse the staged swarm spec: {safe("; ".join(report.errors[:3]).replace(chr(10), "\\n"))}{more}')
+        raise Refusal(f'agent-swarm would refuse the staged swarm spec: {one_line("; ".join(report.errors[:3]))}{more}')
     return spec.digest
 
 
