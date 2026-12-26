@@ -753,11 +753,8 @@ def clear_harvested(ctx, run):
                 os.unlink(HARVESTED_FILE, dir_fd=top)
             except FileNotFoundError:
                 return
-            except (IsADirectoryError, PermissionError):  # a folder (Linux: EISDIR, macOS: EPERM)
-                try:
-                    shutil.rmtree(HARVESTED_FILE, dir_fd=top)
-                except OSError:  # a folder it made unremovable: move it out of the name instead
-                    os.rename(HARVESTED_FILE, '%s.left-by-run-%s' % (HARVESTED_FILE, secrets.token_hex(4)), src_dir_fd=top, dst_dir_fd=top)
+            except (IsADirectoryError, PermissionError):  # a folder (Linux: EISDIR, macOS: EPERM): moved out of the name, not walked
+                os.rename(HARVESTED_FILE, '%s.left-by-run-%s' % (HARVESTED_FILE, secrets.token_hex(4)), src_dir_fd=top, dst_dir_fd=top)
         finally:
             os.close(top)
     except FileNotFoundError:
@@ -2581,7 +2578,7 @@ def harvest(ctx):
             record_reviewed(ctx, run)
         note_outcome(ctx, run, outcome)
         clear_harvested(ctx, run)  # whatever the outcome: a run cannot vouch for its own answer
-        if outcome == 'ok':
+        if outcome == 'ok' and run.get('verdict'):  # filler is `ok` with any text: only an answer that began with a VERDICT counts
             mark_harvested(ctx, run)
         settle_artifacts(ctx, run, code in (0, 1))
         drop_staged(run.get('staged'))
