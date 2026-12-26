@@ -763,9 +763,8 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-slot-inspect.py' \
 	'.venv/bin/python3 -I scripts/test-agent-shop-ready.py' \
 	'.venv/bin/python3 -I scripts/test-agent-layout.py' \
-	'.venv/bin/python3 -I scripts/test-claude-file-heredoc-guard.py' \
+	'.venv/bin/python3 -I scripts/test-claude-bash-guard.py' \
 	'.venv/bin/python3 -I scripts/test-claude-ask-guard.py' \
-	'.venv/bin/python3 -I scripts/test-claude-background-guard.py' \
 	'.venv/bin/python3 -I scripts/test-agent-wait.py' \
 	'.venv/bin/python3 -I scripts/test-agent-guide.py' \
 	'.venv/bin/python3 -I scripts/test-claude-project-modes.py' \

@@ -43,7 +43,7 @@ macOS prompts from apps, terminals and background jobs, with the decision for ea
 | Class (where) | Cause | Root fix | State |
 | --- | --- | --- | --- |
 | `AskUserQuestion` dialog (both) | tool opens a dialog bypass cannot answer | hook denies with the standing-rules answer; tool removed from three homes | merged (3976d1e9, b8c78173) |
-| Removal-check ask on heredoc `$$(`, glob before `..` (both) | Claude Code's parser cannot read the command | file-heredoc-guard denies, says use Write | merged (ee5d81ba, 9aa4994c) |
+| Removal-check ask on heredoc `$$(`, glob before `..` (both) | Claude Code's parser cannot read the command | bash-guard (earlier file-heredoc-guard) denies, says use Write | merged (ee5d81ba, 9aa4994c) |
 | Removal-check ask on `rm` with a run-time target, directly or in an `sh -c` string (both) | same parser | the same guard denies it and names the literal-path way; scratch under `~/tmp/t` is cleaned automatically after 7 days, so leaving it is fine | merged |
 | Commit signing needing PIN and touch (both) | FIDO signing key | agents commit and tag unsigned | merged (91439a5d) |
 | YubiKey "insert serial" prompts | wrong key chosen | key chosen by plugged-in serial | merged (022bbba8) |

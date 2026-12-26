@@ -1,0 +1,593 @@
+#!/usr/bin/env python3
+"""Claude Code PreToolUse hook on Bash: deny commands that would make Claude Code ask a person, or leave an agent with
+nothing to wake it. It only ever denies, each time with the rewrite to use, so the agent retries.
+
+The text is read once: quoted text, comments and heredoc bodies are masked (so a command that is merely mentioned in
+them passes), the command is cut into segments at separators, each segment's command word is found behind wrappers
+(env, command, exec, sudo, nice, timeout, ...) and the script of an `sh -c`/`bash -o pipefail -c` string is judged the
+same way, to a depth of 8.
+
+Commands that make Claude Code's removal check ask a person it cannot reach, bypass mode included
+(docs/prompt-free-agents.md):
+- `cat`/`tee` heredocs that write a local file (also after `&`, `if`, nohup, time, nice, exec, env, command). Literal
+  data in a heredoc trips the check (make's `$$(`, for one); the Write tool takes the same content with no shell
+  parsing, and the Edit tool appends. Heredocs that feed a program (git commit -F -, python3 -, ssh host sh -s,
+  kubectl apply -f -) and `sudo tee` pass.
+- A path with a glob before `..` (`a/*/../b`): the shell expands it before the file is opened, so the read deny rules
+  cannot be checked (reproduced on 2.1.340).
+- make's `$$(` or `$${` anywhere in the command (reproduced on 2.1.333 to 2.1.345; a background subagent waited 87
+  minutes on one). To a shell `$$` is the process ID, so these are almost never meant; a plain `$(`, `${` or `$$VAR` passes.
+- zsh parameter-expansion flags (`${(z)x}`, `${(k)m}`, `${(s:,:)x}`).
+- A command whose own side effect is an operating-system prompt: `sfltool` (macOS asks for an administrator password),
+  `osascript` that scripts another application, `rm` with a run-time (`$`) target, `rmdir .` (or `..`), and `rm` or
+  `rmdir` of `/` or of `/` plus one path component, judged after the path is normalised.
+
+Commands that leave an agent with nothing to wake it (Gym Swim idled 30 minutes on both, 2026-12-15; docs/
+agent-config.md § "Waiting"):
+- `pkill -f PATTERN`, which kills your own watchers and other sessions' jobs that match.
+- A detaching command (`&`, nohup, setsid, disown) inside a run_in_background call: the call itself is the job, and
+  the harness reports the launcher shell as done. A `wait` in the command keeps it a tracked job, so it passes.
+- A wait loop with no deadline (`until grep -q MARK log; do sleep 5; done`). `timeout`, `SECONDS`, `date +%s`,
+  `deadline` or `kill -0` inside the loop, or a `timeout` before its shell, count as a deadline.
+
+A detached job in a foreground call is not denied: the Stop hook (agent-handoff stop) catches a turn that ends with
+nothing to wake it.
+"""
+import json
+import os
+import posixpath
+import re
+import sys
+
+# <<EOF, <<-'EOF', <<"END-PY", <<\EOF, <<E"OF", <<$'EOF'; not the <<< of a here-string. The whole word is the delimiter
+# once its quoting is removed, the \r of a CRLF line included, so a CRLF command's body ends at EOF\r.
+WORD_PART = r'\$\'(?:[^\'\\]|\\.)*\'|\'[^\']*\'|"(?:[^"\\]|\\.)*"|\\.|[^ \t\n;&|<>()\'"\\]'
+HEREDOC = re.compile(rf'(?<!<)<<(?!<)(-?)[ \t]*((?:{WORD_PART})+)')
+DOUBLE_QUOTED = re.compile(r'(?:[^"\\]|\\.)*')  # the rest of a double-quoted string, from just inside its opening quote
+# where one command ends and the next begins: && || | |& ; newline ` ( ) a single & (not the & of 2>&1, >&2, &>f) and a
+# { or } standing alone as a word (not `${x}`, `{a,b}` or find's `{}`)
+SEPARATOR = re.compile(r'&&|\|\||\|&|[;\n`()]|(?<!>)\||(?<![<>&|])&(?![>&])|(?<![^\s;&|()`])[{}](?![^\s;&|()`])')
+PROCESS_SUBSTITUTION = re.compile(r'[<>]\([^)]*\)')
+ASSIGN = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\+?=')
+KEYWORDS = {'!', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', 'builtin'}
+# wrappers that run the command after their options (and, for timeout, a duration), with the options that take a value
+WRAPPERS = {'sudo': {'-u', '-g', '-h', '-p', '-C', '-D', '-R', '-T', '-U', '-r', '-t'}, 'doas': {'-u', '-C'},
+            'env': {'-u', '-C'}, 'nice': {'-n'}, 'ionice': {'-c', '-n', '-p'}, 'exec': {'-a'},
+            'stdbuf': {'-i', '-o', '-e'}, 'timeout': {'-s', '-k'}, 'gtimeout': {'-s', '-k'}, 'time': {'-f', '-o'},
+            'command': set(), 'nohup': set(), 'setsid': set()}
+SHELLS = {'sh', 'bash', 'zsh', 'dash', 'ksh', 'ash'}
+SHELL_VALUED = {'--rcfile', '--init-file', '-o', '-O', '+o', '+O'}  # options of a shell that take the next word
+MAX_DEPTH = 8
+MAX_JUDGED = 20_000  # characters: a longer command is not judged for waiting, so the hook can never stall a tool call
+# stdout (bare, 1>, &> or >&) to a target; 2>, >&N and >(process substitution) are not file writes of the heredoc text
+REDIRECT = re.compile(r'(?:^|(?<=[\s;&|(]))(?:1|&)?(?P<op>>>?)\|?(?P<amp>&?)\s*(?P<target>[^\s&|;<>()][^\s&|;<>]*)')
+NOT_A_FILE = re.compile(r'^/dev/(?:null|stdout|stderr|fd/\d+|tty)$')
+REASON = ('Write this file with the Write tool, not a Bash heredoc: Claude Code\'s removal check misreads some heredoc '
+          'bodies (make\'s $$( for one) and then asks a person, even in bypass mode. Run the rest of the command '
+          'separately once the file exists.')
+APPEND_REASON = REASON + ' To add to an existing file, use the Edit tool.'
+MAKE_DOLLAR = re.compile(r'\$\$[({]')
+MAKE_REASON = ('Keep make\'s $$( and $${ out of Bash commands: Claude Code\'s removal check misreads them in heredoc '
+               'bodies and quoted text and asks a person, even in bypass mode. Write the program or text to a '
+               'scratchpad file with the Write tool and run that file (python3 -I FILE, bash FILE); for a commit '
+               'or PR message, pass the file (git commit -F FILE, gh ... --body-file FILE); to change a Makefile, '
+               'use the Edit tool; to search for them, use the Grep tool.')
+# zsh parameter-expansion flags: ${(z)x}, ${(k)m}, ${(f)t}, ${(s:,:)x}, ${(@f)"$(ls)"}. A flag group of any length (a
+# separator may hold parentheses), then a character zsh reads as the start of the name: JS such as `${(a+b)}` or
+# `${(x || 0).toFixed(2)}` in a template literal has none. Each branch of the loop starts with a different character,
+# so a run of `${(` with no `)` is scanned once, not once per start.
+ZSH_FLAG = re.compile(r'\$\{\((?:[^()\n]|\([^()\n]*\))+\)(?=[\w$"{@:#])|\$\{\([^)\n]{1,24}\)(?=[\w$"{@:#])')
+ZSH_FLAG_REASON = ('Do not use zsh parameter-expansion flags such as ${(z)x}, ${(k)m}, ${(f)t} or ${(s:,:)x}: Claude Code '
+                   'cannot be sure it read them the way the shell will and asks a person, even in bypass mode, so the '
+                   'command waits and does not run. Split with `set -- $(...)` or `while read -r line`, or write the '
+                   'logic as a python3 file with the Write tool and run that file; to write text that contains them, use '
+                   'the Write tool, for a commit or PR message pass a file (git commit -F FILE, gh ... --body-file FILE), '
+                   'and to search for them use the Grep tool.')
+SFLTOOL_REASON = ('Do not run sfltool: macOS asks for an administrator password in a dialog nobody can answer. Read the '
+                  'Background Items state with `plutil -p` on the launch agent plist or `launchctl print gui/$(id -u)`.')
+OSASCRIPT = re.compile(r'system events|\btell\s+app(?:lication)?\b|\bapplication\s*\(|application\s+"', re.I)  # not JXA's currentApplication()
+OSASCRIPT_REASON = ('Do not script another application with osascript: macOS asks whether Terminal may control this Mac, '
+                    'and that grant is never given to agents. Use `aerospace list-windows` for windows, `launchctl print` '
+                    'for launch agents, or a CGWindowList query; osascript for `display notification` alone is fine.')
+# an rm in command position inside a script string (not `git rm`, `echo rm`), a run-time word within 300 characters
+RM_RUNTIME = re.compile(r'(?:^|[;&|(\'"\n])[ \t]*(?:sudo[ \t]+(?:-\S+[ \t]+)*)?rm\s(?:[^;&|\n\\]|\\[\s\S]){0,300}?\$')
+RM_REASON = ('Give rm a literal absolute path as its own command, never a $VARIABLE, $(...) result or an sh -c string: '
+             'Claude Code\'s removal check cannot verify a run-time target and asks a person, even in bypass mode. '
+             'Resolve the path first, print it, then run rm with it typed out; scratch under ~/tmp/t is cleaned '
+             'automatically after 7 days, so leaving it is also fine.')
+RMDIR_CWD = re.compile(r'\.|(?:\.\./)*\.\.')  # the working directory or a parent, after normpath: ., .., ../..
+RMDIR_CWD_REASON = ('Do not rmdir the working directory or its parent (rmdir . or ..): Claude Code\'s removal check cannot '
+                    'verify it and asks a person, even in bypass mode. cd out of it and rmdir its literal absolute path '
+                    'as its own command, or leave scratch under ~/tmp/t, which is cleaned automatically after 7 days.')
+ROOT_LEVEL = re.compile(r'/(?:[^/]+/?)?')  # `/`, or `/` and one path component: /tmp, /home/, /*, /nonexistent-guard
+ROOT_LEVEL_REASON = ('Do not rm or rmdir a root-level path (/, /tmp, /home, /nonexistent-guard): Claude Code\'s removal '
+                     'check cannot verify it and asks a person, even in bypass mode, and it is never what you mean. '
+                     'Name a literal absolute path at least two components deep, such as one under ~/tmp/t, and to '
+                     'test a guard use a path under ~/tmp/t that you created.')
+PARAMETER = re.compile(r'\$\{[^{}]*\}')  # the * of ${0%/*} and the [0] of ${a[0]} glob no path
+SHELL_WORD = re.compile(r'[^\s;&|<>()`]+')
+GLOB = re.compile(r'[*?\[]')
+DOTDOT = re.compile(r'/\.\.(?![^/])')  # a whole `..` component: not /..hidden
+GLOB_REASON = ('Rewrite the path without a glob before "..": Claude Code cannot check where it lands against the read '
+               'deny rules and asks a person, even for a read-only command in bypass mode. Name the directory itself, '
+               'or list it first and use the result.')
+NEST_REASON = ('Do not nest shell -c strings more than %d deep: neither Claude Code nor this hook can verify what such a '
+               'command runs. Write the script to a scratchpad file with the Write tool and run that file.' % MAX_DEPTH)
+DETACH_REASON = ('This call runs in the background, so the call itself is the job: remove the trailing `&` (and nohup, setsid, '
+                 'disown, a `( ... ) &` wrapper) and run the job directly. The harness then sends one notice when the job '
+                 'really ends, with its exit code. A wrapper that detaches makes the call end at once with a "completed '
+                 'exit 0" notice for the launcher shell while the real job runs unwatched. To run parts in parallel, '
+                 'start them with & and end the command with `wait`.')
+LOOP_REASON = ('A wait loop with no deadline can run forever and nothing would wake you (the marker may never appear: a rerun '
+               'truncated the log, the producer died, the pattern is wrong). Use `agent-wait` as the background job: '
+               '`agent-wait --timeout 45m file LOG REGEX --pid PID`, `agent-wait pid PID` or `agent-wait cmd TEST` '
+               '(it ends with WAIT-DONE, WAIT-TIMEOUT or WAIT-DEAD). If you write the loop yourself, bound it: '
+               '`end=$((SECONDS+2700)); until COND || [ $SECONDS -ge $end ]; do sleep 5; done`.')
+BOUNDED = re.compile(r'\btimeout\b|\bSECONDS\b|date\s+\+%s|\bdeadline\b|\bkill\s+-0\b', re.I)
+SLEEP_LOOP = re.compile(r'(?:^|[;&|(){}\n"\'])\s*((?:until|while)\b(?:(?![;\n]\s*done\b).)*?\bsleep\b(?:(?![;\n]\s*done\b).)*)',
+                        re.S)
+FULL_FLAG = re.compile(r'^-(?:[a-zA-Z]*f[a-zA-Z]*|-full)$')
+KILL_REASON = ('`pkill -f` matches every command line that contains the pattern: your own watchers and other sessions\' jobs '
+               'too (a `pkill -f \'gmake gate\'` killed Gym Swim\'s waiter). Stop a background job you started with TaskStop, '
+               'or kill the one pid you recorded (`kill PID`).')
+BACKTICK = re.compile(r'`[^`]*`')
+WAIT_WORD = re.compile(r'(?:^|[;&|(){}\n])\s*wait\b')
+DETACH_WORD = re.compile(r'(?:^|[;&|(){}\n])\s*(?:nohup|setsid|disown)\b')
+PROMPT, KILL, DETACH, LOOP = range(4)  # what to say when several checks deny: the order of these
+
+
+def mask(line, quote):
+    """Blank quoted text and comments to '_' (same length, so positions line up). Returns (masked line, the quote left
+    open, where a comment starts or the line's length, whether the line ends in a live backslash that joins the next
+    line). A quote is ', " or $' (ANSI-C: a backslash escapes the next character, \\' included)."""
+    out, i, n, dollars = [], 0, len(line), 0
+    cut, continued = n, False
+    while i < n:
+        ch = line[i]
+        if quote:
+            if ch == '\\' and quote != "'":
+                if i + 1 < n:
+                    out.append('__')
+                    i += 2
+                    continue
+                continued = quote == '"'
+            elif ch == quote[-1]:
+                quote = ''
+            out.append('_')
+        elif ch == '\\':
+            if i + 1 < n:
+                out.append('__')
+                i += 2
+                dollars = 0
+                continue
+            continued = True
+            out.append(ch)
+        elif ch in '\'"':
+            quote = "$'" if ch == "'" and dollars % 2 else ch  # $'..' needs an odd run of $: $$'..' is a pid, then a quote
+            out.append('_')
+            dollars = 0
+        elif ch == '#' and (i == 0 or line[i - 1] in ' \t;&|('):
+            cut = i
+            out.append('_' * (n - i))
+            break
+        else:
+            out.append(ch)
+            dollars = dollars + 1 if ch == '$' else 0
+        i += 1
+    return ''.join(out), quote, cut, continued
+
+
+def is_file(target):
+    return not NOT_A_FILE.match(target.strip('\'"'))
+
+
+def dequote(span):
+    """One shell word with its quotes and backslashes removed, as the shell reads it: in "..." a backslash escapes only
+    $ ` " \\ and a newline; $'...' keeps the character after each backslash; a quote left open runs to the end."""
+    out, i, n = [], 0, len(span)
+    while i < n:
+        ch = span[i]
+        if ch == '\\' and i + 1 < n:
+            out.append(span[i + 1])
+            i += 2
+        elif ch == "'" or (ch == '$' and span[i + 1:i + 2] == "'"):
+            ansi = ch == '$'
+            i += 1 + ansi
+            while i < n and span[i] != "'":
+                if ansi and span[i] == '\\' and i + 1 < n:
+                    i += 1
+                out.append(span[i])
+                i += 1
+            i += 1
+        elif ch == '"':
+            i += 1
+            while i < n and span[i] != '"':
+                if span[i] == '\\' and i + 1 < n and span[i + 1] in '$`"\\\n':
+                    i += 1
+                    if span[i] == '\n':
+                        i += 1
+                        continue
+                out.append(span[i])
+                i += 1
+            i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return ''.join(out)
+
+
+def argv(text, shown):
+    """(word, masked word) for each word of a segment, without redirections (`>f`, `2>&1`, `<in`, `<<EOF`) and their
+    operands. The word has its quotes removed; the masked word is the same span of `shown`, where quoted text is all `_`,
+    so a word that is only quoted text is no command."""
+    flat = shown.replace('&>', ' >').replace('>&', '> ').replace('<&', '< ')
+    pairs, end, skip = [], -1, False
+    for m in re.finditer(r'[<>]+|[^\s<>]+', flat):
+        token = m.group(0)
+        if token[0] in '<>':
+            if pairs and end == m.start() and pairs[-1][0].isdigit():
+                pairs.pop()  # the descriptor in `2>f`
+            skip = True
+        elif skip:
+            skip = False
+        else:
+            span = text[m.start():m.end()]
+            pairs.append((dequote(span) if re.search(r'[\'"\\]', span) else span, shown[m.start():m.end()]))
+        end = m.end()
+    return pairs
+
+
+def resolve(pairs):
+    """(index of the command word, names of the wrappers before it) for a segment's words: past VAR=value, shell keywords
+    (`if`, `!`, `do`) and wrappers with their options (sudo -u root, env -i -u X, nice -n 5, timeout -k 5 10, exec -a x);
+    None when there is no command."""
+    i, chain = 0, []
+    while i < len(pairs):
+        word = pairs[i][0]
+        base = os.path.basename(word) if '/' in word else word
+        if ASSIGN.match(word) or base in KEYWORDS:
+            i += 1
+        elif base in WRAPPERS:
+            chain.append(base)
+            i += 1
+            while i < len(pairs) and pairs[i][0].startswith('-') and pairs[i][0] != '-':
+                option = pairs[i][0]
+                i += 2 if option in WRAPPERS[base] else 1
+                if option == '--':
+                    break
+            if base in ('timeout', 'gtimeout'):
+                i += 1  # the duration
+        else:
+            return i, chain
+    return None
+
+
+def stage(text, shown):
+    """(name, wrappers, words) of a segment's command: the words run from the command word on. The name is '' when there
+    is no command or it is only quoted text."""
+    pairs = argv(text, shown)
+    found = resolve(pairs)
+    if not found:
+        return '', [], []
+    at, chain = found
+    word, masked = pairs[at]
+    return ('' if set(masked) == {'_'} else os.path.basename(word)), chain, [w for w, _ in pairs[at:]]
+
+
+def writes_file(shown, text):
+    """'write' or 'append' for a segment that is a cat with a stdout redirect to a file, or a tee with a file argument
+    (not sudo's: the redirect and the file belong to the user's shell); else ''. `shown` is the masked text, `text`
+    the same span unmasked, where a quoted target such as "/dev/null" can still be read."""
+    shown = PROCESS_SUBSTITUTION.sub(lambda m: ' ' * len(m.group(0)), shown)
+    name, chain, words = stage(text, shown)
+    args = words[1:]
+    if 'sudo' in chain or 'doas' in chain:
+        return ''
+    if name == 'cat':
+        ops = [m.group('op') for m in REDIRECT.finditer(shown)
+               if is_file(text[m.start('target'):m.end('target')])
+               and not (m.group('amp') and re.fullmatch(r'\d+|-', m.group('target')))]  # >&2 is not a file
+        return ('append' if all(op == '>>' for op in ops) else 'write') if ops else ''
+    if name == 'tee':
+        files = [a for a in args if a != '--' and not a.startswith('-') and is_file(a)]
+        if not files:
+            return ''
+        options = [a for a in args if a.startswith('-') and a != '-']
+        return 'append' if any(a == '--append' or (not a.startswith('--') and 'a' in a) for a in options) else 'write'
+    return ''
+
+
+def end_word(m):
+    """The word that ends this heredoc's body: bash's quote removal ($'...' escapes beyond \\x are rare in a delimiter)."""
+    out = []
+    for part in re.findall(WORD_PART, m.group(2)):
+        if part.startswith("$'"):
+            out.append(re.sub(r'\\(.)', r'\1', part[2:-1]))
+        elif part[0] == "'":
+            out.append(part[1:-1])
+        elif part[0] == '"':
+            out.append(re.sub(r'\\([$`"\\])', r'\1', part[1:-1]))  # in "...", \ escapes only these
+        elif part[0] == '\\':
+            out.append(part[1:])
+        else:
+            out.append(part)
+    return ''.join(out)
+
+
+def in_arithmetic(text):
+    """For each position of text: whether it sits inside (( ... )) or $(( ... )), where << is a shift. Only a (( closed
+    by )) is arithmetic: bash reads ((cmd) ) and an unclosed (( as subshells, and ${x//((/} is no arithmetic either."""
+    close, opened = {}, []
+    for i, ch in enumerate(text):
+        if ch == '(':
+            opened.append(i)
+        elif ch == ')' and opened:
+            close[opened.pop()] = i
+    depth = [0] * (len(text) + 1)
+    for i, j in close.items():
+        if close.get(i + 1) == j - 1:  # (( ... )) with no gap between the closing parentheses
+            depth[i + 2] += 1
+            depth[j] -= 1
+    inside, level = [], 0
+    for d in depth:
+        level += d
+        inside.append(level > 0)
+    return inside
+
+
+def heredocs(line, shown):
+    """The << operators in a line, not the shift in $((1<<2)). Parentheses count outside quotes and comments; for a <<
+    inside double quotes, where $((...)) still expands, within that string (so each string is scanned once)."""
+    unquoted, quoted = in_arithmetic(shown), {}
+    found = []
+    for m in HEREDOC.finditer(line):
+        if shown[m.start()] == '<':
+            shift = unquoted[m.start()]
+        else:
+            q = line.rfind('"', 0, m.start()) + 1
+            if q not in quoted:
+                quoted[q] = in_arithmetic(DOUBLE_QUOTED.match(line, q).group(0))
+            shift = m.start() - q < len(quoted[q]) and quoted[q][m.start() - q]
+        if not shift:
+            found.append(m)
+    return found
+
+
+def code_lines(command):
+    """(line, its masked form, its heredoc operators, the quote left open, where its comment starts) for every line that
+    is not a heredoc body; a line ending in a backslash is joined to the next."""
+    pending, quote = [], ''  # heredocs whose bodies follow (delimiter, strip tabs); a quote left open by a line
+    buf, cont_quote = '', ''
+    for line in command.split('\n'):  # bash ends lines at \n only, not at \r or \f
+        if pending:
+            delimiter, strip = pending[0]
+            if (line.lstrip('\t') if strip else line) == delimiter:
+                pending.pop(0)
+            continue
+        shown, left, cut, continued = mask(line, cont_quote if buf else quote)
+        if continued:
+            buf += line[:-1]
+            cont_quote = left
+            continue
+        if buf:
+            line = buf + line
+            buf = ''
+            shown, left, cut, _ = mask(line, quote)
+        quote = left
+        found = heredocs(line, shown)
+        ops = [m for m in found if shown[m.start()] == '<']  # outside quotes and comments
+        # "$(cat <<'EOF' ...)" (a commit message): skip that body too, though the heredoc only feeds the substitution
+        pending.extend((end_word(m), m.group(1) == '-') for m in found
+                       if shown[m.start()] == '_' and '$(' in line[line.rfind('"', 0, m.start()):m.start()])
+        pending.extend((end_word(m), m.group(1) == '-') for m in ops)
+        yield line, shown, ops, quote, cut
+    if buf:
+        shown, quote, cut, _ = mask(buf, quote)
+        ops = [m for m in heredocs(buf, shown) if shown[m.start()] == '<']
+        yield buf, shown, ops, quote, cut
+
+
+def logical(command):
+    """(text, shown): the command's code lines joined, comments and heredoc bodies gone; shown is the masked text of the
+    same length, with a newline inside quotes masked too, so a quoted script stays within one segment."""
+    texts, shows, inside = [], [], False
+    for line, shown, _, quote, cut in code_lines(command):
+        if texts:
+            texts.append('\n')
+            shows.append('_' if inside else '\n')
+        texts.append(line[:cut])
+        shows.append(shown[:cut])
+        inside = bool(quote)
+    return ''.join(texts), ''.join(shows)
+
+
+def segments(shown):
+    cuts = list(SEPARATOR.finditer(shown))
+    return list(zip([0] + [c.end() for c in cuts], [c.start() for c in cuts] + [len(shown)])), cuts
+
+
+def glob_before_dotdot(command):
+    for _, shown, _, _, _ in code_lines(command):  # masked text, so only unquoted globs count
+        for word in SHELL_WORD.findall(PARAMETER.sub('_', shown)):
+            glob = GLOB.search(word)
+            if glob and DOTDOT.search(word, glob.end()):
+                return True
+    return False
+
+
+def file_heredoc(command):
+    """'write' or 'append' when a heredoc feeds a cat or tee that writes a local file, else ''."""
+    for line, shown, ops, _, _ in code_lines(command):
+        if not ops:
+            continue
+        plain = line
+        for m in ops:
+            gap = ' ' * (m.end() - m.start())
+            shown = shown[:m.start()] + gap + shown[m.end():]
+            plain = plain[:m.start()] + gap + plain[m.end():]
+        shown = PROCESS_SUBSTITUTION.sub(lambda m: ' ' * len(m.group(0)), shown)
+        # with substitutions kept (a cat in `x=$(cat > f <<E ...)`) and blanked (`cat >> $(path) <<E`: the heredoc follows
+        # the closing parenthesis but belongs to the cat)
+        for view in (shown, blank_substitutions(shown)):
+            spans, cuts = segments(view)
+            for m in ops:
+                at = max(i for i, (a, _) in enumerate(spans) if a <= m.start())
+                kind = writes_file(view[slice(*spans[at])], plain[slice(*spans[at])])
+                if kind:
+                    return kind
+                piped = at < len(cuts) and cuts[at].group(0) in ('|', '|&')
+                if piped and stage(plain[slice(*spans[at])], view[slice(*spans[at])])[0] == 'cat':
+                    kind = writes_file(view[slice(*spans[at + 1])], plain[slice(*spans[at + 1])])  # cat <<EOF | tee file
+                    if kind:
+                        return kind
+    return ''
+
+
+def removal_reason(name, args):
+    targets = [x.strip('\'"') for x in args]
+    if name == 'rm' and any('$' in x for x in targets):
+        return RM_REASON
+    targets = [x.rstrip(');}`') for x in targets]  # (rm -rf /tmp), $(rm ...), `rm ...`, { rm ...; }
+    paths = [posixpath.normpath(re.sub(r'^/+', '/', x)) for x in targets if x and not x.startswith('-')]
+    if name == 'rmdir' and any(RMDIR_CWD.fullmatch(x) for x in paths):
+        return RMDIR_CWD_REASON
+    if any(ROOT_LEVEL.fullmatch(x) for x in paths):
+        return ROOT_LEVEL_REASON
+    return None
+
+
+def shell_script(words, at):
+    """The -c script word of the shell at words[at] (sh -c S, bash -lc S, bash -o pipefail -e -c S), or None."""
+    has_c, i = False, at + 1
+    while i < len(words):
+        word = words[i]
+        if word in SHELL_VALUED:
+            i += 2
+        elif word == '--':
+            i += 1
+            break
+        elif word[:1] in '-+' and len(word) > 1:
+            has_c = has_c or (word[0] == '-' and word[1] != '-' and 'c' in word)
+            i += 1
+        else:
+            break
+    return words[i] if has_c and i < len(words) else None
+
+
+def blank_substitutions(shown):
+    """$( ... ), $(( ... )) (parentheses balanced) and `...` blanked to '_': what runs inside is not this command's own."""
+    out, i = [], 0
+    while i < len(shown):
+        if shown.startswith('$(', i):
+            depth, j = 0, i + 1
+            while j < len(shown):
+                depth += (shown[j] == '(') - (shown[j] == ')')
+                j += 1
+                if depth == 0:
+                    break
+            out.append('_' * (j - i))
+            i = j
+        else:
+            out.append(shown[i])
+            i += 1
+    return BACKTICK.sub(lambda m: '_' * len(m.group(0)), ''.join(out))
+
+
+def has_detach(shown):
+    """A single & that sends a command to the background (not &&, &>, >&, <&, |&), or nohup, setsid or disown."""
+    shown = blank_substitutions(shown)
+    return bool(DETACH_WORD.search(shown)) or re.search(r'(?<![&>|<\\])&(?![&>])', shown) is not None
+
+
+def unbounded_loop(shown):
+    """A loop that sleeps and has no deadline, process check or timeout of its own (one elsewhere in the command is no help)."""
+    return any(not BOUNDED.search(m.group(1)) for m in SLEEP_LOOP.finditer(shown))
+
+
+def judge(command, background, watch, bounded=False, depth=0):
+    """(rank, reason) for each way the command is denied; rank is PROMPT, KILL, DETACH or LOOP. `watch`: also judge what
+    leaves nothing to wake the agent; `bounded`: a timeout runs this command, so its loops have a deadline."""
+    if depth > MAX_DEPTH:
+        yield PROMPT, NEST_REASON
+        return
+    text, shown = logical(command)
+    spans, _ = segments(shown)
+    scripted, script_rm = [], []  # found once: whether the command scripts an application / has a run-time rm anywhere
+    for a, b in spans:
+        seg, seg_shown = text[a:b], shown[a:b]
+        name, chain, words = stage(seg, seg_shown)
+        args = words[1:]
+        if name == 'sfltool':
+            yield PROMPT, SFLTOOL_REASON
+        elif name == 'osascript':
+            if HEREDOC.search(seg_shown) and not scripted:
+                scripted.append(bool(OSASCRIPT.search(command)))  # a heredoc body is not in the text
+            if OSASCRIPT.search(seg) or (scripted and scripted[0]):
+                yield PROMPT, OSASCRIPT_REASON
+        elif name in ('rm', 'rmdir'):
+            reason = removal_reason(name, args)
+            if reason:
+                yield PROMPT, reason
+        elif watch and name == 'pkill' and any(FULL_FLAG.match(w) for w in args):
+            yield KILL, KILL_REASON
+        shell = next((i for i, w in enumerate(words) if os.path.basename(w) in SHELLS), -1)
+        if shell >= 0:
+            script = shell_script(words, shell)
+            if script is not None:
+                yield from judge(script, background, watch, bounded or 'timeout' in chain or 'gtimeout' in chain,
+                                 depth + 1)
+            if any(w.startswith('-') and not w.startswith('--') and 'c' in w for w in words[shell + 1:]):
+                if '\n' not in command:  # an rm with a run-time word anywhere in a script string (not only a parsed one)
+                    found = RM_RUNTIME.search(seg)
+                else:  # a script may span lines: the whole command, searched once
+                    if not script_rm:
+                        script_rm.append(bool(RM_RUNTIME.search(command)))
+                    found = script_rm[0]
+                if found:
+                    yield PROMPT, RM_REASON
+    if watch:
+        if background and has_detach(shown) and not WAIT_WORD.search(shown):
+            yield DETACH, DETACH_REASON
+        if not bounded and unbounded_loop(shown):
+            yield LOOP, LOOP_REASON
+
+
+def decide(command, background):
+    """The reason to deny the command, else None."""
+    kind = file_heredoc(command)
+    if kind:
+        return APPEND_REASON if kind == 'append' else REASON
+    if MAKE_DOLLAR.search(command):
+        return MAKE_REASON
+    if ZSH_FLAG.search(command):
+        return ZSH_FLAG_REASON
+    if glob_before_dotdot(command):
+        return GLOB_REASON
+    best = None
+    for rank, reason in judge(command, background, len(command) <= MAX_JUDGED):
+        if best is None or rank < best[0]:
+            best = rank, reason
+        if rank == PROMPT:
+            break
+    return best[1] if best else None
+
+
+def main():
+    try:
+        event = json.load(sys.stdin)
+    except ValueError:
+        return 0
+    if not isinstance(event, dict) or event.get('tool_name') != 'Bash':
+        return 0
+    tool_input = event.get('tool_input')
+    if not isinstance(tool_input, dict) or not isinstance(tool_input.get('command'), str):
+        return 0
+    reason = decide(tool_input['command'], tool_input.get('run_in_background') is True)
+    if reason:
+        json.dump({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
+                                          'permissionDecisionReason': reason}}, sys.stdout)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

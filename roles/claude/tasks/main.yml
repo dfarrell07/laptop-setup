@@ -320,20 +320,22 @@
     state: directory
     mode: "0700"
 
-# Writing a file through a Bash heredoc can stall an agent on a removal-check prompt that bypass mode cannot answer
-- name: Deploy the file-heredoc guard hook
+# One Bash PreToolUse hook: it stops commands that make Claude Code ask a person (a file written through a heredoc, a $
+# target for rm, ...) and commands that leave an agent with nothing to wake it (docs/agent-config.md § "Waiting")
+- name: Deploy the Bash guard hook
   ansible.builtin.copy:
-    src: claude-file-heredoc-guard.py
-    dest: "{{ claude_runtime_config_dir }}/hooks/file-heredoc-guard.py"
+    src: claude-bash-guard.py
+    dest: "{{ claude_runtime_config_dir }}/hooks/bash-guard.py"
     mode: "0644"
 
-# A wait that cannot wake the agent (a detached job inside a background call, a loop with no deadline) leaves it idle
-# for good (docs/agent-config.md § "Waiting")
-- name: Deploy the background guard hook
+# The two earlier hook names, for one release: a settings.json the merge has not rewritten yet still runs them
+# (merge-claude-settings.py RETIRED_HOOKS drops them), and a missing hook script blocks every Bash call
+- name: Keep the earlier Bash hook names for one release
   ansible.builtin.copy:
-    src: claude-background-guard.py
-    dest: "{{ claude_runtime_config_dir }}/hooks/background-guard.py"
+    src: claude-bash-guard.py
+    dest: "{{ claude_runtime_config_dir }}/hooks/{{ item }}"
     mode: "0644"
+  loop: [file-heredoc-guard.py, background-guard.py]
 
 # A question dialog freezes an unattended session, peer messages included, until someone answers (docs/agent-config.md
 # § "Questions never block")

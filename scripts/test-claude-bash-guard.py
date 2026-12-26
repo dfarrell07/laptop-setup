@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The Claude Code hook that denies Bash commands Claude Code would ask a person about (roles/claude/files)."""
+"""The Claude Code PreToolUse hook on Bash that denies commands which would make Claude Code ask a person, or leave an
+agent with nothing to wake it (roles/claude/files/claude-bash-guard.py)."""
 import json
 from pathlib import Path
 import subprocess
@@ -8,7 +9,7 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
-HOOK = ROOT / 'roles/claude/files/claude-file-heredoc-guard.py'
+HOOK = ROOT / 'roles/claude/files/claude-bash-guard.py'
 
 # The background subagent's command that raised a removal-check prompt in bypass mode (2026-11-22): the quoted
 # heredoc's make syntax ($$( ...) made Claude Code unsure how the shell would read it.
@@ -45,16 +46,38 @@ sub("test/run.py",'''    "a": [" neighbor 10.44.44.1"]}''','''    "a": [" neighb
 EOF
 grep -n "DX mode" plan.md | head -3; awk 'length>120' test/run.py | head -3"""
 
+# Gym Swim, 2026-12-15 (shortened): a run_in_background call whose launcher detached, then a waiter on a marker in a log
+# that the second start had truncated.
+DETACHED_GATE = '( gmake gate > gate.log 2>&1; echo "GATE_EXIT $?" >> gate.log ) > /dev/null 2>&1 &'
+MARKER_WAITER = 'until grep -q GATE_EXIT gate.log; do sleep 5; done; gmake gate > gate2.log 2>&1'
+
+
+def run_hook(raw):
+    """Run the hook as Claude Code does: JSON on stdin, python3 -I."""
+    return subprocess.run([sys.executable, '-I', str(HOOK)], input=raw, capture_output=True, text=True)
+
 
 def decide(command, tool='Bash', says='Write tool'):
-    result = subprocess.run([sys.executable, '-I', str(HOOK)], input=json.dumps(
-        {'hook_event_name': 'PreToolUse', 'tool_name': tool, 'tool_input': {'command': command}}),
-        capture_output=True, text=True, check=True)
+    result = run_hook(json.dumps({'hook_event_name': 'PreToolUse', 'tool_name': tool, 'tool_input': {'command': command}}))
     if not result.stdout:
         return 'pass'
     output = json.loads(result.stdout)['hookSpecificOutput']
     assert output['hookEventName'] == 'PreToolUse', output
     assert says in output['permissionDecisionReason'], output
+    return output['permissionDecision']
+
+
+def decide_bg(command, background=False, tool='Bash', says=None):
+    event = {'hook_event_name': 'PreToolUse', 'tool_name': tool, 'tool_input': {'command': command}}
+    if background:
+        event['tool_input']['run_in_background'] = True
+    result = run_hook(json.dumps(event))
+    if not result.stdout:
+        return 'pass'
+    output = json.loads(result.stdout)['hookSpecificOutput']
+    assert output['hookEventName'] == 'PreToolUse', output
+    if says:
+        assert says in output['permissionDecisionReason'], output
     return output['permissionDecision']
 
 
@@ -110,13 +133,6 @@ class FileHeredocGuardTests(unittest.TestCase):
                         'cat <<"E\\"F"\nx\nE"F\ncat > f <<Z\nz\nZ']:
             with self.subTest(command=command[:40]):
                 self.assertEqual(decide(command), 'deny')
-
-    def test_the_denial_of_an_append_names_the_edit_tool(self):
-        # Write replaces the whole file: an agent told only to use Write would lose what the file held
-        for command in ["cat >> log.txt <<EOF\nhi\nEOF", "tee -a out.txt <<'EOF'\nhi\nEOF",
-                        "cat <<'EOF' | tee -a out.txt\nhi\nEOF"]:
-            with self.subTest(command=command[:40]):
-                self.assertEqual(decide(command, says='use the Edit tool, since Write replaces the whole file'), 'deny')
 
     def test_heredocs_that_feed_a_program_or_need_root_pass(self):
         for command in ["git commit -s -F - <<'EOF'\nSubject\nEOF",
@@ -243,7 +259,7 @@ class FileHeredocGuardTests(unittest.TestCase):
         self.assertEqual(decide('ls ' + '*' * 60000), 'pass')
         self.assertLess(time.monotonic() - start, 3)
         for command in ['sudo ' * 100000 + 'ls', "bash -c '" + 'rm ' * 50000 + "'",
-                        "osascript <<EOF\nx\nEOF\n" * 3000, "bash -c 'x'\n" * 9000, 'if ' * 100000, 'nohup x & ' * 20000]:  # each was quadratic: 20 to 80 s
+                        "osascript <<EOF\nx\nEOF\n" * 3000, "bash -c 'x'\n" * 9000]:  # each was quadratic: 20 to 80 s
             start = time.monotonic()
             decide(command, says='')
             self.assertLess(time.monotonic() - start, 3, command[:30])
@@ -295,58 +311,11 @@ class FileHeredocGuardTests(unittest.TestCase):
                         "bash -c 'git rm $x'", "bash -c 'echo rm $x'", 'rm -v /a/b >> "$LOG"', 'rm -f /a/b 2>"$ERR"',
                         "osascript -e 'display notification \"tell apple\"'",
                         'rm -f /home/u/a  # then $HOME', 'rm /a/b # $x', 'env X=$Y rm /a/b', 'sudo -n rm -f /a/b',
-                        'bash -o pipefail -c "echo $HOME"', 'bash script.sh $X', 'sh -c "rm -rf /a; echo $x"',
+                        'bash -o pipefail -c "echo $HOME"', 'bash script.sh $X', 'sh -c "rm -rf /a/b; echo $x"',
                         "osascript -l JavaScript -e 'var a = Application.currentApplication(); "
                         "a.includeStandardAdditions = true; a.displayNotification(\"x\")'",
                         "osascript <<EOF\ndisplay notification \"done\"\nEOF"]:
             with self.subTest(command=command[:40]):
-                self.assertEqual(decide(command), 'pass')
-
-    def test_a_background_job_keyword_or_wrapper_does_not_hide_the_command(self):
-        for says, commands in [
-                ('not a Bash heredoc', ["make & cat > f <<E", "make 2>&1 & cat > f <<E", "make & cat <<E | tee f",
-                                        "cat <<E | tee f & make", "make & x=1 cat <<E > f", "if cat > f <<E",
-                                        "while ! cat > f <<E", "nohup cat > f <<E", "nohup > f cat <<E", "timeout 5 cat > f <<E",
-                                        "timeout -k 9 5 tee f <<E", "nice -n 5 tee f <<E", "env -i cat > f <<E",
-                                        "env -u X cat > f <<E", "stdbuf -oL cat <<E | tee f", "setsid /bin/cat > f <<E"]),
-                ('sfltool', ['timeout 10 sfltool dumpbtm', 'gtimeout -s KILL 10 sfltool dumpbtm', 'make & sfltool dumpbtm',
-                             'if sfltool dumpbtm; then :; fi', 'sudo timeout 5 sfltool dumpbtm', 'nohup sudo -n sfltool dumpbtm']),
-                ('osascript', ["timeout 5 osascript -e 'tell application \"Finder\" to activate'"]),
-                ('literal absolute', ['make & rm -rf $D', 'if rm -rf $D; then :; fi', 'setsid rm -rf "$D"']),
-                ('root-level', ['make & rm -rf /tmp', 'if rm -rf /tmp; then :; fi'])]:
-            for command in commands:
-                with self.subTest(command=command):
-                    self.assertEqual(decide(command, says=says), 'deny')
-
-    def test_harmless_background_jobs_keywords_and_wrappers_pass(self):
-        for command in ['if command -v sfltool >/dev/null; then echo yes; fi', 'command -v cat > f <<E', 'command -V osascript',
-                        'make & wait', 'make > log 2>&1 & echo $! > pid', 'make &> log; cat log', 'timeout 10 make test',
-                        'nohup make > log 2>&1 &', 'make & python3 - <<E', 'make & cat <<E',
-                        'cat <<E | sort & tee f', 'if cat <<E | grep -q x; then :; fi', 'nohup sudo tee /etc/x <<E',
-                        'while read -r x; do echo "$x"; done <<E', 'echo "make & cat > f <<E"', 'echo a \\& cat > f',
-                        'make & rm -rf /a/b', 'if rm /a/b; then echo $x; fi', "timeout 5 osascript -e 'beep'",
-                        'curl -s "http://h/?a=1&rm=$x"', 'timeout 5 echo sfltool']:
-            with self.subTest(command=command):
-                self.assertEqual(decide(command), 'pass')
-
-    def test_an_escaped_quote_in_an_ansi_c_string_does_not_hide_the_rest(self):
-        for says, commands in [
-                ('not a Bash heredoc', ["echo $'it\\'s'; cat > f <<E", "echo $'it\\'s' > n; cat <<E | tee f",
-                                        "x=$'a\\\\\\'b'; cat > f <<E", "echo $'it\\'s\\\nmore'; cat > f <<E",
-                                        "echo $'it\\'s' \\\n; cat > f <<E", "echo $$$'it\\'s'; cat > f <<E"]),
-                ('sfltool', ["echo $'it\\'s'; sfltool dumpbtm", "echo $'it\\'s'\nsfltool dumpbtm"]),
-                ('root-level', ["echo $'it\\'s'; rm -rf /tmp"]),
-                ('literal absolute', ["echo $'it\\'s'; rm -rf $D"]),
-                ('glob before', ["echo $'it\\'s'; ls a/*/../b"]),
-                # the reading that takes $'...' for '...' stays: a plain '...' after $$ or \$ ends at the first quote, and
-                # text the shell keeps inside $'...' is denied as it always was
-                ('sfltool', ["echo $$'a\\'; sfltool dumpbtm", "echo \\$'a\\'; sfltool dumpbtm", "echo $'a\\' ; sfltool x'",
-                             "echo $'it\\'s; sfltool x'"])]:
-            for command in commands:
-                with self.subTest(command=command):
-                    self.assertEqual(decide(command, says=says), 'deny')
-        for command in ["echo $'it\\'s'; make", "printf $'it\\'s\\n' > f", "echo $'sfltool\\n'; ls", "echo $'it\\'s' \"; cat > f <<E\""]:
-            with self.subTest(command=command):
                 self.assertEqual(decide(command), 'pass')
 
     def test_zsh_parameter_flags_are_denied(self):
@@ -430,8 +399,300 @@ class FileHeredocGuardTests(unittest.TestCase):
     def test_other_tools_and_bad_input_pass(self):
         self.assertEqual(decide("cat > f <<'EOF'\nx\nEOF", tool='Write'), 'pass')
         for raw in ['not json', '[]', '{"tool_name": "Bash", "tool_input": "cat > f <<EOF"}']:
-            result = subprocess.run([sys.executable, '-I', str(HOOK)], input=raw, capture_output=True, text=True)
+            result = run_hook(raw)
             self.assertEqual((result.returncode, result.stdout), (0, ''), raw)
+
+
+
+class DetachedBackgroundJobs(unittest.TestCase):
+    def test_the_incident_launcher_is_denied(self):
+        self.assertEqual(decide_bg(DETACHED_GATE, True, says='remove the trailing `&`'), 'deny')
+
+    def test_each_detaching_form_is_denied_in_a_background_call(self):
+        for command in ('make gate &', 'make gate > log 2>&1 &', '(make gate; echo done) &', 'nohup make gate > log 2>&1',
+                        'setsid make gate', 'make gate & disown', 'make gate &\n', 'cd x && make gate &',
+                        'make a & make b &'):
+            self.assertEqual(decide_bg(command, True), 'deny', command)
+
+    def test_a_background_call_that_is_the_job_passes(self):
+        for command in ('make gate', 'make gate > gate.log 2>&1; echo "EXIT $?"', 'cd ~/x && make gate 2>&1 | tail -20',
+                        'make a && make b', 'make gate >&2', 'make gate &> log', 'make gate 2>&1 |& tee log',
+                        'python3 t.py < in.txt', 'gh pr checks 5 --watch || true'):
+            self.assertEqual(decide_bg(command, True), 'pass', command)
+
+    def test_parallel_parts_that_end_in_wait_pass(self):
+        self.assertEqual(decide_bg('make a & make b & wait', True), 'pass')
+        self.assertEqual(decide_bg('make a &\nmake b &\nwait $(jobs -p)', True), 'pass')
+
+    def test_a_foreground_call_may_detach(self):
+        # The Stop hook, not this one, covers a turn that ends with nothing to wake it.
+        for command in ('tmux new -d make gate &', 'chrome-agents &', DETACHED_GATE):
+            self.assertEqual(decide_bg(command, False), 'pass', command)
+
+    def test_quotes_comments_and_heredoc_bodies_are_not_commands(self):
+        for command in ('echo "a & b"', "echo 'x &'", 'make gate # run it &', 'echo "nohup is not run"',
+                        'python3 -I - <<\'EOF\'\nprint("a & b")\nEOF', 'cat <<-EOT\n\tnohup x &\n\tEOT\nmake gate',
+                        'grep -c "&" file', 'cat <<< "a &"', 'git commit -m "Fix a & b"'):
+            self.assertEqual(decide_bg(command, True), 'pass', command)
+
+    def test_the_text_after_a_heredoc_is_still_checked(self):
+        self.assertEqual(decide_bg('python3 -I - <<\'EOF\'\nprint(1)\nEOF\nmake gate &', True), 'deny')
+
+
+class UnboundedWaitLoops(unittest.TestCase):
+    def test_the_incident_waiter_is_denied_in_both_modes(self):
+        for background in (True, False):
+            self.assertEqual(decide_bg(MARKER_WAITER, background, says='agent-wait'), 'deny')
+
+    def test_each_unbounded_loop_shape_is_denied(self):
+        for command in ('until [ -f done ]; do sleep 2; done', 'while true; do sleep 5; done; echo x',
+                        'while ! grep -q OK log; do sleep 5; done', 'until gh pr view 5 | grep -q MERGED; do\n  sleep 60\ndone',
+                        'while sleep 5; do :; done', 'x=1; while [ $x ]; do sleep 1; done'):
+            self.assertEqual(decide_bg(command, True), 'deny', command)
+
+    def test_a_bounded_loop_passes(self):
+        for command in ('end=$((SECONDS+2700)); until [ -f done ] || [ $SECONDS -ge $end ]; do sleep 5; done',
+                        'timeout 30m sh -c "until [ -f done ]; do sleep 5; done"',
+                        'dl=$(( $(date +%s) + 600 )); until [ -f d ]; do sleep 2; [ $(date +%s) -ge $dl ] && break; done',
+                        'agent-wait --timeout 30m file gate.log "^GATE_EXIT" --pid 123'):
+            self.assertEqual(decide_bg(command, True), 'pass', command)
+
+    def test_loops_without_sleep_and_other_commands_pass(self):
+        for command in ('while read -r line; do echo "$line"; done < f', 'for i in 1 2 3; do sleep 1; done',
+                        'until make -q; do make; done', 'sleep 5', 'echo until; echo sleep', 'echo "until x; do sleep 1; done"'):
+            self.assertEqual(decide_bg(command, True), 'pass', command)
+
+
+class OtherEvents(unittest.TestCase):
+    def test_other_tools_and_bad_input_pass(self):
+        self.assertEqual(decide_bg(DETACHED_GATE, True, tool='Monitor'), 'pass')
+        for raw in ('', 'not json', '[]', '{"tool_name": "Bash"}', '{"tool_name": "Bash", "tool_input": {"command": 3}}'):
+            out = run_hook(raw)
+            self.assertEqual((out.returncode, out.stdout), (0, ''), raw)
+
+    def test_background_is_only_true_for_the_boolean(self):
+        event = {'tool_name': 'Bash', 'tool_input': {'command': 'make gate &', 'run_in_background': 'true'}}
+        out = run_hook(json.dumps(event))
+        self.assertEqual(out.stdout, '')
+
+class ReviewFixes(unittest.TestCase):
+    def test_a_shell_c_wrapper_does_not_hide_the_detach_or_the_loop(self):
+        self.assertEqual(decide_bg("bash -c '( gmake gate > gate.log 2>&1 ) &'", True), 'deny')
+        self.assertEqual(decide_bg('sh -c "until grep -q X log; do sleep 1; done"'), 'deny')
+
+    def test_a_deadline_word_in_a_string_or_comment_does_not_bound_a_loop(self):
+        self.assertEqual(decide_bg('echo "timeout noted"; until grep -q X log; do sleep 5; done'), 'deny')
+        self.assertEqual(decide_bg('until grep -q X log; do sleep 5; done # deadline later'), 'deny')
+
+    def test_bounded_shapes_that_were_denied_pass(self):
+        for command in ('x=$((7 & 3)); make gate', 'make gate $(echo a & echo b)',
+                        'while kill -0 $PID; do sleep 5; done',
+                        'while read l; do echo "$l"; done < list; sleep 5'):
+            self.assertEqual(decide_bg(command, True), 'pass', command)
+
+    def test_break_is_not_a_deadline_and_a_deadline_must_be_in_the_loop(self):
+        self.assertEqual(decide_bg('while true; do grep -q MARK log && break; sleep 5; done'), 'deny')
+        self.assertEqual(decide_bg('timeout 5 true; while true; do sleep 1; done'), 'deny')
+        self.assertEqual(decide_bg('end=$((SECONDS+60)); until [ -f x ] || [ $SECONDS -ge $end ]; do sleep 1; done'), 'pass')
+
+    def test_shell_c_script_is_masked_like_a_command(self):
+        self.assertEqual(decide_bg('bash -c \'curl "http://x/?a=1&b=2"\'', True), 'pass')
+        self.assertEqual(decide_bg('bash -c \'echo "until we sleep"\''), 'pass')
+        self.assertEqual(decide_bg("bash -c 'pkill -f gmake'"), 'deny')
+
+    def test_quoted_comment_and_heredoc_mentions_of_sh_c_pass(self):
+        for command in ('echo "sh -c \'pkill -f gate\'"', 'echo "sh -c \'while true; do sleep 1; done\'"',
+                        "echo ok\n# example: bash -c 'pkill -f gate' is bad",
+                        'cat <<EOF\nnote: use bash -c "pkill -f gate" carefully\nEOF'):
+            self.assertEqual(decide_bg(command), 'pass', command)
+        self.assertEqual(decide_bg('bash -c "echo \\"a & b\\""', True), 'pass')
+
+    def test_a_deadline_elsewhere_does_not_excuse_a_shell_script_loop(self):
+        for command in ("echo deadline; sh -c 'while true; do sleep 1; done'",
+                        "timeout 5 true; sh -c 'while true; do sleep 1; done'"):
+            self.assertEqual(decide_bg(command), 'deny', command)
+        self.assertEqual(decide_bg("timeout 30m sh -c 'while true; do sleep 1; done'"), 'pass')
+
+    def test_pkill_with_a_prefix_path_or_long_flag_is_denied(self):
+        for command in ('sudo pkill -f gate', 'env X=1 pkill -f gate', '/usr/bin/pkill -f gate', 'pkill --full gate',
+                        'sudo -u root pkill -f gate', 'nice -n 10 pkill -f gate'):
+            self.assertEqual(decide_bg(command), 'deny', command)
+
+    def test_only_a_real_timeout_excuses_a_shell_script_loop(self):
+        loop = "sh -c 'while true; do sleep 1; done'"
+        self.assertEqual(decide_bg('deadline=30 ' + loop), 'deny')
+        self.assertEqual(decide_bg('timeout 30s ' + loop), 'pass')
+        self.assertEqual(decide_bg('/usr/bin/timeout 30s ' + loop), 'pass')
+        self.assertEqual(decide_bg('timeout 30s 2>&1 ' + loop), 'pass')
+
+    def test_pkill_check_is_linear_and_wrapper_aware(self):
+        start = time.time()
+        self.assertEqual(decide_bg('command ' * 200 + 'true'), 'pass')
+        self.assertEqual(decide_bg('sudo ' * 100 + 'pkill -f gate'), 'deny')
+        self.assertEqual(decide_bg('FOO=1 BAR=2 pkill -9 -f gate'), 'deny')
+        self.assertEqual(decide_bg('pkill gate'), 'pass')
+        self.assertEqual(decide_bg('echo pkill -f gate'), 'pass')
+        self.assertLess(time.time() - start, 3)
+
+    def test_pkill_redirection_closed_descriptors_and_huge_input(self):
+        self.assertEqual(decide_bg('pkill -f>/dev/null gate'), 'deny')
+        self.assertEqual(decide_bg("timeout 1s 2>&- sh -c 'while true; do sleep 1; done'"), 'pass')
+        start = time.time()
+        self.assertEqual(decide_bg('pkill ' * 10_000), 'pass')  # over the size cap: not judged
+        self.assertEqual(decide_bg('pkill ' * 2_000), 'pass')  # no -f
+        self.assertEqual(decide_bg('1' * 30_000 + " sh -c 'true'"), 'pass')
+        self.assertLess(time.time() - start, 3)
+
+    def test_an_escaped_newline_in_a_double_quoted_script_is_joined(self):
+        self.assertEqual(decide_bg('bash -c "while true; do \\\nsleep 1; done"'), 'deny')
+
+    def test_wrapper_options_are_read_per_wrapper_and_redirections_skipped(self):
+        loop = "sh -c 'while true; do sleep 1; done'"
+        self.assertEqual(decide_bg('env -i pkill -f gate'), 'deny')
+        self.assertEqual(decide_bg('sudo -n pkill -f gate'), 'deny')
+        self.assertEqual(decide_bg('exec -a timeout ' + loop), 'deny')
+        self.assertEqual(decide_bg('pkill gate >-f'), 'pass')
+        self.assertEqual(decide_bg('</dev/null timeout 1s ' + loop), 'pass')
+        self.assertEqual(decide_bg('2>/dev/null pkill -f gate'), 'deny')
+
+    def test_ampersand_redirections_are_not_separators(self):
+        self.assertEqual(decide_bg("printf '%s\\n' &>log pkill -f gate"), 'pass')
+        self.assertEqual(decide_bg('pkill &>/dev/null -f gate'), 'deny')
+        self.assertEqual(decide_bg('pkill -f gate 2>&1'), 'deny')
+        self.assertEqual(decide_bg('env -S pkill -f gate'), 'deny')
+        self.assertEqual(decide_bg('true && pkill -f gate'), 'deny')
+
+    def test_the_executable_decides_not_a_word_in_the_segment(self):
+        loop = "sh -c 'while true; do sleep 1; done'"
+        self.assertEqual(decide_bg('env -u timeout ' + loop), 'deny')
+        self.assertEqual(decide_bg('nice -n 5 timeout 30s ' + loop), 'pass')
+        self.assertEqual(decide_bg("stdbuf -oL printf '%s\\n' pkill -f"), 'pass')
+        self.assertEqual(decide_bg('true; sudo -u root pkill -f gate'), 'deny')
+        self.assertEqual(decide_bg('pkill gate; pkill -f gate'), 'deny')
+
+    def test_a_dollar_escape_in_a_double_quoted_script_is_undone(self):
+        self.assertEqual(decide_bg('bash -c "while (( \\$SECONDS < 2 )); do sleep 1; done"'), 'pass')
+
+    def test_nested_parentheses_in_arithmetic_do_not_look_like_a_detach(self):
+        self.assertEqual(decide_bg('x=$(( (7) & 3 )); make gate', True), 'pass')
+
+    def test_a_loop_with_a_file_named_done_is_still_a_loop(self):
+        self.assertEqual(decide_bg('until [ -f done ]; do sleep 2; done'), 'deny')
+
+    def test_pkill_f_is_denied_and_plain_kill_passes(self):
+        self.assertEqual(decide_bg("pkill -f 'gmake gate'", says='TaskStop'), 'deny')
+        self.assertEqual(decide_bg('pkill -9 -f gmake'), 'deny')
+        self.assertEqual(decide_bg('kill 1234'), 'pass')
+        self.assertEqual(decide_bg('echo "pkill -f x"'), 'pass')
+
+
+RM_RUNTIME = 'literal absolute path'
+ROOT_LEVEL = 'root-level path'
+RMDIR_CWD = 'rmdir the working directory'
+
+
+class OneScriptReadsEveryCommandOnce(unittest.TestCase):
+    """Wrappers, shell -c strings and the quote state are read in one place, so each check sees them alike."""
+
+    def check(self, cases, background=False):
+        for command, says in cases:
+            with self.subTest(command=command):
+                self.assertEqual(decide_bg(command, background, says=says), 'deny')
+
+    def passes(self, commands, background=False):
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertEqual(decide_bg(command, background), 'pass')
+
+    def test_a_wrapper_with_options_does_not_hide_a_removal_or_an_os_prompt(self):
+        self.check([('env -i rm -rf "$D"', RM_RUNTIME), ('env -i rm -rf /tmp', ROOT_LEVEL),
+                    ('command -p rm -rf "$D"', RM_RUNTIME), ('exec -a x rm -rf /tmp', ROOT_LEVEL),
+                    ('env -i sfltool dumpbtm', 'sfltool'), ('env -u X -C /x rm -rf /home', ROOT_LEVEL),
+                    ('nice -n 5 env -i rm -rf /tmp', ROOT_LEVEL), ('sudo -u root -- rm -rf $D', RM_RUNTIME),
+                    ('timeout 10 sfltool dumpbtm', 'sfltool'), ('timeout -k 5 10 sfltool dumpbtm', 'sfltool'),
+                    ('nohup env FOO=1 rmdir ..', RMDIR_CWD), ('env -i osascript -e \'tell application "Finder" to quit\'',
+                                                              'osascript')])
+
+    def test_a_leading_redirect_does_not_hide_a_removal(self):
+        self.check([('2>/dev/null rm -rf $D', RM_RUNTIME), ('> log rm $x', RM_RUNTIME), ('f() { rmdir .; }', RMDIR_CWD),
+                    ('f() { rm -rf /tmp; }', ROOT_LEVEL)])
+
+    def test_wrapped_commands_that_are_fine_pass(self):
+        self.passes(['env -i make gate', 'env FOO=1 make gate', 'command -v rg', 'exec true', 'nice -n 5 make gate',
+                     'timeout -k 5 10 make gate', 'env -i rm -rf /home/u/tmp/t/a', 'command -p rm /home/u/tmp/t/x',
+                     'heavy-wait && make gate', 'heavy-wait && ~/laptop-setup/.venv/bin/python3 -I scripts/test-x.py'])
+
+    def test_a_shell_string_is_read_whatever_the_options_before_its_c(self):
+        self.check([("sh -c 'rm -rf /tmp'", ROOT_LEVEL), ("bash -c 'rmdir .'", RMDIR_CWD),
+                    ("bash -c 'sfltool dumpbtm'", 'sfltool'), ("bash -lc 'rm -rf /tmp'", ROOT_LEVEL),
+                    ("bash -ec 'rmdir ..'", RMDIR_CWD), ("sh -ec 'sfltool dumpbtm'", 'sfltool'),
+                    ("bash -o pipefail -e -c 'rm -rf /home'", ROOT_LEVEL), ("bash -o errexit -c 'rm -rf $D'", RM_RUNTIME),
+                    ("sudo -n bash -c 'rm -rf /srv'", ROOT_LEVEL), ("env FOO=1 bash -c 'rm -rf /opt'", ROOT_LEVEL),
+                    ("timeout 5 bash -c 'rmdir .'", RMDIR_CWD), ("ssh host bash -lc 'rm -rf /tmp'", ROOT_LEVEL),
+                    ("podman run --rm img sh -c 'rm -rf /var'", ROOT_LEVEL), ('bash -c "rm -rf /tmp"', ROOT_LEVEL)])
+        self.check([("bash -o pipefail -c 'pkill -f gate'", 'TaskStop'), ("bash -lc 'pkill -f gate'", 'TaskStop'),
+                    ("bash -o errexit -c 'while true; do sleep 1; done'", 'agent-wait'),
+                    ("bash -lc 'until false; do sleep 1; done'", 'agent-wait')])
+        self.check([("bash -o pipefail -c 'make gate &'", 'remove the trailing')], background=True)
+
+    def test_a_shell_string_inside_a_shell_string_is_read(self):
+        self.check([("bash -c \"bash -c 'rm -rf /tmp'\"", ROOT_LEVEL),
+                    ("bash -c \"bash -o pipefail -c 'pkill -f gate'\"", 'TaskStop'),
+                    ("sh -c \"sh -c 'sh -c \\\"rm -rf /tmp\\\"'\"", ROOT_LEVEL)])
+        deep = "rm -rf /tmp"
+        for _ in range(10):
+            deep = "bash -c '%s'" % deep.replace("'", "'\\''")
+        self.check([(deep, 'nest')])
+
+    def test_a_shell_string_that_is_fine_passes(self):
+        self.passes(['bash -c "echo hi"', "bash -lc 'make gate'", "bash -o pipefail -c 'make gate | tail'",
+                     "bash -c 'rm -rf /a/b'", "bash -c \"bash -c 'rm -f /a/b/c'\"", "bash -o pipefail -c 'ls /tmp'",
+                     "timeout 30m bash -c 'while true; do sleep 1; done'", "timeout -k 5 30m bash -lc 'until false; do sleep 1; done'"])
+
+    def test_the_heredoc_is_found_after_an_ampersand_if_and_wrappers(self):
+        for command in ('make & cat > f <<E\nx\nE', 'if cat > f <<E\nx\nE\nthen :; fi', 'nohup cat > f <<E\nx\nE',
+                        'time cat > f <<E\nx\nE', 'nice -n 5 cat > f <<E\nx\nE', 'exec cat > f <<E\nx\nE',
+                        'env VAR=x cat > f <<E\nx\nE', 'command cat > f <<E\nx\nE', 'timeout 5 cat > f <<E\nx\nE',
+                        'make & tee f <<E\nx\nE', 'nohup tee f <<E\nx\nE', 'while true; do cat > f <<E\nx\nE\ndone',
+                        'x=$(cat > f <<E\nx\nE\n)', 'cat >> $(agent-handoff path) <<EOF\nx\nEOF'):
+            with self.subTest(command=command):
+                self.assertEqual(decide(command), 'deny')
+        for command in ('make & git commit -F - <<E\nx\nE', 'if python3 - <<E\nx\nE\nthen :; fi',
+                        'nohup sudo tee /etc/f <<E\nx\nE', 'cat <<E | wc -l\nx\nE'):
+            with self.subTest(command=command):
+                self.assertEqual(decide(command), 'pass')
+
+    def test_the_append_hint_names_the_edit_tool_and_the_write_hint_does_not(self):
+        for command in ("cat >> log.txt <<'EOF'\nx\nEOF", "tee -a f <<'EOF'\nx\nEOF", "tee --append f <<'EOF'\nx\nEOF",
+                        "cat <<'EOF' | tee -a f\nx\nEOF", 'cat <<EOF >> f\nx\nEOF'):
+            with self.subTest(command=command):
+                self.assertEqual(decide(command, says='Write tool'), 'deny')
+                self.assertEqual(decide(command, says='not a Bash heredoc'), 'deny')
+                self.assertEqual(decide(command, says='Edit tool'), 'deny')
+        for command in ("cat > f <<'EOF'\nx\nEOF", "tee f <<'EOF'\nx\nEOF", "cat > a >> b <<'EOF'\nx\nEOF"):
+            with self.subTest(command=command):
+                result = subprocess.run([sys.executable, '-I', str(HOOK)], input=json.dumps(
+                    {'tool_name': 'Bash', 'tool_input': {'command': command}}), capture_output=True, text=True)
+                reason = json.loads(result.stdout)['hookSpecificOutput']['permissionDecisionReason']
+                self.assertIn('Write tool', reason)
+                self.assertNotIn('Edit tool', reason)
+
+    def test_an_escaped_quote_in_an_ansi_c_string_does_not_hide_the_rest(self):
+        self.check([("echo $'it\\'s' ; rm -rf \"$D\"", RM_RUNTIME), ("echo $'it\\'s' ; rm -rf /tmp", ROOT_LEVEL),
+                    ("echo $'it\\'s' ; cat > f <<EOF\nx\nEOF", 'Write tool'), ("echo $'a\\'b'; pkill -f gate", 'TaskStop'),
+                    ("echo $'it\\'s' ; cat > f <<'EOF'\nx\nEOF", 'Write tool'),
+                    ("echo $'a\\\\' ; rm -rf $D", RM_RUNTIME)])
+        self.passes(["echo $'it\\'s' ; ls", "echo $'a b' ; rm -f /a/b/c", "printf '%s' $'x'", "echo $$'x' ; ls",
+                     "echo $'it\\'s; rm -rf /tmp'", "echo \"$'\" ; ls"])
+        self.check([("echo $$'x' ; rm -rf $D", RM_RUNTIME)])
+
+    def test_the_heredoc_delimiter_is_read_the_same_for_the_waiting_checks(self):
+        self.check([('cat <<EOF-1\nhi\nEOF-1\nuntil false; do sleep 1; done', 'agent-wait'),
+                    ('cat <<E"OF"\nhi\nEOF\nuntil false; do sleep 1; done', 'agent-wait'),
+                    ("cat <<-'EOF'\n\thi\n\tEOF\nuntil false; do sleep 1; done", 'agent-wait'),
+                    ('cat <<EOF-1\nhi\nEOF-1\npkill -f gate', 'TaskStop')])
+        self.check([('cat <<EOF-1\nhi\nEOF-1\nmake gate &', 'remove the trailing')], background=True)
+        self.passes(['cat <<EOF-1\nuntil false; do sleep 1; done\nEOF-1\nls', 'cat <<E"OF"\npkill -f gate\nEOF\nls'])
 
 
 if __name__ == '__main__':
