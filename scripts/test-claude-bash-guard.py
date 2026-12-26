@@ -766,6 +766,34 @@ class OneScriptReadsEveryCommandOnce(unittest.TestCase):
             decide(command)
             self.assertLess(time.monotonic() - start, 2)  # was 8 s, 9 s and 4 s
 
+    def test_a_command_inside_any_substitution_is_read_as_a_command(self):
+        # Found in audit: the shell scripts of `$(...)`, backticks and `<(...)` were never read.
+        for form in ["x=$(%s)", "echo $(%s)", "`%s`", "cat <(%s)", "tee >(%s)"]:
+            self.check([(form % "sh -c 'rm -rf $D'", RM_RUNTIME), (form % "bash -lc 'rm -rf /tmp'", ROOT_LEVEL),
+                        (form % 'rmdir $(true) ..', 'working directory'), (form % 'rm -rf /tmp', ROOT_LEVEL),
+                        (form % "sfltool dumpbtm", 'sfltool')])
+            self.check([(form % "sh -c 'pkill -f gate'", 'TaskStop'), (form % 'pkill $(true) -f gate', 'TaskStop'),
+                        (form % "sh -c 'while true; do sleep 1; done'", 'agent-wait')], background=True)
+        self.check([("x=$(bash -c 'make gate &')", 'remove the trailing')], background=True)
+        self.passes(['echo $(ls /a/b)', 'echo `rm -f /a/b/c`', 'cat <(echo $(date))', "x=$(sh -c 'ls')"])
+
+    def test_a_process_substitution_with_parentheses_inside_keeps_the_words_after_it(self):
+        self.check([('cat <(echo $(true)) > f <<EOF\nhi\nEOF', 'Write tool'), ('cat <((true)) > f <<EOF\nhi\nEOF', 'Write tool'),
+                    ('tee <(echo $(true)) f <<EOF\nx\nEOF', 'Write tool'), ('rm -rf <(echo $(true)) /tmp', ROOT_LEVEL),
+                    ('rmdir <(echo $(true)) .', 'working directory'),
+                    ("osascript < <(echo $(true); echo 'tell application \"Finder\" to quit')", 'osascript')])
+        self.check([('pkill <(echo $(true)) -f gate', 'TaskStop')], background=True)
+
+    def test_repeated_shell_names_before_a_script_judge_it_once(self):
+        inner = 'echo hi'
+        for _ in range(5):  # was exponential: 695 bytes took more than 5 s
+            inner = 'sh -o ' * 10 + "sh -c '%s'" % inner.replace("'", "'\\''")
+        for command in [inner, 'sh -o ' * 2000 + "sh -c '" + 'echo hi; ' * 500 + "'"]:
+            start = time.monotonic()
+            self.assertEqual(decide(command), 'pass')
+            self.assertLess(time.monotonic() - start, 2)
+        self.check([('sh -o sh -o sh -c "rm -rf /tmp"', ROOT_LEVEL)])
+
 
 if __name__ == '__main__':
     unittest.main()

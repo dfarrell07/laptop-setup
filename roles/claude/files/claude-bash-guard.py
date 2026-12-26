@@ -50,7 +50,6 @@ DOUBLE_QUOTED = re.compile(r'(?:[^"\\]|\\.)*')  # the rest of a double-quoted st
 # { or } standing alone as a word (not `${x}`, `{a,b}` or find's `{}`)
 SEPARATOR = re.compile(r'&&|\|\||\|&|[;\n`()]|(?<!>)\||(?<![<>&|])&(?![>&])|(?<![^\s;&|()`])[{}](?![^\s;&|()`])')
 PIPELINE_END = re.compile(r'&&|\|\||[;\n`]|(?<![<>&|])&(?![>&])')  # SEPARATOR without |, |&, parentheses and braces
-PROCESS_SUBSTITUTION = re.compile(r'[<>]\([^)]*\)')
 ASSIGN = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\+?=')
 KEYWORDS = {'!', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', 'builtin'}
 # wrappers that run the command after their options (and, for timeout, a duration), with the options that take a value
@@ -283,7 +282,7 @@ def writes_file(shown, text):
     """'write' or 'append' for a segment that is a cat with a stdout redirect to a file, or a tee with a file argument or redirect
     (not sudo's: the redirect and the file belong to the user's shell); else ''. `shown` is the masked text, `text`
     the same span unmasked, where a quoted target such as "/dev/null" can still be read."""
-    shown = PROCESS_SUBSTITUTION.sub(lambda m: ' ' * len(m.group(0)), shown)
+    shown = blank_substitutions(shown, processes_only=True)
     name, chain, words = stage(text, shown)
     args = words[1:]
     if 'sudo' in chain or 'doas' in chain:
@@ -496,7 +495,7 @@ def file_heredoc(command):
             for text in blank:
                 text[m.start():m.end()] = ' ' * (m.end() - m.start())
         shown, plain = ''.join(blank[0]), ''.join(blank[1])
-        shown = PROCESS_SUBSTITUTION.sub(lambda m: ' ' * len(m.group(0)), shown)
+        shown = blank_substitutions(shown, processes_only=True)
         # with substitutions kept (a cat in `x=$(cat > f <<E ...)`) and blanked (`cat >> $(path) <<E`: the heredoc follows
         # the closing parenthesis but belongs to the cat)
         for view in (shown, blank_substitutions(shown)):
@@ -526,7 +525,7 @@ def file_heredoc(command):
 
 def removal_reason(name, args):
     targets = [x.strip('\'"') for x in args]
-    if name == 'rm' and any('$' in x for x in targets):
+    if name == 'rm' and any('$' in x or '`' in x for x in targets):
         return RM_REASON
     targets = [x.rstrip(');}`') for x in targets]  # (rm -rf /tmp), $(rm ...), `rm ...`, { rm ...; }
     paths = [posixpath.normpath(re.sub(r'^/+', '/', x)) for x in targets if x and not x.startswith('-')]
@@ -538,7 +537,7 @@ def removal_reason(name, args):
 
 
 def shell_script(words, at):
-    """The -c script word of the shell at words[at] (sh -c S, bash -lc S, bash -o pipefail -e -c S), or None."""
+    """The index of the -c script word of the shell at words[at] (sh -c S, bash -lc S, bash -o pipefail -e -c S), or None."""
     has_c, i = False, at + 1
     while i < len(words):
         word = words[i]
@@ -552,26 +551,48 @@ def shell_script(words, at):
             i += 1
         else:
             break
-    return words[i] if has_c and i < len(words) else None
+    return i if has_c and i < len(words) else None
 
 
-def blank_substitutions(shown):
-    """$( ... ), $(( ... )) (parentheses balanced) and `...` blanked to '_': what runs inside is not this command's own."""
-    out, i = [], 0
-    while i < len(shown):
-        if shown.startswith('$(', i):
+def substitutions(shown):
+    """(start, end, body start, body end, kind) of each outermost command substitution in the masked text: `$( ... )` (also
+    `$(( ... ))`), a process substitution `<( ... )` or `>( ... )` (parentheses balanced), or a backtick pair; kind is its first
+    character. What runs inside is a command of its own."""
+    found, i, n = [], 0, len(shown)
+    while i < n:
+        if shown.startswith(('$(', '<(', '>('), i):
             depth, j = 0, i + 1
-            while j < len(shown):
+            while j < n:
                 depth += (shown[j] == '(') - (shown[j] == ')')
                 j += 1
                 if depth == 0:
                     break
-            out.append('_' * (j - i))
+            found.append((i, j, i + 2, j - 1 if depth == 0 else j, shown[i]))
+            i = j
+        elif shown[i] == '`' and shown.find('`', i + 1) > 0:
+            j = shown.find('`', i + 1) + 1
+            found.append((i, j, i + 1, j - 1, '`'))
             i = j
         else:
-            out.append(shown[i])
             i += 1
-    return BACKTICK.sub(lambda m: '_' * len(m.group(0)), ''.join(out))
+    return found
+
+
+def blank_substitutions(shown, processes_only=False):
+    """The substitutions blanked: a process substitution to spaces (it is no word), the others to underscores (what
+    runs inside is not this command's own). processes_only leaves `$( ... )` and backticks as they are."""
+    out, last = [], 0
+    for start, end, _, _, kind in substitutions(shown):
+        if kind in '<>':
+            fill = ' ' * (end - start)
+        elif processes_only:
+            continue
+        else:
+            fill = '_' * (end - start)
+        out += [shown[last:start], fill]
+        last = end
+    out.append(shown[last:])
+    return ''.join(out)
 
 
 def has_detach(shown):
@@ -600,55 +621,55 @@ def pipeline_heredocs(view):
     return has
 
 
-def judge(command, background, watch, bounded=False, depth=0):
+def judge(command, background, watch, bounded=False, depth=0, inside=False):
     """(rank, reason) for each way the command is denied; rank is PROMPT, KILL, DETACH or LOOP. `watch`: also judge what
-    leaves nothing to wake the agent; `bounded`: a timeout runs this command, so its loops have a deadline."""
+    leaves nothing to wake the agent; `bounded`: a timeout runs this command, so its loops have a deadline; `inside`: the
+    text is the body of a substitution, whose waiting is judged with the command around it."""
     if depth > MAX_DEPTH:
         yield PROMPT, NEST_REASON
         return
     text, shown = logical(command)
+    for _, _, start, end, _ in substitutions(shown):  # what runs inside a substitution is a command of its own
+        yield from judge(text[start:end], background, watch, bounded, depth + 1, True)
+    view = blank_substitutions(shown)  # the words after a substitution stay with their command (rm -rf $(x) /tmp)
     scripted, script_rm = [], []  # found once: whether the command scripts an application / has a run-time rm anywhere
-    # the segments are read twice: with the substitutions kept (a command inside `$(...)`) and blanked, so the arguments after a
-    # substitution still belong to their command (`rm -rf $(x) /tmp`); only the first reading runs the scripts of shells
-    blanked = blank_substitutions(PROCESS_SUBSTITUTION.sub(lambda m: ' ' * len(m.group(0)), shown))
-    for first, view in enumerate((shown, blanked)):
-        spans, _ = segments(view)
-        heredoc_in = pipeline_heredocs(view)
-        for a, b in spans:
-            seg, seg_shown = text[a:b], view[a:b]
-            name, chain, words = stage(seg, seg_shown)
-            args = words[1:]
-            if name == 'sfltool':
-                yield PROMPT, SFLTOOL_REASON
-            elif name == 'osascript':
-                if heredoc_in(a, b) and not scripted:
-                    scripted.append(bool(OSASCRIPT.search(command)))  # a heredoc body is not in the text
-                if OSASCRIPT.search(seg) or (scripted and scripted[0]):
-                    yield PROMPT, OSASCRIPT_REASON
-            elif name in ('rm', 'rmdir'):
-                reason = removal_reason(name, args)
-                if name == 'rm' and view[b:b + 1] == '`' and view[:b].count('`') % 2 == 0:
-                    reason = RM_REASON  # rm -rf `pwd`/x: a command substitution makes the target run-time
-                if reason:
-                    yield PROMPT, reason
-            elif watch and name == 'pkill' and any(FULL_FLAG.match(w) for w in args):
-                yield KILL, KILL_REASON
-            shells = [i for i, w in enumerate(words) if os.path.basename(w) in SHELLS] if first else []
-            for shell in shells:  # not only the first: `docker run -e SHELL=/bin/sh img sh -c ...`
-                script = shell_script(words, shell)
-                if script is not None:
-                    yield from judge(script, background, watch, bounded or 'timeout' in chain or 'gtimeout' in chain,
-                                     depth + 1)
-            if shells and any(w.startswith('-') and not w.startswith('--') and 'c' in w for w in words[shells[0] + 1:]):
-                if '\n' not in command:  # an rm with a run-time word anywhere in a script string (not only a parsed one)
-                    found = RM_RUNTIME.search(seg)
-                else:  # a script may span lines: the whole command, searched once
-                    if not script_rm:
-                        script_rm.append(bool(RM_RUNTIME.search(command)))
-                    found = script_rm[0]
-                if found:
-                    yield PROMPT, RM_REASON
-    if watch:
+    heredoc_in = pipeline_heredocs(shown)
+    for a, b in segments(view)[0]:
+        seg, seg_shown = text[a:b], view[a:b]
+        name, chain, words = stage(seg, seg_shown)
+        args = words[1:]
+        if name == 'sfltool':
+            yield PROMPT, SFLTOOL_REASON
+        elif name == 'osascript':
+            if heredoc_in(a, b) and not scripted:
+                scripted.append(bool(OSASCRIPT.search(command)))  # a heredoc body is not in the text
+            if OSASCRIPT.search(seg) or (scripted and scripted[0]):
+                yield PROMPT, OSASCRIPT_REASON
+        elif name in ('rm', 'rmdir'):
+            reason = removal_reason(name, args)
+            if reason:
+                yield PROMPT, reason
+        elif watch and name == 'pkill' and any(FULL_FLAG.match(w) for w in args):
+            yield KILL, KILL_REASON
+        shells = [i for i, w in enumerate(words) if os.path.basename(w) in SHELLS]
+        last = -1
+        for shell in shells:  # not only the first: `docker run -e SHELL=/bin/sh img sh -c ...`
+            if shell < last:
+                continue  # an argument of a shell option (sh -o sh -c S), already read with that shell
+            last = shell_script(words, shell) or -1
+            if last > 0:
+                yield from judge(words[last], background, watch, bounded or 'timeout' in chain or 'gtimeout' in chain,
+                                 depth + 1)
+        if shells and any(w.startswith('-') and not w.startswith('--') and 'c' in w for w in words[shells[0] + 1:]):
+            if '\n' not in command:  # an rm with a run-time word anywhere in a script string (not only a parsed one)
+                found = RM_RUNTIME.search(seg)
+            else:  # a script may span lines: the whole command, searched once
+                if not script_rm:
+                    script_rm.append(bool(RM_RUNTIME.search(command)))
+                found = script_rm[0]
+            if found:
+                yield PROMPT, RM_REASON
+    if watch and not inside:
         if background and has_detach(shown) and not WAIT_WORD.search(shown):
             yield DETACH, DETACH_REASON
         if not bounded and unbounded_loop(shown):
