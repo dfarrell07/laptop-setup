@@ -190,7 +190,7 @@ class PlayZeroAssertTests(unittest.TestCase):
 
     TASKS = ['Resolve disabled chunks', 'Chunk selection is valid and every disabled chunk is skipped']
 
-    def run_play(self, enable, skip):
+    def check(self, enable, skip, accepted):
         pre = yaml.safe_load((ROOT / 'pre-flight.yml').read_text())[0]['tasks']
         tasks = [t for t in pre if t.get('name') in self.TASKS]
         self.assertEqual(len(tasks), 2)
@@ -205,27 +205,28 @@ class PlayZeroAssertTests(unittest.TestCase):
                        '-e', json.dumps({'rollout_enable': enable})]  # -e outranks vars_files, like config.yml
             if skip:
                 command += ['--skip-tags', ','.join(skip)]
-            return subprocess.run(command, cwd=directory, capture_output=True, text=True,
-                                  env=dict(os.environ, **ANSIBLE_ENV)).returncode
+            result = subprocess.run(command, cwd=directory, capture_output=True, text=True, env=dict(os.environ, **ANSIBLE_ENV))
+            # 2: a task refused; 1 would be Ansible itself failing
+            self.assertEqual(result.returncode, 0 if accepted else 2, result.stdout + result.stderr)
 
     def test_default_passes_without_skip_tags(self):
-        self.assertEqual(self.run_play('all', []), 0)
+        self.check('all', [], accepted=True)
 
     def test_list_passes_with_the_complement_skipped(self):
         enabled = rollout.enabled_chunks(CATALOG, ['packages', 'ssh_client'])
-        self.assertEqual(self.run_play(['packages', 'ssh_client'], rollout.skip_tags(CATALOG, enabled)), 0)
+        self.check(['packages', 'ssh_client'], rollout.skip_tags(CATALOG, enabled), accepted=True)
 
     def test_disabled_chunk_without_skip_tags_fails_closed(self):
-        self.assertNotEqual(self.run_play(['packages'], []), 0)
+        self.check(['packages'], [], accepted=False)
 
     def test_partial_skip_fails_closed(self):
         enabled = rollout.enabled_chunks(CATALOG, ['packages'])
-        self.assertNotEqual(self.run_play(['packages'], rollout.skip_tags(CATALOG, enabled)[:-1]), 0)
+        self.check(['packages'], rollout.skip_tags(CATALOG, enabled)[:-1], accepted=False)
 
     def test_bad_values_fail_closed(self):
         for bad in ['All', 'none', ['nosuchchunk'], {'packages': True}, 5]:
             with self.subTest(value=bad):
-                self.assertNotEqual(self.run_play(bad, []), 0)
+                self.check(bad, [], accepted=False)
 
 
 class TagTests(unittest.TestCase):
