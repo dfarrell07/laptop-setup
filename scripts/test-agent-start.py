@@ -3319,6 +3319,62 @@ class AgentStartSwarm(AgentStartBase):
         self.assertIn('is not inside the worktree run made for it', self.pane_launch(name, sdir, elsewhere / 'sub'))
         self.assertEqual(self.claude_calls(), 1)
 
+    def test_a_link_that_stays_inside_the_state_is_refused_for_a_swarm_bypass_worktree_or_start_folder(self):
+        # links whose targets pass the path and repository checks: only the link test itself refuses them
+        repo = self.repo()
+        result = self.as_swarm(*self.run_args(dir=repo, extra=self.bypass_extra(), name='sj'))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        sibling = Path(re.search(r'(?m)^worktree=(.*)$', (self.state() / 'claude-personal-src-sj/meta').read_text()).group(1))
+        result = self.as_swarm(*self.run_args(dir=repo, extra=self.bypass_extra(), name='si'))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(wait_for(lambda: self.claude_calls() == 2))
+        self.tmux('kill-server')
+        (self.bin / 'claude').write_text(STUB.format(name='claude').replace('exec sleep 300', 'exit 0'))
+        name = 'claude-personal-src-si'
+        sdir = self.state() / name
+        worktree = re.search(r'(?m)^worktree=(.*)$', (sdir / 'meta').read_text()).group(1)
+        self.assertTrue(sibling.is_dir())
+        uuid = '0b7c1f52-93aa-4c1e-8d5e-2f4a6b7c8d9e'
+        why = 'is not inside the worktree run made for it'
+        worktree = Path(worktree)
+        meta = (sdir / 'meta').read_text()
+        # the start folder links to another folder of the same worktree
+        (worktree / 'other').mkdir()
+        (sdir / 'meta').write_text(re.sub(r'(?m)^start=.*$', f'start={worktree}/sub', meta))
+        (sdir / 'meta.sum').write_text(self.digest(sdir))
+        shutil.rmtree(worktree / 'sub')
+        (worktree / 'sub').symlink_to(worktree / 'other')
+        self.assertIn(why, self.pane_launch(name, sdir, worktree / 'sub'))
+        (worktree / 'sub').unlink()
+        (worktree / 'sub').mkdir()
+        # the worktree links to a sibling worktree of the same repository, inside $STATE/worktrees (start stays worktree/sub)
+        shutil.rmtree(worktree)
+        worktree.symlink_to(sibling)
+        refused = self.as_swarm('resume', name, '--session-id', uuid)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn(why, refused.stderr)
+        self.assertIn(why, self.pane_launch(name, sdir, sibling / 'sub'))
+        self.assertEqual(self.claude_calls(), 2)
+
+    def test_the_outer_swarm_bypass_checks_refuse_alone(self):
+        # each outer check, with the inner one it covers left out of a copy of the script
+        name, sdir, _, _ = self.ended_swarm_bypass('oc')
+        handoff = self.home / '.local/state/agent-handoff/named-Fix_CI-0123456789.md'
+        handoff.parent.mkdir(parents=True, exist_ok=True)
+        handoff.write_text('goal: MARK-HANDOFF\n')
+        noinner = self.variant('agent-start-noinner', '[ -z "$bypass" ] || swarm_caller || die "$(swarm_bypass_refusal "$s")" 2\n', '')
+        for args in (('restart', name, '--handoff', str(handoff)), ('resume', name, '--session-id', '0b7c1f52-93aa-4c1e-8d5e-2f4a6b7c8d9e')):
+            refused = self.start(*args, script=noinner)
+            self.assertEqual(refused.returncode, 2, args[0] + refused.stdout)
+            self.assertIn('only agent-swarm restarts or resumes it', refused.stderr, args[0])
+        self.assertEqual(self.claude_calls(), 1)
+        # mode_args refuses a codex or agy swarm bypass by itself: a launch from a state run's check of the pair never saw
+        for pair in ('codex/personal', 'agy/personal'):
+            result = self.start('_launch', str(self.forge(name, pair=pair)), script='agent-start-bypass')
+            self.assertEqual(result.returncode, 2, pair + result.stdout)
+            self.assertIn('a swarm session runs in --mode bypass on a claude pair only', result.stderr, pair)
+        self.assertEqual(self.claude_calls(), 1)
+
     def test_a_trust_py_that_is_relative_or_missing_lets_no_caller_through(self):
         repo = self.repo()
         for n, value in enumerate(('python3', '/nonexistent/python3', '')):
@@ -3420,9 +3476,16 @@ class AgentStartSwarm(AgentStartBase):
         self.assertNotEqual(refused.returncode, 0, refused.stdout)
         self.assertIn('worktrees is a symbolic link', refused.stderr)
         self.assertIn('worktrees is a symbolic link', self.pane_launch(name, sdir, start))
+        before = sorted(p.name for p in aside.iterdir())
         result = self.as_swarm(*self.run_args(dir=repo, extra=self.bypass_extra(), name='l2'))
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn('worktrees is a symbolic link', result.stderr)
+        # refused by run before the worktree is made (not by its launch, which run then cleans up after): nothing at the link's
+        # target, no state for the session
+        self.assertTrue(result.stderr.startswith('agent-start: refused: '), result.stderr)
+        self.assertNotIn('failed: refused', result.stderr)
+        self.assertEqual(sorted(p.name for p in aside.iterdir()), before)
+        self.assertFalse((self.state() / 'claude-personal-src-l2').exists())
         self.assertEqual(self.claude_calls(), 1)
 
     def test_resume_of_a_swarm_bypass_needs_the_worktree_run_made_for_that_session(self):

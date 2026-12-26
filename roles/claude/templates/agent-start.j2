@@ -599,6 +599,7 @@ swarm_caller() {
 	local PATH=/usr/bin:/bin:/usr/sbin:/sbin
 	local args interp a1 a2
 	# only the python3 Ansible found when it rendered this script (TRUST_PY): without it no caller is the swarm's program
+	# defence in depth: the -ef and interpreter tests below fail on a relative or missing TRUST_PY too
 	case $TRUST_PY in /*) [ -x "$TRUST_PY" ] || return 1 ;; *) return 1 ;; esac
 	if [ "$(uname -s)" = Linux ] || [ -d /proc/self ]; then
 		# Linux: the real argument vector (NUL-separated) and the real program, which `exec -a` cannot fake: argv[0] is the
@@ -2525,7 +2526,7 @@ revive() {
 		valid_uuid "$id" || { echo "cannot revive $s: no conversation id recorded" >&2; rc=1; continue; }
 		if [ -n "$dry" ]; then echo "would revive $s"; continue; fi
 		log "revive $s"
-		# defence in depth: kept() leaves swarm sessions out, so this check finds none today
+		# defence in depth: kept() leaves swarm sessions out, so this check finds none today, and resume_session asks again
 		(swarm_bypass_caller_only "$s" && REVIVE=1 resume_session "$s" "$id") || rc=1
 	done
 	return "$rc"
