@@ -65,57 +65,30 @@ rest. When editing: the committed `secrets/vault.yml` stays the plaintext stub (
 make state [QUICK=1] [JSON=1]  # no-root per-chunk applied/pending/dirty/unknown; saved to ~/.local/state/laptop-setup/state.json
 make machines [HAS=commit] [CHUNK=x]  # recorded applies on each machine, over the shared notes store; docs/agent-machines.md
 make owner-todo [JSON=1] [FAST=1] [COUNT=1]  # only what the owner must do (root, touch, SSO), checked live (about 1 min; FAST: cached); docs/owner-todo.md
-make owner-ack ID=x         # record your answer to an owner-todo question (expires after 90 days unless the entry sets expires_days)
 make status                 # chunks on/off and needs: none, key, root or both; group_vars/all/rollout.yml
 make plan CHUNK=x           # preview one chunk (--check --diff); whole enabled list: make check
-make apply CHUNK=x          # apply one enabled chunk (high-risk ones need a typed name and a terminal)
-make apply CHUNK=x NOKEY=1  # skip secret tasks, with no vault password helper
-make apply CHUNK=x NOSUDO=1 # no sudo prompt: skips root-only (become) tasks; a later sudo run applies them
+make apply CHUNK=x [NOKEY=1] [NOSUDO=1]  # apply one enabled chunk (high-risk ones need a typed name and a terminal); NOKEY skips secret tasks with no vault password helper, NOSUDO skips root-only (become) tasks, a later sudo run applies them
 make verify CHUNK=x         # smoke checks for that chunk (all enabled if no CHUNK); fails on WARN/SKIP; sys_* need sudo; exits 1 for chunks with no check (repos redhat repos_dnf; desktop on Linux): use make plan
 make all | offline | minimal  # full / no binary downloads / dotfiles+ssh+repos only, no sudo
-make update                 # reinstall vendored collections + full run with git_repos_pull=true
-make check                  # full sudo dry run; runs preflight first
-make preflight              # prerequisites and CSB detection; run after bootstrap
-make backup | backup-dry-run  # back up dotfiles before re-provisioning
-make bootstrap | hooks | bootstrap-hooks  # deps and collections | git hooks | checksum-pinned gitleaks
 make pull                   # git pull --ff-only keeping the encrypted vault (skip-worktree) across stub changes
 make collections            # verify and reinstall vendored collections, no sudo (after pulling a collections-dist bump)
-make vendor-collections     # re-vendor into collections-dist/ (SECURITY.md Collections Supply Chain)
-make container | container-rebuild  # distrobox/toolbox dev container
-make usb-add                # allow blocked USB devices, save rules to config.yml (then make apply CHUNK=sys_usbguard)
-make aide-rebaseline        # accept current files as the AIDE baseline
-make smoke-test | smoke-test-user | smoke-test-container   # host | no sudo | distrobox
-make logins | relogin       # login health | interactive repairs; shared catalog and expiry: docs/logins.md
-make ssh-keys | github-ssh-keys | vault-init | vault-edit | vault-view  # github-ssh-keys: add missing YubiKey keys to GitHub
-make agent-notes-init       # this machine's shared agent-notes setup: one YubiKey touch (docs/agent-notes-setup.md)
-make vault-merge FILE=path [FORCE=1] [DRY_RUN=1] [ADD_AUTH_KEYS=1]  # merge a private YAML fragment into the local vault with one touch
-make acli-token | acli-login  # Atlassian token into the vault (asked for, never shown), then the acli login; no sudo
-make fleet-sign KEY=~/.ssh/id_..._sk.pub  # once per machine: shows the staged scheduler catalog and agent-swarm spec (sha256), then installs and signs both (two touches); docs/delegate-cron.md
-make agents-report [FORMAT=json] [HTML=file] [IDLE_HOURS=6]  # every agent on both machines: state, what it does, which are IDLE; read-only; docs/agent-swarm.md
-make yubikey-check [SERIALS="A B"]  # are two plugged-in YubiKeys equivalent (vault recipients, SSH, signers)? read-only, no touch; docs/yubikeys.md
-make yubikey-sync [SERIALS="A B"] [APPLY=1]  # the guided fix for yubikey-check: print the plan, or APPLY=1 walks it step by step in a terminal (PIN/touch prompts are the targets' own); docs/yubikeys.md
-make vault-import FROM=host:path  # new machine, existing vault: writes vault-pass.sh, fetches the encrypted vault, tests a key
-make migration-inventory | workstation-audit  # private reports for a laptop move
-make schedule-review        # local page of scheduled jobs: prompts, schedules, account rule, findings; docs/delegate-cron.md
-make chrome-bookmarks       # local_bookmarks.yml -> one bookmarks file per Chrome profile to import (docs/chrome-bookmarks.md)
-make chrome-bookmarks-export  # fill local_bookmarks.yml from this machine's Chrome profiles (read-only on Chrome)
-make chrome-bookmarks-backup | chrome-bookmarks-verify  # per-machine encrypted complete backup (MACHINE=) | check it
-make chrome-bookmarks-install [REPLACE=1]  # curated sets per profile (chrome_bookmarks_profiles; REPLACE: exact); MACHINE=: raw backup
-make chrome-bookmarks-edit | chrome-bookmarks-check | chrome-bookmarks-seal | chrome-bookmarks-curated-verify  # curated.yml.age
 make lint                   # ansible-lint, yamllint, shellcheck, markdownlint, check-vars-sync, script integrity
 make syntax-check | shellcheck | markdownlint | commitlint | check-vars-sync
 make test-scripts           # hook tests + scripts/test-*.py suites, in parallel (JOBS=1: serial)
 make gate                   # lint + syntax-check + check-vars-sync + test-scripts side by side (pre-commit gate)
-make test-poller            # claude-queue-poller.sh helper tests
 make test                   # shellcheck + test-scripts + test-poller + Podman molecule scenarios
 make ci                     # lint + syntax-check + all non-VM tests (adds macOS); make test-vm needs bootstrap-test
 make test-fedora | test-rocky | test-debian | test-macos | test-container | test-packages-binaries  # one molecule scenario each
-make pip-lock | pip-sync    # regenerate / install requirements-test.lock
+make smoke-test | smoke-test-user | smoke-test-container   # host | no sudo | distrobox
 ```
+
+Only the owner runs the targets that need root, a YubiKey touch or a login: `check`, `update`, `backup`, `usb-add`, `ssh-keys`,
+`vault-*`, `yubikey-*`, `fleet-sign`, `logins`, `relogin`, `acli-token`, `agent-notes-init`, `owner-ack`. `make help` lists every
+target (chrome-bookmarks, migration-inventory, schedule-review, agents-report, container, aide-rebaseline and the rest).
 
 Role targets re-run one role (`make dotfiles packages ssh notes repos desktop system repos_dnf redhat containers claude codex`) and apply
 all its enabled chunks without the high-risk prompt; prefer `make apply CHUNK=x` for `sys_*` and `ssh_authorized_keys`. `make repos-<group>`
-runs `git_repos` for one `repo_category`. `make help` lists everything; scenario names are in `molecule/`.
+runs `git_repos` for one `repo_category`. Scenario names are in `molecule/`.
 
 ## Project Structure
 
