@@ -617,7 +617,7 @@ class Redos(unittest.TestCase):
 class Burner(unittest.TestCase):
     """check_burner on a Mac: only launchctl's exit 113 and pgrep's exit 1 prove the burner is absent; any other failure is no proof."""
 
-    def run_check(self, launchctl, pgrep, plist=False):
+    def run_check(self, launchctl, pgrep, plist=False, script=False):
         def fake_run(cmd, **kwargs):
             code = launchctl if cmd[0].endswith('launchctl') else pgrep
             if isinstance(code, Exception):
@@ -629,11 +629,14 @@ class Burner(unittest.TestCase):
                 agents = Path(home) / 'Library/LaunchAgents'
                 agents.mkdir(parents=True)
                 (agents / (afs.BURNER_LABEL + '.plist')).write_text('x')
+            if script:
+                (Path(home) / '.local/bin').mkdir(parents=True)
+                (Path(home) / '.local/bin/delegate-lapse-burner').write_text('x')
             seen = []
             with mock.patch.object(afs, 'HOME', Path(home)), mock.patch.object(afs.sys, 'platform', 'darwin'), \
                     mock.patch.object(afs.subprocess, 'run', fake_run), \
                     mock.patch.object(afs, 'report', lambda status, check, detail: seen.append((status, detail))):
-                afs.check_burner(ROOT, Path(home))
+                afs.check_burner()
         return seen[-1]
 
     def test_not_found_by_both_is_a_pass(self):
@@ -662,6 +665,11 @@ class Burner(unittest.TestCase):
     def test_a_tool_that_cannot_run_is_no_proof_either(self):
         self.assertEqual(self.run_check(FileNotFoundError('launchctl'), 1)[0], 'FAIL')
         self.assertEqual(self.run_check(113, PermissionError('pgrep'))[0], 'FAIL')
+
+    def test_a_script_left_behind_is_a_fail(self):
+        status, detail = self.run_check(113, 1, script=True)
+        self.assertEqual(status, 'FAIL')
+        self.assertIn('script still installed', detail)
 
     def test_a_tool_that_hangs_is_no_proof_either(self):
         status, detail = self.run_check(subprocess.TimeoutExpired('launchctl', 30), 1)

@@ -98,28 +98,10 @@ _claude_delegate_budget_hours: 3
 # timer"). Whole minutes, 5 to 60. Not a config.yml setting (underscore).
 _claude_agent_notes_sync_minutes: 10
 
-# macOS personal profile only: enable the delegate lapse burner LaunchAgent (requires claude_personal2_instance_enabled). Off by
-# default (owner, 2026-12-16): a machine whose config.yml says nothing stays off; an explicit config.yml value overrides this default.
-claude_lapse_burner_enabled: false
-
 # Every 30 minutes (claude-marketplace-refresh.timer, or a LaunchAgent on macOS) the claude-skills marketplace clone and the
 # installed plugin are refreshed in each Claude home; Claude's autoUpdate does it only when a session starts in that home
 # (docs/auto-updates.md). false removes the timer; the apply still refreshes.
 claude_marketplace_refresh_enabled: true
-
-# macOS only: delegate-lapse-burner starts this often (LaunchAgent StartInterval) and, when the shared Claude account's
-# week is about to lapse, runs one read-only review from ~/.local/share/delegate-lapse-prompts (docs/agent-config.md
-# § "Delegate lapse burner"). Otherwise a quiet no-op. Whole minutes, 5 to 120. Not a config.yml setting (underscore).
-_claude_lapse_burner_minutes: 15
-
-# Lapse prompts numbered from here read a prefetched snapshot the burner never makes: not deployed (= SNAP_FIRST in
-# scripts/stage-delegate-cron.py; scripts/test-delegate-lapse-burner.py ties them)
-claude_lapse_burner_prompts_below: 40
-
-# macOS only: how many `delegate run`s the lapse burner keeps going at once (LAPSE_BURNER_WORKERS in its LaunchAgent), 1 to 3.
-# One worker chains runs back to back; more than one needs delegate 0.38.5 (before it the extra workers get "busy") and the
-# owner's say-so, since parallel runs spend the shared account's window faster. docs/agent-config.md § "Delegate lapse burner".
-claude_lapse_burner_workers: 1
 
 # Failing stand-ins for the commands vendor CLIs open a browser with (open on macOS, xdg-open and friends on Linux).
 # Unattended agy runs put this directory first on PATH: macOS's `open` ignores DISPLAY and BROWSER, so a signed-out agy
@@ -317,8 +299,7 @@ agent_swarm_enabled: "{{ agent_fleet_enabled | default(false) }}"
 # plans, so nothing starts and no timer exists. Set it after the owner has signed.
 agent_swarm_ensure_enabled: false
 # delegate-cron, chunk delegate_cron: timer-driven delegate runs from the owner's signed catalog (no LLM session, no sudo). Off by
-# default; on, the macOS lapse burner must not run too: a verified catalog removes it, and nothing takes over its
-# spending (docs/delegate-cron.md, "Elastic mode"). delegate_cron_dir
+# default. delegate_cron_dir
 # holds catalog.yml and catalog.yml.sig (signed once with a touch key from agent_swarm_allowed_signers; delegate-cron verify).
 delegate_cron_enabled: false
 delegate_cron_dir: "{{ ansible_facts['user_dir'] }}/.config/laptop-setup/delegate-cron"

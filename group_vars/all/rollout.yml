@@ -220,7 +220,7 @@ rollout_catalog:
     secrets: false
     desc: delegate-cron, timer-driven delegate runs from the owner's signed catalog (no LLM session; docs/delegate-cron.md)
     paths: [roles/claude/tasks/main.yml, roles/claude/defaults/main.yml, roles/claude/tasks/delegate_cron.yml,
-            roles/claude/tasks/delegate_lapse_burner.yml, roles/common/tasks/launchd-agent.yml,
+            roles/claude/tasks/launchd_cleanup.yml, roles/common/tasks/launchd-agent.yml,
             roles/claude/files/delegate-cron.py, roles/claude/files/delegate-cron-prefetch.py,
             roles/claude/files/delegate-cron-watch.py,
             roles/claude/files/delegate-cron-example/**,

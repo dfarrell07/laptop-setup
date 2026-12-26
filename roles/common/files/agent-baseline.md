@@ -187,8 +187,7 @@
   behind pace, send panels, reviews, audits and self-contained side tasks through delegate, not built-in subagents,
   which spend your own pool. When the nudge or `delegate budget` names a "shared lapse" on a shared account, using that
   account for read-only reviews is what it is for: the rule against inventing work does not apply to it. Start one run at
-  a time; on the Mac a job does this automatically, so do not start a second loop while its lock is held
-  (`~/.local/state/delegate/lapse-burner.lock`).
+  a time.
 - For work beyond a few turns, keep a handoff at `agent-handoff path` (one per named session, else per checkout or,
   outside a repo, session): goal, decisions and why, done, next, branches/PRs/paths, peers; under a page, updated at each
   commit, PR or decision. When a task is finished and reported, run `agent-handoff done`; unrelated work then starts fresh

@@ -129,13 +129,8 @@ failure and is tried again, never run unconfined.
 | `agent_artifacts_drive_account` | `owner` | the drive-sync account that backs up personal-content artifacts ([agent-artifacts.md](agent-artifacts.md)) |
 
 It is its own rollout chunk (`make apply CHUNK=delegate_cron NOKEY=1 NOSUDO=1`, `make verify CHUNK=delegate_cron`), apart from
-`agents`. Turning it on also stops the macOS lapse burner, but only once `delegate-cron verify` exits 0 (the catalog is signed and current),
-including when only this chunk is applied: the burner's LaunchAgent is not installed and one from an earlier run is removed.
-Until then the burner stays, because delegate-cron starts nothing without a signed catalog. When the catalog goes stale the next
-`make apply CHUNK=agents` brings the burner back.
-Nothing takes over the burner's spending: delegate-cron's elastic mode has no account it may use on a Mac today
-([Elastic mode](#elastic-mode)), so a lapsing week of the shared account stays unspent there (`claude_lapse_burner_workers` then has
-no effect). The catalog folder lives
+`agents`. The old macOS lapse burner is gone: every apply of this chunk on a Mac removes its LaunchAgent, script and prompts, signed or not.
+Its spending is not taken over while elastic mode has no account it may use on a Mac ([Elastic mode](#elastic-mode)). The catalog folder lives
 outside the checkout. The role installs `settings.json` and an allowed-signers file next to the script (`--config` is refused while
 `settings.json` is there; the option is for tests), the example catalog and its prompts under
 `~/.local/libexec/delegate-cron/example/`.
@@ -175,9 +170,9 @@ applies the chunks (no sudo), installs exactly the bytes it printed and signs bo
 checking the installed files before and after each signature (a signature over files that changed is removed). A missed touch or
 the wrong key costs nothing: Enter asks for that touch again, three tries in all. A refusal that no touch cures stops
 at once. That question waits without a deadline, so that the
-two touches stay together; at the second one the lapse burner runs beside the scheduler meanwhile, which only uses budget faster.
-What runs after the second touch needs nobody. A run that fails between the touches still runs the apply that removes the burner,
-because the scheduler is live by then; after a Ctrl-C the last line names it. Read the printed
+two touches stay together.
+What runs after the second touch needs nobody. A run that fails between the touches still runs the `delegate_cron` apply, which also
+removes any leftover burner; after a Ctrl-C the last line names it. Read the printed
 text, not the staging folder: any process of your user can change it. The staged delegate-cron files must equal what
 the repository's stager renders for
 this machine (the generation aside). After a `make pull` that changed a prompt they do not: in a checkout on `main` with no local change,
@@ -223,7 +218,7 @@ shown before the `yes`; the swarm.yml file sha is refused, since it leaves out t
 shown sha and the staged prompts, no placeholder left, `verify`, `status` (two ticks after the signature: a tick that began before it
 records its time even for a catalog it rejected, so allow up to 4 minutes), `check` and `plan`, both timers, no open delegate-cron to-do (the
 fleet-sign one is listed, to close once this passes), the swarm (`verify`, applied digest, staged files, `ensure --plan`) and, on
-macOS, the lapse burner gone. It signs, applies and clears nothing and starts nothing, except that the scheduler's own `check` and
+macOS, the lapse burner gone (no job, process or script). It signs, applies and clears nothing and starts nothing, except that the scheduler's own `check` and
 `plan` may recreate its state folders as its timer does; `--run TASK` adds one real run (spends quota) only when no check failed or
 was skipped (not for a prefetch task). Exit 0 all passed, 1 a check failed, 3 only skips.
 To change which agents are staged first, run `make fleet-agents CHOICE=none|monitor|mac-setup|monitor+mac-setup` (add
@@ -449,8 +444,7 @@ stopped before it is published (a `stuck` one) leaves its cursor behind, and the
 
 Each prompt states its own budget (`Budget: up to N minutes`: 15 for light checks, 25 for code reviews, 35 for suites), and the
 run stops when the work is done. A timed task's `timeout_min` is that budget plus 15, set by `scripts/stage-delegate-cron.py`;
-filler runs get the default of 50. The original 12-minute figure was inherited from the lapse burner (delegate cut a lapse run
-to the room the 5-hour window had) and was never measured. Run times are now recorded: each harvested run adds a line to
+filler runs get the default of 50. The original 12-minute figure was inherited from the old lapse burner and was never measured. Run times are now recorded: each harvested run adds a line to
 `runtimes.tsv` beside `log` (time, id, outcome, seconds, limit, hit limit, findings bytes), the `outcome` file has
 `seconds`, `limit_min` and `hit_limit`, `status` shows the last run's minutes against its limit, and
 `delegate-cron runtimes` prints runs, median and longest time and how often each task hit its limit. Raise a budget (the
@@ -458,8 +452,7 @@ to the room the 5-hour window had) and was never measured. Run times are now rec
 
 Two limits to know. First, update the scheduler (`make apply CHUNK=delegate_cron` on that machine) before the new catalog is
 signed: an older scheduler gives every filler run 30 minutes, not 50, and keeps no run times or copy of `findings.md` in the
-results. Second, the macOS lapse burner has no artifacts folder, so a 25 or 35 minute prompt run there writes no cursor and loses
-its `findings.md`; the cursor and the findings are kept only for runs the scheduler itself starts.
+results. Second, the cursor and `findings.md` are kept only for runs the scheduler itself starts.
 
 ## Detached workers
 

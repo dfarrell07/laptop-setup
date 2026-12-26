@@ -261,7 +261,7 @@ open until you are done. To undo:
   `systemctl --user disable --now delegate-budget-log.timer`, delete
   `~/.config/systemd/user/delegate-budget-log.{service,timer}`, `~/.local/bin/delegate-budget-log` and
   the whole `~/.local/state/delegate` directory, lock file included (macOS: `launchctl bootout gui/$(id -u)/com.laptop-setup.delegate-budget-log` and
-  delete its plist in `~/Library/LaunchAgents`). Delegate lapse burner (macOS, docs/agent-config.md § "Delegate lapse burner"):
+  delete its plist in `~/Library/LaunchAgents`). Old delegate lapse burner (macOS; every `delegate_cron` apply removes it):
   `launchctl bootout gui/$(id -u)/com.laptop-setup.delegate-lapse-burner`, delete its plist, `~/.local/bin/delegate-lapse-burner` and
   `~/.local/share/delegate-lapse-prompts`. claude-skills refresh (docs/auto-updates.md):
   `systemctl --user disable --now claude-marketplace-refresh.timer`, delete
@@ -463,8 +463,8 @@ open until you are done. To undo:
   (`delegate_cron_enabled: false`). Needs no sudo and no touch to apply; the one owner step is signing the catalog
   (`delegate-cron sign --key ~/.ssh/id_ed25519_sk`, listed by `make owner-todo`).
 - **Breaks if wrong:** it spends other accounts' quota on schedule. Runs are read-only and capped by the signed catalog; an unsigned
-  or changed catalog runs nothing. Never run it together with the macOS lapse burner (a verified
-  catalog removes the burner; nothing takes over its spending on a Mac).
+  or changed catalog runs nothing. The old macOS lapse burner is gone (the
+  apply removes it; nothing takes over its spending on a Mac while elastic mode has no account there).
 - **Verify:** `make verify CHUNK=delegate_cron` (`delegate-cron`: deployed and `--help` runs; PASS when off), then
   `delegate-cron verify` (exit 0: signed and current) and `delegate-cron status`.
 - **Undo:** `delegate-cron pause` stops runs at once with no change to the checkout. To remove it, set
