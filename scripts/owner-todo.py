@@ -271,8 +271,10 @@ def todo_items(todo, logged):
             continue
         needs = row.get('needs')
         needs = ', '.join(clean(n)[:40] for n in needs if isinstance(n, str)) if isinstance(needs, list) else clean(needs or '')[:40]
-        account, by = clean(row.get('account') or '')[:40], clean(row.get('by') or '')[:40]
-        who = f" [{account}{', ' + by if by else ''}]" if account else ''
+        # the label says who wrote it: the account only when it is not the one running this (the same rule as `here`), `by` up to todo-here's limit of 60
+        account = clean(row.get('account') or '')[:40] if row.get('uid') != os.geteuid() else ''
+        who = ', '.join(x for x in (account, clean(row.get('by') or '')[:60]) if x)
+        who = f' [{who}]' if who else ''
         problem = command_problem(row['command'], needs)
         note = clean(row.get('why') or '')[:1600]  # todo-here's own cap on why; a held step carries its options and recommendation
         items.append({'kind': 'todo', 'name': ident + who, 'needs': needs or 'you', 'command': clean(row['command'])[:500],
@@ -598,8 +600,8 @@ def smoke_max_age_minutes():
 
 
 def next_text(item):
-    """What follows `Next` on a line that shows only that: a todo-here step carries its name and account before the command, since
-    another account wrote it, and shows what it is when it has no command."""
+    """What follows `Next` on a line that shows only that: a todo-here step carries its name, and the account when another account wrote
+    it, before the command, and shows what it is when it has no command."""
     if item.get('kind') == 'todo':  # the label first: the command stays the end of the line, whole and copyable
         flag = ' WARNING, the step is wrong, make owner-todo says why:' if item.get('problem') else ''
         return f"(todo-here item {clean(item['name'])}){flag}: {clean(item['command'] or item['why'])}"

@@ -2,10 +2,10 @@
 
 An agent that hits a step it cannot do (a root password, a YubiKey touch, a browser login, a reboot, standing at the keyboard)
 adds an item to this machine's list instead of telling the owner in chat. The owner's `make owner-todo` shows those items beside
-the chunk steps it works out itself (the same `todo-here list --json` this tool prints; an item from another account is tagged
-`[account, by]`), and an agent clears an item once the owner has done it. A `login-NAME` item from this account that matches a
-login already listed is shown once, as the login. A queue that cannot be read is reported as a "Can't tell" line, never as an
-empty list.
+the chunk steps it works out itself (the same `todo-here list --json` this tool prints; an item is tagged
+`[by]`, or `[account, by]` when another account wrote it), and an agent clears an item once the owner has done it.
+A `login-NAME` item from this account that matches a login already listed is shown once, as the login.
+A queue that cannot be read is reported as a "Can't tell" line, never as an empty list.
 
 The list is per machine and never synced: every item means the owner is physically at that keyboard. It is open to every
 unix account on the machine (on the Mac, dfarrell07 uid 501 and ewelina uid 502), so a health agent running as another

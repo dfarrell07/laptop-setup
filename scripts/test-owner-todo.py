@@ -421,6 +421,15 @@ class TodoQueueTests(unittest.TestCase):
         self.assertEqual(self.names(result), ['acli', 'login-acli [work, logins]'])
         self.assertIn('login-acli [work, logins]', todo.render(result))
 
+    def test_the_label_names_the_account_only_when_it_is_not_the_owners_and_keeps_the_whole_by(self):
+        by = 'Old Laptop Backup (ThinkPad) (checked by Todo Auditor).'.ljust(60, '.')  # todo-here's longest `by`
+        row = {'needs': ['in person'], 'what': 'w', 'command': 'cd ~/laptop-setup && make x', 'why': '', 'by': by, 'account': 'dfarrell'}
+        self.assertEqual(len(by), 60)
+        for uid, label in ((os.geteuid(), f'a [{by}]'), (os.geteuid() + 1, f'a [dfarrell, {by}]')):
+            with self.subTest(uid=uid):
+                self.assertEqual(self.names(self.merged([], {'items': [dict(row, id='a', uid=uid)]})), [label])
+        self.assertEqual(self.names(self.merged([], {'items': [dict(row, id='a', uid=os.geteuid(), by=by + 'x')]})), [f'a [{by}]'])
+
     def test_a_queued_login_task_stays_while_the_login_row_is_not_listed(self):
         rows = [{'name': 'acli', 'state': 'ok'}]
         queued = {'items': [{'id': 'login-acli', 'needs': ['browser login'], 'what': 'x', 'command': 'relogin acli', 'why': ''}]}
