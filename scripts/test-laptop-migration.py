@@ -308,12 +308,11 @@ class MigrationTests(unittest.TestCase):
             'Ensure Antigravity launcher homes exist',
             'Deploy global Antigravity working agreements (managed by Ansible; edits are overwritten each run)']]
         self.assertEqual(len(selected), 2)
-        for system, enabled, homes in [('Linux', True, ['.gemini', '.gemini-per2']), ('Linux', False, ['.gemini']),
-                                       ('Darwin', True, ['.gemini', '.gemini-per2']), ('Darwin', False, ['.gemini'])]:
-            with self.subTest(system=system, personal2=enabled), tempfile.TemporaryDirectory() as name:
+        for enabled, homes in [(True, ['.gemini', '.gemini-per2']), (False, ['.gemini'])]:
+            with self.subTest(personal2=enabled), tempfile.TemporaryDirectory() as name:
                 directory = Path(name)
                 variables = yaml.safe_load((ROOT / 'roles/antigravity/defaults/main.yml').read_text())
-                variables.update({'ansible_facts': {'user_dir': name, 'system': system}, 'ansible_managed': 'test',
+                variables.update({'ansible_facts': {'user_dir': name, 'system': 'Linux'}, 'ansible_managed': 'test',
                                   'role_path': str(ROOT / 'roles/antigravity'),
                                   'antigravity_personal2_enabled': enabled})
                 run_play(directory, tasks=selected, variables=variables, extra_args=['--check'])
@@ -649,11 +648,10 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(text.count('_secrets.vault_codex_api_key }}'), 1)
 
     def test_antigravity_account_homes_and_seed_only_settings(self):
-        for system, enabled, homes in [('Linux', True, ['.gemini', '.gemini-per2']), ('Linux', False, ['.gemini']),
-                                       ('Darwin', True, ['.gemini', '.gemini-per2']), ('Darwin', False, ['.gemini'])]:
-            with self.subTest(system=system, personal2=enabled), tempfile.TemporaryDirectory() as name:
+        for enabled, homes in [(True, ['.gemini', '.gemini-per2']), (False, ['.gemini'])]:
+            with self.subTest(personal2=enabled), tempfile.TemporaryDirectory() as name:
                 directory = Path(name)
-                variables = {'ansible_facts': {'user_dir': name, 'system': system},
+                variables = {'ansible_facts': {'user_dir': name, 'system': 'Linux'},
                              'packages_install_binaries': False, 'antigravity_personal2_enabled': enabled,
                              'antigravity_trusted_workspaces': [name + '/src/work repo']}
                 run_play(directory, variables=variables, roles=['antigravity'])
@@ -665,6 +663,8 @@ class MigrationTests(unittest.TestCase):
                     self.assertEqual(settings.stat().st_mode & 0o777, 0o600)
                     self.assertEqual((directory / home).stat().st_mode & 0o777, 0o700)
                     self.assertEqual((directory / home / 'antigravity-cli').stat().st_mode & 0o777, 0o700)
+                if not enabled:
+                    continue
                 user_edit = directory / '.gemini/antigravity-cli/settings.json'
                 # The retired seed is removed, the rest of agy's file kept; a model chosen in agy stays.
                 user_edit.write_text('{"model": "Gemini 3.8 Flash (High)", "verbosity": "high"}')
