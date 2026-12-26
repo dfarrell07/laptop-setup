@@ -18,6 +18,7 @@
   ansible.builtin.command:
     argv:
       - "{{ ansible_facts.get('python', {}).get('executable', 'python3') }}"
+      - -I
       - -c
       - |
         import os, sys, unicodedata
