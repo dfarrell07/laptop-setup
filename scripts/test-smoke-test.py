@@ -2593,7 +2593,8 @@ class BrowserCheckTests(unittest.TestCase):
                   self.home / '.local/bin')
 
     def run_block(self, linux=True, molecule='', home1=None, extra_env=None):
-        prelude = ('record() { printf "%s|%s|%s\\n" "$1" "$2" "${3:-}"; }\n'
+        prelude = ('set -euo pipefail\n'
+                   'record() { printf "%s|%s|%s\\n" "$1" "$2" "${3:-}"; }\n'
                    f'CONTAINER="" SYSTEM_ONLY=false IS_LINUX={"true" if linux else "false"} '
                    f'SCRIPT_DIR={shlex.quote(str(ROOT / "scripts"))}\n'
                    '_browser_cli=yes _browser_cli_dl=yes _bc_home2="$HOME/.claude-per2" _bc_home2_off=false\n'
@@ -2660,6 +2661,15 @@ class BrowserCheckTests(unittest.TestCase):
         self.assertEqual(self.run_block(home1=str(self.home / '.claude-alt'))['claude-in-chrome-default'][0], 'PASS')
         (self.home / '.claude-per2/.claude.json').write_text(json.dumps({key: True}))
         self.assertIn('.claude-per2', self.run_block()['claude-in-chrome-default'][1])
+
+    def test_a_crashed_browser_guard_warns_and_the_checks_go_on(self):
+        real = shlex.quote(str(self.tools / 'python3'))
+        for mode, name in [('cic', 'claude-in-chrome-default'), ('hosts', 'chrome-native-hosts')]:
+            with self.subTest(mode=mode):
+                self.stub('python3', f'[ "$3" = {mode} ] && exit 1\nexec {real} "$@"')
+                checks = self.run_block()
+                self.assertEqual(checks[name], ['WARN', f'the check did not run (browser-guard.py {mode})'])
+                self.assertEqual(checks['chrome-debug-port'][0], 'PASS')  # the last check of the block still ran
 
     def test_debug_port_on_linux_matches_browser_processes(self):
         self.assertEqual(self.run_block()['chrome-debug-port'][0], 'PASS')

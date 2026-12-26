@@ -2915,12 +2915,18 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
       $_bc_home2_off || _bc_homes+=("${_bc_home2/#\~/$HOME}")
       # a plain claude, the desktop app and IDEs use ~/.claude.json, seeded while the default home is ~/.claude
       [[ "${_bc_homes[0]%/}" == "$HOME/.claude" ]] && _bc_homes+=("$HOME")
-      _bc_out=$("${_bc_py[@]}" cic "${_bc_homes[@]}" 2>/dev/null | tr '\n' ' ')
-      if [[ -z "$_bc_out" ]]; then record "claude-in-chrome-default" "PASS"
+      _bc_rc=0
+      _bc_out=$("${_bc_py[@]}" cic "${_bc_homes[@]}" 2>/dev/null | tr '\n' ' ') || _bc_rc=$?
+      if [[ -z "$_bc_out" && "$_bc_rc" != 0 ]]; then
+        record "claude-in-chrome-default" "WARN" "the check did not run (browser-guard.py cic)"
+      elif [[ -z "$_bc_out" ]]; then record "claude-in-chrome-default" "PASS"
       else record "claude-in-chrome-default" "WARN" "claudeInChromeDefaultEnabled is true in ${_bc_out% }: Claude in Chrome loads in every session there; turn it off in /config and use cper --chrome (docs/chrome.md)"; fi
 
-      _bc_out=$("${_bc_py[@]}" hosts "$HOME/.config/laptop-setup/native-messaging-hosts.json" 2>/dev/null | head -n 5 | tr '\n' ';')
-      if [[ -z "$_bc_out" ]]; then record "chrome-native-hosts" "PASS"
+      _bc_rc=0
+      _bc_out=$("${_bc_py[@]}" hosts "$HOME/.config/laptop-setup/native-messaging-hosts.json" 2>/dev/null | head -n 5 | tr '\n' ';') || _bc_rc=$?
+      if [[ -z "$_bc_out" && "$_bc_rc" != 0 ]]; then
+        record "chrome-native-hosts" "WARN" "the check did not run (browser-guard.py hosts)"
+      elif [[ -z "$_bc_out" ]]; then record "chrome-native-hosts" "PASS"
       else record "chrome-native-hosts" "WARN" "${_bc_out%;} — a native host runs outside Chrome's sandbox; review it, then make apply CHUNK=agents NOKEY=1 NOSUDO=1 records it"; fi
 
       # the helper prints profiles holding the extension, ?folder for a browser folder it could not list, and here
