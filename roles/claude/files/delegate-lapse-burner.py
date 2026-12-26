@@ -373,9 +373,14 @@ def journal_read(path, limit, tail=False):
         return handle.read(limit)
 
 
+# Shown as nothing or a blank, yet no control or format character to Unicode: joiners, fillers, variation selectors
+INVISIBLE = re.compile('[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]')
+
+
 def journal_clean(text):
-    """The text without control characters (but newlines and tabs) and invisible format characters, which could hide a tag."""
-    return ''.join(c for c in text if c in '\n\t' or unicodedata.category(c) not in ('Cc', 'Cf'))
+    """The text without control, unassigned and private characters (but newlines and tabs) and invisible ones, which could
+    hide a tag."""
+    return INVISIBLE.sub('', ''.join(c for c in text if c in '\n\t' or unicodedata.category(c)[0] != 'C'))
 
 
 def journal_days(folder):
