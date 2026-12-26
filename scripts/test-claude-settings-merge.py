@@ -214,6 +214,13 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(run(self.path, dict(POLICY, hooks={'PreToolUse': [guard]})).stdout.strip(), 'changed')
         self.assertEqual(self.load()['hooks'], {'PreToolUse': [{'matcher': 'Bash', 'hooks': [user]}, guard]})
 
+    def test_a_retired_name_in_another_folder_is_the_users_own_hook(self):
+        guard = {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': '/usr/bin/python3 -I /h/hooks/bash-guard.py'}]}
+        mine = {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': '/u/bin/background-guard.py'}]}
+        self.path.write_text(json.dumps({'hooks': {'PreToolUse': [mine]}}))
+        run(self.path, dict(POLICY, hooks={'PreToolUse': [guard]}))
+        self.assertEqual(self.load()['hooks'], {'PreToolUse': [mine, guard]})
+
     def test_defaults_must_be_an_object(self):
         self.assertNotEqual(run(self.path, POLICY, '--defaults', '[]').returncode, 0)
         self.assertNotEqual(run(self.path, POLICY, '--defaults').returncode, 0)

@@ -77,19 +77,24 @@ def hook_script(hook):
         return None
 
 
+def retired(script, folders):
+    """Whether script is a RETIRED_HOOKS file in one of the policy's hook folders (a user's own background-guard.py is not)."""
+    return bool(script) and os.path.basename(script) in RETIRED_HOOKS and os.path.dirname(script) in folders
+
+
 def merge_hooks(current, policy_hooks):
     """Per event: the user's matcher groups without earlier copies of the policy's hooks (same script), then the
     policy's groups. A group left with no hooks is dropped; anything else is kept as it is."""
     result = dict(current) if isinstance(current, dict) else {}
     for event, groups in policy_hooks.items():
         managed = {hook_script(h) for g in groups for h in g.get('hooks', [])} - {None}
+        folders = {os.path.dirname(s) for s in managed}  # a retired hook is ours only in the folder the policy installs to
         existing = result.get(event)
         existing = [existing] if isinstance(existing, dict) else existing  # one group written without its list
         kept = []
         for group in existing if isinstance(existing, list) else []:
             if isinstance(group, dict) and isinstance(group.get('hooks'), list) and group['hooks']:
-                hooks = [h for h in group['hooks']
-                         if hook_script(h) not in managed and os.path.basename(hook_script(h) or '') not in RETIRED_HOOKS]
+                hooks = [h for h in group['hooks'] if hook_script(h) not in managed and not retired(hook_script(h), folders)]
                 if not hooks:
                     continue
                 group = dict(group, hooks=hooks)
