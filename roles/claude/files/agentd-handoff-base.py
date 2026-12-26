@@ -14,6 +14,7 @@ from pathlib import Path
 
 
 def main(handoff, folder):
+    sys.dont_write_bytecode = True  # python -I ignores PYTHONDONTWRITEBYTECODE; no __pycache__ may land in the checkout
     loader = importlib.machinery.SourceFileLoader("agent_handoff", handoff)
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(module)
