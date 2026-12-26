@@ -856,9 +856,7 @@ def write_health(p, state, detail='', next_try=0):
     now = int(time.time())
     data = {'state': state, 'detail': tidy(detail, 300), 'next_try': next_try, 'last_ok': now if state == 'ok' else old.get('last_ok', 0),
             'since': old.get('since', now) if old.get('state') == state else now}
-    tmp = p['state'] / 'remote-health.json.tmp'
-    tmp.write_text(json.dumps(data, sort_keys=True))
-    os.replace(tmp, p['state'] / 'remote-health.json')
+    write_atomic(p['state'] / 'remote-health.json', json.dumps(data, sort_keys=True).encode())
 
 
 STALE_LOCK_SECONDS = 600     # far longer than any git run here lasts (GIT_SECONDS), so a lock this old has no owner
