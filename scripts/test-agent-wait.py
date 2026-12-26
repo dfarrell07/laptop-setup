@@ -231,7 +231,8 @@ class AgentWaitTests(unittest.TestCase):
 
     def test_cmd_children_are_killed_on_timeout(self):
         marker = self.dir / 'late'
-        wait('--timeout', '1s', '--every', '1s', 'cmd', f'(sleep 3; touch {marker}) & wait')
+        code, last, _ = wait('--timeout', '1s', '--every', '1s', 'cmd', f'(sleep 3; touch {marker}) & wait')
+        self.assertEqual((code, last.split()[0]), (3, 'WAIT-TIMEOUT'))
         time.sleep(4)
         self.assertFalse(marker.exists())
 
@@ -257,14 +258,16 @@ class AgentWaitTests(unittest.TestCase):
         self.procs.append(p)
         time.sleep(1)
         p.terminate()
-        p.communicate(timeout=10)
+        out = p.communicate(timeout=10)[0]
+        self.assertEqual((p.returncode, out.split()[0]), (4, 'WAIT-DEAD'))
         time.sleep(4)
         self.assertFalse(marker.exists())
 
     def test_the_test_command_does_not_inherit_blocked_signals(self):
         out = subprocess.run([sys.executable, '-I', str(SCRIPT), '--timeout', '4s', 'cmd', 'kill -TERM $$; sleep 1; exit 0'],
                              capture_output=True, text=True, timeout=30)
-        self.assertNotIn('WAIT-DONE', out.stdout)
+        # the TERM must kill the test (a failed test, so the wait runs out); a blocked mask would let it exit 0
+        self.assertEqual((out.returncode, out.stdout.split()[0]), (3, 'WAIT-TIMEOUT'))
 
     def test_a_signal_ends_it_with_a_wait_line(self):
         p = subprocess.Popen([sys.executable, '-I', str(SCRIPT), '--timeout', '1h', 'cmd', 'false'], stdout=subprocess.PIPE,
