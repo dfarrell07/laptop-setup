@@ -950,6 +950,22 @@ class OneScriptReadsEveryCommandOnce(unittest.TestCase):
                     ('rm -rf !(a b) /tmp', ROOT_LEVEL), ('!(pkill -f gate)', 'TaskStop')], background=True)
         self.passes(['ls !(a b)', 'echo x; (cd /a; ls)'], background=True)
 
+    def test_a_word_that_ends_in_a_brace_or_starts_with_a_keyword_is_no_separator_or_keyword(self):
+        # Found in round 7: `${x}`, `{a,b}` and find's `{}` read as a closing brace, `if=1` and `case.sh` as keywords, a bare `()`
+        # of `f()(pkill -f gate)` as a glob, and group_heredocs did not take `in esac` or `fi esac` as an end.
+        self.check([('rm -rf {a,b} !(keep) /tmp', ROOT_LEVEL), ('rmdir ${d} !(keep) .', 'working directory'),
+                    ('cat {a,b} !(keep) > out <<EOF\nhi\nEOF', 'Write tool'), ('rmdir $(echo ${x} case) .', 'working directory'),
+                    ('rmdir $(case=1) .', 'working directory'), ('f()(sfltool dumpbtm)', 'sfltool'), ('f()(rm -rf /tmp)', ROOT_LEVEL),
+                    ('f()(cat > f <<EOF\nhi\nEOF\n)', 'Write tool'),
+                    ("{ echo ${x} if; osascript; } <<'EOF'\ntell application \"Finder\" to quit\nEOF", 'osascript'),
+                    ("{ if=1; osascript; } <<'EOF'\ntell application \"Finder\" to quit\nEOF", 'osascript'),
+                    ("{ case x in esac; osascript; } <<'EOF'\ntell application \"Finder\" to quit\nEOF", 'osascript'),
+                    ("{ if true; then :; fi; case x in x) :;; esac; osascript; } <<'EOF'\ntell application \"Finder\" to quit\nEOF",
+                     'osascript')])
+        self.check([('echo $(echo ${x} case); make gate &', 'background'), ('echo $(case=1); make gate &', 'background'),
+                    ('f()(pkill -f gate)', 'TaskStop')], background=True)
+        self.passes(['find . -exec ls {} +', 'echo ${x} !(keep)', 'f() { ls; }'])
+
     def test_a_brace_after_a_keyword_runs_its_command_and_a_bang_waits_only_as_a_command(self):
         self.check([('if true; then {rm -rf /tmp}; fi', ROOT_LEVEL), ('! {rm -rf /tmp}', ROOT_LEVEL),
                     ('for i in 1; do {pkill -f gate}; done', 'TaskStop'), ('make a & echo ! wait', 'wait')], background=True)

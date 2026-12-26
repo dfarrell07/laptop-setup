@@ -48,7 +48,7 @@ HEREDOC = re.compile(rf'(?<!<)<<(?!<)(-?)[ \t]*((?:{WORD_PART})+)')
 # where one command ends and the next begins: && || | |& ; newline ` ( ) a single & (not the & of 2>&1, >&2, &>f) and a
 # { or } standing alone as a word (not `${x}`, `{a,b}` or find's `{}`)
 SEPARATOR = re.compile(r'&&|\|\||\|&|[;\n`()]|(?<!>)\||(?<![<>&|])&(?![>&])|(?<![^\s;&|()`])[{}](?![^\s;&|()`])')
-GROUP_WORDS = re.compile(r'(?<![\w$-])(?:if|while|until|for|case|fi|done|esac)(?![\w-])')  # the words that open and close a compound command
+GROUP_WORDS = re.compile(r'(?<![\w$-])(?:if|while|until|for|case|fi|done|esac)(?=$|[\s;&|(){}`<>])')  # the words that open and close a compound command
 CLOSERS = {'{': '}', '(': ')'}
 COMPOUND_OPEN = {'if': 'fi', 'while': 'done', 'until': 'done', 'for': 'done', 'case': 'esac'}
 PIPELINE_END = re.compile(r'&&|\|\||[;\n`]|(?<![<>&|])&(?![>&])')  # SEPARATOR without |, |&, parentheses and braces
@@ -520,7 +520,7 @@ def command_position(shown, at, after=()):
         j = at - 1
         while j >= 0 and shown[j] in ' \t':
             j -= 1
-        if j < 0 or shown[j] in ';&|(){}\n`':
+        if j < 0 or shown[j] in ';&|()\n`' or (shown[j] in '{}' and (j == 0 or shown[j - 1] in ' \t;&|()\n`')):  # not ${x}, {a,b}, {}
             return True
         for word in (after if hop == 0 else ()) + COMMAND_WORDS:
             start = j - len(word) + 1
@@ -543,6 +543,8 @@ def unglob(shown):
     def blank(m):
         at = m.start()
         before = shown[at - 1] if at else ' '
+        if m.group(0) == '()':
+            return '()'  # f()(pkill -f gate): the parentheses of a function, never a glob
         if at != blanked[0]:
             if before in ';&|(){`':
                 return m.group(0)
@@ -637,7 +639,7 @@ def shell_script(words, at):
     return (i if has_c and i < len(words) else None), i
 
 
-PAREN_OR_CASE = re.compile(r'[()]|(?<![\w$-])(?:case|esac)(?![\w-])')
+PAREN_OR_CASE = re.compile(r'[()]|(?<![\w$-])(?:case|esac)(?=$|[\s;&|(){}`<>])')
 
 
 def closing(shown, at):
@@ -775,7 +777,7 @@ def group_heredocs(view, cuts, operators):
         return i < len(operators) and operators[i] < b
 
     events = [(c.start(), c.end(), c.group(0), True) for c in cuts]
-    events += [(m.start(), m.end(), m.group(0), False) for m in GROUP_WORDS.finditer(view) if command_position(view, m.start())]
+    events += [(m.start(), m.end(), m.group(0), False) for m in GROUP_WORDS.finditer(view) if command_position(view, m.start(), CASE_ENDERS if m.group(0) == 'esac' else ())]
     events.sort(key=lambda e: e[:2])
     stack, top, seg, mark = [], Frame('', False, 0), 0, 0
     for start, end, token, is_cut in events:
