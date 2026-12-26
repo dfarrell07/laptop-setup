@@ -2146,6 +2146,14 @@ class SubmTarballs(SubmBase):
         self.assertEqual(notes[-1], {'what': 'notes', 'reason': '15 more notes were left out'})
         self.assertLessEqual(len(notes), pf.MAX_NOTES + 1)
 
+    def test_a_list_as_long_as_it_is_kept_leaves_no_note(self):
+        snap = self.snapobj()
+        snap.note_cut('o/r#1 check_runs', 100, 100)  # exactly the kept count: nothing was cut
+        snap.note_cut('o/r#1 statuses', 0, 0)
+        snap.note_cut('o/r#1 commits', 100, None)
+        snap.note_cut('o/r#1 check_runs', 100, 101)
+        self.assertEqual(snap.truncated, [{'what': 'o/r#1 check_runs', 'reason': 'only 100 of 101 are kept'}])
+
     def extract(self, data, name='t'):
         snap = self.snapobj()
         self.tarball('o/r', 'main', data)
