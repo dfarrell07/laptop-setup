@@ -498,7 +498,7 @@ class FleetSign(Case):
         self.assertIn("swarm bypass: this machine's switch, agent_swarm_allow_bypass in config.yml, is off (default)", text)
         self.assertIn('BYPASS (parsed agent) in the staged spec, machine m: agent chief: mode bypass', text)
         self.assertIn(f'BYPASS (text scan, may be a comment) in the staged spec, line {self.BYPASS_LINE}: mode: bypass', text)
-        self.assertIn('  m/chief: claude/personal, group None, mode bypass, posture draft-only', text)  # the agent's own line says it too
+        self.assertIn('  m/chief: claude/personal, content personal, mode bypass, posture draft-only', text)  # the agent's own line says it too
         self.assertIn('refused on this machine while agent_swarm_allow_bypass is off here', text)
         self.assertNotIn('BOTH SWITCHES ARE ON', text)
         # the switch is on the screen twice (top, and with the entries just above the question); the entries once
