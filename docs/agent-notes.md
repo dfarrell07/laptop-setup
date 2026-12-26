@@ -196,8 +196,8 @@ Tests: `SmokeCheckTests` in
 
 ## What it does not do
 
-- It does not set up keys or the repository (`make agent-notes-init`), and it does not move notes between the spool, the
-  checkout and the remote on its own (`sync` does, from the timer).
+- It does not set up keys or the repository (`make agent-notes-init`), and only `sync` moves notes between the spool, the
+  checkout and the remote (from the timer, or the quick sync an `append` starts).
 - Key isolation is honest, not strong: any agent running as the same user can read the keys. The store is for content the owner
   accepts as that open; secrets are refused at `append`, not protected.
 - It does not decide what is current. `--latest` and the review fold do.

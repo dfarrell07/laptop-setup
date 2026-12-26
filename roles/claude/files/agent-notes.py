@@ -21,7 +21,7 @@ Files (all under HOME, nothing else is read):
   ~/.local/share/agent-notes/repo/        the checkout; store.yml at its root (version, repo_id, age_recipient, areas, max_entry_bytes)
   ~/.local/state/agent-notes/             the spool/, the counter and its lock
 
-Exit codes: 0 done, 5 (sync) the remote was not reached and the notes wait in the checkout, 2 usage or a broken setup, 3 refused by policy (nothing written), 4 not configured or spool full (nothing written).
+Exit codes: 0 done, 5 (sync) the remote was not reached and the notes wait in the checkout, 2 usage or a broken setup, 3 refused by policy (nothing written), 4 not configured or spool full (nothing written). `check` alone answers 0 ok, 1 not configured, 2 broken.
 """
 import argparse
 import atexit
