@@ -20,9 +20,10 @@ JOBS = yaml.safe_load((ROOT / '.github/workflows/linting.yml').read_text())['job
 # Top-level paths that cannot change what the molecule scenarios converge, so a PR touching only them may skip molecule
 # (test_every_file_a_scenario_reads_runs_it finds the few files under scripts/ that can)
 MOLECULE_SKIPPABLE = {'.ansible-lint', '.claude', '.githooks', '.github', '.gitignore', '.gitleaks.toml',
-                      '.markdownlint.yml', '.npmrc', '.yamllint', 'AGENTS.md', 'CLAUDE.md', 'LICENSE',
+                      '.markdownlint.yml', '.npmrc', '.yamllint', 'AGENTS.md', 'CLAUDE.md', 'LICENSE', 'Makefile',
                       'README.md', 'SECURITY.md', 'commitlint.config.js', 'docs', 'package-lock.json', 'package.json',
-                      'chrome-bookmarks', 'local_bookmarks.yml.example', 'plans', 'references', 'scripts', 'test-var-override.sh'}
+                      'chrome-bookmarks', 'local_bookmarks.yml.example', 'plans', 'pre-flight.yml', 'references', 'scripts',
+                      'site.yml', 'test-var-override.sh'}
 
 
 def step_run(job, name):
@@ -130,12 +131,13 @@ class WorkflowGuardTests(unittest.TestCase):
         gated = {'macos', 'packages-binaries'}
         cases = [(['docs/x.md'], set()),
                  (['plans/x.md'], set()),
+                 (['Makefile', 'site.yml', 'pre-flight.yml'], set()),  # no scenario reads them
                  (['scripts/pr-land.py', 'scripts/run-tests.py', 'scripts/test-chrome.py'], set()),
                  (['scripts/not-smoke-test.sh', 'scripts/smoke-test.sh.md', 'docs/common/x'], set()),
                  (['molecule/fedora/converge.yml', 'scripts/test-chrome.py'], every - gated),
                  (['roles/redhat/tasks/main.yml', 'README.md'], every - gated),
                  (['roles/drive_sync/tasks/main.yml'], every - gated),  # no scenario converges it
-                 (['roles/system/tasks/main.yml', 'Makefile', 'site.yml'], every - gated),
+                 (['roles/system/tasks/main.yml', 'Makefile'], every - gated),
                  (['molecule/macos/converge.yml'], every - {'packages-binaries'}),
                  (['roles/system/defaults/main.yml'], every - {'packages-binaries'}),
                  (['roles/desktop/templates/sway-config.j2'], every - {'packages-binaries'}),

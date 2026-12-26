@@ -67,7 +67,7 @@ jobs:
           SHARED_PATHS+='|scripts/(smoke-test\.sh|vault-pass-ci\.sh|vault-lock\.py|vault-path\.sh|vault-shared\.sh|yubikey-lib\.sh'
           SHARED_PATHS+='|parse-config\.py|verify-ansible-args\.sh|secret-vars\.json|validate-ssh-keys\.py'
           SHARED_PATHS+='|verify-collections\.sh|gpg-policy\.sh|machine-lock\.py)$'
-          ANSIBLE_PATHS="^(${SHARED_PATHS}|molecule/|roles/|site\.yml|pre-flight\.yml|Makefile\$)"
+          ANSIBLE_PATHS="^(${SHARED_PATHS}|molecule/|roles/)"
           # The macOS runners are the scarcest: only its own files and the roles it converges run that scenario.
           MACOS_PATHS="^(${SHARED_PATHS}|molecule/macos/"
           MACOS_PATHS+='|roles/(common|packages|ssh|dotfiles|git_repos|notes|containers|desktop|claude|codex)/'
