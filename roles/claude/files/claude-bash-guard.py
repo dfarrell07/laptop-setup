@@ -251,7 +251,7 @@ def resolve(pairs):
         elif base in WRAPPERS:
             chain.append(base)
             i += 1
-            while i < len(pairs) and pairs[i][0].startswith('-') and pairs[i][0] != '-':
+            while i < len(pairs) and pairs[i][0].startswith('-') and (pairs[i][0] != '-' or base == 'env'):  # env - clears the environment
                 option = pairs[i][0]
                 if base == 'command' and re.fullmatch(r'-[pvV]*[vV][pvV]*', option):
                     return None  # command -v cat: runs nothing

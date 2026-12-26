@@ -623,6 +623,11 @@ class OneScriptReadsEveryCommandOnce(unittest.TestCase):
                     ('rm -rf `echo $HOME`', RM_RUNTIME), ('rm -rf `pwd`/x', RM_RUNTIME)])
         self.passes(['echo `rm -f /a/b/c`', 'echo "rm -rf /tmp"', "'rm -rf /tmp'", 'echo hi >| /a/b/c'])
 
+    def test_env_with_a_bare_dash_runs_the_command_after_it(self):
+        self.check([('env - rm -rf /tmp', ROOT_LEVEL), ('env - sfltool dumpbtm', 'sfltool'),
+                    ('env - cat > f <<EOF\nx\nEOF', 'Write tool')])
+        self.check([('env - pkill -f gate', 'TaskStop')], background=True)
+
     def passes(self, commands, background=False):
         for command in commands:
             with self.subTest(command=command):
