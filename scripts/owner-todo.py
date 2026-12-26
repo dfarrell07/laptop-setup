@@ -226,7 +226,8 @@ def login_items(logins):
 
 STALE_CLONE = re.compile(r'(?:~|\$HOME|/home/[^/\s]+)/src/dfarrell07/laptop-setup(?![\w-])')
 OTHER_MACHINE = re.compile(r'\b(?:mac(?:os|book)?|mini|old laptop|other machine)\b', re.I)
-PROSE = re.compile(r'\((?:only|if|optional|see|then)\b|^\s*(?:see|edit|run|open|go)\s', re.I)
+# `open` and `go` are commands too: they are prose only before an article or a preposition ("open the page", "go to ...")
+PROSE = re.compile(r'\((?:only|if|optional|see|then)\b|^\s*(?:(?:see|edit|run)\s|(?:open|go)\s+(?:the|a|an|to|into|your)\s)', re.I)
 
 
 def command_problem(command, needs=''):
@@ -238,7 +239,7 @@ def command_problem(command, needs=''):
         return 'it names the stale clone ~/src/dfarrell07/laptop-setup; use the live checkout ~/laptop-setup'
     if PROSE.search(text) and 'browser' not in needs:  # a browser step may hold a page and a short instruction: nothing to paste
         return 'the command holds prose, not shell (an "(only if ...)" aside, "see ...", "edit ..."); put the condition in the why'
-    if re.match(r'make\s+(?!-C\b)', text):
+    if re.match(r'make(?!\S)(?!\s+-C)', text):
         return 'make runs in the current directory, which is not a checkout; start with cd ~/laptop-setup &&'
     return ''
 
