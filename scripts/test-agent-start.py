@@ -4175,12 +4175,10 @@ exec {shutil.which('mv')} "$@"
         self.assertFalse((forged / 'launched').exists())
         self.assertEqual(sha, hashlib.sha256((self.state() / S / 'settings.json').read_bytes()).hexdigest())
 
-    def test_the_documented_sample_posture_file_passes_the_check_and_denies_the_documented_commands(self):
-        docs = (ROOT / 'docs/agent-start.md').read_text()
-        m = re.search(r'## Posture files.*?```json\n(.*?)```', docs, re.S)
-        self.assertIsNotNone(m, 'docs/agent-start.md has no json sample under "Posture files"')
-        sample = self.settings_file(m.group(1), 'sample.json')
-        permissions = json.loads(m.group(1))['permissions']
+    def test_the_shipped_swarm_posture_file_passes_the_check_and_denies_the_documented_commands(self):
+        text = (ROOT / 'roles/claude/files/agent-swarm-posture-draft-only.json').read_text()
+        sample = self.settings_file(text, 'sample.json')
+        permissions = json.loads(text)['permissions']
         for needle in ('gh pr review', 'gh pr comment', 'gh pr merge', 'gh pr close', 'gh api', 'git push'):
             self.assertTrue(any(needle in rule for rule in permissions['deny']), needle)
         self.assertNotIn('defaultMode', permissions)
