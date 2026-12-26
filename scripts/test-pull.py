@@ -112,6 +112,16 @@ class PullTests(unittest.TestCase):
             (self.clone / path).write_bytes(CIPHER)
             git(self.clone, 'update-index', '--skip-worktree', '--', path)
 
+    def test_refuses_an_incoming_commit_whose_vault_is_not_a_stub(self):
+        head = git(self.clone, 'rev-parse', 'HEAD')
+        self.upstream_commit(VAULT, CIPHER.decode())
+        result = self.pull()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f'{VAULT} is not a vault stub', result.stderr)
+        self.assertEqual(git(self.clone, 'rev-parse', 'HEAD'), head)
+        self.assertEqual((self.clone / VAULT).read_bytes(), CIPHER)
+        self.assertEqual(git(self.clone, 'ls-files', '-v', '--', VAULT)[0], 'S')
+
     def test_git_environment_overrides_are_refused_before_recovery(self):
         backup = self.clone / '.git/vault.yml.pull-backup'
         alternate = self.clone.parent / 'alternate-index'

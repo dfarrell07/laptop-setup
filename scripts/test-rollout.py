@@ -495,7 +495,8 @@ class MakeInjectionTests(unittest.TestCase):
             self.assertNotIn(' ', str(marker))
             # make re-expands a CHUNK= value, so $$ reaches the recipe as $: it would create the marker file if the
             # recipe put the value into the shell command line.
-            result = subprocess.run(['make', *[a.replace('PAYLOAD', f'$$(>{marker})') for a in args]], cwd=ROOT,
+            # -o .venv: never build one here, where a failed pip would read as the refusal
+            result = subprocess.run(['make', '-o', '.venv', *[a.replace('PAYLOAD', f'$$(>{marker})') for a in args]], cwd=ROOT,
                                     capture_output=True, text=True, timeout=120)
             return result, marker.exists()  # evaluate before the temporary directory disappears
 
@@ -504,15 +505,16 @@ class MakeInjectionTests(unittest.TestCase):
             with self.subTest(target=target):
                 result, created = self.run_make(target, 'CHUNK=PAYLOAD')
                 self.assertNotEqual(result.returncode, 0)
+                self.assertIn('unknown chunk', result.stderr)
                 self.assertFalse(created, 'CHUNK was executed as shell text')
 
-
-@unittest.skipUnless(platform.system() == 'Linux', 'system chunks are linux_only: refused before the prompt elsewhere')
     def test_container_variable_is_not_executed(self):
         result, created = self.run_make('smoke-test-container', 'CONTAINER=PAYLOAD')
         self.assertIn('invalid CONTAINER name', result.stderr)
         self.assertFalse(created, 'CONTAINER was executed as shell text')
 
+
+@unittest.skipUnless(platform.system() == 'Linux', 'system chunks are linux_only: refused before the prompt elsewhere')
 class ConfirmationTests(unittest.TestCase):
     """The high-risk prompt must reach the terminal (stderr), never the arguments make captures (stdout)."""
 
