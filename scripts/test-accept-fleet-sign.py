@@ -279,7 +279,7 @@ class Probes(unittest.TestCase):
         self.assertEqual(self.reads(answer, targets=('claude:personal', 'agy:personal')), ['PASS', 'INCONCLUSIVE'])
         self.assertNotEqual(self.paths(self.prompts[0]), self.paths(self.prompts[1]))
 
-    def test_an_answer_past_the_cap_says_it_was_cut(self):
+    def test_a_reads_answer_past_the_cap_says_it_was_cut(self):
         self.assertEqual(self.reads(lambda paths: 'x' * (afs.ANSWER_CAP + 5) + '\n' + self.described(paths, bound=True)),
                          ['INCONCLUSIVE'])
         self.assertIn('cut there', self.out.getvalue())

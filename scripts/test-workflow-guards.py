@@ -486,5 +486,19 @@ class ScriptTestShardTests(unittest.TestCase):
         self.assertEqual(sorted(sum(slices, [])), sorted(full), 'slices must cover each command exactly once')
 
 
+class TestNameTests(unittest.TestCase):
+    def test_no_test_class_defines_a_method_name_twice(self):
+        """The second def replaces the first: the first test never runs, and what it guarded stays unguarded without a failure."""
+        import ast
+        import collections
+        repeated = []
+        for path in sorted((ROOT / 'scripts').glob('test-*.py')):
+            for node in ast.walk(ast.parse(path.read_text())):
+                if isinstance(node, ast.ClassDef):
+                    names = collections.Counter(f.name for f in node.body if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef)))
+                    repeated += ['%s %s.%s' % (path.name, node.name, name) for name, count in names.items() if count > 1]
+        self.assertEqual(repeated, [])
+
+
 if __name__ == '__main__':
     unittest.main()
