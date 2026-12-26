@@ -567,7 +567,7 @@ def swarm_digest(root, files, home=None):
         raise Refusal(f'the staged swarm.yml cannot be checked: {safe(err)}') from None
     if report.errors:
         more = f' (+{len(report.errors) - 3} more)' if len(report.errors) > 3 else ''
-        raise Refusal(f'agent-swarm would refuse the staged swarm spec: {safe("; ".join(report.errors[:3]))}{more}')
+        raise Refusal(f'agent-swarm would refuse the staged swarm spec: {safe("; ".join(report.errors[:3]).replace(chr(10), "\\n"))}{more}')
     return spec.digest
 
 

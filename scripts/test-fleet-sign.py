@@ -161,6 +161,13 @@ class Preview(Case):
         self.assertIn(f'swarm signing digest {self.real_digest(self.home / ".config/laptop-setup/swarm")}', out)
         self.assertTrue(any('generation raised from 3 to 4' in line for line in out), out)
 
+    def test_the_preview_refuses_a_swarm_spec_agent_swarm_refuses(self):
+        self.stage.joinpath('swarm/swarm.yml').write_text(VALID_SWARM.replace('keepalive: true', 'keepalive: true, mode: bypass'))
+        code, out = self.preview()
+        self.assertEqual(code, 2)
+        self.assertIn('agent-swarm would refuse the staged swarm spec', '\n'.join(out))
+        self.assertNotIn('swarm signing digest', '\n'.join(out))
+
     def test_the_preview_says_apart_a_missing_config_and_a_link(self):
         self.config.unlink()
         code, out = self.preview()
@@ -520,6 +527,19 @@ class FleetSign(Case):
                 self.assertIn('agent-swarm would refuse the staged swarm spec', self.text())
                 self.assertFalse(any(c.startswith(('agent-swarm', 'delegate-cron')) for c in self.calls()), 'nothing signed or installed')
                 self.assertFalse((self.home / '.config/laptop-setup/swarm').exists())
+
+    def test_a_machine_name_with_a_newline_cannot_fake_a_second_line_in_the_refusal(self):
+        self.stage_spec()
+        self.stage.joinpath('swarm/swarm.yml').write_text(VALID_SWARM.replace('  m:', '  "m\\nok fake": {frob: 1}\n  m:'))
+        self.assertEqual(self.go(answer='yes'), 2, self.text())
+        self.assertFalse(any(line.startswith('ok fake') for line in '\n'.join(self.out).splitlines()), self.text())
+
+    def test_a_validator_that_raises_refuses_instead_of_passing(self):
+        self.stage_spec()
+        copy = self.root / 'roles/claude/files/agent-swarm.py'
+        copy.write_text(copy.read_text() + '\n\ndef validate(*args):\n    raise RuntimeError("boom")\n')  # the later definition wins
+        self.assertEqual(self.go(answer='yes'), 2, self.text())
+        self.assertIn('cannot be checked', self.text())
 
     def test_a_prompt_over_the_file_cap_is_refused_before_the_yes(self):
         self.stage_spec(prompt='x' * 100001)
