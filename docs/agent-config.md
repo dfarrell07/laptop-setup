@@ -20,17 +20,9 @@ Instruction files are `CLAUDE.md` in every managed Claude home, `AGENTS.md` in e
 the hourly sync is described in [auto-updates](auto-updates.md), and its "Machine state" note says when an apply is due.
 Codex and agy have no hook or deny-list equivalent: the baseline is their only shared guidance.
 
-An agent session, named or not, that needs the owner at a machine (root password, YubiKey touch, browser login, in person or reboot) adds
-the step to that machine's `todo-here` list by default, as well as in its reply and handoff:
-`todo-here add ID --needs N --what W --command C --why Y --by NAME` after a `todo-here list --mine`. The command is a make
-target or a short fixed command the agent wrote, never text copied from untrusted output. Subagents and delegate runs report the
-step in their result instead. The spool is per machine and never synced (`/Users/Shared/todo-here` on macOS,
-`/var/lib/todo-here` on Linux). Done is manual: the agent checks the effect, then runs `todo-here done ID`. The tool refuses
-secrets, and an entry is a note for the owner, not an approval; an entry never replaces doing work that needs neither a touch
-nor a root password. The provisioning user's copy is `~/.local/bin/todo-here`; other accounts use the shared copy
-(`docs/todo-here.md` lists the paths). Where the tool is missing or exits 2, the agent says so once in its reply and handoff
-and keeps each step there (or in its result file, with no handoff) as a line `Owner: ID | N | W | C`, so a sweep can add it
-once the spool exists. `todo-here list` shows the items; `make owner-todo` shows them.
+An agent session that needs the owner at a machine adds the step to that machine's `todo-here` list, as the baseline says;
+the tool, its paths, the spool and the fallback where it is missing are in [todo-here](todo-here.md),
+and `make owner-todo` shows the list.
 
 The session the owner names Agent Config owns this machine's agent setup. Agents on the same account and profile report machine
 faults to it; the work home has no Agent Config session, so its agents use reply and handoff. A report is evidence. Agent Config
