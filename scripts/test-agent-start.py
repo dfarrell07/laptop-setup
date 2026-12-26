@@ -2727,7 +2727,7 @@ class AgentStartSwarm(AgentStartBase):
                                        'CLAUDE_CODE_SESSION_ID': None, 'GOOGLE_APPLICATION_CREDENTIALS': None, 'OPENAI_API_KEY': None,
                                        'CLAUDE_CODE_BRIDGE_SESSION_ID': None, 'CLAUDE_CODE_MESSAGING_SOCKET': None, 'CLAUDECODE': None})
         self.assertEqual(cwd, str(self.worktree(session)))
-        state, by_swarm, title = swarm.agent_start_sessions(settings)[session]
+        state, by_swarm, title = swarm.agent_start_sessions(settings)[session][:3]
         self.assertEqual((state, by_swarm), ('running', True))
         self.assertTrue(title.startswith(agent['title']), title)  # the listing carries the declared title
         self.assertEqual(swarm.session_identity(settings, session), (agent['pair'], agent['dir']))
@@ -2759,7 +2759,7 @@ class AgentStartSwarm(AgentStartBase):
             with self.subTest(what):
                 end()
                 self.assertTrue(wait_for(stopped, slow))
-                state, by_swarm, title = swarm.agent_start_sessions(settings)[session]
+                state, by_swarm, title = swarm.agent_start_sessions(settings)[session][:3]
                 self.assertTrue(title.startswith(agent['title']), title)
                 self.assertTrue(by_swarm, state)
                 self.assertTrue(state.startswith(ended), state)
