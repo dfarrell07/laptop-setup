@@ -447,6 +447,11 @@ def esc(data):
                    for ch in text)
 
 
+def esc_line(value):
+    """One line of printable text: esc, with newlines and tabs shown as \\xNN too, so a value cannot start a line of its own."""
+    return esc(str(value).encode()).replace('\n', '\\x0a').replace('\t', '\\x09')
+
+
 def signer_lines(text):
     """The items under agent_swarm_allowed_signers in config.yml text."""
     found, on = [], False
@@ -469,8 +474,10 @@ def agent_summary(root, files):
         spec.loader.exec_module(module)
         data = module.parse_yaml(files.get('swarm.yml', b''))
         lines = []
-        for machine, body in (data.get('machines') or {}).items():
-            for agent in (body or {}).get('agents') or []:
+        machines = data.get('machines') or {}
+        for machine, body in (machines.items() if isinstance(machines, dict) else ()):
+            agents = body.get('agents') if isinstance(body, dict) else None
+            for agent in agents if isinstance(agents, list) else ():
                 if not isinstance(agent, dict):
                     continue
                 pair = str(agent.get('pair'))
@@ -485,7 +492,108 @@ def agent_summary(root, files):
         return []
 
 
-def show(home, staged, signer, fingerprint, stale, notes, out, signers=(), digests=None, agents=()):
+BYPASS_KEY = 'agent_swarm_allow_bypass'
+VAULTED = '!vault'  # what the reader takes a vaulted value as: something it cannot read, so never off
+BYPASS_KEY_RE = re.compile(rf"""^["']?{BYPASS_KEY}["']?[ \t]*:[ \t]*(?:![a-z]+[ \t]+)?["']?([^\s#"']*)""", re.M)
+
+
+def bypass_switch(config_text):
+    """The machine switch for a swarm session in bypass mode, read from config.yml: False when it is plainly off or absent (the
+    role default), True when it is on, 'unknown' when the file does not parse or the key is set twice to different answers. The
+    role reads true and yes (any case) as on and its assert refuses anything else, so any value that is not plainly false is
+    shown as on; a vaulted value is 'unknown' too, and 'unknown' is to be treated as on, never as off."""
+    off = ('false', 'no', 'off', '0', '', 'none', 'null', '~')
+    texts = [v.strip().lower() for v in BYPASS_KEY_RE.findall(config_text)]
+    try:
+        import yaml
+
+        class Loader(yaml.SafeLoader):
+            """What the roles read: !unsafe is plain data and !vault is opaque."""
+
+        def unsafe(loader, node):
+            if isinstance(node, yaml.MappingNode):
+                return loader.construct_mapping(node, deep=True)
+            if isinstance(node, yaml.SequenceNode):
+                return loader.construct_sequence(node, deep=True)
+            return loader.construct_scalar(node)
+        Loader.add_constructor('!unsafe', unsafe)
+        Loader.add_constructor('!vault', lambda loader, node: VAULTED)
+        for doc in yaml.load_all(config_text, Loader=Loader):  # noqa: S506 - SafeLoader subclass
+            if isinstance(doc, dict) and BYPASS_KEY in doc:
+                texts.append(str(doc[BYPASS_KEY]).strip().lower())
+    except Exception:  # noqa: BLE001 - whatever the parser says, the answer is "cannot tell"
+        return True if any(t not in off for t in texts) else 'unknown'
+    if VAULTED in texts:
+        return 'unknown'  # a vaulted switch: its value is not for this to read
+    if any(t in off for t in texts) and any(t not in off for t in texts):
+        return 'unknown'  # the key is set both ways (twice, or a text scan and the parser disagree): which one wins is not for this to guess
+    return any(t not in off for t in texts)
+
+
+def bypass_entries(root, files):
+    """[(kind, where, text)] for every place the staged swarm.yml asks for mode bypass: each parsed agent whose mode holds `bypass`
+    (kind 'parsed'), and every line of the text that mentions it (kind 'text': it may be a comment or a prompt's words; a YAML
+    escape cannot hide the first, the second needs no parser). Today agent-swarm validate refuses such a mode, and sign stops before
+    the screen, so the parsed kind is unreachable until a validator change lets a bypass agent through: it is kept so that change
+    cannot hide one from this screen."""
+    raw = files.get('swarm.yml', b'')
+    found = []
+    for n, line in enumerate(raw.decode('utf-8', 'replace').splitlines(), 1):
+        # a window around each mention, so a long line cannot push one out of view
+        for at in (m.start() for m in re.finditer('bypass', line.lower())):
+            found.append(('text', f'line {n}', esc_line(line[max(0, at - 100):at + 100].strip())))
+    try:
+        spec = importlib.util.spec_from_file_location('fleet_sign_agent_swarm', root / 'roles/claude/files/agent-swarm.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        data = module.parse_yaml(raw)
+    except Exception:  # an unparsable spec is refused by swarm_digest before the yes; the text scan above already ran
+        return found
+    # a part of another shape is skipped, never a reason to stop looking: a later machine's bypass agent is still shown
+    machines = data.get('machines') if isinstance(data, dict) else None
+    for machine, body in (machines.items() if isinstance(machines, dict) else ()):
+        agents = body.get('agents') if isinstance(body, dict) else None
+        for agent in agents if isinstance(agents, list) else ():
+            mode = agent.get('mode') if isinstance(agent, dict) else None
+            if isinstance(mode, str) and 'bypass' in mode.lower():
+                pair = str(agent.get('pair'))
+                posture = agent.get('posture') or ('draft-only' if pair.startswith('claude/') else 'normal')
+                found.append(('parsed', f'machine {esc_line(machine)}',
+                              f'agent {esc_line(agent.get("name"))}: mode {esc_line(mode)}, posture {esc_line(posture)}'))
+    return found
+
+
+def show_bypass(on, entries, out, summary=False):
+    """The two switches for a swarm session without permission prompts, both shown before the yes. The definitive warning is
+    only for an agent the parser reads as mode bypass; a line that merely mentions the word (a comment) is labelled as text.
+    With summary, only the switch and a pointer: the entries are listed once, below the files, where the yes is asked."""
+    state = 'UNKNOWN (config.yml cannot be read as one answer; treat it as ON)' if on == 'unknown' else 'ON' if on else 'off (default)'
+    out(f"swarm bypass: this machine's switch, {BYPASS_KEY} in config.yml, is {state}; this run does not change it "
+        "(the signature covers every machine in the spec, and each reads its own switch, not shown here)")
+    if summary:
+        if entries:
+            out(f'  {len(entries)} staged line(s) mention bypass: listed once, after the files, just above the question.')
+        return
+    parsed = [e for e in entries if e[0] == 'parsed']
+    for kind, where, text in entries:
+        out(f'  BYPASS ({"parsed agent" if kind == "parsed" else "text scan, may be a comment"}) in the staged spec, {where}: {text}')
+    if parsed and on is True:
+        out('  BOTH SWITCHES ARE ON: the agent(s) above will run without permission prompts. Sign only if that is what you want.')
+    elif parsed and on == 'unknown':
+        out('  The switch is UNKNOWN: if it is on, the agent(s) above will run without permission prompts. Fix config.yml first.')
+    elif parsed:
+        out(f'  The entries above are refused on this machine while {BYPASS_KEY} is off here; another machine with it on '
+            'runs its own.')
+    if parsed:
+        out("  Under bypass, draft-only is only prefix Bash deny rules: bash -c 'git push', env git push, git --no-pager push "
+            'and a token read are not denied.')
+    elif entries:
+        out('  No agent parses as mode bypass: the lines above only mention the word.')
+    elif on:
+        out('  No staged agent asks for bypass.')
+
+
+def show(home, staged, signer, fingerprint, stale, notes, out, signers=(), digests=None, agents=(), bypass=None):
     out(f'Key to trust and sign with: {fingerprint}')
     out(f'  comment: {" ".join(signer.split()[2:]) or "(none)"}')
     out('agent_swarm_allowed_signers after this run (every key here is trusted by the scheduler and the agent set):')
@@ -493,6 +601,8 @@ def show(home, staged, signer, fingerprint, stale, notes, out, signers=(), diges
         out(f'  {safe(line)}')
     for note in notes:
         out(f'NOTE: {note}')
+    if bypass is not None:
+        show_bypass(*bypass, out, summary=True)
     for name, files in staged.items():
         out(f'\n=== {name} (installs into ~/.config/laptop-setup/{name}/) ===')
         for rel, data in files.items():
@@ -522,6 +632,8 @@ def show(home, staged, signer, fingerprint, stale, notes, out, signers=(), diges
     out(f'agents: {len(agents)}')
     for line in agents:
         out(line)
+    if bypass is not None and (bypass[0] or bypass[1]):
+        show_bypass(*bypass, out)  # the entries, after the long listing, where the yes is asked
     out('\nconfig.yml: delegate_cron_enabled: true, agent_swarm_enabled: true, and this key in agent_swarm_allowed_signers')
     out('On yes this run does the rest itself, nothing for you to apply: it applies '
        f'{", ".join(CHUNKS)} (NOKEY=1 NOSUDO=1), installs exactly the above, validates, and asks for two touches.')
@@ -758,6 +870,25 @@ def write_staging(home, want):
             atomic_write(folder / rel, data, 0o600)
     except (OSError, Refusal) as err:
         raise StepFailed(f'stage again: {err}') from None
+
+
+def applied_switch_refusal(home, root, after, shown):
+    """The applies read config.yml again as they ran: an edit made while they ran must not turn the swarm's bypass switch on behind
+    a screen that showed it off, nor be sealed by the touches that follow. config.yml must still be what was written, and the
+    installed agent-start must carry the switch as shown (a missing agent-start starts no session at all)."""
+    if read_config(root / 'config.yml') != after:
+        raise StepFailed('config.yml changed while the chunks were applied: nothing is signed; run make fleet-sign again')
+    try:
+        text = (home / '.local/bin/agent-start').read_text(errors='replace')
+    except FileNotFoundError:
+        return
+    lines = re.findall(r'^SWARM_ALLOW_BYPASS=(\S*)', text, re.M)
+    if shown == 'unknown':
+        return  # shown as unknown, to be read as on: either value is what the screen said could be
+    want = '1' if shown is True else '0'
+    if lines != [want]:
+        raise StepFailed(f'the installed agent-start has SWARM_ALLOW_BYPASS={",".join(lines) or "(none)"}, not the {want} shown: '
+                         'nothing is signed; run make fleet-sign again')
 
 
 def verify_installed(home, staged):
@@ -1034,8 +1165,9 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
         stale = stale_files(home, staged)
         after = config_after(config_text, signer)
         env = {**os.environ, 'PATH': f'{home}/.local/bin:{os.environ.get("PATH", "")}', 'SSH_ASKPASS_REQUIRE': 'never'}
+        bypass = (bypass_switch(after), bypass_entries(root, staged['swarm']))
         show(home, staged, signer, result.stdout.strip(), stale, notes, out, signer_lines(after), digests,
-             agents=agent_summary(root, staged['swarm']))
+             agents=agent_summary(root, staged['swarm']), bypass=bypass)
         out('Compare with the todo item (the screen above is long):')  # the same lines show() printed, next to the prompt
         out(f'  catalog sha256       {sha(staged["delegate-cron"]["catalog.yml"])}')
         out(f'  swarm signing digest {digests["swarm"]}')
@@ -1051,7 +1183,13 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
         if answer != 'yes':
             out('fleet-sign: nothing changed (only the whole word yes goes on)')
             return 2
+        # the switch on the screen is the one applied: an edit made while the screen was read is not taken on that yes
+        if read_config(root / 'config.yml') != config_text:
+            raise Refusal('config.yml changed after it was shown: run make fleet-sign again')
         write_config(root / 'config.yml', config_text, signer)
+        if read_config(root / 'config.yml') != after:
+            out('fleet-sign: refused: config.yml changed after it was shown; nothing applied or signed (run make fleet-sign again)')
+            return 2
     except Refusal as err:
         out(f'fleet-sign: refused, nothing changed: {safe(err)}')
         return 2
@@ -1081,6 +1219,8 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
                 step = f'apply {chunk}'
                 out(f'fleet-sign: {step} (no sudo, no touch; can take several minutes on a busy machine) ...')
                 run(step, [make, 'apply', f'CHUNK={chunk}', 'NOKEY=1', 'NOSUDO=1'], log, env, cwd=root, out=out)
+            step = 'config.yml and the switch as shown'
+            applied_switch_refusal(home, root, after, bypass[0])
             step = 'install'
             install(home, staged, stale)
             touches = 0

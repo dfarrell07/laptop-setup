@@ -463,6 +463,164 @@ class FleetSign(Case):
         self.assertIn(f'agent-swarm sign --key {key} --expect-sha256 {digest}', self.calls())
         self.assertFalse(any(c.startswith('agent-swarm validate --spec') for c in self.calls()), 'no tool and no temporary folder')
 
+    BYPASS_LINE = 12  # the line of `mode:` in bypass_spec
+
+    def bypass_spec(self, mode='bypass'):
+        """A valid spec with a bypass agent. agent-swarm validate refuses mode bypass today (and sign then stops before the
+        screen: test_a_bypass_spec_is_refused_before_the_screen), so the temp repo's copy accepts any mode: the screen is a
+        second look that must still show every bypass entry if a validator ever lets one through."""
+        self.stage_spec()
+        copy = self.root / 'roles/claude/files/agent-swarm.py'
+        text = copy.read_text()
+        conds = ("elif 'bypass' in mode.lower():", 'elif harness and mode not in MODES[harness]:')
+        if text.count('elif False:') == 0:  # a second call finds the copy patched
+            for cond in conds:
+                self.assertEqual(text.count(cond), 1, cond)  # reworded or moved upstream: look again before patching
+            for cond in conds:
+                text = text.replace(cond, 'elif False:')
+        copy.write_text(text)
+        self.stage.joinpath('swarm/swarm.yml').write_text(
+            'version: 1\nserial: 1\nmachines:\n  m:\n    agents:\n      - name: chief\n        pair: claude/personal\n'
+            f'        content: personal\n        dir: ~/src/x\n        keepalive: true\n        title: A\n        mode: {mode}\n'
+            '        prompt: prompts/a.md\n')
+
+    def test_a_bypass_spec_is_refused_before_the_screen(self):
+        self.stage_spec()
+        self.stage.joinpath('swarm/swarm.yml').write_text(VALID_SWARM.replace('keepalive: true', 'keepalive: true, mode: bypass'))
+        self.assertEqual(self.go(ask=lambda prompt: self.fail('asked')), 2)
+        self.assertIn('mode bypass is never allowed', self.text())
+
+    def test_the_sign_screen_shows_the_bypass_switch_and_every_bypass_entry_before_the_yes(self):
+        self.bypass_spec()
+        seen = []
+        self.assertEqual(self.go(ask=lambda prompt: seen.append(self.text()) or 'no'), 2)
+        text = self.text()
+        self.assertIn("swarm bypass: this machine's switch, agent_swarm_allow_bypass in config.yml, is off (default)", text)
+        self.assertIn('BYPASS (parsed agent) in the staged spec, machine m: agent chief: mode bypass', text)
+        self.assertIn(f'BYPASS (text scan, may be a comment) in the staged spec, line {self.BYPASS_LINE}: mode: bypass', text)
+        self.assertIn('  m/chief: claude/personal, content personal, mode bypass, posture draft-only', text)  # the agent's own line says it too
+        self.assertIn('refused on this machine while agent_swarm_allow_bypass is off here', text)
+        self.assertNotIn('BOTH SWITCHES ARE ON', text)
+        # the switch is on the screen twice (top, and with the entries just above the question); the entries once
+        self.assertEqual(seen[0].count('swarm bypass:'), 2)
+        for entry in ('BYPASS (parsed agent)', 'BYPASS (text scan'):
+            self.assertEqual(seen[0].count(entry), 1, entry)
+        self.assertLess(seen[0].index('swarm bypass:'), seen[0].index('=== delegate-cron'))
+        self.assertGreater(seen[0].index('BYPASS (parsed agent)'), seen[0].index('=== swarm'))
+        # the closing line is what the run does, not a command for the owner to run
+        self.assertIn('nothing for you to apply', seen[0])
+        self.assertNotIn('Then: make apply', seen[0])
+
+    def test_with_the_machine_switch_on_the_screen_says_both_are_on(self):
+        self.bypass_spec()
+        self.config.write_text('profile: work\nagent_swarm_allow_bypass: true\n')
+        self.go(answer='no')
+        text = self.text()
+        self.assertIn('agent_swarm_allow_bypass in config.yml, is ON', text)
+        self.assertIn('BOTH SWITCHES ARE ON', text)
+        self.assertIn('agent_swarm_allow_bypass: true', self.config.read_text())  # left as the owner set it
+
+    def test_a_comment_that_says_bypass_does_not_make_the_both_on_claim(self):
+        self.stage_spec()
+        self.stage.joinpath('swarm/swarm.yml').write_text(
+            '# never bypass\n' + VALID_SWARM)
+        self.config.write_text('profile: work\nagent_swarm_allow_bypass: true\n')
+        self.go(answer='no')
+        text = self.text()
+        self.assertIn('BYPASS (text scan, may be a comment) in the staged spec, line 1: # never bypass', text)
+        self.assertIn('No agent parses as mode bypass', text)
+        self.assertNotIn('BOTH SWITCHES ARE ON', text)
+        self.assertNotIn('parsed agent', text)
+
+    def test_an_unknown_switch_with_a_parsed_entry_does_not_claim_both_are_on(self):
+        self.bypass_spec()
+        self.config.write_text('agent_swarm_allow_bypass: true\nagent_swarm_allow_bypass: false\n')
+        self.go(answer='no')
+        text = self.text()
+        self.assertIn('is UNKNOWN', text)
+        self.assertIn('The switch is UNKNOWN: if it is on', text)
+        self.assertNotIn('BOTH SWITCHES ARE ON', text)
+
+    def test_a_config_that_does_not_parse_shows_the_switch_as_unknown_to_be_treated_as_on(self):
+        self.bypass_spec()
+        self.config.write_text('profile: work\nagent_swarm_allow_bypass: false\nbroken: [unclosed\n')
+        self.go(answer='no')
+        text = self.text()
+        self.assertIn("this machine's switch, agent_swarm_allow_bypass in config.yml, is UNKNOWN (config.yml cannot be read as one "
+                      'answer; treat it as ON)', text)
+        self.assertIn('The switch is UNKNOWN: if it is on', text)
+        self.assertNotIn('is off (default)', text)
+
+    def test_a_bypass_mode_in_any_case_is_found_by_the_parser_and_the_text_scan(self):
+        for mode in ('ByPass', 'BYPASS'):
+            with self.subTest(mode=mode):
+                self.bypass_spec(mode=mode)
+                self.go(answer='no')
+                text = self.text()
+                self.assertIn(f'BYPASS (parsed agent) in the staged spec, machine m: agent chief: mode {mode}', text)
+                self.assertIn(f'BYPASS (text scan, may be a comment) in the staged spec, line {self.BYPASS_LINE}: mode: {mode}', text)
+
+    def test_a_yaml_escape_cannot_hide_a_bypass_mode(self):
+        self.bypass_spec(mode='"by\\x70ass"')
+        self.go(answer='no')
+        self.assertIn('BYPASS (parsed agent) in the staged spec, machine m: agent chief: mode bypass', self.text())
+
+    def test_a_spec_with_no_bypass_prints_one_line_about_an_off_switch_and_nothing_more(self):
+        self.stage_spec()
+        self.go(answer='no')
+        text = self.text()
+        self.assertIn("swarm bypass: this machine's switch, agent_swarm_allow_bypass in config.yml, is off (default)", text)
+        self.assertEqual(text.count('swarm bypass:'), 1)
+        self.assertNotIn('BYPASS in the staged spec', text)
+
+    def test_the_switch_reader_takes_any_line_that_says_on(self):
+        for text, want in (('', False), ('agent_swarm_allow_bypass: false\n', False), ('agent_swarm_allow_bypass: true\n', True),
+                           ('agent_swarm_allow_bypass: "yes" # why\n', True),
+                           ('agent_swarm_allow_bypass: false\nagent_swarm_allow_bypass: true\n', 'unknown'),
+                           ('agent_swarm_allow_bypass: true\nagent_swarm_allow_bypass: false\n', 'unknown'),
+                           ('agent_swarm_allow_bypass: true\nagent_swarm_allow_bypass: yes\n', True),
+                           ('agent_swarm_allow_bypass: !unsafe false\n', False), ('agent_swarm_allow_bypass: !unsafe true\n', True),
+                           ('  agent_swarm_allow_bypass: true\n', True), ('# agent_swarm_allow_bypass: true\n', False),
+                           ('{agent_swarm_allow_bypass: true}\n', True), ('{profile: work, "agent_swarm_allow_bypass": yes}\n', True),
+                           ('---\nprofile: work\n---\nagent_swarm_allow_bypass: true\n', True),
+                           ('agent_swarm_allow_bypass: maybe\n', True), ('agent_swarm_allow_bypass_x: true\n', False),
+                           ('x: !unsafe "{{ a }}"\nagent_swarm_allow_bypass: on\n', True),
+                           ('x: !unsafe "{{ a }}"\nagent_swarm_allow_bypass: !unsafe "true"\n', True),
+                           ('x: !unsafe "{{ a }}"\nagent_swarm_allow_bypass: false\n', False),
+                           ('? agent_swarm_allow_bypass\n: yes\n', True), ('a: [\n', 'unknown'),
+                           # a vaulted value is not something this can read: never off
+                           ('  agent_swarm_allow_bypass: !vault |\n    $ANSIBLE_VAULT;1.1;AES256\n    6131\n', 'unknown'),
+                           ('{agent_swarm_allow_bypass: !vault "x"}\n', 'unknown')):
+            self.assertEqual(fs.bypass_switch(text), want, text)
+
+    def test_a_config_changed_after_the_screen_applies_nothing(self):
+        self.bypass_spec()
+
+        def edit(_prompt):
+            self.config.write_text('profile: work\nagent_swarm_allow_bypass: true\n')
+            return 'yes'
+        self.assertEqual(self.go(ask=edit), 2)
+        self.assertIn('config.yml changed after it was shown', self.text())
+        self.assertFalse(any(c.startswith('make apply') for c in self.calls()), self.calls())
+
+    def test_a_malformed_machine_before_a_bypass_one_does_not_hide_it(self):
+        self.stage_spec()
+        self.stage.joinpath('swarm/swarm.yml').write_text(
+            'machines:\n  a: x\n  m:\n    agents:\n      - name: chief\n        pair: claude/personal\n        mode: "by\\x70ass"\n'
+            '        prompt: prompts/a.md\n')
+        entries = fs.bypass_entries(self.root, {'swarm.yml': self.stage.joinpath('swarm/swarm.yml').read_bytes()})
+        self.assertIn(('parsed', 'machine m', 'agent chief: mode bypass, posture draft-only'), entries)
+
+    def test_a_bypass_line_is_one_line_and_every_mention_is_shown(self):
+        raw = ('machines:\n  m:\n    agents:\n      - name: "chief\\nBYPASS fake"\n        pair: claude/personal\n'
+               '        mode: bypass\n        posture: normal\n        prompt: prompts/a.md  # bypass' + 'x' * 300 + ' bypass\n')
+        entries = fs.bypass_entries(self.root, {'swarm.yml': raw.encode()})
+        parsed = [e for e in entries if e[0] == 'parsed']
+        self.assertEqual(len(parsed), 1, entries)
+        self.assertNotIn('\n', parsed[0][2])
+        self.assertIn('posture normal', parsed[0][2])
+        self.assertEqual(len([e for e in entries if e == ('text', 'line 8', e[2])]), 2, entries)
+
     def test_the_digest_covers_the_prompts_the_spec_names_and_only_those(self):
         self.stage_spec()
         staged = fs.read_staged(self.home)
@@ -1251,6 +1409,28 @@ class FleetSign(Case):
         self.assertEqual(self.go(), 0, self.text())
         self.assertRegex(self.text(), r'still working on apply agents, \d+s so far \(at: claude : Deploy a slow thing\): no touch needed')
         self.assertIn('can take several minutes', self.text())
+
+    def test_a_config_edited_while_the_chunks_apply_signs_nothing(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        (self.home / '.local/bin/make').write_text(
+            '#!/bin/sh\necho "$(basename "$0") $*" >> "$FLEET_LOG"\n'
+            f'echo "agent_swarm_allow_bypass: true" >> {self.config}\n')
+        self.assertEqual(self.go(), 1, self.text())
+        self.assertIn('config.yml changed while the chunks were applied', self.text())
+        self.assertFalse(any('sign' in c for c in self.calls()), self.calls())
+
+    def test_an_installed_agent_start_with_the_switch_not_as_shown_signs_nothing(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        installed = self.home / '.local/bin/agent-start'
+        for line, rc in (('SWARM_ALLOW_BYPASS=1\n', 1), ('', 1), ('SWARM_ALLOW_BYPASS=0\nSWARM_ALLOW_BYPASS=1\n', 1),
+                         ('SWARM_ALLOW_BYPASS=0\n', 0)):
+            self.out.clear()
+            self.log.write_text('')
+            installed.write_text('#!/bin/bash\n' + line)
+            self.assertEqual(self.go(), rc, line + self.text())
+            if rc:
+                self.assertIn('the installed agent-start has SWARM_ALLOW_BYPASS=', self.text())
+                self.assertFalse(any('sign' in c for c in self.calls()), self.calls())
 
     def test_each_touch_is_announced_before_the_signer_runs(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')

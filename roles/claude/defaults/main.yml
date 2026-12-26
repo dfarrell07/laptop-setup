@@ -125,6 +125,9 @@ claude_lapse_burner_workers: 1
 # Unattended agy runs put this directory first on PATH: macOS's `open` ignores DISPLAY and BROWSER, so a signed-out agy
 # would otherwise open a sign-in tab. Not a config.yml setting (underscore).
 _claude_no_browser_dir: "{{ ansible_facts['user_dir'] }}/.local/libexec/no-browser"
+# The swarm's own program as agent_swarm.yml deploys it; agent-start's caller test takes it from here, not from $HOME at run
+# time. Not a config.yml setting (underscore).
+_claude_swarm_py: "{{ ansible_facts['user_dir'] }}/.local/libexec/agent-swarm/agent-swarm.py"
 _claude_no_browser_commands: [open, xdg-open, sensible-browser, x-www-browser, www-browser, gnome-open, kde-open]
 
 # The one drop-in this role writes for agy's daemon (agent_getty.yml). Not a config.yml setting (underscore).
@@ -316,6 +319,11 @@ agent_swarm_enabled: "{{ agent_fleet_enabled | default(false) }}"
 # lists but no session runs, and a timer (agent-swarm-ensure) runs it at boot and every 5 minutes. false (default): ensure only
 # plans, so nothing starts and no timer exists. Set it after the owner has signed.
 agent_swarm_ensure_enabled: false
+# The owner's switch for a swarm session without permission prompts (docs/agent-swarm.md, "Bypass"). false (default): a spec entry
+# `mode: bypass` is refused by the validator and by agent-start. true loosens an agent limit: set it only on the owner's own
+# word, and note that an entry must still say `mode: bypass` (claude pairs only) and be signed. Applied by agents (agent-start)
+# and agents_swarm (the validator's settings): both chunks, or the old value still holds in one of them.
+agent_swarm_allow_bypass: false
 # delegate-cron, chunk delegate_cron: timer-driven delegate runs from the owner's signed catalog (no LLM session, no sudo). Off by
 # default; on, the macOS lapse burner must not run too: a verified catalog removes it, and nothing takes over its
 # spending (docs/delegate-cron.md, "Elastic mode"). delegate_cron_dir

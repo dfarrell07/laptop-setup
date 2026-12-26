@@ -186,6 +186,12 @@ _check_extra_value() {
         echo "ERROR: extra-vars containing protected key '${BASH_REMATCH[1]}' rejected by VERIFY_AND_RUN" >&2
         exit 1
     fi
+    # The owner's switch for a swarm session in bypass mode is set in config.yml (which the config guard reads), so it is not in
+    # _protected_keys (that list is also what config.yml may not set); a command line must not turn it on either.
+    if [[ "$v" == *agent_swarm_allow_bypass* ]]; then
+        echo "ERROR: extra-vars containing protected key 'agent_swarm_allow_bypass' rejected by VERIFY_AND_RUN (set it in config.yml)" >&2
+        exit 1
+    fi
 }
 for ((i=0; i<${#args[@]}; i++)); do
     _a="${args[$i]}"

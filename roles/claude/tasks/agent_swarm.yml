@@ -16,6 +16,7 @@
       - agent_swarm_roots | select('search', '(^|/)\.\.?(/|$)|//') | list | length == 0
       - _swarm_roots | select('in', ['', '/'] + _swarm_homes) | list | length == 0
       - agent_swarm_ensure_enabled | string | lower in ['true', 'false', 'yes', 'no']
+      - agent_swarm_allow_bypass | string | lower in ['true', 'false', 'yes', 'no']
       - agent_swarm_machine is string and agent_swarm_machine is match('^[A-Za-z0-9-]{1,63}\Z')
       - agent_swarm_allowed_signers is sequence and agent_swarm_allowed_signers is not string
       - agent_swarm_allowed_signers | reject('string') | list | length == 0
@@ -153,6 +154,7 @@
           roots: "{{ _swarm_roots }}"
           machine: "{{ agent_swarm_machine }}"
           ensure_enabled: "{{ agent_swarm_ensure_enabled | bool }}"
+          allow_bypass: "{{ agent_swarm_allow_bypass | bool }}"
           allowed_signers: "{{ _swarm_libexec }}/allowed_signers"
           agent_start: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-start"
           state_dir: "{{ _swarm_state }}"

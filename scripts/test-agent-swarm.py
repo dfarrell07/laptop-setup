@@ -3749,6 +3749,7 @@ class Role(unittest.TestCase):
         ('signers string', {'agent_swarm_allowed_signers': f'sk-ssh-ed25519@openssh.com {SK_KEY}'},
          ['agent_swarm_allowed_signers is sequence', "reject('match', _swarm_signer_re)"]),
         ('enabled', {'agent_swarm_enabled': 'maybe'}, 'agent_swarm_enabled | string'),
+        ('allow bypass', {'agent_swarm_allow_bypass': 'maybe'}, 'agent_swarm_allow_bypass | string'),
     ]
 
     def guard(self, drop=None):
@@ -3817,12 +3818,23 @@ class Role(unittest.TestCase):
         self.assertTrue((self.out / 'mutant-passed').exists())
         settings = SWARM.load_settings(str(dest / 'settings.json'))
         self.assertNotIn('swarm_slots', settings)
+        self.assertIs(settings['allow_bypass'], False)  # the owner's switch for a bypass session: off unless set
         self.assertEqual(settings['machine'], 'example-laptop')
         self.assertEqual(settings['spec_dir'], str(target))
         self.assertEqual(settings['home'], os.path.realpath(pwd.getpwuid(os.geteuid()).pw_dir))
         self.assertTrue(settings['posture_draft_only'].endswith('/.local/libexec/agent-swarm/posture-draft-only.json'))
         self.assertTrue(settings['roots'][1].startswith('/') and settings['roots'][1].endswith('/src'), settings['roots'])
         self.assertEqual(stat.S_IMODE((dest / 'settings.json').stat().st_mode), 0o600)
+        # the owner's switch on: a JSON true, for each way the role reads it as on
+        for n, value in enumerate((True, 'true', 'yes', 'Yes')):
+            on = self.out / f'rendered-on-{n}'
+            on.mkdir()
+            again = copy.deepcopy(written)
+            for t in again:
+                t['ansible.builtin.copy']['dest'] = str(on / Path(t['ansible.builtin.copy']['dest']).name)
+            result = play(self.out, [dict(t, vars=dict(t.get('vars', {}), **dict(good, agent_swarm_allow_bypass=value))) for t in [*steps[:4], *again]])
+            self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])
+            self.assertIs(SWARM.load_settings(str(on / 'settings.json'))['allow_bypass'], True, value)
         with mock.patch.object(SWARM, 'ALLOWED_KEY_TYPES', ('sk-ssh-ed25519@openssh.com',)):
             self.assertEqual(SWARM.allowed_signers_lines(str(dest / 'allowed_signers')),
                              [f'agent-swarm namespaces="agent-swarm" sk-ssh-ed25519@openssh.com {SK_KEY} owner@example'])
@@ -4104,6 +4116,7 @@ class EnsureTimer(unittest.TestCase):
         for task in others(yaml.safe_load((ROOT / 'roles/claude/tasks/main.yml').read_text())):
             self.assertNotIn('agent-swarm-ensure', yaml.safe_dump(task), task.get('name'))
         self.assertFalse(yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())['agent_swarm_ensure_enabled'])
+        self.assertIs(yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())['agent_swarm_allow_bypass'], False)
 
 
 if __name__ == '__main__':
