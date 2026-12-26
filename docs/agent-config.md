@@ -383,7 +383,8 @@ the process runs, so the interval only restarts workers that died.
 - **Journals.** Only while `~/.local/state/fleet-staging/journals/` exists (the owner's private notes; findings may name
   unfixed security problems, so never commit them): a run gets the prompt, then its journal id's `summary.md` (optional;
   the burner never writes it) and the newest entries of its `YYYY-MM-DD.md` files, marked as data, with a request to end
-  with a `JOURNAL:` section, which the burner appends to today's file (UTC). The id comes from the prompt's file name
+  with a `JOURNAL:` section, which the burner appends to today's file (UTC). It then deletes the oldest day files beyond
+  30 files or 1 MB per journal (never the newest, never `summary.md`). The id comes from the prompt's file name
   (`JOURNAL_IDS` in the burner groups related subjects). This sends the journal to the account the run uses and spends
   more of its quota per run.
 - **Failures.** Each refusal is read by the texts delegate prints, because every attempt makes delegate read the other
