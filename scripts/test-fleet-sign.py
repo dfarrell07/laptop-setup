@@ -902,6 +902,13 @@ class FleetSign(Case):
     def test_the_escape_names_the_code_point_and_a_bad_byte_is_not_lost(self):
         self.assertEqual(fs.esc('a️\U000e0101́а\x1b\r\x7f'.encode()), 'a\\ufe0f\\U000e0101\\u0301\\u0430\\x1b\\x0d\\x7f')
         self.assertEqual(fs.esc(b'ok\xff\xfe'), 'ok\\xff\\xfe')
+        self.assertEqual(fs.esc('ÿĀ￿\U00010000'.encode()), '\\xff\\u0100\\uffff\\U00010000')  # the format changes at each size
+
+    def test_a_staged_file_name_ending_in_a_newline_is_refused_before_the_yes(self):
+        self.stage_spec()
+        self.stage.joinpath('swarm/prompts/b.md\n').write_text('x')
+        self.assertEqual(self.go(answer='yes'), 2, self.text())
+        self.assertIn('unexpected file', self.text())
 
     def test_a_prompt_that_hides_text_in_blank_characters_shows_it_escaped_on_the_sign_screen(self):
         hidden = ['️', '\U000e0101', '͏', '឴', 'ᅟ', 'ㅤ', '​', '‮']

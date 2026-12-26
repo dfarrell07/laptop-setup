@@ -64,7 +64,7 @@ CHUNKS = ('agents', 'agents_swarm', 'delegate_cron')
 # the roles' own pattern (roles/claude/tasks/delegate_cron.yml, agent_swarm.yml), and no character that could break a YAML string
 SIGNER_RE = re.compile(r'^sk-ssh-ed25519@openssh\.com AAAA[A-Za-z0-9+/]+={0,3}(?: [ -~]{1,100})?\Z')
 UNSAFE_COMMENT = re.compile(r'''["'\\{}%#]''')
-NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')
+NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*\Z')  # \Z, not $: a name must not end in a newline
 PLACEHOLDER_RE = re.compile(rb'@[A-Za-z][A-Za-z0-9_]+@')
 DIR_OVERRIDES = ('delegate_cron_dir', 'agent_swarm_dir', 'agent_fleet_dir')
 GENERATION_RE = re.compile(rb'^generation:[ \t]*(\d+)', re.M)
