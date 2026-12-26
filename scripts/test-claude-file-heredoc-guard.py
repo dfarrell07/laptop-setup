@@ -243,7 +243,7 @@ class FileHeredocGuardTests(unittest.TestCase):
         self.assertEqual(decide('ls ' + '*' * 60000), 'pass')
         self.assertLess(time.monotonic() - start, 3)
         for command in ['sudo ' * 100000 + 'ls', "bash -c '" + 'rm ' * 50000 + "'",
-                        "osascript <<EOF\nx\nEOF\n" * 3000, "bash -c 'x'\n" * 9000]:  # each was quadratic: 20 to 80 s
+                        "osascript <<EOF\nx\nEOF\n" * 3000, "bash -c 'x'\n" * 9000, 'if ' * 100000, 'nohup x & ' * 20000]:  # each was quadratic: 20 to 80 s
             start = time.monotonic()
             decide(command, says='')
             self.assertLess(time.monotonic() - start, 3, command[:30])
@@ -300,6 +300,33 @@ class FileHeredocGuardTests(unittest.TestCase):
                         "a.includeStandardAdditions = true; a.displayNotification(\"x\")'",
                         "osascript <<EOF\ndisplay notification \"done\"\nEOF"]:
             with self.subTest(command=command[:40]):
+                self.assertEqual(decide(command), 'pass')
+
+    def test_a_background_job_keyword_or_wrapper_does_not_hide_the_command(self):
+        for says, commands in [
+                ('not a Bash heredoc', ["make & cat > f <<E", "make 2>&1 & cat > f <<E", "make & cat <<E | tee f",
+                                        "cat <<E | tee f & make", "make & x=1 cat <<E > f", "if cat > f <<E",
+                                        "while ! cat > f <<E", "nohup cat > f <<E", "nohup > f cat <<E", "timeout 5 cat > f <<E",
+                                        "timeout -k 9 5 tee f <<E", "nice -n 5 tee f <<E", "env -i cat > f <<E",
+                                        "env -u X cat > f <<E", "stdbuf -oL cat <<E | tee f", "setsid /bin/cat > f <<E"]),
+                ('sfltool', ['timeout 10 sfltool dumpbtm', 'gtimeout -s KILL 10 sfltool dumpbtm', 'make & sfltool dumpbtm',
+                             'if sfltool dumpbtm; then :; fi', 'sudo timeout 5 sfltool dumpbtm', 'nohup sudo -n sfltool dumpbtm']),
+                ('osascript', ["timeout 5 osascript -e 'tell application \"Finder\" to activate'"]),
+                ('literal absolute', ['make & rm -rf $D', 'if rm -rf $D; then :; fi', 'setsid rm -rf "$D"']),
+                ('root-level', ['make & rm -rf /tmp', 'if rm -rf /tmp; then :; fi'])]:
+            for command in commands:
+                with self.subTest(command=command):
+                    self.assertEqual(decide(command, says=says), 'deny')
+
+    def test_harmless_background_jobs_keywords_and_wrappers_pass(self):
+        for command in ['if command -v sfltool >/dev/null; then echo yes; fi', 'command -v cat > f <<E', 'command -V osascript',
+                        'make & wait', 'make > log 2>&1 & echo $! > pid', 'make &> log; cat log', 'timeout 10 make test',
+                        'nohup make > log 2>&1 &', 'make & python3 - <<E', 'make & cat <<E',
+                        'cat <<E | sort & tee f', 'if cat <<E | grep -q x; then :; fi', 'nohup sudo tee /etc/x <<E',
+                        'while read -r x; do echo "$x"; done <<E', 'echo "make & cat > f <<E"', 'echo a \\& cat > f',
+                        'make & rm -rf /a/b', 'if rm /a/b; then echo $x; fi', "timeout 5 osascript -e 'beep'",
+                        'curl -s "http://h/?a=1&rm=$x"', 'timeout 5 echo sfltool']:
+            with self.subTest(command=command):
                 self.assertEqual(decide(command), 'pass')
 
     def test_zsh_parameter_flags_are_denied(self):
