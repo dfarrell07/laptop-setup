@@ -646,6 +646,34 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual(pushed.returncode, 0, pushed.stderr)
             self.assertEqual(log.read_text().split(), ['pre-push'])
 
+    def test_laptop_setup_clone_runs_its_commit_msg_rules_through_the_global_hooks(self):
+        """Agent worktrees come from the role's clone of this repo, which has no core.hooksPath (make hooks was never run
+        there): only the repos.yml opt-in makes the global hook run .githooks/commit-msg, so a subject CI refuses is
+        refused at commit time."""
+        repos = yaml.safe_load((ROOT / 'group_vars/all/repos.yml').read_text())['git_repos_public']
+        (entry,) = [repo for repo in repos if repo['url'].endswith('/laptop-setup')]
+        self.assertTrue(entry.get('hooks'))
+        with tempfile.TemporaryDirectory() as name:
+            home, repo = Path(name), Path(name) / 'repo'
+            (home / 'hooks').mkdir()
+            shutil.copy(ROOT / 'roles/dotfiles/files/git-template-commit-msg', home / 'hooks/commit-msg')
+            (home / 'hooks/commit-msg').chmod(0o755)
+            (home / 'gitconfig').write_text(f'[core]\n\thooksPath = {home / "hooks"}\n[user]\n\tname = t\n\temail = t@t\n')
+            env = dict(os.environ, GIT_CONFIG_GLOBAL=str(home / 'gitconfig'), GIT_CONFIG_NOSYSTEM='1', HOME=name)
+            subprocess.run(['git', 'init', '-q', str(repo)], check=True, env=env)
+            shutil.copytree(ROOT / '.githooks', repo / '.githooks')
+            (repo / 'scripts').mkdir()
+            shutil.copy(ROOT / 'scripts/gpg-policy.sh', repo / 'scripts/gpg-policy.sh')
+            subprocess.run(['git', '-C', str(repo), 'config', 'laptop.repoHooks', '.githooks'], check=True, env=env)
+
+            def commit(subject):
+                return subprocess.run(['git', '-C', str(repo), 'commit', '-q', '-s', '--allow-empty', '-m', subject],
+                                      env=env, capture_output=True, text=True, check=False)
+            refused = commit('Docs: Added a line')
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn('past-tense', refused.stderr)
+            self.assertEqual(commit('Docs: line').returncode, 0)
+
     def test_fork_remotes_use_https_so_agents_can_push(self):
         repos = yaml.safe_load((ROOT / 'group_vars/all/repos.yml').read_text())
         remotes = [remote['url'] for repo in repos['git_repos_public'] for remote in repo.get('extra_remotes', [])]

@@ -31,6 +31,7 @@ git_repos_public:
     dest: "{{ dotfiles_github_user }}/laptop-setup"
     # full history: branches are pushed and rebased here
     category: personal
+    hooks: true  # ships .githooks: the global hooks chain to them; agent worktrees come from this clone, with no make hooks
 
   - url: https://github.com/{{ dotfiles_github_user }}/claude-skills
     dest: "{{ dotfiles_github_user }}/claude-skills"
