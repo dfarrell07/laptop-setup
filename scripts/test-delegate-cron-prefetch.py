@@ -2260,6 +2260,15 @@ class SubmOpenPrs(SubmBase):
             self.assertEqual(notes.get('submariner-io/submariner#1 ' + what), 'only %s are kept' % reason)
         self.assertEqual(notes.get('submariner-io/submariner#1'), 'comments of 1 of 1 review threads are cut')
 
+    def test_a_long_git_author_name_is_cut_to_200_characters(self):
+        self.standard()
+        base = '/repos/submariner-io/submariner'
+        self.route('%s/pulls/1/commits' % base, [
+            {'sha': '1' * 40, 'author': {'login': 'a'}, 'commit': {'author': {'name': 'n' * 5000}, 'committer': {'date': ago(1)}}}])
+        self.run_f('subm-open-prs')
+        name = self.readj('daily', 'prs', 'submariner', '1', 'commits.json')[0]['git_author_name']
+        self.assertEqual(name, 'n' * 200 + '...[cut]')
+
     def test_over_250_commits_the_note_says_the_newest_are_missing_not_that_the_newest_are_kept(self):
         self.standard()
         base = '/repos/submariner-io/submariner'
