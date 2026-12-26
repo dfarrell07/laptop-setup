@@ -889,7 +889,7 @@ def notify_text(row, tier):
     elif left is None:
         when = 'is about to end'
     else:
-        days, hours = divmod(max(0, left) // 3600, 24)
+        days, hours = divmod(int(max(0, left) // 3600), 24)  # int: a float time left must not print "5.0 days"
         hours = hours if days else max(1, hours)  # under an hour left still says "1 hour", never 0
         when = f"ends in {days} day{'s' * (days != 1)}" if days else f"ends in {hours} hour{'s' * (hours != 1)}"
     return (f"{row['title']} login {when}"[:120],
@@ -1182,7 +1182,8 @@ def main():
         parser.add_argument('--brief', action='store_true',
                             help="the logins the last check says need you, one line, no probes (for a session's start)")
         parser.add_argument('--lines', action='store_true',
-                            help='one line per login the last check says needs you, with its time left; nothing when all is fine')
+                            help='one line per login the last check says needs you, with its time left; nothing when all is fine; '
+                                 'exit 1 and no output when there is no readable check')
         parser.add_argument('--todo', action='store_true',
                             help="keep this machine's todo-here list in step: add a missing or expiring login, clear a good one")
     else:
