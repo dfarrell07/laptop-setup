@@ -164,7 +164,7 @@ the confirm save but before the occurrence was consumed made a run that finished
 A reviewing agent should not need network or a token. The module fetches public GitHub data into a read-only snapshot folder before
 the run; the run's prompt starts with `SNAP: <absolute path>` followed by the pinned prompt bytes.
 
-- **Fetchers:** `git-main-since`, `github-open-prs`, `github-readiness` (one repository each), four Submariner fetchers
+- **Fetchers:** four Submariner fetchers
   (`subm-open-prs`, `subm-release-health`, `subm-release-mgmt`, `subm-fbc-addon`) that build the folders the Submariner prompts read:
   per-PR meta, diff (cut at 200 KB), reviews, review threads, checks; branch health; and text-only checkouts, `evpn-open-prs` in
   the same layout, and `jira-issues` (Jira text through `acli`, `content: internal` only, not public GitHub data).
