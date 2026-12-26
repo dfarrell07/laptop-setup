@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """The Makefile has no committed hash baseline (it changed in most PRs, so every PR conflicted with the last merge).
 This checks what that baseline was meant to protect: Ansible starts only through the argument-checking dispatcher."""
+import os
 import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -48,6 +51,37 @@ class MakefileDispatchTests(unittest.TestCase):
         missing = [target for target in phony if target not in internal and '%' not in target and not target.startswith('guard-')
                    and not re.search(rf'(?<![\w-]){re.escape(target)}(?![\w-])', rules['help'])]
         self.assertEqual(missing, [])
+
+    def test_bootstrap_test_goes_on_after_a_failed_pool_build(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            # sudo stands in for everything the recipe runs as root; only virsh keeps a state: undefined, defined, built, running
+            (home / 'sudo').write_text('''#!/bin/bash
+echo "$*" >> "$STUB/calls"
+[[ $1 == virsh ]] || exit 0
+state=$(cat "$STUB/state" 2>/dev/null)
+case "$4" in
+  pool-info) [[ -n $state ]] || exit 1; echo "State:          $([[ $state == running ]] && echo running || echo inactive)" ;;
+  pool-define-as) [[ -z $state ]] && echo defined > "$STUB/state" ;;
+  pool-build) [[ ! -e $STUB/disk-full ]] && echo built > "$STUB/state" ;;
+  pool-start) [[ $state == built ]] && echo running > "$STUB/state" ;;
+esac
+''')
+            (home / 'vagrant').write_text('#!/bin/bash\necho "fedora/44-cloud (libvirt, 1)"\n')
+            for tool in ('sudo', 'vagrant'):
+                (home / tool).chmod(0o755)
+            recipe = next(recipe for target, _, recipe in self.rules() if target == 'bootstrap-test')
+            (home / 'Makefile').write_text(f'SHELL := /bin/bash\nbootstrap-test:\n{recipe}')
+            run = lambda: subprocess.run(['make', '-C', directory], capture_output=True, text=True, timeout=60,
+                                         env=dict(os.environ, PATH=f'{directory}:{os.environ["PATH"]}', STUB=directory, USER='tester'))
+            (home / 'disk-full').touch()
+            self.assertNotEqual(run().returncode, 0)
+            (home / 'disk-full').unlink()
+            for attempt in ('after the failure', 'once it runs'):
+                with self.subTest(attempt):
+                    result = run()
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual((home / 'state').read_text(), 'running\n')
 
 
 if __name__ == '__main__':
