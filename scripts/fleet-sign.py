@@ -240,6 +240,20 @@ def last_fetch(root):
         return 'no fetch from this checkout since the clone'
 
 
+def without_toolbox_lock(root, status):
+    """`git status --porcelain` without the line for toolbox/ when it holds only the empty migrate.lock that Fedora's toolbox leaves
+    in the working directory (the apply tree check in parse-config.py allows exactly that and nothing else)."""
+    directory = Path(root) / 'toolbox'
+    try:
+        only = stat.S_ISDIR(os.lstat(directory).st_mode) and os.listdir(directory) == ['migrate.lock']
+        lock = os.lstat(directory / 'migrate.lock') if only else None
+    except OSError:
+        return status
+    if lock is None or not stat.S_ISREG(lock.st_mode) or lock.st_size != 0:
+        return status
+    return '\n'.join(line for line in status.splitlines() if line != '?? toolbox/')
+
+
 def checkout_state(root):
     """(what to tell the owner about the checkout, whether it is main as GitHub had it at the last fetch: no local change, no commit
     of its own and none missing). The commit can be compared with main on GitHub from any device; a hash an agent wrote down cannot say more."""
@@ -248,6 +262,7 @@ def checkout_state(root):
         return f'{root} is not a git checkout that git can read', False
     problems = []
     code, dirty = git_out(root, 'status', '--porcelain')
+    dirty = without_toolbox_lock(root, dirty)
     if code != 0 or dirty:
         problems.append('LOCAL CHANGES (' + ', '.join(dirty.split('\n')[:3]) + ')' if dirty else 'git status failed')
     elif hidden := unlisted_changes(root):
@@ -1021,10 +1036,10 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
         env = {**os.environ, 'PATH': f'{home}/.local/bin:{os.environ.get("PATH", "")}', 'SSH_ASKPASS_REQUIRE': 'never'}
         show(home, staged, signer, result.stdout.strip(), stale, notes, out, signer_lines(after), digests,
              agents=agent_summary(root, staged['swarm']))
-        out('The values to compare, again (the screen above is long):')  # the same lines show() printed, next to the prompt
+        out('Compare with the todo item (the screen above is long):')  # the same lines show() printed, next to the prompt
         out(f'  catalog sha256       {sha(staged["delegate-cron"]["catalog.yml"])}')
         out(f'  swarm signing digest {digests["swarm"]}')
-        out(f'  ssh-keygen sha256    {keygen["sha256"]}  ({safe(keygen["path"])}, used for both touches)')
+        out(f'  for reference, not in the todo: ssh-keygen sha256 {keygen["sha256"]}  ({safe(keygen["path"])}, used for both touches)')
         try:
             answer = ask('Type yes to install and sign exactly what is printed above: ').strip()
         except EOFError:
@@ -1061,9 +1076,10 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
                 step = 'stage again'
                 out(f'fleet-sign: {step} (staging differed from this checkout) ...')
                 write_staging(home, restage)
+            out(f'fleet-sign: the output of each step goes to {logpath}')
             for chunk in CHUNKS:
                 step = f'apply {chunk}'
-                out(f'fleet-sign: {step} (no sudo, no touch; can take several minutes on a busy machine, log {logpath}) ...')
+                out(f'fleet-sign: {step} (no sudo, no touch; can take several minutes on a busy machine) ...')
                 run(step, [make, 'apply', f'CHUNK={chunk}', 'NOKEY=1', 'NOSUDO=1'], log, env, cwd=root, out=out)
             step = 'install'
             install(home, staged, stale)

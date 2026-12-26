@@ -475,9 +475,24 @@ def git_out(root, *argv):
     return result.returncode, result.stdout.strip()
 
 
+def without_toolbox_lock(root, status):
+    """`git status --porcelain` without the line for toolbox/ when it holds only the empty migrate.lock that Fedora's toolbox leaves
+    in the working directory (the apply tree check in parse-config.py allows exactly that and nothing else)."""
+    directory = Path(root) / 'toolbox'
+    try:
+        only = stat.S_ISDIR(os.lstat(directory).st_mode) and os.listdir(directory) == ['migrate.lock']
+        lock = os.lstat(directory / 'migrate.lock') if only else None
+    except OSError:
+        return status
+    if lock is None or not stat.S_ISREG(lock.st_mode) or lock.st_size != 0:
+        return status
+    return '\n'.join(line for line in status.splitlines() if line != '?? toolbox/')
+
+
 def checkout_state(root):
     """The apply deploys this checkout: it must be clean (config.yml is ignored) and hold nothing its upstream lacks."""
     code, dirty = git_out(root, 'status', '--porcelain')
+    dirty = without_toolbox_lock(root, dirty)
     if code != 0:
         raise Refusal(f'{root} is not a git checkout that git can read')
     if dirty:
