@@ -135,6 +135,7 @@ CHECKOUT_TOTAL_MAX = 2 * 1024 ** 3  # all checkout copies together; the oldest g
 CHECKOUT_BUSY_SECONDS = 7200  # a copy this new is kept whatever the total; one a run going may read is kept at any age
 SNAP_TOTAL_MAX = 4 * 1024 ** 3  # all snapshots together; the oldest not in use go first
 MIRRORS_MAX = 6 * 1024 ** 3  # all cached mirrors together; the least recently fetched go first
+MIRRORS_FOLDER = 'mirrors-checkout'  # the folder those mirrors are in; a literal, so a tick never loads the fetcher module for it (a test pins it to the module's)
 CAP_CHECK_SECONDS = 1800  # sizes are measured this often, not every tick
 QUEUE_MAX_AGE = 24 * 3600  # a fetched item that has found no free slot for this long is let go (the next fetch makes it again)
 QUEUE_MAX = 20
@@ -2777,7 +2778,7 @@ def prune_caches(ctx, ts):
         shutil.rmtree(path, ignore_errors=True)
         total -= size
         ctx.log('removed the snapshot %s (all snapshots were over %d MB)' % (os.path.relpath(path, ctx.snap_dir), SNAP_TOTAL_MAX >> 20))
-    root = os.path.join(ctx.state_dir, prefetch_module().CHECKOUT_MIRRORS)  # the only mirrors that are written
+    root = os.path.join(ctx.state_dir, MIRRORS_FOLDER)  # the only mirrors that are written
     mirrors = []
     try:
         names = os.listdir(root)

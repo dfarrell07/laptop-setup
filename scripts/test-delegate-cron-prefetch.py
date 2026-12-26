@@ -432,6 +432,19 @@ class CheckoutRefresh(CheckoutBase):
         self.assertEqual(head, new)
         self.fsck_ok(dest)
 
+    def test_a_shallow_mirror_gets_no_refresh_and_the_copy_comes_from_the_checkout(self):
+        bare = self.remote()
+        new = self.push_new(bare, 'two')
+        shallow = self.tmp / 'shallow.git'
+        subprocess.run(['git', 'clone', '-q', '--bare', '--depth', '1', 'file://' + str(bare), str(shallow)], env=GIT_ENV, check=True,
+                       capture_output=True)
+        info = {}
+        with mock.patch.object(pf, 'ensure_mirror', return_value=str(shallow)):
+            dest, head = self.snap(info)
+        self.assertFalse(info.get('refreshed'))
+        self.assertNotEqual(head, new)
+        self.fsck_ok(dest)
+
     def test_a_planted_mirror_is_replaced_not_trusted(self):
         bare = self.remote()
         new = self.push_new(bare, 'two')

@@ -915,17 +915,67 @@ class TickTests(Base):
         self.assertEqual(os.listdir(snaps / 't1'), [used[0]])
         self.assertEqual(os.listdir(snaps / 't2'), [used[1]])
 
-    def test_mirrors_over_the_cap_lose_the_least_recently_fetched_but_not_a_fresh_one(self):
+    def test_the_mirrors_folder_is_the_one_the_fetchers_write(self):
+        self.assertEqual(self.env.dc.MIRRORS_FOLDER, self.env.dc.prefetch_module().CHECKOUT_MIRRORS)
+
+    def test_a_tick_prunes_mirrors_without_loading_the_fetcher_module(self):
+        self.env.write_catalog()
+        at = self.at(6, 0)
+        mirrors = self.env.root / 'state' / 'mirrors-checkout'
+        self.env.tick(at)
+        self.fill(mirrors / 'a__old.git', 400, 90000, at)
+        with mock.patch.object(self.env.dc, 'MIRRORS_MAX', 100), \
+                mock.patch.object(self.env.dc, 'prefetch_module', side_effect=self.env.dc.CronError('no module')):
+            self.env.tick(self.at(6, 40))
+        self.assertFalse((mirrors / 'a__old.git').exists())
+
+    def test_mirrors_over_the_cap_lose_the_least_recently_fetched_first_and_only_as_many_as_needed(self):
         self.env.write_catalog()
         at = self.at(6, 0)
         self.env.tick(at)
         mirrors = self.env.root / 'state' / 'mirrors-checkout'
         self.fill(mirrors / 'a__old.git', 400, 90000, at)
         self.fill(mirrors / 'b__mid.git', 400, 50000, at)
-        self.fill(mirrors / 'c__fresh.git', 400, 100, at)
-        with mock.patch.object(self.env.dc, 'MIRRORS_MAX', 500):
+        self.fill(mirrors / 'c__fresh.git', 100, 100, at)
+        with mock.patch.object(self.env.dc, 'MIRRORS_MAX', 700):
             self.env.tick(self.at(6, 40))
-        self.assertEqual(sorted(os.listdir(mirrors)), ['c__fresh.git'])
+        self.assertEqual(sorted(os.listdir(mirrors)), ['b__mid.git', 'c__fresh.git'])
+
+    def test_a_mirror_fetched_within_the_hour_is_kept_even_when_it_alone_is_over_the_cap(self):
+        self.env.write_catalog()
+        at = self.at(6, 0)
+        self.env.tick(at)
+        mirrors = self.env.root / 'state' / 'mirrors-checkout'
+        self.fill(mirrors / 'c__fresh.git', 400, 100, at)
+        with mock.patch.object(self.env.dc, 'MIRRORS_MAX', 100):
+            self.env.tick(self.at(6, 40))
+        self.assertEqual(os.listdir(mirrors), ['c__fresh.git'])
+
+    def test_a_link_in_the_mirrors_folder_is_not_a_mirror_and_counts_for_nothing(self):
+        self.env.write_catalog()
+        at = self.at(6, 0)
+        self.env.tick(at)
+        mirrors = self.env.root / 'state' / 'mirrors-checkout'
+        self.fill(mirrors / 'a__old.git', 400, 90000, at)
+        outside = self.env.root / 'outside'
+        self.fill(outside, 400, 99000, at)
+        (mirrors / 'z__link.git').symlink_to(outside)
+        os.utime(mirrors / 'z__link.git', (at - 80000, at - 80000), follow_symlinks=False)
+        with mock.patch.object(self.env.dc, 'MIRRORS_MAX', 500):  # the one real mirror fits; the link's target would not make two
+            self.env.tick(self.at(6, 40))
+        self.assertEqual(sorted(os.listdir(mirrors)), ['a__old.git', 'z__link.git'])
+        self.assertTrue((outside / 'f').exists())
+
+    def test_a_folder_of_another_name_in_the_mirrors_folder_is_never_removed(self):
+        self.env.write_catalog()
+        at = self.at(6, 0)
+        self.env.tick(at)
+        mirrors = self.env.root / 'state' / 'mirrors-checkout'
+        self.fill(mirrors / 'a__old.git', 400, 90000, at)
+        self.fill(mirrors / 'notes', 400, 95000, at)
+        with mock.patch.object(self.env.dc, 'MIRRORS_MAX', 100):
+            self.env.tick(self.at(6, 40))
+        self.assertEqual(sorted(os.listdir(mirrors)), ['notes'])
 
     def test_the_caps_are_measured_every_half_hour_not_every_tick(self):
         self.env.write_catalog()
