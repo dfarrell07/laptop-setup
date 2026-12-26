@@ -794,6 +794,14 @@ class OneScriptReadsEveryCommandOnce(unittest.TestCase):
             self.assertLess(time.monotonic() - start, 2)
         self.check([('sh -o sh -o sh -c "rm -rf /tmp"', ROOT_LEVEL)])
 
+    def test_a_phantom_heredoc_stays_open_for_no_later_line_even_if_its_word_comes_back(self):
+        # Found in audit: the lines after text that only looks like a heredoc were skipped up to a later line equal to its word.
+        for first in ['echo "$(echo "x"; echo $((1<<2 )))"', 'a[1<<2 ]=0', 'echo ${x:1<<2 }', 'echo $(( 1\n << 2 ))']:
+            for last in ['echo "\n2\n"', '2']:
+                self.check([(f'{first}\nrm -rf /tmp\n{last}', ROOT_LEVEL)])
+        self.check([('echo \'hello\n"$(cat <<EOF\n\' ; pkill -f gate ; echo "\nEOF\n"', 'TaskStop')], background=True)
+        self.passes(['echo "$(cat <<EOF\nrm -rf /tmp\nEOF\n)"\nls', 'echo "$(echo "x"; cat <<EOF\nrm -rf /tmp\nEOF\n)"\nls'])
+
 
 if __name__ == '__main__':
     unittest.main()

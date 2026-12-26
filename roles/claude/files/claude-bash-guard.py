@@ -45,7 +45,6 @@ import sys
 # once its quoting is removed, the \r of a CRLF line included, so a CRLF command's body ends at EOF\r.
 WORD_PART = r'\$\'(?:[^\'\\]|\\.)*\'|\'[^\']*\'|"(?:[^"\\]|\\.)*"|\\.|[^ \t\n;&|<>()\'"\\]'
 HEREDOC = re.compile(rf'(?<!<)<<(?!<)(-?)[ \t]*((?:{WORD_PART})+)')
-DOUBLE_QUOTED = re.compile(r'(?:[^"\\]|\\.)*')  # the rest of a double-quoted string, from just inside its opening quote
 # where one command ends and the next begins: && || | |& ; newline ` ( ) a single & (not the & of 2>&1, >&2, &>f) and a
 # { or } standing alone as a word (not `${x}`, `{a,b}` or find's `{}`)
 SEPARATOR = re.compile(r'&&|\|\||\|&|[;\n`()]|(?<!>)\||(?<![<>&|])&(?![>&])|(?<![^\s;&|()`])[{}](?![^\s;&|()`])')
@@ -317,9 +316,15 @@ def end_word(m):
     return ''.join(out)
 
 
-def in_arithmetic(text):
-    """For each position of text: whether it sits inside (( ... )) or $(( ... )), where << is a shift. Only a (( closed
-    by )) is arithmetic: bash reads ((cmd) ) and an unclosed (( as subshells, and ${x//((/} is no arithmetic either."""
+SHIFT_SPAN = re.compile(r'\$\{[^}\n]{0,500}\}|\w\[[^\]\n]{0,500}\]')  # ${x:1<<2} and a[1<<2]=0: no heredoc in either
+
+
+def in_arithmetic(text, carry=0):
+    """(inside, carry): for each position of text whether it sits inside (( ... )), $(( ... )), ${ ... } or name[ ... ],
+    where << is no heredoc; and how many (( are still open at its end (they close on a later line: `$(( 1` newline
+    `<< 2 ))`), which `carry` gives back to the next line. Only a (( closed by )) is arithmetic: bash reads ((cmd) ) and an
+    unclosed (( as subshells."""
+    text = '((' * carry + text
     close, opened = {}, []
     for i, ch in enumerate(text):
         if ch == '(':
@@ -331,32 +336,55 @@ def in_arithmetic(text):
         if close.get(i + 1) == j - 1:  # (( ... )) with no gap between the closing parentheses
             depth[i + 2] += 1
             depth[j] -= 1
+    for m in SHIFT_SPAN.finditer(text):
+        depth[m.start()] += 1
+        depth[m.end()] -= 1
     inside, level = [], 0
     for d in depth:
         level += d
         inside.append(level > 0)
-    return inside
+    left = set(opened)
+    return inside[2 * carry:len(text)], sum(1 for i in left if i + 1 in left and i - 1 not in left)
 
 
-def quote_contexts(line, wanted):
-    """For each position in `wanted` (the start of a << that `shown` masks as quoted): (where the double-quoted string around
-    it starts, whether it sits in a $( ... ) inside that string), or nothing where it is literal text: inside '...' or $'...',
-    a comment, after a backslash, or in no double-quoted string. One pass over the line."""
-    found, stack, i, n = {}, [['code', 0, -1]], 0, len(line)  # frames: kind, parenthesis depth, start of a string
+def quote_contexts(line, wanted, quote):
+    """For each position in `wanted` (the start of a << that `shown` masks as quoted): (whether it sits in a $( ... ) inside a
+    double-quoted string, whether it is a shift in a $(( ... ))), or nothing where it is literal text: inside '...' or $'...',
+    a comment, after a backslash, or in no double-quoted string. One pass over the line, which starts inside `quote`."""
+    found, i, n = {}, 0, len(line)
+    stack = [['code', 0, False]]  # frames: kind, parenthesis depth, whether a double-quoted string encloses it
+    if quote == '"':
+        stack.append(['dq', 0, True])
+    elif quote:  # the rest of a '...' or $'...' string
+        while i < n and line[i] != "'":
+            i += 2 if quote == "$'" and line[i] == '\\' else 1
+        i += 1
     while i < n:
-        kind, c = stack[-1][0], line[i]
-        if i in wanted:
-            below = [f for f in stack if f[0] == 'dq']
-            if below:
-                found[i] = below[-1][2], kind == 'code'
+        kind, depth, enclosed = stack[-1]
+        c = line[i]
+        if i in wanted and enclosed:
+            found[i] = kind == 'code', kind == 'arith'
         if kind == 'dq':
             if c == '\\':
                 i += 2
                 continue
             if c == '"':
                 stack.pop()
+            elif line.startswith('$((', i):
+                stack.append(['arith', 2, True])
+                i += 2
             elif line.startswith('$(', i):
-                stack.append(['code', 0, -1])
+                stack.append(['code', 0, True])
+                i += 1
+        elif kind == 'arith':
+            if c == '(':
+                stack[-1][1] += 1
+            elif c == ')':
+                stack[-1][1] -= 1
+                if stack[-1][1] == 0:
+                    stack.pop()
+            elif line.startswith('$(', i):
+                stack.append(['code', 0, True])
                 i += 1
         elif c == '\\':
             i += 1
@@ -366,40 +394,38 @@ def quote_contexts(line, wanted):
             while i < n and line[i] != "'":
                 i += 2 if ansi and line[i] == '\\' else 1
         elif c == '"':
-            stack.append(['dq', 0, i + 1])
+            stack.append(['dq', 0, True])
+        elif line.startswith('$((', i):
+            stack.append(['arith', 2, enclosed])
+            i += 2
         elif c == '#' and (i == 0 or line[i - 1] in ' \t;&|()'):
             break
         elif c == '(':
             stack[-1][1] += 1
         elif c == ')':
-            if len(stack) > 1 and stack[-1][1] == 0:
+            if len(stack) > 1 and depth == 0:
                 stack.pop()
             else:
-                stack[-1][1] = max(0, stack[-1][1] - 1)
+                stack[-1][1] = max(0, depth - 1)
         i += 1
     return found
 
 
-def heredocs(line, shown):
-    """The << operators in a line, as (operator, whether it is a command substitution's inside double quotes); not the shift
-    in $((1<<2)), and not text that only looks like one ('...', a comment). Parentheses count outside quotes and comments; for
-    a << inside double quotes, where $((...)) still expands, within that string (so each string is scanned once)."""
-    unquoted, quoted, found = in_arithmetic(shown), {}, []
+def heredocs(line, shown, quote='', carry=0):
+    """(found, carry): the << operators in a line as (operator, whether it is a command substitution's inside double quotes),
+    not a shift in $((1<<2)) and not text that only looks like one ('...', a comment). `quote` is what the line starts
+    inside, `carry` the (( still open from the lines before."""
+    unquoted, carry = in_arithmetic(shown, carry)
     matches = list(HEREDOC.finditer(line))
-    contexts = quote_contexts(line, {m.start() for m in matches if shown[m.start()] != '<'}) if matches else {}
+    contexts = quote_contexts(line, {m.start() for m in matches if shown[m.start()] != '<'}, quote) if matches else {}
+    found = []
     for m in matches:
         if shown[m.start()] == '<':
             if not unquoted[m.start()]:
                 found.append((m, False))
-            continue
-        if m.start() not in contexts:
-            continue
-        q, in_command = contexts[m.start()]
-        if q not in quoted:
-            quoted[q] = in_arithmetic(DOUBLE_QUOTED.match(line, q).group(0))
-        if not (m.start() - q < len(quoted[q]) and quoted[q][m.start() - q]):
-            found.append((m, in_command))
-    return found
+        elif m.start() in contexts and not contexts[m.start()][1]:
+            found.append((m, contexts[m.start()][0]))
+    return found, carry
 
 
 class EveryOperator:
@@ -411,7 +437,7 @@ def scan_lines(command, ignore):
     """(rows, unterminated): the rows code_lines gives, and the (line number, offset) of each heredoc operator whose
     delimiter never appears again. An operator in `ignore` opens no body (it is still one of a row's operators)."""
     rows, pending, quote = [], [], ''  # heredocs whose bodies follow (delimiter, strip tabs, operator); a quote left open
-    buf, cont_quote, number = '', '', 0
+    buf, cont_quote, number, arith = '', '', 0, 0  # arith: the (( still open from earlier lines
     for line in command.split('\n'):  # bash ends lines at \n only, not at \r or \f
         number += 1
         if pending:
@@ -428,16 +454,17 @@ def scan_lines(command, ignore):
             line = buf + line
             buf = ''
             shown, left, cut, _ = mask(line, quote)
+        found, arith = heredocs(line, shown, quote, arith)
         quote = left
-        found = heredocs(line, shown)
         ops = [m for m, _ in found if shown[m.start()] == '<']  # outside quotes and comments
         # "$(cat <<'EOF' ...)" (a commit message): skip that body too, though the heredoc only feeds the substitution
         opened = [m for m, in_command in found if (in_command or shown[m.start()] == '<') and (number, m.start()) not in ignore]
         pending.extend((end_word(m), m.group(1) == '-', (number, m.start())) for m in opened)
         rows.append((line, shown, ops, quote, cut))
     if buf:
-        shown, quote, cut, _ = mask(buf, quote)
-        ops = [m for m, _ in heredocs(buf, shown) if shown[m.start()] == '<']
+        shown, left, cut, _ = mask(buf, quote)
+        ops = [m for m, _ in heredocs(buf, shown, quote, arith)[0] if shown[m.start()] == '<']
+        quote = left
         rows.append((buf, shown, ops, quote, cut))
     return rows, {op for _, _, op in pending}
 
