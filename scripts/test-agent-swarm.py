@@ -3988,9 +3988,12 @@ class Role(unittest.TestCase):
 
     @staticmethod
     def rule_denies(rules, command):
+        def glob(pattern):
+            return re.fullmatch('.*'.join(re.escape(part) for part in pattern.split('*')), command, re.S)
         for rule in rules:
             pattern = rule[len('Bash('):-1]
-            if re.fullmatch('.*'.join(re.escape(part) for part in pattern.split('*')), command, re.S):
+            # Claude Code's bare-command rule: `gh api --method *` also matches `gh api --method`
+            if glob(pattern) or (pattern.endswith(' *') and glob(pattern[:-2])):
                 return True
         return False
 
@@ -4003,13 +4006,16 @@ class Role(unittest.TestCase):
             if len(flag) == 2:
                 writes.append([flag + 'a=b'])  # a short flag takes its value glued on
         writes += [['--input', 'body.json'], ['--input=body.json'], ['--input', '-'], ['--input', '/dev/stdin']]
+        writes += [[flag] for flag in ('-X', '--method', '--field', '--raw-field', '--input', '-f', '-F')]  # a flag with no value
         reads = [[], ['--paginate'], ['--slurp'], ['-i'], ['--include'], ['--silent'], ['--verbose'], ['--cache', '1h'],
                  ['--jq', '.name'], ['-q', '.name'], ['--template', '{{.name}}'], ['-t', '{{.name}}'], ['--hostname', 'h.example'],
                  ['-H', 'Accept: application/vnd.github+json'], ['--header', 'X-GitHub-Api-Version: 2022-11-28'],
                  ['--preview', 'x'], ['-p', 'x'], ['--paginate', '--jq', '.[].number']]
         endpoints = ['repos/o/r/pulls/1', 'user', 'repos/o/r-fork/issues?state=open&per_page=5', 'repos/o/x/contents/-f.txt',
+                     'repos/o/My-Feature/contents/a--method--field--raw-field--input.txt', 'repos/o/A-Xb-Fc-fd/x',
                      'search/issues?q=a+b', '/repos/o/r/commits/-X', 'rate_limit']
-        prefixes = ('gh api', 'gh -R o/r api')  # the second never matched: both sets leave it to the matcher's own gh handling
+        # flags before `api` (gh takes them) are matched by no rule of either set: the pre-existing gap, pinned so a change shows
+        prefixes = ('gh api', 'gh -X POST api', 'gh -f a=b api')
 
         def command(prefix, before, endpoint, after):
             return ' '.join([prefix, *before, endpoint, *after])
@@ -4019,6 +4025,7 @@ class Role(unittest.TestCase):
             for endpoint in endpoints:
                 for read in reads:
                     cases.append((command(prefix, read, endpoint, []), False, prefix == 'gh api'))
+                for read in reads[::5]:  # a few reads beside each write form: the order and the neighbour are what matter
                     for write in writes:
                         for before, after in ((write, read), (read, write), ([], write + read), (write + read, [])):
                             cases.append((command(prefix, before, endpoint, after), True, prefix == 'gh api'))
@@ -4039,7 +4046,7 @@ class Role(unittest.TestCase):
             if not write and (old or new):
                 self.fail('a read is denied (old %s, new %s): %r' % (old, new, text))
             if not plain and (old or new):
-                self.fail('a gh -R spelling is denied by a rule meant for `gh api`: %r' % text)
+                self.fail('a flag before `api` is denied by a rule meant for `gh api`: %r' % text)
         # a case that is not a gh api command at all stays out of both
         for text in ('gh pr view 1', 'gh apix', 'echo gh api -f', 'git log -f', 'ls -X', 'gh repo view'):
             self.assertFalse(self.rule_denies(self.OLD_GH_API_DENY, text) or self.rule_denies(self.NEW_GH_API_DENY, text), text)
