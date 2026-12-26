@@ -604,12 +604,39 @@ class AgentHandoffTests(unittest.TestCase):
             self.assertEqual(self.stop_waiting(session, text, background_tasks=busy).get('decision'), 'block', text)
             path.with_suffix('.owner-held').unlink()
 
-    def test_stop_joins_standing_and_idle_reasons_and_lets_the_re_stop_end(self):
-        session, _ = self.standing_session()
+    def test_stop_a_standing_send_back_leaves_the_idle_check_its_own_turn(self):
+        # as on main: a standing send-back does not use up the idle check's window
+        session, path = self.standing_session()
         reason = self.stop_waiting(session, 'I will push once the gate is green.')['reason']
         self.assertIn('nothing would wake you', reason)
-        self.assertIn('Nothing will wake you', reason)
-        self.assertEqual(self.stop_waiting(session, 'I will push once the gate is green.', stop_hook_active=True), {})
+        self.assertNotIn('Nothing will wake you', reason)
+        path.write_text('Goal: x\n')  # the Standing line removed
+        self.assertIn('Nothing will wake you', self.stop_waiting(session, 'I will push once the gate is green.')['reason'])
+
+    def test_stop_owner_hold_marker_errors_leave_the_other_checks_running(self):
+        session, path = self.standing_session()
+        marker = path.with_suffix('.owner-held')
+        marker.symlink_to(marker)  # stat raises ELOOP
+        reason = self.stop_waiting(session, 'Push held for your OK.')['reason']
+        self.assertIn('nothing would wake you', reason)
+        self.assertNotIn('named owner-only trigger', reason)
+
+    def test_stop_owner_hold_fixtures(self):
+        busy = [{'id': 'b1', 'type': 'shell', 'status': 'running', 'command': 'make gate'}]
+        session, path = self.standing_session()
+        for text, blocks in (('No sudo was needed. Push held for your OK.', True),
+                             ('Blocked until you give me the go-ahead.', True),
+                             ('Should I merge the VPN fix?', True),
+                             ('> Held for your OK (from your earlier note)\nTagged v3 and released it.', False),
+                             ('Held for your OK: it needs you on the VPN.', False),
+                             ('Held for your OK: the install needs sudo.', False)):
+            out = self.stop_waiting(session, text, background_tasks=busy)
+            self.assertEqual(out.get('decision') == 'block', blocks, text)
+            path.with_suffix('.owner-held').unlink(missing_ok=True)
+        # with the window over, stop_hook_active alone keeps it from asking twice in one turn
+        self.assertEqual(self.stop_waiting(session, 'Push held for your OK.', background_tasks=busy)['decision'], 'block')
+        os.utime(path.with_suffix('.owner-held'), (0, 0))
+        self.assertEqual(self.stop_waiting(session, 'Push held for your OK.', background_tasks=busy, stop_hook_active=True), {})
 
     def test_stop_reads_only_the_end_of_a_long_transcript(self):
         Path(self.run_it('path').stdout.strip()).write_text('goal\n')
