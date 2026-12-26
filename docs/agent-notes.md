@@ -9,7 +9,7 @@ machine and the repository is `sync`, run by a timer. Tested in `scripts/test-ag
 
 ```text
 agent-notes append --area A --id ID --event E [--ref EVENT_ID]   one JSON object on stdin (at most 64 KB); prints the event id
-agent-notes read --area A [--id ID] [--since TS] [--latest|--own-latest] [--include-bad] [--json]   one JSON object per line
+agent-notes read --area A [--id ID] [--since TS] [--latest|--own-latest] [--json]   one JSON object per line
 agent-notes check                      exit 0 ok, 1 not configured, 2 broken
 agent-notes status [--json]            configured or not, notes in the checkout and the spool, remote health
 agent-notes sync [--quick]             spool -> checkout -> remote (see "Sync and timer")
@@ -22,8 +22,7 @@ exit; a caller that must not lose data reads the code.
 `read` prints `{event_id, author, counter, ts, area, id, event, ref, payload, sig}` per note, oldest first. `--latest` keeps the
 newest note per id. `--own-latest` keeps each machine's newest `update` about itself (id = author), and verifies and decrypts
 nothing older, so it stays fast as the store grows; it does not report counter gaps. `--since TS` is Unix seconds and looks back a
-further 5 minutes for clock skew. A note that fails verification is left out and counted on stderr; `--include-bad` lists it with
-`sig: "bad"`, no id and no payload (`--id`, `--latest` and `--own-latest` drop those markers). A counter gap or a repeat for an
+further 5 minutes for clock skew. A note that fails verification is left out and counted on stderr. A counter gap or a repeat for an
 author is reported on stderr and is never fatal.
 
 ## Areas and events

@@ -512,13 +512,14 @@ class Tampering(NotesCase):
         self.assertEqual([r['id'] for r in rows], ['item-1'])
         self.assertIn('1 note(s) in review failed verification', done.stderr)
 
-    def test_include_bad_shows_a_marker_and_no_payload(self):
+    def test_a_note_planted_in_another_area_is_counted_and_left_out(self):
         note = self.publish_one()
         rel = note.relative_to(self.m1.spool).as_posix()
         self.planted(rel.replace('review/', 'handoff/'), note.read_bytes())
-        done, rows = self.m2.read('handoff', '--include-bad')
-        self.assertEqual([(r['sig'], 'payload' in r) for r in rows], [('bad', False)])
-        self.assertIn('1 listed', done.stderr)
+        done, rows = self.m2.read('handoff')
+        self.assertEqual(rows, [])
+        self.assertIn('1 note(s) in handoff failed verification and were left out', done.stderr)
+        self.assertNotEqual(self.m2.read('handoff', '--include-bad')[0].returncode, 0, 'the option is gone')
 
     def test_a_properly_framed_note_signed_by_another_key_is_refused_by_the_signature_alone(self):
         (self.m2.config / 'machine').write_text('m1\n')           # perfect framing, as author m1
@@ -1354,7 +1355,6 @@ class CrashAndJunk(NotesCase):
         self.assertEqual(mod.last_counter(p, mid, 'review', store), 0, 'the known-good check passes, so this is a plain no')
         self.assertTrue(mod.tool_is_healthy())
 
-    def test_recovery_stops_when_ssh_keygen_gives_no_clear_answer(self):
     def test_a_health_record_never_follows_a_planted_link(self):
         mod = self.module()
         p = mod.paths()
@@ -1366,6 +1366,7 @@ class CrashAndJunk(NotesCase):
         self.assertEqual(target.read_text(), 'keep')
         self.assertEqual(json.loads((p['state'] / 'remote-health.json').read_text())['state'], 'ok')
 
+    def test_recovery_stops_when_ssh_keygen_gives_no_clear_answer(self):
         self.m1.append('review', 'a', 'item', {'n': 1})
         mod = self.module()
         p = mod.paths()
