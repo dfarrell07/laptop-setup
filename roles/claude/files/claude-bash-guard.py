@@ -33,6 +33,7 @@ agent-config.md § "Waiting"):
 A detached job in a foreground call is not denied: the Stop hook (agent-handoff stop) catches a turn that ends with
 nothing to wake it.
 """
+import bisect
 import json
 import os
 import posixpath
@@ -420,26 +421,31 @@ def file_heredoc(command):
     for line, shown, ops, _, _ in code_lines(command):
         if not ops:
             continue
-        plain = line
+        blank = list(shown), list(line)  # the operators blanked out, in one pass
         for m in ops:
-            gap = ' ' * (m.end() - m.start())
-            shown = shown[:m.start()] + gap + shown[m.end():]
-            plain = plain[:m.start()] + gap + plain[m.end():]
+            for text in blank:
+                text[m.start():m.end()] = ' ' * (m.end() - m.start())
+        shown, plain = ''.join(blank[0]), ''.join(blank[1])
         shown = PROCESS_SUBSTITUTION.sub(lambda m: ' ' * len(m.group(0)), shown)
         # with substitutions kept (a cat in `x=$(cat > f <<E ...)`) and blanked (`cat >> $(path) <<E`: the heredoc follows
         # the closing parenthesis but belongs to the cat)
         for view in (shown, blank_substitutions(shown)):
             spans, cuts = segments(view)
+            starts = [a for a, _ in spans]
+            writes = {}  # one answer per segment, not one per operator in it
+
+            def writes_in(at):
+                if at not in writes:
+                    writes[at] = writes_file(view[slice(*spans[at])], plain[slice(*spans[at])])
+                return writes[at]
+
             for m in ops:
-                at = max(i for i, (a, _) in enumerate(spans) if a <= m.start())
-                kind = writes_file(view[slice(*spans[at])], plain[slice(*spans[at])])
-                if kind:
-                    return kind
+                at = bisect.bisect_right(starts, m.start()) - 1
+                if writes_in(at):
+                    return writes_in(at)
                 piped = at < len(cuts) and cuts[at].group(0) in ('|', '|&')
-                if piped and stage(plain[slice(*spans[at])], view[slice(*spans[at])])[0] == 'cat':
-                    kind = writes_file(view[slice(*spans[at + 1])], plain[slice(*spans[at + 1])])  # cat <<EOF | tee file
-                    if kind:
-                        return kind
+                if piped and stage(plain[slice(*spans[at])], view[slice(*spans[at])])[0] == 'cat' and writes_in(at + 1):
+                    return writes_in(at + 1)  # cat <<EOF | tee file
     return ''
 
 
