@@ -798,6 +798,15 @@ class ArtifactsTests(Base):
         self.env.dc.restore_folder_mode(ctx, run)
         self.assertEqual(lines, [])
 
+    def test_a_run_folder_that_is_gone_says_nothing_without_an_o_path_too(self):
+        ctx, run, folder, lines = self.restore_case()
+        folder.rmdir()
+        with mock.patch.dict(os.__dict__):
+            if hasattr(os, 'O_PATH'):
+                del os.O_PATH  # macOS: the fallback chmod by name
+            self.env.dc.restore_folder_mode(ctx, run)
+        self.assertEqual(lines, [])
+
     def test_a_run_without_findings_gets_no_marker_and_a_link_in_its_place_is_not_followed(self):
         kept = self.harvested('VERDICT: clean\n', findings=None)
         self.assertFalse((kept / 'harvested-ok').exists())
