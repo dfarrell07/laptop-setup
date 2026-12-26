@@ -3145,11 +3145,17 @@ class RoleAndSmokeTests(unittest.TestCase):
             # a symlink to the folder: agent-handoff resolves it, so the rule does too
             link = home / 'agentd-link'
             link.symlink_to(mgr)
-            result = subprocess.run([sys.executable, '-I', str(ROOT / 'roles/claude/files/agentd-handoff-base.py'),
-                                     str(ROOT / 'roles/claude/files/agent-handoff.py'), str(link)],
+            # run as agentd.yml does (-c, the role's copy of agent-handoff.py); python -I ignores
+            # PYTHONDONTWRITEBYTECODE, so the helper itself must leave no __pycache__ beside that copy
+            copy = home / 'handoff-copy'
+            copy.mkdir()
+            shutil.copy(ROOT / 'roles/claude/files/agent-handoff.py', copy)
+            result = subprocess.run([sys.executable, '-I', '-c', (ROOT / 'roles/claude/files/agentd-handoff-base.py').read_text(),
+                                     str(copy / 'agent-handoff.py'), str(link)],
                                     capture_output=True, text=True,
                                     env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(home), GIT_DIR='/nowhere'))
             self.assertEqual(result.stdout.strip(), str((home / '.local/share').resolve()))
+            self.assertEqual(sorted(p.name for p in copy.iterdir()), ['agent-handoff.py'])
             settings = json.loads((home / '.claude-manager/settings.json').read_text())
             self.assertEqual(settings['permissions']['defaultMode'], 'dontAsk')
             self.assertIs(settings['remoteControlAtStartup'], True)
