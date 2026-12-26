@@ -82,7 +82,16 @@ if command -v pipx >/dev/null; then
   fi
 fi
 
-if [[ -n $container ]] && command -v distrobox >/dev/null && podman container exists "$container" 2>/dev/null; then
+container_rc=1
+if [[ -n $container ]] && command -v distrobox >/dev/null && command -v podman >/dev/null; then
+  podman_out=$(podman container exists "$container" 2>&1)
+  container_rc=$?  # 1: no such container, nothing to update; anything above is an error of podman's own (125)
+  if ((container_rc > 1)); then
+    echo "== distrobox: FAILED to look for $container (podman exit $container_rc): ${podman_out:0:500}"
+    failed+=(distrobox)
+  fi
+fi
+if ((container_rc == 0)); then
   was_running=$(podman container inspect --format '{{.State.Running}}' "$container" 2>/dev/null)
   # Bounded well below the unit's TimeoutStartSec (1h) so the job ends by itself. When systemd had to end it on 2026-12-16
   # (a dnf transaction slowed by heavy host load), it SIGTERMed and then SIGABRTed (core dump) the conmon of the
