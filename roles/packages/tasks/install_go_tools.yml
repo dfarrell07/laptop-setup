@@ -7,7 +7,7 @@
 # database (GOSUMDB) is the integrity mechanism for the source — it's validated below. See 812cd185.
 #
 # SUPPLY CHAIN MODEL: GOSUMDB prevents tampered modules; this file fails on checksum
-# mismatches and never retries them (only 'permission denied' is retried).
+# mismatches and never retries them (only 'permission denied' and dropped connections are retried).
 # Known gap: a malicious release from a compromised maintainer passes GOSUMDB.
 
 - name: Compute effective GOSUMDB proxy environment
