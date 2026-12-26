@@ -135,7 +135,6 @@ FULL_FLAG = re.compile(r'^-(?:[a-zA-Z]*f[a-zA-Z]*|-full)$')
 KILL_REASON = ('`pkill -f` matches every command line that contains the pattern: your own watchers and other sessions\' jobs '
                'too (a `pkill -f \'gmake gate\'` killed Gym Swim\'s waiter). Stop a background job you started with TaskStop, '
                'or kill the one pid you recorded (`kill PID`).')
-BACKTICK = re.compile(r'`[^`]*`')
 WAIT_WORD = re.compile(r'(?:^|[;&|(){}\n!]|\b(?:do|then|else|elif|if))[^\S\n]*wait\b')
 DETACH_WORD = re.compile(r'(?:^|[;&|(){}\n])[^\S\n]*(?:nohup|setsid|disown)\b')
 PROMPT, KILL, DETACH, LOOP = range(4)  # what to say when several checks deny: the order of these
