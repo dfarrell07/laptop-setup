@@ -125,8 +125,9 @@ LOOP_REASON = ('A wait loop with no deadline can run forever and nothing would w
                '(it ends with WAIT-DONE, WAIT-TIMEOUT or WAIT-DEAD). If you write the loop yourself, bound it: '
                '`end=$((SECONDS+2700)); until COND || [ $SECONDS -ge $end ]; do sleep 5; done`.')
 BOUNDED = re.compile(r'\btimeout\b|\bSECONDS\b|date\s+\+%s|\bdeadline\b|\bkill\s+-0\b', re.I)
-SLEEP_LOOP = re.compile(r'(?:^|[;&|(){}\n"\'])\s*((?:until|while)\b(?:(?![;\n]\s*done\b).)*?\bsleep\b(?:(?![;\n]\s*done\b).)*)',
-                        re.S)
+LOOP_START = re.compile(r'(?:^|[;&|(){}\n"\'])[^\S\n]*((?:until|while)\b)')
+LOOP_END = re.compile(r'[;\n]\s*done\b')  # a loop body runs to the first of these
+SLEEP_WORD = re.compile(r'\bsleep\b')
 FULL_FLAG = re.compile(r'^-(?:[a-zA-Z]*f[a-zA-Z]*|-full)$')
 KILL_REASON = ('`pkill -f` matches every command line that contains the pattern: your own watchers and other sessions\' jobs '
                'too (a `pkill -f \'gmake gate\'` killed Gym Swim\'s waiter). Stop a background job you started with TaskStop, '
@@ -642,9 +643,26 @@ def has_detach(shown):
     return bool(DETACH_WORD.search(shown)) or re.search(r'(?<![&>|<\\])&(?![&>])', shown) is not None
 
 
+def sleep_loops(shown):
+    """The text of each until/while loop that sleeps, from its word to the first `; done` after it (or the end). The ends and
+    sleeps are found once and each loop looked up by bisection, so a command with thousands of loops stays linear."""
+    ends = [m.start() for m in LOOP_END.finditer(shown)]
+    sleeps = [m.start() for m in SLEEP_WORD.finditer(shown)]
+    loops, pos = [], 0
+    while (m := LOOP_START.search(shown, pos)):
+        start = m.start(1)
+        k = bisect.bisect_left(ends, start)
+        end = ends[k] if k < len(ends) else len(shown)
+        pos = max(end, m.end())
+        j = bisect.bisect_left(sleeps, start)
+        if j < len(sleeps) and sleeps[j] + 5 <= end:
+            loops.append(shown[start:end])
+    return loops
+
+
 def unbounded_loop(shown):
     """A loop that sleeps and has no deadline, process check or timeout of its own (one elsewhere in the command is no help)."""
-    return 'sleep' in shown and any(not BOUNDED.search(m.group(1)) for m in SLEEP_LOOP.finditer(shown))
+    return 'sleep' in shown and any(not BOUNDED.search(loop) for loop in sleep_loops(shown))
 
 
 def pipeline_heredocs(view):

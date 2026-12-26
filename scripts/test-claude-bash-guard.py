@@ -261,7 +261,8 @@ class FileHeredocGuardTests(unittest.TestCase):
         for command in ['sudo ' * 100000 + 'ls', "bash -c '" + 'rm ' * 50000 + "'",
                         "osascript <<EOF\nx\nEOF\n" * 3000, "bash -c 'x'\n" * 9000, 'if ' * 100000, 'nohup x & ' * 20000,
                         ' '.join(['x <<E'] * 12000), ' & '.join(['x <<E'] * 12000), '; '.join(['cat <<E'] * 12000),
-                        ' | '.join(['cat <<E'] * 12000) + ' | tee f']:  # each was quadratic: 4 to 80 s
+                        ' | '.join(['cat <<E'] * 12000) + ' | tee f', 'until a; ' * 4000 + 'done; sleep 1',
+                        'while x; ' * 4000 + 'done; sleep 1', '"$(<<a ' * 8000]:  # each was quadratic: 1 to 80 s
             start = time.monotonic()
             decide(command, says='')
             self.assertLess(time.monotonic() - start, 3, command[:30])
