@@ -77,7 +77,7 @@ OWNER_TRIGGER = re.compile(
     r"|\bpush\w*\b[^.\n]{0,40}\bopen (?:pr|pull request)\b"
     r"|\bmerges?\b[^.\n]{0,80}\b(?:stays?|kept|keeps?|rests?|is|are|remains?) (?:with|for|up to) (?:you|daniel|the owner)\b"
     r"|\b(?:repo|repository)(?:'s)? (?:own )?(?:rule|restriction)", re.I)
-# a shell watcher that loops on sleep with no deadline (agent-wait and the guard hook's own rule: background-guard.py)
+# a shell watcher that loops on sleep with no deadline (agent-wait and the guard hook's own rule: bash-guard.py)
 UNBOUNDED_WATCH = re.compile(r"\b(?:until|while)\b[\s\S]*\bsleep\b")
 BOUNDED_WATCH = re.compile(r"\btimeout\b|\bSECONDS\b|date\s+\+%s|\bdeadline\b|agent-wait", re.I)
 LIMIT = 8000  # characters injected; a handoff is a page, not a log

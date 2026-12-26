@@ -9,7 +9,7 @@ the existing file or the policy is not a JSON object.
 
 Merge rules: user keys are kept; permissions.deny is the de-duplicated union
 (policy entries first, retired policy entries dropped); permissions.allow/ask stay the user's; hooks keep the user's
-entries and replace earlier managed ones (a hook running the same script as a policy hook); every other policy
+entries and replace earlier managed ones (a hook running the same script as a policy hook, or a RETIRED_HOOKS one); every other policy
 key (sandbox, enableAllProjectMcpServers, crossSessionInbound, env keys) overrides
 the user's value, merging dictionaries recursively. --defaults (plugin declarations, remoteControlAtStartup)
 only adds absent keys, absent marketplace or plugin entries and an entry's absent keys (autoUpdate), so a
@@ -26,6 +26,9 @@ import time
 # Earlier policy entries that are no longer written: //proc globs break the Linux sandbox (one bind mount per process).
 RETIRED_DENY = {'%s(//proc/*/%s)' % (tool, leaf) for tool in ('Read', 'Edit')
                 for leaf in ('environ', 'cmdline', 'mem', 'maps', 'smaps', 'fd/**')}
+# Earlier policy hooks (script file names) that the policy no longer runs: a settings.json still naming one would run a
+# script that a later release stops deploying, and a missing hook script is a blocking error on every call.
+RETIRED_HOOKS = {'file-heredoc-guard.py', 'background-guard.py'}
 POLICY_KEYS = {'env', 'sandbox', 'cleanupPeriodDays', 'enableAllProjectMcpServers', 'permissions'}
 
 
@@ -66,12 +69,30 @@ def fill_missing(base, defaults, depth=3):
     return result
 
 
-def hook_script(hook):
-    """The script a hook command runs (its last word), or None (not a dict, empty, unbalanced quotes: the user's)."""
+def hook_words(hook):
+    """The words of a hook's command, or [] (not a dict, no command, unbalanced quotes: the user's)."""
     try:
-        return shlex.split(hook.get('command', ''))[-1]
-    except (AttributeError, IndexError, ValueError):
-        return None
+        return shlex.split(hook.get('command', ''))
+    except (AttributeError, ValueError):
+        return []
+
+
+def hook_script(hook):
+    """The script a hook command runs (its last word), or None."""
+    return (hook_words(hook) or [None])[-1]
+
+
+def is_retired_hook(hook, managed):
+    """Whether hook is an earlier copy of a retired hook of ours: a command hook that runs, as exactly the command the
+    policy's own hooks use (same interpreter and flags), a RETIRED_HOOKS file in the policy's hook folder, whatever its group's
+    matcher (a missing script blocks every call it matches). Not a user's `printf %s .../background-guard.py` or a user's
+    script of that name elsewhere."""
+    words = hook_words(hook)
+    if not words or hook.get('type') != 'command':
+        return False
+    return os.path.basename(words[-1]) in RETIRED_HOOKS and any(
+        words[:-1] == m[:-1] and os.path.dirname(os.path.normpath(words[-1])) == os.path.dirname(os.path.normpath(m[-1]))
+        for m in managed)
 
 
 def merge_hooks(current, policy_hooks):
@@ -79,13 +100,14 @@ def merge_hooks(current, policy_hooks):
     policy's groups. A group left with no hooks is dropped; anything else is kept as it is."""
     result = dict(current) if isinstance(current, dict) else {}
     for event, groups in policy_hooks.items():
-        managed = {hook_script(h) for g in groups for h in g.get('hooks', [])} - {None}
+        commands = [w for w in (hook_words(h) for g in groups for h in g.get('hooks', [])) if w]  # a prompt hook has none
+        managed = {w[-1] for w in commands}
         existing = result.get(event)
         existing = [existing] if isinstance(existing, dict) else existing  # one group written without its list
         kept = []
         for group in existing if isinstance(existing, list) else []:
             if isinstance(group, dict) and isinstance(group.get('hooks'), list) and group['hooks']:
-                hooks = [h for h in group['hooks'] if hook_script(h) not in managed]
+                hooks = [h for h in group['hooks'] if hook_script(h) not in managed and not is_retired_hook(h, commands)]
                 if not hooks:
                     continue
                 group = dict(group, hooks=hooks)

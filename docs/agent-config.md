@@ -160,12 +160,14 @@ Gym Swim idled 30 minutes on 2026-12-15 on both ways that fail:
 
 Three pieces, none of which needs anything from the agent but the habit:
 
-- **`background-guard.py`** (PreToolUse hook on Bash, `roles/claude/files/claude-background-guard.py`): denies a detaching `&`,
+- **`bash-guard.py`** (PreToolUse hook on Bash, `roles/claude/files/claude-bash-guard.py`): denies a detaching `&`,
   `nohup`, `setsid` or `disown` in a `run_in_background` call (a command that ends in `wait` passes), and any `until`/`while` loop
   with `sleep` and no deadline (`timeout`, `SECONDS`, `date +%s`, `deadline` or `kill -0`, inside the loop itself). Each denial
   names the rewrite. A detached job in a foreground call is not denied; the Stop hook covers it. It catches an honest
   agent's accident, not a determined bypass (`env -S 'pkill -f x'`, a loop inside `$(...)` in double quotes, and a command over
-  20,000 characters pass).
+  20,000 characters pass). The removal-check rules (a file written through a heredoc, an `rm` of a run-time path, a
+  root-level `rm`) are in the same script, which reads each command once. `file-heredoc-guard.py` and `background-guard.py` are
+  its earlier names: copies stay deployed for one release, and the settings merge drops them from `settings.json`.
 - **`agent-wait`** (`~/.local/bin`, `roles/claude/files/agent-wait.py`):
   `agent-wait [--timeout 45m] [--every 5s] pid P... | file PATH REGEX [--pid P] | cmd 'TEST' | pr N [--repo OWNER/NAME]`, run as
   the background job. It always ends: `WAIT-DONE`, `WAIT-TIMEOUT` (exit 3, at most 12h), or `WAIT-DEAD` (exit 4: the producer
@@ -199,7 +201,7 @@ file matches at once: wait on a fresh log or give `--pid`. A tracked job that ha
 Waits cost no tokens while the job runs; the cost is the wake-up that rereads the context, so use one watcher per job. For a wait
 longer than 12 hours or a scheduled check, use `CronCreate` (30 minutes or more out) or the delegate-cron catalog. A peer's
 message wakes an idle session by itself, so no watcher is needed for one. Tests: `scripts/test-agent-wait.py`,
-`scripts/test-claude-background-guard.py`, and the idle-hold tests in `scripts/test-agent-handoff.py`.
+`scripts/test-claude-bash-guard.py` and the idle-hold tests in `scripts/test-agent-handoff.py`.
 
 ## Heavy jobs
 
@@ -251,7 +253,7 @@ on "Push, PR, merge?" for nine hours on a push the standing rules already covere
   such hook).
 - Not covered, by design or for now: `ExitPlanMode` (explicit plan approval stays), MCP elicitation dialogs (their own
   `Elicitation` event; none of the configured servers asks), and Claude Code's own permission prompts (bypass mode
-  answers them; the removal-check prompts have their own guard, `file-heredoc-guard.py`).
+  answers them; the removal-check prompts are denied by the same `bash-guard.py`).
 - The default, work and manager homes also deny the tool (`claude_unused_tools`), so its definition is not reread on
   every turn; the hook still covers the other homes.
 - To allow the dialog again, take it out of `claude_unused_tools` and apply, drop the `ask-guard.py` entry from a

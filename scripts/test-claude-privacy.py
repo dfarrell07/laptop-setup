@@ -103,8 +103,7 @@ class ClaudePrivacyTests(unittest.TestCase):
                 self.assertNotIn('remoteControlAtStartup', rendered)  # seeded through --defaults, never enforced
                 self.assertEqual(rendered['hooks']['PreToolUse'], [
                     {'matcher': 'Bash', 'hooks': [
-                        {'type': 'command', 'command': f'/usr/bin/python3 -I {tmp}/.config/claude/hooks/file-heredoc-guard.py'},
-                        {'type': 'command', 'command': f'/usr/bin/python3 -I {tmp}/.config/claude/hooks/background-guard.py'}]},
+                        {'type': 'command', 'command': f'/usr/bin/python3 -I {tmp}/.config/claude/hooks/bash-guard.py'}]},
                     {'matcher': 'AskUserQuestion', 'hooks': [{
                         'type': 'command', 'command': f'/usr/bin/python3 -I {tmp}/.config/claude/hooks/ask-guard.py'}]}])
                 # the settings merge knows its own hooks by the command's last word: keep it stable
