@@ -521,6 +521,12 @@ class FleetSign(Case):
                 self.assertFalse(any(c.startswith(('agent-swarm', 'delegate-cron')) for c in self.calls()), 'nothing signed or installed')
                 self.assertFalse((self.home / '.config/laptop-setup/swarm').exists())
 
+    def test_a_prompt_over_the_file_cap_is_refused_before_the_yes(self):
+        self.stage_spec(prompt='x' * 100001)
+        self.assertEqual(self.go(answer='yes'), 2, self.text())
+        self.assertIn('over 100000 bytes', self.text())
+        self.assertFalse(any(c.startswith('agent-swarm') for c in self.calls()))
+
     def test_a_schedule_prompt_over_the_size_limit_is_refused_before_the_yes(self):
         self.stage_spec(prompt='x' * 99000)
         self.stage.joinpath('swarm/swarm.yml').write_text(
