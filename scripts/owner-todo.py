@@ -553,7 +553,7 @@ def fix_in(fix, command):
     if not (isinstance(fix, str) and fix.strip()) or re.search(r'''["'`]|\$\(|\|\|''', command):
         return False
     fix = fix.strip()
-    for part in re.split(r'&&|;|\|', re.sub(r'\s#.*', '', command)):
+    for part in re.split(r'&&|;|\|', re.sub(r'(?:^|\s)#.*', '', command)):
         part = re.sub(r'^\s*(?:[A-Za-z_]\w*=\S*\s+)*', '', part)
         if part.strip() == fix:
             return True
