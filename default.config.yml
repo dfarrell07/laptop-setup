@@ -20,8 +20,7 @@ desktop_environment: CHANGE_ME  # Linux: sway/i3/gnome; macOS: aerospace; set ex
 # USER IDENTITY — override ALL of these in config.yml
 # ============================================================
 # These drive git commit attribution, the SSH commit-signing allowed_signers file, shell aliases that use your
-# GitHub username, and the notes repo clone URL (a private repo: the role tries SSH, then HTTPS). Left at the
-# defaults you would get the wrong commit identity and a failing notes clone.
+# GitHub username, and the notes repo clone URL (a private repo: the role tries SSH, then HTTPS).
 #
 # !unsafe: loaded as a template file, a Jinja2 expression ({{ ... }}) in a config.yml string would run (SSTI
 # risk); pre-flight sets the values as data. !unsafe marks a value as plain data; plain names, emails and paths
@@ -57,9 +56,9 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     cask on a personal Mac, which make apply does not install: a .pkg needs the owner's root password at a terminal, so it only
 #     warns and the owner runs brew install --cask mullvad-vpn; docs/mullvad.md); corporate VPN client
 #     via the redhat chunk (work profile, CSB-detected hosts)
-#   install_virtualization: true       (group_vars/all/vars.yml) — libvirt, qemu-kvm, virt-install; set false to skip
+#   install_virtualization: true       (group_vars/all/vars.yml) — libvirt, qemu-kvm, virt-install (work, Fedora/RHEL)
 #     (Vagrant is not installed here; make bootstrap-test installs it)
-#   packages_yubikey_enabled: true     (roles/packages/defaults) — yubikey-manager + pcsc-lite on Fedora/RHEL;
+#   packages_yubikey_enabled: true     (roles/packages/defaults) — yubikey-manager, pcsc-lite, age on Fedora/RHEL;
 #     set false on machines without a YubiKey
 #   packages_user_updates_enabled: true (roles/packages/defaults) — daily user timer: npm globals, pipx, dev container
 #   packages_user_updates_calendar: daily (roles/packages/defaults) — systemd OnCalendar for laptop-user-update.timer
@@ -67,7 +66,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   packages_user_updates_container: fedora-dev (roles/packages/defaults) — distrobox to upgrade; '' skips it
 #   packages_user_updates_npm: ['@openai/codex'] (roles/packages/defaults) — npm globals the updater moves to latest
 #   packages_user_updates_pipx_skip: [yamllint, ansible-lint] (roles/packages/defaults) — role-pinned pipx apps it skips
-#   packages_bpfman_enabled: false     (roles/packages/defaults) — bpfman eBPF program manager daemon; opt-in only;
+#   packages_bpfman_enabled: false     (group_vars/all/vars.yml) — bpfman eBPF program manager daemon; opt-in only;
 #     WARNING: bpfman requires CAP_SYS_ADMIN (kernel-level privilege) to load eBPF programs. Fedora 44 ships NO
 #     SELinux policy for bpfman, so the daemon runs unconfined despite SELinux Enforcing mode. Without Mandatory
 #     Access Control, a compromised bpfman can load arbitrary kernel code via eBPF. Only enable on machines where
@@ -113,7 +112,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   packages_brew_update: false        (roles/packages/defaults) — set true to refresh Homebrew package index before install (macOS only)
 #   packages_brew: [bash, python3, coreutils, node, git, git-lfs, openssh, tmux, jq, ...]  (roles/packages/defaults) —
 #     universal Homebrew packages (all profiles on macOS); override in config.yml to add/remove packages
-#   packages_brew_cask: [ghostty]  (roles/packages/defaults) — GUI Homebrew Cask apps common to all profiles on macOS
+#   packages_brew_cask: [font-dejavu, ghostty]  (roles/packages/defaults) — Homebrew casks for all profiles on macOS
 #     (ghostty when desktop_terminal is ghostty; profile-specific casks live in packages_brew_cask_work/_personal);
 #     override in config.yml to add/remove
 #   packages_brew_taps: []  (roles/packages/defaults) — Homebrew third-party taps; AeroSpace is installed via a
@@ -176,9 +175,9 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #                                        fingerprint reader if fingerprint auth is desired
 #   system_disable_avahi: true         (group_vars/all/vars.yml) — true to mask avahi-daemon (mDNS/DNS-SD); false to restore for .local
 #                                        resolution or DNS-SD lab tooling
-#   system_bluetooth_privacy: device   (roles/system/defaults) — BlueZ Privacy= in /etc/bluetooth/main.conf; 'off' disables
+#   system_bluetooth_privacy: device   (group_vars/all/vars.yml) — BlueZ Privacy= in bluetooth/main.conf; 'off' disables
 #   system_mask_abrt: true             (roles/system/defaults) — mask ABRT crash reporter daemons (redundant
-#                                        with systemd-coredump); skipped on RHEL CSB (guard in task)
+#                                        with systemd-coredump); skipped on RHEL CSB
 #   system_mask_nfs_server: true     (group_vars/all/vars.yml) — masks nfs-server and rpcbind (CIS 2.2.7);
 #                                        set false if Vagrant NFS synced folders, NFS exports, or rpcbind are needed
 #   system_mask_iscsi: true          (group_vars/all/vars.yml) — mask iSCSI initiator units (CIS 2.3.x); set false on iSCSI storage machines
@@ -215,7 +214,6 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #                                        WARNING: setting this in config.yml REPLACES the default entirely —
 #                                        all 5 work keys AND the 3 performance keys will be lost. Prefer
 #                                        system_sysctl_extra_additional to add keys without clobbering defaults.
-#                                        Example: system_sysctl_extra_additional: {"vm.swappiness": 10}
 #   system_sysctl_extra_additional: {}   (roles/system/defaults) — safe per-machine append merged AFTER system_sysctl_extra;
 #                                        use this to add a single key without re-copying all work-profile defaults.
 #                                        Example: system_sysctl_extra_additional: {"vm.swappiness": 10}
@@ -235,8 +233,10 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #                                        echo-request (ping) is intentionally excluded from the default list; add it here on
 #                                        OVN-K/kind machines where pod-to-host-gw connectivity testing requires ping reachability.
 #                                        Example: system_firewall_icmp_extra_types: [echo-request]
-#   system_firewall_manage_zone: "{{ not csb_rhel }}"  (roles/system/defaults) — true manages the drop zone and SSH port in
-#                                        firewalld (default on, except RHEL CSB where IT owns zone policy); false leaves zones alone
+#   system_firewall_manage_zone: "{{ not csb_rhel }}"  (group_vars/all/vars.yml) — true manages the drop zone and
+#                                        SSH port in firewalld (default on, except RHEL CSB: IT owns zone policy);
+#                                        false leaves the zone assignment alone and opens SSH in the default zone
+#                                        (not when that is drop or trusted)
 #   system_kernel_panic: 0            (group_vars/all/vars.yml) — dev workstation default; CIS target is 10 (auto-reboot after panic);
 #                                        set 10 in config.yml for CIS compliance
 #   system_kernel_panic_on_oops: 0     (group_vars/all/vars.yml) — dev workstation default; CIS 1.5.3 target is 1 (halt on oops);
@@ -261,14 +261,12 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   system_grub_password_enabled: false  (roles/system/defaults) — set true to enforce CIS 1.4.2 bootloader
 #                                        password; prevents kernel parameter tampering (lockdown=integrity removal)
 #                                        with physical console access; requires vault_grub_password_hash
-#   system_grub_password_hash: ""        (roles/system/defaults) — password hash generated by grub2-mkpasswd-pbkdf2
-#                                        (Fedora) or grub-mkpasswd-pbkdf2 (Debian). Vault-backed: set
-#                                        vault_grub_password_hash in secrets/vault.yml; do NOT set
-#                                        system_grub_password_hash in config.yml
+#                                        in secrets/vault.yml, never here: the hash from grub2-mkpasswd-pbkdf2 (Fedora)
+#                                        or grub-mkpasswd-pbkdf2 (Debian) with --iteration-count=200000 or more
 #   system_ptrace_scope: 1             (group_vars/all/vars.yml) — CIS-compliant default (parent-only YAMA);
-#                                        set 0 in config.yml for unrestricted ptrace (dev workstation default)
+#                                        set 0 in config.yml for unrestricted ptrace
 #   system_selinux_policy: targeted    (roles/system/defaults) — targeted or strict (pre-flight refuses minimum)
-#   system_perf_event_paranoid: 2      (roles/system/defaults) — CIS-compliant (>=2) and Fedora 44 default;
+#   system_perf_event_paranoid: 2      (group_vars/all/vars.yml) — CIS-compliant (>=2) and Fedora 44 default;
 #                                        value 3 requires CAP_SYS_ADMIN for all perf operations, breaking
 #                                        perf stat/top/record for non-root users; set 3 in config.yml for
 #                                        stricter posture on non-dev hosts
@@ -304,7 +302,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   system_dns_domains: "~."                (roles/system/defaults) — routing domains; "~." catch-all needed for Tailscale MagicDNS
 #   system_dns_fallback: "9.9.9.9#dns.quad9.net ..."  (roles/system/defaults) — fallback DoT (IP#hostname)
 #   system_resolved_llmnr: 'no'            (roles/system/defaults) — LLMNR= in 98-llmnr.conf; 'no' disables (default);
-#                                        'yes' or 'resolve' to enable (rarely needed — avahi-daemon handles .local on most hosts)
+#                                        'yes' or 'resolve' to enable (rarely needed)
 #   system_resolved_stale_retention_sec: 3600  (roles/system/defaults) — StaleRetentionSec= in 98-llmnr.conf: seconds an expired
 #                                        DNS answer is still served when no upstream answers (0 to 86400; 0 turns it off)
 #   system_resolved_multicast_dns: 'no'    (roles/system/defaults) — MulticastDNS= in 98-llmnr.conf; 'no' disables (default);
@@ -318,7 +316,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     fully controls the clock. Only list hostnames you explicitly trust.
 #   system_chrony_nts_servers_confirmed: false  (pre-flight only) — must be true whenever system_chrony_nts_servers
 #                                        is set in config.yml; pre-flight refuses the list otherwise
-#   system_chrony_fallback_pool: 2.<distro>.pool.ntp.org  (roles/system/defaults; per distro) — plain NTP fallback when NTS unreachable
+#   system_chrony_fallback_pool: 2.<distro>.pool.ntp.org  (roles/system/defaults; per distro) — plain NTP fallback, not
+#                                        used while system_chrony_authselectmode is require (the default)
 #                                        SECURITY: this pool is unauthenticated (no NTS); an attacker-controlled
 #                                        value silently redirects time sync on networks where NTS (TCP 4460) is
 #                                        blocked. Use only pools from the pool.ntp.org project or your
@@ -335,7 +334,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   system_chrony_driftfile: /var/lib/chrony/drift  (roles/system/defaults) — Debian default /var/lib/chrony/chrony.drift (plain path)
 #   system_chrony_leapseclist: /usr/share/zoneinfo/leap-seconds.list  (roles/system/defaults) — plain path
 #   system_chrony_leapsecmode: slew      (roles/system/defaults) — 'step' steps the clock at a leap second instead
-#   system_tmp_noexec: false           (roles/system/defaults) — noexec on /tmp disabled by default; set true for CIS 1.1.2.x compliance
+#   system_tmp_noexec: false           (group_vars/all/vars.yml) — set true for noexec on /tmp (CIS 1.1.2.x; never on RHEL CSB)
 #                                        (breaks pip, cargo, rustup, npm native addons that exec from /tmp; nosuid/nodev preserved)
 #   system_home_nosuid_force: false    (roles/system/defaults) — set true on RHEL CSB machines where /home is a known local
 #                                        mount; nosuid already applies unconditionally on Fedora hybrid (task condition is
@@ -347,8 +346,9 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   system_wifi_powersave_disabled: "{{ not csb_detected }}"  (roles/system/defaults) — defaults true
 #                                        (disable powersave, wifi.powersave=2) on non-CSB hosts;
 #                                        set false in config.yml to allow power saving on power-critical machines
-#   system_enable_cockpit: false       (roles/system/defaults) — set true to unmask cockpit web console (port 9090); drop zone still blocks
-#                                        external access
+#   system_enable_cockpit: false       (roles/system/defaults) — set true to unmask the cockpit web console
+#                                        and, with firewalld running and system_firewall_manage_zone true, open
+#                                        its port 9090 in the drop zone (reachable from the LAN)
 #   system_coredump_storage: none  (roles/system/defaults) — where systemd-coredump stores cores; 'external' writes
 #                                        compressed files to /var/lib/systemd/coredump/ (Fedora default, pass directly to
 #                                        gdb/dlv or use coredumpctl debug); 'none' disables; 'journal' embeds in journald
@@ -374,8 +374,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   system_pass_max_days: 365             (group_vars/all/vars.yml) — login.defs PASS_MAX_DAYS; max password age in days
 #   system_pass_min_days: 1               (group_vars/all/vars.yml) — login.defs PASS_MIN_DAYS; minimum days between changes
 #   system_pass_warn_age: 7               (group_vars/all/vars.yml) — login.defs PASS_WARN_AGE; days warning before expiry
-#   system_umask: "027"                   (group_vars/all/vars.yml) — login.defs UMASK; set "022" to allow group
-#                                           reads (quoted: a bare 022 is the octal number 18, which pre-flight refuses)
+#   system_umask: "027"                   (group_vars/all/vars.yml) — login.defs UMASK; set "022" to allow others
+#                                           to read (quoted: a bare 022 is the octal number 18, refused by pre-flight)
 #   system_inactive_days: 30              (group_vars/all/vars.yml) — days inactive before account lock (/etc/default/useradd INACTIVE
 #                                           and chage -I for the existing user); CIS 5.5.1.5
 #   system_gid0_allowed_accounts: [root, sync, shutdown, halt, operator]  (roles/system/defaults) — accounts exempt from
@@ -471,7 +471,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     list, e.g. [{label: IN, timezone: Asia/Kolkata}]
 #   desktop_bar_time_format: '%a %d %b %H:%M'  (roles/desktop/defaults) — local time on the Linux and macOS bars
 #     (strftime), e.g. '%Y-%m-%d %H:%M:%S'
-#   desktop_sway_output: "*"            (roles/desktop/defaults) — built-in display identifier
+#   desktop_sway_output: "*"            (roles/desktop/defaults) — output scale and adaptive_sync apply to ("*": all)
 #   desktop_sway_adaptive_sync: "disabled"  (roles/desktop/defaults) — VRR/FreeSync;
 #     set "enabled" to enable on VRR/FreeSync displays
 #   desktop_sway_workspace_outputs: []     (roles/desktop/defaults) — multi-monitor
@@ -481,8 +481,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     swaymsg -t get_inputs | grep -A2 TrackPoint
 #   desktop_i3_trackpoint_id: ""   (roles/desktop/defaults) — empty disables TrackPoint config;
 #     set to e.g. "TPPS/2 Elan TrackPoint" (find with: xinput list | grep -i track)
-#   desktop_sway_trackpoint_accel_profile: flat   (roles/desktop/defaults) — flat avoids adaptive curve (default: flat)
-#   desktop_sway_trackpoint_pointer_accel: "-0.5" (roles/desktop/defaults) — cursor speed; tune -0.4 to -0.6 (default: -0.5)
+#   desktop_sway_trackpoint_accel_profile: flat   (roles/desktop/defaults) — flat avoids adaptive curve
+#   desktop_sway_trackpoint_pointer_accel: "-0.5" (roles/desktop/defaults) — cursor speed; tune -0.4 to -0.6
 #   desktop_sway_trackpoint_scroll_factor: 0.5    (roles/desktop/defaults) — TrackPoint scroll speed; lower = slower
 #   desktop_sway_touchpad_tap: ''                 (roles/desktop/defaults) — tap-to-click; empty = omit
 #                                        (libinput default: tap disabled); set enabled to turn on
@@ -538,7 +538,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     palette (bg #1e1e2e, fg #cdd6f4); override individual keys in config.yml to switch themes
 #     (other bright slots reuse the normal_* values)
 #   system_lid_switch: suspend         (roles/system/defaults) — action on lid close (suspend/lock/ignore)
-#   system_lid_switch_external: lock   (roles/system/defaults) — lid close action when external monitor connected
+#   system_lid_switch_external: lock   (roles/system/defaults) — lid close action on external power
 #   system_lid_switch_docked: ignore   (roles/system/defaults) — lid close action when docked (ignore keeps display on)
 #   system_power_key: lock             (roles/system/defaults) — power button action: lock/suspend/poweroff/ignore
 #   git_repos_pull: false              (roles/git_repos/defaults) — clone-once by default;
@@ -558,12 +558,12 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   acli_login_enabled: true             — Atlassian token login (also requires acli_site)
 #   swarm_gh_token_enabled: true         — review agents' GitHub token from the vault (default: true on work, false on personal)
 #   containers_registry_login_enabled: true — vault-backed Podman registry logins
-#   containers_registry_login_hosts: [registry.redhat.io] — public hosts for logins.json repair hints
+#   containers_registry_login_hosts: [registry.redhat.io] on work, [] on personal — hosts for logins.json repair hints
 #   drive_sync_oauth_enabled: true       — Drive OAuth client configuration (requires personal accounts)
 #   drive_sync_seed_tokens: true         — vault token seeding; false allows first-machine browser authorization
 #
 #   notes_enabled: false               (roles/notes/defaults) — opt-in: set true in config.yml
-#     opt-in: requires a GitHub repo named notes_repo_name (default 'notes') under dotfiles_github_user (or override
+#     requires a GitHub repo named notes_repo_name (default 'notes') under dotfiles_github_user (or override
 #     notes_remote_url / notes_remote_url_https); cloned over SSH, then HTTPS fallback (private repos need gh auth)
 #   claude_install_method: native      (roles/claude/defaults) — native (default) or skip
 #     (bypasses install; useful for CI/testing or machines where Claude should not be installed)
@@ -598,7 +598,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   agentd_terminal: auto      (roles/claude/defaults) — terminal for agentd fg --window (auto, ghostty,
 #     gnome-terminal, foot, alacritty)
 #   agent_swarm_enabled: false        (roles/claude/defaults) — agent-swarm, the owner's signed spec of each machine's agents
-#     (chunk agents_swarm; docs/agent-swarm.md); this phase validates, signs and snapshots it, and starts nothing
+#     (chunk agents_swarm; docs/agent-swarm.md): the tool validates, signs and snapshots it
 #   agent_swarm_ensure_enabled: false (roles/claude/defaults) — true: `agent-swarm ensure` starts missing standing agents
 #   agent_swarm_dir: ~/.config/laptop-setup/swarm  (roles/claude/defaults) — the spec folder (swarm.yml, prompts, swarm.sig)
 #   agent_swarm_roots: [~/src]        (roles/claude/defaults) — folders a declared agent's dir must lie strictly below
@@ -606,8 +606,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   agent_swarm_allowed_signers: []   (roles/claude/defaults) — touch keys ("sk-ssh-ed25519@openssh.com AAAA... comment")
 #     whose signature agent-swarm apply accepts; empty: apply refuses every spec
 #   delegate_cron_enabled: false      (roles/claude/defaults) — delegate-cron, timer-driven `delegate run`s from the owner's signed
-#     catalog (chunk delegate_cron; no sudo; the one owner step is signing the catalog with a touch key); on, the macOS lapse burner
-#     must not run too: delegate-cron's elastic mode replaces it (the delegate-cron change stops installing the burner)
+#     catalog (chunk delegate_cron; no sudo; the one owner step is signing the catalog with a touch key); a verified
+#     catalog removes the macOS lapse burner, and nothing takes over its spending (docs/delegate-cron.md)
 #   delegate_cron_dir: ~/.config/laptop-setup/delegate-cron  (roles/claude/defaults) — folder with catalog.yml and catalog.yml.sig
 #   agent_artifacts_drive_account: owner  (roles/claude/defaults) — drive-sync account that backs up personal-content
 #     artifacts, on personal machines only (docs/agent-artifacts.md)
@@ -673,13 +673,13 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   ssh_pubkey_accepted_algorithms: [ssh-ed25519, ssh-ed25519-cert-v01@openssh.com, sk-ssh-ed25519@openssh.com,
 #     sk-ssh-ed25519-cert-v01@openssh.com]
 #     (group_vars/all/vars.yml) — key types accepted for SSH auth and SSHD PubkeyAcceptedAlgorithms;
-#     add ssh-rsa or ecdsa-sha2-nistp256 to support legacy or non-FIDO2 keys
+#     add ssh-rsa or ecdsa-sha2-nistp256 to support legacy keys
 #   ssh_ciphers: 'chacha20-poly1305@openssh.com,...'  (group_vars/all/vars.yml) — cipher list for both ssh client and sshd
 #   ssh_macs: 'hmac-sha2-512-etm@openssh.com,...'  (group_vars/all/vars.yml) — MAC list for both ssh client and sshd
 #   ssh_kex_algorithms: 'mlkem768x25519-sha256,...'  (group_vars/all/vars.yml) — KexAlgorithms for sshd
 #     only; ssh client uses a capability-detected list in ssh_config.j2 (dotfiles_ssh_kex_pq_enabled)
 #   ssh_host_key_algorithms: ssh-ed25519  (group_vars/all/vars.yml) — HostKeyAlgorithms for sshd;
-#     override to add ecdsa-sha2-nistp256 for servers that do not offer ed25519 host keys
+#     override to add ecdsa-sha2-nistp256 for clients that do not accept ed25519 host keys
 #   ssh_signing_key_basename: id_ed25519_sk_signing  (group_vars/all/vars.yml) — basename of the SSH signing key files
 #     (no extension); keep the default: scripts/smoke-test.sh checks this fixed name
 #   dotfiles_ssh_hardware_key_basename: id_ed25519_sk  — YubiKey auth key stub basename (no extension); keep the default (smoke-test.sh)
@@ -691,8 +691,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     (copy local_repos.yml.example); concatenated onto the public list in group_vars/all/repos.yml
 #     Optional per-repo link: ~/konflux/<name> creates a compatibility symlink; existing paths are kept
 #   dotfiles_claude_queue_repo: "{{ dotfiles_github_user }}/claude-tasks"  — GitHub repo for cq() alias
-#   dotfiles_work_src_dirs: []  # set in config.yml: e.g. [my-org, my-other-org]; routes those dirs to work git identity
-#     (gitconfig.j2 includeIf) and Claude personal guard (zshrc.j2);
+#   dotfiles_work_src_dirs: []  # set in config.yml: e.g. [my-org, my-other-org]; routes those dirs to the work git identity
+#     (work profile only; gitconfig.j2 includeIf) and marks them as work data (machine.json work_dirs);
 #     add new orgs here instead of editing templates
 #   dotfiles_direnv_warn_timeout: "10s"  (roles/dotfiles/defaults) — how long
 #     direnv waits before warning on slow .envrc; upstream default 5s
@@ -719,9 +719,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     Versions are interpolated directly into download URLs without additional path validation.
 #     Invalid version strings (containing forward slashes, double-dots, spaces, or special chars)
 #     permit URL path traversal attacks (e.g. "0.32.0/../../evil" produces
-#     https://kind.sigs.k8s.io/dl/v0.32.0/../../evil/...). Pre-flight checks validate all
-#     version variables match the pattern ^v?[0-9]+(\.[0-9]+)*(-[a-zA-Z0-9]+)?$ and reject invalid
-#     formats. Use semantic version strings only (major.minor.patch with optional prerelease suffix).
+#     https://kind.sigs.k8s.io/dl/v0.32.0/../../evil/...). The packages role refuses a
+#     value that does not match ^v?[0-9]+(\.[0-9]+)*(-[a-zA-Z0-9]+)?$ in the variables its tasks/main.yml lists; empty passes.
 #     packages_oc_version must be a pinned version with packages_oc_sha256 (the 'stable' track is rejected).
 #     packages_subctl_version: "<see roles/packages/defaults/main.yml>"  (single source of truth; governs distrobox container)
 #     packages_subctl_versioned: [{version, suffix}]  (go install older versions as subctlXX)
@@ -752,7 +751,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   codex_enabled: true                          (roles/codex/defaults)
 #   antigravity_enabled: true                    (roles/antigravity/defaults) — agy for gper/gper2; installed when missing,
 #     then self-updating; packages_install_binaries: false skips it
-#   antigravity_personal2_enabled: <profile == personal>  (roles/antigravity/defaults) — gper2 and its ~/.gemini-per2
+#   antigravity_personal2_enabled: <profile == personal>  (group_vars/all/vars.yml) — gper2 and its ~/.gemini-per2
 #     home (macOS: login in a file there, AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1, not gper's Keychain item). A personal
 #     machine where that account is not signed in sets false (a logged-out home opens a browser sign-in whenever a
 #     tool probes it); off there does not delete ~/.gemini-per2 (smoke check personal2-homes
@@ -766,9 +765,9 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   codex_personal_model: ""                      (roles/codex/defaults) — as codex_work_model
 #   codex_work_reasoning_effort: medium           (roles/codex/defaults)
 #   codex_personal_reasoning_effort: high         (roles/codex/defaults)
-#   claude_personal2_instance_enabled: <profile == personal>  (roles/claude/defaults) — cper2's ~/.claude-per2;
+#   claude_personal2_instance_enabled: <profile == personal>  (group_vars/all/vars.yml) — cper2's ~/.claude-per2;
 #     refused on a profile: work machine, like the other personal2 toggles and personal2 agent_getty_pairs
-#   codex_personal2_enabled: <profile == personal>  (roles/codex/defaults) — oper2's ~/.codex-personal2 (another
+#   codex_personal2_enabled: <profile == personal>  (group_vars/all/vars.yml) — oper2's ~/.codex-personal2 (another
 #     person's ChatGPT login; personal model and effort); refused on a profile: work machine
 #   personal2_remove_with_data: false            (roles/claude/defaults) — profile: work only. The agents chunk deletes
 #     the personal2 homes and their .unused copies (a symlink: the link only), but stops at one holding conversations,
@@ -803,7 +802,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #                                                  another mode; roots/depth: claude_project_mode_roots, _depth;
 #                                                  claude_project_mode_exclude: [paths] keep their own mode
 #   claude_retired_deny: [...]                    — stale deny rules removed each run; [] before the first run keeps them
-#   claude_deny_bash: [Bash(sudo *), Bash(su *), Bash(keyctl *)]  — Bash rules denied in every instance
+#   claude_deny_bash: [Bash(sudo *), Bash(su *), Bash(keyctl *), ...]  — Bash rules denied in every instance
 #   codex_approval_policy: never / codex_sandbox_mode: danger-full-access  (roles/codex/defaults)
 #   agents_trust_repos: own                       — pre-trust your own managed repos in Claude, Codex and agy (all / none)
 #   agents_trusted_dirs_extra: []                 — more absolute paths to trust (worktrees, checkouts outside ~/src)

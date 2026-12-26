@@ -152,8 +152,7 @@ runs `git_repos` for one `repo_category`. Scenario names are in `molecule/`.
 - **Never define `vault_*` variables in `config.yml`**: its values (`set_fact`, precedence 19) outrank `group_vars` and silently shadow the
   vault value. `common/tasks/pre_flight_checks.yml` asserts this.
 - **The GRUB password hash must be vault-sourced** (`system_grub_password_enabled: true`): generate with `grub2-mkpasswd-pbkdf2`, store as
-  `vault_grub_password_hash`, which the playbook maps to `system_grub_password_hash`. A PBKDF2 hash in plaintext config or CI artifacts
-  allows offline brute force.
+  `vault_grub_password_hash`. A PBKDF2 hash in plaintext config or CI artifacts allows offline brute force.
 
 ## Testing and CI
 
