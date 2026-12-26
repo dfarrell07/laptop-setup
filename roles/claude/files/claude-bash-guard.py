@@ -48,7 +48,7 @@ HEREDOC = re.compile(rf'(?<!<)<<(?!<)(-?)[ \t]*((?:{WORD_PART})+)')
 # where one command ends and the next begins: && || | |& ; newline ` ( ) a single & (not the & of 2>&1, >&2, &>f) and a
 # { or } standing alone as a word (not `${x}`, `{a,b}` or find's `{}`)
 SEPARATOR = re.compile(r'&&|\|\||\|&|[;\n`()]|(?<!>)\||(?<![<>&|])&(?![>&])|(?<![^\s;&|()`])[{}](?![^\s;&|()`])')
-GROUP_HEREDOC = re.compile(r'[})]\s*\d*<<(?!<)')  # { osascript; } <<EOF: the heredoc feeds the whole group
+GROUP_REDIRECT = re.compile(r'[^\S\n]*\d*<<(?!<)')  # { osascript; } <<EOF: the heredoc feeds the whole group
 PIPELINE_END = re.compile(r'&&|\|\||[;\n`]|(?<![<>&|])&(?![>&])')  # SEPARATOR without |, |&, parentheses and braces
 ASSIGN = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\+?=')
 KEYWORDS = {'!', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', 'builtin'}
@@ -108,7 +108,8 @@ ROOT_LEVEL_REASON = ('Do not rm or rmdir a root-level path (/, /tmp, /home, /non
                      'test a guard use a path under ~/tmp/t that you created.')
 PARAMETER = re.compile(r'\$\{[^{}]*\}')  # the * of ${0%/*} and the [0] of ${a[0]} glob no path
 # an extended or zsh glob group, not a subshell or a command: !(keep), *(N), @(a|b), +(x); it splits no command
-EXTGLOB = re.compile(r'(?<=[^\s;&|()])[?*+@!]?\([^()\n;&]+\)|(?<=[\w/][ \t])[?*+@!]\([^()\n;&]*\)')
+GLOB_GROUP = re.compile(r'(?<![$<>])[?*+@!]?\([^()\s;&]*\)')  # a candidate: no unquoted space, so `!(rm -rf x)` is no glob
+COMMAND_WORDS = ('then', 'do', 'else', 'elif', 'if', 'while', 'until', '!')  # after one of these a command starts
 SHELL_WORD = re.compile(r'[^\s;&|<>()`]+')
 GLOB = re.compile(r'[*?\[]')
 DOTDOT = re.compile(r'/\.\.(?![^/])')  # a whole `..` component: not /..hidden
@@ -135,7 +136,7 @@ FULL_FLAG = re.compile(r'^-(?:[a-zA-Z]*f[a-zA-Z]*|-full)$')
 KILL_REASON = ('`pkill -f` matches every command line that contains the pattern: your own watchers and other sessions\' jobs '
                'too (a `pkill -f \'gmake gate\'` killed Gym Swim\'s waiter). Stop a background job you started with TaskStop, '
                'or kill the one pid you recorded (`kill PID`).')
-WAIT_WORD = re.compile(r'(?:^|[;&|(){}\n!]|\b(?:do|then|else|elif|if))[^\S\n]*wait\b')
+WAIT_WORD = re.compile(r'(?:^|[;&|(){}\n!])[^\S\n]*(?:(?:do|then|else|elif|if)[^\S\n]+)?wait\b')  # a command, not `echo if wait`
 DETACH_WORD = re.compile(r'(?:^|[;&|(){}\n])[^\S\n]*(?:nohup|setsid|disown)\b')
 PROMPT, KILL, DETACH, LOOP = range(4)  # what to say when several checks deny: the order of these
 
@@ -272,21 +273,24 @@ def stage(text, shown):
     """(name, wrappers, words) of a segment's command: the words run from the command word on. The name is '' when there
     is no command or it is quoted text with a space in it."""
     pairs = argv(text, shown)
+    if pairs and pairs[0][1][:1] == '{' and len(pairs[0][1]) > 1:  # zsh runs {rm -rf /tmp} and {sudo rm -rf /tmp} too
+        pairs[0] = pairs[0][0][1:], pairs[0][1][1:]
+    if pairs and pairs[-1][1].endswith('}') and pairs[-1][1].count('}') > pairs[-1][1].count('{'):  # ... -f} is the flag -f
+        pairs[-1] = pairs[-1][0][:-1], pairs[-1][1][:-1]
     found = resolve(pairs)
     if not found:
         return '', [], []
     at, chain = found
     word, masked = pairs[at]
     words = [w for w, _ in pairs[at:]]
-    words[0] = word.lstrip('{') or word  # zsh runs {rm -rf /tmp} too
-    return ('' if set(masked) == {'_'} and re.search(r'\s', word) else os.path.basename(words[0])), chain, words
+    return ('' if set(masked) == {'_'} and re.search(r'\s', word) else os.path.basename(word)), chain, words
 
 
 def writes_file(shown, text):
     """'write' or 'append' for a segment that is a cat with a stdout redirect to a file, or a tee with a file argument or redirect
     (not sudo's: the redirect and the file belong to the user's shell); else ''. `shown` is the masked text, `text`
     the same span unmasked, where a quoted target such as "/dev/null" can still be read."""
-    shown = blank_substitutions(shown, processes_only=True)
+    shown = blank_substitutions(shown, '<>')
     name, chain, words = stage(text, shown)
     args = words[1:]
     if 'sudo' in chain or 'doas' in chain:
@@ -503,6 +507,40 @@ def logical(command):
     return ''.join(texts), ''.join(shows)
 
 
+def command_position(shown, at):
+    """Whether a word at `at` starts a command: first in the text, after a separator, or after a keyword (then, do, !) that
+    itself does. Scans back from `at`, so a long text costs nothing more per question."""
+    for _ in range(3):
+        j = at - 1
+        while j >= 0 and shown[j] in ' \t':
+            j -= 1
+        if j < 0 or shown[j] in ';&|(){\n`':
+            return True
+        for word in COMMAND_WORDS:
+            start = j - len(word) + 1
+            if start >= 0 and shown[start:j + 1] == word and (start == 0 or not (shown[start - 1].isalnum() or shown[start - 1] in '_-')):
+                at = start
+                break
+        else:
+            return False
+    return False
+
+
+def unglob(shown):
+    """The extended and zsh glob groups of the masked text (`rm -rf !(keep) /tmp`, `ls *(N)`, `x@(a|b)`) blanked to
+    underscores, so they split no command. At the start of a command, or after one of its keywords, `!(x)` or `(x)` is a
+    subshell, never a glob."""
+    def blank(m):
+        at = m.start()
+        before = shown[at - 1] if at else ' '
+        if before in ';&|(){`':
+            return m.group(0)
+        if before in ' \t\n' and (m.group(0)[0] == '(' or command_position(shown, at)):
+            return m.group(0)
+        return '_' * len(m.group(0))
+    return GLOB_GROUP.sub(blank, shown)
+
+
 def segments(shown):
     cuts = list(SEPARATOR.finditer(shown))
     return list(zip([0] + [c.end() for c in cuts], [c.start() for c in cuts] + [len(shown)])), cuts
@@ -526,8 +564,8 @@ def file_heredoc(command):
         for m in ops:
             for text in blank:
                 text[m.start():m.end()] = ' ' * (m.end() - m.start())
-        shown, plain = ''.join(blank[0]), ''.join(blank[1])
-        shown = blank_substitutions(shown, processes_only=True, keep=[m.start() for m in ops])  # cat <(cat > f <<E ...)
+        shown, plain = unglob(''.join(blank[0])), ''.join(blank[1])
+        shown = blank_substitutions(shown, '<>', keep=[m.start() for m in ops])  # cat <(cat > f <<E ...)
         # with substitutions kept (a cat in `x=$(cat > f <<E ...)`), those inside another blanked (`$(cat $(x) > f <<E)`), and
         # all blanked (`cat >> $(path) <<E`: the heredoc follows the closing parenthesis but belongs to the cat)
         for view in dict.fromkeys([blank_below(shown, level) for level in range(4)] + [shown]):
@@ -604,10 +642,10 @@ def closing(shown, at):
             depth -= 1
             if depth == 0:
                 return m.end(), True
+        elif not command_position(shown, m.start()):
+            continue  # `echo esac`, `sudo case`: a word, not the keyword
         elif token == 'case':
-            before = shown[:m.start()].rstrip(' \t')
-            if not before or before[-1] in ';&|(){\n`' or before.endswith(('then', 'do', 'else')):  # in command position
-                cases.append(depth)
+            cases.append(depth)
         elif cases and cases[-1] == depth:
             cases.pop()
     return len(shown), False
@@ -632,20 +670,18 @@ def substitutions(shown):
     return found
 
 
-def blank_substitutions(shown, processes_only=False, keep=()):
+def blank_substitutions(shown, kinds='<>$`', keep=()):
     """The substitutions blanked: a process substitution to spaces (it is no word), the others to underscores (what
-    runs inside is not this command's own). processes_only leaves `$( ... )` and backticks as they are; a substitution that
-    holds one of the positions in `keep` is left as it is."""
+    runs inside is not this command's own). `kinds` says which: '<>' leaves `$( ... )` and backticks as they are. A
+    substitution that holds one of the positions in `keep` (sorted) is left as it is."""
     out, last = [], 0
     for start, end, _, _, kind in substitutions(shown):
-        if any(start <= k < end for k in keep):
+        held = bisect.bisect_left(keep, start)
+        if held < len(keep) and keep[held] < end:
             continue
-        if kind in '<>':
-            fill = ' ' * (end - start)
-        elif processes_only:
+        if kind not in kinds:
             continue
-        else:
-            fill = '_' * (end - start)
+        fill = (' ' if kind in '<>' else '_') * (end - start)
         out += [shown[last:start], fill]
         last = end
     out.append(shown[last:])
@@ -658,17 +694,16 @@ def blank_below(shown, level):
     if level == 0:
         return blank_substitutions(shown)
     out, last = [], 0
-    for _, _, start, end, kind in substitutions(shown):
-        if kind not in '<>':
-            out += [shown[last:start], blank_below(shown[start:end], level - 1)]
-            last = end
+    for _, _, start, end, _ in substitutions(shown):
+        out += [shown[last:start], blank_below(shown[start:end], level - 1)]
+        last = end
     out.append(shown[last:])
     return ''.join(out)
 
 
 def has_detach(shown):
     """A single & that sends a command to the background (not &&, &>, >&, <&, |&), or nohup, setsid or disown."""
-    shown = blank_substitutions(shown)
+    shown = blank_substitutions(shown, '$`')  # not a process substitution: `cat <(make &)` leaves make running
     return bool(DETACH_WORD.search(shown)) or re.search(r'(?<![&>|<\\])&(?![&>])', shown) is not None
 
 
@@ -694,12 +729,12 @@ def unbounded_loop(shown):
     return 'sleep' in shown and any(not BOUNDED.search(loop) for loop in sleep_loops(shown))
 
 
-def pipeline_heredocs(view):
-    """Returns has(a, b): whether a heredoc sits in the pipeline around view[a:b], from the last ; & && || newline or backtick
-    before it to the next one after it, so `cat <<E | osascript` and `osascript < <(cat <<E` share one and a heredoc
-    on an earlier line does not. The breaks and operators are found once, so a long command stays linear."""
+def pipeline_heredocs(view, operators):
+    """Returns has(a, b): whether a heredoc (one of the `operators`, their positions) sits in the pipeline around view[a:b],
+    from the last ; & && || newline or backtick before it to the next one after it, so `cat <<E | osascript` and
+    `osascript < <(cat <<E` share one and a heredoc on an earlier line does not. The breaks are found once, so a long
+    command stays linear."""
     breaks = [0] + [m.end() for m in PIPELINE_END.finditer(view)]
-    operators = [m.start() for m in HEREDOC.finditer(view)]
 
     def has(a, b):
         start = breaks[bisect.bisect_right(breaks, a) - 1]
@@ -707,6 +742,32 @@ def pipeline_heredocs(view):
         i = bisect.bisect_left(operators, start)
         return i < len(operators) and operators[i] < end
     return has
+
+
+def group_heredocs(view, cuts, operators):
+    """The indexes of the segments a heredoc reaches through a group: the commands inside `{ osascript; } <<EOF` (and
+    `( ... ) <<EOF`), and the one after `{ cat <<EOF; } |`. One pass over the separators `cuts` of `view`."""
+    opened, fed, edges = [], set(), [0] * (len(cuts) + 2)
+    for k, cut in enumerate(cuts):
+        token = cut.group(0)
+        if token in ('(', '{'):
+            opened.append(k)
+        elif token in (')', '}') and opened:
+            first = opened.pop()
+            if GROUP_REDIRECT.match(view, cut.end()):
+                edges[first + 1] += 1  # the segments first + 1 to k
+                edges[k + 1] -= 1
+            held = bisect.bisect_left(operators, cuts[first].end())
+            if held < len(operators) and operators[held] < cut.start() and k + 1 < len(cuts):
+                pipe = cuts[k + 1]
+                if pipe.group(0) in ('|', '|&') and not view[cut.end():pipe.start()].strip():
+                    fed.add(k + 2)
+    running = 0
+    for i, step in enumerate(edges):
+        running += step
+        if running > 0:
+            fed.add(i)
+    return fed
 
 
 def judge(command, background, watch, bounded=False, depth=0, inside=False, whole=None):
@@ -722,17 +783,20 @@ def judge(command, background, watch, bounded=False, depth=0, inside=False, whol
     for _, _, start, end, _ in substitutions(shown):  # what runs inside a substitution is a command of its own
         yield from judge(text[start:end], background, watch, bounded, depth + 1, True, whole)
     # the words after a substitution or a glob group stay with their command (rm -rf $(x) /tmp, rm -rf !(keep) /tmp)
-    view = EXTGLOB.sub(lambda m: '_' * len(m.group(0)), blank_substitutions(shown))
+    view = unglob(blank_substitutions(shown))
     scripted, script_rm = [], []  # found once: whether the command scripts an application / has a run-time rm anywhere
-    heredoc_in = pipeline_heredocs(shown)
-    for a, b in segments(view)[0]:
+    operators = [m.start() for m in HEREDOC.finditer(shown)]
+    heredoc_in = pipeline_heredocs(shown, operators)
+    spans, cuts = segments(view)
+    grouped = group_heredocs(view, cuts, operators)
+    for k, (a, b) in enumerate(spans):
         seg, seg_shown = text[a:b], view[a:b]
         name, chain, words = stage(seg, seg_shown)
         args = words[1:]
         if name == 'sfltool':
             yield PROMPT, SFLTOOL_REASON
         elif name == 'osascript':
-            if (heredoc_in(a, b) or GROUP_HEREDOC.search(shown)) and not scripted:
+            if (heredoc_in(a, b) or k in grouped) and not scripted:
                 scripted.append(bool(OSASCRIPT.search(whole)))  # a heredoc body is not in the text
             if OSASCRIPT.search(seg) or (scripted and scripted[0]):
                 yield PROMPT, OSASCRIPT_REASON

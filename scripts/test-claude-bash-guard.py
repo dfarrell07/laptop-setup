@@ -856,5 +856,64 @@ class OneScriptReadsEveryCommandOnce(unittest.TestCase):
         self.passes(['{ osascript; } <<EOF\ndisplay notification "x"\nEOF'])
 
 
+    def test_a_negated_subshell_or_a_brace_group_is_no_glob(self):
+        # Found in round 5: the glob blanking hid the body of !(pkill -f gate) and {(rm -rf /tmp)}. A glob group has no space in it
+        # and is no command, so after a separator or a keyword the parentheses stay a subshell.
+        self.check([('!(pkill -f gate)', 'TaskStop'), ('cd /x && !(pkill -f gate)', 'TaskStop'), ('!(true | pkill -f gate)', 'TaskStop'),
+                    ('if !(sfltool dumpbtm); then :; fi', 'sfltool'), ('{(rm -rf /tmp)}', ROOT_LEVEL),
+                    ('rm -rf !(keep) /tmp', ROOT_LEVEL), ('rm -rf *(N) /tmp', ROOT_LEVEL)], background=True)
+        self.passes(['ls !(a|b)', 'echo !(a) x', 'rm -rf /a/b/!(keep)'], background=True)
+
+    def test_a_file_heredoc_after_a_glob_group_is_seen(self):
+        self.check([('cat !(keep) > f <<EOF\nhi\nEOF', 'Write tool'), ('cat *(N) > f <<EOF\nhi\nEOF', 'Write tool'),
+                    ('cat <(cat !(keep) > f <<EOF\nhi\nEOF\n)', 'Write tool')])
+        self.passes(['cat !(keep) <<EOF\nhi\nEOF', 'cat !(keep) > /dev/null <<EOF\nhi\nEOF'])
+
+    def test_a_zsh_brace_reads_the_wrappers_and_the_flags_inside_it(self):
+        # Found in round 5: only a bare {rm ...} was read; {sudo rm ...}, {FOO=1 rm ...}, {! rm ...} and -f} were not.
+        self.check([('{sudo rm -rf /tmp}', ROOT_LEVEL), ('{env rm -rf /tmp}', ROOT_LEVEL), ('{timeout 5 rm -rf /tmp}', ROOT_LEVEL),
+                    ('{FOO=1 rm -rf /tmp}', ROOT_LEVEL), ('{! rm -rf /tmp}', ROOT_LEVEL), ('{sudo sfltool dumpbtm}', 'sfltool'),
+                    ('{pkill gate -f}', 'TaskStop'), ('{ pkill gate -f}', 'TaskStop'), ('{env cat > f <<EOF\nhi\nEOF\n}', 'Write tool')],
+                   background=True)
+        self.passes(['{sudo ls /tmp}', 'echo {a,b}', 'pkill gate'], background=True)
+
+    def test_osascript_is_fed_by_the_heredoc_of_its_own_group_only(self):
+        # Found in round 5: a group's heredoc piped on into osascript was missed, one on another line was read as its own, and the
+        # search of the whole command for each osascript was quadratic.
+        script = '\ntell application "Finder" to quit\nEOF\n'
+        self.check([("{ cat <<'EOF'; } | osascript" + script, 'osascript'), ("( cat <<'EOF'; ) | osascript" + script, 'osascript'),
+                    ("{ cat <<'EOF' && true; } | osascript" + script, 'osascript')])
+        self.passes(["{ cat; } <<'EOF'" + script + "osascript -e 'display notification \"hi\"'",
+                     "{ cat <<'EOF'; }" + script + "osascript -e 'display notification \"hi\"'"])
+        start = time.monotonic()
+        self.assertEqual(decide('osascript -e 1\n' * 10000), 'pass')
+        self.assertLess(time.monotonic() - start, 3)
+
+    def test_a_substitution_inside_a_process_substitution_does_not_hide_its_file_heredoc(self):
+        # Found in round 5: the `$(true)` and the `<(true)` inside `<(cat ... > f <<EOF)` kept the cat from being read.
+        self.check([('cat <(cat $(true) > f <<EOF\nhi\nEOF\n)', 'Write tool'), ('cat <(cat <(true) > f <<EOF\nhi\nEOF\n)', 'Write tool')])
+        start = time.monotonic()  # the positions of the heredocs are searched by bisection, not once per substitution
+        self.assertEqual(decide('cat ' + '$(a) <<E ' * 10000), 'pass')
+        self.assertLess(time.monotonic() - start, 3)
+
+    def test_wait_is_a_command_not_a_printed_word_and_a_detach_in_a_process_substitution_counts(self):
+        self.check([('make a & echo if wait', 'wait'), ('make a & echo do wait', 'wait'), ('make a & echo then wait', 'wait'),
+                    ('cat <(make a &)', 'background'), ('echo <(nohup make a)', 'background')], background=True)
+        self.passes(['make a & wait', 'make a & if true; then wait; fi', 'for i in 1; do make a & done; wait',
+                     'make a & echo hi; ! wait', 'diff <(sort a 2>&1) <(sort b)'], background=True)
+
+    def test_case_and_esac_are_keywords_only_in_command_position(self):
+        # Found in round 5: `sudo case` and `undo case` opened a case that never closed, hiding what came after the substitution,
+        # and an `esac` argument closed a real case early; slicing the text before each `case` was quadratic.
+        self.check([('echo $(grep -l sudo case); make gate &', 'background'), ('echo $(echo undo case); nohup make gate', 'background')],
+                   background=True)
+        self.check([('rmdir $(echo undo case) .', 'working directory'), ('rmdir $(echo esac) .', 'working directory'),
+                    ('cat $(echo undo case) > f <<EOF\nhi\nEOF', 'Write tool'),
+                    ('echo $(case a in a) echo esac;; b) echo x;; esac) ; rm -rf /tmp', ROOT_LEVEL)])
+        self.passes(['echo $(case a in a) echo x;; esac) ok', 'if x; then case a in a) echo x;; esac; fi'])
+        start = time.monotonic()
+        self.assertEqual(decide('echo $(' + ';case ' * 100000 + ')'), 'pass')
+        self.assertLess(time.monotonic() - start, 5)
+
 if __name__ == '__main__':
     unittest.main()

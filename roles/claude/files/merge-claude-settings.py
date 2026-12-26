@@ -91,7 +91,8 @@ def is_retired_hook(hook, managed):
     if not words or hook.get('type') != 'command':
         return False
     return os.path.basename(words[-1]) in RETIRED_HOOKS and any(
-        words[:-1] == m[:-1] and os.path.dirname(words[-1]) == os.path.dirname(m[-1]) for m in managed)
+        words[:-1] == m[:-1] and os.path.dirname(os.path.normpath(words[-1])) == os.path.dirname(os.path.normpath(m[-1]))
+        for m in managed)
 
 
 def merge_hooks(current, policy_hooks):
@@ -99,8 +100,8 @@ def merge_hooks(current, policy_hooks):
     policy's groups. A group left with no hooks is dropped; anything else is kept as it is."""
     result = dict(current) if isinstance(current, dict) else {}
     for event, groups in policy_hooks.items():
-        commands = [hook_words(h) for g in groups for h in g.get('hooks', [])]
-        managed = {w[-1] for w in commands if w}
+        commands = [w for w in (hook_words(h) for g in groups for h in g.get('hooks', [])) if w]  # a prompt hook has none
+        managed = {w[-1] for w in commands}
         existing = result.get(event)
         existing = [existing] if isinstance(existing, dict) else existing  # one group written without its list
         kept = []

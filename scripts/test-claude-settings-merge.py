@@ -228,6 +228,15 @@ class MergeTests(unittest.TestCase):
         run(self.path, dict(POLICY, hooks={'PreToolUse': [guard]}))
         self.assertEqual(self.load()['hooks'], {'PreToolUse': mine + [guard]})
 
+    def test_a_policy_with_a_prompt_hook_still_merges_and_a_dotted_path_is_matched(self):
+        guard = {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': '/usr/bin/python3 -I /h/hooks/bash-guard.py'}]}
+        prompt = {'matcher': 'Edit', 'hooks': [{'type': 'prompt', 'prompt': 'Check the edit.'}]}  # no command words
+        mine = {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': '/u/bin/background-guard.py'}]}  # one word, kept
+        dotted = {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': '/usr/bin/python3 -I /h/hooks/./background-guard.py'}]}
+        self.path.write_text(json.dumps({'hooks': {'PreToolUse': [mine, dotted]}}))
+        run(self.path, dict(POLICY, hooks={'PreToolUse': [prompt, guard]}))
+        self.assertEqual(self.load()['hooks'], {'PreToolUse': [mine, prompt, guard]})
+
     def test_defaults_must_be_an_object(self):
         self.assertNotEqual(run(self.path, POLICY, '--defaults', '[]').returncode, 0)
         self.assertNotEqual(run(self.path, POLICY, '--defaults').returncode, 0)
