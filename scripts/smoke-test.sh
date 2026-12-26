@@ -3054,7 +3054,9 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
           if (name ~ /^(Google Chrome( Beta| Canary| Dev)?|Chromium|Microsoft Edge( Beta| Dev| Canary)?|Brave Browser|Vivaldi|Opera|Arc)$/ \
               || index(dbg " ", " " $2 " ")) print name " " $9 }' | head -n 5 | tr '\n' ' ' || true)
     fi
-    if [[ -z "$_bc_out" ]]; then record "chrome-debug-port" "PASS"
+    if ! command -v "$($IS_LINUX && echo ss || echo lsof)" >/dev/null 2>&1; then
+      record "chrome-debug-port" "WARN" "the check did not run (no $($IS_LINUX && echo ss || echo lsof) to list listening ports)"
+    elif [[ -z "$_bc_out" ]]; then record "chrome-debug-port" "PASS"
     else record "chrome-debug-port" "WARN" "a browser listens on ${_bc_out% } (remote debugging gives any local process the whole profile) — restart it without --remote-debugging-port"; fi
     unset _bc _bc_status _bc_detail _bc_to _bc_bin _bc_session _bc_dir _bc_out _bc_py _bc_homes _bc_marker _bc_fail _bc_dbg _bc_data
   fi

@@ -2819,6 +2819,15 @@ class BrowserCheckTests(unittest.TestCase):
         self.assertEqual(status, 'WARN')
         self.assertIn('127.0.0.1:9222', detail)
 
+    def test_debug_port_warns_when_the_port_lister_is_missing(self):
+        # no ss (Linux) or lsof (macOS) leaves empty output, which must not count as no listener
+        (self.stubs / 'ss').unlink()
+        (self.stubs / 'lsof').unlink()
+        for linux, tool in ((True, 'ss'), (False, 'lsof')):
+            with self.subTest(tool=tool):
+                self.assertEqual(self.run_block(linux=linux)['chrome-debug-port'],
+                                 ['WARN', f'the check did not run (no {tool} to list listening ports)'])
+
     def test_debug_port_on_macos_matches_exact_names_or_the_debugging_flag(self):
         header = 'COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME'
         listeners = [r'Google\x20Drive 100 u 9u IPv4 0 0t0 TCP 127.0.0.1:7000 (LISTEN)',
