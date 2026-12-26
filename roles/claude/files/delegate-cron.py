@@ -741,26 +741,30 @@ def staging_run_dir(ctx, meta):
 
 def clear_harvested(ctx, run):
     """Remove a HARVESTED_FILE the run left in its own artifacts folder (a file, a link or a folder): only the scheduler writes it, and
-    only after an `ok` harvest. Never follows a link."""
+    only after an `ok` harvest. Never follows a link. -> False when one may be left (a run can take its folder's write bit away):
+    what that folder holds is then not published."""
     meta = run.get('artifacts')
     if not meta:
-        return
+        return True
     try:
         folder = staging_run_dir(ctx, meta)
         top = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
+            os.fchmod(top, 0o700)  # our own folder: a run that did `chmod 500 .` cannot keep its marker that way
             try:
                 os.unlink(HARVESTED_FILE, dir_fd=top)
             except FileNotFoundError:
-                return
+                return True
             except (IsADirectoryError, PermissionError):  # a folder (Linux: EISDIR, macOS: EPERM): moved out of the name, not walked
                 os.rename(HARVESTED_FILE, '%s.left-by-run-%s' % (HARVESTED_FILE, secrets.token_hex(4)), src_dir_fd=top, dst_dir_fd=top)
         finally:
             os.close(top)
     except FileNotFoundError:
-        pass
+        return True
     except (OSError, KeyError) as exc:
         ctx.log('%s: a harvested-ok left by the run is not removed: %s' % (run.get('id'), one_line(str(exc), 200)))
+        return False
+    return True
 
 
 def mark_harvested(ctx, run):
@@ -2577,10 +2581,10 @@ def harvest(ctx):
         if outcome == 'ok' and run.get('commit'):
             record_reviewed(ctx, run)
         note_outcome(ctx, run, outcome)
-        clear_harvested(ctx, run)  # whatever the outcome: a run cannot vouch for its own answer
-        if outcome == 'ok' and run.get('verdict'):  # filler is `ok` with any text: only an answer that began with a VERDICT counts
+        cleared = clear_harvested(ctx, run)  # whatever the outcome: a run cannot vouch for its own answer
+        if cleared and outcome == 'ok' and run.get('verdict'):  # filler is `ok` with any text: only an answer that began with a VERDICT counts
             mark_harvested(ctx, run)
-        settle_artifacts(ctx, run, code in (0, 1))
+        settle_artifacts(ctx, run, code in (0, 1) and cleared)  # a marker that could not be removed is never published
         drop_staged(run.get('staged'))
         if not run.get('elastic'):
             ctx.task_state(run['id'])['last'] = {'outcome': outcome, 'at': int(now()), 'run': run['dir'],
