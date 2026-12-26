@@ -658,8 +658,12 @@ class RealGhReadsTheHostsFile(unittest.TestCase):
                               text=True, timeout=60, check=False)
         self.assertEqual((done.returncode, done.stdout.strip()), (0, '5000'), done.stderr)
         self.assertEqual([path for path, _ in seen], ['/api/v3/rate_limit'])
-        version = subprocess.run([gh, '--version'], capture_output=True, text=True, check=False).stdout.splitlines()[:1]
-        self.assertTrue((seen[0][1] or '').endswith(TOKEN), (seen, version, done.stderr))
+        # gh 2.106 sends no Authorization header to a host that is not GitHub, so the header is checked only when sent;
+        # what must hold on every gh is that it reads the token from the file the wrapper wrote
+        stored = subprocess.run([gh, 'auth', 'token', '--hostname', host], env=env, capture_output=True, text=True,
+                                timeout=60, check=False)
+        self.assertEqual(stored.stdout.strip(), TOKEN, stored.stderr)
+        self.assertTrue(seen[0][1] is None or seen[0][1].endswith(TOKEN), seen)
 
     def real_gh(self):
         gh = next((path for path in ('/usr/bin/gh', '/usr/local/bin/gh', '/opt/homebrew/bin/gh', '/home/linuxbrew/.linuxbrew/bin/gh') if os.access(path, os.X_OK)), None)
