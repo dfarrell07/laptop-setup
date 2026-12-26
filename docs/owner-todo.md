@@ -4,7 +4,7 @@
 decision. The user story: run it, run the first command it shows, run it again, and get an accurate, shorter list each time.
 
 Agents on any account on the machine can also add their own items (a health agent's "restore the YubiKey backup slot") with
-`todo-here add`. `make owner-todo` (to be renamed `make todo-here`) shows them after the chunk steps and the logins:
+`todo-here add`. `make owner-todo` shows them after the chunk steps and the logins:
 
 - An item of the owner's own account is shown as a listed step, its words kept there as a note, only when it runs exactly that
   step's command, or the login's own fix from the catalog, with nothing or `cd ~/laptop-setup &&` in front, and names no other
@@ -16,25 +16,14 @@ Agents on any account on the machine can also add their own items (a health agen
 
 Commands, safety model and limits: [todo-here.md](todo-here.md).
 
-## How it worked before this design (steps 1 and 2 replace it)
-
-- It reads `machine-state.py report --quick --json`: the per-chunk stamps in `~/.local/state/laptop-setup/applied/*.json` plus a
-  cached smoke-check run, and `logins --json`.
-- A chunk is listed when its state is PENDING or DIRTY, or when its last successful apply was a `NOSUDO=1` or `NOKEY=1` one and
-  the catalog says the chunk needs root or the key. Chunks with no recorded state are only counted.
-- Weak points: the stamp says that tasks were skipped, not which, nor whether they would change anything. The 4-hourly
-  auto-apply and every agent apply use NOSUDO/NOKEY, so they re-mark a chunk pending after the owner's full apply. `--quick`
-  trusts a cached smoke run, so most chunks are UNKNOWN. Logins are the only live probe. Reboots, `make usb-add` and "quit
-  Chrome first" are not tracked at all.
-
 ## Design
 
 ### Model
 
-An **owner step** is the smallest thing only the owner can do: `id`, `kind` (`chunk`, `login`, `action`), `needs` (root,
-key, sso, console, reboot, decision), `command` (exactly what to type), `why`, `after` (ids that must be done first) and a
-**live probe**. Every run recomputes each step as `done`, `todo` or `unknown` from the machine as it is now. Nothing is stored
-as "the list".
+An **owner step** is the smallest thing only the owner can do: `command` (exactly what to type), `why`, what it `needs`
+(free text) and a **live probe**. Chunk steps and logins come from the catalogs; the other steps come from the registry, whose header
+in `scripts/owner-actions.yml` lists every field. Every run recomputes each step as `done`, `todo` or `unknown` from the machine as
+it is now. Nothing is stored as "the list".
 
 ### What a chunk step asks for
 
@@ -91,7 +80,7 @@ chunk `owner_checks_full: [linux, macos]` (the platforms where its checks cover 
 needs no stamp at all); otherwise they cannot hide a task nobody checks.
 A `ROOT-UNKNOWN` check (needs root to read) is not a pass: one of them keeps the whole chunk from counting as passing.
 
-### Non-chunk steps (rollout step 3)
+### Non-chunk steps
 
 A small registry (`scripts/owner-actions.yml`) lists steps that are not chunk applies, each with a probe that needs no root and
 no prompt: exit 0 = done, 1 = todo, anything else = unknown, 5 s timeout.
@@ -167,7 +156,7 @@ line under the first one (`Next:`, or "Nothing is confirmed left for you ..." wh
 figure includes it. A plain `make owner-todo` runs the checks, but reuses its own previous run for at most 60 s
 (`OWNER_SMOKE_MAX_AGE`) while no stamp has changed.
 
-### After every command (rollout step 4)
+### After every command
 
 - `make apply` and the role targets end with `owner-todo --brief` (one line: how many steps are left and the next command) when
   they ran on a terminal and the stamp step succeeded (a refused or failed stamp prints nothing); agents, CI and the
@@ -209,14 +198,3 @@ The same script runs on macOS and Linux. Probes come from the catalog (`verify`,
 may set `platform: linux` or `macos`). macOS-specific probes (pmset, SoftwareUpdate, firewall, sshd daemon, screensharing, mosh
 firewall entries, tailscaled, podman machine registry login, acli token) are smoke checks added to the `verify_macos` lists, so
 the same rules apply: no root, no touch, no prompt.
-
-### Rollout
-
-1. Capability stamps and the root/key pending rule (fixes the NOSUDO re-marking). Tests: stamp migration, auto-apply cannot
-   re-add a step, drift re-adds it.
-2. Live checks inside owner-todo, the decision table, `unknown` section, timing and cache.
-3. Action registry, `after` ordering, `Next:`, `owner-ack`, `--count`.
-4. `make apply` epilogue and `--watch`; macOS probes and the bar item (Mac Setup).
-
-Each step is tested with fixtures (`scripts/test-owner-todo.py`, `scripts/test-machine-state.py`) and reviewed by a panel before
-merge.
