@@ -1694,7 +1694,7 @@ typed_lately() {
 # resume S ID: continue conversation ID (claude --resume) of session S, which this script started, in S's own folder,
 # environment and flags. A running harness is stopped first with SIGTERM and given AGENT_START_RESUME_WAIT seconds to end; one that does not is
 # left running and nothing starts (never SIGKILL). A session this script did not start has no state directory here: refused.
-# The conversation is the caller's to name (agentd recover reads it from claude agents --json); this checks only its shape.
+# The conversation is the caller's to name (agentd-recover reads it from claude agents --json); this checks only its shape.
 resume_session() {
 	local s=$1 id=$2 want=${3:-} kind=${4:-resume} sdir pane kids k i=0 SESSION start title
 	refuse_nested ''

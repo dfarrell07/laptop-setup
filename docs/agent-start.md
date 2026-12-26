@@ -327,7 +327,7 @@ A running harness gets SIGTERM, only the child of the session's own `_launch`, a
 (default 20) to end. If it stays, resume exits 1 and starts nothing: it never sends SIGKILL. A session whose process died
 resumes the same way. The run lock is held across the stop and the start, `resume` refuses nested callers as `stop`
 does, and the launch reads the id back from `resume` in the state directory (a bad value never starts the harness).
-With `--pid P` (agentd recover passes the process it found) the harness of a running S must be exactly P, and a dead S is
+With `--pid P` (agentd-recover passes the process it found) the harness of a running S must be exactly P, and a dead S is
 refused while P still runs: a hand-started session of the same name or folder is never stopped or duplicated.
 A result file the session wrote before stays: a plain `reap` stops a resumed session that idles 10 minutes after it. A launch
 that dies before the harness starts leaves only `error` in the state directory, no failure note. The wait is at most 25 seconds.
