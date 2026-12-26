@@ -28,8 +28,10 @@ make machines HAS=<commit> CHUNK=<name> # which recorded applies contain a commi
   runs) are never published.
 - **Show:** per machine and chunk, the commit of the last whole apply (`all`) and of the last one that ran the root and
   the key tasks, so a `NOSUDO=1` apply (the automatic one) does not look complete; `*` marks an apply from an edited
-  checkout, and a later run that failed or was partial is flagged. `HAS=` answers `yes`, `no` or `unknown` (the applied
-  commit is not in this checkout, for example an unpushed branch).
+  checkout, and a later run that failed or was partial is flagged. A `-` means no such apply is recorded, which is also what
+  a chunk without root or key tasks usually shows. `HAS=` answers `yes`, `no` or `unknown` (the applied commit is not in this
+  checkout, for example an unpushed branch). It asks whether the applied commit has the asked one as an ancestor, and PRs
+  here merge by rebase, so ask with the commit on `main`, not the PR branch's.
 - **What it is not:** a stamp records what ran, not what is installed now. A later partial run, local configuration or a
   revert can differ, and a run stamps before it is verified. `make state` on that machine is the check.
 
