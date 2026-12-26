@@ -862,7 +862,8 @@
       no_log: true
 
     # podman-prune.* are the containers role's units (containers_prune_enabled), drive-sync-push.* the drive_sync role's;
-    # agent-tmp-clean, agent-notes-sync, agent-swarm-ensure, delegate-budget-log and delegate-cron(-watch) are this role's,
+    # agent-tmp-clean, agent-orphan-reap, agent-notes-sync, agent-swarm-ensure, delegate-budget-log and delegate-cron(-watch)
+    # are this role's,
     # laptop-agent-config-sync the common role's, laptop-auto-apply, logins, owner-count and keyring-watch the dotfiles role's;
     # agent-getty@.service is agent_getty.yml's and antigravity-cli-daemon.service agy's own (agy remote-control), each
     # only while its pairs are listed (agent_getty.yml, which runs earlier, removes them otherwise);
