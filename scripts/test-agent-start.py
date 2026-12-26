@@ -4838,14 +4838,16 @@ class AgentStartContent(AgentStartBase):
         out = self.check('claude/work', 'auto')
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn('content=internal group=work ', out.stdout)
-        self.assertNotEqual(self.check('claude/personal', 'auto').returncode, 0)
+        self.assertIn('agent-start: refused:', self.check('claude/personal', 'auto').stderr)
 
     def test_internal_with_exit_6_is_refused_as_unknown(self):
         self.data_group.write_text('#!/bin/sh\n[ "$3" = --content ] || exit 2\necho internal\nexit 6\n')  # git could not read a repository
         self.data_group.chmod(0o755)
         for pair in ('claude/work', 'claude/personal'):
-            self.assertNotEqual(self.check(pair, 'auto').returncode, 0)
-            self.assertNotEqual(self.check(pair, 'internal').returncode, 0)
+            for content in ('auto', 'internal'):
+                out = self.check(pair, content)
+                self.assertNotEqual(out.returncode, 0)
+                self.assertIn('agent-start: refused:', out.stderr)  # its own refusal, not a crash
 
     def test_a_guess_from_the_profile_is_never_open(self):
         self.says('x', rc=4)
