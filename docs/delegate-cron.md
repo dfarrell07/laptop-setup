@@ -160,8 +160,8 @@ applies the chunks (no sudo), installs exactly the bytes it printed and signs bo
 files before and after each signature (a signature over files that changed is removed). Read the printed text, not the staging
 folder: any process of your user can change it. The staged delegate-cron files must equal what the repository's stager renders for
 this machine (the generation aside), so a staging that holds an `@LIVE_PROOF@` or any other `@NAME@` placeholder is refused (the stager
-writes none); the swarm spec is compared to no rendering but must pass `agent-swarm validate --syntax-only` (mode bypass, an unknown key or a
-missing serial refuse before the `yes`, in the preview too); a re-run raises the catalog's
+writes none); the swarm spec is compared to no rendering but must pass the check `agent-swarm sign` makes, validate at the files level (mode bypass, an unknown key, a
+missing serial or too long a schedule prompt refuse before the `yes`, in the preview too); a re-run raises the catalog's
 generation past the one already accepted (also when the bytes are unchanged but the scheduler accepted another catalog at that
 generation; after a run that stopped past the install, the same staging keeps the generation that run installed and showed, except
 with `@LIVE_PROOF@`, whose filled time differs on each run, so the generation is raised again), and any
