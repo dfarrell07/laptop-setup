@@ -3571,7 +3571,7 @@ class LegacyGroupCallerTests(unittest.TestCase):
     deliberate: chrome-agents (`--chrome` needs the work context, which `--content` cannot say) and the docs of the legacy form."""
 
     ALLOWED = {'roles/claude/templates/chrome-agents.py.j2', 'docs/chrome.md', 'docs/agent-start.md', 'docs/agentd.md',
-               'docs/handoff-agent-config-2026-12-13.md', 'roles/common/files/agent-baseline.md'}
+               'roles/common/files/agent-baseline.md'}
     # the two launchers parse the legacy flag themselves: only a call they make to another tool is checked, whatever its quoting
     PARSERS = {'roles/claude/templates/agent-start.j2', 'roles/claude/templates/agentd.j2'}
     CALL = re.compile(r"""(agent-start['"]?,?\s*['"]?(run|start|check)|agentd['"]?,?\s*['"]?(start|run)|delegate['"]?,?\s*['"]?run)\b[^\n]*['"]?--group\b""")
