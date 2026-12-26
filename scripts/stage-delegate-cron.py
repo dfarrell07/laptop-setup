@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Stage one machine's delegate-cron catalog and prompts from roles/claude/files/lapse-prompts, or check an installed
-catalog against them.
+"""Stage one machine's delegate-cron catalog and prompts, or check an installed catalog against the repository.
 
-The repository is the only source: staged prompts are exact copies, and each prompt is scheduled once across the two
-machines, as a task on a time or as elastic filler. Staging signs and installs nothing (make fleet-sign does).
+The only source is roles/claude/files/review-prompts. A prompt is its own file (what to review) put into the parts of
+frame.txt (how every review works), and each is scheduled once across the two machines, as a task on a time or as
+elastic filler. The staged folder holds the whole text, so that is what the owner reads and signs. Staging signs and
+installs nothing (make fleet-sign does).
 
     python3 scripts/stage-delegate-cron.py                  # write ~/.local/state/fleet-staging/delegate-cron
     python3 scripts/stage-delegate-cron.py --check          # what differs in ~/.config/laptop-setup/delegate-cron
+    python3 scripts/stage-delegate-cron.py --print NAME     # one prompt as a run gets it
 """
 import argparse
 import hashlib
@@ -17,36 +19,43 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
-PROMPTS = ROOT / 'roles/claude/files/lapse-prompts'
+PROMPTS = ROOT / 'roles/claude/files/review-prompts'
 STAGE = '.local/state/fleet-staging/delegate-cron'
 INSTALLED = '.config/laptop-setup/delegate-cron'
 
-SNAP_FIRST = 40  # prompts from this number on start at the tick's SNAP: lines: timed tasks with a prefetch, never filler
-
-# (id, cron, prompt number[, prefetch]): on a time, on one machine. A prefetch mapping (fetcher and its flat parameters,
-# docs/delegate-cron.md § Prefetch) makes the tick build a snapshot first; the prompt then starts with the SNAP: lines.
+# {prompt: cron}, or (cron, prefetch) for one that reads a snapshot: the fetcher and its flat parameters
+# (docs/delegate-cron.md § Prefetch) make the tick build it first, and the prompt then starts with the SNAP: lines.
 TASKS = {
-    'linux': (
-        ('security-claims', '0 5 * * 1', 18),
-        ('vault-scripts', '0 5 * * 3', 17),
-        ('agent-launchers', '0 5 * * 4', 25),
+    'linux': {
+        'laptop-security-claims': '0 5 * * 1',
+        'laptop-vault-scripts': '0 5 * * 3',
+        'laptop-agent-launchers': '0 5 * * 4',
         # Jira text is read through acli, signed in on the ThinkPad only; 3 days cover the 12-hour cadence with room to spare
-        ('jira-subm', '15 7,19 * * *', 45, {'fetcher': 'jira-issues', 'projects': ['ACM'], 'component': 'Submariner',
-                                            'window_days': 3, 'comments': 1}),
-        ('jira-evpn', '45 7,19 * * *', 46, {'fetcher': 'jira-issues', 'projects': ['CORENET'], 'window_days': 3, 'comments': 1}),
-    ),
-    'macos': (
-        ('merges-laptop-setup', '30 6 * * 1-5', 1),
-        ('merges-claude-skills', '45 6 * * 1-5', 2),
-        ('macos-branches', '0 5 * * 1', 22),  # on the Mac, where plutil and launchd exist
-        ('subm-prs', '10 6,18 * * *', 40, {'fetcher': 'subm-open-prs'}),
-        ('subm-release-health', '0 9 * * 1-5', 41, {'fetcher': 'subm-release-health'}),
-        ('subm-release-mgmt', '20 7,19 * * *', 42, {'fetcher': 'subm-release-mgmt'}),
-        ('subm-fbc-addon', '50 7,19 * * *', 43, {'fetcher': 'subm-fbc-addon', 'trigger': 'pr-changed'}),
-        ('evpn-prs', '30 8,20 * * *', 44, {'fetcher': 'evpn-open-prs'}),
-    ),
+        'jira-subm': ('15 7,19 * * *', {'fetcher': 'jira-issues', 'projects': ['ACM'], 'component': 'Submariner',
+                                        'window_days': 3, 'comments': 1}),
+        'jira-evpn': ('45 7,19 * * *', {'fetcher': 'jira-issues', 'projects': ['CORENET'], 'window_days': 3, 'comments': 1}),
+    },
+    'macos': {
+        'merges-laptop-setup': '30 6 * * 1-5',
+        'merges-claude-skills': '45 6 * * 1-5',
+        'laptop-macos': '0 5 * * 1',  # on the Mac, where plutil and launchd exist
+        'subm-prs': ('10 6,18 * * *', {'fetcher': 'subm-open-prs'}),
+        'subm-release-health': ('0 9 * * 1-5', {'fetcher': 'subm-release-health'}),
+        'subm-release-mgmt': ('20 7,19 * * *', {'fetcher': 'subm-release-mgmt'}),
+        'subm-fbc-addon': ('50 7,19 * * *', {'fetcher': 'subm-fbc-addon', 'trigger': 'pr-changed'}),
+        'evpn-prs': ('30 8,20 * * *', {'fetcher': 'evpn-open-prs'}),
+    },
 }
-FILLER_ENABLED = {'linux': True, 'macos': True}  # the Mac's filler replaces its lapse burner once the catalog verifies
+# Run in turn while an account has quota to spare. The suites go to the Mac: CI has few macOS runners.
+FILLER = {
+    'linux': ('laptop-agent-state', 'laptop-chrome-bookmarks', 'laptop-ci', 'laptop-docs', 'laptop-idempotence',
+              'laptop-make-targets', 'laptop-python-scripts', 'laptop-role-claude', 'laptop-role-containers',
+              'laptop-role-repos-notes', 'laptop-role-system', 'skills-wiring'),
+    'macos': ('laptop-agent-guards', 'laptop-defaults', 'laptop-delegate', 'laptop-molecule', 'laptop-role-desktop-drive',
+              'laptop-role-packages', 'laptop-role-redhat-dnf', 'laptop-role-ssh-dotfiles', 'laptop-shell-scripts',
+              'laptop-suites', 'laptop-test-gaps', 'skills-accuracy', 'skills-scripts', 'skills-suites'),
+}
+FILLER_ENABLED = {'linux': True, 'macos': True}
 # NAME: the checkout on that machine; a run reads a copy of its origin/main (docs/delegate-cron.md)
 CHECKOUTS = {
     'linux': {'laptop-setup': '~/laptop-setup', 'claude-skills': '~/src/dfarrell07/claude-skills'},
@@ -54,40 +63,46 @@ CHECKOUTS = {
 }
 FILLER_LIMIT_MIN = 50  # delegate-cron's DEFAULT_TIMEOUT_MIN, the limit every filler run gets
 GRACE_MIN = 15  # a timed task's limit is its prompt's own budget plus this; filler runs get delegate-cron's default (50)
-BUDGET_RE = re.compile(r'^Budget: up to ([0-9]+) minutes(?=[,.;:]? |[,.;:]?$)', re.M)
-CHECKOUT_LINE_RE = re.compile(r'CHECKOUT ([A-Za-z0-9._-]+):')  # delegate-cron's own pattern for a prompt that names a checkout
-BUDGET_WORD_RE = re.compile(r'^\s*Budget', re.M | re.I)  # every line that tries to be one
+# The parts of frame.txt that go before a prompt's own text, by what it reads.
+PARTS = {'checkout': ('checkout', 'rotate'), 'branches': ('snapshot', 'rotate'), 'pulls': ('snapshot', 'keyed', 'pulls'),
+         'issues': ('snapshot', 'keyed', 'issues')}
+KEYS = {'Target', 'Minutes', 'Repository', 'Snapshot', 'Suites', 'Units', 'Order'}
 
 
-def timeout_min(path, data):
-    """The prompt's budget plus the grace: the prompt is the one place a task's time estimate is written."""
-    found = BUDGET_RE.findall(data.decode())
-    if len(found) != 1 or len(BUDGET_WORD_RE.findall(data.decode())) != 1 or not 1 <= int(found[0]) <= 60 - GRACE_MIN:
-        raise SystemExit('%s: want one line "Budget: up to N minutes" with N from 1 to %d (the limit is N + %d, at most 60)'
-                         % (path.name, 60 - GRACE_MIN, GRACE_MIN))
-    return int(found[0]) + GRACE_MIN
+def frame():
+    """{part: text} of frame.txt, whose parts start with a line `== name`."""
+    parts = re.split(r'(?m)^== ([a-z]+)\n', (PROMPTS / 'frame.txt').read_text())
+    return dict(zip(parts[1::2], (text.strip() for text in parts[2::2])))
 
 
-def names_checkout(data):
-    """True when the prompt names a `CHECKOUT name:` line. The folder classifier reads every checkout here as personal data
-    (the owner's repositories sit under no open org), and delegate-cron check refuses an open task that names one, so such a
-    task is staged personal: it runs on personal accounts only."""
-    return bool(CHECKOUT_LINE_RE.search(data.decode('utf-8', 'replace')))
+def read_prompt(name):
+    """({key: value}, own text) of a prompt's file: `Key: value` lines, a blank line, then what to check."""
+    head, _, body = (PROMPTS / (name + '.txt')).read_text().partition('\n\n')
+    keys = dict(line.split(': ', 1) for line in head.splitlines())
+    if not {'Target', 'Minutes'} <= set(keys) <= KEYS or ('Repository' in keys) == ('Snapshot' in keys) or \
+            ('Units' in keys) == ('Order' in keys) or \
+            keys.get('Snapshot', 'checkout') not in PARTS or not body.strip():
+        raise SystemExit('%s.txt: want Target, Minutes, Repository or Snapshot, Units or Order, '
+                         'maybe Suites, then the text' % name)
+    if not 1 <= int(keys['Minutes']) <= 60 - GRACE_MIN:
+        raise SystemExit('%s.txt: Minutes must be 1 to %d (the limit is %d more, at most 60)'
+                         % (name, 60 - GRACE_MIN, GRACE_MIN))
+    return keys, body.strip()
 
 
-def filler_machine(number):
-    """The odd prompts up to 31 are the ThinkPad's filler; the even ones and the test-running set are the Mac's."""
-    return 'linux' if number % 2 and number <= 31 else 'macos'
-
-
-def plan(machine):
-    """([(id, cron, path, prefetch or None)], [filler path]) for one machine."""
-    files = {int(re.match(r'[0-9]+', path.name).group()): path for path in sorted(PROMPTS.glob('*.txt'))}  # the whole leading number, as the role's YAML reads it
-    timed = {task[2] for tasks in TASKS.values() for task in tasks}
-    tasks = [(ident, cron, files[number], (rest or [None])[0]) for ident, cron, number, *rest in TASKS[machine]]
-    filler = [path for number, path in sorted(files.items())
-              if number not in timed and filler_machine(number) == machine]
-    return tasks, filler
+def prompt(name):
+    """The whole text a run gets, as bytes."""
+    keys, body = read_prompt(name)
+    parts = frame()
+    if 'Order' in keys:
+        parts['rotate'] = 'Order: ' + keys['Order']
+    names = ['start', *PARTS[keys.get('Snapshot', 'checkout')]]
+    if 'Suites' in keys:
+        names.insert(2, 'suites')
+    text = '\n\n'.join([parts[part] for part in names] + [body, parts['end']]) + '\n'
+    for key in ('Target', 'Minutes', 'Repository', 'Units'):
+        text = text.replace('{%s}' % key.lower(), keys.get(key, ''))
+    return text.encode()
 
 
 def digest(data):
@@ -96,10 +111,11 @@ def digest(data):
 
 def render(machine, generation=1):
     """{relative path: bytes} of the whole staged folder."""
-    tasks, filler = plan(machine)
     out = {}
+    content = {name: 'personal' if 'Repository' in read_prompt(name)[0] else 'open'
+               for name in [*TASKS[machine], *FILLER[machine]]}
     lines = [
-        '# Written by scripts/stage-delegate-cron.py from roles/claude/files/lapse-prompts: edit those, not this.',
+        '# Written by scripts/stage-delegate-cron.py from roles/claude/files/review-prompts: edit those, not this.',
         'version: 1',
         'generation: %d' % generation,
         'settings:',
@@ -108,40 +124,41 @@ def render(machine, generation=1):
         '    enabled: %s' % ('true' if FILLER_ENABLED[machine] else 'false'),
         '    workers: 1',
         '    prompts: elastic',
-        '    content: %s' % ('personal' if any(names_checkout(path.read_bytes()) for path in filler) else 'open'),
+        # The folder classifier reads every checkout here as personal data (the owner's repositories sit under no open org)
+        # and delegate-cron check refuses an open task that names one: such a run goes to personal accounts only.
+        '    content: %s' % ('personal' if any(content[name] == 'personal' for name in FILLER[machine]) else 'open'),
         '  checkouts:',
         *['    %s: %s' % item for item in sorted(CHECKOUTS[machine].items())],
         'tasks:',
     ]
-    for ident, cron, path, prefetch in tasks:
-        data = path.read_bytes()
-        out['prompts/' + path.name] = data
+    for name, when in TASKS[machine].items():
+        cron, prefetch = when if isinstance(when, tuple) else (when, None)
+        if bool(prefetch) != ('Snapshot' in read_prompt(name)[0]):
+            raise SystemExit('%s: a prompt that reads a snapshot needs a prefetch, and no other has one' % name)
         jira = bool(prefetch) and prefetch['fetcher'] == 'jira-issues'
         if jira and machine != 'linux':
-            raise SystemExit('%s: jira-issues reads through acli, signed in on the ThinkPad only' % ident)
-        if jira and names_checkout(data):  # internal content is refused a personal checkout: such a task would never start
-            raise SystemExit('%s: a Jira task (internal content) may not name a CHECKOUT line' % ident)
+            raise SystemExit('%s: jira-issues reads through acli, signed in on the ThinkPad only' % name)
+        out['prompts/%s.txt' % name] = prompt(name)
         lines += [
-            '  - id: %s' % ident,
+            '  - id: %s' % name,
             '    cron: "%s"' % cron,
-            '    prompt: prompts/%s' % path.name,
-            '    sha256: %s' % digest(data),
+            '    prompt: prompts/%s.txt' % name,
+            '    sha256: %s' % digest(prompt(name)),
             '    kind: review',
-            '    content: %s' % ('internal' if jira else 'personal' if names_checkout(data) else 'open'),  # Jira text is not public
-            '    timeout_min: %d' % timeout_min(path, data),
+            '    content: %s' % ('internal' if jira else content[name]),  # Jira text is not public
+            '    timeout_min: %d' % (int(read_prompt(name)[0]['Minutes']) + GRACE_MIN),
             '    expect: verdict',
         ]
         if prefetch:  # JSON scalars and lists are valid YAML
             lines.append('    prefetch:')
             lines += ['      %s: %s' % (key, json.dumps(value)) for key, value in prefetch.items()]
     lines.append('elastic_sha256:')
-    for path in filler:
-        data = path.read_bytes()
-        if timeout_min(path, data) > FILLER_LIMIT_MIN:  # a filler run gets delegate-cron's default limit, not its own
-            raise SystemExit('%s: its budget plus %d minutes is over the filler limit of %d' % (path.name, GRACE_MIN,
-                                                                                               FILLER_LIMIT_MIN))
-        out['prompts/elastic/' + path.name] = data
-        lines.append('  %s: %s' % (path.name, digest(data)))
+    for name in FILLER[machine]:
+        if int(read_prompt(name)[0]['Minutes']) + GRACE_MIN > FILLER_LIMIT_MIN:
+            raise SystemExit('%s.txt: its minutes plus %d are over the filler limit of %d'
+                             % (name, GRACE_MIN, FILLER_LIMIT_MIN))
+        out['prompts/elastic/%s.txt' % name] = prompt(name)
+        lines.append('  %s.txt: %s' % (name, digest(prompt(name))))
     out['catalog.yml'] = ('\n'.join(lines) + '\n').encode()
     return out
 
@@ -204,8 +221,12 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--machine', choices=sorted(TASKS), default='macos' if sys.platform == 'darwin' else 'linux')
     parser.add_argument('--check', action='store_true', help='report how a folder differs from the repository')
+    parser.add_argument('--print', metavar='NAME', dest='name', help='print one prompt as a run gets it')
     parser.add_argument('--dir', type=Path, help='the folder (default: the staging folder, with --check the installed one)')
     args = parser.parse_args(argv)
+    if args.name:
+        sys.stdout.write(prompt(args.name).decode())
+        return 0
     folder = args.dir or Path.home() / (INSTALLED if args.check else STAGE)
     if args.check:
         found = differences(args.machine, folder)

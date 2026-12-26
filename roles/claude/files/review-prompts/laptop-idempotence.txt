@@ -1,0 +1,6 @@
+Target: idempotence and check-mode correctness across all roles of laptop-setup.
+Minutes: 25
+Repository: laptop-setup
+Units: the roles, sorted
+
+In each role take every command, shell, raw and script task and every `changed_when`, `creates`, `removes`, `check_mode`, `failed_when` and `ignore_errors`. Report tasks that would report changed on every run, tasks that mutate in --check mode, tasks that hide real failures with ignore_errors or an over-wide failed_when, and shell tasks with unquoted variables. Name the exact condition that would fix each.

@@ -1,0 +1,7 @@
+Target: the agent state tools of laptop-setup (agent-handoff.py, agent-deferred.py, agent-tmp-clean.sh, claude-queue-poller.sh, claude-project-modes.py).
+Minutes: 25
+Repository: laptop-setup
+Suites: yes
+Units: those tools, sorted
+
+Check: concurrent writers to one handoff or deferred list; a corrupt or empty state file; name sanitising and path traversal in session names; cleanup rules that could delete a file still in use (age, mtime, process check); behaviour when HOME or the temp root is unset or on another filesystem. Run scripts/test-agent-handoff.py, test-agent-deferred.py, test-agent-tmp.py, test-queue-poller.sh and test-claude-project-modes.py.

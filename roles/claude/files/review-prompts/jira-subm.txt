@@ -1,0 +1,6 @@
+Target: the Jira issues of the Submariner component in the ACM project that changed in the last 3 days.
+Minutes: 25
+Snapshot: issues
+Units: the folders under `issues/`, sorted
+
+Check also that a release or branch the summary names matches the fix version, within one version scheme: ACM versions with ACM, Submariner 0.N with Submariner.

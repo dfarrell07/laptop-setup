@@ -1526,7 +1526,7 @@ class StaleStaging(Case):
     def setUp(self):
         super().setUp()
         shutil.copy(ROOT / 'scripts/stage-delegate-cron.py', self.root / 'scripts/stage-delegate-cron.py')
-        shutil.copytree(ROOT / 'roles/claude/files/lapse-prompts', self.root / 'roles/claude/files/lapse-prompts')
+        shutil.copytree(ROOT / 'roles/claude/files/review-prompts', self.root / 'roles/claude/files/review-prompts')
         self.folder = self.stage / 'delegate-cron'
         self.machine = 'macos' if sys.platform == 'darwin' else 'linux'
         shutil.rmtree(self.folder)
@@ -1535,7 +1535,7 @@ class StaleStaging(Case):
         self.git('init', '-q', '-b', 'main')
         self.git('remote', 'add', 'origin', 'https://github.com/example/example')
         self.commit('first')
-        self.prompt = self.root / 'roles/claude/files/lapse-prompts' / next(p for p in self.staged() if p.count('/') == 1).split('/')[1]
+        self.prompt = self.root / 'roles/claude/files/review-prompts' / next(p for p in self.staged() if p.count('/') == 1).split('/')[1]
 
     def restage(self):
         subprocess.run([sys.executable, '-I', str(self.root / 'scripts/stage-delegate-cron.py'), '--dir', str(self.folder)], check=True,
@@ -1569,7 +1569,7 @@ class StaleStaging(Case):
         self.out.clear()
         self.assertEqual(self.go(), 0, self.text())
         installed = self.home / '.config/laptop-setup/delegate-cron'
-        self.assertEqual((installed / 'prompts' / self.prompt.name).read_bytes(), self.prompt.read_bytes())
+        self.assertIn(b'\nOne more line.\n', (installed / 'prompts' / self.prompt.name).read_bytes())
         self.assertEqual({rel: (installed / rel).read_bytes() for rel in self.staged()}, self.staged())
         self.assertIn(self.out[-1].split('read-only: ', 1)[1], out, 'the preview printed the very line')
 
@@ -1599,21 +1599,22 @@ class StaleStaging(Case):
 
     def test_a_change_that_git_status_does_not_list_is_no_clean_main(self):
         old = self.staged()
-        name = self.prompt.relative_to(self.root).as_posix()
-        self.newer_prompt(subject=None)
-        self.git('update-index', '--assume-unchanged', name)
-        self.assertEqual(self.go(), 2, self.text())
-        self.assertIn(f'LOCAL CHANGES that git status does not list ({name})', self.out[-1])
-        self.git('update-index', '--no-assume-unchanged', name)
-        self.git('checkout', '-q', '--', name)
+        for source in (self.prompt, self.prompt.with_name('frame.txt')):  # frame.txt is in every prompt
+            name = source.relative_to(self.root).as_posix()
+            source.write_bytes(source.read_bytes() + b'\nOne more line.\n')
+            self.git('update-index', '--assume-unchanged', name)
+            self.assertEqual(self.go(), 2, self.text())
+            self.assertIn(f'LOCAL CHANGES that git status does not list ({name})', self.out[-1])
+            self.git('update-index', '--no-assume-unchanged', name)
+            self.git('checkout', '-q', '--', name)
         for hide in (lambda: (self.root / '.git/info/exclude').write_text('*-zz.txt\n'),
                      lambda: self.git('config', 'status.showUntrackedFiles', 'no')):
-            number = next(p for p in old if '/elastic/' in p).rsplit('/', 1)[1][:2]  # takes the place of one of this machine's
-            extra = self.prompt.with_name(number + '-zz.txt')
+            extra = self.prompt.with_name('new-zz.txt')
             hide()
             extra.write_bytes(self.prompt.read_bytes())
-            self.assertEqual(self.go(), 2, self.text())
-            self.assertIn(f'git status does not list (roles/claude/files/lapse-prompts/{extra.name})', self.out[-1])
+            self.out.clear()
+            self.assertEqual(self.go(answer='no'), 2)  # the stager renders only the prompts it names, so this one is only told
+            self.assertIn(f'git status does not list (roles/claude/files/review-prompts/{extra.name})', self.text())
             (self.root / '.git/info/exclude').write_text('')
         self.assertEqual((self.staged(), self.calls()), (old, []))
 
@@ -1668,7 +1669,6 @@ class StaleStaging(Case):
     def test_a_pull_while_the_owner_reads_leaves_what_was_shown_in_staging(self):
         self.newer_prompt()
         (self.folder / 'prompts/notes.md').write_text('x')  # not one of the stager's *.txt: it goes too
-        shown = self.prompt.read_bytes()
 
         def ask(prompt):
             self.newer_prompt()
@@ -1677,7 +1677,7 @@ class StaleStaging(Case):
         self.assertIn('not in the repository: prompts/notes.md', self.text())
         installed = self.home / '.config/laptop-setup/delegate-cron'
         self.assertEqual(self.staged(), {rel: (installed / rel).read_bytes() for rel in self.staged()})
-        self.assertEqual(self.staged()[f'prompts/{self.prompt.name}'], shown)
+        self.assertEqual(self.staged()[f'prompts/{self.prompt.name}'].count(b'One more line.'), 1)
         self.assertNotIn('prompts/notes.md', self.staged())
 
     def test_the_screen_ends_with_the_commit_and_the_agents(self):

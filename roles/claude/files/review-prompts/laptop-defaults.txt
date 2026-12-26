@@ -1,0 +1,7 @@
+Target: consistency of default.config.yml, role defaults and group_vars in laptop-setup.
+Minutes: 15
+Repository: laptop-setup
+Suites: yes
+Units: default.config.yml, then roles/*/defaults/main.yml and group_vars/all/*.yml, sorted
+
+Run `python3 -I scripts/check-vars-sync.py` in the copy. Then check by hand, with scripts/parse-config.py: documented toggles that no role reads; role variables read outside their role that are missing from vars.yml; defaults that differ between the doc block and the role; keys the config guard rejects that the docs tell the user to set; types (bool versus string) that a template would misread.

@@ -1,0 +1,6 @@
+Target: the shell scripts of laptop-setup (scripts/*.sh, .githooks, role files ending in .sh).
+Minutes: 25
+Repository: laptop-setup
+Units: the files of the target that `git ls-files` lists, sorted
+
+Check: quoting and word splitting, `set -euo pipefail` and its pitfalls (pipes, `local x=$(...)`), traps and temp-file cleanup, xtrace being off where secrets pass through, portability between macOS bash 3.2 and Linux bash, unchecked cd or rm, races on lock files, and exit codes callers depend on. Run `shellcheck` if it is installed.

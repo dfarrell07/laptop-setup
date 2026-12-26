@@ -1,0 +1,7 @@
+Target: the personal agent launchers of laptop-setup (agent-start, agentd, agent-getty and the reap and upkeep jobs).
+Minutes: 35
+Repository: laptop-setup
+Suites: yes
+Units: roles/claude/templates/agent-start*, agentd* and agent-getty*, roles/claude/files/agentd-*.py and the tasks files that deploy them, sorted
+
+Read docs/agent-start.md, agentd.md and agent-getty.md with them. Check: argument parsing and quoting of every flag; session naming and tmux handling when a name exists, is empty or has odd characters; reap rules that could kill a live session; launchd versus systemd behaviour parity; modes and locations of state; what happens when a dependency (tmux, claude, a profile directory) is missing. Run scripts/test-agent-start.py, test-agentd*.py and test-agent-getty.py.

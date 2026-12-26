@@ -1,0 +1,7 @@
+Target: the Claude hook guards of laptop-setup (roles/claude/files/claude-*-guard.py, wired in roles/claude/templates/settings-policy.json.j2) and browser-guard.py beside them, which the smoke test runs.
+Minutes: 35
+Repository: laptop-setup
+Suites: yes
+Units: the scripts, sorted, then their wiring (roles/claude/templates/settings-policy.json.j2, roles/claude/files/merge-claude-settings.py)
+
+Check: inputs that bypass each guard (quoting, line continuations, alternate tools, unicode, long input); fail-open versus fail-closed on parse errors; whether the settings wiring calls every guard for every tool it should; messages that tell the agent the right next step; run each guard's suite (scripts/test-claude-*-guard.py, test-browser-cli.py, test-claude-settings-merge.py).

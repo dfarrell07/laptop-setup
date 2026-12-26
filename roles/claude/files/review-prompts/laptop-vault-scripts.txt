@@ -1,0 +1,7 @@
+Target: the vault and secrets scripts of laptop-setup (scripts/vault-*.sh, scripts/vault-*.py, scripts/write-vault-pass.sh, scripts/yubikey-lib.sh).
+Minutes: 25
+Repository: laptop-setup
+Suites: yes
+Units: the files of the target that `git ls-files` lists, sorted
+
+Check: secrets never reach argv, logs or xtrace; file modes and umask for every file written; temp files cleaned on every exit path; behaviour on a missing hardware key or a corrupt vault; the guard that rejects a real vault in a commit; merge and import scripts that could overwrite a good vault; run each script's suite when it needs no key. Use only the committed stub vault.

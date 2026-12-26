@@ -406,53 +406,44 @@ holds events, never prompt text.
 ([agent-issue](agent-issue.md)), where one is signed, for the repositories in `agent_issue_repos`; without it the folders wait
 for someone to look.
 
+### The review prompts
+
+A prompt is a short file in `roles/claude/files/review-prompts`: header lines (`Target`, `Minutes`, `Repository` or `Snapshot`,
+`Units` or `Order`, and `Suites: yes` for one that runs test suites), a blank line, then what to check. `frame.txt` beside them
+holds, once, what every review shares: how to take turns, how to keep findings, the form of an answer, the limits.
+`scripts/stage-delegate-cron.py` puts the two together, so the staged and signed prompt is the whole text a run gets
+(`--print NAME` shows it). To change how all reviews work, edit `frame.txt`; to change what one looks at, edit its file. Either
+moves the signed hashes.
+
 ### Partial work, coverage and run times
 
-The shipped review prompts (`roles/claude/files/lapse-prompts`) do not rely on the final answer alone. A run that is stopped
-(its `timeout_min`, or an account limit) returns no `N.md`, so each prompt tells the run to append every finding to
-`findings.md` in its writable artifacts folder (docs/agent-artifacts.md) as soon as it has one. At harvest the scheduler copies
-that file to the result folder, whatever the outcome, and the `outcome` file says `findings N bytes (the answer is missing: ...)`
-when the answer is. A run with no artifacts folder writes to `$TMPDIR` and loses its partial work.
+The prompts do not rely on the final answer alone, since a run that is stopped (its `timeout_min`, or an account limit) returns no
+`N.md`. A run keeps two files in its writable artifacts folder ([agent-artifacts.md](agent-artifacts.md)); the folders of earlier
+runs are there for the next one to read.
 
-The same folder carries the coverage cursor. After each unit of work (a file, a commit, a suite) the run rewrites `cursor.txt`
-(`covered:` and `next:`). A scheduled job's folder is kept across runs, so the next run reads the newest `cursor.txt` among the
-kept run folders and continues at its `next:`, wrapping to the start after the last unit. Nothing fixed such as "the ten largest
-files" is read any more: every file gets its turn. The two merge reviews (01, 02) review the commits after the one in `next:`
-(the newest 40 when more wait: the reviews by file cover the rest) and answer `VERDICT: clean` (`nothing new`) when there are none.
+- `findings.md`: every finding, as soon as the run has it. At harvest the scheduler copies it to the result folder, whatever the
+  outcome, and `outcome` says `findings N bytes (the answer is missing: ...)` when the answer is.
+- `cursor.txt`: what is done. A review that takes turns (files, suites, targets) writes `covered:` and `next:`, and the next run
+  starts at `next:`, so every unit gets its turn. A review of a snapshot writes the `review_key` of each pull request or issue it
+  read, and the next run skips those that have not changed.
 
-Every finding counts in the verdict of one finished answer. A run ends its `findings.md` with the line `reported` right before
-it answers, but it cannot know that the answer arrives. So when the scheduler records a run `ok` it writes the file `harvested-ok`
-beside the `findings.md` at the top of that run's folder (only where there is one, and never through a link; after any harvest it
-first removes a `harvested-ok` the run made itself). Only that top `findings.md` counts as reported, and only with both the last line
-and the marker; files in deeper folders never count. Any other file is from a run that was cut, or whose
-answer was lost (`no-result`, with no `VERDICT:` line): the next run copies those findings to its own file once each (same
-file:line and text, also when one is in two files or already in its own) and gives them like new ones, also when it skips their unit.
-After that a finding that still holds in a unit a run reads is one line, `still open`, that does not set the verdict. The
-scheduler never strips the `reported` line, and a run harvested before the marker existed has none, so its findings are given once
-more. A `no-result` run's own `findings.md` also stays under `results/`. A run that delegate starts again on a second account finds
-the first try's `findings.md` in its own folder and gives those findings too. The findings of a `stuck` run are not passed on: its
-folder is never published, because its writer may still run. They stay there and under `results/`. A folder in which a `harvested-ok`
-could not be removed is not published either: the log says so, and the folder stays in staging.
+When the scheduler records a run `ok` it writes the file `harvested-ok` beside the `findings.md` at the top of that run's folder
+(only where there is one, and never through a link; after any harvest it first removes a `harvested-ok` the run made itself).
+Files in deeper folders never count. Findings with that marker have reached the reader: a later run gives one that still holds a
+single line, `still open`, which does not set its verdict. Findings without it are from a run that was cut, or whose answer was
+lost, and the next run gives them like new ones, each once. The findings of a `stuck` run are not passed on: its folder is never
+published, because its writer may still run. A folder in which a `harvested-ok` could
+not be removed is not published either: the log says so, and the folder stays in staging.
 
-A test that cannot run confined (no tmux, unix socket, passwd entry, module, program, network, home or writable `/tmp`) is no
-finding when it raises, at setup, an exception that says so (`FileNotFoundError`, `PermissionError`, `ModuleNotFoundError`, a
-connection error): the answer lists it once in `covered:` as `not run`. An assertion whose message merely mentions one of these
-is a finding, and a suite that is wholly `not run` is one minor finding, so its verdict is never `clean`. A run that is
-stopped before it is published (a `stuck` one) leaves its cursor behind, and the next run starts from the previous one.
+A test that cannot be set up in the confined sandbox (no tmux, unix socket, passwd entry, program, network, home or writable
+`/tmp`) is no finding: the answer names it once as `not run`. A suite that is wholly `not run` is one minor finding, so its verdict is
+never `clean`.
 
-Each prompt states its own budget (`Budget: up to N minutes`: 15 for light checks, 25 for code reviews, 35 for suites), and the
-run stops when the work is done. A timed task's `timeout_min` is that budget plus 15, set by `scripts/stage-delegate-cron.py`;
-filler runs get the default of 50. The original 12-minute figure was inherited from the lapse burner (delegate cut a lapse run
-to the room the 5-hour window had) and was never measured. Run times are now recorded: each harvested run adds a line to
-`runtimes.tsv` beside `log` (time, id, outcome, seconds, limit, hit limit, findings bytes), the `outcome` file has
-`seconds`, `limit_min` and `hit_limit`, `status` shows the last run's minutes against its limit, and
-`delegate-cron runtimes` prints runs, median and longest time and how often each task hit its limit. Raise a budget (the
-`Budget:` line, which changes the prompt's sha256) when a task keeps hitting it; lower it when runs never get near it.
-
-Two limits to know. First, update the scheduler (`make apply CHUNK=delegate_cron` on that machine) before the new catalog is
-signed: an older scheduler gives every filler run 30 minutes, not 50, and keeps no run times or copy of `findings.md` in the
-results. Second, the macOS lapse burner has no artifacts folder, so a 25 or 35 minute prompt run there writes no cursor and loses
-its `findings.md`; the cursor and the findings are kept only for runs the scheduler itself starts.
+`Minutes` is the prompt's own budget: 15 for light checks, 25 for code reviews, 35 for suites. A timed task's `timeout_min` is that
+plus 15; filler runs get the default of 50. Each harvested run adds a line to `runtimes.tsv` beside `log` (time, id, outcome,
+seconds, limit, hit limit, findings bytes), the `outcome` file has `seconds`, `limit_min` and `hit_limit`, `status` shows the last
+run's minutes against its limit, and `delegate-cron runtimes` prints runs, median and longest time and how often each task hit its
+limit. Raise `Minutes` when a task keeps hitting its limit; lower it when its runs never get near it.
 
 ## Detached workers
 
@@ -496,14 +487,15 @@ never saw the header cannot advance the review cursor. The agent reads the folde
 needs no token and no network. delegate-cron passes the prompt to `delegate run` as a staged `--prompt-file` (the same file the
 hash adoption already matches), not on stdin.
 
-- The Submariner fetchers each make one item with a `manifest.json` (`prompt`, `window_start`, `repos`,
-  `truncated`, `errors`). A failed step is recorded in `errors` and the snapshot goes on (a rate limit is not: the task waits).
-  Per-PR files are in `prs/<repo>/<n>/`: `meta.json`, `checks.json` and, except for dependabot, renovate and submariner-bot PRs,
-  `diff.patch` (cut at 200 KB), `reviews.json`, `threads.json` and `commits.json` (the newest 100, of the oldest 250 at most). A
-  list that GitHub cuts (over 100 checks, statuses or threads) is noted in `truncated`, which holds 40 notes. So `checks.json`
-  also has `check_runs_total` and `statuses_total` (null when there is no count to trust), and `meta.json` has `commits_total`. Checkouts are
-  text files only, from the branch tarball (no `vendor`, `.git` or `node_modules`, none over 2 MB, none with NUL bytes), fetched
-  from `codeload.github.com` without the token.
+- The Submariner fetchers each make one item with a `manifest.json` (`window_start`, `truncated`, `errors`). A
+  failed step is recorded in `errors` and the snapshot goes on (a rate limit is not: the task waits). Per-PR files are in
+  `prs/<folder>/<n>/`: `meta.json` (with `review_key`, the folder, number and head commit that a run writes to `cursor.txt`, and
+  `quiet`, true for one opened over 30 days ago that no person has touched in 14), `checks.json` and, except for dependabot,
+  renovate and submariner-bot PRs, `diff.patch` (cut at 200 KB), `reviews.json`, `threads.json` and `commits.json` (the newest
+  100, of the oldest 250 at most). A list that GitHub cuts (over 100 checks, statuses or threads) is noted in `truncated`;
+  `checks.json` also has `check_runs_total` and `statuses_total` (null when there is no count to trust) and `meta.json` has
+  `commits_total`. Checkouts are text files only, from the branch tarball (no `vendor`, `.git` or `node_modules`, none over 2
+  MB, none with NUL bytes), fetched from `codeload.github.com` without the token.
   - `subm-open-prs`: item `daily`, the open PRs of 12 `submariner-io` repositories updated in 24 hours (25 at most, people before
     bots), with the base branch of up to 12 of them under `repos/<repo>/<base>/`.
   - `subm-release-health`: item `health`, the four newest `release-0.N` branches and `devel` of 8 repositories:
@@ -517,7 +509,7 @@ hash adoption already matches), not on stdin.
     only when such a PR exists.
 - `evpn-open-prs`: item `daily`, public GitHub data in the same layout and manifest as the Submariner fetchers. `repos` (1 to 5
   `OWNER/NAME`, default `openshift/evpn-gateway-appliance`), `related_search` (default true) and `max_items` (1 to 50, default 25).
-  The open PRs of those repositories updated in 48 hours (people before bots), `prs/<repo>/<n>/`, and the default and base
+  The open PRs of those repositories updated in 48 hours (people before bots), `prs/<folder>/<n>/`, and the default and base
   branches of the main repository as text under `repos/<repo>/<base>/`. With `related_search` one `search/issues` call a repository
   finds open PRs in other public repositories that name it (`prs/<owner>__<name>/<n>/`, 5 at most); search allows 10 calls a
   minute without a token, a limit is `waiting` as everywhere, any other failure of that step goes to `errors`.
@@ -529,7 +521,7 @@ hash adoption already matches), not on stdin.
   for the session's secret store), a 60-second limit that the tick's end shortens, its own process group (killed on a timeout or
   on output over the size cap; the read is capped and bounded by the time left) and its error output discarded.
   Search results of other projects are skipped.
-  It writes `issues/<KEY>/meta.json` (key, summary,
+  It writes `issues/<KEY>/meta.json` (key, `review_key`, summary,
   type, priority, status, assignee, reporter, labels, components, fixVersions, updated and `security`, true for a Security label,
   an unresolved `CVE-` label, an issue security level or labels it could not read), `comments.json` only when `comments` asks
   (a comment with `visibility`, or with `jsdPublic` false, is left out), and `manifest.json`; text
@@ -682,17 +674,16 @@ finding, its todo entry, retry and clearing, the two-looks rule, awake-time star
 state files, the folder and log safety, the unit files. `scripts/test-delegate-cron-scenarios.py` (the real script and the real
 watcher on the first file's fake `delegate`): a simulated week, blocked accounts, a machine asleep over fires, the clock stepped
 back, a run that never ends, and what the watcher says about each.
-`scripts/stage-delegate-cron.py [--machine linux|macos]` writes one machine's catalog and prompts (exact copies, `checkouts`,
-`timeout_min` on timed tasks from each prompt's `Budget: up to N minutes` plus 15; filler runs get the default of 50) to
+
+## Staging
+
+`scripts/stage-delegate-cron.py [--machine linux|macos]` writes one machine's catalog and prompts to
 `~/.local/state/fleet-staging/delegate-cron` for `make fleet-sign`. `--check` lists how the installed folder differs from the
-repository. It refuses a linked folder, signs and installs nothing.
-A task whose prompt names a `CHECKOUT name:` line (and the elastic pool, when any filler prompt does) is rendered `content: personal`:
+repository. It refuses a linked folder, signs and installs nothing. `TASKS` and `FILLER` in it say which machine runs what, and when.
+A task that reads a checkout (and the elastic pool, when any filler prompt does) is rendered `content: personal`:
 the folder classifier reads the owner's repositories as personal data, and `delegate-cron check` refuses an open or internal task that
-names one. Those runs start on personal accounts only; tasks without a checkout keep their class (`open`; the Jira tasks `internal`).
+names one. Those runs start on personal accounts only; tasks without a checkout are `open`, the Jira tasks `internal`.
 The elastic pool is one content for all its prompts, so every filler run is personal too: no filler on a work account. A second pool
 for checkout-free prompts would be a design change.
-A `TASKS` entry may carry a `prefetch` mapping (fetcher and flat parameters), rendered under the task; its prompt (40 to 46: the
-Submariner and EVPN pull request reviews, release health, release management, FBC and addon, and the two Jira reviews) starts at
-the tick's `SNAP:` line and is never filler. A `jira-issues` task is rendered `content: internal` and only for `linux`: staging it
-for the Mac fails (`SNAP_FIRST` in the script is the first such prompt number). Each names its units by snapshot folder (`prs/<repo>/<n>/`, `issues/<KEY>/`) and records `<repo>#<n>@<head_sha>`
-(Jira: `<KEY>@<updated>`) in `cursor.txt`, so a later run skips what an overlapping window shows unchanged.
+A `TASKS` entry may carry a `prefetch` mapping (fetcher and flat parameters), rendered under the task; its prompt starts at
+the tick's `SNAP:` line and is never filler. A `jira-issues` task is only for `linux`: staging it for the Mac fails.

@@ -1822,7 +1822,7 @@ class SubmBase(unittest.TestCase):
         `<repo>#<n>@<head_sha>`); None is a run that covered every pull request of its snapshot."""
         ops = pf.clean_ops(result.items[0].commit)
         if covered is None:
-            line = 'covered: ' + ' '.join(k.rsplit('@', 1)[0] for op in ops for k in op['data'].get('cover', []))
+            line = 'covered: ' + ' '.join(k for op in ops for k in op['data'].get('cover', {}))
         else:
             line = 'covered: ' + ' '.join(covered)
         pf.apply_commit(self.env, self.state, ops, pf.cursor_tokens(line + '\nnext: x\n'))
@@ -1929,7 +1929,7 @@ class SubmOpenPrs(SubmBase):
         self.standard()
         first = self.run_f('subm-open-prs')
         self.assertEqual(len(first.items[0].commit[0]['data']['cover']), 3)
-        self.record(first, ['submariner#1@' + SHA1, 'submariner-io/lighthouse#5@' + '5' * 40])  # 2 of the 3, in two spellings
+        self.record(first, ['submariner#1@' + SHA1, 'lighthouse#5@' + '5' * 40])  # 2 of the 3
         again = self.run_f('subm-open-prs')
         self.assertEqual([i.name for i in again.items], ['daily'])  # the third is still to review: not nothing-to-do
         keys = self.readj_state('prefetch/task1/seen.json')['keys']
@@ -1949,8 +1949,6 @@ class SubmOpenPrs(SubmBase):
         self.assertEqual(pf.cursor_tokens('next: a#1\n'), set())
         self.assertEqual(pf.cursor_tokens('covered: a#1@x\nnext: a#1\nreported\n'), {'a#1@x'})  # a stray marker changes nothing
         self.assertEqual(pf.cursor_tokens(''), set())
-        self.assertEqual(pf.key_tokens('o/r#4@h@2026-01-01T00:00:00Z'), {'o/r#4@h', 'r#4@h', 'o__r#4@h'})
-        self.assertEqual(pf.key_tokens('garbage'), set())
 
     def test_a_failed_listing_is_not_taken_for_nothing_to_do(self):
         self.lists()
@@ -1981,16 +1979,13 @@ class SubmOpenPrs(SubmBase):
         self.assertEqual(result.items[0].path, os.path.join(self.snap, 'daily'))
         base = ('daily',)
         manifest = self.readj(*base, 'manifest.json')
-        self.assertEqual((manifest['prompt'], manifest['window_hours'], manifest['errors'], manifest['truncated']),
-                         ('01', 24, [], []))
-        self.assertIn('submariner-io/submariner', manifest['repos'])
+        self.assertEqual((manifest['errors'], manifest['truncated']), ([], []))
         prs = sorted(os.listdir(os.path.join(self.snap, 'daily', 'prs', 'submariner')))
         self.assertEqual(prs, ['1', '4'])  # not the stale one, not the draft
         p1 = ('daily', 'prs', 'submariner', '1')
         meta = self.readj(*p1, 'meta.json')
-        self.assertEqual((meta['author'], meta['base'], meta['head_sha'], meta['head_repo'], meta['review_state']),
-                         ('alice', 'devel', SHA1, 'alice/fork', 'APPROVED'))
-        self.assertEqual(meta['requested_reviewers'], ['bob'])
+        self.assertEqual((meta['author'], meta['base'], meta['head_sha'], meta['review_key'], meta['quiet']),
+                         ('alice', 'devel', SHA1, 'submariner#1@' + SHA1, False))
         self.assertEqual(meta['files'], [{'filename': 'f', 'status': 'modified', 'additions': 1, 'deletions': 0}])
         self.assertNotIn('SECRET-PATCH', json.dumps(meta))
         self.assertEqual(self.read(*p1, 'diff.patch'), 'diff --git a/f b/f\n+x\n')
@@ -2009,7 +2004,6 @@ class SubmOpenPrs(SubmBase):
         # a bot's PR: meta and checks only
         p4 = ('daily', 'prs', 'submariner', '4')
         self.assertEqual(sorted(os.listdir(os.path.join(self.snap, *p4))), ['checks.json', 'meta.json'])
-        self.assertEqual(self.readj(*p4, 'meta.json')['review_state'], 'NONE')
         # the base branch of each kept PR, as text only
         self.assertEqual(self.read('daily', 'repos', 'submariner', 'devel', 'README.md'), 'hello\n')
         self.assertTrue(self.exists('daily', 'repos', 'submariner', 'devel', 'pkg', 'a.go'))
@@ -2109,21 +2103,37 @@ class SubmOpenPrs(SubmBase):
             self.run_f('subm-open-prs')
         self.assertIn('%s/commits/%s/status?per_page=100' % (base, SHA1), asked)
         commits = self.readj('daily', 'prs', 'submariner', '1', 'commits.json')
-        self.assertEqual((len(commits), commits[-1]['author'], commits[-1]['git_author_name']), (100, None, 'n129'))
+        self.assertEqual((len(commits), commits[-1]['sha']), (100, '%040d' % 129))
         notes = {n['what']: n['reason'] for n in self.readj('daily', 'manifest.json')['truncated']}
         for what, reason in (('check_runs', '100 of 140'), ('statuses', '100 of 145'), ('commits', '100 of 130'),
                              ('review threads', '1 of 120')):
             self.assertEqual(notes.get('submariner-io/submariner#1 ' + what), 'only %s are kept' % reason)
         self.assertEqual(notes.get('submariner-io/submariner#1'), 'comments of 1 of 1 review threads are cut')
 
-    def test_a_long_git_author_name_is_cut_to_200_characters(self):
-        self.standard()
+    def test_a_quiet_pull_request_is_old_and_no_person_touched_it_lately(self):
+        now = pf.utcnow()
+        old, week, month = pf.iso(now - datetime.timedelta(days=40)), ago(days=7), ago(days=20)
+        for want, created, acts in ((True, old, []), (True, old, [('alice', month), ('openshift-ci[bot]', week), ('submariner-bot', week)]),
+                                    (False, old, [('alice', month), ('bob', week)]), (False, old, [(None, week)]),  # no login: a person
+                                    (False, old, [('alice', None)]), (False, month, []), (False, None, [])):
+            self.assertIs(pf.quiet(now, created, acts), want, (created, acts))
+
+    def test_quiet_is_not_claimed_when_a_list_is_missing_or_cut(self):
         base = '/repos/submariner-io/submariner'
-        self.route('%s/pulls/1/commits' % base, [
-            {'sha': '1' * 40, 'author': {'login': 'a'}, 'commit': {'author': {'name': 'n' * 5000}, 'committer': {'date': ago(1)}}}])
-        self.run_f('subm-open-prs')
-        name = self.readj('daily', 'prs', 'submariner', '1', 'commits.json')[0]['git_author_name']
-        self.assertEqual(name, 'n' * 200 + '...[cut]')
+        for case, want in (('whole', True), ('no reviews', False), ('300 commits', False), ('unknown commits', False)):
+            with self.subTest(case):
+                self.setUp()
+                self.standard()
+                full = dict(full_pull(1, SHA1), created_at=ago(days=40), commits={'300 commits': 300, 'unknown commits': None}.get(case, 1))
+                self.route(base + '/pulls/1', full)
+                for path in ('/issues/1/comments', '/pulls/1/reviews'):
+                    self.route(base + path, [])
+                self.route(base + '/pulls/1/commits', [{'sha': SHA1, 'author': {'login': 'alice'}, 'commit': {'committer': {'date': ago(days=20)}}}])
+                self.threads([])
+                if case == 'no reviews':
+                    self.fake.fail[base + '/pulls/1/reviews'] = (500, {}, b'boom')
+                self.run_f('subm-open-prs')
+                self.assertIs(self.readj('daily', 'prs', 'submariner', '1', 'meta.json')['quiet'], want)
 
     def test_over_250_commits_the_note_says_the_newest_are_missing_not_that_the_newest_are_kept(self):
         self.standard()
@@ -2141,14 +2151,15 @@ class SubmOpenPrs(SubmBase):
         self.standard()
         base = '/repos/submariner-io/submariner'
         self.lists(submariner=[full_pull(n, '%040x' % n) for n in range(1, 26)])
-        for n in range(1, 26):  # three cut lists each: more than the notes hold
+        for n in range(1, 26):  # three cut lists each
             sha = '%040x' % n
             self.pr_api('submariner-io/submariner', n, sha)
             self.route('%s/pulls/%d' % (base, n), dict(full_pull(n, sha), commits=130))
             self.route('%s/commits/%s/check-runs' % (base, sha), {'total_count': 140, 'check_runs': [{'name': 'lint'}] * 100})
             self.route('%s/commits/%s/status' % (base, sha), {'total_count': 145, 'statuses': [{'context': 'prow'}] * 100})
         self.run_f('subm-open-prs')
-        self.assertIn('more notes were left out', self.readj('daily', 'manifest.json')['truncated'][-1]['reason'])
+        cut = [n['what'] for n in self.readj('daily', 'manifest.json')['truncated']]
+        self.assertEqual(len([what for what in cut if what.endswith(('check_runs', 'statuses', 'commits'))]), 75)
         for n in range(1, 26):
             checks = self.readj('daily', 'prs', 'submariner', str(n), 'checks.json')
             self.assertEqual((checks['check_runs_total'], len(checks['check_runs'])), (140, 100), n)
@@ -2185,7 +2196,7 @@ class SubmOpenPrs(SubmBase):
         self.route('%s/commits/%s/check-runs' % (base, SHA1), {'total_count': 140, 'check_runs': [{'name': 'lint'}] * 100})
         cut = {'totalCount': 25, 'nodes': [{'author': {'login': 'b'}, 'body': 'z', 'createdAt': ago(1)}] * 20}
         whole = {'totalCount': 1, 'nodes': [{'author': {'login': 'b'}, 'body': 'z', 'createdAt': ago(1)}]}
-        # 50 threads with cut comments: one note per thread would fill the 40 notes (MAX_NOTES) and drop the check-run note
+        # 50 threads with cut comments: one note says it for all of them
         self.threads([{'path': 'f', 'line': n, 'comments': cut if n % 2 else whole} for n in range(100)])
         self.run_f('subm-open-prs')
         notes = self.readj('daily', 'manifest.json')['truncated']
@@ -2202,7 +2213,8 @@ class SubmOpenPrs(SubmBase):
             {'sha': '2' * 40, 'author': {'login': 'alice'}, 'commit': {'author': {'name': 'Alice A'}, 'committer': {'date': ago(1)}}}])
         self.run_f('subm-open-prs')
         commits = self.readj('daily', 'prs', 'submariner', '1', 'commits.json')
-        self.assertEqual([(c['author'], c['git_author_name']) for c in commits], [(None, 'dependabot[bot]'), ('alice', 'Alice A')])
+        self.assertEqual([c['author'] for c in commits], [None, 'alice'])
+        self.assertNotIn('dependabot', json.dumps(commits))
 
     def test_hundred_page_threads_are_trimmed_under_the_400_kb_file_cap(self):
         self.standard()
@@ -2219,11 +2231,11 @@ class SubmOpenPrs(SubmBase):
 class SubmTarballs(SubmBase):
     def snapobj(self):
         os.makedirs(self.snap)
-        return pf.Snap(self.env, self.snap, '01', 24)
+        return pf.Snap(self.env, self.snap, 24)
 
     def test_the_notes_left_out_are_counted(self):
         snap = self.snapobj()
-        for n in range(45):
+        for n in range(pf.MAX_NOTES + 5):
             snap.note_cut('o/r#%d review threads' % n, 100, 150)
         snap.finish()
         self.assertEqual(len(snap.truncated), pf.MAX_NOTES + 1)
@@ -2386,14 +2398,13 @@ class SubmReleaseHealth(SubmBase):
         self.assertEqual([i.name for i in result.items], ['health'])
         manifest = self.readj('health', 'manifest.json')
         self.assertEqual(manifest['active_branches'], ['release-0.20', 'release-0.19', 'release-0.18', 'release-0.17', 'devel'])
-        self.assertEqual((manifest['prompt'], manifest['errors']), ('02', []))
+        self.assertEqual(manifest['errors'], [])
         branches = self.readj('health', 'branches.json')['repos']
         sub = branches['submariner']
         self.assertEqual(sorted(sub['branches']), ['devel', 'release-0.17', 'release-0.18', 'release-0.19', 'release-0.20'])
-        self.assertEqual((sub['branches']['release-0.20']['ahead_by'], sub['branches']['release-0.20']['behind_by']), (2, 7))
-        self.assertEqual((sub['branches']['devel']['ahead_by'], sub['branches']['devel']['behind_by']), (0, 0))
         self.assertEqual(len(sub['branches']['devel']['workflow_runs']), 10)  # the 10 newest of 12
-        self.assertEqual(sub['branches']['devel']['workflow_runs'][0]['run_number'], 99)
+        times = [run['created_at'] for run in sub['branches']['devel']['workflow_runs']]
+        self.assertEqual(times, sorted(times, reverse=True))
         self.assertEqual(sorted(branches['lighthouse']['branches']), ['devel', 'release-0.20'])  # only what exists there
         self.assertTrue(sub['dependent_issues_last_success'])
         self.assertEqual(self.read('health', 'gomod', 'submariner', 'release-0.20', 'go.mod'), 'module x\n\ngo 1.22\n')
@@ -2442,6 +2453,7 @@ class SubmReleaseMgmtAndFbc(SubmBase):
             self.pr_api('stolostron/submariner-release-management', p['number'], p['head']['sha'], user=p['user']['login'],
                         base='main')
         self.threads([])
+        self.route('/repos/stolostron/submariner-release-management/branches/main', {'commit': {'sha': SHA2}})
         self.tarball('stolostron/submariner-release-management', 'main', make_tar({'releases/stage.yaml': b's\n',
                                                                                     'scripts/x.sh': b'#!/bin/sh\n'}))
         result = self.run_f('subm-release-mgmt')
@@ -2452,7 +2464,7 @@ class SubmReleaseMgmtAndFbc(SubmBase):
         self.assertEqual(sorted(os.listdir(os.path.join(self.snap, 'srm', 'prs', 'srm', '10'))),
                          ['checks.json', 'commits.json', 'diff.patch', 'meta.json', 'reviews.json', 'threads.json'])
         self.assertEqual(len(self.readj('srm', 'prs', 'srm', '10', 'commits.json')[0]['message']), 2000 + len('...[cut]'))
-        self.assertEqual(self.readj('srm', 'manifest.json')['window_hours'], 48)
+        self.assertEqual(self.readj('srm', 'srm.json'), {'review_key': 'main@' + SHA2})
 
     def test_no_release_management_pr_in_48_hours_is_nothing_to_do(self):
         self.route('/repos/stolostron/submariner-release-management/pulls', [full_pull(12, '3' * 40, updated=ago(60))])
@@ -2479,8 +2491,6 @@ class SubmReleaseMgmtAndFbc(SubmBase):
         self.fbc()
         result = self.run_f('subm-fbc-addon', {'trigger': 'weekly'})
         self.assertEqual([i.name for i in result.items], ['fbc-addon'])
-        manifest = self.readj('fbc-addon', 'manifest.json')
-        self.assertEqual((manifest['trigger'], manifest['prompt']), ('weekly', '04'))
         for tree in ('fbc', 'addon'):
             self.assertEqual(self.read('fbc-addon', tree, 'file.yaml'), 'a: 1\n')
             self.assertFalse(self.exists('fbc-addon', tree, 'vendor'))
@@ -2609,8 +2619,7 @@ class EvpnOpenPrs(SubmBase):
         result = self.run_f('evpn-open-prs')
         self.assertEqual([i.name for i in result.items], ['daily'])
         manifest = self.readj('daily', 'manifest.json')
-        self.assertEqual((manifest['window_hours'], manifest['errors'], manifest['truncated']), (48, [], []))
-        self.assertEqual(manifest['repos'], [self.MAIN, 'other/tool'])
+        self.assertEqual((manifest['errors'], manifest['truncated']), ([], []))
         main = os.path.join(self.snap, 'daily', 'prs', 'evpn-gateway-appliance')
         self.assertEqual(sorted(os.listdir(main)), ['1', '4'])  # not the stale one, not the draft
         self.assertEqual(sorted(os.listdir(os.path.join(main, '1'))),
@@ -2808,11 +2817,10 @@ class JiraIssues(unittest.TestCase):
         result = self.run_f()
         self.assertEqual([i.name for i in result.items], ['daily'])
         manifest = self.readj('daily', 'manifest.json')
-        self.assertEqual((manifest['errors'], manifest['truncated'], manifest['repos']), ([], [], []))
-        self.assertIn('prompt', manifest)
+        self.assertEqual((manifest['errors'], manifest['truncated']), ([], []))
         self.assertIn('window_start', manifest)
         meta = self.readj('daily', 'issues', 'SUBM-1', 'meta.json')
-        self.assertEqual(meta, {'key': 'SUBM-1', 'summary': 'S', 'type': 'Bug', 'priority': 'Major', 'status': 'In Progress',
+        self.assertEqual(meta, {'key': 'SUBM-1', 'review_key': 'SUBM-1@' + meta['updated'], 'summary': 'S', 'type': 'Bug', 'priority': 'Major', 'status': 'In Progress',
                                 'assignee': 'Alice', 'reporter': 'Bob', 'labels': ['Security'], 'components': ['Core'],
                                 'fixVersions': ['0.21'], 'updated': meta['updated'], 'security': True,
                                 'description': 'DESCRIPTION-TEXT', 'links': []})
@@ -2877,8 +2885,8 @@ class JiraIssues(unittest.TestCase):
         self.view(jira_view('SUBM-1', comments=[{'author': {'displayName': 'a'}, 'created': 'c', 'body': 'b'}]))
         self.run_f({'comments': 1})
         found = snapshot_paths(os.path.join(self.snap, 'daily'))
-        for number in ('45', '46'):
-            self.assertEqual(prompt_path_problems(number, found), [], number)
+        for name in ('jira-subm', 'jira-evpn'):
+            self.assertEqual(prompt_path_problems(name, found), [], name)
 
     def test_text_fields_are_cut(self):
         self.view(jira_view('SUBM-1', summary='s' * 5000, labels=['l' * 500] * 100,
@@ -3221,7 +3229,9 @@ class JiraTick(TickBase):
         self.assertNotIn('SECRET', json.dumps(self.env.state()))
 
 
-PROMPTS = ROOT / 'roles/claude/files/lapse-prompts'
+STAGE_SPEC = importlib.util.spec_from_file_location('stage_delegate_cron', ROOT / 'scripts/stage-delegate-cron.py')
+stage = importlib.util.module_from_spec(STAGE_SPEC)
+STAGE_SPEC.loader.exec_module(stage)
 
 
 def snapshot_paths(folder):
@@ -3233,9 +3243,9 @@ def snapshot_paths(folder):
     return found
 
 
-def prompt_path_problems(prompt_number, found):
+def prompt_path_problems(name, found):
     """The snapshot paths a prompt names in backticks (a `<name>` stands for any one folder name) that `found` lacks."""
-    text = next(PROMPTS.glob('%s-*.txt' % prompt_number)).read_text()
+    text = stage.prompt(name).decode()
     missing = []
     for token in re.findall(r'`([^`]+)`', text):
         token = re.sub(r'<(\w+) with / as __>', r'<\1>', token)  # the phrase says how the fetcher writes a folder name
@@ -3268,11 +3278,11 @@ class PromptPaths(SubmBase):
 
     def test_40_open_prs(self):
         SubmOpenPrs.standard(self)
-        self.check('subm-open-prs', '40')
+        self.check('subm-open-prs', 'subm-prs')
 
     def test_41_release_health(self):
         SubmReleaseHealth.standard(self)
-        self.check('subm-release-health', '41')
+        self.check('subm-release-health', 'subm-release-health')
 
     def test_42_release_management(self):
         repo = 'stolostron/submariner-release-management'
@@ -3280,17 +3290,17 @@ class PromptPaths(SubmBase):
         self.pr_api(repo, 10, SHA1, base='main')
         self.threads([])
         self.tarball(repo, 'main', make_tar({'releases/stage.yaml': b's\n'}))
-        self.check('subm-release-mgmt', '42')
+        self.check('subm-release-mgmt', 'subm-release-mgmt')
 
     def test_43_fbc_and_addon(self):
         SubmReleaseMgmtAndFbc.fbc(self, fbc_pulls=[full_pull(5, SHA1)], addon_pulls=[full_pull(6, SHA2)])
-        self.check('subm-fbc-addon', '43', {'trigger': 'pr-changed'})
+        self.check('subm-fbc-addon', 'subm-fbc-addon', {'trigger': 'pr-changed'})
 
     def test_44_evpn(self):
         EvpnOpenPrs.standard(self)
-        self.check('evpn-open-prs', '44')
+        self.check('evpn-open-prs', 'evpn-prs')
 
-    def test_a_base_branch_with_a_slash_is_written_with_two_underscores_as_the_prompt_says(self):
+    def test_a_base_branch_with_a_slash_is_written_with_two_underscores(self):
         repo = 'submariner-io/submariner'
         self.lists(submariner=[full_pull(1, SHA1, base='feature/x')])
         self.pr_api(repo, 1, SHA1, base='feature/x')
@@ -3298,10 +3308,9 @@ class PromptPaths(SubmBase):
         self.tarball(repo, 'feature/x', make_tar({'a.txt': b'a\n'}))
         self.run_f('subm-open-prs')
         self.assertEqual(self.read('daily', 'repos', 'submariner', 'feature__x', 'a.txt'), 'a\n')
-        self.assertIn('`repos/<repo>/<base with / as __>/`', next(PROMPTS.glob('40-*.txt')).read_text())
 
     def test_a_prompt_naming_a_path_nothing_writes_is_found(self):
-        self.assertIn('prs/<repo>/<n>/meta.json', prompt_path_problems('40', {'manifest.json'}))
+        self.assertIn('prs/<folder>/<n>/', prompt_path_problems('subm-prs', {'manifest.json'}))
 
 
 class PrefetchSource(unittest.TestCase):

@@ -1,0 +1,6 @@
+Target: the Makefile of laptop-setup against README.md, CLAUDE.md and `make help`.
+Minutes: 15
+Repository: laptop-setup
+Units: the targets of the Makefile, in its order, in groups of about ten
+
+Read docs/first-provision.md too. Check: every target the docs name exists and every phony target is listed in .PHONY; the help text matches what the recipe does; recipes that can leave partial state on failure; targets that skip a safety wrapper (scripts/verify-ansible-args.sh) the docs say all must use; variable defaults (CHUNK, NOKEY, NOSUDO, JOBS) behave as documented. Read a recipe rather than run its target: the Makefile refuses `make -n`, and most targets first install `.venv` from the network. To see what a line of a recipe does, run that line in a copy under $TMPDIR.

@@ -1,0 +1,6 @@
+Target: roles/system in laptop-setup: hardening for sshd, sysctl, PAM, USBGuard, mounts, firewall and lockdown.
+Minutes: 25
+Repository: laptop-setup
+Units: the files of the target that `git ls-files` lists, sorted
+
+Check: each chunk tag matches group_vars/all/rollout.yml; each assertion can actually fail; every `when` handles Debian, Fedora, RHEL and CSB (`csb_rhel`, `csb_detected`) as CLAUDE.md describes; templates render valid config for every default; a task that edits a file has a validate or a rollback path; lockout risks (sshd port, AllowUsers, PAM, faillock) are guarded.

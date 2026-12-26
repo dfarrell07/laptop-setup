@@ -1,0 +1,7 @@
+Target: the test suites of claude-skills (skills/*/tests, skills/cve-agent/scripts/test.sh, the Makefile test targets).
+Minutes: 35
+Repository: claude-skills
+Suites: yes
+Units: the suites, sorted
+
+Run each suite twice: a test that differs between the runs, or whose result depends on the clock or the order, is a finding. For a failing test read the code under test and say which of the two is wrong. Name each branch of the code under test that no test reaches, with one concrete test case. Leave out what needs the network, a key or a metered model.

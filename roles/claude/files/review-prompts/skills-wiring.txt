@@ -1,0 +1,6 @@
+Target: the plugin wiring and hooks of claude-skills (hooks/hooks.json, plugin manifests, Makefile, SECURITY.md).
+Minutes: 15
+Repository: claude-skills
+Units: hooks/hooks.json, the plugin manifests, the Makefile, package.json, README.md, SECURITY.md, in that order
+
+Read the scripts the hooks call too. Check: every hook command exists, is executable and handles missing input; the manifest lists every skill and no removed one; versions agree across files; Makefile targets named in docs exist; SECURITY.md claims match the code; hooks that fail open or closed unintentionally.

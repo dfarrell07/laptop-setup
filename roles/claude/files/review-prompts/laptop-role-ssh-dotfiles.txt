@@ -1,0 +1,6 @@
+Target: roles/ssh and roles/dotfiles in laptop-setup.
+Minutes: 25
+Repository: laptop-setup
+Units: the files of the target that `git ls-files` lists, sorted
+
+Check: generated ssh config and known_hosts handling (pinned fingerprints, trust on first use) match SECURITY.md; file modes of keys and configs; dotfile links or copies never overwrite owner data without a backup; templates quote user-controlled values; idempotence (a second run reports no change); behaviour when a config toggle is off.

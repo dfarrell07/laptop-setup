@@ -1,0 +1,6 @@
+Target: the security claims of CLAUDE.md and SECURITY.md in laptop-setup against the code.
+Minutes: 25
+Repository: laptop-setup
+Units: the SECURITY items of CLAUDE.md, then each `##` section of SECURITY.md, in order
+
+List every claim that can be checked (a guard, a rejected key, a pinned hash, a refused path, a mode). For each claim find the code that enforces it and a test that pins it. Report claims with no enforcing code, enforcement that is weaker than the claim, enforcement with no test, and guards that a `-e` override, a tag or a skipped play could bypass.

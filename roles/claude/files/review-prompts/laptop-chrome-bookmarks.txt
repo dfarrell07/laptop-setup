@@ -1,0 +1,7 @@
+Target: the Chrome bookmark tooling of laptop-setup (scripts/chrome-bookmarks*.py, docs/chrome-bookmarks.md, docs/chrome.md).
+Minutes: 15
+Repository: laptop-setup
+Suites: yes
+Units: the files of the target that `git ls-files` lists, sorted
+
+Check: backup, verify, export and install steps against the order the docs require; behaviour when Chrome is running or a profile is locked; encryption and file modes of backups; replace mode never deletes data it did not back up; merge rules for curated sets; macOS versus Linux paths; malformed or huge bookmark files. Run the scripts/test-chrome*.py suites.

@@ -658,48 +658,24 @@ def read_state(state_dir, rel):
 
 
 def cursor_tokens(text):
-    """The keys on the `covered:` line of a run's cursor.txt (`<repo>#<n>@<head_sha>`, separated by blanks or commas)."""
+    """The review_keys on the `covered:` line of a run's cursor.txt."""
     for line in (text or '').splitlines():
         if line.startswith('covered:'):
             return set(t for t in re.split(r'[\s,]+', line[len('covered:'):].strip()) if t)
     return set()
 
 
-def key_tokens(key, folder=None):
-    """The ways a cursor may write a pr_key's pull request: OWNER/REPO#N@head, REPO#N@head and OWNER__REPO#N@head, and
-    FOLDER#N@head for the folder under prs/ that holds it. The updated time is never part of it: the head decides."""
-    try:
-        repo, rest = key.split('#', 1)
-        number, head = rest.split('@', 2)[:2]
-    except ValueError:
-        return set()
-    return set(['%s#%s@%s' % (name, number, head) for name in (repo, repo.split('/')[-1], repo.replace('/', '__'), folder) if name])
-
-
-def is_covered(key, folder, tokens):
-    """The cursor lists this pull request at its head. A key without a head (a related pull request comes from a search,
-    which has none) is covered by any token for its repository and number."""
-    if key_tokens(key, folder) & tokens:
-        return True
-    if '@@' in key:
-        prefixes = set(t[:t.index('@') + 1] for t in key_tokens(key.replace('@@', '@x@', 1), folder))
-        return any(t.startswith(p) for t in tokens for p in prefixes)
-    return False
-
-
 def apply_commit(env, state_dir, ops, covered=None):
     """Record what a finished ok run reviewed. ops: {'state': rel, 'data': {...}}.
-    A state op whose data has `cover` (pull request keys) records only those that the run's cursor lists as covered
-    (`covered`: its cursor_tokens, None when there is no cursor): a run that reviewed part of the snapshot saw only that part."""
+    Of a state op's `cover` ({review_key: pr_key}, what the snapshot held) only the keys on the run's cursor are recorded
+    (`covered`: its cursor_tokens): a run that reviewed part of the snapshot saw only that part."""
     for op in ops:
         if 'state' in op:
-            if 'cover' in op['data']:
-                folders = op['data'].get('dir') if isinstance(op['data'].get('dir'), list) else []
-                cover = [k for i, k in enumerate(op['data']['cover'])
-                         if isinstance(k, str) and is_covered(k, folders[i] if i < len(folders) and isinstance(folders[i], str) else None,
-                                                              covered or set())]
-                keep = [k for k in op['data'].get('keys', []) if isinstance(k, str)]
-                op = {'state': op['state'], 'data': {'keys': sorted(set(keep) | set(cover))[:200]}}
+            cover = op['data'].get('cover')
+            if cover is not None:
+                done = [key for token, key in cover.items() if token in (covered or ())] if isinstance(cover, dict) else []
+                keys = [key for key in list(op['data'].get('keys') or []) + done if isinstance(key, str)]
+                op = {'state': op['state'], 'data': {'keys': sorted(set(keys))[:200]}}
             path = state_file(state_dir, op['state'])
             os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
             tmp = '%s.%d.tmp' % (path, os.getpid())
@@ -789,18 +765,6 @@ def params_error(name, params):
 # ---- fetchers -----------------------------------------------------------------------------------------------------------
 
 
-def review_decision(reviews):
-    latest = {}
-    for review in reviews:
-        user = (review.get('user') or {}).get('login')
-        if user and review.get('state') in ('APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'):
-            latest[user] = review['state']
-    states = set(latest.values())
-    if 'CHANGES_REQUESTED' in states:
-        return 'CHANGES_REQUESTED'
-    return 'APPROVED' if 'APPROVED' in states else ''
-
-
 # ---- Submariner snapshots (the four prompts of ~/tmp/t/cron-prompts/subm/SPEC.md) ----------------------------------------
 # One item per task, a time window measured from the fetcher's own start. A failed request is recorded in manifest.json
 # errors[] and the snapshot goes on; a rate limit is not recorded: the task waits and fetches again.
@@ -834,7 +798,7 @@ MAX_BUNDLE_FILE = 8 * 1024 * 1024
 MAX_TREE_FILES = 100000
 MAX_UNPACKED = 2 * 1024 * 1024 * 1024
 DOWNLOAD_SECONDS = 600
-MAX_NOTES = 40
+MAX_NOTES = 500  # far more than a snapshot's pull requests raise, so that none is crowded out
 MAX_TREE_ENTRIES = 400000  # entries inspected per tarball, whatever is kept
 
 THREADS_QUERY = ('query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){'
@@ -858,17 +822,14 @@ def get_data(env, path, accept='application/vnd.github+json'):
 class Snap(object):
     """One snapshot folder, its manifest's errors[] and truncated[] lists and its byte count."""
 
-    def __init__(self, env, root, prompt, window_hours):
+    def __init__(self, env, root, window_hours):
         self.env = env
         self.root = root
-        self.prompt = prompt
-        self.window_hours = window_hours
         self.now = utcnow()
         self.since = self.now - datetime.timedelta(hours=window_hours)
         self.errors = []
         self.truncated = []
         self.notes_dropped = 0
-        self.repos = []
         self.bytes = 0
 
     def step(self, what, func, *args, **kwargs):
@@ -915,9 +876,7 @@ class Snap(object):
         if self.notes_dropped:  # one more than MAX_NOTES: a reader must know the list is not whole
             self.truncated.append({'what': 'notes', 'reason': '%d more notes were left out' % self.notes_dropped})
             self.notes_dropped = 0
-        manifest = {'generated_at': iso(self.now), 'prompt': self.prompt, 'window_start': iso(self.since),
-                    'window_hours': self.window_hours, 'repos': sorted(set(self.repos)), 'truncated': self.truncated,
-                    'errors': self.errors}
+        manifest = {'generated_at': iso(self.now), 'window_start': iso(self.since), 'truncated': self.truncated, 'errors': self.errors}
         manifest.update(extra or {})
         # the manifest is small (errors and notes are capped) and always written, so a full snapshot still lists what it lacks
         data = (json.dumps(manifest, indent=1, sort_keys=True) + '\n').encode('utf-8')
@@ -950,10 +909,6 @@ def order_prs(pulls, bots_last=True):
     if bots_last:
         pulls.sort(key=lambda c: pr_author(c[1]) in BOT_AUTHORS or pr_author(c[1]).endswith('[bot]'))
     return pulls
-
-
-def review_state(reviews):
-    return review_decision(reviews) or 'NONE'
 
 
 def fetch_threads(snap, repo, number):
@@ -990,19 +945,21 @@ def whole_count(total, kept=0):
 
 
 def write_pr(snap, repo, dirname, pull, light=False):
-    """prs/<dirname>/<n>/: meta.json, checks.json and, unless light (or a bot's PR), diff, reviews, threads and commits."""
+    """prs/<dirname>/<n>/: meta.json, checks.json and, unless light (or a bot's PR), diff, reviews, threads and commits.
+    -> its review_key, which changes with the head, or None."""
     env, number = snap.env, pull['number']
     what = '%s#%d' % (repo, number)
     base = 'prs/%s/%d/' % (dirname, number)
     full = snap.step(what, get_data, env, '/repos/%s/pulls/%d' % (repo, number))
     if not isinstance(full, dict):
-        return False
+        return None
     head_sha = (full.get('head') or {}).get('sha') or ''
     if not SHA_RE.match(head_sha):
         snap.step(what, fail, 'no head commit')
-        return False
+        return None
     light = light or pr_author(full) in BOT_AUTHORS
-    reviews, diff_cut, files = [], False, None
+    diff_cut, files, reviews, threads, comments, commits = False, None, None, None, None, None
+    acts = []  # (login, time) of every commit, review and comment
     if not light:
         got = snap.step(what + ' reviews', api_pages, env, '/repos/%s/pulls/%d/reviews' % (repo, number))
         if got is not None:
@@ -1014,9 +971,7 @@ def write_pr(snap, repo, dirname, pull, light=False):
                 if not any(n['what'] == what + ' reviews' for n in snap.truncated):
                     snap.note(what + ' reviews', 'over the 400 KB file cap: the oldest were left out')
             snap.put_json(base + 'reviews.json', reviews)
-            reviews_raw = got
-        else:
-            reviews_raw = []
+            acts += [(r['user'], r['submitted_at']) for r in reviews]
         diff = snap.step(what + ' diff', lambda: api_get(env, '/repos/%s/pulls/%d' % (repo, number),
                                                           'application/vnd.github.v3.diff', 'bytes')[0])
         if diff is not None:
@@ -1037,32 +992,25 @@ def write_pr(snap, repo, dirname, pull, light=False):
             if len(issue) > 50:
                 snap.note(what + ' comments', 'only 50 of the first 500 issue comments are kept (the newest of those)')
                 issue = issue[-50:]
-            threads = threads or []
+            listed = threads or []
+            acts += [(c['author'], c['created_at']) for c in issue + [c for t in listed for c in t['comments']]]
             # the size is measured the way the file is written; the last threads and the oldest comments go first
-            while (threads or issue) and len(json.dumps({'review_threads': threads, 'issue_comments': issue},
+            while (listed or issue) and len(json.dumps({'review_threads': listed, 'issue_comments': issue},
                                                          indent=1, sort_keys=True)) + 1 > MAX_PR_JSON:
-                if threads:
-                    threads.pop()
+                if listed:
+                    listed.pop()
                 else:
                     issue.pop(0)
                 if not any(n['what'] == what + ' threads' for n in snap.truncated):
                     snap.note(what + ' threads', 'over the 400 KB file cap: later threads and older comments were left out')
-            snap.put_json(base + 'threads.json', {'review_threads': threads, 'issue_comments': issue})
-    else:
-        reviews_raw = []
-    # commits_total: only one above what commits.json holds says something there, so one below it is not checked
+            snap.put_json(base + 'threads.json', {'review_threads': listed, 'issue_comments': issue})
+    review_key = '%s#%d@%s' % (dirname, number, head_sha)
     meta = {'number': number, 'title': full.get('title'), 'author': pr_author(full), 'base': (full.get('base') or {}).get('ref'),
-            'head_sha': head_sha, 'head_repo': ((full.get('head') or {}).get('repo') or {}).get('full_name'),
-            'draft': bool(full.get('draft')), 'state': full.get('state'), 'created_at': full.get('created_at'),
-            'updated_at': full.get('updated_at'), 'labels': [l.get('name') for l in full.get('labels') or [] if isinstance(l, dict)],
-            'mergeable_state': full.get('mergeable_state'), 'additions': full.get('additions'),
-            'deletions': full.get('deletions'), 'changed_files': full.get('changed_files'), 'commits_total': whole_count(full.get('commits')),
-            'body': cut(full.get('body'), TEXT_CAP),
-            'requested_reviewers': [r.get('login') for r in full.get('requested_reviewers') or [] if isinstance(r, dict)],
-            'diff_truncated': diff_cut, 'review_state': review_state(reviews_raw)}
+            'head_sha': head_sha, 'review_key': review_key, 'created_at': full.get('created_at'), 'updated_at': full.get('updated_at'),
+            'labels': [l.get('name') for l in full.get('labels') or [] if isinstance(l, dict)],
+            'body': cut(full.get('body'), TEXT_CAP), 'commits_total': whole_count(full.get('commits')), 'diff_truncated': diff_cut}
     if files is not None:
         meta['files'] = files
-    snap.put_json(base + 'meta.json', meta)
     runs = snap.step(what + ' check runs', get_data, env, '/repos/%s/commits/%s/check-runs?per_page=100' % (repo, head_sha))
     status = snap.step(what + ' statuses', get_data, env, '/repos/%s/commits/%s/status?per_page=100' % (repo, head_sha))
     runs, status = (x if isinstance(x, dict) else None for x in (runs, status))
@@ -1091,12 +1039,26 @@ def write_pr(snap, repo, dirname, pull, light=False):
                           % (len(kept), total, MAX_LISTED_COMMITS, total - MAX_LISTED_COMMITS))
             else:
                 snap.note_cut(what + ' commits', len(kept), total)
-            snap.put_json(base + 'commits.json', [
+            commits = [
                 {'sha': c.get('sha'), 'message': cut(((c.get('commit') or {}).get('message')), COMMIT_CAP),
-                 'author': (c.get('author') or {}).get('login'),  # the GitHub login only: the git name below is free text
-                 'git_author_name': cut(((c.get('commit') or {}).get('author') or {}).get('name'), 200),
-                 'date': (((c.get('commit') or {}).get('committer')) or {}).get('date')} for c in kept if isinstance(c, dict)])
-    return True
+                 'author': (c.get('author') or {}).get('login'),  # the GitHub login only: the name in a commit is free text
+                 'date': (((c.get('commit') or {}).get('committer')) or {}).get('date')} for c in kept if isinstance(c, dict)]
+            snap.put_json(base + 'commits.json', commits)
+            acts += [(c['author'], c['date']) for c in commits]
+    known = light or (None not in (reviews, threads, comments, commits, meta['commits_total'])
+                      and meta['commits_total'] <= MAX_LISTED_COMMITS)
+    meta['quiet'] = known and quiet(snap.now, full.get('created_at'), acts)
+    snap.put_json(base + 'meta.json', meta)
+    return review_key
+
+
+def quiet(now, created_at, acts):
+    """Opened over 30 days ago and no act of a person in the last 14. acts: (login, time); no login counts as a person."""
+    def before(text, days):
+        return isinstance(text, str) and text < iso(now - datetime.timedelta(days=days))
+
+    return before(created_at, 30) and all(before(at, 14) for login, at in acts
+                                          if not (login or '').endswith('[bot]') and login not in BOT_AUTHORS)
 
 
 # ---- checkouts: the tarball of one branch, extracted as plain text files ----------------------------------------------------
@@ -1239,31 +1201,25 @@ def all_seen(state_dir, task, keys):
     return bool(keys) and isinstance(seen, list) and set(keys) <= set(k for k in seen if isinstance(k, str))
 
 
-def seen_commit(state_dir, task, written, listed, folders=None):
-    """What to record once the run is ok: the keys of the pull requests this snapshot holds that the run covered, and the earlier ones that are
-    still listed. Over-cap pull requests are not recorded, so they still count as changed. The written ones are only candidates
-    (`cover`): apply_commit keeps those the run's cursor lists as covered."""
+def seen_commit(state_dir, task, written, listed):
+    """What to record once the run is ok: the earlier keys that are still listed and, of `written` ({review_key: pr_key} of
+    this snapshot), those the run covered. One over a cap is in neither, so it still counts as changed."""
     old = read_state(state_dir, seen_rel(task)).get('keys')
     keep = [k for k in old if isinstance(k, str) and k in set(listed)] if isinstance(old, list) else []
-    cover = sorted(set(written))[:60]
-    data = {'keys': sorted(set(keep))[:100], 'cover': cover}
-    if folders:  # the prs/ folder of each key when it is not the repository's name (a cursor writes FOLDER#N@head)
-        data['dir'] = [folders.get(k, '') for k in cover]
-    return [{'state': seen_rel(task), 'data': data}]
+    return [{'state': seen_rel(task), 'data': {'keys': sorted(set(keep))[:100], 'cover': written}}]
 
 
 def fetch_subm_open_prs(env, params, state_dir, snap_root, task):
-    """Prompt 01: the open PRs of twelve submariner-io repositories updated in the last 24 hours (25 at most), with the
+    """The open PRs of twelve submariner-io repositories updated in the last 24 hours (25 at most), with the
     base branch of each checked out."""
     item = os.path.join(snap_root, 'daily')
-    snap = Snap(env, item, '01', 24)
+    snap = Snap(env, item, 24)
     found, listed = [], 0
     for name in SUBM_OPEN_REPOS:
         repo = '%s/%s' % (SUBM_ORG, name)
         pulls = snap.step('list ' + repo, list_open_prs, env, repo, snap.since)
         if pulls is not None:
             listed += 1
-            snap.repos.append(repo)
             found += [(name, p) for p in pulls]
     if not listed:
         raise FetchError('no repository could be listed')
@@ -1279,10 +1235,11 @@ def fetch_subm_open_prs(env, params, state_dir, snap_root, task):
         snap.note('%s/%s#%d' % (SUBM_ORG, name, pull['number']), 'over the 25-PR cap')
     make_dir(item)
     checkouts = []
-    written = []
+    written = {}
     for name, pull in found[:25]:
-        if write_pr(snap, '%s/%s' % (SUBM_ORG, name), name, pull):
-            written.append(pr_key('%s/%s' % (SUBM_ORG, name), pull))
+        key = write_pr(snap, '%s/%s' % (SUBM_ORG, name), name, pull)
+        if key:
+            written[key] = pr_key('%s/%s' % (SUBM_ORG, name), pull)
             base = (pull.get('base') or {}).get('ref')
             if (name, base) not in checkouts:
                 checkouts.append((name, base))
@@ -1324,11 +1281,7 @@ def branch_health(snap, repo, branch):
         return None
     commit = info.get('commit') or {}
     out = {'head_sha': commit.get('sha'), 'head_commit_date': (((commit.get('commit') or {}).get('committer')) or {}).get('date'),
-           'ahead_by': 0, 'behind_by': 0, 'workflow_runs': []}
-    if branch != 'devel':
-        cmp = snap.step('%s compare %s' % (repo, branch), get_data, env, '/repos/%s/compare/devel...%s' % (repo, quoted))
-        if isinstance(cmp, dict):
-            out['ahead_by'], out['behind_by'] = cmp.get('ahead_by'), cmp.get('behind_by')
+           'workflow_runs': []}
     runs = snap.step('%s runs %s' % (repo, branch), get_data, env, '/repos/%s/actions/runs?branch=%s&per_page=100' % (repo, quoted))
     by_path = {}
     for run in (runs or {}).get('workflow_runs') or []:
@@ -1336,10 +1289,9 @@ def branch_health(snap, repo, branch):
             by_path.setdefault(run.get('path') or '', []).append(run)
     for path in sorted(by_path):
         for run in sorted(by_path[path], key=lambda r: r.get('created_at') or '', reverse=True)[:10]:
-            out['workflow_runs'].append({'workflow': run.get('name'), 'path': run.get('path'), 'event': run.get('event'),
-                                         'status': run.get('status'), 'conclusion': run.get('conclusion'),
-                                         'created_at': run.get('created_at'), 'head_sha': run.get('head_sha'),
-                                         'run_number': run.get('run_number')})
+            out['workflow_runs'].append({'workflow': run.get('name'), 'event': run.get('event'), 'status': run.get('status'),
+                                         'conclusion': run.get('conclusion'), 'created_at': run.get('created_at'),
+                                         'head_sha': run.get('head_sha')})
     gomod = snap.step('%s go.mod %s' % (repo, branch), lambda: api_get(
         env, '/repos/%s/contents/go.mod?ref=%s' % (repo, quoted), 'application/vnd.github.raw', 'bytes')[0], quiet404=True)
     if gomod is not None:
@@ -1367,16 +1319,15 @@ def merged_recently(snap, repo, branch, days=14):
 
 
 def fetch_subm_release_health(env, params, state_dir, snap_root, task):
-    """Prompt 02: the state of the four newest release branches and devel in eight repositories, the PRs merged in 14 days,
+    """The state of the four newest release branches and devel in eight repositories, the PRs merged in 14 days,
     open backport PRs, go.mod files, tags and the releases repository."""
     item = os.path.join(snap_root, 'health')
-    snap = Snap(env, item, '02', 336)
+    snap = Snap(env, item, 336)
     names, active = release_branches(env)
     make_dir(item)
     branches, merged = {}, {}
     for name in SUBM_HEALTH_REPOS:
         repo = '%s/%s' % (SUBM_ORG, name)
-        snap.repos.append(repo)
         present = set(names) if name == 'submariner' else None
         if present is None:
             listed = snap.step('branches ' + repo, api_pages, env, '/repos/%s/branches' % repo)
@@ -1406,7 +1357,6 @@ def fetch_subm_release_health(env, params, state_dir, snap_root, task):
         if got is not None:  # a failed fetch leaves the repository out, so no tag is judged missing
             tags[repo.split('/')[1]] = [{'name': t.get('name'), 'sha': (t.get('commit') or {}).get('sha')}
                                         for t in got if isinstance(t, dict)]
-    snap.repos.append(RELEASES_REPO)
     snap.put_json('tags.json', tags)
     fetch_releases(snap, active)
     snap.finish({'active_branches': active})
@@ -1414,17 +1364,19 @@ def fetch_subm_release_health(env, params, state_dir, snap_root, task):
 
 
 def fetch_subm_release_mgmt(env, params, state_dir, snap_root, task):
-    """Prompt 03: the open PRs of submariner-release-management updated in 48 hours (15 at most) and its main branch."""
+    """The open PRs of submariner-release-management updated in 48 hours (15 at most) and its main branch."""
     item = os.path.join(snap_root, 'srm')
-    snap = Snap(env, item, '03', 48)
+    snap = Snap(env, item, 48)
     pulls = list_open_prs(env, SRM_REPO, snap.since)
-    snap.repos.append(SRM_REPO)
     if not pulls:
         return Result(note='no open pull request changed in the last 48 hours')
     pulls = order_prs([('srm', p) for p in pulls], bots_last=False)
     for _name, pull in pulls[15:]:
         snap.note('%s#%d' % (SRM_REPO, pull['number']), 'over the 15-PR cap')
     make_dir(item)
+    main = snap.step('branch %s main' % SRM_REPO, get_data, env, '/repos/%s/branches/main' % SRM_REPO)
+    sha = ((main if isinstance(main, dict) else {}).get('commit') or {}).get('sha')
+    snap.put_json('srm.json', {'review_key': 'main@%s' % (sha or iso(snap.now))})  # not known: reviewed again
     fetch_tree(snap, SRM_REPO, 'main', 'srm')
     for _name, pull in pulls[:15]:
         write_pr(snap, SRM_REPO, 'srm', pull)
@@ -1433,11 +1385,11 @@ def fetch_subm_release_mgmt(env, params, state_dir, snap_root, task):
 
 
 def fetch_subm_fbc_addon(env, params, state_dir, snap_root, task):
-    """Prompt 04: the operator FBC and addon repositories and the releases repository, with their open PRs of the last 48
+    """The operator FBC and addon repositories and the releases repository, with their open PRs of the last 48
     hours (10 each). trigger pr-changed makes a snapshot only when such a PR exists; weekly always does."""
     trigger = params.get('trigger', 'weekly')
     item = os.path.join(snap_root, 'fbc-addon')
-    snap = Snap(env, item, '04', 48)
+    snap = Snap(env, item, 48)
     found, listed = {}, 0
     for alias, repo in (('fbc', FBC_REPO), ('addon', ADDON_REPO)):
         pulls = snap.step('list ' + repo, list_open_prs, env, repo, snap.since)
@@ -1454,8 +1406,7 @@ def fetch_subm_fbc_addon(env, params, state_dir, snap_root, task):
     if trigger == 'pr-changed' and listed == len(found) and all_seen(state_dir, task, listed_keys):
         return Result(note='no fbc or addon pull request head or update differs from the last reviewed run')
     make_dir(item)
-    written, folders = [], {}
-    snap.repos += [FBC_REPO, ADDON_REPO, RELEASES_REPO]
+    written = {}
     for alias, (repo, pulls) in sorted(found.items()):
         for _name, pull in pulls[10:]:
             snap.note('%s#%d' % (repo, pull['number']), 'over the 10-PR cap')
@@ -1463,13 +1414,13 @@ def fetch_subm_fbc_addon(env, params, state_dir, snap_root, task):
         if branch:
             fetch_tree(snap, repo, branch, alias)
         for _name, pull in pulls[:10]:
-            if write_pr(snap, repo, alias, pull):
-                written.append(pr_key(repo, pull))
-                folders[written[-1]] = alias
+            key = write_pr(snap, repo, alias, pull)
+            if key:
+                written[key] = pr_key(repo, pull)
     _names, active = snap.step('release branches', release_branches, env) or ([], [])
     fetch_releases(snap, active)
-    snap.finish({'trigger': trigger})
-    return Result([Item('fbc-addon', item, seen_commit(state_dir, task, written, listed_keys, folders))])
+    snap.finish()
+    return Result([Item('fbc-addon', item, seen_commit(state_dir, task, written, listed_keys))])
 
 
 EVPN_REPO = 'openshift/evpn-gateway-appliance'
@@ -1511,13 +1462,12 @@ def fetch_evpn_open_prs(env, params, state_dir, snap_root, task):
     names = [r.split('/')[1] for r in repos]
     dirs = dict((r, r.split('/')[1] if names.count(r.split('/')[1]) == 1 else r.replace('/', '__')) for r in repos)
     item = os.path.join(snap_root, 'daily')
-    snap = Snap(env, item, 'evpn', 48)
+    snap = Snap(env, item, 48)
     found, listed = [], 0
     for repo in repos:
         pulls = snap.step('list ' + repo, list_open_prs, env, repo, snap.since)
         if pulls is not None:
             listed += 1
-            snap.repos.append(repo)
             found += [(repo, p) for p in pulls]
     if not listed:
         raise FetchError('no repository could be listed')
@@ -1537,18 +1487,19 @@ def fetch_evpn_open_prs(env, params, state_dir, snap_root, task):
         snap.note('%s#%d' % (repo, pull['number']), 'over the %d-related-PR cap' % EVPN_RELATED_CAP)
     make_dir(item)
     wanted = []
-    written = []
+    written = {}
     for repo, pull in found[:cap]:
-        if write_pr(snap, repo, dirs[repo], pull):
-            written.append(pr_key(repo, pull))
+        key = write_pr(snap, repo, dirs[repo], pull)
+        if key:
+            written[key] = pr_key(repo, pull)
             for ref in ((None if repo in [w[0] for w in wanted] else default_branch(snap, repo)),
                         (pull.get('base') or {}).get('ref')):
                 if isinstance(ref, str) and (repo, ref) not in wanted:
                     wanted.append((repo, ref))
     for repo, pull in related[:EVPN_RELATED_CAP]:
-        if write_pr(snap, repo, repo.replace('/', '__'), pull):
-            snap.repos.append(repo)
-            written.append(pr_key(repo, pull))
+        key = write_pr(snap, repo, repo.replace('/', '__'), pull)
+        if key:
+            written[key] = pr_key(repo, pull)
     for repo, ref in wanted[EVPN_CHECKOUT_CAP:]:
         snap.note('checkout %s@%s' % (repo, ref), 'over the %d-checkout cap' % EVPN_CHECKOUT_CAP)
     for repo, ref in wanted[:EVPN_CHECKOUT_CAP]:
@@ -1695,7 +1646,7 @@ def jira_meta(key, fields):
     # an unreadable label list cannot show the issue is clear: treated as restricted
     security = all_labels is None or fields.get('security') is not None or any(l.lower().startswith('security') for l in all_labels) or (
         fields.get('resolution') is None and any(l.startswith('CVE-') for l in all_labels))
-    return {'key': key, 'summary': cut(fields.get('summary'), 300), 'type': jira_name(fields.get('issuetype')),
+    return {'key': key, 'review_key': '%s@%s' % (key, cut(fields.get('updated'), 40)), 'summary': cut(fields.get('summary'), 300), 'type': jira_name(fields.get('issuetype')),
             'priority': jira_name(fields.get('priority')), 'status': jira_name(fields.get('status')),
             'assignee': jira_name(fields.get('assignee')), 'reporter': jira_name(fields.get('reporter')),
             'labels': [cut(l, 100) for l in (all_labels or [])[:20]], 'components': jira_names(fields.get('components')),
@@ -1766,7 +1717,7 @@ def fetch_jira_issues(env, params, state_dir, snap_root, task):
         jql += ' AND component = "%s"' % params['component']
     jql += ' AND updated >= -%dd ORDER BY updated DESC' % days
     item = os.path.join(snap_root, 'daily')
-    snap = Snap(env, item, 'jira', days * 24)
+    snap = Snap(env, item, days * 24)
     found = jira_search(env, state_dir, task, ['jira', 'workitem', 'search', '--jql', jql, '--json', '--limit', str(limit)])
     found = found.get('issues') if isinstance(found, dict) else found
     keys = []

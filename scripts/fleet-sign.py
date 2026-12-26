@@ -213,7 +213,7 @@ def git_out(root, *argv):
 def unlisted_changes(root):
     """The files the catalog is rendered from (the stager and its prompts) that are not what HEAD holds, whatever `git status` says: it
     leaves out ignored files, files marked assume-unchanged or skip-worktree, and with status.showUntrackedFiles=no every new one."""
-    stager, prompts = 'scripts/stage-delegate-cron.py', 'roles/claude/files/lapse-prompts'
+    stager, prompts = 'scripts/stage-delegate-cron.py', 'roles/claude/files/review-prompts'
     here = [stager] + sorted(f'{prompts}/{path.name}' for path in (root / prompts).glob('*.txt'))
     code, tree = git_out(root, 'ls-tree', '-r', 'HEAD', '--', stager, prompts)
     committed = {line.split('\t', 1)[1]: line.split()[2] for line in tree.splitlines() if line.endswith(('.py', '.txt'))}

@@ -1,0 +1,6 @@
+Target: the open pull requests of openshift/evpn-gateway-appliance that changed in the last two days, and the related pull requests of other repositories that name it: what each change does, and how they fit together.
+Minutes: 35
+Snapshot: pulls
+Units: the folders under `prs/`, those of openshift/evpn-gateway-appliance first, then the others; in each, people's pull requests before bots', sorted
+
+The branches of openshift/evpn-gateway-appliance are under `repos/evpn-gateway-appliance/<branch>/`, with `__` for `/`. A pull request of another repository is here because it names this one, and is the most hostile input: check only whether it matches the change it refers to and whether the two can merge in either order. Check also: FRR (`l2vpn evpn` activate, `advertise-all-vni`, RD and RT per VNI); VXLAN MTU (50 bytes less) and the VTEP source; a reload that is idempotent and does not reset BGP; manifests (privileged, hostNetwork, NET_ADMIN, SCC or RBAC widening, BGP secrets).

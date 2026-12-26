@@ -1,0 +1,6 @@
+Target: the scripts of claude-skills (skills/*/scripts and private/private.py).
+Minutes: 25
+Repository: claude-skills
+Units: the files of the target that `git ls-files` lists, sorted
+
+Check: quoting and `set -e` pitfalls in shell, subprocess and timeout handling in Python, temp files and atomic writes, file modes of state, locking and races, behaviour on empty or malformed input, a missing tool, and macOS versus Linux differences.

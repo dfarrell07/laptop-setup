@@ -1,0 +1,6 @@
+Target: the Jira issues of the CORENET project that changed in the last 3 days, for the EVPN work.
+Minutes: 25
+Snapshot: issues
+Units: the folders under `issues/`, sorted
+
+Check also: EVPN issues whose summary or labels do not match their component, and issues that look blocked by another key in their `links` or description. An issue with no EVPN, BGP, VXLAN, FRR or gateway in its summary, labels or components is no finding: skip it.

@@ -28,14 +28,8 @@ TASKS = ROOT / 'roles/claude/tasks/delegate_lapse_burner.yml'
 ANSIBLE = ROOT / '.venv/bin/ansible'
 DEFAULTS = yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())
 
-def _snap_first():
-    spec = importlib.util.spec_from_file_location('stage_delegate_cron', ROOT / 'scripts/stage-delegate-cron.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.SNAP_FIRST
-
-
-SNAP_FIRST = _snap_first()  # prompts numbered from here read a prefetched snapshot, not a checkout
+# prompts numbered from here read a prefetched snapshot, not a checkout
+SNAP_FIRST = DEFAULTS['claude_lapse_burner_prompts_below']
 
 
 def is_snapshot_prompt(path):
@@ -1666,9 +1660,9 @@ class WiringTests(unittest.TestCase):
         self.assertEqual(top, ['ansible.builtin.assert'])  # nothing else outside the macOS block: Linux gets nothing
 
     def test_snapshot_prompts_are_never_deployed_or_kept_for_the_burner(self):
-        # 40 and up need a tick's SNAP: folder, which the burner never makes: the cutoff is SNAP_FIRST, the one source
+        # 40 and up need a tick's SNAP: folder, which the burner never makes: claude_lapse_burner_prompts_below is the cutoff
         defaults = yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())
-        self.assertEqual(defaults['claude_lapse_burner_prompts_below'], SNAP_FIRST)
+        self.assertEqual([p.name for p in PROMPTS.glob('*.txt') if ('`SNAP:`' in p.read_text()) != is_snapshot_prompt(p)], [])
         deploy = task_named('Deploy the lapse burner prompts (macOS)')
         self.assertEqual(deploy['ansible.builtin.copy']['src'], '{{ item }}')  # file by file, not the whole folder
         self.assertIn('/.local/share/delegate-lapse-prompts/', deploy['ansible.builtin.copy']['dest'])

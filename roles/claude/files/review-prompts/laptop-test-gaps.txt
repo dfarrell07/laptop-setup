@@ -1,0 +1,6 @@
+Target: test gaps in the scripts of laptop-setup: scripts and role files with no or thin tests.
+Minutes: 25
+Repository: laptop-setup
+Units: the scripts under scripts/, .githooks/, roles/*/files and roles/*/templates, sorted, without the test suites
+
+Match each script to its scripts/test-* suite by name and by grep. Name the functions and branches no test asserts (error paths, empty or malformed input, a missing tool, macOS-only or Linux-only code, locking, clean-up of temporary files) and one concrete test case for each. Give most depth to code that writes secrets, deletes files, runs as root or parses untrusted input.

@@ -1,0 +1,6 @@
+Target: roles/packages in laptop-setup: package and binary installs.
+Minutes: 25
+Repository: laptop-setup
+Units: the files of the target that `git ls-files` lists, sorted
+
+Check: every download is pinned by a SHA256 that matches its URL and version; architecture and OS mapping (x86_64, aarch64, macOS) is complete; extractors are idempotent and clean up temp files; a changed pin updates every place that names it; failure of one tool does not leave a half-installed state; package names exist for each package manager branch (`is_dnf`, `is_apt`, brew).

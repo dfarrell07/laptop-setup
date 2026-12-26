@@ -43,7 +43,7 @@
             mode: "0755"
 
         # Prompts numbered claude_lapse_burner_prompts_below and up read a tick's SNAP: folder, which the burner never
-        # makes (the number is stage-delegate-cron.py SNAP_FIRST, tied by a test): they are neither copied nor kept.
+        # makes (tied to the prompt texts by a test): they are neither copied nor kept.
         - name: Deploy the lapse burner prompts (macOS)
           ansible.builtin.copy:
             src: "{{ item }}"

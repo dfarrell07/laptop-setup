@@ -1,0 +1,6 @@
+Target: the SKILL.md of every skill in claude-skills against its scripts.
+Minutes: 25
+Repository: claude-skills
+Units: the folders under skills/, sorted
+
+Read SKILL.md, its references and the scripts it names. Compare each claim with the code: subcommands, flags, exit codes, paths, environment variables, output formats, JSON fields, defaults, gates and state files. Report examples that fail as written, instructions that would lead a model into an error, and behaviour the text omits but a caller needs. Check that the frontmatter description says when to use the skill and when not to.

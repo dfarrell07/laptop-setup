@@ -1,0 +1,6 @@
+Target: roles/claude in laptop-setup: the agents chunk (roles/claude/tasks, templates, defaults and handlers; other prompts review the programs in files/).
+Minutes: 25
+Repository: laptop-setup
+Units: the files of the target that `git ls-files` lists, sorted
+
+Check: every template variable is defined in defaults or vars; every file a task deploys exists and every file in files/ or templates/ is used; modes and owners of deployed scripts and state directories are private where they hold agent state; Linux (systemd) and macOS (launchd) variants of one job agree on schedule, command and environment; handlers or load tasks run when a unit or plist changes.

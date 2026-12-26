@@ -1,0 +1,6 @@
+Target: roles/redhat and roles/repos_dnf in laptop-setup.
+Minutes: 25
+Repository: laptop-setup
+Units: the files of the target that `git ls-files` lists, sorted
+
+Read group_vars/all/repos.yml and scripts/test-repos-dnf.py with them. Check: repo files written match the repo toggles; GPG checking is never disabled; the allowlist of repos IT permits is respected; every toggle in default.config.yml maps to a variable the role reads; behaviour on Fedora, RHEL and Debian (where the role should do nothing).

@@ -1,0 +1,6 @@
+Target: the documents of laptop-setup (README.md, CLAUDE.md, docs/*.md) against the code they describe.
+Minutes: 35
+Repository: laptop-setup
+Units: the documents, sorted, one over 300 lines by its `##` sections
+
+For every statement about a path, command, flag, make target, chunk name, schedule, variable, default, file mode, order or number, check the code. Report statements that are false, commands that do not exist or fail as written, steps missing from an ordered list, recovery steps that would not undo what they name, and behaviour an operator needs that no document gives.

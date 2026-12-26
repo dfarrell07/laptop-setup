@@ -1,0 +1,6 @@
+Target: the Python scripts of laptop-setup (scripts/*.py and roles/*/files/*.py).
+Minutes: 25
+Repository: laptop-setup
+Units: those files without scripts/test-*.py, sorted
+
+Check: subprocess calls (timeouts, shell=False, error handling), temp files and atomic writes, file modes of state and logs, exception handling that swallows real failures, time and timezone handling, locking, input validation of config and JSON, and behaviour on a missing tool or a corrupt state file.

@@ -1,0 +1,6 @@
+Target: the open pull requests of the submariner-io repositories that changed in the last day: what each change does, and what it means for the release branches it may be backported to.
+Minutes: 35
+Snapshot: pulls
+Units: the folders under `prs/`, sorted, people's pull requests before bots'
+
+The base branches are under `repos/<repo>/<branch>/`, with `__` for `/`. Check also: on a `release-0.N` base, whether the change uses an API, flag or go.mod version that exists only on devel; for a devel bug fix, whether it has a backport label; go.mod `replace` lines and submariner-io versions that drift from the branch; API or CRD field changes without regenerated deepcopy, CRD or bundle files; and changes that reach shipyard `Makefile.inc` or the base image.

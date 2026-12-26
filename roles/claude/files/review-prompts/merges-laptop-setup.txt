@@ -1,0 +1,6 @@
+Target: the most recently merged changes of laptop-setup.
+Minutes: 25
+Repository: laptop-setup
+Order: the units are the commits on main, oldest first. Start after the commit on the `next:` line of the newest `cursor.txt` in the kept folder; without one take the last 15. When more than 40 wait take the newest 40, and name the range left out in the last line of your answer. After each commit rewrite `cursor.txt` in the writable folder with one line, `next: <that commit>`. When there is nothing new and no earlier finding to give, answer `VERDICT: clean, 0` and stop.
+
+Read each diff that changes role or script logic in full (`git show`), and a documentation commit only for what it claims about code. For each: bugs introduced, edge cases its own tests do not cover, macOS versus Linux (Fedora, RHEL, Debian) behaviour, docs or defaults it should have updated, and whether the commit message matches the change: a commit that takes out recent work its message does not name (a stale branch) is a blocking finding.

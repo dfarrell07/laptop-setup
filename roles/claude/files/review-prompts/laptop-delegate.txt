@@ -1,0 +1,7 @@
+Target: the delegate integration of laptop-setup: roles/claude/templates/delegate.j2, delegate-budget-log, personal2-homes.py and the delegate_*.yml and personal2_*.yml tasks.
+Minutes: 15
+Repository: laptop-setup
+Suites: yes
+Units: the files of the target that `git ls-files` lists, sorted
+
+Read the delegate sections of docs/agent-config.md with them. Check: the deployed wrapper passes arguments through safely; account and group names match the docs; log rotation and file modes; locks between the budget log and other runs; removal tasks undo exactly what the deploy tasks created. Run scripts/test-delegate-budget-log.py.

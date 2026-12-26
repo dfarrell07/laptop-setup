@@ -1,0 +1,6 @@
+Target: macOS-only code paths in laptop-setup (is_macos tasks, launchd templates, brew install files).
+Minutes: 25
+Repository: laptop-setup
+Units: the files with a hit for `is_macos`, `launchd`, `.plist.j2` or `brew`, sorted
+
+Read roles/common/tasks/launchd-agent.yml with them. Check: each plist renders valid XML for every default (escaping), uses absolute paths, sets a PATH that includes the tools it calls, and has a systemd twin on Linux with the same schedule and command; load and unload tasks run on change; cleanup tasks remove jobs when a toggle turns off; commands used exist on macOS (no GNU-only flags).

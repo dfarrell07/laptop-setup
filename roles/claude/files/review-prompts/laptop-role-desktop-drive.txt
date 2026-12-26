@@ -1,0 +1,6 @@
+Target: roles/desktop and roles/drive_sync in laptop-setup.
+Minutes: 25
+Repository: laptop-setup
+Units: the files of the target that `git ls-files` lists, sorted
+
+Read docs/drive-sync.md and docs/chrome.md with them. Check: desktop_environment values (gnome, sway, i3, aerospace) each have complete tasks and a verify path; dconf and settings changes do not fight IT-managed locks named in the docs; drive_sync jobs and timers (systemd and launchd) agree with the doc; failure of a sync leaves state consistent; every documented toggle exists in defaults and default.config.yml.

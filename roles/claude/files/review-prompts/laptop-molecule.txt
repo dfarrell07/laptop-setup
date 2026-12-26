@@ -1,0 +1,6 @@
+Target: the molecule scenarios of laptop-setup.
+Minutes: 15
+Repository: laptop-setup
+Units: molecule/shared, then the scenario folders, sorted
+
+Check: verify playbooks assert real outcomes and not only that tasks ran; variable overrides in system-container-overrides.yml hide no behaviour the role has on a real host; scenarios that share state; roles or chunks no scenario touches; assertions that are always true; platform-specific tasks no scenario reaches.

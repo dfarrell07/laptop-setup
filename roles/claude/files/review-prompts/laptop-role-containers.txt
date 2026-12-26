@@ -1,0 +1,6 @@
+Target: roles/containers, roles/distrobox and the container tier logic in laptop-setup.
+Minutes: 25
+Repository: laptop-setup
+Units: the files of the target that `git ls-files` lists, sorted
+
+Read common/tasks/csb_detect.yml and the molecule scenarios container, container-offline and distrobox-role with them. Check: `needs_container_tier` (host-only, hybrid, container) is honoured by every task that should branch on it; rootless podman settings, registries and the reject-by-default image policy match docs; scenarios actually exercise the branches the role has; offline mode never reaches the network.
