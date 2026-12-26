@@ -13,11 +13,12 @@ Agents stage the unsigned delegate-cron catalog and the agent-swarm spec in ~/.l
      Before that `yes` the staged delegate-cron files are compared, in memory, with what the repository's scripts/stage-delegate-cron.py
      renders for this machine (the generation aside). When they differ (staged before a `make pull`) and this checkout is on main
      with no local change or unpushed commit and not known to be behind, the repository's render is what is shown and signed, and
-     staging is written again after the `yes`; in any other checkout a stale or hand-edited staging is refused, and so is any staging
-     that holds an @LIVE_PROOF@ placeholder (the stager never writes one). The screen names the commit it renders: the commit is what to compare with main on
-     GitHub. Only the delegate-cron files are compared: the swarm spec and prompts come from the owner's own swarm choices and are
-     compared to nothing, but the spec must pass the check `agent-swarm sign` makes (validate at the files level: mode bypass, an
-     unknown key, a missing serial, a file over its size cap or too long a schedule prompt are refused here);
+     staging is written again after the `yes`; in any other checkout a stale or hand-edited staging is refused. A staging that holds
+     an @LIVE_PROOF@ placeholder is such a staging, since the stager never writes one. The screen names the commit it renders: the
+     commit is what to compare with main on GitHub. Only the delegate-cron files are compared: the swarm spec and prompts come from
+     the owner's own swarm choices and are compared to nothing, but the spec must pass the check `agent-swarm sign` makes (validate
+     at the files level: mode bypass, an unknown key, a missing serial, a file over its size cap or too long a schedule prompt are
+     refused here);
   2. sets delegate_cron_enabled, agent_swarm_enabled and the key in agent_swarm_allowed_signers in config.yml, then applies the
      chunks agents, agents_swarm and delegate_cron with NOKEY=1 NOSUDO=1;
   3. installs the bytes it printed into ~/.config/laptop-setup/{delegate-cron,swarm}/ (0700 folders, 0600 files) and removes any
@@ -225,12 +226,20 @@ def unlisted_changes(root):
     return sorted(rel for rel in committed.keys() | found.keys() if committed.get(rel) != found.get(rel))
 
 
+def main_age(root):
+    """How old this checkout's idea of main is: when origin/main last moved here (its reflog), and the last fetch attempt from this
+    checkout, which FETCH_HEAD dates even when it failed or fetched something else."""
+    code, moved = git_out(root, 'log', '-g', '-1', '--format=%gd', '--date=format-local:%Y-%m-%d %H:%M', 'refs/remotes/origin/main')
+    found = re.search(r'@\{(.+)\}$', moved) if code == 0 else None
+    return f'last moved {found.group(1) if found else "at an unknown time"}; {last_fetch(root)}'
+
+
 def last_fetch(root):
     code, path = git_out(root, 'rev-parse', '--git-path', 'FETCH_HEAD')
     try:
-        return 'fetched ' + datetime.fromtimestamp((root / path).stat().st_mtime).strftime('%Y-%m-%d %H:%M') if code == 0 else 'unknown'
+        return 'last fetch attempt here (it may have failed) ' + datetime.fromtimestamp((root / path).stat().st_mtime).strftime('%Y-%m-%d %H:%M') if code == 0 else 'last fetch attempt unknown'
     except OSError:
-        return 'never fetched since the clone'
+        return 'no fetch from this checkout since the clone'
 
 
 def checkout_state(root):
@@ -255,7 +264,7 @@ def checkout_state(root):
     text = f'this checkout is at {commit}: ' + ('; '.join(problems) if problems else 'main, with no local change')
     if behind != '0':
         text += f'; {behind} commit(s) behind origin/main (make pull)'
-    text += f'; origin/main as this checkout knows it: {last_fetch(root)}'  # nothing here asks GitHub, so an old one hides newer commits
+    text += f'; origin/main as this checkout knows it: {main_age(root)}'  # nothing here asks GitHub, so an old one hides newer commits
     return safe(text), not problems and behind == '0'
 
 
@@ -824,7 +833,9 @@ def run(step, argv, log, env, cwd=None, interactive=False, out=print):
     if code != 0:
         for line in [] if interactive else cause_lines(step_lines(log.name, start)):
             out(f'fleet-sign:   | {line}')
-        raise StepFailed(f'{step} exited {code}')
+        failure = StepFailed(f'{step} exited {code}')
+        failure.code = code
+        raise failure
     return [] if interactive else step_lines(log.name, start)
 
 
@@ -837,20 +848,32 @@ def ready_to_sign(home, staged, keygen, cron):
         raise StepFailed(conflict)
 
 
-def sign_step(step, argv, log, env, cwd, out, ask, check, ready):
+TOUCH_TRIES = 3
+NO_SIGNATURE = 3  # exit status of `delegate-cron sign` and `agent-swarm sign` when ssh-keygen got no signature from the key
+
+
+def sign_step(step, argv, log, env, cwd, out, ask, check, ready, touch):
     """One signature. The key waits about half a minute for its touch, and the applies before it take minutes: a signer that fails is
-    run again when the owner presses Enter, and any other answer stops the run. check: the installed files are still the shown ones,
-    just before each try and after it (a changed tree means the signature is not to be trusted). ready: the rest that must hold
-    just before each try."""
-    while True:
+    run again when the owner presses Enter, up to TOUCH_TRIES times, and any other answer stops the run. Both signers exit
+    NO_SIGNATURE when the key gave none; any other exit is a refusal that no touch cures and stops at once. The question has no
+    deadline: at the second touch the lapse burner runs beside the scheduler while it waits, which costs budget and nothing else.
+    check: the installed files are still the shown ones, just before each try and after it (a changed tree means the signature is
+    not to be trusted). ready: the rest that must hold just before each try."""
+    for attempt in range(1, TOUCH_TRIES + 1):
         check()
         ready()
         try:
             run(step, argv, log, env, cwd=cwd, interactive=True, out=out)
         except StepFailed as err:
+            code = getattr(err, 'code', None)  # None: the signer could not be started
+            if code != NO_SIGNATURE:
+                out(f'fleet-sign: the signer refused (exit {code}); the lines above say why' if code else f'fleet-sign: {safe(err)}')
+                raise
+            if attempt == TOUCH_TRIES:
+                raise
             try:
-                answer = ask('fleet-sign: no signature (no touch in time, or another key plugged in? the lines above say). Press Enter to try '
-                             'this touch again, or type stop: ')
+                answer = ask(f'fleet-sign: no signature for touch {touch} of 2 (try {attempt} of {TOUCH_TRIES}): it came too late, another key is '
+                             'plugged in, or the key wants a PIN. Press Enter to try this touch again, or type stop: ')
             except EOFError:
                 raise err from None
             if answer.strip():
@@ -858,6 +881,31 @@ def sign_step(step, argv, log, env, cwd, out, ask, check, ready):
         else:
             check()
             return
+
+
+BURNER_STEP = 'make apply CHUNK=delegate_cron NOKEY=1 NOSUDO=1'
+
+
+def remove_burner(make, logpath, env, root, out):
+    """The delegate_cron apply that takes the lapse burner away once the catalog is verified, for a run that ends before its own."""
+    out('fleet-sign: apply delegate_cron again: the scheduler is live, so the lapse burner has to go (no touch) ...')
+    with open(logpath, 'a') as log:
+        run('apply delegate_cron again', [make, *BURNER_STEP.split()[1:]], log, env, cwd=root, out=out)
+
+
+def burner_note(interrupted, remove):
+    """(note, interrupted): what the last line says of the lapse burner when the catalog went live and the run ended before the apply
+    that removes it, and whether the owner has pressed ctrl-c, now or before."""
+    if not interrupted:  # after a ctrl-c nothing more is started
+        try:
+            remove()
+            return '; the apply that removes the lapse burner has run', False
+        except KeyboardInterrupt:
+            interrupted = True
+        except (StepFailed, OSError):
+            pass
+    return (f'; the lapse burner may still run beside the scheduler until `{BURNER_STEP}` has run (no touch; the burner line of '
+            '`make fleet-post-sign` says whether it is gone)'), interrupted
 
 
 def swarm_floor_refusal(argv, env, cwd, log):
@@ -888,6 +936,8 @@ def prepare(home, root, now):
     where, on_main = checkout_state(root)
     notes.append(where)
     want = repo_render(root, staged, machine)
+    if checkout_state(root) != (where, on_main):  # what is said of the commit must hold for what was rendered from it
+        raise Refusal('the checkout changed while it was read: nothing changed here, run the same command again')
     differ = render_differences(want, staged['delegate-cron'])
     restage = bool(differ) and on_main
     more = f' (+{len(differ) - 5} more)' if len(differ) > 5 else ''
@@ -1097,7 +1147,7 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
                     touches += 1
                     out(f'fleet-sign: >>> TOUCH NEEDED ({touches} of 2): {step}. Watch the YubiKey; touch it when it blinks. <<<')
                     sign_step(step, argv, log, env, root, out, ask, lambda: verify_installed(home, staged),
-                              lambda cron=step.startswith('delegate-cron'): ready_to_sign(home, staged, keygen, cron))
+                              lambda cron=step.startswith('delegate-cron'): ready_to_sign(home, staged, keygen, cron), touches)
                 else:
                     out(f'fleet-sign: {step}' + (' (no touch left: you can go) ...' if step.startswith('apply') else ' ...'))
                     run(step, argv, log, env, cwd=root, out=out)
@@ -1105,30 +1155,38 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
                 swarm_live = swarm_live or step == 'agent-swarm apply'
             step = 'final check'
             verify_installed(home, staged)
-    except (StepFailed, KeyboardInterrupt) as err:
+    except (StepFailed, KeyboardInterrupt, OSError) as err:  # OSError: such as a full disk under the log
         interrupted = isinstance(err, KeyboardInterrupt)
-        removed = []
+        removed, kept = [], []
         # a signature over files that are not the shown ones must not stay; only the failing tree's own signature goes (a ctrl-c
-        # during a touch may leave one that no verify has checked: it goes too)
+        # or an OSError during a touch may leave one that no verify has checked: it goes too)
         bad = err.names if isinstance(err, TreeChanged) else [n for t, n in (('delegate-cron', 'delegate-cron'), ('agent-swarm', 'swarm'))
                                                               if step.startswith(t) and ('verify' in step
-                                                                                         or (interrupted and 'sign' in step))]
+                                                                                         or (not isinstance(err, StepFailed) and 'sign' in step))]
         for tree in bad:
             try:
                 os.unlink(installed_path(home, tree) / SIGS[tree])
                 removed.append(f'{tree}/{SIGS[tree]}')
-            except OSError:
+            except FileNotFoundError:
                 pass
+            except OSError as why:
+                kept.append(f'{tree}/{SIGS[tree]} ({safe(why.strerror or why)})')
         note = f'; removed {", ".join(removed)}' if removed else ''
-        if cron_live and not swarm_live and 'delegate-cron' not in bad:
+        if kept:
+            note += f'; COULD NOT REMOVE {", ".join(kept)}, a signature that is not to be trusted: remove it by hand'
+        partial = cron_live and not swarm_live and 'delegate-cron' not in bad
+        if partial:
             note += ('; PARTIAL: the delegate-cron catalog is signed and verified (its scheduler can now run tasks) but the swarm is NOT '
                      'confirmed applied (check `agent-swarm status`), so no standing agents are confirmed from this run; fix the cause and '
                      'run it again (the catalog stays as signed)')
+        if partial or any(name.startswith('delegate-cron/') for name in kept):  # a catalog signature that stayed is live too
+            burner, interrupted = burner_note(interrupted, lambda: remove_burner(make, logpath, env, root, out))
+            note += burner
         done = cron_live and swarm_live and not bad
         if done:
             note += ('; both signatures are in place and applied, so no touch is left: after the fix an agent can finish with '
                      '`make apply CHUNK=delegate_cron NOKEY=1 NOSUDO=1` and `delegate-cron check`')
-        why = 'interrupted (ctrl-c)' if interrupted else safe(err)
+        why = 'interrupted (ctrl-c)' if isinstance(err, KeyboardInterrupt) else safe(err)
         out(f'fleet-sign: FAILED at {step}: {why}{note}; output in {logpath}; config.yml is already updated'
             + ('' if done else ', run again after fixing it'))
         return 130 if interrupted else 1

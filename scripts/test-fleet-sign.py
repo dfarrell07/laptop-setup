@@ -7,6 +7,7 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -1262,7 +1263,7 @@ class FleetSign(Case):
         path, count = self.home / '.local/bin' / tool, self.tmp / 'tries'
         shutil.move(path, path.with_name(tool + '.real'))
         path.write_text(f'#!/bin/sh\nif [ "$1" = sign ]; then\n  echo x >> {count}\n'
-                        f'  [ "$(wc -l < {count})" -gt {times} ] || {{ echo "{tool} missed" >> "$FLEET_LOG"; exit 1; }}\nfi\n'
+                        f'  [ "$(wc -l < {count})" -gt {times} ] || {{ echo "{tool} missed" >> "$FLEET_LOG"; exit {fs.NO_SIGNATURE}; }}\nfi\n'
                         f'. {path}.real\n')
         path.chmod(0o755)
 
@@ -1295,6 +1296,132 @@ class FleetSign(Case):
             self.assertIn('FAILED at delegate-cron sign', self.out[-1])
             self.assertEqual(self.calls().count('delegate-cron missed'), 1)
             self.assertFalse(any(c.startswith('agent-swarm sign') for c in self.calls()))
+
+    def test_a_signer_that_keeps_failing_is_not_asked_for_without_end(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        self.failing_signer('agent-swarm', 99)  # such as a key that wants a PIN
+        asked = []
+        self.assertEqual(self.go(ask=lambda prompt: asked.append(prompt) or ('yes' if len(asked) == 1 else '')), 1)
+        self.assertEqual(self.calls().count('agent-swarm missed'), 3)
+        self.assertEqual([prompt.split(':')[1].strip() for prompt in asked[1:]],
+                         [f'no signature for touch 2 of 2 (try {n} of 3)' for n in (1, 2)])
+
+    def test_a_stop_at_the_second_touch_still_takes_the_burner_away(self):
+        # the scheduler is live from the first signature on, and the apply that removes the lapse burner comes after the second
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        self.failing_signer('agent-swarm', 99)
+        apply = 'make apply CHUNK=delegate_cron NOKEY=1 NOSUDO=1'
+
+        def stop(prompt):
+            return 'stop' if 'Press Enter' in prompt else 'yes'
+        self.assertEqual(self.go(ask=stop), 1)
+        self.assertEqual(self.calls()[-1], apply)
+        self.assertIn('the apply that removes the lapse burner has run', self.out[-1])
+        make = self.home / '.local/bin/make'
+        make.write_text(FAKE_TOOL.replace('exit 0', '[ "$(grep -c delegate_cron "$FLEET_LOG")" -gt 1 ] && exit 4\nexit 0'))
+        self.log.write_text('')
+        self.assertEqual(self.go(ask=stop), 1)
+        self.assertIn(f'the lapse burner may still run beside the scheduler until `{apply}` has run', self.out[-1])
+
+    def test_a_ctrl_c_at_the_second_touch_starts_nothing_more_and_names_the_burner(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        with self.interrupt_at('agent-swarm sign (touch the key)', lambda: None):
+            self.assertEqual(self.go(), 130)
+        self.assertIn('the lapse burner may still run beside the scheduler', self.out[-1])
+        self.assertIn('the burner line of `make fleet-post-sign` says whether it is gone', self.out[-1])
+        self.assertEqual(self.calls().count('make apply CHUNK=delegate_cron NOKEY=1 NOSUDO=1'), 1)
+
+    def test_a_failure_before_the_first_signature_says_nothing_of_the_burner(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        self.failing_signer('delegate-cron', 99)
+        self.assertEqual(self.go(ask=lambda prompt: 'stop' if 'Press Enter' in prompt else 'yes'), 1)
+        self.assertNotIn('burner', self.out[-1])
+
+    def test_every_try_checks_the_keygen_and_the_generation_again(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('generation: 4\ntasks: []\n')
+        state = self.home / '.config/laptop-setup/delegate-cron/state'
+        self.failing_signer('delegate-cron', 1)
+
+        def other_catalog():  # the scheduler takes another catalog at this generation while the question waits
+            state.mkdir(parents=True, exist_ok=True)
+            (state / 'state.json').write_text('{"generation": 4, "gen_digest": "%s"}' % ('c' * 64))
+
+        def other_keygen():
+            self.keygen.write_text(self.keygen.read_text() + '# changed\n')
+        for change, why in ((other_catalog, 'is already used by another catalog'), (other_keygen, 'changed since the check before the yes')):
+            with self.subTest(why=why):
+                self.log.write_text('')
+                shutil.rmtree(state, ignore_errors=True)
+                (self.tmp / 'tries').unlink(missing_ok=True)
+                self.assertEqual(self.go(ask=lambda prompt, change=change: (change(), '')[1] if 'Press Enter' in prompt else 'yes'), 1)
+                self.assertIn(why, self.out[-1])
+                self.assertEqual([c for c in self.calls() if 'missed' in c or ' sign' in c], ['delegate-cron missed'])
+
+    def test_a_ctrl_c_at_the_retry_question_names_the_burner(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        self.failing_signer('agent-swarm', 9)
+
+        def ask(prompt):
+            if 'Press Enter' in prompt:
+                raise KeyboardInterrupt
+            return 'yes'
+        self.assertEqual(self.go(ask=ask), 130)
+        self.assertIn('the lapse burner may still run beside the scheduler', self.out[-1])
+
+    def test_a_refusal_that_no_touch_cures_is_not_asked_for_again(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        self.failing_signer('agent-swarm', 9)
+        tool = self.home / '.local/bin/agent-swarm'
+        tool.write_text(tool.read_text().replace(f'exit {fs.NO_SIGNATURE}', 'exit 1'))
+        asked = []
+        self.assertEqual(self.go(ask=lambda prompt: asked.append(prompt) or 'yes'), 1)
+        self.assertEqual((len(asked), self.calls().count('agent-swarm missed')), (1, 1))
+        self.assertIn('fleet-sign: the signer refused (exit 1); the lines above say why', self.out)
+
+    def test_a_full_disk_after_the_catalog_went_live_ends_like_a_failure(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        real, swarm_sig = fs.run, self.home / '.config/laptop-setup/swarm/swarm.sig'
+
+        def run(step, *args, **kwargs):
+            code = real(step, *args, **kwargs)
+            if step.startswith('agent-swarm sign'):
+                swarm_sig.write_text('sig')
+                raise OSError(28, 'No space left on device')
+            return code
+        with mock.patch.object(fs, 'run', run):
+            self.assertEqual(self.go(), 1)
+        self.assertIn('No space left on device', self.out[-1])
+        self.assertIn('removed swarm/swarm.sig', self.out[-1])
+        self.assertIn('the apply that removes the lapse burner has run', self.out[-1])
+        self.assertFalse(swarm_sig.exists())
+
+    def test_a_ctrl_c_while_the_burner_is_taken_away_exits_130(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        self.failing_signer('agent-swarm', 9)
+        with self.interrupt_at('apply delegate_cron again'):
+            self.assertEqual(self.go(ask=lambda prompt: 'stop' if 'Press Enter' in prompt else 'yes'), 130)
+        self.assertIn('FAILED at agent-swarm sign (touch the key): agent-swarm sign (touch the key) exited 3', self.out[-1])
+        self.assertIn('the lapse burner may still run beside the scheduler', self.out[-1])
+
+    def test_a_catalog_signature_that_cannot_be_removed_is_named_and_the_burner_goes(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        self.failing_signer('agent-swarm', 9)
+
+        def ask(prompt):
+            if 'Press Enter' in prompt:  # the installed catalog tree changes while the question waits
+                (self.home / '.config/laptop-setup/delegate-cron/prompts/review.md').write_text('something else\n')
+                return ''
+            return 'yes'
+        real = os.unlink
+
+        def unlink(path, *args, **kwargs):
+            if str(path).endswith('catalog.yml.sig'):
+                raise PermissionError(13, 'Permission denied')
+            return real(path, *args, **kwargs)
+        with mock.patch.object(fs.os, 'unlink', unlink):
+            self.assertEqual(self.go(ask=ask), 1)
+        self.assertIn('COULD NOT REMOVE delegate-cron/catalog.yml.sig (Permission denied)', self.out[-1])
+        self.assertIn('the apply that removes the lapse burner has run', self.out[-1])
 
     def test_a_file_changed_while_a_missed_touch_waits_is_not_signed(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
@@ -1359,7 +1486,6 @@ class FleetSign(Case):
             '#!/bin/sh\necho "$(basename "$0") $1 askpass=$SSH_ASKPASS_REQUIRE" >> "$FLEET_LOG"\n')
         self.go()
         self.assertIn('delegate-cron sign askpass=never', self.calls())
-
 
     def test_with_nothing_staged_the_refusal_names_the_command_that_stages(self):
         for name, command in (('swarm', 'make fleet-agents CHOICE='), ('delegate-cron', 'python3 scripts/stage-delegate-cron.py')):
@@ -1482,6 +1608,18 @@ class StaleStaging(Case):
         self.assertIn('1 commit(s) behind origin/main (make pull)', self.out[-1])
         self.assertEqual((self.staged(), self.calls()), (new, []))
 
+    def test_a_checkout_that_changes_while_it_is_rendered_is_refused(self):
+        real = fs.repo_render
+        for change in (lambda: self.newer_prompt(subject=None), self.newer_prompt):  # a local edit, then a pull
+            def render(*args, change=change):
+                want = real(*args)
+                change()
+                return want
+            with mock.patch.object(fs, 'repo_render', render):
+                self.assertEqual(self.go(), 2, self.text())
+            self.assertIn('the checkout changed while it was read', self.out[-1])
+        self.assertEqual(self.calls(), [])
+
     def test_a_pull_while_the_owner_reads_leaves_what_was_shown_in_staging(self):
         self.newer_prompt()
         (self.folder / 'prompts/notes.md').write_text('x')  # not one of the stager's *.txt: it goes too
@@ -1504,12 +1642,20 @@ class StaleStaging(Case):
         short = self.text().split('=== in short', 1)[1]
         self.assertIn('"first": main, with no local change; 1 commit(s) behind origin/main (make pull)', short)
         self.assertIn('agents: 1\n  m/', short)
-        self.assertIn('origin/main as this checkout knows it: never fetched', short)
+        self.assertIn('origin/main as this checkout knows it: last moved 20', short)
+        self.assertIn('no fetch from this checkout since the clone', short)
         fetched = self.root / '.git/FETCH_HEAD'
         fetched.write_text('')
         os.utime(fetched, (datetime(2026, 12, 1, 8, 5).timestamp(),) * 2)
         self.assertEqual(self.go(answer='no'), 2)
-        self.assertIn('origin/main as this checkout knows it: fetched 2026-12-01 08:05', self.text(), 'how old "main" is')
+        self.assertIn('; last fetch attempt here (it may have failed) 2026-12-01 08:05', self.text())
+        log = self.root / '.git/logs/refs/remotes/origin/main'  # a failed fetch dates FETCH_HEAD too; only the reflog dates main
+        *older, last = log.read_text().splitlines(True)
+        moved = int(datetime(2026, 11, 30, 7, 6).timestamp())
+        log.write_text(''.join(older) + re.sub(r'> \d+ ', f'> {moved} ', last, count=1))
+        self.out.clear()
+        self.assertEqual(self.go(answer='no'), 2)
+        self.assertIn('origin/main as this checkout knows it: last moved 2026-11-30 07:06;', self.text(), 'how old "main" is')
 
 
 class RealStager(unittest.TestCase):
