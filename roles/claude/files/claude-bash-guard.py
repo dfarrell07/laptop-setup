@@ -680,16 +680,18 @@ def pipeline_heredocs(view):
     return has
 
 
-def judge(command, background, watch, bounded=False, depth=0, inside=False):
+def judge(command, background, watch, bounded=False, depth=0, inside=False, whole=None):
     """(rank, reason) for each way the command is denied; rank is PROMPT, KILL, DETACH or LOOP. `watch`: also judge what
     leaves nothing to wake the agent; `bounded`: a timeout runs this command, so its loops have a deadline; `inside`: the
-    text is the body of a substitution, whose waiting is judged with the command around it."""
+    text is the body of a substitution, whose waiting is judged with the command around it; `whole`: the command it sits in,
+    heredoc bodies and all (a substitution's text has none)."""
     if depth > MAX_DEPTH:
         yield PROMPT, NEST_REASON
         return
+    whole = whole or command
     text, shown = logical(command)
     for _, _, start, end, _ in substitutions(shown):  # what runs inside a substitution is a command of its own
-        yield from judge(text[start:end], background, watch, bounded, depth + 1, True)
+        yield from judge(text[start:end], background, watch, bounded, depth + 1, True, whole)
     view = blank_substitutions(shown)  # the words after a substitution stay with their command (rm -rf $(x) /tmp)
     scripted, script_rm = [], []  # found once: whether the command scripts an application / has a run-time rm anywhere
     heredoc_in = pipeline_heredocs(shown)
@@ -701,7 +703,7 @@ def judge(command, background, watch, bounded=False, depth=0, inside=False):
             yield PROMPT, SFLTOOL_REASON
         elif name == 'osascript':
             if heredoc_in(a, b) and not scripted:
-                scripted.append(bool(OSASCRIPT.search(command)))  # a heredoc body is not in the text
+                scripted.append(bool(OSASCRIPT.search(whole)))  # a heredoc body is not in the text
             if OSASCRIPT.search(seg) or (scripted and scripted[0]):
                 yield PROMPT, OSASCRIPT_REASON
         elif name in ('rm', 'rmdir'):
@@ -720,11 +722,11 @@ def judge(command, background, watch, bounded=False, depth=0, inside=False):
                 yield from judge(words[last], background, watch, bounded or 'timeout' in chain or 'gtimeout' in chain,
                                  depth + 1)
         if shells and any(w.startswith('-') and not w.startswith('--') and 'c' in w for w in words[shells[0] + 1:]):
-            if '\n' not in command:  # an rm with a run-time word anywhere in a script string (not only a parsed one)
+            if '\n' not in whole:  # an rm with a run-time word anywhere in a script string (not only a parsed one)
                 found = RM_RUNTIME.search(seg)
             else:  # a script may span lines: the whole command, searched once
                 if not script_rm:
-                    script_rm.append(bool(RM_RUNTIME.search(command)))
+                    script_rm.append(bool(RM_RUNTIME.search(whole)))
                 found = script_rm[0]
             if found:
                 yield PROMPT, RM_REASON

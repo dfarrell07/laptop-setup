@@ -807,6 +807,13 @@ class OneScriptReadsEveryCommandOnce(unittest.TestCase):
         self.check([('$(cat $(true) > f <<EOF\nx\nEOF\n)', 'Write tool'), ('x=`cat $(true) >> f <<EOF\nx\nEOF\n`', 'Edit tool'),
                     ('echo $(echo $(cat $(true) > f <<EOF\nx\nEOF\n))', 'Write tool')])
 
+    def test_a_substitution_is_judged_with_the_heredoc_bodies_of_the_command_around_it(self):
+        # Found in cloud review: the text of a substitution has no heredoc bodies, so a captured osascript or a shell fed by a
+        # heredoc passed where the old guards denied it.
+        self.check([('X=$(osascript <<\'EOF\'\ntell application "Finder" to quit\nEOF\n)', 'osascript'),
+                    ('x=$(bash -c "$S" <<EOF\nrm -rf $x\nEOF\n)', RM_RUNTIME)])
+        self.passes(['X=$(osascript <<\'EOF\'\ndisplay notification "x"\nEOF\n)'])
+
 
 if __name__ == '__main__':
     unittest.main()
