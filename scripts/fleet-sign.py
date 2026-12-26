@@ -13,7 +13,8 @@ Agents stage the unsigned delegate-cron catalog and the agent-swarm spec in ~/.l
      Before that `yes` the staged delegate-cron files are compared, in memory, with what the repository's scripts/stage-delegate-cron.py
      renders for this machine (the generation aside): a hand-edited or stale staging is refused, and so is any staging that holds
      an @LIVE_PROOF@ placeholder (the stager never writes one). Only the delegate-cron files are compared: the swarm spec and
-     prompts come from the owner's own swarm choices and are compared to nothing;
+     prompts come from the owner's own swarm choices and are compared to nothing, but the spec must pass the check of
+     `agent-swarm validate --syntax-only` (mode bypass, an unknown key or a missing serial are refused here);
   2. sets delegate_cron_enabled, agent_swarm_enabled and the key in agent_swarm_allowed_signers in config.yml, then applies the
      chunks agents, agents_swarm and delegate_cron with NOKEY=1 NOSUDO=1;
   3. installs the bytes it printed into ~/.config/laptop-setup/{delegate-cron,swarm}/ (0700 folders, 0600 files) and removes any
@@ -552,6 +553,13 @@ def swarm_digest(root, files):
     missing = [rel for rel in refs if rel not in files]
     if missing:
         raise Refusal(f'the staged swarm.yml names prompts that are not staged: {safe(", ".join(missing))}')
+    try:  # the check `agent-swarm validate --syntax-only` makes: a spec it would refuse (mode bypass, an unknown key) is no spec to sign
+        report, _ = module.validate(module.parse_yaml(raw), None, {'home': str(root)}, module.SYNTAX)
+    except Exception as err:
+        raise Refusal(f'the staged swarm.yml cannot be checked: {safe(err)}') from None
+    if report.errors:
+        more = f' (+{len(report.errors) - 3} more)' if len(report.errors) > 3 else ''
+        raise Refusal(f'agent-swarm would refuse the staged swarm spec: {safe("; ".join(report.errors[:3]))}{more}')
     return module.digest({'swarm.yml': raw, **{rel: files[rel] for rel in refs}})
 
 
