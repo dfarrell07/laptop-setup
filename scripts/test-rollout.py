@@ -591,6 +591,11 @@ class LinuxOnlyTests(unittest.TestCase):
         with self.assertRaisesRegex(rollout.RolloutError, 'linux_only must be true or false'):
             rollout.load_catalog(Path(broken))
 
+    def test_sudo_must_be_a_bool(self):
+        for value in ('', '"no"', '0'):  # an empty one read as false: no password asked, root tasks left out
+            with self.subTest(value=value), self.assertRaisesRegex(rollout.RolloutError, 'sudo must be true or false'):
+                rollout.load_catalog(Path(config('rollout_catalog:\n  a: {desc: x, risk: low, sudo: %s}\n' % value)))
+
     def test_macos_only_checks_count_only_on_macos(self):
         # on Linux a chunk with only verify_macos checks has no smoke check: make verify sends it to make plan
         self.assertEqual(rollout.checks_for({'verify_macos': ['macos-firewall']}, linux=True), [])
