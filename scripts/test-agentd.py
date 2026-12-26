@@ -3146,7 +3146,8 @@ class RoleAndSmokeTests(unittest.TestCase):
             link = home / 'agentd-link'
             link.symlink_to(mgr)
             result = subprocess.run([sys.executable, '-I', str(ROOT / 'roles/claude/files/agentd-handoff-base.py'),
-                                     str(link)], capture_output=True, text=True,
+                                     str(ROOT / 'roles/claude/files/agent-handoff.py'), str(link)],
+                                    capture_output=True, text=True,
                                     env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(home), GIT_DIR='/nowhere'))
             self.assertEqual(result.stdout.strip(), str((home / '.local/share').resolve()))
             settings = json.loads((home / '.claude-manager/settings.json').read_text())
