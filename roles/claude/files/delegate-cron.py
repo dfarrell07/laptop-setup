@@ -766,7 +766,10 @@ def restore_folder_mode(ctx, run):
                 finally:
                     os.close(fd)
             else:
-                os.chmod(name, 0o700, dir_fd=parent, follow_symlinks=False)
+                try:
+                    os.chmod(name, 0o700, dir_fd=parent, follow_symlinks=False)
+                except FileNotFoundError:
+                    return  # no folder: nothing to restore
         finally:
             os.close(parent)
     except (OSError, KeyError, ValueError, NotImplementedError) as exc:
