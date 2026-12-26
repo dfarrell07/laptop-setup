@@ -69,17 +69,28 @@ def fill_missing(base, defaults, depth=3):
     return result
 
 
-def hook_script(hook):
-    """The script a hook command runs (its last word), or None (not a dict, empty, unbalanced quotes: the user's)."""
+def hook_words(hook):
+    """The words of a hook's command, or [] (not a dict, no command, unbalanced quotes: the user's)."""
     try:
-        return shlex.split(hook.get('command', ''))[-1]
-    except (AttributeError, IndexError, ValueError):
-        return None
+        return shlex.split(hook.get('command', ''))
+    except (AttributeError, ValueError):
+        return []
 
 
-def retired(script, folders):
-    """Whether script is a RETIRED_HOOKS file in one of the policy's hook folders (a user's own background-guard.py is not)."""
-    return bool(script) and os.path.basename(script) in RETIRED_HOOKS and os.path.dirname(script) in folders
+def hook_script(hook):
+    """The script a hook command runs (its last word), or None."""
+    return (hook_words(hook) or [None])[-1]
+
+
+def is_retired_hook(group, hook, managed):
+    """Whether hook is an earlier copy of a retired hook of ours: a command hook in a Bash group that runs, as exactly the
+    command the policy's own hooks use (same interpreter and flags), a RETIRED_HOOKS file in the policy's hook folder. Not a
+    user's `printf %s .../background-guard.py`, a user's script of that name elsewhere, or a hook of another matcher."""
+    words = hook_words(hook)
+    if not words or hook.get('type') != 'command' or group.get('matcher') != 'Bash':
+        return False
+    return os.path.basename(words[-1]) in RETIRED_HOOKS and any(
+        words[:-1] == m[:-1] and os.path.dirname(words[-1]) == os.path.dirname(m[-1]) for m in managed)
 
 
 def merge_hooks(current, policy_hooks):
@@ -87,14 +98,14 @@ def merge_hooks(current, policy_hooks):
     policy's groups. A group left with no hooks is dropped; anything else is kept as it is."""
     result = dict(current) if isinstance(current, dict) else {}
     for event, groups in policy_hooks.items():
-        managed = {hook_script(h) for g in groups for h in g.get('hooks', [])} - {None}
-        folders = {os.path.dirname(s) for s in managed}  # a retired hook is ours only in the folder the policy installs to
+        commands = [hook_words(h) for g in groups for h in g.get('hooks', [])]
+        managed = {w[-1] for w in commands if w}
         existing = result.get(event)
         existing = [existing] if isinstance(existing, dict) else existing  # one group written without its list
         kept = []
         for group in existing if isinstance(existing, list) else []:
             if isinstance(group, dict) and isinstance(group.get('hooks'), list) and group['hooks']:
-                hooks = [h for h in group['hooks'] if hook_script(h) not in managed and not retired(hook_script(h), folders)]
+                hooks = [h for h in group['hooks'] if hook_script(h) not in managed and not is_retired_hook(group, h, commands)]
                 if not hooks:
                     continue
                 group = dict(group, hooks=hooks)

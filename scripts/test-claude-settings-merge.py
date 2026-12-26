@@ -214,12 +214,18 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(run(self.path, dict(POLICY, hooks={'PreToolUse': [guard]})).stdout.strip(), 'changed')
         self.assertEqual(self.load()['hooks'], {'PreToolUse': [{'matcher': 'Bash', 'hooks': [user]}, guard]})
 
-    def test_a_retired_name_in_another_folder_is_the_users_own_hook(self):
+    def test_only_the_exact_retired_command_in_a_bash_group_is_dropped(self):
         guard = {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': '/usr/bin/python3 -I /h/hooks/bash-guard.py'}]}
-        mine = {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': '/u/bin/background-guard.py'}]}
-        self.path.write_text(json.dumps({'hooks': {'PreToolUse': [mine]}}))
+        old = '/usr/bin/python3 -I /h/hooks/background-guard.py'
+        mine = [{'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': '/u/bin/background-guard.py'}]},  # another folder
+                {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': '/usr/bin/printf %s /h/hooks/background-guard.py'}]},
+                {'matcher': 'Edit', 'hooks': [{'type': 'command', 'command': old}]},  # another matcher
+                {'matcher': 'Bash', 'hooks': [{'type': 'command', 'command': '/usr/bin/python3 /h/hooks/background-guard.py'}]},
+                {'matcher': 'Bash', 'hooks': [{'type': 'prompt', 'command': old}]}]
+        self.path.write_text(json.dumps({'hooks': {'PreToolUse': mine + [{'matcher': 'Bash', 'hooks': [
+            {'type': 'command', 'command': old}]}]}}))
         run(self.path, dict(POLICY, hooks={'PreToolUse': [guard]}))
-        self.assertEqual(self.load()['hooks'], {'PreToolUse': [mine, guard]})
+        self.assertEqual(self.load()['hooks'], {'PreToolUse': mine + [guard]})
 
     def test_defaults_must_be_an_object(self):
         self.assertNotEqual(run(self.path, POLICY, '--defaults', '[]').returncode, 0)
