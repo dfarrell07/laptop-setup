@@ -546,9 +546,17 @@ def same_command(command):
 
 
 def fix_in(fix, command):
-    """Whether `command` runs the catalog fix `fix` as whole words, after any `cd DIR &&`, `&&` or `;`: `ci-login` is in
-    `cd ~/laptop-setup && ci-login --force`, not in `ci-login-helper`."""
-    return bool(isinstance(fix, str) and fix.strip() and re.search(r'(?<![\w./-])' + re.escape(fix.strip()) + r'(?![\w-])', command))
+    """Whether `command` runs exactly the catalog fix `fix`: some part of it, between `&&`, `||`, `;` and `|` (a trailing ` # comment`
+    cut off, a leading VAR=value skipped), is the fix and nothing more. `cd ~/laptop-setup && ci-login` is; `echo ci-login`,
+    `# ci-login`, `ci-login.sh`, `ci-login-helper` and `ci-login --help` are not: the generated row stays, or takes the step as a note."""
+    if not (isinstance(fix, str) and fix.strip()):
+        return False
+    fix = fix.strip()
+    for part in re.split(r'&&|\|\||;|\|', re.sub(r'\s#.*', '', command)):
+        part = re.sub(r'^\s*(?:[A-Za-z_]\w*=\S*\s+)*', '', part)
+        if part.strip() == fix:
+            return True
+    return False
 
 
 def build(state, logins, catalog, enabled, rollout, live=True, actions=None, acks=None, probe=run_probe, queue=NO_QUEUE):
@@ -581,10 +589,14 @@ def build(state, logins, catalog, enabled, rollout, live=True, actions=None, ack
             twin['note'] = f"{twin['note']} | {text}" if twin.get('note') else text
         else:
             ordered.append(dict(row, blocked_by=[]))  # free text names: no step waits on one, and one waits on nothing
-            if row['own'] and not OTHER_MACHINE.search(f"{row['why']} {row['name']}"):
+            if row['own'] and not row['problem'] and not OTHER_MACHINE.search(f"{row['why']} {row['name']} {row['note']}"):
                 # a queued step whose command runs a listed login's own fix (`ci-login`, `drive-pull auth owner`) is that login's
                 # task with its reasons: the generated row would ask for the same thing twice, so only the queued step stays
-                ordered = [i for i in ordered if not (i.get('kind') == 'login' and fix_in(fixes.get(i['name']), row['command']))]
+                gone = [i for i in ordered if i.get('kind') == 'login' and fix_in(fixes.get(i['name']), row['command'])]
+                ordered = [i for i in ordered if i not in gone]
+                for i in gone:  # words an earlier queued step left on the dropped row move to the step that replaces it
+                    if i.get('note'):
+                        ordered[-1]['note'] = f"{ordered[-1]['note']} | {i['note']}" if ordered[-1].get('note') else i['note']
     return {'items': ordered, 'unknown_chunks': unknown, 'unknown_actions': unknown_actions,
             'logins_failed': logins.get('failed', ''), 'todo_notes': queue_notes, 'live': live,
             'unknown_logins': [r['name'] + (f" ({r['detail']})" if r.get('detail') else '') for r in logins.get('logins', [])

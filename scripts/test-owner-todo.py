@@ -311,6 +311,36 @@ class TodoQueueTests(unittest.TestCase):
         self.assertEqual(self.names(result), ['acli', 'expiring-ci-registry', 'drive-pull-owner', 'helper', 'other-account'])
         self.assertEqual([i['kind'] for i in result['items'] if i['name'] == 'acli'], ['login'])
 
+    def test_fix_in_needs_the_fix_at_the_start_of_a_part_of_the_command(self):
+        for command in ['ci-login', 'cd ~/laptop-setup && ci-login', 'FOO=1 ci-login', 'make x; ci-login | cat', 'ci-login # now']:
+            self.assertTrue(todo.fix_in('ci-login', command), command)
+        for command in ['echo ci-login', '# ci-login', 'ci-login.sh', 'ci-login-helper', 'see ci-login', 'make plan # ci-login',
+                        'open https://x/?next=ci-login', 'todo-here done ci-login', 'ci-login --help', 'ci-login --force', '']:
+            self.assertFalse(todo.fix_in('ci-login', command), command)
+        for fix in (None, '', '  ', 5):
+            self.assertFalse(todo.fix_in(fix, 'ci-login'))
+        self.assertTrue(todo.fix_in('drive-pull auth owner', 'drive-pull auth owner'))
+        self.assertFalse(todo.fix_in('drive-pull auth owner', 'drive-pull auth owners'))
+
+    def test_a_queued_step_that_cannot_be_pasted_or_is_for_another_machine_leaves_the_generated_row(self):
+        rows = [{'name': 'ci-registry', 'title': 'CI', 'state': 'missing', 'fix': 'ci-login'}]
+        for what, command, why in [('CI login', 'ci-login (only if the token is old)', 'w'), ('On the Mac: CI login', 'ci-login', 'w'),
+                                   ('CI login', 'ci-login', 'run this on the Mac')]:
+            with self.subTest(what=what, why=why):
+                queue = {'items': [{'id': 'ci', 'uid': os.geteuid(), 'needs': ['root password'], 'what': what, 'command': command, 'why': why}]}
+                self.assertEqual(self.names(self.merged(rows, queue)), ['ci-registry', 'ci'])
+
+    def test_the_words_an_earlier_queued_step_left_on_a_dropped_login_row_move_to_the_step_that_replaces_it(self):
+        rows = [{'name': 'ci-registry', 'title': 'CI', 'state': 'missing', 'fix': 'ci-login'}]
+        queue = {'items': [
+            {'id': 'first-ci', 'uid': os.geteuid(), 'needs': ['browser login'], 'what': 'CI', 'command': 'relogin ci-registry',
+             'why': 'first'},
+            {'id': 'y', 'uid': os.geteuid(), 'needs': ['browser login'], 'what': 'CI login', 'command': 'ci-login', 'why': 'second'}]}
+        result = self.merged(rows, queue)
+        self.assertEqual(self.names(result), ['y'])
+        self.assertIn('first', result['items'][0]['note'])
+        self.assertIn('second', result['items'][0]['note'])
+
     def test_commands_that_cannot_be_pasted_are_flagged_on_the_step(self):
         bad = ['', 'make yubikey-sync', 'cd ~/src/dfarrell07/laptop-setup && make x', 'cd ~/laptop-setup && make a (only if not joined)',
                'see docs/foundation.md', 'edit ~/x']
