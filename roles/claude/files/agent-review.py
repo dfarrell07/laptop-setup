@@ -302,7 +302,7 @@ class MemoryStore:
         counter = len(self.events) + 1
         self.events.append({'event_id': f'{self.author}-{counter}', 'author': self.author, 'counter': counter,
                             'ts': int(datetime.datetime.now(datetime.timezone.utc).timestamp()), 'area': AREA, 'id': item_id,
-                            'event': event, 'ref': None, 'payload': payload, 'sig': 'ok'})
+                            'event': event, 'payload': payload, 'sig': 'ok'})
         return self.events[-1]['event_id']
 
     def read(self):

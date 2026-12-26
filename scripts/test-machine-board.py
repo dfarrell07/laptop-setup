@@ -285,7 +285,7 @@ class Show(BoardCase):
                               'run_git_push': {}, 'desktop': 'text'}}
         mod = self.module()     # the tool itself refuses control characters; a machine running other code would not
         mod.CONTROLS = re.compile('(?!)')
-        mod.append('machine', 'm1', 'update', None, json.dumps(hostile).encode())
+        mod.append('machine', 'm1', 'update', json.dumps(hostile).encode())
         self.tool_reads_only(self.m1)
         shown = self.board(self.m1, 'show')
         self.assertEqual(shown.returncode, 0, shown.stderr)

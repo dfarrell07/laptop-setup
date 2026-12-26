@@ -50,7 +50,7 @@ def item(ident='send-lgtm-42', **extra):
 
 def event(ident, kind, payload, counter, ts, author='a'):
     return {'event_id': f'{author}-{counter}', 'author': author, 'counter': counter, 'ts': ts, 'area': 'review', 'id': ident,
-            'event': kind, 'ref': None, 'payload': payload, 'sig': 'ok'}
+            'event': kind, 'payload': payload, 'sig': 'ok'}
 
 
 class Validate(unittest.TestCase):
@@ -608,7 +608,7 @@ if args[0] == 'append':
     rows = open(db).read().splitlines() if os.path.exists(db) else []
     n = len(rows) + 1
     row = {'event_id': 'm1-%d' % n, 'author': 'm1', 'counter': n, 'ts': 1765792800 + 60 * n, 'area': 'review',
-           'id': args[args.index('--id') + 1], 'event': args[args.index('--event') + 1], 'ref': None, 'payload': payload, 'sig': 'ok'}
+           'id': args[args.index('--id') + 1], 'event': args[args.index('--event') + 1], 'payload': payload, 'sig': 'ok'}
     open(db, 'a').write(json.dumps(row) + '\\n')
     print(row['event_id'])
 elif args[0] == 'read':
