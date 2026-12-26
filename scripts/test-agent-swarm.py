@@ -3164,8 +3164,17 @@ class Ensure(Snapshot):
             for _ in range(SWARM.ENSURE_ASKS + 2):
                 self.ensure(env={'AF_RUN_RC': str(code), 'AF_RUN_SAYS': says}, expect=1)
             self.assertEqual((len(self.calls()), self.read_book()['refused']), (SWARM.ENSURE_ASKS + 2, {}), says)
+        # agent-start's own transient refusals (its trust file busy, the data-group tool silent) pass by themselves: the 5-minute pace
+        for says in ('refused: /x could not be trusted in /h: its state file stayed busy, a running session keeps writing it (try again)',
+                     'refused: data-group gave no answer (exit 1): pass --content'):
+            self.book()
+            self.log.write_text('')
+            for _ in range(SWARM.ENSURE_ASKS + 2):
+                self.ensure(env={'AF_RUN_RC': '1', 'AF_RUN_SAYS': says}, expect=1)
+            self.assertEqual((len(self.calls()), self.read_book()['refused'], self.read_book()['starts']['chief']),
+                             (SWARM.ENSURE_ASKS + 2, {}, []), says)  # and none of them counts toward gave-up
         # mutant: the refusal is only taken back, so every run launches again
-        mutant = self.mutant(("asks = code == 3 or (refusal and not held_title)\n", "asks = code == 3\n"))
+        mutant = self.mutant(("asks = code == 3 or (refusal and not passes)\n", "asks = code == 3\n"))
         self.book()
         self.log.write_text('')
         for _ in range(SWARM.ENSURE_ASKS + 2):

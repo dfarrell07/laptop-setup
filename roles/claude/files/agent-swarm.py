@@ -2547,15 +2547,18 @@ def cmd_ensure(args, settings):
                     row['why'] = why
                     out['result'] = 'failed'
                     refusal = '): agent-start: refused: ' in why  # before it launched anything
-                    held_title = 'is already the title or name of a running session' in why  # a hand-started one: closed soon
+                    # a refusal that passes by itself: a hand-started session with the title (closed soon), agent-start's trust file
+                    # kept busy by a running session or its data-group tool silent; they retry at the normal pace
+                    passes = any(text in why for text in (
+                        'is already the title or name of a running session', 'state file stayed busy', 'data-group gave no answer'))
                     if code == 3:
                         refused_accounts[account] = refused_accounts.get(account, 0) + 1
-                    asks = code == 3 or (refusal and not held_title)
+                    asks = code == 3 or (refusal and not passes)
                     if asks:  # the same cause stays until a person acts (a login, a mark, a folder): ask once an hour
                         book['refused'][agent['name']] = (book['refused'].get(agent['name'], []) + [now])[-ENSURE_ASKS:]
                     # not a failed attempt: the account is logged out or out of quota (3; it starts once that is over, see
                     # asked_later), the lock is held (5), an older agent-start still says its pool is full (4), or agent-start refused
-                    # before it launched anything (a content mark, a personal-only folder, the trust file busy)
+                    # before it launched anything (a content mark, a personal-only folder, a trust file busy)
                     if code in (3, 4, 5) or refusal:
                         cancel(recent, row, now)
                 else:
