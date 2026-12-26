@@ -1053,7 +1053,7 @@ class FleetSign(Case):
         seen = []
         self.assertEqual(self.go(ask=lambda p: seen.append(list(self.out)) or 'no'), 2, self.text())
         want = hashlib.sha256(self.keygen.read_bytes()).hexdigest()
-        self.assertTrue(any(f'ssh-keygen sha256    {want}' in line for line in seen[0][-3:]), seen[0][-4:])
+        self.assertTrue(any(f'not in the todo: ssh-keygen sha256 {want}' in line for line in seen[0][-3:]), seen[0][-4:])
 
     def test_an_ssh_keygen_changed_after_the_check_refuses_the_touch(self):
         # rewritten in place (new bytes), or swapped for a link to an identical copy (same bytes, another file)
@@ -1587,6 +1587,18 @@ class StaleStaging(Case):
         self.assertEqual(self.go(), 2)
         self.assertIn('not tracking origin/main', self.out[-1])
         self.assertEqual((self.staged(), self.calls()), (old, []))
+
+    def test_the_empty_toolbox_lock_is_no_local_change_but_anything_more_is(self):
+        self.newer_prompt()
+        lock = self.root / 'toolbox' / 'migrate.lock'
+        lock.parent.mkdir()
+        lock.write_bytes(b'')  # untracked, as toolbox leaves it
+        self.assertEqual(self.go(answer='no'), 2)
+        self.assertIn('main, with no local change', self.text())
+        lock.write_text('x')
+        self.out.clear()
+        self.assertEqual(self.go(answer='no'), 2)
+        self.assertIn('LOCAL CHANGES (?? toolbox/)', self.text())
 
     def test_git_variables_of_the_caller_name_no_other_checkout(self):
         other = self.tmp / 'clean'

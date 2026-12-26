@@ -688,6 +688,20 @@ class EnsureTests(Case):
         self.assertIn('left alone', str(caught.exception))
         self.assertIn('owner: edit', self.config.read_text())
 
+    def test_the_empty_toolbox_lock_is_no_uncommitted_change_but_anything_more_is(self):
+        lock = self.root / 'toolbox' / 'migrate.lock'
+        lock.parent.mkdir()
+        lock.write_bytes(b'')
+        fa.checkout_state(self.root)
+        lock.write_text('x')
+        with self.assertRaises(fa.Refusal) as caught:
+            fa.checkout_state(self.root)
+        self.assertIn('uncommitted', str(caught.exception))
+        lock.unlink()
+        (lock.parent / 'other').write_text('')
+        with self.assertRaises(fa.Refusal):
+            fa.checkout_state(self.root)
+
     def test_the_git_check_ignores_git_variables_and_fsmonitor(self):
         other = self.tmp / 'clean-copy'
         subprocess.run(['git', 'clone', '-q', str(self.tmp / 'remote.git'), str(other)], check=True, capture_output=True)
