@@ -2221,14 +2221,17 @@ def shown_refusal(why):
 
 def stop_dead(settings, agent, session):
     try:
+        # bytes, decoded here: text mode would turn a CR in a path into a line end
         run = subprocess.run([settings['agent_start'], 'stop', '--if-dead', '--if-swarm', agent['pair'], agent['dir'], session],
-                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+                             stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+        stdout, stderr = (b.decode('utf-8', 'replace') for b in (run.stdout, run.stderr))
     except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
         return 'agent-start stop could not run: %s' % exc, None
     if run.returncode != 0:
         return 'agent-start stop refused (exit %d): %s' % (
-            run.returncode, (run.stderr.strip().splitlines() or ['no message'])[-1][:200]), None
-    kept = [line[len('kept-worktree: '):].strip() for line in run.stdout.splitlines() if line.startswith('kept-worktree: ')]
+            run.returncode, (stderr.strip().splitlines() or ['no message'])[-1][:200]), None
+    # a line ends at a newline only: a CR, U+2028 or U+2029 in a path is part of it
+    kept = [line[len('kept-worktree: '):].strip() for line in stdout.split('\n') if line.startswith('kept-worktree: ')]
     return None, (kept[-1] if kept and os.path.isabs(kept[-1]) else None)  # a worktree it would not remove: the owner's work
 
 
