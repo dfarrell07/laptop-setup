@@ -109,19 +109,25 @@ GLOB_REASON = ('Rewrite the path without a glob before "..": Claude Code cannot 
                'or list it first and use the result.')
 
 
-def mask(line, quote):
-    """Blank quoted text and comments to '_' (same length, so positions line up); return it and the quote left open."""
+def mask(line, quote, ansi=False):
+    """Blank quoted text and comments to '_' (same length, so positions line up); return it and the quote left open.
+    With `ansi`, a $'...' string is told from '...': a \\' does not end it, and its open quote is "$'"."""
     out, i = [], 0
     while i < len(line):
         ch = line[i]
         if quote:
-            if ch == '\\' and quote == '"' and i + 1 < len(line):
+            if ch == '\\' and quote != "'" and i + 1 < len(line):
                 out.append('__')
                 i += 2
                 continue
-            if ch == quote:
+            if ch == quote[-1]:
                 quote = ''
             out.append('_')
+        elif ansi and line.startswith(('$$', "$'"), i):  # $$ is the process ID: the ' of $$'...' is a plain one
+            quote = '' if line[i + 1] == '$' else "$'"
+            out.append('$_' if quote else '$$')
+            i += 2
+            continue
         elif ch == '\\' and i + 1 < len(line):
             out.append('__')
             i += 2
@@ -252,19 +258,23 @@ def heredocs(line, shown):
     return found
 
 
-def _line_continuation(line, quote):
+def _line_continuation(line, quote, ansi=False):
     """Return (continued, next_quote) for whether line ends with an unescaped backslash outside single quotes/comments."""
     i = 0
     while i < len(line):
         ch = line[i]
         if quote:
-            if ch == '\\' and quote == '"':
+            if ch == '\\' and quote != "'":
                 if i + 1 == len(line):
-                    return True, quote
+                    return quote == '"', quote  # $'...' keeps a backslash and the newline after it
                 i += 2
                 continue
-            if ch == quote:
+            if ch == quote[-1]:
                 quote = ''
+        elif ansi and line.startswith(('$$', "$'"), i):
+            quote = '' if line[i + 1] == '$' else "$'"
+            i += 2
+            continue
         elif ch == '\\':
             if i + 1 == len(line):
                 return True, quote
@@ -279,7 +289,15 @@ def _line_continuation(line, quote):
 
 
 def code_lines(command):
-    """(line, its masked form, its heredoc operators) for every line that is not a heredoc body."""
+    """(line, its masked form, its heredoc operators) for every line that is not a heredoc body. A command with an escaped
+    quote and a $'...' string is read twice: as if $'...' were '...', where the \\' ends it, then as the shell does. The
+    first reading is wrong, but it only adds denials, and dropping it would let through what it has always denied."""
+    yield from read_lines(command, False)
+    if "$'" in command and "\\'" in command:
+        yield from read_lines(command, True)
+
+
+def read_lines(command, ansi):
     pending, quote = [], ''  # heredocs whose bodies follow (delimiter, strip tabs); a quote left open by a line
     buf, cont_quote = '', ''
     for line in command.split('\n'):  # bash ends lines at \n only, not at \r or \f
@@ -288,14 +306,14 @@ def code_lines(command):
             if (line.lstrip('\t') if strip else line) == delimiter:
                 pending.pop(0)
             continue
-        continued, cont_quote = _line_continuation(line, cont_quote if buf else quote)
+        continued, cont_quote = _line_continuation(line, cont_quote if buf else quote, ansi)
         if continued:
             buf += line[:-1]
             continue
         if buf:
             line = buf + line
             buf = ''
-        shown, quote = mask(line, quote)
+        shown, quote = mask(line, quote, ansi)
         found = heredocs(line, shown)
         ops = [m for m in found if shown[m.start()] == '<']  # outside quotes and comments
         # "$(cat <<'EOF' ...)" (a commit message): skip that body too, though the heredoc only feeds the substitution
@@ -304,7 +322,7 @@ def code_lines(command):
         pending.extend((end_word(m), m.group(1) == '-') for m in ops)
         yield line, shown, ops
     if buf:
-        shown, quote = mask(buf, quote)
+        shown, quote = mask(buf, quote, ansi)
         found = heredocs(buf, shown)
         ops = [m for m in found if shown[m.start()] == '<']
         yield buf, shown, ops
