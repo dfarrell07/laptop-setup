@@ -1476,6 +1476,15 @@ class PrefetchQueue(TickBase):
         st = self.env.state()['tasks']['prs']
         self.assertEqual((st['fails'], st['start_try'], 'queue' in st), (0, 0, False))  # both started: the wait is cleared
 
+    def test_a_fourth_failed_start_waits_20_minutes_again_not_longer(self):
+        self.two_prs()
+        self.catalog(self.prefetch_task('prs', PRS), max_runs=3)
+        self.env.cfg({'run_codes': [1, 1, 1, 1, 0, 0]})
+        self.fire()
+        for hour, minute, calls in ((6, 35, 2), (6, 45, 3), (7, 5, 4), (7, 24, 4), (7, 25, 6)):  # the wait stays 20 minutes after the third failure
+            self.env.tick(self.at(hour, minute))
+            self.assertEqual(len(self.env.runs()), calls, (hour, minute))
+
     def test_the_daily_cap_limits_the_fetch(self):
         self.two_prs()
         self.catalog(self.prefetch_task('prs', dict(PRS, max_items_per_day=1)))

@@ -799,6 +799,14 @@ class ArtifactsTests(Base):
         self.env.dc.restore_folder_mode(ctx, run)
         self.assertEqual((os.stat(folder).st_mode & 0o777, lines), (0o700, []))
 
+    def test_without_o_path_a_mode_that_cannot_be_restored_is_logged(self):
+        self.without_o_path()
+        ctx, run, folder, lines = self.restore_case(0)
+        with mock.patch.object(os, 'chmod', side_effect=PermissionError(1, 'Operation not permitted')):
+            self.env.dc.restore_folder_mode(ctx, run)
+        self.assertEqual(len(lines), 1)
+        self.assertIn('the mode of the run folder is not restored', lines[0])
+
     def test_without_o_path_a_link_swapped_in_before_the_chmod_is_not_followed(self):
         self.without_o_path()
         ctx, run, folder, lines = self.restore_case(0)
@@ -2069,6 +2077,20 @@ class TickTests(Base):
         self.env.tick(self.at(6, 1))
         self.assertEqual(self.env.runs(), [])
         self.assertIsNone(self.env.state()['tasks']['t1'].get('pending'))
+
+    def test_a_retry_time_days_ahead_in_a_crafted_state_is_held_to_an_hour(self):
+        # a clock set back by days must not hold a queue or a task for days: each retry time is clamped on load
+        now = int(self.at(6, 0))
+        self.env.dc.NOW[0] = now
+        far = now + 10 * 86400
+        crafted = {'tasks': {'t1': {'start_try': far, 'next_try': far}}, 'elastic': {'next_try': far, 'cooldown_until': far}}
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        cleaned = self.env.dc.clean_state(crafted, root, root, root)[0]
+        for key in ('start_try', 'next_try'):
+            self.assertEqual(cleaned['tasks']['t1'][key], now + 3600, key)
+        for key in ('next_try', 'cooldown_until'):
+            self.assertEqual(cleaned['elastic'][key], now + 3600, key)
 
     @unittest.skipUnless(HAVE_NY, 'no tz database')
     def test_a_per_minute_cron_in_the_repeated_hour_of_a_fall_back_fires_each_wall_minute_once(self):
@@ -3465,7 +3487,8 @@ class ElasticTests(Base):
         self.assertEqual([run['elastic'] for run in state['running']], [True])
 
     def test_a_fetched_queue_holds_the_filler_only_when_it_could_start(self):
-        for st, held in (({'queue': [1], 'start_try': 99}, True), ({'queue': [1], 'start_try': 101}, False),
+        for st, held in (({'queue': [1], 'start_try': 99}, True), ({'queue': [1], 'start_try': 100}, True),
+                         ({'queue': [1], 'start_try': 101}, False),
                          ({'queue': [1], 'stopped': 'x'}, False), ({}, False)):
             self.assertEqual(self.env.dc.could_start(st, 100), held, st)
 
