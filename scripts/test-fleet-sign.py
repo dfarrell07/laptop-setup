@@ -534,6 +534,30 @@ class FleetSign(Case):
         self.assertEqual(self.go(answer='yes'), 2, self.text())
         self.assertFalse(any(line.startswith('ok fake') for line in '\n'.join(self.out).splitlines()), self.text())
 
+    def test_a_duplicate_key_with_a_newline_cannot_fake_a_second_line_in_the_refusal(self):
+        self.stage_spec()
+        self.stage.joinpath('swarm/swarm.yml').write_text('version: 1\nserial: 1\n"a\\nok fake": 1\n"a\\nok fake": 2\nmachines: {}\n')
+        self.assertEqual(self.go(answer='yes'), 2, self.text())
+        self.assertFalse(any(line.startswith('ok fake') for line in self.text().splitlines()), self.text())
+
+    def two_agents(self, first, second, machine_extra=''):
+        agent = '      - {{name: {n}, pair: {pair}, content: personal, keepalive: true, title: {n}, prompt: prompts/a.md, {extra}}}\n'
+        return ('version: 1\nserial: 1\nmachines:\n  m:\n' + machine_extra + '    agents:\n'
+                + agent.format(n='a', pair='claude/personal2' if 'partner' in first else 'claude/personal', extra=first)
+                + agent.format(n='b', pair='claude/personal', extra=second))
+
+    def test_the_spec_is_checked_with_the_users_home_for_tilde_paths(self):
+        home = str(self.home)  # the temporary home, not the checkout: a ~ in the spec is this one
+        self.stage_spec()
+        self.stage.joinpath('swarm/swarm.yml').write_text(self.two_agents('dir: ~/src/x, worktree: false', f'dir: {home}/src/x'))
+        self.assertEqual(self.go(answer='no'), 2, self.text())
+        self.assertIn('shares its folder', self.text())  # ~/src/x and <home>/src/x are one folder; under the checkout they would not be
+        self.out.clear()
+        self.stage.joinpath('swarm/swarm.yml').write_text(
+            self.two_agents('dir: ~/p/w, person: partner', f'dir: {home}/q', f'    partner_dirs: [{home}/p]\n'))
+        self.assertEqual(self.go(answer='no'), 2, self.text())
+        self.assertNotIn('agent-swarm would refuse', self.text())  # a partner agent under a partner_dirs entry written in full is accepted
+
     def test_a_validator_that_raises_refuses_instead_of_passing(self):
         self.stage_spec()
         copy = self.root / 'roles/claude/files/agent-swarm.py'
