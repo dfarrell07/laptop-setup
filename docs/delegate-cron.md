@@ -453,14 +453,7 @@ never saw the header cannot advance the review cursor. The agent reads the folde
 needs no token and no network. delegate-cron passes the prompt to `delegate run` as a staged `--prompt-file` (the same file the
 hash adoption already matches), not on stdin.
 
-- `git-main-since`: `repo`, `branch` (main), `depth`. One item, `main`: `repo/` checked out at the branch head, `last-run.txt`,
-  `merged.json`, `ci/main-status.json`.
-- `github-open-prs`: `repo`, `author_active_days` (60), `skip_labels`, `skip_drafts` (true), `max_items_per_day` (1 to 20),
-  `named_extra` (`OWNER/REPO#N`), `ours_author`. One item `pr<N>` for each open PR whose head or comment count changed since
-  its last ok review.
-- `github-readiness`: `repo`. One item, `weekly`: `prs.json`, `comments/<n>.jsonl`, `pr/<n>` refs, `main-status.json`.
-  (`repo` is `OWNER/NAME` in these three.)
-- The Submariner fetchers take no `repo`; each makes one item with a `manifest.json` (`prompt`, `window_start`, `repos`,
+- The Submariner fetchers each make one item with a `manifest.json` (`prompt`, `window_start`, `repos`,
   `truncated`, `errors`). A failed step is recorded in `errors` and the snapshot goes on (a rate limit is not: the task waits).
   Per-PR files are in `prs/<repo>/<n>/`: `meta.json`, `checks.json` and, except for dependabot, renovate and submariner-bot PRs,
   `diff.patch` (cut at 200 KB), `reviews.json`, `threads.json`. Checkouts are text files only, from the branch tarball (no
@@ -502,14 +495,14 @@ hash adoption already matches), not on stdin.
 How it behaves:
 
 - **When it fetches.** At the task's cron fire (and for `delegate-cron run ID`). Items go into a queue and start as `max_runs`
-  allows, one run per item. A queue entry that waited 24 hours is let go with its snapshot. `max_items_per_day` caps the fetch.
+  allows, one run per item. A queue entry that waited 24 hours is let go with its snapshot.
 - **Nothing new** is the outcome `nothing-to-do`: no run, no snapshot. A failed fetch is `fetch-failed` (backs off 5, 10, then 20
   minutes; the log says why, never quoting a response). A GitHub rate limit is `waiting`, tried again after 15 minutes.
-- **What counts as reviewed.** Only a run that ends `ok` records its head (`state/prefetch/<task>/<item>.json`, plus the review ref
-  in the mirror). A failed, stuck or no-result run is fetched again.
+- **What counts as reviewed.** Only a run that ends `ok` records its head
+  (`state/prefetch/<task>/<item>.json`). A failed, stuck or no-result run is fetched again.
 - **Results** land in `results/<task>/<item>/<stamp>/`; `delegate-cron results ID` lists them by item. Snapshots live under
-  `state/snap/<task>/<stamp>/<item>` and are removed after 7 days unless a queue entry or a running run holds them. Clones come
-  from a mirror under `state/mirrors`. Two total caps keep the disk bounded, checked every 30 minutes: past 4 GB of snapshots the
+  `state/snap/<task>/<stamp>/<item>` and are removed after 7 days unless a queue entry or a running run holds them.
+  Two total caps keep the disk bounded, checked every 30 minutes: past 4 GB of snapshots the
   oldest unused ones go first, and past 6 GB of mirrors the least recently fetched go first (a mirror is only a cache; the next
   fetch rebuilds it). Checkout copies (`state/checkouts`) have their own cap of 2 GB: past it the oldest go first, never one last used
   in the last two hours or since the oldest run still going started (that run may read it, however long the machine slept), so it is a
