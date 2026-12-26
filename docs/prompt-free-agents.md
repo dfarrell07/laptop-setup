@@ -84,5 +84,4 @@ report the class to the session that owns agent config with the exact text and t
 through and do not work around it.
 
 The guard is a pattern check, not a shell parser. It can miss an odd spelling of a removal or an osascript call and can deny a
-harmless line that merely looks like one; both are the safe side: the prompt appears, or the hint names the rewrite. Its
-tests list the spellings it refuses. Widen it when a real prompt shows a new spelling.
+harmless line that merely looks like one; both are the safe side: the prompt appears, or the hint names the rewrite. Its tests list what it refuses. Widen it when a real prompt shows a new spelling.

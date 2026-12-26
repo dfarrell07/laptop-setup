@@ -46,10 +46,11 @@ todo-here path                         # print the spool directory
   or the older half, a log that cannot be written never fails `done`, and root clearing another account's item with
   `--account` leaves no line.
 - **Exit codes**: 0 ok, 1 bad input (also usage errors), 2 the spool is unavailable or unsafe.
-- **Tool missing**: the tool is `~/.local/bin/todo-here` (another account: the shared copy of the tool in laptop-setup's docs/todo-here.md). If it is
-  missing or exits 2, say so once in the reply and handoff, not to Agent Config; never install it or create its spool, and
-  keep each step there (or in the result file, when there is no handoff) as a line `Owner: ID | N | W | C` (C last, it may
-  hold a `|`), so a sweep can add it once the spool exists. `todo-here list --mine` shows a session's own items before it adds.
+- **Tool missing**: the tool is `~/.local/bin/todo-here` (another account: the shared copy of this tool,
+  `docs/todo-here.md` in laptop-setup). If it is missing or exits 2, say so once in the reply and handoff, not to Agent
+  Config; never install it or create its spool, and keep each step there (or in the result file, when there is no
+  handoff) as a line `Owner: ID | N | W | C` (C last, it may hold a `|`), so a sweep can add it once the spool exists.
+  `todo-here list --mine` shows a session's own items before it adds.
 
 ## Where it lives
 
