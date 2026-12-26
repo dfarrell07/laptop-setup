@@ -3979,12 +3979,12 @@ class Role(unittest.TestCase):
         self.assertEqual(sorted(shipped['permissions']), ['deny'])
 
     # The `gh api` write-flag deny rules of the draft-only posture before the trim (one pair per spelling: the flag first, the
-    # flag after something) and the rules that replaced them. A Bash rule is a glob: `*` matches anything, and nothing else does.
+    # flag after something). The shipped file holds the rules that replaced them. A Bash rule is a glob: `*` matches
+    # anything, and nothing else does.
     OLD_GH_API_DENY = [f'Bash(gh api {a}{flag}{b})' for flag, b in (
         ('-X', '*'), ('--method', ' *'), ('--method=', '*'), ('--field', ' *'), ('--field=', '*'), ('--raw-field', ' *'),
         ('--raw-field=', '*'), ('--input', ' *'), ('--input=', '*'), ('-f', '*'), ('-F', '*'))
         for a in ('', '* ')]
-    NEW_GH_API_DENY = ['Bash(gh api* %s*)' % flag for flag in ('-X', '--method', '--field', '--raw-field', '--input', '-f', '-F')]
 
     @staticmethod
     def rule_denies(rules, command):
@@ -4027,6 +4027,9 @@ class Role(unittest.TestCase):
                         cases.append((command(prefix, first, endpoint, second), True, prefix == 'gh api'))
         self.assertGreater(len(cases), 20000)
         self.assertEqual(len(self.OLD_GH_API_DENY), 22)
+        shipped = json.loads((ROOT / 'roles/claude/files/agent-swarm-posture-draft-only.json').read_text())['permissions']['deny']
+        self.NEW_GH_API_DENY = [rule for rule in shipped if rule.startswith('Bash(gh api')]
+        self.assertEqual(len(self.NEW_GH_API_DENY), 7)
         for text, write, plain in cases:
             old, new = self.rule_denies(self.OLD_GH_API_DENY, text), self.rule_denies(self.NEW_GH_API_DENY, text)
             if old and not new:
