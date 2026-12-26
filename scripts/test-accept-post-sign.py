@@ -150,6 +150,17 @@ class Linux(Case):
         self.assertEqual((code, self.failed(text)), (0, ''), text)
         self.assertGreaterEqual(seen[('delegate-cron', 'check')] or 0, 900)
 
+    def test_a_check_that_times_out_fails_with_its_reason(self):
+        real = aps.run
+
+        def timed_out(argv, *args, **kw):
+            return (127, 'delegate-cron: TimeoutExpired') if tuple(argv) == ('delegate-cron', 'check') else real(argv, *args, **kw)
+        with mock.patch.object(aps, 'run', timed_out):
+            code, text = self.run_check()
+        self.assertEqual(code, 1, text)
+        self.assertIn('FAIL  check', text)
+        self.assertIn('exit 127: delegate-cron: TimeoutExpired', text)
+
     def test_the_swarm_file_sha_is_not_the_shown_value(self):
         code, text = self.run_check(swarm=sha(SWARM))
         self.assertEqual(code, 1, text)
