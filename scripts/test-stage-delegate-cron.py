@@ -115,7 +115,7 @@ class PlanTests(unittest.TestCase):
         rules = {re.search('^Earlier findings: .*$', path.read_text(), re.M).group() for path in FILES}
         self.assertEqual(len(rules), 1)
         for needle in ('whose last line is `reported` and that has `harvested-ok` beside it', 'also when its unit is skipped or gone',
-                       'once (same file:line and text, also when it is in two kept files)', 'or lost its answer', 'or counted in the VERDICT again',
+                       'once (same file:line and text, also when it is in two kept files)', '(an earlier try of this run) too', 'or counted in the VERDICT again',
                        'Right before an answer with a VERDICT line, append the line `reported`'):
             self.assertIn(needle, rules.copy().pop())
         for path in FILES:

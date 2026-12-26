@@ -409,7 +409,8 @@ answer was lost (`no-result`, with no `VERDICT:` line): the next run copies thos
 file:line and text, also when one is in more than one kept file) and gives them like new ones, also when it skips their unit.
 After that a finding that still holds in a unit a run reads is one line, `still open`, that does not set the verdict. The
 scheduler never strips the `reported` line, and a run harvested before the marker existed has none, so its findings are given once
-more. A `no-result` run's own `findings.md` also stays under `results/`.
+more. A `no-result` run's own `findings.md` also stays under `results/`. A run that delegate starts again on a second account finds
+the first try's `findings.md` in its own folder and gives those findings too.
 
 A test that cannot run confined (no tmux, unix socket, passwd entry, module, program, network, home or writable `/tmp`) is no
 finding when it raises, at setup, an exception that says so (`FileNotFoundError`, `PermissionError`, `ModuleNotFoundError`, a
