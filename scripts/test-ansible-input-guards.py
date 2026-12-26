@@ -861,6 +861,33 @@ class IsolatedPythonTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertFalse(marker.exists(), 'parse-config.py imported the planted scripts/json.pyc')
 
+    def test_every_python_command_in_the_tasks_is_isolated(self):
+        """SECURITY.md: every Python call in tasks runs with -I, so no module in the working directory is imported.
+        It sees `argv` calls, the only form in use: a `cmd:` or `shell:` one would pass unseen."""
+        found = []
+
+        def walk(tasks, path):
+            for task in tasks or []:
+                for key in ('tasks', 'pre_tasks', 'post_tasks', 'block', 'rescue', 'always'):
+                    walk(task.get(key), path)
+                command = task.get('ansible.builtin.command')
+                argv = command.get('argv') if isinstance(command, dict) else None
+                # a list, or a template that builds one: [<python>, '-I', '-c', lookup(...)]
+                words = argv if isinstance(argv, list) else str(argv or '').split(", '-c'")[:1]
+                at = next((i for i, word in enumerate(words) if 'python' in word), None)
+                if at is None:
+                    continue
+                found.append(path)
+                with self.subTest(path=str(path.relative_to(ROOT)), task=task.get('name')):
+                    if isinstance(argv, list):
+                        self.assertEqual(words[at + 1], '-I')
+                    else:
+                        self.assertTrue(words[at].endswith(", '-I'"), words[at])
+        for pattern in ('roles/*/tasks/*.yml', 'roles/*/handlers/*.yml', 'common/tasks/*.yml', 'site.yml', 'pre-flight.yml'):
+            for path in sorted(ROOT.glob(pattern)):
+                walk(yaml.safe_load(path.read_text()), path)
+        self.assertGreater(len(found), 20)
+
     def test_wrapper_sets_safe_path(self):
         source = (ROOT / 'scripts/verify-ansible-args.sh').read_text()
         self.assertRegex(source, r'(?m)^export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1$')
