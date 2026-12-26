@@ -7,7 +7,7 @@
   todo-here path
 
 Example: todo-here add restore-yubikey-slot --needs "YubiKey touch" --what "Restore the backup slot" \\
-           --command "make setup-yubikeys" --by health-agent
+           --command "cd ~/laptop-setup && make setup-yubikeys" --by health-agent
 
 NEEDS: root password, YubiKey touch, browser login, in person, reboot, review (a pull request that is ready) (repeat
 --needs or separate with commas).

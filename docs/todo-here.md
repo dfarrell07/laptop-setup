@@ -24,7 +24,7 @@ account can add "restore the YubiKey backup slot" without a go-between.
 
 ```bash
 todo-here add restore-yubikey-slot --needs "YubiKey touch" --what "Restore the backup slot" \
-    --command "make setup-yubikeys" --why "Slot 2 is empty" --by health-agent
+    --command "cd ~/laptop-setup && make setup-yubikeys" --why "Slot 2 is empty" --by health-agent
 todo-here list [--json] [--mine]       # oldest first; --json is {"items": [...], "ignored": N}
 todo-here done restore-yubikey-slot    # alias: clear; a missing item is exit 0 with a note
 todo-here done ID --account NAME       # root, or the spool's owner (see below): another account's item

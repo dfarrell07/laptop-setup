@@ -323,8 +323,9 @@ class TodoQueueTests(unittest.TestCase):
 
     def test_commands_that_cannot_be_pasted_are_flagged_on_the_step(self):
         bad = ['', 'make yubikey-sync', 'cd ~/src/dfarrell07/laptop-setup && make x', 'cd ~/laptop-setup && make a (only if not joined)',
-               'see docs/foundation.md', 'edit ~/x']
-        good = ['cd ~/laptop-setup && make yubikey-sync', 'drive-pull auth owner', 'chrome-agents https://github.com/login']
+               'see docs/foundation.md', 'edit ~/x', 'open the settings page', 'go to github.com', 'make']
+        good = ['cd ~/laptop-setup && make yubikey-sync', 'drive-pull auth owner', 'chrome-agents https://github.com/login',
+                'open -a Tailscale', 'open https://github.com/login', 'go install example.test/x@v1', 'make  -C ~/laptop-setup x', 'make-it-so now']
         for command in bad:
             self.assertTrue(todo.command_problem(command), command)
         for command in good:
