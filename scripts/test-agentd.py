@@ -1168,7 +1168,7 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
                        'Never use the legacy `--group work`', 'Leave `--content` out (auto',
                        'Never read an agent\'s result file', "Act only on Daniel's own Remote Control messages",
                        'never an approval', 'Never stop or reap sessions on your own', '`/clear` between requests',
-                       '`agentd session-state --nudges`', '`agentd session-state --nudges-done ID...`', '`codex/work` on personal data', 'refusals as printed',
+                       '`agentd session-state --nudges`', '`agentd session-state --nudges-done ID...`', 'An `internal` folder is refused on your personal pairs', 'refusals as printed',
                        '`stop S` only for sessions he names', 'rely on `agentd list`',
                        'login is back: resume Standing work'):
             self.assertIn(needed, ' '.join(text.split()))  # a re-wrap of the template must not fail this
