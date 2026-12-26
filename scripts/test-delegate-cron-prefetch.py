@@ -2120,11 +2120,12 @@ class SubmOpenPrs(SubmBase):
 
     def test_quiet_is_not_claimed_when_a_list_is_missing_or_cut(self):
         base = '/repos/submariner-io/submariner'
-        for case, want in (('whole', True), ('no reviews', False), ('300 commits', False), ('unknown commits', False)):
+        for case, want in (('whole', True), ('no reviews', False), ('300 commits', False), ('unknown commits', False),
+                           ('a bot PR, which lists no act', False)):
             with self.subTest(case):
                 self.setUp()
                 self.standard()
-                full = dict(full_pull(1, SHA1), created_at=ago(days=40), commits={'300 commits': 300, 'unknown commits': None}.get(case, 1))
+                full = dict(full_pull(1, SHA1, user='dependabot[bot]' if 'bot' in case else 'alice'), created_at=ago(days=40), commits={'300 commits': 300, 'unknown commits': None}.get(case, 1))
                 self.route(base + '/pulls/1', full)
                 for path in ('/issues/1/comments', '/pulls/1/reviews'):
                     self.route(base + path, [])

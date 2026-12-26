@@ -490,7 +490,7 @@ hash adoption already matches), not on stdin.
 - The Submariner fetchers each make one item with a `manifest.json` (`window_start`, `truncated`, `errors`). A
   failed step is recorded in `errors` and the snapshot goes on (a rate limit is not: the task waits). Per-PR files are in
   `prs/<folder>/<n>/`: `meta.json` (with `review_key`, the folder, number and head commit that a run writes to `cursor.txt`, and
-  `quiet`, true for one opened over 30 days ago that no person has touched in 14), `checks.json` and, except for dependabot,
+  `quiet`, true for one opened over 30 days ago that no person has touched in 14; never for a bot's, whose acts are not listed), `checks.json` and, except for dependabot,
   renovate and submariner-bot PRs, `diff.patch` (cut at 200 KB), `reviews.json`, `threads.json` and `commits.json` (the newest
   100, of the oldest 250 at most). A list that GitHub cuts (over 100 checks, statuses or threads) is noted in `truncated`;
   `checks.json` also has `check_runs_total` and `statuses_total` (null when there is no count to trust) and `meta.json` has

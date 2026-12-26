@@ -1045,8 +1045,8 @@ def write_pr(snap, repo, dirname, pull, light=False):
                  'date': (((c.get('commit') or {}).get('committer')) or {}).get('date')} for c in kept if isinstance(c, dict)]
             snap.put_json(base + 'commits.json', commits)
             acts += [(c['author'], c['date']) for c in commits]
-    known = light or (None not in (reviews, threads, comments, commits, meta['commits_total'])
-                      and meta['commits_total'] <= MAX_LISTED_COMMITS)
+    known = not light and None not in (reviews, threads, comments, commits, meta['commits_total']) \
+        and meta['commits_total'] <= MAX_LISTED_COMMITS  # a light one lists no person's act: nothing is known
     meta['quiet'] = known and quiet(snap.now, full.get('created_at'), acts)
     snap.put_json(base + 'meta.json', meta)
     return review_key

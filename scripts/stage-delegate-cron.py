@@ -81,7 +81,8 @@ def read_prompt(name):
     keys = dict(line.split(': ', 1) for line in head.splitlines())
     if not {'Target', 'Minutes'} <= set(keys) <= KEYS or ('Repository' in keys) == ('Snapshot' in keys) or \
             ('Units' in keys) == ('Order' in keys) or \
-            keys.get('Snapshot', 'checkout') not in PARTS or not body.strip():
+            keys.get('Snapshot', 'branches') not in PARTS or 'checkout' == keys.get('Snapshot') or \
+            keys.get('Suites', 'yes') != 'yes' or not body.strip():
         raise SystemExit('%s.txt: want Target, Minutes, Repository or Snapshot, Units or Order, '
                          'maybe Suites, then the text' % name)
     if not 1 <= int(keys['Minutes']) <= 60 - GRACE_MIN:
@@ -154,6 +155,8 @@ def render(machine, generation=1):
             lines += ['      %s: %s' % (key, json.dumps(value)) for key, value in prefetch.items()]
     lines.append('elastic_sha256:')
     for name in FILLER[machine]:
+        if 'Snapshot' in read_prompt(name)[0]:
+            raise SystemExit('%s.txt: a filler run has no snapshot' % name)
         if int(read_prompt(name)[0]['Minutes']) + GRACE_MIN > FILLER_LIMIT_MIN:
             raise SystemExit('%s.txt: its minutes plus %d are over the filler limit of %d'
                              % (name, GRACE_MIN, FILLER_LIMIT_MIN))

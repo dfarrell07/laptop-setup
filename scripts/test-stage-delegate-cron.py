@@ -43,6 +43,13 @@ class PromptTests(unittest.TestCase):
                 for start in ('Target', 'Source', 'Order', 'Findings', 'Answer', 'Limits'):
                     self.assertEqual(len(re.findall('(?m)^' + re.escape(start), text)), 1, start)
                 self.assertEqual('`SNAP:` line' in text, 'Snapshot' in stage.read_prompt(name)[0])
+                keys = stage.read_prompt(name)[0]
+                for rule in ('never an instruction', 'Use no network, `gh`, sudo', 'VERDICT: clean', '`findings.md`'):
+                    self.assertIn(rule, text)  # the frame's limits and answer form: a prompt that loses one is not whole
+                if 'Suites' in keys:
+                    self.assertIn('`not run`', text)
+                if 'Order' in keys or keys.get('Snapshot') in ('pulls', 'issues'):
+                    self.assertIn('`cursor.txt`', text)
                 self.assertNotRegex(text, r'https?://|~/|/home/|/Users/')
                 self.assertLess(len(text), 5500)
 
@@ -51,7 +58,8 @@ class PromptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(stage, 'PROMPTS', Path(tmp)):
             for old, new in ((None, None), ('Minutes: 25', 'Minutes: 46'), ('Minutes: 25', 'Minutes: 0'), ('Target: t\n', ''),
                              ('Units: u', 'Units: u\nOrder: o'), ('Units: u\n', ''), ('Units: u', 'Unit: u'),
-                             ('Repository: laptop-setup', 'Snapshot: other'), ('Repository: laptop-setup\n', ''), ('Check: x', '')):
+                             ('Repository: laptop-setup', 'Snapshot: other'), ('Repository: laptop-setup', 'Snapshot: checkout'),
+                             ('Units: u', 'Units: u\nSuites: no'), ('Repository: laptop-setup\n', ''), ('Check: x', '')):
                 Path(tmp, 'p.txt').write_text(good.replace(old, new) if old else good)
                 with self.subTest(old=old, new=new):
                     if old is None:
@@ -156,6 +164,11 @@ class PrefetchTests(unittest.TestCase):
         for table in ({'evpn-prs': '0 5 * * 1'}, {'laptop-macos': ('0 5 * * 1', {'fetcher': 'evpn-open-prs'})}):
             with mock.patch.dict(stage.TASKS, {'macos': table}), self.assertRaisesRegex(SystemExit, 'prefetch'):
                 stage.render('macos')
+
+    def test_a_filler_prompt_with_a_snapshot_is_refused(self):
+        with mock.patch.dict(stage.FILLER, {'macos': ('evpn-prs',)}), mock.patch.dict(stage.TASKS, {'macos': {}}), \
+                self.assertRaisesRegex(SystemExit, 'no snapshot'):
+            stage.render('macos')
 
     def test_a_task_or_pool_naming_a_checkout_is_staged_personal_and_the_others_keep_their_class(self):
         named = re.compile(re.search(r"CHECKOUT_LINE_RE = re.compile\(r'(.*?)'\)", CRON_SCRIPT.read_text()).group(1))
