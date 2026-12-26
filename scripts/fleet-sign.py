@@ -427,20 +427,17 @@ def stale_files(home, staged):
 
 
 def safe(value):
-    """A message that may hold a file name: printable on any terminal, never a traceback."""
+    """One printable line, whatever a file name, a staged value or a message holds: a newline in it could pass for a line of this
+    screen. Never a traceback."""
     try:
-        return esc(os.fsencode(str(value)))
+        text = esc(os.fsencode(str(value)))
     except UnicodeEncodeError:  # a lone surrogate no file system encoding can hold
-        return esc(str(value).encode('utf-8', 'backslashreplace'))
-
-
-def one_line(value):
-    """safe(), with a newline shown as \\n too: for text taken from the spec, which must not print a second line of its own."""
-    return safe(value).replace('\n', '\\n')
+        text = esc(str(value).encode('utf-8', 'backslashreplace'))
+    return text.replace('\n', '\\n').replace('\t', '\\t')
 
 
 def esc(data):
-    """Printable text: anything a terminal could act on (escape sequences, carriage returns) is shown as \\xNN."""
+    """The printable text of a whole file: anything a terminal could act on (escape sequences, carriage returns) is shown as \\xNN."""
     text = data.decode('utf-8', errors='backslashreplace')
     return ''.join(ch if ch in '\n\t' or ch.isprintable() else f'\\x{ord(ch):02x}' for ch in text)
 
@@ -478,7 +475,7 @@ def agent_summary(root, files):
                     runs.append('kept running')
                 lines.append(f'  {machine}/{agent.get("name")}: {pair}, content {agent.get("content") or agent.get("group")}, mode {agent.get("mode") or "auto"}, posture {posture}, '
                              f'{"; ".join(runs) or "no schedule"}, dir {agent.get("dir")}')
-        return [esc(line.encode()) for line in lines]
+        return [safe(line) for line in lines]
     except Exception:  # an unparsable spec is refused by swarm_digest before the yes
         return []
 
@@ -488,7 +485,7 @@ def show(home, staged, signer, fingerprint, stale, notes, out, signers=(), diges
     out(f'  comment: {" ".join(signer.split()[2:]) or "(none)"}')
     out('agent_swarm_allowed_signers after this run (every key here is trusted by the scheduler and the agent set):')
     for line in signers:
-        out(f'  {esc(line.encode())}')
+        out(f'  {safe(line)}')
     for note in notes:
         out(f'NOTE: {note}')
     for name, files in staged.items():
@@ -503,7 +500,7 @@ def show(home, staged, signer, fingerprint, stale, notes, out, signers=(), diges
             state = 'new' if old is None else ('same' if old == data else 'changed')
             out(f'  {state:8} {sha(data)}  {len(data):7} B  {rel}')
         for rel in stale[name]:
-            out(f'  REMOVE   {esc(os.fsencode(rel))} (installed, not staged)')
+            out(f'  REMOVE   {safe(rel)} (installed, not staged)')
         if name == 'delegate-cron' and 'catalog_stable' in (digests or {}):
             for line in catalog_lines(sha(files[DIRS[name]]), digests['catalog_stable']):
                 out(f'  {line}')
@@ -641,21 +638,21 @@ def swarm_digest(root, files, home=None):
         data = module.parse_yaml(raw)
         refs = module.prompt_refs(data)
     except Exception as err:  # the module's SwarmError for a spec it cannot parse
-        raise Refusal(f'the staged swarm.yml cannot be read: {one_line(err)}') from None
+        raise Refusal(f'the staged swarm.yml cannot be read: {safe(err)}') from None
     missing = [rel for rel in refs if rel not in files]
     if missing:
-        raise Refusal(f'the staged swarm.yml names prompts that are not staged: {one_line(", ".join(missing))}')
+        raise Refusal(f'the staged swarm.yml names prompts that are not staged: {safe(", ".join(missing))}')
     big = [rel for rel, body in files.items() if rel in refs + ['swarm.yml'] and len(body) > module.MAX_FILE]
     if big:  # load_spec's read cap, which the files-level validate does not repeat
-        raise Refusal(f'agent-swarm would refuse the staged swarm file(s) over {module.MAX_FILE} bytes: {one_line(", ".join(sorted(big)))}')
+        raise Refusal(f'agent-swarm would refuse the staged swarm file(s) over {module.MAX_FILE} bytes: {safe(", ".join(sorted(big)))}')
     try:  # the check `agent-swarm sign` makes (validate at the files level, no host checks): a spec it would refuse is no spec to sign
         spec = module.Spec(None, data, {'swarm.yml': raw, **{rel: files[rel] for rel in refs}}, None)
         report, _ = module.validate(data, spec, {'home': os.path.realpath(home or Path.home())}, module.FILES)
     except Exception as err:
-        raise Refusal(f'the staged swarm.yml cannot be checked: {one_line(err)}') from None
+        raise Refusal(f'the staged swarm.yml cannot be checked: {safe(err)}') from None
     if report.errors:
         more = f' (+{len(report.errors) - 3} more)' if len(report.errors) > 3 else ''
-        raise Refusal(f'agent-swarm would refuse the staged swarm spec: {one_line("; ".join(report.errors[:3]))}{more}')
+        raise Refusal(f'agent-swarm would refuse the staged swarm spec: {safe("; ".join(report.errors[:3]))}{more}')
     return spec.digest
 
 
