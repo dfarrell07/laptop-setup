@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Drift checks for browser control by agents (docs/chrome.md). Read-only except `record`.
 
-Usage: browser-guard.py record BASELINE   record every native messaging host (manifest, target, its SHA-256, origins)
+Usage: browser-guard.py record BASELINE [--accept]
+                                          record every native messaging host (manifest, target, its SHA-256, origins);
+                                          with a baseline, one that `hosts` would report is held (prints `held` and
+                                          its lines, writes nothing) unless --accept
        browser-guard.py hosts BASELINE    print one line per host that is new since the baseline or changed
        browser-guard.py extension         print each profile with the Playwright extension; ?FOLDER: unlistable
        browser-guard.py cic HOME...       print each Claude home whose .claude.json has claudeInChromeDefaultEnabled true
@@ -104,7 +107,12 @@ def claude_host(manifest):
     return (any(re.fullmatch(re.escape(home) + pattern, real) for home in homes) or real.startswith(install))
 
 
-def record(baseline):
+def record(baseline, accept=False):
+    if not accept and os.path.exists(baseline):
+        found = list(drift(baseline))
+        if found:
+            print('held', *found, sep='\n')
+            return
     data = json.dumps(manifests(), indent=2, sort_keys=True) + '\n'
     try:
         with open(baseline, encoding='utf-8') as handle:
@@ -123,6 +131,11 @@ def record(baseline):
 
 
 def hosts(baseline):
+    for line in drift(baseline):
+        print(line)
+
+
+def drift(baseline):
     try:
         with open(baseline, encoding='utf-8') as handle:
             known = json.load(handle)
@@ -133,12 +146,12 @@ def hosts(baseline):
         if claude_host(manifest):
             continue
         if then is None:
-            print('new: %s runs %s' % (manifest, now['path']))
+            yield 'new: %s runs %s' % (manifest, now['path'])
         elif then.get('path') != now['path'] or then.get('sha256') != now['sha256']:
-            print('changed: %s runs %s' % (manifest, now['path']))
+            yield 'changed: %s runs %s' % (manifest, now['path'])
         # a baseline from before origins were recorded has none to compare: the next apply records them
         elif 'allowed_origins' in then and then['allowed_origins'] != now['allowed_origins']:
-            print('changed: %s runs %s, for other extensions than recorded' % (manifest, now['path']))
+            yield 'changed: %s runs %s, for other extensions than recorded' % (manifest, now['path'])
 
 
 def extension():
@@ -361,7 +374,7 @@ def profiles(data_dir, name):
 
 def main(argv):
     if len(argv) >= 3 and argv[1] == 'record':
-        record(argv[2])
+        record(argv[2], '--accept' in argv[3:])
     elif len(argv) >= 3 and argv[1] == 'hosts':
         hosts(argv[2])
     elif len(argv) == 2 and argv[1] == 'extension':
