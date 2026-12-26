@@ -633,6 +633,12 @@ class OneScriptReadsEveryCommandOnce(unittest.TestCase):
                     ('tee >> f <<EOF\nx\nEOF', 'Edit tool'), ('tee -a f > g <<EOF\nx\nEOF', 'Write tool')])
         self.passes(['tee > /dev/null <<EOF\nx\nEOF', 'tee >&2 <<EOF\nx\nEOF'])
 
+    def test_osascript_fed_by_a_heredoc_in_another_stage_is_judged_like_one_fed_directly(self):
+        script = 'tell application "Finder" to quit'
+        self.check([(f"cat <<'EOF' | osascript\n{script}\nEOF", 'osascript'),
+                    (f"osascript < <(cat <<'EOF'\n{script}\nEOF\n)", 'osascript')])
+        self.passes(["cat <<'EOF' | osascript\ndisplay notification \"hi\"\nEOF"])
+
     def passes(self, commands, background=False):
         for command in commands:
             with self.subTest(command=command):

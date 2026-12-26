@@ -527,7 +527,7 @@ def judge(command, background, watch, bounded=False, depth=0):
         if name == 'sfltool':
             yield PROMPT, SFLTOOL_REASON
         elif name == 'osascript':
-            if HEREDOC.search(seg_shown) and not scripted:
+            if HEREDOC.search(shown) and not scripted:
                 scripted.append(bool(OSASCRIPT.search(command)))  # a heredoc body is not in the text
             if OSASCRIPT.search(seg) or (scripted and scripted[0]):
                 yield PROMPT, OSASCRIPT_REASON
