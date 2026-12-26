@@ -737,6 +737,16 @@ def check_filler(mod, delegate, scratch):
 
 # ---- burner -----------------------------------------------------------------------------------------------------------
 
+def probe_exit(cmd, absent_code):
+    """True when the command exits 0 (found), False when it exits absent_code (cleanly not found), None for any other exit or a
+    command that cannot run: a failure of the tool is no evidence that the thing is absent (accept-post-sign.py accepts only 113)."""
+    try:
+        code = subprocess.run(cmd, capture_output=True).returncode
+    except OSError:
+        return None
+    return True if code == 0 else False if code == absent_code else None
+
+
 def check_burner(repo, apply_checkout):
     defaults = (repo / 'roles/claude/defaults/main.yml').read_text()
     value = re.findall(r'^claude_lapse_burner_enabled:\s*(\S+)', defaults, re.M)
@@ -750,10 +760,14 @@ def check_burner(repo, apply_checkout):
         report('SKIP', 'burner on this machine', 'macOS only: run on the Mac after `make apply CHUNK=agents`')
         return
     plist = HOME / 'Library/LaunchAgents' / (BURNER_LABEL + '.plist')
-    loaded = subprocess.run(['/bin/launchctl', 'print', 'gui/%d/%s' % (os.getuid(), BURNER_LABEL)], capture_output=True).returncode == 0
-    running = subprocess.run(['/usr/bin/pgrep', '-f', '/delegate-lapse-burner( |$)'], capture_output=True).returncode == 0
+    loaded = probe_exit(['/bin/launchctl', 'print', 'gui/%d/%s' % (os.getuid(), BURNER_LABEL)], 113)  # 113: could not find service
+    running = probe_exit(['/usr/bin/pgrep', '-f', '/delegate-lapse-burner( |$)'], 1)  # 1: no process matched
     left = [what for what, there in (('LaunchAgent plist', plist.exists()), ('job loaded', loaded), ('process running', running))
             if there]
+    unknown = [what for what, there in (('job loaded', loaded), ('process running', running)) if there is None]
+    if unknown:
+        # a launchctl or pgrep that cannot answer (permission, no gui domain, not found) proves nothing: never a PASS
+        left += ['%s: cannot tell' % what for what in unknown]
     # the role keeps the script once delegate-cron has a verified catalog; with no job it never runs
     script = ' (the script is still installed)' if (HOME / '.local/bin/delegate-lapse-burner').exists() else ''
     report('FAIL' if left else 'PASS', 'burner on this machine', (', '.join(left) or 'no plist, job or process') + script)
