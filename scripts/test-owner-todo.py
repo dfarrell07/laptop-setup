@@ -271,6 +271,10 @@ class TodoQueueTests(unittest.TestCase):
     def names(self, result):
         return [item['name'] for item in result['items']]
 
+    @staticmethod
+    def step(ident, command, **extra):
+        return dict({'id': ident, 'uid': os.geteuid(), 'needs': ['x'], 'what': 'w', 'command': command, 'why': ''}, **extra)
+
     def test_queued_steps_are_listed_and_a_login_task_is_listed_once(self):
         rows = [{'name': 'acli', 'title': 'Jira', 'state': 'missing'}]
         queue = {'items': [
@@ -296,52 +300,26 @@ class TodoQueueTests(unittest.TestCase):
         self.assertTrue(result['items'][0]['note'].startswith('todo-here jira-relogin: '), result['items'][0]['note'])
         self.assertTrue(result['items'][0]['note'].endswith('| ends soon'), result['items'][0]['note'])
 
-    def test_a_queued_step_that_runs_a_listed_logins_fix_replaces_the_generated_row(self):
-        rows = [{'name': 'ci-registry', 'title': 'CI', 'state': 'missing', 'fix': 'ci-login'},
-                {'name': 'drive', 'title': 'Drive', 'state': 'missing', 'fix': 'drive-pull auth owner'},
-                {'name': 'acli', 'title': 'Jira', 'state': 'missing', 'fix': 'relogin acli'}]
-        queue = {'items': [
-            {'id': 'expiring-ci-registry', 'uid': os.geteuid(), 'needs': ['browser login'], 'what': 'CI login ends 2026-12-30',
-             'command': 'cd ~/laptop-setup && ci-login', 'why': 'no harm until Jan 3'},
-            {'id': 'drive-pull-owner', 'uid': os.geteuid(), 'needs': ['browser login'], 'what': 'Drive consent',
-             'command': 'drive-pull auth owner', 'why': 'touch'},
-            {'id': 'helper', 'uid': os.geteuid(), 'needs': ['x'], 'what': 'w', 'command': 'ci-login-helper', 'why': ''},
-            {'id': 'other-account', 'uid': os.geteuid() + 1, 'needs': ['x'], 'what': 'w', 'command': 'relogin acli', 'why': ''}]}
-        result = self.merged(rows, queue)
-        self.assertEqual(self.names(result), ['acli', 'expiring-ci-registry', 'drive-pull-owner', 'helper', 'other-account'])
-        self.assertEqual([i['kind'] for i in result['items'] if i['name'] == 'acli'], ['login'])
-
-    def test_fix_in_needs_the_fix_at_the_start_of_a_part_of_the_command(self):
-        for command in ['ci-login', 'cd ~/laptop-setup && ci-login', 'FOO=1 ci-login', 'make x; ci-login | cat', 'ci-login # now']:
-            self.assertTrue(todo.fix_in('ci-login', command), command)
-        for command in ['echo ci-login', '# ci-login', 'ci-login.sh', 'ci-login-helper', 'see ci-login', 'make plan # ci-login',
-                        'open https://x/?next=ci-login', 'todo-here done ci-login', 'ci-login --help', 'ci-login --force', '',
-                        'echo "foo; ci-login; bar"', "echo 'a && ci-login && b'", 'echo $(a; ci-login; b)', 'echo `a; ci-login; b`',
-                        'cd ~/laptop-setup || ci-login', '# later; ci-login', 'ssh box "cd x && ci-login"']:
-            self.assertFalse(todo.fix_in('ci-login', command), command)
-        for fix in (None, '', '  ', 5):
-            self.assertFalse(todo.fix_in(fix, 'ci-login'))
-        self.assertTrue(todo.fix_in('drive-pull auth owner', 'drive-pull auth owner'))
-        self.assertFalse(todo.fix_in('drive-pull auth owner', 'drive-pull auth owners'))
-
-    def test_a_queued_step_that_cannot_be_pasted_or_is_for_another_machine_leaves_the_generated_row(self):
+    def test_only_a_queued_step_that_runs_exactly_a_listed_logins_fix_here_is_shown_as_that_login(self):
         rows = [{'name': 'ci-registry', 'title': 'CI', 'state': 'missing', 'fix': 'ci-login'}]
-        for what, command, why in [('CI login', 'ci-login (only if the token is old)', 'w'), ('On the Mac: CI login', 'ci-login', 'w'),
-                                   ('CI login', 'ci-login', 'run this on the Mac')]:
-            with self.subTest(what=what, why=why):
-                queue = {'items': [{'id': 'ci', 'uid': os.geteuid(), 'needs': ['root password'], 'what': what, 'command': command, 'why': why}]}
-                self.assertEqual(self.names(self.merged(rows, queue)), ['ci-registry', 'ci'])
-
-    def test_the_words_an_earlier_queued_step_left_on_a_dropped_login_row_move_to_the_step_that_replaces_it(self):
-        rows = [{'name': 'ci-registry', 'title': 'CI', 'state': 'missing', 'fix': 'ci-login'}]
-        queue = {'items': [
-            {'id': 'first-ci', 'uid': os.geteuid(), 'needs': ['browser login'], 'what': 'CI', 'command': 'relogin ci-registry',
-             'why': 'first'},
-            {'id': 'y', 'uid': os.geteuid(), 'needs': ['browser login'], 'what': 'CI login', 'command': 'ci-login', 'why': 'second'}]}
-        result = self.merged(rows, queue)
-        self.assertEqual(self.names(result), ['y'])
-        self.assertIn('first', result['items'][0]['note'])
-        self.assertIn('second', result['items'][0]['note'])
+        for command in ['ci-login', 'cd ~/laptop-setup && ci-login', 'cd $HOME/laptop-setup && ci-login', 'relogin ci-registry']:
+            for ident in ['q', 'login-ci-registry']:
+                with self.subTest(command=command, id=ident):
+                    result = self.merged(rows, {'items': [self.step(ident, command, why='CI pushes wait')]})
+                    self.assertEqual(self.names(result), ['ci-registry'])
+                    self.assertIn('CI pushes wait', result['items'][0]['note'])
+        cases = [{'command': command} for command in (
+            'echo ci-login', '# ci-login', 'ci-login-helper', 'ci-login --help', 'todo-here done ci-login', 'ssh box "ci-login"',
+            'test -f x && ci-login', 'cd ~/laptop-setup || ci-login', 'cd ~/house && ci-login', 'DOCKER_CONFIG=~/.agent ci-login',
+            'ci-login  # on the Mac mini', 'ci-login (only if the token is old)')]
+        cases += [{'what': 'On the Mac: CI login'}, {'why': 'run this on the MacBook'}, {'why': 'the old laptop has no login'},
+                  {'uid': os.geteuid() + 1}, {'id': 'login-ci-registry', 'why': 'on the Mac mini, its token expired'}]
+        for change in cases:
+            with self.subTest(**change):
+                result = self.merged(rows, {'items': [dict(self.step('q', 'ci-login'), **change)]})
+                self.assertEqual(len(result['items']), 2)
+        own = {'items': [self.step('login-ci-registry', 'relogin ci-registry', by='logins', why='expired')]}
+        self.assertEqual([i['note'] for i in self.merged(rows, own)['items']], [''])  # queued by `logins --todo`: nothing to add
 
     def test_commands_that_cannot_be_pasted_are_flagged_on_the_step(self):
         bad = ['', 'make yubikey-sync', 'cd ~/src/dfarrell07/laptop-setup && make x', 'cd ~/laptop-setup && make a (only if not joined)',
@@ -363,7 +341,7 @@ class TodoQueueTests(unittest.TestCase):
         probe = lambda p, state: ('todo', '')
         queue = {'items': [{'id': 'notes-mac', 'needs': ['x'], 'what': 'ON THE MAC: set up the notes store', 'uid': os.geteuid(),
                             'command': 'cd ~/laptop-setup && make agent-notes-init', 'why': 'Mac step'}]}
-        same = {'items': [dict(queue['items'][0], id='notes-here', what='Set up the notes store')]}
+        same = {'items': [dict(queue['items'][0], id='notes-here', what='Set up the notes store', why='first touch')]}
         with mock.patch.object(rollout, 'host_is_linux', return_value=True):
             mac = todo.build({'chunks': []}, {'logins': []}, CATALOG, list(CATALOG), rollout, actions=actions, acks={}, probe=probe, queue=queue)
             here = todo.build({'chunks': []}, {'logins': []}, CATALOG, list(CATALOG), rollout, actions=actions, acks={}, probe=probe, queue=same)
@@ -371,6 +349,24 @@ class TodoQueueTests(unittest.TestCase):
         self.assertEqual(len(here['items']), 1)
         self.assertIn('cd ~/laptop-setup && make agent-notes-init', here['items'][0]['note'])  # its words and command are kept whole
         self.assertIn('Set up the notes store', here['items'][0]['note'])
+
+    def test_two_queued_steps_are_never_shown_as_one(self):
+        for one, other in [('cd ~/health && make yubikey-sync', 'cd ~/house && make yubikey-sync'), ('relogin gh', 'relogin gh')]:
+            with self.subTest(command=one):
+                queue = {'items': [self.step('first', one), self.step('second', other)]}
+                self.assertEqual(self.names(self.merged([], queue)), ['first', 'second'])
+
+    def test_a_queued_step_for_another_folder_or_machine_stays_beside_the_listed_step(self):
+        actions = {'sync': act(probe={'argv': ['p']}, command='make yubikey-sync')}
+        step = self.step('q', 'cd ~/laptop-setup && make yubikey-sync', why='keys changed')
+        cases = [({'account': 'daniel', 'by': 'Mac Setup'}, ['sync']), ({'command': 'cd ~/house && make yubikey-sync'}, ['sync', 'q']),
+                 ({'command': 'make yubikey-sync'}, ['sync', 'q']),  # which checkout is not said
+                 ({'why': 'the Mac mini has the old keys'}, ['sync', 'q'])]
+        for change, shown in cases:
+            with self.subTest(change=change), mock.patch.object(rollout, 'host_is_linux', return_value=True):
+                result = todo.build({'chunks': []}, {'logins': []}, CATALOG, list(CATALOG), rollout, actions=actions, acks={},
+                                    probe=lambda p, state: ('todo', ''), queue={'items': [dict(step, **change)]})
+                self.assertEqual([name.split(' [')[0] for name in self.names(result)], shown)
 
     def test_a_queued_step_with_extra_commands_stays_beside_the_listed_step(self):
         actions = {'notes': act(probe={'argv': ['p']}, command='make agent-notes-init')}

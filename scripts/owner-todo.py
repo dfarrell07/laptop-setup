@@ -219,12 +219,13 @@ def login_items(logins):
         if row.get('state') in LOGIN_TODO:
             needs = row.get('needs') if isinstance(row.get('needs'), str) and row.get('needs').strip() else 'browser/SSO login'
             items.append({'kind': 'login', 'name': row['name'], 'needs': needs,
-                          'command': 'relogin ' + shlex.quote(row['name']), 'why': row.get('detail') or f"{row.get('title', row['name'])}: {row['state']}",
-                          'note': ''})
+                          'command': 'relogin ' + shlex.quote(row['name']), 'fix': row.get('fix'),
+                          'why': row.get('detail') or f"{row.get('title', row['name'])}: {row['state']}", 'note': ''})
     return items
 
 
 STALE_CLONE = re.compile(r'(?:~|\$HOME|/home/[^/\s]+)/src/dfarrell07/laptop-setup(?![\w-])')
+OTHER_MACHINE = re.compile(r'\b(?:mac(?:os|book)?|mini|old laptop|other machine)\b', re.I)
 PROSE = re.compile(r'\((?:only|if|optional|see|then)\b|^\s*(?:see|edit|run|open|go)\s', re.I)
 
 
@@ -266,7 +267,7 @@ def todo_items(todo, logged):
             continue
         ident = clean(row['id'])[:60]
         name = ident[len('login-'):] if ident.startswith('login-') else None
-        if name in commands and commands[name] == row['command'] and row.get('uid') == os.geteuid():
+        if name in commands and commands[name] == row['command'] and row.get('by') == 'logins' and row.get('uid') == os.geteuid():
             continue
         needs = row.get('needs')
         needs = ', '.join(clean(n)[:40] for n in needs if isinstance(n, str)) if isinstance(needs, list) else clean(needs or '')[:40]
@@ -276,7 +277,10 @@ def todo_items(todo, logged):
         note = clean(row.get('why') or '')[:1600]  # todo-here's own cap on why; a held step carries its options and recommendation
         items.append({'kind': 'todo', 'name': ident + who, 'needs': needs or 'you', 'command': clean(row['command'])[:500],
                       'why': clean(row['what'])[:500], 'note': f'WARNING, fix the step: {problem}. {note}'.strip() if problem else note,
-                      'own': row.get('uid') == os.geteuid(), 'problem': bool(problem)})
+                      # may stand for a listed step: from this account, and not for another machine (a Mac mirror runs the same words)
+                      'here': (row.get('uid') == os.geteuid() and not problem
+                               and not OTHER_MACHINE.search(f"{ident} {row['what']} {row['command']} {note}")),
+                      'problem': bool(problem)})
     if skipped:
         notes.append(f'{skipped} items skipped: malformed')
     return items, notes
@@ -537,32 +541,15 @@ LOGIN_CHECKS = {'registry-redhat-machine': 'podman-machine-registry-login'}
 NO_QUEUE = {'items': []}  # no todo-here here; an explicit None is a queue that read as JSON null
 
 
-OTHER_MACHINE = re.compile(r'\b(?:mac|macos|mini|other machine)\b', re.I)
-
-
-def same_command(command):
-    """The command without a leading `cd DIR && `, which a queued step adds and a listed step does not."""
-    return re.sub(r'^\s*cd\s+\S+\s*&&\s*', '', command).strip()
-
-
-def fix_in(fix, command):
-    """Whether `command` runs exactly the catalog fix `fix`: some part of it, between `&&`, `;` and `|` (a trailing ` # comment`
-    cut off, a leading VAR=value skipped), is the fix and nothing more. `cd ~/laptop-setup && ci-login` is; `echo ci-login`,
-    `# ci-login`, `ci-login.sh`, `ci-login-helper` and `ci-login --help` are not: the generated row stays, or takes the step as a note.
-    A command with a quote, a backtick, `$(` or `||` is never a match: the fix may sit inside the text or run only when something fails."""
-    if not (isinstance(fix, str) and fix.strip()) or re.search(r'''["'`]|\$\(|\|\|''', command):
-        return False
-    fix = fix.strip()
-    for part in re.split(r'&&|;|\|', re.sub(r'(?:^|\s)#.*', '', command)):
-        part = re.sub(r'^\s*(?:[A-Za-z_]\w*=\S*\s+)*', '', part)
-        if part.strip() == fix:
-            return True
-    return False
+def is_step(row, item):
+    """Whether queued `row` asks for the generated step `item`: the same command, or the login's own fix, run where that one runs,
+    in ~/laptop-setup. Anything more or less (another folder, a variable in front, an extra argument) is another step."""
+    command = re.sub(rf'^\s*cd\s+(?:~|\$HOME|{re.escape(str(Path.home()))})/laptop-setup/?\s*&&\s*', '', row['command']).strip()
+    return item['kind'] != 'todo' and command in (item['command'], item.get('fix'))
 
 
 def build(state, logins, catalog, enabled, rollout, live=True, actions=None, acks=None, probe=run_probe, queue=NO_QUEUE):
     logged = login_items(logins)
-    fixes = {r['name']: r.get('fix') for r in logins.get('logins', []) if isinstance(r, dict) and 'name' in r}
     queued, queue_notes = todo_items(queue, logged)
     covered = {LOGIN_CHECKS[i['name']] for i in logged if i['name'] in LOGIN_CHECKS}
     rows = {c['name']: c for c in state.get('chunks', [])}
@@ -581,23 +568,15 @@ def build(state, logins, catalog, enabled, rollout, live=True, actions=None, ack
     covered |= {c for step in steps for c in step['covers']}
     items, unknown = chunk_items(state, catalog, enabled, rollout, covered)
     ordered = order_items(items + steps + logged, catalog, unknown_actions)
-    for row in queued:  # a queued step that runs the command of a listed step is that step: show it once, keep its words as a note
-        # not a step written for another machine (a Mac mirror runs the same words in another place), and its words are kept whole
-        twin = next((i for i in ordered if row['own'] and row['command'] and not OTHER_MACHINE.search(f"{row['why']} {row['name']}")
-                     and same_command(i.get('command', '')) == same_command(row['command'])), None)
+    for row in queued:
+        # A queued step that asks for a listed one is shown once, as that one, with its words as a note. Two queued steps are never
+        # one: the same command may be meant for two accounts, and both have to be marked done.
+        twin = next((i for i in ordered if row['here'] and is_step(row, i)), None)
         if twin:
             text = f"todo-here {row['name']}: {row['why']} | {row['command']} | {row['note']}"
             twin['note'] = f"{twin['note']} | {text}" if twin.get('note') else text
         else:
             ordered.append(dict(row, blocked_by=[]))  # free text names: no step waits on one, and one waits on nothing
-            if row['own'] and not row['problem'] and not OTHER_MACHINE.search(f"{row['why']} {row['name']} {row['note']}"):
-                # a queued step whose command runs a listed login's own fix (`ci-login`, `drive-pull auth owner`) is that login's
-                # task with its reasons: the generated row would ask for the same thing twice, so only the queued step stays
-                gone = [i for i in ordered if i.get('kind') == 'login' and fix_in(fixes.get(i['name']), row['command'])]
-                ordered = [i for i in ordered if i not in gone]
-                for i in gone:  # words an earlier queued step left on the dropped row move to the step that replaces it
-                    if i.get('note'):
-                        ordered[-1]['note'] = f"{ordered[-1]['note']} | {i['note']}" if ordered[-1].get('note') else i['note']
     return {'items': ordered, 'unknown_chunks': unknown, 'unknown_actions': unknown_actions,
             'logins_failed': logins.get('failed', ''), 'todo_notes': queue_notes, 'live': live,
             'unknown_logins': [r['name'] + (f" ({r['detail']})" if r.get('detail') else '') for r in logins.get('logins', [])
