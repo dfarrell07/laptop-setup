@@ -311,7 +311,8 @@ for each standing agent on this machine, looks for a session of the agent's name
   remove `~/.local/state/agent-swarm/ensure-starts.json` (the line says so). The agent starts within 20
   minutes: the file also holds since when its session is dead, so that one gets its 10 minutes anew (`agentd stop NAME`
   clears it sooner). It holds the counts of every agent here: another one that keeps crashing gets new starts too.
-  Left alone, the cap lifts by itself 24 hours after the agent's oldest start in the file (the line says so).
+  Left alone, the cap lifts at the next reboot or 24 hours after the oldest start it counts (the line says so): the cap of 3
+  counts only the starts since the last boot, the cap of 12 all of the last day, and older ones in the file count toward neither.
 
 A standing agent with a worktree starts in the same folder every time ([agent-start](agent-start.md#sessions-the-swarm-owns)),
 so under an unchanged name and title it finds the handoff its earlier session left. The worktree itself is fresh:
