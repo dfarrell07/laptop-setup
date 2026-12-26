@@ -828,6 +828,17 @@ class OneScriptReadsEveryCommandOnce(unittest.TestCase):
         self.check([('cat <(cat > f <<EOF\nhi\nEOF\n)', 'Write tool'), ('cat <(tee f <<EOF\nhi\nEOF\n)', 'Write tool')])
         self.passes(['cat <(cat <<EOF\nhi\nEOF\n)', 'cat > /dev/null <<EOF\nhi\nEOF'])
 
+    def test_the_paren_of_a_case_pattern_does_not_end_a_substitution(self):
+        self.check([('echo $(case a in a) pkill -f gate;; esac)', 'TaskStop'), ('echo $(case a in a|b) rm -rf /tmp;; esac)', ROOT_LEVEL)],
+                   background=True)
+        self.check([('echo $(case a in a) rm -rf /tmp;; esac)', ROOT_LEVEL)])
+        self.passes(['echo $(case a in a) echo x;; esac) y', 'echo $(echo case x); ls', 'echo "$(case $x in a) echo y;; esac)"'])
+
+    def test_osascript_in_a_group_fed_by_a_heredoc_is_judged_by_the_heredoc(self):
+        self.check([('{ osascript; } <<EOF\ntell application "Finder" to quit\nEOF', 'osascript'),
+                    ('( osascript ) <<EOF\ntell application "Finder" to quit\nEOF', 'osascript')])
+        self.passes(['{ osascript; } <<EOF\ndisplay notification "x"\nEOF'])
+
 
 if __name__ == '__main__':
     unittest.main()

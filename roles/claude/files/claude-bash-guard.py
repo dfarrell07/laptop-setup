@@ -48,6 +48,7 @@ HEREDOC = re.compile(rf'(?<!<)<<(?!<)(-?)[ \t]*((?:{WORD_PART})+)')
 # where one command ends and the next begins: && || | |& ; newline ` ( ) a single & (not the & of 2>&1, >&2, &>f) and a
 # { or } standing alone as a word (not `${x}`, `{a,b}` or find's `{}`)
 SEPARATOR = re.compile(r'&&|\|\||\|&|[;\n`()]|(?<!>)\||(?<![<>&|])&(?![>&])|(?<![^\s;&|()`])[{}](?![^\s;&|()`])')
+GROUP_HEREDOC = re.compile(r'[})]\s*\d*<<(?!<)')  # { osascript; } <<EOF: the heredoc feeds the whole group
 PIPELINE_END = re.compile(r'&&|\|\||[;\n`]|(?<![<>&|])&(?![>&])')  # SEPARATOR without |, |&, parentheses and braces
 ASSIGN = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\+?=')
 KEYWORDS = {'!', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', 'builtin'}
@@ -586,6 +587,32 @@ def shell_script(words, at):
     return i if has_c and i < len(words) else None
 
 
+PAREN_OR_CASE = re.compile(r'[()]|(?<![\w$-])(?:case|esac)(?![\w-])')
+
+
+def closing(shown, at):
+    """(index after the parenthesis that closes the one at `at`, whether there is one). The ) that ends a case pattern
+    (`case a in a) pkill x;; esac`) closes nothing. One pass: the case and esac words are found as the parentheses are."""
+    depth, cases = 0, []  # cases: the depth at which each open case sits
+    for m in PAREN_OR_CASE.finditer(shown, at):
+        token = m.group(0)
+        if token == '(':
+            depth += 1
+        elif token == ')':
+            if cases and cases[-1] == depth:
+                continue
+            depth -= 1
+            if depth == 0:
+                return m.end(), True
+        elif token == 'case':
+            before = shown[:m.start()].rstrip(' \t')
+            if not before or before[-1] in ';&|(){\n`' or before.endswith(('then', 'do', 'else')):  # in command position
+                cases.append(depth)
+        elif cases and cases[-1] == depth:
+            cases.pop()
+    return len(shown), False
+
+
 def substitutions(shown):
     """(start, end, body start, body end, kind) of each outermost command substitution in the masked text: `$( ... )` (also
     `$(( ... ))`), a process substitution `<( ... )` or `>( ... )` (parentheses balanced), or a backtick pair; kind is its first
@@ -593,13 +620,8 @@ def substitutions(shown):
     found, i, n = [], 0, len(shown)
     while i < n:
         if shown.startswith(('$(', '<(', '>('), i):
-            depth, j = 0, i + 1
-            while j < n:
-                depth += (shown[j] == '(') - (shown[j] == ')')
-                j += 1
-                if depth == 0:
-                    break
-            found.append((i, j, i + 2, j - 1 if depth == 0 else j, shown[i]))
+            j, closed = closing(shown, i + 1)
+            found.append((i, j, i + 2, j - 1 if closed else j, shown[i]))
             i = j
         elif shown[i] == '`' and shown.find('`', i + 1) > 0:
             j = shown.find('`', i + 1) + 1
@@ -710,7 +732,7 @@ def judge(command, background, watch, bounded=False, depth=0, inside=False, whol
         if name == 'sfltool':
             yield PROMPT, SFLTOOL_REASON
         elif name == 'osascript':
-            if heredoc_in(a, b) and not scripted:
+            if (heredoc_in(a, b) or GROUP_HEREDOC.search(shown)) and not scripted:
                 scripted.append(bool(OSASCRIPT.search(whole)))  # a heredoc body is not in the text
             if OSASCRIPT.search(seg) or (scripted and scripted[0]):
                 yield PROMPT, OSASCRIPT_REASON
