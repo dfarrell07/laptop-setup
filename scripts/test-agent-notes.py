@@ -4,6 +4,7 @@
 Real age and ssh-keygen, two machines sharing the store's age identity and signing key, and a local bare repository
 standing in for the shared store.
 """
+import atexit
 import hashlib
 import json
 import os
@@ -140,6 +141,8 @@ class NotesCase(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('agent_notes_inproc', SCRIPT)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
+        # the tool flushes its verify cache at exit: after tearDown that would recreate this test's deleted HOME in $TMPDIR
+        self.addCleanup(atexit.unregister, mod.flush_verified)
         old = os.environ['HOME']
         os.environ['HOME'] = str(self.m1.home)
         self.addCleanup(os.environ.__setitem__, 'HOME', old)
@@ -442,19 +445,11 @@ class Policy(NotesCase):
         self.assertEqual(self.m1.run('read', '--area', 'review').returncode, 4)
 
     def test_a_full_spool_refuses_loudly_and_writes_nothing(self):
-        import importlib.util
-        spec = importlib.util.spec_from_file_location('agent_notes', SCRIPT)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        old_home = os.environ.get('HOME')
-        os.environ['HOME'] = str(self.m1.home)
-        try:
-            mod.SPOOL_CAP = 100
-            with self.assertRaises(mod.NotConfigured) as caught:
-                mod.append('review', 'i', 'item', b'{"a": 1}')
-            self.assertIn('spool is over', str(caught.exception))
-        finally:
-            os.environ['HOME'] = old_home
+        mod = self.module()
+        mod.SPOOL_CAP = 100
+        with self.assertRaises(mod.NotConfigured) as caught:
+            mod.append('review', 'i', 'item', b'{"a": 1}')
+        self.assertIn('spool is over', str(caught.exception))
         self.assertEqual(self.notes(self.m1), [])
 
 
@@ -595,21 +590,13 @@ class Tampering(NotesCase):
             self.assertFalse(mod.RECIPIENT.fullmatch(bad), bad)
 
     def test_the_signature_covers_the_path_on_its_own(self):
-        import importlib.util
-        spec = importlib.util.spec_from_file_location('agent_notes_sig', SCRIPT)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        old = os.environ['HOME']
-        os.environ['HOME'] = str(self.m1.home)
-        try:
-            p = mod.paths()
-            sig = mod.sign(p, mod.signed_bytes('test-store', 'review/2026-01/a.note', b'{}', b'ct'))
-            self.assertTrue(mod.verify(p, sig, mod.signed_bytes('test-store', 'review/2026-01/a.note', b'{}', b'ct')))
-            for other in (('other-store', 'review/2026-01/a.note', b'{}', b'ct'), ('test-store', 'handoff/2026-01/a.note', b'{}', b'ct'),
-                          ('test-store', 'review/2026-01/a.note', b'{ }', b'ct'), ('test-store', 'review/2026-01/a.note', b'{}', b'cu')):
-                self.assertFalse(mod.verify(p, sig, mod.signed_bytes(*other)), other)
-        finally:
-            os.environ['HOME'] = old
+        mod = self.module()
+        p = mod.paths()
+        sig = mod.sign(p, mod.signed_bytes('test-store', 'review/2026-01/a.note', b'{}', b'ct'))
+        self.assertTrue(mod.verify(p, sig, mod.signed_bytes('test-store', 'review/2026-01/a.note', b'{}', b'ct')))
+        for other in (('other-store', 'review/2026-01/a.note', b'{}', b'ct'), ('test-store', 'handoff/2026-01/a.note', b'{}', b'ct'),
+                      ('test-store', 'review/2026-01/a.note', b'{ }', b'ct'), ('test-store', 'review/2026-01/a.note', b'{}', b'cu')):
+            self.assertFalse(mod.verify(p, sig, mod.signed_bytes(*other)), other)
 
     def test_an_absurd_timestamp_or_counter_in_a_header_is_skipped_not_fatal(self):
         note = self.publish_one()
