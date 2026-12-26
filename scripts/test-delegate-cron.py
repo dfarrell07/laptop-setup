@@ -622,7 +622,7 @@ class ArtifactsTests(Base):
                 self.assertEqual((kept / 'harvested-ok').exists(), marked)
 
     def test_a_marker_the_run_planted_itself_is_removed_before_its_findings_are_kept(self):
-        for plant in ('file', 'folder', 'full folder', 'link'):
+        for plant in ('file', 'folder', 'full folder', 'link', 'in a read-only folder'):
             for case, answer, finish in (('no-result', '', 0), ('failed', 'x', 1), ('ok', 'VERDICT: clean\n', 0)):
                 with self.subTest('%s %s' % (plant, case)):
                     self.setUp()
@@ -631,7 +631,7 @@ class ArtifactsTests(Base):
                     run = self.written(prompt)
                     (run / 'findings.md').write_text('minor: a.py:3 x\nreported\n')
                     marker = run / 'harvested-ok'
-                    if plant == 'file':
+                    if plant in ('file', 'in a read-only folder'):
                         marker.write_text('')
                     elif plant == 'link':
                         marker.symlink_to(self.env.tmp)
@@ -640,6 +640,8 @@ class ArtifactsTests(Base):
                         if plant == 'full folder':
                             (marker / 'deep').mkdir()
                             (marker / 'deep' / 'x').write_text('x')
+                    if plant == 'in a read-only folder':
+                        os.chmod(run, 0o500)  # the run's own folder: the marker cannot be unlinked until the scheduler takes that back
                     self.env.finish(finish)
                     self.env.tick(self.at(6, 31))
                     kept = job / 'artifacts' / 'internal' / run.name
@@ -649,6 +651,24 @@ class ArtifactsTests(Base):
                     else:
                         self.assertFalse(os.path.lexists(kept / 'harvested-ok'))
                     self.assertTrue(self.env.tmp.exists())
+
+    def test_a_marker_that_cannot_be_removed_keeps_the_folder_from_being_published(self):
+        self.env.cfg({'result_text': 'VERDICT: clean\n'})
+        prompt, job = self.start()
+        run = self.written(prompt)
+        (run / 'findings.md').write_text('minor: a.py:3 x\nreported\n')
+        (run / 'harvested-ok').write_text('')
+        self.env.finish(0)
+        real_unlink = os.unlink
+
+        def unlink(path, *args, **kwargs):
+            if path == 'harvested-ok':
+                raise OSError(5, 'Input/output error')
+            return real_unlink(path, *args, **kwargs)
+        with mock.patch.object(os, 'unlink', unlink):
+            self.env.tick(self.at(6, 31))
+        self.assertFalse((job / 'artifacts' / 'internal' / run.name).exists())  # not published with the run's own marker
+        self.assertIn('a harvested-ok left by the run is not removed', self.env.log())
 
     def test_a_run_without_findings_gets_no_marker_and_a_link_in_its_place_is_not_followed(self):
         kept = self.harvested('VERDICT: clean\n', findings=None)
