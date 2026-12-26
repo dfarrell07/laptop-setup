@@ -277,7 +277,9 @@ def stage(text, shown):
         return '', [], []
     at, chain = found
     word, masked = pairs[at]
-    return ('' if set(masked) == {'_'} and re.search(r'\s', word) else os.path.basename(word)), chain, [w for w, _ in pairs[at:]]
+    words = [w for w, _ in pairs[at:]]
+    words[0] = word.lstrip('{') or word  # zsh runs {rm -rf /tmp} too
+    return ('' if set(masked) == {'_'} and re.search(r'\s', word) else os.path.basename(words[0])), chain, words
 
 
 def writes_file(shown, text):
@@ -525,7 +527,7 @@ def file_heredoc(command):
             for text in blank:
                 text[m.start():m.end()] = ' ' * (m.end() - m.start())
         shown, plain = ''.join(blank[0]), ''.join(blank[1])
-        shown = blank_substitutions(shown, processes_only=True)
+        shown = blank_substitutions(shown, processes_only=True, keep=[m.start() for m in ops])  # cat <(cat > f <<E ...)
         # with substitutions kept (a cat in `x=$(cat > f <<E ...)`), those inside another blanked (`$(cat $(x) > f <<E)`), and
         # all blanked (`cat >> $(path) <<E`: the heredoc follows the closing parenthesis but belongs to the cat)
         for view in dict.fromkeys([blank_below(shown, level) for level in range(4)] + [shown]):
@@ -608,11 +610,14 @@ def substitutions(shown):
     return found
 
 
-def blank_substitutions(shown, processes_only=False):
+def blank_substitutions(shown, processes_only=False, keep=()):
     """The substitutions blanked: a process substitution to spaces (it is no word), the others to underscores (what
-    runs inside is not this command's own). processes_only leaves `$( ... )` and backticks as they are."""
+    runs inside is not this command's own). processes_only leaves `$( ... )` and backticks as they are; a substitution that
+    holds one of the positions in `keep` is left as it is."""
     out, last = [], 0
     for start, end, _, _, kind in substitutions(shown):
+        if any(start <= k < end for k in keep):
+            continue
         if kind in '<>':
             fill = ' ' * (end - start)
         elif processes_only:

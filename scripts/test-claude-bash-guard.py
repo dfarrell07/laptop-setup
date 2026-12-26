@@ -820,6 +820,14 @@ class OneScriptReadsEveryCommandOnce(unittest.TestCase):
                     ('rm -rf @(a|b) /tmp', ROOT_LEVEL)])
         self.passes(['rm -rf /a/b/!(keep)', 'ls !(a|b)', 'files=(a b c)', '(cd /a/b; ls)', 'echo $(( (1+2) * 3 ))'])
 
+    def test_a_zsh_brace_without_spaces_runs_its_command(self):
+        self.check([('{rm -rf /tmp}', ROOT_LEVEL), ('{sfltool dumpbtm}', 'sfltool'), ('{sh -c "rm -rf /tmp"}', ROOT_LEVEL)])
+        self.passes(['echo {a,b}', 'ls {}', 'find . -exec ls {} +'])
+
+    def test_a_file_heredoc_inside_a_process_substitution_is_seen(self):
+        self.check([('cat <(cat > f <<EOF\nhi\nEOF\n)', 'Write tool'), ('cat <(tee f <<EOF\nhi\nEOF\n)', 'Write tool')])
+        self.passes(['cat <(cat <<EOF\nhi\nEOF\n)', 'cat > /dev/null <<EOF\nhi\nEOF'])
+
 
 if __name__ == '__main__':
     unittest.main()
