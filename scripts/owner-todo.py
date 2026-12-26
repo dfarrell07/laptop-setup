@@ -545,8 +545,15 @@ def same_command(command):
     return re.sub(r'^\s*cd\s+\S+\s*&&\s*', '', command).strip()
 
 
+def fix_in(fix, command):
+    """Whether `command` runs the catalog fix `fix` as whole words, after any `cd DIR &&`, `&&` or `;`: `ci-login` is in
+    `cd ~/laptop-setup && ci-login --force`, not in `ci-login-helper`."""
+    return bool(isinstance(fix, str) and fix.strip() and re.search(r'(?<![\w./-])' + re.escape(fix.strip()) + r'(?![\w-])', command))
+
+
 def build(state, logins, catalog, enabled, rollout, live=True, actions=None, acks=None, probe=run_probe, queue=NO_QUEUE):
     logged = login_items(logins)
+    fixes = {r['name']: r.get('fix') for r in logins.get('logins', []) if isinstance(r, dict) and 'name' in r}
     queued, queue_notes = todo_items(queue, logged)
     covered = {LOGIN_CHECKS[i['name']] for i in logged if i['name'] in LOGIN_CHECKS}
     rows = {c['name']: c for c in state.get('chunks', [])}
@@ -574,6 +581,10 @@ def build(state, logins, catalog, enabled, rollout, live=True, actions=None, ack
             twin['note'] = f"{twin['note']} | {text}" if twin.get('note') else text
         else:
             ordered.append(dict(row, blocked_by=[]))  # free text names: no step waits on one, and one waits on nothing
+            if row['own'] and not OTHER_MACHINE.search(f"{row['why']} {row['name']}"):
+                # a queued step whose command runs a listed login's own fix (`ci-login`, `drive-pull auth owner`) is that login's
+                # task with its reasons: the generated row would ask for the same thing twice, so only the queued step stays
+                ordered = [i for i in ordered if not (i.get('kind') == 'login' and fix_in(fixes.get(i['name']), row['command']))]
     return {'items': ordered, 'unknown_chunks': unknown, 'unknown_actions': unknown_actions,
             'logins_failed': logins.get('failed', ''), 'todo_notes': queue_notes, 'live': live,
             'unknown_logins': [r['name'] + (f" ({r['detail']})" if r.get('detail') else '') for r in logins.get('logins', [])

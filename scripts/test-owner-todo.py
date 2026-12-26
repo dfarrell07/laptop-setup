@@ -296,6 +296,21 @@ class TodoQueueTests(unittest.TestCase):
         self.assertTrue(result['items'][0]['note'].startswith('todo-here jira-relogin: '), result['items'][0]['note'])
         self.assertTrue(result['items'][0]['note'].endswith('| ends soon'), result['items'][0]['note'])
 
+    def test_a_queued_step_that_runs_a_listed_logins_fix_replaces_the_generated_row(self):
+        rows = [{'name': 'ci-registry', 'title': 'CI', 'state': 'missing', 'fix': 'ci-login'},
+                {'name': 'drive', 'title': 'Drive', 'state': 'missing', 'fix': 'drive-pull auth owner'},
+                {'name': 'acli', 'title': 'Jira', 'state': 'missing', 'fix': 'relogin acli'}]
+        queue = {'items': [
+            {'id': 'expiring-ci-registry', 'uid': os.geteuid(), 'needs': ['browser login'], 'what': 'CI login ends 2026-12-30',
+             'command': 'cd ~/laptop-setup && ci-login', 'why': 'no harm until Jan 3'},
+            {'id': 'drive-pull-owner', 'uid': os.geteuid(), 'needs': ['browser login'], 'what': 'Drive consent',
+             'command': 'drive-pull auth owner', 'why': 'touch'},
+            {'id': 'helper', 'uid': os.geteuid(), 'needs': ['x'], 'what': 'w', 'command': 'ci-login-helper', 'why': ''},
+            {'id': 'other-account', 'uid': os.geteuid() + 1, 'needs': ['x'], 'what': 'w', 'command': 'relogin acli', 'why': ''}]}
+        result = self.merged(rows, queue)
+        self.assertEqual(self.names(result), ['acli', 'expiring-ci-registry', 'drive-pull-owner', 'helper', 'other-account'])
+        self.assertEqual([i['kind'] for i in result['items'] if i['name'] == 'acli'], ['login'])
+
     def test_commands_that_cannot_be_pasted_are_flagged_on_the_step(self):
         bad = ['', 'make yubikey-sync', 'cd ~/src/dfarrell07/laptop-setup && make x', 'cd ~/laptop-setup && make a (only if not joined)',
                'see docs/foundation.md', 'edit ~/x']
