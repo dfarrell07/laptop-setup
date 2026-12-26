@@ -365,10 +365,11 @@ bootstrap: guard-not-root bootstrap-hooks
 bootstrap-test: guard-not-root
 	sudo dnf install -y libvirt vagrant vagrant-libvirt
 	sudo systemctl enable --now virtqemud.socket virtnetworkd.socket virtstoraged.socket virtproxyd.socket
-	@sudo virsh -c qemu:///system pool-info laptop-setup >/dev/null 2>&1 || { \
-		sudo virsh -c qemu:///system pool-define-as laptop-setup dir --target /var/lib/libvirt/images/laptop-setup && \
-		sudo virsh -c qemu:///system pool-build laptop-setup; }
-	@sudo virsh -c qemu:///system pool-info laptop-setup | grep -q '^State: *running' || sudo virsh -c qemu:///system pool-start laptop-setup
+	@sudo virsh -c qemu:///system pool-info laptop-setup >/dev/null 2>&1 || \
+		sudo virsh -c qemu:///system pool-define-as laptop-setup dir --target /var/lib/libvirt/images/laptop-setup
+	@# pool-build only makes the folder: safe to repeat, so a run after one that failed here goes on from it
+	@sudo virsh -c qemu:///system pool-info laptop-setup | grep -q '^State: *running' || { \
+		sudo virsh -c qemu:///system pool-build laptop-setup && sudo virsh -c qemu:///system pool-start laptop-setup; }
 	sudo virsh -c qemu:///system pool-autostart laptop-setup
 	@# The monolithic libvirtd sockets conflict with the modular ones above (Conflicts=); keep them off.
 	sudo systemctl disable --now libvirtd.socket libvirtd-ro.socket libvirtd-admin.socket
