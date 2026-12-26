@@ -444,9 +444,9 @@ hash adoption already matches), not on stdin.
 - The Submariner fetchers take no `repo`; each makes one item with a `manifest.json` (`prompt`, `window_start`, `repos`,
   `truncated`, `errors`). A failed step is recorded in `errors` and the snapshot goes on (a rate limit is not: the task waits).
   Per-PR files are in `prs/<repo>/<n>/`: `meta.json`, `checks.json` and, except for dependabot, renovate and submariner-bot PRs,
-  `diff.patch` (cut at 200 KB), `reviews.json`, `threads.json` and `commits.json` (the newest 100). A list that GitHub cuts
-  (over 100 checks, statuses or threads) is noted in `truncated`. Checkouts are text files only, from the branch tarball (no
-  `vendor`, `.git` or `node_modules`, none over 2 MB, none with NUL bytes), fetched from `codeload.github.com` without the token.
+  `diff.patch` (cut at 200 KB), `reviews.json`, `threads.json` and `commits.json` (the newest 100, of the oldest 250 at most). A list
+  that GitHub cuts (over 100 checks, statuses or threads) is noted in `truncated`. Checkouts are text files only, from the branch tarball
+  (no `vendor`, `.git` or `node_modules`, none over 2 MB, none with NUL bytes), fetched from `codeload.github.com` without the token.
   - `subm-open-prs`: item `daily`, the open PRs of 12 `submariner-io` repositories updated in 24 hours (25 at most, people before
     bots), with the base branch of up to 12 of them under `repos/<repo>/<base>/`.
   - `subm-release-health`: item `health`, the four newest `release-0.N` branches and `devel` of 8 repositories:

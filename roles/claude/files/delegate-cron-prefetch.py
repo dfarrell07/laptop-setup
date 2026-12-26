@@ -1119,6 +1119,7 @@ COMMIT_CAP = 2000
 MAX_SUBM_DIFF = 204800
 MAX_PR_FILES = 300
 MAX_PR_COMMITS = 100
+MAX_LISTED_COMMITS = 250  # the most the pull request commits endpoint lists, oldest first
 MAX_PR_JSON = 400 * 1024
 MAX_TARBALL = 100 * 1024 * 1024
 MAX_SNAP = 800 * 1024 * 1024
@@ -1367,7 +1368,12 @@ def write_pr(snap, repo, dirname, pull, light=False):
         got = snap.step(what + ' commits', api_pages, env, '/repos/%s/pulls/%d/commits' % (repo, number))  # oldest first, 250 at most
         if got is not None:
             kept = got[-MAX_PR_COMMITS:]
-            snap.note_cut(what + ' commits', len(kept), full.get('commits'), priority=True)
+            total = full.get('commits')
+            if type(total) is int and total > MAX_LISTED_COMMITS:  # GitHub lists the oldest 250 only: the newest commits are not here
+                snap.note(what + ' commits', 'only %d of %d are kept: the newest of the oldest %d, so the newest %d commits are missing'
+                          % (len(kept), total, MAX_LISTED_COMMITS, total - MAX_LISTED_COMMITS), priority=True)
+            else:
+                snap.note_cut(what + ' commits', len(kept), total, priority=True)
             snap.put_json(base + 'commits.json', [
                 {'sha': c.get('sha'), 'message': cut(((c.get('commit') or {}).get('message')), COMMIT_CAP),
                  'author': (c.get('author') or {}).get('login'),  # the GitHub login only: the git name below is free text
