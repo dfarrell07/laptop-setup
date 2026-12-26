@@ -971,5 +971,23 @@ class OneScriptReadsEveryCommandOnce(unittest.TestCase):
                     ('for i in 1; do {pkill -f gate}; done', 'TaskStop'), ('make a & echo ! wait', 'wait')], background=True)
         self.passes(['make a & ! wait', 'make a & if ! wait; then :; fi'], background=True)
 
+    def test_a_second_glob_group_or_a_substitution_before_one_is_no_subshell_and_no_separator(self):
+        # Found in round 8: `!(b)` after `!(a)` looked back to the `)` of the first group, file_heredoc() blanked glob groups
+        # before the substitutions in front of them, and `{case}` or `{if}` in a substitution opened a keyword frame.
+        self.check([('rm -rf !(keep1) !(keep2) /tmp', ROOT_LEVEL), ('rm -rf dir/!(a) !(b) /tmp', ROOT_LEVEL),
+                    ('rm -rf *(a) !(b) /tmp', ROOT_LEVEL), ('rmdir !(a) !(b) .', 'working directory'),
+                    ('cat !(a) !(b) > f <<EOF\nhi\nEOF', 'Write tool'), ('tee !(a) !(b) f <<EOF\nhi\nEOF', 'Write tool'),
+                    ('cat $(echo a) !(keep) > f <<EOF\nhi\nEOF', 'Write tool'),
+                    ('cat <(sort a) !(keep) > f <<EOF\nhi\nEOF', 'Write tool'),
+                    ('cat `echo a` !(keep) > f <<EOF\nhi\nEOF', 'Write tool'),
+                    ('tee $(echo a) !(keep) f <<EOF\nhi\nEOF', 'Write tool'),
+                    ('rmdir $(echo {case}) .', 'working directory'),
+                    ("{ echo {if}; osascript; } <<'EOF'\ntell application \"Finder\" to quit\nEOF", 'osascript'),
+                    ("if true; then echo {case} if=1; osascript; fi <<'EOF'\ntell application \"Finder\" to quit\nEOF",
+                     'osascript')])
+        self.check([('echo $(echo {case} esac); make gate &', 'background'), ('echo $(echo {case}); make gate &', 'background'),
+                    ('echo $(echo {for} {while}); make gate &', 'background')], background=True)
+        self.passes(['rm -rf !(a) !(b) {case}', 'echo {case} {if} !(a) !(b)', 'cat !(a) !(b) > /dev/null'])
+
 if __name__ == '__main__':
     unittest.main()

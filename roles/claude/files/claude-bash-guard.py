@@ -48,7 +48,7 @@ HEREDOC = re.compile(rf'(?<!<)<<(?!<)(-?)[ \t]*((?:{WORD_PART})+)')
 # where one command ends and the next begins: && || | |& ; newline ` ( ) a single & (not the & of 2>&1, >&2, &>f) and a
 # { or } standing alone as a word (not `${x}`, `{a,b}` or find's `{}`)
 SEPARATOR = re.compile(r'&&|\|\||\|&|[;\n`()]|(?<!>)\||(?<![<>&|])&(?![>&])|(?<![^\s;&|()`])[{}](?![^\s;&|()`])')
-GROUP_WORDS = re.compile(r'(?<![\w$-])(?:if|while|until|for|case|fi|done|esac)(?=$|[\s;&|(){}`<>])')  # the words that open and close a compound command
+GROUP_WORDS = re.compile(r'(?<![\w$-])(?:if|while|until|for|case|fi|done|esac)(?=$|[\s;&|()`<>])')  # the words that open and close a compound command
 CLOSERS = {'{': '}', '(': ')'}
 COMPOUND_OPEN = {'if': 'fi', 'while': 'done', 'until': 'done', 'for': 'done', 'case': 'esac'}
 PIPELINE_END = re.compile(r'&&|\|\||[;\n`]|(?<![<>&|])&(?![>&])')  # SEPARATOR without |, |&, parentheses and braces
@@ -512,15 +512,17 @@ def logical(command):
     return ''.join(texts), ''.join(shows)
 
 
-def command_position(shown, at, after=()):
+def command_position(shown, at, after=(), closes=()):
     """Whether a word at `at` starts a command: first in the text, after a separator (a closing brace too), or after a keyword
-    (then, do, !) that itself does; `after`: words that also count right before it (`fi`, `done`, `in` before an `esac`).
+    (then, do, !) that itself does; `after`: words that also count right before it (`fi`, `done`, `in` before an `esac`);
+    `closes`: where a glob group already blanked ends, whose `)` is no separator. A brace counts only as a word of its own.
     Scans back from `at`, so a long text costs nothing more per question."""
     for hop in range(3):
         j = at - 1
         while j >= 0 and shown[j] in ' \t':
             j -= 1
-        if j < 0 or shown[j] in ';&|()\n`' or (shown[j] in '{}' and (j == 0 or shown[j - 1] in ' \t;&|()\n`')):  # not ${x}, {a,b}, {}
+        if j < 0 or (shown[j] in ';&|()\n`' and j not in closes) or (
+                shown[j] in '{}' and j < at - 1 and (j == 0 or shown[j - 1] in ' \t;&|()\n`')):  # not ${x}, {a,b}, {}, {case}
             return True
         for word in (after if hop == 0 else ()) + COMMAND_WORDS:
             start = j - len(word) + 1
@@ -539,6 +541,7 @@ def unglob(shown):
     underscores, so they split no command. At the start of a command, or after one of its keywords, `!(x)` or `(x)` is a
     subshell, never a glob."""
     blanked = [-1]  # where the last blanked group ended: a group right after it is one too
+    closes = set()  # the index of the `)` of each group blanked, which is no separator for the next one
 
     def blank(m):
         at = m.start()
@@ -548,9 +551,10 @@ def unglob(shown):
         if at != blanked[0]:
             if before in ';&|(){`':
                 return m.group(0)
-            if before in ' \t\n' and (m.group(0)[0] == '(' or command_position(shown, at)):
+            if before in ' \t\n' and (m.group(0)[0] == '(' or command_position(shown, at, closes=closes)):
                 return m.group(0)
         blanked[0] = m.end()
+        closes.add(m.end() - 1)
         return '_' * len(m.group(0))
     return GLOB_GROUP.sub(blank, shown)
 
@@ -578,11 +582,11 @@ def file_heredoc(command):
         for m in ops:
             for text in blank:
                 text[m.start():m.end()] = ' ' * (m.end() - m.start())
-        shown, plain = unglob(''.join(blank[0])), ''.join(blank[1])
+        shown, plain = ''.join(blank[0]), ''.join(blank[1])
         shown = blank_substitutions(shown, '<>', keep=[m.start() for m in ops])  # cat <(cat > f <<E ...)
         # with substitutions kept (a cat in `x=$(cat > f <<E ...)`), those inside another blanked (`$(cat $(x) > f <<E)`), and
         # all blanked (`cat >> $(path) <<E`: the heredoc follows the closing parenthesis but belongs to the cat)
-        for view in dict.fromkeys([blank_below(shown, level) for level in range(4)] + [shown]):
+        for view in dict.fromkeys([unglob(blank_below(shown, level)) for level in range(4)] + [unglob(shown)]):  # as judge() does
             spans, cuts = segments(view)
             starts = [a for a, _ in spans]
             writes = {}  # one answer per segment, not one per operator in it
@@ -639,7 +643,7 @@ def shell_script(words, at):
     return (i if has_c and i < len(words) else None), i
 
 
-PAREN_OR_CASE = re.compile(r'[()]|(?<![\w$-])(?:case|esac)(?=$|[\s;&|(){}`<>])')
+PAREN_OR_CASE = re.compile(r'[()]|(?<![\w$-])(?:case|esac)(?=$|[\s;&|()`<>])')
 
 
 def closing(shown, at):
