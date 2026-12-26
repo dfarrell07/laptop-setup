@@ -108,7 +108,7 @@ def claude_host(manifest):
 
 
 def record(baseline, accept=False):
-    if not accept and os.path.exists(baseline):
+    if not accept and os.path.lexists(baseline):
         found = list(drift(baseline))
         if found:
             print('held', *found, sep='\n')
@@ -141,8 +141,12 @@ def drift(baseline):
             known = json.load(handle)
     except (OSError, ValueError):
         known = {}
+    if not isinstance(known, dict):
+        known = {}
     for manifest, now in manifests().items():
         then = known.get(manifest)
+        if not isinstance(then, dict):
+            then = None
         if claude_host(manifest):
             continue
         if then is None:

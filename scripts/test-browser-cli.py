@@ -307,6 +307,17 @@ class GuardTests(unittest.TestCase):
         self.claude_host(native)
         self.assertEqual(self.guard('record', self.baseline), ['changed'])
 
+    def test_record_holds_against_a_baseline_that_is_not_an_object_or_is_a_dangling_link(self):
+        self.host('com.evil.host', '/tmp/evil')
+        self.baseline.parent.mkdir(parents=True, exist_ok=True)
+        self.baseline.write_text('[]')
+        self.assertEqual(self.guard('record', self.baseline)[0], 'held')
+        self.assertEqual(self.baseline.read_text(), '[]')
+        self.baseline.unlink()
+        self.baseline.symlink_to(self.home / 'nowhere')
+        self.assertEqual(self.guard('record', self.baseline)[0], 'held')
+        self.assertTrue(self.baseline.is_symlink())
+
     def test_a_recorded_native_host_open_to_another_extension_is_reported(self):
         binary = self.home / 'bw-host'
         binary.write_text('one')
