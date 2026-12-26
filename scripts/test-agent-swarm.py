@@ -3203,15 +3203,27 @@ class Ensure(Snapshot):
             for _ in range(SWARM.ENSURE_ASKS + 2):
                 self.ensure(env={'AF_RUN_RC': str(code), 'AF_RUN_SAYS': says}, expect=1)
             self.assertEqual((len(self.calls()), self.read_book()['refused']), (SWARM.ENSURE_ASKS + 2, {}), says)
-        # agent-start's own transient refusals (its trust file busy, the data-group tool silent) pass by themselves: the 5-minute pace
-        for says in ('refused: /x could not be trusted in /h: its state file stayed busy, a running session keeps writing it (try again)',
-                     'refused: data-group gave no answer (exit 1): pass --content'):
+        # a busy trust state file passes by itself: the normal pace, and no failed attempt; with long paths the phrase lies past the
+        # 300 characters that are shown, and still counts
+        busy = 'refused: /x could not be trusted in /h: its state file stayed busy, a running session keeps writing it (try again)'
+        long_busy = 'refused: /%s could not be trusted in /h: its state file stayed busy, a running session keeps writing it' % ('d' * 400)
+        for says in (busy, long_busy):
             self.book()
             self.log.write_text('')
             for _ in range(SWARM.ENSURE_ASKS + 2):
                 self.ensure(env={'AF_RUN_RC': '1', 'AF_RUN_SAYS': says}, expect=1)
             self.assertEqual((len(self.calls()), self.read_book()['refused'], self.read_book()['starts']['chief']),
-                             (SWARM.ENSURE_ASKS + 2, {}, []), says)  # and none of them counts toward gave-up
+                             (SWARM.ENSURE_ASKS + 2, {}, []), says[:60])
+        # data-group says nothing of a cause in its exit status (2 usage, 6 git unreadable, 1 a crash: none passes by itself): after six
+        # such refusals it is asked once an hour like any other refusal, and none counts toward gave-up
+        for code in (6, 2, 1):
+            says = 'refused: data-group gave no answer (exit %d: error: git could not read /x): pass --content' % code
+            self.book()
+            self.log.write_text('')
+            for _ in range(SWARM.ENSURE_ASKS + 2):
+                self.ensure(env={'AF_RUN_RC': '1', 'AF_RUN_SAYS': says}, expect=1)
+            self.assertEqual((len(self.calls()), len(self.read_book()['refused']['chief']), self.read_book()['starts']['chief']),
+                             (SWARM.ENSURE_ASKS, SWARM.ENSURE_ASKS, []), says)
         # mutant: the refusal is only taken back, so every run launches again
         mutant = self.mutant(("asks = code == 3 or (refusal and not passes)\n", "asks = code == 3\n"))
         self.book()

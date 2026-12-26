@@ -2199,12 +2199,19 @@ def start_standing(settings, agent, prompt_path):
     except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
         return None, 'agent-start run could not run: %s' % exc, 1
     if run.returncode != 0:
-        why = (run.stderr.strip().splitlines() or run.stdout.strip().splitlines() or ['no message'])[-1][:300]
+        # the whole line: cmd_ensure sorts refusals by their phrases, and cuts what it shows (shown_refusal)
+        why = (run.stderr.strip().splitlines() or run.stdout.strip().splitlines() or ['no message'])[-1][:4000]
         return None, 'agent-start run refused (exit %d): %s' % (run.returncode, why), run.returncode
     named = [line[len('session: '):].strip() for line in run.stdout.splitlines() if line.startswith('session: ')]
     if len(named) != 1 or not named[0]:
         return None, 'agent-start run printed no session line', 1
     return named[0], '', 0
+
+
+def shown_refusal(why):
+    """A start's failure for the row: the detail of agent-start's last line cut at 300 characters."""
+    head, sep, tail = why.partition('): ')
+    return head + sep + tail[:300] if sep else why[:300]
 
 
 def stop_dead(settings, agent, session):
@@ -2549,13 +2556,13 @@ def cmd_ensure(args, settings):
                     continue
                 session, why, code = start_standing(settings, agent, prompt_copy)
                 if session is None:
-                    row['why'] = why
+                    row['why'] = shown_refusal(why)
                     out['result'] = 'failed'
                     refusal = '): agent-start: refused: ' in why  # before it launched anything
-                    # a refusal that passes by itself: a hand-started session with the title (closed soon), agent-start's trust file
-                    # kept busy by a running session or its data-group tool silent; they retry at the normal pace
-                    passes = any(text in why for text in (
-                        'is already the title or name of a running session', 'state file stayed busy', 'data-group gave no answer'))
+                    # a refusal that passes by itself: a hand-started session with the title (closed soon) or agent-start's trust file
+                    # kept busy by a running session; they retry at the normal pace, over the whole line, not the part that is shown.
+                    # Not data-group's "gave no answer": its exit status (2 usage, 6 git unreadable, 1 a crash) does not say it passes
+                    passes = any(text in why for text in ('is already the title or name of a running session', 'state file stayed busy'))
                     if code == 3:
                         refused_accounts[account] = refused_accounts.get(account, 0) + 1
                     asks = code == 3 or (refusal and not passes)

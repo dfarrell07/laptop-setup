@@ -339,8 +339,10 @@ off too, so a first `--plan` can
 exit 1. The folder of a standing agent has an ASCII name. A start that agent-start refuses before it launches anything does
 not count toward the 3 starts a day, nor does one refused because the account is logged out or out of quota (agent-start's
 exit 3). Another run holding its lock, a session started by hand with the title it starts with, and agent-start's
-own passing refusals (its trust file kept busy by a running session, its data-group tool silent) are asked again at every
-run. Any other refusal (the exit 3 ones, a content mark, a folder that is personal only) is asked again at every run
+trust file kept busy by a running session (found by its phrase in agent-start's whole line, not the part shown) are asked
+again at every run. A refusal because data-group gave no answer is not one of them: its exit status does not tell a flake
+from a lasting fault (git cannot read the folder), so it is asked like any other refusal below. Any other refusal (the exit 3 ones, a content mark, a folder that is personal
+only) is asked again at every run
 (two agents per account and model, then the others wait) until six have been refused since the agent's last successful
 start; after that ensure asks once an hour, since each is a launch (a worktree made and removed). So the agents start by
 themselves within an hour of the sign-in, the reset or the fix; `agentd start NAME` starts one at once and shows the
