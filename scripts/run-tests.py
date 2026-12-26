@@ -41,6 +41,7 @@ WEIGHTS = {
     'test-fleet-sign.py': 22, 'test-yubikey-sync.py': 22, 'test-agent-issue.py': 21, 'test-yubikey-check.py': 21,
     'test-net-menu.py': 19, 'test-vault-acli-token.py': 19, 'test-machine-state.py': 18,
     'test-accept-post-sign.py': 16,
+    'test-swarm-gh.py': 100, 'test-vault-gh-review-token.py': 30,
 }
 DEFAULT_WEIGHT = 10
 

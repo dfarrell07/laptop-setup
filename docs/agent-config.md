@@ -636,6 +636,78 @@ more often.
   lookups, sonnet for tests and implementation chunks, and opus for any review and for judgment work in an opus
   session.
 
+## Review agents' GitHub token
+
+Agents that review public pull requests on GitHub need read access without the owner's own `gh` login. The vault holds a
+separate fine-grained token, `vault_gh_review_token`, and `~/.local/bin/swarm-gh` is the only thing that uses it.
+
+- **Create the token** on GitHub: Settings, Developer settings, Fine-grained personal access tokens. Resource owner: the
+  account that reads; repositories: public repositories (read-only); repository permissions: none (public read needs
+  none); expiration: 90 days. Then run `make gh-review-token`: it asks for the token without echoing it, refuses a
+  classic `ghp_` token and anything that is not `github_pat_` plus letters, digits and underscores, merges it into the
+  vault with one key touch and prints only "stored". The example shape is `github_pat_EXAMPLE`; never paste a real token
+  into a file, a chat or a command line.
+- **Apply:** `make apply CHUNK=agents NOSUDO=1` on each machine (one vault key touch; `NOKEY=1` skips it). It writes
+  `~/.config/laptop-setup/gh-review/gh-review-token` (folder 0700, file 0600, the token and one newline). The folder is
+  its own: never `agent_swarm_dir` (`~/.config/laptop-setup/swarm`), which `fleet-sign` signs and empties of any other file.
+  With no token in the
+  vault the apply reports "pending: no token in the vault", leaves any existing file alone and does not fail. A token in
+  the vault that is not `github_pat_` shaped does fail the apply. The token is applied on the work profile only by
+  default (`swarm_gh_token_enabled`, true on work and false on personal; set it in `config.yml` to override), so a
+  personal-profile `agents` apply reads no vault and asks for no key; `make gh-review-token` works on any machine.
+- **Use:** `swarm-gh pr view 123 -R OWNER/REPO` takes `gh`'s read forms (`pr`, `issue`, `repo`, `run`, `release` view and
+  list forms, `pr diff`, `checks` and `status`, `search`) and `api` as GET only. It refuses `auth`, `config`, `extension`,
+  `alias`, `secret`, `ssh-key`, `gpg-key`, `codespace`, any write method, `--input`, mutations, `-w` and `--web` (a
+  browser), any `--jq`, `-q`, `--template` or `-t` value that names `env`, `$ENV`, `input(s)`, `input_filename`, `getpath`,
+  `$__loc__` or `$__prog_args` (case-insensitive), any URL that is not `https://github.com` or `https://api.github.com`
+  (port 443 or none, no user info; plain http would send the token in clear), and any repository host other than github.com
+  in `-R`, `--repo`, a clustered `-cR` or an attached `-Rhost/o/r` (dotless hosts and ports included), with one line on
+  stderr and exit 2. Fail closed: each read command has a table of the flags `gh` has for it (short and long, with which take
+  a value), and the wrapper reads the arguments the way gh's flag parser does (`-Hval`, `-H=val`, a cluster scanned letter by
+  letter, a value flag taking the next argument whatever it starts with). A flag or letter not in the table is refused, as
+  is `--` as an argument of its own: the one place it passes is as the value that a flag consumes (`--search --`), where gh
+  takes it as data too. So a search query that starts with `-` (a negative qualifier such as `-label:bug`) cannot be run.
+  `gh api --cache` and `--verbose` are refused (the cache would write under the account's `~/.cache/gh`, outside the per-call
+  folder); `gh run view -v` and `--verbose` (job steps) are allowed. Use the full subcommand names (`pr list`, not
+  `pr ls`): the wrapper has no aliases and refuses them. A repository is matched whole, so a trailing newline is refused.
+  A positional of `repo view` must be `OWNER/REPO`,
+  `github.com/OWNER/REPO` or a github.com URL. `swarm-gh --check` exits 0 (token valid), 1 (missing or invalid) or 75
+  (network down); `make logins` shows it as "GitHub (review agents, swarm-gh)" once a token has been applied, and
+  `make verify CHUNK=agents` reports `swarm-gh-token`.
+- **How the token reaches gh:** never in an environment variable (`GH_TOKEN` and `GITHUB_TOKEN` are not set). Each call
+  makes a fresh folder (0700) inside the token folder, so the agent deny rules cover it too,
+  writes `hosts.yml` (0600: github.com, `oauth_token`, `git_protocol: https`) and a `config.yml` of `version: "1"` there
+  (without it gh migrates the file, calls the API and rewrites it), points `GH_CONFIG_DIR` at it and removes it when gh
+  ends, fails or times out, and on SIGTERM, SIGINT and SIGHUP; a run killed harder leaves a folder that the next call
+  removes after about 15 minutes. gh 2.x reads `oauth_token` from `hosts.yml` first and has no setting to turn the keyring
+  off; it is only consulted when the file has no token. gh runs from a fixed path with a short allowlisted environment:
+  `PATH` (`/usr/bin:/bin` plus gh's folder), `HOME` (the account's, from the user database, not the caller's `$HOME`),
+  `LANG`, `TERM`, `GH_CONFIG_DIR`, `GH_HOST=github.com`, `GH_PROMPT_DISABLED`, the update-notifier switches, `GH_PAGER=cat`,
+  `NO_COLOR`, `GIT_CEILING_DIRECTORIES` (the token folder, so git never climbs out of the config directory) and
+  `XDG_CACHE_HOME` (the config directory, so the zip that `run view --log` caches goes with it). `LD_*`, other `GIT_*`,
+  `BROWSER`, `PAGER`, `PYTHON*`, `SSH_*`, the caller's `XDG_*` and the caller's `GH_*` are dropped, so
+  `gh`'s children (`git`, a browser, a pager), gojq's `$ENV` and `/proc/PID/environ` never see the token, and the owner's
+  `gh` login is never reached. The `$ENV` and `env` refusals above are therefore defence in depth. The token is also masked
+  in output. gh runs with the per-call config directory as its working directory, not the caller's: the caller's
+  `.git/config` (a hook, or a remote named to trick gh's `{owner}` expansion) is never read. For that, every `pr`, `issue`,
+  `run` and `release` form needs `-R OWNER/REPO` (or, for `pr` and `issue` `view`, `diff` and `checks`, a github.com URL),
+  `repo view` needs its one OWNER/REPO, and `gh api` refuses the placeholders `{owner}`, `{repo}`, `{branch}`, `:owner`,
+  `:repo` and `:branch` in the endpoint and in `-F` values (gh fills them from the git remote after the wrapper's checks),
+  refuses `-F` for the `query` field, and requires the GraphQL query (after whitespace, commas and `#` comments) to start
+  with `{` or `query`. Use `-f` for the query. The script runs as `python3 -I`; `env` finds `python3`, which keeps the
+  shebang the same on macOS and Linux (an agent that controls `PATH` already has the user's own files, so that adds nothing
+  to what a same-user agent can do).
+- **Policy, plainly:** the agents' Claude deny rules cover Read and Edit of `~/.config/laptop-setup/gh-review/**` and `cat`-style
+  Bash reads of it. They are speed bumps against slips, not a barrier: they do not stop an agent that deliberately works
+  around them (`cd` and `cat`, `python -c`, a glob, reading `/proc/*/environ` or the config folder while gh runs). Codex
+  and agy have no path deny rules at all. The real protection is the token's scope: fine-grained, read-only on public
+  repositories, no permissions, 90-day expiry, revocable on GitHub at once. With the Claude sandbox on
+  (`claude_sandbox_enabled`, off by default) a Read deny also stops a sandboxed `swarm-gh` from reading the file, so run
+  review agents unsandboxed; a sandbox exception for that path loosens an agent limit and needs the owner.
+- **Rotate:** make a new token and run `make gh-review-token` again (it needs a terminal and refuses to read a pipe, so the
+  token stays out of shell history); the old file is replaced at the next apply, and a removed vault value does not delete
+  an existing file. Revoke the old token on GitHub.
+
 ## Network outages
 
 On a phone hotspot, outages of about 8 minutes ended agents' turns with `EAI_AGAIN` (December 2026). Claude Code

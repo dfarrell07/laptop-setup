@@ -40,6 +40,7 @@ CROSS_ROLE_MIRROR_KEYS = {
     "notes_transcrypt_enabled": [REPO_ROOT / "roles/notes/defaults/main.yml"],
     "codex_work_login_enabled": [REPO_ROOT / "roles/codex/defaults/main.yml"],
     "acli_login_enabled": [REPO_ROOT / "roles/claude/defaults/main.yml"],
+    "swarm_gh_token_enabled": [REPO_ROOT / "roles/claude/defaults/main.yml"],
     "containers_registry_login_enabled": [REPO_ROOT / "roles/containers/defaults/main.yml"],
     "drive_sync_oauth_enabled": [REPO_ROOT / "roles/drive_sync/defaults/main.yml"],
     "drive_sync_seed_tokens": [REPO_ROOT / "roles/drive_sync/defaults/main.yml"],

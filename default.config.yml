@@ -553,6 +553,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   notes_transcrypt_enabled: true       — notes encryption setup (also requires notes_enabled)
 #   codex_work_login_enabled: true       — work Codex home API-key login
 #   acli_login_enabled: true             — Atlassian token login (also requires acli_site)
+#   swarm_gh_token_enabled: true         — review agents' GitHub token from the vault (default: true on work, false on personal)
 #   containers_registry_login_enabled: true — vault-backed Podman registry logins
 #   containers_registry_login_hosts: [registry.redhat.io] — public hosts for logins.json repair hints
 #   drive_sync_oauth_enabled: true       — Drive OAuth client configuration (requires personal accounts)

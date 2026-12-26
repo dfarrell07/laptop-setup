@@ -248,7 +248,7 @@ def chunk_args(catalog, enabled, name, linux=None, no_sudo=False):
 # Only public switches belong here. Secret values never participate in key selection.
 SECRET_SETTINGS = ('profile', 'notes_enabled', 'system_grub_password_enabled', 'codex_enabled',
                    'codex_work_login_enabled', 'notes_transcrypt_enabled', 'drive_sync_oauth_enabled', 'drive_sync_seed_tokens',
-                   'acli_login_enabled', 'acli_site', 'containers_registry_login_enabled',
+                   'acli_login_enabled', 'swarm_gh_token_enabled', 'acli_site', 'containers_registry_login_enabled',
                    'drive_sync_accounts', 'drive_sync_readonly_accounts', 'ssh_rh_git_key_enabled', 'containers_macos_machine_enabled',
                    'containers_macos_machine_registries', 'csb_ca_cert_paths')
 
@@ -326,6 +326,9 @@ def secret_fields(catalog, enabled, tags=(), skipped=(), config=None, linux=None
     site = config.get('acli_site', 'redhat.atlassian.net' if config.get('profile', 'work') == 'work' else '')
     if selected('claude', 'agents', 'acli') and enabled_switch(config, 'acli_login_enabled', True) and site:
         fields.add('vault_acli_api_token')
+    # Optional: load_secrets.yml checks its shape when set; an empty or absent value is not a failure (swarm_gh.yml)
+    if selected('claude', 'agents', 'swarm_gh') and enabled_switch(config, 'swarm_gh_token_enabled', config.get('profile', 'work') == 'work'):
+        fields.add('vault_gh_review_token')
     if (selected('containers') and enabled_switch(config, 'containers_registry_login_enabled', True)
             and (linux or (enabled_switch(config, 'containers_macos_machine_enabled', True)
                            and config.get('containers_macos_machine_registries',
@@ -445,7 +448,7 @@ def next_hint(catalog, enabled, linux=None, config=None):
 
 def status_table(catalog, enabled, linux=None, config=None):
     """The make status table. needs: what make apply CHUNK=x asks for on this OS; with settings, also whether this
-    machine's settings make its apply read the vault at all (agents on a personal profile does not)."""
+    machine's settings make its apply read the vault at all (agents on a personal profile does not, unless swarm_gh_token_enabled is set)."""
     width = max(len(n) for n in catalog)
     lines = [f'{"#":>2}  {"chunk":<{width}}  {"risk":<6}  {"state":<5}  {"needs":<5}  description']
     for i, (name, entry) in enumerate(catalog.items(), 1):

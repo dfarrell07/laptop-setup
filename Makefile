@@ -2,7 +2,7 @@
        dotfiles packages repos notes \
        ssh desktop system repos_dnf redhat containers claude codex container \
        container-rebuild csb-audit ssh-keys github-ssh-keys vault-init vault-import vault-edit vault-view pull vault-share-init vault-join vault-add-key \
-       vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token drive-connect agent-notes-init vault-merge acli-token acli-login fleet-sign fleet-sign-preview fleet-hashes-check fleet-post-sign fleet-agents fleet-ensure-on fleet-ensure-off schedule-review yubikey-check yubikey-sync update hooks pw-migrate agent-cred-setup agent-cred-add agent-cred-check gate worktree-prep agents-report rehearse-fleet \
+       vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token drive-connect agent-notes-init vault-merge acli-token acli-login gh-review-token fleet-sign fleet-sign-preview fleet-hashes-check fleet-post-sign fleet-agents fleet-ensure-on fleet-ensure-off schedule-review yubikey-check yubikey-sync update hooks pw-migrate agent-cred-setup agent-cred-add agent-cred-check gate worktree-prep agents-report rehearse-fleet \
        smoke-test-container smoke-test-user logins relogin owner-todo owner-ack \
        ci syntax-check shellcheck markdownlint commitlint check-vars-sync \
        test-scripts test-poller test-gitleaks test-% \
@@ -216,6 +216,7 @@ help:
 	@echo "  rehearse-fleet     Run the swarm steps after fleet-sign in a throwaway home with fakes (KEEP=1 keeps it); docs/fleet-rehearsal.md"
 	@echo "  schedule-review        Local page of every scheduled job: prompt, schedule, account rule, findings"
 	@echo "  acli-login             Log acli in to Jira from the vault (no sudo; from a desktop session)"
+	@echo "  gh-review-token        Ask for the review agents' read-only GitHub token (hidden, github_pat_), store it in the vault"
 	@echo "  vault-add-key [NOPIN=1] Enrol the plugged-in YubiKey (vault-remove-key RECIPIENT=age1...: drop one, new password)"
 	@echo "  usb-add                Allow blocked USB devices (USBGuard) and save their rules to config.yml"
 	@echo "  preflight              Check prerequisites and CSB detection"
@@ -826,6 +827,8 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-vault-ssh-auth-keys.py' \
 	'.venv/bin/python3 -I scripts/test-vault-acli-token.py' \
 	'.venv/bin/python3 -I scripts/test-agent-notes-init.py' \
+	'.venv/bin/python3 -I scripts/test-vault-gh-review-token.py' \
+	'.venv/bin/python3 -I scripts/test-swarm-gh.py' \
 	'.venv/bin/python3 -I scripts/test-vault-merge.py' \
 	'.venv/bin/python3 -I scripts/test-repos-dnf.py' \
 	'.venv/bin/python3 -I scripts/test-setuid-scan.py' \
@@ -1089,6 +1092,14 @@ rehearse-fleet: guard-not-root
 schedule-review: guard-not-root
 	@py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; "$$py" -I scripts/schedule-review.py
 	@[ "$(OPEN)" = 0 ] || { opener=xdg-open; [ "$$(uname)" = Darwin ] && opener=open; "$$opener" "$$HOME/.local/state/schedule-review/index.html"; }
+# Store the review agents' read-only GitHub token (fine-grained, github_pat_) in the vault: asked for with echo off, never
+# printed or logged, a classic ghp_ token refused. With the shared vault active it is committed and pushed like vault-edit.
+# Exit 3 from the helper: the vault already held it. Each machine then runs make apply CHUNK=agents NOSUDO=1.
+gh-review-token: guard-not-root
+	@python3 -I scripts/vault-lock.py -- sh -c 'vault=$$(bash scripts/vault-path.sh) || exit $$?; if scripts/vault-shared.sh active; then scripts/vault-shared.sh gh-review-token || exit $$?; else rc=$$?; [ $$rc -eq 3 ] || exit $$rc; \
+	py=$$(command -v python3); "$$py" -I -c "import ansible" 2>/dev/null || py=.venv/bin/python3; \
+	"$$py" -I scripts/vault-set-gh-review-token.py "$$vault"; rc=$$?; [ $$rc -eq 3 ] || [ $$rc -eq 0 ] || exit $$rc; fi'
+	@echo "Next, on each machine: make apply CHUNK=agents NOSUDO=1 (one vault key touch)"
 
 vault-status:
 	@scripts/vault-shared.sh status

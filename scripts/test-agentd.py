@@ -1121,7 +1121,7 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
             self.assertIn(rule, deny)
         # the deny list is exactly this, in this order: the handoff allow adds nothing to it and removes nothing
         paths = ['~/.claude*/**', '~/.codex*/**', '~/.gemini*/**', '~/.ssh/**', '~/.gnupg/**', '~/.config/gh/**',
-                 '~/.config/claude/**', '~/.config/claude-code-vertex/**', '~/.config/gcloud/**', '~/.aws/**',
+                 '~/.config/laptop-setup/gh-review/**', '~/.config/claude/**', '~/.config/claude-code-vertex/**', '~/.config/gcloud/**', '~/.aws/**',
                  '~/.netrc', '~/.local/share/keyrings/**', '~/.config/google-chrome/**', '~/.config/chromium/**',
                  '~/Library/Application Support/Google/Chrome/**', '~/Library/Keychains/**',
                  '~/.local/state/agent-start/**', '~/.local/state/agentd/**']

@@ -1140,6 +1140,14 @@
   when: >-
     not (acli_login_enabled | bool) or acli_site | default('') | length == 0
 
+# The review agents' read-only GitHub access: the swarm-gh wrapper, and the token from the vault when it holds one
+- name: Deploy swarm-gh and the review agents' GitHub token (docs/agent-config.md)
+  ansible.builtin.include_tasks:
+    file: swarm_gh.yml
+    apply:
+      tags: [swarm_gh]
+  tags: [swarm_gh]
+
 - name: Browser tools for agents (docs/chrome.md)
   ansible.builtin.include_tasks: browser.yml
 

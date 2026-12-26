@@ -109,6 +109,7 @@ rollout_catalog:
       - agent-review
       - claude-default-mode
       - claude-project-modes
+      - swarm-gh-token
       - claude-cross-session-inbound
       - agent-getty
       - agentd

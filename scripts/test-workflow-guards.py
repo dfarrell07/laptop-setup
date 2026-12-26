@@ -210,7 +210,7 @@ class WorkflowGuardTests(unittest.TestCase):
         # vault-shared.sh: the smoke test runs only `refresh-helper --check`, which reaches none of these
         unreached = {f'scripts/{name}' for name in (
             'agent-notes-init.py', 'vault-merge.py', 'vault-set-acli-token.py', 'vault-set-agent-notes.py', 'vault-set-drive-token.py',
-            'vault-set-signing-key.py', 'vault-set-ssh-auth-keys.py', 'verify-ansible-args.sh')}
+            'vault-set-gh-review-token.py', 'vault-set-signing-key.py', 'vault-set-ssh-auth-keys.py', 'verify-ansible-args.sh')}
         tops = [f'molecule/{name}' for name in scenarios] + ['group_vars'] + [f'roles/{r}' for r in roles]
         sources = [ROOT / name for name in ('default.config.yml', 'ansible.cfg', '.github/actions/ci-setup/action.yml')]
         # Every script on the list is read too, so what it names must be on the list as well
