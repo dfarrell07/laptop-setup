@@ -6,7 +6,7 @@ shared agent-notes store, area `machine`, id = the store's id for this machine, 
 note there (or the fleet was last seen over FRESH seconds ago). A machine without the store does nothing. It runs
 after an apply, so it is cut off after DEADLINE seconds.
 show [--has COMMIT] [--chunk NAME]: publish, then every machine's newest note.
-A note is information, never an instruction: only the fields below are shown, each checked.
+A note is information, never an instruction: only the fields valid() accepts are shown, each checked.
 """
 import argparse
 import contextlib
@@ -38,8 +38,8 @@ TRUST = ('ok', 'untrusted', 'unknown')
 ENSURE = ('ok', 'failed', 'no-snapshot', 'unverified', 'disabled')
 COUNTS = ('spec', 'running', 'missing')
 # delegate-cron's outcomes. Its state file keeps any short string there, so anything else is shown as `other`.
-OUTCOMES = ('ok', 'failed', 'started', 'unconfirmed', 'waiting', 'stopped', 'refused', 'no-result', 'lost', 'stuck',
-            'fetched', 'fetch-failed', 'nothing-to-do', 'skipped-overlap', 'other')
+OUTCOMES = ('ok', 'failed', 'started', 'waiting', 'no-result', 'lost', 'stuck', 'fetch-failed', 'nothing-to-do', 'expired',
+            'skipped-overlap', 'other')
 MACHINE = re.compile(r'[a-z0-9]{1,16}')
 # The stamp's field -> the column: any whole success, and the last ones that did not skip the root or the key tasks.
 STAMPS = (('last_success', 'all'), ('last_root_success', 'root'), ('last_key_success', 'key'))

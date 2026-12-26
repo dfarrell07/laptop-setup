@@ -225,7 +225,6 @@ class Show(BoardCase):
         shown = self.board(self.m1, 'show')
         self.assertEqual(shown.returncode, 0, shown.stderr)
         self.assertIn(f'm1 ({platform.system()}, unknown, this machine)', shown.stdout)
-        self.assertIn('this machine', shown.stdout)
         self.assertEqual(self.table(shown.stdout, 'm2')['agents'], [self.new[:8], self.old[:8], '-'])
         asked = self.board(self.m1, 'show', f'--has={self.new}')
         self.assertEqual(asked.returncode, 0, asked.stderr)
@@ -379,6 +378,19 @@ class Fleet(BoardCase):
         self.assertEqual(seen, {'at': 5, 'cron': {'trust': 'ok', 'paused': False, 'ticking': False},
                                 'agents': {'result': 'ok', 'at': 1}})
         self.assertIsNone(module.fleet_of({'fleet': {'at': 'now'}}))
+
+
+class Vocabulary(unittest.TestCase):
+    """The board shows only outcomes it knows; one delegate-cron writes that it lacks would show as `other`."""
+
+    def words(self, source, *patterns):
+        text = (ROOT / source).read_text()
+        return {word for pattern in patterns for word in re.findall(pattern, text)}
+
+    def test_every_outcome_delegate_cron_writes_is_listed(self):
+        written = self.words('roles/claude/files/delegate-cron.py', r"'outcome': '([a-z-]+)'", r"\boutcome = '([a-z-]+)'")
+        self.assertIn('expired', written)  # the pattern still finds the producer
+        self.assertEqual(written - set(load('machine-board').OUTCOMES), set())
 
 
 class Make(unittest.TestCase):
