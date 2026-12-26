@@ -3294,7 +3294,9 @@ class Ensure(Snapshot):
         # (also when its own message quotes a phrase of the passing refusals: only agent-start's own refusal passes)
         quoted = 'error: its state file stayed busy, a running session keeps writing it (try again); is already the title or name ' \
             'of a running session (agent-start list); use another'
-        for code, why in ((6, 'error: git could not read /x'), (2, quoted), (1, quoted)):
+        whole = 'error: /x could not be trusted in /h: its state file stayed busy, a running session keeps writing it (try again)'
+        for code, why in ((6, 'error: git could not read /x'), (2, quoted), (1, quoted), (1, whole)):
+            # whole: the busy sentence in full, with text around it (a search instead of a full match would pass it)
             says = 'refused: data-group gave no answer (exit %d: %s): pass --content' % (code, why)
             self.book()
             self.log.write_text('')
