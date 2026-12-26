@@ -44,16 +44,16 @@ macOS prompts from apps, terminals and background jobs, with the decision for ea
 | --- | --- | --- | --- |
 | `AskUserQuestion` dialog (both) | tool opens a dialog bypass cannot answer | hook denies with the standing-rules answer; tool removed from three homes | merged (3976d1e9, b8c78173) |
 | Removal-check ask on heredoc `$$(`, glob before `..` (both) | Claude Code's parser cannot read the command | file-heredoc-guard denies, says use Write | merged (ee5d81ba, 9aa4994c) |
-| Removal-check ask on `rm` with a run-time target, directly or in an `sh -c` string (both) | same parser | the same guard denies it and names the literal-path way; scratch under `~/tmp/t` is cleaned automatically after 7 days, so leaving it is fine | this change |
+| Removal-check ask on `rm` with a run-time target, directly or in an `sh -c` string (both) | same parser | the same guard denies it and names the literal-path way; scratch under `~/tmp/t` is cleaned automatically after 7 days, so leaving it is fine | merged |
 | Commit signing needing PIN and touch (both) | FIDO signing key | agents commit and tag unsigned | merged (91439a5d) |
 | YubiKey "insert serial" prompts | wrong key chosen | key chosen by plugged-in serial | merged (022bbba8) |
 | Locked login keyring after a crash (ThinkPad) | gnome-keyring abort; gh and acli hung | fail at once with the reason; `keyring-ctl` re-unlocks only if the owner arms it, at a cost to him (docs/logins.md) | merged; arming stays his choice (below) |
-| Read denied on non-secret files inside credential folders (`~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/.ssh/config`) (ThinkPad) | the deny covers the whole folder, and the files are deployed copies of repository sources | read the source (`roles/common/files/agent-baseline.md`, the dotfiles templates) and check the copy with `make verify CHUNK=x`; the folder denies stay | this change (text) |
-| `sudo -n` probes, `make plan` without `NOSUDO=1` (ThinkPad) | agent tests for root | baseline names `NOSUDO=1 NOKEY=1`; the denial stays | this change (text) |
+| Read denied on non-secret files inside credential folders (`~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/.ssh/config`) (ThinkPad) | the deny covers the whole folder, and the files are deployed copies of repository sources | read the source (`roles/common/files/agent-baseline.md`, the dotfiles templates) and check the copy with `make verify CHUNK=x`; the folder denies stay | merged (text) |
+| `sudo -n` probes, `make plan` without `NOSUDO=1` (ThinkPad) | agent tests for root | baseline names `NOSUDO=1 NOKEY=1`; the denial stays | merged (text) |
 | macOS "Background Items: sh" (Mac) | one notice per new launch agent, named after its program: a first install of a dozen labels gives a dozen notices, and a rerun that leaves unchanged plists alone is silent | expected once per new label; write a plist only when its content changes and keep program paths stable (`/bin/sh`, `/opt/homebrew/bin`, never a versioned Cellar path or a script as the program), since a changed program re-alerts; fewer labels means fewer notices | rule here; no fix needed in the repositories that already follow it |
-| macOS "gtimeout would like to modify apps" (Mac) | auto-apply's browser-cli smoke check starts Chrome under `timeout` | no smoke check starts Chrome on macOS; agents start GUI apps with `open` ([macos-prompts.md](macos-prompts.md)) | this change |
-| macOS `sfltool` admin dialog (Mac) | an agent diagnostic: `sfltool dumpbtm` | hook denies it; use `launchctl print` and `plutil -p` | this change |
-| macOS "Terminal would like to control this Mac" (Mac) | an agent diagnostic: `osascript` telling System Events | hook denies `osascript` that names System Events or `tell application`; use `aerospace list-windows` or `launchctl print` | this change |
+| macOS "gtimeout would like to modify apps" (Mac) | auto-apply's browser-cli smoke check starts Chrome under `timeout` | no smoke check starts Chrome on macOS; agents start GUI apps with `open` ([macos-prompts.md](macos-prompts.md)) | merged |
+| macOS `sfltool` admin dialog (Mac) | an agent diagnostic: `sfltool dumpbtm` | hook denies it; use `launchctl print` and `plutil -p` | merged |
+| macOS "Terminal would like to control this Mac" (Mac) | an agent diagnostic: `osascript` telling System Events | hook denies `osascript` that names System Events or `tell application`; use `aerospace list-windows` or `launchctl print` | merged |
 | Auto-mode classifier denials in browser sessions | oversight on real accounts | none: a deliberate boundary | kept |
 | Lab VM ssh "agent refused operation" (ThinkPad) | the YubiKey ssh agent offered for lab hosts | `IdentityAgent none` for those hosts | proposed |
 
@@ -83,7 +83,6 @@ files at their repository source, apply with `NOSUDO=1 NOKEY=1`. A prompt that a
 report the class to the session that owns agent config with the exact text and the process that caused it; do not click
 through and do not work around it.
 
-The guard is a pattern check, not a shell parser. It misses odd spellings (`\rm`, backticks, `command rm`, `env -i rm`, a
-top-level `rm` continued with a backslash-newline or inside `$(...)`, an osascript script on stdin or in a file) and denies a few harmless lines that merely look like `rm ... $` inside a script
-string or heredoc; both are the safe side: the prompt appears, or the hint names the rewrite. Widen it when a real prompt
-shows a new spelling.
+The guard is a pattern check, not a shell parser. It can miss an odd spelling of a removal or an osascript call and can deny a
+harmless line that merely looks like one; both are the safe side: the prompt appears, or the hint names the rewrite. Its
+tests list the spellings it refuses. Widen it when a real prompt shows a new spelling.
