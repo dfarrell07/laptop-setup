@@ -2,7 +2,7 @@
 """agent-notes: the writer and reader of the shared, signed and encrypted agent notes store (docs/agent-notes.md).
 
   agent-notes append --area A --id ID --event E [--ref EVENT_ID]   one JSON object on stdin; writes one note into the spool
-  agent-notes read --area A [--id ID] [--since TS] [--latest] [--include-bad]   one JSON object per line on stdout
+  agent-notes read --area A [--id ID] [--since TS] [--latest]   one JSON object per line on stdout
   agent-notes check                                                exit 0 ok, 1 not configured, 2 broken
   agent-notes status [--json]                                      what is configured and how much is waiting
   agent-notes sync [--quick]                                       spool -> checkout -> remote; exit 0, 5 remote unreachable
@@ -627,7 +627,7 @@ def read_file(path, cap):
         os.close(fd)
 
 
-def read_notes(area, item_id=None, since=None, latest=False, include_bad=False, out=None, err=None, own_latest=False):
+def read_notes(area, item_id=None, since=None, latest=False, out=None, err=None, own_latest=False):
     out, err = out or sys.stdout, err or sys.stderr
     p = paths()
     store, _mid = need_setup(p, signing=False)
@@ -669,8 +669,6 @@ def read_notes(area, item_id=None, since=None, latest=False, include_bad=False, 
         base = {'event_id': event_id, 'author': header['author'], 'counter': header['counter'], 'ts': header['ts'], 'area': area}
         if not good:
             bad += 1
-            if include_bad:
-                records.append(dict(base, id=None, sig='bad'))
             continue
         plain = decrypt(p, ciphertext)
         try:
@@ -701,7 +699,7 @@ def read_notes(area, item_id=None, since=None, latest=False, include_bad=False, 
         records = [record for _, record in own.values()]
     records.sort(key=lambda r: (r['ts'], r['author'], r['counter']))
     if not own_latest:  # the older notes were not read, so their counters say nothing
-        flag_gaps([r for r in records if r['sig'] == 'ok'], err)
+        flag_gaps(records, err)
     if item_id is not None:
         records = [r for r in records if r['id'] == item_id]
     if since is not None:
@@ -709,14 +707,12 @@ def read_notes(area, item_id=None, since=None, latest=False, include_bad=False, 
     if latest:
         newest = {}
         for r in records:
-            if r['sig'] == 'ok':
-                newest[r['id']] = r
+            newest[r['id']] = r
         records = list(newest.values())
     for r in records:
         out.write(json.dumps(r, sort_keys=True) + '\n')  # ASCII only: a note from elsewhere cannot drive a terminal
     if bad:
-        listed = sum(1 for r in records if r['sig'] == 'bad')
-        err.write(f'agent-notes: {bad} note(s) in {area} failed verification ({listed} listed, the rest left out)\n')
+        err.write(f'agent-notes: {bad} note(s) in {area} failed verification and were left out\n')
     if unreadable:
         err.write(f'agent-notes: {unreadable} file(s) in {area} were not readable notes and were skipped\n')
 
@@ -1133,7 +1129,6 @@ def main(argv=None):
     r.add_argument('--since', type=int)
     r.add_argument('--latest', action='store_true')
     r.add_argument('--own-latest', action='store_true')
-    r.add_argument('--include-bad', action='store_true')
     r.add_argument('--json', action='store_true')
     sub.add_parser('check')
     y = sub.add_parser('sync')
@@ -1145,7 +1140,7 @@ def main(argv=None):
         if args.cmd == 'append':
             print(append(args.area, args.id, args.event, args.ref, sys.stdin.buffer.read(CLI_CAP + 1)))
         elif args.cmd == 'read':
-            read_notes(args.area, args.id, args.since, args.latest, args.include_bad, own_latest=args.own_latest)
+            read_notes(args.area, args.id, args.since, args.latest, own_latest=args.own_latest)
         elif args.cmd == 'sync':
             return sync(args.quick)
         elif args.cmd == 'check':
