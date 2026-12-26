@@ -36,11 +36,6 @@ class Parse(unittest.TestCase):
     def test_the_preview_values_are_found(self):
         self.assertEqual(fhc.parse_preview(PREVIEW), (CAT, SWARM))
 
-    def test_a_catalog_with_a_live_proof_placeholder_reads_the_stable_line(self):
-        text = (f'catalog sha256 before the live-proof fill (generation bump applied): {CAT}  <- the value to compare\n'
-                f'catalog sha256 as filled and signed: {OTHER}  (changes by the minute, do not compare)\nswarm signing digest {SWARM}\n')
-        self.assertEqual(fhc.parse_preview(text), (CAT, SWARM))
-
     def test_a_refusal_is_not_a_hash(self):
         with self.assertRaises(fhc.Unknown):
             fhc.parse_preview('fleet-sign: refused, nothing changed: staging differs\n')

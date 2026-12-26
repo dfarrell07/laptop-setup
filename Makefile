@@ -1051,8 +1051,7 @@ yubikey-sync: guard-not-root
 	echo "yubikey-sync: exit $$rc (0 nothing to do or done, 1 steps pending/failed/declined, 2 could not check, 3 usage or no terminal, 130 interrupted)"; exit $$rc
 
 # Owner, once per machine: shows the staged delegate-cron catalog and agent-swarm spec with sha256, then (after a typed yes)
-# enables both, trusts KEY, applies their chunks without sudo and signs each with one touch. A @LIVE_PROOF@ cron placeholder is filled
-# with a cron time 40 minutes ahead in this machine's own catalog.
+# enables both, trusts KEY, applies their chunks without sudo and signs each with one touch.
 fleet-sign: guard-not-root
 	@[ "$(origin KEY)" = "command line" ] && [ -n "$$KEY" ] || { echo "usage: make fleet-sign KEY=~/.ssh/id_ed25519_sk.pub" >&2; exit 2; }
 	@py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; "$$py" -I scripts/fleet-sign.py --key "$$KEY"

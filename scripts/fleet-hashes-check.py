@@ -24,8 +24,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 HEX = r'([0-9a-f]{64})'
-# `catalog sha256   X` or, with a live-proof placeholder, the stable line `catalog sha256 before the live-proof fill (...): X  <- the value to compare`
-CATALOG_RE = re.compile(r'^catalog sha256 (?:before the live-proof fill[^\n]*?:\s+|\s*)' + HEX, re.M)
+# `catalog sha256   X`
+CATALOG_RE = re.compile(r'^catalog sha256\s+' + HEX, re.M)
 SWARM_RE = re.compile(r'^swarm signing digest\s+' + HEX, re.M)
 TODO_CATALOG_RE = re.compile(r'catalog sha256\s+' + HEX)
 TODO_SWARM_RE = re.compile(r'swarm digest\s+' + HEX)

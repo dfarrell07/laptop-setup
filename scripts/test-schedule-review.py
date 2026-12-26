@@ -35,7 +35,7 @@ class ReviewTest(unittest.TestCase):
         (cron / 'catalog.yml').write_text(
             'version: 1\ngeneration: 1\nsettings:\n  max_runs: 2\n  elastic: {enabled: false, prompts: elastic}\ntasks:\n'
             f'  - {{id: good, cron: "30 6 * * 1-5", prompt: prompts/good.txt, sha256: {sha(GOOD)}, kind: review}}\n'
-            f'  - {{id: home, cron: "@LIVE_PROOF@", prompt: prompts/home.txt, sha256: {"0" * 64}, kind: review}}\n'
+            f'  - {{id: home, cron: "0 3 * * 1", prompt: prompts/home.txt, sha256: {"0" * 64}, kind: review}}\n'
             '  - {id: gone, cron: "bad", prompt: ../../x, sha256: aa}\n'
             f'elastic_sha256:\n  e.txt: {sha("list findings" + chr(10))}\n')
         swarm = self.root / 'staged/swarm'
@@ -57,7 +57,6 @@ class ReviewTest(unittest.TestCase):
         home = self.section(page, 'home')
         self.assertIn('names a path under the home', home)
         self.assertIn('does not match its sha256', home)
-        self.assertIn('filled in at signing', home)
         gone = self.section(page, 'gone')
         self.assertIn('path leaves the folder', gone)
         self.assertIn('needs 5 fields', gone)

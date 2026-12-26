@@ -9,7 +9,7 @@ Both values are what `make fleet-sign` showed the owner before the `yes`: the ca
 swarm.yml file's sha256 is refused: it leaves out the prompts the spec names).
 
   catalog   the installed catalog.yml has the shown sha256 (and no `@NAME@` placeholder); every prompt equals its staged copy
-            (the catalog itself may differ from raw staging: fleet-sign fills a live-proof time and raises the generation);
+            (the catalog itself may differ from raw staging: fleet-sign raises the generation);
             `stage-delegate-cron.py --check` finds nothing different from the repository (and the staged folder equals what it renders:
             a hand-edited staging is a FAIL)
   trust     catalog.yml.sig exists, `delegate-cron verify` exits 0 for that sha256, `status --json` says trust ok, not paused, no
@@ -90,11 +90,10 @@ def task_ids(text):
         return re.findall(r'^\s*-\s+id:\s*(\S+)', text, re.M)
 
 
-def same_but_live_proof(staged, installed):
-    """True when the installed catalog is the staged one with `@LIVE_PROOF@` filled by a 5-field cron time and the generation raised."""
+def same_but_generation(staged, installed):
+    """True when the installed catalog is the staged one with the generation raised."""
     gen = re.compile(r'(?m)^generation:\s*\d+')
-    pattern = re.escape(gen.sub('generation: N', staged)).replace(re.escape('@LIVE_PROOF@'), r'\d+ \d+ \d+ \d+ \*')
-    return re.fullmatch(pattern, gen.sub('generation: N', installed)) is not None
+    return gen.sub('generation: N', staged) == gen.sub('generation: N', installed)
 
 
 def check_catalog(cat_dir, stage_dir, expect):
@@ -113,7 +112,7 @@ def check_catalog(cat_dir, stage_dir, expect):
     if have != expect:
         report('FAIL', 'catalog sha256', 'installed %s, the owner was shown %s' % (have, expect))
     elif staged_sha and staged_sha != have:
-        report('PASS', 'catalog sha256', '%s (raw staging differs: the live-proof time and generation fleet-sign sets)' % have)
+        report('PASS', 'catalog sha256', '%s (raw staging differs: the generation fleet-sign sets)' % have)
     else:
         report('PASS', 'catalog sha256', have)
     if re.search(r'@[A-Z_]+@', text):
@@ -128,10 +127,10 @@ def check_catalog(cat_dir, stage_dir, expect):
         report('FAIL', 'catalog prompts', '%d differ from staged: %s' % (len(bad), ', '.join(bad[:4])))
     if staged_text is None:
         report('FAIL', 'catalog vs staged', 'no staged catalog.yml to compare with')
-    elif same_but_live_proof(staged_text, text):
-        report('PASS', 'catalog vs staged', 'installed equals staged (the live-proof time and generation aside)')
+    elif same_but_generation(staged_text, text):
+        report('PASS', 'catalog vs staged', 'installed equals staged (the generation aside)')
     else:
-        report('FAIL', 'catalog vs staged', 'installed catalog.yml differs from the staged one beyond the live-proof time and generation')
+        report('FAIL', 'catalog vs staged', 'installed catalog.yml differs from the staged one beyond the generation')
     code, out = run([sys.executable, '-I', str(REPO / 'scripts/stage-delegate-cron.py'), '--check', '--dir', str(stage_dir)])
     # the staged folder is what the stager renders (a placeholder it writes is in the render too): any difference means staging was
     # edited by hand, or is stale
@@ -140,11 +139,10 @@ def check_catalog(cat_dir, stage_dir, expect):
     report('PASS' if ok else 'FAIL', 'staged vs repo', 'the staged files equal what the repository renders' if ok else
            'staging differs from what the repository renders (hand-edited or stale?): %s' % (lines or ['exit %d, no output' % code])[0][:120])
     code, out = run([sys.executable, '-I', str(REPO / 'scripts/stage-delegate-cron.py'), '--check'])
-    # Signing fills the live-proof time into catalog.yml, so that one file differs from what the repository renders; the check above
-    # holds it to the staged catalog. Any other line, or a failing exit with no line at all, is a real difference.
-    rest = [line for line in out.splitlines() if line.strip() != 'differs: catalog.yml']
-    good = (code == 0 and not out.strip()) or (code == 1 and out.strip() and not rest)
-    report('PASS' if good else 'FAIL', 'catalog vs repo', 'installed equals the repository (the signed live-proof time aside)' if good
+    # the stager renders at the installed generation, so the bump fleet-sign made is no difference: any line is a real one
+    rest = out.splitlines()
+    good = code == 0 and not out.strip()
+    report('PASS' if good else 'FAIL', 'catalog vs repo', 'installed equals the repository (the generation aside)' if good
            else (rest or ['exit %d, no output' % code])[0][:150] + (' (+%d more)' % (len(rest) - 1) if len(rest) > 1 else ''))
     return have, task_ids(text)
 
