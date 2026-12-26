@@ -757,23 +757,9 @@ def settle_artifacts(ctx, entry, finished):
 
 
 def prefetch_module():
-    """The fetcher module installed next to this script, loaded once. It is the owner's own file like this script, so it is
-    checked like one: a plain file, owned by the user or root, not writable by group or others."""
+    """The fetcher module installed next to this script, loaded once and checked like the script itself."""
     if _PREFETCH['module'] is None:
-        path = os.path.join(os.path.dirname(os.path.realpath(__file__)), PREFETCH_FILE)
-        try:
-            info = os.lstat(path)
-        except OSError:
-            raise CronError('%s is not installed next to the script' % PREFETCH_FILE)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid not in (os.geteuid(), 0) or info.st_mode & 0o022:
-            raise CronError('%s is not a plain file of yours that only you can write' % PREFETCH_FILE)
-        spec = importlib.util.spec_from_file_location('delegate_cron_prefetch', path)
-        module = importlib.util.module_from_spec(spec)
-        try:
-            spec.loader.exec_module(module)
-        except (SyntaxError, ImportError, OSError) as exc:
-            raise CronError('%s cannot be loaded: %s' % (PREFETCH_FILE, type(exc).__name__))
-        _PREFETCH['module'] = module
+        _PREFETCH['module'] = sibling_module(PREFETCH_FILE, 'delegate_cron_prefetch')
     return _PREFETCH['module']
 
 
