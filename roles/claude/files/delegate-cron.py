@@ -2332,7 +2332,8 @@ def harvested_before(folder, run, outcome):
     """{'dest', 'outcome', 'secs', 'limit', 'hit', 'findings', 'noted', 'verdict'} of a complete result folder this script
     already made for this very run (its `outcome` file names the run's folder), or None. A harvest copies the results and only
     then saves the state; when that save fails (a full disk) the next tick harvests the run again. A folder recorded `stuck` is
-    not reused for a run that has since ended: the answer it brought is copied to a folder of its own."""
+    not reused for a run that has since ended: the answer it brought is copied to a folder of its own, and that run
+    has two runtimes lines (the stuck one, then its real end)."""
     try:
         names = sorted((n for n in os.listdir(folder) if STAMP_RE.match(n)), reverse=True)
     except OSError:

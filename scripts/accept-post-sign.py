@@ -47,7 +47,7 @@ RESULTS = []
 TICK_WAIT = 240  # seconds: the timer ticks every minute
 SETTLED = 600  # a tick this long after the signature began after it: one tick of at most about 5 minutes ended before
 HEX64 = re.compile(r'[0-9a-f]{64}\Z')
-CHECK_TIMEOUT = 900  # seconds for `delegate-cron check`: several cold folder classifications on a busy machine
+CHECK_TIMEOUT = 900  # seconds for `delegate-cron check`: several cold folder classifications on a busy machine (5 at 180 s each)
 
 
 def report(status, check, detail):
@@ -229,7 +229,11 @@ def check_delegate_cron(ready):
     for call in ('run', 'pick'):
         if not any(re.match(r'PASS\s+delegate %s knows DELEGATE_SCHEDULED\b' % call, l) for l in lines):
             bad.append('FAIL  no PASS line for the DELEGATE_SCHEDULED probe of `delegate %s`' % call)
-    report('FAIL' if code or bad else 'PASS', 'check', ' | '.join(line[:110] for line in bad[:3]) if bad or code
+    # a failed command (a timeout is exit 127 with `delegate-cron: TimeoutExpired`) may print no FAIL or WARN line, and the missing
+    # probe lines above hide it when it prints nothing: say why first
+    if code:
+        bad.insert(0, 'exit %d: %s' % (code, lines[-1] if lines else 'no output'))
+    report('FAIL' if code or bad else 'PASS', 'check', ' | '.join(line[:110] for line in bad[:3]) if bad
            else '%d lines, no FAIL or WARN' % len(lines))
 
 
