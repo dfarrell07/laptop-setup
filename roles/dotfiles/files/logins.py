@@ -826,7 +826,7 @@ def sync_todo(rows):
         return False
     wanted = {todo_id(row['name']): row for row in rows if row['state'] in TODO_ACTIVE}
     failed = False
-    # clear first: an item that is no longer needed frees one of the 20 places for a new one
+    # clear first: an item that is no longer needed frees one of the 100 places for a new one
     for identifier, item in sorted(existing.items()):
         if item.get('by') == 'logins' and identifier not in wanted:
             try:
