@@ -508,6 +508,11 @@ class MakeInjectionTests(unittest.TestCase):
 
 
 @unittest.skipUnless(platform.system() == 'Linux', 'system chunks are linux_only: refused before the prompt elsewhere')
+    def test_container_variable_is_not_executed(self):
+        result, created = self.run_make('smoke-test-container', 'CONTAINER=PAYLOAD')
+        self.assertIn('invalid CONTAINER name', result.stderr)
+        self.assertFalse(created, 'CONTAINER was executed as shell text')
+
 class ConfirmationTests(unittest.TestCase):
     """The high-risk prompt must reach the terminal (stderr), never the arguments make captures (stdout)."""
 
