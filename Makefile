@@ -96,8 +96,6 @@ unexport PAGER MANPAGER SYSTEMD_PAGER GIT_PAGER GIT_DIR GIT_WORK_TREE GIT_INDEX_
 
 export NOKEY
 
-CONTAINER ?= @config
-
 define INSTALL_COLLECTIONS
 umask 022 && env -u ANSIBLE_GALAXY_SERVER_LIST -u ANSIBLE_GALAXY_TOKEN ANSIBLE_GALAXY_SERVER=https://galaxy.ansible.com/ \
 ansible-galaxy collection install -p ./collections \
@@ -899,9 +897,10 @@ test-%: .venv
 smoke-test:
 	scripts/smoke-test.sh
 
+smoke-test-container: export CONTAINER ?= @config
 smoke-test-container:
-	@echo "$(CONTAINER)" | grep -qE '^(@config|[a-zA-Z0-9_.-]+)$$' || { echo 'ERROR: invalid CONTAINER name' >&2; exit 1; }
-	scripts/smoke-test.sh --container "$(CONTAINER)"
+	@[[ $$CONTAINER =~ ^(@config|[a-zA-Z0-9_.-]+)$$ ]] || { echo 'ERROR: invalid CONTAINER name' >&2; exit 1; }
+	scripts/smoke-test.sh --container "$$CONTAINER"
 
 smoke-test-user:
 	scripts/smoke-test.sh --user-only
