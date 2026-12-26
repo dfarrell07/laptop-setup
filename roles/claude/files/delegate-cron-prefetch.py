@@ -24,22 +24,14 @@ import zlib
 
 REPO_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\Z')
 BRANCH_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,99}\Z')
-LABEL_RE = re.compile(r'[^\x00-\x1f\x7f]{1,50}\Z')
-EXTRA_RE = re.compile(r'([A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9][A-Za-z0-9._-]{0,99})#([1-9][0-9]{0,8})\Z')
-LOGIN_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?\Z')
 SHA_RE = re.compile(r'[0-9a-f]{40}\Z')
-ONE_WORD_RE = re.compile(r'\s*/(lgtm|verified|retest|approve|test|hold|cancel|ok-to-test)\b[^\n]*\Z', re.I)
 
 HTTP_TIMEOUT = 30
 GIT_TIMEOUT = 600
 FETCH_TIMEOUT = 20  # the fetch of a checkout's GitHub main into our mirror at a run's start: slow or offline, the copy is of what the checkout has
 MAX_PAGES = 30
 MAX_JSON = 20 * 1024 * 1024
-MAX_DIFF = 2 * 1024 * 1024
-MAX_COMMENTS = 5 * 1024 * 1024
 MAX_REPO_BYTES = 500 * 1024 * 1024
-DEFAULT_SINCE_DAYS = 7
-MAX_NAMED_EXTRA = 10
 
 
 class FetchError(Exception):
@@ -212,10 +204,6 @@ def git(env, args, cwd=None, timeout=GIT_TIMEOUT, check=True, want_out=False, lo
         return run.returncode, run.stdout
     return run.returncode
 
-
-def git_out(env, args, cwd=None, bare=False):
-    code, out = git(env, args, cwd=cwd, want_out=True, bare=bare)
-    return out.decode('utf-8', 'replace')
 
 
 def mirror_path(state_dir, repo, folder='mirrors'):
@@ -523,16 +511,6 @@ def dir_size(path):
     return total
 
 
-def make_repo(env, mirror, dest, remote_url, checkout):
-    """A full --no-hardlinks clone of the mirror at dest (the run's sandbox cannot read hardlinked objects), origin set to
-    the GitHub URL, `checkout` (a branch name in the mirror) checked out as origin/<it>."""
-    git(env, ['clone', '-q', '--no-hardlinks', '--no-checkout', '--no-tags', mirror, dest], local=True)
-    git(env, ['remote', 'set-url', 'origin', remote_url], cwd=dest)
-    git(env, ['checkout', '-q', '-B', checkout, 'origin/' + checkout], cwd=dest)
-    if dir_size(dest) > MAX_REPO_BYTES:
-        shutil.rmtree(dest, ignore_errors=True)
-        raise FetchError('the clone is over %d MB' % (MAX_REPO_BYTES // 1048576))
-
 
 def checkout_head(env, src):
     """The commit origin/main names in the local checkout src."""
@@ -658,21 +636,7 @@ def write_file(path, data):
         handle.write(data)
 
 
-def write_json(path, obj):
-    write_file(path, json.dumps(obj, indent=1, sort_keys=True) + '\n')
 
-
-def cap_bytes(data, limit, what):
-    """data cut at the last whole line under limit, with a marker, and whether it was cut."""
-    if len(data) <= limit:
-        return data, False
-    cut = data[:limit]
-    cut = cut[:cut.rfind(b'\n') + 1] if b'\n' in cut else cut
-    return cut + ('[TRUNCATED %s at %d bytes]\n' % (what, limit)).encode('ascii'), True
-
-
-def parse_time(text):
-    return datetime.datetime.strptime(text, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=datetime.timezone.utc)
 
 
 def iso(dt):
@@ -731,7 +695,7 @@ def is_covered(key, folder, tokens):
 
 
 def apply_commit(env, state_dir, ops, covered=None):
-    """Record what a finished ok run reviewed. ops: {'state': rel, 'data': {...}} and {'ref': repo, 'name': ref, 'sha': sha}.
+    """Record what a finished ok run reviewed. ops: {'state': rel, 'data': {...}}.
     A state op whose data has `cover` (pull request keys) records only those that the run's cursor lists as covered
     (`covered`: its cursor_tokens, None when there is no cursor): a run that reviewed part of the snapshot saw only that part."""
     for op in ops:
@@ -750,10 +714,6 @@ def apply_commit(env, state_dir, ops, covered=None):
             with os.fdopen(fd, 'w') as handle:
                 handle.write(json.dumps(op['data'], sort_keys=True))
             os.replace(tmp, path)
-        elif 'ref' in op:
-            if not SHA_RE.match(op['sha']) or not re.match(r'refs/delegate-cron/[A-Za-z0-9._/-]{1,100}\Z', op['name']):
-                raise FetchError('bad ref commit')
-            git(env, ['update-ref', op['name'], op['sha']], cwd=mirror_path(state_dir, op['ref']), check=False, bare=True)
 
 
 def clean_ops(ops):
@@ -776,13 +736,6 @@ def clean_ops(ops):
             except (TypeError, ValueError):
                 return None
             out.append({'state': rel, 'data': data})
-        elif set(op) == {'ref', 'name', 'sha'}:
-            if not (isinstance(op['ref'], str) and REPO_RE.match(op['ref']) and isinstance(op['sha'], str)
-                    and SHA_RE.match(op['sha']) and isinstance(op['name'], str)
-                    and re.match(r'refs/delegate-cron/[A-Za-z0-9._/-]{1,100}\Z', op['name'])
-                    and '..' not in op['name'].split('/')):
-                return None
-            out.append({'ref': op['ref'], 'name': op['name'], 'sha': op['sha']})
         else:
             return None
     return out
@@ -791,20 +744,14 @@ def clean_ops(ops):
 # ---- parameter checks (used by catalog validation too) ---------------------------------------------------------------------
 
 FETCHERS = {
-    'git-main-since': {'repo': 'repo', 'branch': 'branch', 'depth': 'int'},
-    'github-open-prs': {'repo': 'repo', 'author_active_days': 'int', 'skip_labels': 'labels', 'skip_drafts': 'bool',
-                        'max_items_per_day': 'int', 'named_extra': 'extra', 'ours_author': 'login'},
-    'github-readiness': {'repo': 'repo'},
     'subm-open-prs': {}, 'subm-release-health': {}, 'subm-release-mgmt': {}, 'subm-fbc-addon': {'trigger': 'choice'},
     'evpn-open-prs': {'repos': 'repolist', 'related_search': 'bool', 'max_items': 'int'},
     'jira-issues': {'projects': 'projects', 'component': 'component', 'window_days': 'int', 'max_issues': 'int', 'comments': 'int'},
 }
-REQUIRED = {'git-main-since': ('repo',), 'github-open-prs': ('repo',), 'github-readiness': ('repo',), 'subm-open-prs': (),
-            'subm-release-health': (), 'subm-release-mgmt': (), 'subm-fbc-addon': (), 'evpn-open-prs': (),
+REQUIRED = {'subm-open-prs': (), 'subm-release-health': (), 'subm-release-mgmt': (), 'subm-fbc-addon': (), 'evpn-open-prs': (),
             'jira-issues': ('projects',)}
 CHOICES = {'trigger': ('weekly', 'pr-changed')}
-INT_RANGE = {'depth': (1, 100000), 'author_active_days': (1, 3650), 'max_items_per_day': (1, 20), 'max_items': (1, 50),
-             'window_days': (1, 30), 'max_issues': (1, 40), 'comments': (0, 3)}
+INT_RANGE = {'max_items_per_day': (1, 20), 'max_items': (1, 50), 'window_days': (1, 30), 'max_issues': (1, 40), 'comments': (0, 3)}
 JIRA_PROJECT_RE = re.compile(r'[A-Z][A-Z0-9]{1,9}\Z')
 JIRA_COMPONENT_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9 ._/-]{0,59}\Z')
 
@@ -826,24 +773,12 @@ def params_error(name, params):
         if key == 'fetcher':
             continue
         kind = spec[key]
-        if kind == 'repo' and not (isinstance(value, str) and REPO_RE.match(value)):
-            return '%s must be OWNER/NAME' % key
-        if kind == 'branch' and not (isinstance(value, str) and BRANCH_RE.match(value) and '..' not in value):
-            return '%s is not a branch name' % key
         if kind == 'int':
             lo, hi = INT_RANGE[key]
             if type(value) is not int or not lo <= value <= hi:
                 return '%s must be a whole number from %d to %d' % (key, lo, hi)
         if kind == 'bool' and type(value) is not bool:
             return '%s must be true or false' % key
-        if kind == 'labels' and not (isinstance(value, list) and len(value) <= 20
-                                     and all(isinstance(v, str) and LABEL_RE.match(v) for v in value)):
-            return '%s must be a list of up to 20 label names' % key
-        if kind == 'extra' and not (isinstance(value, list) and len(value) <= MAX_NAMED_EXTRA
-                                    and all(isinstance(v, str) and EXTRA_RE.match(v) for v in value)):
-            return '%s must be a list of up to %d OWNER/REPO#N items' % (key, MAX_NAMED_EXTRA)
-        if kind == 'login' and not (isinstance(value, str) and LOGIN_RE.match(value)):
-            return '%s is not a GitHub login' % key
         if kind == 'repolist' and not (isinstance(value, list) and 1 <= len(value) <= 5
                                        and all(isinstance(v, str) and REPO_RE.match(v) for v in value)):
             return '%s must be a list of 1 to 5 OWNER/NAME items' % key
@@ -859,53 +794,6 @@ def params_error(name, params):
 
 # ---- fetchers -----------------------------------------------------------------------------------------------------------
 
-def commit_time(env, repo_path, sha):
-    out = git_out(env, ['log', '-1', '--format=%cI', sha], cwd=repo_path).strip()
-    return datetime.datetime.fromisoformat(out) if out else None
-
-
-def fetch_git_main_since(env, params, state_dir, snap_root, task):
-    """Prompt 01: main since the last ok run. Item `main`: repo/, last-run.txt, merged.json, ci/main-status.json."""
-    repo, branch = params['repo'], params.get('branch', 'main')
-    key = 'prefetch/%s/main.json' % task
-    last = read_state(state_dir, key).get('head', '')
-    last = last if SHA_RE.match(last or '') else ''
-    mirror = ensure_mirror(env, state_dir, repo, ['+refs/heads/%s:refs/heads/%s' % (branch, branch)], params.get('depth'))
-    head = git_out(env, ['rev-parse', '--verify', 'refs/heads/' + branch], cwd=mirror, bare=True).strip()
-    if last and head == last:
-        return Result(note='no new commits on %s since the last run' % branch)
-    snap = make_dir(os.path.join(snap_root, 'main'))
-    make_repo(env, mirror, os.path.join(snap, 'repo'), '%s/%s.git' % (env.git_base, repo), branch)
-    repo_dir = os.path.join(snap, 'repo')
-    if last and git(env, ['cat-file', '-e', last + '^{commit}'], cwd=repo_dir, check=False) != 0:
-        last = ''  # force-pushed away: treated as a first run
-    write_file(os.path.join(snap, 'last-run.txt'), last + '\n' if last else '')
-    since = commit_time(env, repo_dir, last) if last else utcnow() - datetime.timedelta(days=DEFAULT_SINCE_DAYS)
-    wanted = set(git_out(env, ['log', '--format=%H', '%s..%s' % (last, head) if last else head], cwd=repo_dir).split())
-    merged = []
-    floor = since - datetime.timedelta(days=1)
-
-    def past_window(page):
-        last_one = page[-1] if page and isinstance(page[-1], dict) else {}
-        return bool(last_one.get('updated_at')) and parse_time(last_one['updated_at']) < floor
-
-    for pull in api_pages(env, '/repos/%s/pulls?state=closed&sort=updated&direction=desc' % repo, stop=past_window):
-        if not isinstance(pull, dict):
-            continue
-        updated = pull.get('updated_at')
-        if updated and parse_time(updated) < floor:
-            break
-        oid = pull.get('merge_commit_sha')
-        if pull.get('merged_at') and (oid in wanted if last else parse_time(pull['merged_at']) >= since):
-            merged.append({'number': pull.get('number'), 'title': pull.get('title'),
-                           'author': {'login': (pull.get('user') or {}).get('login')},
-                           'mergeCommit': {'oid': oid}, 'body': (pull.get('body') or '')[:4000],
-                           'mergedAt': pull.get('merged_at')})
-    write_json(os.path.join(snap, 'merged.json'), merged)
-    status, _ = api_get(env, '/repos/%s/commits/%s/status' % (repo, head))
-    make_dir(os.path.join(snap, 'ci'))
-    write_json(os.path.join(snap, 'ci', 'main-status.json'), status)
-    return Result([Item('main', snap, [{'state': key, 'data': {'head': head}}])])
 
 
 def review_decision(reviews):
@@ -920,179 +808,12 @@ def review_decision(reviews):
     return 'APPROVED' if 'APPROVED' in states else ''
 
 
-def pr_comments(env, repo, number):
-    """comments.jsonl lines for a PR: inline, issue and (non-empty) review comments, in that order, bodies capped."""
-    rows = []
-    for item in api_pages(env, '/repos/%s/pulls/%d/comments' % (repo, number)):
-        rows.append({'kind': 'inline', 'user': (item.get('user') or {}).get('login'), 'at': item.get('created_at'),
-                     'path': item.get('path'), 'line': item.get('line') or item.get('original_line'),
-                     'commit': item.get('commit_id'), 'body': (item.get('body') or '')[:4000]})
-    for item in api_pages(env, '/repos/%s/issues/%d/comments' % (repo, number)):
-        rows.append({'kind': 'issue', 'user': (item.get('user') or {}).get('login'), 'at': item.get('created_at'),
-                     'body': (item.get('body') or '')[:4000]})
-    reviews = api_pages(env, '/repos/%s/pulls/%d/reviews' % (repo, number))
-    for item in reviews:
-        if item.get('body'):
-            rows.append({'kind': 'review', 'user': (item.get('user') or {}).get('login'), 'at': item.get('submitted_at'),
-                         'state': item.get('state'), 'body': item['body'][:4000]})
-    return rows, reviews
 
 
-def jsonl(rows):
-    return ''.join(json.dumps(r, sort_keys=True) + '\n' for r in rows)
 
 
-def ours_lines(rows, author, since):
-    out = []
-    for row in rows:
-        if row.get('user') != author or (since and (row.get('at') or '') <= since):
-            continue
-        body = row.get('body') or ''
-        if ONE_WORD_RE.match(body):
-            continue
-        where = '%s:%s' % (row.get('path') or '', row.get('line') or '') if row.get('kind') == 'inline' else ':'
-        out.append('%s %s %s' % (row.get('at'), where, ' '.join(body.split())))
-    return out
 
 
-def checks_for(env, repo, sha):
-    runs, _ = api_get(env, '/repos/%s/commits/%s/check-runs?per_page=100' % (repo, sha))
-    status, _ = api_get(env, '/repos/%s/commits/%s/status' % (repo, sha))
-    out = [{'name': r.get('name'), 'status': (r.get('status') or '').upper(), 'conclusion': (r.get('conclusion') or '').upper()}
-           for r in (runs.get('check_runs') or [])] if isinstance(runs, dict) else []
-    out += [{'context': s.get('context'), 'state': (s.get('state') or '').upper()}
-            for s in (status.get('statuses') or [])] if isinstance(status, dict) else []
-    return out
-
-
-def merge_state(pull):
-    return {True: 'MERGEABLE', False: 'CONFLICTING'}.get(pull.get('mergeable'), 'UNKNOWN')
-
-
-def fetch_github_open_prs(env, params, state_dir, snap_root, task):
-    """Prompt 02: one item per open PR whose head or comment count changed since its last ok review."""
-    repo = params['repo']
-    skip_labels = set(params.get('skip_labels', []))
-    cutoff = utcnow() - datetime.timedelta(days=params.get('author_active_days', 60))
-    pulls = api_pages(env, '/repos/%s/pulls?state=open&sort=updated&direction=asc' % repo)
-    candidates = []
-    for pull in pulls:
-        number = pull.get('number')
-        if type(number) is not int:
-            continue
-        if params.get('skip_drafts', True) and pull.get('draft'):
-            continue
-        if skip_labels & set(l.get('name') for l in pull.get('labels') or []):
-            continue
-        if parse_time(pull['updated_at']) < cutoff:
-            continue
-        # the list call has no comment counts: the PR itself does (comments, review_comments)
-        full, _ = api_get(env, '/repos/%s/pulls/%d' % (repo, number))
-        count = (full.get('comments') or 0) + (full.get('review_comments') or 0)
-        head = (full.get('head') or {}).get('sha') or ''
-        old = read_state(state_dir, 'prefetch/%s/pr-%d.json' % (task, number))
-        if old.get('head') == head and old.get('count') == count:
-            continue
-        candidates.append((full, head, count, old))
-    limit = min(params.get('max_items_per_day', 3), params.get('_limit', 1000))
-    candidates.sort(key=lambda c: c[0]['updated_at'])
-    if not candidates:
-        return Result(note='no open PR changed since its last review')
-    mirror = ensure_mirror(env, state_dir, repo, ['+refs/heads/main:refs/heads/main'] + [
-        '+refs/pull/%d/head:refs/pull/%d/head' % (c[0]['number'], c[0]['number']) for c in candidates[:limit]])
-    items = []
-    for full, head, count, old in candidates[:limit]:
-        number = full['number']
-        snap = make_dir(os.path.join(snap_root, 'pr%d' % number))
-        base_branch = (full.get('base') or {}).get('ref') or 'main'
-        git(env, ['fetch', '-q', '--no-tags', '--force', env.git_base + '/%s.git' % repo,
-                  '+refs/heads/%s:refs/heads/%s' % (base_branch, base_branch)], cwd=mirror, bare=True)
-        make_repo(env, mirror, os.path.join(snap, 'repo'), '%s/%s.git' % (env.git_base, repo), base_branch)
-        repo_dir = os.path.join(snap, 'repo')
-        git(env, ['fetch', '-q', '--no-tags', mirror, '+refs/pull/%d/head:refs/heads/pr/%d' % (number, number)], cwd=repo_dir,
-                local=True)
-        prev = old.get('reviewed_head') or ''
-        if not (SHA_RE.match(prev) and git(env, ['cat-file', '-e', prev + '^{commit}'], cwd=repo_dir, check=False) == 0):
-            ref = git(env, ['cat-file', '-e', 'refs/delegate-cron/%s/%d^{commit}' % (task, number)], cwd=mirror, check=False, bare=True)
-            if SHA_RE.match(prev) and ref == 0:
-                git(env, ['fetch', '-q', '--no-tags', mirror, '+refs/delegate-cron/%s/%d:refs/heads/prev/%d' % (task, number, number)],
-                    cwd=repo_dir, check=False, local=True)
-            if not (SHA_RE.match(prev) and git(env, ['cat-file', '-e', prev + '^{commit}'], cwd=repo_dir, check=False) == 0):
-                prev = ''
-        write_file(os.path.join(snap, 'prev-head.txt'), prev + '\n' if prev else '')
-        diff_full = git_out(env, ['diff', 'origin/%s...pr/%d' % (base_branch, number)], cwd=repo_dir).encode('utf-8')
-        diff_delta = git_out(env, ['diff', prev, 'pr/%d' % number], cwd=repo_dir).encode('utf-8') if prev else diff_full
-        cut_a, ta = cap_bytes(diff_full, MAX_DIFF, 'diff-full.patch')
-        cut_b, tb = cap_bytes(diff_delta, MAX_DIFF, 'diff-delta.patch')
-        write_file(os.path.join(snap, 'diff-full.patch'), cut_a)
-        write_file(os.path.join(snap, 'diff-delta.patch'), cut_b)
-        rows, reviews = pr_comments(env, repo, number)
-        text, tc = cap_bytes(jsonl(rows).encode('utf-8'), MAX_COMMENTS, 'comments.jsonl')
-        write_file(os.path.join(snap, 'comments.jsonl'), text)
-        author = params.get('ours_author')
-        since = old.get('reviewed_at') or ''
-        ours = ours_lines(rows, author, since) if author else []
-        write_file(os.path.join(snap, 'ours.txt'), ''.join(l + '\n' for l in ours))
-        write_json(os.path.join(snap, 'pr.json'), {
-            'number': number, 'title': full.get('title'), 'author': {'login': (full.get('user') or {}).get('login')},
-            'isDraft': bool(full.get('draft')), 'labels': [{'name': l.get('name')} for l in full.get('labels') or []],
-            'headRefOid': head, 'baseRefOid': (full.get('base') or {}).get('sha'), 'mergeable': merge_state(full),
-            'mergeStateStatus': (full.get('mergeable_state') or 'unknown').upper(), 'updatedAt': full.get('updated_at'),
-            'reviewDecision': review_decision(reviews), 'statusCheckRollup': checks_for(env, repo, head)})
-        if ta or tb or tc:
-            write_file(os.path.join(snap, 'truncated.txt'), 'some files were cut at their size cap; see the markers\n')
-        extras = params.get('named_extra') or []
-        if extras:
-            write_json(os.path.join(snap, 'named-extra.json'), [named_extra(env, e) for e in extras])
-        commit = [{'state': 'prefetch/%s/pr-%d.json' % (task, number),
-                   'data': {'head': head, 'count': count, 'reviewed_head': head, 'reviewed_at': iso(utcnow())}},
-                  {'ref': repo, 'name': 'refs/delegate-cron/%s/%d' % (task, number), 'sha': head}]
-        items.append(Item('pr%d' % number, snap, commit, full['updated_at']))
-    return Result(items)
-
-
-def named_extra(env, item):
-    """Read-only status of OWNER/REPO#N: title, state, merged, head sha, check states. Nothing else is fetched."""
-    repo, number = EXTRA_RE.match(item).groups()
-    pull, _ = api_get(env, '/repos/%s/pulls/%s' % (repo, number))
-    head = (pull.get('head') or {}).get('sha') or ''
-    return {'item': item, 'title': pull.get('title'), 'state': pull.get('state'), 'merged': bool(pull.get('merged')),
-            'headRefOid': head, 'checks': checks_for(env, repo, head) if head else []}
-
-
-def fetch_github_readiness(env, params, state_dir, snap_root, task):
-    """Prompt 03: one item `weekly`: prs.json for every open PR, comments/<n>.jsonl, pr/<n> refs, main-status.json."""
-    repo = params['repo']
-    pulls = api_pages(env, '/repos/%s/pulls?state=open&sort=updated&direction=desc' % repo)
-    refs = ['+refs/heads/main:refs/heads/main'] + ['+refs/pull/%d/head:refs/pull/%d/head' % (p['number'], p['number'])
-                                                  for p in pulls if not p.get('draft')]
-    mirror = ensure_mirror(env, state_dir, repo, refs)
-    snap = make_dir(os.path.join(snap_root, 'weekly'))
-    make_repo(env, mirror, os.path.join(snap, 'repo'), '%s/%s.git' % (env.git_base, repo), 'main')
-    repo_dir = os.path.join(snap, 'repo')
-    make_dir(os.path.join(snap, 'comments'))
-    listing = []
-    for pull in pulls:
-        number = pull['number']
-        full, _ = api_get(env, '/repos/%s/pulls/%d' % (repo, number))
-        rows, reviews = pr_comments(env, repo, number)
-        text, _cut = cap_bytes(jsonl(rows).encode('utf-8'), MAX_COMMENTS, 'comments')
-        write_file(os.path.join(snap, 'comments', '%d.jsonl' % number), text)
-        head = (pull.get('head') or {}).get('sha')
-        if not pull.get('draft'):
-            git(env, ['fetch', '-q', '--no-tags', mirror, '+refs/pull/%d/head:refs/heads/pr/%d' % (number, number)], cwd=repo_dir,
-                local=True)
-        listing.append({'number': number, 'title': pull.get('title'), 'author': {'login': (pull.get('user') or {}).get('login')},
-                        'isDraft': bool(pull.get('draft')), 'labels': [{'name': l.get('name')} for l in pull.get('labels') or []],
-                        'headRefOid': head, 'baseRefName': (pull.get('base') or {}).get('ref'),
-                        'mergeable': merge_state(full), 'mergeStateStatus': (full.get('mergeable_state') or 'unknown').upper(),
-                        'updatedAt': pull.get('updated_at'), 'reviewDecision': review_decision(reviews),
-                        'statusCheckRollup': checks_for(env, repo, head) if head else []})
-    write_json(os.path.join(snap, 'prs.json'), listing)
-    main_sha = git_out(env, ['rev-parse', 'origin/main'], cwd=repo_dir).strip()
-    status, _ = api_get(env, '/repos/%s/commits/%s/status' % (repo, main_sha))
-    write_json(os.path.join(snap, 'main-status.json'), status)
-    return Result([Item('weekly', snap)])
 
 
 # ---- Submariner snapshots (the four prompts of ~/tmp/t/cron-prompts/subm/SPEC.md) ----------------------------------------
@@ -2058,9 +1779,7 @@ def view_issue(env, key, fields):
     return view
 
 
-FETCH_FUNCTIONS = {'git-main-since': fetch_git_main_since, 'github-open-prs': fetch_github_open_prs,
-                   'evpn-open-prs': fetch_evpn_open_prs, 'jira-issues': fetch_jira_issues,
-                   'github-readiness': fetch_github_readiness, 'subm-open-prs': fetch_subm_open_prs,
+FETCH_FUNCTIONS = {'evpn-open-prs': fetch_evpn_open_prs, 'jira-issues': fetch_jira_issues, 'subm-open-prs': fetch_subm_open_prs,
                    'subm-release-health': fetch_subm_release_health, 'subm-release-mgmt': fetch_subm_release_mgmt,
                    'subm-fbc-addon': fetch_subm_fbc_addon}
 
