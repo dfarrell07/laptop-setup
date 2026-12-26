@@ -2370,8 +2370,9 @@ def cmd_ensure(args, settings):
         since_boot = boot_time()
 
         def day_starts(name):
-            # not a start dated after now (a clock that was ahead): it would hold the agent for longer than the day the cap names
-            return [t for t in book['starts'].get(name, []) if 0 <= now - t < ENSURE_WINDOW]
+            # a start dated after now (the clock was stepped back since) is one made just now: it counts, and leaves within a day of
+            # the run that sees it (the book is rewritten with it clamped), rather than being forgotten or held until its date
+            return [min(t, now) for t in book['starts'].get(name, []) if now - t < ENSURE_WINDOW]
 
         def starts_left(name):
             """What the caps leave: a session a restart ended did not fail, so the lower one counts from this boot."""
@@ -2510,7 +2511,10 @@ def cmd_ensure(args, settings):
                     row['why'] = '%s is damaged: remove it to start again' % ENSURE_STARTS
                     out['result'] = 'failed'
                     continue
+                ahead = any(t > now for t in book['starts'].get(agent['name'], []))
                 recent = book['starts'][agent['name']] = day_starts(agent['name'])
+                if ahead:
+                    save_book()  # clamped: a date far ahead must not keep counting as now at every run
                 if not row['starts_left']:
                     row.update(state='gave-up', why=gave_up(agent['name']))
                     out['result'] = 'failed'

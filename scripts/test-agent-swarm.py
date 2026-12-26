@@ -2828,17 +2828,39 @@ class Ensure(Snapshot):
             clock[0] += SWARM.ENSURE_WINDOW
             self.ensure(expect=0)
 
-    def test_a_start_dated_in_the_future_counts_no_more_than_a_wrong_clock_makes_it(self):
-        # a clock that was ahead (or set back) leaves starts dated after now: they must not hold the agent for more than a day
+    def test_a_start_dated_ahead_counts_as_now_and_a_clock_step_back_forgets_none(self):
+        # after a clock step back, real starts are dated ahead of now: they count (as made just now, so they leave within a day
+        # whatever their date) and the book keeps them, so the caps of 3 and 12 keep binding
         now = time.time()
-        self.book(starts={'chief': [now + 3 * 86400, now + 3 * 86400 + 10, now + 3 * 86400 + 20]})
+        self.book(starts={'chief': [now + 1800, now + 3000, now + 3 * 86400]})
         _, data, _ = self.ensure('--plan', expect=0)
-        self.assertEqual((data['start_possible'], data['agents'][0]['starts_left']), (True, 3))
-        self.assertEqual(self.ensure(expect=0)[1]['started'], 1)
-        # and the line does not name a lift 24 hours after one of them
-        self.book(starts={'chief': [now - 100, now - 200, now - 300, now + 5 * 86400]})
-        why = self.ensure(expect=1)[1]['agents'][0]['why']
-        self.assertIn('started 3 times in the last day', why)
+        self.assertEqual((data['start_possible'], data['agents'][0]['starts_left']), (False, 0))
+        _, data, _ = self.ensure(expect=1)
+        self.assertEqual((data['agents'][0]['state'], len(self.calls())), ('gave-up', 0))
+        self.assertIn('started 3 times in the last day', data['agents'][0]['why'])
+        # two real starts of the last hour, the clock stepped back: the run that starts the third keeps the two
+        self.book(starts={'chief': [now + 1800, now + 3000]})
+        self.ensure(expect=0)
+        kept = self.read_book()['starts']['chief']
+        self.assertEqual(len(kept), 3, kept)
+        self.assertTrue(all(t <= time.time() for t in kept), kept)  # none dated ahead is kept as it was: it leaves within a day
+        _, data, _ = self.ensure(expect=1)
+        self.assertEqual(data['agents'][0]['state'], 'gave-up')
+        # a clock step back of an hour every half hour: the cap holds (QA: 100 launches in 200 runs without it)
+        self.log.write_text('')
+        self.book()
+        clock = [now]
+        with mock.patch.object(SWARM.time, 'time', lambda: clock[0]):
+            for _ in range(40):
+                self.ensure()
+                clock[0] -= 1800 if len(self.calls()) % 2 else -300
+        self.assertLessEqual(len(self.calls()), SWARM.ENSURE_MAX_STARTS)
+        # and one that was far ahead leaves a day after the run that saw it
+        self.book(starts={'chief': [now + 30 * 86400] * 3})
+        with mock.patch.object(SWARM.time, 'time', lambda: now + 10):
+            self.assertEqual(self.ensure(expect=1)[1]['agents'][0]['state'], 'gave-up')
+        with mock.patch.object(SWARM.time, 'time', lambda: now + 10 + SWARM.ENSURE_WINDOW + 5):
+            self.ensure(expect=0)
 
     def test_the_boot_time_is_read_from_each_system(self):
         fresh = load()

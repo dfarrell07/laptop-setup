@@ -313,8 +313,8 @@ for each standing agent on this machine, looks for a session of the agent's name
   clears it sooner). It holds the counts of every agent here: another one that keeps crashing gets new starts too.
   Left alone, the cap of 3 lifts at the next reboot or 24 hours after the oldest start it counts, the cap of 12 only 24 hours after
   the oldest start of the day: a reboot lifts nothing then, and the line says which cap binds. The cap of 3 counts only the starts
-  since the last boot, the cap of 12 all of the last day, and older ones in the file count toward neither, nor do starts dated
-  after now (a clock that was ahead) until the clock reaches them.
+  since the last boot, the cap of 12 all of the last day, and older ones in the file count toward neither. A start dated after
+  now (the clock was stepped back) counts as made at the run that sees it, and the file is rewritten so: none is forgotten.
 
 A standing agent with a worktree starts in the same folder every time ([agent-start](agent-start.md#sessions-the-swarm-owns)),
 so under an unchanged name and title it finds the handoff its earlier session left. The worktree itself is fresh:
