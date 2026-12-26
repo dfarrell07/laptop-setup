@@ -614,5 +614,60 @@ class Redos(unittest.TestCase):
             self.assertEqual(len(afs.answers_in(d)), afs.ANSWER_CAP)
 
 
+class Burner(unittest.TestCase):
+    """check_burner on a Mac: only launchctl's exit 113 and pgrep's exit 1 prove the burner is absent; any other failure is no proof."""
+
+    def run_check(self, launchctl, pgrep, plist=False):
+        def fake_run(cmd, **kwargs):
+            code = launchctl if cmd[0].endswith('launchctl') else pgrep
+            if isinstance(code, Exception):
+                raise code
+            return types.SimpleNamespace(returncode=code)
+
+        with tempfile.TemporaryDirectory() as home:
+            if plist:
+                agents = Path(home) / 'Library/LaunchAgents'
+                agents.mkdir(parents=True)
+                (agents / (afs.BURNER_LABEL + '.plist')).write_text('x')
+            seen = []
+            with mock.patch.object(afs, 'HOME', Path(home)), mock.patch.object(afs.sys, 'platform', 'darwin'), \
+                    mock.patch.object(afs.subprocess, 'run', fake_run), \
+                    mock.patch.object(afs, 'report', lambda status, check, detail: seen.append((status, detail))):
+                afs.check_burner(ROOT, Path(home))
+        return seen[-1]
+
+    def test_not_found_by_both_is_a_pass(self):
+        self.assertEqual(self.run_check(113, 1)[0], 'PASS')
+
+    def test_a_loaded_job_is_a_fail(self):
+        status, detail = self.run_check(0, 1)
+        self.assertEqual(status, 'FAIL')
+        self.assertIn('job loaded', detail)
+
+    def test_a_running_process_is_a_fail(self):
+        self.assertEqual(self.run_check(113, 0)[0], 'FAIL')
+
+    def test_a_launchctl_failure_other_than_113_is_no_proof_of_not_loaded(self):
+        for code in (1, 2, 5, 37, 112, 127):
+            status, detail = self.run_check(code, 1)
+            self.assertEqual(status, 'FAIL', code)
+            self.assertIn('job loaded: cannot tell', detail)
+
+    def test_a_pgrep_failure_other_than_1_is_no_proof_of_not_running(self):
+        for code in (2, 3, 127):
+            status, detail = self.run_check(113, code)
+            self.assertEqual(status, 'FAIL', code)
+            self.assertIn('process running: cannot tell', detail)
+
+    def test_a_tool_that_cannot_run_is_no_proof_either(self):
+        self.assertEqual(self.run_check(FileNotFoundError('launchctl'), 1)[0], 'FAIL')
+        self.assertEqual(self.run_check(113, PermissionError('pgrep'))[0], 'FAIL')
+
+    def test_a_plist_alone_is_a_fail(self):
+        status, detail = self.run_check(113, 1, plist=True)
+        self.assertEqual(status, 'FAIL')
+        self.assertIn('LaunchAgent plist', detail)
+
+
 if __name__ == '__main__':
     unittest.main()
