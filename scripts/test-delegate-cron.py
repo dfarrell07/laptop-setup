@@ -919,7 +919,7 @@ class TickTests(Base):
         self.env.write_catalog()
         at = self.at(6, 0)
         self.env.tick(at)
-        mirrors = self.env.root / 'state' / 'mirrors'
+        mirrors = self.env.root / 'state' / 'mirrors-checkout'
         self.fill(mirrors / 'a__old.git', 400, 90000, at)
         self.fill(mirrors / 'b__mid.git', 400, 50000, at)
         self.fill(mirrors / 'c__fresh.git', 400, 100, at)
@@ -931,7 +931,7 @@ class TickTests(Base):
         self.env.write_catalog()
         at = self.at(6, 0)
         self.env.tick(at)
-        mirrors = self.env.root / 'state' / 'mirrors'
+        mirrors = self.env.root / 'state' / 'mirrors-checkout'
         self.env.tick(self.at(6, 1))
         self.fill(mirrors / 'a__old.git', 400, 90000, at)
         with mock.patch.object(self.env.dc, 'MIRRORS_MAX', 100):

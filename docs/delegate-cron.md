@@ -85,7 +85,7 @@ start, which is tried again. When the checkout's own `remote.origin.url` is plai
 no key, no credential helper) into the script's own mirror of that checkout under `state/mirrors-checkout/`, and the copy is
 made from that. The very first fetch (a full one, about 150 s) gets the long git timeout when the tick has the time left, else
 the refresh is skipped that tick, and after a failed first fetch there is no new one for an hour, doubling to 12 hours; later
-fetches take 20 s. That mirror is never shared with a depth-limited task. One with a link or a `.git`
+fetches take 20 s. A shallow mirror is not used. One with a link or a `.git`
 anywhere in it, no HEAD, a foreign owner, write access for others or foreign config is replaced; the mirrors folder itself, if a
 link or not ours, is refused. A partial pack of a failed fetch is removed, and so is a lock older than 10 minutes. The checkout
 is only read (its URL, and `origin/main` for the fallback), so nothing in its config is run and nothing in it is written. Any
@@ -503,10 +503,10 @@ How it behaves:
 - **Results** land in `results/<task>/<item>/<stamp>/`; `delegate-cron results ID` lists them by item. Snapshots live under
   `state/snap/<task>/<stamp>/<item>` and are removed after 7 days unless a queue entry or a running run holds them.
   Two total caps keep the disk bounded, checked every 30 minutes: past 4 GB of snapshots the
-  oldest unused ones go first, and past 6 GB of mirrors the least recently fetched go first (a mirror is only a cache; the next
-  fetch rebuilds it). Checkout copies (`state/checkouts`) have their own cap of 2 GB: past it the oldest go first, never one last used
-  in the last two hours or since the oldest run still going started (that run may read it, however long the machine slept), so it is a
-  soft cap.
+  oldest unused ones go first, and past 6 GB of checkout mirrors (`state/mirrors-checkout`) the least recently fetched go first (a
+  mirror is only a cache; the next fetch rebuilds it). Checkout copies (`state/checkouts`) have their own cap of 2 GB: past it the
+  oldest go first, never one last used in the last two hours or since the oldest run still going started (that run may read it, however
+  long the machine slept), so it is a soft cap.
 - **The token** is optional and read-only public-data access: `delegate-cron token-set` writes `github-token` (mode 0600) next to
   the catalog, and `delegate-cron check` warns while a prefetch task has none (unauthenticated calls hit the rate limit fast). It
   is sent only to `api.github.com` as a header, never put in a child process's argument or environment, never logged or stored in

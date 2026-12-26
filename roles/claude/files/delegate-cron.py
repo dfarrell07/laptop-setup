@@ -2777,7 +2777,7 @@ def prune_caches(ctx, ts):
         shutil.rmtree(path, ignore_errors=True)
         total -= size
         ctx.log('removed the snapshot %s (all snapshots were over %d MB)' % (os.path.relpath(path, ctx.snap_dir), SNAP_TOTAL_MAX >> 20))
-    root = os.path.join(ctx.state_dir, 'mirrors')
+    root = os.path.join(ctx.state_dir, prefetch_module().CHECKOUT_MIRRORS)  # the only mirrors that are written
     mirrors = []
     try:
         names = os.listdir(root)

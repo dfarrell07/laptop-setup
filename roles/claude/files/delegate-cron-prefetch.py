@@ -205,7 +205,6 @@ def git(env, args, cwd=None, timeout=GIT_TIMEOUT, check=True, want_out=False, lo
     return run.returncode
 
 
-
 def mirror_path(state_dir, repo, folder='mirrors'):
     return os.path.join(state_dir, folder, repo.replace('/', '__') + '.git')
 
@@ -434,7 +433,7 @@ def maybe_repack(env, path):
         pass
 
 
-def ensure_mirror(env, state_dir, repo, refspecs, depth=None, timeout=GIT_TIMEOUT, folder='mirrors', first_timeout=None):
+def ensure_mirror(env, state_dir, repo, refspecs, timeout=GIT_TIMEOUT, folder='mirrors', first_timeout=None):
     """A cached bare mirror of repo, fetched for refspecs (a list). -> its path. folder: where under state_dir (the checkout
     refresh's full-depth mirrors have a folder of their own). first_timeout: the time allowed while the mirror has no
     refs/heads/main yet (its first, full fetch is the slow one); too little of it raises FetchError."""
@@ -464,8 +463,6 @@ def ensure_mirror(env, state_dir, repo, refspecs, depth=None, timeout=GIT_TIMEOU
     code = git(env, ['rev-parse', '--verify', '-q', 'refs/heads/main^{commit}'], cwd=path, check=False, want_out=True, local=True, bare=True)[0]
     url = '%s/%s.git' % (env.git_base, repo)
     argv = ['fetch', '-q', '--no-tags', '--no-recurse-submodules', '--force', url] + list(refspecs)
-    if depth:
-        argv.insert(1, '--depth=%d' % depth)
     first = code != 0 and first_timeout is not None
     ran = False
     try:
@@ -509,7 +506,6 @@ def dir_size(path):
             except OSError:
                 pass
     return total
-
 
 
 def checkout_head(env, src):
@@ -559,7 +555,7 @@ def refresh_main(env, src, state_dir, budget=None, repo=None):
         mirror = ensure_mirror(env, state_dir, repo, ['+refs/heads/main:refs/heads/main'], timeout=FETCH_TIMEOUT,
                                folder=CHECKOUT_MIRRORS, first_timeout=first)
         if git(env, ['rev-parse', '--is-shallow-repository'], cwd=mirror, want_out=True, local=True, bare=True)[1].strip() != b'false':
-            return None  # a depth-limited task shares this mirror: its copy would have a broken history
+            return None  # a shallow mirror (not one of ours): its copy would have a broken history
         head = git(env, ['rev-parse', '--verify', '-q', 'refs/heads/main^{commit}'], cwd=mirror, want_out=True, local=True, bare=True)[1]
     except FetchError:
         return None
@@ -634,9 +630,6 @@ def write_file(path, data):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'wb') as handle:
         handle.write(data)
-
-
-
 
 
 def iso(dt):
@@ -795,7 +788,6 @@ def params_error(name, params):
 # ---- fetchers -----------------------------------------------------------------------------------------------------------
 
 
-
 def review_decision(reviews):
     latest = {}
     for review in reviews:
@@ -806,14 +798,6 @@ def review_decision(reviews):
     if 'CHANGES_REQUESTED' in states:
         return 'CHANGES_REQUESTED'
     return 'APPROVED' if 'APPROVED' in states else ''
-
-
-
-
-
-
-
-
 
 
 # ---- Submariner snapshots (the four prompts of ~/tmp/t/cron-prompts/subm/SPEC.md) ----------------------------------------
