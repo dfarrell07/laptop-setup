@@ -3184,9 +3184,9 @@ class Ensure(Snapshot):
 
     def test_a_long_title_is_compared_whole_not_as_agent_start_list_cuts_it(self):
         # `agent-start list` cuts a title of over 28 characters to 25 and "...": agent-start's own check compares the whole title
-        def listed(name, title):
+        def listed(name, title, pair='claude/personal'):
             return '%-40s running   no 2026-12-16T04:55:29Z 5m 1m %-22s %-28s /home/x/my /proj\n' % (
-                name, 'claude/personal', title if len(title) <= 28 else title[:25] + '...')
+                name, pair, title if len(title) <= 28 else title[:25] + '...')
 
         def declare(title):
             self.data['machines']['m1']['agents'] = [dict(CHIEF, title=title)]
@@ -3207,10 +3207,21 @@ class Ensure(Snapshot):
             code, data, _ = self.ensure('--plan', env={'AF_TITLE': title})
             self.assertEqual(data['agents'][0]['why'].startswith('cannot start: claude-personal-proj-byhand'), held, title)
             self.assertEqual(data['start_possible'], not held, title)
-        # a status that says nothing leaves the cut title: never a "cannot start" on a guess
+        # a status that says nothing: never a "cannot start" on a guess
         self.sessions(listed('claude-personal-proj-byhand', whole))
         _, data, _ = self.ensure('--plan')
         self.assertFalse(data['agents'][0]['why'].startswith('cannot start'), data)
+        # not even for an internal agent whose declared title is the 25 characters the listing keeps of a longer one (title_key drops
+        # the dots): the session is counted as holding a title only once its whole title has been read
+        agent = dict(CHIEF, content='internal', pair='claude/work', title='Chief of Staff Assistants')
+        self.sessions(listed('claude-work-proj-byhand', 'Chief of Staff Assistants-and-more', pair='claude/work'))
+        with mock.patch.dict(os.environ, self.env):
+            sessions = SWARM.agent_start_sessions(self.settings)
+        self.assertEqual(SWARM.title_holders(agent, sessions), [])
+        self.assertEqual(SWARM.twins(dict(agent, content='personal'), sessions), [])
+        with mock.patch.dict(os.environ, dict(self.env, AF_TITLE='Chief of Staff Assistants')):  # read: the same title is a holder
+            sessions = SWARM.agent_start_sessions(self.settings)
+        self.assertEqual(SWARM.title_holders(agent, sessions), ['claude-work-proj-byhand'])
 
     def test_plan_and_ensure_plan_show_the_launch_title_and_the_session_name(self):
         self.data['machines']['m1']['agents'].append(dict(CHIEF, name='chief2', title='Chief Two'))
