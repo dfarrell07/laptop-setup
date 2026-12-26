@@ -405,9 +405,9 @@ class CheckoutRefresh(CheckoutBase):
         seen = []
         real = pf.ensure_mirror
 
-        def spy(env, state_dir, repo, refspecs, depth=None, timeout=None, folder='mirrors', first_timeout=None):
+        def spy(env, state_dir, repo, refspecs, timeout=None, folder='mirrors', first_timeout=None):
             seen.append((repo, refspecs, timeout, folder, first_timeout))
-            return real(env, state_dir, repo, refspecs, depth=depth, timeout=timeout, folder=folder, first_timeout=first_timeout)
+            return real(env, state_dir, repo, refspecs, timeout=timeout, folder=folder, first_timeout=first_timeout)
 
         self.remote()
         with mock.patch.object(pf, 'ensure_mirror', side_effect=spy):
@@ -420,16 +420,17 @@ class CheckoutRefresh(CheckoutBase):
             self.assertEqual(run.returncode, 0, run.stderr)
         return run
 
-    def test_a_depth_one_mirror_of_the_same_repo_does_not_break_the_copy(self):
+    def test_the_copy_is_made_from_our_own_mirror_with_the_file_transport_off(self):
         bare = self.remote()
         new = self.push_new(bare, 'two')
-        pf.ensure_mirror(self.env, str(self.state), 'o/r', ['+refs/heads/main:refs/heads/main'], depth=1)
-        dest, head = self.snap()
+        mirror = pf.ensure_mirror(self.env, str(self.state), 'o/r', ['+refs/heads/main:refs/heads/main'], folder=pf.CHECKOUT_MIRRORS)
+        self.env.allow_file = False  # production: a file URL is refused, but the local fetch from our own mirror must still work
+        info = {}
+        with mock.patch.object(pf, 'ensure_mirror', return_value=mirror):
+            dest, head = self.snap(info)
+        self.assertTrue(info['refreshed'])
         self.assertEqual(head, new)
         self.fsck_ok(dest)
-        log = subprocess.run(['git', '-C', dest, 'log', '--format=%H', 'origin/main'], env=GIT_ENV, capture_output=True,
-                             text=True).stdout.split()
-        self.assertEqual(log, [new, self.old])
 
     def test_a_planted_mirror_is_replaced_not_trusted(self):
         bare = self.remote()
