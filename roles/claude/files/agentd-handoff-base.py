@@ -1,34 +1,28 @@
 #!/usr/bin/env python3
 """Print the folder agent-handoff keys the machine manager's handoff on: the git top level of FOLDER, else FOLDER, resolved.
 
-Usage: agentd-handoff-base.py FOLDER
+Usage: agentd-handoff-base.py AGENT-HANDOFF.PY FOLDER
 
-The same steps as top_level() and key() in agent-handoff.py (roles/claude/files): git runs with every GIT_* variable
-removed and a 5 second timeout, and the result goes through Path.resolve(). agentd.yml runs this so the permission rule
-for the manager's own handoff file names the file agent-handoff will write, however the playbook's environment is set.
+It calls top_level() from the agent-handoff.py named first (git with every GIT_* variable removed, a 5 second timeout), so
+the permission rule for the manager's own handoff file names the file agent-handoff will write, however the playbook's
+environment is set. agentd.yml runs it with the role's own copy of agent-handoff.py.
 """
-import os
-import subprocess
+import importlib.machinery
+import importlib.util
 import sys
 from pathlib import Path
 
 
-def main(folder):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    top = None
-    try:
-        out = subprocess.run(["git", "-C", folder, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
-                             timeout=5, env=env)
-        if out.returncode == 0 and out.stdout.strip():
-            top = Path(out.stdout.strip())
-    except (OSError, subprocess.SubprocessError):
-        pass
-    print((top or Path(folder)).resolve())
+def main(handoff, folder):
+    loader = importlib.machinery.SourceFileLoader("agent_handoff", handoff)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    print((module.top_level(folder) or Path(folder)).resolve())
     return 0
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    if len(sys.argv) != 3:
         print(__doc__.strip(), file=sys.stderr)
         sys.exit(2)
-    sys.exit(main(sys.argv[1]))
+    sys.exit(main(*sys.argv[1:]))

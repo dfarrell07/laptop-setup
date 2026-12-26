@@ -103,7 +103,8 @@
       ansible.builtin.command:
         argv: >-
           {{ [ansible_facts.get('python', {}).get('executable', 'python3'), '-I', '-c',
-              lookup('ansible.builtin.file', role_path ~ '/files/agentd-handoff-base.py'), agentd_dir] }}
+              lookup('ansible.builtin.file', role_path ~ '/files/agentd-handoff-base.py'),
+              role_path ~ '/files/agent-handoff.py', agentd_dir] }}
       register: _manager_handoff_key
       changed_when: false
       check_mode: false
