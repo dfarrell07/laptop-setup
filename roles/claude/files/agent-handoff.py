@@ -58,11 +58,15 @@ OWNER_HOLD = re.compile(
     r"|\bneeds? (?:your|daniel's|the owner's) (?:ok|okay|go-ahead|call|approval|decision|confirmation)\b"
     r"|\b(?:want|would you like) me to\b[^?\n]{0,160}\?|\b(?:shall|should) I\b[^?\n]{0,160}\?"
     r"|\bok(?:ay)? to\b[^?\n]{0,120}\?|\b(?:awaiting|pending) (?:your|daniel's|the owner's)\b"
-    r"|\blet me know if you(?:'d)? (?:want|like) me to\b|\bsay the word\b", re.I)
+    r"|\blet me know if you(?:'d)? (?:want|like) me to\b|\bsay the word\b"
+    r"|\b(?:blocked|held|holding|paused|parked|waiting) until you\b", re.I)
+# a trigger right after a negation names nothing: "no sudo was needed", "without a YubiKey touch"
+NEGATED = re.compile(r"(?:\b(?:no|without|not|never|nor)|n't(?: need| require)?)\s+(?:\w+\s+)?$", re.I)
 # What only the owner can give, or a step costly to undo; a reply tail naming one is a real hold (~/.claude/CLAUDE.md).
 OWNER_TRIGGER = re.compile(
     r"\b(?:yubikey|security key|(?:a|your|one|key) touch|touch (?:the|your) key|root password|as root|root access|sudo|"
-    r"password|passphrase|(?:browser|sso|web) login|log ?in|sign[- ]?in|kinit|2fa|mfa|credentials?|vpn|"
+    r"password|passphrase|(?:browser|sso|web) login|log ?in|sign[- ]?in|kinit|2fa|mfa|credentials?|"
+    r"vpn (?:login|connection|access|token)|(?:connect\w*|log ?in) to the vpn|on the vpn|"
     r"(?:api|access|auth|gh|github|new|expired) tokens?|tokens? (?:expired|scopes?)|token scopes?|rotat\w*|"
     r"money|payments?|purchase|billing|invoice|spend|irreversible|costly to reverse|cannot be undone|"
     r"delet(?:e|es|ed|ing)\b[^.\n]{0,30}\b(?:branch(?:es)?|repo\w*|data|files?|accounts?|database)|"
@@ -724,13 +728,27 @@ def owner_hold(hook, p):
         return None
     if not STANDING.search(p.read_text(errors="replace")):
         return None
-    tail = last_reply(hook["transcript_path"])[-700:]
-    if not OWNER_HOLD.search(tail) or OWNER_TRIGGER.search(tail):
-        return None
+    lines = last_reply(hook["transcript_path"]).splitlines()
+    tail = "\n".join(x for x in lines if not x.lstrip().startswith(">"))[-700:]  # quoted history is not this reply's hold
+    if not OWNER_HOLD.search(tail) or any(not NEGATED.search(tail[max(0, m.start() - 24):m.start()])
+                                          for m in OWNER_TRIGGER.finditer(tail)):
+        return None  # no hold, or it names a trigger ("no sudo was needed" names none)
+    # stop_hook_active above is its only loop guard within a turn; this marker spaces the asks across turns
     held = p.with_suffix(".owner-held")  # its own marker: standing_hold still asks on its own schedule
-    if held.exists() and time.time() - held.stat().st_mtime < HOLD_EVERY:
-        return None  # asked a moment ago: never trap a session
-    held.touch()
+    try:
+        age = time.time() - held.stat().st_mtime
+    except FileNotFoundError:
+        age = None
+    if age is not None:
+        if age < HOLD_EVERY:
+            return None  # asked a moment ago: never trap a session
+        stale = held.with_name(f"{held.name}.{os.getpid()}")
+        try:
+            os.rename(held, stale)  # only one concurrent stop can move the old marker away
+        except FileNotFoundError:
+            return None
+        stale.unlink(missing_ok=True)
+    os.close(os.open(held, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))  # FileExistsError: another stop asked
     return ("A hold needs a named owner-only trigger (touch, root, login, money, a message sent as him, his own decision, "
             "a push to a branch with an open PR, a repository rule that keeps it with him). If you cannot name one, act on "
             "your standing authority, say which you chose, and keep working.")
@@ -1060,9 +1078,14 @@ def stop_output(hook):
     out = restart_monitor(hook, p)
     if out:
         return out
-    # each check keeps its own rate limit; all that fire go back together, since the re-stop carries stop_hook_active
-    reason = None if restart_pending(hook) else \
-        " ".join(r for r in (owner_hold(hook, p), standing_hold(hook, p), idle_hold(hook)) if r) or None
+    reason = None
+    if not restart_pending(hook):
+        try:
+            owner = owner_hold(hook, p)
+        except OSError:
+            owner = None  # a marker it cannot read or write must not cost the other checks
+        # the owner reason goes back with whichever of the others fired, since the re-stop carries stop_hook_active
+        reason = " ".join(r for r in (owner, standing_hold(hook, p) or idle_hold(hook)) if r) or None
     if reason:
         # on "claimed" each check that fired has set its marker though nothing is sent: harmless, the session restarts
         if restart_cancel(hook.get("session_id")) == "claimed":
