@@ -549,6 +549,15 @@ class ConfirmationTests(unittest.TestCase):
         self.assertIn('not valid YAML', result.stderr)
         self.assertNotIn('Traceback', result.stderr)
 
+    def test_a_missing_ansible_or_an_unreadable_file_is_not_called_bad_yaml(self):
+        code = ("import runpy, sys; sys.modules['ansible'] = None; sys.argv = ['rollout.py', 'status']; "
+                "runpy.run_path(%r, run_name='__main__')" % str(ROOT / 'scripts/rollout.py'))
+        result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertRegex(result.stderr, r'^ERROR: rollout\.yml needs ansible to be read, which does not load in .*make bootstrap\n$')
+        with tempfile.TemporaryDirectory() as directory:  # a folder in the file's place: unreadable for root too
+            with self.assertRaisesRegex(rollout.RolloutError, r'^cannot read .*: Is a directory$'):
+                rollout.load_yaml(directory)
 
 
 class UxTests(unittest.TestCase):
