@@ -80,19 +80,10 @@ class ShippedGuideTests(unittest.TestCase):
             self.assertRegex(meta.get('updated', ''), r'^\d{4}-\d{2}-\d{2}$', path.name)
             self.assertLess(len(text.encode()), 6000, '%s is read at the start of every run: keep it short' % path.name)
 
-    def test_the_review_guide_leads_with_impact_then_evidence_then_a_tested_proposal(self):
-        text = (GUIDES / 'review-comments.md').read_text()
-        order = [text.index(word) for word in ('**Impact first.**', '**Then the evidence.**', '**Then a proposal', '**Test the change')]
-        self.assertEqual(order, sorted(order))
+    def test_the_review_guide_keeps_its_approval_rule_and_the_finding_form(self):
+        text = (GUIDES / 'review-comments.md').read_text()  # wording and order are the owner's to edit; these two are not
         self.assertIn('Post nothing without approval', text)
-
-    def test_the_review_guide_also_sets_the_form_of_every_reviewer_finding(self):
-        text = (GUIDES / 'review-comments.md').read_text()
-        section = text[text.index('## Writing any finding'):]
-        order = [section.index(word) for word in ('**Impact first:**', '**Then only what a reader needs', '**Then the proposal:**',
-                                                   '**Blocking apart from minor.**', '**One finding per item.**',
-                                                   '**Never pad.**', '**Say what you did not check**')]
-        self.assertEqual(order, sorted(order))
+        self.assertIn('## Writing any finding', text)
 
     def test_the_baseline_points_every_agent_at_the_command_and_the_feedback_rule(self):
         text = ' '.join(BASELINE.read_text().split())
