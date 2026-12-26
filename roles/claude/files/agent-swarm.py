@@ -2057,7 +2057,8 @@ DEAD_GRACE = 600  # seconds a session may sit dead (exited or ended) before ensu
 def agent_start_sessions(settings):
     """{session: (state, started by the swarm, title)} from `agent-start list` (the PAIR column ends in +swarm for the
     swarm's). A title of over 28 characters is cut there, so its whole one is read from `agent-start status`: agent-start's own
-    title check compares whole titles, and a cut one would match a different title that begins alike."""
+    title check compares whole titles, and a cut one would match a different title that begins alike. One whose whole title
+    cannot be read has the title ''."""
     try:
         run = subprocess.run([settings['agent_start'], 'list'], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                              timeout=60)
@@ -2072,7 +2073,9 @@ def agent_start_sessions(settings):
         if len(fields) >= 7:
             title = ''.join(fields[7:]).split(' /')[0].strip()  # it holds spaces but no /; the folder follows
             if len(title) == 28 and title.endswith('...'):
-                title = (session_facts(settings, fields[0]) or {}).get('title') or title
+                # a title whose whole is not read stays unknown (''): the cut one, with its dots dropped by title_key, would match
+                # a title that merely begins alike
+                title = (session_facts(settings, fields[0]) or {}).get('title') or ''
             sessions[fields[0]] = (fields[1], fields[6].endswith('+swarm'), title)
     return sessions
 
