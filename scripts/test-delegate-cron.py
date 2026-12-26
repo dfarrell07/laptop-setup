@@ -785,6 +785,49 @@ class ArtifactsTests(Base):
                 self.assertEqual(len(lines), 1)
                 self.assertIn('the mode of the run folder is not restored', lines[0])
 
+    def without_o_path(self):
+        """macOS: no os.O_PATH, so the mode is set by name with follow_symlinks=False."""
+        patch = mock.patch.dict(os.__dict__)
+        patch.start()
+        self.addCleanup(patch.stop)
+        if hasattr(os, 'O_PATH'):
+            del os.O_PATH
+
+    def test_without_o_path_the_run_folder_gets_its_owner_mode_back_too(self):
+        self.without_o_path()
+        ctx, run, folder, lines = self.restore_case(0)
+        self.env.dc.restore_folder_mode(ctx, run)
+        self.assertEqual((os.stat(folder).st_mode & 0o777, lines), (0o700, []))
+
+    def test_without_o_path_a_link_swapped_in_before_the_chmod_is_not_followed(self):
+        self.without_o_path()
+        ctx, run, folder, lines = self.restore_case(0)
+        victim = self.env.tmp / 'victim-fallback'
+        victim.mkdir()
+        os.chmod(victim, 0o500)
+        self.addCleanup(os.chmod, victim, 0o700)
+        real_chmod = os.chmod
+
+        def swapping(path, *args, **kwargs):
+            if folder.is_dir() and not folder.is_symlink():
+                folder.rename(folder.with_name('moved-away'))
+                folder.symlink_to(victim)
+            return real_chmod(path, *args, **kwargs)
+        with mock.patch.object(os, 'chmod', swapping):
+            self.env.dc.restore_folder_mode(ctx, run)
+        self.addCleanup(real_chmod, folder.with_name('moved-away'), 0o700)
+        self.assertEqual(os.stat(victim).st_mode & 0o777, 0o500)
+
+    def test_a_marker_is_not_written_into_a_run_folder_reached_through_a_linked_parent(self):
+        ctx, run, folder, lines = self.restore_case(0o700)
+        real_class = folder.parent
+        elsewhere = self.env.tmp / 'elsewhere-class'
+        real_class.rename(elsewhere)
+        real_class.symlink_to(elsewhere)  # staging/internal is now a link; r1 with its findings is behind it
+        (elsewhere / 'r1' / 'findings.md').write_text('x\nreported\n')
+        self.env.dc.mark_harvested(ctx, run)
+        self.assertEqual(sorted(os.listdir(elsewhere / 'r1')), ['findings.md'])
+
     def test_a_run_record_without_its_folder_names_logs_instead_of_stopping_the_harvest(self):
         ctx, run, folder, lines = self.restore_case(0)
         run['artifacts'] = {'kind': 'jobs'}
