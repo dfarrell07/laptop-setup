@@ -3491,8 +3491,9 @@ class AgentStartAddDirAndSettings(AgentStartBase):
         self.refusal(['--settings', str(f)], text='its copy changed while it was pinned')
 
     def swap_after_the_checks(self, f, how):
-        """A stand-in ls that, the first time it is asked about F, changes F as `how` says after answering: the window
-        between the checks by path and the read."""
+        """A stand-in ls that, the first time it is asked about F, changes F as `how` says and only then prints its
+        answer: the window between the checks by path and the read. agent-start reads that answer through a process
+        substitution, so it moves on as soon as the line arrives; printing last means the swap is done by then."""
         mark = self.work / 'swap-mark'
         mark.write_text('')
         other = self.work / 'other.json'
@@ -3501,8 +3502,9 @@ class AgentStartAddDirAndSettings(AgentStartBase):
         action = {'fifo': f'rm -f "{f}"; mkfifo "{f}"', 'link': f'rm -f "{f}"; ln -s "{other}" "{f}"',
                   'loose': f'chmod 666 "{f}"', 'bad': f'printf \'{{"allow": []}}\' > "{f}"'}[how]
         stub = self.bin / 'ls'
-        stub.write_text(f'#!/bin/bash\n/bin/ls "$@"\nrc=$?\nfor last; do :; done\n'
-                        f'if [ "$last" = "{f}" ] && [ -e "{mark}" ]; then rm -f "{mark}"; {action}; fi\nexit $rc\n')
+        stub.write_text(f'#!/bin/bash\nout=$(/bin/ls "$@")\nrc=$?\nfor last; do :; done\n'
+                        f'if [ "$last" = "{f}" ] && [ -e "{mark}" ]; then rm -f "{mark}"; {action}; fi\n'
+                        '[ -z "$out" ] || printf \'%s\\n\' "$out"\nexit $rc\n')
         stub.chmod(0o755)
 
     def test_a_posture_file_swapped_after_its_checks_is_refused_and_never_blocks_the_run(self):
