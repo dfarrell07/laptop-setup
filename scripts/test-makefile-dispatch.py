@@ -36,6 +36,11 @@ class MakefileDispatchTests(unittest.TestCase):
         found = re.findall(r'(?m)^([\w.%-]+(?: [\w.%-]+)*):(?![=:])([^\n]*)\n((?:(?:\t[^\n]*)?\n)*)', MAKEFILE.replace('\\\n', ' '))
         return [(target, needs.split('#')[0].split(), recipe) for target, needs, recipe in found]
 
+    def test_a_recipe_that_cannot_do_without_the_venv_builds_it_first(self):
+        bad = [target for target, needs, recipe in self.rules() if target != '.venv' and '.venv' not in needs
+               and re.search(r'(?m)^\t[@-]*\.venv/bin/', recipe)]
+        self.assertEqual(bad, [], 'add .venv to the prerequisites')
+
     def test_help_names_every_target(self):
         rules = {target: recipe for target, _, recipe in self.rules()}
         phony = re.search(r'(?m)^\.PHONY:(.*)$', MAKEFILE.replace('\\\n', ' '))[1].split()
