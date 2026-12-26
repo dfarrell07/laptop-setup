@@ -491,8 +491,10 @@ def add_signer(text, signer):
 
 
 def read_config(config):
-    if config.is_symlink() or not config.is_file():
-        raise Refusal(f'{config} is missing or is a symbolic link')
+    if config.is_symlink():
+        raise Refusal(f'{config} is a symbolic link: replace it with a regular file')
+    if not config.is_file():
+        raise Refusal(f'{config} does not exist (a fresh checkout has none): create it, for example with `profile: work` in it, then run again')
     text = config.read_text()
     for key in DIR_OVERRIDES:
         if any(key in line for line in text.splitlines() if not line.lstrip().startswith('#')):

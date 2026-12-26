@@ -161,6 +161,17 @@ class Preview(Case):
         self.assertIn(f'swarm signing digest {self.real_digest(self.home / ".config/laptop-setup/swarm")}', out)
         self.assertTrue(any('generation raised from 3 to 4' in line for line in out), out)
 
+    def test_the_preview_says_apart_a_missing_config_and_a_link(self):
+        self.config.unlink()
+        code, out = self.preview()
+        self.assertEqual(code, 2)
+        self.assertIn('does not exist', '\n'.join(out))
+        self.assertNotIn('symbolic link', '\n'.join(out))
+        self.config.symlink_to(self.home / 'elsewhere.yml')
+        code, out = self.preview()
+        self.assertEqual(code, 2)
+        self.assertIn('is a symbolic link', '\n'.join(out))
+
     def test_the_preview_refuses_root_like_a_run(self):
         before = self.snapshot()
         with mock.patch.object(fs.os, 'geteuid', return_value=0):
