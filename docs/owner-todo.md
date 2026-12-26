@@ -185,10 +185,7 @@ figure includes it. A plain `make owner-todo` runs the checks, but reuses its ow
   is; tab-separated, cleaned of control characters). On macOS, hovering on `Owner` opens a popup that lists the first six
   of those steps, each with what it is and the command to run (`sketchybar-owner.sh.j2`); i3bar has no hover, so on sway
   `make owner-todo` lists them.
-  The fast forms (`--fast`, `--count`, `--brief`, `--watch`) never replace the saved `state.json`, and
-  they use the newest live results of the last `make owner-todo` while no apply has changed a stamp since.
-  A saved check result counts per chunk: once a chunk is applied after the run that produced it, that chunk's checks read as not
-  checked. When no valid result is left, the fast forms say so and count it in U; `COUNT=1` also prints the U figure on stderr.
+  The fast forms never replace the saved `state.json` (see Freshness and cost); `COUNT=1` also prints the U figure on stderr.
 - `make owner-todo WATCH=1` (`--watch`) shows the list again whenever a stamp, a smoke run or an answer changes, checking every 5 s, for a
   second terminal.
 
