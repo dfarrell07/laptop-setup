@@ -3,16 +3,17 @@
 `make owner-todo` lists only what an agent cannot do: a root password, a YubiKey touch, a browser or SSO login, a reboot, a
 decision. The user story: run it, run the first command it shows, run it again, and get an accurate, shorter list each time.
 
-Agents on any account on the machine can also add their own items (a health agent's "restore the YubiKey backup slot")
-with `todo-here add`; `make owner-todo` (to be renamed `make todo-here`) shows them beside the chunk steps, after the logins (a
-`login-NAME` item from this account for a login already listed shows once, and so does any item of the owner's own account whose
-command (a leading `cd DIR &&` ignored) is that of a listed step, its text kept as a note; an item of the owner's own account
-whose command is exactly a listed login's catalog fix (`ci-login`, `drive-pull auth owner`; not `echo ci-login`, not with more
-arguments, not quoted or after `||`, not flagged unpasteable, not for another machine) replaces that generated login row, so the
-login is asked for once, with the item's reasons; an unreadable queue is a "Can't tell" line). A queued command that cannot be
-pasted as it stands gets a `WARNING, fix the step` note: empty, naming the stale
-`~/src/dfarrell07/laptop-setup` clone, prose such as "(only if ...)" or "see ..." (not for a browser step, whose command may be a page
-and an instruction), or a `make` target with no `cd` into a checkout.
+Agents on any account on the machine can also add their own items (a health agent's "restore the YubiKey backup slot") with
+`todo-here add`. `make owner-todo` (to be renamed `make todo-here`) shows them after the chunk steps and the logins:
+
+- An item of the owner's own account is shown as a listed step, its words kept there as a note, only when it runs exactly that
+  step's command, or the login's own fix from the catalog, with nothing or `cd ~/laptop-setup &&` in front, and names no other
+  machine. Any other item, and any second queued item with the same command, is shown on its own.
+- A command that cannot be pasted as it stands gets a `WARNING, fix the step` note: none at all, the stale
+  `~/src/dfarrell07/laptop-setup` clone, prose such as "(only if ...)" or "see ..." (but a browser step may hold a page and an
+  instruction), or a `make` target with no checkout.
+- An unreadable queue is a "Can't tell" line.
+
 Commands, safety model and limits: [todo-here.md](todo-here.md).
 
 ## How it worked before this design (steps 1 and 2 replace it)
