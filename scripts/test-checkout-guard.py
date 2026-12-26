@@ -998,6 +998,13 @@ class WrapperTests(unittest.TestCase):
                 self.assertNotIn('rejected by VERIFY_AND_RUN', result.stderr)
         result, _ = self.run_wrapper(args=('-e', 'x=1', '-i', 'x'))  # an -i after the value still is one
         self.assertIn('-i rejected by VERIFY_AND_RUN', result.stderr)
+        # -ue is -u with the value e, not -e: the argument after it is an option again
+        for args in (('-ue', '-i', 'x'), ('-te', '-ix'), ('-le', '-M', 'x'), ('-vce', '-Ci', 'x'), ('-Te', '-Kix'),
+                     ('-fe', '-vi', 'x'), ('-ue', '--', '--syntax-check')):
+            with self.subTest(args=args):
+                result, _ = self.run_wrapper(args=args)
+                self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
+                self.assertIn(args[1] + ' rejected by VERIFY_AND_RUN', result.stderr)
 
     def run_with_crafted_bytecode(self, plugin_dir, direct):
         """A tracked filter plugin with a planted .pyc whose header matches the source (mtime and size)."""

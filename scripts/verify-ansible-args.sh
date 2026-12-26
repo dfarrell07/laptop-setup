@@ -612,7 +612,8 @@ if [[ "$(basename "${args[0]:-}")" =~ ^(ansible-playbook|molecule)$ ]]; then
             echo "ERROR: -- rejected by VERIFY_AND_RUN: pass options before the playbook" >&2
             exit 1
         fi
-        [[ "$_a" == --extra-vars || "$_a" =~ ^-[A-Za-z]*e$ ]] && _value=true
+        # only flags before the e: -ue is -u with the value e, so the argument after it is an option
+        [[ "$_a" == --extra-vars || "$_a" =~ ^-[bCDhJkKv]*e$ ]] && _value=true
         _n="${_a%%=*}"
         if [[ "$_a" =~ ^-[bCDhJkKv]*[iM] ]] || { [[ "$_n" == --?* && ${#_n} -ge 3 ]] \
                 && [[ --inventory == "$_n"* || --inventory-file == "$_n"* || --module-path == "$_n"* ]]; }; then
