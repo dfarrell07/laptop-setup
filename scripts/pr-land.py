@@ -47,8 +47,23 @@ def view(number, repo):
     raise RuntimeError(f'gh pr view {number}: {(done.stderr or done.stdout).strip()}')
 
 
-def checks(data):
-    """(name, pending, bad, run id or None) for each check of a PR: check runs and commit statuses alike."""
+def replaced(repo, head):
+    """The newest run of the same workflow and event for each older run on HEAD, by the older run's id. A PR closed and
+    reopened has several runs on one commit, and GitHub keeps the checks of all of them. A run for another event replaces
+    nothing: a manually started run skips the steps that only a pull request's run has."""
+    path = 'repos/{owner}/{repo}' if not repo else f'repos/{repo}'
+    done = gh(['api', f'{path}/actions/runs?head_sha={head}&per_page=100'], check=False)
+    newest, out = {}, {}
+    for run in sorted(json.loads(done.stdout)['workflow_runs'] if done.returncode == 0 else [], key=lambda run: -run['id']):
+        newer = newest.setdefault((run['workflow_id'], run['event']), run)
+        if newer is not run:
+            out[str(run['id'])] = newer
+    return out
+
+
+def checks(data, repo):
+    """(name, pending, bad, run id or None) for each check of a PR: check runs and commit statuses alike. A bad check of a
+    replaced run is pending until the newer run is over, and then gone: the newer run's own checks say how it went."""
     out = []
     for item in data.get('statusCheckRollup') or []:
         name = item.get('name') or item.get('context') or '?'
@@ -60,7 +75,14 @@ def checks(data):
             bad = item.get('state') in BAD
         match = re.search(r'/actions/runs/(\d+)', item.get('detailsUrl') or item.get('targetUrl') or '')
         out.append((name, pending, bad, match.group(1) if match else None))
-    return out
+    newer = replaced(repo, data['headRefOid']) if any(bad for _, _, bad, _ in out) else {}
+    settled = []
+    for name, pending, bad, run in out:
+        if not (bad and run in newer):
+            settled.append((name, pending, bad, run))
+        elif newer[run]['status'] != 'completed':
+            settled.append((name, True, False, run))
+    return settled
 
 
 def queued(data):
@@ -126,7 +148,7 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
         if data.get('mergeable') == 'CONFLICTING':
             say(f'#{number} conflicts with its base: rebase it first')
             return 2
-        rolled = checks(data)
+        rolled = checks(data, repo)
         pending = [name for name, wait, _, _ in rolled if wait]
         if not rolled:
             pending = ['(no checks reported yet)']  # right after a push the rollup is empty for a while

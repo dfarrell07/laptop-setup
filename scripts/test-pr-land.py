@@ -63,8 +63,8 @@ def queued(name):
     return run_check(name, status='QUEUED', conclusion='')
 
 
-def workflow_run(run, sha, pr_number=7, status='queued', workflow=1, base_repo=1):
-    return {'id': run, 'head_sha': sha, 'status': status, 'workflow_id': workflow, 'repository': {'id': 1},
+def workflow_run(run, sha, pr_number=7, status='queued', workflow=1, base_repo=1, event='pull_request'):
+    return {'id': run, 'head_sha': sha, 'status': status, 'workflow_id': workflow, 'event': event, 'repository': {'id': 1},
             'pull_requests': [{'number': pr_number, 'base': {'repo': {'id': base_repo}}}]}
 
 
@@ -110,6 +110,23 @@ class PrLandTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn('run rerun 555 --failed --repo o/r', calls)
         self.assertTrue(self.merged(calls))
+
+    def test_a_failure_in_a_run_that_a_newer_one_replaced_does_not_count(self):
+        # a PR closed and reopened: GitHub keeps the checks of both runs on the commit
+        rollup = [run_check('Node Lint', conclusion='FAILURE', run='100'), run_check('Node Lint', run='200')]
+        old, new = workflow_run(100, 'h1', status='completed'), workflow_run(200, 'h1', status='completed')
+        done, calls = self.land([pr(rollup=rollup), pr(state='MERGED', sha='s3')], runs=[old, new])
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(self.merged(calls))
+        # still to come, not failed: the newer run has not reported this job yet
+        done, calls = self.land([pr(rollup=rollup)], '--timeout', '0', runs=[old, dict(new, status='in_progress')])
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        self.assertFalse(self.merged(calls))
+        # a run by hand skips what only a pull request's run checks, and another workflow checks other things
+        for other in ({'event': 'workflow_dispatch'}, {'workflow_id': 2}):
+            done, calls = self.land([pr(rollup=rollup)], runs=[old, dict(new, **other)])
+            self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+            self.assertFalse(self.merged(calls))
 
     def test_a_deterministic_failure_is_not_rerun_nor_merged(self):
         done, calls = self.land([pr(rollup=[run_check('Node Lint', conclusion='FAILURE')])])
