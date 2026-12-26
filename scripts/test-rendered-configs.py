@@ -245,10 +245,13 @@ class RenderedConfigTests(unittest.TestCase):
         if cls.host_algorithms:  # the drop-in this host's sshd -t can parse
             cases['sshd_macos_host'] = ('roles/desktop/templates/sshd-macos.conf.j2',
                                         {'_desktop_sshd_algorithms': cls.host_algorithms})
+        # one fact per case and one copy: the template module would start two Python processes per case
         for name, (src, extra) in cases.items():
-            tasks.append({'name': f'render {name}', 'ansible.builtin.template': {
-                'src': str(ROOT / src), 'dest': str(out / name), 'mode': '0600'},
-                'vars': extra})
+            tasks.append({'name': f'render {name}', 'vars': extra, 'ansible.builtin.set_fact': {
+                f'_{name}': "{{ lookup('ansible.builtin.template', '%s') }}" % (ROOT / src)}})
+        tasks.append({'name': 'write them', 'ansible.builtin.copy': {
+            'dest': str(out / 'rendered.json'), 'mode': '0600',
+            'content': '{{ {%s} | to_json }}' % ', '.join(f"'{name}': _{name}" for name in cases)}})
         play = [{'hosts': 'localhost', 'gather_facts': True, 'gather_subset': ['min'],
                  'vars_files': [str(ROOT / p) for p in VARS_FILES], 'vars': BASE, 'tasks': tasks}]
         (out / 'play.yml').write_text(yaml.safe_dump(play))
@@ -258,6 +261,8 @@ class RenderedConfigTests(unittest.TestCase):
             capture_output=True, text=True, timeout=max(120, TEST_TIMEOUT))
         if result.returncode:
             raise AssertionError(result.stdout + result.stderr)
+        for name, text in json.loads((out / 'rendered.json').read_text()).items():
+            (out / name).write_text(text)
         cls.out = out
 
     @classmethod
