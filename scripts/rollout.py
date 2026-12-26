@@ -34,12 +34,17 @@ def load_yaml(path, parser=None):
     path = Path(path)
     if not path.exists():
         return {}
-    try:
-        if parser is None:
+    if parser is None:
+        try:
             from ansible.parsing.dataloader import DataLoader
-            data = DataLoader().load(path.read_text(), show_content=False)
-        else:
-            data = parser(path.read_text())
+        except Exception as error:  # not installed, or too old for this Python (an AttributeError)
+            raise RolloutError(f'{path.name} needs ansible to be read, which does not load in {sys.executable} '
+                               f'({type(error).__name__}); run make bootstrap') from None
+    try:
+        text = path.read_text()
+        data = DataLoader().load(text, show_content=False) if parser is None else parser(text)
+    except OSError as error:
+        raise RolloutError(f'cannot read {path}: {error.strerror}') from None
     except Exception as error:  # ansible raises several parser error types
         raise RolloutError(f'{path.name} is not valid YAML ({type(error).__name__}); fix it and retry') from None
     if data is None:
