@@ -36,7 +36,8 @@ todo-here path                         # print the spool directory
 - **Needs** (`--needs`, repeatable or a comma list): `root password`, `YubiKey touch`, `browser login`, `in person`,
   `reboot`, and `review` (a pull request waiting for the owner, or a developer that is stuck: agentd adds these for
   [developer agents](agent-issue.md)).
-- **Text fields**: `--what` (required, 200 characters), `--command` (400), `--why` (1600), `--by` (60, who is asking).
+- **Text fields**: `--what` (required, 200 characters), `--command` (400, ASCII only), `--why` (1600), `--by` (60, who is asking).
+  The command is what the owner pastes into a shell, so it takes no lookalike letters or invisible marks.
   The tool adds the time and the short hostname. At most 100 items per account (counted from the files that account
   really owns), 8 KiB per item. `--why` has room for what the step is, why it matters, the options with what each changes
   and costs, the recommendation and the exact step; `list` wraps it under its label.

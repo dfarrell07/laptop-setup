@@ -160,6 +160,8 @@ def text_problem(name, value):
         return "%s is longer than %d characters" % (name, LIMITS[name])
     if unicodedata.normalize("NFC", value) != value:
         return "%s is not in Unicode NFC form" % name
+    if name == "command" and not value.isascii():  # the owner pastes it into a shell: no lookalike letters, no invisible marks
+        return "command must be ASCII (it is the text the owner pastes into a shell)"
     previous = " "
     marks = 0
     for ch in value:
@@ -665,7 +667,7 @@ def cmd_done(args):
         print("todo-here: no item %s for %s (nothing to clear)" % (args.id, account_name(uid)))
         return 0
     if problem:
-        raise InputError("%s; not clearing anything there" % problem)
+        raise SpoolError("%s; not clearing anything there" % problem)  # exit 2, as add does for the same directory
     removed_by = None
     if uid == os.geteuid():  # the log is the caller's own: root clearing another account's item leaves none in its directory
         data = read_json(dfd, "%s.json" % args.id, uid)
@@ -710,7 +712,7 @@ def build_parser():
     add.add_argument("id")
     add.add_argument("--needs", action="append", required=True, help="one of: " + ", ".join(NEEDS) + " (repeat or comma list)")
     add.add_argument("--what", required=True, help="what the owner must do (max 200 characters)")
-    add.add_argument("--command", default="", help="the command to run, if any (max 400)")
+    add.add_argument("--command", default="", help="the command to run, if any (max 400, ASCII)")
     add.add_argument("--why", default="", help="why it is needed (max 1600)")
     add.add_argument("--by", default="", help="who is asking, e.g. the agent's name (max 60)")
     lst = sub.add_parser("list", help="show the items, oldest first")
