@@ -105,6 +105,9 @@ class Brief(unittest.TestCase):
         self.assertEqual(self.lines([{'name': 'one', 'state': 'ok', 'left_seconds': 2 * day}], age=3 * day),
                          'one has expired: run relogin one\n')
         self.assertEqual(self.lines([{'name': 'one', 'state': 'expiring', 'left_seconds': 3600}]), 'one expires in 1 hour: run relogin one\n')
+        # the day count rounds down: 3.6 days left is still 3 days
+        self.assertEqual(self.lines([{'name': 'one', 'state': 'expiring', 'left_seconds': 3.6 * day}]),
+                         'one expires in 3 days: run relogin one\n')
 
     def test_one_line_and_a_fifo_does_not_hold_the_start(self):
         said = self.brief([('one', 'missing')], age=7 * 3600 + 60)
