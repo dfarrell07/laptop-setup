@@ -111,6 +111,13 @@ class FileHeredocGuardTests(unittest.TestCase):
             with self.subTest(command=command[:40]):
                 self.assertEqual(decide(command), 'deny')
 
+    def test_the_denial_of_an_append_names_the_edit_tool(self):
+        # Write replaces the whole file: an agent told only to use Write would lose what the file held
+        for command in ["cat >> log.txt <<EOF\nhi\nEOF", "tee -a out.txt <<'EOF'\nhi\nEOF",
+                        "cat <<'EOF' | tee -a out.txt\nhi\nEOF"]:
+            with self.subTest(command=command[:40]):
+                self.assertEqual(decide(command, says='use the Edit tool, since Write replaces the whole file'), 'deny')
+
     def test_heredocs_that_feed_a_program_or_need_root_pass(self):
         for command in ["git commit -s -F - <<'EOF'\nSubject\nEOF",
                         "python3 - <<'EOF'\nprint(1)\nEOF",
