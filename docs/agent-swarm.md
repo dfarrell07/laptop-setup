@@ -331,10 +331,11 @@ refuses, such as an `open` folder while `gh` is logged out) is not started, uses
 `failed`; the others start. Nothing applied yet is `no-snapshot`: nothing to ensure, exit 0 (a removed `applied/current`
 after a serial was applied is `unverified`, exit 1). An applied spec that does not name this machine at all (the hostname
 changed, or `agent_swarm_machine` has a typo) is `machine-not-in-spec`, exit 1, and `status` reports it as an error with
-`verified: false`; a spec that names the machine with no agents is `ok`. `ensure` also refuses (`wrong-home`, exit 1,
-`ensure.json` left as it was) when `$HOME` is not the home it keeps its state in: agent-start finds the running sessions
-through `$HOME`, so under another one every agent would read as missing. A same-name session the swarm did not start makes
-the run `failed`: the agent stays down until the owner looks. That holds for `--plan` and with the switch off too, so a first `--plan` can
+`verified: false`; a spec that names the machine with no agents is `ok`. `ensure` also refuses (it prints `wrong-home` and exits 1;
+`ensure.json` is not written, so it stays as it was) when `$HOME` is not the home it keeps its state in: agent-start finds
+the running sessions through `$HOME`, so under another one every agent would read as missing. A same-name session the swarm
+did not start makes the run `failed`: the agent stays down until the owner looks. That holds for `--plan` and with the switch
+off too, so a first `--plan` can
 exit 1. The folder of a standing agent has an ASCII name. A start that agent-start refuses before it launches anything does
 not count toward the 3 starts a day, nor does one refused because the account is logged out or out of quota (agent-start's
 exit 3). Another run holding its lock, a session started by hand with the title it starts with, and agent-start's
@@ -355,7 +356,7 @@ by hand are outside the spec.
 
 Each non-plan run writes `~/.local/state/agent-swarm/ensure.json` (0600, counts only, no prompts or paths):
 `{"at","result","spec","running","missing","started","serial"}`, with `result` one of `ok`, `failed`, `no-snapshot`,
-`unverified`, `disabled`, `machine-not-in-spec`, `wrong-home`. Board rows read it. `agentd fleet status` shows the applied
+`unverified`, `disabled`, `machine-not-in-spec`. Board rows read it. `agentd fleet status` shows the applied
 spec and each agent's state,
 `agentd fleet ensure [--plan]` wraps `ensure` (a run needs a clean `--plan` of the applied spec first; `ensure
 --expect-applied DIGEST` acts only on that snapshot), and `agentd list` has SPEC, MACHINE and ATTACHED columns
