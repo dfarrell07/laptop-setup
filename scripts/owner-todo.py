@@ -32,7 +32,6 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-PENDING = ('PENDING', 'DIRTY')
 # logins states that need the owner; "unknown" means the probe could not tell, so it is a check, not a task
 LOGIN_TODO = ('missing', 'expiring', 'expired', 'failed')
 
@@ -307,7 +306,7 @@ PROBE_SECONDS = 5
 BRIEF_TODO_SECONDS = 2  # todo-here list reads local files: if it stalls, say so rather than hold the apply epilogue
 BRIEF_LOGINS_SECONDS = 4  # the apply epilogue must not stall the end of an apply on a locked keyring
 DEFAULT_ACK_DAYS = 90
-ACTION_KEYS = {'needs', 'command', 'why', 'platform', 'before', 'after', 'until', 'for', 'keep_na', 'covers', 'probe', 'ask', 'expires_days'}
+ACTION_KEYS = {'needs', 'command', 'why', 'platform', 'before', 'until', 'for', 'keep_na', 'covers', 'probe', 'ask', 'expires_days'}
 
 
 class RegistryError(Exception):
@@ -347,9 +346,8 @@ def load_actions(paths=(ACTIONS, LOCAL_ACTIONS)):
                     raise RegistryError(f'{where}: {key} must be one name')
             if 'keep_na' in entry and (entry['keep_na'] is not True or not entry.get('for')):
                 raise RegistryError(f'{where}: keep_na is true and goes with `for`')
-            for key in ('after', 'covers'):
-                if not isinstance(entry.get(key, []), list) or not all(isinstance(x, str) for x in entry.get(key, [])):
-                    raise RegistryError(f'{where}: {key} must be a list of names')
+            if not isinstance(entry.get('covers', []), list) or not all(isinstance(x, str) for x in entry.get('covers', [])):
+                raise RegistryError(f'{where}: covers must be a list of names')
             if entry.get('platform', 'linux') not in ('linux', 'macos'):
                 raise RegistryError(f'{where}: platform must be linux or macos')
             if bool(entry.get('ask')) == bool(entry.get('probe')):
@@ -377,10 +375,10 @@ def load_actions(paths=(ACTIONS, LOCAL_ACTIONS)):
 
 
 def check_names(actions, catalog):
-    """Every before, until, for and after must name a chunk or a step, so a typo cannot silently never block anything."""
+    """Every before, until and for must name a chunk or a step, so a typo cannot silently never block anything."""
     known = set(catalog) | set(actions)
     for name, entry in actions.items():
-        for ref in [entry.get('before'), entry.get('until'), entry.get('for'), *entry.get('after', [])]:
+        for ref in (entry.get('before'), entry.get('until'), entry.get('for')):
             if ref and ref not in known:
                 raise RegistryError(f'{name}: {ref} is neither a chunk nor a step')
 
@@ -478,12 +476,10 @@ def action_items(state, actions, chunk_done, acks, linux, now=None, probe=run_pr
         if verdict == 'done':
             continue
         if verdict == 'unknown':
-            unknown.append({'name': name, 'evidence': evidence, 'command': entry['command'], 'before': entry.get('before', ''),
-                            'after': entry.get('after', [])})
+            unknown.append({'name': name, 'evidence': evidence, 'command': entry['command'], 'before': entry.get('before', '')})
             continue
         items.append({'kind': 'action', 'name': name, 'needs': entry['needs'], 'command': entry['command'], 'why': entry['why'],
-                      'evidence': evidence, 'note': '', 'before': entry.get('before', ''), 'after': entry.get('after', []),
-                      'covers': entry.get('covers', [])})
+                      'evidence': evidence, 'note': '', 'before': entry.get('before', ''), 'covers': entry.get('covers', [])})
     return items, unknown
 
 
@@ -499,14 +495,12 @@ def order_items(items, catalog, unknown=()):
             return (names.index(before) if before in names else len(names), 0)
         return (len(names) + 1, 0)
     ordered = sorted(items, key=rank)
-    listed = {i['name'] for i in ordered}
     # A prerequisite prints above what waits on it: a stable topological order, the rank order breaking ties. A cycle keeps the rank order.
     before_of = {}  # item name -> the actions that name it in `before`
     for o in ordered:
         if o['kind'] == 'action' and o.get('before'):
             before_of.setdefault(o['before'], set()).add(o['name'])
-    needs = [({n for n in item.get('after', []) if n in listed} | before_of.get(item['name'], set())) - {item['name']}
-             for item in ordered]
+    needs = [before_of.get(item['name'], set()) - {item['name']} for item in ordered]
     placed, in_order, done = [], set(), set()  # indices in order, the same as a set, and the names placed
     while len(placed) < len(ordered):
         ready = next((n for n in range(len(ordered)) if n not in in_order and needs[n] <= done), None)
@@ -518,10 +512,8 @@ def order_items(items, catalog, unknown=()):
         done.add(ordered[ready]['name'])
     ordered = [ordered[n] for n in placed]
     for item in ordered:
-        blockers = [n for n in item.get('after', []) if n in listed]
-        blockers += [i['name'] for i in ordered if i['kind'] == 'action' and i.get('before') == item['name']]
-        blockers += [f"{u['name']} (can't tell)" for u in unknown
-                     if u.get('before') == item['name'] or u['name'] in item.get('after', [])]  # unchecked is not done
+        blockers = [i['name'] for i in ordered if i['kind'] == 'action' and i.get('before') == item['name']]
+        blockers += [f"{u['name']} (can't tell)" for u in unknown if u.get('before') == item['name']]  # unchecked is not done
         item['blocked_by'] = [n for n in dict.fromkeys(blockers) if n != item['name']]
     return ordered
 

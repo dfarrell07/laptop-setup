@@ -8,7 +8,7 @@
 #   probe.host     a host row of the machine-state report (state OK = done, ACTION = todo, else unknown)
 #   probe.check    a smoke check of any chunk in the report (PASS or N/A = done, FAIL or WARN = todo, else unknown); with
 #                  `match: text`, only a warning whose detail holds the text is todo (another warning is the chunk's to list)
-#   before / after chunk names or ids: the step is listed before the chunk, or only after the named steps are done
+#   before         a chunk or step name: the step is listed before it, and it waits until this one is done
 #   until          a chunk: once its root part is applied here, the step is done whatever the probe says
 #   for            a chunk: when it is disabled, OFF or N/A here the step does not apply and is left out (`before` only
 #                  orders, it never hides a step)
