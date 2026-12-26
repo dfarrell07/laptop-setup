@@ -4083,7 +4083,16 @@ class EnsureTimer(unittest.TestCase):
         by = {t['name'].split()[0]: t for t in mac if 'include_tasks' in t or 'ansible.builtin.include_tasks' in t}
         self.assertEqual(by['Load']['when'], f'_swarm_on and {on}')
         self.assertEqual(by['Remove']['when'], f'not (_swarm_on and {on})')
-        self.assertNotIn('agent-swarm-ensure', (ROOT / 'roles/claude/tasks/main.yml').read_text())
+        # the claude role never deploys or schedules it; only its unmanaged-unit check may name the file (so it is not refused)
+
+        def others(items):
+            for t in items:
+                if t.get('name') == 'Fail on unmanaged systemd user unit files before daemon-reload':
+                    continue
+                yield {k: v for k, v in t.items() if k != 'block'}
+                yield from others(t.get('block', []))
+        for task in others(yaml.safe_load((ROOT / 'roles/claude/tasks/main.yml').read_text())):
+            self.assertNotIn('agent-swarm-ensure', yaml.safe_dump(task), task.get('name'))
         self.assertFalse(yaml.safe_load((ROOT / 'roles/claude/defaults/main.yml').read_text())['agent_swarm_ensure_enabled'])
 
 
