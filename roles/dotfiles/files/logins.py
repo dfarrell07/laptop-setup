@@ -1103,12 +1103,13 @@ def brief_line(entries, now=None):
 
 def lines_text(entries, now=None):
     """One line per login the last check says needs the owner: `NAME expires in N days: run relogin NAME`, `NAME has expired` or
-    `NAME needs a login`. Nothing when all is fine, and nothing when there is no readable check (brief says that). No probe runs."""
+    `NAME needs a login`. An empty list means the check was read and nothing is expiring; None means there is no readable check
+    (missing, corrupt or not a regular file, or a bad `checked_at`), which callers must not treat as "all fine". No probe runs."""
     now = now or datetime.now(timezone.utc)
     try:
         path = status_directory() / 'logins-status.json'
         if not path.is_file():
-            return []
+            return None
         result = json.loads(path.read_text())
         age = (now - datetime.fromisoformat(result['checked_at'])).total_seconds()
         age = max(0, age)  # a check stamped in the future says nothing about the time left
@@ -1128,14 +1129,14 @@ def lines_text(entries, now=None):
             elif left <= 0:
                 what = 'has expired'
             elif left >= 2 * 86400:
-                what = f'expires in {left / 86400:.0f} days'
+                what = f'expires in {int(left // 86400)} days'
             else:
                 hours = max(1, int(left // 3600))
                 what = f"expires in {hours} hour{'s' * (hours != 1)}"
             out.append(f"{entry['name']} {what}: run relogin {entry['name']}")
         return out
     except (OSError, ValueError, KeyError, TypeError, OverflowError):
-        return []
+        return None
 
 
 def write_status(result):
@@ -1199,7 +1200,11 @@ def main():
         print('logins: configuration missing or invalid: make dotfiles', file=sys.stderr)
         return 2
     if options.lines:
-        for line in lines_text(entries):
+        found = lines_text(entries)
+        if found is None:
+            print('logins: no readable check', file=sys.stderr)
+            return 1
+        for line in found:
             print(line)
         return 0
     if options.brief:

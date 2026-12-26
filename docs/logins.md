@@ -260,9 +260,11 @@ additional fields and use `checked_at` to detect stale data (for example after t
 `logins --brief` reads that file and nothing else: the names that are
 `missing` or `expiring`, and a note when the check is over 6 hours old. The machine manager ([agentd.md](agentd.md)) runs it
 from its SessionStart hook. Elsewhere, inspect `logins` or the status file.
-`logins --lines` reads the same file and prints one line per login that needs the owner, with the time left
-(`NAME expires in 5 days: run relogin NAME`, `NAME has expired: ...`, `NAME needs a login: ...`), and nothing when all is
-fine.
+`logins --lines` reads the same file and prints one line per login that needs the owner, with the time left. It is a stable
+interface for other tools (such as `tk`). Each line is `NAME (expires in N days|expires in N hours|has expired|needs a login):
+run relogin NAME`, with N rounded down. Exit codes: 0 when the check was read (empty output means nothing is expiring), 1 when
+there is no readable check (file missing, corrupt, not a regular file or a bad `checked_at`; stderr says `logins: no readable
+check` and stdout is empty), 2 for a missing or invalid configuration.
 
 ## Keeping todo-here in step (`logins --todo`)
 

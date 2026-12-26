@@ -81,6 +81,12 @@ class Brief(unittest.TestCase):
         self.assertFalse((self.home / 'probed').exists(), '--lines runs no probe')
         return ran.stdout
 
+    def run_lines(self):
+        ran = subprocess.run([sys.executable, str(ROOT / 'roles/dotfiles/files/logins.py'), '--lines', '--config',
+                              str(self.config)], capture_output=True, text=True, timeout=120,
+                             env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin'})
+        return ran.returncode, ran.stdout, ran.stderr
+
     def test_lines_give_one_line_per_login_with_the_time_left_and_nothing_when_fine(self):
         day = 86400
         said = self.lines([{'name': 'one', 'state': 'ok', 'left_seconds': 90 * day},
@@ -94,7 +100,7 @@ class Brief(unittest.TestCase):
         self.assertEqual(self.lines([{'name': 'one', 'state': 'expiring', 'left_seconds': 3600}], age=7200),
                          'one has expired: run relogin one\n')
         # a stale check: the login was fine then, but its end has since come near or passed
-        self.assertEqual(self.lines([{'name': 'one', 'state': 'ok', 'left_seconds': 6 * day}], age=3 * day),
+        self.assertEqual(self.lines([{'name': 'one', 'state': 'ok', 'left_seconds': 6 * day + 600}], age=3 * day),
                          'one expires in 3 days: run relogin one\n')
         self.assertEqual(self.lines([{'name': 'one', 'state': 'ok', 'left_seconds': 2 * day}], age=3 * day),
                          'one has expired: run relogin one\n')
@@ -108,9 +114,20 @@ class Brief(unittest.TestCase):
         path.unlink()
         os.mkfifo(path)
         self.assertIn('no readable check', self.brief())
-        self.assertEqual(subprocess.run([sys.executable, str(ROOT / 'roles/dotfiles/files/logins.py'), '--lines', '--config',
-                                         str(self.config)], capture_output=True, text=True, timeout=60,
-                                        env={'HOME': str(self.home), 'PATH': '/usr/bin:/bin'}).stdout, '')
+        self.assertEqual(self.run_lines(), (1, '', 'logins: no readable check\n'))
+
+    def test_lines_say_no_readable_check_with_exit_1_and_nothing_expiring_with_exit_0(self):
+        path = self.home / '.cache/laptop-setup/logins-status.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.assertEqual(self.run_lines(), (1, '', 'logins: no readable check\n'))  # no file
+        now = datetime.now(timezone.utc).isoformat()
+        for junk in ['not json', '[]', '{"checked_at": 3, "logins": []}', '{"checked_at": "2026-01-01T00:00:00", "logins": []}',
+                     '{"checked_at": "%s"}' % now]:
+            with self.subTest(junk=junk):
+                path.write_text(junk)
+                self.assertEqual(self.run_lines(), (1, '', 'logins: no readable check\n'))
+        path.write_text(json.dumps({'checked_at': now, 'logins': []}))
+        self.assertEqual(self.run_lines(), (0, '', ''))  # read, nothing expiring
 
     def test_lines_survive_an_infinite_time_left(self):
         self.assertEqual(self.lines([{'name': 'one', 'state': 'expiring', 'left_seconds': float('inf')}]),
