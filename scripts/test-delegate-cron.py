@@ -614,6 +614,10 @@ class ArtifactsTests(Base):
                 self.assertTrue((kept / 'findings.md').exists())  # the findings are kept, the claim that they were reported is not
                 self.assertFalse((kept / 'harvested-ok').exists())
 
+    def test_a_verdict_task_is_marked_whatever_word_follows_its_verdict(self):
+        kept = self.harvested('VERDICT: no issues found\n')  # a verdict task needs the line, not one of our three words
+        self.assertTrue((kept / 'harvested-ok').is_file())
+
     def test_a_filler_run_is_marked_only_when_its_answer_began_with_a_verdict(self):
         for answer, marked in (('Session limit reached\n', False), ('The findings are in findings.md\n', False), ('VERDICT: clean\n', True)):
             with self.subTest(answer):
@@ -622,7 +626,7 @@ class ArtifactsTests(Base):
                 self.assertEqual((kept / 'harvested-ok').exists(), marked)
 
     def test_a_marker_the_run_planted_itself_is_removed_before_its_findings_are_kept(self):
-        for plant in ('file', 'folder', 'full folder', 'link', 'in a read-only folder'):
+        for plant in ('file', 'folder', 'full folder', 'link', 'in a read-only folder', 'in a folder with no mode'):
             for case, answer, finish in (('no-result', '', 0), ('failed', 'x', 1), ('ok', 'VERDICT: clean\n', 0)):
                 with self.subTest('%s %s' % (plant, case)):
                     self.setUp()
@@ -631,7 +635,7 @@ class ArtifactsTests(Base):
                     run = self.written(prompt)
                     (run / 'findings.md').write_text('minor: a.py:3 x\nreported\n')
                     marker = run / 'harvested-ok'
-                    if plant in ('file', 'in a read-only folder'):
+                    if plant in ('file', 'in a read-only folder', 'in a folder with no mode'):
                         marker.write_text('')
                     elif plant == 'link':
                         marker.symlink_to(self.env.tmp)
@@ -640,8 +644,8 @@ class ArtifactsTests(Base):
                         if plant == 'full folder':
                             (marker / 'deep').mkdir()
                             (marker / 'deep' / 'x').write_text('x')
-                    if plant == 'in a read-only folder':
-                        os.chmod(run, 0o500)  # the run's own folder: the marker cannot be unlinked until the scheduler takes that back
+                    if plant in ('in a read-only folder', 'in a folder with no mode'):
+                        os.chmod(run, 0o500 if plant == 'in a read-only folder' else 0)  # the scheduler takes that back before it unlinks
                     self.env.finish(finish)
                     self.env.tick(self.at(6, 31))
                     kept = job / 'artifacts' / 'internal' / run.name
@@ -669,6 +673,26 @@ class ArtifactsTests(Base):
             self.env.tick(self.at(6, 31))
         self.assertFalse((job / 'artifacts' / 'internal' / run.name).exists())  # not published with the run's own marker
         self.assertIn('a harvested-ok left by the run is not removed', self.env.log())
+        self.assertIn('not published: a harvested-ok could not be removed', self.env.log())
+
+    def test_a_run_folder_reached_through_a_link_is_neither_chmodded_nor_cleared(self):
+        self.env.cfg({'result_text': 'VERDICT: clean\n'})
+        prompt, job = self.start()
+        run = self.written(prompt)
+        (run / 'findings.md').write_text('minor: a.py:3 x\nreported\n')
+        (run / 'harvested-ok').write_text('')
+        os.chmod(run, 0o500)
+        staging = run.parent.parent  # a link above the class folder: only the path check sees it, the parent is opened with O_NOFOLLOW
+        real = staging.with_name(staging.name + '-real')
+        staging.rename(real)
+        staging.symlink_to(real)
+        self.env.finish(0)
+        self.env.tick(self.at(6, 31))
+        moved = real / run.parent.name / run.name
+        self.assertEqual(os.stat(moved).st_mode & 0o777, 0o500)
+        self.assertTrue((moved / 'harvested-ok').exists())
+        self.assertIn('not published', self.env.log())
+        os.chmod(moved, 0o700)
 
     def test_a_run_without_findings_gets_no_marker_and_a_link_in_its_place_is_not_followed(self):
         kept = self.harvested('VERDICT: clean\n', findings=None)
