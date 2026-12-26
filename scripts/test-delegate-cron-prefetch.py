@@ -2135,6 +2135,17 @@ class SubmTarballs(SubmBase):
         os.makedirs(self.snap)
         return pf.Snap(self.env, self.snap, '01', 24)
 
+    def test_a_check_note_survives_45_thread_cuts_and_the_notes_left_out_are_counted(self):
+        snap = self.snapobj()
+        for n in range(45):
+            snap.note_cut('o/r#%d review threads' % n, 100, 150)
+        snap.note_cut('o/r#1 check_runs', 100, 140, priority=True)
+        snap.finish()
+        notes = snap.truncated
+        self.assertIn({'what': 'o/r#1 check_runs', 'reason': 'only 100 of 140 are kept'}, notes)
+        self.assertEqual(notes[-1], {'what': 'notes', 'reason': '15 more notes were left out'})
+        self.assertLessEqual(len(notes), pf.MAX_NOTES + 1)
+
     def extract(self, data, name='t'):
         snap = self.snapobj()
         self.tarball('o/r', 'main', data)

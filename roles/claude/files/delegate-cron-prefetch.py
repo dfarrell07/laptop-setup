@@ -834,6 +834,7 @@ MAX_TREE_FILES = 100000
 MAX_UNPACKED = 2 * 1024 * 1024 * 1024
 DOWNLOAD_SECONDS = 600
 MAX_NOTES = 40
+PRIORITY_NOTES = 10  # of MAX_NOTES, kept for the notes that say a check, status or commit list was cut
 MAX_TREE_ENTRIES = 400000  # entries inspected per tarball, whatever is kept
 
 THREADS_QUERY = ('query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p){'
@@ -866,6 +867,7 @@ class Snap(object):
         self.since = self.now - datetime.timedelta(hours=window_hours)
         self.errors = []
         self.truncated = []
+        self.notes_dropped = 0
         self.repos = []
         self.bytes = 0
 
@@ -882,14 +884,17 @@ class Snap(object):
                     self.errors.append({'what': what[:120], 'status': exc.status or 'error', 'msg': str(exc)[:100]})
             return None
 
-    def note(self, what, reason):
-        if len(self.truncated) < MAX_NOTES:
+    def note(self, what, reason, priority=False):
+        """Record a cut; the last PRIORITY_NOTES places are for priority notes, and finish() says how many notes were left out."""
+        if len(self.truncated) < (MAX_NOTES if priority else MAX_NOTES - PRIORITY_NOTES):
             self.truncated.append({'what': what[:120], 'reason': reason})
+        else:
+            self.notes_dropped += 1
 
-    def note_cut(self, what, kept, total):
+    def note_cut(self, what, kept, total, priority=False):
         """Note a list GitHub said is longer than what its one page gave: a failing check past the cut would read as passing."""
         if type(total) is int and total > kept:
-            self.note(what, 'only %d of %d are kept' % (kept, total))
+            self.note(what, 'only %d of %d are kept' % (kept, total), priority)
 
     def put(self, rel, data):
         if isinstance(data, str):
@@ -907,6 +912,9 @@ class Snap(object):
         return self.put(rel, json.dumps(obj, indent=1, sort_keys=True) + '\n')
 
     def finish(self, extra=None):
+        if self.notes_dropped:  # one more than MAX_NOTES: a reader must know the list is not whole
+            self.truncated.append({'what': 'notes', 'reason': '%d more notes were left out' % self.notes_dropped})
+            self.notes_dropped = 0
         manifest = {'generated_at': iso(self.now), 'prompt': self.prompt, 'window_start': iso(self.since),
                     'window_hours': self.window_hours, 'repos': sorted(set(self.repos)), 'truncated': self.truncated,
                     'errors': self.errors}
@@ -1053,7 +1061,7 @@ def write_pr(snap, repo, dirname, pull, light=False):
     runs, status = (x if isinstance(x, dict) else None for x in (runs, status))
     if runs is not None or status is not None:
         for part, key in ((runs, 'check_runs'), (status, 'statuses')):
-            snap.note_cut('%s %s' % (what, key), len((part or {}).get(key) or []), (part or {}).get('total_count'))
+            snap.note_cut('%s %s' % (what, key), len((part or {}).get(key) or []), (part or {}).get('total_count'), priority=True)
         snap.put_json(base + 'checks.json', {
             'check_runs': [{'name': r.get('name'), 'status': r.get('status'), 'conclusion': r.get('conclusion'),
                             'completed_at': r.get('completed_at')}
@@ -1065,7 +1073,7 @@ def write_pr(snap, repo, dirname, pull, light=False):
         got = snap.step(what + ' commits', api_pages, env, '/repos/%s/pulls/%d/commits' % (repo, number))  # oldest first, 250 at most
         if got is not None:
             kept = got[-MAX_PR_COMMITS:]
-            snap.note_cut(what + ' commits', len(kept), full.get('commits'))
+            snap.note_cut(what + ' commits', len(kept), full.get('commits'), priority=True)
             snap.put_json(base + 'commits.json', [
                 {'sha': c.get('sha'), 'message': cut(((c.get('commit') or {}).get('message')), COMMIT_CAP),
                  'author': (c.get('author') or {}).get('login'),  # the GitHub login only: the git name below is free text
