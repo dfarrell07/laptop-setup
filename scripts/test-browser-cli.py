@@ -283,6 +283,35 @@ class GuardTests(unittest.TestCase):
         binary.write_text('two')
         self.assertEqual(sorted(line.split(':')[0] for line in self.guard('hosts', self.baseline)), ['changed', 'new'])
 
+    def test_a_recorded_native_host_open_to_another_extension_is_reported(self):
+        binary = self.home / 'bw-host'
+        binary.write_text('one')
+        one, two = ('chrome-extension://%s/' % (c * 32) for c in 'ab')
+        self.host('com.8bit.bitwarden', binary, allowed_origins=[one, two])
+        self.guard('record', self.baseline)
+        self.host('com.8bit.bitwarden', binary, allowed_origins=[two, one])  # the same extensions
+        self.assertEqual(self.guard('hosts', self.baseline), [])
+        for origins in ([one, two, 'chrome-extension://%s/' % ('c' * 32)], [one], 'text', None):
+            with self.subTest(origins=origins):
+                self.host('com.8bit.bitwarden', binary, allowed_origins=origins)
+                (line,) = self.guard('hosts', self.baseline)
+                self.assertTrue(line.startswith('changed: ') and line.endswith('for other extensions than recorded'), line)
+        # a baseline written before origins were recorded: no warning about them, the rest still checked, and the next
+        # record adds them once
+        self.host('com.8bit.bitwarden', binary, allowed_origins=[one])
+        old = json.loads(self.baseline.read_text())
+        for entry in old.values():
+            del entry['allowed_origins']
+        self.baseline.write_text(json.dumps(old, indent=2, sort_keys=True) + '\n')
+        self.assertEqual(self.guard('hosts', self.baseline), [])
+        binary.write_text('two')
+        self.assertEqual(len(self.guard('hosts', self.baseline)), 1)
+        self.assertEqual(self.guard('record', self.baseline), ['changed'])
+        self.assertEqual(self.guard('record', self.baseline), ['unchanged'])
+        self.assertEqual(self.guard('hosts', self.baseline), [])
+        self.host('com.8bit.bitwarden', binary, allowed_origins=[two])
+        self.assertEqual(len(self.guard('hosts', self.baseline)), 1)
+
     def test_playwright_extension_and_claude_in_chrome_drift(self):
         self.assertEqual(self.guard('extension'), [])
         profile = self.home / '.config/chromium/Profile 2'
