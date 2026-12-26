@@ -253,6 +253,8 @@ def resolve(pairs):
             i += 1
             while i < len(pairs) and pairs[i][0].startswith('-') and pairs[i][0] != '-':
                 option = pairs[i][0]
+                if base == 'command' and re.fullmatch(r'-p?[vV]', option):
+                    return None  # command -v cat: runs nothing
                 i += 2 if option in WRAPPERS[base] else 1
                 if option == '--':
                     break

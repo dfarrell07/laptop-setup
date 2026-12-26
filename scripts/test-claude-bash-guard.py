@@ -601,6 +601,10 @@ class OneScriptReadsEveryCommandOnce(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(decide_bg(command, background, says=says), 'deny')
 
+    def test_command_v_runs_nothing(self):
+        self.passes(['command -v sfltool', 'if command -v sfltool >/dev/null; then echo yes; fi', 'command -v cat > f <<E',
+                     'command -V osascript', 'command -pv rm'])
+
     def passes(self, commands, background=False):
         for command in commands:
             with self.subTest(command=command):
