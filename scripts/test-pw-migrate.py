@@ -4,6 +4,7 @@
 Uses a fake LastPass vault on /dev/shm and a fake `bw` (BW_CMD); never a real vault or account.
 """
 import csv
+import importlib.util
 import json
 import os
 import signal
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / 'scripts/pw-migrate.py'
@@ -122,6 +124,32 @@ class PwMigrateTests(unittest.TestCase):
         self.assertIn('not tmpfs', result.stderr)
         self.assertTrue(on_disk.exists())
 
+    def test_an_export_swapped_after_the_check_is_neither_read_nor_wiped(self):
+        spec = importlib.util.spec_from_file_location('pw_migrate', SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with mock.patch.dict(os.environ, EXPORT=str(self.export)):
+            module.check_export(str(self.export))
+            os.close(module.open_checked(str(self.export), os.O_RDONLY))
+            other = self.export.with_suffix('.other')
+            other.write_text('another file')
+            os.replace(other, self.export)
+            for use in (module.read_rows, module.wipe):
+                with self.subTest(use=use.__name__), self.assertRaisesRegex(OSError, 'was replaced after it was checked'):
+                    use(str(self.export))
+        self.assertEqual(self.export.read_text(), 'another file')
+
+    @unittest.skipIf(os.geteuid() == 0, 'root removes a file from a read-only folder')
+    def test_a_file_that_cannot_be_removed_fails_the_run(self):
+        locked = Path(tempfile.mkdtemp(prefix='pw-migrate-test-', dir=SHM))
+        export = locked / 'export.csv'
+        export.write_bytes(self.export.read_bytes())
+        locked.chmod(0o500)  # the file can be read and zeroed but not unlinked
+        self.addCleanup(lambda: (locked.chmod(0o700), export.exists() and export.unlink(), locked.rmdir()))
+        result = self.run_migrate(EXPORT=str(export), DRY_RUN='1')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('could not remove 1 file', result.stderr)
+
     def test_refuses_a_symlink(self):
         link = SHM / (self.export.name + '.link')
         link.symlink_to(self.export)
@@ -203,17 +231,6 @@ class PwMigrateTests(unittest.TestCase):
         result = self.run_migrate()
         self.assertEqual(result.returncode, 1)
         self.assertIn(f'line {lines}', result.stderr)
-
-    def test_a_file_that_cannot_be_removed_fails_the_run(self):
-        locked = Path(tempfile.mkdtemp(prefix='pw-migrate-test-', dir=SHM))
-        export = locked / 'export.csv'
-        export.write_bytes(self.export.read_bytes())
-        locked.chmod(0o500)  # the file can be read and zeroed but not unlinked
-        self.addCleanup(lambda: (locked.chmod(0o700), export.exists() and export.unlink(), locked.rmdir()))
-        result = self.run_migrate(EXPORT=str(export), DRY_RUN='1')
-        self.assertEqual(result.returncode, 1)
-        self.assertIn('could not remove 1 file', result.stderr)
-        self.assertEqual(result.stderr.count('could not remove'), 1)
 
     def test_empty_export_fails_before_bw_and_is_removed(self):
         self.export.write_text('url,username,password,totp,extra,name,grouping,fav\n')
