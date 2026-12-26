@@ -90,6 +90,12 @@ system_sysctl_hardening:
 # default, so idle pages are compressed instead of dropping page cache first.
 system_zram_swappiness: 60
 
+# Size of the zram swap device (zram-generator expression; `ram` is in MiB). The Fedora default is min(ram, 8192): on a
+# 64 GB workstation that cap filled up (7.6 GiB held, 2.6 GiB of RAM used) while VMs and agents had RAM to spare.
+# Written to a zram-generator drop-in only where zram swap already exists; takes effect at the next boot. Empty writes no drop-in
+# (one deployed earlier stays). Accepted forms: a number, ram, ram / N, min(ram, N), min(ram / N, M).
+system_zram_size: "min(ram, 16384)"
+
 # Firewall
 # True on standard Fedora and Fedora hybrid (csb_detected, not RHEL). False on RHEL CSB (csb_rhel) where IT manages zone policy.
 # Override in config.yml to force-enable or force-disable zone management.

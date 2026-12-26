@@ -221,6 +221,9 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #                                        Example: system_sysctl_extra_additional: {"vm.swappiness": 10}
 #                                        Sysctls the kernel runs or reads as a path (kernel.modprobe, kernel.poweroff_cmd,
 #                                        kernel.core_pattern, kernel.hotplug, kernel.usermodehelper.*, fs.binfmt_misc.*) are refused.
+#   system_zram_size: "min(ram, 16384)"  (roles/system/defaults) — zram swap size in MiB as a zram-generator expression (the distro cap
+#                                        is min(ram, 8192)); only where zram is the only swap; takes effect at the next boot. Empty: no
+#                                        drop-in is written (an earlier one stays). system_zram_swappiness (60) is vm.swappiness there.
 #   system_firewall_icmp_types: [neighbour-solicitation, neighbour-advertisement]
 #                                        (roles/system/defaults) — base ICMP allow-list merged with
 #                                        system_firewall_icmp_extra_types; override the full list in config.yml to remove entries
