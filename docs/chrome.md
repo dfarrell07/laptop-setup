@@ -377,8 +377,9 @@ work machine includes `cper`; delegate runs, agent-getty and the other launchers
 - `chrome-native-hosts` warns on a native messaging host (it runs outside Chrome's sandbox) added since the last apply,
   other than Claude Code's own (recognized by its manifest: its name, only the Claude extension's origin, and
   `<Claude home>/chrome/chrome-native-host` as its target, which may resolve into Claude's install under
-  `~/.local/share/claude`; so Claude updates do not warn), or on one whose target binary changed: each apply records them
-  in `~/.config/laptop-setup/native-messaging-hosts.json`, so review a warning before re-applying. `chrome-debug-port`
+  `~/.local/share/claude`; so Claude updates do not warn), or on one whose target binary or allowed
+  extensions changed: each apply records them in `~/.config/laptop-setup/native-messaging-hosts.json`, so review a warning
+  before re-applying (a file recorded before December 2026 holds no extensions until the next apply). `chrome-debug-port`
   warns when a Chromium-family browser (by exact process name), or on macOS any process started with
   `--remote-debugging-port`, listens on a TCP port (`--remote-debugging-port` hands any local process the
   whole profile); `playwright-extension` when a profile has the Playwright extension (`mmlmfjhmonkocbjadbfplnigmagldckm`).

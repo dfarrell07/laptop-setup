@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Drift checks for browser control by agents (docs/chrome.md). Read-only except `record`.
 
-Usage: browser-guard.py record BASELINE   record every native messaging host (manifest, target, target SHA-256)
+Usage: browser-guard.py record BASELINE   record every native messaging host (manifest, target, its SHA-256, origins)
        browser-guard.py hosts BASELINE    print one line per host that is new since the baseline or changed
        browser-guard.py extension         print each profile with the Playwright extension; ?FOLDER: unlistable
        browser-guard.py cic HOME...       print each Claude home whose .claude.json has claudeInChromeDefaultEnabled true
@@ -50,7 +50,8 @@ def sha256(path):
 
 
 def manifests():
-    """{manifest path: {'path': target, 'sha256': target hash or None}} for every native messaging host."""
+    """{manifest path: {'path': target, 'sha256': target hash or None, 'allowed_origins': the extensions that may start
+    it, sorted}} for every native messaging host."""
     found = {}
     for root in roots():
         directory = os.path.join(root, 'NativeMessagingHosts')
@@ -64,11 +65,13 @@ def manifests():
             manifest = os.path.join(directory, name)
             try:
                 with open(manifest, encoding='utf-8') as handle:
-                    target = json.load(handle).get('path')
+                    data = json.load(handle)
+                target, origins = data.get('path'), data.get('allowed_origins')
             except (OSError, ValueError, AttributeError):
-                target = None
+                target = origins = None
             target = target if isinstance(target, str) else None
-            found[manifest] = {'path': target, 'sha256': sha256(target) if target else None}
+            origins = sorted(map(str, origins)) if isinstance(origins, list) else None
+            found[manifest] = {'path': target, 'sha256': sha256(target) if target else None, 'allowed_origins': origins}
     return found
 
 
@@ -133,6 +136,9 @@ def hosts(baseline):
             print('new: %s runs %s' % (manifest, now['path']))
         elif then.get('path') != now['path'] or then.get('sha256') != now['sha256']:
             print('changed: %s runs %s' % (manifest, now['path']))
+        # a baseline from before origins were recorded has none to compare: the next apply records them
+        elif 'allowed_origins' in then and then['allowed_origins'] != now['allowed_origins']:
+            print('changed: %s runs %s, for other extensions than recorded' % (manifest, now['path']))
 
 
 def extension():
