@@ -2093,6 +2093,18 @@ class SubmOpenPrs(SubmBase):
             self.assertEqual(notes.get('submariner-io/submariner#1 ' + what), 'only %s are kept' % reason)
         self.assertEqual(notes.get('submariner-io/submariner#1'), 'comments of 1 of 1 review threads are cut')
 
+    def test_over_250_commits_the_note_says_the_newest_are_missing_not_that_the_newest_are_kept(self):
+        self.standard()
+        base = '/repos/submariner-io/submariner'
+        self.route('%s/pulls/1' % base, dict(full_pull(1, SHA1), commits=300))
+        self.route('%s/pulls/1/commits' % base, [
+            {'sha': '%040d' % n, 'author': {'login': 'a'}, 'commit': {'author': {'name': 'n'}, 'committer': {'date': ago(1)}}}
+            for n in range(250)])  # GitHub lists the oldest 250 of 300
+        self.run_f('subm-open-prs')
+        notes = {n['what']: n['reason'] for n in self.readj('daily', 'manifest.json')['truncated']}
+        self.assertEqual(notes.get('submariner-io/submariner#1 commits'),
+                         'only 100 of 300 are kept: the newest of the oldest 250, so the newest 50 commits are missing')
+
     def test_cut_thread_comments_are_one_note_per_pr_and_leave_room_for_the_check_run_notes(self):
         self.standard()
         base = '/repos/submariner-io/submariner'
