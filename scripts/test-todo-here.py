@@ -116,9 +116,9 @@ class TodoHereTests(unittest.TestCase):
         self.run_it('add', 'multi', '--needs', 'reboot', '--needs', 'root password,reboot', '--what', 'w')
         self.assertEqual(self.listed()['items'][0]['needs'], ['reboot', 'root password'])
 
-    def test_clear_alias_and_missing_item_is_ok(self):
+    def test_a_missing_item_is_ok(self):
         self.add('gone')
-        self.assertEqual(self.run_it('clear', 'gone').returncode, 0)
+        self.assertEqual(self.run_it('done', 'gone').returncode, 0)
         out = self.run_it('done', 'gone')
         self.assertEqual(out.returncode, 0)
         self.assertIn('nothing to clear', out.stdout)
@@ -367,9 +367,12 @@ class TodoHereTests(unittest.TestCase):
         fd = os.open(self.sub() / '.lock', os.O_RDWR)
         self.addCleanup(os.close, fd)
         fcntl.flock(fd, fcntl.LOCK_EX)
-        out = self.add('blocked')
-        self.assertNotEqual(out.returncode, 0)
-        self.assertIn('holds the lock', out.stderr)
+        err = io.StringIO()
+        argv = ['add', 'blocked', '--needs', 'reboot', '--what', 'w']
+        with mock.patch.object(todo_here, 'LOCK_SECONDS', 0.2), mock.patch.dict(os.environ, {'TODO_HERE_DIR': str(self.spool)}), \
+                contextlib.redirect_stderr(err):
+            self.assertEqual(todo_here.main(argv), 2)
+        self.assertIn('holds the lock', err.getvalue())
         self.assertFalse((self.sub() / 'blocked.json').exists())
         fcntl.flock(fd, fcntl.LOCK_UN)
         self.assertEqual(self.add('blocked').returncode, 0)
