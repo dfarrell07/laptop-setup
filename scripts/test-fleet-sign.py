@@ -463,11 +463,29 @@ class FleetSign(Case):
         self.assertIn(f'agent-swarm sign --key {key} --expect-sha256 {digest}', self.calls())
         self.assertFalse(any(c.startswith('agent-swarm validate --spec') for c in self.calls()), 'no tool and no temporary folder')
 
+    BYPASS_LINE = 12  # the line of `mode:` in bypass_spec
+
     def bypass_spec(self, mode='bypass'):
+        """A valid spec with a bypass agent. agent-swarm validate refuses mode bypass today (and sign then stops before the
+        screen: test_a_bypass_spec_is_refused_before_the_screen), so the temp repo's copy accepts any mode: the screen is a
+        second look that must still show every bypass entry if a validator ever lets one through."""
         self.stage_spec()
+        copy = self.root / 'roles/claude/files/agent-swarm.py'
+        text = copy.read_text()
+        for cond in ("elif 'bypass' in mode.lower():", 'elif harness and mode not in MODES[harness]:'):
+            self.assertTrue(cond in text or 'elif False:' in text, cond)  # a second call finds it patched
+            text = text.replace(cond, 'elif False:')
+        copy.write_text(text)
         self.stage.joinpath('swarm/swarm.yml').write_text(
-            f'machines:\n  m:\n    agents:\n      - name: chief\n        pair: claude/personal\n        mode: {mode}\n'
+            'version: 1\nserial: 1\nmachines:\n  m:\n    agents:\n      - name: chief\n        pair: claude/personal\n'
+            f'        content: personal\n        dir: ~/src/x\n        keepalive: true\n        title: A\n        mode: {mode}\n'
             '        prompt: prompts/a.md\n')
+
+    def test_a_bypass_spec_is_refused_before_the_screen(self):
+        self.stage_spec()
+        self.stage.joinpath('swarm/swarm.yml').write_text(VALID_SWARM.replace('keepalive: true', 'keepalive: true, mode: bypass'))
+        self.assertEqual(self.go(ask=lambda prompt: self.fail('asked')), 2)
+        self.assertIn('mode bypass is never allowed', self.text())
 
     def test_the_sign_screen_shows_the_bypass_switch_and_every_bypass_entry_before_the_yes(self):
         self.bypass_spec()
@@ -476,7 +494,7 @@ class FleetSign(Case):
         text = self.text()
         self.assertIn("swarm bypass: this machine's switch, agent_swarm_allow_bypass in config.yml, is off (default)", text)
         self.assertIn('BYPASS (parsed agent) in the staged spec, machine m: agent chief: mode bypass', text)
-        self.assertIn('BYPASS (text scan, may be a comment) in the staged spec, line 6: mode: bypass', text)
+        self.assertIn(f'BYPASS (text scan, may be a comment) in the staged spec, line {self.BYPASS_LINE}: mode: bypass', text)
         self.assertIn('  m/chief: claude/personal, group None, mode bypass, posture draft-only', text)  # the agent's own line says it too
         self.assertIn('refused on this machine while agent_swarm_allow_bypass is off here', text)
         self.assertNotIn('BOTH SWITCHES ARE ON', text)
@@ -502,7 +520,7 @@ class FleetSign(Case):
     def test_a_comment_that_says_bypass_does_not_make_the_both_on_claim(self):
         self.stage_spec()
         self.stage.joinpath('swarm/swarm.yml').write_text(
-            '# never bypass\nmachines:\n  m:\n    agents:\n      - name: chief\n        pair: claude/personal\n        prompt: prompts/a.md\n')
+            '# never bypass\n' + VALID_SWARM)
         self.config.write_text('profile: work\nagent_swarm_allow_bypass: true\n')
         self.go(answer='no')
         text = self.text()
@@ -537,7 +555,7 @@ class FleetSign(Case):
                 self.go(answer='no')
                 text = self.text()
                 self.assertIn(f'BYPASS (parsed agent) in the staged spec, machine m: agent chief: mode {mode}', text)
-                self.assertIn(f'BYPASS (text scan, may be a comment) in the staged spec, line 6: mode: {mode}', text)
+                self.assertIn(f'BYPASS (text scan, may be a comment) in the staged spec, line {self.BYPASS_LINE}: mode: {mode}', text)
 
     def test_a_yaml_escape_cannot_hide_a_bypass_mode(self):
         self.bypass_spec(mode='"by\\x70ass"')
