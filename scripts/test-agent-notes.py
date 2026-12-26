@@ -1355,6 +1355,17 @@ class CrashAndJunk(NotesCase):
         self.assertTrue(mod.tool_is_healthy())
 
     def test_recovery_stops_when_ssh_keygen_gives_no_clear_answer(self):
+    def test_a_health_record_never_follows_a_planted_link(self):
+        mod = self.module()
+        p = mod.paths()
+        p['state'].mkdir(parents=True, mode=0o700)
+        target = self.base / 'elsewhere'
+        target.write_text('keep')
+        (p['state'] / 'remote-health.json.tmp').symlink_to(target)
+        mod.write_health(p, 'ok')
+        self.assertEqual(target.read_text(), 'keep')
+        self.assertEqual(json.loads((p['state'] / 'remote-health.json').read_text())['state'], 'ok')
+
         self.m1.append('review', 'a', 'item', {'n': 1})
         mod = self.module()
         p = mod.paths()
