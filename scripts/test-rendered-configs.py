@@ -842,13 +842,14 @@ class RenderedConfigTests(unittest.TestCase):
 
     def run_bar(self, script_text, directory, i3status_updates, stubs=None, env=None, timeout=60):
         """Run a rendered Linux bar wrapper against a stub i3status that prints the given update arrays (JSON text;
-        a `sleep N` entry waits); returns the decoded arrays, one per update, and the finished process."""
+        a `sleep N` entry moves the script's clock, bash's SECONDS, on by N without waiting); returns the decoded arrays, one
+        per update, and the finished process."""
         stub_dir = Path(directory) / 'stubs'
         stub_dir.mkdir(exist_ok=True)
         lines, first = ["printf '{\"version\":1}\\n[\\n'"], True
         for update in i3status_updates:
             if update.startswith('sleep'):
-                lines.append(update)
+                lines.append(f'echo {update}')
                 continue
             quoted = update.replace("'", "'\\''")  # the stub is a shell script: a quote in the JSON must survive
             lines.append(f"printf '%s\\n' '{quoted}'" if first else f"printf ',%s\\n' '{quoted}'")
@@ -859,7 +860,10 @@ class RenderedConfigTests(unittest.TestCase):
             (stub_dir / command).write_text('#!/bin/sh\n' + text + '\n')
             (stub_dir / command).chmod(0o755)
         script = Path(directory) / 'bar-status'
-        script.write_text(script_text)
+        loop = 'while IFS= read -r line; do\n    prefix=\n'
+        self.assertEqual(script_text.count(loop), 1)
+        script.write_text(script_text.replace(
+            loop, loop + '[[ $line == sleep* ]] && { SECONDS=$((SECONDS + ${line#sleep })); continue; }\n'))
         result = subprocess.run(['bash', str(script)], capture_output=True, text=True, timeout=timeout,
                                 env=dict(os.environ, PATH=f'{stub_dir}:{clean_system_path()}', HOME=str(directory), **(env or {})))
         arrays = [json.loads(line.lstrip(',')) for line in result.stdout.splitlines() if line.lstrip(',').startswith('[{')]
@@ -900,14 +904,14 @@ class RenderedConfigTests(unittest.TestCase):
         red, green = (defaults[f'desktop_alacritty_color_normal_{c}'] for c in ('red', 'green'))
         wifi = '[{"name":"wireless","full_text":"W"}]'
         with tempfile.TemporaryDirectory() as name:
-            # an update 16 s later (past the 15 s cache): NetBird (down, alert) and Mullvad (up) now time out, Tailscale
+            # an update 15 s later (the cache's age limit): NetBird (down, alert) and Mullvad (up) now time out, Tailscale
             # (timed out before it ever answered) stays "?"
             stubs = {'netbird': f'n=$(cat {name}/nb 2>/dev/null || echo 0); echo $((n + 1)) > {name}/nb; '
                                 '[ "$n" = 0 ] || exit 124; echo "Management: Disconnected"',
                      'tailscale': 'exit 124',
                      'mullvad': f'n=$(cat {name}/mv 2>/dev/null || echo 0); echo $((n + 1)) > {name}/mv; '
                                 '[ "$n" = 0 ] || exit 124; echo Connected'}
-            arrays, result = self.run_bar(self.read('bar_status_vpns'), name, [wifi, 'sleep 16', wifi], stubs, timeout=90)
+            arrays, result = self.run_bar(self.read('bar_status_vpns'), name, [wifi, 'sleep 15', wifi], stubs, timeout=90)
             self.assertEqual(len(arrays), 2, result.stderr)
             for blocks in arrays:
                 vpn = [(b['full_text'], b.get('color')) for b in blocks if b['name'].startswith('vpn')]
@@ -1040,7 +1044,7 @@ class RenderedConfigTests(unittest.TestCase):
             stubs = {'podman': once('printf "a\\nb\\n"', 'podman'),
                      'nmcli': once('printf "vpn:Corp\\nwifi:Home\\n"', 'nmcli'),
                      'wpctl': once('echo "Volume: 0.50 [MUTED]"', 'wpctl')}
-            arrays, result = self.run_bar(self.read('bar_status'), name, [update, 'sleep 31', update], stubs, timeout=90)
+            arrays, result = self.run_bar(self.read('bar_status'), name, [update, 'sleep 30', update], stubs, timeout=90)
             self.assertEqual(len(arrays), 2, result.stderr)
             for blocks in arrays:
                 texts = {b['name']: b['full_text'] for b in blocks}
@@ -1054,7 +1058,7 @@ class RenderedConfigTests(unittest.TestCase):
             stubs = {'podman': then_fails('printf "a\\nb\\n"', 'podman'),
                      'nmcli': then_fails('printf "vpn:Corp\\n"', 'nmcli'),
                      'wpctl': then_fails('echo "Volume: 0.50"', 'wpctl')}
-            arrays, result = self.run_bar(self.read('bar_status'), name, [update, 'sleep 31', update], stubs, timeout=90)
+            arrays, result = self.run_bar(self.read('bar_status'), name, [update, 'sleep 30', update], stubs, timeout=90)
             self.assertEqual(len(arrays), 2, result.stderr)
             first, second = ({b['name'] for b in blocks} for blocks in arrays)
             self.assertLessEqual({'containers', 'vpn', 'mic'}, first)
@@ -1067,7 +1071,7 @@ class RenderedConfigTests(unittest.TestCase):
         its own session holding its output does not hold the bar until that process ends."""
         wifi = '[{"name":"wireless","full_text":"W"}]'
         with tempfile.TemporaryDirectory() as name:
-            arrays, result = self.run_bar(self.read('bar_status_alert'), name, [wifi, 'sleep 16', wifi],
+            arrays, result = self.run_bar(self.read('bar_status_alert'), name, [wifi, 'sleep 15', wifi],
                                           {'corpvpn': 'cat >/dev/null; echo Up'}, timeout=90)
             self.assertEqual(len(arrays), 2, result.stderr)  # both updates came through
             self.assertIn('Corp up', [b['full_text'] for b in arrays[0]])
@@ -1081,7 +1085,7 @@ class RenderedConfigTests(unittest.TestCase):
     @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3, timeout')
     def test_bar_vpn_and_networkmanager_states_expire_after_three_timeouts(self):
         """A VPN status command and nmcli that answered once and then time out keep their last state for three
-        refreshes (16 s apart, past the 15 s cache); the fourth shows "?" and drops the NetworkManager block."""
+        refreshes (15 s apart, the cache's age limit); the fourth shows "?" and drops the NetworkManager block."""
         wifi = '[{"name":"wireless","full_text":"W"}]'
         with tempfile.TemporaryDirectory() as name:
             def once(body, marker):  # answers the first time, then times out (rc 124)
@@ -1089,8 +1093,8 @@ class RenderedConfigTests(unittest.TestCase):
                         f'[ "$n" = 0 ] || exit 124; {body}')
             stubs = {'corpvpn': once('echo Up', 'corp'), 'homevpn': 'exit 124',
                      'nmcli': once('printf "vpn:Lab\\n"', 'nmcli')}
-            arrays, result = self.run_bar(self.read('bar_status_alert'), name, [wifi, 'sleep 16', wifi, 'sleep 16', wifi, 'sleep 16',
-                                                                              wifi, 'sleep 16', wifi], stubs, timeout=170)
+            arrays, result = self.run_bar(self.read('bar_status_alert'), name, [wifi, 'sleep 15', wifi, 'sleep 15', wifi, 'sleep 15',
+                                                                              wifi, 'sleep 15', wifi], stubs, timeout=170)
             self.assertEqual(len(arrays), 5, result.stderr)
             texts = [{b['name']: b['full_text'] for b in blocks} for blocks in arrays]
             self.assertEqual([t.get('vpn1') for t in texts], ['Corp up'] * 4 + ['Corp ?'], result.stderr)
@@ -1114,7 +1118,7 @@ class RenderedConfigTests(unittest.TestCase):
                                   + counted('systemctl', ['exit 0', 'exit 124', 'exit 0'])
                                   + ';; *) exit 1;; esac',
                      'virsh': counted('virsh', ['printf "a\\nb\\n"', 'exit 124'])}
-            arrays, result = self.run_bar(self.read('bar_status'), name, [wifi, 'sleep 31', wifi, 'sleep 31', wifi], stubs,
+            arrays, result = self.run_bar(self.read('bar_status'), name, [wifi, 'sleep 30', wifi, 'sleep 30', wifi], stubs,
                                           env={'XDG_RUNTIME_DIR': name}, timeout=170)
             self.assertEqual(len(arrays), 3, result.stderr)
             self.assertEqual([next((b['full_text'] for b in blocks if b['name'] == 'vms'), None) for blocks in arrays],
