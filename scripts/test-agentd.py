@@ -2210,7 +2210,8 @@ class AgentManagerRestartTests(AgentManagerFixture, unittest.TestCase):
     def test_a_failed_restart_leaves_no_fresh_start_behind(self):
         self.agents_json({'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})
         executable(self.bin / 'systemctl', '#!/bin/sh\nexit 1\n')
-        self.assertNotEqual(self.manager('upkeep').returncode, 0)
+        out = self.manager('upkeep')
+        self.assertEqual((out.returncode, out.stderr), (1, 'agentd: the restart failed\n'))
         self.assertFalse((self.home / '.local/state/agentd/fresh-start').exists(),
                          'a later crash or reboot must still continue the conversation')
 
