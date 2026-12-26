@@ -464,7 +464,8 @@ added 0 tokens in most sessions, under 420 in the `claude-skills` and `shipyard`
 unopened large skill repository. It was dropped because any cloned repository could add hooks, MCP servers or PATH entries to
 a session (one checkout put eight build outputs on PATH, shadowing installed names), and work checkouts replaced installed
 plugins without notice, not for the tokens. The general skills come from the installed `claude-skills` plugin, not from the
-flag; `~/.claude-per2` had no plugins at audit time, so `cper2` had them only at the repository root.
+flag; `~/.claude-per2` had no plugins at audit time, so `cper2` had them only at the repository root. Of about 270 sessions
+in 30 days, about 23 started at a plugin root, and no directory in use had `hooks/hooks.json`, `monitors/` or `.lsp.json`.
 
 What keeps them in every session without the flag:
 
