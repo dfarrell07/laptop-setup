@@ -52,7 +52,8 @@ REDIRECT_OP = re.compile(r'(?:1|&)?>>?\|?$')
 REDIRECT = re.compile(r'(?:^|(?<=[\s;&|(]))(?:1|&)?>>?\|?(&?)\s*([^\s&|;<>()][^\s&|;<>]*)')
 FD_REDIRECT = re.compile(r'^\d*[<>]')  # 2>/dev/null, 2>&1 and the like, as tee arguments
 NOT_A_FILE = re.compile(r'^/dev/(?:null|stdout|stderr|fd/\d+|tty)$')
-REASON = ('Write this file with the Write tool, not a Bash heredoc: Claude Code\'s removal check misreads some heredoc '
+REASON = ('Write this file with the Write tool, not a Bash heredoc; to append (>>, tee -a) to a file that exists, use the '
+          'Edit tool, since Write replaces the whole file. Claude Code\'s removal check misreads some heredoc '
           'bodies (make\'s $$( for one) and then asks a person, even in bypass mode. Run the rest of the command '
           'separately once the file exists.')
 MAKE_DOLLAR = re.compile(r'\$\$[({]')
