@@ -353,7 +353,7 @@ class PrefetchTests(unittest.TestCase):
                 self.assertIn('only what a maintainer would act on', text)
                 self.assertIn('first why it matters (what breaks, for whom), then what is wrong', text)
                 self.assertIn('`Action: <who> <the concrete change you propose>`', text)
-                self.assertRegex(text, 'fails now and is in no kept `findings.md` is a new finding')  # CI ends after the head was reviewed
+                self.assertRegex(text, 'fails now and is in no reported finding is a new finding')  # CI ends after the head was reviewed
                 self.assertIn('opened over 30 days ago', text)
         for number in ('40', '42', '43', '44'):
             self.assertIn('A merge conflict or `needs-rebase` is not a finding', by_number[number], number)
@@ -368,6 +368,16 @@ class PrefetchTests(unittest.TestCase):
         self.assertIn('skip the definition checks', by_number['41'])
         self.assertIn('`drop-versions.json`', by_number['43'])  # older releases are left out of newer catalogs by design
         self.assertNotIn('catalog-4', by_number['43'])  # the folders are catalog-4-22, catalog-5-0
+
+    def test_every_prompt_that_reads_check_lists_compares_their_totals(self):
+        for path in FILES:
+            text = path.read_text()
+            with self.subTest(path.name):
+                self.assertEqual('a `check_runs_total` or `statuses_total` that is null or above what its list holds means checks are missing: '
+                                 'say so and never call them passing.' in text, '`checks.json`' in text)
+                self.assertEqual('A `commits_total` in `meta.json` that is null or above what `commits.json` holds, where that file exists, means '
+                                 'commits are missing from it: the oldest, and past 250 the newest too.' in text,
+                                 '`commits.json`' in text)
 
     def test_prompt_41_keys_backport_prs_tags_and_release_definitions_and_runs_daily(self):
         text = (stage.PROMPTS / '41-subm-release-health.txt').read_text()
