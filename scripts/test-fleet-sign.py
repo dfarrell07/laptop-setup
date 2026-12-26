@@ -22,7 +22,9 @@ sys.modules['fleet_sign'] = fs
 _spec.loader.exec_module(fs)
 
 PUB = 'sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIFAKEBLOBFAKEBLOBFAKEBLOBFAKEBLOBFAKEBLOBFAKE test-key'
-FAKE_TOOL = '#!/bin/sh\necho "$(basename "$0") $*" >> "$FLEET_LOG"\n[ "$(basename "$0") $1" = "${FLEET_FAIL:-none}" ] && exit 3\nexit 0\n'
+VALID_SWARM = ('version: 1\nserial: 1\nmachines:\n  m:\n    agents:\n'  # a spec agent-swarm validate accepts, naming prompts/a.md
+               '      - {name: a, pair: claude/personal, content: personal, dir: ~/src/x, keepalive: true, title: A, prompt: prompts/a.md}\n')
+FAKE_TOOL ='#!/bin/sh\necho "$(basename "$0") $*" >> "$FLEET_LOG"\n[ "$(basename "$0") $1" = "${FLEET_FAIL:-none}" ] && exit 3\nexit 0\n'
 
 
 class Case(unittest.TestCase):
@@ -64,7 +66,7 @@ class Case(unittest.TestCase):
         (stage / 'swarm/prompts').mkdir(parents=True)
         (stage / 'delegate-cron/catalog.yml').write_text('tasks:\n  - cron: "@LIVE_PROOF@"\n')
         (stage / 'delegate-cron/prompts/review.md').write_text('review\n')
-        (stage / 'swarm/swarm.yml').write_text('agents: []\n')
+        (stage / 'swarm/swarm.yml').write_text(VALID_SWARM)
         (stage / 'swarm/prompts/a.md').write_text('a\n')
         self.stage = stage
         self.out = []
@@ -283,7 +285,7 @@ class FleetSign(Case):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         self.assertEqual(self.go(), 0, self.text())
         base = self.home / '.config/laptop-setup'
-        self.assertEqual((base / 'swarm/swarm.yml').read_text(), 'agents: []\n')
+        self.assertEqual((base / 'swarm/swarm.yml').read_text(), VALID_SWARM)
         self.assertEqual((base / 'delegate-cron/prompts/review.md').read_text(), 'review\n')
         self.assertEqual(stat.S_IMODE((base / 'delegate-cron/catalog.yml').stat().st_mode), 0o600)
         self.assertEqual(stat.S_IMODE((base / 'swarm').stat().st_mode), 0o700)
@@ -390,6 +392,7 @@ class FleetSign(Case):
         self.assertLess(text.index('m/chief'), text.index('--- swarm/swarm.yml ---'))
 
     def test_the_screen_says_so_when_the_spec_has_no_agents(self):
+        (self.stage / 'swarm/swarm.yml').write_text('version: 1\nserial: 1\nmachines:\n  m:\n    agents: []\n')
         self.assertEqual(self.go(answer='no'), 2)
         self.assertIn('agents in the staged spec: none', self.text())
 
@@ -430,7 +433,7 @@ class FleetSign(Case):
             return 'yes'
         self.assertEqual(self.go(ask=swap), 0, self.text())
         base = self.home / '.config/laptop-setup'
-        self.assertEqual((base / 'swarm/swarm.yml').read_text(), 'agents: []\n')
+        self.assertEqual((base / 'swarm/swarm.yml').read_text(), VALID_SWARM)
         self.assertEqual((base / 'swarm/prompts/a.md').read_text(), 'a\n')
 
     def test_stale_installed_prompts_are_listed_and_removed(self):
@@ -464,7 +467,7 @@ class FleetSign(Case):
         self.assertIn('removed delegate-cron/catalog.yml.sig', self.text())
         self.assertFalse(sig.exists())
 
-    SPEC = 'machines:\n  m:\n    agents:\n      - prompt: prompts/a.md\n'
+    SPEC = VALID_SWARM
 
     def stage_spec(self, prompt='a\n'):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
@@ -494,6 +497,18 @@ class FleetSign(Case):
         self.stage_spec()
         self.stage.joinpath('swarm/prompts/unused.md').write_text('also not named\n')
         self.assertEqual(fs.swarm_digest(self.root, fs.read_staged(self.home)['swarm']), base, 'a file the spec does not name')
+
+    def test_a_spec_agent_swarm_refuses_is_refused_before_the_yes(self):
+        for what, text in (('mode bypass', VALID_SWARM.replace('keepalive: true', 'keepalive: true, mode: bypass')),
+                           ('an unknown key', VALID_SWARM.replace('keepalive: true', 'keepalive: true, frobnicate: 1')),
+                           ('no serial', VALID_SWARM.replace('serial: 1\n', ''))):
+            with self.subTest(what):
+                self.stage_spec()
+                self.stage.joinpath('swarm/swarm.yml').write_text(text)
+                self.assertEqual(self.go(answer='yes'), 2, self.text())
+                self.assertIn('agent-swarm would refuse the staged swarm spec', self.text())
+                self.assertFalse(any(c.startswith(('agent-swarm', 'delegate-cron')) for c in self.calls()), 'nothing signed or installed')
+                self.assertFalse((self.home / '.config/laptop-setup/swarm').exists())
 
     def test_a_prompt_the_spec_names_but_is_not_staged_refuses_before_the_yes(self):
         self.stage_spec()
@@ -629,7 +644,7 @@ class FleetSign(Case):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         self.assertEqual(self.go(), 0, self.text())
         digest = self.real_digest(self.home / '.config/laptop-setup/swarm')
-        file_hash = hashlib.sha256(b'agents: []\n').hexdigest()
+        file_hash = hashlib.sha256(VALID_SWARM.encode()).hexdigest()
         self.assertIn(f'swarm signing digest {digest[:12]}', self.out[-2])
         self.assertIn(f'the swarm.yml file alone is {file_hash[:12]} and is not what was signed', self.out[-2])
         self.assertIn(f'SWARM={digest}', self.out[-1])
