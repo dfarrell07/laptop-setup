@@ -613,7 +613,15 @@ class OneScriptReadsEveryCommandOnce(unittest.TestCase):
 
     def test_command_v_runs_nothing(self):
         self.passes(['command -v sfltool', 'if command -v sfltool >/dev/null; then echo yes; fi', 'command -v cat > f <<E',
-                     'command -V osascript', 'command -pv rm'])
+                     'command -V osascript', 'command -pv rm', 'command -vp rm'])
+
+    def test_a_clobber_redirect_a_quoted_command_and_a_backtick_target_do_not_hide_the_command(self):
+        # Found in review of the merge: the old guards denied the first and last of these; the quoted words were never denied.
+        self.check([('>| out rm -rf /tmp', ROOT_LEVEL), ('>| out sfltool dumpbtm', 'sfltool'),
+                    ('>| out cat <<EOF\nhi\nEOF', 'Write tool'), ('"rm" -rf /tmp', ROOT_LEVEL), ("'rm' -rf /tmp", ROOT_LEVEL),
+                    ('"sfltool" dumpbtm', 'sfltool'), ("'cat' <<EOF > f\nhi\nEOF", 'Write tool'),
+                    ('rm -rf `echo $HOME`', RM_RUNTIME), ('rm -rf `pwd`/x', RM_RUNTIME)])
+        self.passes(['echo `rm -f /a/b/c`', 'echo "rm -rf /tmp"', "'rm -rf /tmp'", 'echo hi >| /a/b/c'])
 
     def passes(self, commands, background=False):
         for command in commands:

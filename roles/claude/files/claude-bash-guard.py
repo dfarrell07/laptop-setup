@@ -221,7 +221,7 @@ def argv(text, shown):
     """(word, masked word) for each word of a segment, without redirections (`>f`, `2>&1`, `<in`, `<<EOF`) and their
     operands. The word has its quotes removed; the masked word is the same span of `shown`, where quoted text is all `_`,
     so a word that is only quoted text is no command."""
-    flat = shown.replace('&>', ' >').replace('>&', '> ').replace('<&', '< ')
+    flat = shown.replace('&>', ' >').replace('>&', '> ').replace('<&', '< ').replace('>|', '> ')
     pairs, end, skip = [], -1, False
     for m in re.finditer(r'[<>]+|[^\s<>]+', flat):
         token = m.group(0)
@@ -253,7 +253,7 @@ def resolve(pairs):
             i += 1
             while i < len(pairs) and pairs[i][0].startswith('-') and pairs[i][0] != '-':
                 option = pairs[i][0]
-                if base == 'command' and re.fullmatch(r'-p?[vV]', option):
+                if base == 'command' and re.fullmatch(r'-[pvV]*[vV][pvV]*', option):
                     return None  # command -v cat: runs nothing
                 i += 2 if option in WRAPPERS[base] else 1
                 if option == '--':
@@ -267,14 +267,14 @@ def resolve(pairs):
 
 def stage(text, shown):
     """(name, wrappers, words) of a segment's command: the words run from the command word on. The name is '' when there
-    is no command or it is only quoted text."""
+    is no command or it is quoted text with a space in it."""
     pairs = argv(text, shown)
     found = resolve(pairs)
     if not found:
         return '', [], []
     at, chain = found
     word, masked = pairs[at]
-    return ('' if set(masked) == {'_'} else os.path.basename(word)), chain, [w for w, _ in pairs[at:]]
+    return ('' if set(masked) == {'_'} and re.search(r'\s', word) else os.path.basename(word)), chain, [w for w, _ in pairs[at:]]
 
 
 def writes_file(shown, text):
@@ -534,6 +534,8 @@ def judge(command, background, watch, bounded=False, depth=0):
                 yield PROMPT, OSASCRIPT_REASON
         elif name in ('rm', 'rmdir'):
             reason = removal_reason(name, args)
+            if name == 'rm' and shown[b:b + 1] == '`' and shown[:b].count('`') % 2 == 0:
+                reason = RM_REASON  # rm -rf `pwd`/x: a command substitution makes the target run-time
             if reason:
                 yield PROMPT, reason
         elif watch and name == 'pkill' and any(FULL_FLAG.match(w) for w in args):
