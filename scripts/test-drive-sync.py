@@ -974,41 +974,50 @@ class ReadOnlyRoleTests(unittest.TestCase):
                         self.assertNotIn('still has', out)
 
     def test_a_token_that_is_not_known_to_be_read_only_fails_the_run_and_nothing_is_written(self):
-        for case, text in (('write scope', '[drive-owner-ro]\ntype = drive\nscope = drive\ntoken = t\n'),
-                           ('file scope', '[drive-owner-ro]\nscope = drive.file\ntoken = t\n'),
-                           ('no scope line', '[drive-owner-ro]\ntoken = t\n'),
-                           ('no type line', '[drive-owner-ro]\nscope = drive.readonly\ntoken = t\n'),
-                           ('another type', '[drive-owner-ro]\ntype = crypt\nscope = drive.readonly\ntoken = t\n'),
-                           ('colon scope after the read-only one',
-                            '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\nscope: drive\ntoken = t\n'),
-                           ('colon scope before it', '[drive-owner-ro]\ntype = drive\nscope: drive\nscope = drive.readonly\ntoken = t\n'),
-                           ('colon token and write scope', '[drive-owner-ro]\ntype = drive\nscope: drive\ntoken: t\n'),
-                           ('repeated read-only scope', '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\nscope: drive.readonly\ntoken = t\n'),
-                           ('two tokens', '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\ntoken = t\ntoken: u\n'),
-                           ('one scope line wrong', '[drive-owner-ro]\nscope = drive.readonly\nscope = drive\ntoken = t\n'),
-                           ('indented', '  [drive-owner-ro]\n  scope = drive\n  token = t\n'),
-                           ('twice', '[drive-owner-ro]\nscope = drive.readonly\n[drive-owner-ro]\nscope = drive.readonly\n'),
-                           ('env_auth beside the token', '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\ntoken = t\nenv_auth = true\n'),
-                           ('service account file', '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\ntoken = t\nservice_account_file = /k.json\n'),
-                           ('service account credentials',
-                            '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\ntoken = t\nService_Account_Credentials: {}\n'),
-                           ('token_url', '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\ntoken = t\ntoken_url = https://x.example/t\n'),
-                           ('auth_url', '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\ntoken = t\nauth_url: https://x.example/a\n')):
-            for profile in ('work', 'personal'):
-                with self.subTest(case, profile=profile), tempfile.TemporaryDirectory() as name:
-                    home = Path(name) / 'home'
-                    conf = home / '.config/rclone/drive-sync.conf'
-                    conf.parent.mkdir(parents=True)
-                    conf.write_text(text)
-                    result = self.run_role(home, profile=profile, drive_sync_accounts=[], drive_sync_readonly_accounts=['owner'])
-                    out = ' '.join(result.stdout.split())
-                    self.assertNotEqual(result.returncode, 0, out)
-                    self.assertRegex(out, r'present more than once|holding a token while it is not exactly one type = drive and '
-                                          r'one scope = drive.readonly')
-                    self.assertIn('Third-party access', out)
-                    self.assertIn('drive-pull auth owner', out)
-                    self.assertEqual(conf.read_text(), text)  # not edited
-                    self.assertNotIn('"t"', out)
+        cases = (('write scope', '[drive-owner-ro]\ntype = drive\nscope = drive\ntoken = t\n'),
+                 ('file scope', '[drive-owner-ro]\nscope = drive.file\ntoken = t\n'),
+                 ('no scope line', '[drive-owner-ro]\ntoken = t\n'),
+                 ('no type line', '[drive-owner-ro]\nscope = drive.readonly\ntoken = t\n'),
+                 ('another type', '[drive-owner-ro]\ntype = crypt\nscope = drive.readonly\ntoken = t\n'),
+                 ('colon scope after the read-only one',
+                  '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\nscope: drive\ntoken = t\n'),
+                 ('colon scope before it', '[drive-owner-ro]\ntype = drive\nscope: drive\nscope = drive.readonly\ntoken = t\n'),
+                 ('colon token and write scope', '[drive-owner-ro]\ntype = drive\nscope: drive\ntoken: t\n'),
+                 ('repeated read-only scope', '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\nscope: drive.readonly\ntoken = t\n'),
+                 ('two tokens', '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\ntoken = t\ntoken: u\n'),
+                 ('one scope line wrong', '[drive-owner-ro]\nscope = drive.readonly\nscope = drive\ntoken = t\n'),
+                 ('indented', '  [drive-owner-ro]\n  scope = drive\n  token = t\n'),
+                 ('twice', '[drive-owner-ro]\nscope = drive.readonly\n[drive-owner-ro]\nscope = drive.readonly\n'),
+                 ('env_auth beside the token', '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\ntoken = t\nenv_auth = true\n'),
+                 ('service account file', '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\ntoken = t\nservice_account_file = /k.json\n'),
+                 ('service account credentials',
+                  '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\ntoken = t\nService_Account_Credentials: {}\n'),
+                 ('token_url', '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\ntoken = t\ntoken_url = https://x.example/t\n'),
+                 ('auth_url', '[drive-owner-ro]\ntype = drive\nscope = drive.readonly\ntoken = t\nauth_url: https://x.example/a\n'))
+        # one account per case in one config, and one read-only account that must not be reported: the role checks each
+        accounts = [f'c{number}' for number in range(len(cases))]
+        text = '[drive-fine-ro]\ntype = drive\nscope = drive.readonly\ntoken = t\n' + ''.join(
+            body.replace('drive-owner-ro', f'drive-{account}-ro') for account, (_, body) in zip(accounts, cases))
+        for profile in ('work', 'personal'):
+            with tempfile.TemporaryDirectory() as name:
+                home = Path(name) / 'home'
+                conf = home / '.config/rclone/drive-sync.conf'
+                conf.parent.mkdir(parents=True)
+                conf.write_text(text)
+                result = self.run_role(home, profile=profile, drive_sync_accounts=[],
+                                       drive_sync_readonly_accounts=[*accounts, 'fine'])
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                refused = dict(re.findall(r'(?ms)^failed: \[localhost\] \(item=drive-(\w+)-ro\)(.*?)(?=^\S)', result.stdout))
+                for account, (case, _) in zip(accounts, cases):
+                    with self.subTest(case, profile=profile):
+                        out = refused.get(account, '')
+                        self.assertRegex(out, r'present more than once|holding a token while it is not exactly one type = '
+                                              r'drive and one scope = drive.readonly')
+                        self.assertIn('Third-party access', out)
+                        self.assertIn(f'drive-pull auth {account}', out)
+                self.assertNotIn('fine', refused)
+                self.assertEqual(conf.read_text(), text)  # not edited
+                self.assertNotIn('"t"', result.stdout)
 
     def test_a_scope_without_a_token_is_simply_repaired_and_a_token_nobody_enrolled_warns_until_it_is_enrolled(self):
         with tempfile.TemporaryDirectory() as name:
