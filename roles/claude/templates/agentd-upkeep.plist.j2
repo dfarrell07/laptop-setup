@@ -32,7 +32,7 @@
 {% endfor %}
   </array>
   <key>StandardOutPath</key>
-  <string>{{ ansible_facts['user_dir'] | e }}/Library/Logs/agent-manager-upkeep.log</string>
+  <string>{{ ansible_facts['user_dir'] | e }}/Library/Logs/agentd-upkeep.log</string>
   <key>StandardErrorPath</key>
   <string>{{ ansible_facts['user_dir'] | e }}/Library/Logs/agentd-upkeep.log</string>
   <!-- upkeep starts developer sessions (docs/agent-issue.md): their tmux server outlives the job, unthrottled -->
