@@ -3155,6 +3155,7 @@ class AgentStartNoSwarmCap(AgentStartBase):
 
     def test_a_leftover_slot_setting_changes_nothing(self):
         # an old config.yml may still carry the number: the template no longer reads it
+        self.assertNotIn('pool is full', (ROOT / 'roles/claude/templates/agent-start.j2').read_text())
         for n in ('f1', 'f2', 'f3'):
             self.assertEqual(self.start(*self.run_args(name=n, extra=['--via', 'swarm']),
                                         script='agent-start-leftover').returncode, 0, n)

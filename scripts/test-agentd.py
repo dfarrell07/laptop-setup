@@ -1081,9 +1081,9 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
                        'never an approval', 'Never stop or reap sessions on your own', '`/clear` between requests',
                        '`agentd session-state --nudges`', '`agentd session-state --nudges-done ID...`', '`codex/work` on personal data', 'refusals as printed',
                        '`stop S` only for sessions he names', 'rely on `agentd list`',
-                       'login is back: resume Standing work',
-                       f'{self.mgr_dir}/prompts/'):
+                       'login is back: resume Standing work'):
             self.assertIn(needed, ' '.join(text.split()))  # a re-wrap of the template must not fail this
+        self.assertIn(f'{self.mgr_dir}/prompts/', text)  # a path is compared as written
 
     def test_the_permissions_are_an_allowlist_with_no_mode(self):
         settings = json.loads((self.out / 'settings.local.json').read_text())
