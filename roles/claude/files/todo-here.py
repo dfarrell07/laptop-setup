@@ -3,7 +3,7 @@
 
   todo-here add ID --needs NEEDS --what TEXT [--command CMD] [--why TEXT] [--by LABEL]
   todo-here list [--json] [--mine]
-  todo-here done ID [--account NAME]       (alias: clear)
+  todo-here done ID [--account NAME]
   todo-here path
 
 Example: todo-here add restore-yubikey-slot --needs "YubiKey touch" --what "Restore the backup slot" \\
@@ -335,7 +335,7 @@ def candidates(dfd, names, uid):
 
 
 def valid_items(dfd, uid, groups):
-    """The valid items of one account from its candidate groups: read until 40 are valid, opening at most 200 files (one
+    """The valid items of one account from its candidate groups: read until MAX_PER_ACCOUNT are valid, opening at most 200 files (one
     per inode). Only the account itself can create entries in its subdirectory; the caps are defence in depth."""
     items = []
     opens = 0
@@ -361,9 +361,8 @@ def load_items(directory, notes=None):
     (the file's owner, never taken from the JSON). Only the subdirectories <uid>/ are entered, and only when the opened
     directory is a real one (never a symlink) owned by that uid and not writable by group or others; anything else at the
     top level (files, links, other names) is counted in ignored_count and never read. Inside, items are checked as in
-    read_json and validate_item, at most 40 valid per account. If a list is given as notes, one line per refused
-    subdirectory is appended to it. A missing spool gives ([], 0); an unsafe one raises SpoolError. Importable by path
-    (scripts/owner-todo.py)."""
+    read_json and validate_item, at most MAX_PER_ACCOUNT valid per account. If a list is given as notes, one line per refused
+    subdirectory is appended to it. A missing spool gives ([], 0); an unsafe one raises SpoolError."""
     try:
         sfd, _ = open_spool(directory)
     except SpoolError:
@@ -705,22 +704,21 @@ def build_parser():
     add.add_argument("--needs", action="append", required=True, help="one of: " + ", ".join(NEEDS) + " (repeat or comma list)")
     add.add_argument("--what", required=True, help="what the owner must do (max 200 characters)")
     add.add_argument("--command", default="", help="the command to run, if any (max 400)")
-    add.add_argument("--why", default="", help="why it is needed (max 400)")
+    add.add_argument("--why", default="", help="why it is needed (max 1600)")
     add.add_argument("--by", default="", help="who is asking, e.g. the agent's name (max 60)")
     lst = sub.add_parser("list", help="show the items, oldest first")
     lst.add_argument("--json", action="store_true")
     lst.add_argument("--mine", action="store_true", help="only this account's items")
-    for name in ("done", "clear"):
-        done = sub.add_parser(name, help="remove an item (clear is an alias)")
-        done.add_argument("id")
-        done.add_argument("--account", help="the spool owner only: another account's item")
+    done = sub.add_parser("done", help="remove an item")
+    done.add_argument("id")
+    done.add_argument("--account", help="the spool owner only: another account's item")
     sub.add_parser("path", help="print the spool directory")
     return parser
 
 
 def main(argv):
     args = build_parser().parse_args(argv)
-    handlers = {"add": cmd_add, "list": cmd_list, "done": cmd_done, "clear": cmd_done, "path": cmd_path}
+    handlers = {"add": cmd_add, "list": cmd_list, "done": cmd_done, "path": cmd_path}
     if args.cmd is None:
         build_parser().error("a command is required (add, list, done, path)")
     try:
