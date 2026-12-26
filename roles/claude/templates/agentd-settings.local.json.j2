@@ -13,7 +13,7 @@
    ~ (_title | regex_replace('[^A-Za-z0-9._-]+', '_'))[:60]
    ~ '-' ~ ((_manager_handoff_base | default(agentd_dir) ~ '\x00' ~ _title) | hash('sha256'))[:10] ~ '.md' %}
 {% set _deny_paths = ['~/.claude*/**', '~/.codex*/**', '~/.gemini*/**', '~/.ssh/**', '~/.gnupg/**', '~/.config/gh/**',
-                      '~/.config/claude/**', '~/.config/claude-code-vertex/**', '~/.config/gcloud/**', '~/.aws/**',
+                      '~/.config/laptop-setup/gh-review/**', '~/.config/claude/**', '~/.config/claude-code-vertex/**', '~/.config/gcloud/**', '~/.aws/**',
                       '~/.netrc', '~/.local/share/keyrings/**', '~/.config/google-chrome/**', '~/.config/chromium/**',
                       '~/Library/Application Support/Google/Chrome/**', '~/Library/Keychains/**',
                       '~/.local/state/agent-start/**', '~/.local/state/agentd/**'] %}

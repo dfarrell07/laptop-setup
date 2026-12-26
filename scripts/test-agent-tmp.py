@@ -476,7 +476,7 @@ SECRET_SCRIPTS = ['scripts/setup-yubikeys.sh', 'scripts/vault-import.sh', 'scrip
                   'scripts/vault-shared.sh', 'scripts/yubikey-lib.sh', 'scripts/write-vault-pass.sh',
                   'scripts/ssh-keys.sh',
                   'scripts/github-ssh-keys.sh', 'scripts/vault-merge.py', 'scripts/vault-set-acli-token.py',
-                  'scripts/vault-set-signing-key.py', 'scripts/chrome-bookmarks-install.py',
+                  'scripts/vault-set-gh-review-token.py', 'scripts/vault-set-signing-key.py', 'scripts/chrome-bookmarks-install.py',
                   'scripts/chrome-bookmarks-backup.py', 'scripts/chrome-bookmarks-curated.py']
 BARE_SHELL = re.compile(r'mktemp(\s+-[dtu]+)*\s*(\)|$|;|\|)|mktemp[^)\n]*\$\{?TMPDIR')
 BARE_PYTHON = re.compile(r'tempfile\.(mkstemp|mkdtemp|NamedTemporaryFile|TemporaryDirectory|TemporaryFile|'

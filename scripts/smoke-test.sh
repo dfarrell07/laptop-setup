@@ -378,6 +378,7 @@ _agent_sync=$(_cfg_yes_no agent_config_sync_enabled yes)
 _auto_apply=$(_cfg_yes_no auto_apply_enabled no)
 _swarm_on=$(_cfg_yes_no agent_swarm_enabled "$(_cfg_yes_no agent_fleet_enabled no)") # agent_fleet_enabled: the old name
 _cron_on=$(_cfg_yes_no delegate_cron_enabled no)
+_swarm_gh_on=$(_cfg_yes_no swarm_gh_token_enabled "$([[ "$profile" == work ]] && echo yes || echo no)") # work on, personal off
 _browser_cli=$(_cfg_yes_no agents_browser_cli_enabled yes)
 _browser_cli_dl=$(_cfg_yes_no packages_install_binaries yes)
 _bc_home1=${_claude_home:-$HOME/.claude} _bc_home2=${_claude_home2:-$HOME/.claude-per2} _bc_home2_off=$_claude_home2_off
@@ -2740,6 +2741,37 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     unset _adg _adg_rc _adg_probe _adg_dir
   fi
 fi
+# swarm-gh-token (docs/agent-config.md), chunk agents: the read-only gh wrapper is deployed, and the review agents' token
+# file, when present, is a private non-empty regular file. No file is "pending", not a failure: the vault has no token yet.
+if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
+  _sg_dir="$HOME/.config/laptop-setup/gh-review"
+  _sg_file="$_sg_dir/gh-review-token"
+  if [[ "$EUID" -eq 0 && -n "${SUDO_USER:-}" ]]; then
+    record "swarm-gh-token" "SKIP" "user scope is unreachable under sudo; re-run: make smoke-test-user"
+  elif [[ ! -x "$HOME/.local/bin/swarm-gh" ]]; then
+    record "swarm-gh-token" "WARN" "$HOME/.local/bin/swarm-gh missing — run: make apply CHUNK=agents NOSUDO=1"
+  elif [[ -L "$_sg_dir" ]]; then
+    record "swarm-gh-token" "FAIL" "$_sg_dir is a symlink: remove it, then make apply CHUNK=agents NOSUDO=1"
+  elif [[ ! -e "$_sg_file" && ! -L "$_sg_file" ]]; then
+    if [[ "$_swarm_gh_on" == no ]]; then
+      record "swarm-gh-token" "PASS" "not enabled on this profile (swarm_gh_token_enabled is off)"
+    else
+      record "swarm-gh-token" "PASS" "pending: no token in the vault (make gh-review-token, then make apply CHUNK=agents NOSUDO=1)"
+    fi
+  elif [[ -L "$_sg_file" || ! -f "$_sg_file" || ! -s "$_sg_file" ]]; then
+    record "swarm-gh-token" "FAIL" "$_sg_file is a symlink, not a regular file, or empty: remove it, then make apply CHUNK=agents NOSUDO=1"
+  else
+    _sg_fm=$(stat -c '%a' "$_sg_file" 2>/dev/null || stat -f '%Lp' "$_sg_file" 2>/dev/null || echo '?')
+    _sg_dm=$(stat -c '%a' "$_sg_dir" 2>/dev/null || stat -f '%Lp' "$_sg_dir" 2>/dev/null || echo '?')
+    if [[ "$_sg_fm" != 600 || "$_sg_dm" != 700 ]]; then
+      record "swarm-gh-token" "FAIL" "token file mode $_sg_fm and folder mode $_sg_dm, expected 600 and 700: make apply CHUNK=agents NOSUDO=1"
+    else
+      record "swarm-gh-token" "PASS"
+    fi
+    unset _sg_fm _sg_dm
+  fi
+  unset _sg_dir _sg_file
+fi
 # agent-swarm (docs/agent-swarm.md), chunk agents_swarm: with agent_swarm_enabled, deployed, runs, and the shipped example
 # spec passes its syntax check. Only WARN; the owner's own spec is agent-swarm status's to report.
 if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
@@ -2759,7 +2791,7 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   fi
   unset _swarm_bin
 fi
-unset _swarm_on
+unset _swarm_on _swarm_gh_on
 # delegate-cron (docs/delegate-cron.md), chunk delegate_cron: with delegate_cron_enabled, deployed and runs. Only WARN; whether the
 # catalog is signed is the owner-todo step's (delegate-cron verify), not this check's.
 if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then

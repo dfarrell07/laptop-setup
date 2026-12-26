@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import re
 import shlex
 from pathlib import Path
 import shutil
@@ -128,6 +129,42 @@ class SelectionTests(unittest.TestCase):
 
     def test_role_tags_select_their_secret_fields(self):
         self.assertIn('vault_ssh_auth_key', self.fields(('common', 'ssh')))
+
+    def test_agents_chunk_loads_the_optional_review_token_field(self):
+        # work profile reads it by default; personal reads no vault for it unless swarm_gh_token_enabled says so
+        for tags in (('agents',), ('claude',), ('swarm_gh',)):
+            for config, expected in (({'profile': 'work'}, True), ({}, True), ({'profile': 'personal'}, False),
+                                     ({'profile': 'personal', 'swarm_gh_token_enabled': True}, True),
+                                     ({'profile': 'work', 'swarm_gh_token_enabled': 'false'}, False)):
+                with self.subTest(tags=tags, config=config):
+                    fields = self.fields(tags, config=config)
+                    self.assertEqual('vault_gh_review_token' in fields, expected, fields)
+        with self.assertRaises(rollout.RolloutError):
+            self.fields(('agents',), config={'swarm_gh_token_enabled': 'maybe'})
+        catalog, _ = rollout.load_catalog()
+        enabled = list(catalog)
+        self.assertFalse(rollout.needs_key(catalog, enabled, 'agents', {'profile': 'personal'}, linux=False))
+        self.assertTrue(rollout.needs_key(catalog, enabled, 'agents', {'profile': 'personal', 'swarm_gh_token_enabled': True}, linux=False))
+        self.assertTrue(rollout.needs_key(catalog, enabled, 'agents', {'profile': 'work'}, linux=False))
+        # the task include follows the same switch, so a personal apply does not even try the token
+        include = next(task for task in yaml.safe_load((ROOT / 'roles/claude/tasks/swarm_gh.yml').read_text())
+                       if task.get('ansible.builtin.include_tasks', {}).get('file') == 'swarm_gh_token.yml')
+        self.assertEqual(include['when'], 'swarm_gh_token_enabled | bool')
+        self.assertNotIn('vault_gh_review_token', self.fields(('common', 'packages')))
+        # an empty or absent value must not fail the load: the field is exempt from the key and non-empty assertions
+        tasks = {task['name']: task for task in yaml.safe_load((ROOT / 'common/tasks/load_secrets.yml').read_text())}
+
+        def exempt(expression):
+            listed = re.search(r"difference\(\[([^\]]*)\]\)", expression)
+            return listed is not None and "'vault_gh_review_token'" in listed.group(1)
+        presence = tasks['Refuse the stub or missing selected fields before any provisioning write']
+        self.assertTrue(any('_secret_fields' in line and exempt(line) for line in presence['ansible.builtin.assert']['that']))
+        scalar = tasks['Validate each selected scalar secret']
+        self.assertTrue(exempt(scalar['loop']))
+        # and when it is set, its shape is checked, for this field only
+        shape = tasks['Validate the optional review-agent GitHub token when set']
+        self.assertIn('github_pat_', json.dumps(shape['ansible.builtin.assert']['that']))
+        self.assertIn("'vault_gh_review_token' in _secrets", shape['when'])
 
     def test_notes_toggle_and_role_selector(self):
         self.assertEqual(self.fields(('notes',), config={'notes_enabled': False}), [])
