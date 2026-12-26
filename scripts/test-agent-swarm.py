@@ -3280,7 +3280,8 @@ class Ensure(Snapshot):
         # a busy trust state file passes by itself: the normal pace, and no failed attempt; with long paths the phrase lies past the
         # 300 characters that are shown, and still counts
         busy = 'refused: /x could not be trusted in /h: its state file stayed busy, a running session keeps writing it (try again)'
-        long_busy = 'refused: /%s could not be trusted in /h: its state file stayed busy, a running session keeps writing it' % ('d' * 400)
+        long_busy = 'refused: /%s could not be trusted in /h: its state file stayed busy, a running session keeps writing it (try again)' % (
+            'd' * 400)
         for says in (busy, long_busy):
             self.book()
             self.log.write_text('')
@@ -3290,8 +3291,11 @@ class Ensure(Snapshot):
                              (SWARM.ENSURE_ASKS + 2, {}, []), says[:60])
         # data-group says nothing of a cause in its exit status (2 usage, 6 git unreadable, 1 a crash: none passes by itself): after six
         # such refusals it is asked once an hour like any other refusal, and none counts toward gave-up
-        for code in (6, 2, 1):
-            says = 'refused: data-group gave no answer (exit %d: error: git could not read /x): pass --content' % code
+        # (also when its own message quotes a phrase of the passing refusals: only agent-start's own refusal passes)
+        quoted = 'error: its state file stayed busy, a running session keeps writing it (try again); is already the title or name ' \
+            'of a running session (agent-start list); use another'
+        for code, why in ((6, 'error: git could not read /x'), (2, quoted), (1, quoted)):
+            says = 'refused: data-group gave no answer (exit %d: %s): pass --content' % (code, why)
             self.book()
             self.log.write_text('')
             for _ in range(SWARM.ENSURE_ASKS + 2):

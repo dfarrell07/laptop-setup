@@ -2587,9 +2587,14 @@ def cmd_ensure(args, settings):
                     out['result'] = 'failed'
                     refusal = '): agent-start: refused: ' in why  # before it launched anything
                     # a refusal that passes by itself: a hand-started session with the title (closed soon) or agent-start's trust file
-                    # kept busy by a running session; they retry at the normal pace, over the whole line, not the part that is shown.
-                    # Not data-group's "gave no answer": its exit status (2 usage, 6 git unreadable, 1 a crash) does not say it passes
-                    passes = any(text in why for text in ('is already the title or name of a running session', 'state file stayed busy'))
+                    # kept busy by a running session; they retry at the normal pace. Read on the whole line, and only agent-start's own
+                    # words (the whole detail, not a phrase anywhere): the message of a tool it calls may quote them. Not data-group's
+                    # "gave no answer": its exit status (2 usage, 6 git unreadable, 1 a crash) does not say it passes
+                    detail = why.partition('): agent-start: refused: ')[2] if refusal else ''
+                    passes = bool(re.fullmatch(
+                        r'--title .+ is already the title or name of a running session \(agent-start list\); use another'
+                        r'|.+ could not be trusted in .+: its state file stayed busy, a running session keeps writing it \(try again\)',
+                        detail, re.DOTALL))
                     if code == 3:
                         refused_accounts[account] = refused_accounts.get(account, 0) + 1
                     asks = code == 3 or (refusal and not passes)
