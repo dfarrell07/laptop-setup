@@ -639,6 +639,18 @@ class OneScriptReadsEveryCommandOnce(unittest.TestCase):
                     (f"osascript < <(cat <<'EOF'\n{script}\nEOF\n)", 'osascript')])
         self.passes(["cat <<'EOF' | osascript\ndisplay notification \"hi\"\nEOF"])
 
+    def test_arguments_after_a_substitution_stay_with_their_command(self):
+        self.check([('rm -rf `true` /tmp', RM_RUNTIME), ('rm -rf <(true) /tmp', ROOT_LEVEL), ('rmdir $(pwd)/x ..', 'working directory'),
+                    ('rmdir `true` .', 'working directory'), ("osascript $(echo a) -e 'tell application \"Finder\" to quit'", 'osascript'),
+                    ('X=`date`/a rm -rf /tmp', ROOT_LEVEL), ('rm -rf $(true) $D', RM_RUNTIME)])
+        self.check([('pkill `true` -f gate', 'TaskStop'), ('pkill -P $(cat pid) -f gate', 'TaskStop')], background=True)
+        self.passes(['echo `date` /tmp', 'ls $(pwd) /tmp'])
+
+    def test_a_shell_after_another_shell_name_is_still_read(self):
+        self.check([("docker run -e SHELL=/bin/sh img sh -c 'rm -rf /tmp'", ROOT_LEVEL),
+                    ("find . -name sh -exec sh -c 'rm -rf /tmp' _ {} \\;", ROOT_LEVEL)])
+        self.check([("podman run --entrypoint /bin/sh img sh -c 'pkill -f gate'", 'TaskStop')], background=True)
+
     def passes(self, commands, background=False):
         for command in commands:
             with self.subTest(command=command):

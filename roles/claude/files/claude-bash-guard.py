@@ -518,34 +518,38 @@ def judge(command, background, watch, bounded=False, depth=0):
         yield PROMPT, NEST_REASON
         return
     text, shown = logical(command)
-    spans, _ = segments(shown)
     scripted, script_rm = [], []  # found once: whether the command scripts an application / has a run-time rm anywhere
-    for a, b in spans:
-        seg, seg_shown = text[a:b], shown[a:b]
-        name, chain, words = stage(seg, seg_shown)
-        args = words[1:]
-        if name == 'sfltool':
-            yield PROMPT, SFLTOOL_REASON
-        elif name == 'osascript':
-            if HEREDOC.search(shown) and not scripted:
-                scripted.append(bool(OSASCRIPT.search(command)))  # a heredoc body is not in the text
-            if OSASCRIPT.search(seg) or (scripted and scripted[0]):
-                yield PROMPT, OSASCRIPT_REASON
-        elif name in ('rm', 'rmdir'):
-            reason = removal_reason(name, args)
-            if name == 'rm' and shown[b:b + 1] == '`' and shown[:b].count('`') % 2 == 0:
-                reason = RM_REASON  # rm -rf `pwd`/x: a command substitution makes the target run-time
-            if reason:
-                yield PROMPT, reason
-        elif watch and name == 'pkill' and any(FULL_FLAG.match(w) for w in args):
-            yield KILL, KILL_REASON
-        shell = next((i for i, w in enumerate(words) if os.path.basename(w) in SHELLS), -1)
-        if shell >= 0:
-            script = shell_script(words, shell)
-            if script is not None:
-                yield from judge(script, background, watch, bounded or 'timeout' in chain or 'gtimeout' in chain,
-                                 depth + 1)
-            if any(w.startswith('-') and not w.startswith('--') and 'c' in w for w in words[shell + 1:]):
+    # the segments are read twice: with the substitutions kept (a command inside `$(...)`) and blanked, so the arguments after a
+    # substitution still belong to their command (`rm -rf $(x) /tmp`); only the first reading runs the scripts of shells
+    blanked = blank_substitutions(PROCESS_SUBSTITUTION.sub(lambda m: ' ' * len(m.group(0)), shown))
+    for first, view in enumerate((shown, blanked)):
+        spans, _ = segments(view)
+        for a, b in spans:
+            seg, seg_shown = text[a:b], view[a:b]
+            name, chain, words = stage(seg, seg_shown)
+            args = words[1:]
+            if name == 'sfltool':
+                yield PROMPT, SFLTOOL_REASON
+            elif name == 'osascript':
+                if HEREDOC.search(shown) and not scripted:
+                    scripted.append(bool(OSASCRIPT.search(command)))  # a heredoc body is not in the text
+                if OSASCRIPT.search(seg) or (scripted and scripted[0]):
+                    yield PROMPT, OSASCRIPT_REASON
+            elif name in ('rm', 'rmdir'):
+                reason = removal_reason(name, args)
+                if name == 'rm' and view[b:b + 1] == '`' and view[:b].count('`') % 2 == 0:
+                    reason = RM_REASON  # rm -rf `pwd`/x: a command substitution makes the target run-time
+                if reason:
+                    yield PROMPT, reason
+            elif watch and name == 'pkill' and any(FULL_FLAG.match(w) for w in args):
+                yield KILL, KILL_REASON
+            shells = [i for i, w in enumerate(words) if os.path.basename(w) in SHELLS] if first else []
+            for shell in shells:  # not only the first: `docker run -e SHELL=/bin/sh img sh -c ...`
+                script = shell_script(words, shell)
+                if script is not None:
+                    yield from judge(script, background, watch, bounded or 'timeout' in chain or 'gtimeout' in chain,
+                                     depth + 1)
+            if shells and any(w.startswith('-') and not w.startswith('--') and 'c' in w for w in words[shells[0] + 1:]):
                 if '\n' not in command:  # an rm with a run-time word anywhere in a script string (not only a parsed one)
                     found = RM_RUNTIME.search(seg)
                 else:  # a script may span lines: the whole command, searched once
