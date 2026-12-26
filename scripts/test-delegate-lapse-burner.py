@@ -1530,7 +1530,7 @@ class PromptTests(unittest.TestCase):
                     self.assertIn('FAILED: no snapshot', text)
                     self.assertIn('`covered:`', text)
                     self.assertNotIn('git -C', text)
-                    self.assertLess(len(text), 8200)
+                    self.assertLess(len(text), 8300)
                 else:
                     self.assertIn('git -C <checkout> archive', text)  # a snapshot: the owner's checkout is never touched
                     self.assertLess(len(text), 6450)

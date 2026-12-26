@@ -1068,7 +1068,8 @@ def write_pr(snap, repo, dirname, pull, light=False):
             snap.note_cut(what + ' commits', len(kept), full.get('commits'))
             snap.put_json(base + 'commits.json', [
                 {'sha': c.get('sha'), 'message': cut(((c.get('commit') or {}).get('message')), COMMIT_CAP),
-                 'author': (c.get('author') or {}).get('login') or ((c.get('commit') or {}).get('author') or {}).get('name'),
+                 'author': (c.get('author') or {}).get('login'),  # the GitHub login only: the git name below is free text
+                 'git_author_name': ((c.get('commit') or {}).get('author') or {}).get('name'),
                  'date': (((c.get('commit') or {}).get('committer')) or {}).get('date')} for c in kept if isinstance(c, dict)])
     return True
 
