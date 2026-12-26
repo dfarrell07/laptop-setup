@@ -36,7 +36,7 @@ TTY_SHIM = (
 
 @unittest.skipUnless(VAULT_BIN.exists(), 'no dev venv (make bootstrap)')
 class VaultGhReviewToken(unittest.TestCase):
-    VAULT = 'secrets/vault.yml'
+    VAULT = 'group_vars/all/vault.yml'
 
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
@@ -132,6 +132,11 @@ class VaultGhReviewToken(unittest.TestCase):
         result = self.run_script(TOKEN)  # refused before any prompt
         self.assertIn('is not an encrypted vault', result.stderr)
         self.assertEqual(self.vault.read_text(), "vault_gh_review_token: ''\n")
+
+
+@unittest.skipUnless(VAULT_BIN.exists(), 'no dev venv (make bootstrap)')
+class VaultGhReviewTokenSecrets(VaultGhReviewToken):
+    VAULT = 'secrets/vault.yml'
 
 
 if __name__ == '__main__':
