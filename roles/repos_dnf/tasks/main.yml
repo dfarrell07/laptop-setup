@@ -11,44 +11,15 @@
     - not is_fedora
     - not csb_rhel  # CSB: external repo write succeeds silently; gh available in container
   block:
-    # A gh-cli.repo from before the key was pinned trusts an https gpgkey: remove it unless it has the pinned shape
-    # (gpgcheck on, gpgkey only the fixed local file, includepkgs set), so an abort below cannot leave it enabled.
-    - name: Read an existing GitHub CLI repo file
-      ansible.builtin.slurp:
-        src: /etc/yum.repos.d/gh-cli.repo
-      register: _repos_dnf_existing_gh_cli
-      failed_when: false
-      when: not csb_detected
-    - name: Remove a GitHub CLI repo file that does not trust only the pinned key
-      ansible.builtin.yum_repository:
-        name: gh-cli
-        state: absent
-      when:
-        - not csb_detected
-        - _repos_dnf_existing_gh_cli.content is defined
-        - >-
-          not ((_repos_dnf_existing_gh_cli.content | b64decode) is search('(?m)^gpgcheck\s*=\s*1\s*$')
-          and (_repos_dnf_existing_gh_cli.content | b64decode) is search('(?m)^gpgkey\s*=\s*'
-          ~ ('file:///etc/pki/rpm-gpg/RPM-GPG-KEY-laptop-setup-gh-cli' | regex_escape) ~ '\s*$')
-          and (_repos_dnf_existing_gh_cli.content | b64decode) is search('(?m)^includepkgs\s*=\s*\S'))
-    - name: Assert GitHub CLI GPG fingerprint is the tracked pin
-      ansible.builtin.assert:
-        that: >-
-          repos_dnf_gh_cli_gpg_fingerprints
-          == (lookup('ansible.builtin.file', role_path ~ '/defaults/main.yml') | from_yaml).repos_dnf_gh_cli_gpg_fingerprints
-        fail_msg: >-
-          SECURITY: repos_dnf_gh_cli_gpg_fingerprints must not be overridden (config.yml, group_vars or -e); the key
-          import uses the pin in roles/repos_dnf/defaults/main.yml. Change it there by PR.
+    - name: Remove a GitHub CLI repo file that trusts more than the pinned key
+      ansible.builtin.include_tasks: remove_unpinned_repo.yml
+      vars: {_repos_dnf_repo: gh-cli, _repos_dnf_key: gh-cli}
     - name: Import GitHub CLI GPG key
-      ansible.builtin.script: import-pinned-key.sh  # skipped in check mode
-      environment:
-        KEY_URL: https://cli.github.com/packages/githubcli-archive-keyring.asc
-        PINNED: >-
-          {{ (lookup('ansible.builtin.file', role_path ~ '/defaults/main.yml') | from_yaml).repos_dnf_gh_cli_gpg_fingerprints
-          | join(' ') }}
-        PIN_VAR: repos_dnf_gh_cli_gpg_fingerprints (roles/repos_dnf/defaults/main.yml)
-        DEST: /etc/pki/rpm-gpg/RPM-GPG-KEY-laptop-setup-gh-cli
-      changed_when: false
+      ansible.builtin.include_tasks: import_pinned_key.yml
+      vars:
+        _repos_dnf_key_url: https://cli.github.com/packages/githubcli-archive-keyring.asc
+        _repos_dnf_pin: repos_dnf_gh_cli_gpg_fingerprints
+        _repos_dnf_key: gh-cli
     - name: Add gh-cli repo
       ansible.builtin.yum_repository:
         name: gh-cli
@@ -95,50 +66,21 @@
         owner: root
         group: root
         mode: "0644"
-    # A google-chrome.repo from before the key was pinned trusts an https gpgkey: remove it unless it has the pinned shape
-    # (gpgcheck on, gpgkey only the fixed local file, includepkgs set), so an abort below cannot leave it enabled.
-    - name: Read an existing Google Chrome repo file
-      ansible.builtin.slurp:
-        src: /etc/yum.repos.d/google-chrome.repo
-      register: _repos_dnf_existing_google_chrome
-      failed_when: false
-      when: not csb_detected
-    - name: Remove a Google Chrome repo file that does not trust only the pinned key
-      ansible.builtin.yum_repository:
-        name: google-chrome
-        state: absent
-      when:
-        - not csb_detected
-        - _repos_dnf_existing_google_chrome.content is defined
-        - >-
-          not ((_repos_dnf_existing_google_chrome.content | b64decode) is search('(?m)^gpgcheck\s*=\s*1\s*$')
-          and (_repos_dnf_existing_google_chrome.content | b64decode) is search('(?m)^gpgkey\s*=\s*'
-          ~ ('file:///etc/pki/rpm-gpg/RPM-GPG-KEY-laptop-setup-google-chrome' | regex_escape) ~ '\s*$')
-          and (_repos_dnf_existing_google_chrome.content | b64decode) is search('(?m)^includepkgs\s*=\s*\S'))
+    - name: Remove a Google Chrome repo file that trusts more than the pinned key
+      ansible.builtin.include_tasks: remove_unpinned_repo.yml
+      vars: {_repos_dnf_repo: google-chrome, _repos_dnf_key: google-chrome}
     # The baseurl may come from config.yml: a plain https URL only (no comma, space or other scheme)
     - name: Assert Google Chrome repo URL is a plain https URL
       ansible.builtin.assert:
         that: repos_dnf_google_chrome_repo is match('^https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~/%+$-]*)?\Z')
         fail_msg: >-
           repos_dnf_google_chrome_repo must be a plain https:// URL (letters, digits and ._~/%+$- in the path).
-    - name: Assert Google Chrome GPG fingerprint is the tracked pin
-      ansible.builtin.assert:
-        that: >-
-          repos_dnf_google_chrome_gpg_fingerprints
-          == (lookup('ansible.builtin.file', role_path ~ '/defaults/main.yml') | from_yaml).repos_dnf_google_chrome_gpg_fingerprints
-        fail_msg: >-
-          SECURITY: repos_dnf_google_chrome_gpg_fingerprints must not be overridden (config.yml, group_vars or -e); the key
-          import uses the pin in roles/repos_dnf/defaults/main.yml. Change it there by PR.
     - name: Import Google Chrome GPG key
-      ansible.builtin.script: import-pinned-key.sh  # skipped in check mode
-      environment:
-        KEY_URL: https://dl.google.com/linux/linux_signing_key.pub
-        PINNED: >-
-          {{ (lookup('ansible.builtin.file', role_path ~ '/defaults/main.yml') | from_yaml).repos_dnf_google_chrome_gpg_fingerprints
-          | join(' ') }}
-        PIN_VAR: repos_dnf_google_chrome_gpg_fingerprints (roles/repos_dnf/defaults/main.yml)
-        DEST: /etc/pki/rpm-gpg/RPM-GPG-KEY-laptop-setup-google-chrome
-      changed_when: false
+      ansible.builtin.include_tasks: import_pinned_key.yml
+      vars:
+        _repos_dnf_key_url: https://dl.google.com/linux/linux_signing_key.pub
+        _repos_dnf_pin: repos_dnf_google_chrome_gpg_fingerprints
+        _repos_dnf_key: google-chrome
     - name: Add google-chrome repo
       ansible.builtin.yum_repository:
         name: google-chrome
@@ -173,47 +115,19 @@
     # CSB: IT's cron owns google-chrome.repo / google-cloud-sdk.repo (same repo ids); RHEL CSB forbids them
     - not csb_detected
   block:
-    # The el9/el10 choice is computed inline (no block or task var: config.yml values, set as facts, outrank those)
-    # A google-cloud-cli.repo from before the key was pinned trusts an https gpgkey: remove it unless it has the pinned shape
-    # (gpgcheck on, gpgkey only the fixed local file, includepkgs set), so an abort below cannot leave it enabled.
-    - name: Read an existing Google Cloud CLI repo file
-      ansible.builtin.slurp:
-        src: /etc/yum.repos.d/google-cloud-cli.repo
-      register: _repos_dnf_existing_google_cloud_cli
-      failed_when: false
-      when: not csb_detected
-    - name: Remove a Google Cloud CLI repo file that does not trust only the pinned key
-      ansible.builtin.yum_repository:
-        name: google-cloud-cli
-        state: absent
-      when:
-        - not csb_detected
-        - _repos_dnf_existing_google_cloud_cli.content is defined
-        - >-
-          not ((_repos_dnf_existing_google_cloud_cli.content | b64decode) is search('(?m)^gpgcheck\s*=\s*1\s*$')
-          and (_repos_dnf_existing_google_cloud_cli.content | b64decode) is search('(?m)^gpgkey\s*=\s*'
-          ~ ('file:///etc/pki/rpm-gpg/RPM-GPG-KEY-laptop-setup-google-cloud-cli' | regex_escape) ~ '\s*$')
-          and (_repos_dnf_existing_google_cloud_cli.content | b64decode) is search('(?m)^includepkgs\s*=\s*\S'))
-    - name: Assert Google Cloud CLI GPG fingerprint is the tracked pin
-      ansible.builtin.assert:
-        that: >-
-          repos_dnf_gcloud_gpg_fingerprints
-          == (lookup('ansible.builtin.file', role_path ~ '/defaults/main.yml') | from_yaml).repos_dnf_gcloud_gpg_fingerprints
-        fail_msg: >-
-          SECURITY: repos_dnf_gcloud_gpg_fingerprints must not be overridden (config.yml, group_vars or -e); the key
-          import uses the pin in roles/repos_dnf/defaults/main.yml. Change it there by PR.
+    - name: Remove a Google Cloud CLI repo file that trusts more than the pinned key
+      ansible.builtin.include_tasks: remove_unpinned_repo.yml
+      vars: {_repos_dnf_repo: google-cloud-cli, _repos_dnf_key: google-cloud-cli}
     - name: Import Google Cloud CLI GPG key
-      ansible.builtin.script: import-pinned-key.sh  # skipped in check mode
-      environment:
-        KEY_URL: >-
+      ansible.builtin.include_tasks: import_pinned_key.yml
+      vars:
+        _repos_dnf_key_url: >-
           https://packages.cloud.google.com/yum/doc/{{ 'rpm-package-key-v10.gpg' if ansible_facts['distribution_major_version']
           | int >= (40 if is_fedora else 10) else 'rpm-package-key.gpg' }}
-        PINNED: >-
-          {{ (lookup('ansible.builtin.file', role_path ~ '/defaults/main.yml') | from_yaml).repos_dnf_gcloud_gpg_fingerprints[
-          'el10' if ansible_facts['distribution_major_version'] | int >= (40 if is_fedora else 10) else 'el9'] | join(' ') }}
-        PIN_VAR: repos_dnf_gcloud_gpg_fingerprints (roles/repos_dnf/defaults/main.yml)
-        DEST: /etc/pki/rpm-gpg/RPM-GPG-KEY-laptop-setup-google-cloud-cli
-      changed_when: false
+        _repos_dnf_pin: >-
+          repos_dnf_gcloud_gpg_fingerprints.{{ 'el10' if ansible_facts['distribution_major_version'] | int
+          >= (40 if is_fedora else 10) else 'el9' }}
+        _repos_dnf_key: google-cloud-cli
     - name: Add google-cloud-cli repo
       ansible.builtin.yum_repository:
         name: google-cloud-cli
@@ -295,44 +209,15 @@
     - profile == 'personal'
     - not csb_detected
   block:
-    # A mullvad.repo from before the key was pinned trusts an https gpgkey: remove it unless it has the pinned shape
-    # (gpgcheck on, gpgkey only the fixed local file, includepkgs set), so an abort below cannot leave it enabled.
-    - name: Read an existing Mullvad repo file
-      ansible.builtin.slurp:
-        src: /etc/yum.repos.d/mullvad.repo
-      register: _repos_dnf_existing_mullvad
-      failed_when: false
-      when: not csb_detected
-    - name: Remove a Mullvad repo file that does not trust only the pinned key
-      ansible.builtin.yum_repository:
-        name: mullvad
-        state: absent
-      when:
-        - not csb_detected
-        - _repos_dnf_existing_mullvad.content is defined
-        - >-
-          not ((_repos_dnf_existing_mullvad.content | b64decode) is search('(?m)^gpgcheck\s*=\s*1\s*$')
-          and (_repos_dnf_existing_mullvad.content | b64decode) is search('(?m)^gpgkey\s*=\s*'
-          ~ ('file:///etc/pki/rpm-gpg/RPM-GPG-KEY-laptop-setup-mullvad' | regex_escape) ~ '\s*$')
-          and (_repos_dnf_existing_mullvad.content | b64decode) is search('(?m)^includepkgs\s*=\s*\S'))
-    - name: Assert Mullvad GPG fingerprint is the tracked pin
-      ansible.builtin.assert:
-        that: >-
-          repos_dnf_mullvad_gpg_fingerprints
-          == (lookup('ansible.builtin.file', role_path ~ '/defaults/main.yml') | from_yaml).repos_dnf_mullvad_gpg_fingerprints
-        fail_msg: >-
-          SECURITY: repos_dnf_mullvad_gpg_fingerprints must not be overridden (config.yml, group_vars or -e); the key
-          import uses the pin in roles/repos_dnf/defaults/main.yml. Change it there by PR.
+    - name: Remove a Mullvad repo file that trusts more than the pinned key
+      ansible.builtin.include_tasks: remove_unpinned_repo.yml
+      vars: {_repos_dnf_repo: mullvad, _repos_dnf_key: mullvad}
     - name: Import Mullvad GPG key
-      ansible.builtin.script: import-pinned-key.sh  # skipped in check mode
-      environment:
-        KEY_URL: https://repository.mullvad.net/rpm/mullvad-keyring.asc
-        PINNED: >-
-          {{ (lookup('ansible.builtin.file', role_path ~ '/defaults/main.yml') | from_yaml).repos_dnf_mullvad_gpg_fingerprints
-          | join(' ') }}
-        PIN_VAR: repos_dnf_mullvad_gpg_fingerprints (roles/repos_dnf/defaults/main.yml)
-        DEST: /etc/pki/rpm-gpg/RPM-GPG-KEY-laptop-setup-mullvad
-      changed_when: false
+      ansible.builtin.include_tasks: import_pinned_key.yml
+      vars:
+        _repos_dnf_key_url: https://repository.mullvad.net/rpm/mullvad-keyring.asc
+        _repos_dnf_pin: repos_dnf_mullvad_gpg_fingerprints
+        _repos_dnf_key: mullvad
     - name: Add mullvad repo
       ansible.builtin.yum_repository:
         name: mullvad
@@ -409,28 +294,9 @@
     - profile == 'work'
     - repos_dnf_redhat_baseurl is defined
   block:
-    - name: Read an existing Red Hat internal repo file
-      ansible.builtin.slurp:
-        src: /etc/yum.repos.d/redhat-internal.repo
-      register: _repos_dnf_redhat_existing
-      failed_when: false
-      when: not csb_detected
-    # A file written before keys were pinned trusts a key from a config.yml URL: remove it unless it has the pinned shape
-    # (gpgcheck on, gpgkey only the fixed local file, includepkgs set), so a later abort below cannot leave it enabled.
-    # Not on CSB, where redhat-internal.repo may be IT's file (as in the disabled-repo cleanup below); there the role
-    # only ever replaces it after every check passes, as before.
-    - name: Remove a Red Hat internal repo file that does not trust only the pinned key
-      ansible.builtin.yum_repository:
-        name: redhat-internal
-        state: absent
-      when:
-        - not csb_detected
-        - _repos_dnf_redhat_existing.content is defined
-        - >-
-          not ((_repos_dnf_redhat_existing.content | b64decode) is search('(?m)^gpgcheck\s*=\s*1\s*$')
-          and (_repos_dnf_redhat_existing.content | b64decode) is search('(?m)^gpgkey\s*=\s*'
-          ~ ('file:///etc/pki/rpm-gpg/RPM-GPG-KEY-laptop-setup-redhat-internal' | regex_escape) ~ '\s*$')
-          and (_repos_dnf_redhat_existing.content | b64decode) is search('(?m)^includepkgs\s*=\s*\S'))
+    - name: Remove a Red Hat internal repo file that trusts more than the pinned key
+      ansible.builtin.include_tasks: remove_unpinned_repo.yml
+      vars: {_repos_dnf_repo: redhat-internal, _repos_dnf_key: redhat-internal}
     - name: Assert Red Hat internal repo URLs target expected internal domain
       ansible.builtin.assert:
         that:
@@ -446,11 +312,8 @@
           this prevents subdomain hijacking attacks. Do not use arbitrary redhat.com subdomains.
     - name: Assert Red Hat internal repo trust is pinned in the tracked defaults file
       ansible.builtin.assert:
-        # the tracked file is read inline (no intermediate variable another source could override); a differing
-        # variable means an override somewhere, which would mislead, so it stops the run too
+        # an override of the variable is refused below, where the key is imported
         that:
-          - repos_dnf_redhat_trusted_fingerprints
-            == (lookup('ansible.builtin.file', role_path ~ '/defaults/main.yml') | from_yaml).repos_dnf_redhat_trusted_fingerprints
           - repos_dnf_redhat_trusted_fingerprints | length > 0
           - repos_dnf_redhat_trusted_fingerprints | reject('match', '^[0-9A-Fa-f]{40}\Z') | list | length == 0
         fail_msg: >-
@@ -469,15 +332,11 @@
           Set repos_dnf_redhat_packages in config.yml to the package names the Red Hat internal repo supplies (a list of
           plain names, no globs; dnf includepkgs), e.g. [rhpkg]. repos_dnf_redhat_repo_gpgcheck must be true or false.
     - name: Import Red Hat internal GPG key
-      ansible.builtin.script: import-pinned-key.sh  # skipped in check mode
-      environment:
-        KEY_URL: "{{ repos_dnf_redhat_gpgkey }}"
-        PINNED: >-
-          {{ (lookup('ansible.builtin.file', role_path ~ '/defaults/main.yml') | from_yaml).repos_dnf_redhat_trusted_fingerprints
-          | join(' ') }}
-        PIN_VAR: repos_dnf_redhat_trusted_fingerprints (roles/repos_dnf/defaults/main.yml)
-        DEST: /etc/pki/rpm-gpg/RPM-GPG-KEY-laptop-setup-redhat-internal
-      changed_when: false
+      ansible.builtin.include_tasks: import_pinned_key.yml
+      vars:
+        _repos_dnf_key_url: "{{ repos_dnf_redhat_gpgkey }}"
+        _repos_dnf_pin: repos_dnf_redhat_trusted_fingerprints
+        _repos_dnf_key: redhat-internal
     - name: Add Red Hat internal repo
       ansible.builtin.yum_repository:
         name: redhat-internal
@@ -495,7 +354,7 @@
           {{ ansible_failed_result.msg | default('invalid Red Hat internal repo configuration') }}
           {{ ansible_failed_result.stderr | default('') }}
       when: >-
-        ansible_failed_task.name is match('Assert Red Hat internal repo')
+        ansible_failed_task.name is match('Assert (Red Hat internal repo|.* GPG fingerprint)')
         or 'SECURITY:' in (ansible_failed_result.stderr | default(''))
     - name: Record Red Hat repo failure
       ansible.builtin.include_tasks: "{{ common_project_root }}/common/tasks/csb-failure-handler.yml"
@@ -530,14 +389,6 @@
     - is_fedora
     - not csb_rhel
   block:
-    - name: Assert RPM Fusion free GPG fingerprint is the tracked pin
-      ansible.builtin.assert:
-        that: >-
-          repos_dnf_rpmfusion_gpg_fingerprint
-          == (lookup('ansible.builtin.file', role_path ~ '/defaults/main.yml') | from_yaml).repos_dnf_rpmfusion_gpg_fingerprint
-        fail_msg: >-
-          SECURITY: repos_dnf_rpmfusion_gpg_fingerprint must not be overridden (config.yml, group_vars or -e); the key
-          import uses the pin in roles/repos_dnf/defaults/main.yml. Change it there by PR.
     # noqa: command-instead-of-module — installed-state probe so a rerun skips the URL download
     - name: Check whether RPM Fusion free release is installed
       ansible.builtin.command:
@@ -547,13 +398,11 @@
       failed_when: false
       check_mode: false
     - name: Import RPM Fusion free GPG key
-      ansible.builtin.script: import-pinned-key.sh  # skipped in check mode
-      environment:
-        KEY_URL: https://download1.rpmfusion.org/free/fedora/RPM-GPG-KEY-rpmfusion-free-fedora-2020
-        PINNED: >-
-          {{ (lookup('ansible.builtin.file', role_path ~ '/defaults/main.yml') | from_yaml).repos_dnf_rpmfusion_gpg_fingerprint }}
-        PIN_VAR: repos_dnf_rpmfusion_gpg_fingerprint (roles/repos_dnf/defaults/main.yml)
-      changed_when: false
+      ansible.builtin.include_tasks: import_pinned_key.yml
+      vars:
+        _repos_dnf_key_url: https://download1.rpmfusion.org/free/fedora/RPM-GPG-KEY-rpmfusion-free-fedora-2020
+        _repos_dnf_pin: repos_dnf_rpmfusion_gpg_fingerprint
+        _repos_dnf_key: ''  # the release package brings the key file its repos use
     - name: Install RPM Fusion free release
       when:
         - _rpmfusion_free_installed.rc != 0  # the URL install re-downloads the RPM on every run
@@ -563,13 +412,13 @@
         name: "https://download1.rpmfusion.org/free/fedora/rpmfusion-free-release-{{ ansible_facts['distribution_major_version'] | int }}.noarch.rpm"
         state: present
   rescue:
-    - name: Abort on a GPG fingerprint override, an unpinned key or a bad repo path
+    - name: Abort on a GPG fingerprint override or an unpinned key
       ansible.builtin.fail:
         msg: >-
           {{ ansible_failed_result.msg | default('invalid GPG fingerprint configuration') }}
           {{ ansible_failed_result.stderr | default('') }}
       when: >-
-        ansible_failed_task.name is match('Assert .* (GPG fingerprint|repo path)')
+        ansible_failed_task.name is match('Assert .* GPG fingerprint')
         or 'SECURITY:' in (ansible_failed_result.stderr | default(''))
     - name: Warn RPM Fusion free failed (network error)
       ansible.builtin.debug:
@@ -591,14 +440,6 @@
     - is_fedora
     - not csb_rhel
   block:
-    - name: Assert RPM Fusion nonfree GPG fingerprint is the tracked pin
-      ansible.builtin.assert:
-        that: >-
-          repos_dnf_rpmfusion_nonfree_gpg_fingerprint
-          == (lookup('ansible.builtin.file', role_path ~ '/defaults/main.yml') | from_yaml).repos_dnf_rpmfusion_nonfree_gpg_fingerprint
-        fail_msg: >-
-          SECURITY: repos_dnf_rpmfusion_nonfree_gpg_fingerprint must not be overridden (config.yml, group_vars or -e); the key
-          import uses the pin in roles/repos_dnf/defaults/main.yml. Change it there by PR.
     # noqa: command-instead-of-module — installed-state probe so a rerun skips the URL download
     - name: Check whether RPM Fusion nonfree release is installed
       ansible.builtin.command:
@@ -608,13 +449,11 @@
       failed_when: false
       check_mode: false
     - name: Import RPM Fusion nonfree GPG key
-      ansible.builtin.script: import-pinned-key.sh  # skipped in check mode
-      environment:
-        KEY_URL: https://download1.rpmfusion.org/nonfree/fedora/RPM-GPG-KEY-rpmfusion-nonfree-fedora-2020
-        PINNED: >-
-          {{ (lookup('ansible.builtin.file', role_path ~ '/defaults/main.yml') | from_yaml).repos_dnf_rpmfusion_nonfree_gpg_fingerprint }}
-        PIN_VAR: repos_dnf_rpmfusion_nonfree_gpg_fingerprint (roles/repos_dnf/defaults/main.yml)
-      changed_when: false
+      ansible.builtin.include_tasks: import_pinned_key.yml
+      vars:
+        _repos_dnf_key_url: https://download1.rpmfusion.org/nonfree/fedora/RPM-GPG-KEY-rpmfusion-nonfree-fedora-2020
+        _repos_dnf_pin: repos_dnf_rpmfusion_nonfree_gpg_fingerprint
+        _repos_dnf_key: ''  # the release package brings the key file its repos use
     - name: Install RPM Fusion nonfree release
       when:
         - _rpmfusion_nonfree_installed.rc != 0  # the URL install re-downloads the RPM on every run
@@ -625,13 +464,13 @@
           | int }}.noarch.rpm
         state: present
   rescue:
-    - name: Abort on a GPG fingerprint override, an unpinned key or a bad repo path
+    - name: Abort on a GPG fingerprint override or an unpinned key
       ansible.builtin.fail:
         msg: >-
           {{ ansible_failed_result.msg | default('invalid GPG fingerprint configuration') }}
           {{ ansible_failed_result.stderr | default('') }}
       when: >-
-        ansible_failed_task.name is match('Assert .* (GPG fingerprint|repo path)')
+        ansible_failed_task.name is match('Assert .* GPG fingerprint')
         or 'SECURITY:' in (ansible_failed_result.stderr | default(''))
     - name: Warn RPM Fusion nonfree failed (network error)
       ansible.builtin.debug:
@@ -650,50 +489,17 @@
   # The repo path is computed inline from facts at each use, never through a block var (config.yml values, set as
   # facts, outrank block and task vars: a comma in it would give dnf a second baseurl on another host).
   block:
-    # A tailscale-stable.repo from before the key was pinned trusts an https gpgkey: remove it unless it has the pinned shape
-    # (gpgcheck on, gpgkey only the fixed local file, includepkgs set), so an abort below cannot leave it enabled.
-    - name: Read an existing Tailscale repo file
-      ansible.builtin.slurp:
-        src: /etc/yum.repos.d/tailscale-stable.repo
-      register: _repos_dnf_existing_tailscale_stable
-      failed_when: false
-      when: not csb_detected
-    - name: Remove a Tailscale repo file that does not trust only the pinned key
-      ansible.builtin.yum_repository:
-        name: tailscale-stable
-        state: absent
-      when:
-        - not csb_detected
-        - _repos_dnf_existing_tailscale_stable.content is defined
-        - >-
-          not ((_repos_dnf_existing_tailscale_stable.content | b64decode) is search('(?m)^gpgcheck\s*=\s*1\s*$')
-          and (_repos_dnf_existing_tailscale_stable.content | b64decode) is search('(?m)^gpgkey\s*=\s*'
-          ~ ('file:///etc/pki/rpm-gpg/RPM-GPG-KEY-laptop-setup-tailscale' | regex_escape) ~ '\s*$')
-          and (_repos_dnf_existing_tailscale_stable.content | b64decode) is search('(?m)^includepkgs\s*=\s*\S'))
-    - name: Assert Tailscale GPG fingerprint is the tracked pin
-      ansible.builtin.assert:
-        that: >-
-          repos_dnf_tailscale_gpg_fingerprint
-          == (lookup('ansible.builtin.file', role_path ~ '/defaults/main.yml') | from_yaml).repos_dnf_tailscale_gpg_fingerprint
-        fail_msg: >-
-          SECURITY: repos_dnf_tailscale_gpg_fingerprint must not be overridden (config.yml, group_vars or -e); the key
-          import uses the pin in roles/repos_dnf/defaults/main.yml. Change it there by PR.
-    - name: Assert Tailscale repo path is fedora or rhel/<major>
-      ansible.builtin.assert:
-        that: >-
-          ('fedora' if is_fedora else 'rhel/' ~ (ansible_facts['distribution_major_version'] | int))
-          is match('^(fedora|rhel/[0-9]+)\Z')
+    - name: Remove a Tailscale repo file that trusts more than the pinned key
+      ansible.builtin.include_tasks: remove_unpinned_repo.yml
+      vars: {_repos_dnf_repo: tailscale-stable, _repos_dnf_key: tailscale}
     - name: Import Tailscale GPG key
-      ansible.builtin.script: import-pinned-key.sh  # skipped in check mode
-      environment:
-        KEY_URL: >-
+      ansible.builtin.include_tasks: import_pinned_key.yml
+      vars:
+        _repos_dnf_key_url: >-
           https://pkgs.tailscale.com/stable/{{ ('fedora' if is_fedora else 'rhel/' ~ (ansible_facts['distribution_major_version'] | int))
           }}/repo.gpg
-        PINNED: >-
-          {{ (lookup('ansible.builtin.file', role_path ~ '/defaults/main.yml') | from_yaml).repos_dnf_tailscale_gpg_fingerprint }}
-        PIN_VAR: repos_dnf_tailscale_gpg_fingerprint (roles/repos_dnf/defaults/main.yml)
-        DEST: /etc/pki/rpm-gpg/RPM-GPG-KEY-laptop-setup-tailscale
-      changed_when: false
+        _repos_dnf_pin: repos_dnf_tailscale_gpg_fingerprint
+        _repos_dnf_key: tailscale
     - name: Add Tailscale stable repo
       ansible.builtin.yum_repository:
         name: tailscale-stable
@@ -709,13 +515,13 @@
         includepkgs: [tailscale]
         enabled: true
   rescue:
-    - name: Abort on a GPG fingerprint override, an unpinned key or a bad repo path
+    - name: Abort on a GPG fingerprint override or an unpinned key
       ansible.builtin.fail:
         msg: >-
           {{ ansible_failed_result.msg | default('invalid GPG fingerprint configuration') }}
           {{ ansible_failed_result.stderr | default('') }}
       when: >-
-        ansible_failed_task.name is match('Assert .* (GPG fingerprint|repo path)')
+        ansible_failed_task.name is match('Assert .* GPG fingerprint')
         or 'SECURITY:' in (ansible_failed_result.stderr | default(''))
     - name: Warn Tailscale repo failed (non-CSB network error)
       ansible.builtin.debug:

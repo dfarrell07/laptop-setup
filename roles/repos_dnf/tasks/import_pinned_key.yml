@@ -1,0 +1,26 @@
+---
+# Import a repo's signing key if every key at its URL is pinned. Called with include_tasks and vars: those outrank
+# config.yml's values (set as facts), which would win over the variables of a block or of import_tasks.
+#   _repos_dnf_key_url  https URL of the key
+#   _repos_dnf_pin      name of the variable in defaults/main.yml that holds the pinned fingerprints; NAME.KEY for one entry
+#   _repos_dnf_key      name of the local file that gets the checked key, for the repo's gpgkey; '' for no file
+# The pins are read from the tracked file, never from the variable. An override of the variable is refused: it would do
+# nothing, which misleads. The callers' rescue blocks find this assert by its name.
+- name: Assert the tracked GPG fingerprints are in {{ _repos_dnf_pin }}
+  ansible.builtin.assert:
+    that: >-
+      lookup('ansible.builtin.vars', _repos_dnf_pin.split('.')[0])
+      == (lookup('ansible.builtin.file', role_path ~ '/defaults/main.yml') | from_yaml)[_repos_dnf_pin.split('.')[0]]
+    fail_msg: >-
+      SECURITY: {{ _repos_dnf_pin.split('.')[0] }} must not be overridden (config.yml, group_vars or -e); the key import uses the pin in
+      roles/repos_dnf/defaults/main.yml. Change it there by PR.
+- name: Import the GPG key pinned by {{ _repos_dnf_pin }}
+  ansible.builtin.script: import-pinned-key.sh  # skipped in check mode
+  environment:
+    KEY_URL: "{{ _repos_dnf_key_url }}"
+    PINNED: >-
+      {{ [_repos_dnf_pin.split('.')[0] | extract(lookup('ansible.builtin.file', role_path ~ '/defaults/main.yml') | from_yaml,
+      _repos_dnf_pin.split('.')[1:])] | flatten | join(' ') }}
+    PIN_VAR: "{{ _repos_dnf_pin }} (roles/repos_dnf/defaults/main.yml)"
+    DEST: "{{ '/etc/pki/rpm-gpg/RPM-GPG-KEY-laptop-setup-' ~ _repos_dnf_key if _repos_dnf_key else '' }}"
+  changed_when: false
