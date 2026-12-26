@@ -1302,6 +1302,20 @@ class SmokeTests(unittest.TestCase):
                     self.assertEqual(result.stdout.split('\n')[:2], [f'macos-sketchybar {expected[0]}',
                                                                       f'macos-borders {expected[1]}'])
 
+    def test_an_unreadable_config_ends_the_run_with_a_message(self):
+        if os.geteuid() == 0:
+            self.skipTest('root can read every file')
+        with tempfile.TemporaryDirectory() as directory:
+            d = Path(directory)
+            (d / 'scripts').mkdir()
+            shutil.copy(ROOT / 'scripts/smoke-test.sh', d / 'scripts')
+            (d / 'config.yml').write_text('profile: personal\n')
+            (d / 'config.yml').chmod(0)
+            result = subprocess.run([BASH, str(d / 'scripts/smoke-test.sh'), '--json', '--user-only'],
+                                    env=dict(os.environ, HOME=directory, TMPDIR=directory), capture_output=True, text=True)
+            self.assertEqual((result.returncode, result.stdout), (2, ''))  # 1 would promise machine-state.py results
+            self.assertRegex(result.stderr, r'^Error: cannot read .*config\.yml')
+
     def test_config_readers_match_what_ansible_reads(self):
         # The readers see config.yml as Ansible does: a value's !unsafe tag, CR line endings, quotes with trailing
         # spaces, and every boolean spelling | bool accepts. Run under macOS's bash 3.2 where it exists.

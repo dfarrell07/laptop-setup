@@ -97,7 +97,8 @@ if [[ -f "$SCRIPT_DIR/../config.yml" ]]; then
         $0 = key ":" v; n++; last[key] = n; owner[n] = key }
       { text[n + 0] = text[n + 0] $0 "\n" }
       END { for (i = 0; i <= n; i++) if (i == 0 || last[owner[i]] == i) printf "%s", text[i] }' \
-      "$SCRIPT_DIR/../config.yml" >"$_cfg_tmp" 2>/dev/null
+      "$SCRIPT_DIR/../config.yml" >"$_cfg_tmp" 2>/dev/null || {
+      echo "Error: cannot read $(cd "$SCRIPT_DIR/.." && pwd)/config.yml or copy it to ${TMPDIR:-/tmp}: no check ran" >&2; exit 2; }
     _cfg=$_cfg_tmp
   else
     _cfg_tmp='' _cfg="$SCRIPT_DIR/../config.yml"  # no temporary file: the file as it is
