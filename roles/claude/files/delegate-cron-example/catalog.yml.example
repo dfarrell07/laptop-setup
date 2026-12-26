@@ -85,7 +85,7 @@ elastic_sha256:
   13-laptop-setup-make-targets.txt: a68ece05cefe4ecbf4097666b7ec6aa43e1214a16171c876221a4a97d4f43567
   14-laptop-setup-shell-scripts.txt: 02a2241eb6c48868e72a517917f05ecad63160348e01ef711fcdd05e9c1d007a
   15-laptop-setup-python-scripts.txt: ca458e8bbbd3ad288d2a775575973b18a4f433433da313aca61d26a74b2125d0
-  16-laptop-setup-agent-guards.txt: cb2ddc365aefe6f65ae075e6fe67ee9b4ab890d7570714873d84556f4b294c8f
+  16-laptop-setup-agent-guards.txt: b7049108d90cb4024534bc4123a6abfd2f07e7ecd0ce927bc63011c1d824b7c2
   17-laptop-setup-vault-scripts.txt: fc7387967f0721470cc908fb4611fe0b34dc80199060beb63308713b72390aad
   18-laptop-setup-security-claims.txt: 588a96a33588ea511bb0852a0d28401a00b34a739d381caf2af0446b91406c60
   19-laptop-setup-ci-workflows.txt: bedca0d96537b7def7f39bb57ff47fb3fd2a6d4882e8e0e9a31b35ec0625e99f
