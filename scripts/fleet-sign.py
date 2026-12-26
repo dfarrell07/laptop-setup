@@ -533,7 +533,9 @@ def bypass_switch(config_text):
 def bypass_entries(root, files):
     """[(kind, where, text)] for every place the staged swarm.yml asks for mode bypass: each parsed agent whose mode holds `bypass`
     (kind 'parsed'), and every line of the text that mentions it (kind 'text': it may be a comment or a prompt's words; a YAML
-    escape cannot hide the first, the second needs no parser)."""
+    escape cannot hide the first, the second needs no parser). Today agent-swarm validate refuses such a mode, and sign stops before
+    the screen, so the parsed kind is unreachable until a validator change lets a bypass agent through: it is kept so that change
+    cannot hide one from this screen."""
     raw = files.get('swarm.yml', b'')
     found = []
     for n, line in enumerate(raw.decode('utf-8', 'replace').splitlines(), 1):

@@ -472,9 +472,12 @@ class FleetSign(Case):
         self.stage_spec()
         copy = self.root / 'roles/claude/files/agent-swarm.py'
         text = copy.read_text()
-        for cond in ("elif 'bypass' in mode.lower():", 'elif harness and mode not in MODES[harness]:'):
-            self.assertTrue(cond in text or 'elif False:' in text, cond)  # a second call finds it patched
-            text = text.replace(cond, 'elif False:')
+        conds = ("elif 'bypass' in mode.lower():", 'elif harness and mode not in MODES[harness]:')
+        if text.count('elif False:') == 0:  # a second call finds the copy patched
+            for cond in conds:
+                self.assertEqual(text.count(cond), 1, cond)  # reworded or moved upstream: look again before patching
+            for cond in conds:
+                text = text.replace(cond, 'elif False:')
         copy.write_text(text)
         self.stage.joinpath('swarm/swarm.yml').write_text(
             'version: 1\nserial: 1\nmachines:\n  m:\n    agents:\n      - name: chief\n        pair: claude/personal\n'
