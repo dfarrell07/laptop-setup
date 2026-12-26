@@ -16,7 +16,7 @@ swarm.yml file's sha256 is refused: it leaves out the prompts the spec names).
             stopped task, the catalog's task ids, and two ticks made after the signature (a tick that began before it may have judged
             the old catalog; it waits up to 4 minutes for the timer's)
   check     `delegate-cron check` prints something, has no FAIL and no WARN (confine present, delegate flags, the timer's last tick), and
-            for a scheduler that has the DELEGATE_SCHEDULED probe, its PASS line
+            a PASS line for the DELEGATE_SCHEDULED probe of `delegate run` and of `delegate pick` (an engine without the probe fails)
   plan      `delegate-cron plan` lists every catalog task
   timers    the delegate-cron and delegate-cron-watch timers are loaded (systemd user timers; launchd jobs on macOS), and the
             agent-swarm-ensure timer when `ensure --plan` says the switch is on
@@ -36,7 +36,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -214,18 +213,6 @@ def check_trust(cat_dir, have, ids):
     return not problems
 
 
-def scheduler_has_probe():
-    """True when the installed delegate-cron carries the DELEGATE_SCHEDULED probe (its `check` then prints lines for it). The command
-    is a launcher; the code is the Python file it runs from ~/.local/libexec/delegate-cron."""
-    for path in (shutil.which('delegate-cron'), HOME / '.local/libexec/delegate-cron/delegate-cron.py'):
-        try:
-            if path and 'SCHEDULED_LINE' in Path(path).read_text(errors='replace'):
-                return True
-        except OSError:
-            pass
-    return False
-
-
 def check_delegate_cron(ready):
     if not ready:
         report('FAIL', 'check', 'not run: status failed, and `check` would make the scheduler\'s folders its timer has not')
@@ -235,12 +222,11 @@ def check_delegate_cron(ready):
     bad = [line for line in lines if line.startswith(('FAIL', 'WARN'))]
     if not lines:
         bad.append('FAIL  no output: a check that says nothing proves nothing')
-    # a scheduler that has the DELEGATE_SCHEDULED probe (the account rule: a delegate that ignores it could use another person's
-    # account) must show its PASS line; a FAIL or WARN one is caught above
-    if scheduler_has_probe():
-        for call in ('run', 'pick'):
-            if not any(re.match(r'PASS\s+delegate %s knows DELEGATE_SCHEDULED\b' % call, l) for l in lines):
-                bad.append('FAIL  no PASS line for the DELEGATE_SCHEDULED probe of `delegate %s`' % call)
+    # the account rule: a delegate that ignores DELEGATE_SCHEDULED could use another person's account, so each of the two calls must
+    # show its PASS line (an engine too old to print it fails here); a FAIL or WARN one is caught above
+    for call in ('run', 'pick'):
+        if not any(re.match(r'PASS\s+delegate %s knows DELEGATE_SCHEDULED\b' % call, l) for l in lines):
+            bad.append('FAIL  no PASS line for the DELEGATE_SCHEDULED probe of `delegate %s`' % call)
     report('FAIL' if code or bad else 'PASS', 'check', ' | '.join(line[:110] for line in bad[:3]) if bad or code
            else '%d lines, no FAIL or WARN' % len(lines))
 

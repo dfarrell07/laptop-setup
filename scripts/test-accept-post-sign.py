@@ -29,6 +29,7 @@ _spec.loader.exec_module(aps)
 CATALOG = 'generation: 3\ntasks:\n  - id: alpha\n  - id: beta\n'
 SWARM = 'agents: []\n'
 DIGEST = hashlib.sha256(b'the swarm digest').hexdigest()
+PROBE_LINES = 'PASS  delegate run knows DELEGATE_SCHEDULED\nPASS  delegate pick knows DELEGATE_SCHEDULED\n'
 # the stubs answer from files in $STUB: <command>.<first argument>.out / .code, else <command>.out / .code
 STUB = '#!/bin/sh\necho "$(basename "$0") $*" >> "$STUB/calls"\nf="$STUB/$(basename "$0").$1"\n' \
        '[ -f "$f.out" ] || [ -f "$f.code" ] || f="$STUB/$(basename "$0")"\n' \
@@ -80,7 +81,7 @@ class Case(unittest.TestCase):
         (repo / 'scripts/stage-delegate-cron.py').write_text('raise SystemExit(0)\n')
         self.put('delegate-cron.verify', 'ok signed catalog sha256 %s\n' % sha(CATALOG))
         self.status()
-        self.put('delegate-cron.check', 'PASS  confine present\nPASS  delegate flags\n')
+        self.put('delegate-cron.check', 'PASS  confine present\nPASS  delegate flags\n' + PROBE_LINES)
         self.plan_for(CATALOG)
         self.put('agent-swarm.verify', 'ok signature digest=%s\n' % DIGEST)
         self.put('agent-swarm.status', json.dumps({'verified': True, 'errors': [], 'serial': 4, 'applied': DIGEST}))
@@ -570,16 +571,16 @@ class Linux(Case):
         _code, text = self.run_check()
         self.assertIn('FAIL  check', text)
 
-    def test_the_scheduled_probe_lines_are_required_of_a_scheduler_that_has_the_probe(self):
-        libexec = self.home / '.local/libexec/delegate-cron'
-        libexec.mkdir(parents=True)
-        (libexec / 'delegate-cron.py').write_text('SCHEDULED_LINE = 1\n')  # the launcher on PATH is a shell stub: the code is here
+    def test_the_scheduled_probe_lines_are_required_of_every_scheduler(self):
+        self.put('delegate-cron.check', 'PASS  confine present\nPASS  delegate flags\n')  # an engine too old to print the probe lines
         _code, text = self.run_check()
         self.assertIn('FAIL  check', text)
         self.assertIn('DELEGATE_SCHEDULED', text)
-        both = 'PASS  confine present\nPASS  delegate run knows DELEGATE_SCHEDULED\nPASS  delegate pick knows DELEGATE_SCHEDULED\n'
+        both = 'PASS  confine present\n' + PROBE_LINES
         for output, passes in ((both, True), (both.replace('PASS  delegate pick knows DELEGATE_SCHEDULED\n', ''), False),
-                               (both.replace('PASS  delegate run', 'FAIL  delegate run'), False)):
+                               (both.replace('PASS  delegate run', 'FAIL  delegate run'), False),
+                               (both.replace('SCHEDULED\n', 'SCHEDULEDX\n', 1), False),  # a longer word is not the variable
+                               (both.replace('PASS  delegate run', 'x PASS  delegate run'), False)):  # a line starts with the verdict
             self.put('delegate-cron.check', output)
             aps.RESULTS.clear()
             _code, text = self.run_check()
