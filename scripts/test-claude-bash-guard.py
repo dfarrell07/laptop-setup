@@ -267,6 +267,21 @@ class FileHeredocGuardTests(unittest.TestCase):
             decide(command, says='')
             self.assertLess(time.monotonic() - start, 3, command[:30])
 
+    def test_options_and_newlines_stay_fast(self):
+        # Found in cloud review: each of these took 3 to 8 s (the option patterns and the \s* after a class holding \n).
+        for command, background in [('command -' + 'v' * 40000 + ' x', False), ('sh -o ' * 8000, False),
+                                    ('\n' * 19900 + 'wait', True), ('\n' * 19900 + 'nohup x', True),
+                                    ('until a; ' + '\n' * 19900 + 'done', True)]:
+            start = time.monotonic()
+            decide_bg(command, background)
+            self.assertLess(time.monotonic() - start, 1.5, command[:20])
+
+    def test_a_wait_after_do_then_or_a_bang_waits_for_the_background_jobs(self):
+        self.assertEqual(decide_bg('make a & p1=$!; make b & p2=$!; for p in $p1 $p2; do wait "$p" || rc=1; done', True), 'pass')
+        self.assertEqual(decide_bg('make a & if true; then wait; fi', True), 'pass')
+        self.assertEqual(decide_bg('make a & ! wait $!', True), 'pass')
+        self.assertEqual(decide_bg('make a & echo wait', True, says='background'), 'deny')
+
     def test_a_later_line_with_a_dollar_does_not_make_a_literal_rm_run_time(self):
         self.assertEqual(decide("bash -c 'make x'\nrm -f /home/u/a\nls $HOME"), 'pass')
         # known limit: a quoted or heredoc line that merely starts with `rm ... $` still denies (safe side; the hint names the rewrite)
@@ -541,7 +556,8 @@ class ReviewFixes(unittest.TestCase):
         self.assertEqual(decide_bg('pkill -f>/dev/null gate'), 'deny')
         self.assertEqual(decide_bg("timeout 1s 2>&- sh -c 'while true; do sleep 1; done'"), 'pass')
         start = time.time()
-        self.assertEqual(decide_bg('pkill ' * 10_000), 'pass')  # over the size cap: not judged
+        self.assertEqual(decide_bg('pkill -f x ' * 4_000), 'pass')  # over the size cap: not judged
+        self.assertEqual(decide_bg('pkill -f x ' * 1_000), 'deny')  # under it: judged
         self.assertEqual(decide_bg('pkill ' * 2_000), 'pass')  # no -f
         self.assertEqual(decide_bg('1' * 30_000 + " sh -c 'true'"), 'pass')
         self.assertLess(time.time() - start, 3)
@@ -740,7 +756,7 @@ class OneScriptReadsEveryCommandOnce(unittest.TestCase):
                     ("echo $'a\\\\' ; rm -rf $D", RM_RUNTIME)])
         self.passes(["echo $'it\\'s' ; ls", "echo $'a b' ; rm -f /a/b/c", "printf '%s' $'x'", "echo $$'x' ; ls",
                      "echo $'it\\'s; rm -rf /tmp'", "echo \"$'\" ; ls"])
-        self.check([("echo $$'x' ; rm -rf $D", RM_RUNTIME)])
+        self.check([("echo $$'x' ; rm -rf $D", RM_RUNTIME), ("echo $$'a\\' ; rm -rf /tmp", ROOT_LEVEL)])  # $$ is a pid, 'a\' a string
 
     def test_the_heredoc_delimiter_is_read_the_same_for_the_waiting_checks(self):
         self.check([('cat <<EOF-1\nhi\nEOF-1\nuntil false; do sleep 1; done', 'agent-wait'),

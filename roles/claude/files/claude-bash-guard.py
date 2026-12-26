@@ -129,15 +129,15 @@ LOOP_REASON = ('A wait loop with no deadline can run forever and nothing would w
                '`end=$((SECONDS+2700)); until COND || [ $SECONDS -ge $end ]; do sleep 5; done`.')
 BOUNDED = re.compile(r'\btimeout\b|\bSECONDS\b|date\s+\+%s|\bdeadline\b|\bkill\s+-0\b', re.I)
 LOOP_START = re.compile(r'(?:^|[;&|(){}\n"\'])[^\S\n]*((?:until|while)\b)')
-LOOP_END = re.compile(r'[;\n]\s*done\b')  # a loop body runs to the first of these
+LOOP_END = re.compile(r'[;\n][^\S\n]*done\b')  # a loop body runs to the first of these
 SLEEP_WORD = re.compile(r'\bsleep\b')
 FULL_FLAG = re.compile(r'^-(?:[a-zA-Z]*f[a-zA-Z]*|-full)$')
 KILL_REASON = ('`pkill -f` matches every command line that contains the pattern: your own watchers and other sessions\' jobs '
                'too (a `pkill -f \'gmake gate\'` killed Gym Swim\'s waiter). Stop a background job you started with TaskStop, '
                'or kill the one pid you recorded (`kill PID`).')
 BACKTICK = re.compile(r'`[^`]*`')
-WAIT_WORD = re.compile(r'(?:^|[;&|(){}\n])\s*wait\b')
-DETACH_WORD = re.compile(r'(?:^|[;&|(){}\n])\s*(?:nohup|setsid|disown)\b')
+WAIT_WORD = re.compile(r'(?:^|[;&|(){}\n!]|\b(?:do|then|else|elif|if))[^\S\n]*wait\b')
+DETACH_WORD = re.compile(r'(?:^|[;&|(){}\n])[^\S\n]*(?:nohup|setsid|disown)\b')
 PROMPT, KILL, DETACH, LOOP = range(4)  # what to say when several checks deny: the order of these
 
 
@@ -257,7 +257,7 @@ def resolve(pairs):
             i += 1
             while i < len(pairs) and pairs[i][0].startswith('-') and (pairs[i][0] != '-' or base == 'env'):  # env - clears the environment
                 option = pairs[i][0]
-                if base == 'command' and re.fullmatch(r'-[pvV]*[vV][pvV]*', option):
+                if base == 'command' and re.fullmatch(r'-p*[vV][pvV]*', option):
                     return None  # command -v cat: runs nothing
                 i += 2 if option in WRAPPERS[base] else 1
                 if option == '--':
@@ -570,7 +570,8 @@ def removal_reason(name, args):
 
 
 def shell_script(words, at):
-    """The index of the -c script word of the shell at words[at] (sh -c S, bash -lc S, bash -o pipefail -e -c S), or None."""
+    """(index of the -c script word of the shell at words[at] (sh -c S, bash -lc S, bash -o pipefail -e -c S) or None, the
+    index where its options end): a shell name before that index is the value of an option, not another shell."""
     has_c, i = False, at + 1
     while i < len(words):
         word = words[i]
@@ -584,7 +585,7 @@ def shell_script(words, at):
             i += 1
         else:
             break
-    return i if has_c and i < len(words) else None
+    return (i if has_c and i < len(words) else None), i
 
 
 PAREN_OR_CASE = re.compile(r'[()]|(?<![\w$-])(?:case|esac)(?![\w-])')
@@ -743,13 +744,13 @@ def judge(command, background, watch, bounded=False, depth=0, inside=False, whol
         elif watch and name == 'pkill' and any(FULL_FLAG.match(w) for w in args):
             yield KILL, KILL_REASON
         shells = [i for i, w in enumerate(words) if os.path.basename(w) in SHELLS]
-        last = -1
+        upto = 0
         for shell in shells:  # not only the first: `docker run -e SHELL=/bin/sh img sh -c ...`
-            if shell < last:
+            if shell < upto:
                 continue  # an argument of a shell option (sh -o sh -c S), already read with that shell
-            last = shell_script(words, shell) or -1
-            if last > 0:
-                yield from judge(words[last], background, watch, bounded or 'timeout' in chain or 'gtimeout' in chain,
+            script, upto = shell_script(words, shell)
+            if script:
+                yield from judge(words[script], background, watch, bounded or 'timeout' in chain or 'gtimeout' in chain,
                                  depth + 1)
         if shells and any(w.startswith('-') and not w.startswith('--') and 'c' in w for w in words[shells[0] + 1:]):
             if '\n' not in whole:  # an rm with a run-time word anywhere in a script string (not only a parsed one)
