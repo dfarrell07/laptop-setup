@@ -2854,7 +2854,7 @@ fi
 #   browser-cli                 the managed playwright-cli wrapper opens about:blank headless in a session of its own
 #                               (Linux only: on macOS a Chrome started as a child makes App Management blame its parent)
 #   claude-in-chrome-default    no claude.ai home turned Claude in Chrome on for every session
-#   chrome-native-hosts         no native messaging host new since the last apply, and no recorded one changed
+#   chrome-native-hosts         no native messaging host new since your last apply, and no recorded one changed
 #   chrome-debug-port           no Chromium-family browser listens on a TCP port (remote debugging)
 #   playwright-extension        no browser profile has the Playwright extension
 #   agents-chrome-profile       the agents' Chrome profile exists once, holds the accounts its context wants and is the only

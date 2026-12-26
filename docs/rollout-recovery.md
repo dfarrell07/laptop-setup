@@ -226,7 +226,7 @@ open until you are done. To undo:
   warns about, shows up here; `browser-cli`: the managed `~/.local/bin/playwright-cli` opens `about:blank` headless,
   "not applicable" without Google Chrome, FAIL while `~/.config/laptop-setup/playwright-cli/INSTALL-INCOMPLETE` exists;
   `claude-in-chrome-default`: no claude.ai home, `~/.claude.json` included, has `claudeInChromeDefaultEnabled: true`;
-  `chrome-native-hosts`: no native messaging host new or changed since the last apply; `chrome-debug-port`: no browser
+  `chrome-native-hosts`: no native messaging host new or changed since your last apply; `chrome-debug-port`: no browser
   listens on a remote-debugging port; `playwright-extension`: no profile has the Playwright extension;
   `agents-chrome-profile`: one Chrome profile named `agents_chrome_profile_name` (or the directory `Agents`), signed in
   to an account in `agents_chrome_work_domains` on a work-context machine and to none on a personal one, and the only

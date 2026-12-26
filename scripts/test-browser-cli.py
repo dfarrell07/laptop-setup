@@ -474,6 +474,18 @@ class RoleTaskTests(unittest.TestCase):
         self.assertIn('changed=0', self.run_play(self.variables()))
         self.assertEqual(len(self.npm_calls().splitlines()), 1)
 
+    def test_an_automatic_apply_leaves_a_new_native_host_to_the_owner(self):
+        chrome = 'Library/Application Support/Google/Chrome' if sys.platform == 'darwin' else '.config/google-chrome'
+        host = self.home / chrome / 'NativeMessagingHosts/com.example.host.json'
+        host.parent.mkdir(parents=True)
+        host.write_text('{"path": "/opt/example/host"}')
+        baseline = self.home / '.config/laptop-setup/native-messaging-hosts.json'
+        with mock.patch.dict(os.environ, LAPTOP_AUTO_APPLY_RUNNING='1'):
+            self.run_play(self.variables())
+        self.assertFalse(baseline.exists())
+        self.run_play(self.variables())
+        self.assertEqual(list(json.loads(baseline.read_text())), [str(host)])
+
     def test_tampered_registry_integrity_stops_the_play_and_unwires_the_old_install(self):
         self.run_play(self.variables())
         self.assertTrue(self.wrapper.exists())
