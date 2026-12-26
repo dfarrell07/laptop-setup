@@ -374,7 +374,8 @@
 
 # Native messaging hosts run outside Chrome's sandbox when an extension asks. Record the ones present at apply time
 # (attended, by the owner) with their targets' SHA-256 and the extensions they accept, so the chrome-native-hosts
-# smoke check can warn on a new host, a changed binary or another extension.
+# smoke check can warn on a new host, a changed binary or another extension. An automatic apply records nothing: it
+# would accept a new host before the owner sees the warning.
 - name: Record the browsers' native messaging hosts
   ansible.builtin.command:
     argv:
@@ -389,7 +390,9 @@
   register: _nm_record
   changed_when: _nm_record.stdout | trim == 'changed'
   failed_when: false
-  when: not ansible_check_mode
+  when:
+    - not ansible_check_mode
+    - lookup('ansible.builtin.env', 'LAPTOP_AUTO_APPLY_RUNNING') != '1'
 
 - name: Warn when the native messaging hosts could not be recorded
   ansible.builtin.debug:
