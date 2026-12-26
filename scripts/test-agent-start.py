@@ -2736,7 +2736,8 @@ class AgentStartSwarm(AgentStartBase):
         other = str(self.work / 'elsewhere/src')
         self.assertEqual(swarm.session_prefix(agent['pair'], other) + agent['name'], session)
         self.assertFalse(swarm.resumed(settings, dict(agent, dir=other), session))
-        refused = swarm.stop_dead(settings, agent, session)  # a running one is never stopped
+        refused, kept = swarm.stop_dead(settings, agent, session)  # a running one is never stopped
+        self.assertIsNone(kept)
         self.assertTrue(refused and refused.startswith('agent-start stop refused (exit '), refused)
         self.assertIn('runs again', refused)
         self.assertEqual(self.sessions(), [session])
@@ -2765,7 +2766,7 @@ class AgentStartSwarm(AgentStartBase):
                 self.assertTrue(state.startswith(ended), state)
                 self.assertEqual(swarm.session_identity(settings, session), (agent['pair'], agent['dir']))
                 self.assertFalse(swarm.resumed(settings, agent, session))
-                self.assertIsNone(swarm.stop_dead(settings, agent, session))
+                self.assertEqual(swarm.stop_dead(settings, agent, session), (None, None))
                 self.assertEqual(launch(), first)
                 self.assertTrue(swarm.resumed(settings, agent, session))
 
