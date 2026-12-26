@@ -1279,7 +1279,6 @@ run() {
 				case $2 in *[[:cntrl:]]*) die "refused: --settings has control characters" 2 ;; esac; settings=$2 ;;
 			esac
 			shift 2 ;;
-		--worktree) wt=yes; shift ;;
 		--no-worktree) wt=''; shift ;;
 		--here) here=1; shift ;;
 		--keep) keep=1; shift ;;
