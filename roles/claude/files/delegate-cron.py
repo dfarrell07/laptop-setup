@@ -739,9 +739,40 @@ def staging_run_dir(ctx, meta):
                         meta['run'])
 
 
+def restore_folder_mode(ctx, run):
+    """A run is over: its artifacts folder is the scheduler's again. A run that did `chmod 0 .` (or 500) would otherwise hide its
+    findings and cursor from the harvest and keep its marker. The mode is set on the folder the parent names, never on what a link
+    swapped in: Linux through an O_PATH descriptor, elsewhere with follow_symlinks=False. A failure is only logged: what the folder
+    holds is then read as far as it can be, and clear_harvested holds the folder back if a marker may be left."""
+    meta = run.get('artifacts')
+    if not meta:
+        return
+    try:
+        folder = staging_run_dir(ctx, meta)
+        if os.path.realpath(folder) != os.path.abspath(folder):
+            return  # reached through a link: nothing is chmodded there
+        parent = os.open(os.path.dirname(folder), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            name = os.path.basename(folder)
+            if hasattr(os, 'O_PATH'):
+                fd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=parent)
+                try:
+                    os.chmod('/proc/self/fd/%d' % fd, 0o700)
+                finally:
+                    os.close(fd)
+            else:
+                os.chmod(name, 0o700, dir_fd=parent, follow_symlinks=False)
+        finally:
+            os.close(parent)
+    except FileNotFoundError:
+        pass
+    except (OSError, KeyError, ValueError, NotImplementedError) as exc:
+        ctx.log('%s: the mode of the run folder is not restored: %s' % (run.get('id'), one_line(str(exc), 200)))
+
+
 def clear_harvested(ctx, run):
     """Remove a HARVESTED_FILE the run left in its own artifacts folder (a file, a link or a folder): only the scheduler writes it, and
-    only after an `ok` harvest. Never follows a link. -> False when one may be left (a run can take its folder's write bit away):
+    only after an `ok` harvest. Never follows a link. -> False when one may be left (a folder the mode of which could not be restored):
     what that folder holds is then not published."""
     meta = run.get('artifacts')
     if not meta:
@@ -749,14 +780,8 @@ def clear_harvested(ctx, run):
     try:
         folder = staging_run_dir(ctx, meta)
         if os.path.realpath(folder) != os.path.abspath(folder):
-            return False  # reached through a link: nothing is chmodded or removed there, and the folder is not published
-        parent = os.open(os.path.dirname(folder), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:  # the run's folder is ours: a run that did `chmod 0 .` (or 500) cannot keep its marker that way. Its parent is not the run's.
-            if stat.S_ISDIR(os.stat(os.path.basename(folder), dir_fd=parent, follow_symlinks=False).st_mode):
-                os.chmod(os.path.basename(folder), 0o700, dir_fd=parent)
-            top = os.open(os.path.basename(folder), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
-        finally:
-            os.close(parent)
+            return False  # reached through a link: nothing is removed there, and the folder is not published
+        top = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             try:
                 os.unlink(HARVESTED_FILE, dir_fd=top)
@@ -769,7 +794,7 @@ def clear_harvested(ctx, run):
     except FileNotFoundError:
         return True
     except (OSError, KeyError) as exc:
-        ctx.log('%s: a harvested-ok left by the run is not removed: %s' % (run.get('id'), one_line(str(exc), 200)))
+        ctx.log('%s: the run folder is not cleared of a harvested-ok: %s' % (run.get('id'), one_line(str(exc), 200)))
         return False
     return True
 
@@ -2577,6 +2602,8 @@ def harvest(ctx):
                                  % (os.path.basename(run['dir']), code))
                 still.append(run)
                 continue
+        if code in (0, 1):
+            restore_folder_mode(ctx, run)  # before anything of the run's folder is read
         dest = None
         if outcome in ('ok', 'failed', 'stuck'):
             try:
@@ -2589,7 +2616,7 @@ def harvest(ctx):
             record_reviewed(ctx, run)
         note_outcome(ctx, run, outcome)
         if not clear_harvested(ctx, run):  # whatever the outcome: a run cannot vouch for its own answer
-            ctx.log('%s: not published: a harvested-ok could not be removed from %s' % (run['id'], run['artifacts']['run']))
+            ctx.log('%s: not published: a harvested-ok could not be removed from %s' % (run['id'], run['artifacts'].get('run')))
         else:
             expect = run.get('expect') or ('any' if run.get('elastic') else 'verdict')
             if outcome == 'ok' and (expect == 'verdict' or run.get('verdict')):  # filler is `ok` with any text: it needs a VERDICT

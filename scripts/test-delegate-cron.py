@@ -672,7 +672,7 @@ class ArtifactsTests(Base):
         with mock.patch.object(os, 'unlink', unlink):
             self.env.tick(self.at(6, 31))
         self.assertFalse((job / 'artifacts' / 'internal' / run.name).exists())  # not published with the run's own marker
-        self.assertIn('a harvested-ok left by the run is not removed', self.env.log())
+        self.assertIn('the run folder is not cleared of a harvested-ok', self.env.log())
         self.assertIn('not published: a harvested-ok could not be removed', self.env.log())
 
     def test_a_run_folder_reached_through_a_link_is_neither_chmodded_nor_cleared(self):
@@ -693,6 +693,48 @@ class ArtifactsTests(Base):
         self.assertTrue((moved / 'harvested-ok').exists())
         self.assertIn('not published', self.env.log())
         os.chmod(moved, 0o700)
+
+    def test_a_run_folder_with_no_mode_still_has_its_findings_in_the_results(self):
+        self.env.cfg({'result_text': 'VERDICT: minor, 1\n'})
+        prompt, job = self.start()
+        run = self.written(prompt)
+        (run / 'findings.md').write_text('minor: a.py:3 x\nreported\n')
+        os.chmod(run, 0)
+        self.env.finish(0)
+        self.env.tick(self.at(6, 31))
+        self.assertEqual((self.result_folder() / 'findings.md').read_text(), 'minor: a.py:3 x\nreported\n')
+        self.assertTrue((job / 'artifacts' / 'internal' / run.name / 'harvested-ok').is_file())
+
+    def test_a_link_swapped_in_for_the_run_folder_while_its_mode_is_restored_is_not_followed(self):
+        for swap in ('the run folder', 'the folder above it'):
+            with self.subTest(swap):
+                self.setUp()
+                self.env.cfg({'result_text': 'VERDICT: clean\n'})
+                prompt, job = self.start()
+                run = self.written(prompt)
+                (run / 'findings.md').write_text('minor: a.py:3 x\nreported\n')
+                victim = self.env.tmp / ('victim-' + swap.split()[-1])
+                (victim / run.name).mkdir(parents=True)
+                os.chmod(victim / run.name, 0o500)
+                real_open = os.open
+                swapped = []
+
+                def racing_open(path, flags, *args, **kwargs):
+                    if not swapped and swap == 'the run folder' and path == run.name and flags & getattr(os, 'O_PATH', 0):
+                        swapped.append(1)
+                        shutil.rmtree(run)
+                        run.symlink_to(victim / run.name)
+                    if not swapped and swap == 'the folder above it' and path == str(run.parent) and not kwargs.get('dir_fd'):
+                        swapped.append(1)
+                        run.parent.rename(run.parent.with_name('moved-away'))
+                        run.parent.symlink_to(victim)
+                    return real_open(path, flags, *args, **kwargs)
+                with mock.patch.object(os, 'open', racing_open):
+                    self.env.finish(0)
+                    self.env.tick(self.at(6, 31))
+                self.assertEqual(swapped, [1])
+                self.assertEqual(os.stat(victim / run.name).st_mode & 0o777, 0o500)  # not chmodded through the link
+                os.chmod(victim / run.name, 0o700)
 
     def test_a_run_without_findings_gets_no_marker_and_a_link_in_its_place_is_not_followed(self):
         kept = self.harvested('VERDICT: clean\n', findings=None)
