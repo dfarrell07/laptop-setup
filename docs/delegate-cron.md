@@ -14,7 +14,7 @@ greps the source for the names it must never contain.
 ```text
 delegate-cron validate                # the catalog, its prompt files and their hashes
 delegate-cron plan                    # each task's next fire; the elastic prompts
-delegate-cron sign --key KEYFILE [--bump]  # owner: one touch, writes catalog.yml.sig (refused when validate fails)
+delegate-cron sign --key KEYFILE [--bump]  # owner: one touch, writes catalog.yml.sig (1: refused, 3: the key gave no signature)
 delegate-cron sign --key KEYFILE --expect-sha256 HEX  # the same, only if catalog.yml still has the sha256 you read
 delegate-cron verify                  # signature, validation and prompt hashes: 0 trusted, 1 not
 delegate-cron status [--json]         # trust, runs going, each task's last outcome (--json: and last start), elastic
@@ -173,16 +173,20 @@ installed files it will remove, the spec's digest (each signer refuses a catalog
 every key that will be trusted; it waits for a typed `yes`, then trusts the key, enables both,
 applies the chunks (no sudo), installs exactly the bytes it printed and signs both with two touches, one right after the other,
 checking the installed files before and after each signature (a signature over files that changed is removed). A missed touch or
-the wrong key costs nothing: Enter asks for that touch again. What runs after the second touch needs nobody. Read the printed
+the wrong key costs nothing: Enter asks for that touch again, three tries in all. A refusal that no touch cures stops
+at once. That question waits without a deadline, so that the
+two touches stay together; at the second one the lapse burner runs beside the scheduler meanwhile, which only uses budget faster.
+What runs after the second touch needs nobody. A run that fails between the touches still runs the apply that removes the burner,
+because the scheduler is live by then; after a Ctrl-C the last line names it. Read the printed
 text, not the staging folder: any process of your user can change it. The staged delegate-cron files must equal what
 the repository's stager renders for
 this machine (the generation aside). After a `make pull` that changed a prompt they do not: in a checkout on `main` with no local change,
 no unpushed commit and none known to be missing, `fleet-sign` shows and signs the checkout's own render and stages it
 again after the `yes`, so there is no
-step to remember; in any other checkout it refuses and says why. A staging that holds an `@LIVE_PROOF@` or any other `@NAME@`
-placeholder is refused (the stager writes none); the swarm spec is compared to no rendering but must pass the check `agent-swarm sign`
-makes, validate at the files level (mode bypass, an unknown key, a missing serial, a file over 100000 bytes or too long a schedule
-prompt refuse before the `yes`, in the preview too); a re-run raises the catalog's
+step to remember; in any other checkout it refuses and says why. The stager writes no `@LIVE_PROOF@` or other `@NAME@`
+placeholder, so a staging that holds one is treated the same way; the swarm spec is compared to no rendering but must pass the check
+`agent-swarm sign` makes, validate at the files level (mode bypass, an unknown key, a missing serial, a file over 100000 bytes or too
+long a schedule prompt refuse before the `yes`, in the preview too); a re-run raises the catalog's
 generation past the one already accepted (also when the bytes are unchanged but the scheduler accepted another catalog at that
 generation; after a run that stopped past the install, the same staging keeps the generation that run installed and showed, except
 with `@LIVE_PROOF@`, whose filled time differs on each run, so the generation is raised again), and any
@@ -199,10 +203,10 @@ again after the fix.
 
 What to check before the `yes`, in the short list the screen ends with: the commit it names is the newest on `main` at GitHub (look from
 another device; the command itself asks GitHub nothing and says when this checkout last did) and has no local change, and the agents
-listed are the ones you want. That commit is all there is to compare for
-the catalog, because it is rendered from it. A hash that an agent wrote down (a to-do, a chat) proves only that nothing changed since the
-agent looked: it goes stale with every merge, comes from the same user account, and a wrong catalog would have the matching wrong
-hash. The swarm spec is private to the machine and has no outside copy, so reading the agents and their prompts is the check.
+listed are the ones you want. The catalog is rendered from that commit. The catalog sha256 and swarm digest above the question
+must match the ones in the `fleet-sign-*` todo item (`make fleet-hashes-check` says when a merge has moved them). A match proves
+that nothing changed since an agent looked, not that the content is right: the item comes from the same user account.
+The swarm spec is private to the machine and has no outside copy, so reading the agents and their prompts is the check.
 
 To know the values before the run, `make fleet-sign-preview` (no key, no touch, nothing installed or written) prints the catalog sha256
 and swarm digest the screen will show for the staging as it is now, with the generation bump applied (so the staged `catalog.yml`'s own
