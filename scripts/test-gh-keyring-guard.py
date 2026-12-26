@@ -4,14 +4,20 @@
 import os
 import pty
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 GUARD = ROOT / 'roles/dotfiles/files/gh-keyring-guard'
+ANSIBLE = ROOT / '.venv/bin/ansible-playbook'
+if not ANSIBLE.exists():
+    ANSIBLE = Path(shutil.which('ansible-playbook') or 'ansible-playbook')
 
 
 # GetAll replies, as busctl prints them: a Get as a new connection's first message can abort gnome-keyring 50.
@@ -145,6 +151,42 @@ class GhKeyringGuard(unittest.TestCase):
             self.assert_passed(self.run_gh('auth', 'status', stdin=follower, stderr=subprocess.DEVNULL))
         finally:
             os.close(follower)
+
+    def test_the_role_guards_a_packaged_tool_and_leaves_the_owners_file_alone(self):
+        tasks = yaml.safe_load((ROOT / 'roles/dotfiles/tasks/main.yml').read_text())
+        tasks = [task for task in tasks if 'keyring guards' in task['name']]
+        self.assertEqual(len(tasks), 2)
+        packaged, local = self.home / 'packaged', self.home / '.local/bin'
+        packaged.mkdir()
+        local.mkdir(parents=True)
+        variables = {'ansible_facts': {'system': 'Linux', 'user_dir': str(self.home)}, 'role_path': str(ROOT / 'roles/dotfiles')}
+        play = [{'hosts': 'localhost', 'gather_facts': False, 'vars': variables, 'tasks': tasks}]
+        (self.home / 'files').symlink_to(ROOT / 'roles/dotfiles/files')
+        (self.home / 'play.yml').write_text(yaml.safe_dump(play, width=1000).replace('/usr/bin/', f'{packaged}/'))
+
+        def apply():
+            done = subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', 'play.yml'],
+                                  cwd=self.home, capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL,
+                                  env=dict(os.environ, HOME=str(self.home), ANSIBLE_LOCAL_TEMP=str(self.home / 'tmp'), ANSIBLE_REMOTE_TEMP=str(self.home / 'tmp'),
+                                           ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh')))
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+        guards = {'gh': GUARD, 'acli': GUARD.with_name('acli-session-guard')}
+        apply()
+        self.assertEqual(list(local.iterdir()), [], 'no packaged tool, no guard')
+        for tool in guards:
+            (packaged / tool).touch()
+        (local / 'gh').write_text('# gh-keyring-guard, an older one\n')
+        apply()
+        for tool, guard in guards.items():
+            self.assertEqual((local / tool).read_text(), guard.read_text())
+            self.assertEqual((local / tool).stat().st_mode & 0o777, 0o755)
+        (local / 'gh').write_text('the owner put this here\n')
+        (local / 'acli').unlink()
+        (local / 'acli').symlink_to(self.home / 'elsewhere')
+        apply()
+        self.assertEqual((local / 'gh').read_text(), 'the owner put this here\n')
+        self.assertTrue((local / 'acli').is_symlink())
 
 
 if __name__ == '__main__':
