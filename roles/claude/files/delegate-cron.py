@@ -2358,7 +2358,8 @@ def worst_verdict(texts):
     """The worst of the answers' verdicts, as one of our own three words, or None. It is all of an answer that status shows."""
     found = []
     for data in texts:
-        match = VERDICT_WORD_RE.match(data.decode('utf-8', 'replace').lstrip())
+        first = next((line for line in data.decode('utf-8', 'replace').splitlines() if visible(line)), '')
+        match = VERDICT_WORD_RE.match(''.join(ch for ch in first if unicodedata.category(ch) != 'Cf'))  # as result_ok reads it
         if match:
             found.append(match.group(1).lower())
     return max(found, key=VERDICTS.index) if found else None

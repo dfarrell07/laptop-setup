@@ -2558,6 +2558,9 @@ class HarvestTests(Base):
     def test_a_verdict_after_a_zero_width_mark_is_ok(self):
         for mark in ('\u200b', '\u2060', '\u200e', '\u200b\u200b**', '**\u200b'):
             self.assertEqual(self.outcome_of(mark + 'VERDICT: clean\n', expect='verdict'), 'ok', repr(mark))
+            self.setUp()
+            last = self.run_with(mark + 'VERDICT: minor (1)\n', expect='verdict')['last']
+            self.assertEqual((last['outcome'], last.get('verdict')), ('ok', 'minor'), repr(mark))  # status shows the same word
 
     def test_an_answer_saying_the_run_failed_is_no_result_whatever_is_expected(self):
         for expect in ('any', 'verdict'):
