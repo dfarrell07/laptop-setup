@@ -628,6 +628,11 @@ class OneScriptReadsEveryCommandOnce(unittest.TestCase):
                     ('env - cat > f <<EOF\nx\nEOF', 'Write tool')])
         self.check([('env - pkill -f gate', 'TaskStop')], background=True)
 
+    def test_tee_with_a_stdout_redirect_writes_a_file(self):
+        self.check([('tee > f <<EOF\nx\nEOF', 'Write tool'), ('cat <<EOF | tee > f\nx\nEOF', 'Write tool'),
+                    ('tee >> f <<EOF\nx\nEOF', 'Edit tool'), ('tee -a f > g <<EOF\nx\nEOF', 'Write tool')])
+        self.passes(['tee > /dev/null <<EOF\nx\nEOF', 'tee >&2 <<EOF\nx\nEOF'])
+
     def passes(self, commands, background=False):
         for command in commands:
             with self.subTest(command=command):

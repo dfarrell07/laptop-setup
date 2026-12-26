@@ -278,7 +278,7 @@ def stage(text, shown):
 
 
 def writes_file(shown, text):
-    """'write' or 'append' for a segment that is a cat with a stdout redirect to a file, or a tee with a file argument
+    """'write' or 'append' for a segment that is a cat with a stdout redirect to a file, or a tee with a file argument or redirect
     (not sudo's: the redirect and the file belong to the user's shell); else ''. `shown` is the masked text, `text`
     the same span unmasked, where a quoted target such as "/dev/null" can still be read."""
     shown = PROCESS_SUBSTITUTION.sub(lambda m: ' ' * len(m.group(0)), shown)
@@ -286,18 +286,17 @@ def writes_file(shown, text):
     args = words[1:]
     if 'sudo' in chain or 'doas' in chain:
         return ''
-    if name == 'cat':
-        ops = [m.group('op') for m in REDIRECT.finditer(shown)
-               if is_file(text[m.start('target'):m.end('target')])
-               and not (m.group('amp') and re.fullmatch(r'\d+|-', m.group('target')))]  # >&2 is not a file
-        return ('append' if all(op == '>>' for op in ops) else 'write') if ops else ''
-    if name == 'tee':
-        files = [a for a in args if a != '--' and not a.startswith('-') and is_file(a)]
-        if not files:
-            return ''
+    ops = [m.group('op') for m in REDIRECT.finditer(shown)
+           if is_file(text[m.start('target'):m.end('target')])
+           and not (m.group('amp') and re.fullmatch(r'\d+|-', m.group('target')))]  # >&2 is not a file
+    kinds = ['append' if op == '>>' else 'write' for op in ops]
+    if name == 'tee':  # a file argument, or the stdout redirect of `tee > f`
         options = [a for a in args if a.startswith('-') and a != '-']
-        return 'append' if any(a == '--append' or (not a.startswith('--') and 'a' in a) for a in options) else 'write'
-    return ''
+        appending = any(a == '--append' or (not a.startswith('--') and 'a' in a) for a in options)
+        kinds += ['append' if appending else 'write' for a in args if a != '--' and not a.startswith('-') and is_file(a)]
+    elif name != 'cat':
+        return ''
+    return 'write' if 'write' in kinds else 'append' if kinds else ''
 
 
 def end_word(m):
