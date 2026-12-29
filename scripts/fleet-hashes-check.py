@@ -71,7 +71,10 @@ def run(cmd, timeout=60, **kw):
 
 
 def preview_at(ref, python, config, repo):
-    """The preview of `ref`'s own tree: a detached worktree with this checkout's config.yml, removed afterwards."""
+    """The preview of `ref`'s own tree: a detached worktree with this checkout's config.yml, removed afterwards. A python given as a
+    relative path (`make fleet-hashes-check` passes .venv/bin/python3) is made absolute first: it runs from the temporary worktree."""
+    if os.sep in python:
+        python = os.path.abspath(python)
     try:
         scratch = Path(tempfile.mkdtemp(prefix='fleet-hashes-', dir=os.environ.get('TMPDIR') or None))
     except OSError as err:
