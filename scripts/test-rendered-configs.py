@@ -1338,11 +1338,12 @@ class RenderedConfigTests(unittest.TestCase):
                 self.assertEqual({b.get('separator_block_width') for b in arrays[0]}, {expect})
 
     @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
-    def test_bar_shortens_its_text_in_levels_to_stay_inside_its_character_budget(self):
-        """Over desktop_i3status_max_chars (the fields' characters plus a cell of gap each) no field is dropped: the
-        text gets shorter a level at a time (first load average only and no count of 1; shorter names; no units; no
-        labels, the temperatures, VOL, MIC, CTR and VM last), so the workspace buttons keep their room; the VM count
-        shows at every level; 0 turns the limit off."""
+    def test_bar_text_follows_the_open_workspaces_in_levels_and_drops_no_field(self):
+        """The bar's text gets the room the least wide active output leaves next to the workspace buttons open now (name
+        length + 2 each): few workspaces or a wide display, the clear text; more or narrower, shorter a level at a time
+        (shorter names, no units, no labels, only the first load average last), no field ever dropped, a count on every
+        agent shown, the VM count at every level; with no sway or jq the assumed width and ten buttons; fit off leaves
+        the full text."""
         blocks = ('[{"name":"cpu_usage","full_text":"CPU 09%"},{"name":"load","full_text":"LOAD 0.95 0.40 0.36"},'
                   '{"name":"cpu_temperature","instance":"0","markup":"none","full_text":"44\u00b0C"},'
                   '{"name":"memory","full_text":"RAM 4.5 GiB/61.4 GiB"},{"name":"disk_info","full_text":"/ 259.2 GiB/952.3 GiB"},'
@@ -1351,7 +1352,11 @@ class RenderedConfigTests(unittest.TestCase):
                   '{"name":"wireless","full_text":"WIFI  63%"},{"name":"time","full_text":"Tue 29 Dec 15:54"}]')
         ps = 'printf "pts/0 claude claude --name a\\npts/1 codex codex\\npts/2 claude claude\\n"'
 
-        def run(budget):
+        def workspaces(names, outputs):
+            return json.dumps([{'num': int(n), 'name': n, 'focused': n == names[0], 'output': o}
+                               for n, o in zip(names, outputs)], indent=2)
+
+        def run(width, names=('1',), sway=True, outputs=None, displays=None):
             with tempfile.TemporaryDirectory() as name:
                 root = Path(name, 'hwmon-root')
                 for index, chip, value in [('hwmon5', 'nvme', '32850'), ('hwmon7', 'amdgpu', '37000')]:
@@ -1362,62 +1367,106 @@ class RenderedConfigTests(unittest.TestCase):
                 cpu_file.parent.mkdir(parents=True)
                 cpu_file.write_text('43750\n')
                 script = self.read('bar_status_extra_temps').replace(BAR_TEMP_PATH, str(cpu_file))
-                script = script.replace('max_cells=205', f'max_cells={budget}')
+                script = script.replace('fallback_chars=235', f'fallback_chars={width}')
+                self.assertIn(f'fallback_chars={width}', script)
+                if width == 0:
+                    script = script.replace('fit_text=1', 'fit_text=0')
+                self.assertIn('cell_x100=654', script)
                 # not the host's battery: a discharging laptop would add its watts
                 battery = Path(name, 'bat')
                 battery.mkdir()
                 (battery / 'status').write_text('Full\n')
                 script = re.sub(r'(?m)^battery=.*$', lambda _: f'battery={battery}', script)
                 self.assertIn(f'battery={battery}', script)
-                self.assertIn(f'max_cells={budget}', script)
+                Path(name, 'ws.json').write_text(workspaces(list(names), outputs or ['eDP-1'] * len(names)))
+                Path(name, 'out.json').write_text(json.dumps([
+                    {'name': n, 'active': a, 'power': p, 'rect': {'x': 0, 'y': 0, 'width': w, 'height': 900}}
+                    for n, w, a, p in displays or []]))
+                sway_stub = (f'case "$*" in *get_outputs*) {"cat " + name + "/out.json" if displays else "exit 1"};; '
+                             f'*) cat "{name}/ws.json";; esac')
                 # no libvirt session socket (XDG_RUNTIME_DIR is empty), the system one active: one guest
                 arrays, result = self.run_bar(script, name, [blocks], env={
                     'BAR_HWMON_ROOT': str(root), 'XDG_RUNTIME_DIR': str(Path(name, 'run'))}, stubs={
                     'ps': ps, 'virsh': 'echo vm1', 'pgrep': 'exit 0',
                     'systemctl': 'case "$*" in *virtqemud*) exit 0;; *) exit 1;; esac',
+                    'swaymsg': sway_stub if sway else 'exit 1',
                     'wpctl': 'echo "Volume: 0.40 [MUTED]"', 'podman': 'printf "a\\n"'})
                 self.assertEqual(result.stderr, '')
                 return arrays[0]
         cells = lambda arr: sum(len(b['full_text']) + 1 for b in arr)
         by_name = lambda arr: {b['name']: b['full_text'] for b in arr if b['name'] not in ('disk_info', 'time')}
+        disks = lambda arr: [b['full_text'] for b in arr if b['name'] == 'disk_info']
         full = run(0)
-        self.assertEqual(run(cells(full)), full)  # exactly the budget: nothing shortened
+        self.assertEqual(run(0, sway=False), full)
         clear = by_name(full)
         self.assertEqual({k: clear[k] for k in ('load', 'agents', 'temp_GPU', 'memory', 'battery', 'volume', 'wireless')},
                          {'load': 'LOAD 0.95 0.40 0.36', 'agents': 'Claude 2 Codex 1', 'temp_GPU': 'GPU 37.0\u00b0C',
                           'memory': 'RAM 4.5/61.4', 'battery': 'BAT 96%', 'volume': 'VOL muted', 'wireless': 'WIFI  63%'})
         self.assertEqual(clear['cpu_temperature'], 'CPU 43.8\u00b0C')
         self.assertEqual(clear['vms'], 'VM 1')
-        disks = lambda arr: [b['full_text'] for b in arr if b['name'] == 'disk_info']
         self.assertEqual(disks(full), ['/ 259.2/952.3G', '/tmp 812.0M/1.1T'])
+        # the width is the text plus the one button of the one workspace (1 + 2); a cell less and it shortens
+        self.assertEqual(run(cells(full) + 3), full)
         # one run per level, each told to fit in one cell less than the last one took
-        levels, budget = [], cells(full) - 1
-        while len(levels) < 7:
-            arr = run(budget)
+        levels, width = [], cells(full) + 2
+        while len(levels) < 8:
+            arr = run(width)
             if levels and cells(arr) == cells(levels[-1]):
                 break
             levels.append(arr)
-            budget = cells(arr) - 1
-        self.assertGreaterEqual(len(levels), 6)
+            width = cells(arr) + 2
+        self.assertEqual(len(levels), 6)
         for arr in levels:  # nothing is dropped
             self.assertEqual([b['name'] for b in arr], [b['name'] for b in full])
         texts = [by_name(arr) for arr in levels]
-        self.assertEqual((texts[0]['load'], texts[0]['agents']), ('LOAD 0.95', 'Claude 2 Codex'))
-        last = texts[-1]
-        self.assertEqual({k: last[k] for k in ('cpu_usage', 'load', 'cpu_temperature', 'temp_GPU', 'temp_SSD', 'memory',
-                                                'battery', 'wireless', 'volume', 'agents', 'vms')},
-                         {'cpu_usage': '09', 'load': '0.95', 'cpu_temperature': '43.8', 'temp_GPU': '37.0',
-                          'temp_SSD': '32.9', 'memory': '4.5/61.4', 'battery': '96', 'wireless': '63', 'volume': 'off',
+        # 1 shorter names, a count on every agent; the load averages all stay
+        self.assertEqual((texts[0]['agents'], texts[0]['load'], texts[0]['volume'], texts[0]['wireless']),
+                         ('CLD 2 CDX 1', 'LOAD 0.95 0.40 0.36', 'VOL off', 'WIFI 63%'))
+        # 2 no units
+        self.assertEqual((texts[1]['cpu_temperature'], texts[1]['temp_GPU'], texts[1]['battery'], texts[1]['wireless']),
+                         ('CPU 43.8', 'GPU 37.0', 'BAT 96', 'WIFI 63'))
+        self.assertEqual(disks(levels[1]), ['/ 259.2/952.3', '/tmp 812.0M/1.1T'])  # the unit stays where they differ
+        # 3 no label on RAM and BAT; 4 none on CPU usage and LOAD, still three averages
+        self.assertEqual((texts[2]['memory'], texts[2]['battery'], texts[2]['cpu_usage']), ('4.5/61.4', '96', 'CPU 09'))
+        self.assertEqual((texts[3]['cpu_usage'], texts[3]['load']), ('09', '0.95 0.40 0.36'))
+        # 5 no label on the rest, the agents as counts; 6 only the first load average
+        self.assertEqual({k: texts[4][k] for k in ('cpu_temperature', 'temp_GPU', 'temp_SSD', 'volume', 'agents', 'vms')},
+                         {'cpu_temperature': '43.8', 'temp_GPU': '37.0', 'temp_SSD': '32.9', 'volume': 'off',
                           'agents': '2/1/0', 'vms': '1'})
-        self.assertEqual(disks(levels[-1]), ['/ 259.2/952.3', '/tmp 812.0M/1.1T'])  # the unit stays where they differ
-        # the steps in between: names, then units, then labels
-        self.assertIn('CLD 2 CDX', [t['agents'] for t in texts])
-        self.assertIn('LOAD 0.95', [t['load'] for t in texts])
-        self.assertTrue(any(t['cpu_temperature'] == 'CPU 43.8' for t in texts))
-        self.assertTrue(any(t['memory'] == '4.5/61.4' and t['cpu_usage'] == 'CPU 09' for t in texts))
-        # each level is shorter than the one before
+        self.assertEqual(texts[4]['load'], '0.95 0.40 0.36')
+        self.assertEqual(texts[5]['load'], '0.95')
         self.assertEqual([cells(a) for a in levels], sorted((cells(a) for a in levels), reverse=True))
-        self.assertGreaterEqual(len({tuple(sorted(t.items())) for t in texts}), 6)
+        # the text follows the workspaces: the same width, more of them, shorter text, still every field
+        ten = [str(n) for n in range(10)]
+        wide = cells(full) + 3
+        many = run(wide, ten)
+        self.assertLess(cells(many), cells(full))
+        self.assertEqual([b['name'] for b in many], [b['name'] for b in full])
+        self.assertNotEqual(by_name(many), clear)
+        self.assertEqual(run(wide, ['1', '2']), run(wide - 3, ['1']))  # each button: its name's length + 2
+        self.assertEqual(run(wide, sway=False), run(wide - 3, ten))  # no sway: ten buttons reserved
+        # the busiest output counts, not all of them added
+        self.assertEqual(run(wide, ['1', '2', '3', '4'], outputs=['a', 'a', 'b', 'b']), run(wide - 3, ['1']))
+        # ten workspaces at the default width fit with every field
+        ten_default = run(235, ten)
+        self.assertEqual([b['name'] for b in ten_default], [b['name'] for b in full])
+        self.assertLessEqual(cells(ten_default), 235 - 30)
+        # the display: its width in logical pixels over 6.54 per character, less the buttons
+        px = lambda room: -(-room * 654 // 100)  # least pixel width giving that many characters
+        small = [('eDP-1', px(cells(full) + 2), True, True)]
+        big = [('DP-1', 2560, True, True)]
+        self.assertEqual(run(1, displays=small), levels[0])  # the laptop panel alone: shorter
+        self.assertEqual(run(1, displays=[('eDP-1', px(cells(full) + 3), True, True)]), full)
+        self.assertEqual(run(1, displays=big, outputs=['DP-1']), full)  # a monitor alone: the clear text
+        # both showing: one text for both, the narrower one's room
+        self.assertEqual(run(1, names=['1', '2'], outputs=['eDP-1', 'DP-1'], displays=small + big), levels[0])
+        # a screen that is off or inactive does not count
+        self.assertEqual(run(1, displays=[('eDP-1', px(cells(full) - 50), True, False)] + big, outputs=['DP-1']), full)
+        self.assertEqual(run(1, displays=[('eDP-1', px(cells(full) - 50), False, True)] + big, outputs=['DP-1']), full)
+        # ten workspaces on the laptop panel alone still keep every field
+        panel = run(1, names=ten, displays=[('eDP-1', 1536, True, True)])
+        self.assertEqual([b['name'] for b in panel], [b['name'] for b in full])
+        self.assertLessEqual(cells(panel), 1536 * 100 // 654 - 30)
 
     def run_sketchybar_script(self, name, stubs, env=None, stderr=''):
         """Run a rendered SketchyBar script with stub commands first on PATH; returns {item: {key: value}} from the

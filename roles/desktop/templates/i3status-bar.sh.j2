@@ -13,7 +13,9 @@ set -u
 show_vpn={{ desktop_i3status_vpn | bool | ternary('1', '0') }}
 show_vm={{ desktop_status_vm | bool | ternary('1', '0') }}
 separator_width={{ desktop_i3status_separator_width | int }}
-max_cells={{ desktop_i3status_max_chars | int }}
+fit_text={{ desktop_i3status_fit | bool | ternary('1', '0') }}
+cell_x100={{ (desktop_i3status_cell_px | float * 100) | round | int }}
+fallback_chars={{ desktop_i3status_fallback_chars | int }}
 show_extra_temps={{ desktop_status_extra_temps | bool | ternary('1', '0') }}
 # VPNs (NetBird on CSB, Tailscale, desktop_i3status_vpns_extra): names, status commands, the regex that means connected
 {% set _vpns = desktop_i3status_vpns if desktop_i3status_vpn | bool else [] %}
@@ -347,17 +349,17 @@ chip_temp_milli() { # chip name
   return 1
 }
 
-# Keeping the text inside max_cells (the fields' characters plus one cell of gap each) leaves the workspace buttons, 0 to
-# 9 at least, room at the left edge: swaybar right-aligns the text and lets it run over them. No field is dropped for
-# room: the text gets shorter, a level at a time, until it fits, from the 0 below (the clear forms) to 6 (the last
-# resort, where clarity is given up to keep every field). The levels add up:
-#   1 only the first load average; no count for one agent
-#   2 shorter names (CLD, CDX, AGY for Claude, Codex, Gemini), "off" for "muted", no padding in NET and WIFI
-#   3 no units: %, and °C, and the one unit of the disk, NET (when both rates share it)
-#   4 no label on RAM, BAT, WIFI, NET
-#   5 no label on CPU usage and LOAD
-#   6 no label on the temperatures, VOL, MIC, CTR, VM; agents as Claude/Codex/Gemini counts (3/1/0)
-# max_cells 0 turns this off.
+# The text follows the workspaces open now and the display: swaybar right-aligns it and lets it run over the workspace
+# buttons at the left edge, so each update gets the longest text that fits next to the buttons (a button is its name's
+# length plus 2 characters wide), in the room bar_room() works out from the active outputs. Little in the way: the clear
+# text; more workspaces or a smaller display: shorter, a level at a time, none of them dropping a field. Each level adds
+# to the ones before:
+#   1 shorter names (CLD 5 CDX 1 AGY 1 for Claude, Codex, Gemini), "off" for "muted", no padding in NET and WIFI
+#   2 no units: %, and °C, and the one unit of the disk, NET (when both rates share it)
+#   3 no label on RAM, BAT, WIFI, NET
+#   4 no label on CPU usage and LOAD
+#   5 no label on the temperatures, VOL, MIC, CTR, VM; agents as Claude/Codex/Gemini counts (3/1/0)
+#   6 only the first load average
 text_re='"full_text":"([^"]*)"'
 count_cells() { # sets cell_total from $line
   # characters, not bytes (the bar may start in the C locale); local, so i3status keeps its own locale
@@ -375,9 +377,9 @@ shrink_text() { # name text level: sets shrunk, the text at that level
     load)
       if [[ $t == "LOAD "* ]]; then
         v=${t#LOAD }
-        v=${v%% *}
+        ((l >= 6)) && v=${v%% *}
         t="LOAD $v"
-        ((l >= 5)) && t=$v
+        ((l >= 4)) && t=$v
       fi ;;
     agents)
       if [[ $t != AI* ]]; then
@@ -386,52 +388,47 @@ shrink_text() { # name text level: sets shrunk, the text at that level
           case $1 in Claude) c=$2 ;; Codex) x=$2 ;; Gemini) g=$2 ;; esac
           shift 2
         done
-        if ((l >= 6)); then
+        if ((l >= 5)); then
           t="${c:-0}/${x:-0}/${g:-0}"
         elif ((l >= 1)); then
-          names=(Claude Codex Gemini)
-          ((l >= 2)) && names=(CLD CDX AGY)
           t=
-          for pair in "0:$c" "1:$x" "2:$g"; do
-            v=${pair#*:}
-            [[ -n $v ]] || continue
-            t+=${t:+ }${names[${pair%%:*}]}
-            [[ $v == 1 ]] || t+=" $v"
-          done
+          [[ -z $c ]] || t+="CLD $c"
+          [[ -z $x ]] || t+="${t:+ }CDX $x"
+          [[ -z $g ]] || t+="${t:+ }AGY $g"
         fi
       fi ;;
     cpu_temperature | temp_GPU | temp_SSD)
       # a lone CPU temperature has no label: its unit stays until the last level
-      if ((l >= 6)) || { ((l >= 3)) && [[ $t == [A-Z][A-Z][A-Z]\ * ]]; }; then t=${t//°C/}; fi
-      ((l >= 6)) && [[ $t =~ ^[A-Z]{3}\ (.*)$ ]] && t=${BASH_REMATCH[1]} ;;
+      if ((l >= 5)) || { ((l >= 2)) && [[ $t == [A-Z][A-Z][A-Z]\ * ]]; }; then t=${t//°C/}; fi
+      ((l >= 5)) && [[ $t =~ ^[A-Z]{3}\ (.*)$ ]] && t=${BASH_REMATCH[1]} ;;
     cpu_usage)
-      ((l >= 3)) && t=${t/\%/}
-      ((l >= 5)) && t=${t#CPU } ;;
-    memory) ((l >= 4)) && t=${t#RAM } ;;
+      ((l >= 2)) && t=${t/\%/}
+      ((l >= 4)) && t=${t#CPU } ;;
+    memory) ((l >= 3)) && t=${t#RAM } ;;
     disk_info)
       v=${t##* }
-      ((l >= 3)) && [[ $v =~ ^[0-9.,]+/[0-9.,]+[KMGT]$ ]] && t=${t%[KMGT]} ;;
+      ((l >= 2)) && [[ $v =~ ^[0-9.,]+/[0-9.,]+[KMGT]$ ]] && t=${t%[KMGT]} ;;
     battery)
-      ((l >= 3)) && t=${t/\%/}
-      ((l >= 4)) && t=${t#BAT } ;;
+      ((l >= 2)) && t=${t/\%/}
+      ((l >= 3)) && t=${t#BAT } ;;
     wireless)
       if [[ $t =~ ^WIFI\ +([0-9]+)%$ ]]; then
         v=${BASH_REMATCH[1]}
-        if ((l >= 4)); then t=$v; elif ((l >= 3)); then t="WIFI $v"; elif ((l >= 2)); then t="WIFI $v%"; fi
+        if ((l >= 3)); then t=$v; elif ((l >= 2)); then t="WIFI $v"; elif ((l >= 1)); then t="WIFI $v%"; fi
       fi ;;
     volume | mic)
-      ((l >= 2)) && t=${t/ muted/ off}
-      ((l >= 3)) && t=${t/\%/}
-      ((l >= 6)) && t=${t#VOL } && t=${t#MIC } ;;
-    containers) ((l >= 6)) && t=${t#CTR } ;;
-    vms) ((l >= 6)) && t=${t#VM } ;;
+      ((l >= 1)) && t=${t/ muted/ off}
+      ((l >= 2)) && t=${t/\%/}
+      ((l >= 5)) && t=${t#VOL } && t=${t#MIC } ;;
+    containers) ((l >= 5)) && t=${t#CTR } ;;
+    vms) ((l >= 5)) && t=${t#VM } ;;
     net)
-      if ((l >= 2)) && [[ $t =~ ^NET\ ↓\ *([^\ ]+)\ ↑\ *([^\ ]+)$ ]]; then
+      if ((l >= 1)) && [[ $t =~ ^NET\ ↓\ *([^\ ]+)\ ↑\ *([^\ ]+)$ ]]; then
         d=${BASH_REMATCH[1]}
         u=${BASH_REMATCH[2]}
-        if ((l >= 3)) && [[ ${d: -1} == [KMG] && ${d: -1} == "${u: -1}" ]]; then d=${d%?} u=${u%?}; fi
+        if ((l >= 2)) && [[ ${d: -1} == [KMG] && ${d: -1} == "${u: -1}" ]]; then d=${d%?} u=${u%?}; fi
         t="↓$d ↑$u"
-        ((l >= 4)) || t="NET $t"
+        ((l >= 3)) || t="NET $t"
       fi ;;
   esac
   shrunk=$t
@@ -451,16 +448,54 @@ shrink_line() { # level: rewrites $line from its clear forms
     done
   done
 }
+# The room for the text, in characters (cell_total's unit), sets bar_room: swaybar shows one text on every output it is on,
+# so the least room of the active, powered outputs counts: its width (logical pixels from sway, over cell_px, the width of
+# a character) less its workspace buttons. Without sway or jq to say: fallback_chars less ten buttons.
+bar_room() {
+  local out name tok i line w r
+  local -a names=() outputs=()
+  local -A per=()
+  local re='"(name|output)"[[:space:]]*:[[:space:]]*"([^"]*)"'
+  bar_room=$((fallback_chars - 30))
+  command -v swaymsg >/dev/null || return 0
+  bounded workspaces 1 swaymsg -t get_workspaces -r || return 0
+  out=$bounded_out
+  while [[ $out =~ $re ]]; do
+    tok=${BASH_REMATCH[1]}
+    name=${BASH_REMATCH[2]}
+    if [[ $tok == name ]]; then names+=("$name"); else outputs+=("$name"); fi
+    out=${out#*"${BASH_REMATCH[0]}"}
+  done
+  ((${#names[@]} > 0 && ${#names[@]} == ${#outputs[@]})) || return 0
+  for i in "${!names[@]}"; do
+    per[${outputs[i]}]=$((${per[${outputs[i]}]:-0} + ${#names[i]} + 2))
+  done
+  r=0
+  for i in "${per[@]}"; do ((i > r)) && r=$i; done
+  bar_room=$((fallback_chars - r))
+  command -v jq >/dev/null || return 0
+  bounded outputs 1 swaymsg -t get_outputs -r || return 0
+  out=$(jq -r '.[] | select(.active and .power != false) | "\(.name) \(.rect.width)"' <<<"$bounded_out" 2>/dev/null) || return 0
+  r=
+  while read -r name w; do
+    [[ $w =~ ^[0-9]+$ ]] || continue
+    i=$((w * 100 / cell_x100 - ${per[$name]:-0}))
+    if [[ -z $r ]] || ((i < r)); then r=$i; fi
+  done <<<"$out"
+  [[ -z $r ]] || bar_room=$r
+  return 0
+}
 fit_line() {
   local level line0=$line
-  ((max_cells > 0)) || return 0
+  ((fit_text)) || return 0
+  bar_room
   count_cells
-  ((cell_total <= max_cells)) && return 0
+  ((cell_total <= bar_room)) && return 0
   for level in 1 2 3 4 5 6; do
     line=$line0
     shrink_line "$level"
     count_cells
-    ((cell_total <= max_cells)) && return 0
+    ((cell_total <= bar_room)) && return 0
   done
   return 0
 }
