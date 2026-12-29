@@ -77,12 +77,15 @@ def checks(data, repo):
         match = re.search(r'/actions/runs/(\d+)', item.get('detailsUrl') or item.get('targetUrl') or '')
         out.append((name, pending, bad, match.group(1) if match else None))
     newer = replaced(repo, data['headRefOid']) if any(bad for _, _, bad, _ in out) else {}
+    seen = {(name, run) for name, _, _, run in out}
     settled = []
     for name, pending, bad, run in out:
         if not (bad and run in newer):
             settled.append((name, pending, bad, run))
         elif newer[run]['status'] != 'completed':
             settled.append((name, True, False, run))
+        elif (name, str(newer[run]['id'])) in seen:
+            continue  # the newer run reports this very job: its own check says how it went
         elif newer[run].get('conclusion') != 'success':  # it ended badly and its jobs may never show: the failure stands
             settled.append((name, pending, bad, run))
     return settled
