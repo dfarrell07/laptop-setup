@@ -122,6 +122,12 @@ width() { # level: sets need, the shown fields' width in thousandths of a point 
     need=$((need + ${#t} * cw + 14000))
   done
 }
+# age file: seconds since file changed (a large number when it does not exist)
+age() {
+  local t
+  t=$(date -r "$cache/$1" +%s 2>/dev/null) || t=0
+  echo $(($(date +%s) - t))
+}
 # One run at a time merges and sends: the timer, volume, power and refit runs overlap, and one holding an older read
 # would put old labels back. A killed run's lock goes after 5 s; a run that cannot take it goes on without.
 lock() {
@@ -219,12 +225,6 @@ if [[ ${SENDER:-} == volume_change ]]; then
   exit
 fi
 
-# age file: seconds since file changed (a large number when it does not exist)
-age() {
-  local t
-  t=$(date -r "$cache/$1" +%s 2>/dev/null) || t=0
-  echo $(($(date +%s) - t))
-}
 # Cached probe: prints the cache file's content when younger than $2 seconds, else runs $3.. and stores its output
 cached() {
   local file=$cache/$1 max=$2 out
@@ -411,7 +411,7 @@ if [[ -n $slow ]]; then
     hide bat
   fi
 
-  # CTR: running containers in the podman machine; no field without podman or with the machine stopped. A busy
+  # CTR: running containers in the podman machine; no field at zero, without podman or with the machine stopped. A busy
   # machine gets 5 s, and one that answers in none keeps the last count rather than blanking the field.
   ctr_probe() {
     local out rc
@@ -422,7 +422,7 @@ if [[ -n $slow ]]; then
     ((rc == 0)) && printf '%s' "$out" | grep -c .
   }
   ctr=$(cached ctr 30 ctr_probe)
-  if [[ -n $ctr ]]; then set_field ctr "CTR $ctr"; else hide ctr; fi
+  if [[ -n $ctr && $ctr != 0 ]]; then set_field ctr "CTR $ctr"; else hide ctr; fi
 
   # VM: running podman machines, the only VM tool the repo provisions on a Mac (a Lima, colima, UTM or Tart guest is not
   # counted). One bounded call, cached 30 s like CTR; `machine list` reads the machine records and never starts or wakes

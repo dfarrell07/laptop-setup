@@ -2029,6 +2029,13 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual(items['ctr']['label'], 'CTR 1')
             self.assertEqual(items['vpn.0']['label'], 'Tailscale up')
 
+    def test_sketchybar_hides_ctr_at_zero(self):
+        for out, shown in (('', {'drawing': 'off'}), ('a1\\n', 'CTR 1')):
+            with tempfile.TemporaryDirectory() as name:
+                items = self.run_sketchybar_script('sketchybar_status', {
+                    '__dir': name, 'podman': f'[ "$1" = ps ] && printf "{out}"; exit 0'})
+                self.assertEqual(items['ctr'] if not out else items['ctr']['label'], shown)
+
     def test_sketchybar_vm_field_counts_running_podman_machines(self):
         """VM N from `podman machine list`: shown only above zero, hidden without podman or when it fails, the last count
         kept when it hangs; only podman machines count (the repo provisions no other VM tool on a Mac); the toggle drops it."""
