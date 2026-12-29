@@ -63,8 +63,8 @@ def queued(name):
     return run_check(name, status='QUEUED', conclusion='')
 
 
-def workflow_run(run, sha, pr_number=7, status='queued', workflow=1, base_repo=1, event='pull_request'):
-    return {'id': run, 'head_sha': sha, 'status': status, 'workflow_id': workflow, 'event': event, 'repository': {'id': 1},
+def workflow_run(run, sha, pr_number=7, status='queued', workflow=1, base_repo=1, event='pull_request', conclusion='success'):
+    return {'id': run, 'head_sha': sha, 'status': status, 'conclusion': conclusion, 'workflow_id': workflow, 'event': event, 'repository': {'id': 1},
             'pull_requests': [{'number': pr_number, 'base': {'repo': {'id': base_repo}}}]}
 
 
@@ -122,6 +122,11 @@ class PrLandTests(unittest.TestCase):
         done, calls = self.land([pr(rollup=rollup)], '--timeout', '0', runs=[old, dict(new, status='in_progress')])
         self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
         self.assertFalse(self.merged(calls))
+        # the newer run ended badly before its job showed in the rollup: the old failure stands, nothing is merged
+        for conclusion in ('failure', 'cancelled', 'startup_failure'):
+            done, calls = self.land([pr(rollup=rollup[:1])], runs=[old, dict(new, conclusion=conclusion)])
+            self.assertEqual(done.returncode, 1, conclusion + done.stdout + done.stderr)
+            self.assertFalse(self.merged(calls))
         # a run by hand skips what only a pull request's run checks, and another workflow checks other things
         for other in ({'event': 'workflow_dispatch'}, {'workflow_id': 2}):
             done, calls = self.land([pr(rollup=rollup)], runs=[old, dict(new, **other)])
