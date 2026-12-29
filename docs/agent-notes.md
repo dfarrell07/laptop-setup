@@ -19,11 +19,11 @@ Exit codes of `append` and `read`: 0 done, 2 usage or a broken setup, 3 refused 
 this machine or the spool is full (nothing written). A caller that only mirrors something (the handoff copy) ignores a non-zero
 exit; a caller that must not lose data reads the code.
 
-`read` prints `{event_id, author, counter, ts, area, id, event, payload, sig}` per note, oldest first. `--latest` keeps the
-newest note per id. `--own-latest` keeps each machine's newest `update` about itself (id = author), and verifies and decrypts
-nothing older, so it stays fast as the store grows; it does not report counter gaps. `--since TS` is Unix seconds and looks back a
-further 5 minutes for clock skew. A note that fails verification is left out and counted on stderr. A counter gap or a repeat for an
-author is reported on stderr and is never fatal.
+`read` prints `{event_id, author, counter, ts, area, id, event, payload, sig}` per note, oldest first. `--latest` keeps the newest note
+per id (each author's highest counter, then the latest timestamp across authors). `--own-latest` keeps each machine's newest `update`
+about itself (id = author), and verifies and decrypts nothing older, so it stays fast as the store grows; it does not report counter
+gaps. `--since TS` is Unix seconds and looks back a further 5 minutes for clock skew. A note that fails verification is left out and
+counted on stderr. A counter gap or a repeat for an author is reported on stderr and is never fatal.
 
 ## Areas and events
 
@@ -37,7 +37,7 @@ author is reported on stderr and is never fatal.
 | `runs`, `machine`, `project` | `item update` | per-run records, per-machine state, per-project notes |
 | others in `store.yml` | `item update` | whatever the store lists |
 
-An `id` is 1-128 characters of letters, digits and `. _ : + space -`.
+An `id` is 1-128 characters of letters, digits and `. _ : + space -`, and starts with a letter or digit.
 
 The areas are fixed when the store is created (first `make agent-notes-init`); init refuses a store whose areas differ from its own
 (`other_store`), so a store made with fewer areas is recreated, not migrated. No store exists before that first init.
@@ -178,8 +178,8 @@ A refusal is also shown by `status` as `remote: refused` until the next good syn
 backs the remote steps off to once an hour; moving notes into the checkout still happens every time. A network error
 (`remote: offline`) is retried on the next run.
 
-`append` starts a detached `sync --quick` (one fetch and push, no retries) unless one started in the last 30 seconds, so a note
-usually reaches the remote within seconds without `append` ever waiting for the network or failing on it. Set
+`append` starts a detached `sync --quick` (one fetch and push, retried once on a lost race) unless one started in the last 30 seconds, so a
+note usually reaches the remote within seconds without `append` ever waiting for the network or failing on it. Set
 `AGENT_NOTES_NO_AUTOSYNC=1` to turn that off. The timer (`agent-notes-sync.timer`, every `_claude_agent_notes_sync_minutes`, 10 by
 default; a LaunchAgent on macOS; `roles/claude/tasks/agent_notes_sync.yml`) covers a quick sync that failed, a machine that was
 off and the pull of other machines' notes. Exit 4 (not set up here) and 5 (remote not reached) count as success for both: the
