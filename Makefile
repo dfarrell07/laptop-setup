@@ -805,6 +805,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-chrome.py' \
 	'.venv/bin/python3 -I scripts/test-pull.py' \
 	'.venv/bin/python3 -I scripts/test-pr-land.py' \
+	'.venv/bin/python3 -I scripts/test-push-checked.py' \
 	'.venv/bin/python3 -I scripts/test-worktree-prep.py' \
 	'.venv/bin/python3 -I scripts/test-vault-path.py' \
 	'.venv/bin/python3 -I scripts/test-vault-lock.py' \

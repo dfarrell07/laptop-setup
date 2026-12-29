@@ -157,7 +157,9 @@ runs `git_repos` for one `repo_category`. Scenario names are in `molecule/`.
 ## Testing and CI
 
 - Before committing run the focused `scripts/test-*.py` for the change (`.venv/bin/python3 scripts/test-X.py`) and
-  `make lint` (`make syntax-check` too for Ansible changes). Do not queue a `make gate` per branch: the PR's checks (Script Tests 1-3,
+  `make lint` (`make syntax-check` too for Ansible changes). To push only when they pass, use
+  `scripts/push-checked.py --test scripts/test-X.py -- -u origin BRANCH`: a `| tail` in front of a test hides its exit code.
+  Do not queue a `make gate` per branch: the PR's checks (Script Tests 1-3,
   Ansible Checks, Repository Guards, Node Lint) run the same suites and lint, and gates behind one per-user lock took hours when
   several sessions shared a machine (2026-12-25).
   Run `make gate` (`make lint`, `make syntax-check`, `make test-scripts` and `make check-vars-sync` in parallel) once for a batch of
