@@ -204,7 +204,7 @@
 # The standing agents come back after a reboot or a crash only if something calls `ensure`: a user timer (systemd, Linux; on
 # macOS a LaunchAgent, below). It exists only while the owner has turned ensure on (agent_swarm_ensure_enabled,
 # default false, set after the first signed apply), so a default run adds no schedule. `ensure` itself holds every guard:
-# the verified snapshot, 3 starts a day, auto mode, a session the swarm did not start.
+# the verified snapshot, 3 starts a boot and 12 a day, auto mode, a session the swarm did not start.
 - name: Agent-swarm ensure timer (Linux)
   when: is_linux and not system_is_container
   block:
