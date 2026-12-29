@@ -110,6 +110,21 @@ SWARM = load()
 NOOPS = ('report.error(', 'report.warn(', 'raise SwarmError(', 'raise (Missing if exc.errno == errno.ENOENT else SwarmError)(')
 
 
+def posture_denied(command):
+    """Whether the shipped draft-only posture denies the Bash command, by Claude Code's rule matching as we model it:
+    "prefix:*" is a prefix, otherwise * matches any text. Claude Code 2.1.358 also matches the command with the path
+    taken off its first word (`/usr/libexec/git-core/git-push` as `git-push`), which the git-core and `./git` cases rely on."""
+    deny = json.loads((ROOT / 'roles/claude/files/agent-swarm-posture-draft-only.json').read_text())['permissions']['deny']
+    for text in (command, re.sub(r'^\S*/', '', command)):
+        for rule in deny:
+            body = rule[len('Bash('):-1]
+            if body.endswith(':*') and (text == body[:-2] or text.startswith(body[:-2] + ' ')):
+                return True
+            if not body.endswith(':*') and re.fullmatch('.*'.join(map(re.escape, body.split('*'))), text, re.S):
+                return True
+    return False
+
+
 def mutate(*markers):
     """The script with each marker's rule removed. A marker is either (old, new), replaced once, or a unique string whose
     line's report.error / raise SwarmError becomes a no-op call, so the run goes on as if the rule were not there."""
@@ -2130,22 +2145,43 @@ class Snapshot(Signatures):
         self.assertFalse(any('differs' in e for e in self.check(level=SWARM.HOST, data=self.data)[0]))
 
     def test_the_posture_denies_git_push_forms_and_not_other_commands_that_say_push(self):
-        deny = json.loads((ROOT / 'roles/claude/files/agent-swarm-posture-draft-only.json').read_text())['permissions']['deny']
-
-        def denied(command):  # Claude Code's Bash rules: "prefix:*" is a prefix, otherwise * matches any text
-            for rule in deny:
-                body = rule[len('Bash('):-1]
-                if body.endswith(':*') and (command == body[:-2] or command.startswith(body[:-2] + ' ')):
-                    return True
-                if not body.endswith(':*') and re.fullmatch('.*'.join(map(re.escape, body.split('*'))), command):
-                    return True
-            return False
         for command in ('git push', 'git push origin main', 'git -C wt push', 'git -C wt push origin x',
                         'git -c a=b push', 'git -c a=b push --force', 'git -C wt -c a=b push'):
-            self.assertTrue(denied(command), command)
-        for command in ('git -C wt log --grep pushed', 'git -C wt config --get remote.origin.pushurl',
+            self.assertTrue(posture_denied(command), command)
+        for command in ('git -C wt config --get remote.origin.pushurl',
                         'git -C wt log --grep=push-fix', 'git -c a=b log --oneline'):
-            self.assertFalse(denied(command), command)
+            self.assertFalse(posture_denied(command), command)
+
+    def test_the_posture_denies_the_write_forms_gh_and_git_take_in_other_spellings(self):
+        for command in ('gh pr revert 5', 'gh pr unlock 5', 'gh issue develop 5', 'gh issue unpin 5', 'gh issue unlock 5',
+                        'gh discussion create -t x -b y', 'gh discussion comment 5 -b x', 'gh discussion edit 5 -b x',
+                        'gh agent-task create x', 'gh repo unarchive o/r', 'gh repo autolink create x y', 'gh label clone o/r',
+                        'gh pr -R o/r merge 5', 'gh pr --repo o/r comment 5 -b x', 'gh pr --repo=o/r close 5',
+                        'gh pr -R o/r review 5 --approve', 'gh pr -R o/r create -t x -b y', 'gh issue -R o/r comment 5 -b x',
+                        'gh release -R o/r create v1', 'gh label -R o/r create x', 'gh workflow -R o/r run ci.yml',
+                        'gh run -R o/r rerun 5', 'gh secret -R o/r set X', 'gh variable -R o/r set X',
+                        'gh discussion -R o/r comment 5 -b x', 'gh cache -R o/r delete 5',
+                        'gh agent-task -R o/r create x', 'gh repo --yes=true delete o/r', 'gh gist --public=true create f',
+                        'gh -R o/r pr merge 5', 'gh --repo=o/r issue comment 5 -b x', 'gh -XPOST api repos/o/r/issues/1/comments -f body=x',
+                        'gh --method=POST api repos/o/r/issues', 'gh --yes=true repo delete o/r', 'gh pr new -t x', 'gh issue new -t x',
+                        'gh repo new x', 'gh release new v1', 'gh gist new f', 'gh gist rename a b', 'gh variable remove X',
+                        'gh codespace create -R o/r', 'gh agent create x', 'gh agents create x', 'gh agent -R o/r create x',
+                        'gh cs create', 'gh codespace delete x', 'gh ext install o/r', 'gh extension upgrade --all',
+                        'gh copilot suggest x', 'gh skill publish', 'gh auth token', 'gh api -iXPOST repos/o/r/issues',
+                        'gh api -ifbody=x repos/o/r/issues/1/comments', 'git config alias.pp push', 'git -P -C . push',
+                        'git --no-pager --git-dir=.git push', 'git --literal-pathspecs push', 'git --exec-path=/x push',
+                        'git --namespace n push', 'git -C wt pushf origin x', 'git -P pushf', 'git --git-dir=.git pushf',
+                        'git -c x=y pushsk',
+                        'git -P push', 'git --no-pager push origin x', 'git --git-dir .git push', 'git --work-tree w push origin x',
+                        'git -p push', 'git --paginate push origin x', 'git --no-optional-locks push', 'git --bare push',
+                        'git --namespace=n push', 'git --config-env=a=B push origin x', 'git pushf', 'git pushsk origin x',
+                        'git send-pack origin', 'git lfs push origin x'):
+            self.assertTrue(posture_denied(command), command)
+        for command in ('gh pr view 5 -R o/r', 'gh pr view 5 --repo o/r --json state', 'gh issue list -R o/r', 'gh run view 5 -R o/r',
+                        'gh discussion view 5', 'gh label list -R o/r', 'git -P log -3',
+                        'git --git-dir .git log -3', 'git --work-tree w status', 'git -P log --grep=push-fix',
+                        'git --no-optional-locks status', 'gh run list -R o/r', 'gh api repos/o/r/pulls/5'):
+            self.assertFalse(posture_denied(command), command)
 
     def test_status_without_anything_applied(self):
         code, out, _ = self.cli('status', '--json')
@@ -2437,25 +2473,29 @@ class Ensure(Snapshot):
         for rule in ('gh issue comment:*', 'gh issue create:*', 'gh issue edit:*', 'gh issue close:*', 'gh pr create:*',
                      'gh pr edit:*', 'gh pr ready:*', 'gh gist create:*', 'gh release create:*', 'gh release delete:*',
                      'gh workflow run:*', 'gh run rerun:*', 'gh run cancel:*', 'gh repo create:*', 'gh repo delete:*',
-                     'gh secret set:*', 'gh variable set:*', 'env git push*'):
+                     'gh secret set:*', 'gh variable set:*', 'git -* push*', 'env *git *', 'env *gh *',
+                     'command gh*', '*bin/gh *', '*bin/git *', 'git *lias.*', '*pushsk*', 'git send-pack*', 'gh auth*',
+                     'git *nclude.path*', 'git *ncludeIf.*', 'git-push*'):
             self.assertIn('Bash(%s)' % rule, deny)
         for rule in ('gh release:*', 'gh secret:*', 'gh variable:*', 'git --git-dir=* push*'):  # too wide: they deny reads
             self.assertNotIn('Bash(%s)' % rule, deny)
 
-        def denied(command):
-            for rule in deny:
-                body = rule[len('Bash('):-1]
-                if body.endswith(':*') and (command == body[:-2] or command.startswith(body[:-2] + ' ')):
-                    return True
-                if not body.endswith(':*') and re.fullmatch('.*'.join(map(re.escape, body.split('*'))), command):
-                    return True
-            return False
         for command in ('gh release create v1', 'gh secret set X', 'gh run rerun 5', 'git --git-dir=x push origin y',
-                        'git --git-dir=x push'):
-            self.assertTrue(denied(command), command)
+                        'git --git-dir=x push', 'env gh pr merge 5', 'command gh pr merge 5', 'env git -C . push',
+                        '/usr/bin/git push', '/usr/bin/gh pr merge 5', 'git -C . -c alias.zz=push zz',
+                        'git --config-env=alias.zz=ZZ zz', 'GIT_CONFIG_COUNT=1 git zz', 'git config include.path f',
+                        'sh ~/.config/git/pushsk', 'git -C . send-pack origin', 'git remote-https origin u',
+                        'gh auth status -t', 'gh auth git-credential get', 'git credential fill',
+                        'git -C . credential fill', '/usr/libexec/git-core/git-push', 'git-send-pack origin', 'git -c include.path=f zz',
+                        'git -C r config include.path f', 'git -C . remote-https origin u', 'git -c Alias.zz=push zz',
+                        'git -c Include.path=/f zz', 'git -c includeIf.x.path=f zz', 'git-remote-https origin u', 'git-push'):
+            self.assertTrue(posture_denied(command), command)
         for command in ('gh release list', 'gh release view v1', 'gh secret list', 'gh variable list', 'gh run list',
-                        'gh run view 5', 'git --git-dir=x config push.default', 'git --git-dir=x log -3'):
-            self.assertFalse(denied(command), command)
+                        'gh run view 5', 'git --git-dir=x log -3', 'ls sub/git sub', 'git remote -v', 'git status', 'git log -3 --oneline',
+                        'gh pr view 5', 'gh api repos/o/r/pulls/5', 'git log --grep=pushed', 'git add include/foo.h', 'git status include',
+                        'git commit -m "include the fix"', 'git log --grep=include', 'git log --grep=credential',
+                        'git diff -- docs/git-push.md', 'git log --grep=alias'):  # (the last one: plain `push` only after an option)
+            self.assertFalse(posture_denied(command), command)
 
     def test_a_prompt_swapped_after_the_check_never_reaches_the_launcher(self):
         copy, path = self.swap_after_verify(keep_folder=True)
@@ -3977,6 +4017,114 @@ class Role(unittest.TestCase):
         self.assertEqual(shipped, json.loads(block.split('```', 1)[0]))
         self.assertEqual(sorted(shipped), ['permissions'])
         self.assertEqual(sorted(shipped['permissions']), ['deny'])
+
+    # The `gh api` write-flag deny rules of the draft-only posture before the trim (one pair per spelling: the flag first, the
+    # flag after something). The shipped file holds the rules that replaced them. A Bash rule is a glob: `*` matches
+    # anything, and nothing else does.
+    OLD_GH_API_DENY = [f'Bash(gh api {a}{flag}{b})' for flag, b in (
+        ('-X', '*'), ('--method', ' *'), ('--method=', '*'), ('--field', ' *'), ('--field=', '*'), ('--raw-field', ' *'),
+        ('--raw-field=', '*'), ('--input', ' *'), ('--input=', '*'), ('-f', '*'), ('-F', '*'))
+        for a in ('', '* ')]
+
+    @staticmethod
+    def rule_denies(rules, command):
+        def glob(pattern):
+            return re.fullmatch('.*'.join(re.escape(part) for part in pattern.split('*')), command, re.S)
+        for rule in rules:
+            pattern = rule[len('Bash('):-1]
+            # Claude Code's bare-command rule: `gh api --method *` also matches `gh api --method`
+            if glob(pattern) or (pattern.endswith(' *') and glob(pattern[:-2])):
+                return True
+        return False
+
+    def test_the_trimmed_gh_api_rules_deny_every_spelling_the_old_ones_denied_and_nothing_a_read_needs(self):
+        verbs = ('POST', 'PUT', 'PATCH', 'DELETE', 'post', 'Put', 'pAtCh', 'delete', 'GET')  # any -X is a write form here
+        writes = [[flag, verb] for flag in ('-X', '--method') for verb in verbs]
+        writes += [[flag + verb] for flag in ('-X', '--method=') for verb in verbs]
+        for flag in ('-f', '-F', '--field', '--raw-field'):
+            writes += [[flag, 'a=b'], [flag + '=a=b'], [flag, 'a=@file'], [flag, 'a={"x": 1}']]
+            if len(flag) == 2:
+                writes.append([flag + 'a=b'])  # a short flag takes its value glued on
+        writes += [['--input', 'body.json'], ['--input=body.json'], ['--input', '-'], ['--input', '/dev/stdin']]
+        writes += [[flag] for flag in ('-X', '--method', '--field', '--raw-field', '--input', '-f', '-F')]  # a flag with no value
+        reads = [[], ['--paginate'], ['--slurp'], ['-i'], ['--include'], ['--silent'], ['--verbose'], ['--cache', '1h'],
+                 ['--jq', '.name'], ['-q', '.name'], ['--template', '{{.name}}'], ['-t', '{{.name}}'], ['--hostname', 'h.example'],
+                 ['-H', 'Accept: application/vnd.github+json'], ['--header', 'X-GitHub-Api-Version: 2022-11-28'],
+                 ['--preview', 'x'], ['-p', 'x'], ['--paginate', '--jq', '.[].number']]
+        endpoints = ['repos/o/r/pulls/1', 'user', 'repos/o/r-fork/issues?state=open&per_page=5', 'repos/o/x/contents/-f.txt',
+                     'repos/o/My-Feature/contents/a--method--field--raw-field--input.txt', 'repos/o/A-Xb-Fc-fd/x',
+                     'search/issues?q=a+b', '/repos/o/r/commits/-X', 'rate_limit']
+        # flags before `api` (gh takes them) are matched by no rule of either set: the pre-existing gap, pinned so a change shows
+        prefixes = ('gh api', 'gh -X POST api', 'gh -f a=b api')
+
+        def command(prefix, before, endpoint, after):
+            return ' '.join([prefix, *before, endpoint, *after])
+
+        cases = []  # (command, is a write form, starts with `gh api`)
+        for prefix in prefixes:
+            for endpoint in endpoints:
+                for read in reads:
+                    cases.append((command(prefix, read, endpoint, []), False, prefix == 'gh api'))
+                for read in reads[::5]:  # a few reads beside each write form: the order and the neighbour are what matter
+                    for write in writes:
+                        for before, after in ((write, read), (read, write), ([], write + read), (write + read, [])):
+                            cases.append((command(prefix, before, endpoint, after), True, prefix == 'gh api'))
+                for first in writes[::7]:  # a second write form in the other position, reordered
+                    for second in writes[3::11]:
+                        cases.append((command(prefix, first, endpoint, second), True, prefix == 'gh api'))
+        self.assertGreater(len(cases), 20000)
+        self.assertEqual(len(self.OLD_GH_API_DENY), 22)
+        shipped = json.loads((ROOT / 'roles/claude/files/agent-swarm-posture-draft-only.json').read_text())['permissions']['deny']
+        self.NEW_GH_API_DENY = [rule for rule in shipped if rule.startswith('Bash(gh api') and rule != 'Bash(gh api* -i*)']  # -i* is a later, separate rule (bundled -iXPOST)
+        self.assertEqual(len(self.NEW_GH_API_DENY), 7)
+        for text, write, plain in cases:
+            old, new = self.rule_denies(self.OLD_GH_API_DENY, text), self.rule_denies(self.NEW_GH_API_DENY, text)
+            if old and not new:
+                self.fail('the trim stopped denying: %r' % text)
+            if write and plain and not (old and new):
+                self.fail('a write form no rule set denies: %r' % text)
+            if not write and (old or new):
+                self.fail('a read is denied (old %s, new %s): %r' % (old, new, text))
+            if not plain and (old or new):
+                self.fail('a flag before `api` is denied by a rule meant for `gh api`: %r' % text)
+        # a case that is not a gh api command at all stays out of both
+        for text in ('gh pr view 1', 'gh apix', 'echo gh api -f', 'git log -f', 'ls -X', 'gh repo view'):
+            self.assertFalse(self.rule_denies(self.OLD_GH_API_DENY, text) or self.rule_denies(self.NEW_GH_API_DENY, text), text)
+
+    def test_every_old_gh_api_rule_is_an_instance_of_one_of_the_new_ones(self):
+        # A glob is an instance of another when each string it matches the other matches: a rule is checked by filling each
+        # of its `*` with strings of every kind a command can hold there (nothing, one word, several, a quote, a flag, a
+        # newline), and by dropping the blank before a closing `*` (a matcher that lets `gh api --method *` match
+        # `gh api --method`).
+        fillers = ('', 'x', 'a b', ' ', '"q *"', "'-X'", '-f -F --input', 'repos/o/r?a=1&b=2', '\n', '$(echo)', '=')
+        shipped = json.loads((ROOT / 'roles/claude/files/agent-swarm-posture-draft-only.json').read_text())['permissions']['deny']
+        new = [rule for rule in shipped if rule.startswith('Bash(gh api')]
+        self.assertEqual(len(self.OLD_GH_API_DENY), 22)
+        seen = 0
+        for rule in self.OLD_GH_API_DENY:
+            pattern = rule[len('Bash('):-1]
+            parts = pattern.split('*')
+            variants = [parts]
+            if pattern.endswith(' *'):
+                variants.append(parts[:-2] + [parts[-2].rstrip(' '), ''])
+            for pieces in variants:
+                for fill in fillers:
+                    for second in fillers[:6]:  # the first `*` and the second one need not be alike
+                        text = pieces[0]
+                        for i, piece in enumerate(pieces[1:]):
+                            text += (fill if i == 0 else second) + piece
+                        seen += 1
+                        self.assertTrue(self.rule_denies(new, text), 'no new rule matches %r (from %s)' % (text, rule))
+        self.assertGreater(seen, 500)
+        # the spellings with no blank after the flag, and a leading word of `gh api` followed by nothing
+        for text in ('gh api -XPOST x', 'gh api x -XPOST', 'gh api -fa=b x', 'gh api x -Fa=b', 'gh api --field=x x',
+                     'gh api x --field=x', 'gh api --raw-field=a=b', 'gh api x --input=-', 'gh api --method=POST', 'gh api -X',
+                     'gh api --method', 'gh api x --method', 'gh api  -f a=b'):
+            self.assertTrue(self.rule_denies(new, text), text)
+        # what the new rules deny that the old ones did not: only a word that goes on from a flag name, which gh api has none of
+        for text, extra in (('gh api x --methods', True), ('gh api x --fieldx', True), ('gh api x --inputs', True),
+                            ('gh api x -fx', False), ('gh api x --jq .a', False), ('gh api x -H a:b', False)):
+            self.assertEqual(self.rule_denies(new, text) and not self.rule_denies(self.OLD_GH_API_DENY, text), extra, text)
 
     def test_the_wrapper_renders_and_passes_shellcheck(self):
         result = play(self.out, [{'ansible.builtin.template': {
