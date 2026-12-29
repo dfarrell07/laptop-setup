@@ -2853,6 +2853,11 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     record "delegate-cron" "WARN" "$_cron_bin missing — run: make apply CHUNK=delegate_cron NOSUDO=1"
   elif ! "$_cron_bin" --help &>/dev/null; then
     record "delegate-cron" "WARN" "delegate-cron --help failed: re-run make apply CHUNK=delegate_cron NOSUDO=1"
+  elif { $IS_LINUX && { ! systemctl --user is-enabled delegate-cron.timer &>/dev/null \
+                        || ! systemctl --user is-enabled delegate-cron-watch.timer &>/dev/null; }; } \
+       || { ! $IS_LINUX && { [[ ! -f "$HOME/Library/LaunchAgents/com.laptop-setup.delegate-cron.plist" ]] \
+                             || [[ ! -f "$HOME/Library/LaunchAgents/com.laptop-setup.delegate-cron-watch.plist" ]]; }; }; then
+    record "delegate-cron" "WARN" "the tick or watcher timer is not set up (a stub that prints usage passes --help): re-run make apply CHUNK=delegate_cron NOSUDO=1"
   else
     record "delegate-cron" "PASS"
   fi

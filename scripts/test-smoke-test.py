@@ -538,6 +538,46 @@ class SmokeTests(unittest.TestCase):
                 self.fail('the acli version check waited on the session bus')
             self.assertEqual(result.stdout.strip(), 'acli PASS')
 
+    def test_delegate_cron_check_wants_both_timers_not_just_a_working_help(self):
+        """A stub that prints usage passes --help: the check must also see the tick and the watcher timer enabled."""
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('# delegate-cron (docs/delegate-cron.md)')
+        end = source.index('if [[ -d "$HOME/.claude-personal" ]]', start)
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / 'home'
+            tool = home / '.local/bin/delegate-cron'
+            tool.parent.mkdir(parents=True)
+            tool.write_text('#!/bin/sh\necho usage\n')
+            tool.chmod(0o755)
+            bin_dir = Path(directory) / 'bin'
+            bin_dir.mkdir()
+            enabled = Path(directory) / 'enabled'
+            enabled.write_text('delegate-cron.timer\ndelegate-cron-watch.timer\n')
+            systemctl = bin_dir / 'systemctl'  # `systemctl --user is-enabled UNIT`: exit 0 when UNIT is listed
+            systemctl.write_text(f'#!/bin/sh\ngrep -qx "$3" {enabled}\n')
+            systemctl.chmod(0o755)
+
+            def run(**overrides):
+                env = {'HOME': str(home), 'PATH': f'{bin_dir}:/usr/bin:/bin', 'CONTAINER': '', 'SYSTEM_ONLY': 'false',
+                       'EUID': str(os.getuid())}
+                env.update(overrides)
+                return subprocess.run([BASH, '-c', 'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; };\n'
+                                       '_cron_on=yes; IS_LINUX=${LINUX:-true};\n' + source[start:end]],
+                                      env=env, capture_output=True, text=True, timeout=30).stdout.strip()
+            self.assertEqual(run(), 'delegate-cron PASS')
+            enabled.write_text('delegate-cron.timer\n')
+            self.assertTrue(run().startswith('delegate-cron WARN'), 'the watcher timer is off')
+            enabled.write_text('delegate-cron-watch.timer\n')
+            self.assertTrue(run().startswith('delegate-cron WARN'), 'the tick timer is off')
+            # macOS: the two LaunchAgents stand in for the timers
+            agents = home / 'Library/LaunchAgents'
+            agents.mkdir(parents=True)
+            self.assertTrue(run(LINUX='false').startswith('delegate-cron WARN'))
+            (agents / 'com.laptop-setup.delegate-cron.plist').write_text('x')
+            self.assertTrue(run(LINUX='false').startswith('delegate-cron WARN'))
+            (agents / 'com.laptop-setup.delegate-cron-watch.plist').write_text('x')
+            self.assertEqual(run(LINUX='false'), 'delegate-cron PASS')
+
     def test_swarm_gh_token_check_reports_pending_and_loose_files(self):
         """No token file is pending (a PASS); a missing wrapper WARNs; a loose, empty or symlinked file or folder FAILs."""
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
