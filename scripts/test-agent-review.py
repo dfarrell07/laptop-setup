@@ -93,7 +93,7 @@ class Validate(unittest.TestCase):
         self.check(context=CONTEXT + '\nsecond line is fine in context')
 
     def test_ssh_security_key_type_names_are_not_taken_for_secrets(self):
-        for fine in ('sk-ssh-ed25519@openssh.com', 'sk-ssh-ed25519-cert-v01@openssh.com', 'sk-ecdsa-sha2-nistp256-cert-v01@openssh.com'):
+        for fine in ('sk-learning-dashboard-2026-rollout', 'sk-ssh-ed25519@openssh.com', 'sk-ssh-ed25519-cert-v01@openssh.com', 'sk-ecdsa-sha2-nistp256-cert-v01@openssh.com'):
             with self.subTest(fine=fine):
                 self.check(ready_evidence='the key type is ' + fine)
 
