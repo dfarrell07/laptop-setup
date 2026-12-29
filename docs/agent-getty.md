@@ -61,7 +61,7 @@ manager.
   and so does a personal2 pair on a `profile: work` machine.
 - The status bar's `AI` field counts these daemons with every other running agent, split by provider (`AI Claude 2 Codex 1
   Gemini 1`; a provider with none is left out): right after boot it shows one Claude for the machine manager, one more
-  for `claude/personal`, a Codex for each `codex/*` pair that is up and a Gemini for agy's daemon. A `codex/work` pair on an
+  for each `claude/*` pair, a Codex for each `codex/*` pair that is up and a Gemini for agy's daemon. A `codex/work` pair on an
   API key has no daemon and does not count.
 - A new build of the script or unit does not restart a running pair, since that ends the sessions its daemon started:
   the run warns and names the restart command. On macOS a changed plist does reload the job, which restarts the pair,

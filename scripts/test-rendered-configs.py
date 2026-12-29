@@ -740,6 +740,7 @@ class RenderedConfigTests(unittest.TestCase):
                 self.assertIn('"full_text":"CTR 2"', update)
                 self.assertIn('"full_text":"%s"' % expected, update)
 
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
     def test_i3status_disks_show_free_out_of_total_and_the_bar_shortens_the_units(self):
         self.assertRegex(self.read('i3status'), r'disk "/" \{\s+format = "/ %avail/%total"')
         with tempfile.TemporaryDirectory() as name:
