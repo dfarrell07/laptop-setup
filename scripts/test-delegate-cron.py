@@ -5279,7 +5279,7 @@ class RoleTests(unittest.TestCase):
         ('dir etc below', {'delegate_cron_dir': '/etc/delegate-cron/'}),
         ('dir usr below', {'delegate_cron_dir': '/usr/local/share/x'}),
         ('dir var lib', {'delegate_cron_dir': '/var/lib'}),
-        ('dir root home', {'delegate_cron_dir': '/root/.config/x'}),
+        ('dir root home itself', {'delegate_cron_dir': '/root'}),
         ('signer software key', {'agent_swarm_allowed_signers': ['ssh-ed25519 %s' % SK_KEY]}),
         ('signer option', {'agent_swarm_allowed_signers': ['no-touch-required %s %s' % (SK, SK_KEY)]}),
         ('signer newline', {'agent_swarm_allowed_signers': ['%s %s a\nx' % (SK, SK_KEY)]}),
@@ -5290,6 +5290,7 @@ class RoleTests(unittest.TestCase):
         book = []
         cases = ([('good', {}, True), ('dir below var cache', {'delegate_cron_dir': '/var/cache/dc'}, True),
                   ('dir like a system folder', {'delegate_cron_dir': '/etcetera/dc'}, True),
+                  ('dir below root home', {'delegate_cron_dir': '/root/.config/laptop-setup/delegate-cron'}, True),
                   ('dir below home', {'delegate_cron_dir': HOME + '/dc'}, True)]
                  + [(name, change, False) for name, change in self.BAD])
         for i, (name, change, passes) in enumerate(cases):
