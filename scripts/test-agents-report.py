@@ -301,6 +301,18 @@ class Swarm(Base):
             self.assertEqual([r['kind'] for r in rows if r['title'] == 'EVPN' and r['kind'] == 'interactive session'], ['interactive session'])
             self.assertEqual(len([r for r in rows if r['title'] == 'EVPN-open']), 0, rows)  # the swarm session is the agent's row, not an extra
 
+    def test_the_swarms_own_session_is_the_agents_whatever_its_title(self):
+        # started under an earlier spec's title: the session name is what agent-swarm goes by
+        self.write('.local/state/fleet-staging/swarm/swarm.yml', SWARM_YML)
+        status = {'machine': 'box', 'applied': 'abc', 'signature': 'ok', 'verified': True, 'agents': [{'name': 'scheduler'}]}
+        old = ar.row('ThinkPad', 'Old Scheduler', 'swarm long-lived agent', state='running', last=NOW, session='claude-personal-proj-scheduler')
+        with mock.patch.object(ar, 'run', fake_run({('agent-swarm', 'status'): (0, json.dumps(status))})):
+            rows = ar.collect_swarm('ThinkPad', 6, self.report(), [old])
+        agent = next(r for r in rows if r['name'] == 'Scheduler')
+        self.assertEqual(agent['state'], 'running', rows)
+        self.assertIn('started by the swarm', agent['reason'])
+        self.assertEqual([r for r in rows if r['title'] == 'Old Scheduler'], [])
+
     def test_bad_spec_is_unknown(self):
         self.write('.local/state/fleet-staging/swarm/swarm.yml', 'machines: [')
         report = self.report()

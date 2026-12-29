@@ -558,7 +558,15 @@ def collect_swarm(label, hours, report, sessions):
         # agent-start compares titles by title_key: a session with only the declared title of an open agent is another session
         content = entry.get('content')
         launch = title if content in (None, 'internal') else '%s-%s' % (title.rstrip(TITLE_PUNCT), content)
-        live = next((s for s in sessions if s['kind'] != 'machine job' and id(s) not in merged and title_key(s['title']) == title_key(launch)), None)
+        # the swarm names its session <harness>-<account>-<folder>-<name> (agent-swarm session_prefix), whatever title an earlier spec
+        # gave it: that is the agent's own session; any other session counts only by the exact launch title
+        prefix = re.sub(r'[^A-Za-z0-9_-]', '_', '%s-%s-' % tuple((entry.get('pair') or '/').split('/', 1)[:2])) \
+            if isinstance(entry.get('pair'), str) and '/' in entry['pair'] else None
+        tail = '-' + re.sub(r'[^A-Za-z0-9_-]', '_', str(name))
+        free = [s for s in sessions if s['kind'] != 'machine job' and id(s) not in merged]
+        live = next((s for s in free if prefix and s['kind'] == 'swarm long-lived agent' and str(s.get('session', '')).startswith(prefix)
+                     and str(s.get('session', '')).endswith(tail)), None) or \
+            next((s for s in free if title_key(s['title']) == title_key(launch)), None)
         r = live or row(label, title, 'swarm long-lived agent', source='swarm spec')
         by_swarm = live is not None and live['kind'] == 'swarm long-lived agent'
         if live is not None:
