@@ -1353,7 +1353,7 @@ class RenderedConfigTests(unittest.TestCase):
         ps = 'printf "pts/0 claude claude --name a\\npts/1 codex codex\\npts/2 claude claude\\n"'
 
         def workspaces(names, outputs):
-            return json.dumps([{'num': int(n), 'name': n, 'focused': n == names[0], 'output': o}
+            return json.dumps([{'num': int(n.split(':')[0]), 'name': n, 'focused': n == names[0], 'output': o}
                                for n, o in zip(names, outputs)], indent=2)
 
         def run(width, names=('1',), sway=True, outputs=None, displays=None):
@@ -1445,6 +1445,8 @@ class RenderedConfigTests(unittest.TestCase):
         self.assertNotEqual(by_name(many), clear)
         self.assertEqual(run(wide, ['1', '2']), run(wide - 3, ['1']))  # each button: its name's length + 2
         self.assertEqual(run(wide, sway=False), run(wide - 3, ten))  # no sway: ten buttons reserved
+        # the bar strips workspace names: "1:laptop-setup" is a button "1"
+        self.assertEqual(run(wide, ['1:laptop-setup']), run(wide, ['1']))
         # the busiest output counts, not all of them added
         self.assertEqual(run(wide, ['1', '2', '3', '4'], outputs=['a', 'a', 'b', 'b']), run(wide - 3, ['1']))
         # ten workspaces at the default width fit with every field

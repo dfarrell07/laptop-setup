@@ -88,11 +88,11 @@ desktop_status_extra_temps: true
 # Pixels of gap after each field in the Linux bar (swaybar's own default is 9); a narrower gap leaves the workspace buttons
 # room when the fields run to the screen's width. 9 leaves the gaps alone.
 desktop_i3status_separator_width: 5
-# Fit the Linux bar's text to the room: swaybar right-aligns it over the workspace buttons, so each update takes the longest
-# text that fits next to the buttons open now (a button is its name's length plus 2 characters) on the least wide active
-# output (swaymsg; the laptop panel alone is narrow, a monitor alone is wide): much room, clear text; less, shorter a
-# level at a time (shorter names, no units, no labels, only the first load average), never dropping a field.
-# false leaves the text at full length.
+# Fit the Linux bar's text to the room: swaybar right-aligns it over the workspace buttons, so each update takes the
+# longest text that fits next to the buttons open now (a button is its number's length plus 2 characters; the bar strips
+# workspace names) on the least wide active output (swaymsg; the laptop panel alone is narrow, a monitor alone is
+# wide): much room, clear text; less, shorter a level at a time (shorter names, no units, no labels, only the first
+# load average), never dropping a field. false leaves the text at full length.
 desktop_i3status_fit: true
 # Logical pixels one character takes (the bar font at the output's scale; 6.54 for 8 pt DejaVu Sans Mono), and the bar's
 # width in characters to assume when sway or jq cannot say (235: a 1920 px panel at scale 1.25).
