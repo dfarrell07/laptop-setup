@@ -667,7 +667,7 @@ def yaml_read(text):
     Loader.add_multi_constructor('!', tagged)
     try:
         return yaml.load(text, Loader=Loader)  # noqa: S506 (SafeLoader subclass)
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError):  # ValueError: a date such as 2026-13-45 that the loader cannot construct
         raise Refusal('config.yml is not valid YAML: fix it first') from None
 
 

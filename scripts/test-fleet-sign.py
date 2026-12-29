@@ -919,6 +919,19 @@ class FleetSign(Case):
         self.assertEqual(len(kept), 2)
         self.assertEqual(yaml_signers(fs.config_after('profile: work\n', PUB)), [PUB])
 
+    def test_an_impossible_date_in_config_is_a_refusal_not_a_traceback(self):
+        with self.assertRaises(fs.Refusal) as caught:
+            fs.yaml_read('expires: 2026-13-45\n')
+        self.assertIn('not valid YAML', str(caught.exception))
+        with self.assertRaises(fs.Refusal):
+            fs.config_after('profile: work\nexpires: 2026-13-45\n', PUB)
+        self.config.write_text('profile: work\nexpires: 2026-13-45\n')
+        out = []
+        self.assertEqual(fs.main(['--preview'], tty=False, out=out.append, home=self.home, root=self.root), 2, out)
+        self.assertIn('not valid YAML', '\n'.join(out))
+        self.assertEqual(self.go(), 2, self.text())
+        self.assertIn('not valid YAML', self.text())
+
     def test_a_dir_override_word_in_a_comment_or_a_value_is_still_accepted(self):
         text = 'profile: work\n# delegate_cron_dir is not set here\nnote: "agent_swarm_dir is mentioned"\n'
         new = fs.config_after(text, PUB)
