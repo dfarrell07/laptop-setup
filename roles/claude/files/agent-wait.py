@@ -99,10 +99,13 @@ class FileWatch:
 
     def __init__(self, path, pattern):
         self.path, self.pattern = path, re.compile(pattern)
+        self.cut = False  # the last poll's search was cut off at its time limit, so the file was not fully searched
 
     def poll(self, left):
-        """True when a line matches. A search still running after `left` seconds is cut off (a pattern that backtracks
-        for ever must not hold the wait past its deadline) and counts as no match."""
+        """True when a line matches. A search still running after `left` seconds (at least a second, so a poll at the
+        deadline can still finish a normal pattern) is cut off, because a pattern that backtracks for ever must not hold
+        the wait past its deadline; that counts as no match and sets self.cut."""
+        self.cut = False
         try:
             fd = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK)  # a FIFO with no writer must not block the open
         except OSError:
@@ -112,24 +115,30 @@ class FileWatch:
             if not stat.S_ISREG(st.st_mode):
                 return False
             start = max(0, st.st_size - SCAN_BYTES)
-            os.lseek(fd, start, os.SEEK_SET)
-            data = os.read(fd, SCAN_BYTES + 65536)
+            os.lseek(fd, max(0, start - 1), os.SEEK_SET)  # one byte before the window says whether it begins at a line
+            data = os.read(fd, SCAN_BYTES + 65536 + 1)
         except OSError:
             return False
         finally:
             os.close(fd)
-        lines = data.decode(errors='replace').split('\n')
         if start:
-            lines = lines[1:]  # the scan began inside a line: its tail is not a line of its own
-        before = signal.signal(signal.SIGALRM, overrun)
-        signal.setitimer(signal.ITIMER_REAL, max(0.05, left))
+            before, data = data[:1], data[1:]
+        lines = data.decode(errors='replace').split('\n')
+        if start and before != b'\n':
+            lines = lines[1:]  # the window began inside a line: its tail is not a line of its own
+        found = False
+        before_handler = signal.signal(signal.SIGALRM, overrun)
         try:
-            return any(self.pattern.search(line) for line in lines)
-        except Overrun:
-            return False
+            try:
+                signal.setitimer(signal.ITIMER_REAL, max(1.0, left))
+                found = any(self.pattern.search(line) for line in lines)
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+        except Overrun:  # also when the alarm lands as the search ends: a match already found stays found
+            self.cut = not found
         finally:
-            signal.setitimer(signal.ITIMER_REAL, 0)
-            signal.signal(signal.SIGALRM, before)
+            signal.signal(signal.SIGALRM, before_handler)
+        return found
 
 
 def pr_status(number, repo, waited, state, budget=GH_TRY_SECONDS):
@@ -269,7 +278,7 @@ def main(argv):
         def check():
             if watch.poll(timeout - (time.monotonic() - start)):
                 return True, None
-            if pid_guard is not None and not pid_alive(pid_guard):
+            if pid_guard is not None and not pid_alive(pid_guard) and not watch.cut:  # a cut search has not seen the whole file
                 if watch.poll(timeout - (time.monotonic() - start)):  # one last read: it may have written the line as it exited
                     return True, None
                 return False, ' '.join(f'process {pid_guard} exited and {args[0]} has no line matching {args[1]}'.split())

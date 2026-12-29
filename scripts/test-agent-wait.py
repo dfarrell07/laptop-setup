@@ -220,6 +220,20 @@ class AgentWaitTests(unittest.TestCase):
         log.write_text('a' * 100 + 'GATE_EXIT 0 ' + 'b' * (scan - 12) + '\nGATE_EXIT 0\n')  # a whole line later is found
         self.assertEqual(wait('--timeout', '2s', '--every', '1s', 'file', str(log), r'^GATE_EXIT')[0], 0)
 
+    def test_a_line_that_starts_exactly_where_the_scan_window_starts_is_found(self):
+        log = self.dir / 'edge.log'
+        scan = 4 * 1024 * 1024
+        log.write_text('a' * 100 + '\n' + 'GATE_EXIT 0\n' + 'b' * (scan - 12))  # the window begins at the G, just after a newline
+        self.assertEqual(wait('--timeout', '2s', '--every', '1s', 'file', str(log), r'^GATE_EXIT')[0], 0)
+
+    def test_a_search_cut_off_while_its_producer_is_gone_is_a_timeout_not_a_missing_line(self):
+        log = self.dir / 'gate.log'
+        log.write_text('a' * 34 + 'b\n')
+        p = subprocess.Popen(['true'])
+        p.wait()
+        code, last, _ = wait('--timeout', '2s', '--every', '1s', 'file', str(log), r'(a+)+$', '--pid', str(p.pid), timeout=30)
+        self.assertEqual((code, last.split()[0]), (3, 'WAIT-TIMEOUT'))
+
     def test_cmd_done_when_the_test_passes(self):
         flag = self.dir / 'flag'
         self.spawn(['sh', '-c', f'sleep 1; touch {flag}'])
