@@ -412,7 +412,7 @@ CASES = [
      "report.error('%s.prompts[%d]' % (where, i), why)"),
     ('prompt dotdot', [(S + ('prompts',), ['prompts/../prompts/a.md'])], 'must stay inside the spec folder',
      "report.error('%s.prompts[%d]' % (where, i), why)"),
-    ('prompt backslash', [(S + ('prompts',), ['prompts\\a.md'])], 'has control characters or a backslash',
+    ('prompt backslash', [(S + ('prompts',), ['prompts\\a.md'])], 'has control characters, hidden or reordering marks, or a backslash',
      "report.error('%s.prompts[%d]' % (where, i), why)"),
     ('prompt is the spec', [(S + ('prompts',), ['swarm.yml'])], 'names a file of the spec itself',
      "report.error('%s.prompts[%d]' % (where, i), why)"),
@@ -2333,6 +2333,29 @@ class Ensure(Snapshot):
         run, = self.calls()
         copy = Path(run.split('--prompt-file ')[1].split(' ')[0])
         return copy, path
+
+    def test_paths_with_marks_that_reorder_hide_or_cannot_be_encoded_are_refused_not_shown_or_crashed_on(self):
+        # C1 controls, bidi marks and isolates, zero-width marks and a lone surrogate: plan and validate print paths raw,
+        # and digest() cannot encode a surrogate (a traceback where a refusal belongs)
+        for char in ('\x85', '\x9f', '​', '‎', ' ', '‮', '⁠', '⁦', '⁩', '﻿', '\ud800'):
+            with self.subTest(char=ascii(char)):
+                self.assertIsNotNone(SWARM.prompt_path_error('a%sb.md' % char))
+                self.assertIsNotNone(SWARM.plain_dir_error('/home/u/a%sb' % char))
+        self.assertIsNone(SWARM.prompt_path_error('sub/ä-b.md'))  # ordinary non-ASCII letters stay allowed
+        self.assertIsNone(SWARM.plain_dir_error('/home/u/ä-b'))
+
+    def test_verify_runs_ssh_keygen_with_a_pinned_environment(self):
+        seen = {}
+        real = subprocess.run
+
+        def spy(argv, *args, **kwargs):
+            if '-Y' in argv and 'verify' in argv:
+                seen.update(kwargs.get('env') or {'inherited': True})
+            return real(argv, *args, **kwargs)
+        with mock.patch.object(subprocess, 'run', spy), \
+                mock.patch.dict(os.environ, {'SSH_SK_PROVIDER': '/nonexistent', 'LD_PRELOAD': ''}):
+            SWARM.verify_signature(SWARM.load_spec(str(self.spec)), self.settings)
+        self.assertEqual(seen, {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
 
     def test_signing_and_verifying_use_one_trusted_ssh_keygen_never_the_one_on_path(self):
         self.assertIn(SWARM.trusted_ssh_keygen(), SWARM.SSH_KEYGEN_PATHS)
