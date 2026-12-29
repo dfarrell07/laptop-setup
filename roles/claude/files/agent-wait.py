@@ -13,8 +13,9 @@ required to stay finite (default 45m, at most 12h), and a wait that can no longe
         same file does match at once, so wait on a fresh log. With --pid P, it stops when P is gone and no line
         matched, because a producer that exited without writing its marker will never write it.
   agent-wait [--timeout 45m] [--every 5s] cmd 'SHELL TEST'
-        done when the test (sh -c, 60 s at most per try, never past the deadline) exits 0. A test that does not parse
-        (sh -n) is a usage error, exit 2, at once; any other non-zero exit, a missing command included, is tried again.
+        done when the test (sh -c, 60 s at most per try, never past the deadline) exits 0. A test that fails and does not
+        parse (sh -n, run once after the first failed try) is a usage error, exit 2; any other non-zero exit, a missing
+        command included, is tried again.
   agent-wait [--timeout 45m] [--every 5s] pr N [--repo OWNER/NAME]
         done when the PR is merged or every check has passed; WAIT-DEAD at the FIRST failed check, when the PR conflicts
         with its base (CI never starts), when it is closed, when no check has appeared after 10 minutes (draft, no
@@ -253,6 +254,7 @@ def main(argv):
         return usage()
     kind, args = rest[0], rest[1:]
     check = None
+    parse = {}  # cmd: the one sh -n check after the first failed try, and its error
     start = time.monotonic()
     signal.signal(signal.SIGTERM, cancelled)
     signal.signal(signal.SIGINT, cancelled)
@@ -290,16 +292,20 @@ def main(argv):
         if len(args) != 1:
             return usage("cmd takes one quoted test: cmd 'gh pr view 5 --json state -q .state | grep -q MERGED'")
         label = 'the test'
-        try:  # a test that cannot parse would fail every try and wait out the whole timeout
-            parsed = subprocess.run(['sh', '-n', '-c', args[0]], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                    timeout=10)
-        except (OSError, subprocess.TimeoutExpired):
-            parsed = None  # cannot check: the tries decide
-        if parsed is not None and parsed.returncode != 0:
-            return usage(f'the cmd test has a shell syntax error (sh -n): {" ".join(parsed.stderr.split())[:200]}')
 
         def check():
-            return run_test(args[0], timeout - (time.monotonic() - start)), None
+            if run_test(args[0], timeout - (time.monotonic() - start)):
+                return True, None
+            if not parse:  # a test that cannot parse fails every try: ask sh -n once, after the first failure, never before
+                parse['checked'] = True  # (sh -n does not run the test's own shopt lines, so a valid test must try first)
+                try:
+                    parsed = subprocess.run(['sh', '-n', '-c', args[0]], stdin=subprocess.DEVNULL, capture_output=True,
+                                            text=True, timeout=10)
+                except (OSError, subprocess.TimeoutExpired):
+                    parsed = None  # cannot check: the tries decide
+                if parsed is not None and parsed.returncode != 0:
+                    parse['error'] = ' '.join(parsed.stderr.split())[:200]
+            return False, None
     elif kind == 'pr':
         repo = None
         if len(args) == 3 and args[1] == '--repo' and re.fullmatch(r'[\w.-]+/[\w.-]+', args[2]):
@@ -319,6 +325,8 @@ def main(argv):
         return usage(f'unknown condition {kind}')
     while True:
         done, dead = check()
+        if parse.get('error'):
+            return usage(f'the cmd test fails and has a shell syntax error (sh -n): {parse["error"]}')
         if done:
             print(f'WAIT-DONE {label} after {int(time.monotonic() - start)}s')
             return 0
