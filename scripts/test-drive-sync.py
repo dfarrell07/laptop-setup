@@ -2174,7 +2174,9 @@ class RealToolTests(unittest.TestCase):
     def render(self, template, dest, root):
         play = [{'hosts': 'localhost', 'gather_facts': False,
                  'vars': {'drive_sync_config': '/tmp/conf', 'drive_sync_root': str(root), 'drive_sync_host': 'lap1',
-                          'drive_sync_accounts': ['owner'], 'ansible_managed': 'test'},
+                          'drive_sync_accounts': ['owner'], 'ansible_managed': 'test',
+                          'drive_sync_readonly_accounts': ['owner'], 'profile': 'work', 'is_macos': MACOS,
+                          'dotfiles_homebrew_prefix': BREW},
                  'tasks': [{'name': 'Render', 'ansible.builtin.template': {
                      'src': str(ROOT / 'roles/drive_sync/templates' / template), 'dest': str(dest), 'mode': '0600'}}]}]
         (dest.parent / 'play.yml').write_text(yaml.safe_dump(play))
@@ -2185,7 +2187,7 @@ class RealToolTests(unittest.TestCase):
     def tree(self, base):
         files = {'proj/model.bin': 'x', '.pulled/mac1/a.bin': 'x', '.gitleaksignore': '', 'proj/ck.partial': 'x',
                  'proj/run.partial/a': 'x', 'proj/.env': 'x', 'proj/x.pem': 'x', 'proj/id_rsa': 'x',
-                 'proj/id_mapping.csv': 'x',
+                 'proj/id_mapping.csv': 'x', 'proj/.env.d/token': 'x', 'proj/ca.pem/inner': 'x', 'proj/id_rsa.d/inner': 'x',
                  'proj/sub/.pulled/kept.bin': 'x', 'proj/.DS_Store': 'x'}
         for name, text in files.items():
             (base / name).parent.mkdir(parents=True, exist_ok=True)
@@ -2203,6 +2205,20 @@ class RealToolTests(unittest.TestCase):
                                      f'"${{FILTERS[@]}}" "$1"', '_', str(src)], capture_output=True, text=True, check=True)
             self.assertEqual(sorted(result.stdout.split()),
                              ['proj/id_mapping.csv', 'proj/model.bin', 'proj/sub/.pulled/kept.bin'])
+
+    @unittest.skipUnless(shutil.which('rclone'), 'rclone required')
+    def test_filters_pull_exactly_the_intended_files(self):
+        with tempfile.TemporaryDirectory() as name:
+            base = Path(name)
+            self.render('drive-pull.sh.j2', base / 'drive-pull', base / 'drive')
+            src = base / 'drive/owner'
+            self.tree(src)
+            filters = re.search(r'FILTERS=\((.*?)\)\n', (base / 'drive-pull').read_text(), re.S).group(1)
+            result = subprocess.run(['bash', '-c', f'FILTERS=({filters}); rclone --config /dev/null lsf -R --files-only '
+                                     f'"${{FILTERS[@]}}" "$1"', '_', str(src)], capture_output=True, text=True, check=True)
+            # the pull has no /.pulled or /.gitleaksignore rule (those keep files off Drive, not off this machine)
+            self.assertEqual(sorted(result.stdout.split()),
+                             ['.gitleaksignore', '.pulled/mac1/a.bin', 'proj/id_mapping.csv', 'proj/model.bin', 'proj/sub/.pulled/kept.bin'])
 
     @unittest.skipUnless(shutil.which('gitleaks'), 'gitleaks required')
     def test_gitleaks_rules_scan_what_is_pushed_and_skip_the_rest(self):

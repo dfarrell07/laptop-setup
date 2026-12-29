@@ -30,11 +30,14 @@ LOCK="${XDG_RUNTIME_DIR:-$HOME/.cache}/drive-pull.lock"
 ENROLLED="$HOME/.local/state/drive-pull"
 # Left out of a folder pull: unfinished writes, temp files, secret-shaped files (the same set drive-sync leaves out when it sends).
 # The same set as a name test (filtered_name), because a single-file pull has no filter run over it: such names are refused.
+# A folder named like a secret file holds nothing either: a name pattern alone would let the files inside through.
 FILTERS=(--exclude '/.drive-sync-machine' --exclude '/.drive-sync-restoring'
          --exclude '*.partial' --exclude '*.partial/**' --exclude '*.tmp' --exclude '*.incomplete'
          --exclude '.~lock*' --exclude '.DS_Store'
          --exclude '.env*' --exclude '*.pem' --exclude '*.key'
-         --exclude 'id_rsa*' --exclude 'id_dsa*' --exclude 'id_ecdsa*' --exclude 'id_ed25519*')
+         --exclude 'id_rsa*' --exclude 'id_dsa*' --exclude 'id_ecdsa*' --exclude 'id_ed25519*'
+         --exclude '.env*/**' --exclude '*.pem/**' --exclude '*.key/**'
+         --exclude 'id_rsa*/**' --exclude 'id_dsa*/**' --exclude 'id_ecdsa*/**' --exclude 'id_ed25519*/**')
 
 die() { echo "drive-pull: $*" >&2; exit 1; }
 # The only way this command runs rclone: listing, downloading, a free-space read, the local remote list and `config reconnect`
