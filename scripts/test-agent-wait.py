@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """agent-wait: a wait that always ends, and says so when what it waits for can no longer happen."""
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -240,6 +241,10 @@ class AgentWaitTests(unittest.TestCase):
         import io
         from contextlib import redirect_stdout
         from unittest import mock
+        before = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}  # main() replaces them process-wide
+        self.addCleanup(lambda: self.assertEqual({s: signal.getsignal(s) for s in before}, before))  # runs after the restore below
+        for s, handler in before.items():
+            self.addCleanup(signal.signal, s, handler)
         spec = importlib.util.spec_from_file_location('agent_wait_cut', SCRIPT)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
