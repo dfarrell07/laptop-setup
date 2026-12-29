@@ -443,6 +443,20 @@ class AgentHandoffTests(unittest.TestCase):
         session, path = self.standing_session(name_source='auto')
         self.assertEqual(self.stop_standing(session), {})
 
+    def test_a_done_marker_dated_far_ahead_is_not_a_finished_task(self):
+        # the clock was stepped back after `done`: a session that took the task up again is not finished until it catches up
+        session, path = self.standing_session()
+        self.assertEqual(self.run_it('done').returncode, 0)
+        done = path.with_suffix('.done')
+        now = time.time()
+        os.utime(path, (now, now))
+        near = now + 10  # a small step back keeps the marker's word
+        os.utime(done, (near, near))
+        self.assertEqual(self.stop_standing(session), {})
+        far = now + 3600
+        os.utime(done, (far, far))
+        self.assertEqual(self.stop_standing(session)['decision'], 'block')
+
     def reply_transcript(self, text, trailing_tool=False):
         path = self.home / 'reply.jsonl'
         rows = [{'type': 'user', 'message': {'content': 'go'}, 'timestamp': '2026-12-15T18:00:00Z'},
