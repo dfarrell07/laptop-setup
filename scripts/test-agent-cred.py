@@ -215,7 +215,7 @@ class AgentCredTests(unittest.TestCase):
     def test_owner_commands_refuse_without_a_terminal(self):
         self.assertEqual(self.run_cli('setup').returncode, 2)
         self.assertEqual(self.run_cli('add', 'x').returncode, 2)
-        for bad in ('a b', 'x$(id)', 'a"b', '-n', '../x', 'a' * 65):
+        for bad in ('a b', 'x$(id)', 'a"b', '-n', '../x', 'a' * 65, 'gym.site'):  # run splits NAME.field at the dot
             r = self.run_cli('add', bad)
             self.assertEqual(r.returncode, 2, bad)
             if bad != '-n':  # an option-looking name stops at the usage check
