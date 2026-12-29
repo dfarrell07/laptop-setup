@@ -380,8 +380,8 @@ work machine includes `cper`; delegate runs, agent-getty and the other launchers
   `~/.local/share/claude`; so Claude updates do not warn), or on one whose target binary or allowed
   extensions changed: the first apply you run (not an automatic one) records every host in
   `~/.config/laptop-setup/native-messaging-hosts.json`; after that an apply holds a new or changed host, warns and
-  records nothing until you have reviewed it and run `LAPTOP_BROWSER_HOSTS_ACCEPT=1 make apply CHUNK=agents NOKEY=1
-  NOSUDO=1` (a file recorded before December 2026 holds no extensions until an apply that records). `chrome-debug-port`
+  records nothing until you (never an agent) have reviewed it and run `LAPTOP_BROWSER_HOSTS_ACCEPT=1 make apply
+  CHUNK=agents NOKEY=1 NOSUDO=1` (a file recorded before December 2026 holds no extensions until an apply that records). `chrome-debug-port`
   warns when a Chromium-family browser (by exact process name), or on macOS any process started with
   `--remote-debugging-port`, listens on a TCP port (`--remote-debugging-port` hands any local process the
   whole profile); `playwright-extension` when a profile has the Playwright extension (`mmlmfjhmonkocbjadbfplnigmagldckm`).

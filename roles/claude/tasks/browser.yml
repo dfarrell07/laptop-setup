@@ -404,7 +404,8 @@
   ansible.builtin.debug:
     msg: >-
       WARNING: native messaging hosts not recorded, they run outside Chrome's sandbox:
-      {{ _nm_record.stdout_lines[1:] | join('; ') }}. Review them, then run
+      {{ _nm_record.stdout_lines[1:] | join('; ') }}. Only the owner accepts them (an agent
+      reports the held hosts and does not set this): after reviewing, run
       LAPTOP_BROWSER_HOSTS_ACCEPT=1 make apply CHUNK=agents NOKEY=1 NOSUDO=1
   when:
     - not ansible_check_mode

@@ -523,7 +523,9 @@ class RoleTaskTests(unittest.TestCase):
         # a later new host is held with a warning, and recorded only when the owner accepts it
         other = host.with_name('com.example.other.json')
         other.write_text('{"path": "/opt/example/other"}')
-        self.assertIn('native messaging hosts not recorded', self.run_play(self.variables()))
+        held = self.run_play(self.variables())
+        self.assertIn('native messaging hosts not recorded', held)
+        self.assertIn('Only the owner accepts them', held)  # an agent that reads the warning must not run the accept command
         self.assertEqual(list(json.loads(baseline.read_text())), [str(host)])
         with mock.patch.dict(os.environ, LAPTOP_BROWSER_HOSTS_ACCEPT='1'):
             self.assertNotIn('not recorded', self.run_play(self.variables()))
