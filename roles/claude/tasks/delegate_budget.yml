@@ -45,6 +45,8 @@
         daemon_reload: "{{ _claude_delegate_budget_units is changed }}"
       register: _claude_delegate_budget_timer
       ignore_errors: true  # no user manager (an SSH run without linger): the next run with one enables it
+      # make plan only reports the unit files as "would create": there is no unit to enable yet
+      when: not (ansible_check_mode and _claude_delegate_budget_units is changed)
 
     - name: Warn if the delegate budget log timer could not be enabled (Linux)
       ansible.builtin.debug:
@@ -52,7 +54,9 @@
           WARNING: could not enable delegate-budget-log.timer for the user manager
           ({{ _claude_delegate_budget_timer.msg | default('no user manager') }}): the budget is then not logged. Run:
           systemctl --user daemon-reload && systemctl --user enable --now delegate-budget-log.timer
-      when: _claude_delegate_budget_timer.failed | default(false)
+      when: >-
+        _claude_delegate_budget_timer.failed | default(false)
+        and not (ansible_check_mode and _claude_delegate_budget_units is changed)
 
 - name: Log the delegate budget (macOS)
   when: is_macos

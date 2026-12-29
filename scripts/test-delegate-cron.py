@@ -5188,6 +5188,21 @@ class RoleTests(unittest.TestCase):
                     'files/delegate-cron-example/catalog.yml.example', 'files/lapse-prompts'):
             self.assertTrue((ROOT / 'roles/claude' / rel).exists(), rel)
 
+    def test_the_enable_tasks_and_their_warning_ignore_units_that_check_mode_only_reports(self):
+        # In `make plan` the unit files are only "would create": enabling a unit that does not exist fails and warns falsely
+        def named(prefix):
+            found = [t for t in self.walk(self.tasks) if t.get('name', '').startswith(prefix)]
+            self.assertEqual(len(found), 1, prefix)
+            return found[0]
+        timer = named('Enable the delegate-cron timer (Linux)')
+        watcher = named('Enable the delegate-cron watcher timer (Linux)')
+        for enable, registered in ((timer, '_cron_units'), (watcher, '_cron_watch_units')):
+            guard = str(enable.get('when'))
+            self.assertIn('ansible_check_mode', guard)
+            self.assertIn('%s is changed' % registered, guard)
+        warn = str(named('Warn if the delegate-cron timer could not be enabled (Linux)').get('when'))
+        self.assertIn('ansible_check_mode', warn)
+
     def test_the_unit_files_tick_every_minute(self):
         timer = self.render('delegate-cron.timer.j2')
         service = self.render('delegate-cron.service.j2')

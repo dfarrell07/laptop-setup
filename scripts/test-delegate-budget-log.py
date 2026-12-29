@@ -321,6 +321,14 @@ class WiringTests(unittest.TestCase):
         for hours, ok in [(1, True), (3, True), (9, True), (24, True), (0, False), (25, False), ('3h', False)]:
             self.assertEqual(bool(re.match(pattern, str(hours))), ok, hours)
 
+    def test_the_enable_task_and_its_warning_ignore_a_unit_that_check_mode_only_reports(self):
+        # In `make plan` the unit files are only "would create": the enable task would target a unit that does not exist
+        enable = task_named('Enable the delegate budget log timer (Linux)')
+        self.assertIn('ansible_check_mode', str(enable.get('when')))
+        self.assertIn('_claude_delegate_budget_units is changed', str(enable.get('when')))
+        warn = task_named('Warn if the delegate budget log timer could not be enabled (Linux)')
+        self.assertIn('ansible_check_mode', str(warn.get('when')))
+
     def test_timer_service_and_launch_agent_run_the_runner_every_three_hours(self):
         self.assertEqual(task_named('Enable the delegate budget log timer (Linux)')['ansible.builtin.systemd']['name'],
                          'delegate-budget-log.timer')
