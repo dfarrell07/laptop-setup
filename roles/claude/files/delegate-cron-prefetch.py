@@ -724,7 +724,7 @@ def clean_ops(ops):
                     and '..' not in rel.split('/') and isinstance(data, dict)):
                 return None
             try:
-                if len(json.dumps(data)) > 20000:
+                if len(json.dumps(data)) > 60000:  # a full seen record (200 keys, 60 covered) is about 30000; read_state reads 100000
                     return None
             except (TypeError, ValueError):
                 return None

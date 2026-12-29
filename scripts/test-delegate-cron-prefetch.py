@@ -2705,6 +2705,19 @@ class EvpnOpenPrs(SubmBase):
             op, = pf.seen_commit(state, 't', [], keys)
         self.assertEqual(sorted(op['data']['keys']), sorted(keys))
 
+    def test_a_full_seen_record_survives_clean_ops(self):
+        # 200 long keys and 60 covered ones are over 20000 bytes: the op was dropped and "nothing to do" recorded on every run
+        repo = 'submariner-io/submariner-operator-with-a-long-name'
+        keys = ['%s#%d@%040x@2026-12-01T00:00:00Z' % (repo, n, n) for n in range(260)]
+        with tempfile.TemporaryDirectory() as state:
+            path = pf.state_file(state, pf.seen_rel('t'))
+            os.makedirs(os.path.dirname(path))
+            with open(path, 'w') as handle:
+                json.dump({'keys': keys[:200]}, handle)
+            ops = pf.seen_commit(state, 't', keys[200:], keys, {k: repo for k in keys[200:]})
+        self.assertGreater(len(json.dumps(ops[0]['data'])), 20000)
+        self.assertEqual(pf.clean_ops(ops), ops)
+
     def test_an_over_cap_pr_comes_in_the_next_snapshot_once_the_newer_ones_were_reviewed(self):
         pulls = [full_pull(10 + n, '%040x' % (n + 1), updated=ago(1 + n * 0.01), base='main') for n in range(3)]
         self.route('/repos/%s/pulls' % self.MAIN, pulls)
