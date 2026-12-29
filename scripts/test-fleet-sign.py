@@ -22,6 +22,9 @@ _spec = importlib.util.spec_from_file_location('fleet_sign', ROOT / 'scripts/fle
 fs = importlib.util.module_from_spec(_spec)
 sys.modules['fleet_sign'] = fs
 _spec.loader.exec_module(fs)
+_hashes_spec = importlib.util.spec_from_file_location('fleet_hashes_check', ROOT / 'scripts/fleet-hashes-check.py')
+fhc = importlib.util.module_from_spec(_hashes_spec)
+_hashes_spec.loader.exec_module(fhc)
 
 PUB = 'sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIFAKEBLOBFAKEBLOBFAKEBLOBFAKEBLOBFAKEBLOBFAKE test-key'
 VALID_SWARM = ('version: 1\nserial: 1\nmachines:\n  m:\n    agents:\n'  # a spec agent-swarm validate accepts, naming prompts/a.md
@@ -232,6 +235,10 @@ class Preview(Case):
         self.assertEqual(code, 2)
         self.assertIn('not what the repository renders for', '\n'.join(out))
         self.assertEqual(self.go(), 2)
+        # fleet-hashes-check reads this very output as "moved" (a prompt changed on main after staging), not "cannot tell"
+        text = '\n'.join(out)
+        self.assertIn(fhc.RESTAGE_REFUSAL, text)
+        self.assertEqual(fhc.RESTAGE_DETAIL_RE.search(text).group(1), 'differs: catalog.yml')
 
 
 class FleetSign(Case):
