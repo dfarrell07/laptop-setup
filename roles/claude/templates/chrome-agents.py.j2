@@ -66,7 +66,8 @@ def profile_directory(directory, name, platform):
         remedy = 'quit Chrome and retry'
         if isinstance(err, PermissionError) and platform == 'darwin':  # macOS app data protection
             remedy = ('macOS is blocking it: turn on Full Disk Access (System Settings, Privacy & Security) for the '
-                      'terminal app in use, or for tmux inside tmux, then quit and reopen it')
+                      'terminal app and reopen it; under tmux grant tmux instead, then restart the tmux server (this '
+                      'ends its sessions)')
         fail("cannot read Chrome's Local State (%s); %s" % (type(err).__name__, remedy))
     profile = state.get('profile') if isinstance(state, dict) else None
     cache = profile.get('info_cache') if isinstance(profile, dict) else None
