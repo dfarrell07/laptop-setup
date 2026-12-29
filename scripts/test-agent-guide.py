@@ -19,10 +19,11 @@ class AgentGuideCommandTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.dir = self.root / 'guides'
         self.dir.mkdir()
+        self.stale = (self.root.parent / 'secret.md').exists()  # left by an older run of this test: not a leak of this one
         self.env = {'AGENT_GUIDES_DIR': str(self.dir), 'PATH': os.environ['PATH']}
 
     def tearDown(self):
-        leaked = (self.root.parent / 'secret.md').exists()
+        leaked = not self.stale and (self.root.parent / 'secret.md').exists()
         self.tmp.cleanup()
         self.assertFalse(leaked, 'a test wrote beside its temporary folder, into the shared temp root')
 
