@@ -611,13 +611,16 @@ esac
                 '  "--set HostName") echo "$3" > "$STORE" ;;\n  *) exit 2 ;;\nesac\n')
             (home / 'scutil').chmod(0o755)
             play = home / 'test.yml'
+            for task in tasks[1:]:  # the role names /usr/sbin/scutil: run the stub instead
+                argv = task['ansible.builtin.command']['argv']
+                self.assertEqual(argv[0], '/usr/sbin/scutil')
+                task['ansible.builtin.command'] = {'argv': [str(home / 'scutil'), *argv[1:]]}
 
             def run(before, configured=''):
                 name.unlink(missing_ok=True)
                 if before:
                     name.write_text(before + '\n')
-                variables = {'is_macos': True, '_desktop_scutil': str(home / 'scutil'),
-                             'desktop_macos_hostname': configured}
+                variables = {'is_macos': True, 'desktop_macos_hostname': configured}
                 play.write_text(yaml.safe_dump([{'hosts': 'localhost', 'gather_facts': False, 'vars': variables,
                                                  'tasks': tasks}]))
                 result = subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(play)], cwd=ROOT,
