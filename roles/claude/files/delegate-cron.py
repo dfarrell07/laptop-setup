@@ -1780,6 +1780,9 @@ def stage_prompt(ctx, name, body):
                 while view:
                     view = view[os.write(fd, view):]
                 os.fchmod(fd, 0o400)
+            except BaseException:
+                os.unlink(fname, dir_fd=dirfd)  # a part-written prompt: nothing sweeps this folder
+                raise
             finally:
                 os.close(fd)
             return os.path.join(ctx.staged_dir, fname)
@@ -2043,7 +2046,12 @@ def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic,
             run_dir = os.path.realpath(run_dir)  # the prompt names the paths delegate allows, resolved: the run cannot see links
             folders = (os.path.realpath(folders[0]),) + tuple(folders[1:])
             body += artifacts_module().run_block(folders[0], run_dir).encode('utf-8', 'surrogateescape')
-    staged = stage_prompt(ctx, name, body)
+    try:
+        staged = stage_prompt(ctx, name, body)
+    except OSError as exc:  # a full disk costs this start, never the tick: its prunes are what free space
+        if run_dir:
+            artifacts_module().drop_empty(run_dir)  # delegate started nothing
+        return 'failed', 'could not stage the prompt: %s' % one_line(str(exc), 200)
     reservation = {'nonce': secrets.token_hex(6), 'id': name, 'at': int(now()), 'real': time.time(), 'staged': staged,
                    'timeout_min': timeout_min, 'elastic': elastic, 'prompt': prompt_path, 'expect': expect,
                    'size': len(body), 'sha': sha256_hex(body), 'due': due}
