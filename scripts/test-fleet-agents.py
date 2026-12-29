@@ -3,6 +3,7 @@
 A temporary home, a fake `agent-swarm` and a fake `make` that log their arguments; no key, no touch, no network."""
 import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -629,6 +630,20 @@ class EnsureTests(Case):
             with mock.patch.dict(os.environ, {'FAKE_STATUS': status}), self.assertRaises(fa.Refusal, msg=status) as caught:
                 self.ensure('on')
             self.assertIn('config.yml is not changed', str(caught.exception))
+        self.assertEqual(self.config.read_text(), 'profile: work\n')
+
+    def test_a_status_that_is_json_but_not_an_object_refuses_with_exit_2_not_a_traceback(self):
+        real = fa.ensure
+        for status in ('[]', 'null', '"x"', '1', 'true'):
+            with self.subTest(status=status), mock.patch.dict(os.environ, {'FAKE_STATUS': status, 'FAKE_PLAN': PLAN_OK, 'FAKE_PLAN_EXIT': '0'}):
+                with self.assertRaises(fa.Refusal) as caught:
+                    self.ensure('on')
+                self.assertIn('does not show a verified applied spec', str(caught.exception))
+                err = io.StringIO()
+                with mock.patch.object(sys, 'stderr', err), mock.patch.object(
+                        fa, 'ensure', lambda args: real(args, out=self.out.append, home=self.home, root=self.root, make=str(self.tmp / 'make'))):
+                    self.assertEqual(fa.main(['ensure', 'on']), 2, err.getvalue())
+                self.assertIn('does not show a verified applied spec', err.getvalue())
         self.assertEqual(self.config.read_text(), 'profile: work\n')
 
     def test_off_with_no_line_writes_nothing(self):

@@ -401,7 +401,9 @@ def applied_digest(home):
         data = json.loads(result.stdout.strip().splitlines()[-1])
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
         return None
-    digest = data.get('applied') if isinstance(data, dict) else None
+    if not isinstance(data, dict):  # valid JSON that is not an object (`[]`, `null`, a string): no verified applied spec
+        return None
+    digest = data.get('applied')
     if (result.returncode != 0 or data.get('verified') is not True or not isinstance(digest, str)
             or not re.fullmatch(r'[0-9a-f]{64}', digest)):
         return None
