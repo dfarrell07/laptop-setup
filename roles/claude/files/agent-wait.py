@@ -86,13 +86,23 @@ def proc_state(pid):
     return out.strip()[:1]
 
 
+class Overrun(Exception):
+    """The pattern ran past the deadline."""
+
+
+def overrun(signum, frame):
+    raise Overrun
+
+
 class FileWatch:
     """Searches the last 4 MB of a regular file on every poll: nothing to lose when the file shrinks or is replaced."""
 
     def __init__(self, path, pattern):
         self.path, self.pattern = path, re.compile(pattern)
 
-    def poll(self):
+    def poll(self, left):
+        """True when a line matches. A search still running after `left` seconds is cut off (a pattern that backtracks
+        for ever must not hold the wait past its deadline) and counts as no match."""
         try:
             fd = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK)  # a FIFO with no writer must not block the open
         except OSError:
@@ -101,13 +111,25 @@ class FileWatch:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
                 return False
-            os.lseek(fd, max(0, st.st_size - SCAN_BYTES), os.SEEK_SET)
+            start = max(0, st.st_size - SCAN_BYTES)
+            os.lseek(fd, start, os.SEEK_SET)
             data = os.read(fd, SCAN_BYTES + 65536)
         except OSError:
             return False
         finally:
             os.close(fd)
-        return any(self.pattern.search(line) for line in data.decode(errors='replace').split('\n'))
+        lines = data.decode(errors='replace').split('\n')
+        if start:
+            lines = lines[1:]  # the scan began inside a line: its tail is not a line of its own
+        before = signal.signal(signal.SIGALRM, overrun)
+        signal.setitimer(signal.ITIMER_REAL, max(0.05, left))
+        try:
+            return any(self.pattern.search(line) for line in lines)
+        except Overrun:
+            return False
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, before)
 
 
 def pr_status(number, repo, waited, state, budget=GH_TRY_SECONDS):
@@ -245,10 +267,10 @@ def main(argv):
         label = 'a line of ' + ' '.join(args[0].split())
 
         def check():
-            if watch.poll():
+            if watch.poll(timeout - (time.monotonic() - start)):
                 return True, None
             if pid_guard is not None and not pid_alive(pid_guard):
-                if watch.poll():  # one last read: it may have written the line as it exited
+                if watch.poll(timeout - (time.monotonic() - start)):  # one last read: it may have written the line as it exited
                     return True, None
                 return False, ' '.join(f'process {pid_guard} exited and {args[0]} has no line matching {args[1]}'.split())
             return False, None

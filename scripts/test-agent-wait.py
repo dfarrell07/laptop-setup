@@ -204,6 +204,22 @@ class AgentWaitTests(unittest.TestCase):
         log.write_text('GATE_EXIT 0')
         self.assertEqual(wait('file', str(log), r'^GATE_EXIT')[0], 0)
 
+    def test_a_pattern_that_backtracks_for_ever_still_ends_at_the_deadline(self):
+        log = self.dir / 'gate.log'
+        log.write_text('a' * 34 + 'b\n')
+        began = time.monotonic()
+        code, last, _ = wait('--timeout', '2s', '--every', '1s', 'file', str(log), r'(a+)+$', timeout=30)
+        self.assertEqual((code, last.split()[0]), (3, 'WAIT-TIMEOUT'))
+        self.assertLess(time.monotonic() - began, 20)
+
+    def test_a_scan_that_starts_inside_a_line_does_not_match_its_tail_as_a_line(self):
+        log = self.dir / 'big.log'
+        scan = 4 * 1024 * 1024  # the watcher reads the last 4 MiB; this one begins exactly at GATE_EXIT, inside the line
+        log.write_text('a' * 100 + 'GATE_EXIT 0 ' + 'b' * (scan - 12))
+        self.assertEqual(wait('--timeout', '2s', '--every', '1s', 'file', str(log), r'^GATE_EXIT')[0], 3)
+        log.write_text('a' * 100 + 'GATE_EXIT 0 ' + 'b' * (scan - 12) + '\nGATE_EXIT 0\n')  # a whole line later is found
+        self.assertEqual(wait('--timeout', '2s', '--every', '1s', 'file', str(log), r'^GATE_EXIT')[0], 0)
+
     def test_cmd_done_when_the_test_passes(self):
         flag = self.dir / 'flag'
         self.spawn(['sh', '-c', f'sleep 1; touch {flag}'])
