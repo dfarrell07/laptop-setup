@@ -17,6 +17,7 @@ import json
 import math
 import os
 from pathlib import Path
+import pwd
 import re
 import shutil
 import stat
@@ -5136,6 +5137,7 @@ class ExamplesSignAndCheckTests(Base):
 
 VARS_FILES = ['default.config.yml', 'group_vars/all/vars.yml', 'roles/dotfiles/defaults/main.yml',
               'roles/claude/defaults/main.yml']
+HOME = pwd.getpwuid(os.getuid()).pw_dir
 SK_KEY = base64.b64encode(b''.join(struct.pack('>I', len(part)) + part for part in (
     SK.encode(), bytes(range(32)), b'ssh:'))).decode()
 
@@ -5245,6 +5247,17 @@ class RoleTests(unittest.TestCase):
         ('dir dotdot', {'delegate_cron_dir': '~/a/../b'}),
         ('dir double slash', {'delegate_cron_dir': '/a//b'}),
         ('dir space', {'delegate_cron_dir': '~/a b'}),
+        # the catalog folder holds state and logs, and turning the chunk off deletes files in sibling places
+        ('dir root', {'delegate_cron_dir': '/'}),
+        ('dir home sign', {'delegate_cron_dir': '~'}),
+        ('dir home sign slash', {'delegate_cron_dir': '~/'}),
+        ('dir home', {'delegate_cron_dir': HOME}),
+        ('dir home slash', {'delegate_cron_dir': HOME + '/'}),
+        ('dir etc', {'delegate_cron_dir': '/etc'}),
+        ('dir etc below', {'delegate_cron_dir': '/etc/delegate-cron/'}),
+        ('dir usr below', {'delegate_cron_dir': '/usr/local/share/x'}),
+        ('dir var lib', {'delegate_cron_dir': '/var/lib'}),
+        ('dir root home', {'delegate_cron_dir': '/root/.config/x'}),
         ('signer software key', {'agent_swarm_allowed_signers': ['ssh-ed25519 %s' % SK_KEY]}),
         ('signer option', {'agent_swarm_allowed_signers': ['no-touch-required %s %s' % (SK, SK_KEY)]}),
         ('signer newline', {'agent_swarm_allowed_signers': ['%s %s a\nx' % (SK, SK_KEY)]}),
@@ -5253,11 +5266,14 @@ class RoleTests(unittest.TestCase):
 
     def test_the_guards_refuse_each_bad_setting(self):
         book = []
-        cases = [('good', {}, True)] + [(name, change, False) for name, change in self.BAD]
+        cases = ([('good', {}, True), ('dir below var cache', {'delegate_cron_dir': '/var/cache/dc'}, True),
+                  ('dir like a system folder', {'delegate_cron_dir': '/etcetera/dc'}, True),
+                  ('dir below home', {'delegate_cron_dir': HOME + '/dc'}, True)]
+                 + [(name, change, False) for name, change in self.BAD])
         for i, (name, change, passes) in enumerate(cases):
             values = dict(self.GOOD, **change)
             book.append({'name': name, 'block': [
-                dict(self.tasks[0], vars=values), dict(self.tasks[1], vars=dict(values, **self.tasks[1].get('vars', {}))),
+                dict(t, vars=dict(values, **t.get('vars', {}))) for t in self.tasks[:3]] + [
                 {'ansible.builtin.copy': {'content': 'x', 'mode': '0600', 'dest': str(self.out / ('passed-%d' % i))}}],
                 'rescue': [{'ansible.builtin.meta': 'clear_host_errors'}]})
         result = play(self.out, book)

@@ -15,6 +15,21 @@
     fail_msg: "delegate_cron_enabled must be a boolean and delegate_cron_dir a path starting with / or ~/ without .. or // (config.yml)"
     quiet: true
 
+# The catalog folder holds state and logs, and turning the chunk off deletes files in sibling places
+- name: Assert delegate-cron's catalog folder is not the home folder or a system folder
+  ansible.builtin.assert:
+    that:
+      - _cron_dir_abs not in ['', _cron_home_abs, ansible_facts['user_dir'] | regex_replace('/+$', '')]
+      - _cron_dir_abs is not match('^/(etc|usr|bin|sbin|lib|lib64|boot|dev|proc|sys|root|var/lib)(/|\Z)')
+    fail_msg: >-
+      delegate_cron_dir ({{ delegate_cron_dir }}) must be a folder below the home folder or another folder of its own,
+      not /, the home folder itself or a system folder (/etc, /usr, /bin, /sbin, /lib, /lib64, /boot, /dev, /proc, /sys,
+      /var/lib, /root): config.yml
+    quiet: true
+  vars:
+    _cron_home_abs: "{{ ansible_facts['user_dir'] | realpath | regex_replace('/+$', '') }}"
+    _cron_dir_abs: "{{ delegate_cron_dir | regex_replace('^~', _cron_home_abs) | regex_replace('/+$', '') }}"
+
 # Only touch keys can sign a catalog tick accepts, the same keys as agent-swarm's
 - name: Assert the delegate-cron signers are touch-key public keys
   ansible.builtin.assert:
