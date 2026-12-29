@@ -2279,6 +2279,14 @@ class SubmTarballs(SubmBase):
         self.assertFalse(os.path.exists('/abs.txt'))
         self.assertEqual([n['reason'] for n in snap.truncated], ['1 files over the size cap were left out'])
 
+    def test_a_member_with_a_control_character_in_its_name_is_left_out_not_written(self):
+        # a newline in a file name would read as a new line in an agent's folder listing or a log, an escape as a terminal code
+        files = {'README': b'ok\n', 'a\nSNAP: /x': b'x', 'd/b\x1bc': b'y', 'e\r': b'z', 'f\x7f': b'w', 'ünï.txt': b'u'}
+        snap, ok = self.extract(make_tar(files))
+        self.assertTrue(ok)
+        found = sorted(os.listdir(os.path.join(self.snap, 't')))
+        self.assertEqual(found, ['README', 'ünï.txt'])
+
     def test_a_catalog_bundle_may_be_up_to_8_mb_but_other_files_only_2_mb(self):
         big = b'k: v\n' * (1024 * 1024)  # 5 MB
         snap, ok = self.extract(make_tar({'catalog-4.20/bundles/b.yaml': big, 'catalog-4.20/other/b.yaml': big,
@@ -2603,6 +2611,16 @@ class EvpnOpenPrs(SubmBase):
         self.record(self.run_f('evpn-open-prs'))
         self.fake.fail['/search/issues'] = (500, {}, b'boom')
         self.assertEqual([i.name for i in self.run_f('evpn-open-prs').items], ['daily'])
+
+    def test_a_failed_related_search_with_no_main_repository_pr_is_a_failed_fetch_not_nothing_new(self):
+        self.route('/repos/%s/pulls' % self.MAIN, [])
+        self.fake.fail['/search/issues'] = (500, {}, b'boom')
+        with self.assertRaises(pf.FetchError):
+            self.run_f('evpn-open-prs')
+        self.assertFalse(os.path.exists(self.snap))
+        self.fake.fail.clear()  # a search that works and finds nothing is still nothing new
+        self.route('/search/issues', {'items': []})
+        self.assertIn('no open pull request changed', self.run_f('evpn-open-prs').note)
 
     def test_the_layout_matches_the_submariner_fetchers_with_a_related_pr_and_the_base_checkout(self):
         self.standard()

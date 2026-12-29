@@ -1160,7 +1160,7 @@ def extract_tree(snap, tmp, dest_rel, what):
                 if not member.isreg():
                     continue
                 parts = member.name.split('/')[1:]
-                if (not parts or any(p in ('', '.', '..') or len(p) > 200 or '\0' in p for p in parts)
+                if (not parts or any(p in ('', '.', '..') or len(p) > 200 or any(c < ' ' or c == '\x7f' for c in p) for p in parts)
                         or any(p in SKIP_DIRS for p in parts)):
                     continue
                 rel = '/'.join(parts)
@@ -1532,8 +1532,8 @@ def fetch_evpn_open_prs(env, params, state_dir, snap_root, task):
         raise FetchError('no repository could be listed')
     related = related_prs(snap, repos) if params.get('related_search', True) else []
     if not found and not related:
-        if listed < len(repos):
-            raise FetchError('some repositories could not be listed, so "no change" is not known')
+        if listed < len(repos) or getattr(snap, 'related_failed', False):
+            raise FetchError('some repositories or the related search could not be read, so "no change" is not known')
         return Result(note='no open pull request changed in the last 48 hours')
     listed_keys = [pr_key(r, p) for r, p in found + related]
     if listed == len(repos) and not getattr(snap, 'related_failed', False) and all_seen(state_dir, task, listed_keys):
