@@ -207,7 +207,7 @@ def machine_id(p):
     f = p['config'] / 'machine'
     if not f.is_file():
         return None
-    mid = f.read_text().strip()
+    mid = read_small(f).strip()
     if not MACHINE.fullmatch(mid):
         raise Broken('machine: the id must be 1-16 characters of a-z and 0-9')
     return mid
@@ -736,8 +736,12 @@ def read_notes(area, item_id=None, since=None, latest=False, out=None, err=None,
     if since is not None:
         records = [r for r in records if r['ts'] >= since - SKEW]
     if latest:
-        newest = {}
+        by_author = {}  # an author's counter says which note is newer, whatever its clock said; timestamps only rank authors
         for r in records:
+            if (r['id'], r['author']) not in by_author or r['counter'] > by_author[(r['id'], r['author'])]['counter']:
+                by_author[(r['id'], r['author'])] = r
+        newest = {}
+        for r in sorted(by_author.values(), key=lambda r: (r['ts'], r['author'])):
             newest[r['id']] = r
         records = list(newest.values())
     for r in records:

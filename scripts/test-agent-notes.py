@@ -360,6 +360,19 @@ class Journals(NotesCase):
         _, latest = self.m1.read('journal', '--id', self.KEY, '--latest')
         self.assertEqual([r['payload']['run'] for r in latest], ['r24'])
 
+    def test_latest_follows_the_counter_when_one_machines_clock_goes_back(self):
+        mod = self.module()
+        os.environ['AGENT_NOTES_NO_AUTOSYNC'] = '1'     # an in-process append must not start a sync in the deleted HOME
+        self.addCleanup(os.environ.pop, 'AGENT_NOTES_NO_AUTOSYNC', None)
+        real = time.time
+        self.addCleanup(setattr, time, 'time', real)
+        for run, shift in (('r1', 1000), ('r2', 0)):         # the second note carries the older timestamp
+            time.time = lambda shift=shift: real() + shift
+            mod.append('journal', self.KEY, 'update', json.dumps(self.entry(run)).encode())
+        time.time = real
+        _, latest = self.m1.read('journal', '--id', self.KEY, '--latest')
+        self.assertEqual([r['payload']['run'] for r in latest], ['r2'])
+
     def test_a_refused_entry_writes_nothing_and_a_missing_setup_is_exit_4(self):
         done = self.m1.append('journal', self.KEY, 'update', self.entry('r1', summary='token: ghp_' + 'a' * 36))
         self.assertEqual(done.returncode, 3, done.stderr)
@@ -1414,10 +1427,17 @@ class CrashAndJunk(NotesCase):
         p['state'].mkdir(parents=True, mode=0o700)
         target = self.base / 'elsewhere'
         target.write_text('keep')
-        (p['state'] / 'remote-health.json.tmp').symlink_to(target)
+        (p['state'] / 'remote-health.json').symlink_to(target)
         mod.write_health(p, 'ok')
         self.assertEqual(target.read_text(), 'keep')
         self.assertEqual(json.loads((p['state'] / 'remote-health.json').read_text())['state'], 'ok')
+        self.assertFalse((p['state'] / 'remote-health.json').is_symlink())
+
+    def test_a_machine_file_that_is_not_utf8_is_named_not_a_traceback(self):
+        (self.m1.config / 'machine').write_bytes(b'\xff\n')
+        done = self.m1.run('check')
+        self.assertNotIn('Traceback', done.stderr)
+        self.assertNotEqual(done.returncode, 1, done.stderr)    # 1 means "not configured" for check
 
     def test_recovery_stops_when_ssh_keygen_gives_no_clear_answer(self):
         self.m1.append('review', 'a', 'item', {'n': 1})
