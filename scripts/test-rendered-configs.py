@@ -1264,8 +1264,8 @@ class RenderedConfigTests(unittest.TestCase):
         # a maximum above 101 is the red threshold and leaves no yellow band: yellow and red never start at one reading
         self.assertIsNone(temp(104999, case='bar_status_temp105').get('color'))
         self.assertEqual(temp(105000, case='bar_status_temp105').get('color'), red)
-        # k10temp's temp1 is labelled Tctl, another chip or another file is not
-        self.assertEqual(temp(98500, chip='k10temp')['full_text'], 'Tctl 98.5\u00b0C')
+        # no chip name goes before the number, whatever chip the file belongs to
+        self.assertEqual(temp(98500, chip='k10temp')['full_text'], '98.5\u00b0C')
         self.assertEqual(temp(98500, chip='thinkpad')['full_text'], '98.5\u00b0C')
         # i3status's own colour stays, even above the maximum
         self.assertEqual(temp(95000, '95\u00b0C', ',"color":"#112233"')['color'], '#112233')

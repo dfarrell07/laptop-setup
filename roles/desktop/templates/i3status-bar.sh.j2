@@ -317,7 +317,6 @@ cpu_temp_milli() {
       for f in "$dir"/hwmon*/"$t"; do [[ -f $f ]] && break; done  # no match: f stays the glob text, which is no file
     fi
   fi
-  temp_f=$f
   [[ -f $f ]] && { read -r temp_m <"$f"; } 2>/dev/null && [[ $temp_m =~ ^[0-9]{1,7}$ ]]
 }
 
@@ -449,10 +448,9 @@ i3status --config "$HOME/.config/i3status/config" </dev/null | {
     fi
 
     # CPU temperature with one decimal (i3status prints whole degrees: a chip held at its 100.3 °C limit reads a flat
-    # 100), the sensor read here, rounded to the nearest tenth (half up) for the label only, and "Tctl " before it for
-    # k10temp's temp1 (the control temperature, which AMD firmware holds near 100 °C under load). The colour follows
-    # the raw value, as i3status's does: yellow from desktop_i3status_cpu_temp_max, red from 101 °C or a higher
-    # configured maximum (a chip held at its firmware limit stays yellow: that is its normal, not a fault). i3status
+    # 100), the sensor read here, rounded to the nearest tenth (half up) for the label only, with no name before it (the
+    # °C says what it is). The colour follows the raw value, as i3status's does: yellow from
+    # desktop_i3status_cpu_temp_max, red from 101 °C or a higher configured maximum (a chip held at its firmware limit stays yellow: that is its normal, not a fault). i3status
     # itself is given the red threshold (i3status.conf), so its own colour never shows before ours. Without one
     # (i3status 2.15 colours nothing when the file is missing: the text is "can't read temp") the field is coloured
     # here. So 89.95 to 89.999 °C shows "90.0" without yellow, on purpose. An unreadable sensor leaves i3status's
@@ -463,11 +461,6 @@ i3status --config "$HOME/.config/i3status/config" </dev/null | {
       if cpu_temp_milli; then
         tenths=$(((10#$temp_m + 50) / 100))
         printf -v temp_text '%d.%d°C' $((tenths / 10)) $((tenths % 10))
-        if [[ $temp_f == */temp1_input && -f ${temp_f%/*}/name ]]; then
-          temp_chip=  # per read: a failed read must not keep the last chip's name
-          { read -r temp_chip <"${temp_f%/*}/name"; } 2>/dev/null
-          [[ ${temp_chip-} == k10temp ]] && temp_text="Tctl $temp_text"
-        fi
         new=${blk/"\"full_text\":\"$text\""/"\"full_text\":\"$temp_text\""}
         if [[ $new != *'"color"'* ]]; then
           if ((10#$temp_m >= temp_red)); then new="${new%\}},\"color\":\"$red\"}"
