@@ -19,7 +19,7 @@ delegate-cron sign --key KEYFILE --expect-sha256 HEX  # the same, only if catalo
 delegate-cron verify                  # signature, validation and prompt hashes: 0 trusted, 1 not
 delegate-cron status [--json]         # trust, runs going, each task's last outcome (--json: and last start), elastic
 delegate-cron results [ID]            # paths of a task's result folders (per item for a prefetch task), outcome and verdict, no text
-delegate-cron run ID                  # start one task now (trusted catalog, overlap and cap rules apply)
+delegate-cron run ID                  # start one task now (trusted catalog, overlap and cap rules apply; a prefetch task's run starts only its own queued items)
 delegate-cron pause | resume [--elastic]  # stop or allow new starts; results are still collected
 delegate-cron check                   # PASS/WARN/FAIL lines about this machine; exit 1 only on a FAIL
 delegate-cron hashes                  # the sha256 of every prompt, for editing the catalog

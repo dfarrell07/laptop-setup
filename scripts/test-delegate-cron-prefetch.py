@@ -1594,6 +1594,20 @@ class PrefetchQueue(TickBase):
         self.assertEqual(view['last']['outcome'], 'ok')  # the harvest replaces `last`...
         self.assertEqual(view['last_started_at'], started)  # ...but not when work last started
 
+    def test_run_of_one_task_gives_the_slot_it_frees_to_that_task_not_to_another_tasks_queue(self):
+        self.two_prs()
+        a = self.prefetch_task('aaa', PRS)  # listed first, cron 30 6
+        b = self.prefetch_task('bbb', MAIN, cron='0 3 * * *')
+        self.catalog(a, b, max_runs=1)
+        self.fire()  # pr2 of aaa starts, pr1 waits in its queue
+        self.env.finish(0)  # that run ends; no tick has harvested it yet
+        self.env.dc.NOW[0] = self.at(6, 35)
+        code, out, err = self.env.cli('run', 'bbb')
+        self.assertEqual((code, out.split(':')[0]), (0, 'started'), out + err)
+        st = self.env.state()
+        self.assertEqual([(r['id'], r.get('item')) for r in st['running']], [('bbb', 'main')])
+        self.assertEqual([q['item'] for q in st['tasks']['aaa'].get('queue', [])], ['pr1'])
+
 
 class PrefetchState(TickBase):
     def clean(self, state):

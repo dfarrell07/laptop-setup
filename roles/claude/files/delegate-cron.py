@@ -2897,8 +2897,9 @@ def fetch_task(ctx, task, ts):
     return 'fetched', ' '.join(q['item'] for q in queue)
 
 
-def process_queues(ctx, cat, ts, deadline):
-    """Start the queued prefetch items of each task as slots allow. An item that waited QUEUE_MAX_AGE is let go."""
+def process_queues(ctx, cat, ts, deadline, only=None):
+    """Start the queued prefetch items of each task as slots allow (of the task `only` alone, for `run ID`: a slot it frees
+    is not given to another task's item). An item that waited QUEUE_MAX_AGE is let go."""
     state = ctx.state
     for task_id, st in state['tasks'].items():
         keep = []
@@ -2918,7 +2919,7 @@ def process_queues(ctx, cat, ts, deadline):
         return
     for task in cat.tasks:
         st = ctx.task_state(task['id'])
-        if not task.get('prefetch') or st.get('stopped') or ts < st.get('start_try', 0):
+        if not task.get('prefetch') or st.get('stopped') or ts < st.get('start_try', 0) or only not in (None, task['id']):
             continue
         for entry in list(st.get('queue', [])):
             if running_count(state) >= cat.max_runs:
@@ -3536,7 +3537,7 @@ def cmd_run(args, settings):
         if task.get('prefetch'):
             outcome, detail = fetch_task(ctx, task, now())
             if outcome == 'fetched':
-                process_queues(ctx, cat, now(), time.monotonic() + TICK_DEADLINE)
+                process_queues(ctx, cat, now(), time.monotonic() + TICK_DEADLINE, only=task['id'])
                 outcome = 'started' if not ctx.task_state(task['id']).get('queue') else 'fetched'
             ctx.save_state()
             say('%s: %s' % (outcome, detail))
