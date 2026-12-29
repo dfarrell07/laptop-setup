@@ -2684,6 +2684,27 @@ class EvpnOpenPrs(SubmBase):
         self.assertEqual(sorted(os.listdir(os.path.join(self.snap, 'daily', 'prs', 'evpn-gateway-appliance'))), ['10', '11'])
         self.assertTrue(all(n['reason'] == 'over the 2-PR cap' for n in self.readj('daily', 'manifest.json')['truncated']))
 
+    def test_unseen_first_keeps_the_order_inside_each_group(self):
+        pulls = [full_pull(n, '%040x' % n, updated='2026-12-01T00:00:00Z') for n in (5, 4, 3, 2)]
+        with tempfile.TemporaryDirectory() as state:
+            path = pf.state_file(state, pf.seen_rel('t'))
+            os.makedirs(os.path.dirname(path))
+            with open(path, 'w') as handle:
+                json.dump({'keys': [pf.pr_key('o/r', pulls[0]), pf.pr_key('o/r', pulls[2])]}, handle)
+            got = pf.unseen_first(state, 't', [('r', p) for p in pulls], lambda _n: 'o/r')
+        self.assertEqual([p['number'] for _n, p in got], [4, 2, 5, 3])
+
+    def test_the_seen_record_keeps_every_listed_key_up_to_the_apply_limit(self):
+        # past 100 listed PRs the unchanged ones fell out of the record, counted as unseen and were picked first again
+        keys = ['o/r#%d@%040x@2026-12-01T00:00:00Z' % (n, n) for n in range(150)]
+        with tempfile.TemporaryDirectory() as state:
+            path = pf.state_file(state, pf.seen_rel('t'))
+            os.makedirs(os.path.dirname(path))
+            with open(path, 'w') as handle:
+                json.dump({'keys': keys}, handle)
+            op, = pf.seen_commit(state, 't', [], keys)
+        self.assertEqual(sorted(op['data']['keys']), sorted(keys))
+
     def test_an_over_cap_pr_comes_in_the_next_snapshot_once_the_newer_ones_were_reviewed(self):
         pulls = [full_pull(10 + n, '%040x' % (n + 1), updated=ago(1 + n * 0.01), base='main') for n in range(3)]
         self.route('/repos/%s/pulls' % self.MAIN, pulls)
@@ -3097,8 +3118,14 @@ class JiraIssues(unittest.TestCase):
             self.run_f()
         with open(os.path.join(self.stub, 'leader-exits.pid')) as handle:
             kid = int(handle.read())
-        self.addCleanup(lambda: self.gone(kid) or os.kill(kid, 9))
+        self.addCleanup(lambda: self.gone(kid) or self.kill_quietly(kid))
         self.assertTrue(self.gone(kid), 'the sleep child of the exited Jira command is still running')
+
+    def kill_quietly(self, pid):
+        try:
+            os.kill(pid, 9)
+        except ProcessLookupError:
+            pass
 
     def gone(self, pid):
         for _ in range(40):
