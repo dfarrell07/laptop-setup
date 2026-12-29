@@ -247,5 +247,37 @@ class GitReposSkipTests(unittest.TestCase):
         self.assertIn('does not appear to be a git repository', out)  # git's own reason
 
 
+class ShellExecutableTests(unittest.TestCase):
+    """Ansible runs shell tasks with /bin/sh, which is dash on Debian: dash has no `set -o pipefail`."""
+
+    def tasks(self, node):
+        if isinstance(node, dict):
+            yield node
+            for value in node.values():
+                yield from self.tasks(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from self.tasks(value)
+
+    def test_a_shell_task_that_sets_pipefail_runs_under_bash(self):
+        bad = []
+        for path in sorted((ROOT / 'roles').glob('**/*.yml')):
+            if '/templates/' in str(path):
+                continue
+            try:
+                docs = [d for d in yaml.safe_load_all(path.read_text()) if d]
+            except yaml.YAMLError:
+                continue
+            for task in self.tasks(docs):
+                shell = task.get('ansible.builtin.shell', task.get('shell'))
+                if shell is None:
+                    continue
+                cmd = shell.get('cmd', '') if isinstance(shell, dict) else str(shell)
+                args = shell if isinstance(shell, dict) else task.get('args') or {}
+                if 'pipefail' in str(cmd) and 'bash' not in str(args.get('executable', '')):
+                    bad.append(f'{path.relative_to(ROOT)}: {task.get("name", "?")}')
+        self.assertEqual(bad, [], 'add `executable: /bin/bash` to these shell tasks')
+
+
 if __name__ == '__main__':
     unittest.main()

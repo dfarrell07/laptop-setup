@@ -514,6 +514,7 @@
       if git config --get-all remote.{{ item.1.name | quote }}.pushurl >/dev/null; then
       git config --unset-all remote.{{ item.1.name | quote }}.pushurl && echo updated; fi
     chdir: "{{ git_repos_base_dir }}/{{ item.0.dest }}"
+    executable: /bin/bash  # pipefail: dash (Debian /bin/sh) has none
   loop: "{{ git_repos_filtered | subelements('extra_remotes', skip_missing=true) }}"
   loop_control:
     label: "{{ item.0.dest }} -> {{ item.1.name }}"
@@ -543,6 +544,7 @@
       out="$out included-hooksPath"; fi;
       echo "$out"
     chdir: "{{ git_repos_base_dir }}/{{ item.dest }}"
+    executable: /bin/bash  # pipefail: dash (Debian /bin/sh) has none
   loop: "{{ git_repos_filtered | selectattr('hooks', 'defined') | selectattr('hooks') | list }}"
   loop_control:
     label: "{{ item.dest }}"
