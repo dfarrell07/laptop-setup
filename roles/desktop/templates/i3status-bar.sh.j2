@@ -351,7 +351,7 @@ chip_temp_milli() { # chip name
 
 # The text follows the workspaces open now and the display: swaybar right-aligns it and lets it run over the workspace
 # buttons at the left edge, so each update gets the longest text that fits next to the buttons (a button is its name's
-# length plus 2 characters wide), in the room bar_room() works out from the active outputs. Little in the way: the clear
+# length plus 2 characters wide; just the number with strip_workspace_name), in the room bar_room() works out from the active outputs. Little in the way: the clear
 # text; more workspaces or a smaller display: shorter, a level at a time, none of them dropping a field. Each level adds
 # to the ones before:
 #   1 shorter names (CLD 5 CDX 1 AGY 1 for Claude, Codex, Gemini), "off" for "muted", no padding in NET and WIFI
@@ -468,7 +468,10 @@ bar_room() {
   done
   ((${#names[@]} > 0 && ${#names[@]} == ${#outputs[@]})) || return 0
   for i in "${!names[@]}"; do
-    per[${outputs[i]}]=$((${per[${outputs[i]}]:-0} + ${#names[i]} + 2))
+    name=${names[i]}
+    # the bar has strip_workspace_name: a button shows the number only ("1:mail" is "1")
+    [[ $name =~ ^[0-9]+ ]] && name=${BASH_REMATCH[0]}
+    per[${outputs[i]}]=$((${per[${outputs[i]}]:-0} + ${#name} + 2))
   done
   r=0
   for i in "${per[@]}"; do ((i > r)) && r=$i; done
