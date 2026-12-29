@@ -2243,6 +2243,11 @@ class RenderedConfigTests(unittest.TestCase):
                              {'cpu': '05', 'vol': 'off', 'mic': 'off'})
             self.assertIn('VOL muted', (cache / 'fields').read_text())  # kept in its clear form
             self.assertFalse((cache / 'lock').exists())
+            # held by a live run: this one goes on without it, and leaves it
+            (cache / 'lock').write_text('')
+            os.utime(cache / 'lock', (time.time() + 60,) * 2)
+            self.run_sketchybar_script('sketchybar_status', stubs, {'SENDER': 'volume_change'})
+            self.assertTrue((cache / 'lock').exists())
 
     def test_sketchybar_workspaces_measure_the_room_left_on_the_narrowest_display(self):
         with tempfile.TemporaryDirectory() as name:
