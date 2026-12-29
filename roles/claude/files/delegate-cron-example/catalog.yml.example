@@ -3,21 +3,23 @@
 # --bump (one touch). The signature covers this file; each prompt is pinned by its sha256 below, so a changed prompt runs nothing
 # until the catalog is signed again (delegate-cron hashes prints the new values).
 # Every run is read-only and goes through `delegate run`, which picks the account. `content` says what the prompt may touch:
-# open (public work) or internal (non-public work data: only work accounts); personal is refused.
-# `expect` says what a finished run's answer must look like: verdict (the default: the first line starts with VERDICT:) or any
-# (some text; these shipped prompts answer with a findings list). An answer that fails it is recorded no-result, never ok.
+# open (public data only), internal (non-public work data: work accounts only) or personal (personal accounts only). A prompt
+# with a CHECKOUT line reads a copy of one of your own repositories, which the folder classifier counts as personal data, so
+# such a task is personal; an open task that names one never starts (delegate-cron check says so).
+# `expect` says what a finished run's answer must look like: verdict (the default: the first line starts with VERDICT:, which
+# these prompts ask for) or any (some text). An answer that fails it is recorded no-result, never ok.
 version: 1
 generation: 1   # raise it with every change you sign (sign --bump does): a machine refuses a catalog older than one it accepted
 settings:
   max_runs: 2        # at most this many runs going at once (1 to 4)
   checkouts:         # copies of these repositories origin/main that the runs may read (the prompts name their CHECKOUT lines)
-    laptop-setup: ~/src/dfarrell07/laptop-setup
+    laptop-setup: ~/laptop-setup
     claude-skills: ~/src/dfarrell07/claude-skills
   elastic:           # filler: while an account has quota to spare, run the prompts in prompts/elastic in turn
     enabled: true
     workers: 1       # 1 or 2; never takes the last free slot
     prompts: elastic
-    content: open
+    content: personal
 tasks:
   # Weekday mornings: review the last merges.
   - id: merges-laptop-setup
@@ -25,48 +27,48 @@ tasks:
     prompt: prompts/01-laptop-setup-recent-merges.txt
     sha256: 7bbf78978a2a3c3e45a44320d66ba39a00759bafa1c7669e2230e0214dda53fb
     kind: review
-    content: open
-    expect: any
+    content: personal
+    expect: verdict
   # Weekday mornings, after the one above.
   - id: merges-claude-skills
     cron: "45 6 * * 1-5"
     prompt: prompts/02-claude-skills-recent-merges.txt
     sha256: 408008b4acd28a228d39468840cb1d99ab12d89a50d3c19a1a22e746bad10978
     kind: review
-    content: open
-    expect: any
+    content: personal
+    expect: verdict
   # Mondays: check the security claims in the docs.
   - id: security-claims
     cron: "0 5 * * 1"
     prompt: prompts/18-laptop-setup-security-claims.txt
     sha256: 588a96a33588ea511bb0852a0d28401a00b34a739d381caf2af0446b91406c60
     kind: review
-    content: open
-    expect: any
+    content: personal
+    expect: verdict
   # Wednesdays: audit the vault scripts.
   - id: vault-scripts
     cron: "0 5 * * 3"
     prompt: prompts/17-laptop-setup-vault-scripts.txt
     sha256: fc7387967f0721470cc908fb4611fe0b34dc80199060beb63308713b72390aad
     kind: review
-    content: open
-    expect: any
+    content: personal
+    expect: verdict
   # Mondays: the macOS-only branches.
   - id: macos-branches
     cron: "0 5 * * 1"
     prompt: prompts/22-laptop-setup-macos-branches.txt
     sha256: b43a1be9cef1728f40e04bf0ca14c18047dcf8c21727db0f1d933e6e4d108932
     kind: review
-    content: open
-    expect: any
+    content: personal
+    expect: verdict
   # Thursdays: the agent launchers.
   - id: agent-launchers
     cron: "0 5 * * 4"
     prompt: prompts/25-laptop-setup-agent-start-manager.txt
     sha256: b03d033d97beb45a2641d59011f5561ccc017ef858ede4e16b2f69c1dffd602e
     kind: review
-    content: open
-    expect: any
+    content: personal
+    expect: verdict
 
 # The elastic prompts (prompts/elastic/*.txt), pinned the same way.
 elastic_sha256:
