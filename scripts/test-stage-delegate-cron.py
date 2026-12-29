@@ -471,6 +471,16 @@ class FolderTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual([line.split(':')[0] for line in lines], ['differs', 'missing', 'not in the repository'])
 
+    def test_a_file_under_prompts_that_is_not_a_txt_is_reported_and_removed_like_any_other(self):
+        quiet(['--machine', 'linux', '--dir', str(self.folder)])
+        for rel in ('prompts/extra.md', 'prompts/elastic/leftover.tmp', 'prompts/.hidden'):
+            (self.folder / rel).write_text('x\n')
+        self.assertEqual(self.check(), (1, ['not in the repository: prompts/.hidden',
+                                            'not in the repository: prompts/elastic/leftover.tmp',
+                                            'not in the repository: prompts/extra.md']))
+        quiet(['--machine', 'linux', '--dir', str(self.folder)])
+        self.assertEqual(self.check(), (0, []))
+
     def test_staging_again_removes_what_the_repository_no_longer_has_and_keeps_the_generation(self):
         quiet(['--machine', 'linux', '--dir', str(self.folder)])
         catalog = self.folder / 'catalog.yml'
