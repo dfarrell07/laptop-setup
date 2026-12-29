@@ -77,6 +77,10 @@ class SpoolError(Exception):
     """The spool directory is missing or not safe to use (exit code 2)."""
 
 
+class SpoolBusy(SpoolError):
+    """The account's lock is held by someone else: try again (exit code 75, not 2: the spool itself is fine)."""
+
+
 class InputError(Exception):
     """Bad input (exit code 1)."""
 
@@ -360,7 +364,7 @@ def load_items(directory, notes=None):
     """Return (items, ignored_count): every valid item, oldest first, as dicts with all fields plus uid and account
     (the file's owner, never taken from the JSON). Only the subdirectories <uid>/ are entered, and only when the opened
     directory is a real one (never a symlink) owned by that uid and not writable by group or others; anything else at the
-    top level (files, links, other names) is counted in ignored_count and never read. Inside, items are checked as in
+    top level (files, links, other names; not a `.removed-<uid>` set aside) is counted in ignored_count and never read. Inside, items are checked as in
     read_json and validate_item, at most MAX_PER_ACCOUNT valid per account. If a list is given as notes, one line per refused
     subdirectory is appended to it. A missing spool gives ([], 0); an unsafe one raises SpoolError."""
     try:
@@ -383,6 +387,8 @@ def scan_spool(sfd, directory, notes):
     items = []
     ignored = 0
     for entry in top:
+        if entry.startswith(".removed-"):
+            continue    # a directory set aside as the message of a refused account says: not an entry to warn about for good
         if not UIDNAME.match(entry):
             ignored += 1
             continue
@@ -479,7 +485,7 @@ def store_item(args, dfd, sub_path, uid, needs, fields):
         except BlockingIOError:
             if time.monotonic() > deadline:
                 os.close(lock_fd)
-                raise SpoolError("another process holds the lock on %s; try again" % sub_path)
+                raise SpoolBusy("another process holds the lock on %s; try again" % sub_path)
             time.sleep(0.02)
         except OSError:
             break       # a filesystem without flock
@@ -728,7 +734,7 @@ def main(argv):
         return 1
     except SpoolError as exc:
         print("todo-here: %s" % exc, file=sys.stderr)
-        return 2
+        return 75 if isinstance(exc, SpoolBusy) else 2
 
 
 if __name__ == "__main__":

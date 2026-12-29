@@ -361,7 +361,7 @@ class TodoHereTests(unittest.TestCase):
             self.assertEqual(len(list(self.sub().glob('*.json'))), todo_here.MAX_PER_ACCOUNT)
             self.assertEqual(self.listed()['ignored'], 0)
 
-    def test_a_lock_held_by_someone_else_makes_add_give_up_with_a_message(self):
+    def test_a_lock_held_by_someone_else_makes_add_give_up_with_a_message_and_exit_75(self):
         import fcntl
         self.assertEqual(self.add('first').returncode, 0)
         fd = os.open(self.sub() / '.lock', os.O_RDWR)
@@ -371,7 +371,7 @@ class TodoHereTests(unittest.TestCase):
         argv = ['add', 'blocked', '--needs', 'reboot', '--what', 'w']
         with mock.patch.object(todo_here, 'LOCK_SECONDS', 0.2), mock.patch.dict(os.environ, {'TODO_HERE_DIR': str(self.spool)}), \
                 contextlib.redirect_stderr(err):
-            self.assertEqual(todo_here.main(argv), 2)
+            self.assertEqual(todo_here.main(argv), 75, 'a busy lock is a temporary failure, not a missing or unsafe spool (exit 2)')
         self.assertIn('holds the lock', err.getvalue())
         self.assertFalse((self.sub() / 'blocked.json').exists())
         fcntl.flock(fd, fcntl.LOCK_UN)
@@ -470,6 +470,14 @@ class TodoHereTests(unittest.TestCase):
         self.assertEqual(out.returncode, 1)
         self.assertIn('already 100', out.stderr)
         self.assertEqual(self.add('v003').returncode, 0)  # replacing an existing one is fine
+
+    def test_a_directory_set_aside_as_the_docs_say_is_not_an_ignored_entry(self):
+        # `mv <spool>/501 <spool>/.removed-501` is the recovery the message prints: it must not leave "ignored" behind for good
+        (self.spool / '.removed-501').mkdir()
+        self.write_item(f'{UID}/z.json', id='z')
+        (self.spool / 'stray.txt').write_text('x')
+        data = self.listed()
+        self.assertEqual(([i['id'] for i in data['items']], data['ignored']), (['z'], 1), 'only the stray file is ignored')
 
     def test_names_with_leading_zeros_are_ignored(self):
         for name in (f'0{UID}', '00'):
