@@ -75,7 +75,7 @@ make collections            # verify and reinstall vendored collections, no sudo
 make lint                   # ansible-lint, yamllint, shellcheck, markdownlint, check-vars-sync, script integrity
 make syntax-check | shellcheck | markdownlint | commitlint | check-vars-sync
 make test-scripts           # hook tests + scripts/test-*.py suites, in parallel (JOBS=1: serial)
-make gate                   # lint + syntax-check + check-vars-sync + test-scripts side by side (pre-commit gate)
+make gate                   # lint + syntax-check + check-vars-sync + test-scripts side by side (once per batch of branches, see Testing and CI)
 make test                   # shellcheck + test-scripts + test-poller + Podman molecule scenarios
 make ci                     # lint + syntax-check + all non-VM tests (adds macOS); make test-vm needs bootstrap-test
 make test-fedora | test-rocky | test-debian | test-macos | test-container | test-packages-binaries  # one molecule scenario each
@@ -179,7 +179,7 @@ runs `git_repos` for one `repo_category`. Scenario names are in `molecule/`.
   is queued it cancels the PR's superseded runs. `--no-merge` only waits.
 - Molecule scenarios (Podman, no libvirt): fedora, rocky, debian, container, container-offline, container-offline-distrobox,
   distrobox-role, packages-binaries, ssti-guard; macos needs a macOS runner; vm needs `make bootstrap-test`. A PR runs a scenario only
-  when a file it reads changes (`*_PATHS` in molecule.yml, checked by `scripts/test-workflow-guards.py`): docs and scripts no scenario
+  when a file it reads changes (`*_PATHS` in .github/workflows/molecule.yml, checked by `scripts/test-workflow-guards.py`): docs and scripts no scenario
   reads start none. A push to main runs all but macOS and cancels the run before it; the daily scheduled run runs them all.
 - Third-party GitHub Actions are SHA-pinned; actionlint, zizmor and gitleaks are SHA256-verified binary downloads. Branch protection on
   main requires only the `All Checks Pass` / `All Molecule Checks Pass` aggregates and `Check Markdown Links` (jobs can be

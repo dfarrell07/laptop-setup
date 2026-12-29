@@ -16,11 +16,15 @@ BASELINE = ROOT / 'roles/common/files/agent-baseline.md'
 class AgentGuideCommandTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.dir = Path(self.tmp.name)
+        self.root = Path(self.tmp.name)
+        self.dir = self.root / 'guides'
+        self.dir.mkdir()
         self.env = {'AGENT_GUIDES_DIR': str(self.dir), 'PATH': os.environ['PATH']}
 
     def tearDown(self):
+        leaked = (self.root.parent / 'secret.md').exists()
         self.tmp.cleanup()
+        self.assertFalse(leaked, 'a test wrote beside its temporary folder, into the shared temp root')
 
     def run_it(self, *args):
         return subprocess.run(['python3', '-I', str(SCRIPT), *args], env=self.env, capture_output=True, text=True, timeout=30)
@@ -46,8 +50,13 @@ class AgentGuideCommandTests(unittest.TestCase):
         self.assertEqual(out.returncode, 1)
         self.assertIn('make apply CHUNK=agents', out.stderr)
 
+    def test_front_matter_closed_at_the_end_of_the_file_is_not_printed(self):
+        (self.dir / 'job-y.md').write_text('---\njob: job-y\npurpose: p\n---')
+        out = self.run_it('show', 'job-y')
+        self.assertEqual((out.returncode, out.stdout.strip()), (0, ''), out)
+
     def test_a_name_that_could_leave_the_folder_is_refused(self):
-        (self.dir.parent / 'secret.md').write_text('x')
+        (self.root / 'secret.md').write_text('x')
         for name in ('../secret', 'a/b', '.hidden', 'A', ''):
             self.assertEqual(self.run_it('show', name).returncode, 2, name)
 
