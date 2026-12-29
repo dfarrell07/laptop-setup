@@ -1779,11 +1779,14 @@ def stage_prompt(ctx, name, body):
                 while view:
                     view = view[os.write(fd, view):]
                 os.fchmod(fd, 0o400)
+                fd, closing = -1, fd
+                os.close(closing)  # a late write error shows here on a network disk
             except BaseException:
                 os.unlink(fname, dir_fd=dirfd)  # a part-written prompt: nothing sweeps this folder
                 raise
             finally:
-                os.close(fd)
+                if fd >= 0:
+                    os.close(fd)
             return os.path.join(ctx.staged_dir, fname)
     finally:
         os.close(dirfd)

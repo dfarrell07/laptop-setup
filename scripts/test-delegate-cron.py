@@ -618,6 +618,20 @@ class ArtifactsTests(Base):
             self.env.dc.stage_prompt(ctx, 't1', b'a prompt')
         self.assertEqual(list(staged.iterdir()), [], 'a part-written prompt stayed in the staged folder')
 
+    def test_a_prompt_whose_close_fails_is_removed(self):
+        staged = Path(self.env.settings['catalog_dir']) / 'state' / 'staged'
+        staged.mkdir(parents=True, exist_ok=True)
+        real_close, seen = os.close, []
+
+        def failing(fd):
+            real_close(fd)
+            if not seen:  # the first close is the prompt's file, the second the folder's descriptor
+                seen.append(fd)
+                raise OSError(5, 'Input/output error')
+        with mock.patch.object(self.env.dc.os, 'close', failing), self.assertRaises(OSError):
+            self.env.dc.stage_prompt(mock.Mock(staged_dir=str(staged)), 't1', b'a prompt')
+        self.assertEqual(list(staged.iterdir()), [], 'a prompt whose close failed stayed in the staged folder')
+
     def result_folder(self):
         return next((self.env.root / 'results' / 't1').iterdir())
 
