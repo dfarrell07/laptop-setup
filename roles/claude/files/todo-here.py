@@ -425,8 +425,10 @@ def scan_spool(sfd, directory, notes):
 
 
 def read_order(dfd, uid):
-    """(mtime, [ID, ...]) from the account's `.order`, or None when there is none or it is not a plain file of that uid, of at
-    most ORDER_MAX bytes, of IDs only, one per line, none twice. A file that is wrong in any way is ignored whole."""
+    """(changed, [ID, ...]) from the account's `.order`, or None when there is none or it is not a plain file of that uid, of at
+    most ORDER_MAX bytes, of at least one ID, IDs only, one per line, none twice. A file that is wrong in any way is ignored whole.
+    `changed` is the inode change time, not the modification time: the file's owner can set the latter to any date, never the
+    former, so no account can pin the order with a future time."""
     try:
         fd = os.open(ORDER_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
     except OSError:
@@ -440,15 +442,17 @@ def read_order(dfd, uid):
         return None
     finally:
         os.close(fd)
+    if len(data) > ORDER_MAX:
+        return None
     try:
         ids = data.decode("utf-8").split("\n")
     except UnicodeDecodeError:
         return None
     if ids and ids[-1] == "":
         ids.pop()
-    if len(ids) != len(set(ids)) or not all(SLUG.match(i) for i in ids):
+    if not ids or len(ids) != len(set(ids)) or not all(SLUG.match(i) for i in ids):
         return None
-    return st.st_mtime_ns, ids
+    return st.st_ctime_ns, ids
 
 
 def own_names(dfd, uid):
@@ -629,7 +633,10 @@ def cmd_order(args):
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dfd)
         try:
             os.fchmod(fd, 0o644)
-            os.write(fd, payload)
+            view = memoryview(payload)
+            while len(view):
+                view = view[os.write(fd, view):]
+            os.fsync(fd)
         finally:
             os.close(fd)
         os.rename(tmp, ORDER_NAME, src_dir_fd=dfd, dst_dir_fd=dfd)
@@ -638,7 +645,12 @@ def cmd_order(args):
             os.unlink(tmp, dir_fd=dfd)
         except OSError:
             pass
+        os.close(dfd)
         raise SpoolError("cannot write the order: %s" % exc.strerror)
+    try:  # make the rename durable; not every filesystem can fsync a directory
+        os.fsync(dfd)
+    except OSError:
+        pass
     finally:
         os.close(dfd)
     unknown = [i for i in ids if i not in {item["id"] for item in items}]

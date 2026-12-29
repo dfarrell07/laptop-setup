@@ -151,7 +151,9 @@ class TodoHereTests(unittest.TestCase):
             with self.subTest(args=args):
                 self.assertEqual(self.run_it('order', *args).returncode, 1)
         self.assertFalse((self.sub() / '.order').exists())
-        for junk in ('b\na\nnot a slug!\n', 'b\n' * 10000, 'b\x00a\n'):
+        big = ''.join(f'id{n:05d}\n' for n in range(todo_here.ORDER_MAX // 8 + 2))  # distinct, valid, and over the cap
+        self.assertGreater(len(big), todo_here.ORDER_MAX)
+        for junk in ('b\na\nnot a slug!\n', 'b\na\nb\n', big, '', '\n', 'b\x00a\n'):  # junk, a repeat, too big, empty
             with self.subTest(junk=junk[:12]):
                 (self.sub() / '.order').write_text(junk)
                 listed = self.listed()
@@ -160,6 +162,21 @@ class TodoHereTests(unittest.TestCase):
         (self.sub() / '.order').symlink_to(self.base / 'elsewhere')
         (self.base / 'elsewhere').write_text('b\na\n')
         self.assertEqual([i['id'] for i in self.listed()['items']], ['a', 'b'])
+
+    def test_the_order_is_dated_by_its_change_time_which_no_one_can_set(self):
+        self.write_item(f'{UID}/a.json', id='a')
+        self.assertEqual(self.run_it('order', 'a').returncode, 0)
+        path = self.sub() / '.order'
+        future = 4102444800  # 2100-01-01: the owner of the file may set its modification time to this
+        os.utime(path, (future, future))
+        self.assertEqual(path.stat().st_mtime, future)
+        dfd = os.open(self.sub(), os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            changed, ids = todo_here.read_order(dfd, UID)
+        finally:
+            os.close(dfd)
+        self.assertEqual((ids, changed), (['a'], path.stat().st_ctime_ns))
+        self.assertLess(changed, future * 10 ** 9)
 
     def test_needs_repeatable_and_deduplicated(self):
         self.run_it('add', 'multi', '--needs', 'reboot', '--needs', 'root password,reboot', '--what', 'w')
