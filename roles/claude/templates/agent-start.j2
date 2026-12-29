@@ -44,6 +44,8 @@ SETTLE=${AGENT_START_SETTLE:-20} # tenths of a second run waits for a harness th
 RESULT_IDLE=${AGENT_START_RESULT_IDLE:-600} # seconds reap waits after a session wrote its result
 # seconds a finished --keep session idles before reap parks it: long, the owner may be in it over Remote Control
 KEEP_IDLE=${AGENT_START_KEEP_IDLE:-43200}
+# seconds a newly attached terminal holds a kept session from parking: someone may only be reading
+ATTACH_HOLD=${AGENT_START_ATTACH_HOLD:-3600}
 # stalled: how long a screen must be unchanged before a login or limit phrase on it counts, and before a session its
 # harness calls busy counts as hung
 STALL_SCREEN=${AGENT_START_STALL_SCREEN:-300}
@@ -2336,14 +2338,18 @@ revive() {
 	return "$rc"
 }
 
-# Park a finished kept session: its result is written, it has idled and nobody has typed in a terminal attached to it
-# within the hour (an open window alone is nobody: typed_lately). Only the tmux session ends; the record stays for revive.
+# Park a finished kept session: its result is written, it has idled, and within the hour nobody has typed in a terminal
+# attached to it (an open window alone is nobody: typed_lately) or attached one. Only the tmux session ends; the record
+# stays for revive.
 parkable() {
-	local act now heard=0
+	local act now heard=0 attached
 	alive "$1" && [ -f "$RESULTS/$1.md" ] || return 1
 	typed_lately "$1" || heard=$?
 	[ "$heard" = 1 ] || return 1
+	attached=$(t list-clients -t "=$1" -F '#{client_created}' 2>/dev/null) || return 1
 	now=$(date +%s)
+	awk -v since="$((now - ATTACH_HOLD))" 'NF && ($0 !~ /^[0-9]+$/ || $0 > since) { held = 1 } END { exit held ? 1 : 0 }' \
+		<<<"$attached" || return 1
 	act=$(screen_at "$1") || return 1
 	[ $((now - act)) -ge "$KEEP_IDLE" ]
 }
