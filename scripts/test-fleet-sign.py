@@ -30,6 +30,11 @@ VALID_SWARM = ('version: 1\nserial: 1\nmachines:\n  m:\n    agents:\n'  # a spec
 FAKE_TOOL = '#!/bin/sh\necho "$(basename "$0") $*" >> "$FLEET_LOG"\n[ "$(basename "$0") $1" = "${FLEET_FAIL:-none}" ] && exit 3\nexit 0\n'
 
 
+def yaml_signers(text):
+    """agent_swarm_allowed_signers as the YAML parser reads config text (the last spelling wins, as the playbook's reader does)."""
+    return fs.yaml_read(text).get('agent_swarm_allowed_signers')
+
+
 class Case(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix='fleet-sign-test.')).resolve()  # macOS: /var is a link to /private/var
@@ -897,6 +902,22 @@ class FleetSign(Case):
         self.assertEqual(self.go(), 2, self.text())
         self.assertIn('delegate_cron_dir', self.text())
         self.assertEqual(self.calls(), [])
+
+    def test_a_quoted_signers_key_with_trusted_keys_under_it_is_refused_not_replaced(self):
+        old = 'sk-ssh-ed25519@openssh.com AAAAC3NzaC1lZDI1NTE5AAAAIEXAMPLEKEYOLD mac'
+        for key in ('"agent_swarm_allowed_signers"', "'agent_swarm_allowed_signers'"):
+            with self.subTest(key=key):
+                with self.assertRaises(fs.Refusal) as caught:
+                    fs.config_after(f'profile: work\n{key}:\n  - "{old}"\n', PUB)
+                self.assertIn('a second spelling of agent_swarm_allowed_signers', str(caught.exception))
+                self.assertIn('by hand', str(caught.exception))
+
+    def test_an_added_signer_keeps_the_ones_already_listed_and_a_missing_key_is_made(self):
+        old = 'sk-ssh-ed25519@openssh.com AAAAC3NzaC1lZDI1NTE5AAAAIEXAMPLEKEYOLD mac'
+        kept = yaml_signers(fs.config_after(f'profile: work\nagent_swarm_allowed_signers:\n  - "{old}"\n', PUB))
+        self.assertEqual(kept[0], old)
+        self.assertEqual(len(kept), 2)
+        self.assertEqual(yaml_signers(fs.config_after('profile: work\n', PUB)), [PUB])
 
     def test_a_dir_override_word_in_a_comment_or_a_value_is_still_accepted(self):
         text = 'profile: work\n# delegate_cron_dir is not set here\nnote: "agent_swarm_dir is mentioned"\n'

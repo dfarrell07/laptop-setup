@@ -628,6 +628,11 @@ def config_after(text, signer):
         if key in (before or {}):
             raise Refusal(f'config.yml sets {key}: the tools would sign a folder other than the one this installs into; '
                           'remove it or install by hand')
+    trusted = (before or {}).get('agent_swarm_allowed_signers')
+    now = after.get('agent_swarm_allowed_signers')
+    if isinstance(trusted, list) and not all(item in (now if isinstance(now, list) else []) for item in trusted):
+        raise Refusal('config.yml would lose a key already trusted in agent_swarm_allowed_signers (a second spelling of '
+                      'agent_swarm_allowed_signers, such as a quoted key, and the parser keeps the last): fix config.yml by hand')
     shown = yaml_read('\n'.join(signer_lines(new)))  # the list the screen prints, read the way the parser reads it
     if after.get('delegate_cron_enabled') is not True or after.get('agent_swarm_enabled') is not True \
             or after.get('agent_swarm_allowed_signers') != shown \
