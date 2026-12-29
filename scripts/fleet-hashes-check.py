@@ -119,7 +119,7 @@ def preview_at(ref, python, config, repo):
 def preview_here(python, repo):
     """The preview of the checkout itself, as fleet-sign is about to run it. A detached copy would refuse staging that is older
     than the checkout, which fleet-sign accepts on main by showing the checkout's own render."""
-    done = run([python, str(repo / 'scripts/fleet-sign.py'), '--preview'], timeout=300, cwd=repo)
+    done = run([python, '-I', str(repo / 'scripts/fleet-sign.py'), '--preview'], timeout=300, cwd=repo)
     if done.returncode != 0:
         raise Unknown(f'fleet-sign --preview exited {done.returncode}:\n' + (done.stdout + done.stderr)[-800:])
     return parse_preview(done.stdout)
@@ -131,13 +131,16 @@ def pins(args):
             raise Unknown('give --catalog and --swarm together')
         return args.catalog, args.swarm
     path = f"{os.environ.get('PATH', os.defpath)}{os.pathsep}{Path.home() / '.local/bin'}"  # where it is installed, as a fallback
+    if not shutil.which('todo-here', path=path):
+        raise Unknown('todo-here is not installed: run `make apply CHUNK=agents NOKEY=1 NOSUDO=1`')
     listed = run(['todo-here', 'list'], timeout=30, env={**os.environ, 'PATH': path})
     if listed.returncode != 0:
         raise Unknown('todo-here list failed: ' + listed.stderr.strip()[:200])
     found = parse_todo(listed.stdout, args.item)
     if found is None:
         if listed.stderr.strip():  # todo-here skips what it cannot read and says so only here
-            raise Unknown(f'todo item {args.item} is not listed, but the list is incomplete: ' + listed.stderr.strip()[:300])
+            raise Unknown(f'todo item {args.item} is not listed, but the list is incomplete (run `todo-here list` and repair the entry it names): '
+                          + listed.stderr.strip()[:300])
         raise Unpinned(f'no open todo item {args.item}: nothing is waiting to be signed here (or pass --catalog and --swarm)')
     return found
 
