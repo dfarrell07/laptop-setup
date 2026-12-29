@@ -1915,6 +1915,8 @@ class ConfigEdits(unittest.TestCase):
         blob = PUB.split()[1]
         with self.assertRaises(fs.Refusal, msg='the key only in a comment is not trusted'):
             fs.config_after(f'agent_swarm_allowed_signers:\n  - "sk-ssh-ed25519@openssh.com AAAAX x"  # {blob}\n', PUB)
+        old_comment = 'agent_swarm_allowed_signers:\n  - "' + PUB.rsplit(' ', 1)[0] + ' another-comment"\n'
+        self.assertEqual(fs.config_after(old_comment, PUB).count(PUB.split()[1]), 1, 'a key listed under another comment is trusted as it is')
         deep = fs.config_after('agent_swarm_allowed_signers:\n    - "sk-ssh-ed25519@openssh.com AAAAX x"\n', PUB)  # his own 4-space list
         self.assertEqual(fs.yaml_read(deep)['agent_swarm_allowed_signers'], ['sk-ssh-ed25519@openssh.com AAAAX x', PUB])
         plain = fs.config_after('profile: work\n', PUB)  # the edit this guards still works, and keeps !unsafe values

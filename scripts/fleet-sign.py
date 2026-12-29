@@ -626,7 +626,8 @@ def config_after(text, signer):
         raise Refusal('config.yml is not one YAML mapping: fix it by hand')
     shown = yaml_read('\n'.join(signer_lines(new)))  # the list the screen prints, read the way the parser reads it
     if after.get('delegate_cron_enabled') is not True or after.get('agent_swarm_enabled') is not True \
-            or after.get('agent_swarm_allowed_signers') != shown or signer not in (shown or []):
+            or after.get('agent_swarm_allowed_signers') != shown \
+            or not any(isinstance(i, str) and i.split()[1:2] == [signer.split()[1]] for i in (shown or [])):  # the same key, whatever its comment
         raise Refusal('config.yml would not read as the screen says after this edit (a second spelling of agent_swarm_allowed_signers, '
                       'or a switch line inside a multi-line string?): the YAML parser would trust other keys than the ones shown. '
                       'Fix config.yml by hand')
