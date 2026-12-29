@@ -306,6 +306,7 @@ _macos_cfg() { awk -F': ' -v k="$1" '$1 == k {gsub(/[[:space:]"'"'"']/, "", $2);
 _macos_bar_cfg=$(_macos_cfg desktop_macos_bar)
 _macos_borders_cfg=$(_macos_cfg desktop_macos_borders)
 _install_binaries_cfg=$(_macos_cfg packages_install_binaries)
+_macos_layout_cfg=$(_macos_cfg desktop_agent_layout_enabled)
 unset -f _macos_cfg
 # Role defaults (roles/repos_dnf, roles/notes) apply when config.yml does not override these.
 _gcloud_min_version=$(awk -F': ' '/^repos_dnf_gcloud_min_version:/{gsub(/[[:space:]"'"'"']/, "", $2); sub(/#.*$/, "", $2); print $2}' "$_cfg" 2>/dev/null)
@@ -1794,7 +1795,17 @@ if ! $IS_LINUX && [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     *) record "macos-borders" "$_state" "JankyBorders is not running — $_fix (log: ~/.local/state/log/borders.log)" ;;
   esac
   unset -f _macos_agent_state
-  unset _fix _state _macos_bar_cfg _macos_borders_cfg _install_binaries_cfg
+  # The agent-layout daemon: off by config.yml, or by the deployed agent-layout config (open_started, Terminal.app)
+  _layout_json="$HOME/.config/agent-layout/config.json"
+  if [[ "$_desktop_env" != aerospace || "$(printf %s "$_macos_layout_cfg" | tr '[:upper:]' '[:lower:]')" =~ ^(false|no|off|0)$ ]] \
+    || grep -qE '"open_started": *false|"terminal": *"terminal"' "$_layout_json" 2>/dev/null; then
+    record "macos-agent-layout" "PASS" "off (desktop_environment, desktop_agent_layout_enabled, open_started or terminal)"
+  elif pgrep -f 'bin/agent-layout daemon' &>/dev/null; then record "macos-agent-layout" "PASS"
+  else
+    record "macos-agent-layout" "$([[ -n "${MOLECULE_PROJECT_DIRECTORY:-}" ]] && echo WARN || echo FAIL)" \
+      "the agent-layout daemon is not running — run: make apply CHUNK=desktop NOSUDO=1 (logs: ~/.local/state/agent-layout/agent-layout.log, ~/.local/state/log/agent-layout.log)"
+  fi
+  unset _fix _state _macos_bar_cfg _macos_borders_cfg _install_binaries_cfg _macos_layout_cfg _layout_json
 fi
 
 # macOS: containers run in the podman machine VM, which the containers chunk creates and starts at login
@@ -4809,7 +4820,7 @@ if [[ -n "$ONLY" ]]; then
       continue
     fi
     # macOS-only checks have nothing to verify on Linux
-    if $IS_LINUX && [[ " podman-machine docker-shim macos-dev-tools macos-zshenv-path macos-launchd-ssh-auth-sock macos-launchd-path aerospace-running aerospace-config macos-sketchybar macos-borders macos-git-difftool macos-remote-access macos-firewall macos-always-on macos-auto-updates macos-hostname macos-screen macos-screen-lock tailscaled-daemon usr-local-bin macos-aerospace-app podman-machine-registry-login " == *" $_only_name "* ]]; then
+    if $IS_LINUX && [[ " podman-machine docker-shim macos-dev-tools macos-zshenv-path macos-launchd-ssh-auth-sock macos-launchd-path aerospace-running aerospace-config macos-sketchybar macos-borders macos-agent-layout macos-git-difftool macos-remote-access macos-firewall macos-always-on macos-auto-updates macos-hostname macos-screen macos-screen-lock tailscaled-daemon usr-local-bin macos-aerospace-app podman-machine-registry-login " == *" $_only_name "* ]]; then
       $JSON || printf 'N/A   %s (macOS-only check; nothing to verify on Linux)\n' "$_only_name"
       continue
     fi

@@ -1,7 +1,7 @@
 ---
 desktop_environment: CHANGE_ME  # sway, i3, gnome (Linux); aerospace (macOS); set in config.yml
 
-# agent-layout (docs/agent-layout.md, sway/i3; macOS: status and show): one workspace per project, agents in front.
+# agent-layout (docs/agent-layout.md; sway/i3 and macOS): one workspace per project, agents in front.
 # desktop_agent_layout overrides desktop_agent_layout_defaults key by key (projects: [{name, paths, workspace}]).
 desktop_agent_layout_enabled: true
 desktop_agent_layout: {}
@@ -11,6 +11,9 @@ desktop_agent_layout_defaults:
   follow: true
   open_shells: true
   open_started: true
+  # macOS: tmux sessions (or `-L` servers) its daemon and `show` never open a window on, e.g. [private-notes]; a list
+  # in desktop_agent_layout is the whole list. Private names belong in the gitignored config.yml.
+  exclude_sessions: []
   # macOS: desktop_terminal (Ghostty) when it is Ghostty or Terminal.app. Ghostty sizes to the exact pixel, so a tiled
   # window fills its AeroSpace tile (Terminal.app snaps to whole cells and shows desktop at the edges), and it opens
   # through open(1), not AppleScript; the cost is one app instance per window (`open -na`).

@@ -1401,6 +1401,40 @@ class SmokeTests(unittest.TestCase):
                     self.assertEqual(result.stdout.split('\n')[:2], [f'macos-sketchybar {expected[0]}',
                                                                       f'macos-borders {expected[1]}'])
 
+    def test_agent_layout_check_only_when_the_daemon_is_on(self):
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        read_start = source.index('_macos_cfg() {')
+        read_end = source.index('unset -f _macos_cfg', read_start)
+        start = source.index('  _layout_json=')
+        end = source.index('  unset _fix _state _macos_bar_cfg', start)
+        with tempfile.TemporaryDirectory() as directory:
+            d = Path(directory)
+            (d / 'pgrep').write_text('#!/bin/sh\n[ -n "$RUNNING" ]\n')
+            (d / 'pgrep').chmod(0o755)
+            cfg, deployed = d / 'config.yml', d / '.config/agent-layout/config.json'
+            deployed.parent.mkdir(parents=True)
+            on = '{\n    "open_started": true,\n    "terminal": "ghostty"\n}\n'
+            for wm, config, layout, running, molecule, expected in [
+                    ('aerospace', '', on, '1', '', 'PASS '),
+                    ('aerospace', '', on, '', '', 'FAIL the agent-layout daemon'),
+                    ('aerospace', '', on, '', '/src', 'WARN the agent-layout daemon'),
+                    ('aerospace', 'desktop_agent_layout_enabled: false\n', on, '', '', 'PASS off'),
+                    ('aerospace', '', on.replace('true', 'false'), '', '', 'PASS off'),
+                    ('aerospace', '', on.replace('ghostty', 'terminal'), '', '', 'PASS off'),
+                    ('CHANGE_ME', '', on, '', '', 'PASS off')]:
+                with self.subTest(wm=wm, config=config, layout=layout, running=running, molecule=molecule):
+                    cfg.write_text(config)
+                    deployed.write_text(layout)
+                    result = subprocess.run([BASH, '-eu', '-o', 'pipefail', '-c',
+                                             'record() { printf "%s %s\\n" "$2" "${3:-}"; };'
+                                             f' _desktop_env={wm}; _cfg={cfg};\n' + source[read_start:read_end]
+                                             + 'unset _cfg\n' + source[start:end]],
+                                            env=dict(os.environ, HOME=directory, PATH=f'{directory}:/usr/bin:/bin',
+                                                     RUNNING=running, MOLECULE_PROJECT_DIRECTORY=molecule),
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertTrue(result.stdout.startswith(expected), result.stdout)
+
     def test_an_unreadable_config_ends_the_run_with_a_message(self):
         if os.geteuid() == 0:
             self.skipTest('root can read every file')

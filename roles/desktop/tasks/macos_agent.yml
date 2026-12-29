@@ -1,7 +1,7 @@
 ---
-# roles/desktop/tasks/macos_agent.yml (macOS): one desktop LaunchAgent, from macos_bar.yml (loop_var _desktop_agent_item:
-# name, enabled, args, reload, reload_args). Enabled: write the plist and load it (common launchd-agent.yml), or reload
-# a changed config. Disabled: unload the job and remove its plist.
+# roles/desktop/tasks/macos_agent.yml (macOS): one desktop LaunchAgent, from macos_bar.yml and macos_layout.yml
+# (loop_var _desktop_agent_item: name, enabled, args, reload, reload_args). Enabled: write the plist and load it (common
+# launchd-agent.yml), or reload a changed config. Disabled: unload the job and remove its plist.
 - name: Desktop LaunchAgent - {{ _desktop_agent_item.name }}
   vars:
     _desktop_agent:

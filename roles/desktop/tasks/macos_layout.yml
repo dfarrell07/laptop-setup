@@ -1,0 +1,39 @@
+---
+# roles/desktop/tasks/macos_layout.yml (macOS): the agent-layout daemon (docs/agent-layout.md § "macOS"), a window on
+# its project's AeroSpace workspace for each tmux session that runs an agent. main.yml installs the script and its
+# config first. The job is removed when the daemon is off: desktop_agent_layout_enabled or its open_started false,
+# no AeroSpace, or Terminal.app, whose windows are one process and cannot be told apart.
+- name: Settle whether the agent-layout daemon runs (macOS)
+  vars:
+    _layout: "{{ desktop_agent_layout_defaults | combine(desktop_agent_layout, recursive=True) }}"
+  ansible.builtin.set_fact:
+    _desktop_layout_daemon: >-
+      {{ desktop_agent_layout_enabled | bool and desktop_environment == 'aerospace'
+         and _layout.open_started | bool and _layout.terminal in ['ghostty', 'alacritty'] }}
+
+- name: Ensure the LaunchAgents and log directories for agent-layout (macOS)
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/{{ item }}"
+    state: directory
+    mode: "0755"
+  loop: [Library/LaunchAgents, .local/state/log]
+  when: _desktop_layout_daemon | bool
+
+- name: Run the agent-layout LaunchAgent (macOS)
+  ansible.builtin.include_tasks: macos_agent.yml
+  loop:
+    - name: agent-layout
+      enabled: "{{ _desktop_layout_daemon | bool }}"
+      args: ["{{ ansible_facts['user_dir'] }}/.local/bin/agent-layout", daemon]
+      # the daemon reads its script and config at start: restart the job when one changed and the plist did not
+      reload: >-
+        {{ _desktop_agent_layout_script | default({}) is changed
+           or _desktop_agent_layout_config | default({}) is changed }}
+      reload_args:
+        - "{{ _desktop_launchctl | default('/bin/launchctl') }}"
+        - kickstart
+        - -k
+        - "gui/{{ ansible_facts['user_uid'] }}/{{ desktop_macos_agent_prefix }}.agent-layout"
+  loop_control:
+    loop_var: _desktop_agent_item
+    label: "{{ _desktop_agent_item.name }}"
