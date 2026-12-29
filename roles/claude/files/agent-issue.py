@@ -132,11 +132,27 @@ def save(kind, record):
     os.replace(path + '.new', path)
 
 
-def every(kind):
+def every(kind, unreadable=None):
+    """All records of a kind, oldest first. With a list for `unreadable`, a file that cannot be read is named there and
+    skipped, instead of stopping the caller."""
     folder = os.path.join(state_dir(), kind)
     if not os.path.isdir(folder):
         return []
-    records = [load(kind, name[:-5]) for name in os.listdir(folder) if name.endswith('.json')]
+    records = []
+    for name in os.listdir(folder):
+        if not name.endswith('.json'):
+            continue
+        try:
+            record = load(kind, name[:-5])
+            if unreadable is not None and not (
+                    isinstance(record, dict) and record.get('id') == name[:-5]
+                    and isinstance(record.get('created'), (int, float)) and not isinstance(record['created'], bool)):
+                raise ValueError('not a %s record' % kind[:-1])
+            records.append(record)
+        except (ValueError, OSError, Refused, RecursionError) as exc:
+            if unreadable is None:
+                raise
+            unreadable.append((name, exc))
     return sorted(records, key=lambda r: (r['created'], r['id']))
 
 
@@ -584,7 +600,11 @@ def tick_one(cfg, claim, present):
 
 def cmd_tick(cfg):
     failed = 0
-    claims = [c for c in every('claims') if c['state'] == 'started' or c['listed'] or c['stuck']]
+    unreadable = []
+    claims = [c for c in every('claims', unreadable) if c.get('state') == 'started' or c.get('listed') or c.get('stuck')]
+    for name, exc in unreadable:
+        print('agent-issue: claim file %s: %s' % (name, exc), file=sys.stderr)
+        failed = 1
     present = on_the_list() if claims else None
     for claim in claims:
         try:

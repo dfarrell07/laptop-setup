@@ -109,6 +109,17 @@ class AgentIssueTests(unittest.TestCase):
         folder = self.home / '.local/state/agent-issue' / kind
         return {p.stem: json.loads(p.read_text()) for p in folder.glob('*.json')}
 
+    def records_ok(self, kind):
+        """Like records, without the files that are not JSON."""
+        folder = self.home / '.local/state/agent-issue' / kind
+        found = {}
+        for path in folder.glob('*.json'):
+            try:
+                found[path.stem] = json.loads(path.read_text())
+            except (ValueError, OSError, RecursionError):
+                pass
+        return {k: v for k, v in found.items() if isinstance(v, dict)}
+
     def edit(self, claim, **changes):
         path = self.home / f'.local/state/agent-issue/claims/{claim}.json'
         path.write_text(json.dumps(dict(json.loads(path.read_text()), **changes)))
@@ -335,6 +346,26 @@ class AgentIssueTests(unittest.TestCase):
         self.assertEqual((record['state'], record['outcome']), ('closed', 'merged'))
         self.assertIn('already has a developer', self.run_tool(
             'request', '--repo', 'proj', *record['issues'], agentd=True).stderr)  # fixed: not asked for again
+
+    def test_one_unreadable_claim_does_not_stop_the_tick_for_the_others(self):
+        claim = self.request(self.add())
+        self.started(claim)
+        self.pr(claim, state='MERGED')
+        (self.home / '.local/state/agent-issue/claims/0123456789.json').write_text('{')  # a truncated write
+        (self.home / '.local/state/agent-issue/claims/0123456788.json').write_text('[]')  # valid JSON, wrong shape
+        claims = self.home / '.local/state/agent-issue/claims'
+        (claims / 'notes.json').write_text('{}')  # not a claim id
+        (claims / 'aaaaaaaaaa.json').symlink_to(self.home / 'nowhere')  # dangling
+        (claims / 'bbbbbbbbbb.json').write_text('{"id": 5, "created": "x"}')  # wrong types
+        (claims / 'cccccccccc.json').write_text('{"id": "cccccccccc", "created": null}')
+        (claims / 'dddddddddd.json').write_text('[' * 100000)  # nested too deep
+        done = self.run_tool('tick', agentd=True)
+        self.assertEqual(done.returncode, 1)  # the failure is reported
+        self.assertIn('0123456789', done.stderr)
+        for name in ('0123456788', 'notes.json', 'aaaaaaaaaa', 'bbbbbbbbbb', 'cccccccccc', 'dddddddddd'):
+            self.assertIn(name, done.stderr)
+        record = self.records_ok('claims')[claim]  # and the good claim was still handled
+        self.assertEqual((record['state'], record['outcome']), ('closed', 'merged'))
 
     def test_a_pull_request_closed_unmerged_drops_the_claim_even_while_the_list_fails(self):
         ident = self.add()

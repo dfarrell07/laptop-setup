@@ -701,6 +701,14 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
             self.assertEqual(self.claims()[0]['attempts'], attempts)
         self.assertIn(f'stop {name}', (self.home / 'start.log').read_text().splitlines())
 
+    def test_an_unreadable_claim_file_does_not_keep_the_tick_from_running(self):
+        self.issue_setup()
+        folder = self.home / '.local/state/agent-issue/claims'
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / '0123456789.json').write_text('{')  # take cannot read it, tick skips it and says so
+        done = self.manager('upkeep')
+        self.assertIn('claim file 0123456789.json', done.stderr)
+
     def test_a_developer_is_not_started_outside_the_roots(self):
         self.issue_setup()
         ident = subprocess.run([sys.executable, '-I', str(self.home / '.local/bin/agent-issue'), 'add', '--repo', 'out'],
