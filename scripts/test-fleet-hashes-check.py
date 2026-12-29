@@ -136,6 +136,9 @@ class RealGit(unittest.TestCase):
             os.chdir(repo)
             try:
                 self.assertEqual(fhc.preview_at('HEAD', '.venv/bin/python3', repo / 'config.yml', repo), (CAT, SWARM))
+                lines = []
+                self.assertEqual(fhc.check(['--ref', 'HEAD', '--repo', str(repo), '--catalog', CAT, '--swarm', SWARM,
+                                            '--python', '.venv/bin/python3'], lines.append), 0, lines)
             finally:
                 os.chdir(before)
 
