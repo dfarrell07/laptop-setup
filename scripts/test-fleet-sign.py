@@ -566,7 +566,9 @@ class FleetSign(Case):
         self.stage_spec()
         self.stage.joinpath('swarm/swarm.yml').write_text('machines:\n  m:\n    agents:\n      - prompt: "prompts/\\uD800.md"\n')
         self.assertEqual(self.go(), 2, self.text())
-        self.assertIn('not staged', self.text())
+        # agent-swarm's own check refuses it first (a surrogate in a path is refused, not encoded): a refusal, never a traceback
+        self.assertIn('refused, nothing changed', self.text())
+        self.assertNotIn('Traceback', self.text())
         self.assertEqual(self.calls(), [])
 
     def test_a_prompt_changed_after_the_last_check_is_refused_by_the_signer(self):
