@@ -486,13 +486,18 @@ def cron_error(expr):
     return None
 
 
+# C1 controls, zero-width and bidi marks, line and paragraph separators, the byte-order mark and lone surrogates: plan and
+# validate print paths raw where the owner decides to sign, and a surrogate cannot be encoded for the digest
+ODD_CHARS_RE = re.compile('[\x80-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ud800-\udfff]')
+
+
 def prompt_path_error(rel):
     if not isinstance(rel, str) or not rel:
         return 'must be a relative path'
     if rel.startswith('/') or rel.startswith('~'):
         return 'must be relative to the spec folder'
-    if any(ord(c) < 32 or ord(c) == 127 for c in rel) or '\\' in rel:
-        return 'has control characters or a backslash'
+    if any(ord(c) < 32 or ord(c) == 127 for c in rel) or '\\' in rel or ODD_CHARS_RE.search(rel):
+        return 'has control characters, hidden or reordering marks, or a backslash'
     parts = rel.split('/')
     if any(part in ('', '.', '..') for part in parts):
         return 'must stay inside the spec folder (no empty, . or .. parts)'
@@ -517,8 +522,8 @@ def plain_dir_error(path):
         return 'must be absolute or start with ~/'
     if posixpath.normpath(path) != path or path.startswith('//'):
         return 'must be a plain path (no ., .., // or trailing /)'
-    if any(ord(c) < 32 or ord(c) == 127 for c in path):
-        return 'has control characters'
+    if any(ord(c) < 32 or ord(c) == 127 for c in path) or ODD_CHARS_RE.search(path):
+        return 'has control characters or hidden or reordering marks'
     return None
 
 
@@ -1170,7 +1175,8 @@ def verify_signature(spec, settings):
                 handle.write(body)
         try:
             run = subprocess.run([trusted_ssh_keygen(), '-Y', 'verify', '-f', signers, '-I', NAMESPACE, '-n', NAMESPACE,
-                                  '-s', sig], input=signed_message(spec.digest), capture_output=True, timeout=30)
+                                  '-s', sig], input=signed_message(spec.digest), capture_output=True, timeout=30,
+                                 env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})  # as delegate-cron's verify: no caller variable
         except (OSError, subprocess.SubprocessError) as exc:
             raise SwarmError('ssh-keygen -Y verify could not run: %s' % exc)
     if run.returncode != 0:
