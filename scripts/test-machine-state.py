@@ -1686,6 +1686,7 @@ class CatalogPathTests(unittest.TestCase):
             'roles/claude/files/lapse-prompts/01-laptop-setup-recent-merges.txt': {'agents', 'delegate_cron'},
             'roles/claude/tasks/delegate_cron_verified.yml': {'agents', 'delegate_cron'},
             'roles/claude/tasks/launchd_cleanup.yml': {'agents', 'agents_swarm', 'delegate_cron'},
+            'roles/drive_sync/defaults/main.yml': {'agents_swarm', 'delegate_cron', 'drive_sync'},
             'roles/system/tasks/mounts.yml': {'sys_mounts'},
             'roles/system/tasks/kernel_modules_lockdown.yml': {'sys_sysctl', 'sys_optional'},
         }
