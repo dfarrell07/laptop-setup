@@ -601,8 +601,9 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     (chunk agents_swarm; docs/agent-swarm.md): the tool validates, signs and snapshots it; it starts agents only where
 #     agent_swarm_ensure_enabled is true
 #   agent_swarm_ensure_enabled: false (roles/claude/defaults) — true: `agent-swarm ensure` starts missing standing agents
-#   agent_swarm_allow_bypass: false (roles/claude/defaults) — true lets a signed `mode: bypass` entry (claude) run without
-#     prompts; loosens an agent limit, so only the owner's own yes
+#   agent_swarm_allow_bypass: false (roles/claude/defaults) — true is the machine switch for a signed `mode: bypass` entry
+#     (claude) to run without prompts; loosens an agent limit, so only the owner's own yes. Today the validator still refuses every
+#     bypass entry whatever this says (docs/agent-swarm.md, "Bypass")
 #   agent_swarm_dir: ~/.config/laptop-setup/swarm  (roles/claude/defaults) — the spec folder (swarm.yml, prompts, swarm.sig)
 #   agent_swarm_roots: [~/src]        (roles/claude/defaults) — folders a declared agent's dir must lie strictly below
 #   agent_swarm_machine: <agent_getty_host>  (roles/claude/defaults) — this machine's id under machines: in the spec
