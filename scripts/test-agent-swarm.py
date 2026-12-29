@@ -3253,6 +3253,49 @@ class Ensure(Snapshot):
         self.assertEqual((code, data['started'], data['result']), (0, 1, 'ok'), data)
         self.assertNotIn('agentd stop', err)
 
+    def test_an_apply_during_a_start_that_keeps_the_name_as_a_scheduled_agent_is_reported(self):
+        real = SWARM.start_standing
+
+        def schedule_then_start(settings, agent, prompt):
+            for a in self.data['machines']['m1']['agents']:
+                if a['name'] == 'chief':
+                    a.pop('keepalive', None)
+                    a.pop('title', None)
+                    a.pop('prompt', None)
+                    a['schedules'] = [{'id': 'daily', 'cron': '30 7 * * 1-5', 'prompts': ['prompts/a.md']}]
+            self.data['serial'] = 2
+            self.write_spec()
+            self.sign()
+            self.apply()
+            return real(settings, agent, prompt)
+        with mock.patch.object(SWARM, 'start_standing', schedule_then_start):
+            code, data, err = self.ensure()
+        self.assertEqual((code, data['result']), (1, 'failed'), data)
+        self.assertIn('no longer declares it', data['agents'][0]['why'])
+
+    def test_a_moved_spec_that_does_not_validate_is_reported(self):
+        real, calls = SWARM.start_standing, []
+        real_validate = SWARM.validate
+
+        def bump_then_start(settings, agent, prompt):
+            self.data['serial'] = 2
+            self.write_spec()
+            self.sign()
+            self.apply()
+            calls.append('applied')  # validate calls after this one are ensure's recheck
+            return real(settings, agent, prompt)
+
+        def second_call_errors(*args, **kwargs):
+            report, result = real_validate(*args, **kwargs)
+            if calls:
+                calls.append('rechecked')
+                report.errors.append('a made-up error')
+            return report, result
+        with mock.patch.object(SWARM, 'start_standing', bump_then_start), mock.patch.object(SWARM, 'validate', second_call_errors):
+            code, data, err = self.ensure()
+        self.assertIn('rechecked', calls)
+        self.assertEqual((code, data['result']), (1, 'failed'), data)
+
     def test_a_lock_failure_after_the_start_is_reported_as_unchecked(self):
         real = SWARM.Lock.__enter__
         calls = []

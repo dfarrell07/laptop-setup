@@ -2635,14 +2635,14 @@ def cmd_ensure(args, settings):
                     # an apply that landed during the start (it takes minutes) may have dropped the agent: say so and fail the run, never stop it
                     left = None
                     try:
-                        with Lock(os.path.join(state, 'lock')):
-                            now_current = read_current(settings)
-                            if (now_current or '')[:64] != current[:64]:
-                                spec_now = load_current(settings, now_current)
-                                report_now, result_now = validate(spec_now.data, spec_now, settings, FILES)
-                                if report_now.errors or not any(a['name'] == agent['name'] and a['keepalive']
-                                                                for a in result_now.get(settings['machine'], [])):
-                                    left = 'the applied spec changed meanwhile and no longer declares it'
+                        with Lock(os.path.join(state, 'lock')):  # the pointer only: the snapshot folder's name fixes its content, and the
+                            now_current = read_current(settings)  # signature check below takes seconds, over apply's 10 s wait for the lock
+                        if (now_current or '')[:64] != current[:64]:
+                            spec_now = load_current(settings, now_current)
+                            report_now, result_now = validate(spec_now.data, spec_now, settings, FILES)
+                            if report_now.errors or not any(a['name'] == agent['name'] and a['keepalive']
+                                                            for a in result_now.get(settings['machine'], [])):
+                                left = 'the applied spec changed meanwhile and no longer declares it'
                     except (OSError, SwarmError, AttributeError, TypeError) as exc:
                         left = 'could not recheck the applied spec (%s)' % exc
                     if left:
