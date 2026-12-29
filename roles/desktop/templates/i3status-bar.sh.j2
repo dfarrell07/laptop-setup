@@ -7,11 +7,12 @@
 # containers), VM (running libvirt guests, with desktop_status_vm), AI (running agents, by provider), with desktop_i3status_vpn one block per configured VPN (up, down, ? or
 # missing) plus active NetworkManager VPNs, and NET (download and upload rate of the default-route network card).
 # It also takes the bar's clicks (i3bar click_events): VOL mutes, scrolls the volume and right-click opens pavucontrol;
-# MIC mutes; CPU, LOAD, temperature and RAM open htop; the network and VPN fields open net-menu (Wi-Fi and VPNs)
+# MIC mutes; CPU, LOAD, temperatures and RAM open htop; the network and VPN fields open net-menu (Wi-Fi and VPNs)
 # on sway, else nmtui or nm-connection-editor; right-click on a network or VPN field opens nm-connection-editor.
 set -u
 show_vpn={{ desktop_i3status_vpn | bool | ternary('1', '0') }}
 show_vm={{ desktop_status_vm | bool | ternary('1', '0') }}
+show_extra_temps={{ desktop_status_extra_temps | bool | ternary('1', '0') }}
 # VPNs (NetBird on CSB, Tailscale, desktop_i3status_vpns_extra): names, status commands, the regex that means connected
 {% set _vpns = desktop_i3status_vpns if desktop_i3status_vpn | bool else [] %}
 vpn_names=({% for v in _vpns %}{{ v.name | quote }} {% endfor %})
@@ -289,7 +290,7 @@ clicks() {
       volume:4) timeout 2 wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+ ;;
       volume:5) timeout 2 wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%- ;;
       mic:1) timeout 2 wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle ;;
-      cpu_usage:1 | load:1 | cpu_temperature:1 | memory:1) in_term htop ;;
+      cpu_usage:1 | load:1 | cpu_temperature:1 | temp_GPU:1 | temp_SSD:1 | memory:1) in_term htop ;;
       wireless:1 | ethernet:1 | net:1 | vpn*:1)
         if [[ -n ${WAYLAND_DISPLAY-} && -x $HOME/.local/bin/net-menu ]] && command -v wofi >/dev/null; then
           launch "$HOME/.local/bin/net-menu"
@@ -318,6 +319,29 @@ cpu_temp_milli() {
     fi
   fi
   [[ -f $f ]] && { read -r temp_m <"$f"; } 2>/dev/null && [[ $temp_m =~ ^[0-9]{1,7}$ ]]
+}
+
+# Other temperatures worth reading, found by the hwmon chip's name (the index changes between boots): the GPU
+# (amdgpu) and the first NVMe drive (nvme; its temp1 is the drive's composite temperature). Builtins only, no fork.
+# A graphics chip that is runtime-suspended is not read: the read would wake it. Sets temp_m; fails when the chip is
+# absent, asleep or its reading is not a number. BAR_HWMON_ROOT is for tests.
+chip_temp_milli() { # chip name
+  local d n
+  temp_m=
+  for d in "${BAR_HWMON_ROOT:-/sys/class/hwmon}"/hwmon*; do
+    [[ -f $d/name && -f $d/temp1_input ]] || continue
+    n=
+    { read -r n <"$d/name"; } 2>/dev/null
+    [[ $n == "$1" ]] || continue
+    if [[ -f $d/device/power/runtime_status ]]; then
+      n=
+      { read -r n <"$d/device/power/runtime_status"; } 2>/dev/null
+      [[ $n == suspended || $n == suspending ]] && return 1
+    fi
+    { read -r temp_m <"$d/temp1_input"; } 2>/dev/null && [[ $temp_m =~ ^[0-9]{1,7}$ ]] && return 0
+    return 1
+  done
+  return 1
 }
 
 # Patterns live in variables: quotes inside [[ =~ ]] are shell quoting, not literal characters
@@ -467,6 +491,25 @@ i3status --config "$HOME/.config/i3status/config" </dev/null | {
           elif ((cpu_temp_max * 1000 < temp_red && 10#$temp_m >= cpu_temp_max * 1000)); then new="${new%\}},\"color\":\"$yellow\"}"; fi
         fi
         line=${line/"$blk"/"$new"}
+      fi
+    fi
+
+    # GPU and SSD temperatures right after the CPU one, each named, and the CPU one too once there are several (a
+    # lone reading needs no name: the unit says what it is). A chip that is absent or unreadable adds nothing. No
+    # colour: only the CPU has a limit worth warning about.
+    if ((show_extra_temps)) && [[ -n $cpu_temp_path && $line =~ $temp_re ]]; then
+      blk=${BASH_REMATCH[0]}
+      extra=
+      for chip in amdgpu:GPU nvme:SSD; do
+        if chip_temp_milli "${chip%%:*}"; then
+          tenths=$(((10#$temp_m + 50) / 100))
+          printf -v temp_text '%s %d.%d°C' "${chip#*:}" $((tenths / 10)) $((tenths % 10))
+          extra+=",$(field "temp_${chip#*:}" "$temp_text")"
+        fi
+      done
+      if [[ -n $extra ]]; then
+        new=${blk/"\"full_text\":\""/"\"full_text\":\"CPU "}
+        line=${line/"$blk"/"$new$extra"}
       fi
     fi
 
