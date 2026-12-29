@@ -234,6 +234,33 @@ class AgentWaitTests(unittest.TestCase):
         code, last, _ = wait('--timeout', '2s', '--every', '1s', 'file', str(log), r'(a+)+$', '--pid', str(p.pid), timeout=30)
         self.assertEqual((code, last.split()[0]), (3, 'WAIT-TIMEOUT'))
 
+    def test_the_last_read_after_the_producer_exits_being_cut_is_a_timeout_not_a_missing_line(self):
+        # in-process, so the polls are scripted: the first finishes without a match, the second (after the process is gone) is cut
+        import importlib.util
+        import io
+        from contextlib import redirect_stdout
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location('agent_wait_cut', SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        log = self.dir / 'gate.log'
+        log.write_text('x\n')
+        p = subprocess.Popen(['true'])
+        p.wait()
+        polls = []
+
+        def poll(watch, left):
+            polls.append(left)
+            watch.cut = len(polls) > 1
+            return False
+        out = io.StringIO()
+        with mock.patch.object(mod.FileWatch, 'poll', poll), redirect_stdout(out):
+            code = mod.main(['--timeout', '2s', '--every', '1s', 'file', str(log), 'DONE', '--pid', str(p.pid)])
+        self.assertEqual(code, 3, out.getvalue())
+        self.assertIn('WAIT-TIMEOUT', out.getvalue())
+        self.assertNotIn('no line matching', out.getvalue())
+        self.assertGreaterEqual(len(polls), 2)
+
     def test_cmd_done_when_the_test_passes(self):
         flag = self.dir / 'flag'
         self.spawn(['sh', '-c', f'sleep 1; touch {flag}'])

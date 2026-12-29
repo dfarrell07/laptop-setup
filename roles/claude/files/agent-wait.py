@@ -281,6 +281,8 @@ def main(argv):
             if pid_guard is not None and not pid_alive(pid_guard) and not watch.cut:  # a cut search has not seen the whole file
                 if watch.poll(timeout - (time.monotonic() - start)):  # one last read: it may have written the line as it exited
                     return True, None
+                if watch.cut:  # that read was cut too: the line it wrote as it exited may be in the part not searched
+                    return False, None
                 return False, ' '.join(f'process {pid_guard} exited and {args[0]} has no line matching {args[1]}'.split())
             return False, None
     elif kind == 'cmd':

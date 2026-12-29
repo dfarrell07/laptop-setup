@@ -749,7 +749,7 @@ def owner_hold(hook, p):
     except FileNotFoundError:
         age = None
     if age is not None:
-        if 0 <= age < HOLD_EVERY:  # a marker dated in the future is stale, not a reason to stay quiet
+        if -MARKER_SKEW <= age < HOLD_EVERY:  # a marker dated far in the future is stale, not a reason to stay quiet
             return None  # asked a moment ago: never trap a session
         stale = held.with_name(f"{held.name}.{os.getpid()}")
         try:
