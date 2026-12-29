@@ -352,8 +352,8 @@ they pass the task's `expect`:
 - `verdict` (the default for a catalog task): the first non-blank line starts with `VERDICT:` (markdown emphasis such as `**`
   or `#` before it is fine). Put the instruction in the prompt: "Start the answer with one line, `VERDICT: clean`, `minor`
   or `blocking`, then the findings."
-- `any` (always used for elastic runs, and set on the shipped example tasks, whose prompts answer with a numbered findings
-  list or "no findings"): the answer is not empty.
+- `any` (always used for elastic runs, and for a task whose prompt asks for no `VERDICT:` line): the answer is not empty.
+  The shipped example tasks use `verdict`, as their prompts ask for it.
 
 An empty or missing answer fails both, and so does a first line starting `FAILED:`.
 The outcome is then `no-result`: a failed run. It shows in `status` and in the log,
