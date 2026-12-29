@@ -5,7 +5,7 @@
       "Bash(gh pr review:*)",
       "Bash(gh pr close:*)",
       "Bash(gh api:*)",
-      "Bash(gh * api*)",
+      "Bash(gh -* api*)",
       "Bash(git push * main)",
       "Bash(git push * main *)",
       "Bash(git push *:main)",

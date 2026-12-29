@@ -473,9 +473,21 @@ class PostureTests(unittest.TestCase):
 
     def test_every_gh_pr_deny_has_a_global_flag_twin(self):
         deny = json.loads((ROOT / 'roles/claude/files/agent-issue-posture.json').read_text())['permissions']['deny']
-        missing = [rule for rule in deny if re.fullmatch(r'Bash\(gh (pr (merge|review|close)|api):\*\)', rule)
+        missing = [rule for rule in deny if re.fullmatch(r'Bash\(gh pr (merge|review|close):\*\)', rule)
                    and rule.replace('Bash(gh ', 'Bash(gh * ').replace(':*)', '*)') not in deny]
         self.assertEqual(missing, [], '`gh -R OWNER/REPO pr ...` must be refused as `gh pr ...` is')
+
+    def test_gh_api_behind_a_global_flag_is_refused_but_the_word_api_elsewhere_is_not(self):
+        deny = json.loads((ROOT / 'roles/claude/files/agent-issue-posture.json').read_text())['permissions']['deny']
+        rules = [re.compile(re.escape(r[len('Bash('):-1].removesuffix(':*')).replace(r'\*', '.*') + ('' if r.endswith(':*)') else '$'))
+                 for r in deny if r.startswith('Bash(gh ')]
+
+        def refused(cmd):
+            return any(rule.match(cmd) for rule in rules)
+        self.assertTrue(refused('gh -R OWNER/REPO api -X PUT repos/OWNER/REPO/pulls/1/merge'))
+        self.assertTrue(refused('gh api repos/OWNER/REPO'))
+        self.assertFalse(refused('gh pr create --title "Docs: gh api guard" --body "api timeout"'))
+        self.assertFalse(refused('gh pr view 5 -R api-gateway/x'))
 
 
 if __name__ == '__main__':
