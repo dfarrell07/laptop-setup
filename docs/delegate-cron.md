@@ -686,7 +686,8 @@ counts no time, so then nothing is held back. A catalog that `verify` rejects is
   `stuck` that has since ended gets a folder of its own, with its answer). Work that tick started again, such as a
   prefetch, is done twice: wasteful, but nothing is lost. While it lasts no tick is recorded, so the watcher reports
   `stale-clock`. An `ok` run whose results cannot be copied stays running and is copied at a later tick (the fire is not run
-  a second time); after 3 ticks of failing it is recorded `no-result`.
+  a second time); after 3 failing ticks it is recorded `no-result`. A copy that fails leaves no half-written folder. When the
+  disk is so full that the state cannot be saved either, the count does not advance and the copy is tried again.
 
 ## Before a long absence
 

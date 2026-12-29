@@ -2741,6 +2741,7 @@ class HarvestTests(Base):
             self.env.tick(self.at(6, 31))
             st = self.env.state()
             self.assertEqual([r['id'] for r in st['running']], ['t1'], 'the run is looked at again')
+            self.assertEqual(st['running'][0]['copy_tries'], 1)
             self.assertEqual(st['tasks']['t1']['last']['outcome'], 'started')  # not recorded as an outcome yet
             self.env.tick(self.at(6, 37))  # still full: no second run of the fire either
         self.assertEqual(len(self.env.runs()), 1)
@@ -2754,10 +2755,26 @@ class HarvestTests(Base):
         self.env.finish(0)
         full = OSError(errno.ENOSPC, 'No space left on device')
         with mock.patch.object(self.env.dc, 'copy_results', side_effect=full):
-            for minute in (31, 32, 33):
+            for minute in (31, 32):
                 self.env.tick(self.at(6, minute))
+                self.assertEqual([r['id'] for r in self.env.state()['running']], ['t1'])
+            self.env.tick(self.at(6, 33))
         st = self.env.state()
         self.assertEqual((st['running'], st['tasks']['t1']['last']['outcome']), ([], 'no-result'))
+
+    def test_a_copy_that_fails_part_way_leaves_no_half_written_result_folder(self):
+        self.env.cfg({'result_text': 'VERDICT: clean\n', 'result_files': 1})
+        self.start_one(cron='30 6 * * 2')
+        self.env.finish(0)
+        full = OSError(errno.ENOSPC, 'No space left on device')
+        with mock.patch.object(self.env.dc, 'copy_findings', side_effect=full):
+            self.env.tick(self.at(6, 31))
+            self.env.tick(self.at(6, 32))
+        folder = self.env.root / 'results' / 't1'
+        self.assertEqual(list(folder.iterdir()) if folder.exists() else [], [])
+        self.env.tick(self.at(6, 33))  # space again
+        self.assertEqual(len(list(folder.iterdir())), 1)
+        self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'ok')
 
     def test_an_empty_result_is_no_result_not_ok(self):
         st = self.run_with('')
