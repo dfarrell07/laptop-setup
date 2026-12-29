@@ -219,6 +219,15 @@ class RecoverTests(unittest.TestCase):
                           wait=3, home=str(self.home))
         self.assertEqual((out['conversation_resumed'], out['remote_control_attached']), (True, False))
 
+    def test_the_same_id_listed_on_two_accounts_is_checked_on_the_chosen_one(self):
+        self.session()
+        (self.home / '.claude-per2/sessions').mkdir(parents=True)
+        starter, claude, calls = self.fakes(new_pid=99)  # the fake lists the one session for every account
+        homes = [str(self.home / '.claude'), str(self.home / '.claude-per2')]
+        out = mod.recover(self.record(pid=1), str(self.state), str(starter), str(claude), homes, wait=3, home=str(self.home))
+        self.assertEqual(calls.read_text(), f'resume claude-personal-proj-t1 --session-id {A} --pid 1\n')
+        self.assertEqual((out['conversation_resumed'], out['pid']), (True, 99))
+
     def test_the_same_pid_after_the_wait_is_not_a_success(self):
         self.session()
         starter, claude, _ = self.fakes(new_pid=None)  # the fake claude keeps listing pid 1
