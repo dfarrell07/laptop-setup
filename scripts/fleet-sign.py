@@ -589,7 +589,10 @@ def read_config(config):
         raise Refusal(f'{config} is a symbolic link: replace it with a regular file')
     if not config.is_file():
         raise Refusal(f'{config} does not exist (a fresh checkout has none): create it (at least `profile: work` or `profile: personal`), then run again')
-    text = config.read_text()
+    try:
+        text = config.read_text()
+    except UnicodeDecodeError:
+        raise Refusal(f'{config} is not valid UTF-8: fix or recreate it') from None
     for key in DIR_OVERRIDES:
         if any(key in line for line in text.splitlines() if not line.lstrip().startswith('#')):
             raise Refusal(f'config.yml sets {key}: the tools would sign a folder other than the one this installs into; '

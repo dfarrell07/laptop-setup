@@ -862,6 +862,20 @@ class FleetSign(Case):
         self.assertEqual(self.config.read_text(), edited, 'the edit made meanwhile is still there, and fleet-sign added nothing')
         self.assertEqual(self.calls(), [], 'refused before any install or touch')
 
+    def test_a_config_that_is_not_text_is_refused_not_a_traceback(self):
+        def break_then_yes(_prompt):
+            self.config.write_bytes(b'\xff\xfe')
+            return 'yes'
+
+        self.assertEqual(self.go(ask=break_then_yes), 2, self.text())
+        self.assertIn('not valid UTF-8', self.text())
+        self.assertEqual(self.config.read_bytes(), b'\xff\xfe')
+        self.assertEqual(self.calls(), [])
+        self.config.write_bytes(b'profile: \xff\n')  # also before the screen is built
+        self.out.clear()
+        self.assertEqual(self.go(), 2, self.text())
+        self.assertIn('not valid UTF-8', self.text())
+
     def test_a_dir_override_in_config_is_refused(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         for key in fs.DIR_OVERRIDES:
