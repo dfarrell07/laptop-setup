@@ -605,6 +605,55 @@ class SmokeTests(unittest.TestCase):
             (agents / 'com.laptop-setup.delegate-cron-watch.plist').unlink()
             self.assertTrue(run(LINUX='false').startswith('delegate-cron WARN'))
 
+    def test_swarm_check_wants_the_ensure_job_running_when_ensure_is_on(self):
+        """With agent_swarm_ensure_enabled, a working agent-swarm is not enough: the ensure timer (Linux, active) or LaunchAgent
+        (macOS, loaded) must run, or standing agents are not restarted after a reboot. With ensure off it is not looked at."""
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('# agent-swarm (docs/agent-swarm.md)')
+        end = source.index('# delegate-cron (docs/delegate-cron.md)', start)
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / 'home'
+            tool = home / '.local/bin/agent-swarm'
+            tool.parent.mkdir(parents=True)
+            tool.write_text('#!/bin/sh\nexit 0\n')  # --help and validate both succeed
+            tool.chmod(0o755)
+            bin_dir = Path(directory) / 'bin'
+            bin_dir.mkdir()
+            active = Path(directory) / 'active'
+            systemctl = bin_dir / 'systemctl'  # `systemctl --user is-active --quiet UNIT`: 0 only for a unit listed in the file
+            systemctl.write_text(f'#!/bin/sh\nfor unit; do :; done\ngrep -qx "$unit" {active}\n')
+            systemctl.chmod(0o755)
+            loaded = Path(directory) / 'loaded'
+            launchctl = bin_dir / 'launchctl'  # `launchctl print DOMAIN/LABEL`: 0 only for a label listed in the file
+            launchctl.write_text(f'#!/bin/sh\ngrep -qx "${{2##*/}}" {loaded}\n')
+            launchctl.chmod(0o755)
+            active.write_text('')
+            loaded.write_text('')
+
+            def run(ensure='yes', linux='true'):
+                env = {'HOME': str(home), 'PATH': f'{bin_dir}:/usr/bin:/bin', 'CONTAINER': '', 'SYSTEM_ONLY': 'false',
+                       'EUID': str(os.getuid())}
+                return subprocess.run([BASH, '-c', 'record() { printf "%s %s %s\\n" "$1" "$2" "${3:-}"; };\n'
+                                       f'_swarm_on=yes; _swarm_ensure_on={ensure}; IS_LINUX={linux};\n' + source[start:end]],
+                                      env=env, capture_output=True, text=True, timeout=30).stdout.strip()
+            self.assertEqual(run(ensure='no'), 'agent-swarm PASS')
+            result = run()
+            self.assertTrue(result.startswith('agent-swarm WARN'), result)
+            self.assertIn('agent-swarm-ensure.timer is not active', result)
+            active.write_text('agent-swarm-ensure.timer\n')
+            self.assertEqual(run(), 'agent-swarm PASS')
+            # macOS: the LaunchAgent's label carries the GitHub user, so it is read from the plist's name
+            result = run(linux='false')
+            self.assertTrue(result.startswith('agent-swarm WARN'), result)
+            self.assertIn('LaunchAgent is not loaded', result)
+            self.assertNotIn('timer', result)
+            agents = home / 'Library/LaunchAgents'
+            agents.mkdir(parents=True)
+            (agents / 'com.example.claude-agent-swarm-ensure.plist').write_text('x')
+            self.assertTrue(run(linux='false').startswith('agent-swarm WARN'), 'the plist is there but not loaded')
+            loaded.write_text('com.example.claude-agent-swarm-ensure\n')
+            self.assertEqual(run(linux='false'), 'agent-swarm PASS')
+
     def test_swarm_gh_token_check_reports_pending_and_loose_files(self):
         """No token file is pending (a PASS); a missing wrapper WARNs; a loose, empty or symlinked file or folder FAILs."""
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
