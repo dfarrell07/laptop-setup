@@ -702,8 +702,11 @@ def standing_hold(hook, p):
     if not STANDING.search(p.read_text(errors="replace")):
         return None
     held = p.with_suffix(".held")
-    if held.exists() and marker_fresh(held, HOLD_EVERY):
-        return None  # asked a moment ago: never trap a session
+    try:
+        if marker_fresh(held, HOLD_EVERY):
+            return None  # asked a moment ago: never trap a session
+    except OSError:
+        pass  # no marker, or one removed since: ask
     held.touch()
     return (f"Your handoff ({p}) has standing work, and nothing would wake you after this turn. Take the next useful "
             "item now. If every item is blocked, first arm what will wake you (a background watcher on what you wait "
