@@ -135,6 +135,8 @@ def check_entry(entry):
         die(f'vault_agent_notes in the vault has a field this version does not know: {fix}')
     if recipient_of(entry['identity']) != entry['age_recipient']:
         die(f'vault_agent_notes.age_recipient is not the recipient of vault_agent_notes.identity: {fix}')
+    for field in ('signer', 'deploy_key'):
+        private_key(entry, field)   # before GitHub or the local store is touched
     return entry
 
 
