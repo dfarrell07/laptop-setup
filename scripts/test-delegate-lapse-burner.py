@@ -1749,6 +1749,9 @@ class WiringTests(unittest.TestCase):
         self.assertEqual(slow['StartInterval'], 30 * 60)
         self.assertTrue(plist['EnvironmentVariables']['PATH'].startswith('/Users/u/.local/bin:'))
         self.assertNotIn('RunAtLoad', plist)
+        # a burner that dies before it can write its own log leaves a trace: launchd has no journal
+        self.assertEqual(plist['StandardErrorPath'], '/Users/u/Library/Logs/delegate-lapse-burner.log')
+        self.assertEqual(plist['StandardOutPath'], '/Users/u/Library/Logs/delegate-lapse-burner.log')
         loader = task_named('Load the delegate lapse burner LaunchAgent (macOS)')
         self.assertEqual(loader['vars']['_launchd_agent_label'], 'com.laptop-setup.delegate-lapse-burner')
 
