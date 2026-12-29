@@ -473,9 +473,9 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   desktop_i3status_separator_width: 5  (roles/desktop/defaults) — pixels of gap after each field in the Linux bar (swaybar's default
 #     is 9); narrower leaves the workspace buttons room when the fields run to the screen's width; 9 leaves them alone
 #   desktop_i3status_max_chars: 205  (roles/desktop/defaults) — most characters the Linux bar's text may take (fields' characters plus
-#     one per field for the gap) so the workspace buttons 0 to 9 keep their room; over it the bar drops, in order, the load
-#     averages but the first, the counts of 1 in the agent field, then NET, SSD and GPU; 205 suits a 1920 px panel at scale
-#     1.25 and 8 pt, lower it for a narrower one, 0 turns it off
+#     one per field for the gap) so the workspace buttons 0 to 9 keep their room; over it the bar shortens its text a level
+#     at a time and drops no field (first load average only and no count of 1, shorter names, no units, then no labels);
+#     205 suits a 1920 px panel at scale 1.25 and 8 pt, lower it for a narrower one, 0 turns it off
 #   desktop_i3status_disks: [/, /tmp]  (roles/desktop/defaults) — status-bar fields (mounted paths only), each "path free/total"
 #     ("120/477G": the unit once when both share it)
 #   desktop_i3status_timezones: []  (roles/desktop/defaults) — extra clocks after local time, as a {label, timezone}
