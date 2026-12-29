@@ -277,7 +277,9 @@ dedicated test or low-value accounts, never the owner's real accounts.
     `PLAYWRIGHT_CLI_SESSION`) becomes `agent-<id>-docs`, so two agents using the same name do not stop each other's
     browser. Subagents of one Claude session share its id, so `open` of a session that is already running is refused
     (the package would stop and restart it): open another with `-s=<task>`, as the baseline tells subagents to; to
-    end one's own, `-s=<name> close`, or, if that hangs, `pgrep -f "cliDaemon.js <session>"` and `kill` that PID (the background guard refuses `pkill -f`). Names are 1-64 letters, digits, `.`, `_` or `-`.
+    end one's own, `-s=<name> close`, or, if that hangs, `pgrep -af "cliDaemon.js <session>"` and `kill` the one PID whose
+    session name is exactly that (the default name is a prefix of the subagents' sessions; the background guard refuses
+    `pkill -f`). Names are 1-64 letters, digits, `.`, `_` or `-`.
 - **What it does not protect**: the session daemons' sockets (`$XDG_RUNTIME_DIR/playwright/cli` on Linux) take
   commands without authentication, so any process of the same user can drive any session and read its cookies, and
   persistent profiles store cookies with `--password-store=basic` (Linux) or a mock keychain (macOS): effectively

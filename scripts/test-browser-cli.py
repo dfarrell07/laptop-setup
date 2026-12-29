@@ -882,7 +882,8 @@ class RealParserTests(unittest.TestCase):
         self.live_session('agent-abc123def456', None)
         message = self.cli('open').stderr
         self.assertLess(message.index('-s=<task>'), message.index('close'), message)
-        self.assertIn('pgrep -f "cliDaemon.js agent-abc123def456"', message)
+        self.assertIn('pgrep -af "cliDaemon.js agent-abc123def456"', message)
+        self.assertIn('exactly that', message)
         self.assertNotIn('pkill', message, 'the background guard refuses pkill -f')
 
 FAKE_OPEN = '''#!/bin/bash
