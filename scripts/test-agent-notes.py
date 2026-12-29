@@ -205,27 +205,33 @@ class AppendAndRead(NotesCase):
         _, rows = self.m1.read('review')
         self.assertEqual(len(rows), 1)
 
-    def test_a_sync_moving_a_note_between_the_two_listings_does_not_hide_it(self):
-        # read lists the checkout and the spool one after the other; a sync in between moves a note from one to the other
-        self.m1.append('review', 'item-1', 'item', {'title': 'x'})
+    def test_a_sync_moving_a_note_while_read_lists_and_reads_does_not_hide_it(self):
+        # read lists the spool and the checkout one after the other; a sync copies a note into the checkout and drops the spool copy
+        self.m1.append('review', 'm1', 'update', {'title': 'mine'})
         (note,) = self.notes(self.m1)
         dest = self.m1.repo / note.relative_to(self.m1.spool)
-        mod, listed = self.module(), []
+        mod = self.module()
         real = mod.entry_files
+        for own_latest in (False, True):
+            for moved_after in (1, 2):      # the move lands after the first or after the second listing
+                with self.subTest(own_latest=own_latest, moved_after=moved_after):
+                    if dest.exists():
+                        shutil.move(str(dest), note)
+                    listed = []
 
-        def entry_files(root, area, newest=None):
-            files = list(real(root, area, newest))
-            listed.append(root)
-            if len(listed) == 1 and note.exists():        # sync finishes here: copy to the checkout, drop the spool copy
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(note), dest)
-            return iter(files)
+                    def entry_files(root, area, newest=None, listed=listed):
+                        files = list(real(root, area, newest))
+                        listed.append(root)
+                        if len(listed) == moved_after and note.exists():
+                            dest.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.move(str(note), dest)
+                        return iter(files)
 
-        out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(mod, 'entry_files', entry_files):
-            mod.read_notes('review', out=out, err=err)
-        self.assertEqual(out.getvalue().count('item-1'), 1, (out.getvalue(), err.getvalue()))
-        self.assertNotIn('not readable', err.getvalue())
+                    out, err = io.StringIO(), io.StringIO()
+                    with mock.patch.object(mod, 'entry_files', entry_files):
+                        mod.read_notes('review', own_latest=own_latest, out=out, err=err)
+                    self.assertEqual(out.getvalue().count('mine'), 1, (out.getvalue(), err.getvalue()))
+                    self.assertNotIn('not readable', err.getvalue())
 
     def test_filters_id_latest_and_since(self):
         self.m1.append('handoff', 'm1 sess one', 'item', {'text': 'a'})
