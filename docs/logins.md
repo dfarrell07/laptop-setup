@@ -325,7 +325,8 @@ vault_registry_tokens:
 Then `relogin registry-redhat-machine` (or `make containers`) on the Mac reads it and needs only the touch and PIN; `relogin`
 asks for a username and token only when `make containers` leaves root in the podman machine logged out: the vault has no
 `registry.redhat.io` entry, the entry's token is wrong or revoked, or the touch or PIN was not given (the lines above the
-prompt say which; `make containers` prints a warning for a bad token). A personal Mac lists `registry.redhat.io` in `containers_macos_machine_registries` in
+prompt say which; `make containers` prints a warning for a bad token).
+A personal Mac lists `registry.redhat.io` in `containers_macos_machine_registries` in
 `config.yml`; its `containers_registry_login_hosts` stays empty and is not consulted for the machine login.
 
 ## Add or customize a login
