@@ -1075,6 +1075,8 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
         if answer != 'yes':
             out('fleet-sign: nothing changed (only the whole word yes goes on)')
             return 2
+        if read_config(root / 'config.yml') != config_text:  # the screen can stay open for minutes: never write back a stale copy
+            raise Refusal('config.yml changed while the screen was open (an edit would be lost): run it again')
         write_config(root / 'config.yml', config_text, signer)
     except Refusal as err:
         out(f'fleet-sign: refused, nothing changed: {safe(err)}')

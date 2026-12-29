@@ -849,6 +849,19 @@ class FleetSign(Case):
         self.assertIn('config.yml is already updated', self.text())
         self.assertIn('delegate_cron_enabled: true', self.config.read_text())
 
+    def test_a_config_edit_made_while_the_screen_is_open_is_not_written_over(self):
+        before = self.config.read_text()
+        edited = before + 'system_usbguard_extra_rules: ["allow id 1234:5678"]\n'
+
+        def edit_then_yes(_prompt):
+            self.config.write_text(edited)
+            return 'yes'
+
+        self.assertEqual(self.go(ask=edit_then_yes), 2, self.text())
+        self.assertIn('config.yml changed while the screen was open', self.text())
+        self.assertEqual(self.config.read_text(), edited, 'the edit made meanwhile is still there, and fleet-sign added nothing')
+        self.assertEqual(self.calls(), [], 'refused before any install or touch')
+
     def test_a_dir_override_in_config_is_refused(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         for key in fs.DIR_OVERRIDES:
