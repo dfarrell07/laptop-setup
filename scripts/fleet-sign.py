@@ -217,11 +217,13 @@ def git_out(root, *argv):
 
 
 def unlisted_changes(root):
-    """The files the catalog is rendered from (the stager and its prompts) that are not what HEAD holds, whatever `git status` says: it
-    leaves out ignored files, files marked assume-unchanged or skip-worktree, and with status.showUntrackedFiles=no every new one."""
+    """The files the signing runs on (the stager, its prompts, and the two tools fleet-sign loads for the swarm digest and the ssh-keygen
+    choice) that are not what HEAD holds, whatever `git status` says: it leaves out ignored files, files marked assume-unchanged or
+    skip-worktree, and with status.showUntrackedFiles=no every new one."""
     stager, prompts = 'scripts/stage-delegate-cron.py', 'roles/claude/files/lapse-prompts'
-    here = [stager] + sorted(f'{prompts}/{path.name}' for path in (root / prompts).glob('*.txt'))
-    code, tree = git_out(root, 'ls-tree', '-r', 'HEAD', '--', stager, prompts)
+    tools = ['roles/claude/files/agent-swarm.py', 'roles/claude/files/delegate-cron.py']
+    here = [stager, *tools] + sorted(f'{prompts}/{path.name}' for path in (root / prompts).glob('*.txt'))
+    code, tree = git_out(root, 'ls-tree', '-r', 'HEAD', '--', stager, *tools, prompts)
     committed = {line.split('\t', 1)[1]: line.split()[2] for line in tree.splitlines() if line.endswith(('.py', '.txt'))}
     hashed, blobs = git_out(root, 'hash-object', '--no-filters', '--', *here)
     if code != 0 or hashed != 0:

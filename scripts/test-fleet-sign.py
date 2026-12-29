@@ -1737,6 +1737,24 @@ class StaleStaging(Case):
             (self.root / '.git/info/exclude').write_text('')
         self.assertEqual((self.staged(), self.calls()), (old, []))
 
+    def test_a_hidden_change_to_a_tool_fleet_sign_loads_is_no_clean_main(self):
+        """fleet-sign runs the repository's agent-swarm.py and delegate-cron.py (the swarm digest, the ssh-keygen choice): an edit to
+        either that git status does not list must show on the screen as LOCAL CHANGES, as a hidden prompt does, not as a clean main."""
+        old = self.staged()
+        for tool in ('roles/claude/files/agent-swarm.py', 'roles/claude/files/delegate-cron.py'):
+            for flag in ('assume-unchanged', 'skip-worktree'):
+                with self.subTest(tool=tool, flag=flag):
+                    path = self.root / tool
+                    self.git('update-index', f'--{flag}', tool)
+                    path.write_text(path.read_text() + '\n# edited after the commit\n')
+                    self.assertEqual(self.go(answer='no'), 2, self.text())
+                    self.assertIn(f'LOCAL CHANGES that git status does not list ({tool})', self.text())
+                    self.assertNotIn('main, with no local change', self.text())
+                    self.git('update-index', f'--no-{flag}', tool)
+                    self.git('checkout', '-q', '--', tool)
+                    self.out.clear()
+        self.assertEqual((self.staged(), self.calls()), (old, []))
+
     def test_a_checkout_that_git_cannot_compare_is_no_clean_main(self):
         self.newer_prompt()
         real = fs.git_out
