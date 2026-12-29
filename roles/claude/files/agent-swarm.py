@@ -2436,8 +2436,10 @@ def cmd_ensure(args, settings):
             elif found and found[0] == 'running':
                 row['state'] = 'running'
                 book['dead'].pop(agent['name'], None)
+                book['refused'].pop(agent['name'], None)  # started by hand since: the old refusals say nothing about the next start
             elif found:
-                since = book['dead'].setdefault(agent['name'], now)
+                # a time after now (the clock was stepped back since) is one of this run: the grace counts from now, never negative
+                since = book['dead'][agent['name']] = min(book['dead'].setdefault(agent['name'], now), now)
                 row.update(state='dead', why='%s for %ds' % (found[0], now - since))
                 if now - since >= DEAD_GRACE:
                     todo.append((agent, row, True))
