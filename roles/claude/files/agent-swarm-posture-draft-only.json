@@ -108,16 +108,25 @@
       "Bash(env *git *)",
       "Bash(env *gh *)",
       "Bash(command gh*)",
-      "Bash(*/gh *)",
-      "Bash(*/git *)",
-      "Bash(git *alias.*)",
-      "Bash(git config* include*)",
-      "Bash(*GIT_CONFIG*)",
       "Bash(*pushsk*)",
       "Bash(gh auth*)",
-      "Bash(git *credential*)",
-      "Bash(git *send-pack*)",
-      "Bash(git *remote-*)"
+      "Bash(*bin/gh *)",
+      "Bash(*bin/git *)",
+      "Bash(git *alias.*)",
+      "Bash(git *include*)",
+      "Bash(*GIT_CONFIG*=*)",
+      "Bash(git credential*)",
+      "Bash(git -* credential*)",
+      "Bash(git send-pack*)",
+      "Bash(git -* send-pack*)",
+      "Bash(git remote-*)",
+      "Bash(git -* remote-*)",
+      "Bash(git-push*)",
+      "Bash(git-send-pack*)",
+      "Bash(git-remote-*)",
+      "Bash(*/git-push*)",
+      "Bash(*/git-send-pack*)",
+      "Bash(*/git-remote-*)"
     ]
   }
 }

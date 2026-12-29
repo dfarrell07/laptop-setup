@@ -118,7 +118,7 @@ def posture_denied(command):
         body = rule[len('Bash('):-1]
         if body.endswith(':*') and (command == body[:-2] or command.startswith(body[:-2] + ' ')):
             return True
-        if not body.endswith(':*') and re.fullmatch('.*'.join(map(re.escape, body.split('*'))), command):
+        if not body.endswith(':*') and re.fullmatch('.*'.join(map(re.escape, body.split('*'))), command, re.S):
             return True
     return False
 
@@ -2472,7 +2472,8 @@ class Ensure(Snapshot):
                      'gh pr edit:*', 'gh pr ready:*', 'gh gist create:*', 'gh release create:*', 'gh release delete:*',
                      'gh workflow run:*', 'gh run rerun:*', 'gh run cancel:*', 'gh repo create:*', 'gh repo delete:*',
                      'gh secret set:*', 'gh variable set:*', 'git -* push*', 'env *git *', 'env *gh *',
-                     'command gh*', '*/gh *', '*/git *', 'git *alias.*', '*pushsk*', 'git *send-pack*', 'gh auth*'):
+                     'command gh*', '*bin/gh *', '*bin/git *', 'git *alias.*', '*pushsk*', 'git send-pack*', 'gh auth*',
+                     'git *include*', 'git-push*', '*/git-push*'):
             self.assertIn('Bash(%s)' % rule, deny)
         for rule in ('gh release:*', 'gh secret:*', 'gh variable:*', 'git --git-dir=* push*'):  # too wide: they deny reads
             self.assertNotIn('Bash(%s)' % rule, deny)
@@ -2483,10 +2484,12 @@ class Ensure(Snapshot):
                         'git --config-env=alias.zz=ZZ zz', 'GIT_CONFIG_COUNT=1 git zz', 'git config include.path f',
                         'sh ~/.config/git/pushsk', 'git -C . send-pack origin', 'git remote-https origin u',
                         'gh auth status -t', 'gh auth git-credential get', 'git credential fill',
-                        'git -C . credential fill'):
+                        'git -C . credential fill', '/usr/libexec/git-core/git-push', 'git-send-pack origin', 'git -c include.path=f zz',
+                        'git -C r config include.path f', 'git -C . remote-https origin u'):
             self.assertTrue(posture_denied(command), command)
         for command in ('gh release list', 'gh release view v1', 'gh secret list', 'gh variable list', 'gh run list',
-                        'gh run view 5', 'git --git-dir=x log -3'):
+                        'gh run view 5', 'git --git-dir=x log -3', 'ls sub/git sub', 'git remote -v', 'git status', 'git log -3 --oneline',
+                        'gh pr view 5', 'gh api repos/o/r/pulls/5', 'git log --grep=pushed'):  # (the last one: plain `push` only after an option)
             self.assertFalse(posture_denied(command), command)
 
     def test_a_prompt_swapped_after_the_check_never_reaches_the_launcher(self):

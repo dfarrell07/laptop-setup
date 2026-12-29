@@ -593,16 +593,25 @@ where you keep your own, `chmod 600` it and pass it with `--settings`.
       "Bash(env *git *)",
       "Bash(env *gh *)",
       "Bash(command gh*)",
-      "Bash(*/gh *)",
-      "Bash(*/git *)",
-      "Bash(git *alias.*)",
-      "Bash(git config* include*)",
-      "Bash(*GIT_CONFIG*)",
       "Bash(*pushsk*)",
       "Bash(gh auth*)",
-      "Bash(git *credential*)",
-      "Bash(git *send-pack*)",
-      "Bash(git *remote-*)"
+      "Bash(*bin/gh *)",
+      "Bash(*bin/git *)",
+      "Bash(git *alias.*)",
+      "Bash(git *include*)",
+      "Bash(*GIT_CONFIG*=*)",
+      "Bash(git credential*)",
+      "Bash(git -* credential*)",
+      "Bash(git send-pack*)",
+      "Bash(git -* send-pack*)",
+      "Bash(git remote-*)",
+      "Bash(git -* remote-*)",
+      "Bash(git-push*)",
+      "Bash(git-send-pack*)",
+      "Bash(git-remote-*)",
+      "Bash(*/git-push*)",
+      "Bash(*/git-send-pack*)",
+      "Bash(*/git-remote-*)"
     ]
   }
 }
@@ -610,7 +619,10 @@ where you keep your own, `chmod 600` it and pass it with `--settings`.
 
 The limits are real: a deny rule on a Bash command is a guardrail, not a sandbox. The same effect is one `curl` away,
 `delegate run` reaches other accounts, and the rule patterns above are unverified against every spelling of the
-commands. A script the session writes (`sh x.sh`, `python3 -c`) gets round every rule. The strong control is a read-only
+commands. A script the session writes (`sh x.sh`), a shell given the command (`bash -c "git push"`, `eval`), a path with a
+glob (`/usr/bin/g?t push`) and a program of its own (`python3 -c`) get round every rule. The rules also refuse some
+reads through Bash (`git log --grep=credential`, `gh auth status`, any read of the `git-pushsk` file); the Read and
+Grep tools still work. The strong control is a read-only
 GitHub token for that session (a `GH_TOKEN` it is started with); the swarm sets none, so the sessions hold the owner's
 write credentials and the rules are only a guard against slips.
 
