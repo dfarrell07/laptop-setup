@@ -3364,6 +3364,32 @@ class Ensure(Snapshot):
         _, data, _ = self.ensure(expect=1)  # three real starts in the last day
         self.assertEqual(data['agents'][0]['state'], 'gave-up')
 
+    def test_seeing_an_agent_running_ends_its_refusals_so_a_later_death_is_restarted(self):
+        # the owner fixed the login and started it by hand: the old refusals say nothing about the next start
+        now = time.time()
+        self.book(refused={'chief': [now - 60] * SWARM.ENSURE_ASKS})
+        self.row('running')
+        self.ensure(expect=0)
+        self.assertEqual(self.read_book()['refused'], {})
+        self.log.write_text('')
+        self.sessions()
+        self.ensure(expect=0)
+        self.assertEqual([c.split(' ')[0] for c in self.calls()], ['run'])
+
+    def test_a_dead_since_time_in_the_future_is_clamped_to_now_not_waited_out(self):
+        # the clock was stepped back after the session was first seen dead: the age is never negative, the time is rewritten
+        # as now, and the session is replaced once the grace has passed from now, not from the old date plus the grace
+        self.row('exited:1')
+        self.book(dead={'chief': time.time() + 3600})
+        _, data, _ = self.ensure(expect=0)
+        self.assertEqual(self.calls(), [])
+        self.assertNotIn('for -', data['agents'][0]['why'])
+        stored = self.read_book()['dead']['chief']
+        self.assertLessEqual(stored, time.time())
+        self.book(dead={'chief': stored - SWARM.DEAD_GRACE - 5})
+        self.ensure(expect=0)
+        self.assertEqual([c.split(' ')[0] for c in self.calls()], ['stop', 'run'])
+
     def test_a_dead_session_is_replaced_only_after_the_grace_and_a_foreign_one_never(self):
         self.row('exited:1')
         _, data, _ = self.ensure(expect=0)
