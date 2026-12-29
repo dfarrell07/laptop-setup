@@ -88,6 +88,11 @@ desktop_status_extra_temps: true
 # Pixels of gap after each field in the Linux bar (swaybar's own default is 9); a narrower gap leaves the workspace buttons
 # room when the fields run to the screen's width. 9 leaves the gaps alone.
 desktop_i3status_separator_width: 5
+# The most characters the Linux bar's text may take (each field's characters plus one per field for the gap), so the
+# workspace buttons, 0 to 9, keep their room at the left edge (swaybar right-aligns the text over them). Over it the bar
+# drops the load averages but the first, the counts of 1 in the agent field, then the NET, SSD and GPU fields. 205 fits a
+# 1920 px panel at scale 1.25 with an 8 pt font; lower it for a narrower one, 0 turns the limit off.
+desktop_i3status_max_chars: 205
 # A VPN is up when `command` (an argv list, run with a 2 s timeout) prints a line matching the extended regex
 # `connected`. NetBird (IT's VPN, CSB machines only) counts as up while its management connection is: peers or Signal
 # can still be down. An entry with `alert_down: true` (default false) shows "down" in red: NetBird has it, because
