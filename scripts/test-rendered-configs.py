@@ -1573,7 +1573,7 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual((labels['mic'], first['mic']['label.color']), ('MIC on', yellow))
             self.assertEqual(labels['ctr'], 'CTR 2')
             # ttys001 counted once; ?? (no terminal) and zsh not at all, but the remote-control daemons are
-            self.assertEqual(labels['ai'], 'AI Claude 2 Codex 1 Gemini 1')
+            self.assertEqual(labels['ai'], 'Claude 2 Codex 1 Gemini 1')
             self.assertEqual(labels['vpn.0'], 'Tailscale up')
             self.assertEqual(labels['vpn.1'], 'Mullvad missing')
             self.assertEqual(labels['vpn.nc'], 'VPN Work VPN')
@@ -2208,6 +2208,35 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual({item: v['label'] for item, v in items.items() if v['drawing'] == 'on'},
                              {item: clear for item, (clear, _) in self.FIT_FIELDS.items()})
 
+    def test_sketchybar_fit_keeps_the_level_without_a_room_and_ignores_stale_fields(self):
+        with tempfile.TemporaryDirectory() as name:
+            cache = Path(name, '.cache/sketchybar')
+            cache.mkdir(parents=True)
+            fields = 'ai\ton\t0xffcdd6f4\tAI 0\ntz.7\ton\t0xffcdd6f4\t' + 'x' * 200 + '\n'
+            (cache / 'fields').write_text(fields)
+            (cache / 'room').write_text('0\n')
+            items = self.run_sketchybar_script('sketchybar_status', {'__dir': name}, {'SENDER': 'refit'})
+            self.assertEqual(items, {'ai': {'label': 'AI 0', 'label.color': '0xffcdd6f4', 'drawing': 'on'}})
+            self.assertEqual((cache / 'fields').read_text(), fields)  # nothing new: not rewritten
+            (cache / 'room').write_text('')  # caught mid-write, or not measured yet
+            self.assertIsNone(self.run_sketchybar_script('sketchybar_status', {'__dir': name}, {'SENDER': 'refit'}))
+            self.assertEqual((cache / 'level').read_text(), '6\n')
+
+    def test_sketchybar_run_that_changes_the_level_sends_every_field_again(self):
+        with tempfile.TemporaryDirectory() as name:
+            cache = Path(name, '.cache/sketchybar')
+            cache.mkdir(parents=True)
+            (cache / 'fields').write_text('cpu\ton\t0xffcdd6f4\tCPU 05%\nvol\ton\t0xffcdd6f4\tVOL 40%\n')
+            (cache / 'room').write_text('100000\n')  # less than the two clear forms take
+            (cache / 'lock').write_text('')  # a killed run's: taken over once old
+            os.utime(cache / 'lock', (time.time() - 60,) * 2)
+            stubs = {'__dir': name, 'osascript': 'echo "70|true|0"'}
+            items = self.run_sketchybar_script('sketchybar_status', stubs, {'SENDER': 'volume_change'})
+            self.assertEqual({item: v['label'] for item, v in items.items() if v['drawing'] == 'on'},
+                             {'cpu': '05', 'vol': 'off', 'mic': 'off'})
+            self.assertIn('VOL muted', (cache / 'fields').read_text())  # kept in its clear form
+            self.assertFalse((cache / 'lock').exists())
+
     def test_sketchybar_workspaces_measure_the_room_left_on_the_narrowest_display(self):
         with tempfile.TemporaryDirectory() as name:
             query = Path(name, 'bar-query')
@@ -2219,6 +2248,15 @@ class RenderedConfigTests(unittest.TestCase):
             self.run_sketchybar_script('sketchybar_workspaces', stubs, env)
             # 1470 less 16 of padding and gap, less nine one-digit buttons and "10" (7.826 a character, 12 a button)
             self.assertEqual(Path(name, '.cache/sketchybar/room').read_text(), f'{1470000 - 16000 - 11 * 7826 - 10 * 12000}\n')
+            refits = Path(name, 'refits')
+            Path(name, 'status.sh').write_text(f'#!/bin/sh\necho "$SENDER" >> {refits}\n')
+            Path(name, 'status.sh').chmod(0o755)
+            stubs['aerospace'] = f'case "$*" in *--all) printf "{ten}\\n";; *current) echo resize;; *) echo 1;; esac'
+            self.run_sketchybar_script('sketchybar_workspaces', stubs, env)
+            self.assertEqual(Path(name, '.cache/sketchybar/room').read_text(),
+                             f'{1470000 - 16000 - 11 * 7826 - 10 * 12000 - 6 * 7826 - 16000}\n')
+            self.run_sketchybar_script('sketchybar_workspaces', stubs, env)  # the same room: no second refit
+            self.assertEqual(refits.read_text(), 'refit\n')
 
     def test_aerospace_keeps_room_for_the_bar_only_once_it_is_built(self):
         import tomllib
