@@ -5239,6 +5239,29 @@ class RoleTests(unittest.TestCase):
             check = subprocess.run(['shellcheck', '-s', 'bash', str(self.out / 'delegate-cron.j2')], capture_output=True, text=True)
             self.assertEqual(check.returncode, 0, check.stdout)
 
+    def run_wrapper(self, python_body):
+        """Render the wrapper with its PY line pointing at a fake python3; -> the completed process."""
+        text = re.sub(r'(?m)^PY=.*$', lambda m: 'PY=%s' % (self.out / 'fake-python3'), self.render('delegate-cron.j2'))
+        fake = self.out / 'fake-python3'
+        fake.write_text('#!/bin/sh\n' + python_body)
+        fake.chmod(0o755)
+        wrapper = self.out / 'delegate-cron-wrapped'
+        wrapper.write_text(text)
+        wrapper.chmod(0o755)
+        return subprocess.run([str(wrapper), 'tick'], capture_output=True, text=True, timeout=30,
+                              env=dict(os.environ, PATH='/usr/bin:/bin'))
+
+    def test_the_wrapper_names_the_chunk_when_its_python_has_no_pyyaml(self):
+        result = self.run_wrapper('case "$*" in *"import yaml"*) exit 1;; esac\necho started "$@"\n')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('has no PyYAML: run make apply CHUNK=delegate_cron', result.stderr)
+        self.assertNotIn('started', result.stdout)
+
+    def test_the_wrapper_starts_the_script_when_its_python_has_pyyaml(self):
+        result = self.run_wrapper('case "$*" in *"import yaml"*) exit 0;; esac\necho started "$@"\n')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r'started -I .*/delegate-cron\.py tick')
+
     GOOD = {'delegate_cron_enabled': True, 'delegate_cron_dir': '~/.config/laptop-setup/delegate-cron',
             'agent_swarm_allowed_signers': ['%s %s owner@example' % (SK, SK_KEY)]}
     BAD = [
