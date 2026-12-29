@@ -563,11 +563,13 @@ def build(state, logins, catalog, enabled, rollout, live=True, actions=None, ack
     covered |= {c for step in steps for c in step['covers']}
     items, unknown = chunk_items(state, catalog, enabled, rollout, covered)
     ordered = order_items(items + steps + logged, catalog, unknown_actions)
+    folded = set()
     for row in queued:
         # A queued step that asks for a listed one is shown once, as that one, with its words as a note. Two queued steps are never
-        # one: the same command may be meant for two accounts, and both have to be marked done.
-        twin = next((i for i in ordered if row['here'] and is_step(row, i)), None)
+        # one: the same command may be meant for two accounts, and both have to be marked done, so only the first folds.
+        twin = next((i for i in ordered if row['here'] and id(i) not in folded and is_step(row, i)), None)
         if twin:
+            folded.add(id(twin))
             text = f"todo-here {row['name']}: {row['why']} | {row['command']} | {row['note']}"
             twin['note'] = f"{twin['note']} | {text}" if twin.get('note') else text
         else:
