@@ -387,6 +387,18 @@ class AgentNotesInit(unittest.TestCase):
             self.assertNotIn('A' * 101, got.stderr)   # the field is named, never its value
             self.assertIn(f'vault_agent_notes.{field}', got.stderr)
 
+    def test_a_bad_private_key_is_refused_when_the_entry_is_read_before_github_is_touched(self):
+        (self.github / 'state.json').write_text(json.dumps({REPO: {'private': True, 'keys': [], 'rulesets': []}}))
+        self.assertEqual(self.from_vault('a').returncode, 0)
+        data = self.decrypted()
+        data['vault_agent_notes']['deploy_key'] = 'A' * 101
+        self.edit_vault(data)
+        got = self.from_vault('a')     # what make agent-notes-init reads, before it pipes the entry into apply
+        self.assertEqual(got.returncode, 1)
+        self.assertIn('vault_agent_notes.deploy_key', got.stderr)
+        self.assertEqual(self.state()[REPO]['keys'], [])
+        self.assertFalse(self.conf('a').exists())
+
     def test_precheck_refuses_before_any_touch(self):
         precheck = self.dir / 'scripts/agent-notes-init.py'
         home = self.home('a')
