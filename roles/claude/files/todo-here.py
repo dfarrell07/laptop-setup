@@ -12,7 +12,7 @@ Example: todo-here add restore-yubikey-slot --needs "YubiKey touch" --what "Rest
 NEEDS: root password, YubiKey touch, browser login, in person, reboot, review (a pull request that is ready) (repeat
 --needs or separate with commas).
 One spool directory per machine (never synced), one subdirectory per account (<uid>, created by that account), one small
-JSON file per item inside it, named <ID>.json. The account that added an item owns it, not a field in it. Exit codes: 0 ok, 1 bad input, 2 spool unavailable.
+JSON file per item inside it, named <ID>.json. The account that added an item owns it, not a field in it. Exit codes: 0 ok, 1 bad input, 2 spool unavailable, 75 busy lock (add: try again).
 Python 3.9 standard library only (macOS /usr/bin/python3).
 """
 import argparse
@@ -44,6 +44,7 @@ NAME = re.compile(r"^([a-z0-9][a-z0-9-]{0,47})\.json\Z")  # an item inside it
 LIMITS = {"what": 200, "command": 400, "why": 1600, "by": 60, "host": 64}
 MAX_PER_ACCOUNT = 100  # valid items added and read per account (uid)
 LOCK_NAME = ".lock"  # the adders' lock file in each account directory (never an item)
+REMOVED = re.compile(r"\.removed-(0|[1-9][0-9]*)\Z")  # the name the refusal message tells the spool's owner to move a squatted directory to
 LOCK_SECONDS = 10  # how long add waits for the account directory lock
 MAX_OPENS = 200  # files opened per account (uid) while looking for those items
 MAX_FILE = 8192
@@ -387,7 +388,7 @@ def scan_spool(sfd, directory, notes):
     items = []
     ignored = 0
     for entry in top:
-        if entry.startswith(".removed-"):
+        if REMOVED.match(entry):
             continue    # a directory set aside as the message of a refused account says: not an entry to warn about for good
         if not UIDNAME.match(entry):
             ignored += 1

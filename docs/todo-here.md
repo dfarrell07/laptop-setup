@@ -54,9 +54,10 @@ todo-here path                         # print the spool directory
   its items, so the log is how to trace a removal. The log is advisory: two clears at the same instant may lose a line
   or the older half, a log that cannot be written never fails `done`, and root clearing another account's item with
   `--account` leaves no line.
-- **Exit codes**: 0 ok, 1 bad input (also usage errors), 2 the spool is unavailable or unsafe.
+- **Exit codes**: 0 ok, 1 bad input (also usage errors), 2 the spool is unavailable or unsafe, 75 another process held the lock (`add`:
+  run it again).
 - **Tool missing**: the tool is `~/.local/bin/todo-here` (another account: the shared copy of this tool,
-  `docs/todo-here.md` in laptop-setup). If it is missing or exits 2, say so once in the reply and handoff, not to Agent
+  `docs/todo-here.md` in laptop-setup). If it is missing or exits 2 (75: run it again), say so once in the reply and handoff, not to Agent
   Config; never install it or create its spool, and keep each step there (or in the result file, when there is no
   handoff) as a line `Owner: ID | N | W | C` (C last, it may hold a `|`), so a sweep can add it once the spool exists.
   `todo-here list --mine` shows a session's own items before it adds.
