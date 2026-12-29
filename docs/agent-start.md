@@ -341,8 +341,8 @@ does. It changes nothing and prints no screen text. A session counts only once i
 `agent-start resume S --session-id UUID` continues conversation UUID (`claude --resume UUID`) of session S, which
 agent-start started: the same folder, sealed environment, mode, model, title and extra folders, with no first message (the
 conversation holds it). S must have a state directory here and a claude pair; any other session is refused, as are a
-tampered state directory, a folder that is gone and a bad id (a lowercase UUID). The caller names the conversation (agentd
-recover reads it from `claude agents --json`); resume checks only its shape.
+tampered state directory, a folder that is gone and a bad id (a lowercase UUID). The caller names the conversation
+(`agentd-recover recover SELECTOR` reads it from `claude agents --json`); resume checks only its shape.
 
 A running harness gets SIGTERM, only the child of the session's own `_launch`, and `AGENT_START_RESUME_WAIT` seconds
 (default 20) to end. If it stays, resume exits 1 and starts nothing: it never sends SIGKILL. A session whose process died
