@@ -180,7 +180,7 @@ def check_checkouts(checkouts, mode, apply, excludes=()):
             continue
         if tracked(co, ".claude/settings.local.json"):
             problems.append(f"{co}: {source.name} sets defaultMode {got}; .claude/settings.local.json is tracked by git, "
-                            "so it was not written (set the mode in that file, or untrack it)")
+                            "so it was not written (set the mode in .claude/settings.local.json itself, or untrack that file)")
             continue
         if not ignored(co, ".claude/settings.local.json"):
             problems.append(f"{co}: {source.name} sets defaultMode {got}; .claude/settings.local.json is not "
