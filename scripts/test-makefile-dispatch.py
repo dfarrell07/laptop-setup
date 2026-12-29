@@ -23,7 +23,7 @@ def playbook_outside_dispatcher(lines):
         code = line.strip()
         if not re.search(rf'\b{PLAYBOOK}\b', code):
             continue
-        if code.startswith('#') or (code.startswith(('@echo', '@printf', 'echo', 'printf')) and not re.search(r'[;&|`\n]|\$\(', code)):
+        if code.startswith('#') or (code.startswith(('@echo', '@printf', 'echo', 'printf')) and not re.search(r"[;&|`\n]|[$<>]\(", code)):
             continue
         if not re.search(r'\$\((VERIFY_AND_RUN|RUN_AND_STAMP)\)', code):
             bad.append(f'{number}: {code[:100]}')
@@ -45,7 +45,7 @@ class MakefileDispatchTests(unittest.TestCase):
     def test_the_dispatcher_check_sees_a_call_after_an_echo(self):
         # a line that only starts like a message is still a command line when it chains another command
         for line in (f'echo x; {PLAYBOOK} site.yml', f'@echo x && {PLAYBOOK} site.yml', f'printf x | {PLAYBOOK} site.yml',
-                     f'@echo $({PLAYBOOK} site.yml)', f'echo `{PLAYBOOK} site.yml`', f'{PLAYBOOK} site.yml', f'@{PLAYBOOK} site.yml'):
+                     f'@echo $({PLAYBOOK} site.yml)', f'echo `{PLAYBOOK} site.yml`', f'echo <({PLAYBOOK} site.yml)', f'echo >({PLAYBOOK} site.yml)', f'{PLAYBOOK} site.yml', f'@{PLAYBOOK} site.yml'):
             with self.subTest(line):
                 self.assertEqual(len(playbook_outside_dispatcher([(1, '\t' + line)])), 1)
         for line in (f'@echo "{PLAYBOOK} runs through make"', f'# {PLAYBOOK} notes', f'@printf "%s\\n" "{PLAYBOOK}"',
