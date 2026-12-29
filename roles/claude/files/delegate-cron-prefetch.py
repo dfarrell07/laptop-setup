@@ -1239,6 +1239,14 @@ def all_seen(state_dir, task, keys):
     return bool(keys) and isinstance(seen, list) and set(keys) <= set(k for k in seen if isinstance(k, str))
 
 
+def unseen_first(state_dir, task, pulls, repo_of):
+    """pulls (ordered by order_prs) with those not seen at the last ok run first, so a cap does not pick the reviewed ones
+    again while an older one waits. repo_of(name) -> OWNER/REPO of an entry."""
+    seen = read_state(state_dir, seen_rel(task)).get('keys')
+    seen = set(k for k in seen if isinstance(k, str)) if isinstance(seen, list) else set()
+    return sorted(pulls, key=lambda c: pr_key(repo_of(c[0]), c[1]) in seen)
+
+
 def seen_commit(state_dir, task, written, listed, folders=None):
     """What to record once the run is ok: the keys of the pull requests this snapshot holds that the run covered, and the earlier ones that are
     still listed. Over-cap pull requests are not recorded, so they still count as changed. The written ones are only candidates
@@ -1274,7 +1282,7 @@ def fetch_subm_open_prs(env, params, state_dir, snap_root, task):
     listed_keys = [pr_key('%s/%s' % (SUBM_ORG, n), p) for n, p in found]
     if listed == len(SUBM_OPEN_REPOS) and all_seen(state_dir, task, listed_keys):
         return Result(note='no pull request head or update differs from the last reviewed run')
-    found = order_prs(found)
+    found = unseen_first(state_dir, task, order_prs(found), lambda n: '%s/%s' % (SUBM_ORG, n))
     for name, pull in found[25:]:
         snap.note('%s/%s#%d' % (SUBM_ORG, name, pull['number']), 'over the 25-PR cap')
     make_dir(item)
@@ -1443,7 +1451,8 @@ def fetch_subm_fbc_addon(env, params, state_dir, snap_root, task):
         pulls = snap.step('list ' + repo, list_open_prs, env, repo, snap.since)
         if pulls is not None:
             listed += 1
-        found[alias] = (repo, order_prs([(alias, p) for p in pulls or []], bots_last=False))
+        found[alias] = (repo, unseen_first(state_dir, task, order_prs([(alias, p) for p in pulls or []], bots_last=False),
+                                           lambda _n, r=repo: r))
     if not listed:
         raise FetchError('no repository could be listed')
     listed_keys = [pr_key(v[0], p) for v in found.values() for _n, p in v[1]]
@@ -1529,10 +1538,10 @@ def fetch_evpn_open_prs(env, params, state_dir, snap_root, task):
     listed_keys = [pr_key(r, p) for r, p in found + related]
     if listed == len(repos) and not getattr(snap, 'related_failed', False) and all_seen(state_dir, task, listed_keys):
         return Result(note='no pull request head or update differs from the last reviewed run')
-    found = order_prs(found)
+    found = unseen_first(state_dir, task, order_prs(found), str)
     for repo, pull in found[cap:]:
         snap.note('%s#%d' % (repo, pull['number']), 'over the %d-PR cap' % cap)
-    related = order_prs(related)
+    related = unseen_first(state_dir, task, order_prs(related), str)
     for repo, pull in related[EVPN_RELATED_CAP:]:
         snap.note('%s#%d' % (repo, pull['number']), 'over the %d-related-PR cap' % EVPN_RELATED_CAP)
     make_dir(item)
@@ -1597,11 +1606,12 @@ def run_acli(env, args):
         with subprocess.Popen([path] + list(args), env=acli_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, start_new_session=True) as proc:
             def stop():
-                if proc.poll() is None:
-                    try:
-                        os.killpg(proc.pid, 9)
-                    except OSError:
-                        pass
+                # also when the leader has exited: a helper it left in the group may still hold the pipe. The leader is
+                # not reaped yet at any call (no poll or finished wait before), so its pid, the group's id, is not reused.
+                try:
+                    os.killpg(proc.pid, 9)
+                except OSError:
+                    pass
             try:
                 # the read is bounded by the time left, not only the wait: a helper of another session may keep the pipe open
                 fd = proc.stdout.fileno()

@@ -2684,6 +2684,22 @@ class EvpnOpenPrs(SubmBase):
         self.assertEqual(sorted(os.listdir(os.path.join(self.snap, 'daily', 'prs', 'evpn-gateway-appliance'))), ['10', '11'])
         self.assertTrue(all(n['reason'] == 'over the 2-PR cap' for n in self.readj('daily', 'manifest.json')['truncated']))
 
+    def test_an_over_cap_pr_comes_in_the_next_snapshot_once_the_newer_ones_were_reviewed(self):
+        pulls = [full_pull(10 + n, '%040x' % (n + 1), updated=ago(1 + n * 0.01), base='main') for n in range(3)]
+        self.route('/repos/%s/pulls' % self.MAIN, pulls)
+        self.route('/repos/' + self.MAIN, {'default_branch': 'main'})
+        for p in pulls:
+            self.pr_api(self.MAIN, p['number'], p['head']['sha'], base='main')
+        self.threads([])
+        self.tarball(self.MAIN, 'main', make_tar({'a': b'x'}))
+        params = {'related_search': False, 'max_items': 2}
+        self.record(self.run_f('evpn-open-prs', params))  # 10 and 11 reviewed, 12 over the cap
+        second = self.run_f('evpn-open-prs', params)
+        self.assertEqual([i.name for i in second.items], ['daily'])
+        self.assertIn('12', os.listdir(os.path.join(self.snap, 'daily', 'prs', 'evpn-gateway-appliance')))
+        self.record(second)
+        self.assertEqual(self.run_f('evpn-open-prs', params).items, [])
+
     def test_nothing_changed_is_a_note_and_a_failed_listing_is_not_taken_for_nothing(self):
         self.route('/repos/%s/pulls' % self.MAIN, [])
         self.route('/search/issues', {'items': []})
@@ -2714,9 +2730,10 @@ mode = open(d + '/mode').read().strip() if os.path.exists(d + '/mode') else ''
 if mode == 'unauth':
     sys.stderr.write('unauthorized: token SECRET-IN-STDERR\\n')
     sys.exit(1)
-if mode in ('hang', 'orphan'):
+if mode in ('hang', 'orphan', 'leader-exits'):
     import subprocess
-    # hang: a child in the same group, then wait. orphan: a child in its own session that keeps the output pipe, then exit
+    # hang: a child in the same group, then wait. orphan: a child in its own session that keeps the output pipe, then exit.
+    # leader-exits: a child in the same group that keeps the output pipe, then exit
     kid = subprocess.Popen(['sleep', '30'], start_new_session=(mode == 'orphan'))
     with open(d + '/' + mode + '.pid', 'w') as f:
         f.write(str(kid.pid))
@@ -3073,6 +3090,15 @@ class JiraIssues(unittest.TestCase):
         with open(os.path.join(self.stub, 'hang.pid')) as handle:
             kid = int(handle.read())
         self.assertTrue(self.gone(kid), 'the sleep child of the Jira command is still running')
+
+    def test_a_child_left_in_the_group_by_an_exited_acli_is_killed_on_the_timeout(self):
+        self.mode('leader-exits')
+        with mock.patch.object(pf, 'ACLI_TIMEOUT', 0.5), self.assertRaises(pf.RateLimited):
+            self.run_f()
+        with open(os.path.join(self.stub, 'leader-exits.pid')) as handle:
+            kid = int(handle.read())
+        self.addCleanup(lambda: self.gone(kid) or os.kill(kid, 9))
+        self.assertTrue(self.gone(kid), 'the sleep child of the exited Jira command is still running')
 
     def gone(self, pid):
         for _ in range(40):
