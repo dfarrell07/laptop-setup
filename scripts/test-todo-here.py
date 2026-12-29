@@ -476,8 +476,9 @@ class TodoHereTests(unittest.TestCase):
         (self.spool / '.removed-501').mkdir()
         self.write_item(f'{UID}/z.json', id='z')
         (self.spool / 'stray.txt').write_text('x')
+        (self.spool / '.removed-evil').mkdir()
         data = self.listed()
-        self.assertEqual(([i['id'] for i in data['items']], data['ignored']), (['z'], 1), 'only the stray file is ignored')
+        self.assertEqual(([i['id'] for i in data['items']], data['ignored']), (['z'], 2), 'only a .removed-<uid> name is set aside')
 
     def test_names_with_leading_zeros_are_ignored(self):
         for name in (f'0{UID}', '00'):
