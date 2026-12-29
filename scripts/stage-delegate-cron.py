@@ -61,8 +61,12 @@ BUDGET_WORD_RE = re.compile(r'^\s*Budget', re.M | re.I)  # every line that tries
 
 def timeout_min(path, data):
     """The prompt's budget plus the grace: the prompt is the one place a task's time estimate is written."""
-    found = BUDGET_RE.findall(data.decode())
-    if len(found) != 1 or len(BUDGET_WORD_RE.findall(data.decode())) != 1 or not 1 <= int(found[0]) <= 60 - GRACE_MIN:
+    try:
+        text = data.decode()
+    except UnicodeDecodeError:
+        raise SystemExit('%s: not UTF-8' % path.name)
+    found = BUDGET_RE.findall(text)
+    if len(found) != 1 or len(BUDGET_WORD_RE.findall(text)) != 1 or not 1 <= int(found[0]) <= 60 - GRACE_MIN:
         raise SystemExit('%s: want one line "Budget: up to N minutes" with N from 1 to %d (the limit is N + %d, at most 60)'
                          % (path.name, 60 - GRACE_MIN, GRACE_MIN))
     return int(found[0]) + GRACE_MIN
