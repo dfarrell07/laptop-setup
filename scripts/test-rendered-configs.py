@@ -1565,7 +1565,7 @@ class RenderedConfigTests(unittest.TestCase):
             # its color is macOS's memory pressure level (critical here), not the fraction; no field of its own
             self.assertEqual(first['ram']['label.color'], red)
             self.assertNotIn('pressure', first)
-            self.assertEqual((labels['disk.0'], first['disk.0']['label.color']), ('/ 488.3M/976.6M', first['ai']['label.color']))  # plain
+            self.assertEqual((labels['disk.0'], first['disk.0']['label.color']), ('/ 488.3/976.6M', first['ai']['label.color']))  # plain
             self.assertEqual(first['disk.1'], {'drawing': 'off'})  # /tmp is not a mount point on macOS
             self.assertEqual((labels['disk.2'], first['disk.2']['label.color']), ('/Volumes/My Disk 48.8M/976.6M', red))  # 5% free
             self.assertEqual(labels['bat'], 'BAT ⚡85% 1:30')
@@ -1879,7 +1879,7 @@ class RenderedConfigTests(unittest.TestCase):
                       f' "$(printf \'/Volumes/Caf\\303\\251 \\360\\237\\216\\211\')"|{party})'
                       f' printf "/dev/d4 1000000 500000 500000 50%% %s\\n" {party};;'
                       ' *) printf "/dev/d 1000000 500000 500000 50%% /\\n";; esac'})
-        self.assertEqual(items['disk.0']['label'], '/ 488.3M/976.6M')
+        self.assertEqual(items['disk.0']['label'], '/ 488.3/976.6M')
         self.assertEqual(items['disk.1']['label'], '/Volumes/Données 488.3M/976.6M')  # as typed, the trailing slash dropped
         self.assertEqual(items['disk.2']['label'], '/Volumes/BellDisk 488.3M/976.6M')
         self.assertEqual(items['disk.3'], {'drawing': 'off'})  # /Volumes/Plain: df reports /, not a mount point
@@ -2125,6 +2125,65 @@ class RenderedConfigTests(unittest.TestCase):
             stubs['aerospace'] = 'exit 1'
             items = self.run_sketchybar_script('sketchybar_workspaces', stubs, {'AEROSPACE': str(Path(name) / 'aerospace')})
             self.assertEqual({items[f'ws.{ws}']['drawing'] for ws in (*range(1, 11), 'S')}, {'off'})
+
+    FIT_FIELDS = {  # item: the clear text, then the text at the last level
+        'cpu': ('CPU 05%', '05'), 'load': ('LOAD 1.20 1.10 1.00', '1.20'), 'ram': ('RAM 12.3/16.0', '12.3/16.0'),
+        'disk.0': ('/ 488.3/931.5G', '/ 488.3/931.5'), 'disk.1': ('/data 812.0M/1.8T', '/data 812.0M/1.8T'),
+        'bat': ('BAT ⚡85% 1:30', '⚡85 1:30'), 'vol': ('VOL muted', 'off'), 'mic': ('MIC on', 'on'), 'ctr': ('CTR 3', '3'),
+        'vm': ('VM 1', '1'), 'ai': ('Claude 5 Codex 1', '5/1/0'), 'vpn.0': ('CORP down', 'CORP down'),
+        'net': ('NET ↓  6K ↑  3K', '↓6 ↑3'), 'wifi': ('WIFI  85%', '85'), 'eth': ('ETH 10.0.0.2', 'ETH 10.0.0.2'),
+        'time': ('Tue 29 Dec 16:42', 'Tue 29 Dec 16:42'),
+    }
+
+    def test_sketchybar_fields_shorten_a_level_at_a_time_to_fit_and_drop_none(self):
+        with tempfile.TemporaryDirectory() as name:
+            cache = Path(name, '.cache/sketchybar')
+            cache.mkdir(parents=True)
+            (cache / 'fields').write_text(''.join(f'{item}\ton\t0xffcdd6f4\t{clear}\n'
+                                                  for item, (clear, _) in self.FIT_FIELDS.items())
+                                          + 'upd\toff\t0xffcdd6f4\t\n')
+
+            def refit(room):
+                (cache / 'room').write_text(f'{room * 1000}\n')
+                items = self.run_sketchybar_script('sketchybar_status', {'__dir': name}, {'SENDER': 'refit'})
+                level = int((cache / 'level').read_text()) if (cache / 'level').exists() else 0
+                return level, items
+
+            self.assertEqual(refit(4000), (0, None))  # all fits as it is: nothing to send again
+            levels, totals = [], []
+            for room in range(1900, 500, -10):
+                level, items = refit(room)
+                if items is None:
+                    continue
+                labels = {item: v['label'] for item, v in items.items() if v['drawing'] == 'on'}
+                self.assertEqual(set(labels), set(self.FIT_FIELDS))  # no field is ever dropped
+                self.assertEqual(items['upd'], {'drawing': 'off'})
+                width = sum(len(label.replace('⚡', 'vv')) * 7.826 + 14 for label in labels.values())
+                if level < 6:
+                    self.assertLessEqual(width, room)
+                levels.append(level)
+                totals.append(labels)
+            self.assertEqual(levels, [1, 2, 3, 4, 5, 6])
+            self.assertEqual(totals[0]['ai'], 'CLD 5 CDX 1')
+            self.assertEqual(totals[0]['net'], 'NET ↓6K ↑3K')
+            self.assertEqual(totals[4]['load'], '1.20 1.10 1.00')  # all three load averages until the last level
+            self.assertEqual(totals[5], {item: last for item, (_, last) in self.FIT_FIELDS.items()})
+            level, items = refit(4000)  # room again: back to the clear forms
+            self.assertEqual(level, 0)
+            self.assertEqual({item: v['label'] for item, v in items.items() if v['drawing'] == 'on'},
+                             {item: clear for item, (clear, _) in self.FIT_FIELDS.items()})
+
+    def test_sketchybar_workspaces_measure_the_room_left_on_the_narrowest_display(self):
+        with tempfile.TemporaryDirectory() as name:
+            query = Path(name, 'bar-query')
+            query.write_text('#!/bin/sh\n[ "$1" = --query ] && printf \'"w":2560.0000,\\n "w": 1470.0000,\\n\'\n')
+            query.chmod(0o755)
+            ten = '\\n'.join(map(str, range(1, 11)))
+            stubs = {'__dir': name, 'aerospace': f'case "$*" in *--all) printf "{ten}\\n";; *) echo main;; esac'}
+            env = {'AEROSPACE': str(Path(name, 'aerospace')), 'SKETCHYBAR': str(query)}
+            self.run_sketchybar_script('sketchybar_workspaces', stubs, env)
+            # 1470 less 16 of padding and gap, less nine one-digit buttons and "10" (7.826 a character, 12 a button)
+            self.assertEqual(Path(name, '.cache/sketchybar/room').read_text(), f'{1470000 - 16000 - 11 * 7826 - 10 * 12000}\n')
 
     def test_aerospace_keeps_room_for_the_bar_only_once_it_is_built(self):
         import tomllib
