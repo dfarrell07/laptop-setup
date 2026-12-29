@@ -342,6 +342,15 @@ class Cron(Base):
             by = {r['name']: r for r in ar.collect_cron('ThinkPad', 6, self.report())}
         self.assertEqual(by['jira-subm']['content'], 'internal')  # what is installed is what runs
 
+    def test_a_filler_only_in_the_staged_catalog_is_not_running(self):
+        self.write('.local/state/fleet-staging/delegate-cron/catalog.yml', CATALOG)
+        self.write('.config/laptop-setup/delegate-cron/catalog.yml', CATALOG.split('settings:')[0] + 'tasks: []\n')
+        status = {'trust': 'ok', 'running': [], 'last_tick': NOW, 'elastic': {}, 'tasks': {}}
+        with mock.patch.object(ar, 'run', fake_run({('delegate-cron', 'status'): (0, json.dumps(status))})):
+            by = {r['name']: r for r in ar.collect_cron('ThinkPad', 6, self.report())}
+        self.assertEqual((by['elastic filler']['state'], by['elastic filler']['reason']),
+                         ('off', 'in the staged catalog only: not installed, so no filler starts'))
+
     def test_unreadable_delegate_cron_is_unknown(self):
         self.write('.config/laptop-setup/delegate-cron/catalog.yml', CATALOG)
         with mock.patch.object(ar, 'run', fake_run({})):
