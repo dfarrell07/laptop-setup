@@ -342,7 +342,7 @@ did not start makes the run `failed`: the agent stays down until the owner looks
 off too, so a first `--plan` can
 exit 1. The folder of a standing agent has an ASCII name. A start that agent-start refuses before it launches anything does
 not count toward the 3 starts a day, nor does one refused because the account is logged out or out of quota (agent-start's
-exit 3). Another run holding its lock, a session started by hand with the title it starts with, and agent-start's
+exit 3). Another run holding its lock, a running session, by hand or an earlier spec's agent, with the title it starts with, and agent-start's
 trust file kept busy by a running session (agent-start's own refusal, matched whole on its full line, not the part shown: a
 tool's message that quotes it does not count) are asked again at every run. A refusal because data-group gave no answer is not
 one of them: its exit status does not tell a flake from a lasting fault (git cannot read the folder), so it is asked like any
