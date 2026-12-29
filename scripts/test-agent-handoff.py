@@ -1296,6 +1296,27 @@ class FutureRestartMarkerTests(unittest.TestCase):
             self.assertFalse(mod.restart_live(session))
             self.assertFalse(marker.exists())  # and the stale one is removed, as an old one is
 
+    def test_a_marker_a_few_seconds_ahead_is_still_live_and_a_claim_far_ahead_is_not(self):
+        spec = importlib.util.spec_from_file_location('agent_handoff', SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as tmp:
+            session = 'session-id-1234'
+            marker = Path(tmp) / 'marker.json'
+            mod.restart_marker_path = lambda _session: marker
+            mod.DIR = Path(tmp)  # restart_cancel clears its state file there, not in the real home
+            marker.write_text('{}')
+            near = time.time() + 10  # a clock stepped back a little must not drop a live marker
+            os.utime(marker, (near, near))
+            self.assertTrue(mod.restart_live(session))
+            marker.unlink()
+            claim = marker.with_suffix('.claimed')
+            claim.write_text('{}')
+            far = time.time() + 3600
+            os.utime(claim, (far, far))
+            self.assertNotEqual(mod.restart_cancel(session), 'claimed')  # as restart_live drops it, so does cancel
+            self.assertFalse(claim.exists())
+
 
 class ProcessStartTests(unittest.TestCase):
     """The stale-settings check reads real process start times: /proc on Linux, one ps snapshot elsewhere."""
