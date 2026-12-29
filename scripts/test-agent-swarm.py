@@ -2471,13 +2471,19 @@ class Ensure(Snapshot):
         for rule in ('gh issue comment:*', 'gh issue create:*', 'gh issue edit:*', 'gh issue close:*', 'gh pr create:*',
                      'gh pr edit:*', 'gh pr ready:*', 'gh gist create:*', 'gh release create:*', 'gh release delete:*',
                      'gh workflow run:*', 'gh run rerun:*', 'gh run cancel:*', 'gh repo create:*', 'gh repo delete:*',
-                     'gh secret set:*', 'gh variable set:*', 'env git push*'):
+                     'gh secret set:*', 'gh variable set:*', 'git -* push*', 'env *git *', 'env *gh *',
+                     'command gh*', '*/gh *', '*/git *', 'git *alias.*', '*pushsk*', 'git *send-pack*', 'gh auth*'):
             self.assertIn('Bash(%s)' % rule, deny)
         for rule in ('gh release:*', 'gh secret:*', 'gh variable:*', 'git --git-dir=* push*'):  # too wide: they deny reads
             self.assertNotIn('Bash(%s)' % rule, deny)
 
         for command in ('gh release create v1', 'gh secret set X', 'gh run rerun 5', 'git --git-dir=x push origin y',
-                        'git --git-dir=x push'):
+                        'git --git-dir=x push', 'env gh pr merge 5', 'command gh pr merge 5', 'env git -C . push',
+                        '/usr/bin/git push', '/usr/bin/gh pr merge 5', 'git -C . -c alias.zz=push zz',
+                        'git --config-env=alias.zz=ZZ zz', 'GIT_CONFIG_COUNT=1 git zz', 'git config include.path f',
+                        'sh ~/.config/git/pushsk', 'git -C . send-pack origin', 'git remote-https origin u',
+                        'gh auth status -t', 'gh auth git-credential get', 'git credential fill',
+                        'git -C . credential fill'):
             self.assertTrue(posture_denied(command), command)
         for command in ('gh release list', 'gh release view v1', 'gh secret list', 'gh variable list', 'gh run list',
                         'gh run view 5', 'git --git-dir=x log -3'):
@@ -4061,7 +4067,7 @@ class Role(unittest.TestCase):
         self.assertGreater(len(cases), 20000)
         self.assertEqual(len(self.OLD_GH_API_DENY), 22)
         shipped = json.loads((ROOT / 'roles/claude/files/agent-swarm-posture-draft-only.json').read_text())['permissions']['deny']
-        self.NEW_GH_API_DENY = [rule for rule in shipped if rule.startswith('Bash(gh api')]
+        self.NEW_GH_API_DENY = [rule for rule in shipped if rule.startswith('Bash(gh api') and rule != 'Bash(gh api* -i*)']  # -i* is a later, separate rule (bundled -iXPOST)
         self.assertEqual(len(self.NEW_GH_API_DENY), 7)
         for text, write, plain in cases:
             old, new = self.rule_denies(self.OLD_GH_API_DENY, text), self.rule_denies(self.NEW_GH_API_DENY, text)

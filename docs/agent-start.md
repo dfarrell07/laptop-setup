@@ -497,7 +497,6 @@ where you keep your own, `chmod 600` it and pass it with `--settings`.
       "Bash(gh api* --input*)",
       "Bash(gh api* -f*)",
       "Bash(gh api* -F*)",
-      "Bash(git push:*)",
       "Bash(gh pr create:*)",
       "Bash(gh pr edit:*)",
       "Bash(gh pr ready:*)",
@@ -542,13 +541,9 @@ where you keep your own, `chmod 600` it and pass it with `--settings`.
       "Bash(gh label create:*)",
       "Bash(gh label edit:*)",
       "Bash(gh label delete:*)",
-      "Bash(env git push*)",
-      "Bash(env * git push*)",
       "Bash(command git push*)",
       "Bash(gh alias set:*)",
       "Bash(gh alias import:*)",
-      "Bash(gh extension:*)",
-      "Bash(git -c alias.*)",
       "Bash(gh repo deploy-key:*)",
       "Bash(gh ssh-key:*)",
       "Bash(gh gpg-key:*)",
@@ -586,10 +581,8 @@ where you keep your own, `chmod 600` it and pass it with `--settings`.
       "Bash(gh gist rename:*)",
       "Bash(gh variable remove:*)",
       "Bash(git push*)",
-      "Bash(git send-pack:*)",
       "Bash(git lfs push:*)",
       "Bash(git -* push*)",
-      "Bash(git config* alias.*)",
       "Bash(gh api* -i*)",
       "Bash(gh agent*)",
       "Bash(gh cs*)",
@@ -597,7 +590,19 @@ where you keep your own, `chmod 600` it and pass it with `--settings`.
       "Bash(gh ext*)",
       "Bash(gh copilot*)",
       "Bash(gh skill*)",
-      "Bash(gh auth token*)"
+      "Bash(env *git *)",
+      "Bash(env *gh *)",
+      "Bash(command gh*)",
+      "Bash(*/gh *)",
+      "Bash(*/git *)",
+      "Bash(git *alias.*)",
+      "Bash(git config* include*)",
+      "Bash(*GIT_CONFIG*)",
+      "Bash(*pushsk*)",
+      "Bash(gh auth*)",
+      "Bash(git *credential*)",
+      "Bash(git *send-pack*)",
+      "Bash(git *remote-*)"
     ]
   }
 }
@@ -605,7 +610,9 @@ where you keep your own, `chmod 600` it and pass it with `--settings`.
 
 The limits are real: a deny rule on a Bash command is a guardrail, not a sandbox. The same effect is one `curl` away,
 `delegate run` reaches other accounts, and the rule patterns above are unverified against every spelling of the
-commands. The strong control is a read-only GitHub token for that session (a `GH_TOKEN` it is started with).
+commands. A script the session writes (`sh x.sh`, `python3 -c`) gets round every rule. The strong control is a read-only
+GitHub token for that session (a `GH_TOKEN` it is started with); the swarm sets none, so the sessions hold the owner's
+write credentials and the rules are only a guard against slips.
 
 ## Exit codes
 
