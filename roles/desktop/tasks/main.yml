@@ -735,8 +735,8 @@
 
 # --- macOS: updates install themselves, as dnf-automatic installs them on Linux (docs/auto-updates.md) ---
 # Software Update checks and downloads updates and installs Security Responses and system files, and the App Store
-# updates its apps (the local keys System Settings writes). A macOS update installs during a restart, which stays the
-# owner's step, so its automatic install is off: the bar shows "Restart to update" (on Apple silicon the install needs
+# updates its apps (the local keys System Settings writes). A macOS update installs from Software Update, which stays the
+# owner's step, so its automatic install is off: the bar shows "Install macOS <version>" (on Apple silicon the install needs
 # a volume owner's password, so it is not scripted).
 - name: Set macOS automatic updates
   community.general.osx_defaults:

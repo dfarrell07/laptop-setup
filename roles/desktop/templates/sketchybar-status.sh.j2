@@ -155,16 +155,24 @@ if [[ $total =~ ^[0-9]+$ ]]; then
 fi
 
 if [[ -n $slow ]]; then
-  # Updates Software Update has waiting (its own list, refreshed by its background check), in yellow, as on Linux:
-  # "Restart to update" for a macOS update (MobileSoftwareUpdate: it installs during a restart), else "Update
-  # available". The first field shown carries no separator.
-  # A defaults that times out says nothing about the updates: the cached answer is printed again.
+  # Updates Software Update has waiting (its own list, refreshed by its background check), in yellow. A macOS update
+  # (MobileSoftwareUpdate) reads "Install macOS <version>", never "restart": with automatic install off a plain restart
+  # installs nothing. Software Update (the click) finishes it at every stage before the install, downloading included,
+  # and restarts the Mac itself. The list can still name an update after it is installed, until the next check: one
+  # whose build (in its Identifier) is the running one is dropped. Anything else reads "Update available". The first
+  # field shown carries no separator. A defaults that times out says nothing: the cached answer is printed again.
   upd_probe() {
-    local out rc
+    local out rc build
     out=$(limit defaults read /Library/Preferences/com.apple.SoftwareUpdate RecommendedUpdates 2>/dev/null)
     rc=$?
     if ((rc == 124)); then cat "$cache/upd" 2>/dev/null; return; fi
-    awk '/^ *\{/ {n = 1; os = 0} /MobileSoftwareUpdate = 1;/ {os = 1} /^ *\}/ && n {print (os ? "restart" : "install"); n = 0}' <<<"$out"
+    build=$(limit sw_vers -buildVersion 2>/dev/null)
+    awk -v build="$build" '
+      /^ *\{/ {n = 1; os = 0; v = ""; installed = 0}
+      /MobileSoftwareUpdate = 1;/ {os = 1}
+      /"Display Version" = / {v = $0; sub(/^.*= "?/, "", v); sub(/[^0-9.].*$/, "", v)}
+      /Identifier = / && build != "" && index($0, "MSU_UPDATE_" build "_") {installed = 1}
+      /^ *\}/ && n {n = 0; if (!installed) print (os ? "macos " v : "other")}' <<<"$out"
   }
   upd=$(cached upd 60 upd_probe)
   # Steps only the owner can do (root password, YubiKey touch, sign-in, reboot, a decision): every make owner-todo run writes
@@ -192,11 +200,10 @@ if [[ -n $slow ]]; then
   else hide todo; fi
   sep=off; [[ -z $left ]] || sep=on
   args+=(--set upd icon.drawing=$sep)  # the separator after Owner
-  case $upd in
-    *restart*) set_field upd "Restart to update" "$yellow"; left=1 ;;
-    *install*) set_field upd "Update available" "$yellow"; left=1 ;;
-    *) hide upd ;;
-  esac
+  if [[ $upd =~ macos\ ([0-9.]*) ]]; then
+    set_field upd "Install macOS${BASH_REMATCH[1]:+ ${BASH_REMATCH[1]}}" "$yellow"; left=1
+  elif [[ $upd == *other* ]]; then set_field upd "Update available" "$yellow"; left=1
+  else hide upd; fi
   sep=off; [[ -z $left ]] || sep=on
   args+=(--set cpu icon.drawing=$sep)
 

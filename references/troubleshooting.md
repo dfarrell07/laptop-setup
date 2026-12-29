@@ -240,8 +240,8 @@ processes can use `bpf()` (including package-manager dependencies) once unprivil
 
 ## Status bar (sway/i3 and macOS)
 
-- **Fields, left to right:** alerts ("Restart to update" in yellow on both; "Update failed" and CSB FAIL in red on
-  Linux; "Update available" on macOS for a waiting update that needs no restart), CPU, LOAD, temperature (Linux), RAM,
+- **Fields, left to right:** alerts ("Restart to update" on Linux, "Install macOS <version>" or "Update available" (not a
+  macOS update) on macOS, in yellow; "Update failed" and CSB FAIL in red on Linux), CPU, LOAD, temperature (Linux), RAM,
   disks, BAT, VOL, MIC, CTR, VM, AI, VPNs, NET, ETH, WIFI, then the clocks at
   the right edge. Both update every 2 s; on macOS the slower probes (disks, battery, sound, containers, VMs, agents,
   VPNs, links) every 10 s, and the Wi-Fi signal once a minute.
