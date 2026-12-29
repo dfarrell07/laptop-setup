@@ -160,10 +160,11 @@ def plain_folders(folder):
 
 
 def present(folder):
-    """{relative path: bytes} of the catalog and every *.txt under prompts/ in a staged or installed folder."""
+    """{relative path: bytes} of the catalog and every file under prompts/ (not only *.txt: a stray file must show) in a staged
+    or installed folder."""
     plain_folders(folder)
     found = {}
-    for path in [folder / 'catalog.yml', *sorted((folder / 'prompts').rglob('*.txt'))]:
+    for path in [folder / 'catalog.yml', *sorted(p for p in (folder / 'prompts').rglob('*') if p.is_symlink() or p.is_file())]:
         if path.is_symlink():
             found[path.relative_to(folder).as_posix()] = b'<a link, never read>'
         elif path.is_file():
