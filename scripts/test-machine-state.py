@@ -1680,7 +1680,12 @@ class CatalogPathTests(unittest.TestCase):
             'roles/ssh/tasks/main.yml': {'ssh_client', 'ssh_authorized_keys'},
             'roles/ssh/tasks/keyscan_host.yml': {'ssh_client'},
             'roles/common/tasks/rootless_podman.yml': {'sys_signin', 'containers'},
-            'roles/common/tasks/launchd-agent.yml': {'agents', 'containers', 'delegate_cron', 'desktop', 'dotfiles', 'drive_sync', 'packages'},
+            'roles/common/tasks/launchd-agent.yml': {'agents', 'agents_swarm', 'containers', 'delegate_cron', 'desktop', 'dotfiles', 'drive_sync',
+                                                     'packages'},
+            'roles/claude/files/agent_artifacts.py': {'agents', 'agents_swarm', 'delegate_cron'},
+            'roles/claude/files/lapse-prompts/01-laptop-setup-recent-merges.txt': {'agents', 'delegate_cron'},
+            'roles/claude/tasks/delegate_cron_verified.yml': {'agents', 'delegate_cron'},
+            'roles/claude/tasks/launchd_cleanup.yml': {'agents', 'agents_swarm', 'delegate_cron'},
             'roles/system/tasks/mounts.yml': {'sys_mounts'},
             'roles/system/tasks/kernel_modules_lockdown.yml': {'sys_sysctl', 'sys_optional'},
         }
