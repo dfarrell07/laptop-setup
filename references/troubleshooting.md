@@ -248,12 +248,16 @@ processes can use `bpf()` (including package-manager dependencies) once unprivil
 - **Bar too wide for the screen:** the Linux bar's text is right-aligned, so when it runs to the screen's width it covers the
   workspace buttons and then the first fields. The fields are kept short (agents show the provider names without "AI";
   disks show the unit once when free and total share it), and the gap after each field is 5 px instead of swaybar's 9
-  (`desktop_i3status_separator_width`; 9 leaves it alone). The text also stays inside `desktop_i3status_max_chars` (205, for a
-  1920 px panel at scale 1.25 and 8 pt) so the buttons for workspaces 0 to 9 keep their room: over it the bar shortens its text a level
-  at a time and drops no field: first load average only and no count of 1 in the agent field; shorter names (`CLD 4 CDX AGY`,
-  `VOL off`); no units (`%`, `°C`, the disk's `G`, NET's `K`); no labels on RAM, BAT, WIFI and NET, then CPU and LOAD; last the
-  temperatures, VOL, MIC, CTR and VM, with the agents as Claude/Codex/Gemini counts (`4/1/1`). A narrower panel needs a lower
-  number; 0 turns the limit off. `desktop_status_extra_temps: false` and `desktop_status_vm: false` drop fields.
+  (`desktop_i3status_separator_width`; 9 leaves it alone). The text also follows the workspaces open now
+  and the display (`desktop_i3status_fit`): each update takes the width of the least wide active, powered output
+  (`swaymsg -t get_outputs` with `jq`, over `desktop_i3status_cell_px` per character; swaybar shows one text on every output)
+  less its workspace buttons (name length plus 2 each, `swaymsg -t get_workspaces`), so it lags a workspace or monitor change by
+  up to 2 s; without sway or `jq` it assumes `desktop_i3status_fallback_chars` and ten buttons. The laptop panel alone gets
+  short text, a monitor alone long text, both the shorter of the two. With few workspaces open the clear text shows (`Claude 5 Codex 1 Gemini 1`, `LOAD` with three averages); with more it gets
+  shorter a level at a time and drops no field: shorter names (`CLD 5 CDX 1 AGY 1`, `VOL off`); no units (`%`, `°C`, the disk's
+  `G`, NET's `K`); no labels on RAM, BAT, WIFI and NET, then CPU and LOAD; then none on the temperatures, VOL, MIC, CTR and VM, with the
+  agents as Claude/Codex/Gemini counts (`5/1/1`); last, only the first load average. A narrower panel needs a lower number; 0
+  turns the limit off. `desktop_status_extra_temps: false` and `desktop_status_vm: false` drop fields.
 - **No VM field:** VM is shown only above zero (checked every 30 s), so no field means no running libvirt guest, not a
   fault; `virsh -r -c qemu:///session list` and `qemu:///system` list them.
 - **VM N:** running virtual machines, shown only above zero and checked every 30 s (`desktop_status_vm: false` drops it).
