@@ -302,10 +302,13 @@ def restart(session, marker, record, size, opts):
         else "the old conversation is resumed")
 
 
-def reconcile(ledger, opts):
+def reconcile(ledger, opts, only=None):
     """Restarts with no known outcome (a slow stop, a failed resume, a run that died): once the old harness is gone and
-    nothing runs in its place, resume it; a resume that fails is tried again by the next run."""
+    nothing runs in its place, resume it; a resume that fails is tried again by the next run. A run for one session
+    (ONLY, its id) leaves the others' entries to the timer's run."""
     for key, was in sorted(ledger.unfinished().items()):
+        if only is not None and was["id"] != only:
+            continue
         said = None
         if time.time() - was["at"] >= PENDING_FOR:
             said = "given up on an unfinished restart; if it is stopped: agent-start resume %s --session-id %s" % (
@@ -415,7 +418,7 @@ def main(argv):
             return 1
         failed, said = False, False
         if not opts.dry_run:
-            reconcile(ledger, opts)
+            reconcile(ledger, opts, only)
         # the timer's runs say why a marker is left in place once, not every run; a run by hand always says it
         timed = opts.selector is None and not opts.dry_run
         seen = own / "left.json"
