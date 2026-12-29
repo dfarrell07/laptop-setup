@@ -36,9 +36,6 @@ term={{ desktop_terminal | regex_replace('[^A-Za-z0-9._-]', '') | quote }}
 reboot_pkgs=(kernel-core glibc systemd dbus-broker linux-firmware microcode_ctl)
 # Red from 101 C, or from the configured maximum when that is higher (then there is no yellow band: the same reading
 # would start both)
-# Characters, not bytes, when counting a field's text (the bar may start in the C locale); without the locale the count is
-# of bytes, which only trims sooner
-LC_ALL=C.UTF-8
 temp_red=$(((cpu_temp_max > 101 ? cpu_temp_max : 101) * 1000))
 # Scratch directory for bounded() and vm_count(): one file per call site, removed when the bar ends
 bar_tmp=$(mktemp -d "${TMPDIR:-/tmp}/i3status-bar.XXXXXX" 2>/dev/null || mktemp -d "${XDG_RUNTIME_DIR:-/dev/shm}/i3status-bar.XXXXXX") || exit 1
@@ -363,7 +360,8 @@ chip_temp_milli() { # chip name
 # max_cells 0 turns this off.
 text_re='"full_text":"([^"]*)"'
 count_cells() { # sets cell_total from $line
-  local rest=$line gap=$(((separator_width + 4) / 5))
+  # characters, not bytes (the bar may start in the C locale); local, so i3status keeps its own locale
+  local LC_ALL=C.UTF-8 rest=$line gap=$(((separator_width + 4) / 5))
   cell_total=0
   while [[ $rest =~ $text_re ]]; do
     cell_total=$((cell_total + ${#BASH_REMATCH[1]} + gap))
@@ -403,7 +401,8 @@ shrink_text() { # name text level: sets shrunk, the text at that level
         fi
       fi ;;
     cpu_temperature | temp_GPU | temp_SSD)
-      ((l >= 3)) && t=${t//°C/}
+      # a lone CPU temperature has no label: its unit stays until the last level
+      if ((l >= 6)) || { ((l >= 3)) && [[ $t == [A-Z][A-Z][A-Z]\ * ]]; }; then t=${t//°C/}; fi
       ((l >= 6)) && [[ $t =~ ^[A-Z]{3}\ (.*)$ ]] && t=${BASH_REMATCH[1]} ;;
     cpu_usage)
       ((l >= 3)) && t=${t/\%/}
