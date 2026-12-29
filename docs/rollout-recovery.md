@@ -184,6 +184,8 @@ password. A GRUB password (`system_grub_password_enabled`) blocks the edit.
   Wallpaper, then delete `~/.local/share/laptop-setup/wallpaper-*.png`.
   With `desktop_environment: aerospace` the chunk also starts AeroSpace when it is not running (`aerospace-running`); quit
   it from its menu bar icon.
+- **macOS HostName:** `sudo scutil --set HostName ""` clears it, but the next desktop apply sets one again; to keep
+  another name, set `desktop_macos_hostname`.
 - **Desktop Mac on and unlocked** (`desktop_macos_stay_unlocked`): set it to `false` and `make apply CHUNK=desktop` to bring
   back the screen saver and display sleep; the run never restores AC system sleep, so also `sudo pmset -c sleep <minutes>`
   (the display sleep minutes or more, as the `macos-screen` WARN suggests), and `screenlock on` (`sysadminctl
@@ -210,8 +212,6 @@ open until you are done. To undo:
 4. Remove the firewall entry:
    `sudo /usr/libexec/ApplicationFirewall/socketfilterfw --remove "$(realpath "$(brew --prefix)/bin/mosh-server")"`
    (`socketfilterfw --listapps` shows any older Cellar paths of mosh-server; remove those the same way).
-- **macOS HostName:** `sudo scutil --set HostName ""` clears it, but the next desktop apply sets one again; to keep
-  another name, set `desktop_macos_hostname`.
 
 ## agents
 
