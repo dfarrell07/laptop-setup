@@ -1357,6 +1357,26 @@ class FutureRestartMarkerTests(unittest.TestCase):
             self.assertFalse(mod.restart_live(session))
             self.assertFalse(marker.exists())  # and the stale one is removed, as an old one is
 
+    def test_standing_hold_treats_a_marker_that_vanishes_between_the_checks_as_no_marker(self):
+        spec = importlib.util.spec_from_file_location('agent_handoff', SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as tmp:
+            handoff = Path(tmp) / 'h.md'
+            handoff.write_text('Standing: keep auditing\n')
+            held = handoff.with_suffix('.held')
+            held.touch()
+            real = mod.marker_fresh
+
+            def vanishing(path, lives):
+                path.unlink()  # another stop removed it after standing_hold saw it exist
+                return real(path, lives)
+            mod.named = lambda _session: True
+            mod.marker_fresh = vanishing
+            hook = {'session_id': 'session-id-1234', 'background_tasks': [], 'session_crons': []}
+            self.assertIn('standing work', mod.standing_hold(hook, handoff))
+            self.assertTrue(held.exists())  # asked again, and marked
+
     def test_restart_pending_takes_a_marker_a_few_seconds_ahead_but_not_one_an_hour_ahead(self):
         spec = importlib.util.spec_from_file_location('agent_handoff', SCRIPT)
         mod = importlib.util.module_from_spec(spec)
