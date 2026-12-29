@@ -175,7 +175,7 @@ def check(argv, out):
         now = preview_at(args.ref, args.python, repo / 'config.yml', repo)
     except Moved as err:
         out(f'fleet-hashes-check: MOVED: the staged delegate-cron files differ from what {args.ref} renders ({err}), so the catalog sha256 '
-            'would no longer be the pinned one')
+            'may no longer be the pinned one and cannot be compared')
         out('restage on this machine (python3 scripts/stage-delegate-cron.py, and the swarm spec), run make fleet-sign-preview there, '
             'and update the todo-here item with its two values')
         return 1

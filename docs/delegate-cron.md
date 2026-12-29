@@ -213,7 +213,8 @@ hash is not the screen value), and the `make fleet-post-sign` line. It is the sa
 second opinion on it.
 Before the owner signs, `make fleet-hashes-check` (no key, no touch) previews what `origin/main` would render (a temporary worktree and this
 checkout's `config.yml`) and compares the two values with the ones in the open `fleet-sign-*` todo item: exit 0 when equal, 1 when a change
-on main moved them (it prints the values the item must then carry), 2 when it cannot tell (a failed fetch, a missing tool, a timeout, an
+on main moved them (it prints the values the item must then carry) or the staged files already differ from what it renders (restage,
+then pin again), 2 when it cannot tell (a failed fetch, a missing tool, a timeout, an
 item with two hash pairs). Run it after every merge to main until the owner has signed.
 `.venv/bin/python3 scripts/fleet-hashes-check.py --ref HEAD` (the make target takes no `--ref`) previews the exact tree his screen
 will show, which differs from `origin/main` when the checkout carries local commits.
