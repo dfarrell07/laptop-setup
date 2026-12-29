@@ -1916,6 +1916,29 @@ class ConfigEdits(unittest.TestCase):
         self.assertEqual(fs.yaml_read(plain)['agent_swarm_allowed_signers'], [PUB])
         self.assertIn("x: !unsafe '{{ y }}'", fs.config_after("x: !unsafe '{{ y }}'\n", PUB))
 
+    def test_the_repository_modules_are_run_from_source_and_leave_no_pycache(self):
+        import py_compile
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            files = root / 'roles/claude/files'
+            files.mkdir(parents=True)
+            for name in ('agent-swarm.py', 'delegate-cron.py'):
+                shutil.copy(ROOT / 'roles/claude/files' / name, files / name)
+            path = files / 'agent-swarm.py'
+            planted = root / 'planted.py'
+            planted.write_text(path.read_text() + '\nPLANTED = True\n')
+            cache = Path(importlib.util.cache_from_source(str(path)))
+            cache.parent.mkdir()
+            py_compile.compile(str(planted), cfile=str(cache), invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+            self.assertFalse(hasattr(fs.load_source('x_agent_swarm', path), 'PLANTED'), 'a cached .pyc was run, not the source')
+            planted_marker = cache.read_bytes()
+            fs.agent_summary(root, {'swarm.yml': b'machines: {}\n'})
+            with self.assertRaises(fs.Refusal):  # the spec is refused, but the module was loaded first
+                fs.swarm_digest(root, {'swarm.yml': b'machines: {}\n'})
+            self.assertEqual(cache.read_bytes(), planted_marker)
+            self.assertEqual([p.name for p in root.rglob('__pycache__')], ['__pycache__'], 'only the planted one, nothing new in it')
+            self.assertEqual([p.name for p in cache.parent.iterdir()], [cache.name])
+
     def test_a_utf8_config_is_read_as_utf8_whatever_the_locale(self):
         with tempfile.TemporaryDirectory() as d:
             config = Path(d) / 'config.yml'
