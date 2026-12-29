@@ -46,7 +46,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     Security Responses and system files; App Store apps), as dnf-automatic on Linux, but never restarts by itself: the
 #     automatic macOS install is off and the bar shows "Install macOS <version>". false leaves System Settings alone
 #   desktop_macos_hostname: ''         (roles/desktop/defaults) — macOS HostName; '' keeps one already set, else sets the
-#     short name, so programs do not look up <name>.local on the local network (docs/macos-prompts.md)
+#     Mac's LocalHostName, so programs do not look up <name>.local on the local network (docs/macos-prompts.md)
 #   desktop_macos_wallpaper_color: desktop_bar_bg  (roles/desktop/defaults) — macOS with AeroSpace: a solid
 #     desktop of the bar colour on every screen (as sway's solid_color), so window corners and gaps match; '' leaves it.
 #     It sets the current Space of each screen (AeroSpace uses one per screen; others lose the old picture). desktop_macos_wallpaper_path:

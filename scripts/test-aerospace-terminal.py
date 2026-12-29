@@ -598,18 +598,18 @@ esac
 
     def test_macos_hostname_is_set_only_when_unset_or_local(self):
         production = yaml.safe_load((ROOT / 'roles/desktop/tasks/main.yml').read_text())
-        names = ('Read the macOS HostName', 'Read the short host name (macOS)', 'Set the macOS HostName')
-        tasks = [{k: v for k, v in next(t for t in production if t.get('name') == n).items()
-                  if k not in ('become', 'tags')} for n in names]  # no sudo here: a stub scutil
+        names = ('Check the configured macOS host name', 'Read the macOS host names', 'Set the macOS HostName')
+        tasks = [next(t for t in production if t.get('name') == n) for n in names]
+        self.assertEqual((tasks[2]['become'], tasks[2]['tags']), (True, ['become']))
+        tasks = [{k: v for k, v in t.items() if k not in ('become', 'tags')} for t in tasks]  # no sudo: a stub scutil
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
-            name = home / 'stored-name'  # not 'HostName': macOS ignores case, the stub is 'hostname'
+            name = home / 'stored-name'
             (home / 'scutil').write_text(
-                '#!/bin/sh\ncase $1 in\n  --get) [ -f "$STORE" ] && cat "$STORE" || exit 1 ;;\n'
-                '  --set) echo "$3" > "$STORE" ;;\n  *) exit 2 ;;\nesac\n')
-            (home / 'hostname').write_text('#!/bin/sh\necho mini\n')
-            for stub in ('scutil', 'hostname'):
-                (home / stub).chmod(0o755)
+                '#!/bin/sh\ncase "$1 $2" in\n  "--get LocalHostName") echo Own-Mac ;;\n'
+                '  "--get HostName") [ -f "$STORE" ] && cat "$STORE" || exit 1 ;;\n'
+                '  "--set HostName") echo "$3" > "$STORE" ;;\n  *) exit 2 ;;\nesac\n')
+            (home / 'scutil').chmod(0o755)
             play = home / 'test.yml'
 
             def run(before, configured=''):
@@ -617,21 +617,23 @@ esac
                 if before:
                     name.write_text(before + '\n')
                 variables = {'is_macos': True, '_desktop_scutil': str(home / 'scutil'),
-                             '_desktop_hostname_bin': str(home / 'hostname'), 'desktop_macos_hostname': configured}
+                             'desktop_macos_hostname': configured}
                 play.write_text(yaml.safe_dump([{'hosts': 'localhost', 'gather_facts': False, 'vars': variables,
                                                  'tasks': tasks}]))
                 result = subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(play)], cwd=ROOT,
                                         env=dict(os.environ, STORE=str(name),
                                                  ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh')),
                                         capture_output=True, text=True, timeout=max(120, TEST_TIMEOUT))
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                return name.read_text().strip() if name.exists() else ''
+                return result.returncode, name.read_text().strip() if name.exists() else ''
 
-            for before, configured, after in (('', '', 'mini'), ('mini.local', '', 'mini'),
+            for before, configured, after in (('', '', 'Own-Mac'), ('', None, 'Own-Mac'), ('mini.LOCAL', '', 'Own-Mac'),
                                               ('chosen.example', '', 'chosen.example'),
                                               ('chosen.example', 'studio', 'studio')):
                 with self.subTest(before=before, configured=configured):
-                    self.assertEqual(run(before, configured), after)
+                    self.assertEqual(run(before, configured), (0, after))
+            code, after = run('chosen.example', 'mini.local')
+            self.assertNotEqual(code, 0)
+            self.assertEqual(after, 'chosen.example')
 
 
 if __name__ == '__main__':

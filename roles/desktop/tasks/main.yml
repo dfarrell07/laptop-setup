@@ -734,20 +734,24 @@
     - _desktop_pmset_now != [item.value | string]
 
 # --- macOS: a host name that is not looked up over mDNS (desktop_macos_hostname) ---
-- name: Read the macOS HostName
+- name: Check the configured macOS host name
+  ansible.builtin.assert:
+    that:
+      - _desktop_hostname_set is match('^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\Z')
+      - not _desktop_hostname_set.lower().endswith('.local')
+    fail_msg: "desktop_macos_hostname must be a host name not ending in .local, not {{ _desktop_hostname_set }}"
+    quiet: true
+  vars:
+    _desktop_hostname_set: "{{ desktop_macos_hostname | default('', true) | string }}"
+  when: is_macos and _desktop_hostname_set | length > 0
+
+- name: Read the macOS host names
   ansible.builtin.command:
-    argv: ["{{ _desktop_scutil | default('/usr/sbin/scutil') }}", --get, HostName]
-  register: _desktop_hostname_now
+    argv: ["{{ _desktop_scutil | default('/usr/sbin/scutil') }}", --get, "{{ item }}"]
+  loop: [HostName, LocalHostName]
+  register: _desktop_hostnames
   changed_when: false
   failed_when: false  # not set
-  check_mode: false  # read-only probe
-  when: is_macos
-
-- name: Read the short host name (macOS)
-  ansible.builtin.command:
-    argv: ["{{ _desktop_hostname_bin | default('/bin/hostname') }}", -s]
-  register: _desktop_hostname_short
-  changed_when: false
   check_mode: false  # read-only probe
   when: is_macos
 
@@ -758,14 +762,17 @@
   tags: [become]
   changed_when: true
   vars:
-    _desktop_hostname_have: "{{ _desktop_hostname_now.stdout | default('') if _desktop_hostname_now.rc | default(1) == 0 else '' }}"
-    _desktop_hostname_want: "{{ desktop_macos_hostname | string or _desktop_hostname_short.stdout }}"
+    _desktop_hostname_set: "{{ desktop_macos_hostname | default('', true) | string }}"
+    _desktop_hostname_have: "{{ _desktop_hostnames.results[0].stdout if _desktop_hostnames.results[0].rc == 0 else '' }}"
+    _desktop_hostname_local: "{{ _desktop_hostnames.results[1].stdout if _desktop_hostnames.results[1].rc == 0 else '' }}"
+    _desktop_hostname_want: "{{ _desktop_hostname_set or _desktop_hostname_local }}"
   when:
     - is_macos
+    - _desktop_hostname_want | length > 0
     - _desktop_hostname_want != _desktop_hostname_have
     - >-
-      desktop_macos_hostname | string | length > 0
-      or _desktop_hostname_have | length == 0 or _desktop_hostname_have.endswith('.local')
+      _desktop_hostname_set | length > 0
+      or _desktop_hostname_have | length == 0 or _desktop_hostname_have.lower().endswith('.local')
 
 # --- macOS: updates install themselves, as dnf-automatic installs them on Linux (docs/auto-updates.md) ---
 # Software Update checks and downloads updates and installs Security Responses and system files, and the App Store

@@ -2380,6 +2380,22 @@ print(f'{peer} via 192.168.86.1 dev {dev} src 192.168.86.38 uid 1000')
             self.assertEqual(run(registries='bad;x\nquay.io', logged='quay.io'),  # an odd name is never sent
                              'podman-machine-registry-login PASS')
 
+    def test_macos_hostname_check_wants_a_name_not_ending_in_local(self):
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index('  # A HostName that is not .local')
+        snippet = source[start:source.index('  unset _hn\n', start)]
+        with tempfile.TemporaryDirectory() as directory:
+            stub = Path(directory, 'scutil')
+            stub.write_text('#!/bin/sh\n[ -n "$NAME" ] && echo "$NAME" || exit 1\n')
+            stub.chmod(0o755)
+            for name, want in (('', 'WARN'), ('mini.local', 'WARN'), ('mini.Local', 'WARN'), ('mini', 'PASS'),
+                               ('mini.example', 'PASS')):
+                with self.subTest(name=name):
+                    script = f'record() {{ echo "$1 $2"; }}\n_scutil={shlex.quote(str(stub))}\n{snippet}'
+                    out = subprocess.run(['bash', '-euc', script], env=dict(os.environ, NAME=name),
+                                         capture_output=True, text=True, check=True).stdout
+                    self.assertEqual(out.strip(), f'macos-hostname {want}')
+
     def test_macos_auto_updates_check_names_each_switch_not_as_wanted(self):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
         start = source.index('  # macOS updates download and install themselves')
