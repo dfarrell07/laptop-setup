@@ -354,7 +354,9 @@ themselves within an hour of the sign-in, the reset or the fix; `agentd start NA
 message. Only a start whose screen shows the message within about 2 seconds is refused so. A session that shows it
 later, or whose login or usage runs out while it works, counts as running and can stay on that message, after the reset
 too, until it gets another one: `agentd list` marks it stalled, and `agentd stop NAME` has the next run start it again
-from its handoff. The attempt is written to `ensure-starts.json` before the launch. With
+from its handoff. Just before each start ensure rechecks that the applied spec is the one it read and leaves the agent to the next run
+when it changed; an apply that lands in the moments between that check and the launch can still leave one agent running that the new
+spec dropped, and ensure never stops it (close it by hand). The attempt is written to `ensure-starts.json` before the launch. With
 `agent_swarm_ensure_enabled: false` (the default) every run is a plan. Run it for the first time with `--plan` and read
 the lines before turning the setting on, and only after the owner has signed (`agent-swarm sign`).
 
