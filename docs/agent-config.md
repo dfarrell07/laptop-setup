@@ -169,7 +169,8 @@ Three pieces, none of which needs anything from the agent but the habit:
 - **`agent-wait`** (`~/.local/bin`, `roles/claude/files/agent-wait.py`):
   `agent-wait [--timeout 45m] [--every 5s] pid P... | file PATH REGEX [--pid P] | cmd 'TEST' | pr N [--repo OWNER/NAME]`, run as
   the background job. It always ends: `WAIT-DONE`, `WAIT-TIMEOUT` (exit 3, at most 12h), or `WAIT-DEAD` (exit 4: the producer
-  `--pid` exited without its marker). A log that is truncated or replaced is read again from the start. `pr` is the CI watcher:
+  `--pid` exited without its marker). A `cmd` test that does not parse (`sh -n`) is a usage error (exit 2) at once, not a wait to the
+  deadline. A log that is truncated or replaced is read again from the start. `pr` is the CI watcher:
   done when the PR is merged or every check passed; dead at the first failed check, when the PR conflicts with its base (CI
   never starts), when it is closed, when no check appears within 10 minutes, or when `gh` fails 5 times in a row.
   Done means every check the PR head reports has passed and its merge state is known: a draft with passing checks counts, and a
