@@ -582,5 +582,13 @@ class AgentIssueTests(unittest.TestCase):
         self.assertIn(f'agent-issue status {claim}', self.ok('resumed', session=f'claude-personal-proj-fix-{claim}'))
 
 
+class PostureTests(unittest.TestCase):
+    def test_every_git_push_deny_has_a_git_c_twin(self):
+        deny = json.loads((ROOT / 'roles/claude/files/agent-issue-posture.json').read_text())['permissions']['deny']
+        missing = [rule for rule in deny if rule.startswith('Bash(git push')
+                   and rule.replace('Bash(git push', 'Bash(git -C * push', 1) not in deny]
+        self.assertEqual(missing, [], '`git -C DIR push ...` must be refused as `git push ...` is')
+
+
 if __name__ == '__main__':
     unittest.main()
