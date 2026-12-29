@@ -1627,8 +1627,9 @@ HOP = "agent-layout"  # a passing AeroSpace workspace: a move there and back put
 def load_mac_state():
     """seen: keys of the sessions that have had their window. pending: key -> polls that looked for its window, until
     placed. projects: project -> workspace. columns: workspace -> the daemon's columns, left to right, each a list
-    of window ids (more than one: a stack). hop: window id -> the workspace it leaves HOP for."""
-    state = {"seen": [], "pending": {}, "projects": {}, "columns": {}, "hop": {}}
+    of window ids (more than one: a stack). apps: window id in columns -> its application's pid. hop: window id -> the
+    workspace it leaves HOP for."""
+    state = {"seen": [], "pending": {}, "projects": {}, "columns": {}, "apps": {}, "hop": {}}
     path = STATE_DIR / MAC_STATE
     try:
         data = json.loads(path.read_text())
@@ -1686,6 +1687,13 @@ def screen_locked():
         return locked
     except (ImportError, OSError, AttributeError, ValueError):
         return False
+
+
+def placed_windows(state, windows):
+    """Ids of the windows that are still the ones in the daemon's columns: ids start over at a reboot, so the
+    application's pid must match too."""
+    return {w["window-id"] for w in windows if str(w["window-id"]) in state["apps"]
+            and state["apps"][str(w["window-id"])] == w.get("app-pid")}
 
 
 def synthetic_model(workspaces, info):
@@ -1775,7 +1783,8 @@ class MacDaemon:
         state["pending"] = {k: v for k, v in state["pending"].items() if k in keep}
         if not unknown:  # a project keeps its workspace while it has an agent, or a window the daemon put there
             alive = {s["project"] or SESSION_PROJECT for s in sessions}
-            there = {(str(w.get("workspace")), w.get("window-id")) for w in windows}
+            mine = placed_windows(state, windows)
+            there = {(str(w.get("workspace")), w["window-id"]) for w in windows if w["window-id"] in mine}
             state["projects"] = {p: n for p, n in state["projects"].items() if p in alive or any(
                 (str(n), w) in there for c in state["columns"].get(str(n), []) for w in c)}
         by_key = {s["key"]: s for s in sessions}
@@ -1878,7 +1887,7 @@ class MacDaemon:
             return False
         state["hop"].pop(str(wid), None)
         state["projects"][project] = number
-        self.fit(aero, wid, ws, info, where, state)
+        self.fit(aero, wid, ws, info, windows, state)
         return True
 
     def move(self, aero, wid, ws):
@@ -1890,11 +1899,13 @@ class MacDaemon:
         state["hop"] = {wid: ws for wid, ws in state["hop"].items() if wid in on_hop and not self.move(aero, wid, ws)}
         self.save(state)
 
-    def fit(self, aero, wid, ws, info, where, state):
+    def fit(self, aero, wid, ws, info, windows, state):
         """The window is at the right end of the workspace's row: leave it there as a new column, or walk it left
         into the column placement() picks. AeroSpace reports no tree, so the columns are those the daemon made, and
         it stacks only on a workspace that holds nothing else: a walk left could take in a window of Daniel's."""
-        columns = [[w for w in c if where.get(w) == ws and w != wid] for c in state["columns"].get(ws, [])]
+        where = {w["window-id"]: str(w.get("workspace")) for w in windows}
+        mine = placed_windows(state, windows)
+        columns = [[w for w in c if w in mine and where.get(w) == ws and w != wid] for c in state["columns"].get(ws, [])]
         columns = [c for c in columns if c]
         others = [[w] for w, name in where.items() if name == ws and w != wid and not any(w in c for c in columns)]
         model = synthetic_model({ws: (self.width(aero, ws), others + columns), "new": (0, [[wid]])}, info)
@@ -1905,6 +1916,9 @@ class MacDaemon:
         elif self.stack(aero, wid, columns, target):
             target.append(wid)
         state["columns"][ws] = columns
+        state["apps"][str(wid)] = next((w.get("app-pid") for w in windows if w["window-id"] == wid), None)
+        kept = {str(w) for every in state["columns"].values() for c in every for w in c}
+        state["apps"] = {w: pid for w, pid in state["apps"].items() if w in kept}
 
     def stack(self, aero, wid, columns, target):
         """Move a window from the right end of the row to the bottom of the target column."""
