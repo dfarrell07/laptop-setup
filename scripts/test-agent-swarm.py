@@ -2147,6 +2147,32 @@ class Snapshot(Signatures):
                         'git -C wt log --grep=push-fix', 'git -c a=b log --oneline'):
             self.assertFalse(denied(command), command)
 
+    def test_the_posture_denies_the_write_forms_gh_and_git_take_in_other_spellings(self):
+        deny = json.loads((ROOT / 'roles/claude/files/agent-swarm-posture-draft-only.json').read_text())['permissions']['deny']
+
+        def denied(command):  # Claude Code's Bash rules: "prefix:*" is a prefix, otherwise * matches any text
+            for rule in deny:
+                body = rule[len('Bash('):-1]
+                if body.endswith(':*') and (command == body[:-2] or command.startswith(body[:-2] + ' ')):
+                    return True
+                if not body.endswith(':*') and re.fullmatch('.*'.join(map(re.escape, body.split('*'))), command):
+                    return True
+            return False
+        for command in ('gh pr revert 5', 'gh pr unlock 5', 'gh issue develop 5', 'gh issue unpin 5', 'gh issue unlock 5',
+                        'gh discussion create -t x -b y', 'gh discussion comment 5 -b x', 'gh discussion edit 5 -b x',
+                        'gh agent-task create x', 'gh repo unarchive o/r', 'gh repo autolink create x y', 'gh label clone o/r',
+                        'gh pr -R o/r merge 5', 'gh pr --repo o/r comment 5 -b x', 'gh pr --repo=o/r close 5',
+                        'gh pr -R o/r review 5 --approve', 'gh pr -R o/r create -t x -b y', 'gh issue -R o/r comment 5 -b x',
+                        'gh release -R o/r create v1', 'gh label -R o/r create x', 'gh workflow -R o/r run ci.yml',
+                        'gh run -R o/r rerun 5', 'gh secret -R o/r set X', 'gh variable -R o/r set X',
+                        'gh discussion -R o/r comment 5 -b x', 'gh cache -R o/r delete 5',
+                        'git -P push', 'git --no-pager push origin x', 'git --git-dir .git push', 'git --work-tree w push origin x'):
+            self.assertTrue(denied(command), command)
+        for command in ('gh pr view 5 -R o/r', 'gh pr view 5 --repo o/r --json state', 'gh issue list -R o/r', 'gh run view 5 -R o/r',
+                        'gh discussion view 5', 'gh label list -R o/r', 'git -C wt log --grep pushed', 'git -P log -3',
+                        'git --no-pager log --grep push', 'git --git-dir .git log -3', 'git --work-tree w status'):
+            self.assertFalse(denied(command), command)
+
     def test_status_without_anything_applied(self):
         code, out, _ = self.cli('status', '--json')
         self.assertEqual(code, 0)
