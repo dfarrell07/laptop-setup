@@ -5210,7 +5210,7 @@ class RoleTests(unittest.TestCase):
         service = self.render('delegate-cron.service.j2')
         self.assertIn('OnUnitActiveSec=60', timer)
         self.assertIn('OnActiveSec=30s', timer)
-        self.assertIn('Persistent=true', timer)
+        self.assertNotIn('Persistent', timer)  # it applies to OnCalendar only: with monotonic timers it would mislead
         self.assertIn('WantedBy=timers.target', timer)
         self.assertIn('Type=oneshot', service)
         self.assertIn('ExecStart=%h/.local/bin/delegate-cron tick', service)
