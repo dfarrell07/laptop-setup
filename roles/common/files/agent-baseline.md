@@ -107,6 +107,9 @@
   delegate account has room, wait for a reset instead of merging unreviewed. That wait is for a delegate panel that
   starts nothing: a single `delegate run` refused with "use built-in subagents" (a work account is behind pace while your
   own pool has room) is a steer, not that, and a panel (`--diverse 3`) still runs on the work accounts.
+  A panel takes as many different model views as it can: the newest Opus, Gemini and Astra first (Astra only for Jira-linked
+  work), then older Opus, Sonnet, older Sonnet and Haiku, added even when the newest can all run; reviewers never see each
+  other's findings; when a model cannot run, substitute another and say which models really ran and which were missing.
 - Reviewers' views count as much as yours, in delegate panels and built-in subagents alike: running one gives you no
   deciding vote. Fix each finding or dispute it. The next round lists every finding with what you did (fixed, or
   disputed and why). Never tell reviewers not to raise something or call it settled on your own judgment. The owner's
