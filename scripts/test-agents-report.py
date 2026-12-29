@@ -275,6 +275,18 @@ class Swarm(Base):
         self.assertEqual(by['EVPN']['state'], 'stopped')
         self.assertEqual(by['Promotion']['state'], 'not started')
 
+    def test_an_open_or_personal_agent_is_found_under_its_launch_title(self):
+        self.write('.local/state/fleet-staging/swarm/swarm.yml', SWARM_YML)
+        sessions = [ar.row('ThinkPad', 'Scheduler-personal', 'swarm long-lived agent', state='running', last=NOW),
+                    ar.row('ThinkPad', 'EVPN-open', 'swarm long-lived agent', state='running', last=NOW)]
+        status = {'machine': 'box', 'applied': 'abc', 'signature': 'ok', 'verified': True, 'agents': [{'name': 'scheduler'}, {'name': 'evpn'}]}
+        with mock.patch.object(ar, 'run', fake_run({('agent-swarm', 'status'): (0, json.dumps(status))})):
+            rows = ar.collect_swarm('ThinkPad', 6, self.report(), sessions)
+        by = {r['name']: r for r in rows}
+        self.assertEqual((by['Scheduler']['state'], by['EVPN']['state']), ('running', 'running'))
+        self.assertIn('started by the swarm', by['Scheduler']['reason'])
+        self.assertEqual(len(rows), 3, [r['name'] for r in rows])  # no second row for either live session
+
     def test_bad_spec_is_unknown(self):
         self.write('.local/state/fleet-staging/swarm/swarm.yml', 'machines: [')
         report = self.report()

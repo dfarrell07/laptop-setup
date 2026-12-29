@@ -546,7 +546,10 @@ def collect_swarm(label, hours, report, sessions):
     rows, merged = [], set()
     for name, entry in declared.items():
         title = entry['title'] if isinstance(entry.get('title'), str) and entry['title'] else name
-        live = next((s for s in sessions if s['kind'] != 'machine job' and id(s) not in merged and norm(s['title']) == norm(title)), None)
+        # ensure starts an open or personal agent as `<title>-<content>` (agent-swarm launch_title), an internal one under its title
+        content = entry.get('content')
+        names = {norm(title)} | ({norm(f'{title}-{content}')} if content in ('open', 'personal') else set())
+        live = next((s for s in sessions if s['kind'] != 'machine job' and id(s) not in merged and norm(s['title']) in names), None)
         r = live or row(label, title, 'swarm long-lived agent', source='swarm spec')
         by_swarm = live is not None and live['kind'] == 'swarm long-lived agent'
         if live is not None:
