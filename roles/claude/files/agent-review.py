@@ -48,7 +48,8 @@ UNVERIFIED_DAYS = 7
 MIN_CONTEXT = 80
 MAX_PAYLOAD = 60000
 SECRET = re.compile(r'(-----BEGIN [A-Z ]*PRIVATE KEY-----|\bgh[pousr]_[A-Za-z0-9]{20,}|\bAKIA[0-9A-Z]{16}\b|\bxox[abprs]-[A-Za-z0-9-]{10,}'
-                    r'|\bsk-[A-Za-z0-9]{20,}|\bglpat-[A-Za-z0-9_-]{20,}|(?i:password|token|secret)\s*[:=]\s*\S{8,})')
+                    r'|\bxapp-[A-Za-z0-9-]{10,}|\bsk-[A-Za-z0-9_-]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}|\bglpat-[A-Za-z0-9_-]{20,}'
+                    r'|(?i:password|token|secret)\s*[:=]\s*\S{8,})')
 BLANKS = '\u2800\u3164\u1160\u115f'
 ID = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
 ANSWER_NS = 'agent-review'  # ssh-keygen -Y namespace and allowed-signers principal
