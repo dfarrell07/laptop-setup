@@ -156,13 +156,18 @@ def every(kind, unreadable=None):
     return sorted(records, key=lambda r: (r['created'], r['id']))
 
 
-def readable_claims():
-    """The claims that can be read; a file that cannot be is named on stderr, so one bad file stops no developer."""
+def readable(kind):
+    """The records of a kind that can be read, and how many files could not be: each is named on stderr, so one bad file
+    stops no developer."""
     unreadable = []
-    claims = every('claims', unreadable)
+    records = every(kind, unreadable)
     for name, exc in unreadable:
-        print('agent-issue: claim file %s: %s' % (name, exc), file=sys.stderr)
-    return claims
+        print('agent-issue: %s file %s: %s' % (kind[:-1], clean(name), exc), file=sys.stderr)
+    return records, len(unreadable)
+
+
+def readable_claims():
+    return readable('claims')[0]
 
 
 def clean(text):
@@ -316,15 +321,15 @@ def cmd_take(cfg):
         return
     now = int(time.time())
     with locked():
-        claims = readable_claims()
+        claims, hidden = readable('claims')  # a hidden file may be a running developer: it counts toward both caps
         for claim in claims:  # all of them first: a full cap must not leave one queued
             if claim['state'] == 'queued' and claim['repo'] not in cfg['repos']:
                 end(claim, 'failed', '')
         for claim in claims:
             if claim['state'] != 'queued':
                 continue
-            if (sum(1 for c in claims if c['state'] in ('launching', 'started') or kept(c, now)) >= cfg['open_cap']
-                    or sum(1 for c in claims if c['launched'] > now - 86400) >= cfg['daily_cap']):
+            if (hidden + sum(1 for c in claims if c['state'] in ('launching', 'started') or kept(c, now)) >= cfg['open_cap']
+                    or hidden + sum(1 for c in claims if c['launched'] > now - 86400) >= cfg['daily_cap']):
                 break
             folder = cfg['repos'][claim['repo']]
             claim.update(state='launching', launched=now, name=session_name(folder, claim['id']))
@@ -612,7 +617,7 @@ def cmd_tick(cfg):
     unreadable = []
     claims = [c for c in every('claims', unreadable) if c.get('state') == 'started' or c.get('listed') or c.get('stuck')]
     for name, exc in unreadable:
-        print('agent-issue: claim file %s: %s' % (name, exc), file=sys.stderr)
+        print('agent-issue: claim file %s: %s' % (clean(name), exc), file=sys.stderr)
         failed = 1
     present = on_the_list() if claims else None
     for claim in claims:
@@ -668,7 +673,7 @@ def cmd_resumed():
 def cmd_list(show_all, as_json):
     claims = readable_claims()
     rows = []
-    for issue in every('issues'):
+    for issue in readable('issues')[0]:
         claim = holder(issue['id'], claims) or {}
         state = 'stuck' if stuck(claim, STUCK_AFTER) else claim.get('state', 'open')
         if show_all or state != 'closed':
@@ -798,7 +803,7 @@ def main(argv=None):
     args = parse(argv)
     try:
         return run(args) or 0
-    except (Refused, OSError, ValueError) as exc:
+    except (Refused, OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         print('agent-issue: %s' % exc, file=sys.stderr)
         return 1
 
