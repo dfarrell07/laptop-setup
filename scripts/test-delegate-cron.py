@@ -5190,8 +5190,9 @@ class RoleTests(unittest.TestCase):
                     'files/delegate-cron-example/catalog.yml.example', 'files/lapse-prompts'):
             self.assertTrue((ROOT / 'roles/claude' / rel).exists(), rel)
 
-    def test_the_enable_tasks_and_their_warning_ignore_units_that_check_mode_only_reports(self):
-        # In `make plan` the unit files are only "would create": enabling a unit that does not exist fails and warns falsely
+    def test_the_enable_tasks_ignore_units_that_check_mode_only_reports(self):
+        # In `make plan` the unit files are only "would create": enabling a unit that does not exist fails and warns falsely;
+        # a skipped enable has no `failed`, so the warning after it stays quiet without a condition of its own
         def named(prefix):
             found = [t for t in self.walk(self.tasks) if t.get('name', '').startswith(prefix)]
             self.assertEqual(len(found), 1, prefix)
@@ -5202,8 +5203,6 @@ class RoleTests(unittest.TestCase):
             guard = str(enable.get('when'))
             self.assertIn('ansible_check_mode', guard)
             self.assertIn('%s is changed' % registered, guard)
-        warn = str(named('Warn if the delegate-cron timer could not be enabled (Linux)').get('when'))
-        self.assertIn('ansible_check_mode', warn)
 
     def test_the_unit_files_tick_every_minute(self):
         timer = self.render('delegate-cron.timer.j2')
@@ -5252,13 +5251,13 @@ class RoleTests(unittest.TestCase):
                               env=dict(os.environ, PATH='/usr/bin:/bin'))
 
     def test_the_wrapper_names_the_chunk_when_its_python_has_no_pyyaml(self):
-        result = self.run_wrapper('case "$*" in *"import yaml"*) exit 1;; esac\necho started "$@"\n')
+        result = self.run_wrapper('case "$*" in *"-I -c import yaml"*) exit 1;; esac\necho started "$@"\n')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('has no PyYAML: run make apply CHUNK=delegate_cron', result.stderr)
         self.assertNotIn('started', result.stdout)
 
     def test_the_wrapper_starts_the_script_when_its_python_has_pyyaml(self):
-        result = self.run_wrapper('case "$*" in *"import yaml"*) exit 0;; esac\necho started "$@"\n')
+        result = self.run_wrapper('case "$*" in *"-I -c import yaml"*) exit 0;; esac\necho started "$@"\n')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertRegex(result.stdout, r'started -I .*/delegate-cron\.py tick')
 
