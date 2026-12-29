@@ -98,6 +98,16 @@
   delegate account has room, wait for a reset instead of merging unreviewed. That wait is for a delegate panel that
   starts nothing: a single `delegate run` refused with "use built-in subagents" (a work account is behind pace while your
   own pool has room) is a steer, not that, and a panel (`--diverse 3`) still runs on the work accounts.
+- Reviewers' views count as much as yours, in delegate panels and built-in subagents alike: running one gives you no
+  deciding vote. Fix each finding or dispute it. The next round lists every finding with what you did (fixed, or
+  disputed and why). Never tell reviewers not to raise something or call it settled on your own judgment. The owner's
+  decision, or a written rule older than the change, can settle a point: quote it in that list, where they may contest
+  that it applies. Aim for agreement: give each reviewer the finder's argument beside yours and ask for its view;
+  silence is not a vote. A finding counts as its finder's view until the finder withdraws it. If still split after
+  that exchange, the majority of stated views decides, yours counting as one, and a tie keeps the finding. A security
+  or data-loss finding still held goes instead to a fresh `--kind audit` panel with both arguments, whose majority,
+  without your vote, decides (a tie keeps it). A dispute over a finding its reviewer rated minor needs no extra round.
+  Report what was disputed and how it ended.
 - About hourly while you work (set no timer only for this), check peers (`ListAgents`, the `peers` skill or their
   handoff); nudge one that stopped idle, neither finished (`agent-handoff done`) nor waiting on CI, a watcher or the
   owner, or one that is stuck or repeating work, once per stall with one specific, more useful next step: a message only,
