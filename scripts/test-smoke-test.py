@@ -539,7 +539,8 @@ class SmokeTests(unittest.TestCase):
             self.assertEqual(result.stdout.strip(), 'acli PASS')
 
     def test_delegate_cron_check_wants_both_timers_not_just_a_working_help(self):
-        """A stub that prints usage passes --help: the check must also see the tick and the watcher timer enabled."""
+        """A stub that prints usage passes --help: the check must also see the tick and the watcher timer running (Linux: active,
+        not just enabled; macOS: loaded, not just a plist on disk)."""
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
         start = source.index('# delegate-cron (docs/delegate-cron.md)')
         end = source.index('if [[ -d "$HOME/.claude-personal" ]]', start)
@@ -553,9 +554,15 @@ class SmokeTests(unittest.TestCase):
             bin_dir.mkdir()
             enabled = Path(directory) / 'enabled'
             enabled.write_text('delegate-cron.timer\ndelegate-cron-watch.timer\n')
-            systemctl = bin_dir / 'systemctl'  # `systemctl --user is-enabled UNIT`: exit 0 when UNIT is listed
-            systemctl.write_text(f'#!/bin/sh\ngrep -qx "$3" {enabled}\n')
+            systemctl = bin_dir / 'systemctl'  # answers by subcommand: is-enabled always 0, is-active 0 only for a listed UNIT (the last argument)
+            systemctl.write_text(f'#!/bin/sh\n[ "$2" = is-active ] || exit 0\nfor unit; do :; done\ngrep -qx "$unit" {enabled}\n')
             systemctl.chmod(0o755)
+            loaded = Path(directory) / 'loaded'  # LaunchAgent labels launchctl print finds; the file `gui` stands for a graphical login
+            gui = Path(directory) / 'gui'
+            launchctl = bin_dir / 'launchctl'
+            launchctl.write_text(f'#!/bin/sh\n[ "$1" = print ] || exit 2\ncase "$2" in\n  */com.*) grep -qx "${{2##*/}}" {loaded} ;;\n'
+                                 f'  *) [ -e {gui} ] ;;\nesac\n')
+            launchctl.chmod(0o755)
 
             def run(**overrides):
                 env = {'HOME': str(home), 'PATH': f'{bin_dir}:/usr/bin:/bin', 'CONTAINER': '', 'SYSTEM_ONLY': 'false',
@@ -569,14 +576,34 @@ class SmokeTests(unittest.TestCase):
             self.assertTrue(run().startswith('delegate-cron WARN'), 'the watcher timer is off')
             enabled.write_text('delegate-cron-watch.timer\n')
             self.assertTrue(run().startswith('delegate-cron WARN'), 'the tick timer is off')
-            # macOS: the two LaunchAgents stand in for the timers
+            enabled.write_text('')  # enabled but stopped: is-enabled says 0, is-active says 3
+            self.assertTrue(run().startswith('delegate-cron WARN'), 'both timers are stopped')
+            # macOS: the two LaunchAgents stand in for the timers; the message names the LaunchAgent, not systemd
             agents = home / 'Library/LaunchAgents'
             agents.mkdir(parents=True)
+            loaded.write_text('')
             self.assertTrue(run(LINUX='false').startswith('delegate-cron WARN'))
+            gui.write_text('')  # a graphical login exists: a plist on disk that launchctl does not know is a job that is not loaded
             (agents / 'com.laptop-setup.delegate-cron.plist').write_text('x')
-            self.assertTrue(run(LINUX='false').startswith('delegate-cron WARN'))
             (agents / 'com.laptop-setup.delegate-cron-watch.plist').write_text('x')
+            result = run(LINUX='false')
+            self.assertTrue(result.startswith('delegate-cron WARN'), result)
+            self.assertIn('LaunchAgent com.laptop-setup.delegate-cron is not loaded', result)
+            self.assertNotIn('timer', result)
+            loaded.write_text('com.laptop-setup.delegate-cron\n')
+            self.assertIn('delegate-cron-watch is not loaded', run(LINUX='false'))
+            loaded.write_text('com.laptop-setup.delegate-cron-watch\n')
+            self.assertTrue(run(LINUX='false').startswith('delegate-cron WARN'))
+            loaded.write_text('com.laptop-setup.delegate-cron\ncom.laptop-setup.delegate-cron-watch\n')
             self.assertEqual(run(LINUX='false'), 'delegate-cron PASS')
+            # no graphical login to load the plists: they load at the next one; without the plists it is still a WARN
+            loaded.write_text('')
+            gui.unlink()
+            result = run(LINUX='false')
+            self.assertTrue(result.startswith('delegate-cron PASS'), result)
+            self.assertIn('loads at next login', result)
+            (agents / 'com.laptop-setup.delegate-cron-watch.plist').unlink()
+            self.assertTrue(run(LINUX='false').startswith('delegate-cron WARN'))
 
     def test_swarm_gh_token_check_reports_pending_and_loose_files(self):
         """No token file is pending (a PASS); a missing wrapper WARNs; a loose, empty or symlinked file or folder FAILs."""

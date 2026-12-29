@@ -2853,15 +2853,31 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     record "delegate-cron" "WARN" "$_cron_bin missing — run: make apply CHUNK=delegate_cron NOSUDO=1"
   elif ! "$_cron_bin" --help &>/dev/null; then
     record "delegate-cron" "WARN" "delegate-cron --help failed: re-run make apply CHUNK=delegate_cron NOSUDO=1"
-  elif { $IS_LINUX && { ! systemctl --user is-enabled delegate-cron.timer &>/dev/null \
-                        || ! systemctl --user is-enabled delegate-cron-watch.timer &>/dev/null; }; } \
-       || { ! $IS_LINUX && { [[ ! -f "$HOME/Library/LaunchAgents/com.laptop-setup.delegate-cron.plist" ]] \
-                             || [[ ! -f "$HOME/Library/LaunchAgents/com.laptop-setup.delegate-cron-watch.plist" ]]; }; }; then
-    record "delegate-cron" "WARN" "the tick or watcher timer is not enabled, or the user manager is unreachable (a stub that prints usage passes --help): re-run make apply CHUNK=delegate_cron NOSUDO=1"
   else
-    record "delegate-cron" "PASS"
+    # Linux: both timers active. macOS: both LaunchAgents loaded; plists on disk wait for the next login when no graphical session can load them.
+    _cron_msg='' _cron_wait=''
+    if $IS_LINUX; then
+      { systemctl --user is-active --quiet delegate-cron.timer && systemctl --user is-active --quiet delegate-cron-watch.timer; } &>/dev/null ||
+        _cron_msg="the tick or watcher timer is not active, or the user manager is unreachable (a stub that prints usage passes --help)"
+    else
+      for _cron_label in com.laptop-setup.delegate-cron com.laptop-setup.delegate-cron-watch; do
+        launchctl print "gui/$(id -u)/$_cron_label" &>/dev/null && continue
+        launchctl print "user/$(id -u)/$_cron_label" &>/dev/null && continue
+        if [[ -f "$HOME/Library/LaunchAgents/$_cron_label.plist" ]] && ! launchctl print "gui/$(id -u)" &>/dev/null; then
+          _cron_wait="LaunchAgent $_cron_label loads at next login"
+        else
+          _cron_msg="LaunchAgent $_cron_label is not loaded"
+          break
+        fi
+      done
+    fi
+    if [[ -n "$_cron_msg" ]]; then
+      record "delegate-cron" "WARN" "$_cron_msg: re-run make apply CHUNK=delegate_cron NOSUDO=1"
+    else
+      record "delegate-cron" "PASS" "$_cron_wait"
+    fi
   fi
-  unset _cron_bin
+  unset _cron_bin _cron_msg _cron_wait _cron_label
 fi
 unset _cron_on
 if [[ -d "$HOME/.claude-personal" ]]; then
