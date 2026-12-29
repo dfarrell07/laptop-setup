@@ -1567,7 +1567,7 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertNotIn('pressure', first)
             self.assertEqual((labels['disk.0'], first['disk.0']['label.color']), ('/ 488.3/976.6M', first['ai']['label.color']))  # plain
             self.assertEqual(first['disk.1'], {'drawing': 'off'})  # /tmp is not a mount point on macOS
-            self.assertEqual((labels['disk.2'], first['disk.2']['label.color']), ('/Volumes/My Disk 48.8M/976.6M', red))  # 5% free
+            self.assertEqual((labels['disk.2'], first['disk.2']['label.color']), ('/Volumes/My Disk 48.8/976.6M', red))  # 5% free
             self.assertEqual(labels['bat'], 'BAT ⚡85% 1:30')
             self.assertEqual(labels['vol'], 'VOL muted')
             self.assertEqual((labels['mic'], first['mic']['label.color']), ('MIC on', yellow))
@@ -1880,10 +1880,10 @@ class RenderedConfigTests(unittest.TestCase):
                       f' printf "/dev/d4 1000000 500000 500000 50%% %s\\n" {party};;'
                       ' *) printf "/dev/d 1000000 500000 500000 50%% /\\n";; esac'})
         self.assertEqual(items['disk.0']['label'], '/ 488.3/976.6M')
-        self.assertEqual(items['disk.1']['label'], '/Volumes/Données 488.3M/976.6M')  # as typed, the trailing slash dropped
-        self.assertEqual(items['disk.2']['label'], '/Volumes/BellDisk 488.3M/976.6M')
+        self.assertEqual(items['disk.1']['label'], '/Volumes/Données 488.3/976.6M')  # as typed, the trailing slash dropped
+        self.assertEqual(items['disk.2']['label'], '/Volumes/BellDisk 488.3/976.6M')
         self.assertEqual(items['disk.3'], {'drawing': 'off'})  # /Volumes/Plain: df reports /, not a mount point
-        self.assertEqual(items['disk.4']['label'], '/Volumes/Café \U0001f389 488.3M/976.6M')
+        self.assertEqual(items['disk.4']['label'], '/Volumes/Café \U0001f389 488.3/976.6M')
 
     def test_sketchybar_status_edge_cases(self):
         quiet = {c: 'exit 1' for c in ('iostat', 'sysctl', 'vm_stat', 'df', 'pmset', 'osascript', 'ps', 'podman', 'scutil',
