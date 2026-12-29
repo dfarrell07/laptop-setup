@@ -186,6 +186,12 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(stage.timeout_min(Path('x.txt'), b'Budget: up to 45 minutes\n'), 60)
         self.assertEqual(stage.timeout_min(Path('x.txt'), b'Budget: up to 25 minutes, a limit\n'), 40)
 
+    def test_a_prompt_that_is_not_utf8_is_refused_with_its_name_not_a_traceback(self):
+        with self.assertRaises(SystemExit) as caught:
+            stage.timeout_min(Path('x.txt'), b'\xff\nBudget: up to 10 minutes\n')
+        self.assertIn('x.txt', str(caught.exception))
+        self.assertIn('UTF-8', str(caught.exception))
+
     def test_every_filler_prompt_fits_the_default_limit(self):
         for machine in ('linux', 'macos'):
             for path in stage.plan(machine)[1]:
