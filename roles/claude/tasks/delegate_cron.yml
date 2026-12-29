@@ -20,11 +20,11 @@
   ansible.builtin.assert:
     that:
       - _cron_dir_abs not in ['', _cron_home_abs, ansible_facts['user_dir'] | regex_replace('/+$', '')]
-      - _cron_dir_abs is not match('^/(etc|usr|bin|sbin|lib|lib64|boot|dev|proc|sys|root|var/lib)(/|\Z)')
+      - _cron_dir_abs is not match('^/(etc|usr|bin|sbin|lib|lib64|boot|dev|proc|sys|var/lib)(/|\Z)') and _cron_dir_abs != '/root'
     fail_msg: >-
       delegate_cron_dir ({{ delegate_cron_dir }}) must be a folder below the home folder or another folder of its own,
       not /, the home folder itself or a system folder (/etc, /usr, /bin, /sbin, /lib, /lib64, /boot, /dev, /proc, /sys,
-      /var/lib, /root): config.yml
+      /var/lib, or /root itself; a folder below /root is fine when root is the user): config.yml
     quiet: true
   vars:
     _cron_home_abs: "{{ ansible_facts['user_dir'] | realpath | regex_replace('/+$', '') }}"
