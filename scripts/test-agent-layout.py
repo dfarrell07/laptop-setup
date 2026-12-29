@@ -1003,6 +1003,20 @@ class MacTests(unittest.TestCase):
         self.assertFalse([c for c in self.moves() if c[0] != "move-node-to-workspace"])
         self.assertEqual(self.mac_state()["columns"], {"1": [[101], [102], [103], [104]]})
 
+    def test_daemon_does_not_take_a_reused_window_id_for_its_own(self):
+        self.widths = [1400]  # two columns
+        d = self.daemon_setup([("a", "ls", 1)])
+        d.poll()
+        # after a reboot a window of Daniel's has the id the daemon's had
+        self.change(windows=[{"window-id": 101, "app-name": "Safari", "app-pid": 9, "workspace": "1"}])
+        self.add_session("b", created=2)
+        self.add_session("c", created=3)
+        d.poll()
+        self.assertEqual(self.opened(), ["a", "b", "c"])
+        self.assertFalse([c for c in self.moves() if c[0] != "move-node-to-workspace"])
+        self.assertEqual(self.mac_state()["columns"], {"1": [[102], [103]]})
+        self.assertEqual(sorted(self.mac_state()["apps"]), ["102", "103"])
+
     def test_daemon_keeps_its_state_while_tmux_is_missing(self):
         d = self.daemon_setup([("a", "ls", 1)])
         d.poll()
