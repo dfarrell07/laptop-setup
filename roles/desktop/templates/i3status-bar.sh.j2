@@ -351,12 +351,17 @@ chip_temp_milli() { # chip name
 }
 
 # Keeping the text inside max_cells (the fields' characters plus one cell of gap each) leaves the workspace buttons, 0 to
-# 9 at least, room at the left edge: swaybar right-aligns the text and lets it run over them. When the fields are too
-# many (the VM count, "Restart to update") it gives up, in order: the load averages but the first, the counts of 1 in the
-# agent field, then the NET, SSD and GPU fields. max_cells 0 turns this off.
+# 9 at least, room at the left edge: swaybar right-aligns the text and lets it run over them. No field is dropped for
+# room: the text gets shorter, a level at a time, until it fits, from the 0 below (the clear forms) to 6 (the last
+# resort, where clarity is given up to keep every field). The levels add up:
+#   1 only the first load average; no count for one agent
+#   2 shorter names (CLD, CDX, AGY for Claude, Codex, Gemini), "off" for "muted", no padding in NET and WIFI
+#   3 no units: %, and °C, and the one unit of the disk, NET (when both rates share it)
+#   4 no label on RAM, BAT, WIFI, NET
+#   5 no label on CPU usage and LOAD
+#   6 no label on the temperatures, VOL, MIC, CTR, VM; agents as Claude/Codex/Gemini counts (3/1/0)
+# max_cells 0 turns this off.
 text_re='"full_text":"([^"]*)"'
-load_re='\{"name":"load"[^}]*"full_text":"(LOAD [^"]*)"[^}]*\}'
-agents_re='\{"name":"agents"[^}]*"full_text":"([^"]*)"[^}]*\}'
 count_cells() { # sets cell_total from $line
   local rest=$line gap=$(((separator_width + 4) / 5))
   cell_total=0
@@ -365,39 +370,98 @@ count_cells() { # sets cell_total from $line
     rest=${rest#*"${BASH_REMATCH[0]}"}
   done
 }
-drop_block() { # name: takes the block out of $line; fails when there is none
-  local re="\\{\"name\":\"$1\"[^}]*\\}" blk
-  [[ $line =~ $re ]] || return 1
-  blk=${BASH_REMATCH[0]}
-  if [[ $line == *"$blk,"* ]]; then line=${line/"$blk,"/}; else line=${line/",$blk"/}; fi
+shrink_text() { # name text level: sets shrunk, the text at that level
+  local t=$2 l=$3 v d u c= x= g= pair
+  local -a names
+  case $1 in
+    load)
+      if [[ $t == "LOAD "* ]]; then
+        v=${t#LOAD }
+        v=${v%% *}
+        t="LOAD $v"
+        ((l >= 5)) && t=$v
+      fi ;;
+    agents)
+      if [[ $t != AI* ]]; then
+        set -- $t
+        while (($# >= 2)); do
+          case $1 in Claude) c=$2 ;; Codex) x=$2 ;; Gemini) g=$2 ;; esac
+          shift 2
+        done
+        if ((l >= 6)); then
+          t="${c:-0}/${x:-0}/${g:-0}"
+        elif ((l >= 1)); then
+          names=(Claude Codex Gemini)
+          ((l >= 2)) && names=(CLD CDX AGY)
+          t=
+          for pair in "0:$c" "1:$x" "2:$g"; do
+            v=${pair#*:}
+            [[ -n $v ]] || continue
+            t+=${t:+ }${names[${pair%%:*}]}
+            [[ $v == 1 ]] || t+=" $v"
+          done
+        fi
+      fi ;;
+    cpu_temperature | temp_GPU | temp_SSD)
+      ((l >= 3)) && t=${t//°C/}
+      ((l >= 6)) && [[ $t =~ ^[A-Z]{3}\ (.*)$ ]] && t=${BASH_REMATCH[1]} ;;
+    cpu_usage)
+      ((l >= 3)) && t=${t/\%/}
+      ((l >= 5)) && t=${t#CPU } ;;
+    memory) ((l >= 4)) && t=${t#RAM } ;;
+    disk_info)
+      v=${t##* }
+      ((l >= 3)) && [[ $v =~ ^[0-9.,]+/[0-9.,]+[KMGT]$ ]] && t=${t%[KMGT]} ;;
+    battery)
+      ((l >= 3)) && t=${t/\%/}
+      ((l >= 4)) && t=${t#BAT } ;;
+    wireless)
+      if [[ $t =~ ^WIFI\ +([0-9]+)%$ ]]; then
+        v=${BASH_REMATCH[1]}
+        if ((l >= 4)); then t=$v; elif ((l >= 3)); then t="WIFI $v"; elif ((l >= 2)); then t="WIFI $v%"; fi
+      fi ;;
+    volume | mic)
+      ((l >= 2)) && t=${t/ muted/ off}
+      ((l >= 3)) && t=${t/\%/}
+      ((l >= 6)) && t=${t#VOL } && t=${t#MIC } ;;
+    containers) ((l >= 6)) && t=${t#CTR } ;;
+    vms) ((l >= 6)) && t=${t#VM } ;;
+    net)
+      if ((l >= 2)) && [[ $t =~ ^NET\ ↓\ *([^\ ]+)\ ↑\ *([^\ ]+)$ ]]; then
+        d=${BASH_REMATCH[1]}
+        u=${BASH_REMATCH[2]}
+        if ((l >= 3)) && [[ ${d: -1} == [KMG] && ${d: -1} == "${u: -1}" ]]; then d=${d%?} u=${u%?}; fi
+        t="↓$d ↑$u"
+        ((l >= 4)) || t="NET $t"
+      fi ;;
+  esac
+  shrunk=$t
+}
+shrink_line() { # level: rewrites $line from its clear forms
+  local name rest blk re text
+  for name in load agents cpu_usage cpu_temperature temp_GPU temp_SSD memory disk_info battery wireless volume mic \
+    containers vms net; do
+    re="\\{\"name\":\"$name\"[^}]*\"full_text\":\"([^\"]*)\"[^}]*\\}"
+    rest=$line
+    while [[ $rest =~ $re ]]; do
+      blk=${BASH_REMATCH[0]}
+      text=${BASH_REMATCH[1]}
+      shrink_text "$name" "$text" "$1"
+      [[ $shrunk == "$text" ]] || line=${line/"$blk"/"${blk/"\"full_text\":\"$text\""/"\"full_text\":\"$shrunk\""}"}
+      rest=${rest#*"$blk"}
+    done
+  done
 }
 fit_line() {
-  local blk text new name
+  local level line0=$line
   ((max_cells > 0)) || return 0
   count_cells
   ((cell_total <= max_cells)) && return 0
-  if [[ $line =~ $load_re ]]; then
-    blk=${BASH_REMATCH[0]}
-    text=${BASH_REMATCH[1]}
-    new=${text#LOAD }
-    line=${line/"$blk"/"${blk/"\"$text\""/"\"LOAD ${new%% *}\""}"}
+  for level in 1 2 3 4 5 6; do
+    line=$line0
+    shrink_line "$level"
     count_cells
     ((cell_total <= max_cells)) && return 0
-  fi
-  if [[ $line =~ $agents_re && ${BASH_REMATCH[1]} == *[A-Za-z]* ]]; then
-    blk=${BASH_REMATCH[0]}
-    text=${BASH_REMATCH[1]}
-    new=${text// 1 / }
-    [[ $new == *" 1" ]] && new=${new% 1}
-    line=${line/"$blk"/"${blk/"\"$text\""/"\"$new\""}"}
-    count_cells
-    ((cell_total <= max_cells)) && return 0
-  fi
-  for name in net temp_SSD temp_GPU; do
-    if drop_block "$name"; then
-      count_cells
-      ((cell_total <= max_cells)) && return 0
-    fi
   done
   return 0
 }
