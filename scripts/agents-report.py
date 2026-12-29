@@ -195,6 +195,14 @@ def read_home_text(*parts):
     return read_regular(HOME(), parts).decode('utf-8')
 
 
+TITLE_PUNCT = " .,&():'-_"
+
+
+def title_key(title):
+    """What agent-start's title_taken compares titles by (agent-swarm.py has the same)."""
+    return ' '.join(str(title).casefold().split()).rstrip(TITLE_PUNCT)
+
+
 def norm(text):
     return re.sub(r'[^a-z0-9]', '', str(text).lower())
 
@@ -546,10 +554,11 @@ def collect_swarm(label, hours, report, sessions):
     rows, merged = [], set()
     for name, entry in declared.items():
         title = entry['title'] if isinstance(entry.get('title'), str) and entry['title'] else name
-        # ensure starts an open or personal agent as `<title>-<content>` (agent-swarm launch_title), an internal one under its title
+        # ensure starts an open or personal agent as `<title>-<content>`, an internal one under its title (agent-swarm launch_title), and
+        # agent-start compares titles by title_key: a session with only the declared title of an open agent is another session
         content = entry.get('content')
-        names = {norm(title)} | ({norm(f'{title}-{content}')} if content in ('open', 'personal') else set())
-        live = next((s for s in sessions if s['kind'] != 'machine job' and id(s) not in merged and norm(s['title']) in names), None)
+        launch = title if content in (None, 'internal') else '%s-%s' % (title.rstrip(TITLE_PUNCT), content)
+        live = next((s for s in sessions if s['kind'] != 'machine job' and id(s) not in merged and title_key(s['title']) == title_key(launch)), None)
         r = live or row(label, title, 'swarm long-lived agent', source='swarm spec')
         by_swarm = live is not None and live['kind'] == 'swarm long-lived agent'
         if live is not None:
