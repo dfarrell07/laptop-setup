@@ -131,9 +131,12 @@ def pins(args):
             raise Unknown('give --catalog and --swarm together')
         return args.catalog, args.swarm
     path = f"{os.environ.get('PATH', os.defpath)}{os.pathsep}{Path.home() / '.local/bin'}"  # where it is installed, as a fallback
-    if not shutil.which('todo-here', path=path):
-        raise Unknown('todo-here is not installed: run `make apply CHUNK=agents NOKEY=1 NOSUDO=1`')
-    listed = run(['todo-here', 'list'], timeout=30, env={**os.environ, 'PATH': path})
+    try:
+        listed = run(['todo-here', 'list'], timeout=30, env={**os.environ, 'PATH': path})
+    except Unknown as err:
+        if shutil.which('todo-here', path=path):
+            raise
+        raise Unknown(f'{err}; install it with `make apply CHUNK=agents NOKEY=1 NOSUDO=1`') from None
     if listed.returncode != 0:
         raise Unknown('todo-here list failed: ' + listed.stderr.strip()[:200])
     found = parse_todo(listed.stdout, args.item)
