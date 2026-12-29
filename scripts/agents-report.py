@@ -668,10 +668,11 @@ def collect_cron(label, hours, report):
         r = row(label, 'elastic filler', 'elastic filler', account='delegate pick', content=text_of(elastic.get('content'), 20),
                 posture='read-only review', source='cron catalog')
         flag = status.get('elastic') if status is not None and isinstance(status.get('elastic'), dict) else {}
-        paused = status is not None and (status.get('paused') or status.get('paused_elastic') or status.get('elastic_enabled') is False)
-        r['state'] = 'unknown' if status is None else 'off' if not trusted or flag.get('off') or paused else 'waiting'
+        paused = status is not None and (status.get('paused') or status.get('paused_elastic'))
+        disabled = status is not None and status.get('elastic_enabled') is False
+        r['state'] = 'unknown' if status is None else 'off' if not trusted or flag.get('off') or paused or disabled else 'waiting'
         r['reason'] = ('catalog unsigned or untrusted: no filler starts' if status is not None and not trusted
-                       else 'paused: no filler starts' if paused else '')
+                       else 'paused: no filler starts' if paused else 'disabled in the catalog: no filler starts' if disabled else '')
         r['doing'] = f'spare-quota rotation, {clean(elastic.get("workers", "?"), 6)} worker(s), prompts {clean(elastic.get("prompts", "?"), 30)}'
         rows.append(r)
     return rows
