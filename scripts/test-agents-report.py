@@ -248,7 +248,7 @@ class Sessions(Base):
 class Swarm(Base):
     def test_declared_agents_merge_with_sessions_and_show_not_started(self):
         self.write('.local/state/fleet-staging/swarm/swarm.yml', SWARM_YML)
-        sessions = [ar.row('ThinkPad', 'EVPN', 'interactive session', state='running', last=NOW - 60, doing='working'),
+        sessions = [ar.row('ThinkPad', 'EVPN-open', 'interactive session', state='running', last=NOW - 60, doing='working'),
                     ar.row('ThinkPad', 'Other', 'interactive session', state='idle'),
                     ar.row('ThinkPad', 'agentd', 'machine job')]
         status = {'machine': 'box', 'applied': None, 'signature': 'none', 'verified': False, 'agents': []}
@@ -266,7 +266,7 @@ class Swarm(Base):
 
     def test_swarm_started_session_is_not_called_outside(self):
         self.write('.local/state/fleet-staging/swarm/swarm.yml', SWARM_YML)
-        sessions = [ar.row('ThinkPad', 'Scheduler', 'swarm long-lived agent', state='running', last=NOW)]
+        sessions = [ar.row('ThinkPad', 'Scheduler-personal', 'swarm long-lived agent', state='running', last=NOW)]
         status = {'machine': 'box', 'applied': 'abc', 'signature': 'ok', 'verified': True, 'agents': [{'name': 'scheduler'}, {'name': 'evpn'}]}
         with mock.patch.object(ar, 'run', fake_run({('agent-swarm', 'status'): (0, json.dumps(status))})):
             rows = ar.collect_swarm('ThinkPad', 6, self.report(), sessions)
@@ -286,6 +286,20 @@ class Swarm(Base):
         self.assertEqual((by['Scheduler']['state'], by['EVPN']['state']), ('running', 'running'))
         self.assertIn('started by the swarm', by['Scheduler']['reason'])
         self.assertEqual(len(rows), 3, [r['name'] for r in rows])  # no second row for either live session
+
+    def test_a_session_with_only_the_declared_title_of_an_open_agent_is_another_session(self):
+        # the interactive "EVPN" is listed before the swarm's "EVPN-open": the swarm session is still the agent's; a lone "EVPN" is not
+        self.write('.local/state/fleet-staging/swarm/swarm.yml', SWARM_YML)
+        status = {'machine': 'box', 'applied': 'abc', 'signature': 'ok', 'verified': True, 'agents': [{'name': 'evpn'}]}
+        hand = ar.row('ThinkPad', 'EVPN', 'interactive session', state='running', last=NOW)
+        swarm = ar.row('ThinkPad', 'EVPN-open', 'swarm long-lived agent', state='running', last=NOW)
+        for sessions, state in (([hand, swarm], 'running'), ([hand], 'stopped')):
+            with mock.patch.object(ar, 'run', fake_run({('agent-swarm', 'status'): (0, json.dumps(status))})):
+                rows = ar.collect_swarm('ThinkPad', 6, self.report(), list(sessions))
+            agent = next(r for r in rows if r['kind'] == 'swarm long-lived agent' and r['name'] == 'EVPN')
+            self.assertEqual(agent['state'], state, rows)
+            self.assertEqual([r['kind'] for r in rows if r['title'] == 'EVPN' and r['kind'] == 'interactive session'], ['interactive session'])
+            self.assertEqual(len([r for r in rows if r['title'] == 'EVPN-open']), 0, rows)  # the swarm session is the agent's row, not an extra
 
     def test_bad_spec_is_unknown(self):
         self.write('.local/state/fleet-staging/swarm/swarm.yml', 'machines: [')
@@ -777,7 +791,7 @@ class Hardening(Base):
 
     def test_swarm_session_with_keep_is_not_called_outside(self):
         self.write('.local/state/fleet-staging/swarm/swarm.yml', SWARM_YML)
-        text = HDR1 + ROW1.format(pair='claude/personal+swarm+keep', title='Scheduler', spec='-')
+        text = HDR1 + ROW1.format(pair='claude/personal+swarm+keep', title='Scheduler-personal', spec='-')
         report = self.report()
         status = {'machine': 'box', 'signature': 'ok', 'verified': True, 'agents': [{'name': 'scheduler'}]}
         with mock.patch.object(ar, 'run', fake_run({('agentd', 'list'): (0, text), ('agent-swarm', 'status'): (0, json.dumps(status))})):
