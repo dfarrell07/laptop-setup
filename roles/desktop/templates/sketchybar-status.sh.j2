@@ -72,7 +72,7 @@ shrink() { # item level text: sets s
   ((level >= 2)) || return 0
   case $item in
     cpu | bat | wifi | vol) s=${s//%/} ;;
-    disk.*) [[ ${s##* } == */* ]] && { [[ ${s##* } =~ ^[0-9.]+[KMGT]/ ]] || s=${s%[KMGT]}; } || s=${s%[KMGT]} ;;
+    disk.*) [[ ${s##* } =~ ^[0-9.]+/[0-9.]+[KMGT]$ ]] && s=${s%[KMGT]} ;;
     net)
       if [[ $s =~ ↓[0-9.]+([KMG])\ ↑[0-9.]+([KMG])$ && ${BASH_REMATCH[1]} == "${BASH_REMATCH[2]}" ]]; then
         down=${s% *} up=${s##* }
