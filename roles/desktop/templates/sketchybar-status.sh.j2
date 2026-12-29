@@ -34,11 +34,139 @@ vpn_alert=({% for v in _vpns %}{{ 1 if v.alert_down | default(false) | bool else
 vpn_cmd_{{ loop.index0 }}=({{ v.command | map('quote') | join(' ') }})
 {% endfor %}
 {% raw %}
+{% endraw %}
+# one character of the monospace bar font, in thousandths of a point (DejaVu Sans Mono advances 0.602 em)
+cw={{ (desktop_macos_bar_font_size | float * 602) | int }}
+{% raw %}
 args=()
+new_item=() new_draw=() new_color=() new_label=()
 set_field() { # item label [color] [drawing]
-  args+=(--set "$1" label="$2" label.color="${3:-$fg}" drawing="${4:-on}")
+  local label=${2//[$'\t\n']/ }
+  new_item+=("$1") new_draw+=("${4:-on}") new_color+=("${3:-$fg}") new_label+=("$label")
 }
-hide() { args+=(--set "$1" drawing=off); }
+hide() { new_item+=("$1") new_draw+=(off) new_color+=("$fg") new_label+=(""); }
+
+# The bar's text follows the room left of it: workspaces.sh writes that room (the narrowest display less the workspace
+# buttons), and every label is shortened to the first level, from 0 (the clear forms), at which the shown fields fit.
+# The levels add up and drop no field, in the Linux bar's order (i3status-bar.sh.j2):
+#   1 short agent names, "off" for muted, no padding in NET and WIFI
+#   2 no %, no disk unit where one is shown, no NET unit where both rates share it
+#   3 no label on RAM, BAT, WIFI, NET
+#   4 no label on CPU and LOAD
+#   5 no label on VOL, MIC, CTR, VM; agents as Claude/Codex/Gemini counts
+#   6 the first load average only
+agents_count() { # text name: sets count to the number after name, 0 without it
+  count=0
+  [[ $1 =~ (^|\ )$2\ ([0-9]+) ]] && count=${BASH_REMATCH[2]}
+}
+shrink() { # item level text: sets s
+  local item=$1 level=$2 down up
+  s=$3
+  ((level >= 1)) || return 0
+  case $item in
+    ai) s=${s/Claude/CLD} s=${s/Codex/CDX} s=${s/Gemini/AGY} ;;
+    vol | mic) s=${s/muted/off} ;;
+    net | wifi) while [[ $s == *'  '* ]]; do s=${s//  / }; done
+      s=${s//↓ /↓} s=${s//↑ /↑} ;;
+  esac
+  ((level >= 2)) || return 0
+  case $item in
+    cpu | bat | wifi | vol) s=${s//%/} ;;
+    disk.*) [[ ${s##* } == */* ]] && { [[ ${s##* } =~ ^[0-9.]+[KMGT]/ ]] || s=${s%[KMGT]}; } || s=${s%[KMGT]} ;;
+    net)
+      if [[ $s =~ ↓[0-9.]+([KMG])\ ↑[0-9.]+([KMG])$ && ${BASH_REMATCH[1]} == "${BASH_REMATCH[2]}" ]]; then
+        down=${s% *} up=${s##* }
+        s="${down%?} ${up%?}"
+      fi ;;
+  esac
+  ((level >= 3)) || return 0
+  case $item in
+    ram) s=${s#RAM } ;;
+    bat) s=${s#BAT } ;;
+    wifi) s=${s#WIFI } ;;
+    net) s=${s#NET } ;;
+  esac
+  ((level >= 4)) || return 0
+  case $item in
+    cpu) s=${s#CPU } ;;
+    load) s=${s#LOAD } ;;
+  esac
+  ((level >= 5)) || return 0
+  case $item in
+    vol) s=${s#VOL } ;;
+    mic) s=${s#MIC } ;;
+    ctr) s=${s#CTR } ;;
+    vm) s=${s#VM } ;;
+    ai)
+      local count c x
+      agents_count "$s" CLD; c=$count
+      agents_count "$s" CDX; x=$count
+      agents_count "$s" AGY
+      s=$c/$x/$count ;;
+  esac
+  ((level >= 6)) || return 0
+  [[ $item == load ]] && s=${s%% *}
+  return 0
+}
+width() { # level: sets need, the shown fields' width in thousandths of a point (12 points of padding and 2 of separator each)
+  local i t s
+  need=0
+  for ((i = 0; i < ${#st_item[@]}; i++)); do
+    [[ ${st_draw[i]} == on ]] || continue
+    shrink "${st_item[i]}" "$1" "${st_label[i]}"
+    t=${s//↓/v} t=${t//↑/v} t=${t//⚡/vv}
+    need=$((need + ${#t} * cw + 14000))
+  done
+}
+# Merges this run's fields into the ones shown (cache/fields), picks the level and sends this run's fields, or all of
+# them when the level changes
+fit_emit() {
+  local i j item draw color label level=0 was=0 room= need s all=
+  st_item=() st_draw=() st_color=() st_label=()
+  while IFS=$'\t' read -r item draw color label; do
+    [[ -n $color ]] && st_item+=("$item") st_draw+=("$draw") st_color+=("$color") st_label+=("$label")
+  done 2>/dev/null <"$cache/fields"
+  for ((i = 0; i < ${#new_item[@]}; i++)); do
+    for ((j = 0; j < ${#st_item[@]}; j++)); do [[ ${st_item[j]} == "${new_item[i]}" ]] && break; done
+    st_item[j]=${new_item[i]} st_draw[j]=${new_draw[i]} st_color[j]=${new_color[i]} st_label[j]=${new_label[i]}
+  done
+  for ((i = 0; i < ${#st_item[@]}; i++)); do
+    printf '%s\t%s\t%s\t%s\n' "${st_item[i]}" "${st_draw[i]}" "${st_color[i]}" "${st_label[i]}"
+  done 2>/dev/null >"$cache/fields.$$" && mv -f "$cache/fields.$$" "$cache/fields" 2>/dev/null
+  read -r room 2>/dev/null <"$cache/room"
+  if [[ $room =~ ^[0-9]+$ ]]; then
+    for level in 0 1 2 3 4 5 6; do
+      width "$level"
+      ((need <= room)) && break
+    done
+  fi
+  read -r was 2>/dev/null <"$cache/level"
+  if [[ $level != "${was:-0}" ]]; then
+    all=1
+    echo "$level" 2>/dev/null >"$cache/level"
+  fi
+  if [[ -n $all ]]; then
+    new_item=() new_draw=() new_color=() new_label=()
+    for ((i = 0; i < ${#st_item[@]}; i++)); do
+      new_item+=("${st_item[i]}") new_draw+=("${st_draw[i]}") new_color+=("${st_color[i]}") new_label+=("${st_label[i]}")
+    done
+  fi
+  for ((i = 0; i < ${#new_item[@]}; i++)); do
+    if [[ ${new_draw[i]} == on ]]; then
+      shrink "${new_item[i]}" "$level" "${new_label[i]}"
+      args+=(--set "${new_item[i]}" label="$s" label.color="${new_color[i]}" drawing=on)
+    else
+      args+=(--set "${new_item[i]}" drawing=off)
+    fi
+  done
+  ((${#args[@]})) || return 0  # nothing to say (bash 3.2 calls an empty "${args[@]}" unbound)
+  "$sketchybar" "${args[@]}"
+}
+# the room changed (workspaces.sh): no probe, only the fields shown at their new level
+if [[ ${SENDER:-} == refit ]]; then
+  fit_emit
+  exit 0
+fi
 
 {% endraw %}
 {% include 'sketchybar-limit.sh.j2' %}
@@ -67,8 +195,8 @@ audio_fields() {
 # A volume key or a click on VOL or MIC updates only those, at once: the full run takes over a second (the CPU sample)
 if [[ ${SENDER:-} == volume_change ]]; then
   audio_fields
-  ((${#args[@]})) || exit 0  # osascript hung: they stay as they were (and bash 3.2 calls an empty "${args[@]}" unbound)
-  exec "$sketchybar" "${args[@]}"
+  fit_emit  # osascript hung: they stay as they were
+  exit
 fi
 
 # age file: seconds since file changed (a large number when it does not exist)
@@ -230,7 +358,7 @@ if [[ -n $slow ]]; then
     if [[ -z $avail || $mnt != "$want" ]]; then hide "disk.$i"; continue; fi
     # free out of the size of the filesystem: "/ 488.3G/931.5G"
     text=$(awk -v a="$avail" -v t="$size" 'function h(k) {if (k >= 2^30) return sprintf("%.1fT", k / 2^30); if (k >= 2^20) return sprintf("%.1fG", k / 2^20); return sprintf("%.1fM", k / 2^10)}
-      BEGIN {print h(a) "/" h(t)}')
+      BEGIN {f = h(a); s = h(t); if (substr(f, length(f)) == substr(s, length(s))) f = substr(f, 1, length(f) - 1); print f "/" s}')
     set_field "disk.$i" "${disks[i]} $text" "$( ((avail * 10 < size)) && echo "$red")"
   done
 
@@ -307,9 +435,9 @@ if [[ -n $slow ]]; then
         if (k["claude"]) s = s " Claude " k["claude"]
         if (k["codex"]) s = s " Codex " k["codex"]
         if (k["agy"]) s = s " Gemini " k["agy"]
-        print s == "" ? "0" : substr(s, 2)
+        print (s == "" ? "AI 0" : substr(s, 2))
       }' <<<"$ps_out")
-    set_field ai "AI $ai"
+    set_field ai "$ai"
   fi
 
   # VPNs: one field per configured VPN (up in green, down in red when its entry has alert_down, or missing in yellow), then
@@ -482,5 +610,5 @@ for i in $( ((${#tz_labels[@]})) && echo "${!tz_labels[@]}"); do  # bash 3.2 und
   set_field "tz.$i" "${tz_labels[i]} $(TZ=${tz_zones[i]} date '+%a %H:%M')"
 done
 
-"$sketchybar" "${args[@]}"
+fit_emit
 {% endraw %}

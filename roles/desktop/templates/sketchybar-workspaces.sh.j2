@@ -13,6 +13,9 @@ active_bg={{ sb(desktop_bar_active_ws_bg) }}
 active_fg={{ sb(desktop_bar_active_ws_text) }}
 inactive_bg={{ sb(desktop_bar_inactive_ws_bg) }}
 inactive_fg={{ sb(desktop_bar_inactive_ws_text) }}
+# one character of the bar font, in thousandths of a point (as in status.sh)
+cw={{ (desktop_macos_bar_font_size | float * 602) | int }}
+cache=$HOME/.cache/sketchybar
 {% include 'sketchybar-limit.sh.j2' %}
 {% raw %}
 # Always the live state, never an event's FOCUSED_WORKSPACE: runs from quick switches overlap, and the last to finish
@@ -31,6 +34,7 @@ visible=$'\n'$(query list-workspaces --monitor all --visible)$'\n' || exit 0
 mode=$(query list-modes --current) || exit 0
 
 args=()
+used=0  # the buttons' width: each its name and 6 points of padding a side
 for ws in 1 2 3 4 5 6 7 8 9 10 S; do
   if [[ $ws == "$focused" ]]; then
     args+=(--set "ws.$ws" drawing=on background.drawing=on background.color="$focused_bg" label.color="$focused_fg")
@@ -40,12 +44,34 @@ for ws in 1 2 3 4 5 6 7 8 9 10 S; do
     args+=(--set "ws.$ws" drawing=on background.drawing=on background.color="$inactive_bg" label.color="$inactive_fg")
   else
     args+=(--set "ws.$ws" drawing=off)
+    continue
   fi
+  used=$((used + ${#ws} * cw + 12000))
 done
 if [[ -n $mode && $mode != main ]]; then
   args+=(--set mode drawing=on label="$mode")
+  used=$((used + ${#mode} * cw + 16000))
 else
   args+=(--set mode drawing=off)
 fi
+# The room left for status.sh: the narrowest display (the bar shows the same text on each, and AeroSpace's workspaces
+# are one set over all of them) less the bar's padding (4 points a side), the buttons and a gap of 8. A query that
+# fails leaves the last figure.
+min=
+while IFS= read -r line; do
+  [[ $line =~ \"w\":\ *([0-9]+) ]] || continue
+  [[ -n $min ]] && ((min <= BASH_REMATCH[1])) || min=${BASH_REMATCH[1]}
+done < <(limit "$sketchybar" --query displays 2>/dev/null)
 "$sketchybar" "${args[@]}"
+if [[ -n $min ]]; then
+  room=$((min * 1000 - 16000 - used))
+  was=
+  read -r was 2>/dev/null <"$cache/room"
+  if [[ $room != "$was" ]]; then
+    [[ -d $cache ]] || mkdir -p "$cache"
+    echo "$room" >"$cache/room"
+    status=${0%/*}/status.sh
+    [[ ! -x $status ]] || SENDER=refit "$status"
+  fi
+fi
 {% endraw %}
