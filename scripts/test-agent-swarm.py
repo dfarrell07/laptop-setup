@@ -3646,6 +3646,11 @@ class Ensure(Snapshot):
         self.assertEqual(self.calls(), [])
         self.ensure('--plan', env={'AGENT_START_DEPTH': '1'}, expect=0)  # a plan only lists
 
+    def test_a_check_from_inside_an_agent_start_session_with_nothing_to_start_exits_0(self):
+        self.row('running')
+        _, data, _ = self.ensure(env={'AGENT_START_DEPTH': '1'}, expect=0)
+        self.assertEqual((data['result'], data['started']), ('ok', 0))
+
     def test_another_running_ensure_is_not_waited_for(self):
         import fcntl
         fd = os.open(self.state / 'ensure.lock', os.O_WRONLY | os.O_CREAT, 0o600)
