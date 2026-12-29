@@ -12,6 +12,7 @@
 set -u
 show_vpn={{ desktop_i3status_vpn | bool | ternary('1', '0') }}
 show_vm={{ desktop_status_vm | bool | ternary('1', '0') }}
+separator_width={{ desktop_i3status_separator_width | int }}
 show_extra_temps={{ desktop_status_extra_temps | bool | ternary('1', '0') }}
 # VPNs (NetBird on CSB, Tailscale, desktop_i3status_vpns_extra): names, status commands, the regex that means connected
 {% set _vpns = desktop_i3status_vpns if desktop_i3status_vpn | bool else [] %}
@@ -349,6 +350,7 @@ chip_temp_milli() { # chip name
 mem_re='\{"name":"memory"[^}]*\}'
 temp_re='\{"name":"cpu_temperature"[^}]*"full_text":"([^"]*)"[^}]*\}'
 disk_re='\{"name":"disk_info"[^}]*\}'
+disk_units_re='[0-9] ([KMGTP]iB)/[0-9.,]+ ([KMGTP]iB)"'
 bat_re='\{"name":"battery"[^}]*"full_text":"([^"]*)"[^}]*\}'
 vol_re='\{"name":"volume"[^}]*\}'
 
@@ -517,7 +519,11 @@ i3status --config "$HOME/.config/i3status/config" </dev/null | {
     rest=$line
     while [[ $rest =~ $disk_re ]]; do
       blk=${BASH_REMATCH[0]}
-      new=${blk// TiB/T}
+      new=$blk
+      # "259.3 GiB/952.3 GiB": the unit once, after the total, when both are the same (as RAM does); kept on both when
+      # they differ ("812 MiB/952.3 GiB"), where dropping it would mislead
+      [[ $blk =~ $disk_units_re && ${BASH_REMATCH[1]} == "${BASH_REMATCH[2]}" ]] && new=${blk/" ${BASH_REMATCH[1]}/"/"/"}
+      new=${new// TiB/T}
       new=${new// GiB/G}
       new=${new// MiB/M}
       line=${line/"$blk"/"$new"}
@@ -561,7 +567,8 @@ i3status --config "$HOME/.config/i3status/config" </dev/null | {
       out=$(agent_sessions)
       if (($? == 2)); then agents_skip_at=$SECONDS; else agents=$out; fi
     fi
-    tail_fields+="$(field agents "AI $agents"),"
+    # The provider names say what the field is, so "AI" only stands in front of the bare zero
+    if [[ $agents == *[A-Za-z]* ]]; then tail_fields+="$(field agents "$agents"),"; else tail_fields+="$(field agents "AI $agents"),"; fi
     if ((show_vpn)); then vpn_fields; tail_fields+=$vpn_cache; fi
     net_update
     tail_fields+=$net_field
@@ -574,6 +581,8 @@ i3status --config "$HOME/.config/i3status/config" </dev/null | {
       fi
     done
     [[ -n $placed ]] || line="${line%]},${tail_fields%,}]"
+    # Narrower gaps between fields (swaybar's default is 9 px) so the text leaves the workspace buttons room
+    ((separator_width != 9)) && line=${line//'"full_text"'/"\"separator_block_width\":$separator_width,\"full_text\""}
     printf '%s%s\n' "$prefix" "$line"
   done
 }
