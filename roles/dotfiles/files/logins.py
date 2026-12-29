@@ -31,6 +31,12 @@ CLAUDE_CLEAR = ('CLAUDE_CODE_USE_VERTEX', 'ANTHROPIC_VERTEX_PROJECT_ID', 'CLOUD_
 CODEX_CLEAR = ('OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_ORG_ID', 'OPENAI_PROJECT_ID')
 
 
+# detail of a row whose probe macOS refused: a fix cannot help, the app running the terminal needs access (docs/chrome.md)
+PRIVACY_BLOCKED = ("macOS blocks the app running this terminal (Ghostty, Terminal, iTerm, ...) from Chrome's folder: "
+                   "give that app Full Disk Access (docs/chrome.md), then run logins")
+FIX_SHOWN = 100  # a longer fix command is not printed in a list: it is several lines of shell to the reader
+
+
 class ProbeUnknown(Exception):
     """Only fixed, safe messages may cross the probe boundary."""
 
@@ -469,6 +475,8 @@ def check_chrome_profile(args):
         cache = json.loads((data_dir / 'Local State').read_text(encoding='utf-8'))['profile']['info_cache']
     except FileNotFoundError:  # Chrome has not run yet
         return 'missing', None, 'no such Chrome profile'
+    except PermissionError:  # macOS privacy (TCC) refuses a terminal Chrome's folder; no sign-in changes that
+        return 'unknown', None, PRIVACY_BLOCKED
     matches = [key for key, info in cache.items() if info.get('name') == settings['profile_name']]
     if not matches and 'Agents' in cache:  # the directory chrome-agents creates
         matches = ['Agents']
@@ -477,10 +485,13 @@ def check_chrome_profile(args):
     if len(matches) > 1 or matches[0] in ('.', '..') or '/' in matches[0]:
         return 'unknown', None, 'Chrome profile name is ambiguous'
     emails = [cache[matches[0]].get('user_name')]
+    blocked = False
     try:
         preferences = json.loads((data_dir / matches[0] / 'Preferences').read_text(encoding='utf-8'))
         emails += [account.get('email') for account in preferences.get('account_info', [])]
         readable = True
+    except PermissionError:
+        readable, blocked = False, True
     except (OSError, ValueError, TypeError, AttributeError):
         readable = False
     found = {email.strip().lower().rpartition('@')[2] for email in emails if isinstance(email, str) and '@' in email}
@@ -491,6 +502,8 @@ def check_chrome_profile(args):
             if not work or (domain in work or domain.endswith(tuple('.' + w for w in work))) != personal]
     if fits:
         return 'ok', None, ''
+    if blocked:  # a fitting account in Local State alone is enough; with none, the refusal is the answer
+        return 'unknown', None, PRIVACY_BLOCKED
     if not readable:
         return 'unknown', None, 'Chrome preferences unreadable'
     if not found:
@@ -725,7 +738,11 @@ def run_fixes(entries, rows, options, directory):
             selected = rows[index]['state'] in ('missing', 'expiring') or (options.all and entry['refreshable'])
         if not selected:
             continue
-        print(f"\nRefreshing {entry['name']}: {entry['fix']}", flush=True)
+        if rows[index]['detail'] == PRIVACY_BLOCKED:
+            print(f"\n{entry['name']}: {PRIVACY_BLOCKED}", flush=True)
+            continue
+        shown = fix_text(rows[index])
+        print(f"\nRefreshing {entry['name']}: needs {rows[index]['needs']}" + (f"; runs {shown}" if shown else ''), flush=True)
         if entry.get('hint'):
             print(entry['hint'], flush=True)
         env = dict(os.environ)
@@ -738,6 +755,7 @@ def run_fixes(entries, rows, options, directory):
         # relogin waits. A handler, unlike SIG_IGN, is not inherited by the tool.
         interrupted = []
         previous = signal.signal(signal.SIGINT, lambda *_: interrupted.append(True))
+        rc = None  # stays None when the fix could not start
         try:
             rc = subprocess.run(['zsh', '-c', entry['fix']], env=env, check=False).returncode
             if interrupted or rc in (-signal.SIGINT, 128 + signal.SIGINT):
@@ -1156,8 +1174,18 @@ def write_status(result):
             os.unlink(temporary)
 
 
-def print_rows(rows):
+def fix_text(row):
+    """The fix command when it is short enough to read in a list, else None."""
+    fix = row['fix']
+    return fix if len(fix) <= FIX_SHOWN and fix.isprintable() else None
+
+
+def print_rows(rows, problems_only=False):
+    """One line per login; the ones that need you add what the step asks for, what it blocks and how long it lasts."""
     for row in rows:
+        needs_you = row['state'] not in ('ok', 'n/a')
+        if problems_only and not needs_you:
+            continue
         detail = row['detail']
         if row['left_seconds'] is not None:
             seconds = row['left_seconds']
@@ -1165,11 +1193,13 @@ def print_rows(rows):
             detail = ('expired' if seconds <= 0 else f'{max(0, seconds) // 3600}h left'
                       if seconds < 2 * 86400 else f'{days}d {hours}h left')
         print(f"{row['name']}: {row['state']} — {row['title']}" + (f' ({detail})' if detail else ''))
-        print(f"  lasts: {row['lasts']}")
-        if row['state'] not in ('ok', 'n/a'):
-            print(f"  fix: {row['fix']}")
+        if needs_you:
+            print(f"  needs: {row['needs']}")
+            print(f"  lasts: {row['lasts']}")
             if row['blocks']:
                 print(f"  blocks: {row['blocks']}")
+            print(f"  fix: {fix_text(row) or 'relogin ' + row['name']}")
+            print()
 
 
 def main():
@@ -1223,7 +1253,11 @@ def main():
     with ThreadPoolExecutor(max_workers=6) as workers:
         rows = list(workers.map(row_for, entries))
     if relogin:
-        print_rows(rows)
+        applicable = [row for row in rows if row['state'] != 'n/a']
+        needing = [row for row in applicable if row['state'] != 'ok']
+        print(f"{len(needing)} of {len(applicable)} logins need you" + ('; the others are ok.' if needing else '.'))
+        print()
+        print_rows(rows, problems_only=True)
         with tempfile.TemporaryDirectory(prefix='relogin-') as directory:
             try:
                 run_fixes(entries, rows, options, Path(directory))

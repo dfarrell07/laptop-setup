@@ -642,6 +642,84 @@ sys.exit(int(os.environ.get('ACLI_RC', '0')))
         (data / 'Local State').write_text('not json')
         self.assertEqual(row()[0], 'unknown')
 
+    @unittest.skipIf(hasattr(os, 'geteuid') and os.geteuid() == 0, 'root reads any file')
+    def test_chrome_profile_macos_will_not_let_us_read_names_the_terminal_and_skips_the_sign_in(self):
+        # macOS privacy (TCC) refuses the terminal Chrome's folder: no sign-in can ever turn the row ok, so
+        # relogin says what to grant instead of opening Chrome for nothing
+        data, settings = self.home / 'chrome', self.home / 'agents-chrome.json'
+        (data / 'Profile 3').mkdir(parents=True)
+        state = data / 'Local State'
+        state.write_text(json.dumps({'profile': {'info_cache': {'Profile 3': {'name': 'Agents'}}}}))
+        settings.write_text(json.dumps({'profile_name': 'Agents', 'context': 'personal', 'work_domains': []}))
+        self.stub('fix', "import os\nopen(os.environ['CALLS'], 'a').write('fix\\n')\n")
+        entry = self.entry('chrome-profile', name='chrome-agents', data_dir=str(data), settings=str(settings))
+        entry['fix'] = 'fix'
+        state.chmod(0)
+        try:
+            row = json.loads(self.run_tool([entry], '--json').stdout)['logins'][0]
+            self.assertEqual(row['state'], 'unknown')
+            self.assertIn('Full Disk Access', row['detail'])
+            result = self.run_tool([entry], 'chrome-agents', terminal=True, relogin=True)
+        finally:
+            state.chmod(0o600)
+        self.assertFalse(self.calls.exists(), 'the sign-in ran although it cannot help')
+        self.assertIn('Full Disk Access', result.stdout)
+
+    @unittest.skipIf(hasattr(os, 'geteuid') and os.geteuid() == 0, 'root reads any file')
+    def test_chrome_account_in_local_state_still_counts_when_preferences_are_refused(self):
+        data, settings = self.home / 'chrome', self.home / 'agents-chrome.json'
+        (data / 'Profile 3').mkdir(parents=True)
+        settings.write_text(json.dumps({'profile_name': 'Agents', 'context': 'personal', 'work_domains': []}))
+        entry = self.entry('chrome-profile', name='chrome-agents', data_dir=str(data), settings=str(settings))
+        preferences = data / 'Profile 3/Preferences'
+        preferences.write_text('{}')
+        preferences.chmod(0)
+        try:
+            for user_name, expected in (('someone@example.invalid', 'ok'), ('', 'unknown')):
+                (data / 'Local State').write_text(json.dumps(
+                    {'profile': {'info_cache': {'Profile 3': {'name': 'Agents', 'user_name': user_name}}}}))
+                row = json.loads(self.run_tool([entry], '--json').stdout)['logins'][0]
+                self.assertEqual(row['state'], expected, user_name)
+                if expected == 'unknown':
+                    self.assertIn('Full Disk Access', row['detail'])
+        finally:
+            preferences.chmod(0o600)
+
+    def test_relogin_survives_a_fix_that_cannot_start(self):
+        self.stub('probe', 'import sys\nsys.exit(1)\n')
+        (self.bin / 'zsh').unlink()  # the fix shell is missing: no traceback, and the list goes on
+        entries = []
+        for name in ('one', 'two'):
+            entry = self.entry('command', name=name, argv=['probe'])
+            entry['fix'] = 'fix ' + name
+            entries.append(entry)
+        result = self.run_tool(entries, terminal=True, relogin=True)
+        self.assertNotIn('Traceback', result.stdout)
+        self.assertEqual(result.stdout.count('could not start fix'), 2)
+        self.assertIn('NOT logged in: one, two', result.stdout)
+
+    def test_relogin_list_is_short_and_shows_what_each_step_asks_for(self):
+        long_fix = 'fix ' + 'x' * 150
+        entries = []
+        for name, probe in (('fine', 'ok'), ('broken', 'missing'), ('also-broken', 'missing')):
+            entry = self.entry('command', name=name, argv=['probe', probe])
+            entry.update(fix=long_fix, lasts=name.upper() + '-LASTS', needs='YubiKey touch', blocks=name + ' blocks things')
+            entries.append(entry)
+        self.stub('probe', "import sys\nsys.exit(0 if sys.argv[1] == 'ok' else 1)\n")
+        self.stub('fix', "import os\nopen(os.environ['CALLS'], 'a').write('fix\\n')\n")
+        result = self.run_tool(entries, terminal=True, relogin=True)
+        out = result.stdout
+        self.assertNotIn('x' * 150, out)  # the raw command is not a wall of text
+        self.assertIn('2 of 3 logins need you', out)
+        self.assertIn('needs: YubiKey touch', out)
+        self.assertEqual(out.count('fine:'), 1)  # the ok login is listed once, in the final list
+        self.assertNotIn('FINE-LASTS', out)  # how long a login lasts matters for the ones being renewed
+        self.assertIn('BROKEN-LASTS', out)
+        plain = self.run_tool(entries).stdout
+        self.assertNotIn('x' * 150, plain)
+        self.assertIn('fix: relogin broken', plain)
+        self.assertNotIn('FINE-LASTS', plain)
+
     def test_acli_status_matches_the_exact_configured_site_and_hides_account_output(self):
         entry = self.entry('acli', name='jira', site='jira-test.atlassian.net')
         for site, state in [('jira-test.atlassian.net', 'ok'), ('other.atlassian.net', 'missing'),
@@ -1678,7 +1756,7 @@ if sys.argv[1] == 'one':
 ''')
         entries = []
         for name in ['one', 'two']:
-            entry = self.entry('command', name=name, argv=['not-a-real-tool'])
+            entry = self.entry('command', name=name, argv=['probe'])
             entry['fix'] = 'fix ' + name
             entries.append(entry)
         result = self.run_tool(entries, 'one', 'two', terminal=True, relogin=True)
@@ -2156,13 +2234,17 @@ class RenderingTests(unittest.TestCase):
                         continue
                     self.assertEqual(entry['args'], {'registry': 'registry.redhat.io', 'machine': "machine's name",
                                                      'timeout': 60})
-                    if vault:
-                        self.assertEqual(shlex.split(entry['fix']), ['make', '-C', directory, 'containers'])
-                    else:
-                        self.check_manual_machine_login(home, entry['fix'])
+                    # the Mac task reads containers_macos_machine_registries, not containers_registry_login_hosts (a
+                    # personal profile leaves that empty), so the vault is tried whenever the login is enabled
+                    self.assertEqual(shlex.split(entry['fix'])[:4], ['make', '-C', directory, 'containers'])
+                    self.assertIn('YubiKey', entry['needs'])
+                    self.check_manual_machine_login(home, entry['fix'], logged_in=False)
+                    self.check_manual_machine_login(home, entry['fix'], logged_in=True)
 
-    def check_manual_machine_login(self, home, fix):
-        # The VM side has no terminal: zsh prompts locally and the token goes to the VM only over stdin.
+    def check_manual_machine_login(self, home, fix, logged_in=None):
+        # The VM side has no terminal: zsh prompts locally and the token goes to the VM only over stdin. With
+        # logged_in set, the fix first runs make containers (the vault) and prompts only when root in the VM is still
+        # not logged in afterwards; the prompt says where a token comes from and how to stop being asked.
         zsh = shutil.which('zsh')
         if not zsh:
             return  # CI images without zsh still check the rest of the catalog
@@ -2170,14 +2252,35 @@ class RenderingTests(unittest.TestCase):
         bin_dir.mkdir(exist_ok=True)
         stub = bin_dir / 'podman'
         stub.write_text('#!' + sys.executable + '\nimport json, os, sys\n'
+                        "if '--get-login' in sys.argv[-1]:\n"
+                        "    open(os.environ['OUT'] + '.check', 'w').write(sys.argv[-1])\n"
+                        "    sys.exit(0 if os.environ.get('LOGGED_IN') == '1' else 1)\n"
                         "json.dump({'argv': sys.argv[1:], 'stdin': sys.stdin.read(), "
                         "'agent': os.environ.get('SSH_AUTH_SOCK')}, open(os.environ['OUT'], 'w'))\n")
         stub.chmod(0o700)
+        make = bin_dir / 'make'
+        make.write_text('#!' + sys.executable + "\nimport os, sys\nopen(os.environ['OUT'] + '.make', 'w').write(' '.join(sys.argv[1:]))\n")
+        make.chmod(0o700)
         out = home / 'manual.json'
+        for leftover in out.parent.glob('manual.json*'):
+            leftover.unlink()
         result = subprocess.run([zsh, '-f', '-c', fix], input="o'brien $USER \"x\"\nsecret token\n", capture_output=True,
                                 text=True, timeout=10, env={'PATH': f'{bin_dir}:/usr/bin:/bin', 'OUT': str(out),
-                                                            'SSH_AUTH_SOCK': '/agent.sock', 'HOME': str(home)})
+                                                            'SSH_AUTH_SOCK': '/agent.sock', 'HOME': str(home),
+                                                            'LOGGED_IN': '1' if logged_in else '0'})
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('secret token', result.stdout + result.stderr)
+        if logged_in is None:
+            self.assertFalse(out.with_name('manual.json.make').exists())
+        else:
+            self.assertTrue(out.with_name('manual.json.make').exists(), 'the vault login did not run first')
+            self.assertIn('--get-login registry.redhat.io', out.with_name('manual.json.check').read_text())
+        if logged_in:
+            self.assertFalse(out.exists(), 'asked for a token although root in the machine is logged in')
+            return
+        if logged_in is False:
+            self.assertIn('https://access.redhat.com/terms-based-registry', result.stdout)
+            self.assertIn('docs/logins.md', result.stdout)
         call = json.loads(out.read_text())
         self.assertEqual(call['argv'][:3], ['machine', 'ssh', "machine's name"])
         self.assertEqual(shlex.split(call['argv'][3]), ['sudo', 'podman', 'login', '--authfile',

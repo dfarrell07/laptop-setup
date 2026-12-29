@@ -71,6 +71,20 @@ _logins_machine_registry_manual: >-
   print -r -- "$p" | SSH_AUTH_SOCK= podman machine ssh
   {{ containers_macos_machine_name | default('podman-machine-default') | quote }}
   "sudo podman login --authfile /root/.config/containers/auth.json --username ${(qq)u} --password-stdin registry.redhat.io"
+# Whether root in the podman machine is logged in to registry.redhat.io: exit 0 and the username when it is
+_logins_machine_registry_logged_in: >-
+  SSH_AUTH_SOCK= podman machine ssh {{ containers_macos_machine_name | default('podman-machine-default') | quote }}
+  "sudo podman login --authfile /root/.config/containers/auth.json --get-login registry.redhat.io </dev/null"
+  >/dev/null 2>&1
+# The vault login comes first (the Mac task reads the vault's registry tokens for containers_macos_machine_registries,
+# which a personal Mac sets by hand while containers_registry_login_hosts stays empty); the prompt is only for a vault
+# with no token, and says where a token comes from and how to stop being asked.
+_logins_machine_registry_vault_then_manual: >-
+  make -C {{ playbook_dir | quote }} containers ; {{ _logins_machine_registry_logged_in }} || {
+  print -r -- 'Root in the podman machine is still not logged in to registry.redhat.io (no or a bad vault token,
+  or make containers failed above). Get a token at https://access.redhat.com/terms-based-registry/
+  (Registry Service Accounts; the username looks like 1234567|name), or put it in the vault so relogin never asks:
+  docs/logins.md, Red Hat registry token. Ctrl-C skips this step.' ; {{ _logins_machine_registry_manual }} ; }
 _logins_ci_connection: >-
   {{ dict(server=dotfiles_ci_api_url, registries=dotfiles_ci_registries,
           kubeconfig=ansible_facts['user_dir'] ~ '/.kube/ci-config')
@@ -301,14 +315,14 @@ _logins_catalog:
       machine: "{{ containers_macos_machine_name | default('podman-machine-default') }}"
       timeout: 60
     fix: >-
-      {{ ('make -C ' ~ (playbook_dir | quote) ~ ' containers')
-      if (containers_registry_login_enabled | default(true) | bool) and 'registry.redhat.io' in containers_registry_login_hosts
+      {{ _logins_machine_registry_vault_then_manual
+      if containers_registry_login_enabled | default(true) | bool
       else _logins_machine_registry_manual }}
     # make containers on macOS runs no root task, and reads the token from the vault
     needs: >-
-      {{ 'YubiKey touch'
-      if (containers_registry_login_enabled | default(true) | bool) and 'registry.redhat.io' in containers_registry_login_hosts
-      else 'registry password' }}
+      {{ 'YubiKey touch, or the registry username and token if the vault has none'
+      if containers_registry_login_enabled | default(true) | bool
+      else 'registry username and token' }}
     blocks: "Rootful podman pulls and builds from registry.redhat.io in the podman machine"
     lasts: registry service-account token, until revoked
     refreshable: false
