@@ -506,6 +506,42 @@ class Verifier(unittest.TestCase):
                          {'open': 'ok', 'moved': 'stale', 'merged': 'stale', 'after': 'not-ready', 'words': 'unverified',
                           'silent': 'unverified'})
 
+    def test_not_ready_clears_once_the_dependency_resolves(self):
+        # the flag came from the verifier alone: with nothing else to check, the old not-ready event used to stay the latest
+        self.add('dep')
+        self.add('main', depends_on=['dep'])
+        self.assertIn('main: not-ready (waiting on dep)', self.verify({}))
+        review.cmd_resolve(self.store, 'dep', 'done', 'finished')
+        self.assertIn('main: ok (dependencies resolved)', self.verify({}))
+        later = self.now + datetime.timedelta(days=review.UNVERIFIED_DAYS + 1)
+        main = review.fold(self.store.read())['main']
+        self.assertEqual(review.trust(main, self.now), 'ok')
+        self.assertEqual(review.trust(main, later), 'unverified')
+
+    def test_dependencies_resolved_is_not_claimed_where_nothing_was_checked(self):
+        self.add('gone', depends_on=['never-existed'])  # never waited on anything open: stays unverified
+        self.assertIn('gone: nothing to check', self.verify({}))
+        self.add('dep')
+        self.add('pinned', depends_on=['dep'], pinned_to='o/r#1')
+        self.verify({})
+        review.cmd_resolve(self.store, 'dep', 'declined', 'not wanted')
+        self.assertIn('pinned: nothing to check', self.verify({}))  # gh could not answer: a pin is not vouched for
+        items = review.fold(self.store.read())
+        self.assertEqual(review.trust(items['gone'], self.now), 'unverified')
+        self.assertEqual(review.trust(items['pinned'], self.now), 'not-ready')
+        self.assertIn('pinned: stale (o/r#1 is merged)', self.verify({'o/r#1': ('MERGED', 'a' * 40)}))
+
+    def test_a_pin_that_cannot_be_read_is_not_vouched_for_once_the_dependency_closes(self):
+        self.add('dep')
+        for name, pin in (('upper', 'o/r#9@ABCDEF1'), ('url', 'https://github.com/o/r/pull/9')):
+            self.add(name, depends_on=['dep'], pinned_to=pin)
+        self.verify({})
+        review.cmd_resolve(self.store, 'dep', 'declined', 'not wanted')
+        out = self.verify({})
+        for name in ('upper', 'url'):
+            self.assertIn(f'{name}: needs-info (pinned_to is not owner/repo#N[@sha])', out)
+        self.assertEqual(review.trust(review.fold(self.store.read())['upper'], self.now), 'needs-info')
+
     def test_a_result_counts_only_for_what_was_checked(self):
         def states():
             return review.trust(review.fold(self.store.read())['a'], self.now)
