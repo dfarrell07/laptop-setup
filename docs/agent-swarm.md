@@ -329,8 +329,8 @@ name that is not a standing agent of the applied spec, or nothing applied yet, i
 `--plan` it exits 0 only when that agent is running or was started: a dead session still inside its 10 minutes (`agentd
 stop NAME` clears it sooner) or the switch being off exits 1 and the line says which.
 
-It fails closed: a snapshot whose signature or digest no longer verifies or a call from inside an agent-start session
-starts nothing and exits 1. An agent that no longer fits this machine (its folder, or whatever `agent-start check`
+It fails closed: a snapshot whose signature or digest no longer verifies, or a call from inside an agent-start session that
+has an agent to start (with none it is only a check and exits 0), starts nothing and exits 1. An agent that no longer fits this machine (its folder, or whatever `agent-start check`
 refuses, such as an `open` folder while `gh` is logged out) is not started, uses none of its starts and makes the run
 `failed`; the others start. Nothing applied yet is `no-snapshot`: nothing to ensure, exit 0 (a removed `applied/current`
 after a serial was applied is `unverified`, exit 1). An applied spec that does not name this machine at all (the hostname
