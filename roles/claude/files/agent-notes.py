@@ -628,7 +628,9 @@ def read_notes(area, item_id=None, since=None, latest=False, out=None, err=None,
     cap = store['max_entry_bytes']
     seen, records, bad, unreadable = set(), [], 0, 0
     allowed_events = EVENTS.get(area, DEFAULT_EVENTS)
-    files = ((root, f) for root in (p['repo'], p['spool']) for f in entry_files(root, area))
+    # Spool first, then the checkout: a sync copies a note into the checkout before it drops the spool copy, so a note that moves
+    # while we read is still listed by one of the two. The other order can list the checkout before the move and the spool after.
+    files = ((root, f) for root in (p['spool'], p['repo']) for f in entry_files(root, area))
     if own_latest:
         # Highest counter first, by name: below an author's own update nothing needs a signature check or a decryption.
         files = sorted(files, key=lambda item: int(NAME.fullmatch(item[1].name).group(2)), reverse=True)
@@ -641,6 +643,8 @@ def read_notes(area, item_id=None, since=None, latest=False, out=None, err=None,
                 continue
         try:
             blob = read_file(f, cap)
+        except FileNotFoundError:
+            continue    # a sync moved it into the checkout, which is listed after the spool
         except OSError:
             unreadable += 1
             continue
