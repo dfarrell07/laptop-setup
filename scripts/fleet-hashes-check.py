@@ -7,10 +7,10 @@ prompt, the stager, the digest code or the posture file moves the hashes under h
 ref (default origin/main) into a temporary worktree, runs that tree's own `fleet-sign.py --preview` against this machine's staging (read
 only: no key, no touch, nothing installed), and compares the two printed values with the pinned ones.
 
-    python3 scripts/fleet-hashes-check.py                    # pins from the open fleet-sign-* todo items, ref origin/main
+    python3 scripts/fleet-hashes-check.py                    # pins from this machine's fleet-sign todo item, ref origin/main
     python3 scripts/fleet-hashes-check.py --ref HEAD --catalog SHA --swarm DIGEST
 
-Exit 0: the hashes match. 1: they differ (the new values and the todo command are printed). 2: could not tell (nothing is claimed).
+Exit 0: the hashes match (or, with --unpinned-ok, no todo item is open). 1: they differ (the new values and the todo command are printed). 2: could not tell (nothing is claimed).
 """
 import argparse
 import os
@@ -33,6 +33,10 @@ TODO_SWARM_RE = re.compile(r'swarm\s+digest\s+' + HEX)
 
 class Unknown(Exception):
     """The check cannot say match or differ."""
+
+
+class Unpinned(Unknown):
+    """No open todo item: nobody was told a value to compare with."""
 
 
 def parse_preview(text):
@@ -112,17 +116,29 @@ def preview_at(ref, python, config, repo):
             pass
 
 
+def preview_here(python, repo):
+    """The preview of the checkout itself, as fleet-sign is about to run it. A detached copy would refuse staging that is older
+    than the checkout, which fleet-sign accepts on main by showing the checkout's own render."""
+    done = run([python, str(repo / 'scripts/fleet-sign.py'), '--preview'], timeout=300, cwd=repo)
+    if done.returncode != 0:
+        raise Unknown(f'fleet-sign --preview exited {done.returncode}:\n' + (done.stdout + done.stderr)[-800:])
+    return parse_preview(done.stdout)
+
+
 def pins(args):
     if args.catalog or args.swarm:
         if not (args.catalog and args.swarm):
             raise Unknown('give --catalog and --swarm together')
         return args.catalog, args.swarm
-    listed = run(['todo-here', 'list'], timeout=30)
+    path = f"{os.environ.get('PATH', os.defpath)}{os.pathsep}{Path.home() / '.local/bin'}"  # where it is installed, as a fallback
+    listed = run(['todo-here', 'list'], timeout=30, env={**os.environ, 'PATH': path})
     if listed.returncode != 0:
         raise Unknown('todo-here list failed: ' + listed.stderr.strip()[:200])
     found = parse_todo(listed.stdout, args.item)
     if found is None:
-        raise Unknown(f'no open todo item {args.item}: nothing is waiting to be signed here (or pass --catalog and --swarm)')
+        if listed.stderr.strip():  # todo-here skips what it cannot read and says so only here
+            raise Unknown(f'todo item {args.item} is not listed, but the list is incomplete: ' + listed.stderr.strip()[:300])
+        raise Unpinned(f'no open todo item {args.item}: nothing is waiting to be signed here (or pass --catalog and --swarm)')
     return found
 
 
@@ -144,26 +160,36 @@ def main(argv=None, out=print):
 def check(argv, out):
     parser = argparse.ArgumentParser(prog='fleet-hashes-check', description=__doc__.splitlines()[0])
     parser.add_argument('--ref', default='origin/main', help='the tree to preview (default origin/main)')
-    parser.add_argument('--item', default='fleet-sign-thinkpad', help='the todo-here item that carries the pinned hashes')
+    parser.add_argument('--here', action='store_true', help='preview the checkout itself instead of a ref (make fleet-sign)')
+    parser.add_argument('--item', default='fleet-sign-mac' if sys.platform == 'darwin' else 'fleet-sign-thinkpad',
+                        help="the todo-here item that carries the pinned hashes (default: this machine's)")
+    parser.add_argument('--unpinned-ok', action='store_true', help='exit 0 when no such item is open (make fleet-sign)')
     parser.add_argument('--catalog', help='pinned catalog sha256 (instead of the todo item)')
     parser.add_argument('--swarm', help='pinned swarm digest (instead of the todo item)')
     parser.add_argument('--repo', default=str(ROOT), help='the checkout whose config.yml and remote are used')
     parser.add_argument('--python', default=sys.executable, help='a python with PyYAML')
     args = parser.parse_args(argv)
     repo = Path(args.repo)
-    pinned = pins(args)
-    if args.ref.startswith(('origin/', 'refs/remotes/')):  # a stale remote-tracking ref is the false assurance this exists to stop
+    try:
+        pinned = pins(args)
+    except Unpinned:
+        if not args.unpinned_ok:
+            raise
+        out(f'fleet-hashes-check: no open todo item {args.item}, nothing to compare with')
+        return 0
+    if not args.here and args.ref.startswith(('origin/', 'refs/remotes/')):  # a stale remote-tracking ref is the false assurance this exists to stop
         fetched = run(['git', '-C', str(repo), 'fetch', '-q'])
         if fetched.returncode != 0:
             raise Unknown('git fetch failed, so ' + args.ref + ' may be stale: ' + fetched.stderr.strip()[:200])
-    now = preview_at(args.ref, args.python, repo / 'config.yml', repo)
+    now = preview_here(args.python, repo) if args.here else preview_at(args.ref, args.python, repo / 'config.yml', repo)
+    seen = 'this checkout' if args.here else args.ref
     names = ('catalog sha256', 'swarm digest')
     moved = [(n, p, c) for n, p, c in zip(names, pinned, now) if p != c]
     if not moved:
-        out(f'fleet-hashes-check: OK, {args.ref} still renders the pinned hashes (catalog {now[0][:8]}, swarm {now[1][:8]})')
+        out(f'fleet-hashes-check: OK, {seen} still renders the pinned hashes (catalog {now[0][:8]}, swarm {now[1][:8]})')
         return 0
     for name, was, is_now in moved:
-        out(f'fleet-hashes-check: MOVED {name}: pinned {was}, {args.ref} now {is_now}')
+        out(f'fleet-hashes-check: MOVED {name}: pinned {was}, {seen} now {is_now}')
     out(f'the todo item must carry: catalog sha256 {now[0]} and swarm digest {now[1]}')
     out('restage on this machine (python3 scripts/stage-delegate-cron.py, and the swarm spec), then update the todo-here item with these values')
     return 1

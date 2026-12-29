@@ -19,7 +19,7 @@ Owner at the machine, in the checkout that holds `config.yml` (the checkout is c
 1. `make fleet-agents CHOICE=monitor MACHINE=<agent_swarm_machine>` only to change which agents are staged. It needs
    `~/.local/state/fleet-staging/swarm-choices/CHOICE/`; without that folder skip the step (staging is signed as it is).
 2. `make fleet-sign-preview`: prints the two values the next screen shows and the `fleet-post-sign` line. No touch.
-3. `make fleet-sign KEY=~/.ssh/id_ed25519_sk.pub`: shows the values, a typed `yes`, then two YubiKey touches (catalog, swarm). The one step
+3. `make fleet-sign`: pulls, checks the todo hashes, shows the values, a typed `yes`, then two YubiKey touches (catalog, swarm). The one step
    the owner must do.
 4. `make fleet-post-sign CATALOG=<sha256> SWARM=<digest>` (the line `fleet-sign` printed). Read-only. Allow up to 4 minutes after the
    signature before the scheduler's own `status` is judged.

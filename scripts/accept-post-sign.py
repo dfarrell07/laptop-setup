@@ -467,7 +467,7 @@ def main():
     code = 1 if 'FAIL' in RESULTS else 3 if 'SKIP' in RESULTS else 0
     print('\n%d PASS, %d FAIL, %d SKIP' % tuple(RESULTS.count(n) for n in ('PASS', 'FAIL', 'SKIP')))
     if code == 1:
-        print('next: fix the first FAIL above (an unsigned machine needs `make fleet-sign KEY=~/.ssh/id_..._sk.pub` from its owner), '
+        print('next: fix the first FAIL above (an unsigned machine needs `make fleet-sign` from its owner), '
               'then run this script again')
     elif code == 3:
         print('next: nothing failed but a check was skipped (see SKIP above): make it runnable (for watcher, `todo-here list --json`) and '

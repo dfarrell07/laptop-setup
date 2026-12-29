@@ -50,7 +50,7 @@ owner_actions:
     probe: {argv: [scripts/drive-sync-setup.py], python: true}
   delegate-cron-sign:
     needs: two YubiKey touches and a typed yes
-    command: make pull && make fleet-sign KEY=~/.ssh/id_ed25519_sk.pub
+    command: make fleet-sign
     why: >-
       Scheduled reviews run only from the catalog you signed, and agents start only from the agent set you signed; unsigned, or changed
       since, nothing runs. This shows all of it, waits for a typed yes, installs it (some minutes, no password) and then asks for

@@ -158,7 +158,8 @@ What the owner does at a machine, in order; an agent can do everything else.
 1. Trust the folder of each agent whose repository has agent files (`CLAUDE.md`, `.claude`): open Claude there once (`cper`) and answer
    its question. For an agent that works in the folder itself, `fleet-sign` stops before the touches until this is done; for one with a
    worktree it only shows a warning there, and the agent then cannot start.
-2. `make pull && make fleet-sign KEY=~/.ssh/id_ed25519_sk.pub`: the typed `yes`, some minutes of applies, two touches.
+2. `make fleet-sign` (it pulls and checks the todo hashes first; `KEY=` names a key other than
+   `~/.ssh/id_ed25519_sk.pub`): the typed `yes`, some minutes of applies, two touches.
 3. Logins (`relogin claude`). Signing needs none and scheduled tasks wait for an account, but standing agents do need theirs before
    `make fleet-ensure-on`. On a Mac Claude is the only account a scheduled run can use: delegate refuses a confined Codex there.
 4. `delegate-cron token-set` where the catalog reads GitHub (the Mac's), after step 2, which installs the command. Without it those
@@ -167,7 +168,7 @@ What the owner does at a machine, in order; an agent can do everything else.
 An agent then runs the `make fleet-post-sign` line that step 2 printed and `make fleet-ensure-on`.
 
 Fastest route, once per machine, when agents have staged the catalog and the swarm spec in
-`~/.local/state/fleet-staging/{delegate-cron,swarm}/`: `make fleet-sign KEY=~/.ssh/id_ed25519_sk.pub`. It reads the staged files once and
+`~/.local/state/fleet-staging/{delegate-cron,swarm}/`: `make fleet-sign`. It reads the staged files once and
 prints them in full (the catalog, the spec and every prompt) with each file's full sha256, whether it is new or changed, the
 installed files it will remove, the spec's digest (each signer refuses a catalog or spec that differs from what was shown) and
 every key that will be trusted; it waits for a typed `yes`, then trusts the key, enables both,
@@ -215,7 +216,10 @@ Before the owner signs, `make fleet-hashes-check` (no key, no touch) previews wh
 checkout's `config.yml`) and compares the two values with the ones in the open `fleet-sign-*` todo item: exit 0 when equal, 1 when a change
 on main moved them (it prints the values the item must then carry), 2 when it cannot tell (a failed fetch, a missing tool, a timeout, an
 item with two hash pairs). Run it after every merge to main until the owner has signed.
-`.venv/bin/python3 scripts/fleet-hashes-check.py --ref HEAD` (the make target takes no `--ref`) previews the exact tree his screen
+`make fleet-sign` runs `make pull` (so it needs the network and a branch with an upstream) and then this check with `--here`, on
+the checkout it is about to sign: moved hashes or "cannot tell" stop it before anything is shown; with no open item it says so and
+goes on.
+`.venv/bin/python3 scripts/fleet-hashes-check.py --ref HEAD` previews the exact tree his screen
 will show, which differs from `origin/main` when the checkout carries local commits.
 Afterwards `python3 scripts/accept-post-sign.py --expect-catalog SHA --expect-swarm SHA` checks, without sudo, that the signature took
 and the machine runs what was shown. Both values are required: the catalog sha256, and the swarm's signing digest (the `digest` line

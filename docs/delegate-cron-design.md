@@ -71,7 +71,7 @@ Components:
   `sign`, `verify`, `status`, `results`, `run`, `pause`, `resume`, `check`, `hashes`, `runtimes`, `accepted`, `token-set`,
   `token-check`).
 - **The catalog** (`catalog.yml`, its signature, `prompts/`): what to run and when. Lives outside the checkout, in the owner's
-  config folder. Signed with a touch key (sk-ssh-ed25519); ticks need no key. The owner signs through `make fleet-sign KEY=...`
+  config folder. Signed with a touch key (sk-ssh-ed25519); ticks need no key. The owner signs through `make fleet-sign`
   (two touches: this catalog, then the swarm spec), not by calling `delegate-cron sign` alone.
 - **`delegate`**: the existing tool that picks an account and starts a run. delegate-cron calls it as a subprocess and reads only
   its exit code and a run folder.
@@ -441,7 +441,7 @@ Status (2026-12-25): token not set, awaiting the owner. The first catalog needs 
 **D11 (OWNER). Turning it on.** The chunk is off by default and the first signed catalog needs the owner's touch key. Recommended: a
 minimal catalog first (the first catalog is two weekday reviews of recent merges, with no prefetch and no token), watched for a few
 days, then the full Submariner set with prefetch. The catalog and prompts are prepared and validated; the owner's part is
-`make fleet-sign KEY=~/.ssh/id_ed25519_sk.pub`, which shows the staged catalog and swarm spec with their sha256 and signs both with
+`make fleet-sign`, which shows the staged catalog and swarm spec with their sha256 and signs both with
 two touches (catalog, then swarm spec); `make fleet-sign-preview` shows the hashes first, `make fleet-hashes-check` compares them with
 main, and `make fleet-post-sign` checks the result afterwards (`docs/delegate-cron.md`, "Setting it up").
 Status (2026-12-25): catalog not signed, awaiting the owner's signing touch.

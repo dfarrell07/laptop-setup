@@ -31,7 +31,7 @@ side by side, with a status per key: `yes`, `NO`, `?` (not checked), `n/a` (does
 | `github-auth` | that authentication key is on GitHub | `make github-ssh-keys` |
 | `github-signing` | the vault's signing key is on GitHub as a signing key | `make github-ssh-keys` |
 | `git-signers` | the signing key is in `~/.config/git/allowed_signers` | `make vault-signing-key`, then `make ssh dotfiles` |
-| `fleet-signer` | optional: the authentication key is in `agent_swarm_allowed_signers` | `make fleet-sign KEY=...` (two touches) |
+| `fleet-signer` | optional: the authentication key is in `agent_swarm_allowed_signers` | `make fleet-sign [KEY=...]` (two touches) |
 | `otp-slot2` | optional: OTP slot 2 is programmed (occupancy only; the secret is not verified) | `make setup-yubikeys` (new secret) |
 | `hardware` | model and firmware, information only | none |
 
