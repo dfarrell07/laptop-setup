@@ -180,7 +180,7 @@ def load_source(name, path):
     """A module of this repository, compiled from the source file's own bytes: an import would run a __pycache__ .pyc that
     matches the source's time and size, and those are gitignored, so no check here would show it."""
     module = importlib.util.module_from_spec(importlib.util.spec_from_file_location(name, path))
-    exec(compile(read_regular(path), str(path), 'exec'), module.__dict__)
+    exec(compile(read_regular(path), str(path), 'exec', dont_inherit=True), module.__dict__)
     return module
 
 
@@ -549,9 +549,8 @@ def add_signer(text, signer):
     blob = signer.split()[1]
     lines = text.splitlines(keepends=True)
     keys = [i for i, line in enumerate(lines) if re.match(r'^agent_swarm_allowed_signers\s*:', line)]
-    item = f'  - "{signer}"\n'
     if not keys:
-        return text + ('' if text.endswith('\n') or not text else '\n') + 'agent_swarm_allowed_signers:\n' + item
+        return text + ('' if text.endswith('\n') or not text else '\n') + 'agent_swarm_allowed_signers:\n' + f'  - "{signer}"\n'
     if len(keys) > 1:
         raise Refusal(hand)
     i = keys[0]
@@ -580,7 +579,8 @@ def add_signer(text, signer):
     rest = lines[i].split(':', 1)[1].strip()
     rest = rest[2:].strip() if rest.startswith('[]') else rest
     lines[i] = 'agent_swarm_allowed_signers:' + (' ' + rest if rest.startswith('#') else '') + '\n'
-    lines.insert(last + 1, item)
+    indent = re.match(r'\s*', lines[last]).group() if last > i else '  '  # the list's own indent: any other makes the YAML invalid
+    lines.insert(last + 1, f'{indent}- "{signer}"\n')
     return ''.join(lines)
 
 
@@ -626,7 +626,7 @@ def config_after(text, signer):
         raise Refusal('config.yml is not one YAML mapping: fix it by hand')
     shown = yaml_read('\n'.join(signer_lines(new)))  # the list the screen prints, read the way the parser reads it
     if after.get('delegate_cron_enabled') is not True or after.get('agent_swarm_enabled') is not True \
-            or after.get('agent_swarm_allowed_signers') != shown:
+            or after.get('agent_swarm_allowed_signers') != shown or signer not in (shown or []):
         raise Refusal('config.yml would not read as the screen says after this edit (a second spelling of agent_swarm_allowed_signers, '
                       'or a switch line inside a multi-line string?): the YAML parser would trust other keys than the ones shown. '
                       'Fix config.yml by hand')

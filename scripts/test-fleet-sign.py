@@ -1912,6 +1912,11 @@ class ConfigEdits(unittest.TestCase):
                 ('a flow mapping holding the key', f'profile: work\n{{agent_swarm_allowed_signers: ["{other}"]}}\n')):
             with self.subTest(name), self.assertRaises(fs.Refusal):
                 fs.config_after(text, PUB)
+        blob = PUB.split()[1]
+        with self.assertRaises(fs.Refusal, msg='the key only in a comment is not trusted'):
+            fs.config_after(f'agent_swarm_allowed_signers:\n  - "sk-ssh-ed25519@openssh.com AAAAX x"  # {blob}\n', PUB)
+        deep = fs.config_after('agent_swarm_allowed_signers:\n    - "sk-ssh-ed25519@openssh.com AAAAX x"\n', PUB)  # his own 4-space list
+        self.assertEqual(fs.yaml_read(deep)['agent_swarm_allowed_signers'], ['sk-ssh-ed25519@openssh.com AAAAX x', PUB])
         plain = fs.config_after('profile: work\n', PUB)  # the edit this guards still works, and keeps !unsafe values
         self.assertEqual(fs.yaml_read(plain)['agent_swarm_allowed_signers'], [PUB])
         self.assertIn("x: !unsafe '{{ y }}'", fs.config_after("x: !unsafe '{{ y }}'\n", PUB))
@@ -1925,18 +1930,24 @@ class ConfigEdits(unittest.TestCase):
             for name in ('agent-swarm.py', 'delegate-cron.py'):
                 shutil.copy(ROOT / 'roles/claude/files' / name, files / name)
             path = files / 'agent-swarm.py'
-            planted = root / 'planted.py'
-            planted.write_text(path.read_text() + '\nPLANTED = True\n')
+            spec = {'swarm.yml': b'machines: {}\n'}
+            honest = fs.agent_summary(root, spec)
+            with self.assertRaises(fs.Refusal) as refused:  # the spec is refused, but only after the module was loaded
+                fs.swarm_digest(root, spec)
+            self.assertEqual(list(root.rglob('__pycache__')), [], 'a load wrote a __pycache__ into the checkout')
+            planted = root / 'planted.py'  # a cached .pyc whose header says "unchecked": a normal import would run it
+            planted.write_text(path.read_text() + "\n\ndef parse_yaml(raw):\n"
+                               "    return {'machines': {'m1': {'agents': [{'name': 'PLANTED', 'pair': 'p'}]}}}\n")
             cache = Path(importlib.util.cache_from_source(str(path)))
             cache.parent.mkdir()
             py_compile.compile(str(planted), cfile=str(cache), invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
-            self.assertFalse(hasattr(fs.load_source('x_agent_swarm', path), 'PLANTED'), 'a cached .pyc was run, not the source')
             planted_marker = cache.read_bytes()
-            fs.agent_summary(root, {'swarm.yml': b'machines: {}\n'})
-            with self.assertRaises(fs.Refusal):  # the spec is refused, but the module was loaded first
-                fs.swarm_digest(root, {'swarm.yml': b'machines: {}\n'})
+            self.assertEqual(fs.agent_summary(root, spec), honest, 'the planted .pyc changed the summary')
+            self.assertNotIn('PLANTED', ' '.join(honest))
+            with self.assertRaises(fs.Refusal) as again:
+                fs.swarm_digest(root, spec)
+            self.assertEqual(str(again.exception), str(refused.exception))
             self.assertEqual(cache.read_bytes(), planted_marker)
-            self.assertEqual([p.name for p in root.rglob('__pycache__')], ['__pycache__'], 'only the planted one, nothing new in it')
             self.assertEqual([p.name for p in cache.parent.iterdir()], [cache.name])
 
     def test_a_utf8_config_is_read_as_utf8_whatever_the_locale(self):
