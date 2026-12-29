@@ -476,7 +476,8 @@ open until you are done. To undo:
   `delegate-cron verify` (exit 0: signed and current) and `delegate-cron status`.
 - **Undo:** `delegate-cron pause` stops new starts at once with no change to the checkout (runs already going finish). To remove it, set
   `delegate_cron_enabled: false` and apply the chunk again: the timer and command go; the catalog folder (`delegate_cron_dir`) and the
-  per-task logs stay, delete them by hand if wanted.
+  per-task logs stay, delete them by hand if wanted. On macOS turning the chunk off does not bring the lapse burner back: apply
+  `make apply CHUNK=agents` for that.
 
 ## Everything scheduled off
 

@@ -130,7 +130,9 @@ failure and is tried again, never run unconfined.
 
 It is its own rollout chunk (`make apply CHUNK=delegate_cron NOKEY=1 NOSUDO=1`, `make verify CHUNK=delegate_cron`), apart from
 `agents`. Turning it on also stops the macOS lapse burner, but only once `delegate-cron verify` exits 0 (the catalog is signed and current),
-including when only this chunk is applied: the burner's LaunchAgent is not installed and one from an earlier run is removed.
+including when only this chunk is applied: the burner's LaunchAgent is not installed and one from an earlier run is removed
+(only the LaunchAgent: the script `~/.local/bin/delegate-lapse-burner` and the prompts folder `~/.local/share/delegate-lapse-prompts`
+stay on disk, inert).
 Until then the burner stays, because delegate-cron starts nothing without a signed catalog. When the catalog goes stale the next
 `make apply CHUNK=agents` brings the burner back.
 Nothing takes over the burner's spending: delegate-cron's elastic mode has no account it may use on a Mac today
