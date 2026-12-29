@@ -3168,7 +3168,7 @@ class Ensure(Snapshot):
         code, data, _ = self.ensure('--plan')
         row, = data['agents']
         self.assertEqual(code, 0)
-        self.assertTrue(row['why'].startswith('cannot start: claude-personal-proj-byhand, not started by the swarm'), row)
+        self.assertTrue(row['why'].startswith('cannot start: claude-personal-proj-byhand, a running session'), row)
         self.assertIn('Chief of Staff-personal', row['why'])
         self.assertFalse(data['start_possible'])
         self.assertEqual(self.calls(), [])
@@ -3177,7 +3177,7 @@ class Ensure(Snapshot):
         sessions = {'claude-work-proj-byhand': ('running', False, 'chief of  staff.'),
                     'claude-work-proj-theirs': ('running', True, 'Chief of Staff'), 'x': ('exited:1', False, 'Chief of Staff')}
         self.assertEqual(SWARM.twins(agent, sessions), [])
-        self.assertEqual(SWARM.title_holders(agent, sessions), ['claude-work-proj-byhand'])
+        self.assertEqual(SWARM.title_holders(agent, sessions), ['claude-work-proj-byhand', 'claude-work-proj-theirs'])
         self.assertEqual(SWARM.title_holders(dict(agent, content='personal'), sessions), [])  # it starts as ...-personal
         self.env['AF_CHECK'] = 'ok pair=claude/work content=internal mode=auto trust=trusted'
         self.data['machines']['m1']['agents'] = [agent]
@@ -3191,6 +3191,39 @@ class Ensure(Snapshot):
         self.assertFalse(data['start_possible'])
         self.sessions()
         self.assertTrue(self.ensure('--plan', expect=0)[1]['start_possible'])
+
+    def test_an_apply_that_drops_an_agent_while_ensure_runs_keeps_it_from_starting(self):
+        # ensure reads serial 1 (chief standing), then serial 2 without chief is applied before the launch
+        real = SWARM.agent_start_sessions
+        swapped = []
+
+        def list_then_apply(settings):
+            found = real(settings)
+            if not swapped:
+                swapped.append(1)
+                self.data['machines']['m1']['agents'] = [a for a in self.data['machines']['m1']['agents'] if a['name'] != 'chief']
+                self.data['serial'] = 2
+                self.write_spec()
+                self.sign()
+                self.apply()
+            return found
+        with mock.patch.object(SWARM, 'agent_start_sessions', list_then_apply):
+            code, data, err = self.ensure()
+        self.assertTrue(swapped)
+        self.assertEqual([c for c in self.calls() if c.startswith('run ')], [], data)
+        self.assertEqual(code, 1, data)
+        self.assertEqual(data['started'], 0)
+
+    def test_a_swarm_session_of_another_agent_with_the_launch_title_is_named_by_the_plan(self):
+        # chief renamed in the spec; the earlier swarm session still runs with its launch title: agent-start refuses the start
+        def listed(name, title, pair='claude/personal+swarm'):
+            return '%-40s running   no 2026-12-16T04:55:29Z 5m 1m %-22s %-28s /home/x/my /proj\n' % (name, pair, title)
+        self.sessions(listed('claude-personal-other-oldchief', 'Chief of Staff-personal'))
+        code, data, _ = self.ensure('--plan')
+        row, = data['agents']
+        self.assertEqual(row['state'], 'missing')
+        self.assertTrue(row['why'].startswith('cannot start: claude-personal-other-oldchief'), row)
+        self.assertFalse(data['start_possible'])
 
     def test_a_long_title_is_compared_whole_not_as_agent_start_list_cuts_it(self):
         # `agent-start list` cuts a title of over 28 characters to 25 and "...": agent-start's own check compares the whole title

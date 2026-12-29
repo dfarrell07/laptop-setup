@@ -2134,10 +2134,11 @@ def twins(agent, sessions):
 
 
 def title_holders(agent, sessions):
-    """The running sessions the swarm did not start with the title the agent starts under (launch_title, which for internal content
-    is the declared one, where twins has none): agent-start refuses the start while one of them runs."""
+    """The running sessions, the swarm's own included (an agent of an earlier spec, renamed since), with the title the agent starts
+    under (launch_title, which for internal content is the declared one, where twins has none): agent-start refuses the start while
+    one of them runs, whoever started it."""
     wanted = title_key(launch_title(agent))
-    return sorted(s for s, found in sessions.items() if found[0] == 'running' and not found[1] and title_key(found[2]) == wanted)
+    return sorted(s for s, found in sessions.items() if found[0] == 'running' and title_key(found[2]) == wanted)
 
 
 def home_error(settings):
@@ -2484,7 +2485,7 @@ def cmd_ensure(args, settings):
                 if row['state'] != 'blocked' and host_errors(agent):
                     row['why'] = cannot + host_errors(agent)[0]
                 elif held.get(agent['name']):
-                    row['why'] = cannot + ('%s, not started by the swarm, has the title %s starts under: agent-start refuses it until '
+                    row['why'] = cannot + ('%s, a running session, has the title %s starts under: agent-start refuses it until '
                                            'that is closed' % (', '.join(held[agent['name']]), row['title']))
                 elif row['state'] != 'blocked' and not row['starts_left'] and not book.get('damaged'):
                     row['why'] = cannot + gave_up(agent['name'])
@@ -2589,7 +2590,17 @@ def cmd_ensure(args, settings):
                     out['result'] = 'failed'
                     cancel(recent, row, now)
                     continue
-                session, why, code = start_standing(settings, agent, prompt_copy)
+                try:  # under apply's lock: a spec applied since the read (one that drops this agent) is not undone by a start
+                    with Lock(os.path.join(state, 'lock')):
+                        if (read_current(settings) or '')[:64] != current[:64]:
+                            refused.append(1)
+                            raise SwarmError('the applied spec changed since it was read: left for the next run')
+                        session, why, code = start_standing(settings, agent, prompt_copy)
+                except SwarmError as exc:
+                    row['why'] = str(exc)
+                    out['result'] = 'failed'
+                    cancel(recent, row, now)
+                    continue
                 if session is None:
                     row['why'] = shown_refusal(why)
                     out['result'] = 'failed'
