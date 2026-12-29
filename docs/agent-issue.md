@@ -20,7 +20,7 @@ any agent, or a run's answer
 
 ## Issues
 
-- `agent-issue add --repo R` files text from stdin or `--file` (a run-setup fault, something outside the agent's task).
+- `agent-issue add --repo R` files text from stdin (a run-setup fault, something outside the agent's task).
   Only what `add` and `import` file is read: nothing polls GitHub for issues or comments.
 - `agent-issue import --repo R --line N FILE` copies the list item at line N of a delegate or scheduled run's answer
   (`N.md` in their run folders only). One answer with findings for several repositories is imported item by item.

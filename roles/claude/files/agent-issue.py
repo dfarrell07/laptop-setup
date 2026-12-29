@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """agent-issue: issues agents found, and the developer agents started for them (docs/agent-issue.md).
 
-  agent-issue add --repo R [--file F]        file an issue for repository R: the text on stdin or in F
+  agent-issue add --repo R                    file an issue for repository R: the text on stdin
   agent-issue import --repo R --line N FILE  copy the finding that starts at line N of a run's answer
   agent-issue list [--all] [--json]          issues, and the developer claims made for them
   agent-issue show ID                        one issue's text
@@ -151,9 +151,18 @@ def every(kind, unreadable=None):
             records.append(record)
         except (ValueError, OSError, Refused, RecursionError) as exc:
             if unreadable is None:
-                raise
+                raise Refused('%s file %s cannot be read: %s' % (kind[:-1], name, exc))
             unreadable.append((name, exc))
     return sorted(records, key=lambda r: (r['created'], r['id']))
+
+
+def readable_claims():
+    """The claims that can be read; a file that cannot be is named on stderr, so one bad file stops no developer."""
+    unreadable = []
+    claims = every('claims', unreadable)
+    for name, exc in unreadable:
+        print('agent-issue: claim file %s: %s' % (name, exc), file=sys.stderr)
+    return claims
 
 
 def clean(text):
@@ -296,7 +305,7 @@ def session_name(folder, ident):
 
 def cmd_stale():
     """Claims left launching (agentd died in between) and the session each may have: agentd looks before a retry."""
-    for claim in every('claims'):
+    for claim in readable_claims():
         if claim['state'] == 'launching' and claim['launched'] < time.time() - STALE_LAUNCH:
             print('%s\t%s' % (claim['id'], claim['name']))
 
@@ -307,7 +316,7 @@ def cmd_take(cfg):
         return
     now = int(time.time())
     with locked():
-        claims = every('claims')
+        claims = readable_claims()
         for claim in claims:  # all of them first: a full cap must not leave one queued
             if claim['state'] == 'queued' and claim['repo'] not in cfg['repos']:
                 end(claim, 'failed', '')
@@ -657,7 +666,7 @@ def cmd_resumed():
 
 
 def cmd_list(show_all, as_json):
-    claims = every('claims')
+    claims = readable_claims()
     rows = []
     for issue in every('issues'):
         claim = holder(issue['id'], claims) or {}
@@ -679,12 +688,10 @@ def parse(argv):
     for verb in ('add', 'import', 'request'):
         each = sub.add_parser(verb)
         each.add_argument('--repo', required=True)
-        if verb == 'add':
-            each.add_argument('--file')
-        elif verb == 'import':
+        if verb == 'import':
             each.add_argument('--line', type=int, required=True)
             each.add_argument('path')
-        else:
+        elif verb == 'request':
             each.add_argument('ids', nargs='+')
     listing = sub.add_parser('list')
     listing.add_argument('--all', action='store_true')
@@ -732,11 +739,7 @@ def run(args):
     cfg = config()
     if args.verb == 'add':
         repo_folder(cfg, args.repo)
-        if args.file:
-            with open(args.file, errors='replace') as handle:
-                text = handle.read(MAX_TEXT + 1)
-        else:
-            text = sys.stdin.read(MAX_TEXT + 1)
+        text = sys.stdin.read(MAX_TEXT + 1)
         print(file_issue(args.repo, text, 'report', 'filed by ' + (os.environ.get('AGENT_START_SESSION') or 'hand')))
     elif args.verb == 'import':
         print(cmd_import(cfg, args.repo, args.line, args.path))
@@ -772,7 +775,7 @@ def run(args):
         restore_transcripts(cfg, claim)
         print(claim['session'])
     elif args.verb == 'releasable':
-        for claim in every('claims'):
+        for claim in readable_claims():
             if (claim['state'] == 'closed' and claim['session'] and not claim['released']
                     and claim['closed'] < time.time() - KEEP_CLOSED):
                 print('%s\t%s' % (claim['id'], claim['session']))
@@ -795,7 +798,7 @@ def main(argv=None):
     args = parse(argv)
     try:
         return run(args) or 0
-    except (Refused, OSError) as exc:
+    except (Refused, OSError, ValueError) as exc:
         print('agent-issue: %s' % exc, file=sys.stderr)
         return 1
 

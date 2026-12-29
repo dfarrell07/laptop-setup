@@ -3,7 +3,7 @@
 
   agent-cred run --env VAR=NAME[.field] [--env ...] -- CMD ARGS...
       Fetch the named secrets from the Bitwarden Secrets Manager project the read token can see, pass them to CMD in
-      its environment only, and replace them with [REDACTED:NAME] in CMD's stdout and stderr.
+      its environment only, and replace them with [REDACTED:NAME.field] in CMD's stdout and stderr.
       NAME is the secret's key; a JSON value {"url","username","password"} is read by .field (default: password).
   agent-cred list         names and URLs only
   agent-cred check        token present, vault reachable; prints no values

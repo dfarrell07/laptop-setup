@@ -367,6 +367,34 @@ class AgentIssueTests(unittest.TestCase):
         record = self.records_ok('claims')[claim]  # and the good claim was still handled
         self.assertEqual((record['state'], record['outcome']), ('closed', 'merged'))
 
+    def test_one_bad_claim_file_does_not_stop_take_stale_releasable_or_list(self):
+        claim = self.request(self.add())
+        claims = self.home / '.local/state/agent-issue/claims'
+        (claims / '0123456789.json').write_text('{')  # a truncated write
+        (claims / 'notes.json').write_text('{}')  # not a claim id
+        for verb in ('stale', 'releasable', 'list'):
+            done = self.run_tool(verb, agentd=True)
+            self.assertEqual(done.returncode, 0, (verb, done.stderr))
+            self.assertIn('0123456789', done.stderr)
+        self.assertEqual(self.take(), [claim])  # the queued developer is still started
+        for name in ('0123456789', 'notes.json'):
+            self.assertIn(name, self.run_tool('take', agentd=True).stderr)
+
+    def test_a_bad_claim_file_makes_a_request_refuse_with_a_message_not_a_traceback(self):
+        ident = self.add()
+        (self.home / '.local/state/agent-issue/claims/0123456789.json').write_text('{')
+        done = self.run_tool('request', '--repo', 'proj', ident, agentd=True)
+        self.assertEqual(done.returncode, 1)  # it cannot know who holds an issue, so it refuses
+        self.assertNotIn('Traceback', done.stderr)
+        self.assertIn('0123456789', done.stderr)
+
+    def test_add_reads_stdin_only_not_a_file_of_the_callers_choosing(self):
+        secret = self.home / 'not-an-issue.txt'
+        secret.write_text('pretend this is a credential file')
+        done = self.run_tool('add', '--repo', 'proj', '--file', str(secret))
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(self.records('issues'), {})
+
     def test_a_pull_request_closed_unmerged_drops_the_claim_even_while_the_list_fails(self):
         ident = self.add()
         claim = self.request(ident)
