@@ -145,9 +145,10 @@ def write_settings(path, old_text, new_text):
         if old_text is not None:
             stamp = time.strftime('%Y%m%dT%H%M%S')
             for attempt in range(100):
-                backup = '%s.bak-%s%s' % (path, stamp, '-%d' % attempt if attempt else '')
+                name = '%s.bak-%s%s' % (path, stamp, '-%d' % attempt if attempt else '')
                 try:
-                    bfd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    bfd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    backup = name  # only a file this run created may be removed again
                     break
                 except FileExistsError:
                     continue

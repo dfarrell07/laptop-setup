@@ -270,6 +270,17 @@ class ConcurrentWriteTests(unittest.TestCase):
         self.assertEqual(self.leftovers(), [])
         self.assertEqual([p.name for p in self.dir.glob('settings.json.bak-*')], [], 'the unchanged file needs no backup')
 
+    def test_giving_up_on_backup_names_keeps_the_backups_that_were_there(self):
+        stamp = '20261229T120000'
+        names = [f'settings.json.bak-{stamp}'] + [f'settings.json.bak-{stamp}-{n}' for n in range(1, 100)]
+        for name in names:
+            (self.dir / name).write_text('older settings')
+        with mock.patch.object(self.mod.time, 'strftime', return_value=stamp):
+            with self.assertRaises(SystemExit):
+                self.main()
+        self.assertEqual(sorted(p.name for p in self.dir.glob('settings.json.bak-*')), sorted(names), 'an earlier backup was removed')
+        self.assertEqual(self.leftovers(), [])
+
 
 if __name__ == '__main__':
     unittest.main()
