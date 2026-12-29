@@ -54,9 +54,7 @@
           WARNING: could not enable delegate-budget-log.timer for the user manager
           ({{ _claude_delegate_budget_timer.msg | default('no user manager') }}): the budget is then not logged. Run:
           systemctl --user daemon-reload && systemctl --user enable --now delegate-budget-log.timer
-      when: >-
-        _claude_delegate_budget_timer.failed | default(false)
-        and not (ansible_check_mode and _claude_delegate_budget_units is changed)
+      when: _claude_delegate_budget_timer.failed | default(false)
 
 - name: Log the delegate budget (macOS)
   when: is_macos

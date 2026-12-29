@@ -15,7 +15,7 @@
     fail_msg: "delegate_cron_enabled must be a boolean and delegate_cron_dir a path starting with / or ~/ without .. or // (config.yml)"
     quiet: true
 
-# The catalog folder holds state and logs, and turning the chunk off deletes files in sibling places
+# The catalog folder is set to mode 0700 and delegate-cron creates and deletes files under it: never the home folder or a system folder
 - name: Assert delegate-cron's catalog folder is not the home folder or a system folder
   ansible.builtin.assert:
     that:
@@ -229,11 +229,7 @@
         _cron_timer_why: >-
           {{ (_cron_timer.msg if _cron_timer.failed | default(false) else _cron_watch_timer.msg | default(''))
           | default('no user manager', true) }}
-      # a failure that only check mode causes (a unit file not yet written) is not a warning
-      when:
-        - _cron_on
-        - (_cron_timer.failed | default(false) and not (ansible_check_mode and _cron_units is changed))
-          or (_cron_watch_timer.failed | default(false) and not (ansible_check_mode and _cron_watch_units is changed))
+      when: _cron_on and (_cron_timer.failed | default(false) or _cron_watch_timer.failed | default(false))
 
     # Off: the timer stops and the units go (a run already going keeps going; its results are collected by nobody until it is on)
     - name: Stop and disable the delegate-cron timer when it is off (Linux)
