@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise real AeroSpace seed/migration tasks without touching the real home."""
 import copy
+import json
 import os
 import plistlib
 from pathlib import Path
@@ -304,6 +305,62 @@ esac
             calls, changed = run('-e', 'desktop_macos_bar=false')
             self.assertEqual((changed, 'defaults' in calls), (0, False))
             self.assertEqual(menu_bar.read_text().strip(), '1')
+
+    def test_agent_layout_daemon_runs_as_a_launch_agent_and_stops_when_turned_off(self):
+        """macos_layout.yml with a stub launchctl: load once, stay unchanged, restart for a changed script or config
+        without rewriting the plist, and unload and remove the job when the daemon is off."""
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            state, log, launchctl = home / 'loaded', home / 'calls', home / 'launchctl'
+            state.mkdir()
+            (home / '.local/bin').mkdir(parents=True)
+            (home / '.local/bin/agent-layout').write_text('#!/bin/sh\n')
+            (home / '.local/bin/agent-layout').chmod(0o755)
+            launchctl.write_text(f"""#!/bin/sh
+echo "launchctl $*" >> {log}
+case "$1" in
+  print) case "$2" in gui/*/*) [ -f "{state}/${{2##*/}}" ] ;; *) exit 0 ;; esac ;;
+  bootstrap) touch "{state}/$(basename "$3" .plist)" ;;
+  bootout) rm -f "{state}/${{2##*/}}" ;;
+esac
+""")
+            launchctl.chmod(0o755)
+            defaults = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
+            play = home / 'test.yml'
+            play.write_text(yaml.safe_dump([{'hosts': 'localhost', 'gather_facts': False,
+                'vars': {'ansible_facts': {'user_dir': str(home), 'user_uid': '501', 'system': 'Darwin'},
+                         'is_macos': True, '_desktop_launchctl': str(launchctl)},
+                'tasks': [{'ansible.builtin.include_role': {'name': str(ROOT / 'roles/desktop'),
+                                                            'tasks_from': 'macos_layout'}}]}]))
+            plist = home / 'Library/LaunchAgents/com.laptop-setup.agent-layout.plist'
+            self.assertTrue(defaults['desktop_agent_layout_defaults']['open_started'])
+
+            def run(**extra):
+                log.unlink(missing_ok=True)
+                variables = {'desktop_environment': 'aerospace', 'desktop_terminal': 'ghostty', **extra}
+                result = subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(play),
+                                         '-e', json.dumps(variables)], cwd=ROOT,
+                    env=dict(os.environ, ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh')),
+                    capture_output=True, text=True, timeout=max(120, TEST_TIMEOUT))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                return (log.read_text() if log.exists() else ''), int(re.findall(r'changed=(\d+)', result.stdout)[-1])
+
+            calls, _ = run()
+            self.assertIn(f'<string>{home}/.local/bin/agent-layout</string>\n    <string>daemon</string>', plist.read_text())
+            self.assertIn(f'launchctl bootstrap gui/501 {plist}', calls)
+            self.assertNotIn('kickstart', calls)
+            calls, changed = run()
+            self.assertEqual((changed, 'bootstrap' in calls, 'kickstart' in calls), (0, False, False))
+            calls, _ = run(_desktop_agent_layout_script={'changed': True})
+            self.assertIn('launchctl kickstart -k gui/501/com.laptop-setup.agent-layout', calls)
+            self.assertNotIn('bootstrap', calls)
+            for off in ({'desktop_agent_layout': {'open_started': False}}, {'desktop_agent_layout_enabled': False},
+                        {'desktop_terminal': 'terminal'}):
+                with self.subTest(off=off):
+                    run()
+                    calls, _ = run(**off)
+                    self.assertIn('launchctl bootout gui/501/com.laptop-setup.agent-layout', calls)
+                    self.assertFalse(plist.exists())
 
     def test_source_builds_skip_the_pinned_version_and_plan_a_pending_one(self):
         """install_macos_source_build.yml without the network: an installed pinned version is left alone, check mode
