@@ -40,21 +40,23 @@ HEADER = """\
 # --bump (one touch). The signature covers this file; each prompt is pinned by its sha256 below, so a changed prompt runs nothing
 # until the catalog is signed again (delegate-cron hashes prints the new values).
 # Every run is read-only and goes through `delegate run`, which picks the account. `content` says what the prompt may touch:
-# open (public work) or internal (non-public work data: only work accounts); personal is refused.
-# `expect` says what a finished run's answer must look like: verdict (the default: the first line starts with VERDICT:) or any
-# (some text; these shipped prompts answer with a findings list). An answer that fails it is recorded no-result, never ok.
+# open (public data only), internal (non-public work data: work accounts only) or personal (personal accounts only). A prompt
+# with a CHECKOUT line reads a copy of one of your own repositories, which the folder classifier counts as personal data, so
+# such a task is personal; an open task that names one never starts (delegate-cron check says so).
+# `expect` says what a finished run's answer must look like: verdict (the default: the first line starts with VERDICT:, which
+# these prompts ask for) or any (some text). An answer that fails it is recorded no-result, never ok.
 version: 1
 generation: 1   # raise it with every change you sign (sign --bump does): a machine refuses a catalog older than one it accepted
 settings:
   max_runs: 2        # at most this many runs going at once (1 to 4)
   checkouts:         # copies of these repositories origin/main that the runs may read (the prompts name their CHECKOUT lines)
-    laptop-setup: ~/src/dfarrell07/laptop-setup
+    laptop-setup: ~/laptop-setup
     claude-skills: ~/src/dfarrell07/claude-skills
   elastic:           # filler: while an account has quota to spare, run the prompts in prompts/elastic in turn
     enabled: true
     workers: 1       # 1 or 2; never takes the last free slot
     prompts: elastic
-    content: open
+    content: %(elastic_content)s
 tasks:
 """
 
@@ -68,7 +70,7 @@ generation: 1
 settings:
   max_runs: 2
   checkouts:         # copies of these repositories origin/main that the runs may read (the prompts name their CHECKOUT lines)
-    laptop-setup: ~/src/dfarrell07/laptop-setup
+    laptop-setup: ~/laptop-setup
     claude-skills: ~/src/dfarrell07/claude-skills
 tasks:
 """
@@ -78,8 +80,19 @@ def digest(name):
     return hashlib.sha256((PROMPTS / name).read_bytes()).hexdigest()
 
 
+def content_of(name):
+    """What the stager marks the task: a prompt with a CHECKOUT line reads a personal folder, so it is personal."""
+    return 'personal' if stage.names_checkout((PROMPTS / name).read_bytes()) else 'open'
+
+
+def filler():
+    """The elastic prompts (prompts/elastic/*.txt): those below the prefetch ones, which need the tick's snapshot."""
+    return [path.name for path in sorted(PROMPTS.glob('*.txt')) if int(path.name[:2]) < stage.SNAP_FIRST]
+
+
 def render(first=False):
-    lines = [(FIRST_HEADER if first else HEADER).rstrip('\n')]
+    elastic_content = 'personal' if any(content_of(name) == 'personal' for name in filler()) else 'open'
+    lines = [((FIRST_HEADER if first else HEADER % {'elastic_content': elastic_content})).rstrip('\n')]
     for task_id, cron, name, note in TASKS[:FIRST_TASKS] if first else TASKS:
         lines += [
             '  # %s' % note,
@@ -88,16 +101,13 @@ def render(first=False):
             '    prompt: prompts/%s' % name,
             '    sha256: %s' % digest(name),
             '    kind: review',
-            '    content: open',
-            '    expect: any',
+            '    content: %s' % content_of(name),
+            '    expect: verdict',
         ]
     if first:
         return '\n'.join(lines) + '\n'
     lines += ['', '# The elastic prompts (prompts/elastic/*.txt), pinned the same way.', 'elastic_sha256:']
-    for path in sorted(PROMPTS.glob('*.txt')):
-        if int(path.name[:2]) >= stage.SNAP_FIRST:  # a prefetch task's prompt needs the tick's snapshot: never filler
-            continue
-        lines.append('  %s: %s' % (path.name, digest(path.name)))
+    lines += ['  %s: %s' % (name, digest(name)) for name in filler()]
     return '\n'.join(lines) + '\n'
 
 

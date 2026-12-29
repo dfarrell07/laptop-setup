@@ -4789,7 +4789,7 @@ class ExampleTests(unittest.TestCase):
         self.assertEqual(len(data['tasks']), 6)
         self.assertEqual([t['id'] for t in data['tasks']], ['merges-laptop-setup', 'merges-claude-skills', 'security-claims',
                                                             'vault-scripts', 'macos-branches', 'agent-launchers'])
-        self.assertTrue(all(t['content'] == 'open' for t in data['tasks']))
+        self.assertTrue(all(t['content'] == 'personal' for t in data['tasks']))  # every one names a CHECKOUT line
         self.assertEqual(data['settings']['max_runs'], 2)
         self.assertNotIn('catchup_hours', data['settings'])
         self.assertTrue(data['settings']['elastic']['enabled'])
@@ -4831,6 +4831,60 @@ class FirstCatalogTests(unittest.TestCase):
     def test_the_role_deploys_it_and_the_doc_names_it(self):
         self.assertIn('delegate-cron-example/catalog.first.yml.example', (ROOT / 'roles/claude/tasks/delegate_cron.yml').read_text())
         self.assertIn('catalog.first.yml.example', (ROOT / 'docs/delegate-cron.md').read_text())
+
+
+class ExamplesSignAndCheckTests(Base):
+    """Each shipped example, copied as an owner would, with its prompts, then signed (a throwaway key) and checked: validate
+    alone passed catalogs that `check` refused (an open task naming a checkout, expect any against a VERDICT prompt)."""
+    DIR = ROOT / 'roles/claude/files/delegate-cron-example'
+    PROMPTS = ROOT / 'roles/claude/files/lapse-prompts'
+
+    def install_and_check(self, example, edit=None):
+        text = (self.DIR / example).read_text()
+        data = yaml.safe_load(text)
+        (self.env.root / 'prompts').mkdir(exist_ok=True, mode=0o700)
+        for t in data['tasks']:
+            shutil.copy(self.PROMPTS / Path(t['prompt']).name, self.env.root / t['prompt'])
+        for name in data.get('elastic_sha256', {}):
+            (self.env.root / 'prompts' / 'elastic').mkdir(exist_ok=True, mode=0o700)
+            shutil.copy(self.PROMPTS / name, self.env.root / 'prompts' / 'elastic' / name)
+        (self.env.root / 'catalog.yml').write_text(edit(text) if edit else text)
+        for path in (self.env.root / 'prompts').rglob('*'):
+            os.chmod(path, 0o700 if path.is_dir() else 0o600)
+        os.chmod(self.env.root / 'catalog.yml', 0o600)
+        code, out, err = self.env.cli('validate')
+        self.assertEqual(code, 0, out + err)
+        self.env.sign()
+        for name, answer in (('checkout_identity', 'o/a'), ('checkout_class', 'personal')):  # the folder is no real clone
+            patch = mock.patch.object(self.env.dc, name, lambda *args, answer=answer, **kwargs: answer)
+            patch.start()
+            self.addCleanup(patch.stop)
+        return self.env.cli('check')
+
+    def assert_passes(self, example):
+        code, out, err = self.install_and_check(example)
+        self.assertNotIn('FAIL', out)
+        self.assertIn('PASS  catalog is signed, valid and its prompts match', out)
+        self.assertIn('PASS  checkout laptop-setup holds personal data', out)
+        self.assertEqual(code, 0, out + err)
+
+    def test_the_full_example_validates_signs_and_passes_check(self):
+        self.assert_passes('catalog.yml.example')
+
+    def test_the_first_example_validates_signs_and_passes_check(self):
+        self.assert_passes('catalog.first.yml.example')
+
+    def test_an_open_task_that_names_a_checkout_fails_check_so_the_test_can_fail(self):
+        code, out, err = self.install_and_check('catalog.first.yml.example',
+                                                edit=lambda text: text.replace('content: personal', 'content: open', 1))
+        self.assertIn('(open content) names checkout laptop-setup, which holds personal data', out)
+        self.assertEqual(code, 1)
+
+    def test_every_example_task_expects_a_verdict_where_its_prompt_asks_for_one(self):
+        for example in ('catalog.yml.example', 'catalog.first.yml.example'):
+            for t in yaml.safe_load((self.DIR / example).read_text())['tasks']:
+                asks = 'VERDICT:' in (self.PROMPTS / Path(t['prompt']).name).read_text()
+                self.assertEqual(t['expect'], 'verdict' if asks else 'any', '%s %s' % (example, t['id']))
 
 
 VARS_FILES = ['default.config.yml', 'group_vars/all/vars.yml', 'roles/dotfiles/defaults/main.yml',
