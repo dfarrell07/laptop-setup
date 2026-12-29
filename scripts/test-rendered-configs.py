@@ -1309,7 +1309,7 @@ class RenderedConfigTests(unittest.TestCase):
                 'desktop_alacritty_color_normal_red', 'desktop_alacritty_color_normal_yellow',
                 'desktop_bar_inactive_ws_text'))
             labels = {item: v.get('label') for item, v in first.items()}
-            self.assertEqual((labels['upd'], first['upd']['label.color']), ('Restart to update', yellow))
+            self.assertEqual((labels['upd'], first['upd']['label.color']), ('Install macOS 27.2.1', yellow))
             self.assertEqual(first['cpu']['icon.drawing'], 'on')  # the separator after UPD
             self.assertEqual(labels['cpu'], 'CPU 90%')
             self.assertEqual(first['cpu']['label.color'], red)  # above 80%
@@ -1363,6 +1363,40 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual(third['upd'], {'icon.drawing': 'off', 'drawing': 'off'})  # no Owner: no separator
             self.assertEqual(third['vol']['label'], 'VOL 40%')
             self.assertEqual(third['cpu']['icon.drawing'], 'off')  # CPU is first: no separator
+
+    def test_sketchybar_update_field_at_each_stage_of_a_macos_update(self):
+        def entry(name, version, build=None, macos=True):
+            lines = [f'"Display Name" = "{name}";', f'"Display Version" = "{version}";']
+            if build:
+                lines.append(f'Identifier = "MSU_UPDATE_{build}_patch_{version}_minor";')
+            if macos:
+                lines.append('MobileSoftwareUpdate = 1;')
+            return '    {\n        ' + '\n        '.join(lines) + '\n    }'
+
+        new = entry('macOS 27.3.1', '27.3.1', '26C91')
+        tools = entry('Command Line Tools', '27.3', macos=False)
+        stages = [  # what Software Update lists, the running build, the field
+            ('offered, downloading or ready', [new], '26C62', 'Install macOS 27.3.1'),
+            ('installed, list not yet refreshed', [new], '26C91', None),
+            ('installed, another update left', [new, tools], '26C91', 'Update available'),
+            ('macOS listed after the other update', [tools, new], '26C62', 'Install macOS 27.3.1'),
+            ('next macOS offered', [entry('macOS 27.4', '27.4', '26D10')], '26C91', 'Install macOS 27.4'),
+            ('running build unknown', [new], '', 'Install macOS 27.3.1'),
+            ('list refreshed', [], '26C91', None),
+        ]
+        quiet = {c: 'exit 1' for c in ('iostat', 'sysctl', 'vm_stat', 'df', 'pmset', 'osascript', 'ps', 'podman', 'scutil',
+                                       'route', 'ipconfig', 'networksetup', 'netstat', 'system_profiler', 'ioreg',
+                                       'tailscale')}
+        for stage, entries, build, label in stages:
+            with self.subTest(stage), tempfile.TemporaryDirectory() as name:
+                listing = Path(name, 'updates.txt')
+                listing.write_text('(\n' + ',\n'.join(entries) + '\n)\n')
+                stubs = dict(quiet, __dir=name, defaults=f"cat '{listing}'", sw_vers=f"echo '{build}'")
+                upd = self.run_sketchybar_script('sketchybar_status', stubs)['upd']
+                if label is None:
+                    self.assertEqual(upd['drawing'], 'off')
+                else:
+                    self.assertEqual((upd['drawing'], upd['label']), ('on', label))
 
     def test_sketchybar_three_vpns_each_have_their_own_state_colour_and_cache_entry(self):
         """NetBird (alert_down), Tailscale and Mullvad: vpn.0 to vpn.2 each show their own state (only the NetBird down
@@ -1515,7 +1549,7 @@ class RenderedConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:  # every probe answers
             items = run(name)
             self.assertEqual((items['eth']['label'], items['net']['label'], items['bat']['label'], items['upd']['label']),
-                             ('ETH 10.0.0.9', 'NET ↓   - ↑   -', 'BAT 85% 4:00 12W', 'Restart to update'))
+                             ('ETH 10.0.0.9', 'NET ↓   - ↑   -', 'BAT 85% 4:00 12W', 'Install macOS'))
         for probe in ('networksetup', 'ipconfig'):
             with self.subTest(hung=probe), tempfile.TemporaryDirectory() as name:
                 items = run(name, **{probe: hang})
