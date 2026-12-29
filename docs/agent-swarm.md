@@ -330,13 +330,13 @@ name that is not a standing agent of the applied spec, or nothing applied yet, i
 stop NAME` clears it sooner) or the switch being off exits 1 and the line says which.
 
 It fails closed: a snapshot whose signature or digest no longer verifies, or a call from inside an agent-start session that
-has an agent to start (with none it is only a check and exits 0), starts nothing and exits 1. An agent that no longer fits this
-machine (its folder, or whatever
-`agent-start check` refuses, such as an `open` folder while `gh` is logged out) is not started, uses none of its starts and makes the run
-`failed`; the others start. Nothing applied yet is `no-snapshot`: nothing to ensure, exit 0 (a removed `applied/current`
-after a serial was applied is `unverified`, exit 1). An applied spec that does not name this machine at all (the hostname
-changed, or `agent_swarm_machine` has a typo) is `machine-not-in-spec`, exit 1, and `status` reports it as an error with
-`verified: false`; a spec that names the machine with no agents is `ok`. `ensure` also refuses (it prints `wrong-home` and exits 1;
+has an agent to start (with none it is only a check, with the exit code a run would give), starts nothing and exits 1. An agent
+that no longer fits this machine (its folder, or whatever `agent-start check` refuses, such as an `open` folder while `gh` is
+logged out) is not started, uses none of its starts and makes the run `failed`; the others start. Nothing applied yet is
+`no-snapshot`: nothing to ensure, exit 0 (a removed `applied/current` after a serial was applied is `unverified`, exit 1). An
+applied spec that does not name this machine at all (the hostname changed, or `agent_swarm_machine` has a typo) is
+`machine-not-in-spec`, exit 1, and `status` reports it as an error with `verified: false`; a spec that names the machine with
+no agents is `ok`. `ensure` also refuses (it prints `wrong-home` and exits 1;
 `ensure.json` is not written, so it stays as it was) when `$HOME` is not the home it keeps its state in: agent-start finds
 the running sessions through `$HOME`, so under another one every agent would read as missing. A same-name session the swarm
 did not start makes the run `failed`: the agent stays down until the owner looks. That holds for `--plan` and with the switch

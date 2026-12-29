@@ -3649,7 +3649,22 @@ class Ensure(Snapshot):
     def test_a_check_from_inside_an_agent_start_session_with_nothing_to_start_exits_0(self):
         self.row('running')
         _, data, _ = self.ensure(env={'AGENT_START_DEPTH': '1'}, expect=0)
-        self.assertEqual((data['result'], data['started']), ('ok', 0))
+        self.assertEqual((data['result'], data['running'], data['missing'], data['started']), ('ok', 1, 0, 0))
+        self.assertEqual(self.calls(), [])
+
+    def test_a_check_from_inside_an_agent_start_session_gives_the_exit_code_a_run_would(self):
+        depth = {'AGENT_START_DEPTH': '1'}
+        # a dead session still inside its grace: nothing to start, so no refusal and the run's own exit code
+        self.row('dead')
+        self.book(dead={'chief': time.time() - 60})
+        code, data, err = self.ensure(env=depth)
+        self.assertNotIn('not inside an agent-start session', err)
+        self.assertEqual((code, data['result'], data['started'], self.calls()), (0, 'ok', 0, []))
+        # a session of that name that is not this agent: blocked, nothing to start, so exit 1 from the run, not from the refusal
+        self.row('running', 'claude/personal')
+        code, data, err = self.ensure(env=depth)
+        self.assertNotIn('not inside an agent-start session', err)
+        self.assertEqual((code, data['agents'][0]['state'], self.calls()), (1, 'blocked', []))
 
     def test_another_running_ensure_is_not_waited_for(self):
         import fcntl
