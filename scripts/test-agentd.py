@@ -936,18 +936,25 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
                                       ('open', None, True, 'open'), ('open', 'internal', True, 'internal'),
                                       ('personal', 'open', False, None), ('internal', 'open', False, None),
                                       ('internal', 'personal', False, None), ('personal', 'internal', False, None)):
-            self.data_group_says(f'echo {says}\n[ -z "$AGENT_DATA_GROUP$AGENT_DATA_CONTENT" ] || echo leaked >&2\n')
+            self.data_group_says(f'echo {says}\n[ -z "$AGENT_DATA_GROUP$AGENT_DATA_CONTENT" ] || echo leaked >> "{self.home}/leaked"\n')
             (self.home / 'delegate.calls').unlink(missing_ok=True)
             (self.home / 'data-group.log').unlink(missing_ok=True)
             result = self.run_one_off('--dir', str(src), *(('--content', given) if given else ()),
                                       env={'AGENT_DATA_GROUP': 'open', 'AGENT_DATA_CONTENT': 'open'})
             self.assertEqual(result.returncode == 0, ok, (says, given, result.stderr))
             self.assertEqual((self.home / 'data-group.log').read_text().splitlines(), [f'--dir {src.resolve()} --content'])
+            self.assertFalse((self.home / 'leaked').exists(), 'the classifier saw the inherited data-class variables')
             if ok:
                 self.assertEqual(self.delegated('argv')[-2:], ['--content', mark], (says, given))
             else:
                 self.assertIn('may not read', result.stderr, (says, given))
                 self.assertFalse((self.home / 'delegate.calls').exists(), (says, given))
+        # mutation: without clearing them, the classifier is handed the caller's data-class variables
+        path = self.home / '.local/bin/agentd'
+        path.write_text(path.read_text().replace('env -u AGENT_DATA_GROUP -u AGENT_DATA_CONTENT ', ''))
+        self.data_group_says('echo open\n[ -z "$AGENT_DATA_GROUP$AGENT_DATA_CONTENT" ] || echo leaked >> "%s/leaked"\n' % self.home)
+        self.run_one_off('--dir', str(src), env={'AGENT_DATA_GROUP': 'open', 'AGENT_DATA_CONTENT': 'open'})
+        self.assertTrue((self.home / 'leaked').exists(), 'the test cannot see the variables leak')
 
     def test_run_takes_the_strict_answer_for_a_fork_gh_could_not_check(self):
         self.fake_delegate()
@@ -3161,6 +3168,10 @@ esac
                 self.assertNotIn('Unknown key', result.stderr)
                 self.assertNotIn('Failed to parse', result.stderr)
 
+    def test_the_upkeep_unit_leaves_a_session_it_started_running_when_it_ends(self):
+        service = (self.out / 'agentd-upkeep.service').read_text()
+        self.assertIn('\nKillMode=process\n', service)  # without systemd-run the tmux server a developer start brings up is in this unit's cgroup
+
     def test_login_units_revive_kept_sessions_and_leave_tmux_running(self):
         service = (self.out / 'agent-start-revive.service').read_text()
         self.assertIn('ExecStart=/bin/bash %h/.local/bin/agent-start revive\n', service)
@@ -3446,6 +3457,16 @@ class RoleAndSmokeTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout[-3000:])
             self.assertEqual((home / 'mgr/old.txt').read_text(), 'old\n')
 
+    def test_the_configured_folder_may_sit_in_a_folder_that_does_not_exist_yet(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            (home / '.local/share/agent-manager').mkdir(parents=True)
+            (home / '.local/share/agent-manager/old.txt').write_text('old\n')
+            (home / '.local/bin').mkdir(parents=True)
+            result = self.run_role(home, agentd_dir=f'{home}/new-parent/mgr')
+            self.assertEqual(result.returncode, 0, result.stdout[-3000:])
+            self.assertEqual((home / 'new-parent/mgr/old.txt').read_text(), 'old\n')
+
     def stub_service_managers(self, base, systemctl, launchctl):
         bin_dir = Path(base) / 'stubs'
         bin_dir.mkdir()
@@ -3513,6 +3534,23 @@ class RoleAndSmokeTests(unittest.TestCase):
             result = self.run_role(home, stubs=stubs, system_is_container=False, is_linux=False, is_macos=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('bootout gui/4242/com.someone.claude-getty-claude-manager', (Path(name) / 'launchctl.log').read_text())
+            self.assertTrue(plist.exists())
+            self.assertTrue((home / '.local/share/agent-manager/old.txt').exists())
+
+    def test_macos_stops_when_a_job_first_shows_as_loaded_after_the_first_look(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            self.old_machine(home)
+            agents = home / 'Library/LaunchAgents'
+            agents.mkdir(parents=True)
+            plist = agents / 'com.someone.claude-getty-claude-manager.plist'
+            plist.write_text('x')
+            # the two first looks find nothing, the check afterwards finds the job loaded: no bootout ran for it
+            count = Path(name) / 'prints'
+            script = (f'case "$1" in print) echo x >> "{count}"; [ "$(wc -l < "{count}")" -gt 2 ] && exit 0; exit 1;; esac; exit 0')
+            stubs = self.stub_service_managers(name, 'exit 0', script)
+            result = self.run_role(home, stubs=stubs, system_is_container=False, is_linux=False, is_macos=True)
+            self.assertNotEqual(result.returncode, 0, result.stdout[-3000:])
             self.assertTrue(plist.exists())
             self.assertTrue((home / '.local/share/agent-manager/old.txt').exists())
 
