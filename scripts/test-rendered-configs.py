@@ -1568,12 +1568,13 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual(run(name, pmset='exit 255')['bat'], {'drawing': 'off'})  # not a timeout: the field goes
         with self.subTest(hung='ioreg'), tempfile.TemporaryDirectory() as name:
             self.assertEqual(run(name, ioreg=hang)['bat']['label'], 'BAT 85% 4:00')  # no draw, the rest still shown
-        with self.subTest(hung='defaults'), tempfile.TemporaryDirectory() as name:
-            cache = Path(name, '.cache/sketchybar')
-            cache.mkdir(parents=True)
-            (cache / 'upd').write_text('other\n')
-            os.utime(cache / 'upd', (time.time() - 120, time.time() - 120))
-            self.assertEqual(run(name, defaults=hang)['upd']['label'], 'Update available')  # the cached warning stays
+        for token, label in (('other', 'Update available'), ('macos 27.3.1', 'Install macOS 27.3.1')):
+            with self.subTest(hung='defaults', token=token), tempfile.TemporaryDirectory() as name:
+                cache = Path(name, '.cache/sketchybar')
+                cache.mkdir(parents=True)
+                (cache / 'upd').write_text(token + '\n')
+                os.utime(cache / 'upd', (time.time() - 120, time.time() - 120))
+                self.assertEqual(run(name, defaults=hang)['upd']['label'], label)  # the cached warning stays
 
     def test_sketchybar_keeps_connected_vpn_services_when_scutil_times_out(self):
         """A scutil that times out says nothing about the connected VPN services: the cached ones stay; a scutil that
