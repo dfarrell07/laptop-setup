@@ -8,7 +8,7 @@ A `login-NAME` item from this account that matches a login already listed is sho
 A queue that cannot be read is reported as a "Can't tell" line, never as an empty list.
 
 The list is per machine and never synced: every item means the owner is physically at that keyboard. It is open to every
-unix account on the machine (on the Mac, dfarrell07 uid 501 and ewelina uid 502), so a health agent running as another
+unix account on the machine (on the Mac, the owner's account and a second one), so a health agent running as another
 account can add "restore the YubiKey backup slot" without a go-between.
 
 ## Commands
@@ -113,7 +113,7 @@ Any account can write to the spool, so everything read from it is treated as unt
   no-break and other spaces), surrogates, private-use and unassigned code points are refused, and so are the characters
   that look blank although they are letters or symbols: the Hangul fillers U+115F, U+1160, U+3164, U+FFA0 and the Braille
   blank U+2800. The length limits above apply. The listing collapses runs of spaces, prints the account first on each line
-  (`ewelina: id  [needs]  what  (by, age ago)`) so item text cannot push it off screen, and escapes instead of failing on any
+  (`alice: id  [needs]  what  (by, age ago)`) so item text cannot push it off screen, and escapes instead of failing on any
   character the terminal cannot encode. A hostile account therefore cannot repaint the owner's terminal.
 - `added` is exactly `YYYY-MM-DDTHH:MM:SSZ` (20 ASCII characters).
 - Writes are atomic: a random temporary file in the spool created with `O_CREAT|O_EXCL|O_NOFOLLOW`, written in full (short
