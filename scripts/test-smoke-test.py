@@ -3230,6 +3230,8 @@ class DriveSyncSmokeTests(unittest.TestCase):
                 got = self.run_block(True, profile=profile, accounts='', ro='owner', ro_conf=self.RO_OK, conf_mode=0)
                 self.assertTrue(got['drive-pull-readonly'].startswith('FAIL'), got)
                 self.assertIn('could not be read', got['drive-pull-readonly'])
+                # the -1 that marks an unreadable config is not a count of remotes
+                self.assertNotIn('-1 other', got['drive-pull-readonly'])
                 self.assertTrue(got['drive-sync-auth'].startswith(('WARN', 'FAIL')), got)
         got = self.run_block(True, profile='work', accounts='', ro='owner', ro_conf=self.RO_OK, conf_mode=0)
         self.assertTrue(got['drive-sync-auth'].startswith('FAIL'), got)

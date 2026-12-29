@@ -857,7 +857,10 @@ else
       _drive_pull_bad+=" a push job exists on a work machine;"
     fi
     if [[ -e "$HOME/.local/bin/drive-sync" ]]; then _drive_pull_bad+=" the drive-sync command exists on a work machine;"; fi
-    [[ -z "$_drive_work_bad" ]] || _drive_pull_bad+=" $_drive_foreign other drive-* remote(s) in $_drive_conf (a write credential or a stale remote);"
+    # -1 means the config could not be read (the ro-account check below reports that); it is not a count
+    if [[ "$_drive_foreign" -gt 0 ]]; then
+      _drive_pull_bad+=" $_drive_foreign other drive-* remote(s) in $_drive_conf (a write credential or a stale remote);"
+    fi
   fi
   while read -r _da; do
     [[ -n "$_da" ]] || continue
