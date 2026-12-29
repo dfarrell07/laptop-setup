@@ -628,8 +628,8 @@ def read_notes(area, item_id=None, since=None, latest=False, out=None, err=None,
     cap = store['max_entry_bytes']
     seen, records, bad, unreadable = set(), [], 0, 0
     allowed_events = EVENTS.get(area, DEFAULT_EVENTS)
-    # Spool first, then the checkout: a sync copies a note into the checkout before it drops the spool copy, so a note that moves
-    # while we read is still listed by one of the two. The other order can list the checkout before the move and the spool after.
+    # Spool first, then the checkout: a sync copies a note into the checkout before it drops the spool copy, so a note moved between
+    # the two listings is in the second. The other order can list the checkout before the move and the spool after it.
     files = ((root, f) for root in (p['spool'], p['repo']) for f in entry_files(root, area))
     if own_latest:
         # Highest counter first, by name: below an author's own update nothing needs a signature check or a decryption.
@@ -643,11 +643,19 @@ def read_notes(area, item_id=None, since=None, latest=False, out=None, err=None,
                 continue
         try:
             blob = read_file(f, cap)
-        except FileNotFoundError:
-            continue    # a sync moved it into the checkout, which is listed after the spool
-        except OSError:
-            unreadable += 1
-            continue
+        except OSError as exc:
+            blob = None
+            if isinstance(exc, FileNotFoundError) and root == p['spool']:
+                # a sync moved it into the checkout since the listing; the copy there has the same path and bytes
+                try:
+                    blob = read_file(p['repo'] / relpath, cap)
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    pass
+            if blob is None:
+                unreadable += 1
+                continue
         parsed = parse_note(blob) if blob is not None and len(blob) <= cap else None
         if parsed is None:
             unreadable += 1
