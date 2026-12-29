@@ -882,7 +882,8 @@ class RealParserTests(unittest.TestCase):
         self.live_session('agent-abc123def456', None)
         message = self.cli('open').stderr
         self.assertLess(message.index('-s=<task>'), message.index('close'), message)
-        self.assertIn('pkill -f "cliDaemon.js agent-abc123def456"', message)
+        self.assertIn('pgrep -f "cliDaemon.js agent-abc123def456"', message)
+        self.assertNotIn('pkill', message, 'the background guard refuses pkill -f')
 
 FAKE_OPEN = '''#!/bin/bash
 # stands in for /usr/bin/open: records the call, publishes a debugging port (unless FAKE_OPEN_NOPORT is set) and leaves
