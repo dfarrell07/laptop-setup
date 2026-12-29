@@ -13,6 +13,7 @@ set -u
 show_vpn={{ desktop_i3status_vpn | bool | ternary('1', '0') }}
 show_vm={{ desktop_status_vm | bool | ternary('1', '0') }}
 separator_width={{ desktop_i3status_separator_width | int }}
+max_cells={{ desktop_i3status_max_chars | int }}
 show_extra_temps={{ desktop_status_extra_temps | bool | ternary('1', '0') }}
 # VPNs (NetBird on CSB, Tailscale, desktop_i3status_vpns_extra): names, status commands, the regex that means connected
 {% set _vpns = desktop_i3status_vpns if desktop_i3status_vpn | bool else [] %}
@@ -35,6 +36,9 @@ term={{ desktop_terminal | regex_replace('[^A-Za-z0-9._-]', '') | quote }}
 reboot_pkgs=(kernel-core glibc systemd dbus-broker linux-firmware microcode_ctl)
 # Red from 101 C, or from the configured maximum when that is higher (then there is no yellow band: the same reading
 # would start both)
+# Characters, not bytes, when counting a field's text (the bar may start in the C locale); without the locale the count is
+# of bytes, which only trims sooner
+LC_ALL=C.UTF-8
 temp_red=$(((cpu_temp_max > 101 ? cpu_temp_max : 101) * 1000))
 # Scratch directory for bounded() and vm_count(): one file per call site, removed when the bar ends
 bar_tmp=$(mktemp -d "${TMPDIR:-/tmp}/i3status-bar.XXXXXX" 2>/dev/null || mktemp -d "${XDG_RUNTIME_DIR:-/dev/shm}/i3status-bar.XXXXXX") || exit 1
@@ -346,6 +350,58 @@ chip_temp_milli() { # chip name
   return 1
 }
 
+# Keeping the text inside max_cells (the fields' characters plus one cell of gap each) leaves the workspace buttons, 0 to
+# 9 at least, room at the left edge: swaybar right-aligns the text and lets it run over them. When the fields are too
+# many (the VM count, "Restart to update") it gives up, in order: the load averages but the first, the counts of 1 in the
+# agent field, then the NET, SSD and GPU fields. max_cells 0 turns this off.
+text_re='"full_text":"([^"]*)"'
+load_re='\{"name":"load"[^}]*"full_text":"(LOAD [^"]*)"[^}]*\}'
+agents_re='\{"name":"agents"[^}]*"full_text":"([^"]*)"[^}]*\}'
+count_cells() { # sets cell_total from $line
+  local rest=$line gap=$(((separator_width + 4) / 5))
+  cell_total=0
+  while [[ $rest =~ $text_re ]]; do
+    cell_total=$((cell_total + ${#BASH_REMATCH[1]} + gap))
+    rest=${rest#*"${BASH_REMATCH[0]}"}
+  done
+}
+drop_block() { # name: takes the block out of $line; fails when there is none
+  local re="\\{\"name\":\"$1\"[^}]*\\}" blk
+  [[ $line =~ $re ]] || return 1
+  blk=${BASH_REMATCH[0]}
+  if [[ $line == *"$blk,"* ]]; then line=${line/"$blk,"/}; else line=${line/",$blk"/}; fi
+}
+fit_line() {
+  local blk text new name
+  ((max_cells > 0)) || return 0
+  count_cells
+  ((cell_total <= max_cells)) && return 0
+  if [[ $line =~ $load_re ]]; then
+    blk=${BASH_REMATCH[0]}
+    text=${BASH_REMATCH[1]}
+    new=${text#LOAD }
+    line=${line/"$blk"/"${blk/"\"$text\""/"\"LOAD ${new%% *}\""}"}
+    count_cells
+    ((cell_total <= max_cells)) && return 0
+  fi
+  if [[ $line =~ $agents_re && ${BASH_REMATCH[1]} == *[A-Za-z]* ]]; then
+    blk=${BASH_REMATCH[0]}
+    text=${BASH_REMATCH[1]}
+    new=${text// 1 / }
+    [[ $new == *" 1" ]] && new=${new% 1}
+    line=${line/"$blk"/"${blk/"\"$text\""/"\"$new\""}"}
+    count_cells
+    ((cell_total <= max_cells)) && return 0
+  fi
+  for name in net temp_SSD temp_GPU; do
+    if drop_block "$name"; then
+      count_cells
+      ((cell_total <= max_cells)) && return 0
+    fi
+  done
+  return 0
+}
+
 # Patterns live in variables: quotes inside [[ =~ ]] are shell quoting, not literal characters
 mem_re='\{"name":"memory"[^}]*\}'
 temp_re='\{"name":"cpu_temperature"[^}]*"full_text":"([^"]*)"[^}]*\}'
@@ -581,6 +637,7 @@ i3status --config "$HOME/.config/i3status/config" </dev/null | {
       fi
     done
     [[ -n $placed ]] || line="${line%]},${tail_fields%,}]"
+    fit_line
     # Narrower gaps between fields (swaybar's default is 9 px) so the text leaves the workspace buttons room
     ((separator_width != 9)) && line=${line//'"full_text"'/"\"separator_block_width\":$separator_width,\"full_text\""}
     printf '%s%s\n' "$prefix" "$line"
