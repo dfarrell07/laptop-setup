@@ -1054,6 +1054,12 @@ class ActionTests(unittest.TestCase):
         finally:
             todo.PROBE_SECONDS = original
 
+    def test_a_probe_that_crashes_is_unknown_not_owner_work(self):
+        # CPython exits 1 on an uncaught exception, the same code a probe uses for "todo"
+        crashed = todo.run_probe({'argv': [sys.executable, '-c', 'raise RuntimeError("boom")']}, {})
+        self.assertEqual(crashed[0], 'unknown')
+        self.assertEqual(todo.run_probe({'argv': [sys.executable, '-c', 'raise SystemExit(1)']}, {})[0], 'todo')
+
     def test_an_answer_clears_a_question_until_it_expires(self):
         actions = {'luks-slot0': act(ask=True, expires_days=10)}
         now = datetime.datetime(2026, 12, 12, tzinfo=datetime.timezone.utc)

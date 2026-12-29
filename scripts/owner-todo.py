@@ -446,6 +446,8 @@ def run_probe(probe, state):
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         return 'unknown', f'probe did not run: {type(error).__name__}'
     note = (out.stdout.strip().splitlines() or [''])[-1][:160]
+    if out.returncode == 1 and 'Traceback (most recent call last)' in out.stderr:
+        return 'unknown', 'the probe crashed'  # Python exits 1 on an uncaught exception, which is not its "todo"
     return {0: 'done', 1: 'todo'}.get(out.returncode, 'unknown'), note
 
 
