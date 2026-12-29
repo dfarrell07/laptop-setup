@@ -1903,6 +1903,34 @@ class ConfigEdits(unittest.TestCase):
         (key / 'id.pub').write_text(f'{base} work laptop\n')
         self.assertEqual(fs.read_key(str(key / 'id.pub'))[0], f'{base} work laptop')
 
+    def test_an_edit_the_yaml_parser_reads_differently_from_the_screen_is_refused(self):
+        other = 'sk-ssh-ed25519@openssh.com AAAAOTHERKEY other'
+        for name, text in (
+                ('a second, quoted spelling of the key wins in YAML',
+                 f'profile: work\nagent_swarm_allowed_signers:\n  - "{PUB}"\n"agent_swarm_allowed_signers": ["{other}"]\n'),
+                ('a switch line inside a multi-line quoted string', 'profile: work\nnote: "a\ndelegate_cron_enabled: false\nb"\n'),
+                ('a flow mapping holding the key', f'profile: work\n{{agent_swarm_allowed_signers: ["{other}"]}}\n')):
+            with self.subTest(name), self.assertRaises(fs.Refusal):
+                fs.config_after(text, PUB)
+        plain = fs.config_after('profile: work\n', PUB)  # the edit this guards still works, and keeps !unsafe values
+        self.assertEqual(fs.yaml_read(plain)['agent_swarm_allowed_signers'], [PUB])
+        self.assertIn("x: !unsafe '{{ y }}'", fs.config_after("x: !unsafe '{{ y }}'\n", PUB))
+
+    def test_a_utf8_config_is_read_as_utf8_whatever_the_locale(self):
+        with tempfile.TemporaryDirectory() as d:
+            config = Path(d) / 'config.yml'
+            config.write_bytes('profile: work\nnote: café\n'.encode())
+            code = ('import importlib.util, pathlib, sys\n'
+                    'spec = importlib.util.spec_from_file_location("fs", sys.argv[1])\n'
+                    'fs = importlib.util.module_from_spec(spec); spec.loader.exec_module(fs)\n'
+                    'print(ascii(fs.read_config(pathlib.Path(sys.argv[2]))))\n')
+            env = {k: v for k, v in os.environ.items() if not k.startswith(('LC_', 'LANG', 'PYTHON'))}
+            env.update(LC_ALL='C', PYTHONCOERCECLOCALE='0', PYTHONUTF8='0')  # an ASCII locale, as a bare cron or ssh session has
+            done = subprocess.run([sys.executable, '-c', code, str(ROOT / 'scripts/fleet-sign.py'), str(config)], env=env, cwd=d,
+                                  capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('caf\\xe9', done.stdout)
+
     def test_odd_signer_lists_are_refused(self):
         for text in ('agent_swarm_allowed_signers:\n- "a"\n', 'agent_swarm_allowed_signers:\n  - "a"\n\n  - "b"\n',
                      'agent_fleet_allowed_signers:\n  - "a"\n', 'agent_swarm_allowed_signers: [] # none\n  x\n',

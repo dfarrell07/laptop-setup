@@ -590,7 +590,7 @@ def read_config(config):
     if not config.is_file():
         raise Refusal(f'{config} does not exist (a fresh checkout has none): create it (at least `profile: work` or `profile: personal`), then run again')
     try:
-        text = config.read_text()
+        text = config.read_text(encoding='utf-8')  # what atomic_write writes back, whatever the locale
     except UnicodeDecodeError:
         raise Refusal(f'{config} is not valid UTF-8: fix or recreate it') from None
     for key in DIR_OVERRIDES:
@@ -620,7 +620,45 @@ def atomic_write(target, data, mode):
 
 def config_after(text, signer):
     """config.yml as a run leaves it (both switches on, the key trusted); the refusals of a config this cannot edit are made here."""
-    return add_signer(set_bool(set_bool(text, 'delegate_cron_enabled'), 'agent_swarm_enabled'), signer)
+    new = add_signer(set_bool(set_bool(text, 'delegate_cron_enabled'), 'agent_swarm_enabled'), signer)
+    before, after = yaml_read(text), yaml_read(new)
+    if not isinstance(before, dict) and before is not None or not isinstance(after, dict):
+        raise Refusal('config.yml is not one YAML mapping: fix it by hand')
+    shown = yaml_read('\n'.join(signer_lines(new)))  # the list the screen prints, read the way the parser reads it
+    if after.get('delegate_cron_enabled') is not True or after.get('agent_swarm_enabled') is not True \
+            or after.get('agent_swarm_allowed_signers') != shown:
+        raise Refusal('config.yml would not read as the screen says after this edit (a second spelling of agent_swarm_allowed_signers, '
+                      'or a switch line inside a multi-line string?): the YAML parser would trust other keys than the ones shown. '
+                      'Fix config.yml by hand')
+    own = ('delegate_cron_enabled', 'agent_swarm_enabled', 'agent_swarm_allowed_signers')
+    if {k: v for k, v in (before or {}).items() if k not in own} != {k: v for k, v in after.items() if k not in own}:
+        raise Refusal('the edit would change another value in config.yml (a multi-line string holding a switch line?): edit it by hand')
+    return new
+
+
+def yaml_read(text):
+    """text as the repository's YAML reader sees it (any !tag read as the plain value it wraps; nothing is constructed). It needs
+    PyYAML, like the spec digest: the edit is checked against what the parser reads, never against the text alone."""
+    try:
+        import yaml
+    except ImportError:
+        raise Refusal('PyYAML is not importable here, and the config edit is checked with it: run with .venv/bin/python3') from None
+
+    class Loader(yaml.SafeLoader):
+        pass
+
+    def tagged(loader, suffix, node):
+        if isinstance(node, yaml.MappingNode):
+            return loader.construct_mapping(node, deep=True)
+        if isinstance(node, yaml.SequenceNode):
+            return loader.construct_sequence(node, deep=True)
+        return loader.construct_scalar(node)
+
+    Loader.add_multi_constructor('!', tagged)
+    try:
+        return yaml.load(text, Loader=Loader)  # noqa: S506 (SafeLoader subclass)
+    except yaml.YAMLError:
+        raise Refusal('config.yml is not valid YAML: fix it first') from None
 
 
 def write_config(config, text, signer):
