@@ -2322,7 +2322,8 @@ class AgentManagerRestartTests(AgentManagerFixture, unittest.TestCase):
             result = self.manager(*args)
             self.assertNotEqual(result.returncode, 0, body)
             self.assertIn(why, result.stderr, body)
-            self.assertIn('pass --content internal', result.stderr, body)
+            self.assertNotIn('pass --content internal', result.stderr, body)
+            self.assertIn('from a folder data-group can judge', result.stderr, body)
         self.assertTrue(self.no_calls())
         # a legacy --group work on a personal pair asks data-group too, and goes ahead only on an open or personal answer
         self.assertNotEqual(self.manager(*args, '--group', 'work').returncode, 0)
