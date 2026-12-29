@@ -92,6 +92,11 @@ class Validate(unittest.TestCase):
             self.check(title='x' * 101)
         self.check(context=CONTEXT + '\nsecond line is fine in context')
 
+    def test_ssh_security_key_type_names_are_not_taken_for_secrets(self):
+        for fine in ('sk-ssh-ed25519@openssh.com', 'sk-ssh-ed25519-cert-v01@openssh.com', 'sk-ecdsa-sha2-nistp256-cert-v01@openssh.com'):
+            with self.subTest(fine=fine):
+                self.check(ready_evidence='the key type is ' + fine)
+
     def test_secrets_are_refused(self):
         for bad in ('ghp_' + 'a' * 30, 'AKIA' + 'A' * 16, '-----BEGIN OPENSSH PRIVATE KEY-----', 'password: hunter2hunter2',
                     'sk-proj-' + 'a' * 30, 'sk-ant-api03-' + 'a' * 30, 'github_pat_' + 'a' * 30, 'xapp-1-' + 'A' * 20):
