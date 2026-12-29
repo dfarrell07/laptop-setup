@@ -98,6 +98,7 @@ What this does and does not prove:
 | `depends_on` naming an open item | `not-ready` |
 | `pinned_to` as `owner/repo#N` or `owner/repo#N@sha` | `stale` if the PR is closed or merged, or its head left the sha; else `ok` |
 | neither, or `gh` cannot answer | nothing written; the item stays `unverified` |
+| `not-ready` before, all dependencies closed (merged or declined) | `ok` with no pin; `needs-info` for a pin that cannot be read |
 
 Only those structured fields are read; no item text is ever run. A result names the revision it checked, so it stops counting
 when the item changes.

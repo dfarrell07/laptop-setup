@@ -670,11 +670,17 @@ def cmd_verify(store, idents, signers, now, pr=pr_state):
         if idents and state['id'] not in idents:
             continue
         result = check_item(state, open_ids, pr)
+        last = state['verify']
+        pin = state['fields'].get('pinned_to', '')
+        if not result and last and last['status'] == 'not-ready':
+            # its dependency resolved: the old not-ready must not stay the latest event. A set pin that cannot be read is
+            # not vouched for
+            result = ('needs-info', 'pinned_to is not owner/repo#N[@sha]') if pin and not PIN.fullmatch(pin) \
+                else None if pin else ('ok', 'dependencies resolved')
         if not result:
             lines.append(f"{state['id']}: nothing to check")
             continue
         status, note = result
-        last = state['verify']
         when = parse_ts(last['ts']) if last else None
         if not when or (last['status'], last['note']) != (status, note) or (now - when).days >= 1:
             store.append(state['id'], 'verify', {'status': status, 'note': note, 'revision': state['revision']})
