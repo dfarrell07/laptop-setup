@@ -539,7 +539,7 @@ def collect_swarm(label, hours, report, sessions):
             continue
         report['sources'].append((f'swarm spec ({tag})', f'ok: {len(found)} agent(s)'))
         for name, entry in found.items():
-            declared.setdefault(name, entry)
+            declared[name] = entry  # the installed spec is read last: what runs wins over what is staged
             where.setdefault(name, []).append(tag)
     unsigned = status.get('signature') in (None, 'none') or not status.get('verified')
     known = status_ok and report.get('sessions_ok', True)
@@ -607,9 +607,9 @@ def collect_cron(label, hours, report):
             continue
         report['sources'].append((f'cron catalog ({tag})', f'ok: {len(got["tasks"])} task(s)'))
         for t in got['tasks']:
-            found.setdefault(t['id'], t)
+            found[t['id']] = t  # the installed catalog is read last: what runs wins over what is staged
             where.setdefault(t['id'], []).append(tag)
-        elastic = elastic or got['elastic']
+        elastic = got['elastic'] or elastic
     views = (status or {}).get('tasks')
     views = views if isinstance(views, dict) else {}
     listed = (status or {}).get('running')
@@ -632,6 +632,9 @@ def collect_cron(label, hours, report):
             r['doing'] = f'cron {cron}; not scheduled until installed'
         elif tid in running:
             r['state'], r['doing'] = 'running', f'cron {cron}; a run is in progress'
+        elif status.get('paused'):
+            r['state'], r['reason'] = 'stopped', 'delegate-cron is paused'
+            r['doing'] = f'cron {cron}; nothing starts while it is paused'
         else:
             r['state'] = 'stopped' if view.get('stopped') else 'waiting'
             r['reason'] = clean(view.get('stopped') or '', 60)
@@ -641,8 +644,10 @@ def collect_cron(label, hours, report):
         r = row(label, 'elastic filler', 'elastic filler', account='delegate pick', content=text_of(elastic.get('content'), 20),
                 posture='read-only review', source='cron catalog')
         flag = status.get('elastic') if status is not None and isinstance(status.get('elastic'), dict) else {}
-        r['state'] = 'unknown' if status is None else 'off' if not trusted or flag.get('off') else 'waiting'
-        r['reason'] = 'catalog unsigned or untrusted: no filler starts' if status is not None and not trusted else ''
+        paused = status is not None and (status.get('paused') or status.get('paused_elastic') or status.get('elastic_enabled') is False)
+        r['state'] = 'unknown' if status is None else 'off' if not trusted or flag.get('off') or paused else 'waiting'
+        r['reason'] = ('catalog unsigned or untrusted: no filler starts' if status is not None and not trusted
+                       else 'paused: no filler starts' if paused else '')
         r['doing'] = f'spare-quota rotation, {clean(elastic.get("workers", "?"), 6)} worker(s), prompts {clean(elastic.get("prompts", "?"), 30)}'
         rows.append(r)
     return rows

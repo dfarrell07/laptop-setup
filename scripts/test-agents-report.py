@@ -264,6 +264,14 @@ class Swarm(Base):
         self.assertIn('signature missing', by['Promotion']['reason'])
         self.assertEqual(len(rows), 5)  # three declared (one merged with its session), two other sessions
 
+    def test_the_installed_swarm_spec_wins_over_a_staged_one(self):
+        self.write('.local/state/fleet-staging/swarm/swarm.yml', SWARM_YML.replace('content: open', 'content: personal'))
+        self.write('.config/laptop-setup/swarm/swarm.yml', SWARM_YML)
+        status = {'machine': 'box', 'applied': 'abc', 'signature': 'ok', 'verified': True, 'agents': [{'name': 'evpn'}]}
+        with mock.patch.object(ar, 'run', fake_run({('agent-swarm', 'status'): (0, json.dumps(status))})):
+            by = {r['name']: r for r in ar.collect_swarm('ThinkPad', 6, self.report(), [])}
+        self.assertEqual(by['EVPN']['content'], 'open')  # what is installed is what runs
+
     def test_swarm_started_session_is_not_called_outside(self):
         self.write('.local/state/fleet-staging/swarm/swarm.yml', SWARM_YML)
         sessions = [ar.row('ThinkPad', 'Scheduler', 'swarm long-lived agent', state='running', last=NOW)]
@@ -309,6 +317,25 @@ class Cron(Base):
         self.assertEqual(by['security-claims']['last'], NOW - 3600)
         self.assertIn('2026-12-28', by['security-claims']['doing'])
         self.assertEqual(by['elastic filler']['state'], 'waiting')
+
+    def test_a_paused_scheduler_shows_no_task_or_filler_as_waiting(self):
+        self.write('.config/laptop-setup/delegate-cron/catalog.yml', CATALOG)
+        status = {'trust': 'ok', 'running': [{'id': 'jira-subm'}], 'last_tick': NOW, 'elastic': {}, 'paused': True,
+                  'paused_elastic': True, 'elastic_enabled': False,
+                  'tasks': {'security-claims': {'next': '2026-12-28 05:00', 'last': None, 'stopped': None}}}
+        with mock.patch.object(ar, 'run', fake_run({('delegate-cron', 'status'): (0, json.dumps(status))})):
+            by = {r['name']: r for r in ar.collect_cron('ThinkPad', 6, self.report())}
+        self.assertEqual(by['jira-subm']['state'], 'running')  # a run that began before the pause still runs
+        self.assertEqual((by['security-claims']['state'], by['security-claims']['reason']), ('stopped', 'delegate-cron is paused'))
+        self.assertEqual(by['elastic filler']['state'], 'off')
+
+    def test_the_installed_catalog_wins_over_a_staged_one(self):
+        self.write('.local/state/fleet-staging/delegate-cron/catalog.yml', CATALOG.replace('internal', 'open'))
+        self.write('.config/laptop-setup/delegate-cron/catalog.yml', CATALOG)
+        status = {'trust': 'ok', 'running': [], 'last_tick': NOW, 'elastic': {}, 'tasks': {}}
+        with mock.patch.object(ar, 'run', fake_run({('delegate-cron', 'status'): (0, json.dumps(status))})):
+            by = {r['name']: r for r in ar.collect_cron('ThinkPad', 6, self.report())}
+        self.assertEqual(by['jira-subm']['content'], 'internal')  # what is installed is what runs
 
     def test_unreadable_delegate_cron_is_unknown(self):
         self.write('.config/laptop-setup/delegate-cron/catalog.yml', CATALOG)
