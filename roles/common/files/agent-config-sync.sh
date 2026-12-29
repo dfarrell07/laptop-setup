@@ -60,7 +60,7 @@ take_lock() {
   if mkdir "$lock" 2>/dev/null; then printf '%s\n' "$token" > "$lock/owner"; return 0; fi
   older_than "$lock" 60 || return 1
   # A lock older than an hour is from a run that died. One run at a time takes it over, under lock.takeover, and only
-  # while it is still that stale lock; a takeover lock left by a run that died within those milliseconds is cleared.
+  # while it is still that stale lock; a takeover lock left by a run that died over a minute ago is cleared.
   if ! mkdir "$lock.takeover" 2>/dev/null; then
     if older_than "$lock.takeover" 1; then rmdir "$lock.takeover" 2>/dev/null || true; fi
     return 1

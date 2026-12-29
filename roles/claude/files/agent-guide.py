@@ -4,8 +4,8 @@
   agent-guide list          one line per guide: name and purpose
   agent-guide show NAME     the guide, front matter removed
 
-A guide is a short file the owner's feedback on how that job is done goes into, by pull request, dated. Scheduled and
-started agents run `agent-guide show NAME` as their first step, so a correction reaches every later run. The
+A guide is a short file the owner's feedback on how that job is done goes into, by pull request, dated. A prompt that
+runs `agent-guide show NAME` as its first step gets every later correction; the baseline tells agents to run it. The
 guides are deployed from the repository to ~/.local/share/agent-guides (AGENT_GUIDES_DIR overrides it).
 """
 import os
@@ -25,7 +25,10 @@ def split(text):
     """(front matter dict, body); a file with no front matter has an empty dict."""
     if not text.startswith("---\n"):
         return {}, text
-    head, sep, body = text[4:].partition("\n---\n")
+    rest = text[4:]
+    head, sep, body = rest.partition("\n---\n")
+    if not sep and rest.endswith("\n---"):  # closed by the last line, with no newline after it
+        head, sep, body = rest[:-4], "\n---", ""
     if not sep:
         return {}, text
     meta = {}
