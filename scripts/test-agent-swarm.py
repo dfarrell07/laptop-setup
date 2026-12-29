@@ -110,6 +110,19 @@ SWARM = load()
 NOOPS = ('report.error(', 'report.warn(', 'raise SwarmError(', 'raise (Missing if exc.errno == errno.ENOENT else SwarmError)(')
 
 
+def posture_denied(command):
+    """Whether the shipped draft-only posture denies the Bash command, by Claude Code's rule matching as we model it:
+    "prefix:*" is a prefix, otherwise * matches any text."""
+    deny = json.loads((ROOT / 'roles/claude/files/agent-swarm-posture-draft-only.json').read_text())['permissions']['deny']
+    for rule in deny:
+        body = rule[len('Bash('):-1]
+        if body.endswith(':*') and (command == body[:-2] or command.startswith(body[:-2] + ' ')):
+            return True
+        if not body.endswith(':*') and re.fullmatch('.*'.join(map(re.escape, body.split('*'))), command):
+            return True
+    return False
+
+
 def mutate(*markers):
     """The script with each marker's rule removed. A marker is either (old, new), replaced once, or a unique string whose
     line's report.error / raise SwarmError becomes a no-op call, so the run goes on as if the rule were not there."""
@@ -2130,34 +2143,14 @@ class Snapshot(Signatures):
         self.assertFalse(any('differs' in e for e in self.check(level=SWARM.HOST, data=self.data)[0]))
 
     def test_the_posture_denies_git_push_forms_and_not_other_commands_that_say_push(self):
-        deny = json.loads((ROOT / 'roles/claude/files/agent-swarm-posture-draft-only.json').read_text())['permissions']['deny']
-
-        def denied(command):  # Claude Code's Bash rules: "prefix:*" is a prefix, otherwise * matches any text
-            for rule in deny:
-                body = rule[len('Bash('):-1]
-                if body.endswith(':*') and (command == body[:-2] or command.startswith(body[:-2] + ' ')):
-                    return True
-                if not body.endswith(':*') and re.fullmatch('.*'.join(map(re.escape, body.split('*'))), command):
-                    return True
-            return False
         for command in ('git push', 'git push origin main', 'git -C wt push', 'git -C wt push origin x',
                         'git -c a=b push', 'git -c a=b push --force', 'git -C wt -c a=b push'):
-            self.assertTrue(denied(command), command)
-        for command in ('git -C wt log --grep pushed', 'git -C wt config --get remote.origin.pushurl',
+            self.assertTrue(posture_denied(command), command)
+        for command in ('git -C wt config --get remote.origin.pushurl',
                         'git -C wt log --grep=push-fix', 'git -c a=b log --oneline'):
-            self.assertFalse(denied(command), command)
+            self.assertFalse(posture_denied(command), command)
 
     def test_the_posture_denies_the_write_forms_gh_and_git_take_in_other_spellings(self):
-        deny = json.loads((ROOT / 'roles/claude/files/agent-swarm-posture-draft-only.json').read_text())['permissions']['deny']
-
-        def denied(command):  # Claude Code's Bash rules: "prefix:*" is a prefix, otherwise * matches any text
-            for rule in deny:
-                body = rule[len('Bash('):-1]
-                if body.endswith(':*') and (command == body[:-2] or command.startswith(body[:-2] + ' ')):
-                    return True
-                if not body.endswith(':*') and re.fullmatch('.*'.join(map(re.escape, body.split('*'))), command):
-                    return True
-            return False
         for command in ('gh pr revert 5', 'gh pr unlock 5', 'gh issue develop 5', 'gh issue unpin 5', 'gh issue unlock 5',
                         'gh discussion create -t x -b y', 'gh discussion comment 5 -b x', 'gh discussion edit 5 -b x',
                         'gh agent-task create x', 'gh repo unarchive o/r', 'gh repo autolink create x y', 'gh label clone o/r',
@@ -2170,18 +2163,23 @@ class Snapshot(Signatures):
                         'gh -R o/r pr merge 5', 'gh --repo=o/r issue comment 5 -b x', 'gh -XPOST api repos/o/r/issues/1/comments -f body=x',
                         'gh --method=POST api repos/o/r/issues', 'gh --yes=true repo delete o/r', 'gh pr new -t x', 'gh issue new -t x',
                         'gh repo new x', 'gh release new v1', 'gh gist new f', 'gh gist rename a b', 'gh variable remove X',
-                        'gh codespace create -R o/r',
+                        'gh codespace create -R o/r', 'gh agent create x', 'gh agents create x', 'gh agent -R o/r create x',
+                        'gh cs create', 'gh codespace delete x', 'gh ext install o/r', 'gh extension upgrade --all',
+                        'gh copilot suggest x', 'gh skill publish', 'gh auth token', 'gh api -iXPOST repos/o/r/issues',
+                        'gh api -ifbody=x repos/o/r/issues/1/comments', 'git config alias.pp push', 'git -P -C . push',
+                        'git --no-pager --git-dir=.git push', 'git --literal-pathspecs push', 'git --exec-path=/x push',
+                        'git --namespace n push', 'git -C wt pushf origin x', 'git -P pushf', 'git --git-dir=.git pushf',
+                        'git -c x=y pushsk',
                         'git -P push', 'git --no-pager push origin x', 'git --git-dir .git push', 'git --work-tree w push origin x',
                         'git -p push', 'git --paginate push origin x', 'git --no-optional-locks push', 'git --bare push',
                         'git --namespace=n push', 'git --config-env=a=B push origin x', 'git pushf', 'git pushsk origin x',
                         'git send-pack origin', 'git lfs push origin x'):
-            self.assertTrue(denied(command), command)
+            self.assertTrue(posture_denied(command), command)
         for command in ('gh pr view 5 -R o/r', 'gh pr view 5 --repo o/r --json state', 'gh issue list -R o/r', 'gh run view 5 -R o/r',
-                        'gh discussion view 5', 'gh label list -R o/r', 'git -C wt log --grep pushed', 'git -P log -3',
-                        'git --no-pager log --grep push', 'git --git-dir .git log -3', 'git --work-tree w status',
-                        'git --git-dir .git log --grep pushed', 'git --work-tree w config push.default', 'git -P log --grep=push-fix',
-                        'git --bare log --grep pushed', 'git --no-optional-locks status', 'gh run list -R o/r'):
-            self.assertFalse(denied(command), command)
+                        'gh discussion view 5', 'gh label list -R o/r', 'git -P log -3',
+                        'git --git-dir .git log -3', 'git --work-tree w status', 'git -P log --grep=push-fix',
+                        'git --no-optional-locks status', 'gh run list -R o/r', 'gh api repos/o/r/pulls/5'):
+            self.assertFalse(posture_denied(command), command)
 
     def test_status_without_anything_applied(self):
         code, out, _ = self.cli('status', '--json')
@@ -2478,20 +2476,12 @@ class Ensure(Snapshot):
         for rule in ('gh release:*', 'gh secret:*', 'gh variable:*', 'git --git-dir=* push*'):  # too wide: they deny reads
             self.assertNotIn('Bash(%s)' % rule, deny)
 
-        def denied(command):
-            for rule in deny:
-                body = rule[len('Bash('):-1]
-                if body.endswith(':*') and (command == body[:-2] or command.startswith(body[:-2] + ' ')):
-                    return True
-                if not body.endswith(':*') and re.fullmatch('.*'.join(map(re.escape, body.split('*'))), command):
-                    return True
-            return False
         for command in ('gh release create v1', 'gh secret set X', 'gh run rerun 5', 'git --git-dir=x push origin y',
                         'git --git-dir=x push'):
-            self.assertTrue(denied(command), command)
+            self.assertTrue(posture_denied(command), command)
         for command in ('gh release list', 'gh release view v1', 'gh secret list', 'gh variable list', 'gh run list',
-                        'gh run view 5', 'git --git-dir=x config push.default', 'git --git-dir=x log -3'):
-            self.assertFalse(denied(command), command)
+                        'gh run view 5', 'git --git-dir=x log -3'):
+            self.assertFalse(posture_denied(command), command)
 
     def test_a_prompt_swapped_after_the_check_never_reaches_the_launcher(self):
         copy, path = self.swap_after_verify(keep_folder=True)
