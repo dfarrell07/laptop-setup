@@ -248,8 +248,12 @@ processes can use `bpf()` (including package-manager dependencies) once unprivil
 - **Bar too wide for the screen:** the Linux bar's text is right-aligned, so when it runs to the screen's width it covers the
   workspace buttons and then the first fields. The fields are kept short (agents show the provider names without "AI";
   disks show the unit once when free and total share it), and the gap after each field is 5 px instead of swaybar's 9
-  (`desktop_i3status_separator_width`; 9 leaves it alone). `desktop_status_extra_temps: false` and `desktop_status_vm: false`
-  drop fields.
+  (`desktop_i3status_separator_width`; 9 leaves it alone). The text also stays inside `desktop_i3status_max_chars` (205, for a
+  1920 px panel at scale 1.25 and 8 pt) so the buttons for workspaces 0 to 9 keep their room: over it the bar gives up the load
+  averages but the first, the counts of 1 in the agent field, then NET, SSD and GPU, in that order. A narrower panel needs a
+  lower number; 0 turns the limit off. `desktop_status_extra_temps: false` and `desktop_status_vm: false` drop fields.
+- **No VM field:** VM is shown only above zero (checked every 30 s), so no field means no running libvirt guest, not a
+  fault; `virsh -r -c qemu:///session list` and `qemu:///system` list them.
 - **VM N:** running virtual machines, shown only above zero and checked every 30 s (`desktop_status_vm: false` drops it).
   Linux counts libvirt guests from `virsh -r` on `qemu:///session` and `qemu:///system`, and asks only while a qemu
   process runs (a URI that errors or takes over 2 s counts nothing); macOS counts running podman machines (Lima, UTM and Tart are not provisioned here, so not counted).
