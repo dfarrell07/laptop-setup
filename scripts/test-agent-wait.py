@@ -274,6 +274,17 @@ class AgentWaitTests(unittest.TestCase):
     def test_cmd_that_never_passes_times_out(self):
         self.assertEqual(wait('--timeout', '2s', '--every', '1s', 'cmd', 'false')[0], 3)
 
+    def test_cmd_with_a_shell_syntax_error_is_a_usage_error_at_once(self):
+        start = time.monotonic()
+        code, _, err = wait('--timeout', '45m', '--every', '1s', 'cmd', 'if then')
+        self.assertEqual(code, 2, err)
+        self.assertIn('syntax', err)
+        self.assertLess(time.monotonic() - start, 5)
+
+    def test_cmd_that_is_valid_but_fails_is_still_retried_until_the_timeout(self):
+        for test in ('false', 'exit 7', 'no-such-command-for-agent-wait'):
+            self.assertEqual(wait('--timeout', '2s', '--every', '1s', 'cmd', test)[0], 3, test)
+
     def test_bad_arguments_exit_2_and_print_usage(self):
         for args in ([], ['pid'], ['pid', 'x'], ['file', 'only-one'], ['cmd'], ['nope'], ['--timeout', 'soon', 'cmd', 'true'],
                      ['--timeout', '13h', 'cmd', 'true'], ['--every'], ['file', 'f', '('], ['pid', '1']):
