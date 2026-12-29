@@ -1311,6 +1311,9 @@ class RenderedConfigTests(unittest.TestCase):
         # asleep GPU is not read; an unreadable or non-numeric file adds nothing; none at all: the bare number
         asleep = [('hwmon7', 'amdgpu', '37000\n', 'suspended')]
         self.assertEqual(names(asleep), ['43.8\u00b0C'])
+        # a sleeping GPU does not hide an awake one of the same name; hwmon10 sorts before hwmon2 as text, still found
+        self.assertEqual(names([('hwmon10', 'amdgpu', '50000\n', 'suspended'), ('hwmon2', 'amdgpu', '41000\n', 'active')]),
+                         ['CPU 43.8\u00b0C', 'GPU 41.0\u00b0C'])
         self.assertEqual(names([('hwmon5', 'nvme', 'junk\n', None), ('hwmon7', 'amdgpu', '\n', None)]), ['43.8\u00b0C'])
         self.assertEqual(names([]), ['43.8\u00b0C'])
         # the first nvme drive only

@@ -323,8 +323,9 @@ cpu_temp_milli() {
 
 # Other temperatures worth reading, found by the hwmon chip's name (the index changes between boots): the GPU
 # (amdgpu) and the first NVMe drive (nvme; its temp1 is the drive's composite temperature). Builtins only, no fork.
-# A graphics chip that is runtime-suspended is not read: the read would wake it. Sets temp_m; fails when the chip is
-# absent, asleep or its reading is not a number. BAR_HWMON_ROOT is for tests.
+# A graphics chip that is runtime-suspended is skipped: the read would wake it. Sets temp_m from the first chip of that
+# name that is awake and readable (hwmon directories in text order, so with two drives which is "first" can change
+# between boots); fails when there is none. BAR_HWMON_ROOT is for tests.
 chip_temp_milli() { # chip name
   local d n
   temp_m=
@@ -336,11 +337,11 @@ chip_temp_milli() { # chip name
     if [[ -f $d/device/power/runtime_status ]]; then
       n=
       { read -r n <"$d/device/power/runtime_status"; } 2>/dev/null
-      [[ $n == suspended || $n == suspending ]] && return 1
+      [[ $n == suspended || $n == suspending ]] && continue
     fi
     { read -r temp_m <"$d/temp1_input"; } 2>/dev/null && [[ $temp_m =~ ^[0-9]{1,7}$ ]] && return 0
-    return 1
   done
+  temp_m=
   return 1
 }
 
