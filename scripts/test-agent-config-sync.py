@@ -317,7 +317,10 @@ class AgentConfigSyncTests(unittest.TestCase):
         header = ' '.join((ROOT / 'roles/claude/templates/agentd.j2').read_text().split())
         for rule in ('push, open PRs, force-push your own branch (warn peers first), and merge once review panels '
                      'pass, CI is green and peers agree', 'pushing a new branch or one with no open PR is also fine',
-                     'Still needs his OK: opening an upstream PR, pushing to a branch that backs an open PR'):
+                     'Still needs his OK: opening an upstream PR, pushing to a branch that backs an open PR',
+                     'On his own PRs, in any repository, no asking: keep the title and description accurate after each push',
+                     'post `/verified by CI` where the repo takes it', '`/retest` when CI failed on infra',
+                     'repos Daniel owns (his account or an org he owns'):
             self.assertIn(rule, header)
         self.assertNotIn('need Daniel', header)
 
