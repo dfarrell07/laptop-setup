@@ -3215,6 +3215,39 @@ class Ensure(Snapshot):
         self.assertEqual(data['started'], 0)
         self.assertIn('applied spec changed', json.dumps(data))  # skipped for that reason, not another
 
+    def test_an_apply_during_a_start_succeeds_and_the_start_says_the_spec_moved(self):
+        # a start takes minutes and apply waits 10 s for the lock: ensure must not hold it across the start
+        real = SWARM.start_standing
+        applied = []
+
+        def apply_then_start(settings, agent, prompt):
+            self.data['machines']['m1']['agents'] = [a for a in self.data['machines']['m1']['agents'] if a['name'] != 'chief']
+            self.data['serial'] = 2
+            self.write_spec()
+            self.sign()
+            t0 = time.monotonic()
+            self.apply()  # fails (exit 1 after the lock wait) when ensure holds the lock
+            applied.append(time.monotonic() - t0)
+            return real(settings, agent, prompt)
+        with mock.patch.object(SWARM, 'start_standing', apply_then_start):
+            code, data, err = self.ensure()
+        self.assertEqual(len(applied), 1)
+        self.assertLess(applied[0], 5)
+        self.assertEqual(data['started'], 1, data)
+        self.assertIn('applied spec changed meanwhile', data['agents'][0]['why'])
+        self.assertIn('close the session by hand', err)
+
+    def test_a_lock_timeout_at_the_recheck_starts_nothing_and_takes_the_attempt_back(self):
+        def busy(lock):
+            raise SWARM.SwarmError('another agent-swarm apply holds %s' % lock.path)
+        with mock.patch.object(SWARM.Lock, '__enter__', busy):
+            code, data, err = self.ensure()
+        self.assertEqual([c for c in self.calls() if c.startswith('run ')], [])
+        self.assertEqual(code, 1, data)
+        self.assertIn('another agent-swarm apply holds', data['agents'][0]['why'])
+        book = json.loads((self.state / SWARM.ENSURE_STARTS).read_text())
+        self.assertEqual(book.get('starts', {}).get('chief', []), [])
+
     def test_a_swarm_session_of_another_agent_with_the_launch_title_is_named_by_the_plan(self):
         # chief renamed in the spec; the earlier swarm session still runs with its launch title: agent-start refuses the start
         def listed(name, title, pair='claude/personal+swarm'):

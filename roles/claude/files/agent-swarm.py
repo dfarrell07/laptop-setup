@@ -2632,6 +2632,15 @@ def cmd_ensure(args, settings):
                         cancel(recent, row, now)
                 else:
                     row.update(state='started', session=session or row['session'])
+                    try:  # an apply that landed during the start (it takes minutes) may have dropped the agent: say so, never stop it
+                        with Lock(os.path.join(state, 'lock')):
+                            moved = (read_current(settings) or '')[:64] != current[:64]
+                    except SwarmError:
+                        moved = True
+                    if moved:
+                        row['why'] = ('started, but the applied spec changed meanwhile: if it no longer declares %s, close the session by hand '
+                                      '(agentd stop %s)' % (agent['name'], row['session']))
+                        say('warning: ' + row['why'], sys.stderr)
                     out['started'] += 1
                     book['dead'].pop(agent['name'], None)
                     book['refused'].pop(agent['name'], None)
