@@ -1338,15 +1338,18 @@ class RenderedConfigTests(unittest.TestCase):
                 self.assertEqual({b.get('separator_block_width') for b in arrays[0]}, {expect})
 
     @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
-    def test_bar_keeps_inside_its_character_budget_so_workspace_buttons_keep_room(self):
-        """Over desktop_i3status_max_chars (the fields' characters plus a cell of gap each) the bar gives up, in this
-        order, the load averages but the first, the counts of 1 in the agent field, NET, SSD, GPU; nothing else; with
-        the VM count showing as well; 0 turns the limit off."""
-        blocks = ('[{"name":"load","full_text":"LOAD 0.95 0.40 0.36"},'
+    def test_bar_shortens_its_text_in_levels_to_stay_inside_its_character_budget(self):
+        """Over desktop_i3status_max_chars (the fields' characters plus a cell of gap each) no field is dropped: the
+        text gets shorter a level at a time (first load average only and no count of 1; shorter names; no units; no
+        labels, the temperatures, VOL, MIC, CTR and VM last), so the workspace buttons keep their room; the VM count
+        shows at every level; 0 turns the limit off."""
+        blocks = ('[{"name":"cpu_usage","full_text":"CPU 09%"},{"name":"load","full_text":"LOAD 0.95 0.40 0.36"},'
                   '{"name":"cpu_temperature","instance":"0","markup":"none","full_text":"44\u00b0C"},'
+                  '{"name":"memory","full_text":"RAM 4.5 GiB/61.4 GiB"},{"name":"disk_info","full_text":"/ 259.2 GiB/952.3 GiB"},'
+                  '{"name":"disk_info","full_text":"/tmp 812.0 MiB/1.1 TiB"},{"name":"battery","full_text":"BAT 96%"},'
+                  '{"name":"volume","full_text":"VOL muted"},'
                   '{"name":"wireless","full_text":"WIFI  63%"},{"name":"time","full_text":"Tue 29 Dec 15:54"}]')
-        ps = 'printf "pts/0 claude claude --name a\\npts/1 codex codex\\n"'
-        virsh = 'echo vm1'
+        ps = 'printf "pts/0 claude claude --name a\\npts/1 codex codex\\npts/2 claude claude\\n"'
 
         def run(budget):
             with tempfile.TemporaryDirectory() as name:
@@ -1364,32 +1367,51 @@ class RenderedConfigTests(unittest.TestCase):
                 # no libvirt session socket (XDG_RUNTIME_DIR is empty), the system one active: one guest
                 arrays, result = self.run_bar(script, name, [blocks], env={
                     'BAR_HWMON_ROOT': str(root), 'XDG_RUNTIME_DIR': str(Path(name, 'run'))}, stubs={
-                    'ps': ps, 'virsh': virsh, 'pgrep': 'exit 0', 'systemctl': 'case "$*" in *virtqemud*) exit 0;; *) exit 1;; esac',
-                    'podman': 'exit 1'})
+                    'ps': ps, 'virsh': 'echo vm1', 'pgrep': 'exit 0',
+                    'systemctl': 'case "$*" in *virtqemud*) exit 0;; *) exit 1;; esac',
+                    'wpctl': 'echo "Volume: 0.40 [MUTED]"', 'podman': 'printf "a\\n"'})
                 self.assertEqual(result.stderr, '')
                 return arrays[0]
-        texts = lambda arr: [b['full_text'] for b in arr]
-        cells = lambda arr: sum(len(t) + 1 for t in texts(arr))
+        cells = lambda arr: sum(len(b['full_text']) + 1 for b in arr)
+        by_name = lambda arr: {b['name']: b['full_text'] for b in arr if b['name'] not in ('disk_info', 'time')}
         full = run(0)
-        self.assertEqual(full[0]['name'], 'load')
-        self.assertIn('LOAD 0.95 0.40 0.36', texts(full))
-        self.assertIn('Claude 1 Codex 1', texts(full))
-        names = [b['name'] for b in full]
-        for wanted in ('temp_GPU', 'temp_SSD', 'net', 'vms'):
-            self.assertIn(wanted, names)
-        self.assertEqual(run(205), full)  # the default budget leaves a normal bar alone
-        trimmed = run(cells(full) - 1)
-        self.assertIn('LOAD 0.95', texts(trimmed))
-        self.assertIn('Claude 1 Codex 1', texts(trimmed))
-        trimmed = run(cells(full) - 11)
-        self.assertIn('Claude Codex', texts(trimmed))
-        self.assertIn('net', [b['name'] for b in trimmed])
-        self.assertLessEqual(cells(trimmed), cells(full) - 11)
-        for budget, gone in [(cells(full) - 20, {'net'}), (cells(full) - 32, {'net', 'temp_SSD'}),
-                             (1, {'net', 'temp_SSD', 'temp_GPU'})]:
-            left = {b['name'] for b in run(budget)}
-            self.assertEqual({'net', 'temp_SSD', 'temp_GPU'} & left, {'net', 'temp_SSD', 'temp_GPU'} - gone, budget)
-            self.assertLessEqual({'vms', 'cpu_temperature', 'agents', 'wireless'}, left)  # never dropped
+        self.assertEqual(run(cells(full)), full)  # exactly the budget: nothing shortened
+        clear = by_name(full)
+        self.assertEqual({k: clear[k] for k in ('load', 'agents', 'temp_GPU', 'memory', 'battery', 'volume', 'wireless')},
+                         {'load': 'LOAD 0.95 0.40 0.36', 'agents': 'Claude 2 Codex 1', 'temp_GPU': 'GPU 37.0\u00b0C',
+                          'memory': 'RAM 4.5/61.4', 'battery': 'BAT 96%', 'volume': 'VOL muted', 'wireless': 'WIFI  63%'})
+        self.assertEqual(clear['cpu_temperature'], 'CPU 43.8\u00b0C')
+        self.assertEqual(clear['vms'], 'VM 1')
+        disks = lambda arr: [b['full_text'] for b in arr if b['name'] == 'disk_info']
+        self.assertEqual(disks(full), ['/ 259.2/952.3G', '/tmp 812.0M/1.1T'])
+        # one run per level, each told to fit in one cell less than the last one took
+        levels, budget = [], cells(full) - 1
+        while len(levels) < 7:
+            arr = run(budget)
+            if levels and cells(arr) == cells(levels[-1]):
+                break
+            levels.append(arr)
+            budget = cells(arr) - 1
+        self.assertGreaterEqual(len(levels), 6)
+        for arr in levels:  # nothing is dropped
+            self.assertEqual([b['name'] for b in arr], [b['name'] for b in full])
+        texts = [by_name(arr) for arr in levels]
+        self.assertEqual((texts[0]['load'], texts[0]['agents']), ('LOAD 0.95', 'Claude 2 Codex'))
+        last = texts[-1]
+        self.assertEqual({k: last[k] for k in ('cpu_usage', 'load', 'cpu_temperature', 'temp_GPU', 'temp_SSD', 'memory',
+                                                'battery', 'wireless', 'volume', 'agents', 'vms')},
+                         {'cpu_usage': '09', 'load': '0.95', 'cpu_temperature': '43.8', 'temp_GPU': '37.0',
+                          'temp_SSD': '32.9', 'memory': '4.5/61.4', 'battery': '96', 'wireless': '63', 'volume': 'off',
+                          'agents': '2/1/0', 'vms': '1'})
+        self.assertEqual(disks(levels[-1]), ['/ 259.2/952.3', '/tmp 812.0M/1.1T'])  # the unit stays where they differ
+        # the steps in between: names, then units, then labels
+        self.assertIn('CLD 2 CDX', [t['agents'] for t in texts])
+        self.assertIn('LOAD 0.95', [t['load'] for t in texts])
+        self.assertTrue(any(t['cpu_temperature'] == 'CPU 43.8' for t in texts))
+        self.assertTrue(any(t['memory'] == '4.5/61.4' and t['cpu_usage'] == 'CPU 09' for t in texts))
+        # each level is shorter than the one before
+        self.assertEqual([cells(a) for a in levels], sorted((cells(a) for a in levels), reverse=True))
+        self.assertGreaterEqual(len({tuple(sorted(t.items())) for t in texts}), 6)
 
     def run_sketchybar_script(self, name, stubs, env=None, stderr=''):
         """Run a rendered SketchyBar script with stub commands first on PATH; returns {item: {key: value}} from the
