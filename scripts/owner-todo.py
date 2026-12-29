@@ -495,6 +495,8 @@ def order_items(items, catalog, unknown=()):
         if item['kind'] == 'action':
             before = item.get('before')
             return (names.index(before) if before in names else len(names), 0)
+        if item.get('name') == 'keyring':
+            return (-2, 0)  # the logins are kept in it: one with a deadline cannot be renewed while it is locked
         return (-1 if item.get('state') == 'expiring' else len(names) + 1, 0)  # a login with a deadline comes before the rest
     ordered = sorted(items, key=rank)
     # A prerequisite prints above what waits on it: a stable topological order, the rank order breaking ties. A cycle keeps the rank order.
