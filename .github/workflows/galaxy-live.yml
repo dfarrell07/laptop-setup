@@ -1,0 +1,63 @@
+---
+name: Galaxy Live Check
+
+# Linting compares the vendored archives with Galaxy only when a change touches what that comparison reads (the
+# "Collections Integrity Check" steps in linting.yml). This is the other half: every day on main, so an archive that
+# Galaxy withdrew or republished after it was vendored shows up within a day, and a red run opens or updates an issue.
+# A red run is either "failed to fetch" (Galaxy was unreachable: run it again later) or "MISMATCH" (an archive differs
+# from what Galaxy publishes: treat as a compromise, SECURITY.md § "Ansible Collections Supply Chain").
+
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  galaxy-live:
+    name: Galaxy Live Hash Check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare every vendored archive with Galaxy
+        run: |
+          scripts/verify-collections-galaxy.sh
+
+  report:
+    name: Create Issue on Failure
+    needs: galaxy-live
+    if: failure()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Create or update the failure issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TITLE="Galaxy live hash check failed on main"
+          BODY="The daily comparison of the vendored collections with Galaxy failed."
+          BODY+=" 'failed to fetch' in the log means Galaxy was unreachable; 'MISMATCH' means an archive differs"
+          BODY+=" from what Galaxy publishes. See run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          EXISTING=$(gh issue list --label bug --state open \
+            --search "\"$TITLE\" in:title" --json number,title \
+            --jq "map(select(.title == \"$TITLE\")) | .[0].number // empty" 2>/dev/null || echo "")
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --body "$BODY"
+          else
+            gh issue create --title "$TITLE" --body "$BODY" --label bug || \
+              echo '::warning::gh issue create failed — check token permissions and label existence'
+          fi

@@ -37,7 +37,16 @@ jobs:
           chmod +x lychee
 
       - name: Check links
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
+          # galaxy.ansible.com answered 503 for over twelve hours on 2026-12-29, which failed this required check on every
+          # pull request. A pull request does not check that host; the weekly run does, and opens an issue when it is down.
+          # No status other than the accepted ones passes anywhere.
+          skip_galaxy=()
+          if [ "$EVENT_NAME" = pull_request ]; then
+            skip_galaxy=(--exclude '^https://galaxy\.ansible\.com(/|$)')
+          fi
           ./lychee \
             --no-progress \
             --accept '100..=103,200..=299,429' \
@@ -46,6 +55,7 @@ jobs:
             --exclude-path .claude \
             --exclude 'registry\.redhat\.io' \
             --exclude 'github\.com/dfarrell07/laptop-setup/security' \
+            "${skip_galaxy[@]}" \
             '**/*.md'
 
   report:

@@ -362,6 +362,276 @@ class WorkflowGuardTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0 if accepted else 1, result.stderr)
 
 
+class GalaxyLiveCheckTests(unittest.TestCase):
+    """The live Galaxy comparison runs on a change to what it reads, and daily on main; every doubt keeps it on."""
+
+    ZERO = '0' * 40
+    GIT_ENV = dict(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@example.invalid',
+                   GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@example.invalid')
+    # Everything the Collections Integrity step runs or reads, and what installs the collections the other jobs use
+    READ = ['collections-dist/community-general-13.5.0.tar.gz', 'collections-dist/SHA256SUMS', 'collections-dist/SHA256SUMS.asc',
+            'collections-dist/PYTHON_MANIFEST.json', 'collections-dist/signing-key.asc', 'collections-dist/new-1.0.0.tar.gz',
+            'requirements.yml', 'scripts/verify-collections-galaxy.sh', 'scripts/verify-collections-galaxy.sh.sha256',
+            'scripts/verify-collections.sh', 'scripts/verify-collections.sh.sha256', 'scripts/verify-vendor-tarball.sh',
+            'scripts/gen-collection-manifest.py', 'scripts/gpg-policy.sh', '.gpg-enforcement',
+            '.github/workflows/linting.yml', '.github/workflows/galaxy-live.yml', '.github/workflows/molecule.yml',
+            '.github/actions/ci-setup/action.yml', '.github/scripts/x.sh', 'molecule/fedora/collections.yml',
+            'molecule/x/requirements.yml', 'Makefile', 'GNUmakefile', 'makefile', '.gitattributes', 'roles/x/.gitattributes', '.gitmodules']
+    NOT_READ = ['docs/x.md', 'README.md', 'SECURITY.md', 'Makefile.bak', 'roles/Makefile', 'roles/system/tasks/main.yml', 'scripts/pr-land.py',
+                'scripts/test-verify-collections-galaxy.py', 'scripts/verify-collection.txt', 'scripts/not-gpg-policy.sh',
+                'molecule/fedora/converge.yml', 'molecule/fedora/deep/collections.yml', 'my-collections-dist/x', 'requirements.yml.bak', 'collections-dist-old/x']
+
+    def step(self, name):
+        return next(s for s in JOBS['repository-guards']['steps'] if s.get('name', '').startswith(name + ' — Verify'))
+
+    def scope_step(self):
+        return next(s for s in JOBS['repository-guards']['steps'] if s.get('id') == 'galaxy_scope')
+
+    def repo(self, directory, base_files, head_files):
+        """A throwaway repository with a base commit and a head commit; returns (repo path, base sha, head sha)."""
+        repo = Path(directory) / 'repo'
+        env = dict(os.environ, **self.GIT_ENV)
+
+        def git(*args):
+            return subprocess.run(['git', '-C', str(repo), *args], env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+        def commit(files, *parents):  # plumbing: no hook runs in this throwaway repository
+            for path in repo.rglob('*'):
+                if path.is_file() and '.git' not in path.relative_to(repo).parts:
+                    path.unlink()
+            for name, content in files.items():
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                (repo / name).write_text(content)
+            git('add', '-A')
+            return git('commit-tree', git('write-tree'), '-m', 'fixture', *parents)
+
+        repo.mkdir()
+        git('init', '-q')
+        base = commit(base_files)
+        head = commit(head_files, '-p', base)
+        git('update-ref', 'HEAD', head)
+        return repo, base, head
+
+    def scope(self, base_files, head_files, event='pull_request', base=None, head=None, mutate=None, path=None):
+        """Run the scope step as written; its `live` output ('' when it wrote none)."""
+        with tempfile.TemporaryDirectory() as directory:
+            repo, base_sha, head_sha = self.repo(directory, base_files, head_files)
+            output = Path(directory) / 'output'
+            env = dict(os.environ, **self.GIT_ENV, EVENT_NAME=event, BASE_SHA=base_sha if base is None else base,
+                       HEAD_SHA=head_sha if head is None else head, GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(Path(directory) / 'sum'))
+            if path:
+                env['PATH'] = path(directory) + os.pathsep + env['PATH']
+            result = subprocess.run(['bash', '-e', '-c', self.scope_step()['run']], cwd=repo, env=env, capture_output=True, text=True)
+            written = dict(line.split('=', 1) for line in output.read_text().splitlines()) if output.exists() else {}
+            self.reason = written.get('reason', '')
+            return written.get('live', ''), result
+
+    def test_a_change_to_a_file_the_check_reads_runs_it(self):
+        for path in self.READ:
+            with self.subTest(path=path):
+                live, result = self.scope({'docs/a.md': 'a\n', path: 'one\n'}, {'docs/a.md': 'a\n', path: 'two\n'})
+                self.assertEqual(live, 'true', result.stderr)
+        for path in self.READ[:1] + self.READ[6:7] + self.READ[-3:]:
+            with self.subTest(path=path, change='added or deleted'):
+                self.assertEqual(self.scope({'docs/a.md': 'a\n'}, {'docs/a.md': 'a\n', path: 'new\n'})[0], 'true')
+                self.assertEqual(self.scope({'docs/a.md': 'a\n', path: 'old\n'}, {'docs/a.md': 'a\n'})[0], 'true')
+
+    def test_a_grep_error_does_not_count_as_no_match(self):
+        def broken_grep(directory):  # exits 2 as grep does on an error, only for the match against the read paths
+            fake = Path(directory) / 'bin'
+            fake.mkdir()
+            (fake / 'grep').write_text('#!/bin/sh\n[ "$1" = -Eiq ] && exit 2\nexec /usr/bin/grep "$@"\n')
+            (fake / 'grep').chmod(0o755)
+            return str(fake)
+        live, result = self.scope({'docs/a.md': 'a\n'}, {'docs/a.md': 'b\n'}, path=broken_grep)
+        self.assertEqual(live, 'true', result.stderr)
+        self.assertIn('could not be matched', self.reason)
+
+    def test_a_change_to_other_files_skips_it_and_says_why(self):
+        for path in self.NOT_READ:
+            with self.subTest(path=path):
+                live, result = self.scope({'docs/a.md': 'a\n', path: 'one\n'}, {'docs/a.md': 'a\n', path: 'two\n'})
+                self.assertEqual(live, 'false', result.stderr)
+        live, result = self.scope({'docs/a.md': 'a\n', 'docs/b.md': 'b\n'}, {'docs/a.md': 'a\n', 'docs/b.md': 'c\n', 'README.md': 'r\n'})
+        self.assertEqual(live, 'false')
+        self.assertIn('skipped', result.stdout + result.stderr)
+
+    def test_one_read_file_among_many_others_runs_it(self):
+        base = {f'docs/{n}.md': 'a\n' for n in range(30)}
+        head = dict(base, **{f'docs/{n}.md': 'b\n' for n in range(30)}, **{'collections-dist/SHA256SUMS': 'x\n'})
+        self.assertEqual(self.scope(base, head)[0], 'true')
+
+    def test_a_file_moved_out_of_a_read_path_or_renamed_runs_it(self):
+        body = 'the same content on both sides\n' * 8
+        for src, dst in [('collections-dist/x.tar.gz', 'docs/x.tar.gz'), ('docs/x.tar.gz', 'collections-dist/x.tar.gz'),
+                         ('scripts/verify-collections-galaxy.sh', 'scripts/old/verify.sh'), ('requirements.yml', 'docs/r.yml'),
+                         ('.github/workflows/linting.yml', 'docs/linting.yml')]:
+            with self.subTest(src=src, dst=dst):
+                self.assertEqual(self.scope({src: body}, {dst: body})[0], 'true')
+
+    def test_path_spelling_does_not_hide_a_read_file(self):
+        for path in ['Collections-Dist/x.tar.gz', 'COLLECTIONS-DIST/SHA256SUMS', 'Requirements.YML', '.GitHub/workflows/linting.yml',
+                     'collections-dist/dir name/é ü.tar.gz', 'collections-dist/a\nb', 'docs/a\ncollections-dist/b', 'collections-dist/"q"']:
+            with self.subTest(path=path):
+                self.assertEqual(self.scope({'docs/a.md': 'a\n'}, {'docs/a.md': 'a\n', path: 'x\n'})[0], 'true')
+
+    def test_a_changed_symlink_in_place_of_a_read_directory_runs_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo, base, head = self.repo(directory, {'collections-dist/SHA256SUMS': 'x\n', 'docs/a.md': 'a\n'}, {'docs/a.md': 'a\n'})
+            env = dict(os.environ, **self.GIT_ENV)
+            shutil.rmtree(repo / 'collections-dist', ignore_errors=True)
+            (repo / 'collections-dist').symlink_to('docs')
+            subprocess.run(['git', '-C', str(repo), 'add', '-A'], env=env, check=True)
+            tree = subprocess.run(['git', '-C', str(repo), 'write-tree'], env=env, check=True, capture_output=True, text=True).stdout.strip()
+            head = subprocess.run(['git', '-C', str(repo), 'commit-tree', tree, '-p', head, '-m', 'link'], env=env, check=True,
+                                  capture_output=True, text=True).stdout.strip()
+            output = Path(directory) / 'output'
+            env.update(EVENT_NAME='pull_request', BASE_SHA=base, HEAD_SHA=head, GITHUB_OUTPUT=str(output))
+            subprocess.run(['git', '-C', str(repo), 'checkout', '-q', head], env=env, check=True, capture_output=True)
+            subprocess.run(['bash', '-e', '-c', self.scope_step()['run']], cwd=repo, env=env, check=True, capture_output=True)
+            self.assertIn('live=true', output.read_text())
+
+    def test_when_the_changed_files_cannot_be_determined_it_runs(self):
+        same = {'docs/a.md': 'a\n'}
+        other = {'docs/a.md': 'b\n'}
+        for event in ('schedule', 'workflow_dispatch', 'merge_group', '', 'pull_request_target', 'push'):
+            with self.subTest(event=event):
+                self.assertEqual(self.scope(same, other, event=event)[0], 'true')
+        cases = {'no base': dict(base=''), 'zero base': dict(base=self.ZERO), 'unknown base': dict(base='1' * 40),
+                 'not a sha': dict(base='main'), 'option as base': dict(base='--output=/dev/null'), 'short base': dict(base='abc123'),
+                 'no head': dict(head=''), 'unknown head': dict(head='2' * 40), 'option as head': dict(head='-h'),
+                 'an upper case sha': dict(base='A' * 40)}
+        for label, kwargs in cases.items():
+            with self.subTest(case=label):
+                self.assertEqual(self.scope(same, other, **kwargs)[0], 'true')
+
+    def test_an_empty_diff_runs_it(self):
+        # nothing to compare is not proof that nothing changed: an empty list from a base that differs is unexpected
+        self.assertEqual(self.scope({'docs/a.md': 'a\n'}, {'docs/a.md': 'a\n'})[0], 'true')
+
+    def test_the_check_step_reads_the_scope_output_only_as_the_word_false(self):
+        step = self.step('Collections Integrity Check')
+        self.assertEqual(step['env']['LIVE'], '${{ steps.galaxy_scope.outputs.live }}')
+        self.assertEqual(step.get('if'), '${{ !cancelled() }}', 'the step must run whatever the scope step did')
+
+    def integrity(self, live, galaxy_ok=True, local_ok=True, enforce_gpg=False):
+        """Run the Collections Integrity step with stub scripts; (returncode, which scripts ran, output)."""
+        step = self.step('Collections Integrity Check')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'scripts').mkdir()
+            (root / 'collections-dist').mkdir()
+            (root / 'collections-dist/signing-key.asc').write_text('a real key\n' if enforce_gpg else 'INVALID-STUB-KEY-PLACEHOLDER\n')
+            for name, ok in (('verify-collections-galaxy.sh', galaxy_ok), ('verify-collections.sh', local_ok)):
+                (root / 'scripts' / name).write_text(f'#!/bin/sh\necho {name} >> "$RAN"\nexit {0 if ok else 1}\n')
+                (root / 'scripts' / name).chmod(0o755)
+            (root / 'scripts/gpg-policy.sh').write_text('#!/bin/sh\necho %s\n' % ('enabled' if enforce_gpg else 'disabled'))
+            (root / 'bin').mkdir()
+            (root / 'bin/gpg').write_text('#!/bin/sh\necho gpg-import >> "$RAN"\n')
+            (root / 'bin/gpg').chmod(0o755)
+            (root / 'scripts/gpg-policy.sh').chmod(0o755)
+            env = dict(os.environ, RAN=str(root / 'ran'), PATH=str(root / 'bin') + os.pathsep + os.environ['PATH'])
+            env.pop('LIVE', None)
+            for key, value in step.get('env', {}).items():
+                env[key] = value if '${{' not in str(value) else ''
+            if live is not None:
+                env['LIVE'] = live
+                env['LIVE_REASON'] = 'no read file changed'
+            result = subprocess.run(['bash', '-e', '-c', step['run']], cwd=root, env=env, capture_output=True, text=True)
+            ran = (root / 'ran').read_text().split() if (root / 'ran').exists() else []
+            return result.returncode, ran, result.stdout + result.stderr
+
+    def test_only_the_word_false_skips_the_live_comparison_and_the_local_check_always_runs(self):
+        code, ran, out = self.integrity('false')
+        self.assertEqual((code, ran), (0, ['verify-collections.sh']), out)
+        self.assertIn('skipped', out)
+        for live in ('true', '', 'False', 'FALSE', ' false', 'false ', 'no', '0', 'null', None):
+            with self.subTest(live=live):
+                code, ran, out = self.integrity(live)
+                self.assertEqual((code, ran), (0, ['verify-collections.sh', 'verify-collections-galaxy.sh']), out)
+
+    def test_an_enforced_signing_key_is_imported_before_the_local_check_reads_the_signature(self):
+        # SKIP_GPG_VERIFY=1 makes verify-collections.sh only warn about a signature whose key is not in the keyring
+        code, ran, out = self.integrity('true', enforce_gpg=True)
+        self.assertEqual((code, ran), (0, ['gpg-import', 'verify-collections.sh', 'verify-collections-galaxy.sh']), out)
+
+    def test_a_failing_local_check_does_not_stop_the_live_comparison(self):
+        code, ran, out = self.integrity('true', local_ok=False)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(ran, ['verify-collections.sh', 'verify-collections-galaxy.sh'], out)
+
+    def test_a_failing_live_comparison_or_local_check_fails_the_step(self):
+        self.assertNotEqual(self.integrity('true', galaxy_ok=False)[0], 0)
+        self.assertNotEqual(self.integrity('true', local_ok=False)[0], 0)
+        self.assertNotEqual(self.integrity('false', local_ok=False)[0], 0)
+        self.assertEqual(self.integrity('false', galaxy_ok=False)[0], 0)  # not run, so its stub's exit is never reached
+
+    def test_the_scope_step_precedes_the_check_and_runs_even_when_an_earlier_step_failed(self):
+        names = [s.get('name', '') for s in JOBS['repository-guards']['steps']]
+        scope = next(i for i, s in enumerate(JOBS['repository-guards']['steps']) if s.get('id') == 'galaxy_scope')
+        self.assertEqual(scope, 1, 'right after the checkout: no script of the change may run before it')
+        self.assertIn('actions/checkout', JOBS['repository-guards']['steps'][0]['uses'])
+        check = next(i for i, n in enumerate(names) if n.startswith('Collections Integrity Check — Verify'))
+        self.assertEqual(check, scope + 1, 'before any step that runs a script or the Makefile of the change')
+        self.assertEqual(self.scope_step().get('if'), '${{ !cancelled() }}')
+        self.assertEqual(JOBS['repository-guards']['steps'][0].get('with', {}).get('fetch-depth'), 0)  # the base commit is there
+
+    def test_the_scope_step_takes_the_event_base_not_a_value_a_change_can_set(self):
+        env = self.scope_step()['env']
+        self.assertEqual(env['EVENT_NAME'], '${{ github.event_name }}')
+        self.assertEqual(env['BASE_SHA'], '${{ github.event.pull_request.base.sha }}')
+        self.assertEqual(env['HEAD_SHA'], '${{ github.event.pull_request.head.sha }}')
+
+    def test_a_push_to_main_always_runs_the_live_comparison(self):
+        # pending runs of rapid pushes are cancelled, so a push's own diff can miss an earlier push's archive change
+        live, _ = self.scope({'docs/a.md': 'a\n'}, {'docs/a.md': 'b\n'}, event='push')
+        self.assertEqual(live, 'true')
+
+    def test_a_daily_run_on_main_compares_every_archive_and_files_an_issue(self):
+        workflow = yaml.safe_load((ROOT / '.github/workflows/galaxy-live.yml').read_text())
+        triggers = workflow.get('on', workflow.get(True))
+        self.assertEqual(set(triggers), {'schedule', 'workflow_dispatch'})
+        (cron,) = triggers['schedule']
+        minute, hour, dom, month, dow = cron['cron'].split()
+        self.assertTrue(minute.isdigit() and hour.isdigit() and (dom, month, dow) == ('*', '*', '*'), 'a fixed time, every day')
+        self.assertEqual(workflow['permissions'], {'contents': 'read'})
+        job = workflow['jobs']['galaxy-live']
+        runs = [s.get('run', '') for s in job['steps']]
+        self.assertIn('scripts/verify-collections-galaxy.sh', [r.strip() for r in runs])
+        self.assertNotIn('if', job)
+        self.assertFalse([s for s in job['steps'] if 'continue-on-error' in s or 'if' in s], 'no step may be skipped or tolerated')
+        self.assertNotIn('continue-on-error', job)
+        report = workflow['jobs']['report']
+        self.assertEqual(report['needs'], 'galaxy-live')
+        self.assertEqual(report['if'], 'failure()')
+        self.assertEqual(report['permissions'], {'issues': 'write'})
+        for step in job['steps']:
+            if 'uses' in step:
+                self.assertRegex(step['uses'], r'@[0-9a-f]{40}$')
+
+    def test_a_pull_request_leaves_out_the_galaxy_site_from_the_link_check_and_the_weekly_run_does_not(self):
+        workflow = yaml.safe_load((ROOT / '.github/workflows/links.yml').read_text())
+        step = next(s for s in workflow['jobs']['links']['steps'] if s.get('name') == 'Check links')
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, 'lychee').write_text('#!/bin/sh\nprintf "%s\\n" "$@" > args\n')
+            Path(directory, 'lychee').chmod(0o755)
+            seen = {}
+            for event in ('pull_request', 'schedule', 'workflow_dispatch'):
+                env = dict(os.environ, EVENT_NAME=event)
+                subprocess.run(['bash', '-e', '-c', step['run']], cwd=directory, env=env, check=True, capture_output=True)
+                seen[event] = Path(directory, 'args').read_text().splitlines()
+        exclude = '^https://galaxy\\.ansible\\.com(/|$)'
+        self.assertIn(exclude, seen['pull_request'])
+        self.assertNotIn(exclude, seen['schedule'])
+        self.assertNotIn(exclude, seen['workflow_dispatch'])
+        self.assertEqual(sum('galaxy' in a for a in seen['pull_request']), 1)
+        for args in seen.values():
+            self.assertIn('registry\\.redhat\\.io', args)
+            self.assertEqual(args[-1], '**/*.md')
+            self.assertIn('100..=103,200..=299,429', args)  # no 5xx is accepted anywhere
+        self.assertEqual(step['env']['EVENT_NAME'], '${{ github.event_name }}')
+
+
 class AggregatorTests(unittest.TestCase):
     """Branch protection requires only the aggregators, so each must fail unless every check it stands for passed."""
 
