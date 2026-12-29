@@ -190,9 +190,11 @@ def hook_path(hook):
 
 
 def finished(p):
-    """Whether the task this handoff describes was marked done and not taken up again since."""
+    """Whether the task this handoff describes was marked done and not taken up again since. A done marker dated further
+    ahead than MARKER_SKEW (the clock was stepped back after it) is not a word: it would outlast a re-taken task."""
     try:
-        return done_path(p).stat().st_mtime >= p.stat().st_mtime
+        done = done_path(p).stat().st_mtime
+        return done >= p.stat().st_mtime and done - time.time() <= MARKER_SKEW
     except OSError:
         return False
 
