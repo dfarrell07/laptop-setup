@@ -683,7 +683,7 @@ def standing_hold(hook, p):
     if not STANDING.search(p.read_text(errors="replace")):
         return None
     held = p.with_suffix(".held")
-    if held.exists() and time.time() - held.stat().st_mtime < HOLD_EVERY:
+    if held.exists() and 0 <= time.time() - held.stat().st_mtime < HOLD_EVERY:  # a marker dated ahead is stale
         return None  # asked a moment ago: never trap a session
     held.touch()
     return (f"Your handoff ({p}) has standing work, and nothing would wake you after this turn. Take the next useful "
@@ -786,7 +786,7 @@ def idle_hold(hook):
         what = "your last message promises to continue, and nothing is running that would wake you"
     held = DIR / f"wait-held-{hashlib.sha256(str(session).encode()).hexdigest()}"
     try:
-        if time.time() - held.stat().st_mtime < WAIT_HOLD_EVERY:
+        if 0 <= time.time() - held.stat().st_mtime < WAIT_HOLD_EVERY:  # a marker dated ahead is stale
             return None  # asked a moment ago: never trap a session
     except OSError:
         pass
@@ -881,7 +881,7 @@ def restart_live(session):
     marker = restart_marker_path(session)
     for f, lives in ((marker, 3600), (marker.with_suffix(".claimed"), CLAIM_LIVES)):
         try:
-            if time.time() - f.stat().st_mtime < lives:
+            if 0 <= time.time() - f.stat().st_mtime < lives:  # a marker dated ahead is stale: removed below
                 return True
             f.unlink()
         except OSError:
@@ -933,7 +933,7 @@ def restart_pending(hook):
     if not isinstance(session, str):
         return False
     try:
-        return time.time() - restart_marker_path(session).stat().st_mtime < RESTART_GRACE
+        return 0 <= time.time() - restart_marker_path(session).stat().st_mtime < RESTART_GRACE
     except OSError:
         return False
 

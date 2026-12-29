@@ -473,6 +473,20 @@ class AgentHandoffTests(unittest.TestCase):
         os.utime(marker, (past, past))
         self.assertEqual(self.stop_waiting(session, 'Waiting for CI to finish.')['decision'], 'block')
 
+    def test_a_hold_marker_dated_in_the_future_is_stale_not_a_reason_to_stay_quiet(self):
+        # the clock was set back: a marker an hour ahead is not "asked a moment ago"
+        session, path = self.standing_session()
+        self.assertEqual(self.stop_standing(session)['decision'], 'block')
+        marker = path.with_suffix('.held')
+        future = time.time() + 3600
+        os.utime(marker, (future, future))
+        self.assertEqual(self.stop_standing(session)['decision'], 'block')
+        session, _ = self.standing_session('Goal: x\n')
+        self.stop_waiting(session, 'Waiting for CI to finish.')
+        marker = next((self.home / '.local/state/agent-handoff').glob('wait-held-*'))
+        os.utime(marker, (future, future))
+        self.assertEqual(self.stop_waiting(session, 'Waiting for CI to finish.')['decision'], 'block')
+
     def test_stop_lets_a_session_end_that_is_not_promising_anything(self):
         session, _ = self.standing_session('Goal: x\n')
         for text in ('Done. PR 12 merged and applied.', 'The gate passed.', 'Which option do you want? I will wait for you.',
@@ -1260,6 +1274,27 @@ class OwnerHoldClaimTests(unittest.TestCase):
         self.old_marker(time.time() + 3600)
         self.assertIn('owner-only trigger', self.mod.owner_hold(self.hook, self.handoff))
         self.assertIsNone(self.mod.owner_hold(self.hook, self.handoff))  # the fresh claim holds
+
+
+class FutureRestartMarkerTests(unittest.TestCase):
+    """A restart marker dated in the future (the clock was set back) is neither live nor pending."""
+
+    def test_restart_live_and_pending_ignore_a_future_marker(self):
+        spec = importlib.util.spec_from_file_location('agent_handoff', SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as tmp:
+            session = 'session-id-1234'
+            marker = Path(tmp) / 'marker.json'
+            mod.restart_marker_path = lambda _session: marker
+            marker.write_text('{}')
+            self.assertTrue(mod.restart_pending({'session_id': session}))  # a fresh one still counts
+            self.assertTrue(mod.restart_live(session))
+            future = time.time() + 3600
+            os.utime(marker, (future, future))
+            self.assertFalse(mod.restart_pending({'session_id': session}))
+            self.assertFalse(mod.restart_live(session))
+            self.assertFalse(marker.exists())  # and the stale one is removed, as an old one is
 
 
 class ProcessStartTests(unittest.TestCase):
