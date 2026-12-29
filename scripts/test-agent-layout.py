@@ -699,25 +699,67 @@ elif name == "tmux":
     args = args[2:] if args[0] == "-S" else args
     if server not in state["servers"]:
         sys.exit("no server running on " + server)
-    for row in state["servers"][server]["clients" if args[0] == "list-clients" else "panes"]:
+    if state["servers"][server].get("hangs"):
+        sys.exit("lost server")
+    panes = state["servers"][server]["panes"]
+    ids = {}  # a session's id stays when it is renamed: here, from its first pane's pid
+    for row in panes:
+        ids.setdefault(row[3], "$%d" % row[0])
+    if args[0] == "list-clients":
+        rows = state["servers"][server]["clients"]
+    elif args[0] == "list-sessions":
+        rows = [(ids[row[3]], row[1], row[3]) for row in panes if row[3] not in state.get("ended", [])]
+    else:
+        rows = [(row[0], ids[row[3]], *row[1:]) for row in panes]
+    for row in rows:
         print("\t".join(map(str, row)))
 elif name == "claude":
     print(json.dumps([{"pid": p, "status": s} for p, s in state["busy"]]))
 elif name in ("osascript", "open"):
-    state["windows"].append({"window-id": 100 + len(state["windows"]),
-                             "app-name": "Terminal" if name == "osascript" else args[1]})
+    if name == "open" and state.get("open_fails"):
+        sys.exit("cannot open")
+    wid = state["next"] = state.get("next", 100) + 1
+    window = {"window-id": wid, "app-name": "Terminal" if name == "osascript" else args[1], "workspace": "1"}
+    if name == "open" and "-e" in args:
+        # as Ghostty does it: the app, login(1) below it, and the tmux client below that
+        argv = args[args.index("-e") + 1:]
+        server = argv[2] if argv[1] == "-S" else "default"
+        session = argv[-1].lstrip("=")
+        if argv[0].endswith("agent-start"):
+            server = next(x for x in state["servers"] if x.endswith("agent-start/tmux.sock"))
+        app = window["app-pid"] = wid * 1000
+        state["procs"] += [[app, 1, "/Applications/Ghostty.app/Contents/MacOS/ghostty"], [app + 1, app, "login"],
+                           [app + 2, app + 1, "tmux"]]
+        state["servers"][server]["clients"].append([app + 2, session])
+    if not state.get("no_window"):
+        state["windows"].append(window)
     with open(state_path, "w") as f:
         json.dump(state, f)
+elif name == "aerospace" and state.get("aerospace_down"):
+    sys.exit("cannot connect to AeroSpace")
 elif name == "aerospace" and args[0] == "list-windows":
     print(json.dumps(state["windows"]))
-elif name == "aerospace" and args[0] == "move-node-to-workspace" and state.get("move_fails"):
-    sys.exit("no such window")
+elif name == "aerospace" and args[0] == "list-workspaces":
+    print(json.dumps([{"workspace": str(n), "monitor-id": 1} for n in range(1, 11)]))
+elif name == "aerospace" and args[0] == "move-node-to-workspace":
+    fails = state.get("fail_moves", {})
+    if state.get("move_fails") or fails.get(args[3]):
+        if fails.get(args[3]):
+            fails[args[3]] -= 1
+            with open(state_path, "w") as f:
+                json.dump(state, f)
+        sys.exit("no such window")
+    for w in state["windows"]:
+        if str(w["window-id"]) == args[2]:
+            w["workspace"] = args[3]
+    with open(state_path, "w") as f:
+        json.dump(state, f)
 '''
 EVIL = 'x\'; do shell script "touch /tmp/p" --'
 
 
 class MacTests(unittest.TestCase):
-    """status and show on macOS, against fake tmux, ps, osascript, open and aerospace on a private PATH."""
+    """status, show and the daemon on macOS, against fake tmux, ps, osascript, open and aerospace on a private PATH."""
 
     def setUp(self):
         d = Path(tempfile.mkdtemp())
@@ -734,15 +776,23 @@ class MacTests(unittest.TestCase):
                       (200, 1, "zsh"), (300, 1, "zsh"), (301, 300, "codex"), (400, 1, "sshd-session: u@ttys001"),
                       (401, 400, "tmux"), (500, 1, "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"),
                       (501, 500, "tmux"), (600, 1, "bash"), (601, 600, "claude")],
-            "servers": {"default": {"panes": [(100, src + "/sub", "ls-1"), (200, src, "plain"), (300, src, EVIL)],
+            "servers": {"default": {"panes": [(100, 10, src + "/sub", "ls-1"), (200, 11, src, "plain"),
+                                             (300, 12, src, EVIL)],
                                     "clients": [(401, "ls-1")]},  # only from ssh: not on this screen
-                        str(self.home / ".local/state/agent-start/tmux.sock"): {"panes": [(600, src, "job")],
+                        str(self.home / ".local/state/agent-start/tmux.sock"): {"panes": [(600, 13, src, "job")],
                                                                                 "clients": []}},
             "busy": [(102, "busy")], "windows": [{"window-id": 7, "app-name": "Terminal"}]}
         self.save()
         self.config({"projects": [{"name": "ls", "paths": ["~/src/ls"], "workspace": 3}], "terminal": "terminal"})
-        env = {"PATH": str(self.bin), "AL_FAKE": str(self.fake)}
+        self.sockets = d / "t" / f"tmux-{os.getuid()}"
+        self.sockets.mkdir(parents=True)
+        self.widths = [1600]
+        self.locked = False
+        env = {"PATH": str(self.bin), "AL_FAKE": str(self.fake), "TMUX_TMPDIR": str(d / "t")}
         for patch in (unittest.mock.patch.dict(os.environ, env), unittest.mock.patch.object(al, "MACOS", True),
+                      unittest.mock.patch.object(al, "STATE_DIR", self.home / ".local/state/agent-layout"),
+                      unittest.mock.patch.object(al, "display_widths", lambda: self.widths),
+                      unittest.mock.patch.object(al, "screen_locked", lambda: self.locked),
                       unittest.mock.patch.object(al, "HOME", self.home),
                       unittest.mock.patch.object(al, "START_SOCKET", self.home / ".local/state/agent-start/tmux.sock"),
                       unittest.mock.patch.object(al.time, "sleep", lambda s: None)):
@@ -753,6 +803,326 @@ class MacTests(unittest.TestCase):
 
     def save(self):
         (self.fake / "state.json").write_text(json.dumps(self.state))
+
+    # ---- the daemon
+
+    def daemon_setup(self, sessions=(), **config):
+        """A daemon with Ghostty windows; sessions: (name, project folder, created) running claude, on the default
+        server, in place of setUp's."""
+        for i, (name, folder, created) in enumerate(sessions):
+            if not i:
+                self.state["servers"] = {"default": {"panes": [], "clients": []}}
+                self.state["procs"], self.state["windows"] = [], []
+            self.add_session(name, folder, created, save=False)
+        self.save()
+        self.config({"projects": [{"name": n, "paths": [f"~/src/{n}"]} for n in ("ls", "other")],
+                     "terminal": "ghostty", **config})
+        return al.MacDaemon(al.load_config(self.home / ".config/agent-layout/config.json"))
+
+    def add_session(self, name, folder="ls", created=1, server="default", save=True):
+        if save:  # keep what the fakes wrote
+            self.state = json.loads((self.fake / "state.json").read_text())
+        pid = 1000 + 10 * len(self.state["procs"])
+        self.state["procs"] += [[pid, 1, "zsh"], [pid + 1, pid, "claude"]]
+        self.state["servers"].setdefault(server, {"panes": [], "clients": []})["panes"].append(
+            [pid, created, f"{self.home}/src/{folder}", name])
+        if save:
+            self.save()
+
+    def change(self, **values):
+        self.state = json.loads((self.fake / "state.json").read_text())
+        self.state.update(values)
+        self.save()
+
+    def opened(self):
+        return [c[-1].lstrip("=") for c in self.calls("open")]
+
+    def windows(self):
+        data = json.loads((self.fake / "state.json").read_text())
+        return {w["window-id"]: w["workspace"] for w in data["windows"]}
+
+    def moves(self):
+        return [c for c in self.calls("aerospace") if not c[0].startswith("list-")]
+
+    def mac_state(self):
+        return json.loads((self.home / ".local/state/agent-layout/macos.json").read_text())
+
+    def test_daemon_opens_every_unshown_session_once_on_all_sockets(self):
+        (self.sockets / "extra").touch()
+        d = self.daemon_setup()
+        self.add_session("on-l", server=str(self.sockets / "extra"), created=20)
+        d.poll()
+        self.assertEqual(self.calls("open")[0][:3], ["-gna", "Ghostty", "--args"])  # -g: the focus stays
+        # ls-1 has only an ssh client; EVIL's name is never passed to a terminal; "plain" runs no agent
+        self.assertEqual(self.opened(), ["ls-1", "job", "on-l"])
+        self.assertEqual(self.calls("open")[0][-5:], ["-e", str(self.bin / "tmux"), "attach-session", "-t", "=ls-1"])
+        self.assertIn(str(self.sockets / "extra"), self.calls("open")[2])
+        self.assertEqual(self.calls("open")[1][-3:], [f"{self.home}/.local/bin/agent-start", "attach", "job"])
+        d.poll()
+        al.MacDaemon(d.config).poll()  # a restarted daemon
+        self.assertEqual(len(self.opened()), 3)
+
+    def test_daemon_leaves_a_session_a_terminal_shows_alone(self):
+        self.state["servers"]["default"]["clients"].append((501, "ls-1"))
+        d = self.daemon_setup()
+        d.poll()
+        self.assertEqual(self.opened(), ["job"])
+        self.state = json.loads((self.fake / "state.json").read_text())
+        self.state["servers"]["default"]["clients"] = []  # Daniel closes that terminal: still no new window
+        self.save()
+        d.poll()
+        self.assertEqual(self.opened(), ["job"])
+
+    def test_daemon_excludes_sessions_by_name_and_server(self):
+        (self.sockets / "private-server").touch()
+        d = self.daemon_setup([("private-notes", "ls", 1), ("mine", "ls", 2)],
+                              exclude_sessions=["private-notes", "private-server"])
+        self.add_session("0", server=str(self.sockets / "private-server"))
+        d.poll()
+        self.assertEqual(self.opened(), ["mine"])
+        self.assertIn("(excluded)", self.run_main("status")[1])
+        self.assertIn("not opened, it is in exclude_sessions", self.run_main("show", "ls")[1])
+        al.MacDaemon(dict(d.config, exclude_sessions=[])).poll()  # the setting includes them again
+        self.assertEqual(sorted(self.opened()), ["0", "mine", "private-notes"])
+        self.assertEqual(al.DEFAULTS["exclude_sessions"], [])
+
+    def test_daemon_keeps_a_closed_window_closed_until_the_session_ends(self):
+        d = self.daemon_setup([("a", "ls", 1)])
+        d.poll()
+        self.change(windows=[])
+        self.state["servers"]["default"]["clients"] = []
+        self.save()
+        d.poll()
+        self.assertEqual(self.opened(), ["a"])
+        self.state["servers"]["default"]["panes"] = []
+        self.save()
+        d.poll()
+        self.assertEqual(self.mac_state()["seen"], [])
+        self.add_session("a", created=50)  # a new session of the same name
+        d.poll()
+        self.assertEqual(self.opened(), ["a", "a"])
+
+    def test_daemon_remembers_sessions_of_a_server_that_does_not_answer(self):
+        d = self.daemon_setup([("a", "ls", 1)])
+        d.poll()
+        self.change()
+        self.state["servers"]["default"].update(hangs=True, clients=[])
+        self.save()
+        with contextlib.redirect_stderr(io.StringIO()):
+            d.poll()
+        self.change()
+        del self.state["servers"]["default"]["hangs"]
+        self.save()
+        d.poll()
+        self.assertEqual(self.opened(), ["a"])
+
+    def test_daemon_places_each_project_on_its_own_workspace(self):
+        d = self.daemon_setup([("a", "ls", 1), ("b", "other", 2), ("c", "ls", 3), ("x", "..", 4)])  # ".." is the home folder: no project
+        self.change(windows=[{"window-id": 7, "app-name": "Safari", "app-pid": 7, "workspace": "1"}])
+        d.poll()
+        # workspace 1 is taken by a window of Daniel's; no project goes to the agent-start workspace
+        self.assertEqual(self.windows(), {7: "1", 101: "2", 102: "3", 103: "2", 104: "4"})
+        self.assertEqual(self.mac_state()["projects"], {"ls": 2, "other": 3, "agent-start": 4})
+        self.assertFalse(any("--focus-follows-window" in c for c in self.moves()))
+        self.assertFalse(any(c[0] == "workspace" for c in self.calls("aerospace")))
+        moved = len(self.moves())
+        self.state = json.loads((self.fake / "state.json").read_text())
+        self.state["windows"][1]["workspace"] = "9"  # moved by Daniel: it stays
+        self.save()
+        d.poll()
+        self.assertEqual((len(self.moves()), self.windows()[101]), (moved, "9"))
+        self.add_session("e", "ls", created=60)
+        d.poll()
+        self.assertEqual(self.windows()[105], "2")
+
+    def test_daemon_honours_a_pin_and_moves_a_window_already_there_to_the_end(self):
+        d = self.daemon_setup([("a", "ls", 1)], projects=[{"name": "ls", "paths": ["~/src/ls"], "workspace": 1}])
+        d.poll()  # the fake opens windows on workspace 1
+        self.assertEqual([c[-2:] for c in self.moves()], [["101", "agent-layout"], ["101", "1"]])
+
+    def test_daemon_stacks_past_the_columns_the_width_holds(self):
+        self.widths = [2100]  # three columns of 700
+        d = self.daemon_setup([(f"s{i}", "ls", i) for i in range(1, 7)])
+        d.poll()
+
+        def step(wid, *command):
+            return [command[0], "--window-id", str(wid), *command[1:]]
+
+        def moved(wid):  # the windows opened on workspace 1 go to the end of its row by way of a passing one
+            return [step(wid, "move-node-to-workspace", ws) for ws in ("agent-layout", "1")]
+
+        def left(wid):
+            return step(wid, "move", "--boundaries-action", "fail", "left")
+
+        def joined(wid):
+            return [step(wid, "join-with", "left"), step(wid, "layout", "v_tiles")]
+        # As on Linux, the first agent keeps its column. s4 joins the rightmost window; s5 walks past that stack (in
+        # and out of it) to the middle one; s6 is taken into the rightmost stack
+        self.assertEqual(self.moves(), [*moved(101), *moved(102), *moved(103), *moved(104), *joined(104),
+                                        *moved(105), left(105), left(105), *joined(105), *moved(106), left(106)])
+        self.assertEqual(self.mac_state()["columns"], {"1": [[101], [102, 105], [103, 104, 106]]})
+
+    def test_daemon_waits_for_a_window_and_gives_up(self):
+        d = self.daemon_setup([("a", "ls", 1)])
+        self.change(no_window=True)
+        d.poll()
+        self.assertEqual((len(self.opened()), len(self.mac_state()["pending"]), self.moves()), (1, 1, []))
+        for _ in range(d.GIVE_UP - 1):
+            d.poll()
+        self.locked = True  # neither a locked screen nor a silent AeroSpace counts
+        d.poll()
+        self.locked = False
+        self.change(aerospace_down=True)
+        d.poll()
+        self.change(aerospace_down=False)
+        self.assertEqual(list(self.mac_state()["pending"].values()), [d.GIVE_UP - 1])
+        d.poll()
+        self.assertEqual((len(self.opened()), self.mac_state()["pending"]), (1, {}))
+
+    def test_daemon_opens_nothing_while_the_screen_is_locked(self):
+        d = self.daemon_setup([("a", "ls", 1)])
+        self.locked = True
+        d.poll()
+        self.assertEqual((self.opened(), self.calls("aerospace")), ([], []))
+        self.locked = False
+        d.poll()
+        d.poll()
+        self.assertEqual((self.opened(), self.windows(), self.mac_state()["pending"]), (["a"], {101: "1"}, {}))
+
+    def test_daemon_never_stacks_on_a_workspace_with_another_window(self):
+        self.widths = [1400]  # two columns
+        d = self.daemon_setup([("a", "ls", 1), ("b", "ls", 2)])
+        d.poll()
+        self.state = json.loads((self.fake / "state.json").read_text())
+        self.state["windows"].append({"window-id": 9, "app-name": "Safari", "app-pid": 9, "workspace": "1"})
+        self.save()
+        self.add_session("c", created=3)
+        self.add_session("e", created=4)
+        d.poll()
+        self.assertEqual(self.opened(), ["a", "b", "c", "e"])
+        self.assertFalse([c for c in self.moves() if c[0] != "move-node-to-workspace"])
+        self.assertEqual(self.mac_state()["columns"], {"1": [[101], [102], [103], [104]]})
+
+    def test_daemon_keeps_its_state_while_tmux_is_missing(self):
+        d = self.daemon_setup([("a", "ls", 1)])
+        d.poll()
+        before = self.mac_state()
+        (self.bin / "tmux").rename(self.bin / "tmux.gone")
+        d.poll()
+        d.poll()
+        self.assertEqual(self.mac_state(), before)
+        self.assertEqual((al.STATE_DIR / "agent-layout.log").read_text().count("cannot be run"), 1)
+        (self.bin / "tmux.gone").rename(self.bin / "tmux")
+        d.poll()
+        self.assertEqual(self.opened(), ["a"])
+
+    def test_daemon_knows_a_renamed_session(self):
+        d = self.daemon_setup([("a", "ls", 1)])
+        d.poll()
+        self.state = json.loads((self.fake / "state.json").read_text())
+        self.state["servers"]["default"]["panes"][0][3] = "renamed"
+        self.state["servers"]["default"]["clients"] = []
+        self.save()
+        d.poll()
+        self.assertEqual(self.opened(), ["a"])
+
+    def test_daemon_brings_a_window_back_from_the_passing_workspace(self):
+        pinned = [{"name": "ls", "paths": ["~/src/ls"], "workspace": 1}]  # where the fake opens: two moves
+        d = self.daemon_setup([("a", "ls", 1)], projects=pinned)
+        self.change(fail_moves={"1": 1})  # once: moved back at once
+        d.poll()
+        self.assertEqual((self.windows(), self.mac_state()["pending"]), ({101: "1"}, {}))
+        self.add_session("b", created=2)
+        self.change(fail_moves={"1": 1000})
+        d.poll()
+        self.assertEqual(self.windows()[102], "agent-layout")
+        self.assertEqual(self.mac_state()["hop"], {"102": "1"})
+        self.change(fail_moves={})
+        self.state["servers"]["default"]["panes"] = []  # the session ends and the daemon is paused
+        self.save()
+        self.assertEqual(self.run_main("pause")[0], 0)
+        d.poll()
+        self.assertEqual((self.windows()[102], self.mac_state()["hop"]), ("1", {}))
+
+    def test_daemon_does_not_ask_again_after_an_open_that_timed_out(self):
+        d = self.daemon_setup([("a", "ls", 1)])
+        run = subprocess.run
+
+        def slow(cmd, **kw):
+            if cmd[0] == "open":
+                raise subprocess.TimeoutExpired(cmd, 30)
+            return run(cmd, **kw)
+        with unittest.mock.patch.object(al.subprocess, "run", slow):
+            self.assertIsNone(al.open_window("ghostty", "t", ["true"]))
+            d.poll()
+        d.poll()
+        self.assertEqual((self.opened(), len(self.mac_state()["seen"]), len(self.mac_state()["pending"])), ([], 1, 1))
+
+    def test_daemon_looks_at_a_session_again_just_before_opening(self):
+        d = self.daemon_setup([("a", "ls", 1), ("b", "ls", 2)])
+        self.change(ended=["a"])
+        d.poll()
+        self.assertEqual(self.opened(), ["b"])
+        self.assertEqual(len(self.mac_state()["seen"]), 1)
+
+    def test_daemon_leaves_a_client_ps_does_not_list_for_the_next_poll(self):
+        d = self.daemon_setup([("a", "ls", 1)])
+        self.state["servers"]["default"]["clients"].append((4242, "a"))
+        self.save()
+        d.poll()
+        self.assertEqual((self.opened(), self.mac_state()["seen"]), ([], []))
+        self.change()
+        self.state["servers"]["default"]["clients"] = []
+        self.save()
+        d.poll()
+        self.assertEqual(self.opened(), ["a"])
+
+    def test_no_git_in_folders_macos_guards(self):
+        projects = al.Projects({"projects": [{"name": "notes", "paths": ["~/Documents/notes"]}]}, home=self.home)
+        with unittest.mock.patch.object(al.subprocess, "run", side_effect=AssertionError("git ran")):
+            for folder in ("Documents", "Desktop", "Downloads"):
+                self.assertEqual(projects.root_of(f"{self.home}/{folder}/x"), (None, None))
+            self.assertEqual(projects.root_of("/Volumes/disk/x"), (None, None))
+            self.assertEqual(projects.root_of(f"{self.home}/Documents/notes/x")[0], "notes")
+
+    def test_a_failing_tmux_server_is_printed_once(self):
+        self.state["servers"]["default"]["hangs"] = True
+        self.save()
+        al._TMUX_FAILED.clear()
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertIsNone(al.tmux_read(None, "list-panes"))
+            self.assertIsNone(al.tmux_read(None, "list-panes"))
+        self.assertEqual(err.getvalue().count("lost server"), 1)
+
+    def test_daemon_retries_a_failed_open_a_few_times(self):
+        d = self.daemon_setup([("a", "ls", 1)])
+        self.change(open_fails=True)
+        for _ in range(5):
+            d.poll()
+        self.assertEqual(len(self.opened()), d.MAX_TRIES)
+
+    def test_daemon_does_nothing_paused_off_or_without_aerospace(self):
+        d = self.daemon_setup([("a", "ls", 1)])
+        self.assertEqual(self.run_main("pause")[0], 0)
+        d.poll()
+        self.assertEqual(self.opened(), [])
+        self.assertIn("daemon: paused", self.run_main("status")[1])
+        self.run_main("resume")
+        self.change(aerospace_down=True)
+        d.poll()
+        d.poll()
+        self.assertEqual(self.opened(), [])
+        self.assertEqual((al.STATE_DIR / "agent-layout.log").read_text().count("does not answer"), 1)
+        self.change(aerospace_down=False)
+        al.MacDaemon(dict(d.config, open_started=False)).poll()
+        al.MacDaemon(dict(d.config, terminal="terminal")).poll()
+        self.assertEqual(self.opened(), [])
+        d.poll()
+        self.assertEqual(self.opened(), ["a"])
+
+    def test_exclude_sessions_must_be_a_list_of_names(self):
+        self.config({"exclude_sessions": "private-notes"})
+        self.assertEqual(self.run_main("check-config")[0], 2)
 
     def test_no_config_means_terminal_app_on_macos(self):
         self.assertEqual(al.load_config(self.home / "absent.json")["terminal"], "terminal")
@@ -774,7 +1144,8 @@ class MacTests(unittest.TestCase):
     def test_status_lists_agent_sessions_by_project(self):
         rc, out, err = self.run_main("status")
         self.assertEqual((rc, err), (0, ""))
-        lines = out.splitlines()
+        daemon, *lines = out.splitlines()
+        self.assertEqual(daemon, "daemon: not running")
         self.assertEqual(len(lines), 3, out)  # "plain" runs no agent
         self.assertRegex(lines[0], r"^ls +job +\(agent-start\)$")
         self.assertRegex(lines[1], r"^ls +busy +ls-1$")  # the native build's versions path is claude
