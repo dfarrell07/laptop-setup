@@ -117,6 +117,14 @@ def ignored(checkout, rel):
         return False
 
 
+def tracked(checkout, rel):
+    try:
+        return subprocess.run(["git", "-C", str(checkout), "ls-files", "--error-unmatch", rel],
+                              capture_output=True, timeout=30, check=False).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def set_local_mode(checkout, mode):
     claude_dir = checkout / ".claude"
     path = claude_dir / "settings.local.json"
@@ -169,6 +177,10 @@ def check_checkouts(checkouts, mode, apply, excludes=()):
             continue
         if not apply:
             problems.append(f"{co}: {source.name} sets defaultMode {got}, outranking {mode}")
+            continue
+        if tracked(co, ".claude/settings.local.json"):
+            problems.append(f"{co}: {source.name} sets defaultMode {got}; .claude/settings.local.json is tracked by git, "
+                            "so it was not written (set the mode in that file, or untrack it)")
             continue
         if not ignored(co, ".claude/settings.local.json"):
             problems.append(f"{co}: {source.name} sets defaultMode {got}; .claude/settings.local.json is not "
