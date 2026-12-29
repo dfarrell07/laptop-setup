@@ -10,6 +10,7 @@ flag is tested with crafted security key signatures. Nothing here reaches a real
 import base64
 import contextlib
 import datetime
+import errno
 import fcntl
 import hashlib
 import io
@@ -2731,6 +2732,32 @@ class HarvestTests(Base):
     def outcome_of(self, text, **kwargs):
         self.setUp()  # a fresh home for each case
         return self.run_with(text, **kwargs)['last']['outcome']
+
+    def test_a_full_disk_at_the_copy_keeps_a_good_answer_for_a_later_tick_and_runs_nothing_twice(self):
+        self.start_one(cron='30 6 * * 2')
+        self.env.finish(0)
+        full = OSError(errno.ENOSPC, 'No space left on device')
+        with mock.patch.object(self.env.dc, 'copy_results', side_effect=full):
+            self.env.tick(self.at(6, 31))
+            st = self.env.state()
+            self.assertEqual([r['id'] for r in st['running']], ['t1'], 'the run is looked at again')
+            self.assertEqual(st['tasks']['t1']['last']['outcome'], 'started')  # not recorded as an outcome yet
+            self.env.tick(self.at(6, 37))  # still full: no second run of the fire either
+        self.assertEqual(len(self.env.runs()), 1)
+        self.env.tick(self.at(6, 40))  # space again
+        st = self.env.state()
+        self.assertEqual((st['running'], st['tasks']['t1']['last']['outcome']), ([], 'ok'))
+        self.assertEqual(len(self.env.runs()), 1)
+
+    def test_a_copy_that_keeps_failing_ends_as_no_result_after_a_few_ticks(self):
+        self.start_one(cron='30 6 * * 2')
+        self.env.finish(0)
+        full = OSError(errno.ENOSPC, 'No space left on device')
+        with mock.patch.object(self.env.dc, 'copy_results', side_effect=full):
+            for minute in (31, 32, 33):
+                self.env.tick(self.at(6, minute))
+        st = self.env.state()
+        self.assertEqual((st['running'], st['tasks']['t1']['last']['outcome']), ([], 'no-result'))
 
     def test_an_empty_result_is_no_result_not_ok(self):
         st = self.run_with('')
