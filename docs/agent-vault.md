@@ -44,7 +44,8 @@ Rules for the agent tier:
   like `todo-here`), around the `bws` binary:
   - `agent-cred run --env VAR=NAME[.field] ... -- CMD...`: fetches secrets in memory and passes them in the child's
     environment. It replaces each secret in the child's stdout and stderr (raw, base64, URL-encoded and JSON-escaped
-    forms; secrets under 6 characters are refused) with `[REDACTED:NAME]`.
+    forms) with `[REDACTED:NAME.field]`. A field under 6 characters is refused, except a short `username`; a `url` is passed
+    on unredacted.
   - `agent-cred list` (names and URLs only), `agent-cred check` (token reachable, project readable, no values printed;
     exits "locked" without prompting).
   - No command prints a value. Secret JSON is `{url, username, password}`; parse errors never echo the value.
