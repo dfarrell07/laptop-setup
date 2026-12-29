@@ -2784,6 +2784,15 @@ class RenderedConfigTests(unittest.TestCase):
                 finally:
                     if vm.poll() is None:
                         os.killpg(vm.pid, signal.SIGKILL)
+            # a podman that ignores TERM must not hold the locks for good: the watchdog (10 minutes, 10 s here 1 s) ends it with KILL
+            script.write_text(script.read_text().replace('sleep 600 &&', 'sleep 1 &&').replace('&& sleep 10 &&', '&& sleep 1 &&'))
+            (d / 'bin/podman').write_text('#!/bin/sh\ncase "$1 $2" in\n  "machine inspect") echo running ;;\n  "machine stop") trap "" TERM; while :; do sleep 1; done ;;\n'
+                                          '  "machine start") echo "start $3" >> "$LOG" ;;\nesac\n')
+            os.utime(recycled, (time.time() - 7 * 3600,) * 2)
+            started = time.time()
+            rc, out, logged = run(MEM='20G')
+            self.assertEqual((rc, logged), (0, locks + 'start podman-machine-default\n'))
+            self.assertLess(time.time() - started, 30)  # without the KILL the stop never returned
             os.utime(recycled, (time.time() - 7 * 3600,) * 2)
             (d / 'hold').touch()
             self.assertEqual(run(MEM='20G'), (0, '', ''))  # on hold: left alone

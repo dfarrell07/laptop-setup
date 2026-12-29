@@ -27,10 +27,10 @@ if [ "$state" = running ]; then
       printf "%d", n }')
     if [ "${mb:-0}" -gt {{ containers_macos_machine_recycle_mb | int }} ]; then
       rc=0
-      # The stamp first, so a failed stop waits for the next interval. Each step gets 10 minutes (a watchdog kills it), so a
-      # hung podman cannot hold the locks for good.
+      # The stamp first, so a failed stop waits for the next interval. Each step gets 10 minutes (a watchdog sends TERM, then KILL
+      # after 10 s for a podman that ignores TERM), so a hung podman cannot hold the locks for good.
       {% for lock in containers_macos_machine_recycle_locks %}lockf -k -s -t 0 {{ lock | quote }} {% endfor %}sh -c '
-        bounded() { "$@" >/dev/null 2>&1 & p=$!; (sleep 600 && kill "$p") >/dev/null 2>&1 & w=$!
+        bounded() { "$@" >/dev/null 2>&1 & p=$!; (sleep 600 && kill "$p" && sleep 10 && kill -9 "$p") >/dev/null 2>&1 & w=$!
           wait "$p"; r=$?; kill "$w" 2>/dev/null; return "$r"; }
         touch "$3"
         echo "$(date "+%Y-%m-%d %H:%M:%S") restarting $2 at $4 MB"
