@@ -258,7 +258,7 @@ async function refuseRunningSession() {
   if (entry && await new Session(entry).canConnect())
     refuse(`session ${session} is already open, perhaps by another task of this agent (subagents share its default ` +
       `name): open your own with -s=<task>. If it is yours, close it with \`-s=<name> close\`; if that hangs: ` +
-      `pkill -f "cliDaemon.js ${session}".`);
+      `pgrep -f "cliDaemon.js ${session}", then kill that PID.`);
 }
 
 // macOS: Chrome started by the package is a child of the agent's tmux, so tccd charges tmux for Chrome touching its app
