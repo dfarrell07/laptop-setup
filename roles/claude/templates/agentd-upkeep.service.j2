@@ -10,3 +10,5 @@ Type=oneshot
 TimeoutStartSec=10min
 Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=/bin/bash %h/.local/bin/agentd upkeep
+# a developer the upkeep starts runs in a tmux server that agent-start puts in its own scope; this covers a machine without systemd-run
+KillMode=process

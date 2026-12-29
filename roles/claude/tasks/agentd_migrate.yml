@@ -136,8 +136,8 @@
       loop: *am_jobs
       register: _am_boot_check
       changed_when: false
-      # still loaded after bootout: stop before the plist and the folder go
-      failed_when: _am_boot_check.rc == 0 and _am_loaded.results | selectattr('rc', 'equalto', 0) | list | length > 0
+      # loaded now (after bootout, or first seen only now): stop before the plist and the folder go
+      failed_when: _am_boot_check.rc == 0
 
     - name: Remove the legacy agent-manager plists
       ansible.builtin.file:
@@ -151,7 +151,7 @@
 # ~/.local/state/agent-manager/prompts and runs in ~/.local/share/agent-manager until its next restart.
 - name: Move the legacy agent-manager state and folder, leaving a link at the old name
   ansible.builtin.command:
-    argv: [sh, -c, 'mv "$1" "$2" && ln -s "$2" "$1"', sh, "{{ item.old }}", "{{ item.new }}"]
+    argv: [sh, -c, 'mkdir -p "$(dirname "$2")" && mv "$1" "$2" && ln -s "$2" "$1"', sh, "{{ item.old }}", "{{ item.new }}"]
   changed_when: true  # runs only when the old folder is still there
   loop:
     - {old: "{{ _am_old_state }}", new: "{{ _am_new_state }}"}
