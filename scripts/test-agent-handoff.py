@@ -575,6 +575,20 @@ class AgentHandoffTests(unittest.TestCase):
         os.utime(path.with_suffix('.owner-held'), (0, 0))
         self.assertEqual(self.stop_waiting(session, text, background_tasks=busy), {})  # a finished handoff
 
+    def test_the_owner_hold_marker_dated_a_little_ahead_is_live_and_one_far_ahead_is_stale(self):
+        # the same clock-skew rule as the other markers: a step back of seconds is "asked a moment ago", an hour is not
+        text = 'Fix committed; push held for your OK.'
+        busy = [{'id': 'b1', 'type': 'shell', 'status': 'running', 'command': 'make gate'}]
+        session, path = self.standing_session()
+        self.assertEqual(self.stop_waiting(session, text, background_tasks=busy)['decision'], 'block')
+        marker = path.with_suffix('.owner-held')
+        ahead = time.time() + 10
+        os.utime(marker, (ahead, ahead))
+        self.assertEqual(self.stop_waiting(session, text, background_tasks=busy), {})
+        ahead = time.time() + 3600
+        os.utime(marker, (ahead, ahead))
+        self.assertEqual(self.stop_waiting(session, text, background_tasks=busy)['decision'], 'block')
+
     def test_stop_owner_hold_leaves_the_other_checks_their_turn(self):
         text = 'Fix committed; push held for your OK.'
         busy = [{'id': 'b1', 'type': 'shell', 'status': 'running', 'command': 'make gate'}]
