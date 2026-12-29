@@ -216,6 +216,22 @@ class ReapTests(unittest.TestCase):
             reap.main(['--root', str(self.proc.work)], kill=lambda pid, sig: calls.append((pid, sig)), sleep=sleep)
         self.assertEqual(calls, [(100, signal.SIGTERM)])
 
+    def test_a_child_that_is_reparented_and_becomes_an_agent_is_not_killed(self):
+        self.proc.add(100, start_day=0.5)
+        self.proc.add(101, ppid=100, rss_mb=1)
+        calls = []
+
+        def sleep(seconds):  # the root ends on TERM; its child, which ignored it, goes to init and execs into an agent
+            shutil.rmtree(self.proc.base / '100')
+            stat = self.proc.base / '101/stat'
+            stat.write_text(stat.read_text().replace('(python3)', '(claude)').replace(' S 100 ', ' S 1 '))
+
+        env = {'AGENT_ORPHAN_REAP_PROC': str(self.proc.base), 'AGENT_ORPHAN_REAP_UID': str(UID),
+               'XDG_STATE_HOME': str(Path(self.tmp) / 'state'), 'HOME': self.tmp}
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stderr(io.StringIO()):
+            reap.main(['--root', str(self.proc.work)], kill=lambda pid, sig: calls.append((pid, sig)), sleep=sleep)
+        self.assertEqual(calls, [(100, signal.SIGTERM), (101, signal.SIGTERM)])
+
     def test_dry_run_only_prints(self):
         self.proc.add(100, start_day=0.5)
         rc, killed, err = run(self.proc, '--dry-run')
