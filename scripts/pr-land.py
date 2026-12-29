@@ -63,7 +63,8 @@ def replaced(repo, head):
 
 def checks(data, repo):
     """(name, pending, bad, run id or None) for each check of a PR: check runs and commit statuses alike. A bad check of a
-    replaced run is pending until the newer run is over, and then gone: the newer run's own checks say how it went."""
+    replaced run is pending until the newer run is over, and then gone when that run succeeded: its own checks say how it
+    went. A newer run that failed or was cancelled leaves the bad check standing, as its jobs may never reach the rollup."""
     out = []
     for item in data.get('statusCheckRollup') or []:
         name = item.get('name') or item.get('context') or '?'
@@ -82,6 +83,8 @@ def checks(data, repo):
             settled.append((name, pending, bad, run))
         elif newer[run]['status'] != 'completed':
             settled.append((name, True, False, run))
+        elif newer[run].get('conclusion') != 'success':  # it ended badly and its jobs may never show: the failure stands
+            settled.append((name, pending, bad, run))
     return settled
 
 
