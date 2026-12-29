@@ -137,11 +137,11 @@ def write_settings(path, old_text, new_text):
     """Replace path with new_text unless it no longer holds old_text (then False: merge again). The previous text is
     kept in a unique .bak file; no temporary file is left behind on any failure."""
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or '.', prefix='.settings-')
+    backup = None
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as handle:
             handle.write(new_text)
         os.chmod(tmp, 0o600)
-        backup = None
         if old_text is not None:
             stamp = time.strftime('%Y%m%dT%H%M%S')
             for attempt in range(100):
@@ -162,10 +162,12 @@ def write_settings(path, old_text, new_text):
             return False
         os.replace(tmp, path)
     except BaseException:
-        try:
-            os.unlink(tmp)
-        except FileNotFoundError:  # already replaced into place or removed above
-            pass
+        for name in (tmp, backup):  # the file is unchanged on failure, so a backup of it is clutter
+            try:
+                if name:
+                    os.unlink(name)
+            except FileNotFoundError:  # already replaced into place or removed above
+                pass
         raise
     return True
 

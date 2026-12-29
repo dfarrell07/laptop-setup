@@ -268,6 +268,7 @@ class ConcurrentWriteTests(unittest.TestCase):
                 self.main()
         self.assertEqual(self.path.read_text(), before)
         self.assertEqual(self.leftovers(), [])
+        self.assertEqual([p.name for p in self.dir.glob('settings.json.bak-*')], [], 'the unchanged file needs no backup')
 
 
 if __name__ == '__main__':
