@@ -676,7 +676,9 @@ counts no time, so then nothing is held back. A catalog that `verify` rejects is
 - **`check` warns `the last tick was N min ago`:** the timer is not running. `systemctl --user status delegate-cron.timer`
   (macOS: `launchctl print gui/$(id -u)/com.laptop-setup.delegate-cron`).
 - **`state.json` unreadable in the log:** it was moved aside as `state.json.bad-<time>` (`-2` and up for more in one second; the
-  newest 5 are kept) and the scan restarted from now, so nothing is replayed.
+  newest 5 are kept) and the scan restarted from now, so nothing is replayed. The new state is empty: a `pause` is lifted
+  (run `pause` again) and a run still going is no longer tracked (its result is not copied, and it no longer counts against
+  `max_runs`). Look at `runs/` for it.
 - **`fetch-failed` outcome:** the log line names the cause (a rate limit shows as `waiting`). Run `delegate-cron token-check`; set a
   token with `delegate-cron token-set` if calls are anonymous. It recovers by itself once GitHub answers.
 - **A tick finds a lock held:** another tick or command is working; it exits 0 and the next one runs.
