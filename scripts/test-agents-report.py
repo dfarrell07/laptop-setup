@@ -327,7 +327,12 @@ class Cron(Base):
             by = {r['name']: r for r in ar.collect_cron('ThinkPad', 6, self.report())}
         self.assertEqual(by['jira-subm']['state'], 'running')  # a run that began before the pause still runs
         self.assertEqual((by['security-claims']['state'], by['security-claims']['reason']), ('stopped', 'delegate-cron is paused'))
-        self.assertEqual(by['elastic filler']['state'], 'off')
+        self.assertEqual((by['elastic filler']['state'], by['elastic filler']['reason']), ('off', 'paused: no filler starts'))
+        # the catalog turned the filler off: nothing is paused, and the row must not say so
+        status.update(paused=False, paused_elastic=False)
+        with mock.patch.object(ar, 'run', fake_run({('delegate-cron', 'status'): (0, json.dumps(status))})):
+            by = {r['name']: r for r in ar.collect_cron('ThinkPad', 6, self.report())}
+        self.assertEqual((by['elastic filler']['state'], by['elastic filler']['reason']), ('off', 'disabled in the catalog: no filler starts'))
 
     def test_the_installed_catalog_wins_over_a_staged_one(self):
         self.write('.local/state/fleet-staging/delegate-cron/catalog.yml', CATALOG.replace('internal', 'open'))
