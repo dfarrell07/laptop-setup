@@ -580,6 +580,44 @@ class ArtifactsTests(Base):
         self.assertIn('--confine', argv)  # still confined, with no folder of its own
         self.assertEqual([a for a in argv if a.startswith('--allow')], [])
 
+    def test_a_prompt_that_cannot_be_staged_does_not_stop_the_tick(self):
+        pruned = []
+        real_prune = self.env.dc.prune_caches
+
+        def spy(ctx, ts):
+            pruned.append(ts)
+            return real_prune(ctx, ts)
+        full = OSError(28, 'No space left on device')
+        self.env.write_catalog([task('t1', content='internal')])
+        self.env.tick(self.at(6, 0))
+        with mock.patch.object(self.env.dc, 'stage_prompt', side_effect=full), mock.patch.object(self.env.dc, 'prune_caches', spy):
+            self.env.tick(self.at(6, 30))
+        self.assertEqual(len(pruned), 1, 'the prunes that free space ran after the failed start')
+        state = self.env.state()
+        self.assertEqual(state['running'], [])
+        self.assertEqual(state['launching'], [])
+        self.assertEqual(state['last_tick'], int(self.at(6, 30)))
+        self.assertEqual(state['tasks']['t1']['fails'], 1, 'counted as a failed start, tried again later')
+        self.assertIsNotNone(state['tasks']['t1'].get('pending'))
+        self.assertEqual(list((Path(self.env.settings['catalog_dir']) / 'state' / 'staged').iterdir()), [])
+        self.assertIn('could not stage the prompt: [Errno 28] No space left on device', self.env.log())
+        self.assertNotIn('tick failed', self.env.log())
+        staging = Path(self.env.settings['catalog_dir']) / 'jobs' / 't1' / 'staging'
+        self.assertEqual(list(staging.glob('*/*')), [], 'the empty run folder of the failed start was left behind')
+
+    def test_a_prompt_written_in_part_is_removed_when_the_write_fails(self):
+        staged = Path(self.env.settings['catalog_dir']) / 'state' / 'staged'
+        real_write = os.write
+
+        def full(fd, data):
+            real_write(fd, bytes(data)[:3])
+            raise OSError(28, 'No space left on device')
+        ctx = mock.Mock(staged_dir=str(staged))
+        staged.mkdir(parents=True, exist_ok=True)
+        with mock.patch.object(self.env.dc.os, 'write', full), self.assertRaises(OSError):
+            self.env.dc.stage_prompt(ctx, 't1', b'a prompt')
+        self.assertEqual(list(staged.iterdir()), [], 'a part-written prompt stayed in the staged folder')
+
     def result_folder(self):
         return next((self.env.root / 'results' / 't1').iterdir())
 
