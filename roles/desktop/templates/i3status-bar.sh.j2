@@ -4,7 +4,7 @@
 # (893.1G), adds watts to the battery while discharging, and adds fields i3status cannot produce: "Restart to
 # update" (a core package is newer than the boot), "Update failed" (an automatic update job failed), CSB FAIL (IT's last compliance run failed),
 # Owner (first in the bar: steps left for make owner-todo, from its count file), the RAM field's color (memory pressure), MIC (the default microphone: muted, or on in yellow), CTR (running rootless Podman
-# containers), VM (running libvirt guests, with desktop_status_vm), AI (interactive agent sessions), with desktop_i3status_vpn one block per configured VPN (up, down, ? or
+# containers), VM (running libvirt guests, with desktop_status_vm), AI (running agents, by provider), with desktop_i3status_vpn one block per configured VPN (up, down, ? or
 # missing) plus active NetworkManager VPNs, and NET (download and upload rate of the default-route network card).
 # It also takes the bar's clicks (i3bar click_events): VOL mutes, scrolls the volume and right-click opens pavucontrol;
 # MIC mutes; CPU, LOAD, temperature and RAM open htop; the network and VPN fields open net-menu (Wi-Fi and VPNs)
@@ -186,16 +186,28 @@ net_update() {
   net_field="$(field net "NET ↓$down ↑$up" ${color:+"$color"}),"
 }
 
-# Interactive agent sessions: terminals (tmux panes included) running a claude, codex or agy process, each
-# terminal counted once so helper processes a session starts on its own terminal do not inflate the count. Codex
-# leaves app-server daemons running after a session ends; they have no terminal and are not counted.
-agent_sessions() { # prints the count; returns 2 when ps hangs (the caller keeps its last count)
+# Agents running, by provider: "Claude 2 Codex 1 Gemini 1" (a provider with none is left out, "0" when there is none).
+# Counted are terminals (tmux panes included) running a claude, codex or agy process, each terminal once so helper
+# processes a session starts on its own terminal do not inflate the count, plus agy's own remote-control daemon, which
+# has no terminal. That includes the remote-control daemons agent-getty keeps running from boot (docs/agent-getty.md),
+# which is why the count is split: the machine manager (Claude) is one of several standing agents. Codex leaves
+# app-server daemons running after a session ends; they have no terminal and are not counted.
+agent_sessions() { # prints the text after "AI "; returns 2 when ps hangs (the caller keeps its last count)
   local out rc
-  bounded ps 2 ps -eo tty=,comm=
+  bounded ps 2 ps -eo tty=,comm=,args=
   rc=$?
   out=$bounded_out
   ((rc == 124 || rc == 137)) && return 2
-  awk '$1 != "?" && $2 ~ /^(claude|codex|agy)$/ && !seen[$1]++ {n++} END {print n + 0}' <<<"$out"
+  awk '$2 ~ /^(claude|codex|agy)$/ {
+         if ($1 == "?") { if ($2 != "agy" || $4 != "remote-control") next; key = "?agy" } else key = $1
+         if (!seen[key]++) n[$2]++
+       }
+       END {
+         if (n["claude"]) s = s " Claude " n["claude"]
+         if (n["codex"]) s = s " Codex " n["codex"]
+         if (n["agy"]) s = s " Gemini " n["agy"]
+         print s == "" ? "0" : substr(s, 2)
+       }' <<<"$out"
 }
 
 # Automatic update jobs; "Update failed" shows while any of them is in the failed state (journalctl -u / --user -u <unit>).
