@@ -20,6 +20,7 @@
       "Bash(git -C * push *refs/heads/main*)",
       "Bash(gh * pr merge*)",
       "Bash(gh * pr review*)",
+      "Bash(gh * pr close*)",
       "Bash(*pr-land.py*)",
       "Bash(git push)",
       "Bash(git push origin)",
