@@ -744,6 +744,14 @@ class RenderedConfigTests(unittest.TestCase):
                 self.assertIn('"full_text":"%s"' % expected, update)
 
     @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
+    def test_bar_hides_ctr_and_vm_at_zero(self):
+        """Like VM, CTR shows only with a running container: podman answering with none leaves no CTR field."""
+        update = self.run_linux_bar({'podman': 'exit 0', 'virsh': 'exit 0'})
+        self.assertNotIn('"name":"containers"', update)
+        self.assertNotIn('"name":"vms"', update)
+        self.assertIn('"full_text":"CTR 1"', self.run_linux_bar({'podman': 'printf "c1\\n"'}))
+
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
     def test_i3status_disks_show_free_out_of_total_with_the_unit_once_when_it_is_shared(self):
         self.assertRegex(self.read('i3status'), r'disk "/" \{\s+format = "/ %avail/%total"')
         with tempfile.TemporaryDirectory() as name:
@@ -1337,7 +1345,7 @@ class RenderedConfigTests(unittest.TestCase):
                 self.assertGreaterEqual(len(arrays[0]), 3)  # at least one wrapper field between the two
                 self.assertEqual({b.get('separator_block_width') for b in arrays[0]}, {expect})
 
-    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
+    @unittest.skipUnless(os.uname().sysname == 'Linux' and shutil.which('jq'), 'the sway bar: Linux-only, reads sway with jq')
     def test_bar_text_follows_the_open_workspaces_in_levels_and_drops_no_field(self):
         """The bar's text gets the room the least wide active output leaves next to the workspace buttons open now (name
         length + 2 each): few workspaces or a wide display, the clear text; more or narrower, shorter a level at a time
@@ -1353,7 +1361,9 @@ class RenderedConfigTests(unittest.TestCase):
         ps = 'printf "pts/0 claude claude --name a\\npts/1 codex codex\\npts/2 claude claude\\n"'
 
         def workspaces(names, outputs):
-            return json.dumps([{'num': int(n.split(':')[0]), 'name': n, 'focused': n == names[0], 'output': o}
+            return json.dumps([{'num': int(n.split(':')[0]), 'name': n, 'focused': n == names[0], 'output': o,
+                                'floating_nodes': [{'name': 'a floating window', 'type': 'floating_con'}],
+                                'nodes': [{'name': 'a tiled "quoted" window', 'nodes': []}]}
                                for n, o in zip(names, outputs)], indent=2)
 
         def run(width, names=('1',), sway=True, outputs=None, displays=None):
@@ -1465,6 +1475,8 @@ class RenderedConfigTests(unittest.TestCase):
         # a screen that is off or inactive does not count
         self.assertEqual(run(1, displays=[('eDP-1', px(cells(full) - 50), True, False)] + big, outputs=['DP-1']), full)
         self.assertEqual(run(1, displays=[('eDP-1', px(cells(full) - 50), False, True)] + big, outputs=['DP-1']), full)
+        # workspaces on an output sway does not list are ignored
+        self.assertEqual(run(1, outputs=['HDMI-A-1'], displays=small), full)
         # ten workspaces on the laptop panel alone still keep every field
         panel = run(1, names=ten, displays=[('eDP-1', 1536, True, True)])
         self.assertEqual([b['name'] for b in panel], [b['name'] for b in full])
