@@ -705,26 +705,59 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertRegex(line, r'^order \+= "[^"]+"$')
 
     @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
-    def test_bar_counts_rootless_containers_and_only_terminal_agent_sessions(self):
+    def test_bar_counts_rootless_containers_and_agents_by_provider(self):
+        daemons = ('pts/6    claude claude remote-control --name h-claude-personal\\n'
+                   'pts/7    codex /opt/bin/codex remote-control --no-daemon\\n'
+                   '?        agy /opt/bin/agy remote-control serve\\n')
+        cases = [
+            # pts/0 and pts/3: a second agent process on a terminal is the same session; terminal-less codex and agy
+            # helpers are not sessions; the remote-control daemons (pts/6, pts/7, agy's, which has no terminal) are
+            # running agents and count, each under its provider
+            ('pts/0    claude claude --name a\\n?        codex codex app-server\\n?        codex codex x\\n'
+             'pts/3    codex codex\\n?        agy agy helper\\npts/4    node node x\\npts/5    zsh -zsh\\n'
+             'pts/3    codex codex\\npts/0    agy agy\\npts/8    claude claude --continue -n agentd --remote-control\\n'
+             + daemons, 'AI Claude 3 Codex 2 Gemini 1'),
+            # only the manager: a provider with no agent is left out
+            ('pts/8    claude claude --continue -n agentd --remote-control\\n', 'AI Claude 1'),
+            ('pts/5    zsh -zsh\\n?        codex codex app-server\\n', 'AI 0'),
+        ]
+        for ps_output, expected in cases:
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as name:
+                stubs = Path(name)
+                def stub(command, body):
+                    (stubs / command).write_text('#!/bin/sh\n' + body + '\n')
+                    (stubs / command).chmod(0o755)
+                stub('i3status', 'printf \'{"version":1}\\n[\\n[{"name":"wireless","full_text":"WIFI"}]\\n\'')
+                stub('podman', 'printf "a1\\nb2\\n"')
+                stub('ps', 'printf "%s"' % ps_output.replace('%', '%%'))
+                for quiet in ['nmcli', 'tailscale', 'rpm', 'virsh']:
+                    stub(quiet, 'exit 1')
+                script = stubs / 'bar-status'
+                script.write_text(self.read('bar_status'))
+                result = subprocess.run(['bash', str(script)], capture_output=True, text=True, timeout=30,
+                                        env=dict(os.environ, PATH=f'{stubs}:/usr/bin:/bin', HOME=name))
+                update = result.stdout.splitlines()[-1]
+                self.assertIn('"full_text":"CTR 2"', update)
+                self.assertIn('"full_text":"%s"' % expected, update)
+
+    def test_i3status_disks_show_free_out_of_total_and_the_bar_shortens_the_units(self):
+        self.assertRegex(self.read('i3status'), r'disk "/" \{\s+format = "/ %avail/%total"')
         with tempfile.TemporaryDirectory() as name:
             stubs = Path(name)
             def stub(command, body):
                 (stubs / command).write_text('#!/bin/sh\n' + body + '\n')
                 (stubs / command).chmod(0o755)
-            stub('i3status', 'printf \'{"version":1}\\n[\\n[{"name":"wireless","full_text":"WIFI"}]\\n\'')
-            stub('podman', 'printf "a1\\nb2\\n"')
-            stub('ps', 'printf "pts/0    claude\\n?        codex\\n?        codex\\npts/3    codex\\n'
-                       '?        agy\\npts/4    node\\npts/5    zsh\\npts/3    codex\\npts/0    agy\\n"')
-            for quiet in ['nmcli', 'tailscale', 'rpm', 'virsh']:
+            stub('i3status', 'printf \'{"version":1}\\n[\\n[{"name":"disk_info","full_text":"/ 120.5 GiB/476.9 GiB"},'
+                             '{"name":"disk_info","full_text":"/tmp 3.1 GiB/1.1 TiB"}]\\n\'')
+            for quiet in ['nmcli', 'tailscale', 'rpm', 'virsh', 'podman', 'ps', 'wpctl']:
                 stub(quiet, 'exit 1')
             script = stubs / 'bar-status'
             script.write_text(self.read('bar_status'))
             result = subprocess.run(['bash', str(script)], capture_output=True, text=True, timeout=30,
                                     env=dict(os.environ, PATH=f'{stubs}:/usr/bin:/bin', HOME=name))
             update = result.stdout.splitlines()[-1]
-            self.assertIn('"full_text":"CTR 2"', update)
-            # pts/0 and pts/3: a second agent process on a terminal is the same session
-            self.assertIn('"full_text":"AI 2"', update)
+            self.assertIn('"full_text":"/ 120.5G/476.9G"', update)
+            self.assertIn('"full_text":"/tmp 3.1G/1.1T"', update)
 
     def run_linux_bar(self, stubs, name='bar_status', timeout=30, sockets=('virtqemud-sock',), system_active=True,
                       qemu=True, updates=1):
@@ -1294,7 +1327,8 @@ class RenderedConfigTests(unittest.TestCase):
                                  '        "Display Version" = "27.2.1";\\n        MobileSoftwareUpdate = 1;\\n    }\\n)\\n\'',
                      'system_profiler': 'printf "Wi-Fi:\\n  Current Network Information:\\n    Home:\\n'
                                         '      Signal / Noise: -52 dBm / -93 dBm\\n"',
-                     'ps': 'printf "ttys001 /opt/bin/claude\\n?? /opt/bin/codex\\nttys001 claude\\nttys002 codex\\nttys003 zsh\\n"',
+                     'ps': 'printf "ttys001 /opt/bin/claude claude\\n?? /opt/bin/codex codex\\nttys001 claude claude\\nttys002 codex codex\\n'
+                           'ttys003 zsh -zsh\\nttys004 /opt/bin/claude claude remote-control --name x\\n?? /opt/bin/agy agy remote-control serve\\n"',
                      'podman': '[ "$1" = ps ] && printf "a1\\nb2\\n"',
                      'tailscale': 'echo \'"BackendState": "Running"\'',
                      'scutil': 'echo \'* (Connected)   ABC PPP --> L2TP "Work VPN" [PPP:L2TP]\'',
@@ -1319,14 +1353,15 @@ class RenderedConfigTests(unittest.TestCase):
             # its color is macOS's memory pressure level (critical here), not the fraction; no field of its own
             self.assertEqual(first['ram']['label.color'], red)
             self.assertNotIn('pressure', first)
-            self.assertEqual((labels['disk.0'], first['disk.0']['label.color']), ('/ 488.3M', first['ai']['label.color']))  # plain
+            self.assertEqual((labels['disk.0'], first['disk.0']['label.color']), ('/ 488.3M/976.6M', first['ai']['label.color']))  # plain
             self.assertEqual(first['disk.1'], {'drawing': 'off'})  # /tmp is not a mount point on macOS
-            self.assertEqual((labels['disk.2'], first['disk.2']['label.color']), ('/Volumes/My Disk 48.8M', red))  # 5% free
+            self.assertEqual((labels['disk.2'], first['disk.2']['label.color']), ('/Volumes/My Disk 48.8M/976.6M', red))  # 5% free
             self.assertEqual(labels['bat'], 'BAT ⚡85% 1:30')
             self.assertEqual(labels['vol'], 'VOL muted')
             self.assertEqual((labels['mic'], first['mic']['label.color']), ('MIC on', yellow))
             self.assertEqual(labels['ctr'], 'CTR 2')
-            self.assertEqual(labels['ai'], 'AI 2')  # ttys001 counted once, ?? (no terminal) and zsh not at all
+            # ttys001 counted once; ?? (no terminal) and zsh not at all, but the remote-control daemons are
+            self.assertEqual(labels['ai'], 'AI Claude 2 Codex 1 Gemini 1')
             self.assertEqual(labels['vpn.0'], 'Tailscale up')
             self.assertEqual(labels['vpn.1'], 'Mullvad missing')
             self.assertEqual(labels['vpn.nc'], 'VPN Work VPN')
@@ -1667,11 +1702,11 @@ class RenderedConfigTests(unittest.TestCase):
                       f' "$(printf \'/Volumes/Caf\\303\\251 \\360\\237\\216\\211\')"|{party})'
                       f' printf "/dev/d4 1000000 500000 500000 50%% %s\\n" {party};;'
                       ' *) printf "/dev/d 1000000 500000 500000 50%% /\\n";; esac'})
-        self.assertEqual(items['disk.0']['label'], '/ 488.3M')
-        self.assertEqual(items['disk.1']['label'], '/Volumes/Données 488.3M')  # as typed, the trailing slash dropped
-        self.assertEqual(items['disk.2']['label'], '/Volumes/BellDisk 488.3M')
+        self.assertEqual(items['disk.0']['label'], '/ 488.3M/976.6M')
+        self.assertEqual(items['disk.1']['label'], '/Volumes/Données 488.3M/976.6M')  # as typed, the trailing slash dropped
+        self.assertEqual(items['disk.2']['label'], '/Volumes/BellDisk 488.3M/976.6M')
         self.assertEqual(items['disk.3'], {'drawing': 'off'})  # /Volumes/Plain: df reports /, not a mount point
-        self.assertEqual(items['disk.4']['label'], '/Volumes/Café \U0001f389 488.3M')
+        self.assertEqual(items['disk.4']['label'], '/Volumes/Café \U0001f389 488.3M/976.6M')
 
     def test_sketchybar_status_edge_cases(self):
         quiet = {c: 'exit 1' for c in ('iostat', 'sysctl', 'vm_stat', 'df', 'pmset', 'osascript', 'ps', 'podman', 'scutil',

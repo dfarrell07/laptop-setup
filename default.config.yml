@@ -468,7 +468,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   desktop_status_vm: true  (roles/desktop/defaults) — "VM N" in the Linux and macOS bars, beside CTR and AI: running libvirt
 #     guests (virsh, read-only: the user session and, when it answers without a prompt, the system one) on Linux, running
 #     podman machines on macOS; no field at zero, without the tool or when it does not answer; false drops the field
-#   desktop_i3status_disks: [/, /tmp]  (roles/desktop/defaults) — status-bar free-space fields (mounted paths only)
+#   desktop_i3status_disks: [/, /tmp]  (roles/desktop/defaults) — status-bar fields (mounted paths only), each "path free/total"
 #   desktop_i3status_timezones: []  (roles/desktop/defaults) — extra clocks after local time, as a {label, timezone}
 #     list, e.g. [{label: IN, timezone: Asia/Kolkata}]
 #   desktop_bar_time_format: '%a %d %b %H:%M'  (roles/desktop/defaults) — local time on the Linux and macOS bars
