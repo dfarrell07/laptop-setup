@@ -2,8 +2,8 @@
 """agent-layout: one sway/i3 workspace per project, agents in front (docs/agent-layout.md).
 
 Python 3.9+, standard library only. It reads the window tree and the processes behind each window and sends
-ordinary sway/i3 commands, each addressed by con_id, so it never switches the view on its own. On macOS it lists the
-tmux sessions that run an agent and opens a window on a project's sessions on request (status, show).
+ordinary sway/i3 commands, each addressed by con_id, so it never switches the view on its own. On macOS its daemon
+opens a window for every tmux session that runs an agent and places it on its project's AeroSpace workspace.
 """
 import argparse
 import collections
@@ -48,7 +48,7 @@ MAC_TERMINALS = {"terminal": "Terminal", "ghostty": "Ghostty", "alacritty": "Ala
 SAFE_SESSION = re.compile(r"^[A-Za-z0-9._@%+,=-]{1,64}$")
 REMOTE_CLIENTS = {"sshd", "sshd-session", "mosh-server"}  # a tmux client below one of these is not on this screen
 DEFAULTS = {"projects": [], "min_column_width": 700, "follow": True, "open_shells": True, "open_started": True,
-            "terminal": "alacritty", "outputs": {}}
+            "terminal": "alacritty", "outputs": {}, "exclude_sessions": []}
 OUTPUT_NAME = re.compile(r"^[A-Za-z0-9_/-]{1,64}$")  # what the sway template lets through into a workspace rule
 # a browser window belongs to a project when its whole title is the project's name (Chrome: Name window), with at
 # most the browser's own suffix after it, so a page that merely starts with the name does not move a window
@@ -85,6 +85,9 @@ def load_config(path=None):
     terminals = MAC_TERMINALS if MACOS else TERMINALS
     if config["terminal"] not in terminals:
         raise ValueError("terminal must be one of " + ", ".join(sorted(terminals)))
+    excluded = config["exclude_sessions"]
+    if not isinstance(excluded, list) or not all(isinstance(x, str) for x in excluded):
+        raise ValueError("exclude_sessions must be a list of session names")
     if not isinstance(config["projects"], list):
         raise ValueError("projects must be a list")
     # a bad output entry costs that workspace its output, not the whole daemon
@@ -206,6 +209,11 @@ class Projects:
         self.cache[cwd] = (now + 60, result)
         return result
 
+    def _guarded(self, path):
+        """A folder macOS asks about before a launchd job reads it: no git there, the path rules decide."""
+        folders = ["/Volumes", *(os.path.realpath(self.home / d) for d in ("Documents", "Desktop", "Downloads"))]
+        return any(path == f or path.startswith(f + "/") for f in folders)
+
     def _resolve(self, path):
         best = None
         for base, name in self.rules:
@@ -214,12 +222,14 @@ class Projects:
         if best:
             return best[1], best[0]
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        try:
-            out = subprocess.run(["git", "-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                                 capture_output=True, text=True, timeout=2, env=env)
-            common = Path(out.stdout.strip()) if out.returncode == 0 else None
-        except (OSError, subprocess.SubprocessError):
-            common = None
+        common = None
+        if not (MACOS and self._guarded(path)):
+            try:
+                out = subprocess.run(["git", "-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                                     capture_output=True, text=True, timeout=2, env=env)
+                common = Path(out.stdout.strip()) if out.returncode == 0 else None
+            except (OSError, subprocess.SubprocessError):
+                pass
         if common and common.name == ".git":
             if NAME.match(common.parent.name):
                 return common.parent.name, str(common.parent)
@@ -1037,11 +1047,16 @@ def load_seen(name="viewers.json"):
 
 
 def save_seen(seen, name="viewers.json"):
+    write_state(name, sorted(seen))
+
+
+def write_state(name, data):
+    """A state file, replaced whole."""
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=name + ".", suffix=".tmp", dir=STATE_DIR)
     try:
         with os.fdopen(fd, "w") as f:
-            f.write(json.dumps(sorted(seen)))
+            f.write(json.dumps(data))
         os.replace(tmp, STATE_DIR / name)
     except BaseException:
         with contextlib.suppress(OSError):
@@ -1305,8 +1320,14 @@ def ps_procs():
 
 
 def tmux_lines(socket, *args, timeout=5):
+    """tmux_read, with a server that did not answer read as one with nothing to say."""
+    return tmux_read(socket, *args, timeout=timeout) or []
+
+
+def tmux_read(socket, *args, timeout=5):
     """A tmux command's output lines on the default server (socket None) or the one at a socket path; [] when no
-    server runs there. $TMUX is dropped, so a caller inside tmux still reads the default server."""
+    server runs there, None when one did not answer. $TMUX is dropped, so a caller inside tmux still reads the
+    default server."""
     tmux = shutil.which("tmux")
     if not tmux or (socket and not Path(socket).exists()):
         return []
@@ -1314,11 +1335,22 @@ def tmux_lines(socket, *args, timeout=5):
     try:
         out = subprocess.run([tmux, *(["-S", str(socket)] if socket else []), *args], capture_output=True, text=True,
                              timeout=timeout, env=env)
-    except (OSError, subprocess.SubprocessError):
-        return []
+    except (OSError, subprocess.SubprocessError) as e:
+        return tmux_failed(socket, str(e))
     if out.returncode and not any(x in out.stderr for x in ("no server running", "error connecting", "no sessions")):
-        print(f"agent-layout: tmux {'-S ' + str(socket) if socket else ''}: {out.stderr.strip()}", file=sys.stderr)
+        return tmux_failed(socket, out.stderr.strip())
+    _TMUX_FAILED.pop(str(socket), None)
     return out.stdout.splitlines() if out.returncode == 0 else []
+
+
+_TMUX_FAILED = {}  # server -> the failure already printed
+
+
+def tmux_failed(socket, error):
+    """A failing server is printed once, not at every poll, until it answers again or fails otherwise."""
+    if _TMUX_FAILED.get(str(socket)) != error:
+        _TMUX_FAILED[str(socket)] = error
+        print(f"agent-layout: tmux {'-S ' + str(socket) if socket else ''}: {error}", file=sys.stderr)
 
 
 def remote_client(pid, procs):
@@ -1348,45 +1380,140 @@ def local_client_sessions(socket, procs):
     return set(local_client_counts(socket, procs))
 
 
-def agent_sessions(projects):
-    """The tmux sessions that run an agent, on the default server and agent-start's: dicts of name, socket (None for
-    the default server), agent pid, project, and whether a terminal on this screen shows it (a local client)."""
-    procs = ps_procs()
-    found = []
-    for socket in (None, START_SOCKET):
-        shown = local_client_sessions(socket, procs)
-        names = set()
-        # the pane's path is its foreground process's folder: the agent's, while the agent runs in front
-        for line in tmux_lines(socket, "list-panes", "-a", "-F", "#{pane_pid}\t#{pane_current_path}\t#{session_name}"):
-            parts = line.split("\t", 2)
-            if len(parts) != 3 or not parts[0].isdigit() or parts[2] in names:
-                continue
-            agent = topmost_agent(int(parts[0]), procs)
-            if agent:
-                names.add(parts[2])
-                found.append({"name": parts[2], "socket": socket, "pid": agent,
-                              "project": projects.root_of(parts[1])[0], "shown": parts[2] in shown})
+def tmux_sockets():
+    """Every tmux server of this user: the default one (None), each `-L` socket in the socket folder, agent-start's."""
+    folder = Path(os.environ.get("TMUX_TMPDIR") or "/tmp") / f"tmux-{os.getuid()}"
+    try:
+        named = sorted(p for p in folder.iterdir() if p.name != "default")
+    except OSError:
+        named = []
+    return [None, *named, START_SOCKET]
+
+
+def client_pids(socket, procs):
+    """Session name -> pids of the clients on this screen; None when the server did not answer."""
+    lines = tmux_read(socket, "list-clients", "-F", "#{client_pid}\t#{client_session}")
+    if lines is None:
+        return None
+    found = collections.defaultdict(list)
+    for line in lines:
+        pid, _, name = line.partition("\t")
+        if pid.isdigit() and not remote_client(int(pid), procs):
+            found[name].append(int(pid))
     return found
+
+
+def session_key(socket, sid, created):
+    """A session's identity: tmux's id and creation time, so a rename is the same session."""
+    return f"{socket or 'default'}:{sid}@{created}"
+
+
+def shown_by(clients, procs):
+    """shown: a client of a session is a process here. unsure: it has only clients ps does not list, which may be
+    remote ones, so the next poll decides."""
+    shown = any(pid in procs for pid in clients)
+    return {"shown": shown, "unsure": bool(clients) and not shown}
+
+
+def session_now(s):
+    """A scanned session as it is now, just before its window opens (a poll can be long); None when it has ended or
+    tmux does not say."""
+    rows = tmux_read(s["socket"], "list-sessions", "-F", "#{session_id}\t#{session_created}\t#{session_name}")
+    procs = ps_procs()
+    clients = client_pids(s["socket"], procs)
+    if rows is None or clients is None or not procs:
+        return None
+    for row in (r.split("\t", 2) for r in rows):
+        if len(row) == 3 and session_key(s["socket"], row[0], row[1]) == s["key"]:
+            return dict(s, name=row[2], **shown_by(clients.get(row[2], []), procs))
+    return None
+
+
+def scan_tmux(projects):
+    """(sessions that run an agent, keys of all live sessions, sockets that did not answer), over every tmux server.
+    A session is a dict of name, socket, key, created, agent pid, project, whether a terminal on this screen shows
+    it (a local client), and unsure: a client ps did not list yet. None when ps failed or there is no tmux, so
+    nothing is known."""
+    procs = ps_procs()
+    if not procs or not shutil.which("tmux"):
+        return None
+    found, live, unknown = [], set(), set()
+    for socket in tmux_sockets():
+        # the pane's path is its foreground process's folder: the agent's, while the agent runs in front
+        panes = tmux_read(socket, "list-panes", "-a", "-F",
+                          "#{pane_pid}\t#{session_id}\t#{session_created}\t#{pane_current_path}\t#{session_name}")
+        # after the panes, so that a client that attached meanwhile is seen
+        clients = client_pids(socket, procs) if panes else {}
+        if panes is None or clients is None:
+            unknown.add(str(socket or "default"))
+            continue
+        names = set()
+        for line in panes:
+            parts = line.split("\t", 4)
+            if len(parts) != 5 or not parts[0].isdigit():
+                continue
+            name = parts[4]
+            key = session_key(socket, parts[1], parts[2])
+            live.add(key)
+            agent = None if name in names else topmost_agent(int(parts[0]), procs)
+            if agent:
+                names.add(name)
+                found.append({"name": name, "socket": socket, "key": key, "created": int(parts[2] or 0),
+                              "pid": agent, "project": projects.root_of(parts[3])[0],
+                              **shown_by(clients.get(name, []), procs)})
+    return found, live, unknown
+
+
+def agent_sessions(projects):
+    """The tmux sessions that run an agent (scan_tmux), on every server that answers."""
+    scan = scan_tmux(projects)
+    return scan[0] if scan else []
 
 
 def printable(text):
     return "".join(c if c.isprintable() else "?" for c in text)
 
 
+def server_note(socket):
+    if socket is None:
+        return ""
+    return "(agent-start)" if socket == START_SOCKET else f"(tmux -L {printable(socket.name)})"
+
+
 def mac_status(config):
     busy = claude_status()
     sessions = sorted(agent_sessions(Projects(config, home=HOME)), key=lambda s: (s["project"] or "~", s["name"]))
     width = max((len(s["project"] or "-") for s in sessions), default=0)
+    print("daemon: " + ("paused" if paused() else "running" if daemon_running() else "not running"))
     for s in sessions:
         print("  ".join(x for x in (f"{s['project'] or '-':<{width}}", f"{busy.get(s['pid'], ''):<5}", printable(s["name"]),
-                                    "(agent-start)" if s["socket"] else "", "(open)" if s["shown"] else "") if x))
+                                    server_note(s["socket"]), "(open)" if s["shown"] else "",
+                                    "(excluded)" if excluded(s, config) else "") if x))
     return 0
 
 
-def open_window(terminal, title, argv):
-    """A window of the macOS terminal running argv; True when it was asked to open. Terminal.app gets one shell
+def excluded(s, config):
+    """exclude_sessions names a session, or the `-L` server it runs on."""
+    names = config["exclude_sessions"]
+    return s["name"] in names or bool(s["socket"] and s["socket"].name in names)
+
+
+def attach_argv(s):
+    """What a window on a session runs; None when the name or socket has characters not to be passed to a terminal."""
+    socket = s["socket"]
+    if not SAFE_SESSION.match(s["name"]) or (socket and socket != START_SOCKET and not SAFE_SESSION.match(socket.name)):
+        return None
+    if socket == START_SOCKET:
+        return [str(HOME / ".local/bin/agent-start"), "attach", s["name"]]
+    return [shutil.which("tmux") or "tmux", *(["-S", str(socket)] if socket else []), "attach-session",
+            "-t", "=" + s["name"]]
+
+
+def open_window(terminal, title, argv, background=False):
+    """A window of the macOS terminal running argv; True when it was asked to open, False when that failed, None when
+    the command did not return in time (the window may still appear: do not ask again). Terminal.app gets one shell
     command line, quoted word by word and passed to AppleScript as an argument, never spliced into the script; the
-    others get argv as arguments through open(1)."""
+    others get argv as arguments through open(1), which -g (background) keeps from taking the focus."""
     if terminal == "terminal":
         # the window's zsh expands a bare leading "=" to a command's path; a SAFE_SESSION target holds no quote
         line = "exec " + " ".join(f"'{a}'" if a.startswith("=") else shlex.quote(a) for a in argv)
@@ -1397,51 +1524,78 @@ def open_window(terminal, title, argv):
                   "set title displays custom title of t to true", "activate", "end tell", "end run"]
         cmd = ["osascript", *(x for s in script for x in ("-e", s)), line, title]
     elif terminal == "ghostty":
-        cmd = ["open", "-na", "Ghostty", "--args", "--title=" + title, "-e", *argv]
+        cmd = ["open", "-gna" if background else "-na", "Ghostty", "--args", "--title=" + title, "-e", *argv]
     else:
-        cmd = ["open", "-na", "Alacritty", "--args", "--title", title, "-e", *argv]
+        cmd = ["open", "-gna" if background else "-na", "Alacritty", "--args", "--title", title, "-e", *argv]
     try:
         return subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=30).returncode == 0
+    except subprocess.TimeoutExpired:
+        return None
     except (OSError, subprocess.SubprocessError):
         return False
 
 
-def aerospace_windows(aero, app):
-    """AeroSpace's window ids of one application, or None when AeroSpace does not answer."""
+def aerospace_cli():
+    """The packages role installs the CLI in ~/.local/bin."""
+    local = HOME / ".local/bin/aerospace"
+    return shutil.which("aerospace") or (str(local) if os.access(local, os.X_OK) else None)
+
+
+def aerospace_json(aero, *args):
+    """The list of an `aerospace list-* --json` reply, or None when AeroSpace does not answer."""
     try:
-        out = subprocess.run([aero, "list-windows", "--all", "--json"], capture_output=True, text=True, timeout=5)
-        return {w["window-id"] for w in json.loads(out.stdout) if isinstance(w, dict) and w.get("app-name") == app}
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
+        out = subprocess.run([aero, *args, "--json"], capture_output=True, text=True, timeout=5)
+        found = json.loads(out.stdout)
+        return [x for x in found if isinstance(x, dict)] if isinstance(found, list) else None
+    except (OSError, subprocess.SubprocessError, ValueError):
         return None
 
 
+def aerospace_run(aero, *args):
+    try:
+        out = subprocess.run([aero, *args], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"aerospace {' '.join(args)}: {e}")
+        return False
+    if out.returncode:
+        log(f"aerospace {' '.join(args)}: {out.stderr.strip()}")
+    return out.returncode == 0
+
+
+def aerospace_windows(aero, app):
+    """AeroSpace's window ids of one application, or None when AeroSpace does not answer."""
+    found = aerospace_json(aero, "list-windows", "--all")
+    return None if found is None else {w.get("window-id") for w in found if w.get("app-name") == app}
+
+
 def show(config, project):
-    """A terminal window attached to each agent session of a project, moved to its pinned AeroSpace workspace."""
-    sessions = [s for s in agent_sessions(Projects(config, home=HOME)) if s["project"] == project]
+    """A terminal window attached to each agent session of a project, moved to its AeroSpace workspace (pinned, or
+    the one the daemon keeps for it)."""
+    sessions = [s for s in agent_sessions(Projects(config, home=HOME))
+                if (s["project"] or SESSION_PROJECT) == project]
     if not sessions:
         print(f"agent-layout: no tmux session runs an agent of {project}", file=sys.stderr)
         return 1
     app = MAC_TERMINALS[config["terminal"]]
-    ws = next((p.get("workspace") for p in config["projects"] if p["name"] == project), None)
-    aero = None
-    if ws:  # the packages role installs the CLI in ~/.local/bin
-        local = HOME / ".local/bin/aerospace"
-        aero = shutil.which("aerospace") or (str(local) if os.access(local, os.X_OK) else None)
-    tmux = shutil.which("tmux") or "tmux"
+    ws = next((p.get("workspace") for p in config["projects"] if p["name"] == project), None) \
+        or load_mac_state()["projects"].get(project)
+    aero = aerospace_cli() if ws else None
     rc = 0
     for s in sessions:
         name = printable(s["name"])
+        if excluded(s, config):
+            print(f"{name}: not opened, it is in exclude_sessions")
+            continue
         if s["shown"]:
             print(f"{name}: already open in a terminal")
             continue
-        if not SAFE_SESSION.match(s["name"]):
+        argv = attach_argv(s)
+        if not argv:
             print(f"{name}: not opened, the name has characters agent-layout does not pass to a terminal")
             rc = 1
             continue
-        argv = ([str(HOME / ".local/bin/agent-start"), "attach", s["name"]] if s["socket"]
-                else [tmux, "attach-session", "-t", "=" + s["name"]])
         before = aerospace_windows(aero, app) if aero else None
-        if not open_window(config["terminal"], VIEWER + s["name"], argv):
+        if open_window(config["terminal"], VIEWER + s["name"], argv) is False:
             print(f"{name}: {app} did not open a window", file=sys.stderr)
             rc = 1
             continue
@@ -1462,6 +1616,332 @@ def show(config, project):
                 break
         print(f"{name}: opened in {app}{where}")
     return rc
+
+
+# ---------------------------------------------------------------------------------------------- macOS: the daemon
+
+MAC_STATE = "macos.json"
+HOP = "agent-layout"  # a passing AeroSpace workspace: a move there and back puts a window at the end of a row
+
+
+def load_mac_state():
+    """seen: keys of the sessions that have had their window. pending: key -> polls that looked for its window, until
+    placed. projects: project -> workspace. columns: workspace -> the daemon's columns, left to right, each a list
+    of window ids (more than one: a stack). hop: window id -> the workspace it leaves HOP for."""
+    state = {"seen": [], "pending": {}, "projects": {}, "columns": {}, "hop": {}}
+    path = STATE_DIR / MAC_STATE
+    try:
+        data = json.loads(path.read_text())
+        if not all(isinstance(data.get(k, v), type(v)) for k, v in state.items()):
+            raise ValueError("wrong types")
+        state.update((k, data[k]) for k in state if k in data)
+    except OSError:
+        pass
+    except (ValueError, TypeError, AttributeError):
+        log(f"{path} does not parse; moved to {path.name}.corrupt")
+        with contextlib.suppress(OSError):
+            path.replace(path.with_name(MAC_STATE + ".corrupt"))
+    return state
+
+
+def display_widths():
+    """Logical width of each display, ordered as AeroSpace numbers its monitors (left to right, then top down).
+    CoreGraphics through ctypes: AeroSpace does not report sizes, and this needs no permission."""
+    try:
+        import ctypes
+
+        class Rect(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_double) for n in ("x", "y", "w", "h")]
+        cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        cg.CGDisplayBounds.argtypes, cg.CGDisplayBounds.restype = [ctypes.c_uint32], Rect
+        ids, count = (ctypes.c_uint32 * 16)(), ctypes.c_uint32()
+        cg.CGGetActiveDisplayList(16, ids, ctypes.byref(count))
+        rects = [cg.CGDisplayBounds(ids[i]) for i in range(count.value)]
+        return [int(r.w) for r in sorted(rects, key=lambda r: (r.x, r.y))]
+    except (ImportError, OSError, AttributeError):
+        return []
+
+
+def screen_locked():
+    """True while the login session is locked: AeroSpace then sees no new window. CoreGraphics through ctypes, which
+    needs no permission; False when it cannot tell."""
+    try:
+        import ctypes
+        cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        cg.CGSessionCopyCurrentDictionary.restype = ctypes.c_void_p
+        cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+        cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+        cf.CFDictionaryGetValue.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        cf.CFDictionaryGetValue.restype = ctypes.c_void_p
+        cf.CFRelease.argtypes = [ctypes.c_void_p]
+        session = cg.CGSessionCopyCurrentDictionary()
+        if not session:
+            return False
+        key = cf.CFStringCreateWithCString(None, b"CGSSessionScreenIsLocked", 0x08000100)  # UTF-8
+        value = cf.CFDictionaryGetValue(session, key)
+        locked = bool(value) and value != ctypes.c_void_p.in_dll(cf, "kCFBooleanFalse").value
+        cf.CFRelease(key)
+        cf.CFRelease(session)
+        return locked
+    except (ImportError, OSError, AttributeError, ValueError):
+        return False
+
+
+def synthetic_model(workspaces, info):
+    """A Model, as for sway, of {workspace name: (width, columns)}, a column being a list of window ids, so that
+    target_workspace() and placement() decide here as on Linux. info: window id -> what classify() would say."""
+    nodes = []
+    for index, (name, (width, columns)) in enumerate(workspaces.items()):
+        kids = []
+        for i, column in enumerate(columns):
+            leaves = [{"id": w, "type": "con", "pid": 1, "nodes": []} for w in column]
+            kids.append(leaves[0] if len(leaves) == 1 else
+                        {"id": -(index * 100 + i + 1), "type": "con", "layout": "splitv", "nodes": leaves})
+        nodes.append({"type": "workspace", "name": name, "rect": {"width": width}, "nodes": kids})
+    return Model({"type": "root", "nodes": nodes}, lambda w: info.get(w["id"], {}))
+
+
+def window_of(pids, procs, windows):
+    """The window id whose application runs one of these processes, at any depth (Ghostty starts a command under
+    login(1), so the tmux client's parent is not the application itself)."""
+    for pid in pids:
+        seen = set()
+        while pid in procs and pid not in seen:
+            seen.add(pid)
+            mine = [w["window-id"] for w in windows if w.get("app-pid") == pid]
+            if mine:
+                return max(mine)
+            pid = procs[pid]["ppid"]
+    return None
+
+
+class MacDaemon:
+    """Each poll: one window for each agent session that no terminal shows and that has not had one, moved to its
+    project's workspace. A window is placed once; after that it is Daniel's, and closing it is final until the
+    session ends."""
+
+    WAIT = 25      # looks, 0.2 s apart, for a window just opened; later polls look again
+    GIVE_UP = 12   # polls, unlocked and with AeroSpace answering, before a window that never showed up is left
+    MAX_TRIES = 3  # failed `open` calls before a session is left alone
+    NO_AEROSPACE = "AeroSpace does not answer: no windows opened until it does"
+    NO_TMUX = "no windows opened: tmux or ps cannot be run"
+
+    def __init__(self, config):
+        self.config = config
+        self.projects = Projects(config, home=HOME)
+        self.attempts = {}
+        self.said = set()
+
+    def say_once(self, message):
+        if message not in self.said:
+            self.said.add(message)
+            log(message)
+
+    def save(self, state):
+        state["seen"] = sorted(set(state["seen"]))
+        write_state(MAC_STATE, state)
+
+    def poll(self):
+        if screen_locked():  # AeroSpace would see no new window
+            return
+        state = load_mac_state()
+        off = paused() or not self.config["open_started"]
+        if off and not state["hop"]:
+            return
+        if self.config["terminal"] == "terminal":  # one process for all windows: none can be told apart or placed
+            self.say_once("no windows opened: the daemon needs terminal ghostty or alacritty")
+            return
+        aero = aerospace_cli()
+        windows = self.windows(aero) if aero else None
+        if windows is None:  # opening now would leave windows wherever macOS puts them
+            self.say_once(self.NO_AEROSPACE)
+            return
+        self.said.discard(self.NO_AEROSPACE)
+        if state["hop"]:
+            self.unhop(aero, windows, state)
+            windows = self.windows(aero) or windows
+        if off:
+            return
+        scan = scan_tmux(self.projects)
+        if scan is None:  # what there was stays: forgetting it would reopen windows Daniel closed
+            self.say_once(self.NO_TMUX)
+            return
+        self.said.discard(self.NO_TMUX)
+        sessions, live, unknown = scan
+        # what a server that did not answer had stays
+        keep = live | {k for k in state["seen"] if k.rsplit(":", 1)[0] in unknown}
+        state["seen"] = [k for k in state["seen"] if k in keep]
+        state["pending"] = {k: v for k, v in state["pending"].items() if k in keep}
+        if not unknown:  # a project keeps its workspace while it has an agent, or a window the daemon put there
+            alive = {s["project"] or SESSION_PROJECT for s in sessions}
+            there = {(str(w.get("workspace")), w.get("window-id")) for w in windows}
+            state["projects"] = {p: n for p, n in state["projects"].items() if p in alive or any(
+                (str(n), w) in there for c in state["columns"].get(str(n), []) for w in c)}
+        by_key = {s["key"]: s for s in sessions}
+        for key in list(state["pending"]):
+            if key in by_key:
+                self.try_place(aero, by_key[key], sessions, state, count=True)
+        # oldest first, so that the first agent of a project takes the left column
+        for s in sorted(sessions, key=lambda s: (s["created"], s["name"])):
+            if s["key"] in state["seen"] or excluded(s, self.config):
+                continue
+            if paused() or screen_locked():
+                break
+            self.open(aero, s, sessions, state)
+        self.save(state)
+
+    def open(self, aero, s, sessions, state):
+        if not s["shown"] and not s["unsure"]:
+            s = session_now(s)
+        if s is None or s["unsure"] or excluded(s, self.config):  # the next poll looks again
+            return
+        argv = attach_argv(s)
+        if not s["shown"] and argv:
+            if open_window(self.config["terminal"], VIEWER + s["name"], argv, background=True) is False:
+                tries = self.attempts[s["key"]] = self.attempts.get(s["key"], 0) + 1
+                if tries == 1:
+                    log(f"cannot open a window for {printable(s['name'])}")
+                if tries < self.MAX_TRIES:
+                    return
+            else:
+                state["pending"][s["key"]] = 0
+        elif not s["shown"]:
+            log(f"{printable(s['name'])}: no window, its name has characters not passed to a terminal")
+        state["seen"].append(s["key"])
+        self.save(state)  # at once: a daemon that is restarted must not open it again
+        for _ in range(self.WAIT if s["key"] in state["pending"] else 0):
+            time.sleep(0.2)
+            self.try_place(aero, s, sessions, state)
+            if s["key"] not in state["pending"]:
+                break
+
+    def windows(self, aero):
+        return aerospace_json(aero, "list-windows", "--all", "--format",
+                              "%{window-id}%{app-pid}%{app-name}%{workspace}")
+
+    def client_windows(self, sessions, windows, procs):
+        """session key -> the window of the layout's terminal that shows it."""
+        app = MAC_TERMINALS[self.config["terminal"]]
+        mine = [w for w in windows if w.get("app-name") == app]
+        clients = {}
+        found = {}
+        for s in sessions:
+            if s["socket"] not in clients:
+                clients[s["socket"]] = client_pids(s["socket"], procs) or {}
+            wid = window_of(clients[s["socket"]].get(s["name"], []), procs, mine)
+            if wid is not None:
+                found[s["key"]] = wid
+        return found
+
+    def try_place(self, aero, s, sessions, state, count=False):
+        """Place a pending session's window if it is there; give up on one that does not show up in GIVE_UP counted
+        polls."""
+        windows = None if screen_locked() else self.windows(aero)
+        if windows is None:
+            return
+        shown = self.client_windows(sessions, windows, ps_procs())
+        wid = shown.get(s["key"])
+        if wid is None or not self.place(aero, s, wid, sessions, shown, windows, state):
+            state["pending"][s["key"]] += count
+            if state["pending"][s["key"]] < self.GIVE_UP:
+                return
+            log(f"{printable(s['name'])}: its window did not show up or could not be moved, left where it is")
+        del state["pending"][s["key"]]
+        self.save(state)
+
+    def place(self, aero, s, wid, sessions, shown, windows, state):
+        """Move one window to its project's workspace and into its column; False to try again later."""
+        project = s["project"] or SESSION_PROJECT
+        where = {w["window-id"]: str(w.get("workspace")) for w in windows}
+        info = {shown[x["key"]]: {"kind": "agent", "project": x["project"] or SESSION_PROJECT, "order": x["created"]}
+                for x in sessions if x["key"] in shown}
+        owner = {n: p for p, n in state["projects"].items()}
+        spaces = {}
+        for n in range(1, 11):
+            here = [[w] for w, name in where.items() if name == str(n) and w != wid]
+            if here or n in owner:
+                spaces[f"{n}:{owner[n]}" if n in owner else str(n)] = (0, here)
+        model = synthetic_model(spaces, info)
+        number = model.ws_number(target_workspace(model, project, self.config)[0])
+        if number is None:
+            log(f"no free workspace for {project}: its window stays where it is")
+            return True
+        ws = str(number)
+        # an AeroSpace window that is already there sits next to whatever had focus: move it to the end of the row
+        if where.get(wid) == ws:
+            state["hop"][str(wid)] = ws
+            self.save(state)  # first: a daemon stopped between the two moves still brings it back
+            if not self.move(aero, wid, HOP):
+                return False
+        if not self.move(aero, wid, ws) and not (str(wid) in state["hop"] and self.move(aero, wid, ws)):
+            return False
+        state["hop"].pop(str(wid), None)
+        state["projects"][project] = number
+        self.fit(aero, wid, ws, info, where, state)
+        return True
+
+    def move(self, aero, wid, ws):
+        return aerospace_run(aero, "move-node-to-workspace", "--window-id", str(wid), str(ws))
+
+    def unhop(self, aero, windows, state):
+        """A window a failed move left on HOP goes back to the workspace it was on."""
+        on_hop = {str(w.get("window-id")) for w in windows if str(w.get("workspace")) == HOP}
+        state["hop"] = {wid: ws for wid, ws in state["hop"].items() if wid in on_hop and not self.move(aero, wid, ws)}
+        self.save(state)
+
+    def fit(self, aero, wid, ws, info, where, state):
+        """The window is at the right end of the workspace's row: leave it there as a new column, or walk it left
+        into the column placement() picks. AeroSpace reports no tree, so the columns are those the daemon made, and
+        it stacks only on a workspace that holds nothing else: a walk left could take in a window of Daniel's."""
+        columns = [[w for w in c if where.get(w) == ws and w != wid] for c in state["columns"].get(ws, [])]
+        columns = [c for c in columns if c]
+        others = [[w] for w, name in where.items() if name == ws and w != wid and not any(w in c for c in columns)]
+        model = synthetic_model({ws: (self.width(aero, ws), others + columns), "new": (0, [[wid]])}, info)
+        how = placement(model, wid, ws, self.config)
+        target = None if others else next((c for c in columns if how[0] == "stack" and how[1] in c), None)
+        if target is None:  # a new column
+            columns.append([wid])
+        elif self.stack(aero, wid, columns, target):
+            target.append(wid)
+        state["columns"][ws] = columns
+
+    def stack(self, aero, wid, columns, target):
+        """Move a window from the right end of the row to the bottom of the target column."""
+        def step(*command):
+            return aerospace_run(aero, command[0], "--window-id", str(wid), *command[1:])
+        left = ("move", "--boundaries-action", "fail", "left")
+        for column in reversed(columns[columns.index(target) + 1:]):
+            # past a window in one step; a stack is entered, then left
+            if not all(step(*left) for _ in range(2 if len(column) > 1 else 1)):
+                return False
+        if len(target) > 1:
+            return step(*left)
+        return step("join-with", "left") and step("layout", "v_tiles")
+
+    def width(self, aero, ws):
+        """The logical width of the monitor that shows (or will show) a workspace; two columns when unknown."""
+        spaces = aerospace_json(aero, "list-workspaces", "--all", "--format", "%{workspace}%{monitor-id}") or []
+        monitor = next((w.get("monitor-id") for w in spaces if str(w.get("workspace")) == ws), 1)
+        widths = display_widths()
+        if isinstance(monitor, int) and 1 <= monitor <= len(widths):
+            return widths[monitor - 1]
+        return 2 * self.config["min_column_width"]
+
+
+def mac_daemon(config, replace=False):
+    lock = take_lock(replace)
+    if lock is None:
+        print("agent-layout: a daemon is already running (use --replace)", file=sys.stderr)
+        return 1
+    log(f"daemon {os.getpid()} started")
+    d = MacDaemon(config)
+    while True:
+        try:
+            d.poll()
+        except Exception:
+            log(traceback.format_exc())
+        time.sleep(5)
 
 
 # ---------------------------------------------------------------------------------------------- status, CLI
@@ -1500,6 +1980,11 @@ def main(argv=None):
         sub.add_parser("status", help="tmux sessions that run an agent, by project, busy or idle")
         s = sub.add_parser("show", help="a terminal window on each agent session of a project")
         s.add_argument("project")
+        d = sub.add_parser("daemon", help="a window for each agent session without one (started by launchd)")
+        d.add_argument("--replace", action="store_true", help="stop a running daemon first")
+        for name, text in (("pause", "stop automatic changes"), ("resume", "start them again"),
+                           ("toggle", "pause or resume")):
+            sub.add_parser(name, help=text)
     else:
         d = sub.add_parser("daemon", help="follow window events (started by the sway/i3 config)")
         d.add_argument("--replace", action="store_true", help="stop a running daemon first")
@@ -1532,6 +2017,8 @@ def main(argv=None):
         print(f"agent-layout: config: {e}", file=sys.stderr)
         return 2
     if MACOS:
+        if args.cmd == "daemon":
+            return mac_daemon(config, args.replace)
         return show(config, args.project) if args.cmd == "show" else mac_status(config)
     try:  # only the connection: no compositor to talk to is one line, not a traceback
         ipc = IPC()
