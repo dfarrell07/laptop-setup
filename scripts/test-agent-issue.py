@@ -589,6 +589,12 @@ class PostureTests(unittest.TestCase):
                    and rule.replace('Bash(git push', 'Bash(git -C * push', 1) not in deny]
         self.assertEqual(missing, [], '`git -C DIR push ...` must be refused as `git push ...` is')
 
+    def test_every_gh_pr_deny_has_a_global_flag_twin(self):
+        deny = json.loads((ROOT / 'roles/claude/files/agent-issue-posture.json').read_text())['permissions']['deny']
+        missing = [rule for rule in deny if re.fullmatch(r'Bash\(gh pr (merge|review|close):\*\)', rule)
+                   and rule.replace('Bash(gh pr ', 'Bash(gh * pr ').replace(':*)', '*)') not in deny]
+        self.assertEqual(missing, [], '`gh -R OWNER/REPO pr ...` must be refused as `gh pr ...` is')
+
 
 if __name__ == '__main__':
     unittest.main()
