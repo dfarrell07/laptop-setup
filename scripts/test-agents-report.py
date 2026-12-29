@@ -838,6 +838,15 @@ class Hardening(Base):
             by = {r['name']: r for r in ar.collect_jobs('ThinkPad', self.report())}
         self.assertEqual(by['agentd-x']['state'], 'stopped')
         self.assertEqual(by['agentd-y']['state'], 'running')  # a service without an @ is listed too
+        # a oneshot service that is doing its work is activating/start, not active/running
+        timers = [{'unit': 'agentd-one.timer', 'activates': 'agentd-one.service', 'last': 0, 'next': 0}]
+        units = [{'unit': 'agentd-one.timer', 'active': 'active', 'sub': 'waiting'}, {'unit': 'agentd-one.service', 'active': 'activating', 'sub': 'start'},
+                 {'unit': 'agentd-z.service', 'active': 'activating', 'sub': 'start'}]
+        table = {('systemctl', '--user', 'list-timers'): (0, json.dumps(timers)), ('systemctl', '--user', 'list-units'): (0, json.dumps(units))}
+        with mock.patch.object(ar, 'run', fake_run(table)), mock.patch.object(ar.platform, 'system', lambda: 'Linux'):
+            by = {r['name']: r for r in ar.collect_jobs('ThinkPad', self.report())}
+        self.assertEqual(by['agentd-one']['state'], 'running')
+        self.assertEqual(by['agentd-z']['state'], 'running')
 
 
 class MakefileArgs(unittest.TestCase):

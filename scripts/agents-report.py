@@ -653,6 +653,11 @@ def collect_cron(label, hours, report):
     return rows
 
 
+def running(unit):
+    """A service that is doing its work: running, or a oneshot between its start and its exit (activating/start)."""
+    return (unit.get('active'), unit.get('sub')) in (('active', 'running'), ('activating', 'start'))
+
+
 def collect_jobs(label, report):
     """Machine jobs: the user's systemd timers and agent services (Linux), or launchd labels (macOS)."""
     if platform.system() == 'Darwin':
@@ -685,7 +690,7 @@ def collect_jobs(label, report):
             r['state'], r['reason'] = 'stopped', 'timer is ' + text_of(own.get('active'), 20)
         elif svc.get('active') == 'failed':
             r['state'], r['reason'] = 'stopped', 'last run failed'
-        elif svc.get('active') == 'active' and svc.get('sub') == 'running':
+        elif running(svc):
             r['state'] = 'running'
         else:
             r['state'] = 'waiting'
@@ -694,7 +699,7 @@ def collect_jobs(label, report):
                                                          f'in {ago(nxt - now())}' if nxt else 'none')
         rows.append(r)
     for name, u in sorted(state.items()):
-        if name.endswith('.service') and JOB_UNITS.match(name) and name not in armed and u.get('active') == 'active' and u.get('sub') == 'running':
+        if name.endswith('.service') and JOB_UNITS.match(name) and name not in armed and running(u):
             rows.append(row(label, name.removesuffix('.service'), 'machine job', source='systemd', content='n/a', posture='n/a',
                             account='n/a', state='running', doing='service running'))
     report['sources'].append(('systemd user units', f'ok: {len(rows)} fleet job(s)'))
