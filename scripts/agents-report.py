@@ -622,7 +622,7 @@ def collect_cron(label, hours, report):
         report['sources'].append(('delegate-cron status', 'ok: catalog %s, last tick %s' % (
             'trusted' if trusted else 'NOT trusted (' + text_of(status.get('trust'), 90) + ')',
             f'{ago(now() - tick)} ago' if tick else 'never')))
-    found, where, elastic = {}, {}, {}
+    found, where, elastic, elastic_tag = {}, {}, {}, ''
     for tag, parts in (('staged', ('.local', 'state', 'fleet-staging', 'delegate-cron', 'catalog.yml')),
                        ('installed', ('.config', 'laptop-setup', 'delegate-cron', 'catalog.yml'))):
         got, why = task_rows(label, parts, tag)
@@ -633,7 +633,8 @@ def collect_cron(label, hours, report):
         for t in got['tasks']:
             found[t['id']] = t  # the installed catalog is read last: what runs wins over what is staged
             where.setdefault(t['id'], []).append(tag)
-        elastic = got['elastic'] or elastic
+        if got['elastic']:
+            elastic, elastic_tag = got['elastic'], tag
     views = (status or {}).get('tasks')
     views = views if isinstance(views, dict) else {}
     listed = (status or {}).get('running')
@@ -670,8 +671,10 @@ def collect_cron(label, hours, report):
         flag = status.get('elastic') if status is not None and isinstance(status.get('elastic'), dict) else {}
         paused = status is not None and (status.get('paused') or status.get('paused_elastic'))
         disabled = status is not None and status.get('elastic_enabled') is False
-        r['state'] = 'unknown' if status is None else 'off' if not trusted or flag.get('off') or paused or disabled else 'waiting'
+        staged_only = elastic_tag != 'installed'
+        r['state'] = 'unknown' if status is None else 'off' if not trusted or staged_only or flag.get('off') or paused or disabled else 'waiting'
         r['reason'] = ('catalog unsigned or untrusted: no filler starts' if status is not None and not trusted
+                       else 'in the staged catalog only: not installed, so no filler starts' if staged_only
                        else 'paused: no filler starts' if paused else 'disabled in the catalog: no filler starts' if disabled else '')
         r['doing'] = f'spare-quota rotation, {clean(elastic.get("workers", "?"), 6)} worker(s), prompts {clean(elastic.get("prompts", "?"), 30)}'
         rows.append(r)
