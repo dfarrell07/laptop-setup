@@ -4387,14 +4387,19 @@ class AgentStartResume(AgentStartBase):
         time.sleep(1.1)  # tmux keeps whole seconds
         os.write(master, b'x')
         self.assertTrue(wait_for(used))
-        result = self.start('reap', '--ended-only', AGENT_START_KEEP_IDLE='0')
+        result = self.start('reap', '--ended-only', AGENT_START_KEEP_IDLE='0', AGENT_START_ATTACH_HOLD='0')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn('parked', result.stdout)
+        self.assertNotIn('parked', result.stdout)  # typed in
         self.assertEqual(self.sessions(), [S])
         self.tmux('detach-client', '-s', f'={S}')
         client.wait(timeout=10)
         attach()  # agent-layout keeps a window on every session: nobody has typed in this one
         result = self.start('reap', '--ended-only', AGENT_START_KEEP_IDLE='0')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('parked', result.stdout)  # just attached: someone may be reading
+        self.assertEqual(self.sessions(), [S])
+        time.sleep(1.1)  # the attach is now older than a hold of 0 s
+        result = self.start('reap', '--ended-only', AGENT_START_KEEP_IDLE='0', AGENT_START_ATTACH_HOLD='0')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f'parked {S}', result.stdout)
         self.assertEqual(self.sessions(), [])
