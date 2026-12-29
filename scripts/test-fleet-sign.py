@@ -854,6 +854,27 @@ class FleetSign(Case):
         self.assertIn('config.yml is already updated', self.text())
         self.assertIn('delegate_cron_enabled: true', self.config.read_text())
 
+    def test_yaml_the_loader_cannot_build_is_a_refusal_not_a_traceback(self):
+        with self.assertRaises(fs.Refusal) as caught:  # AttributeError from the loader
+            fs.yaml_read('x: !!timestamp hello\n')
+        self.assertIn('not valid YAML', str(caught.exception))
+        with self.assertRaises(fs.Refusal):  # RecursionError comparing a list that holds itself
+            fs.config_after('x: &a [*a]\nprofile: work\n', PUB)
+
+    def test_a_signers_list_that_arrives_through_a_merge_key_is_refused_with_that_reason(self):
+        text = 'base: &b\n  agent_swarm_allowed_signers:\n    - "sk-ssh-ed25519@openssh.com AAAAOLD mac"\n<<: *b\n'
+        with self.assertRaises(fs.Refusal) as caught:
+            fs.config_after(text, PUB)
+        self.assertIn('merge key', str(caught.exception))
+        self.assertIn('second spelling', str(caught.exception))  # the quoted-key case keeps its words
+
+    def test_a_log_folder_that_cannot_be_made_names_no_log_file(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        (self.home / '.cache').write_text('a file where the log folder would go\n')
+        self.assertEqual(self.go(), 1, self.text())
+        self.assertNotIn('output in', self.out[-1])
+        self.assertIn('config.yml is already updated', self.out[-1])
+
     def test_a_log_folder_that_cannot_be_made_says_config_is_already_updated_without_a_traceback(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         (self.home / '.cache').write_text('a file where the log folder would go\n')

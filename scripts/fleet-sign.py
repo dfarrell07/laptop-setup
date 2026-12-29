@@ -632,7 +632,8 @@ def config_after(text, signer):
     now = after.get('agent_swarm_allowed_signers')
     if isinstance(trusted, list) and not all(item in (now if isinstance(now, list) else []) for item in trusted):
         raise Refusal('config.yml would lose a key already trusted in agent_swarm_allowed_signers (a second spelling of '
-                      'agent_swarm_allowed_signers, such as a quoted key, and the parser keeps the last): fix config.yml by hand')
+                      'agent_swarm_allowed_signers, such as a quoted key, where the parser keeps the last; or a list that arrives '
+                      'through a merge key): fix config.yml by hand')
     shown = yaml_read('\n'.join(signer_lines(new)))  # the list the screen prints, read the way the parser reads it
     if after.get('delegate_cron_enabled') is not True or after.get('agent_swarm_enabled') is not True \
             or after.get('agent_swarm_allowed_signers') != shown \
@@ -641,7 +642,11 @@ def config_after(text, signer):
                       'or a switch line inside a multi-line string?): the YAML parser would trust other keys than the ones shown. '
                       'Fix config.yml by hand')
     own = ('delegate_cron_enabled', 'agent_swarm_enabled', 'agent_swarm_allowed_signers')
-    if {k: v for k, v in (before or {}).items() if k not in own} != {k: v for k, v in after.items() if k not in own}:
+    try:
+        changed = {k: v for k, v in (before or {}).items() if k not in own} != {k: v for k, v in after.items() if k not in own}
+    except RecursionError:  # a list that holds itself (`x: &a [*a]`) cannot be compared
+        raise Refusal('config.yml holds a list or mapping that contains itself: fix it first') from None
+    if changed:
         raise Refusal('the edit would change another value in config.yml (a multi-line string holding a switch line?): edit it by hand')
     return new
 
@@ -667,7 +672,7 @@ def yaml_read(text):
     Loader.add_multi_constructor('!', tagged)
     try:
         return yaml.load(text, Loader=Loader)  # noqa: S506 (SafeLoader subclass)
-    except (yaml.YAMLError, ValueError):  # ValueError: a date such as 2026-13-45 that the loader cannot construct
+    except (yaml.YAMLError, ValueError, AttributeError, RecursionError):  # the loader cannot build 2026-13-45, `!!timestamp x` or `&a [*a]`
         raise Refusal('config.yml is not valid YAML: fix it first') from None
 
 
@@ -1238,7 +1243,7 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
             note += ('; both signatures are in place and applied, so no touch is left: after the fix an agent can finish with '
                      '`make apply CHUNK=delegate_cron NOKEY=1 NOSUDO=1` and `delegate-cron check`')
         why = 'interrupted (ctrl-c)' if isinstance(err, KeyboardInterrupt) else safe(err)
-        out(f'fleet-sign: FAILED at {step}: {why}{note}; output in {logpath}; config.yml is already updated'
+        out(f'fleet-sign: FAILED at {step}: {why}{note}; {f"output in {logpath}; " if logdir.is_dir() else ""}config.yml is already updated'
             + ('' if done else ', run again after fixing it'))
         return 130 if interrupted else 1
     catalog_sha, swarm_sha = sha(staged['delegate-cron']['catalog.yml']), digests['swarm']
