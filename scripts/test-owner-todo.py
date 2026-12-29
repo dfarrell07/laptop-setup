@@ -245,6 +245,13 @@ class OwnerTodoTests(unittest.TestCase):
         rows[1]['needs'] = 'YubiKey touch'  # the login catalog says what its fix asks for
         self.assertEqual(build([], rows)['items'][0]['needs'], 'YubiKey touch')
 
+    def test_a_login_that_is_about_to_expire_is_listed_before_everything_else(self):
+        rows = [{'name': 'netbird', 'title': 'NetBird', 'state': 'missing', 'fix': 'netbird-login'},
+                {'name': 'konflux', 'title': 'Konflux', 'state': 'missing', 'fix': 'konflux-login'},
+                {'name': 'ci-registry', 'title': 'CI registry', 'state': 'expiring', 'fix': 'ci-login'}]
+        result = build([chunk('sys_time_dns', 'DIRTY', root=True)], rows)
+        self.assertEqual([i['name'] for i in result['items']], ['ci-registry', 'sys_time_dns', 'netbird', 'konflux'])
+
     def test_command_line_reads_files_and_prints_json(self):
         with tempfile.TemporaryDirectory() as directory:
             state, logins = Path(directory) / 's.json', Path(directory) / 'l.json'
