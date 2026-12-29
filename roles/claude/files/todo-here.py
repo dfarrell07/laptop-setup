@@ -428,7 +428,7 @@ def read_order(dfd, uid):
     """(changed, [ID, ...]) from the account's `.order`, or None when there is none or it is not a plain file of that uid, of at
     most ORDER_MAX bytes, of at least one ID, IDs only, one per line, none twice. A file that is wrong in any way is ignored whole.
     `changed` is the inode change time, not the modification time: the file's owner can set the latter to any date, never the
-    former, so no account can pin the order with a future time."""
+    former, so no account can pin the order with a future time (any change to the file still makes it the newest)."""
     try:
         fd = os.open(ORDER_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
     except OSError:

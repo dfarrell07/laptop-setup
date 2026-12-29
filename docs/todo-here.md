@@ -37,10 +37,11 @@ todo-here path                         # print the spool directory
 - **Order**: the list is oldest first. `todo-here order ID [ID ...]` puts those IDs first in that order for every reader, whichever
   account wrote them; items it does not name follow oldest first, and an ID with no item is only said on stderr. It is kept in
   `.order` in the caller's account directory (one ID per line, at most 16 KiB; a file that is not exactly that, or is empty,
-  is ignored whole), and the newest `order` of any account on the machine counts, by the file's change time, which no
-  account can set. A named ID keeps its place when an item with that ID is added later, from any account, until the next
-  `order`. It is display order only: it adds, removes and clears nothing. A copy of `todo-here` from before `order`
-  counts each `.order` as one ignored entry and shows the old order, until it is redeployed.
+  is ignored whole), and the newest `order` of any account on the machine counts, by the file's change time: an account
+  cannot date it in the future, but any change to the file (a `chmod`, a restore from backup) makes it the newest. A named
+  ID keeps its place when an item with that ID is added later, from any account, until the next `order`. It is display
+  order only: it adds, removes and clears nothing. A copy of `todo-here` from before `order` counts each `.order` as one
+  ignored entry and shows the old order, until it is redeployed.
 - **Needs** (`--needs`, repeatable or a comma list): `root password`, `YubiKey touch`, `browser login`, `in person`,
   `reboot`, and `review` (a pull request waiting for the owner, or a developer that is stuck: agentd adds these for
   [developer agents](agent-issue.md)).

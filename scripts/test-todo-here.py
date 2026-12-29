@@ -69,6 +69,14 @@ class TodoHereTests(unittest.TestCase):
             os.chmod(path, 0o755)
         return path
 
+    def read_order(self):
+        """What the program reads from this account's `.order`: (change time, IDs) or None."""
+        dfd = os.open(self.sub(), os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            return todo_here.read_order(dfd, UID)
+        finally:
+            os.close(dfd)
+
     def write_item(self, name, **over):
         data = self.valid(**over)
         if '/' in name:
@@ -158,6 +166,14 @@ class TodoHereTests(unittest.TestCase):
                 (self.sub() / '.order').write_text(junk)
                 listed = self.listed()
                 self.assertEqual(([i['id'] for i in listed['items']], listed['ignored']), (['a', 'b'], 0))
+                self.assertIsNone(self.read_order())  # with one account, a wrongly accepted file would not show in the list
+        (self.sub() / '.order').write_text(big)  # a file that grew after its size was read is refused by the length read
+        real = os.fstat
+        def small(fd):
+            st = real(fd)
+            return types.SimpleNamespace(st_mode=st.st_mode, st_uid=st.st_uid, st_size=0, st_ctime_ns=st.st_ctime_ns)
+        with mock.patch.object(os, 'fstat', small):
+            self.assertIsNone(self.read_order())
         (self.sub() / '.order').unlink()
         (self.sub() / '.order').symlink_to(self.base / 'elsewhere')
         (self.base / 'elsewhere').write_text('b\na\n')
@@ -170,11 +186,7 @@ class TodoHereTests(unittest.TestCase):
         future = 4102444800  # 2100-01-01: the owner of the file may set its modification time to this
         os.utime(path, (future, future))
         self.assertEqual(path.stat().st_mtime, future)
-        dfd = os.open(self.sub(), os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            changed, ids = todo_here.read_order(dfd, UID)
-        finally:
-            os.close(dfd)
+        changed, ids = self.read_order()
         self.assertEqual((ids, changed), (['a'], path.stat().st_ctime_ns))
         self.assertLess(changed, future * 10 ** 9)
 
