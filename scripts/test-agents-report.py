@@ -313,6 +313,19 @@ class Swarm(Base):
         self.assertIn('started by the swarm', agent['reason'])
         self.assertEqual([r for r in rows if r['title'] == 'Old Scheduler'], [])
 
+    def test_a_shorter_agent_name_does_not_take_a_longer_hyphenated_ones_session(self):
+        for extra, session in (('', 'claude-personal-proj-EVPN-Reviews'), (', dir: /home/u/proj', 'claude-personal-proj-EVPN-Reviews')):
+            self.write('.local/state/fleet-staging/swarm/swarm.yml', SWARM_YML.replace('machines:', 'machines:').replace(
+                '      - {name: evpn,', '      - {name: Reviews, title: Rev, pair: claude/personal, content: personal%s}\n      - {name: EVPN-Reviews, title: ER, '
+                'pair: claude/personal, content: personal%s}\n      - {name: evpn,' % (extra, extra)))
+            status = {'machine': 'box', 'applied': 'abc', 'signature': 'ok', 'verified': True, 'agents': [{'name': 'Reviews'}, {'name': 'EVPN-Reviews'}]}
+            live = ar.row('ThinkPad', 'Other', 'swarm long-lived agent', state='running', last=NOW, session=session)
+            with mock.patch.object(ar, 'run', fake_run({('agent-swarm', 'status'): (0, json.dumps(status))})):
+                rows = ar.collect_swarm('ThinkPad', 6, self.report(), [live])
+            by = {r['name']: r for r in rows}
+            self.assertEqual(by['ER']['state'], 'running', (extra, rows))
+            self.assertNotEqual(by['Rev']['state'], 'running', (extra, rows))
+
     def test_bad_spec_is_unknown(self):
         self.write('.local/state/fleet-staging/swarm/swarm.yml', 'machines: [')
         report = self.report()

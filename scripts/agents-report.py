@@ -560,12 +560,16 @@ def collect_swarm(label, hours, report, sessions):
         launch = title if content in (None, 'internal') else '%s-%s' % (title.rstrip(TITLE_PUNCT), content)
         # the swarm names its session <harness>-<account>-<folder>-<name> (agent-swarm session_prefix), whatever title an earlier spec
         # gave it: that is the agent's own session; any other session counts only by the exact launch title
-        prefix = re.sub(r'[^A-Za-z0-9_-]', '_', '%s-%s-' % tuple((entry.get('pair') or '/').split('/', 1)[:2])) \
-            if isinstance(entry.get('pair'), str) and '/' in entry['pair'] else None
-        tail = '-' + re.sub(r'[^A-Za-z0-9_-]', '_', str(name))
+        pair = entry.get('pair') if isinstance(entry.get('pair'), str) and '/' in entry['pair'] else None
+        folder = os.path.basename(entry['dir'].rstrip('/')) + '-' if isinstance(entry.get('dir'), str) and entry['dir'].strip('/') else ''
+        prefix = re.sub(r'[^A-Za-z0-9_-]', '_', '%s-%s-' % tuple(pair.split('/', 1)) + folder) if pair else None
+        tail = re.sub(r'[^A-Za-z0-9_-]', '_', str(name))
+        # with the folder known the session name is exact; without it a shorter name must not take the session of a longer declared name
+        longer = ['-' + re.sub(r'[^A-Za-z0-9_-]', '_', str(o)) for o in declared if len(str(o)) > len(str(name))]
+        own = (lambda n: n == prefix + tail) if folder else (
+            lambda n: n.startswith(prefix) and n.endswith('-' + tail) and not any(n.endswith(x) for x in longer))
         free = [s for s in sessions if s['kind'] != 'machine job' and id(s) not in merged]
-        live = next((s for s in free if prefix and s['kind'] == 'swarm long-lived agent' and str(s.get('session', '')).startswith(prefix)
-                     and str(s.get('session', '')).endswith(tail)), None) or \
+        live = next((s for s in free if prefix and s['kind'] == 'swarm long-lived agent' and own(str(s.get('session', '')))), None) or \
             next((s for s in free if title_key(s['title']) == title_key(launch)), None)
         r = live or row(label, title, 'swarm long-lived agent', source='swarm spec')
         by_swarm = live is not None and live['kind'] == 'swarm long-lived agent'
