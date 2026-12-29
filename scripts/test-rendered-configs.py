@@ -1361,9 +1361,11 @@ class RenderedConfigTests(unittest.TestCase):
                 script = self.read('bar_status_extra_temps').replace(BAR_TEMP_PATH, str(cpu_file))
                 script = script.replace('max_cells=205', f'max_cells={budget}')
                 self.assertIn(f'max_cells={budget}', script)
-                arrays, result = self.run_bar(script, name, [blocks], env={'BAR_HWMON_ROOT': str(root)}, stubs={
-                    'ps': ps, 'virsh': virsh, 'pgrep': 'exit 0',
-                    'systemctl': 'exit 1', 'podman': 'exit 1'})
+                # no libvirt session socket (XDG_RUNTIME_DIR is empty), the system one active: one guest
+                arrays, result = self.run_bar(script, name, [blocks], env={
+                    'BAR_HWMON_ROOT': str(root), 'XDG_RUNTIME_DIR': str(Path(name, 'run'))}, stubs={
+                    'ps': ps, 'virsh': virsh, 'pgrep': 'exit 0', 'systemctl': 'case "$*" in *virtqemud*) exit 0;; *) exit 1;; esac',
+                    'podman': 'exit 1'})
                 self.assertEqual(result.stderr, '')
                 return arrays[0]
         texts = lambda arr: [b['full_text'] for b in arr]
