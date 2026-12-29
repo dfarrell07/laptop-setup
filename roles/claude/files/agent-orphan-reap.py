@@ -137,6 +137,7 @@ def main(argv=None, kill=os.kill, sleep=time.sleep):
             now = processes(proc)  # read again: an earlier candidate's wait may have let a pid go to another process
             alive = [t for t in family if t in now and now[t]['start'] == table[t]['start']]  # not gone, not another process's pid now
             if any(protected(now, t) for t in alive):
+                say(f'sparing orphan {pid}: it became protected')
                 break  # a member started a VM, a browser or an agent meanwhile (an exec keeps the start time; a child can be reparented): stop
             for target in alive:
                 try:
