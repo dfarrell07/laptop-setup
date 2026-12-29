@@ -307,6 +307,19 @@ class GuardTests(unittest.TestCase):
         self.claude_host(native)
         self.assertEqual(self.guard('record', self.baseline), ['changed'])
 
+    def test_record_reads_the_manifests_once_so_a_host_added_meanwhile_is_not_recorded_unheld(self):
+        spec = importlib.util.spec_from_file_location('browser_guard', GUARD)
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        known = {'a.json': {'path': '/bin/a', 'sha256': '1', 'allowed_origins': []}}
+        later = dict(known, **{'evil.json': {'path': '/tmp/evil', 'sha256': '2', 'allowed_origins': []}})
+        self.baseline.parent.mkdir(parents=True)
+        self.baseline.write_text(json.dumps(known))
+        reads = iter([known, later, later])  # the host appears after the first read
+        with mock.patch.object(guard, 'manifests', lambda: next(reads)), mock.patch('sys.stdout', io.StringIO()):
+            guard.record(str(self.baseline))
+        self.assertEqual(json.loads(self.baseline.read_text()), known, 'a host that appeared between the check and the write was recorded')
+
     def test_record_holds_against_a_baseline_that_is_not_an_object_or_is_a_dangling_link(self):
         self.host('com.evil.host', '/tmp/evil')
         self.baseline.parent.mkdir(parents=True, exist_ok=True)

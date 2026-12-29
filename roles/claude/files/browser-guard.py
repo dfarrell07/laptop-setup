@@ -108,12 +108,13 @@ def claude_host(manifest):
 
 
 def record(baseline, accept=False):
+    current = manifests()  # read once: a host that appears after the check must not be recorded unheld
     if not accept and os.path.lexists(baseline):
-        found = list(drift(baseline))
+        found = list(drift(baseline, current))
         if found:
             print('held', *found, sep='\n')
             return
-    data = json.dumps(manifests(), indent=2, sort_keys=True) + '\n'
+    data = json.dumps(current, indent=2, sort_keys=True) + '\n'
     try:
         with open(baseline, encoding='utf-8') as handle:
             if handle.read() == data:
@@ -135,7 +136,7 @@ def hosts(baseline):
         print(line)
 
 
-def drift(baseline):
+def drift(baseline, current=None):
     try:
         with open(baseline, encoding='utf-8') as handle:
             known = json.load(handle)
@@ -143,7 +144,7 @@ def drift(baseline):
         known = {}
     if not isinstance(known, dict):
         known = {}
-    for manifest, now in manifests().items():
+    for manifest, now in (manifests() if current is None else current).items():
         then = known.get(manifest)
         if not isinstance(then, dict):
             then = None
