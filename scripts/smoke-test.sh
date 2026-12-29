@@ -1518,8 +1518,9 @@ if ! $IS_LINUX && [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   else record "macos-screen-lock" "WARN" "the screen locks late (${_lk##*] }) — run: screenlock on (sysadminctl -screenLock immediate -password -; asks for your login password)"; fi
   unset _unlocked _model _want_ss _want_ds _ss _ac _ds _sl _lk
   # A HostName that is not .local: with none, a program's lookup of its own name asks the local network (a prompt)
-  _hn=$(scutil --get HostName 2>/dev/null) || _hn=
-  if [[ -n "$_hn" && "$_hn" != *.local ]]; then record "macos-hostname" "PASS"
+  # full path: an agent shell's PATH has no /usr/sbin
+  _hn=$("${_scutil:-/usr/sbin/scutil}" --get HostName 2>/dev/null) || _hn=
+  if [[ -n "$_hn" && "$_hn" != *.[Ll][Oo][Cc][Aa][Ll] ]]; then record "macos-hostname" "PASS"
   else record "macos-hostname" "WARN" "no HostName, or one ending in .local — run: make apply CHUNK=desktop (needs sudo)"; fi
   unset _hn
   # macOS updates download and install themselves, but never restart the Mac on their own (desktop_macos_auto_updates;
