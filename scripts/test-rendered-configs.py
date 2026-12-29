@@ -1571,7 +1571,7 @@ class RenderedConfigTests(unittest.TestCase):
         with self.subTest(hung='defaults'), tempfile.TemporaryDirectory() as name:
             cache = Path(name, '.cache/sketchybar')
             cache.mkdir(parents=True)
-            (cache / 'upd').write_text('install\n')
+            (cache / 'upd').write_text('other\n')
             os.utime(cache / 'upd', (time.time() - 120, time.time() - 120))
             self.assertEqual(run(name, defaults=hang)['upd']['label'], 'Update available')  # the cached warning stays
 
