@@ -99,6 +99,15 @@ RESTART_FRACTION = 0.70  # of the window: 140k of 200k, 70k of the manager's 100
 RESTART_AGE = 6 * 3600  # seconds a session may live before a fresh start pays, when it is also big
 RESTART_AGE_MIN_TOKENS = 60_000  # below this a restart gains nothing: a fresh session starts near 38k
 RESTART_GRACE = 900  # seconds a session with a restart-ready marker waits for its executor before it works again
+MARKER_SKEW = 60  # seconds a marker may be dated ahead (a clock stepped back) and still count as live
+
+
+def marker_fresh(path, lives):
+    """The file's age is under `lives` seconds. One dated further ahead than MARKER_SKEW is not fresh: it would hold
+    its place for as long as the clock takes to catch up. Raises OSError as stat does."""
+    return -MARKER_SKEW <= time.time() - path.stat().st_mtime < lives
+
+
 RESTART_ASKS = 3  # times a session is asked for its handoff before we give up
 RESTART_ASK_EVERY = 600  # seconds between two asks
 MIN_RESTART_TRANSCRIPT = 30_000  # bytes: a shorter transcript cannot be near any restart threshold
@@ -691,7 +700,7 @@ def standing_hold(hook, p):
     if not STANDING.search(p.read_text(errors="replace")):
         return None
     held = p.with_suffix(".held")
-    if held.exists() and 0 <= time.time() - held.stat().st_mtime < HOLD_EVERY:  # a marker dated ahead is stale
+    if held.exists() and marker_fresh(held, HOLD_EVERY):
         return None  # asked a moment ago: never trap a session
     held.touch()
     return (f"Your handoff ({p}) has standing work, and nothing would wake you after this turn. Take the next useful "
@@ -794,7 +803,7 @@ def idle_hold(hook):
         what = "your last message promises to continue, and nothing is running that would wake you"
     held = DIR / f"wait-held-{hashlib.sha256(str(session).encode()).hexdigest()}"
     try:
-        if 0 <= time.time() - held.stat().st_mtime < WAIT_HOLD_EVERY:  # a marker dated ahead is stale
+        if marker_fresh(held, WAIT_HOLD_EVERY):
             return None  # asked a moment ago: never trap a session
     except OSError:
         pass
@@ -889,7 +898,7 @@ def restart_live(session):
     marker = restart_marker_path(session)
     for f, lives in ((marker, 3600), (marker.with_suffix(".claimed"), CLAIM_LIVES)):
         try:
-            if 0 <= time.time() - f.stat().st_mtime < lives:  # a marker dated ahead is stale: removed below
+            if marker_fresh(f, lives):  # one dated far ahead is stale: removed below
                 return True
             f.unlink()
         except OSError:
@@ -910,7 +919,7 @@ def restart_cancel(session):
     except FileNotFoundError:
         claim = marker.with_suffix(".claimed")
         try:
-            if time.time() - claim.stat().st_mtime < CLAIM_LIVES:
+            if marker_fresh(claim, CLAIM_LIVES):
                 return "claimed"
             claim.unlink()  # an executor that died after claiming: the session was never restarted
         except FileNotFoundError:
@@ -941,7 +950,7 @@ def restart_pending(hook):
     if not isinstance(session, str):
         return False
     try:
-        return 0 <= time.time() - restart_marker_path(session).stat().st_mtime < RESTART_GRACE
+        return marker_fresh(restart_marker_path(session), RESTART_GRACE)
     except OSError:
         return False
 
