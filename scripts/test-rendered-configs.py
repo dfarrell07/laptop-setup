@@ -174,6 +174,7 @@ CASES['bar_status_temp'] = ('roles/desktop/templates/i3status-bar.sh.j2', {
     'desktop_i3status_cpu_temp_path': BAR_TEMP_PATH, 'desktop_i3status_cpu_temp_max': 90, 'desktop_status_extra_temps': False})
 CASES['bar_status_extra_temps'] = ('roles/desktop/templates/i3status-bar.sh.j2', {
     'desktop_i3status_cpu_temp_path': BAR_TEMP_PATH, 'desktop_i3status_cpu_temp_max': 90})
+CASES['bar_status_sep9'] = ('roles/desktop/templates/i3status-bar.sh.j2', {'desktop_i3status_separator_width': 9})
 CASES['bar_status_temp98'] = ('roles/desktop/templates/i3status-bar.sh.j2', {
     'desktop_i3status_cpu_temp_path': BAR_TEMP_PATH, 'desktop_i3status_cpu_temp_max': 98, 'desktop_status_extra_temps': False})
 CASES['bar_status_temp105'] = ('roles/desktop/templates/i3status-bar.sh.j2', {
@@ -718,9 +719,9 @@ class RenderedConfigTests(unittest.TestCase):
             ('pts/0    claude claude --name a\\n?        codex codex app-server\\n?        codex codex x\\n'
              'pts/3    codex codex\\n?        agy agy helper\\npts/4    node node x\\npts/5    zsh -zsh\\n'
              'pts/3    codex codex\\npts/0    agy agy\\npts/8    claude claude --continue -n agentd --remote-control\\n'
-             + daemons, 'AI Claude 3 Codex 2 Gemini 1'),
+             + daemons, 'Claude 3 Codex 2 Gemini 1'),
             # only the manager: a provider with no agent is left out
-            ('pts/8    claude claude --continue -n agentd --remote-control\\n', 'AI Claude 1'),
+            ('pts/8    claude claude --continue -n agentd --remote-control\\n', 'Claude 1'),
             ('pts/5    zsh -zsh\\n?        codex codex app-server\\n', 'AI 0'),
         ]
         for ps_output, expected in cases:
@@ -743,7 +744,7 @@ class RenderedConfigTests(unittest.TestCase):
                 self.assertIn('"full_text":"%s"' % expected, update)
 
     @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
-    def test_i3status_disks_show_free_out_of_total_and_the_bar_shortens_the_units(self):
+    def test_i3status_disks_show_free_out_of_total_with_the_unit_once_when_it_is_shared(self):
         self.assertRegex(self.read('i3status'), r'disk "/" \{\s+format = "/ %avail/%total"')
         with tempfile.TemporaryDirectory() as name:
             stubs = Path(name)
@@ -751,7 +752,8 @@ class RenderedConfigTests(unittest.TestCase):
                 (stubs / command).write_text('#!/bin/sh\n' + body + '\n')
                 (stubs / command).chmod(0o755)
             stub('i3status', 'printf \'{"version":1}\\n[\\n[{"name":"disk_info","full_text":"/ 120.5 GiB/476.9 GiB"},'
-                             '{"name":"disk_info","full_text":"/tmp 3.1 GiB/1.1 TiB"}]\\n\'')
+                             '{"name":"disk_info","full_text":"/tmp 3.1 GiB/1.1 TiB"},'
+                             '{"name":"disk_info","full_text":"/data 812.0 MiB/952.3 GiB"}]\\n\'')
             for quiet in ['nmcli', 'tailscale', 'rpm', 'virsh', 'podman', 'ps', 'wpctl']:
                 stub(quiet, 'exit 1')
             script = stubs / 'bar-status'
@@ -759,8 +761,10 @@ class RenderedConfigTests(unittest.TestCase):
             result = subprocess.run(['bash', str(script)], capture_output=True, text=True, timeout=30,
                                     env=dict(os.environ, PATH=f'{stubs}:/usr/bin:/bin', HOME=name))
             update = result.stdout.splitlines()[-1]
-            self.assertIn('"full_text":"/ 120.5G/476.9G"', update)
+            # one unit after the total when both sides share it (as RAM does); both kept when they differ
+            self.assertIn('"full_text":"/ 120.5/476.9G"', update)
             self.assertIn('"full_text":"/tmp 3.1G/1.1T"', update)
+            self.assertIn('"full_text":"/data 812.0M/952.3G"', update)
 
     def run_linux_bar(self, stubs, name='bar_status', timeout=30, sockets=('virtqemud-sock',), system_active=True,
                       qemu=True, updates=1):
@@ -1320,6 +1324,18 @@ class RenderedConfigTests(unittest.TestCase):
         self.assertEqual(names([('hwmon4', 'nvme', '30000\n', None), ('hwmon5', 'nvme', '50000\n', None)]),
                          ['CPU 43.8\u00b0C', 'SSD 30.0\u00b0C'])
         self.assertEqual(names(both, case='bar_status_temp'), ['43.8\u00b0C'])  # toggled off
+
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
+    def test_bar_narrows_the_gap_between_fields_unless_it_is_swaybars_own_nine(self):
+        """Every block, the wrapper's own and i3status's, gets desktop_i3status_separator_width (5); 9 leaves the
+        blocks alone."""
+        wifi = '[{"name":"wireless","full_text":"W"},{"name":"time","full_text":"T"}]'
+        for case, expect in [('bar_status', 5), ('bar_status_sep9', None)]:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as name:
+                arrays, result = self.run_bar(self.read(case), name, [wifi])
+                self.assertEqual(result.stderr, '')
+                self.assertGreaterEqual(len(arrays[0]), 3)  # at least one wrapper field between the two
+                self.assertEqual({b.get('separator_block_width') for b in arrays[0]}, {expect})
 
     def run_sketchybar_script(self, name, stubs, env=None, stderr=''):
         """Run a rendered SketchyBar script with stub commands first on PATH; returns {item: {key: value}} from the

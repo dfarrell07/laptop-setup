@@ -85,6 +85,9 @@ desktop_status_vm: true
 # named with the CPU's named too ("CPU 43.8°C GPU 37.0°C SSD 32.9°C"); a chip the machine lacks adds nothing; false
 # keeps the CPU number alone.
 desktop_status_extra_temps: true
+# Pixels of gap after each field in the Linux bar (swaybar's own default is 9); a narrower gap leaves the workspace buttons
+# room when the fields run to the screen's width. 9 leaves the gaps alone.
+desktop_i3status_separator_width: 5
 # A VPN is up when `command` (an argv list, run with a 2 s timeout) prints a line matching the extended regex
 # `connected`. NetBird (IT's VPN, CSB machines only) counts as up while its management connection is: peers or Signal
 # can still be down. An entry with `alert_down: true` (default false) shows "down" in red: NetBird has it, because
@@ -114,8 +117,8 @@ desktop_i3status_vpns: >-
                     and not system_is_container | default(false) | bool))
            and 'mullvad' not in desktop_i3status_vpns_extra_names else [])
      + desktop_i3status_vpns_extra }}
-# Status-bar disk fields, in order ("/ 120G/477G": free out of the size); unmounted paths are skipped. / is the whole
-# btrfs volume (/home, containers, VMs); /tmp is RAM-backed tmpfs, so it shows memory that builds can fill
+# Status-bar disk fields, in order ("/ 120/477G": free out of the size, the unit once when both share it); unmounted
+# paths are skipped. / is the whole btrfs volume (/home, containers, VMs); /tmp is RAM-backed tmpfs, so it shows memory that builds can fill
 desktop_i3status_disks: [/, /tmp]
 # Extra clocks after local time, e.g. teammates' zones; label is shown before the weekday and time; [] disables.
 # Example (config.yml): desktop_i3status_timezones: [{label: IN, timezone: Asia/Kolkata}]
