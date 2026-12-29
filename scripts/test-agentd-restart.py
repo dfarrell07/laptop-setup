@@ -324,6 +324,19 @@ class RestartTests(unittest.TestCase):
         self.assertIn('the old conversation is resumed', self.run_it().stdout)
         self.assertEqual(self.calls(), [f'resume {NAME} --session-id {OLD} --pid {self.old}'])
 
+    def test_a_named_run_does_not_resume_another_sessions_unfinished_restart(self):
+        other = self.handoff_of('Other')
+        ledger = self.home / '.local/state/agentd/restarts.json'
+        ledger.parent.mkdir(parents=True)
+        ledger.write_text(json.dumps({str(other): {'pending': {
+            'session': 'Other', 'id': NEW, 'pid': self.ended(), 'started': '', 'at': time.time()}}}))
+        self.listed(self.session())  # OLD is listed and has no marker
+        result = self.run_it(OLD)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('no restart-ready marker for that session', result.stderr)
+        self.assertEqual(self.calls(), [], 'a run for one session resumed another')
+        self.assertIn('pending', json.loads(ledger.read_text())[str(other)], 'the other entry is left for the timer run')
+
     def test_at_most_three_restarts_an_hour_for_one_handoff(self):
         ledger = self.home / '.local/state/agentd/restarts.json'
         ledger.parent.mkdir(parents=True)
