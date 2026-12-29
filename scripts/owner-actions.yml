@@ -4,7 +4,8 @@
 # Each entry: a probe that needs no root and no prompt, or `ask: true` for a decision the owner clears with
 # `make owner-ack ID=<id>` (the answer expires after `expires_days`, default 90).
 #   probe.argv     command run as an argument list, never through a shell, 5 s timeout, from the checkout;
-#                  `python: true` runs a scripts/*.py file with the interpreter. Exit 0 = done, 1 = todo, anything else = unknown.
+#                  `python: true` runs a scripts/*.py file with the interpreter. Exit 0 = done, 1 = todo, anything else = unknown
+#                  (an uncaught Python traceback also exits 1, and counts as unknown).
 #   probe.host     a host row of the machine-state report (state OK = done, ACTION = todo, else unknown)
 #   probe.check    a smoke check of any chunk in the report (PASS or N/A = done, FAIL or WARN = todo, else unknown); with
 #                  `match: text`, only a warning whose detail holds the text is todo (another warning is the chunk's to list)
