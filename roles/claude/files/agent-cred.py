@@ -292,8 +292,8 @@ def cmd_add(args):
     if len(args) != 1 or not args[0] or args[0].startswith("-"):
         raise Fail("usage: agent-cred add NAME", 2)
     name = args[0]
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name):
-        raise Fail("NAME may use letters, digits, dot, dash and underscore only (at most 64)", 2)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name):  # no dot: run reads NAME.field
+        raise Fail("NAME may use letters, digits, dash and underscore only (at most 64)", 2)
     if not sys.stdin.isatty():
         raise Fail("add is for the owner at a terminal", 2)
     write_token = getpass.getpass("Write access token (hidden, not stored): ").strip()

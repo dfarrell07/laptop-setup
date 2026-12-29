@@ -215,7 +215,8 @@ class AgentCredTests(unittest.TestCase):
     def test_owner_commands_refuse_without_a_terminal(self):
         self.assertEqual(self.run_cli('setup').returncode, 2)
         self.assertEqual(self.run_cli('add', 'x').returncode, 2)
-        for bad in ('a b', 'x$(id)', 'a"b', '-n', '../x', 'a' * 65):
+        # a dot would split the name in run's VAR=NAME.field, so such a secret could be stored but never used
+        for bad in ('a b', 'x$(id)', 'a"b', '-n', '../x', 'a.b', 'a' * 65):
             r = self.run_cli('add', bad)
             self.assertEqual(r.returncode, 2, bad)
             if bad != '-n':  # an option-looking name stops at the usage check
