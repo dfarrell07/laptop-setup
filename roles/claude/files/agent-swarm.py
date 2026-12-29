@@ -2632,14 +2632,22 @@ def cmd_ensure(args, settings):
                         cancel(recent, row, now)
                 else:
                     row.update(state='started', session=session or row['session'])
-                    try:  # an apply that landed during the start (it takes minutes) may have dropped the agent: say so, never stop it
+                    # an apply that landed during the start (it takes minutes) may have dropped the agent: say so and fail the run, never stop it
+                    left = None
+                    try:
                         with Lock(os.path.join(state, 'lock')):
-                            moved = (read_current(settings) or '')[:64] != current[:64]
-                    except SwarmError:
-                        moved = True
-                    if moved:
-                        row['why'] = ('started, but the applied spec changed meanwhile: if it no longer declares %s, close the session by hand '
-                                      '(agentd stop %s)' % (agent['name'], row['session']))
+                            now_current = read_current(settings)
+                            if (now_current or '')[:64] != current[:64]:
+                                spec_now = load_current(settings, now_current)
+                                report_now, result_now = validate(spec_now.data, spec_now, settings, FILES)
+                                if report_now.errors or not any(a['name'] == agent['name'] and a['keepalive']
+                                                                for a in result_now.get(settings['machine'], [])):
+                                    left = 'the applied spec changed meanwhile and no longer declares it'
+                    except (OSError, SwarmError, AttributeError, TypeError) as exc:
+                        left = 'could not recheck the applied spec (%s)' % exc
+                    if left:
+                        row['why'] = 'if it should stop: agentd stop %s. It started, but %s' % (row['session'], left)
+                        out['result'] = 'failed'
                         say('warning: ' + row['why'], sys.stderr)
                     out['started'] += 1
                     book['dead'].pop(agent['name'], None)

@@ -3234,8 +3234,38 @@ class Ensure(Snapshot):
         self.assertEqual(len(applied), 1)
         self.assertLess(applied[0], 5)
         self.assertEqual(data['started'], 1, data)
-        self.assertIn('applied spec changed meanwhile', data['agents'][0]['why'])
-        self.assertIn('close the session by hand', err)
+        self.assertEqual((code, data['result']), (1, 'failed'), data)  # the unit and the board show it
+        self.assertIn('no longer declares it', data['agents'][0]['why'])
+        self.assertIn('agentd stop', data['agents'][0]['why'])
+        self.assertIn('agentd stop', err)
+
+    def test_an_apply_during_a_start_that_still_declares_the_agent_is_no_warning(self):
+        real = SWARM.start_standing
+
+        def bump_then_start(settings, agent, prompt):
+            self.data['serial'] = 2
+            self.write_spec()
+            self.sign()
+            self.apply()
+            return real(settings, agent, prompt)
+        with mock.patch.object(SWARM, 'start_standing', bump_then_start):
+            code, data, err = self.ensure()
+        self.assertEqual((code, data['started'], data['result']), (0, 1, 'ok'), data)
+        self.assertNotIn('agentd stop', err)
+
+    def test_a_lock_failure_after_the_start_is_reported_as_unchecked(self):
+        real = SWARM.Lock.__enter__
+        calls = []
+
+        def second_fails(lock):
+            calls.append(1)
+            if len(calls) == 2:
+                raise SWARM.SwarmError('another agent-swarm apply holds %s' % lock.path)
+            return real(lock)
+        with mock.patch.object(SWARM.Lock, '__enter__', second_fails):
+            code, data, err = self.ensure()
+        self.assertEqual((code, data['started'], data['result']), (1, 1, 'failed'), data)
+        self.assertIn('could not recheck the applied spec', data['agents'][0]['why'])
 
     def test_a_lock_timeout_at_the_recheck_starts_nothing_and_takes_the_attempt_back(self):
         def busy(lock):
