@@ -81,6 +81,7 @@ CRON_FIELDS = (('minute', 0, 59), ('hour', 0, 23), ('day of month', 1, 31), ('mo
 DEFAULT_MAX_RUNS = 2
 DEFAULT_TIMEOUT_MIN = 50  # a filler run's limit; the prompts' own budgets are 15, 25 or 35 minutes
 STUCK_EXTRA_MIN = 10
+COPY_TRIES = 3  # an ok run whose results cannot be copied (a full disk) is looked at again this many ticks before it counts as no-result
 CLASSIFY_TIMEOUT = 180  # seconds for the folder classifier: cold on a busy machine it took over 60
 PAUSE_FILE = 'paused'  # in the state folder while `pause` holds: a file of its own, so that a tick at work sees it too
 SLEEP_GAP = 300  # seconds between two ticks that mean the machine slept: that time is not a run's (its own limit stops too)
@@ -1369,7 +1370,7 @@ def _clean_run(raw, runs_root, staged_dir, launching, snap_dir):
     if not valid_rundir(runs_root, raw.get('dir')):
         return None
     out.update(dir=raw['dir'], started=started)
-    for key in ('asleep', 'looked', 'due'):
+    for key in ('asleep', 'looked', 'due', 'copy_tries'):
         if _num(raw.get(key)) is not None:
             out[key] = raw[key]
     return out
@@ -2710,6 +2711,10 @@ def harvest(ctx):
             except (OSError, CronError) as exc:
                 ctx.log('could not copy the results of %s: %s' % (run['id'], exc))
                 if outcome == 'ok':
+                    run['copy_tries'] = run.get('copy_tries', 0) + 1
+                    if run['copy_tries'] < COPY_TRIES:
+                        still.append(run)  # the answer is good: it is copied at a later tick, and the fire is not run a second time
+                        continue
                     outcome = 'no-result'  # an answer that could not be read is not a good one
         if outcome == 'ok' and run.get('commit'):
             record_reviewed(ctx, run)

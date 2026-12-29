@@ -683,7 +683,8 @@ counts no time, so then nothing is held back. A catalog that `verify` rejects is
   finished run whose results were already copied is recorded from that copy, not copied and counted twice (one recorded
   `stuck` that has since ended gets a folder of its own, with its answer). Work that tick started again, such as a
   prefetch, is done twice: wasteful, but nothing is lost. While it lasts no tick is recorded, so the watcher reports
-  `stale-clock`.
+  `stale-clock`. An `ok` run whose results cannot be copied stays running and is copied at a later tick (the fire is not run
+  a second time); after 3 ticks of failing it is recorded `no-result`.
 
 ## Before a long absence
 
