@@ -2535,7 +2535,18 @@ def harvested_before(folder, run, outcome):
 
 def copy_results(ctx, run, outcome, ts):
     """Copy the run's result files to results/<id>/<UTC stamp>/ and keep the newest KEEP_RESULTS of them.
-    -> (folder, outcome): an 'ok' run whose answer is empty or not what the task expects comes back 'no-result'."""
+    -> (folder, outcome): an 'ok' run whose answer is empty or not what the task expects comes back 'no-result'.
+    A copy that fails leaves no half-written folder (one with no `outcome` file) for the next try to sit beside."""
+    made = []
+    try:
+        return _copy_results(ctx, run, outcome, ts, made)
+    except (OSError, CronError):
+        if made and not os.path.lexists(os.path.join(made[0], 'outcome')):
+            shutil.rmtree(made[0], ignore_errors=True)
+        raise
+
+
+def _copy_results(ctx, run, outcome, ts, made):
     group = 'elastic' if run.get('elastic') else run['id']
     if not (group == 'elastic' or ID_RE.match(group)):
         raise CronError('not a task id: %s' % one_line(group, 40))
@@ -2553,6 +2564,7 @@ def copy_results(ctx, run, outcome, ts):
         return earlier['dest'], earlier['outcome']
     dest = os.path.join(folder, result_stamp(folder, ts))
     os.mkdir(dest, 0o700)
+    made.append(dest)
     texts = []
     wanted, got = set(), set()  # the answer files (N.md) that a finished run should have, and those read
     ran = []  # the seconds delegate timed each answer at (its N.status files)
