@@ -72,7 +72,7 @@ class Env:
     def run(self, out=None, **env):
         values = {'FAKE_OUT': json.dumps(BUDGET) if out is None else out, 'FAKE_LOG': str(self.calls)}
         values.update(env)
-        full = {k: v for k, v in os.environ.items() if k not in ('XDG_STATE_HOME', 'DELEGATE_BUDGET_LOG')}
+        full = {k: v for k, v in os.environ.items() if k not in ('XDG_STATE_HOME', 'DELEGATE_BUDGET_LOG', 'DELEGATE_SCHEDULED')}
         full.update(HOME=str(self.home), PATH=f'{self.bin}:/usr/bin:/bin', **values)
         return subprocess.run([sys.executable, '-I', str(RUNNER)], env=full, capture_output=True, text=True, timeout=60)
 
@@ -219,7 +219,7 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(self.env.run(DELEGATE_BUDGET_TIMEOUT=value).returncode, 0)  # fake answers at once
 
     def test_bare_name_override_works_and_leaves_its_directory_alone(self):
-        full = {k: v for k, v in os.environ.items() if k not in ('XDG_STATE_HOME', 'DELEGATE_BUDGET_LOG')}
+        full = {k: v for k, v in os.environ.items() if k not in ('XDG_STATE_HOME', 'DELEGATE_BUDGET_LOG', 'DELEGATE_SCHEDULED')}
         full.update(HOME=str(self.env.home), PATH=f'{self.env.bin}:/usr/bin:/bin', FAKE_OUT=json.dumps(BUDGET),
                     FAKE_LOG=str(self.env.calls), DELEGATE_BUDGET_LOG='bare.log')
         cwd = self.env.home / 'work'
