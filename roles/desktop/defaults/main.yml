@@ -81,8 +81,9 @@ desktop_i3status_vpn: true
 # "VM N" in the bar, beside CTR and AI: running virtual machines (libvirt guests of the user and system sessions on
 # Linux, podman machines on macOS), checked at most every 30 s. No field at zero or without the tool.
 desktop_status_vm: true
-# The GPU (amdgpu) and SSD (first nvme) temperatures after the CPU one in the Linux bar, each named with the CPU's named
-# too ("CPU 43.8°C GPU 37.0°C SSD 32.9°C"); a chip the machine lacks adds nothing; false keeps the CPU number alone.
+# The GPU (amdgpu) and SSD (first nvme) temperatures after the CPU one (needs the CPU field) in the Linux bar, each
+# named with the CPU's named too ("CPU 43.8°C GPU 37.0°C SSD 32.9°C"); a chip the machine lacks adds nothing; false
+# keeps the CPU number alone.
 desktop_status_extra_temps: true
 # A VPN is up when `command` (an argv list, run with a 2 s timeout) prints a line matching the extended regex
 # `connected`. NetBird (IT's VPN, CSB machines only) counts as up while its management connection is: peers or Signal
