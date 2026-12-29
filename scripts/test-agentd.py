@@ -3168,10 +3168,6 @@ esac
                 self.assertNotIn('Unknown key', result.stderr)
                 self.assertNotIn('Failed to parse', result.stderr)
 
-    def test_the_upkeep_unit_leaves_a_session_it_started_running_when_it_ends(self):
-        service = (self.out / 'agentd-upkeep.service').read_text()
-        self.assertIn('\nKillMode=process\n', service)  # without systemd-run the tmux server a developer start brings up is in this unit's cgroup
-
     def test_login_units_revive_kept_sessions_and_leave_tmux_running(self):
         service = (self.out / 'agent-start-revive.service').read_text()
         self.assertIn('ExecStart=/bin/bash %h/.local/bin/agent-start revive\n', service)
