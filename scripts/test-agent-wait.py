@@ -242,9 +242,8 @@ class AgentWaitTests(unittest.TestCase):
         from contextlib import redirect_stdout
         from unittest import mock
         before = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}  # main() replaces them process-wide
-        self.addCleanup(lambda: self.assertEqual({s: signal.getsignal(s) for s in before}, before))  # runs after the restore below
         for s, handler in before.items():
-            self.addCleanup(signal.signal, s, handler)
+            self.addCleanup(signal.signal, s, handler)  # registered before main() runs: the restore the body below shows is needed
         spec = importlib.util.spec_from_file_location('agent_wait_cut', SCRIPT)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
@@ -265,6 +264,9 @@ class AgentWaitTests(unittest.TestCase):
         self.assertIn('WAIT-TIMEOUT', out.getvalue())
         self.assertNotIn('no line matching', out.getvalue())
         self.assertGreaterEqual(len(polls), 2)
+        for s in before:  # main() left its own handlers in this process, so the cleanups above are needed
+            self.assertIs(signal.getsignal(s), mod.cancelled, s)
+            self.assertIsNot(signal.getsignal(s), before[s], s)
 
     def test_cmd_done_when_the_test_passes(self):
         flag = self.dir / 'flag'
