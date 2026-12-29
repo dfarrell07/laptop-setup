@@ -733,6 +733,40 @@
     - _desktop_pmset_now | length > 0
     - _desktop_pmset_now != [item.value | string]
 
+# --- macOS: a host name that is not looked up over mDNS (desktop_macos_hostname) ---
+- name: Read the macOS HostName
+  ansible.builtin.command:
+    argv: ["{{ _desktop_scutil | default('/usr/sbin/scutil') }}", --get, HostName]
+  register: _desktop_hostname_now
+  changed_when: false
+  failed_when: false  # not set
+  check_mode: false  # read-only probe
+  when: is_macos
+
+- name: Read the short host name (macOS)
+  ansible.builtin.command:
+    argv: ["{{ _desktop_hostname_bin | default('/bin/hostname') }}", -s]
+  register: _desktop_hostname_short
+  changed_when: false
+  check_mode: false  # read-only probe
+  when: is_macos
+
+- name: Set the macOS HostName
+  ansible.builtin.command:
+    argv: ["{{ _desktop_scutil | default('/usr/sbin/scutil') }}", --set, HostName, "{{ _desktop_hostname_want }}"]
+  become: true
+  tags: [become]
+  changed_when: true
+  vars:
+    _desktop_hostname_have: "{{ _desktop_hostname_now.stdout | default('') if _desktop_hostname_now.rc | default(1) == 0 else '' }}"
+    _desktop_hostname_want: "{{ desktop_macos_hostname | string or _desktop_hostname_short.stdout }}"
+  when:
+    - is_macos
+    - _desktop_hostname_want != _desktop_hostname_have
+    - >-
+      desktop_macos_hostname | string | length > 0
+      or _desktop_hostname_have | length == 0 or _desktop_hostname_have.endswith('.local')
+
 # --- macOS: updates install themselves, as dnf-automatic installs them on Linux (docs/auto-updates.md) ---
 # Software Update checks and downloads updates and installs Security Responses and system files, and the App Store
 # updates its apps (the local keys System Settings writes). A macOS update installs from Software Update, which stays the

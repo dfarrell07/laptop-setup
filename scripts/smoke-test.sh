@@ -1514,6 +1514,11 @@ if ! $IS_LINUX && [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   elif [[ "$_lk" == *immediate* || "$_lk" == *"delay is 0 seconds"* ]]; then record "macos-screen-lock" "PASS"
   else record "macos-screen-lock" "WARN" "the screen locks late (${_lk##*] }) — run: screenlock on (sysadminctl -screenLock immediate -password -; asks for your login password)"; fi
   unset _unlocked _model _want_ss _want_ds _ss _ac _ds _sl _lk
+  # A HostName that is not .local: with none, a program's lookup of its own name asks the local network (a prompt)
+  _hn=$(scutil --get HostName 2>/dev/null) || _hn=
+  if [[ -n "$_hn" && "$_hn" != *.local ]]; then record "macos-hostname" "PASS"
+  else record "macos-hostname" "WARN" "no HostName, or one ending in .local — run: make apply CHUNK=desktop (needs sudo)"; fi
+  unset _hn
   # macOS updates download and install themselves, but never restart the Mac on their own (desktop_macos_auto_updates;
   # desktop_macos_update_settings lists the same switches): domain:key:wanted value
   if ! $_macos_auto_updates; then
@@ -4800,7 +4805,7 @@ if [[ -n "$ONLY" ]]; then
       continue
     fi
     # macOS-only checks have nothing to verify on Linux
-    if $IS_LINUX && [[ " podman-machine docker-shim macos-dev-tools macos-zshenv-path macos-launchd-ssh-auth-sock macos-launchd-path aerospace-running aerospace-config macos-sketchybar macos-borders macos-git-difftool macos-remote-access macos-firewall macos-always-on macos-auto-updates macos-screen macos-screen-lock tailscaled-daemon usr-local-bin macos-aerospace-app podman-machine-registry-login " == *" $_only_name "* ]]; then
+    if $IS_LINUX && [[ " podman-machine docker-shim macos-dev-tools macos-zshenv-path macos-launchd-ssh-auth-sock macos-launchd-path aerospace-running aerospace-config macos-sketchybar macos-borders macos-git-difftool macos-remote-access macos-firewall macos-always-on macos-auto-updates macos-hostname macos-screen macos-screen-lock tailscaled-daemon usr-local-bin macos-aerospace-app podman-machine-registry-login " == *" $_only_name "* ]]; then
       $JSON || printf 'N/A   %s (macOS-only check; nothing to verify on Linux)\n' "$_only_name"
       continue
     fi

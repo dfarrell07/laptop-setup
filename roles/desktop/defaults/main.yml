@@ -386,6 +386,11 @@ _desktop_macos_bar_on: "{{ desktop_macos_bar | bool and _desktop_sketchybar_bin.
 # to update"). An unannounced restart would end every session on an always-on Mac, and with FileVault it can stop at
 # the unlock screen. false leaves System Settings' choices alone.
 desktop_macos_auto_updates: true
+
+# macOS host name (scutil HostName). With none set, the name ends in .local, and a program looking up its own name
+# (Python socket.getfqdn, so Ansible facts) asks the local network, which raises the Local Network prompt. '' keeps a
+# name already set and otherwise sets the short host name; a value here is always set.
+desktop_macos_hostname: ''
 desktop_macos_update_settings:  # System Settings' switches; scripts/smoke-test.sh macos-auto-updates checks the same
   - {domain: /Library/Preferences/com.apple.SoftwareUpdate, key: AutomaticCheckEnabled, value: true}
   - {domain: /Library/Preferences/com.apple.SoftwareUpdate, key: AutomaticDownload, value: true}

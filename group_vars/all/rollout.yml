@@ -84,7 +84,7 @@ rollout_catalog:
     user_paths: [roles/desktop/tasks/macos_bar.yml, roles/desktop/templates/sketchybar*, roles/desktop/templates/i3status*]
     risk: low
     # scroll-direction is macOS-only here: a sway-only Linux host has no GNOME to check, and --only treats SKIP as failed
-    verify_macos: [macos-firewall, macos-always-on, macos-auto-updates, macos-screen, macos-remote-access,
+    verify_macos: [macos-firewall, macos-always-on, macos-auto-updates, macos-hostname, macos-screen, macos-remote-access,
                    aerospace-running, aerospace-config, macos-sketchybar, macos-borders, scroll-direction]
   agents:
     secrets: true

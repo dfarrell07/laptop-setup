@@ -162,6 +162,7 @@ password. A GRUB password (`system_grub_password_enabled`) blocks the edit.
 - **Verify:** no check is mapped on Linux (macOS has one; Chrome's are under `chrome`), so `make verify CHUNK=desktop` exits 1 (state
   unknown) by design. Pass criterion: `make plan CHUNK=desktop` shows changed=0 and no dconf warning, then log in again from a TTY or
   second session.
+- **macOS HostName:** undo with `sudo scutil --set HostName ""` (and set `desktop_macos_hostname` to keep another name).
 - **Before:** `dconf dump / > ~/dconf-before.ini` (the system snapshot block also takes it; do it before the first desktop run).
 - **Undo:** `dconf reset <key>` for each key the role wrote (`/org/gnome/desktop/interface/color-scheme` under sway; the
   `desktop_gnome_hardening_dconf` and `desktop_gnome_ui_dconf` keys in `roles/desktop/defaults/main.yml` under gnome, and the two

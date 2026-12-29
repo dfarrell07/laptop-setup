@@ -596,6 +596,43 @@ esac
                              {'AutomaticallyInstallMacOSUpdates': '0'})  # never restarts by itself
             self.assertEqual(run(), 0)
 
+    def test_macos_hostname_is_set_only_when_unset_or_local(self):
+        production = yaml.safe_load((ROOT / 'roles/desktop/tasks/main.yml').read_text())
+        names = ('Read the macOS HostName', 'Read the short host name (macOS)', 'Set the macOS HostName')
+        tasks = [{k: v for k, v in next(t for t in production if t.get('name') == n).items()
+                  if k not in ('become', 'tags')} for n in names]  # no sudo here: a stub scutil
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            name = home / 'stored-name'  # not 'HostName': macOS ignores case, the stub is 'hostname'
+            (home / 'scutil').write_text(
+                '#!/bin/sh\ncase $1 in\n  --get) [ -f "$STORE" ] && cat "$STORE" || exit 1 ;;\n'
+                '  --set) echo "$3" > "$STORE" ;;\n  *) exit 2 ;;\nesac\n')
+            (home / 'hostname').write_text('#!/bin/sh\necho mini\n')
+            for stub in ('scutil', 'hostname'):
+                (home / stub).chmod(0o755)
+            play = home / 'test.yml'
+
+            def run(before, configured=''):
+                name.unlink(missing_ok=True)
+                if before:
+                    name.write_text(before + '\n')
+                variables = {'is_macos': True, '_desktop_scutil': str(home / 'scutil'),
+                             '_desktop_hostname_bin': str(home / 'hostname'), 'desktop_macos_hostname': configured}
+                play.write_text(yaml.safe_dump([{'hosts': 'localhost', 'gather_facts': False, 'vars': variables,
+                                                 'tasks': tasks}]))
+                result = subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(play)], cwd=ROOT,
+                                        env=dict(os.environ, STORE=str(name),
+                                                 ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh')),
+                                        capture_output=True, text=True, timeout=max(120, TEST_TIMEOUT))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                return name.read_text().strip() if name.exists() else ''
+
+            for before, configured, after in (('', '', 'mini'), ('mini.local', '', 'mini'),
+                                              ('chosen.example', '', 'chosen.example'),
+                                              ('chosen.example', 'studio', 'studio')):
+                with self.subTest(before=before, configured=configured):
+                    self.assertEqual(run(before, configured), after)
+
 
 if __name__ == '__main__':
     unittest.main()
