@@ -486,9 +486,14 @@ def cron_error(expr):
     return None
 
 
-# C1 controls, zero-width and bidi marks, line and paragraph separators, the byte-order mark and lone surrogates: plan and
-# validate print paths raw where the owner decides to sign, and a surrogate cannot be encoded for the digest
-ODD_CHARS_RE = re.compile('[\x80-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ud800-\udfff]')
+# plan and validate print paths raw where the owner decides to sign, and a surrogate cannot be encoded for the digest. Refused by
+# category (controls, formats such as bidi and zero-width marks and the tag characters, separators, surrogates), and the few
+# characters of other categories that print as nothing
+ODD_CHARS_RE = re.compile('[\u034f\u115f\u1160\u2800\u3164\uffa0\ufffc\ufe00-\ufe0f\U000e0100-\U000e01ef]')
+
+
+def odd_char(text):
+    return bool(ODD_CHARS_RE.search(text)) or any(unicodedata.category(c) in ('Cc', 'Cf', 'Cs', 'Zl', 'Zp') for c in text)
 
 
 def prompt_path_error(rel):
@@ -496,7 +501,7 @@ def prompt_path_error(rel):
         return 'must be a relative path'
     if rel.startswith('/') or rel.startswith('~'):
         return 'must be relative to the spec folder'
-    if any(ord(c) < 32 or ord(c) == 127 for c in rel) or '\\' in rel or ODD_CHARS_RE.search(rel):
+    if any(ord(c) < 32 or ord(c) == 127 for c in rel) or '\\' in rel or odd_char(rel):
         return 'has control characters, hidden or reordering marks, or a backslash'
     parts = rel.split('/')
     if any(part in ('', '.', '..') for part in parts):
@@ -522,7 +527,7 @@ def plain_dir_error(path):
         return 'must be absolute or start with ~/'
     if posixpath.normpath(path) != path or path.startswith('//'):
         return 'must be a plain path (no ., .., // or trailing /)'
-    if any(ord(c) < 32 or ord(c) == 127 for c in path) or ODD_CHARS_RE.search(path):
+    if any(ord(c) < 32 or ord(c) == 127 for c in path) or odd_char(path):
         return 'has control characters or hidden or reordering marks'
     return None
 

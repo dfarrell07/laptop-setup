@@ -2344,6 +2344,16 @@ class Ensure(Snapshot):
         self.assertIsNone(SWARM.prompt_path_error('sub/ä-b.md'))  # ordinary non-ASCII letters stay allowed
         self.assertIsNone(SWARM.plain_dir_error('/home/u/ä-b'))
 
+    def test_paths_with_any_format_or_invisible_character_are_refused_by_category_not_by_a_list(self):
+        # Arabic letter mark, soft hyphen, grapheme joiner, Mongolian vowel separator, fillers, braille blank, variation selector,
+        # interlinear annotation marks, object replacement and the tag characters all print as nothing or reorder
+        for char in ('\u061c', '\u00ad', '\u034f', '\u180e', '\u3164', '\u115f', '\uffa0', '\u2800', '\ufe0f', '\ufff9',
+                     '\ufffc', '\U000e0041', '\U000e007f', '\u2062'):
+            with self.subTest(char=ascii(char)):
+                self.assertIsNotNone(SWARM.prompt_path_error('a%sb.md' % char))
+                self.assertIsNotNone(SWARM.plain_dir_error('/home/u/a%sb' % char))
+        self.assertIsNone(SWARM.prompt_path_error('sub/ä-é-日本.md'))
+
     def test_verify_runs_ssh_keygen_with_a_pinned_environment(self):
         seen = {}
         real = subprocess.run
