@@ -904,7 +904,7 @@ class RenderedConfigTests(unittest.TestCase):
             for quiet in ['nmcli', 'tailscale', 'rpm', 'virsh', 'podman', 'ps', 'wpctl']:
                 stub(quiet, 'exit 1')
             script = stubs / 'bar-status'
-            script.write_text(self.read('bar_status'))
+            script.write_text(self.read('bar_status_sep9'))  # gaps left alone: the assertions compare neighbouring blocks
             result = subprocess.run(['bash', str(script)], capture_output=True, text=True, timeout=30,
                                     env=dict(os.environ, PATH=f'{stubs}:/usr/bin:/bin', HOME=name))
             self.assertEqual(result.stderr, '')
@@ -2191,7 +2191,7 @@ class RenderedConfigTests(unittest.TestCase):
                 for quiet in ['nmcli', 'tailscale', 'rpm', 'virsh', 'podman', 'ps']:
                     stub(quiet, 'exit 1')
                 script = stubs / 'bar-status'
-                script.write_text(self.read('bar_status'))
+                script.write_text(self.read('bar_status_sep9'))  # gaps left alone: the assertions compare neighbouring blocks
                 result = subprocess.run(['bash', str(script)], capture_output=True, text=True, timeout=30,
                                         env=dict(os.environ, PATH=f'{stubs}:/usr/bin:/bin', HOME=name))
                 update = result.stdout.splitlines()[-1]
