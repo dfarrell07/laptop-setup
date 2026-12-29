@@ -747,7 +747,7 @@
 
 - name: Read the macOS host names
   ansible.builtin.command:
-    argv: ["{{ _desktop_scutil | default('/usr/sbin/scutil') }}", --get, "{{ item }}"]
+    argv: [/usr/sbin/scutil, --get, "{{ item }}"]
   loop: [HostName, LocalHostName]
   register: _desktop_hostnames
   changed_when: false
@@ -757,7 +757,7 @@
 
 - name: Set the macOS HostName
   ansible.builtin.command:
-    argv: ["{{ _desktop_scutil | default('/usr/sbin/scutil') }}", --set, HostName, "{{ _desktop_hostname_want }}"]
+    argv: [/usr/sbin/scutil, --set, HostName, "{{ _desktop_hostname_want }}"]
   become: true
   tags: [become]
   changed_when: true
