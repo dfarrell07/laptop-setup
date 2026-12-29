@@ -239,6 +239,14 @@ class AgentNotesInit(unittest.TestCase):
                 self.assertNotIn(entry[field], text, field)
             self.assertNotIn('PRIVATE KEY', text)
 
+    def test_a_machine_file_that_is_not_text_is_named_not_a_traceback(self):
+        self.conf('a').mkdir(parents=True)
+        (self.conf('a') / 'machine').write_bytes(b'\xff\xfe\n')
+        done = self.init('a')
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('does not hold a machine id', done.stderr)
+        self.assertNotIn('Traceback', done.stderr)
+
     def test_a_repository_that_is_public_is_refused_and_no_file_is_written(self):
         (self.github / 'state.json').write_text(json.dumps({REPO: {'private': False, 'keys': [], 'rulesets': []}}))
         done = self.init('a')

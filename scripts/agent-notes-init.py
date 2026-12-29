@@ -160,7 +160,7 @@ def machine_id(config):
     """This machine's id from its file, or a new random one; it is only a label on the notes written here."""
     path = config / 'machine'
     plain(path)
-    have = path.read_text().strip() if path.exists() else ''
+    have = path.read_text(errors='replace').strip() if path.exists() else ''
     if have and not MACHINE_RE.fullmatch(have):
         die(f'{path} does not hold a machine id (1-16 of a-z0-9): remove it to get a new one')
     return have or 'm' + secrets.token_hex(4)
