@@ -25,14 +25,20 @@ account can add "restore the YubiKey backup slot" without a go-between.
 ```bash
 todo-here add restore-yubikey-slot --needs "YubiKey touch" --what "Restore the backup slot" \
     --command "cd ~/laptop-setup && make setup-yubikeys" --why "Slot 2 is empty" --by health-agent
-todo-here list [--json] [--mine]       # oldest first; --json is {"items": [...], "ignored": N, "notes": [...]}
+todo-here list [--json] [--mine]       # oldest first, unless `order` says otherwise; --json is {"items": [...], "ignored": N, "notes": [...]}
+todo-here order ID [ID ...]            # these first, in this order, for every reader; the rest follow oldest first
 todo-here done restore-yubikey-slot    # a missing item is exit 0 with a note
 todo-here done ID --account NAME       # root, or the spool's owner (see below): another account's item
 todo-here path                         # print the spool directory
 ```
 
 - **ID**: a slug, `[a-z0-9][a-z0-9-]{0,47}`. Adding the same ID again from the same account replaces the item, so an
-  agent can re-add safely.
+  agent can re-add safely, and the item keeps the time it was first added, so it keeps its place in the list.
+- **Order**: the list is oldest first. `todo-here order ID [ID ...]` puts those IDs first in that order for every reader, whichever
+  account wrote them; items it does not name follow oldest first, and an ID with no item is only said on stderr. It is kept in
+  `.order` in the caller's account directory (one ID per line, at most 16 KiB; a file that is not exactly that is ignored
+  whole), and the newest `order` of any account on the machine counts. It is display order only: it adds, removes and
+  clears nothing.
 - **Needs** (`--needs`, repeatable or a comma list): `root password`, `YubiKey touch`, `browser login`, `in person`,
   `reboot`, and `review` (a pull request waiting for the owner, or a developer that is stuck: agentd adds these for
   [developer agents](agent-issue.md)).

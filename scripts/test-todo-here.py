@@ -112,6 +112,55 @@ class TodoHereTests(unittest.TestCase):
         self.assertEqual(len(items), 1)
         self.assertEqual((items[0]['what'], items[0]['needs']), ('Changed', ['reboot', 'in person']))
 
+    def test_readd_keeps_the_place_and_the_first_added_time(self):
+        self.write_item(f'{UID}/first.json', id='first', added='2026-01-01T00:00:00Z')
+        self.write_item(f'{UID}/second.json', id='second', added='2026-02-01T00:00:00Z')
+        out = self.run_it('add', 'first', '--needs', 'reboot', '--what', 'Changed')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        items = self.listed()['items']
+        self.assertEqual([(i['id'], i['added'], i['what']) for i in items],
+                         [('first', '2026-01-01T00:00:00Z', 'Changed'), ('second', '2026-02-01T00:00:00Z', 'w')])
+        # an item that cannot be read as an item of this account does not lend its time
+        (self.sub() / 'junk.json').write_text('not json')
+        self.assertEqual(self.run_it('add', 'junk', '--needs', 'reboot', '--what', 'New').returncode, 0)
+        added = {i['id']: i['added'] for i in self.listed()['items']}
+        self.assertNotEqual(added['junk'], '2026-01-01T00:00:00Z')
+        self.assertGreater(added['junk'], '2026-02-01T00:00:00Z')
+
+    def test_order_sets_the_order_of_the_whole_list(self):
+        for n, ident in enumerate(('a', 'b', 'c', 'd')):
+            self.write_item(f'{UID}/{ident}.json', id=ident, added=f'2026-01-0{n + 1}T00:00:00Z')
+        out = self.run_it('order', 'c', 'a')
+        self.assertEqual((out.returncode, out.stderr), (0, ''))
+        listed = self.listed()
+        self.assertEqual([i['id'] for i in listed['items']], ['c', 'a', 'b', 'd'])  # the rest keep their oldest-first place
+        self.assertEqual(listed['ignored'], 0)
+        self.assertEqual(self.run_it('add', 'a', '--needs', 'reboot', '--what', 'Again').returncode, 0)  # an edit keeps the order
+        self.assertEqual([i['id'] for i in self.listed()['items']], ['c', 'a', 'b', 'd'])
+        self.assertEqual(self.run_it('done', 'c').returncode, 0)
+        self.assertEqual([i['id'] for i in self.listed()['items']], ['a', 'b', 'd'])
+        out = self.run_it('order', 'd', 'gone', 'b')  # an ID with no item is said, not an error: it may have just been cleared
+        self.assertEqual(out.returncode, 0)
+        self.assertIn('gone', out.stderr)
+        self.assertEqual([i['id'] for i in self.listed()['items']], ['d', 'b', 'a'])
+
+    def test_order_refuses_bad_input_and_a_bad_order_file_is_ignored(self):
+        self.write_item(f'{UID}/a.json', id='a', added='2026-01-01T00:00:00Z')
+        self.write_item(f'{UID}/b.json', id='b', added='2026-01-02T00:00:00Z')
+        for args in ((), ('a', 'a'), ('Bad Id',), ('a', '')):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_it('order', *args).returncode, 1)
+        self.assertFalse((self.sub() / '.order').exists())
+        for junk in ('b\na\nnot a slug!\n', 'b\n' * 10000, 'b\x00a\n'):
+            with self.subTest(junk=junk[:12]):
+                (self.sub() / '.order').write_text(junk)
+                listed = self.listed()
+                self.assertEqual(([i['id'] for i in listed['items']], listed['ignored']), (['a', 'b'], 0))
+        (self.sub() / '.order').unlink()
+        (self.sub() / '.order').symlink_to(self.base / 'elsewhere')
+        (self.base / 'elsewhere').write_text('b\na\n')
+        self.assertEqual([i['id'] for i in self.listed()['items']], ['a', 'b'])
+
     def test_needs_repeatable_and_deduplicated(self):
         self.run_it('add', 'multi', '--needs', 'reboot', '--needs', 'root password,reboot', '--what', 'w')
         self.assertEqual(self.listed()['items'][0]['needs'], ['reboot', 'root password'])

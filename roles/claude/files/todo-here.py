@@ -3,6 +3,7 @@
 
   todo-here add ID --needs NEEDS --what TEXT [--command CMD] [--why TEXT] [--by LABEL]
   todo-here list [--json] [--mine]
+  todo-here order ID [ID ...]
   todo-here done ID [--account NAME]
   todo-here path
 
@@ -48,6 +49,8 @@ REMOVED = re.compile(r"\.removed-(0|[1-9][0-9]*)\Z")  # the name the refusal mes
 LOCK_SECONDS = 10  # how long add waits for the account directory lock
 MAX_OPENS = 200  # files opened per account (uid) while looking for those items
 MAX_FILE = 8192
+ORDER_NAME = ".order"  # in the account directory: the IDs `order` was given, one per line; never an item
+ORDER_MAX = 16384
 DONE_LOG = ".done-log"  # in the account directory, beside the items; `done` appends a line, never read by list
 DONE_LOG_MAX = 16384  # past this the log moves to .done-log.1 (replacing the older one) and a new one starts
 ADDED = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z")  # exactly 20 characters
@@ -386,6 +389,7 @@ def scan_spool(sfd, directory, notes):
     except OSError as exc:
         raise SpoolError("the spool %s is unreadable: %s" % (directory, exc.strerror))
     items = []
+    orders = []
     ignored = 0
     for entry in top:
         if REMOVED.match(entry):
@@ -401,8 +405,11 @@ def scan_spool(sfd, directory, notes):
                 notes.append("ignored: " + problem)
             continue
         try:
-            inner = [n for n in os.listdir(dfd) if n not in (DONE_LOG, DONE_LOG + ".1") and not n.startswith(".tmp-") and n != LOCK_NAME]
+            inner = [n for n in os.listdir(dfd) if n not in (DONE_LOG, DONE_LOG + ".1", ORDER_NAME) and not n.startswith(".tmp-") and n != LOCK_NAME]
             found = valid_items(dfd, uid, candidates(dfd, inner, uid))
+            placed = read_order(dfd, uid)
+            if placed is not None:
+                orders.append(placed + (uid,))
         except OSError as exc:
             ignored += 1
             if notes is not None:
@@ -412,8 +419,36 @@ def scan_spool(sfd, directory, notes):
             os.close(dfd)
         items.extend(found)
         ignored += len(inner) - len(found)
-    items.sort(key=lambda i: (i["added"], i["uid"], i["id"]))
+    rank = {ident: n for n, ident in enumerate(max(orders)[1])} if orders else {}  # the newest `order` of any account decides
+    items.sort(key=lambda i: (rank.get(i["id"], len(rank)), i["added"], i["uid"], i["id"]))
     return items, ignored
+
+
+def read_order(dfd, uid):
+    """(mtime, [ID, ...]) from the account's `.order`, or None when there is none or it is not a plain file of that uid, of at
+    most ORDER_MAX bytes, of IDs only, one per line, none twice. A file that is wrong in any way is ignored whole."""
+    try:
+        fd = os.open(ORDER_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != uid or st.st_size > ORDER_MAX:
+            return None
+        data = os.read(fd, ORDER_MAX + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    try:
+        ids = data.decode("utf-8").split("\n")
+    except UnicodeDecodeError:
+        return None
+    if ids and ids[-1] == "":
+        ids.pop()
+    if len(ids) != len(set(ids)) or not all(SLUG.match(i) for i in ids):
+        return None
+    return st.st_mtime_ns, ids
 
 
 def own_names(dfd, uid):
@@ -499,11 +534,13 @@ def store_item(args, dfd, sub_path, uid, needs, fields):
 
 def store_item_locked(args, dfd, sub_path, uid, needs, fields):
     final = "%s.json" % args.id
+    first = read_json(dfd, final, uid)  # a replaced item keeps the time it was first added, so it keeps its place
+    first = first["added"] if validate_item(first, uid, args.id) else None
     mine = own_names(dfd, uid)
     if final not in mine and len(mine) >= MAX_PER_ACCOUNT:
         raise InputError("already %d items for this account; clear some first (todo-here done ID)" % MAX_PER_ACCOUNT)
     item = {"id": args.id, "needs": needs, "what": fields["what"], "command": fields["command"], "why": fields["why"],
-            "by": fields["by"], "added": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "host": short_host()}
+            "by": fields["by"], "added": first or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "host": short_host()}
     payload = (json.dumps(item, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
     if len(payload) > MAX_FILE:
         raise InputError("the item is larger than %d bytes" % MAX_FILE)
@@ -565,6 +602,49 @@ def cmd_add(args):
     finally:
         os.close(dfd)
     print("todo-here: added %s (%s)" % (args.id, ", ".join(needs)))
+    return 0
+
+
+def cmd_order(args):
+    """Put these IDs first, in this order, in the list for everyone; the others follow oldest first. The newest `order` run by
+    any account on this machine counts. An ID that is not an item is only said, since it may have just been cleared."""
+    ids = args.ids
+    if any(not SLUG.match(i) for i in ids) or len(ids) != len(set(ids)):
+        raise InputError("give each ID once, each as [a-z0-9][a-z0-9-]{0,47}")
+    payload = "".join(i + "\n" for i in ids).encode("ascii")
+    if len(payload) > ORDER_MAX:
+        raise InputError("too many IDs: the order file holds at most %d bytes" % ORDER_MAX)
+    directory = spool_dir()
+    warning = owner_warning(check_spool(directory))
+    if warning:
+        raise SpoolError(warning + "; refusing to write")
+    items, _ = load_items(directory)
+    sfd, _ = open_spool(directory)
+    try:
+        dfd = ensure_account_dir(sfd, directory, os.geteuid())
+    finally:
+        os.close(sfd)
+    tmp = ".tmp-" + secrets.token_hex(8)
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dfd)
+        try:
+            os.fchmod(fd, 0o644)
+            os.write(fd, payload)
+        finally:
+            os.close(fd)
+        os.rename(tmp, ORDER_NAME, src_dir_fd=dfd, dst_dir_fd=dfd)
+    except OSError as exc:
+        try:
+            os.unlink(tmp, dir_fd=dfd)
+        except OSError:
+            pass
+        raise SpoolError("cannot write the order: %s" % exc.strerror)
+    finally:
+        os.close(dfd)
+    unknown = [i for i in ids if i not in {item["id"] for item in items}]
+    if unknown:
+        print("todo-here: no item with the ID %s (kept in the order anyway)" % ", ".join(unknown), file=sys.stderr)
+    print("todo-here: order set (%d IDs first)" % len(ids))
     return 0
 
 
@@ -716,6 +796,8 @@ def build_parser():
     lst = sub.add_parser("list", help="show the items, oldest first")
     lst.add_argument("--json", action="store_true")
     lst.add_argument("--mine", action="store_true", help="only this account's items")
+    order = sub.add_parser("order", help="put these items first, in this order, for everyone; the rest follow oldest first")
+    order.add_argument("ids", nargs="+", metavar="ID")
     done = sub.add_parser("done", help="remove an item")
     done.add_argument("id")
     done.add_argument("--account", help="the spool owner only: another account's item")
@@ -725,9 +807,9 @@ def build_parser():
 
 def main(argv):
     args = build_parser().parse_args(argv)
-    handlers = {"add": cmd_add, "list": cmd_list, "done": cmd_done, "path": cmd_path}
+    handlers = {"add": cmd_add, "list": cmd_list, "order": cmd_order, "done": cmd_done, "path": cmd_path}
     if args.cmd is None:
-        build_parser().error("a command is required (add, list, done, path)")
+        build_parser().error("a command is required (add, list, order, done, path)")
     try:
         return handlers[args.cmd](args)
     except InputError as exc:
