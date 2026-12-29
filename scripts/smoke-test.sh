@@ -2827,14 +2827,18 @@ fi
 # agent-swarm status's to report.
 if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   _swarm_bin="$HOME/.local/bin/agent-swarm"
+  _swarm_wait=''
   _swarm_ensure_loaded() { # the ensure timer (Linux) or LaunchAgent (macOS: com.<github user>.claude-agent-swarm-ensure) runs
-    local plist label=''
+    local plist label found=no
     if $IS_LINUX; then systemctl --user is-active --quiet agent-swarm-ensure.timer 2>/dev/null; return; fi
-    for plist in "$HOME"/Library/LaunchAgents/com.*.claude-agent-swarm-ensure.plist; do
-      if [[ -f "$plist" ]]; then label=${plist##*/}; label=${label%.plist}; fi
+    for plist in "$HOME"/Library/LaunchAgents/com.*.claude-agent-swarm-ensure.plist; do # any user name's: a renamed one may leave a stale plist
+      [[ -f "$plist" ]] || continue
+      found=yes; label=${plist##*/}; label=${label%.plist}
+      if launchctl print "gui/$(id -u)/$label" &>/dev/null || launchctl print "user/$(id -u)/$label" &>/dev/null; then return 0; fi
     done
-    [[ -n "$label" ]] || return 1
-    launchctl print "gui/$(id -u)/$label" &>/dev/null || launchctl print "user/$(id -u)/$label" &>/dev/null
+    # a plist on disk with no graphical login to load it waits for the next login, as launchd-agent.yml leaves it
+    if [[ "$found" == yes ]] && ! launchctl print "gui/$(id -u)" &>/dev/null; then _swarm_wait="the ensure LaunchAgent loads at next login"; return 0; fi
+    return 1
   }
   if [[ "$_swarm_on" != yes ]]; then
     record "agent-swarm" "PASS" "not applicable: agent_swarm_enabled is off"
@@ -2850,10 +2854,10 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     if $IS_LINUX; then _swarm_what="agent-swarm-ensure.timer is not active"; else _swarm_what="the agent-swarm ensure LaunchAgent is not loaded"; fi
     record "agent-swarm" "WARN" "agent_swarm_ensure_enabled is on but $_swarm_what, so standing agents are not restarted: re-run make apply CHUNK=agents_swarm NOSUDO=1"
   else
-    record "agent-swarm" "PASS"
+    record "agent-swarm" "PASS" "$_swarm_wait"
   fi
   unset -f _swarm_ensure_loaded
-  unset _swarm_bin _swarm_what
+  unset _swarm_bin _swarm_what _swarm_wait
 fi
 unset _swarm_on _swarm_gh_on _swarm_ensure_on
 # delegate-cron (docs/delegate-cron.md), chunk delegate_cron: with delegate_cron_enabled, deployed and runs. Only WARN; whether the

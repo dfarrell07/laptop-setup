@@ -624,11 +624,13 @@ class SmokeTests(unittest.TestCase):
             systemctl.write_text(f'#!/bin/sh\nfor unit; do :; done\ngrep -qx "$unit" {active}\n')
             systemctl.chmod(0o755)
             loaded = Path(directory) / 'loaded'
-            launchctl = bin_dir / 'launchctl'  # `launchctl print DOMAIN/LABEL`: 0 only for a label listed in the file
-            launchctl.write_text(f'#!/bin/sh\ngrep -qx "${{2##*/}}" {loaded}\n')
+            gui = Path(directory) / 'gui'
+            launchctl = bin_dir / 'launchctl'  # `launchctl print DOMAIN/LABEL`: 0 only for a label listed in the file;
+            launchctl.write_text(f'#!/bin/sh\ncase "$2" in */*/*) grep -qx "${{2##*/}}" {loaded};; *) [ -e {gui} ];; esac\n')  # print gui/UID: a login
             launchctl.chmod(0o755)
             active.write_text('')
             loaded.write_text('')
+            gui.write_text('')
 
             def run(ensure='yes', linux='true'):
                 env = {'HOME': str(home), 'PATH': f'{bin_dir}:/usr/bin:/bin', 'CONTAINER': '', 'SYSTEM_ONLY': 'false',
@@ -651,8 +653,18 @@ class SmokeTests(unittest.TestCase):
             agents.mkdir(parents=True)
             (agents / 'com.example.claude-agent-swarm-ensure.plist').write_text('x')
             self.assertTrue(run(linux='false').startswith('agent-swarm WARN'), 'the plist is there but not loaded')
+            gui.unlink()  # no graphical login: the apply left the job for the next one, as the delegate-cron check does
+            result = run(linux='false')
+            self.assertTrue(result.startswith('agent-swarm PASS'), result)
+            self.assertIn('loads at next login', result)
+            gui.write_text('')
             loaded.write_text('com.example.claude-agent-swarm-ensure\n')
             self.assertEqual(run(linux='false'), 'agent-swarm PASS')
+            # a renamed GitHub user leaves a stale plist: a loaded one in any name counts, whatever the sort order
+            for stale in ('com.aaa.claude-agent-swarm-ensure.plist', 'com.zzz.claude-agent-swarm-ensure.plist'):
+                (agents / stale).write_text('x')
+                self.assertEqual(run(linux='false'), 'agent-swarm PASS', stale)
+                (agents / stale).unlink()
 
     def test_swarm_gh_token_check_reports_pending_and_loose_files(self):
         """No token file is pending (a PASS); a missing wrapper WARNs; a loose, empty or symlinked file or folder FAILs."""
