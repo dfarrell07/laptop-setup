@@ -1021,7 +1021,8 @@ lock() {
 				if [ "$(readlink "$LOCK" 2>/dev/null)" = "$holder" ]; then rm -rf -- "$LOCK"; fi
 				rm -f -- "$LOCK.break"
 				odd=0
-				continue
+				# at once for the lock now free; a lock that would not go counts as a poll below, so the wait still ends
+				{ [ -e "$LOCK" ] || [ -L "$LOCK" ]; } || continue
 			fi
 			breaker=$(readlink "$LOCK.break" 2>/dev/null) && ! ps -p "$breaker" >/dev/null 2>&1 && rm -f -- "$LOCK.break"
 		fi

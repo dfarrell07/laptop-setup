@@ -2012,6 +2012,26 @@ class AgentStartLinkLock(AgentStartBase):
         self.assertEqual(os.readlink(lock), str(holder.pid))
 
 
+    def test_a_stale_lock_that_cannot_be_removed_ends_at_the_wait_not_in_a_busy_loop(self):
+        # the break took lock.break but `rm -rf` on the lock fails (read-only state, a file it may not delete): the waiter
+        # kept breaking at once, never counting a poll, and spun for as long as the lock stayed
+        (self.bin / 'uname').write_text('#!/bin/sh\necho Darwin\n')
+        rm = shutil.which('rm', path=SYSTEM_PATH)
+        (self.bin / 'rm').write_text(f'#!/bin/bash\ncase $1 in -rf) exit 1 ;; esac\nexec {rm} "$@"\n')
+        (self.bin / 'rm').chmod(0o755)
+        dead = subprocess.Popen(['true'])
+        dead.wait()
+        self.state().mkdir(parents=True, exist_ok=True)
+        (self.state() / 'lock').symlink_to(str(dead.pid))
+        began = time.monotonic()
+        try:
+            result = self.start(*self.run_args(name='stuck'), AGENT_START_LOCK_WAIT='2')
+        except subprocess.TimeoutExpired:
+            self.fail('the waiter is still spinning on a lock it cannot remove')
+        self.assertEqual(result.returncode, 5, result.stdout + result.stderr)
+        self.assertLess(time.monotonic() - began, 20 + 10 * os.getloadavg()[0])
+
+
 @unittest.skipUnless(TMUX, 'tmux not installed')
 class AgentStartTrust(AgentStartBase):
     """Folder trust: seeded, shared, refused and taken back."""
