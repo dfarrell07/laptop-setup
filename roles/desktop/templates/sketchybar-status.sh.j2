@@ -221,7 +221,9 @@ if [[ -n $slow ]]; then
       want=$(nfc "$want")
     fi
     if [[ -z $avail || $mnt != "$want" ]]; then hide "disk.$i"; continue; fi
-    text=$(awk -v a="$avail" 'BEGIN {if (a >= 2^30) printf "%.1fT", a / 2^30; else if (a >= 2^20) printf "%.1fG", a / 2^20; else printf "%.1fM", a / 2^10}')
+    # free out of the size of the filesystem: "/ 488.3G/931.5G"
+    text=$(awk -v a="$avail" -v t="$size" 'function h(k) {if (k >= 2^30) return sprintf("%.1fT", k / 2^30); if (k >= 2^20) return sprintf("%.1fG", k / 2^20); return sprintf("%.1fM", k / 2^10)}
+      BEGIN {print h(a) "/" h(t)}')
     set_field "disk.$i" "${disks[i]} $text" "$( ((avail * 10 < size)) && echo "$red")"
   done
 
@@ -283,12 +285,23 @@ if [[ -n $slow ]]; then
   ((show_vm)) && vm=$(cached vm 30 vm_probe)
   if [[ -n $vm && $vm != 0 ]]; then set_field vm "VM $vm"; else hide vm; fi
 
-  # AI: terminals running a claude, codex or agy process, each terminal once (ps shows no terminal as ??)
+  # AI: running agents by provider, "Claude 2 Codex 1 Gemini 1" (none left out, "0" for none): terminals running a
+  # claude, codex or agy process, each terminal once (ps shows no terminal as ??), plus agy's remote-control daemon
   # A ps that times out leaves the field as it was.
-  ps_out=$(limit ps -eo tty=,comm= 2>/dev/null)
+  ps_out=$(limit ps -eo tty=,comm=,args= 2>/dev/null)
   ps_rc=$?
   if ((ps_rc != 124)); then
-    ai=$(awk '{n = split($2, p, "/")} $1 != "??" && p[n] ~ /^(claude|codex|agy)$/ && !seen[$1]++ {c++} END {print c + 0}' <<<"$ps_out")
+    ai=$(awk '{n = split($2, p, "/"); c = p[n]}
+      c ~ /^(claude|codex|agy)$/ {
+        if ($1 == "??") { if (c != "agy" || $4 != "remote-control") next; key = "??agy" } else key = $1
+        if (!seen[key]++) k[c]++
+      }
+      END {
+        if (k["claude"]) s = s " Claude " k["claude"]
+        if (k["codex"]) s = s " Codex " k["codex"]
+        if (k["agy"]) s = s " Gemini " k["agy"]
+        print s == "" ? "0" : substr(s, 2)
+      }' <<<"$ps_out")
     set_field ai "AI $ai"
   fi
 

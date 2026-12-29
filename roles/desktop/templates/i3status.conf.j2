@@ -69,7 +69,7 @@ memory {
 
 {% for d in _desktop_disks %}
 disk "{{ d }}" {
-    format = "{{ d }} %avail"  # the bar wrapper shortens GiB/MiB to G/M
+    format = "{{ d }} %avail/%total"  # free out of the filesystem's size; the bar wrapper shortens GiB/MiB to G/M
     low_threshold = 10
 }
 

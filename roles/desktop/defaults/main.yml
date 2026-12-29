@@ -107,8 +107,8 @@ desktop_i3status_vpns: >-
                     and not system_is_container | default(false) | bool))
            and 'mullvad' not in desktop_i3status_vpns_extra_names else [])
      + desktop_i3status_vpns_extra }}
-# Status-bar free-space fields, in order; unmounted paths are skipped. / is the whole btrfs volume (/home, containers,
-# VMs); /tmp is RAM-backed tmpfs, so it shows memory that builds can fill
+# Status-bar disk fields, in order ("/ 120G/477G": free out of the size); unmounted paths are skipped. / is the whole
+# btrfs volume (/home, containers, VMs); /tmp is RAM-backed tmpfs, so it shows memory that builds can fill
 desktop_i3status_disks: [/, /tmp]
 # Extra clocks after local time, e.g. teammates' zones; label is shown before the weekday and time; [] disables.
 # Example (config.yml): desktop_i3status_timezones: [{label: IN, timezone: Asia/Kolkata}]
