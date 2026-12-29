@@ -79,7 +79,7 @@ class ReapTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(killed, [(100, signal.SIGTERM), (101, signal.SIGTERM), (100, signal.SIGKILL), (101, signal.SIGKILL)])
         self.assertIn('ending orphan 100 (python3, 5000 MB, 9 days', err)
-        self.assertIn('python3 x.py', (Path(self.tmp) / 'state/laptop-setup/orphan-reap.log').read_text())
+        self.assertIn('ending orphan 100 (python3, 5000 MB', (Path(self.tmp) / 'state/laptop-setup/orphan-reap.log').read_text())
 
     def test_a_process_that_exits_on_term_is_not_killed_again_and_a_reused_pid_is_spared(self):
         self.proc.add(100, start_day=0.5)
@@ -191,6 +191,30 @@ class ReapTests(unittest.TestCase):
                 else:
                     os.environ[k] = v
         self.assertTrue(seen and all('ending orphan 100' in text for text in seen), seen)
+
+    def test_the_command_line_never_reaches_the_log_or_the_journal(self):
+        self.proc.add(100, start_day=0.5, cmd='python3 probe.py --password hunter2-token')
+        rc, killed, err = run(self.proc)
+        log = (Path(self.tmp) / 'state/laptop-setup/orphan-reap.log').read_text()
+        self.assertTrue(killed)
+        for text in (err, log):
+            self.assertIn('ending orphan 100', text)
+            self.assertNotIn('hunter2', text)
+            self.assertNotIn('--password', text)
+
+    def test_a_family_that_becomes_protected_before_the_kill_is_not_killed(self):
+        self.proc.add(100, start_day=0.5)
+        calls = []
+
+        def sleep(seconds):  # during the 10 s wait the process execs into an agent: same start time, new name
+            stat = self.proc.base / '100/stat'
+            stat.write_text(stat.read_text().replace('(python3)', '(claude)'))
+
+        env = {'AGENT_ORPHAN_REAP_PROC': str(self.proc.base), 'AGENT_ORPHAN_REAP_UID': str(UID),
+               'XDG_STATE_HOME': str(Path(self.tmp) / 'state'), 'HOME': self.tmp}
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stderr(io.StringIO()):
+            reap.main(['--root', str(self.proc.work)], kill=lambda pid, sig: calls.append((pid, sig)), sleep=sleep)
+        self.assertEqual(calls, [(100, signal.SIGTERM)])
 
     def test_dry_run_only_prints(self):
         self.proc.add(100, start_day=0.5)

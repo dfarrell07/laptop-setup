@@ -38,7 +38,7 @@ def read(path):
 
 
 def processes(proc):
-    """{pid: dict(ppid, comm, uid, start, rss_kb, cwd, cmd)} for every readable process."""
+    """{pid: dict(ppid, comm, uid, start, rss_kb, cwd)} for every readable process."""
     found = {}
     for entry in Path(proc).iterdir():
         if not entry.name.isdigit():
@@ -62,7 +62,7 @@ def processes(proc):
         except OSError:
             cwd = ''
         found[int(entry.name)] = {'ppid': int(fields[1]), 'comm': comm, 'uid': uid, 'start': int(fields[19]), 'rss_kb': rss,
-                                  'cwd': cwd, 'cmd': read(entry / 'cmdline').replace('\0', ' ').strip()}
+                                  'cwd': cwd}
     return found
 
 
@@ -72,6 +72,14 @@ def descendants(table, pid):
     for kid in kids:
         out.extend(descendants(table, kid))
     return out
+
+
+def protected(table, pid):
+    """True when the family runs a VM, a browser or an agent, or a folder of it holds .keep-running: leave the whole family."""
+    family = [pid, *descendants(table, pid)]
+    if any(table[member]['comm'].startswith(KEEP) for member in family):
+        return True
+    return any((Path(table[member]['cwd'].removesuffix(' (deleted)')) / KEEP_FILE).exists() for member in family if table[member]['cwd'])
 
 
 def candidates(table, proc, root, uid, min_age, min_rss_kb, ticks):
@@ -89,11 +97,8 @@ def candidates(table, proc, root, uid, min_age, min_rss_kb, ticks):
             continue
         if age < min_age or v['rss_kb'] < min_rss_kb or v['comm'].startswith(KEEP):
             continue
-        family = [pid, *descendants(table, pid)]
-        if any(table[member]['comm'].startswith(KEEP) for member in family):
-            continue  # it runs a VM, a browser or an agent: leave the whole family
-        if any((Path(table[member]['cwd'].removesuffix(' (deleted)')) / KEEP_FILE).exists() for member in family if table[member]['cwd']):
-            continue  # a job meant to run for days: its own folder or a child's holds the file
+        if protected(table, pid):
+            continue
         yield pid, v, age
 
 
@@ -125,11 +130,13 @@ def main(argv=None, kill=os.kill, sleep=time.sleep):
     for pid, v, age in candidates(table, proc, args.root, uid, args.min_age_days * 86400, args.min_rss_mb * 1024, ticks):
         family = [pid, *descendants(table, pid)]
         say(f"{'would end' if args.dry_run else 'ending'} orphan {pid} ({v['comm']}, {v['rss_kb'] // 1024} MB, "
-            f"{int(age // 86400)} days, in {v['cwd']}): {v['cmd'][:120]}")
+            f"{int(age // 86400)} days, in {v['cwd']})")  # never the command line: it can hold a password or a token
         if args.dry_run:
             continue
         for sig in (signal.SIGTERM, signal.SIGKILL):
             now = processes(proc)  # read again: an earlier candidate's wait may have let a pid go to another process
+            if pid in now and protected(now, pid):
+                break  # it started a VM, a browser or an agent meanwhile (an exec keeps the start time): signal nothing more
             for target in family:
                 if target not in now or now[target]['start'] != table[target]['start']:
                     continue  # gone, or the pid went to another process meanwhile
