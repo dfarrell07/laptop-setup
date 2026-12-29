@@ -132,6 +132,11 @@ class PrLandTests(unittest.TestCase):
         done, calls = self.land([pr(rollup=rollup + [other])], '--reruns', '0', runs=[old, dict(new, conclusion='failure')])
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertNotIn('Node Lint', done.stdout)
+        # a rerun goes to the newer run only: the replaced run's failure of the same job is neither shown nor rerun
+        both = [run_check('Molecule', conclusion='FAILURE', run='100'), run_check('Molecule', conclusion='FAILURE', run='200')]
+        done, calls = self.land([pr(rollup=both)], '--reruns', '1', runs=[old, dict(new, conclusion='failure')])
+        self.assertIn('run rerun 200 --failed --repo o/r', calls)
+        self.assertNotIn('run rerun 100 --failed --repo o/r', calls)
         # a run by hand skips what only a pull request's run checks, and another workflow checks other things
         for other in ({'event': 'workflow_dispatch'}, {'workflow_id': 2}):
             done, calls = self.land([pr(rollup=rollup)], runs=[old, dict(new, **other)])
