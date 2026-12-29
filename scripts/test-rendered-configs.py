@@ -1337,6 +1337,58 @@ class RenderedConfigTests(unittest.TestCase):
                 self.assertGreaterEqual(len(arrays[0]), 3)  # at least one wrapper field between the two
                 self.assertEqual({b.get('separator_block_width') for b in arrays[0]}, {expect})
 
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
+    def test_bar_keeps_inside_its_character_budget_so_workspace_buttons_keep_room(self):
+        """Over desktop_i3status_max_chars (the fields' characters plus a cell of gap each) the bar gives up, in this
+        order, the load averages but the first, the counts of 1 in the agent field, NET, SSD, GPU; nothing else; with
+        the VM count showing as well; 0 turns the limit off."""
+        blocks = ('[{"name":"load","full_text":"LOAD 0.95 0.40 0.36"},'
+                  '{"name":"cpu_temperature","instance":"0","markup":"none","full_text":"44\u00b0C"},'
+                  '{"name":"wireless","full_text":"WIFI  63%"},{"name":"time","full_text":"Tue 29 Dec 15:54"}]')
+        ps = 'printf "pts/0 claude claude --name a\\npts/1 codex codex\\n"'
+        virsh = 'echo vm1'
+
+        def run(budget):
+            with tempfile.TemporaryDirectory() as name:
+                root = Path(name, 'hwmon-root')
+                for index, chip, value in [('hwmon5', 'nvme', '32850'), ('hwmon7', 'amdgpu', '37000')]:
+                    (root / index).mkdir(parents=True)
+                    (root / index / 'name').write_text(chip + '\n')
+                    (root / index / 'temp1_input').write_text(value + '\n')
+                cpu_file = Path(name, 'cpu/hwmon8/temp1_input')
+                cpu_file.parent.mkdir(parents=True)
+                cpu_file.write_text('43750\n')
+                script = self.read('bar_status_extra_temps').replace(BAR_TEMP_PATH, str(cpu_file))
+                script = script.replace('max_cells=205', f'max_cells={budget}')
+                self.assertIn(f'max_cells={budget}', script)
+                arrays, result = self.run_bar(script, name, [blocks], env={'BAR_HWMON_ROOT': str(root)}, stubs={
+                    'ps': ps, 'virsh': virsh, 'pgrep': 'exit 0',
+                    'systemctl': 'exit 1', 'podman': 'exit 1'})
+                self.assertEqual(result.stderr, '')
+                return arrays[0]
+        texts = lambda arr: [b['full_text'] for b in arr]
+        cells = lambda arr: sum(len(t) + 1 for t in texts(arr))
+        full = run(0)
+        self.assertEqual(full[0]['name'], 'load')
+        self.assertIn('LOAD 0.95 0.40 0.36', texts(full))
+        self.assertIn('Claude 1 Codex 1', texts(full))
+        names = [b['name'] for b in full]
+        for wanted in ('temp_GPU', 'temp_SSD', 'net', 'vms'):
+            self.assertIn(wanted, names)
+        self.assertEqual(run(205), full)  # the default budget leaves a normal bar alone
+        trimmed = run(cells(full) - 1)
+        self.assertIn('LOAD 0.95', texts(trimmed))
+        self.assertIn('Claude 1 Codex 1', texts(trimmed))
+        trimmed = run(cells(full) - 11)
+        self.assertIn('Claude Codex', texts(trimmed))
+        self.assertIn('net', [b['name'] for b in trimmed])
+        self.assertLessEqual(cells(trimmed), cells(full) - 11)
+        for budget, gone in [(cells(full) - 20, {'net'}), (cells(full) - 32, {'net', 'temp_SSD'}),
+                             (1, {'net', 'temp_SSD', 'temp_GPU'})]:
+            left = {b['name'] for b in run(budget)}
+            self.assertEqual({'net', 'temp_SSD', 'temp_GPU'} & left, {'net', 'temp_SSD', 'temp_GPU'} - gone, budget)
+            self.assertLessEqual({'vms', 'cpu_temperature', 'agents', 'wireless'}, left)  # never dropped
+
     def run_sketchybar_script(self, name, stubs, env=None, stderr=''):
         """Run a rendered SketchyBar script with stub commands first on PATH; returns {item: {key: value}} from the
         stub sketchybar's --set arguments, or None when it never called sketchybar. stderr: a regex it must match."""
