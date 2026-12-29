@@ -4,7 +4,8 @@
 arranges agent windows on sway or i3 so each project has its own workspace and every window there can be told apart.
 It is a window manager client, not an agent: it reads the window tree and the processes behind each window and sends
 ordinary `swaymsg`/`i3-msg` commands, each addressed to one window (`[con_id=N]`), so it never switches the view on its
-own. On macOS it lists the tmux sessions that run an agent and opens windows on them on request (end of this page).
+own. On macOS it opens a window for each tmux session that runs an agent, on its project's AeroSpace workspace (end of
+this page).
 
 ## In short
 
@@ -211,6 +212,7 @@ desktop_agent_layout:
   open_shells: true               # a plain terminal per new project workspace
   open_started: true              # a viewer per new agent-start session
   terminal: alacritty             # alacritty or foot; macOS: ghostty (default), terminal or alacritty
+  exclude_sessions: [private-notes]  # macOS: tmux sessions or -L servers never opened (default none)
   outputs: {3: HDMI-A-1}          # workspace number -> output; filled from desktop_sway_workspace_outputs
 ```
 
@@ -225,31 +227,52 @@ desktop_agent_layout:
 
 `scripts/test-agent-layout.py`: the decisions on synthetic trees, `check-config`, and the sway mechanics and the daemon
 on a private headless sway with foot windows whose fake agents are a copy of `sleep` named `claude` (skipped where sway
-or foot is missing, as on the CI runners); the macOS commands against fake `tmux`, `ps`, `osascript`, `open` and
-`aerospace` executables.
+or foot is missing, as on the CI runners); the macOS commands and daemon against fake `tmux`, `ps`, `osascript`, `open`
+and `aerospace` executables.
 
 ## macOS
 
-The Mac's agents run in detached tmux sessions, mostly driven from the phone, with no window. There is no daemon and
-agent-layout starts no sessions; it has two commands besides `check-config`:
+The Mac's agents run in tmux sessions, often started from a phone or another agent. A LaunchAgent
+(`com.laptop-setup.agent-layout`, desktop chunk) runs `agent-layout daemon`, which every 5 seconds gives each tmux
+session that runs an agent a window, so they can be browsed on the workspaces. It starts no sessions.
 
-- `agent-layout status`: the tmux sessions on the default server and on agent-start's socket whose panes run an agent
-  (`claude`, `codex`, `agy`, at any depth under the pane's shell), by project (the rules above, from the pane's
-  folder, which is the agent's while it runs in front), with busy or idle from `claude agents --json`. `(open)` marks a
-  session a terminal on this screen is attached to (a client under sshd or mosh does not count). Other tmux servers,
-  such as agent-getty's `-L` sockets, are not read.
-- `agent-layout show <project>` (a project here, not a session): one window of the layout's terminal (Ghostty when
-  `desktop_terminal` is ghostty, Terminal.app otherwise; `terminal` can also say alacritty) per agent session of the project, attached with
-  `tmux attach-session -t =<name>` (agent-start sessions: `agent-start attach <name>`) and titled `agent: <name>`.
-  With AeroSpace installed and a pinned `workspace` for the project, each new window moves to that workspace;
-  otherwise it opens where macOS puts it. A session already open in a local terminal is named, not opened again.
-  Names are passed as arguments, never spliced into AppleScript or a shell line (Terminal.app gets a quoted command
-  line as an argument of a fixed script), and a session whose name has other characters than letters, digits and
-  `._@%+,=-` is listed but not opened.
+- **Which sessions**: those whose panes run an agent (`claude`, `codex`, `agy`, at any depth under the pane's shell),
+  on the default tmux server, every `-L` server in the socket folder (agent-getty's too) and agent-start's socket.
+  `exclude_sessions` names sessions, or `-L` servers, never opened; it is empty by default, and your list is the whole
+  list.
+- **When**: once per session, renamed or not. A session a terminal on this screen already shows gets no window (a
+  client under sshd or mosh does not count). The first run opens all live ones. A window you close stays closed until
+  that session ends; `agent-layout show <project>` opens it again. Nothing is opened or placed while the screen is
+  locked, since AeroSpace sees no new window then.
+- **The window**: Ghostty, opened with `open -gna` so it does not take the focus, attached with
+  `tmux attach-session -t =<name>` (agent-start sessions: `agent-start attach <name>`), titled `agent: <name>`.
+  Names with other characters than letters, digits and `._@%+,=-` are not opened.
+- **Where**: the project rules above, from the pane's folder (no git is run under `~/Documents`, `~/Desktop`,
+  `~/Downloads` or `/Volumes`, which macOS would ask about; the path rules still apply). A project gets its pinned
+  workspace, else the lowest one with no window; sessions of no project share the `agent-start` workspace. The focused
+  workspace does not change. The assignment is kept while the project has an agent or a window the daemon put there.
+  AeroSpace workspaces keep their numbers (no `N:project` names).
+- **Columns**: one per agent while the monitor holds another of `min_column_width`, then stacked (`v_tiles`) as on
+  Linux, the first agent keeping its own column. A window is placed once and never moved again. It stacks only on a
+  workspace that holds nothing but windows the daemon placed: with any other window there, the new one is a column of
+  its own. AeroSpace reports no window tree, so after you rearrange those windows a later stack can land one column
+  off.
+- **State**: `~/.local/state/agent-layout/macos.json`; log `agent-layout.log` there, and
+  `~/.local/state/log/agent-layout.log` for launchd's. Deleting the state file makes the next poll count every session
+  as new (those a window shows are still left alone).
+- **Off**: `agent-layout pause` (`resume`, `toggle`) stops it opening and placing; `desktop_agent_layout:
+  {open_started: false}` removes the job, as does `desktop_agent_layout_enabled: false`. Without AeroSpace it opens
+  nothing. With `terminal: terminal` there is no daemon: Terminal.app's windows are one process and cannot be told
+  apart.
 
-`show` says so when AeroSpace could not place the window it opened (not found, not answering, no new window seen, or
-the move failed); the window stays where macOS put it. `show <project>` also opens the windows of `cw`/`cwt` sessions
-(default tmux server) where the work profile defines them.
+`make verify CHUNK=desktop` checks that the daemon runs (`macos-agent-layout`). There is no browser placement, shell
+tabs, `jump` or `hide` on macOS.
 
-Detaching (`C-b d`) or closing the window leaves the session running; `show <project>` opens the windows again. There is
-no `hide` on macOS: closing a window is the way back to the background.
+- `agent-layout status`: whether the daemon runs, and the agent sessions on all those servers by project, with busy or
+  idle from `claude agents --json`; `(open)` marks one a terminal on this screen shows.
+- `agent-layout show <project>` (a project here, not a session): one window of the layout's terminal per agent session
+  of the project that no terminal shows. It moves to the project's pinned or daemon-assigned workspace; `show` says so
+  when AeroSpace could not place it (not found, not answering, no new window seen, or the move failed). With
+  Terminal.app, names are passed to a fixed AppleScript as arguments, never spliced into it.
+
+Detaching (`C-b d`) or closing the window leaves the session running.
