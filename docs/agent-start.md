@@ -597,8 +597,9 @@ where you keep your own, `chmod 600` it and pass it with `--settings`.
       "Bash(gh auth*)",
       "Bash(*bin/gh *)",
       "Bash(*bin/git *)",
-      "Bash(git *alias.*)",
-      "Bash(git *include*)",
+      "Bash(git *lias.*)",
+      "Bash(git *nclude.path*)",
+      "Bash(git *ncludeIf.*)",
       "Bash(*GIT_CONFIG*=*)",
       "Bash(git credential*)",
       "Bash(git -* credential*)",
@@ -608,10 +609,7 @@ where you keep your own, `chmod 600` it and pass it with `--settings`.
       "Bash(git -* remote-*)",
       "Bash(git-push*)",
       "Bash(git-send-pack*)",
-      "Bash(git-remote-*)",
-      "Bash(*/git-push*)",
-      "Bash(*/git-send-pack*)",
-      "Bash(*/git-remote-*)"
+      "Bash(git-remote-*)"
     ]
   }
 }
@@ -620,9 +618,12 @@ where you keep your own, `chmod 600` it and pass it with `--settings`.
 The limits are real: a deny rule on a Bash command is a guardrail, not a sandbox. The same effect is one `curl` away,
 `delegate run` reaches other accounts, and the rule patterns above are unverified against every spelling of the
 commands. A script the session writes (`sh x.sh`), a shell given the command (`bash -c "git push"`, `eval`), a path with a
-glob (`/usr/bin/g?t push`) and a program of its own (`python3 -c`) get round every rule. The rules also refuse some
-reads through Bash (`git log --grep=credential`, `gh auth status`, any read of the `git-pushsk` file); the Read and
-Grep tools still work. The strong control is a read-only
+glob (`/usr/bin/g?t push`), a program of its own (`python3 -c`), git's own exec options (`git rebase -x`,
+`git submodule foreach`) and a config key in capitals (`git -c ALIAS.zz=push zz`: git reads keys without case, the rules do
+not) get round every rule. Rules for a program by its path (`./git push`, `/usr/libexec/git-core/git push`) are not
+written: Claude Code strips the path before it matches (checked live on 2.1.358), and a different matcher would need them.
+The rules also refuse some reads through Bash (`git -C . log --grep credential`, `gh auth status`, any read of the
+`git-pushsk` file); the Read and Grep tools still work. The strong control is a read-only
 GitHub token for that session (a `GH_TOKEN` it is started with); the swarm sets none, so the sessions hold the owner's
 write credentials and the rules are only a guard against slips.
 

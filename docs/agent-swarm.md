@@ -190,7 +190,8 @@ A long-lived agent is one `keepalive` entry in `swarm.yml` and one prompt file. 
    stop it with `agentd stop NAME`.
 
 Every claude entry ships `posture: draft-only` (the default): a restarted agent is denied `git push`, creating or editing a pull request
-or issue, `gh pr merge`, `comment`, `review` or `close`, or writing through `gh api` (a deny list, not a sandbox: docs/agent-start.md says what gets round it). A codex or agy entry has no such deny list, so
+or issue, `gh pr merge`, `comment`, `review` or `close`, or writing through `gh api` (a deny list, not a sandbox:
+docs/agent-start.md says what gets round it). A codex or agy entry has no such deny list, so
 the validator requires `posture: normal` there; that is the owner's decision like any other `normal`. An agent whose work is to
 push branches and merge its own pull requests needs a one-line change in its entry, `posture: normal`, which is the owner's
 decision because it lets a restarted agent do more than the tool's default. After the owner says which entries get it, it is one

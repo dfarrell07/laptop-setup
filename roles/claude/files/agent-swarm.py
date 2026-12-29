@@ -85,7 +85,7 @@ ENSURE_ASKS = 6  # refusals of an agent's start (its account, a content mark; ea
 ENSURE_ASK_AGAIN = 3600
 TITLE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 '_.,&():-]{0,59}\Z")  # agent-start --title, before the word count
 # sha256 of the shipped posture-draft-only.json: validate and status show a same-user edit of the deployed copy
-POSTURE_SHA256 = '42e02e821ece05c4504fe5843da6229de18adf1ec49149126da224808139ccd2'
+POSTURE_SHA256 = '51f2824c34d09416d0bb64c5a08113d99835c85ff455488ca44b6f15f568dbe5'
 LOCK_WAIT = 10  # seconds apply waits for another apply
 NAME_BUDGET = 40  # agent-start's --name cap; the swarm passes <agent>-<sched>-<7 base36 characters>
 

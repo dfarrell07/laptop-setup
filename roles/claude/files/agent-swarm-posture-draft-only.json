@@ -112,8 +112,9 @@
       "Bash(gh auth*)",
       "Bash(*bin/gh *)",
       "Bash(*bin/git *)",
-      "Bash(git *alias.*)",
-      "Bash(git *include*)",
+      "Bash(git *lias.*)",
+      "Bash(git *nclude.path*)",
+      "Bash(git *ncludeIf.*)",
       "Bash(*GIT_CONFIG*=*)",
       "Bash(git credential*)",
       "Bash(git -* credential*)",
@@ -123,10 +124,7 @@
       "Bash(git -* remote-*)",
       "Bash(git-push*)",
       "Bash(git-send-pack*)",
-      "Bash(git-remote-*)",
-      "Bash(*/git-push*)",
-      "Bash(*/git-send-pack*)",
-      "Bash(*/git-remote-*)"
+      "Bash(git-remote-*)"
     ]
   }
 }
