@@ -171,11 +171,13 @@ CASES['bar_status_vpns'] = ('roles/desktop/templates/i3status-bar.sh.j2', THREE_
 CASES['bar_status_quote'] = ('roles/desktop/templates/i3status-bar.sh.j2', {'desktop_i3status_vpns_extra': [
     {'name': 'Co"rp\\', 'command': ['corpvpn', 'status'], 'connected': '^Up'}]})
 CASES['bar_status_temp'] = ('roles/desktop/templates/i3status-bar.sh.j2', {
+    'desktop_i3status_cpu_temp_path': BAR_TEMP_PATH, 'desktop_i3status_cpu_temp_max': 90, 'desktop_status_extra_temps': False})
+CASES['bar_status_extra_temps'] = ('roles/desktop/templates/i3status-bar.sh.j2', {
     'desktop_i3status_cpu_temp_path': BAR_TEMP_PATH, 'desktop_i3status_cpu_temp_max': 90})
 CASES['bar_status_temp98'] = ('roles/desktop/templates/i3status-bar.sh.j2', {
-    'desktop_i3status_cpu_temp_path': BAR_TEMP_PATH, 'desktop_i3status_cpu_temp_max': 98})
+    'desktop_i3status_cpu_temp_path': BAR_TEMP_PATH, 'desktop_i3status_cpu_temp_max': 98, 'desktop_status_extra_temps': False})
 CASES['bar_status_temp105'] = ('roles/desktop/templates/i3status-bar.sh.j2', {
-    'desktop_i3status_cpu_temp_path': BAR_TEMP_PATH, 'desktop_i3status_cpu_temp_max': 105})
+    'desktop_i3status_cpu_temp_path': BAR_TEMP_PATH, 'desktop_i3status_cpu_temp_max': 105, 'desktop_status_extra_temps': False})
 CASES['sketchybarrc_vpns'] = ('roles/desktop/templates/sketchybarrc.j2', {**CASES['sketchybarrc'][1], **THREE_VPNS})
 CASES['sketchybar_status_vpns'] = ('roles/desktop/templates/sketchybar-status.sh.j2', {
     **CASES['sketchybar_status'][1], **THREE_VPNS})
@@ -1270,6 +1272,51 @@ class RenderedConfigTests(unittest.TestCase):
         # i3status's own colour stays, even above the maximum
         self.assertEqual(temp(95000, '95\u00b0C', ',"color":"#112233"')['color'], '#112233')
         self.assertEqual(temp(45000, '45\u00b0C', ',"color":"#112233"')['color'], '#112233')
+
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
+    def test_bar_adds_named_gpu_and_ssd_temperatures_after_the_cpu_one(self):
+        """GPU (amdgpu) and SSD (nvme) are found by chip name under any hwmon index, one decimal each; with them the
+        CPU one is named too; a chip that is absent, asleep or unreadable adds nothing, and with none the CPU number
+        stays bare; desktop_status_extra_temps: false keeps it bare as well."""
+        block = '{"name":"cpu_temperature","instance":"0","markup":"none","full_text":"44\u00b0C"}'
+        wifi = '{"name":"wireless","full_text":"W"}'
+
+        def names(chips, case='bar_status_extra_temps', cpu=43750):
+            """chips: (hwmon index, chip name, temp1 text, runtime status or None); returns the updated text of
+            every block up to the wireless one."""
+            with tempfile.TemporaryDirectory() as name:
+                root = Path(name, 'hwmon-root')
+                root.mkdir()
+                for index, chip, value, runtime in chips:
+                    (root / index).mkdir()
+                    (root / index / 'name').write_text(chip + '\n')
+                    (root / index / 'temp1_input').write_text(value)
+                    if runtime:
+                        (root / index / 'device/power').mkdir(parents=True)
+                        (root / index / 'device/power/runtime_status').write_text(runtime + '\n')
+                cpu_file = Path(name, 'cpu/hwmon8/temp1_input')
+                cpu_file.parent.mkdir(parents=True)
+                cpu_file.write_text(f'{cpu}\n')
+                script = self.read(case).replace(BAR_TEMP_PATH, str(cpu_file))
+                arrays, result = self.run_bar(script, name, ['[' + block + ',' + wifi + ']'],
+                                              env={'BAR_HWMON_ROOT': str(root)})
+                self.assertEqual(result.stderr, '')
+                return [b['full_text'] for b in arrays[0] if b['name'] != 'wireless'
+                        and b['name'].split('_')[-1] in ('temperature', 'GPU', 'SSD')]
+        both = [('hwmon2', 'k10temp', '99000\n', None), ('hwmon5', 'nvme', '32850\n', None),
+                ('hwmon7', 'amdgpu', '37000\n', 'active')]
+        self.assertEqual(names(both), ['CPU 43.8\u00b0C', 'GPU 37.0\u00b0C', 'SSD 32.9\u00b0C'])
+        # only one of them: the CPU is named as soon as another reading is shown
+        self.assertEqual(names(both[1:2]), ['CPU 43.8\u00b0C', 'SSD 32.9\u00b0C'])
+        # asleep GPU is not read; an unreadable or non-numeric file adds nothing; none at all: the bare number
+        asleep = [('hwmon7', 'amdgpu', '37000\n', 'suspended')]
+        self.assertEqual(names(asleep), ['43.8\u00b0C'])
+        self.assertEqual(names([('hwmon5', 'nvme', 'junk\n', None), ('hwmon7', 'amdgpu', '\n', None)]), ['43.8\u00b0C'])
+        self.assertEqual(names([]), ['43.8\u00b0C'])
+        # the first nvme drive only
+        self.assertEqual(names([('hwmon4', 'nvme', '30000\n', None), ('hwmon5', 'nvme', '50000\n', None)]),
+                         ['CPU 43.8\u00b0C', 'SSD 30.0\u00b0C'])
+        self.assertEqual(names(both, case='bar_status_temp'), ['43.8\u00b0C'])  # toggled off
 
     def run_sketchybar_script(self, name, stubs, env=None, stderr=''):
         """Run a rendered SketchyBar script with stub commands first on PATH; returns {item: {key: value}} from the
