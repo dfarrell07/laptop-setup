@@ -600,6 +600,22 @@ class LauncherTests(Base):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, [str(self.bin / 'google-chrome'), '--profile-directory=Agents', 'https://example.com/'])
 
+    def test_blocked_chrome_data_names_the_fix_for_each_platform(self):
+        chrome(self.home / LINUX_DATA, {'Profile 1': {'name': 'Me'}})
+        chrome(self.home / MACOS_DATA, {'Profile 1': {'name': 'Me'}})
+        for platform, data, remedy in [('darwin', MACOS_DATA, 'Full Disk Access'),
+                                       ('linux', LINUX_DATA, 'quit Chrome and retry')]:
+            state = self.home / data / 'Local State'
+            state.chmod(0)
+            try:
+                result, calls = self.launch(platform=platform)
+            finally:
+                state.chmod(0o600)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIsNone(calls)
+            self.assertIn('(PermissionError)', result.stderr)
+            self.assertIn(remedy, result.stderr)
+
     def test_display_name_and_fallback_on_both_platforms(self):
         name = "Agents \"q\" 'x'"
         chrome(self.home / LINUX_DATA, {'Default': {'name': 'Me'}, 'Profile 3': {'name': name}})
