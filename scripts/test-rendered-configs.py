@@ -1363,6 +1363,12 @@ class RenderedConfigTests(unittest.TestCase):
                 cpu_file.write_text('43750\n')
                 script = self.read('bar_status_extra_temps').replace(BAR_TEMP_PATH, str(cpu_file))
                 script = script.replace('max_cells=205', f'max_cells={budget}')
+                # not the host's battery: a discharging laptop would add its watts
+                battery = Path(name, 'bat')
+                battery.mkdir()
+                (battery / 'status').write_text('Full\n')
+                script = re.sub(r'(?m)^battery=.*$', lambda _: f'battery={battery}', script)
+                self.assertIn(f'battery={battery}', script)
                 self.assertIn(f'max_cells={budget}', script)
                 # no libvirt session socket (XDG_RUNTIME_DIR is empty), the system one active: one guest
                 arrays, result = self.run_bar(script, name, [blocks], env={
