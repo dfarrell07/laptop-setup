@@ -262,7 +262,7 @@ load_live() {
 	[ -S "$SOCK" ] || return 0 # no server yet, or none since the last session ended
 	if out=$(t list-sessions -F '#{session_name}' 2>&1); then LIVE=$out; return 0; fi
 	case $out in
-	*'no server running'* | *'no sessions'* | *'(Connection refused)'*) ;; # the server's socket outlived it
+	*'no server running'* | *'no sessions'* | *'(Connection refused)'* | *'server exited unexpectedly'* | *'lost server'*) ;; # its socket outlived it
 	*) die "the tmux server at $SOCK cannot be reached: $out" ;;
 	esac
 }

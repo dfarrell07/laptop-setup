@@ -1463,6 +1463,18 @@ class AgentStartStartPaths(AgentStartBase):
         (self.home / 'tmux-broken').unlink()
         self.assertEqual(self.sessions(), [S])
 
+    def test_a_server_that_goes_away_during_the_listing_is_no_sessions_not_an_error(self):
+        self.started()
+        real = (self.bin / 'tmux').read_text()
+        for said in ('no server running on x', 'no sessions', 'error connecting to x (Connection refused)',
+                     'server exited unexpectedly', 'lost server'):
+            stub = '#!/bin/bash\nfor a in "$@"; do if [ "$a" = list-sessions ]; then echo "SAID" >&2; exit 1; fi; done\n'
+            (self.bin / 'tmux').write_text(stub.replace('SAID', said) + real.split('\n', 1)[1])
+            result = self.start('list')
+            self.assertEqual(result.returncode, 0, (said, result.stderr))
+            self.assertNotIn('cannot be reached', result.stderr, said)
+        (self.bin / 'tmux').write_text(real)
+
 
 @unittest.skipUnless(TMUX, 'tmux not installed')
 class AgentStartWorktreesAndTrust(AgentStartBase):
@@ -1942,6 +1954,13 @@ class AgentStartLinkLock(AgentStartBase):
     def setUpClass(cls):  # run-tests.py keeps a class with its own setUpClass in one process
         super().setUpClass()
 
+    def kill_server_and_wait(self):
+        """kill-server returns before the server's socket is gone: a waiter started then could still find it."""
+        self.tmux('kill-server')
+        end = time.monotonic() + 5
+        while self.sock().exists() and time.monotonic() < end:
+            time.sleep(0.05)
+
     def test_the_link_lock_elsewhere_breaks_only_stale_locks(self):
         # macOS has no flock: a symbolic link names the holder. Several waiters break a dead holder's lock at once, with
         # slow checks and deletes widening the races, and the lock serialises them.
@@ -1969,7 +1988,7 @@ class AgentStartLinkLock(AgentStartBase):
         dead = subprocess.Popen(['true'])
         dead.wait()
         for round in range(4):
-            self.tmux('kill-server')
+            self.kill_server_and_wait()
             for d in self.state().glob('claude-*'):
                 shutil.rmtree(d)
             self.state().mkdir(parents=True, exist_ok=True)
@@ -2008,7 +2027,7 @@ class AgentStartLinkLock(AgentStartBase):
             self.assertEqual([p.name for p in self.state().glob('lock.*')], [])
         # a lock naming no pid (a crash while it was made, or an older version's directory) is stale after a moment
         for leftover in ('dir', 'link'):
-            self.tmux('kill-server')
+            self.kill_server_and_wait()
             if leftover == 'dir':
                 lock.mkdir()
             else:
