@@ -3213,6 +3213,7 @@ class Ensure(Snapshot):
         self.assertEqual([c for c in self.calls() if c.startswith('run ')], [], data)
         self.assertEqual(code, 1, data)
         self.assertEqual(data['started'], 0)
+        self.assertIn('applied spec changed', json.dumps(data))  # skipped for that reason, not another
 
     def test_a_swarm_session_of_another_agent_with_the_launch_title_is_named_by_the_plan(self):
         # chief renamed in the spec; the earlier swarm session still runs with its launch title: agent-start refuses the start

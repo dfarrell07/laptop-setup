@@ -2590,17 +2590,23 @@ def cmd_ensure(args, settings):
                     out['result'] = 'failed'
                     cancel(recent, row, now)
                     continue
-                try:  # under apply's lock: a spec applied since the read (one that drops this agent) is not undone by a start
+                try:  # a spec applied since the read (one that drops this agent) is not undone by a start; the lock is held for the
+                    # read only, never for the start: apply waits 10 s for it and a start takes minutes
                     with Lock(os.path.join(state, 'lock')):
-                        if (read_current(settings) or '')[:64] != current[:64]:
-                            refused.append(1)
-                            raise SwarmError('the applied spec changed since it was read: left for the next run')
-                        session, why, code = start_standing(settings, agent, prompt_copy)
+                        changed = (read_current(settings) or '')[:64] != current[:64]
                 except SwarmError as exc:
                     row['why'] = str(exc)
                     out['result'] = 'failed'
+                    refused.append(1)
                     cancel(recent, row, now)
                     continue
+                if changed:
+                    row['why'] = 'the applied spec changed since it was read: left for the next run'
+                    out['result'] = 'failed'
+                    refused.append(1)
+                    cancel(recent, row, now)
+                    continue
+                session, why, code = start_standing(settings, agent, prompt_copy)
                 if session is None:
                     row['why'] = shown_refusal(why)
                     out['result'] = 'failed'
