@@ -2857,7 +2857,7 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
                         || ! systemctl --user is-enabled delegate-cron-watch.timer &>/dev/null; }; } \
        || { ! $IS_LINUX && { [[ ! -f "$HOME/Library/LaunchAgents/com.laptop-setup.delegate-cron.plist" ]] \
                              || [[ ! -f "$HOME/Library/LaunchAgents/com.laptop-setup.delegate-cron-watch.plist" ]]; }; }; then
-    record "delegate-cron" "WARN" "the tick or watcher timer is not set up (a stub that prints usage passes --help): re-run make apply CHUNK=delegate_cron NOSUDO=1"
+    record "delegate-cron" "WARN" "the tick or watcher timer is not enabled, or the user manager is unreachable (a stub that prints usage passes --help): re-run make apply CHUNK=delegate_cron NOSUDO=1"
   else
     record "delegate-cron" "PASS"
   fi
