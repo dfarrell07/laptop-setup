@@ -5835,6 +5835,12 @@ class AgentStartContent(AgentStartBase):
         out = self.check('claude/work', 'open', extra=['--via', 'swarm'])
         self.assertIn('claude/work runs only on a profile: work machine', out.stderr)
 
+    def test_the_resume_docs_name_the_recover_command_not_a_two_word_agentd_recover(self):
+        # the command is agentd-recover (docs/agentd.md); `agentd recover`, also across a line break, is not one
+        doc = ' '.join((ROOT / 'docs/agent-start.md').read_text().split())
+        self.assertIsNone(re.search(r'\bagentd\s+recover\b', doc))
+        self.assertIn('agentd-recover recover', doc)
+
     def test_the_documented_data_class_table_is_what_check_does(self):
         doc = (ROOT / 'docs/agent-start.md').read_text()
         section = doc[doc.index('## Data classes: `--content`'):]
