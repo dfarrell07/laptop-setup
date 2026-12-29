@@ -381,6 +381,7 @@ unset _p2_default
 _agent_sync=$(_cfg_yes_no agent_config_sync_enabled yes)
 _auto_apply=$(_cfg_yes_no auto_apply_enabled no)
 _swarm_on=$(_cfg_yes_no agent_swarm_enabled "$(_cfg_yes_no agent_fleet_enabled no)") # agent_fleet_enabled: the old name
+_swarm_ensure_on=$(_cfg_yes_no agent_swarm_ensure_enabled no)
 _cron_on=$(_cfg_yes_no delegate_cron_enabled no)
 _swarm_gh_on=$(_cfg_yes_no swarm_gh_token_enabled "$([[ "$profile" == work ]] && echo yes || echo no)") # work on, personal off
 _browser_cli=$(_cfg_yes_no agents_browser_cli_enabled yes)
@@ -2822,9 +2823,19 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   unset _sg_dir _sg_file
 fi
 # agent-swarm (docs/agent-swarm.md), chunk agents_swarm: with agent_swarm_enabled, deployed, runs, and the shipped example
-# spec passes its syntax check. Only WARN; the owner's own spec is agent-swarm status's to report.
+# spec passes its syntax check, and with agent_swarm_ensure_enabled the ensure timer runs. Only WARN; the owner's own spec is
+# agent-swarm status's to report.
 if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   _swarm_bin="$HOME/.local/bin/agent-swarm"
+  _swarm_ensure_loaded() { # the ensure timer (Linux) or LaunchAgent (macOS: com.<github user>.claude-agent-swarm-ensure) runs
+    local plist label=''
+    if $IS_LINUX; then systemctl --user is-active --quiet agent-swarm-ensure.timer 2>/dev/null; return; fi
+    for plist in "$HOME"/Library/LaunchAgents/com.*.claude-agent-swarm-ensure.plist; do
+      if [[ -f "$plist" ]]; then label=${plist##*/}; label=${label%.plist}; fi
+    done
+    [[ -n "$label" ]] || return 1
+    launchctl print "gui/$(id -u)/$label" &>/dev/null || launchctl print "user/$(id -u)/$label" &>/dev/null
+  }
   if [[ "$_swarm_on" != yes ]]; then
     record "agent-swarm" "PASS" "not applicable: agent_swarm_enabled is off"
   elif [[ "$EUID" -eq 0 && -n "${SUDO_USER:-}" ]]; then
@@ -2835,12 +2846,16 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     record "agent-swarm" "WARN" "agent-swarm --help failed: re-run make apply CHUNK=agents_swarm NOSUDO=1"
   elif ! "$_swarm_bin" validate --syntax-only --spec "$HOME/.local/libexec/agent-swarm/example" &>/dev/null; then
     record "agent-swarm" "WARN" "the shipped example spec fails validation: re-run make apply CHUNK=agents_swarm NOSUDO=1"
+  elif [[ "$_swarm_ensure_on" == yes ]] && ! _swarm_ensure_loaded; then
+    if $IS_LINUX; then _swarm_what="agent-swarm-ensure.timer is not active"; else _swarm_what="the agent-swarm ensure LaunchAgent is not loaded"; fi
+    record "agent-swarm" "WARN" "agent_swarm_ensure_enabled is on but $_swarm_what, so standing agents are not restarted: re-run make apply CHUNK=agents_swarm NOSUDO=1"
   else
     record "agent-swarm" "PASS"
   fi
-  unset _swarm_bin
+  unset -f _swarm_ensure_loaded
+  unset _swarm_bin _swarm_what
 fi
-unset _swarm_on _swarm_gh_on
+unset _swarm_on _swarm_gh_on _swarm_ensure_on
 # delegate-cron (docs/delegate-cron.md), chunk delegate_cron: with delegate_cron_enabled, deployed and runs. Only WARN; whether the
 # catalog is signed is the owner-todo step's (delegate-cron verify), not this check's.
 if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
