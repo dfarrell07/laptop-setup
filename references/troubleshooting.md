@@ -245,6 +245,11 @@ processes can use `bpf()` (including package-manager dependencies) once unprivil
   disks, BAT, VOL, MIC, CTR, VM, AI, VPNs, NET, ETH, WIFI, then the clocks at
   the right edge. Both update every 2 s; on macOS the slower probes (disks, battery, sound, containers, VMs, agents,
   VPNs, links) every 10 s, and the Wi-Fi signal once a minute.
+- **Bar too wide for the screen:** the Linux bar's text is right-aligned, so when it runs to the screen's width it covers the
+  workspace buttons and then the first fields. The fields are kept short (agents show the provider names without "AI";
+  disks show the unit once when free and total share it), and the gap after each field is 5 px instead of swaybar's 9
+  (`desktop_i3status_separator_width`; 9 leaves it alone). `desktop_status_extra_temps: false` and `desktop_status_vm: false`
+  drop fields.
 - **VM N:** running virtual machines, shown only above zero and checked every 30 s (`desktop_status_vm: false` drops it).
   Linux counts libvirt guests from `virsh -r` on `qemu:///session` and `qemu:///system`, and asks only while a qemu
   process runs (a URI that errors or takes over 2 s counts nothing); macOS counts running podman machines (Lima, UTM and Tart are not provisioned here, so not counted).
