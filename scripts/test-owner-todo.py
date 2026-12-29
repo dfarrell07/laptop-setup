@@ -386,6 +386,17 @@ class TodoQueueTests(unittest.TestCase):
                                     probe=lambda p, state: ('todo', ''), queue={'items': [dict(step, **change)]})
                 self.assertEqual([name.split(' [')[0] for name in self.names(result)], shown)
 
+    def test_a_second_queued_step_with_the_listed_steps_command_is_shown_on_its_own(self):
+        actions = {'sync': act(probe={'argv': ['p']}, command='make yubikey-sync')}
+        queue = {'items': [self.step('first', 'cd ~/laptop-setup && make yubikey-sync', why='keys changed'),
+                           self.step('second', 'cd ~/laptop-setup && make yubikey-sync', why='keys changed again')]}
+        with mock.patch.object(rollout, 'host_is_linux', return_value=True):
+            result = todo.build({'chunks': []}, {'logins': []}, CATALOG, list(CATALOG), rollout, actions=actions, acks={},
+                                probe=lambda p, state: ('todo', ''), queue=queue)
+        self.assertEqual(['sync', 'second'], [name.split(' [')[0] for name in self.names(result)])
+        self.assertIn('first', result['items'][0]['note'])
+        self.assertNotIn('second', result['items'][0]['note'])
+
     def test_a_queued_step_with_extra_commands_stays_beside_the_listed_step(self):
         actions = {'notes': act(probe={'argv': ['p']}, command='make agent-notes-init')}
         probe = lambda p, state: ('todo', '')
