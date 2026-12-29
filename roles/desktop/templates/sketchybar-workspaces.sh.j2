@@ -56,7 +56,7 @@ else
 fi
 # The room left for status.sh: the narrowest display (the bar shows the same text on each, and AeroSpace's workspaces
 # are one set over all of them) less the bar's padding (4 points a side), the buttons and a gap of 8. A query that
-# fails leaves the last figure.
+# fails leaves the last figure. A MacBook's camera notch is not subtracted (SketchyBar does not report it).
 min=
 while IFS= read -r line; do
   [[ $line =~ \"w\":\ *([0-9]+) ]] || continue
@@ -65,11 +65,12 @@ done < <(limit "$sketchybar" --query displays 2>/dev/null)
 "$sketchybar" "${args[@]}"
 if [[ -n $min ]]; then
   room=$((min * 1000 - 16000 - used))
+  ((room >= 0)) || room=0
   was=
   read -r was 2>/dev/null <"$cache/room"
   if [[ $room != "$was" ]]; then
     [[ -d $cache ]] || mkdir -p "$cache"
-    echo "$room" >"$cache/room"
+    echo "$room" >"$cache/room.$$" && mv -f "$cache/room.$$" "$cache/room"
     status=${0%/*}/status.sh
     [[ ! -x $status ]] || SENDER=refit "$status"
   fi

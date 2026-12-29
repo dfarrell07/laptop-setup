@@ -37,6 +37,8 @@ vpn_cmd_{{ loop.index0 }}=({{ v.command | map('quote') | join(' ') }})
 {% endraw %}
 # one character of the monospace bar font, in thousandths of a point (DejaVu Sans Mono advances 0.602 em)
 cw={{ (desktop_macos_bar_font_size | float * 602) | int }}
+# the fields of this config: anything else in cache/fields (an older config's) is neither counted nor sent
+items=' todo upd cpu load ram bat vol mic ctr vm ai vpn.nc net eth wifi time{% for d in _desktop_macos_bar_disks %} disk.{{ loop.index0 }}{% endfor %}{% for v in _vpns %} vpn.{{ loop.index0 }}{% endfor %}{% for z in desktop_i3status_timezones %} tz.{{ loop.index0 }}{% endfor %} '
 {% raw %}
 args=()
 new_item=() new_draw=() new_color=() new_label=()
@@ -98,6 +100,7 @@ shrink() { # item level text: sets s
     ctr) s=${s#CTR } ;;
     vm) s=${s#VM } ;;
     ai)
+      [[ $s != AI* ]] || return 0
       local count c x
       agents_count "$s" CLD; c=$count
       agents_count "$s" CDX; x=$count
@@ -108,8 +111,9 @@ shrink() { # item level text: sets s
   [[ $item == load ]] && s=${s%% *}
   return 0
 }
+# Counted in bytes, so a non-ASCII name (a disk, a VPN), wide ones included, never counts as less than it takes.
 width() { # level: sets need, the shown fields' width in thousandths of a point (12 points of padding and 2 of separator each)
-  local i t s
+  local i t s LC_ALL=C
   need=0
   for ((i = 0; i < ${#st_item[@]}; i++)); do
     [[ ${st_draw[i]} == on ]] || continue
@@ -118,30 +122,45 @@ width() { # level: sets need, the shown fields' width in thousandths of a point 
     need=$((need + ${#t} * cw + 14000))
   done
 }
+# One run at a time merges and sends: the timer, volume, power and refit runs overlap, and one holding an older read
+# would put old labels back. A killed run's lock goes after 5 s; a run that cannot take it goes on without.
+lock() {
+  local n
+  for ((n = 0; n < 40; n++)); do
+    set -C
+    if { : >"$cache/lock"; } 2>/dev/null; then set +C; return; fi
+    set +C
+    if (($(age lock) > 5)); then rm -f "$cache/lock"; else sleep 0.05; fi
+  done
+}
 # Merges this run's fields into the ones shown (cache/fields), picks the level and sends this run's fields, or all of
 # them when the level changes
 fit_emit() {
-  local i j item draw color label level=0 was=0 room= need s all=
+  local i j item draw color label level was= room= need s all=
   st_item=() st_draw=() st_color=() st_label=()
+  lock
   while IFS=$'\t' read -r item draw color label; do
-    [[ -n $color ]] && st_item+=("$item") st_draw+=("$draw") st_color+=("$color") st_label+=("$label")
+    [[ -n $color && $items == *" $item "* ]] && st_item+=("$item") st_draw+=("$draw") st_color+=("$color") st_label+=("$label")
   done 2>/dev/null <"$cache/fields"
   for ((i = 0; i < ${#new_item[@]}; i++)); do
     for ((j = 0; j < ${#st_item[@]}; j++)); do [[ ${st_item[j]} == "${new_item[i]}" ]] && break; done
     st_item[j]=${new_item[i]} st_draw[j]=${new_draw[i]} st_color[j]=${new_color[i]} st_label[j]=${new_label[i]}
   done
-  for ((i = 0; i < ${#st_item[@]}; i++)); do
+  ((${#new_item[@]} == 0)) || { for ((i = 0; i < ${#st_item[@]}; i++)); do
     printf '%s\t%s\t%s\t%s\n' "${st_item[i]}" "${st_draw[i]}" "${st_color[i]}" "${st_label[i]}"
-  done 2>/dev/null >"$cache/fields.$$" && mv -f "$cache/fields.$$" "$cache/fields" 2>/dev/null
+  done 2>/dev/null >"$cache/fields.$$" && mv -f "$cache/fields.$$" "$cache/fields" 2>/dev/null; }
+  read -r was 2>/dev/null <"$cache/level"
+  [[ $was =~ ^[0-6]$ ]] || was=0
   read -r room 2>/dev/null <"$cache/room"
   if [[ $room =~ ^[0-9]+$ ]]; then
     for level in 0 1 2 3 4 5 6; do
       width "$level"
       ((need <= room)) && break
     done
+  else
+    level=$was  # no figure (yet): the text stays as it is
   fi
-  read -r was 2>/dev/null <"$cache/level"
-  if [[ $level != "${was:-0}" ]]; then
+  if [[ $level != "$was" ]]; then
     all=1
     echo "$level" 2>/dev/null >"$cache/level"
   fi
@@ -159,8 +178,9 @@ fit_emit() {
       args+=(--set "${new_item[i]}" drawing=off)
     fi
   done
-  ((${#args[@]})) || return 0  # nothing to say (bash 3.2 calls an empty "${args[@]}" unbound)
-  "$sketchybar" "${args[@]}"
+  # nothing to say: bash 3.2 calls an empty "${args[@]}" unbound
+  ((${#args[@]} == 0)) || "$sketchybar" "${args[@]}"
+  rm -f "$cache/lock"
 }
 # the room changed (workspaces.sh): no probe, only the fields shown at their new level
 if [[ ${SENDER:-} == refit ]]; then
@@ -349,7 +369,7 @@ if [[ -n $slow ]]; then
       want=$(nfc "$want")
     fi
     if [[ -z $avail || $mnt != "$want" ]]; then hide "disk.$i"; continue; fi
-    # free out of the size of the filesystem: "/ 488.3G/931.5G"
+    # free out of the size of the filesystem, the unit once when both share it: "/ 488.3/931.5G"
     text=$(awk -v a="$avail" -v t="$size" 'function h(k) {if (k >= 2^30) return sprintf("%.1fT", k / 2^30); if (k >= 2^20) return sprintf("%.1fG", k / 2^20); return sprintf("%.1fM", k / 2^10)}
       BEGIN {f = h(a); s = h(t); if (substr(f, length(f)) == substr(s, length(s))) f = substr(f, 1, length(f) - 1); print f "/" s}')
     set_field "disk.$i" "${disks[i]} $text" "$( ((avail * 10 < size)) && echo "$red")"
@@ -413,7 +433,7 @@ if [[ -n $slow ]]; then
   ((show_vm)) && vm=$(cached vm 30 vm_probe)
   if [[ -n $vm && $vm != 0 ]]; then set_field vm "VM $vm"; else hide vm; fi
 
-  # AI: running agents by provider, "Claude 2 Codex 1 Gemini 1" (none left out, "0" for none): terminals running a
+  # AI: running agents by provider, "Claude 2 Codex 1 Gemini 1" (none left out, "AI 0" for none): terminals running a
   # claude, codex or agy process, each terminal once (ps shows no terminal as ??), plus agy's remote-control daemon
   # A ps that times out leaves the field as it was.
   ps_out=$(limit ps -eo tty=,comm=,args= 2>/dev/null)
