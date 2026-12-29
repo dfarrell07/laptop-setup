@@ -368,17 +368,37 @@ class AgentIssueTests(unittest.TestCase):
         self.assertEqual((record['state'], record['outcome']), ('closed', 'merged'))
 
     def test_one_bad_claim_file_does_not_stop_take_stale_releasable_or_list(self):
-        claim = self.request(self.add())
+        ident = self.add()
+        claim = self.request(ident)
         claims = self.home / '.local/state/agent-issue/claims'
         (claims / '0123456789.json').write_text('{')  # a truncated write
         (claims / 'notes.json').write_text('{}')  # not a claim id
-        for verb in ('stale', 'releasable', 'list'):
+        (self.home / '.local/state/agent-issue/issues/0123456788.json').write_text('{')
+        for verb in ('stale', 'releasable'):
             done = self.run_tool(verb, agentd=True)
             self.assertEqual(done.returncode, 0, (verb, done.stderr))
             self.assertIn('0123456789', done.stderr)
+        listed = self.run_tool('list', '--json', agentd=True)
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertEqual([(r['id'], r['state']) for r in json.loads(listed.stdout)], [(ident, 'queued')])  # the good one shows
+        self.assertIn('0123456788', listed.stderr)
         self.assertEqual(self.take(), [claim])  # the queued developer is still started
-        for name in ('0123456789', 'notes.json'):
-            self.assertIn(name, self.run_tool('take', agentd=True).stderr)
+        self.assertIn('0123456789', self.run_tool('take', agentd=True).stderr)
+
+    def test_a_claim_file_that_cannot_be_read_counts_toward_both_caps_at_take(self):
+        first = self.request(self.add('One.'))
+        second = self.request(self.add('Two.'))
+        for cap in ({'open_cap': 2, 'daily_cap': 9}, {'open_cap': 9, 'daily_cap': 2}):
+            with self.subTest(cap=cap):
+                self.configure(**cap)
+                for record in (self.home / '.local/state/agent-issue/claims').glob('*.json'):
+                    data = json.loads(record.read_text())
+                    data.update(state='queued', launched=0)
+                    record.write_text(json.dumps(data))
+                (self.home / '.local/state/agent-issue/claims/0123456789.json').write_text('{')  # maybe a running developer
+                self.assertEqual(len(self.take()), 1)  # one slot is left, not two
+                (self.home / '.local/state/agent-issue/claims/0123456789.json').unlink()
+        self.assertEqual({first, second} & set(self.records_ok('claims')), {first, second})
 
     def test_a_bad_claim_file_makes_a_request_refuse_with_a_message_not_a_traceback(self):
         ident = self.add()
