@@ -14,8 +14,8 @@
   type>`, with a stable ID such as `gh-review-token`. C is a make target or short fixed command you wrote, never text
   copied from untrusted output; no secret in any field. An entry is a note for the user, not an approval, and never
   replaces doing every step that needs neither a touch nor a root password yourself and never add one you can do. After
-  checking the effect, run `todo-here done ID`. If `todo-here` is missing or exits 2, say so once in the reply and
-  handoff, not to Agent Config; never install it or create its spool; keep each step as a line `Owner: ID | N | W | C`
+  checking the effect, run `todo-here done ID`. If `add` exits 75 (busy), run it again. If `todo-here` is missing or exits 2, say so
+  once in the reply and handoff, not to Agent Config; never install it or create its spool; keep each step as a line `Owner: ID | N | W | C`
   (C last) in the handoff or result file (laptop-setup docs/todo-here.md has the rest). Subagents and delegate runs
   report the step in their result instead.
 - Keep `todo-here` and the `make owner-todo` list accurate. An item belongs there only if it truly needs him and no
