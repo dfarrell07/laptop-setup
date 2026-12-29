@@ -122,21 +122,17 @@ width() { # level: sets need, the shown fields' width in thousandths of a point 
     need=$((need + ${#t} * cw + 14000))
   done
 }
-# age file: seconds since file changed (a large number when it does not exist)
-age() {
-  local t
-  t=$(date -r "$cache/$1" +%s 2>/dev/null) || t=0
-  echo $(($(date +%s) - t))
-}
 # One run at a time merges and sends: the timer, volume, power and refit runs overlap, and one holding an older read
 # would put old labels back. A killed run's lock goes after 5 s; a run that cannot take it goes on without.
-lock() {
-  local n
+lock() { # sets held when this run took it
+  local n t
+  held=
   for ((n = 0; n < 40; n++)); do
     set -C
-    if { : >"$cache/lock"; } 2>/dev/null; then set +C; return; fi
+    if { : >"$cache/lock"; } 2>/dev/null; then set +C; held=1; return; fi
     set +C
-    if (($(age lock) > 5)); then rm -f "$cache/lock"; else sleep 0.05; fi
+    t=$(date -r "$cache/lock" +%s 2>/dev/null) || continue  # released meanwhile
+    if (($(date +%s) - t > 5)); then rm -f "$cache/lock"; else sleep 0.05; fi
   done
 }
 # Merges this run's fields into the ones shown (cache/fields), picks the level and sends this run's fields, or all of
@@ -186,7 +182,7 @@ fit_emit() {
   done
   # nothing to say: bash 3.2 calls an empty "${args[@]}" unbound
   ((${#args[@]} == 0)) || "$sketchybar" "${args[@]}"
-  rm -f "$cache/lock"
+  [[ -z $held ]] || rm -f "$cache/lock"
 }
 # the room changed (workspaces.sh): no probe, only the fields shown at their new level
 if [[ ${SENDER:-} == refit ]]; then
@@ -225,6 +221,12 @@ if [[ ${SENDER:-} == volume_change ]]; then
   exit
 fi
 
+# age file: seconds since file changed (a large number when it does not exist)
+age() {
+  local t
+  t=$(date -r "$cache/$1" +%s 2>/dev/null) || t=0
+  echo $(($(date +%s) - t))
+}
 # Cached probe: prints the cache file's content when younger than $2 seconds, else runs $3.. and stores its output
 cached() {
   local file=$cache/$1 max=$2 out
