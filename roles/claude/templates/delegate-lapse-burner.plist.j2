@@ -23,6 +23,11 @@
     <key>LAPSE_BURNER_WORKERS</key>
     <string>{{ claude_lapse_burner_workers | int }}</string>
   </dict>
+  <!-- a burner that dies before it can write its own log (a broken python, a bug): launchd has no journal -->
+  <key>StandardErrorPath</key>
+  <string>{{ ansible_facts['user_dir'] | e }}/Library/Logs/delegate-lapse-burner.log</string>
+  <key>StandardOutPath</key>
+  <string>{{ ansible_facts['user_dir'] | e }}/Library/Logs/delegate-lapse-burner.log</string>
   <key>StartInterval</key>
   <integer>{{ (_claude_lapse_burner_minutes | int) * 60 }}</integer>
   <key>ProcessType</key>
