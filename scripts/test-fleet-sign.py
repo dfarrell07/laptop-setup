@@ -884,6 +884,25 @@ class FleetSign(Case):
             self.assertIn(key, self.text())
         self.assertEqual(self.calls(), [])
 
+    def test_a_dir_override_spelled_so_the_text_does_not_show_it_is_refused(self):
+        for key in fs.DIR_OVERRIDES:
+            escaped = '"' + key[:-1] + '\\u0072"'  # a double-quoted key with an escape: the parser reads the key, the text search does not
+            for spelling in (f'{escaped}: /tmp/x\n', f'"{key}": /tmp/x\n', f"'{key}': /tmp/x\n"):
+                with self.subTest(spelling=spelling):
+                    with self.assertRaises(fs.Refusal) as caught:
+                        fs.config_after('profile: work\n' + spelling, PUB)
+                    self.assertIn(key, str(caught.exception))
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        self.config.write_text('profile: work\n"delegate_cron_di\\u0072": /tmp/x\n')
+        self.assertEqual(self.go(), 2, self.text())
+        self.assertIn('delegate_cron_dir', self.text())
+        self.assertEqual(self.calls(), [])
+
+    def test_a_dir_override_word_in_a_comment_or_a_value_is_still_accepted(self):
+        text = 'profile: work\n# delegate_cron_dir is not set here\nnote: "agent_swarm_dir is mentioned"\n'
+        new = fs.config_after(text, PUB)
+        self.assertIn('delegate_cron_enabled: true', new)
+
     def test_a_failing_ssh_keygen_or_closed_input_refuses(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         os.environ['FLEET_NOKEYGEN'] = '1'

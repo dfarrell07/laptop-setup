@@ -624,6 +624,10 @@ def config_after(text, signer):
     before, after = yaml_read(text), yaml_read(new)
     if not isinstance(before, dict) and before is not None or not isinstance(after, dict):
         raise Refusal('config.yml is not one YAML mapping: fix it by hand')
+    for key in DIR_OVERRIDES:  # read_config searches the text; a quoted or escaped key reads the same to the parser and passes that
+        if key in (before or {}):
+            raise Refusal(f'config.yml sets {key}: the tools would sign a folder other than the one this installs into; '
+                          'remove it or install by hand')
     shown = yaml_read('\n'.join(signer_lines(new)))  # the list the screen prints, read the way the parser reads it
     if after.get('delegate_cron_enabled') is not True or after.get('agent_swarm_enabled') is not True \
             or after.get('agent_swarm_allowed_signers') != shown \
