@@ -2336,12 +2336,13 @@ revive() {
 	return "$rc"
 }
 
-# Park a finished kept session: its result is written, it has idled and no terminal is attached. Only the tmux session
-# ends; the record stays for revive.
+# Park a finished kept session: its result is written, it has idled and nobody has typed in a terminal attached to it
+# within the hour (an open window alone is nobody: typed_lately). Only the tmux session ends; the record stays for revive.
 parkable() {
-	local act now
+	local act now heard=0
 	alive "$1" && [ -f "$RESULTS/$1.md" ] || return 1
-	[ -z "$(t list-clients -t "=$1" 2>/dev/null)" ] || return 1
+	typed_lately "$1" || heard=$?
+	[ "$heard" = 1 ] || return 1
 	now=$(date +%s)
 	act=$(screen_at "$1") || return 1
 	[ $((now - act)) -ge "$KEEP_IDLE" ]

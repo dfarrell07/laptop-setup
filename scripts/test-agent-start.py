@@ -4364,6 +4364,41 @@ class AgentStartResume(AgentStartBase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse((self.state() / S).exists())
 
+    def test_reap_parks_a_kept_session_with_an_untouched_window_and_not_a_typed_one(self):
+        self.kept()
+        self.finish()
+
+        def attach():  # a terminal window on the session
+            master, terminal = pty.openpty()
+            self.addCleanup(os.close, master)
+            client = subprocess.Popen([TMUX, '-S', str(self.sock()), 'attach', '-t', f'={S}'], stdin=terminal,
+                                      stdout=terminal, stderr=terminal, env=dict(self.env(), TERM='xterm'),
+                                      start_new_session=True)
+            os.close(terminal)
+            self.addCleanup(client.kill)
+            self.assertTrue(wait_for(lambda: self.tmux('list-clients', '-t', f'={S}').stdout.strip()))
+            return master, client
+
+        def used():
+            times = self.tmux('list-clients', '-t', f'={S}', '-F', '#{client_activity} #{client_created}').stdout.split()
+            return int(times[0]) > int(times[1])
+
+        master, client = attach()
+        time.sleep(1.1)  # tmux keeps whole seconds
+        os.write(master, b'x')
+        self.assertTrue(wait_for(used))
+        result = self.start('reap', '--ended-only', AGENT_START_KEEP_IDLE='0')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('parked', result.stdout)
+        self.assertEqual(self.sessions(), [S])
+        self.tmux('detach-client', '-s', f'={S}')
+        client.wait(timeout=10)
+        attach()  # agent-layout keeps a window on every session: nobody has typed in this one
+        result = self.start('reap', '--ended-only', AGENT_START_KEEP_IDLE='0')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f'parked {S}', result.stdout)
+        self.assertEqual(self.sessions(), [])
+
     def test_reap_leaves_a_kept_session_that_was_in_use_today(self):
         self.kept()
         self.finish()

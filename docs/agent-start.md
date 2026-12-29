@@ -284,8 +284,9 @@ private or unconfirmed remote, or anything unknown on a work machine.
 
 `run --keep` (claude pairs, not with `--via swarm`) is for a session the owner comes back to, such as a developer's
 draft fix. It need not keep running. The first message tells it to stay after writing its result; `reap` never removes
-it, and `list` marks its pair `+keep`. Once it has a result, has idled 12 hours and no terminal is attached, `reap`
-(the daily one too) parks it: the process ends, the record and worktree stay. Only `stop S` releases it.
+it, and `list` marks its pair `+keep`. Once it has a result, has idled 12 hours and nobody has typed in a terminal
+attached to it within the hour (an open window alone does not hold it; a control-mode client does), `reap` (the daily
+one too) parks it: the process ends, the record and worktree stay. Only `stop S` releases it.
 
 The launch names the conversation itself (`--session-id`) in `conversation` in the session's state directory, and
 agent-handoff's SessionStart hook rewrites that file on `/clear`. `/resume` typed inside the session, which switches
