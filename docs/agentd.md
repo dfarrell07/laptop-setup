@@ -29,7 +29,7 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   runs `agent-getty manager-pane`, which seeds trust and then starts:
 
   ```text
-  claude [--continue] -n <host>-manager --remote-control --permission-mode dontAsk --model sonnet \
+  claude [--continue] -n "agentd (<label>)" --remote-control --permission-mode dontAsk --model sonnet \
     --autocompact 100000 --no-chrome ["Run `agentd list` and report the result in one line. Then run `agentd session-state --nudges` and send what it lists."]
   ```
 
@@ -276,8 +276,8 @@ user can set the variables, fake the parent (`exec -a`), copy the script or reco
    `make apply CHUNK=dotfiles NOSUDO=1`, `make logins` lists `claude-agentd` while it is signed out, and
    `make relogin` signs it in (browser) and restarts the pair. The apply seeds the home past Claude's first-run
    screens.
-3. In the Claude app's session list, and to other sessions, the manager is `<host>-manager` (for example
-   `macmini-manager`). Restarts continue the same conversation under that name.
+3. In the Claude app's session list, and to other sessions, the manager is `agentd (<label>)` (for example
+   `agentd (Mac mini)`, from `agent_getty_label`). Restarts continue the same conversation under that name.
 
 ## Limits on injected instructions
 
