@@ -158,7 +158,7 @@ def recover(record, state, agent_start, claude, homes, wait=60, home=None):
     """Resume RECORD's conversation through agent-start; report the two outcomes separately."""
     session = agent_start_session(record, state)
     # still the same idle session just before the stop (the plan was made earlier)
-    now = [r for r in load_records(homes, claude, home) if r["id"] == record["id"]]
+    now = [r for r in load_records(homes, claude, home) if r["id"] == record["id"] and r["account"] == record["account"]]
     if len(now) != 1 or now[0]["pid"] != record["pid"] or now[0]["status"] != "idle":
         raise Refused("the session changed since the plan (not idle, or a new process): nothing was stopped")
     try:
@@ -181,7 +181,8 @@ def recover(record, state, agent_start, claude, homes, wait=60, home=None):
         raise Refused("agent-start resume refused: " + clean(err.strip() or out.strip(), 300))
     deadline = time.time() + wait
     while True:
-        back = [r for r in load_records(homes, claude, home) if r["id"] == record["id"] and r["pid"] != record["pid"]]
+        back = [r for r in load_records(homes, claude, home)
+                if r["id"] == record["id"] and r["account"] == record["account"] and r["pid"] != record["pid"]]
         if back or time.time() >= deadline:
             break
         time.sleep(1)
