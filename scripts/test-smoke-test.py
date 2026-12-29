@@ -649,6 +649,9 @@ class SmokeTests(unittest.TestCase):
             self.assertTrue(result.startswith('agent-swarm WARN'), result)
             self.assertIn('LaunchAgent is not loaded', result)
             self.assertNotIn('timer', result)
+            gui.unlink()  # no login and no plist either: the job is missing, not waiting for a login
+            self.assertTrue(run(linux='false').startswith('agent-swarm WARN'), 'no plist, no login')
+            gui.write_text('')
             agents = home / 'Library/LaunchAgents'
             agents.mkdir(parents=True)
             (agents / 'com.example.claude-agent-swarm-ensure.plist').write_text('x')
