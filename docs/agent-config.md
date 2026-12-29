@@ -350,6 +350,8 @@ see the pace over days: `~/.local/bin/delegate-budget-log`, every 3 hours (`_cla
 2026-12-10T05:38:15Z claude:personal=ok,p1.05,77% agy:personal=blocked,0% claude:work=metered
 ```
 
+- The call carries `DELEGATE_SCHEDULED=1`, as every timer call of delegate does: delegate then leaves another person's accounts out, so the
+  log has rows for the owner's own accounts only.
 - Per target: verdict, the pace (`p1.05`, when delegate gives one) and the lowest pool left in percent. Run now:
   `systemctl --user start delegate-budget-log`.
 - One `delegate budget --json` call per run, never `--fresh` and no other probe of any account (like any budget call, it may kick an
