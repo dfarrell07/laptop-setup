@@ -380,7 +380,8 @@ def run_apply(make, root):
     """The agents_swarm apply: True when it succeeded. A failure to start it, or a stop (ctrl-C, SIGTERM, SIGHUP), is a failure, and a
     stop ends the apply's whole process group and waits for it first (ansible keeps running when only make is killed)."""
     try:
-        proc = subprocess.Popen([make, 'apply', 'CHUNK=agents_swarm', 'NOSUDO=1', 'NOKEY=1'], cwd=root, process_group=0)
+        proc = subprocess.Popen([make, 'apply', 'CHUNK=agents_swarm', 'NOSUDO=1', 'NOKEY=1'], cwd=root, process_group=0,
+                                stdin=subprocess.DEVNULL)
     except OSError:
         return False
     try:

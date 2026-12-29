@@ -52,6 +52,7 @@ exit 0
 MAKE = '''#!/bin/sh
 echo "make $*" >> "$FLEET_LOG"
 touch "$FLEET_LOG.applied"
+[ -n "$FAKE_MAKE_STDIN" ] && cat > "$FLEET_LOG.stdin"
 n=$(cat "$FLEET_LOG.n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FLEET_LOG.n"
 eval "stop=\\${FAKE_STOP_$n:-}"
 if [ -n "$stop" ]; then
@@ -473,6 +474,22 @@ class EnsureTests(Case):
                 self.assertRaises(fa.StepFailed) as caught:
             fa.ensure(mock.Mock(state='on'), out=self.out.append, home=self.home, root=self.root, make=str(self.tmp / 'make'))
         self.assertIn('make fleet-ensure-off', str(caught.exception))
+
+    def test_the_apply_gets_no_terminal_input(self):
+        """The apply runs in its own process group, which holds no terminal: a read of stdin (the wrapper's `Type yes`) would stop it for ever."""
+        reader, writer = os.pipe()
+        os.write(writer, b'yes\n')
+        os.close(writer)
+        saved = os.dup(0)
+        os.dup2(reader, 0)
+        try:
+            with mock.patch.dict(os.environ, {'FAKE_MAKE_STDIN': '1'}):
+                self.ensure('on')
+        finally:
+            os.dup2(saved, 0)
+            os.close(saved)
+            os.close(reader)
+        self.assertEqual(Path(str(self.log) + '.stdin').read_text(), '', 'the apply read the parent stdin')
 
     def stopped_run(self, make_exit=0, **env):
         self.config.write_text('profile: work\n')
