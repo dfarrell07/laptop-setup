@@ -228,6 +228,20 @@ class RecoverTests(unittest.TestCase):
         self.assertEqual(calls.read_text(), f'resume claude-personal-proj-t1 --session-id {A} --pid 1\n')
         self.assertEqual((out['conversation_resumed'], out['pid']), (True, 99))
 
+    def test_a_new_pid_for_the_same_id_on_another_account_is_not_a_resume(self):
+        self.session()
+        (self.home / '.claude-per2/sessions').mkdir(parents=True)
+        starter, _, calls = self.fakes()
+        claude = self.home / 'claude2'  # the chosen account keeps pid 1; the other lists pid 99 once resume was called
+        claude.write_text('#!/bin/sh\npid=1\ncase "$CLAUDE_CONFIG_DIR" in *per2) [ -e %s ] && pid=99;; esac\ncat <<EOF\n'
+                          '[{"pid": $pid, "cwd": "%s", "kind": "interactive", "startedAt": 1000000, "sessionId": "%s", '
+                          '"name": "claude-personal-proj-t1", "status": "idle"}]\nEOF\n' % (calls, self.cwd, A))
+        claude.chmod(0o755)
+        homes = [str(self.home / '.claude'), str(self.home / '.claude-per2')]
+        out = mod.recover(self.record(pid=1), str(self.state), str(starter), str(claude), homes, wait=1, home=str(self.home))
+        self.assertEqual(out['conversation_resumed'], False)
+        self.assertNotIn('pid', out)
+
     def test_the_same_pid_after_the_wait_is_not_a_success(self):
         self.session()
         starter, claude, _ = self.fakes(new_pid=None)  # the fake claude keeps listing pid 1
