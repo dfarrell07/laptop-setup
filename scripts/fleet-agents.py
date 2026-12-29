@@ -5,7 +5,7 @@
       Restages the agent set: copies ~/.local/state/fleet-staging/swarm-choices/CHOICE/ (swarm.yml and prompts/) over
       ~/.local/state/fleet-staging/swarm/, after `agent-swarm validate --spec` accepts the copy for this machine. A choice that does
       not validate, or that validates for another machine than MACHINE, is refused and staging is not touched. It prints the
-      spec digest and the next command (`make fleet-sign KEY=...`); signing stays the owner's.
+      spec digest and the next command (`make fleet-sign`); signing stays the owner's.
   make fleet-ensure-on | fleet-ensure-off
       Sets `agent_swarm_ensure_enabled` in config.yml (one idempotent line) and applies the agents_swarm chunk (no sudo, no
       secret), in the checkout the command runs from (its config.yml), which must be clean and not ahead of its upstream. `on`
@@ -202,7 +202,7 @@ def agents(args, out=print, home=None):
     out(f'staged choice {args.choice} for {machine}: digest {digest}')
     last = ('then make fleet-ensure-off (CHOICE=none has no standing agent, so fleet-ensure-on would refuse; off makes sure the timer '
             'starts nothing)' if args.choice == 'none' else 'then make fleet-ensure-on')
-    out('next, in this order: make fleet-sign KEY=~/.ssh/id_..._sk.pub (two touches; it shows the spec and prompts first), '
+    out('next, in this order: make fleet-sign (two touches; it shows the spec and prompts first), '
         'then the make fleet-post-sign line it prints, ' + last)
     return 0
 

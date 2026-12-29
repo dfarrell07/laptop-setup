@@ -3,6 +3,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -228,6 +229,91 @@ class Attacks(unittest.TestCase):
         with self.assertRaises(SystemExit) as raised:
             fhc._terminate(15, None)
         self.assertEqual(raised.exception.code, 143)
+
+
+class Unpinned(unittest.TestCase):
+    """The check as fleet-sign's gate: nothing pinned lets the signing go on, every other doubt still stops it."""
+
+    def run_main(self, argv, listed, platform='linux'):
+        out = []
+        done = subprocess.CompletedProcess([], 0, stdout=listed, stderr='')
+        with mock.patch.object(fhc, 'run', return_value=done), mock.patch.object(fhc.sys, 'platform', platform), \
+                mock.patch.object(fhc, 'preview_at', return_value=(CAT, SWARM)):
+            code = fhc.main(argv, out=out.append)
+        return code, '\n'.join(out)
+
+    def test_no_open_item_passes_only_when_asked(self):
+        code, text = self.run_main(['--ref', 'HEAD', '--unpinned-ok'], '')
+        self.assertEqual(code, 0, text)
+        self.assertIn('nothing to compare', text)
+        self.assertEqual(self.run_main(['--ref', 'HEAD'], '')[0], 2)
+
+    def test_an_item_without_hashes_still_stops(self):
+        listed = 'dfarrell: fleet-sign-thinkpad  [x]  Sign\n    why: NOT READY\n'
+        self.assertEqual(self.run_main(['--ref', 'HEAD', '--unpinned-ok'], listed)[0], 2)
+
+    def test_an_incomplete_list_is_not_no_item(self):
+        out = []
+        done = subprocess.CompletedProcess([], 0, stdout='', stderr='todo-here: skipped 1 item')
+        with mock.patch.object(fhc, 'run', return_value=done):
+            self.assertEqual(fhc.main(['--here', '--unpinned-ok'], out=out.append), 2)
+        self.assertIn('incomplete', out[0])
+
+    def test_here_runs_the_checkouts_own_fleet_sign_and_no_git(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)  # not a git checkout: nothing may be copied into a worktree or fetched
+            (repo / 'scripts').mkdir()
+            (repo / 'scripts/fleet-sign.py').write_text(f'print({PREVIEW!r})\n')
+            out = []
+            argv = ['--here', '--repo', tmp, '--catalog', CAT, '--swarm', SWARM]
+            self.assertEqual(fhc.main(argv, out=out.append), 0, out)
+            self.assertIn('this checkout', out[0])
+
+    def test_the_default_item_is_this_machines(self):
+        listed = f'dfarrell: fleet-sign-mac  [x]  Sign\n    why: catalog sha256 {OTHER} and swarm digest {OTHER}\n'
+        self.assertEqual(self.run_main(['--ref', 'HEAD'], listed, platform='darwin')[0], 1)
+
+
+@unittest.skipIf(os.geteuid() == 0, 'guard-not-root stops the target first')
+class MakeFleetSign(unittest.TestCase):
+    """`make fleet-sign` with the real Makefile over stand-in scripts: what runs, in what order, with which key."""
+
+    def make(self, *args, env=None, failing=()):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp)
+            (tree / 'scripts').mkdir()
+            shutil.copyfile(ROOT / 'Makefile', tree / 'Makefile')
+            log = tree / 'log'
+            for name in ('pull.sh', 'vault-shared.sh'):
+                script = tree / 'scripts' / name
+                script.write_text(f'#!/bin/sh\necho {name} >> "{log}"\nexit {int(name in failing)}\n')
+                script.chmod(0o755)
+            for name in ('fleet-hashes-check.py', 'fleet-sign.py'):
+                (tree / 'scripts' / name).write_text(
+                    f'import sys\nopen({str(log)!r}, "a").write(" ".join([{name!r}, *sys.argv[1:]]) + "\\n")\n'
+                    f'sys.exit({int(name in failing)})\n')
+            clean = {k: v for k, v in os.environ.items() if k not in ('KEY', 'MAKEFLAGS', 'MFLAGS', 'MAKELEVEL')}
+            done = subprocess.run(['make', '-C', tmp, 'fleet-sign', *args], env={**clean, 'HOME': '/h', **(env or {})},
+                                  capture_output=True, text=True, check=False)
+            return done, log.read_text().splitlines() if log.exists() else []
+
+    def test_it_pulls_then_checks_the_checkout_then_signs_with_the_usual_key(self):
+        done, ran = self.make(env={'KEY': '/elsewhere.pub'})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([line.split()[0] for line in ran], ['pull.sh', 'vault-shared.sh', 'fleet-hashes-check.py', 'fleet-sign.py'])
+        self.assertIn('--here --unpinned-ok', ran[2])
+        self.assertEqual(ran[3], 'fleet-sign.py --key /h/.ssh/id_ed25519_sk.pub')
+
+    def test_a_key_on_the_command_line_is_used(self):
+        done, ran = self.make('KEY=/k.pub')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(ran[-1], 'fleet-sign.py --key /k.pub')
+
+    def test_a_failed_pull_or_check_signs_nothing(self):
+        for name in ('pull.sh', 'fleet-hashes-check.py'):
+            done, ran = self.make(failing=(name,))
+            self.assertNotEqual(done.returncode, 0, name)
+            self.assertEqual(ran[-1].split()[0], name)
 
 
 if __name__ == '__main__':

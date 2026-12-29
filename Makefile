@@ -204,7 +204,7 @@ help:
 	@echo "  agent-notes-init       This machine's agent-notes setup: shared vault, private repo, keys, sync and check"
 	@echo "  yubikey-check [SERIALS=\"A B\"]  Are the plugged-in YubiKeys equivalent (vault recipients, SSH, signers)? Read-only, no touch"
 	@echo "  yubikey-sync [SERIALS=\"A B\"] [APPLY=1]  The guided fix for what yubikey-check shows: print the plan, or with APPLY=1 walk it step by step in a terminal"
-	@echo "  fleet-sign KEY=~/.ssh/id_..._sk.pub  Install and sign the staged scheduler catalog and agent swarm (two touches)"
+	@echo "  fleet-sign [KEY=key.pub]  Pull, check the todo hashes, install and sign the staged catalog and swarm (two touches)"
 	@echo "  fleet-agents CHOICE=none|mac-setup|monitor|monitor+mac-setup [MACHINE=<agent_swarm_machine>]  Restage the agent set (validated first; no touch)"
 	@echo "  fleet-hashes-check  Does origin/main still render the hashes in the fleet-sign todo (exit 1: moved; read-only, no key)"
 	@echo "  agents-report [FORMAT=json] [HTML=file] [IDLE_HOURS=6]  Every agent on both machines, what it does, which are idle (read-only; docs/agent-swarm.md)"
@@ -1052,17 +1052,22 @@ yubikey-sync: guard-not-root
 
 # Owner, once per machine: shows the staged delegate-cron catalog and agent-swarm spec with sha256, then (after a typed yes)
 # enables both, trusts KEY, applies their chunks without sudo and signs each with one touch.
+# The one command: pull, check that what is about to be signed is what the todo item pins, sign. Recipe lines rather than
+# prerequisites: they keep this order under -j, and each sub-make reads the Makefile that the pull brought. KEY defaults to
+# ~/.ssh/id_ed25519_sk.pub and is taken from the command line only, never from the environment.
 fleet-sign: guard-not-root
-	@[ "$(origin KEY)" = "command line" ] && [ -n "$$KEY" ] || { echo "usage: make fleet-sign KEY=~/.ssh/id_ed25519_sk.pub" >&2; exit 2; }
-	@py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; "$$py" -I scripts/fleet-sign.py --key "$$KEY"
+	@$(MAKE) --no-print-directory pull
+	@$(MAKE) --no-print-directory fleet-hashes-check FLEET_CHECK_ARGS="--here --unpinned-ok"
+	@$(if $(filter command line,$(origin KEY)),,KEY="$$HOME/.ssh/id_ed25519_sk.pub"; )py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; "$$py" -I scripts/fleet-sign.py --key "$$KEY"
 
 # Read-only: prints the catalog sha256 and swarm digest fleet-sign would show for the staging as it is now (same code path), and the fleet-post-sign line.
 fleet-sign-preview: guard-not-root
 	@py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; "$$py" -I scripts/fleet-sign.py --preview
 
-# No key, no touch. Checks out origin/main in a temporary worktree and compares its preview with the hashes in the fleet-sign todo items.
+# No key, no touch. Checks out origin/main in a temporary worktree and compares its preview with the hashes in this machine's
+# fleet-sign todo item. FLEET_CHECK_ARGS is fleet-sign's, and is taken from the command line only.
 fleet-hashes-check: guard-not-root
-	@py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; "$$py" -I scripts/fleet-hashes-check.py --python "$$py"
+	@py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; "$$py" -I scripts/fleet-hashes-check.py --python "$$py" $(if $(filter command line,$(origin FLEET_CHECK_ARGS)),$(FLEET_CHECK_ARGS))
 
 # No touch, no root. fleet-agents restages one of the owner's prepared agent sets (refused unless agent-swarm validate accepts it);
 # fleet-ensure-on/off set agent_swarm_ensure_enabled in config.yml and apply agents_swarm. Signing stays with fleet-sign.

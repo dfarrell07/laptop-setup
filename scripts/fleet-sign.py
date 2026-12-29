@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""make fleet-sign KEY=~/.ssh/id_ed25519_sk.pub: the owner's one command per machine for the scheduler and the agent set.
+"""make fleet-sign [KEY=key.pub]: the owner's one command per machine for the scheduler and the agent set.
+The make target first runs `make pull` and scripts/fleet-hashes-check.py; KEY defaults to ~/.ssh/id_ed25519_sk.pub.
 
 Agents stage the unsigned delegate-cron catalog and the agent-swarm spec in ~/.local/state/fleet-staging/{delegate-cron,swarm}/
 (they may not write under ~/.config/laptop-setup). This command, run by the owner on a terminal:
