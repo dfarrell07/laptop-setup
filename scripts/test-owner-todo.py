@@ -252,6 +252,11 @@ class OwnerTodoTests(unittest.TestCase):
         result = build([chunk('sys_time_dns', 'DIRTY', root=True)], rows)
         self.assertEqual([i['name'] for i in result['items']], ['ci-registry', 'sys_time_dns', 'netbird', 'konflux'])
 
+    def test_a_locked_keyring_is_listed_before_an_expiring_login(self):
+        rows = [{'name': 'ci-registry', 'title': 'CI registry', 'state': 'expiring', 'fix': 'ci-login'},
+                {'name': 'keyring', 'title': 'Keyring', 'state': 'missing', 'fix': 'keyring-login'}]
+        self.assertEqual([i['name'] for i in build([], rows)['items']], ['keyring', 'ci-registry'])
+
     def test_command_line_reads_files_and_prints_json(self):
         with tempfile.TemporaryDirectory() as directory:
             state, logins = Path(directory) / 's.json', Path(directory) / 'l.json'
