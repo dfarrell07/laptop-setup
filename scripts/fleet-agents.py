@@ -236,14 +236,17 @@ def set_switch(text, value):
 def read_config(config):
     if config.is_symlink() or not config.is_file():
         raise Refusal(f'{config} is missing or is a symbolic link')
-    with open(config, newline='') as handle:
-        return handle.read()  # newline='': a CRLF file keeps its line endings
+    try:
+        with open(config, encoding='utf-8', newline='') as handle:
+            return handle.read()  # newline='': a CRLF file keeps its line endings; UTF-8 whatever the locale, as save_config writes it
+    except UnicodeDecodeError:
+        raise Refusal(f'{config} is not valid UTF-8: fix or recreate it') from None
 
 
 def save_config(config, text):
     fd, tmp = tempfile.mkstemp(dir=config.parent, prefix=config.name + '.fleet-agents.')
     try:
-        with os.fdopen(fd, 'w', newline='') as handle:
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='') as handle:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())  # config.yml has no other copy: a power cut must not leave it empty

@@ -962,6 +962,15 @@ class EnsureFailureCaseTests(Case):
         self.assertFalse(self.config.exists())
         self.assertEqual(self.applies(), [])
 
+    def test_a_config_that_is_not_utf8_is_refused_not_a_traceback(self):
+        for state in ('on', 'off'):
+            self.config.write_bytes(b'profile: \xff\xfe\n')
+            with self.assertRaises(fa.Refusal, msg=state) as caught:
+                self.ensure(state)
+            self.assertEqual(str(caught.exception), f'{self.config} is not valid UTF-8: fix or recreate it')
+            self.assertEqual(self.config.read_bytes(), b'profile: \xff\xfe\n')
+        self.assertEqual(self.applies(), [])
+
     def test_a_literal_repeated_key_is_refused_for_on_and_off_with_the_bytes_kept(self):
         for state in ('on', 'off'):
             for text in ('agent_swarm_ensure_enabled: true\nagent_swarm_ensure_enabled: false\n',
