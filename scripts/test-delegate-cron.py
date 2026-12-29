@@ -4835,7 +4835,7 @@ class FirstCatalogTests(unittest.TestCase):
 
 class ExamplesSignAndCheckTests(Base):
     """Each shipped example, copied as an owner would, with its prompts, then signed (a throwaway key) and checked: validate
-    alone passed catalogs that `check` refused (an open task naming a checkout, expect any against a VERDICT prompt)."""
+    alone passed catalogs that `check` refused (an open task naming a personal checkout); `expect` is tied to the prompt below."""
     DIR = ROOT / 'roles/claude/files/delegate-cron-example'
     PROMPTS = ROOT / 'roles/claude/files/lapse-prompts'
 
