@@ -215,6 +215,8 @@ class ReapTests(unittest.TestCase):
         with mock.patch.dict(os.environ, env), contextlib.redirect_stderr(io.StringIO()):
             reap.main(['--root', str(self.proc.work)], kill=lambda pid, sig: calls.append((pid, sig)), sleep=sleep)
         self.assertEqual(calls, [(100, signal.SIGTERM)])
+        log = (Path(self.tmp) / 'state/laptop-setup/orphan-reap.log').read_text()
+        self.assertIn('sparing orphan 100', log)  # the log must not end at "ending orphan" with nothing after it
 
     def test_a_child_that_is_reparented_and_becomes_an_agent_is_not_killed(self):
         self.proc.add(100, start_day=0.5)
