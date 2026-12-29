@@ -4,6 +4,7 @@ import importlib.util
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 from unittest import mock
 import unittest
@@ -121,6 +122,22 @@ class RealGit(unittest.TestCase):
             self.git(repo, 'commit', '-qam', 'move')
             self.assertEqual(fhc.preview_at('HEAD', 'python3', repo / 'config.yml', repo), (CAT, OTHER))
             self.assertEqual(subprocess.run(['git', '-C', str(repo), 'worktree', 'list'], capture_output=True, text=True).stdout.count('\n'), 1)
+
+    def test_a_relative_python_path_is_resolved_before_the_worktree_runs_it(self):
+        """`make fleet-hashes-check` passes .venv/bin/python3 when the checkout has a venv; the preview runs in another folder."""
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d) / 'repo'
+            repo.mkdir()
+            self.git(repo, 'init', '-q', '-b', 'main')
+            self.make_repo(repo, SWARM)
+            (repo / '.venv/bin').mkdir(parents=True)
+            (repo / '.venv/bin/python3').symlink_to(sys.executable)
+            before = os.getcwd()
+            os.chdir(repo)
+            try:
+                self.assertEqual(fhc.preview_at('HEAD', '.venv/bin/python3', repo / 'config.yml', repo), (CAT, SWARM))
+            finally:
+                os.chdir(before)
 
     def test_a_ref_that_does_not_exist_is_unknown(self):
         with tempfile.TemporaryDirectory() as d:
