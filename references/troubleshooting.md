@@ -252,14 +252,15 @@ processes can use `bpf()` (including package-manager dependencies) once unprivil
   and the display (`desktop_i3status_fit`): each update takes the width of the least wide active, powered output
   (`swaymsg -t get_outputs` with `jq`, over `desktop_i3status_cell_px` per character; swaybar shows one text on every output)
   less its workspace buttons (number length plus 2 each, the bar strips workspace names, `swaymsg -t get_workspaces`), so it lags a workspace or monitor change by
-  up to 2 s; without sway or `jq` it assumes `desktop_i3status_fallback_chars` and ten buttons. The laptop panel alone gets
+  up to 2 s; without sway or `jq` it assumes `desktop_i3status_fallback_chars` and ten buttons. The binding-mode box (resize mode) and tray icons are not
+  counted: the text can run over them while they show. The laptop panel alone gets
   short text, a monitor alone long text, both the shorter of the two. With few workspaces open the clear text shows (`Claude 5 Codex 1 Gemini 1`, `LOAD` with three averages); with more it gets
   shorter a level at a time and drops no field: shorter names (`CLD 5 CDX 1 AGY 1`, `VOL off`); no units (`%`, `°C`, the disk's
   `G`, NET's `K`); no labels on RAM, BAT, WIFI and NET, then CPU and LOAD; then none on the temperatures, VOL, MIC, CTR and VM, with the
   agents as Claude/Codex/Gemini counts (`5/1/1`); last, only the first load average. A narrower panel needs a lower number; 0
   turns the limit off. `desktop_status_extra_temps: false` and `desktop_status_vm: false` drop fields.
-- **No VM field:** VM is shown only above zero (checked every 30 s), so no field means no running libvirt guest, not a
-  fault; `virsh -r -c qemu:///session list` and `qemu:///system` list them.
+- **No VM or CTR field:** VM and CTR are shown only above zero (checked every 30 s), so no field means no running libvirt guest
+  or container, not a fault; `virsh -r -c qemu:///session list`, `qemu:///system` and `podman ps` list them.
 - **VM N:** running virtual machines, shown only above zero and checked every 30 s (`desktop_status_vm: false` drops it).
   Linux counts libvirt guests from `virsh -r` on `qemu:///session` and `qemu:///system`, and asks only while a qemu
   process runs (a URI that errors or takes over 2 s counts nothing); macOS counts running podman machines (Lima, UTM and Tart are not provisioned here, so not counted).
