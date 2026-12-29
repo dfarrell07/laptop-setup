@@ -87,6 +87,24 @@ class Main(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn('cannot tell', out[0])
 
+    def test_staged_files_that_differ_from_the_ref_are_moved_not_cannot_tell(self):
+        out = []
+        with mock.patch.object(fhc, 'preview_at', side_effect=fhc.Moved('differs: prompts/44.md')), \
+                mock.patch.object(fhc, 'run', return_value=subprocess.CompletedProcess([], 0, stdout='', stderr='')):
+            code = fhc.main(['--catalog', CAT, '--swarm', SWARM], out=out.append)
+        text = '\n'.join(out)
+        self.assertEqual(code, 1, text)
+        self.assertIn('MOVED', text)
+        self.assertIn('differs: prompts/44.md', text)
+        self.assertNotIn('make pull', text)
+        self.assertNotIn('cannot tell', text)
+
+    def test_the_refusal_text_it_looks_for_is_the_one_fleet_sign_prints(self):
+        self.assertIn(fhc.RESTAGE_REFUSAL, (ROOT / 'scripts/fleet-sign.py').read_text())
+        self.assertTrue(fhc.RESTAGE_DETAIL_RE.search(
+            'refused: the staged delegate-cron files are not what the repository renders for linux (hand-edited, or staged before the '
+            'repository changed): differs: a; differs: b. Only a clean, current main is staged again'))
+
     def test_one_pin_alone_is_refused(self):
         out = []
         self.assertEqual(fhc.main(['--catalog', CAT], out=out.append), 2)
@@ -146,6 +164,24 @@ class RealGit(unittest.TestCase):
                                             '--python', '.venv/bin/python3'], lines.append), 0, lines)
             finally:
                 os.chdir(before)
+
+    def test_a_refusal_for_staged_files_that_differ_is_moved_but_another_refusal_is_not(self):
+        text = ('fleet-sign-preview: refused, as fleet-sign would: the staged delegate-cron files are not what the repository renders for '
+                'linux (hand-edited, or staged before the repository changed): differs: prompts/44.md. Only a clean, current main is '
+                'staged again by itself, and this checkout is at x. Get it there (make pull)')
+        for body, error in ((text, fhc.Moved), ('fleet-sign-preview: refused: something else', fhc.Unknown)):
+            with self.subTest(error=error.__name__), tempfile.TemporaryDirectory() as d:
+                repo = Path(d) / 'repo'
+                repo.mkdir()
+                self.git(repo, 'init', '-q', '-b', 'main')
+                (repo / 'scripts').mkdir()
+                (repo / 'scripts/fleet-sign.py').write_text(f'import sys\nprint({body!r})\nsys.exit(2)\n')
+                self.git(repo, 'add', '-A')
+                self.git(repo, 'commit', '-qm', 'x')
+                with self.assertRaises(error) as caught:
+                    fhc.preview_at('HEAD', sys.executable, repo / 'config.yml', repo)
+                if error is fhc.Moved:
+                    self.assertEqual(str(caught.exception), 'differs: prompts/44.md')
 
     def test_a_ref_that_does_not_exist_is_unknown(self):
         with tempfile.TemporaryDirectory() as d:

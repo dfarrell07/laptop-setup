@@ -10,7 +10,8 @@ only: no key, no touch, nothing installed), and compares the two printed values 
     python3 scripts/fleet-hashes-check.py                    # pins from the open fleet-sign-* todo items, ref origin/main
     python3 scripts/fleet-hashes-check.py --ref HEAD --catalog SHA --swarm DIGEST
 
-Exit 0: the hashes match. 1: they differ (the new values and the todo command are printed). 2: could not tell (nothing is claimed).
+Exit 0: the hashes match. 1: they differ (the new values and the todo command are printed), or the staged files differ from what the
+ref renders (the sign screen would show other hashes: restage). 2: could not tell (nothing is claimed).
 """
 import argparse
 import os
@@ -31,8 +32,19 @@ TODO_CATALOG_RE = re.compile(r'catalog\s+sha256\s+' + HEX)  # `todo-here list` w
 TODO_SWARM_RE = re.compile(r'swarm\s+digest\s+' + HEX)
 
 
+# The refusal fleet-sign.py prepare() makes when the staged delegate-cron files differ from what the tree renders and the tree is not
+# a clean, current main. In the temporary worktree that is always so, and on the real checkout the same difference is staged again by
+# itself, so the screen would show new hashes: that is a move, not "cannot tell". The test ties this text to fleet-sign.py.
+RESTAGE_REFUSAL = 'the staged delegate-cron files are not what the repository renders'
+RESTAGE_DETAIL_RE = re.compile(r'changed\): (.*?)\. Only a clean', re.S)
+
+
 class Unknown(Exception):
     """The check cannot say match or differ."""
+
+
+class Moved(Exception):
+    """The staged files already differ from what the ref renders, so the screen would show other hashes."""
 
 
 def parse_preview(text):
@@ -97,6 +109,9 @@ def preview_at(ref, python, config, repo):
             except OSError as err:
                 raise Unknown(f'could not copy {config}: {err}') from None
         done = run([python, str(tree / 'scripts/fleet-sign.py'), '--preview'], timeout=300, cwd=tree)
+        if done.returncode != 0 and RESTAGE_REFUSAL in done.stdout + done.stderr:
+            found = RESTAGE_DETAIL_RE.search(done.stdout + done.stderr)
+            raise Moved(found.group(1)[:300] if found else 'see fleet-sign.py --preview at that ref')
         if done.returncode != 0:
             raise Unknown(f'fleet-sign --preview at {ref} exited {done.returncode}:\n' + (done.stdout + done.stderr)[-800:])
         return parse_preview(done.stdout)
@@ -156,7 +171,14 @@ def check(argv, out):
         fetched = run(['git', '-C', str(repo), 'fetch', '-q'])
         if fetched.returncode != 0:
             raise Unknown('git fetch failed, so ' + args.ref + ' may be stale: ' + fetched.stderr.strip()[:200])
-    now = preview_at(args.ref, args.python, repo / 'config.yml', repo)
+    try:
+        now = preview_at(args.ref, args.python, repo / 'config.yml', repo)
+    except Moved as err:
+        out(f'fleet-hashes-check: MOVED: the staged delegate-cron files differ from what {args.ref} renders ({err}), so the catalog sha256 '
+            'would no longer be the pinned one')
+        out('restage on this machine (python3 scripts/stage-delegate-cron.py, and the swarm spec), run make fleet-sign-preview there, '
+            'and update the todo-here item with its two values')
+        return 1
     names = ('catalog sha256', 'swarm digest')
     moved = [(n, p, c) for n, p, c in zip(names, pinned, now) if p != c]
     if not moved:
