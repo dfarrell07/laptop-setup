@@ -414,8 +414,18 @@ suspected compromise to the [Galaxy security team](https://galaxy.ansible.com/se
    planted `scripts/json.pyc` cannot shadow the standard library; `ANSIBLE_ROLES_PATH` is the repo's `roles/` only. It covers
    tampering before the run, not a same-uid process changing files during it: callback plugins load before Play 0, and
    modules are read when first used.
-4. **CI** steps: `Collections Integrity Check` runs the Galaxy and runtime checks; `Collection Manifest Verification` checks the Python
-   manifest; `Galaxy Collections Runtime Verification` and `Collections Upstream Source Verification`
+4. **CI** steps: `Collections Integrity Check` runs the Galaxy and runtime checks. The local checks (`SHA256SUMS`, archive
+   extraction, runtime tree) run on every change. The live comparison, which asks Galaxy about each vendored archive, runs when a
+   change touches `collections-dist/`, `requirements.yml`, the `Makefile` (`GNUmakefile` or `makefile` too, in any case),
+   `.gitattributes`, `.gitmodules`, `.gpg-enforcement`, the collection check scripts, a molecule scenario's `collections.yml` or
+   `requirements.yml`, or anything under `.github/`; on every push to main; and whenever a pull request's changed files cannot be
+   determined, cannot be matched or are an empty list. A change to any other file skips it, and the job summary says so.
+   `Galaxy Live Check` (`galaxy-live.yml`) runs the live comparison every day on main and opens or updates an issue when it
+   fails, so an archive Galaxy changed after it was vendored is normally found within a day (GitHub may delay or drop a scheduled
+   run, and stops them after 60 days without repository activity). A change to the check itself, including its list of
+   triggering files, is judged by the version of the check it carries, as before: review of changes under `.github/` and the
+   verify scripts is what stands behind them. `Collection Manifest Verification` checks the Python manifest;
+   `Galaxy Collections Runtime Verification` and `Collections Upstream Source Verification`
    (`scripts/verify-vendor-tarball.sh`) compare against Galaxy and upstream release tags
 5. **Audit trail** — tarballs are committed to git, not ignored
 

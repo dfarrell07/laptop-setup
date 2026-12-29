@@ -218,15 +218,107 @@ jobs:
     # Former jobs Shell Checks, Vault Encryption Check, Script Integrity Check, Collections Integrity Check, Git Config
     # Guards, GPG Signature Verification, Secret Detection, Collections Upstream Source Verification and Workflow
     # Security, none of which needs ci-setup. Each step is prefixed with its former job name and runs even when an
-    # earlier one failed. The three steps that run large repository scripts (preflight.sh, smoke-test.sh, make
-    # test-poller) come last, so an edit to them cannot change $GITHUB_PATH, $GITHUB_ENV or the downloaded tools before
-    # the security checks run.
+    # earlier one failed. The collections checks come first (the scope step, then the verify step), before any step
+    # that runs a script or the Makefile of the change; the three steps that run large repository scripts
+    # (preflight.sh, smoke-test.sh, make test-poller) come last, so an edit to them cannot change $GITHUB_PATH,
+    # $GITHUB_ENV or the downloaded tools before the security checks run.
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Collections Integrity Check — Decide whether the live Galaxy comparison must run
+        id: galaxy_scope
+        if: ${{ !cancelled() }}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # The live comparison asks Galaxy about every vendored archive, so a Galaxy outage blocked every pull request
+          # (2026-12-29). It runs when a change touches what it reads (the archives and their sums, requirements, the
+          # check scripts, the CI setup and workflows) and daily on main (galaxy-live.yml). Only the literal output
+          # `false` skips it: a doubt of any kind, an unknown event, a base that cannot be found, an empty list, a
+          # crash of this step, leaves it on. A push to main always runs it (pending runs of rapid pushes are cancelled,
+          # so a push's own diff is not the whole story). The local SHA256SUMS and runtime checks never depend on this
+          # step. It comes right after the checkout so that no script of the change has run before it.
+          set -uo pipefail
+          live=true
+          reason='the changed files could not be determined'
+          READ='^(collections-dist(/|$)|requirements\.yml$|(GNU)?makefile$|\.gpg-enforcement$|(.*/)?\.git(attributes|modules)$|\.github/|molecule/[^/]+/(collections|requirements)\.yml$'
+          READ+='|scripts/(verify-collections|verify-vendor-tarball)[^/]*$|scripts/(gen-collection-manifest\.py|gpg-policy\.sh)$)'
+          sha='^([0-9a-f]{40}|[0-9a-f]{64})$'
+          names() { git -c core.quotePath=off diff --name-only --no-renames --ignore-submodules=none -z "$1" "$2" | tr '\0' '\n'; }
+          if [ "$EVENT_NAME" = pull_request ]; then
+            if [[ "$BASE_SHA" =~ $sha ]] && [[ "$HEAD_SHA" =~ $sha ]] && [[ ! "$BASE_SHA" =~ ^0+$ ]] \
+               && git cat-file -e "${BASE_SHA}^{commit}" && git cat-file -e "${HEAD_SHA}^{commit}" \
+               && on_checkout=$(names "$BASE_SHA" HEAD) && on_head=$(names "$BASE_SHA" "$HEAD_SHA"); then
+              # Both the tree checked out (the merge with the base) and the pull request's head, against the base:
+              # --no-renames lists the old path of a moved file too, -i keeps a differently cased path from hiding
+              changed=$(printf '%s\n%s\n' "$on_checkout" "$on_head")
+              # grep exits 0 on a match, 1 on none, 2 on an error: only a clean 1 may skip
+              matched=0
+              grep -Eiq "$READ" <<< "$changed" || matched=$?
+              if [ "$matched" -eq 0 ]; then
+                reason='a file the live comparison reads changed'
+              elif [ "$matched" -ne 1 ]; then
+                reason='the list of changed files could not be matched'
+              elif grep -q . <<< "$changed"; then
+                live=false
+                reason='no vendored collection, requirements file, check script, CI setup or workflow changed'
+              else
+                reason='the list of changed files is empty'
+              fi
+            fi
+          fi
+          echo "live=${live}" >> "$GITHUB_OUTPUT"
+          echo "reason=${reason}" >> "$GITHUB_OUTPUT"
+          {
+            echo '### Collections integrity: what ran'
+            echo
+            echo '| Check | This run |'
+            echo '| --- | --- |'
+            echo '| Local SHA256SUMS, archive and runtime checks | ran |'
+            if [ "$live" = false ]; then
+              echo "| Live Galaxy comparison | **skipped**: ${reason} |"
+              echo
+              echo 'The archives are the ones the base already had. The daily Galaxy Live Check on main compares them with Galaxy.'
+            else
+              echo "| Live Galaxy comparison | ran: ${reason} |"
+            fi
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          if [ "$live" = false ]; then echo "::notice::Live Galaxy comparison skipped: ${reason}"; fi
+
+      - name: Collections Integrity Check — Verify upstream hashes and any configured collection signature
+        if: ${{ !cancelled() }}
+        env:
+          SKIP_GPG_VERIFY: "1"
+          LIVE: ${{ steps.galaxy_scope.outputs.live }}
+          LIVE_REASON: ${{ steps.galaxy_scope.outputs.reason }}
+        run: |
+          # The bundled key is explicitly a placeholder; it cannot be imported. This step comes right after the scope
+          # step, before any step that runs a script or Makefile of the change (those could edit $GITHUB_PATH or
+          # $GITHUB_ENV). Both checks run even when one fails. Independent Galaxy hashes remain mandatory whenever the
+          # scope step does not report `false`; the local verification runs on every change.
+          rc=0
+          if [ "$(scripts/gpg-policy.sh)" = disabled ]; then
+            echo "::notice::Collection GPG enforcement is temporarily disabled by repository policy"
+          elif grep -q '^INVALID-STUB-KEY-PLACEHOLDER$' collections-dist/signing-key.asc; then
+            echo "::notice::Collection signing key is a documented placeholder; upstream hashes verified"
+          else
+            # the key must be in the keyring before verify-collections.sh runs: with SKIP_GPG_VERIFY=1 it only
+            # warns about a signature it cannot check
+            gpg --import collections-dist/signing-key.asc || rc=1
+          fi
+          scripts/verify-collections.sh || rc=1
+          if [ "${LIVE:-}" = false ]; then
+            echo "::notice::Live Galaxy comparison skipped: ${LIVE_REASON:-no reason given}"
+          else
+            scripts/verify-collections-galaxy.sh || rc=1
+          fi
+          exit "$rc"
 
       - name: Shell Checks — Run shellcheck
         if: ${{ !cancelled() }}
@@ -416,23 +508,6 @@ jobs:
             exit 1
           fi
           echo "✓ All tracked .sha256 baselines verified"
-
-      - name: Collections Integrity Check — Verify upstream hashes and any configured collection signature
-        if: ${{ !cancelled() }}
-        env:
-          SKIP_GPG_VERIFY: "1"
-        run: |
-          # The bundled key is explicitly a placeholder; it cannot be imported.
-          # Independent Galaxy hashes remain mandatory in both configurations.
-          scripts/verify-collections-galaxy.sh
-          if [ "$(scripts/gpg-policy.sh)" = disabled ]; then
-            echo "::notice::Collection GPG enforcement is temporarily disabled by repository policy"
-          elif grep -q '^INVALID-STUB-KEY-PLACEHOLDER$' collections-dist/signing-key.asc; then
-            echo "::notice::Collection signing key is a documented placeholder; upstream hashes verified"
-          else
-            gpg --import collections-dist/signing-key.asc
-          fi
-          scripts/verify-collections.sh
 
       - name: Git Config Guards — Verify hook installer targets the tracked hooks directory
         if: ${{ !cancelled() }}
