@@ -3,7 +3,8 @@
 § "Delegate budget log").
 
 Every ~3 hours from delegate-budget-log.timer (Linux) or the com.laptop-setup.delegate-budget-log LaunchAgent (macOS).
-One `delegate budget --json` call, with no --fresh and no other probe of any account (like any budget call, it may kick
+One `delegate budget --json` call (with DELEGATE_SCHEDULED=1: a scheduled call leaves another person's accounts out, so the
+log has no row for them), with no --fresh and no other probe of any account (like any budget call, it may kick
 an unstarted agy weekly pool with one short run, 15-minute cooldown). Not free: delegate caches a reading
 for 300 s, so each run makes one real read per account that is not shared (a haiku probe for Claude, the codex
 app-server, agy's usage call): cheap, but 8 reads a day per account at 3 hours. The reply is reduced to
@@ -77,7 +78,9 @@ def run_delegate():
     """(line body, exit status). The JSON is summarised even when delegate exits non-zero (it does so for an error
     verdict but prints everything); a short error text only when there is none."""
     home_bin = os.path.join(os.path.expanduser('~'), '.local', 'bin')
-    env = dict(os.environ, PATH=os.pathsep.join([home_bin, os.environ.get('PATH', '')]))
+    # DELEGATE_SCHEDULED=1: a timer's call never reads or uses another person's account (delegate's rule), so the log has
+    # only the owner's own accounts.
+    env = dict(os.environ, PATH=os.pathsep.join([home_bin, os.environ.get('PATH', '')]), DELEGATE_SCHEDULED='1')
     try:
         proc = subprocess.Popen(['delegate', 'budget', '--json'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 text=True, env=env, stdin=subprocess.DEVNULL, start_new_session=True)

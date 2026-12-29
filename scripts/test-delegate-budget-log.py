@@ -41,6 +41,7 @@ BUDGET = {
 FAKE = """#!/bin/sh
 [ -n "$FAKE_CHILD" ] && { sleep 600 & }
 printf '%s\\n' "$*" >> "$FAKE_LOG"
+printf '%s\\n' "${DELEGATE_SCHEDULED-unset}" >> "$FAKE_LOG.scheduled"
 [ -n "$FAKE_STDERR" ] && printf '%s\\n' "$FAKE_STDERR" >&2
 [ -n "$FAKE_SLEEP" ] && sleep "$FAKE_SLEEP"
 printf '%s' "$FAKE_OUT"
@@ -83,6 +84,13 @@ class RunnerTests(unittest.TestCase):
     def setUp(self):
         self.env = Env(self)
         self.env.install()
+
+    def test_the_call_is_marked_scheduled_so_delegate_leaves_other_peoples_accounts_out(self):
+        for inherited in ({}, {'DELEGATE_SCHEDULED': '0'}):
+            with self.subTest(inherited=inherited):
+                Path(str(self.env.calls) + '.scheduled').unlink(missing_ok=True)
+                self.env.run(**inherited)
+                self.assertEqual(Path(str(self.env.calls) + '.scheduled').read_text(), '1\n')
 
     def test_one_line_per_run_of_one_cached_budget_call(self):
         result = self.env.run()
