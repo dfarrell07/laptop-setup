@@ -15,6 +15,21 @@ PLAYBOOK = 'ansible' + '-playbook'
 RECIPE_LINES = list(enumerate(MAKEFILE.split('\n'), 1))
 
 
+def playbook_outside_dispatcher(lines):
+    """Recipe lines (number, text) that run the playbook without VERIFY_AND_RUN / RUN_AND_STAMP.
+    A comment, or an echo/printf with no command chained after it, only names the playbook."""
+    bad = []
+    for number, line in lines:
+        code = line.strip()
+        if not re.search(rf'\b{PLAYBOOK}\b', code):
+            continue
+        if code.startswith('#') or (code.startswith(('@echo', '@printf', 'echo', 'printf')) and not re.search(r'[;&|`\n]|\$\(', code)):
+            continue
+        if not re.search(r'\$\((VERIFY_AND_RUN|RUN_AND_STAMP)\)', code):
+            bad.append(f'{number}: {code[:100]}')
+    return bad
+
+
 class MakefileDispatchTests(unittest.TestCase):
     def test_the_dispatcher_runs_the_argument_checker(self):
         self.assertIn('override VERIFY_AND_RUN := scripts/verify-ansible-args.sh\n', MAKEFILE)
@@ -25,14 +40,18 @@ class MakefileDispatchTests(unittest.TestCase):
         self.assertIn("Provisioning with 'make -n' is forbidden", MAKEFILE)
 
     def test_every_playbook_call_goes_through_the_dispatcher(self):
-        bad = []
-        for number, line in RECIPE_LINES:
-            code = line.strip()
-            if not re.search(rf'\b{PLAYBOOK}\b', code) or code.startswith(('#', '@echo', '@printf', 'echo', 'printf')):
-                continue
-            if not re.search(r'\$\((VERIFY_AND_RUN|RUN_AND_STAMP)\)', code):
-                bad.append(f'{number}: {code[:100]}')
-        self.assertEqual(bad, [], f'{PLAYBOOK} outside VERIFY_AND_RUN / RUN_AND_STAMP')
+        self.assertEqual(playbook_outside_dispatcher(RECIPE_LINES), [], f'{PLAYBOOK} outside VERIFY_AND_RUN / RUN_AND_STAMP')
+
+    def test_the_dispatcher_check_sees_a_call_after_an_echo(self):
+        # a line that only starts like a message is still a command line when it chains another command
+        for line in (f'echo x; {PLAYBOOK} site.yml', f'@echo x && {PLAYBOOK} site.yml', f'printf x | {PLAYBOOK} site.yml',
+                     f'@echo $({PLAYBOOK} site.yml)', f'echo `{PLAYBOOK} site.yml`', f'{PLAYBOOK} site.yml', f'@{PLAYBOOK} site.yml'):
+            with self.subTest(line):
+                self.assertEqual(len(playbook_outside_dispatcher([(1, '\t' + line)])), 1)
+        for line in (f'@echo "{PLAYBOOK} runs through make"', f'# {PLAYBOOK} notes', f'@printf "%s\\n" "{PLAYBOOK}"',
+                     f'$(VERIFY_AND_RUN) {PLAYBOOK} site.yml', f'$(RUN_AND_STAMP) x'):
+            with self.subTest(line):
+                self.assertEqual(playbook_outside_dispatcher([(1, '\t' + line)]), [])
 
     def rules(self):
         """(target, prerequisites, recipe) of every explicit rule, continued lines joined."""
