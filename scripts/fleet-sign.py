@@ -1143,11 +1143,11 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
         out('fleet-sign: nothing changed')
         return 2
     logdir = home / '.cache/laptop-setup/logs'
-    logdir.mkdir(parents=True, exist_ok=True)
     logpath = logdir / 'fleet-sign-latest.log'
     step = 'start'
     cron_live = swarm_live = False
     try:
+        logdir.mkdir(parents=True, exist_ok=True)  # inside the try: config.yml is already written, and the failure line says so
         logpath.unlink(missing_ok=True)  # never through a link someone left there: 'x' creates the file or fails
         with open(logpath, 'x') as log:
             if restage:  # fleet-post-sign compares the installed files with staging

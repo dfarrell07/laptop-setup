@@ -854,6 +854,15 @@ class FleetSign(Case):
         self.assertIn('config.yml is already updated', self.text())
         self.assertIn('delegate_cron_enabled: true', self.config.read_text())
 
+    def test_a_log_folder_that_cannot_be_made_says_config_is_already_updated_without_a_traceback(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        (self.home / '.cache').write_text('a file where the log folder would go\n')
+        self.assertEqual(self.go(), 1, self.text())
+        self.assertIn('FAILED at start', self.out[-1])
+        self.assertIn('config.yml is already updated', self.out[-1])
+        self.assertIn('delegate_cron_enabled: true', self.config.read_text())
+        self.assertEqual(self.calls(), [], 'no step ran')
+
     def test_a_config_edit_made_while_the_screen_is_open_is_not_written_over(self):
         before = self.config.read_text()
         edited = before + 'system_usbguard_extra_rules: ["allow id 1234:5678"]\n'
