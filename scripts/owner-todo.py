@@ -217,7 +217,7 @@ def login_items(logins):
     for row in logins.get('logins', []):
         if row.get('state') in LOGIN_TODO:
             needs = row.get('needs') if isinstance(row.get('needs'), str) and row.get('needs').strip() else 'browser/SSO login'
-            items.append({'kind': 'login', 'name': row['name'], 'needs': needs,
+            items.append({'kind': 'login', 'name': row['name'], 'needs': needs, 'state': row['state'],
                           'command': 'relogin ' + shlex.quote(row['name']), 'fix': row.get('fix'),
                           'why': row.get('detail') or f"{row.get('title', row['name'])}: {row['state']}", 'note': ''})
     return items
@@ -486,7 +486,7 @@ def action_items(state, actions, chunk_done, acks, linux, now=None, probe=run_pr
 
 
 def order_items(items, catalog, unknown=()):
-    """Order by the catalog, actions just before the chunk they name, logins last; mark what waits on another listed step.
+    """Order by the catalog, actions just before the chunk they name, logins last (one that is about to expire first); mark what waits on another listed step.
     Returns the items with `blocked_by`; the first without it is what to run next."""
     names = list(catalog)
     def rank(item):
@@ -495,7 +495,7 @@ def order_items(items, catalog, unknown=()):
         if item['kind'] == 'action':
             before = item.get('before')
             return (names.index(before) if before in names else len(names), 0)
-        return (len(names) + 1, 0)
+        return (-1 if item.get('state') == 'expiring' else len(names) + 1, 0)  # a login with a deadline comes before the rest
     ordered = sorted(items, key=rank)
     # A prerequisite prints above what waits on it: a stable topological order, the rank order breaking ties. A cycle keeps the rank order.
     before_of = {}  # item name -> the actions that name it in `before`
