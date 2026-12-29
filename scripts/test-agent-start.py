@@ -5554,6 +5554,26 @@ class AgentStartContent(AgentStartBase):
         self.says('maybe')
         self.refused(self.start(*self.run_args(content='auto')), 'data-group printed no open, internal or personal')
 
+    def test_an_explicit_content_mark_is_not_told_to_pass_that_mark_when_data_group_gives_no_answer(self):
+        # --content internal asks data-group too, so "pass --content internal" would loop; only the auto case keeps the hint
+        self.data_group.unlink()
+        for mark in ('internal', 'open', 'personal'):
+            ran = self.start(*self.run_args(content=mark))
+            self.refused(ran, 'data-group not available')
+            self.assertNotIn('pass --content internal', ran.stderr, mark)
+            self.assertIn('install data-group', ran.stderr, mark)
+        auto = self.start(*self.run_args(content='auto'))
+        self.refused(auto, 'data-group not available')
+        self.assertIn('pass --content internal', auto.stderr)
+        for body, why in (('exit 2', 'data-group gave no answer (exit 2'), ('echo maybe', 'data-group printed no open, internal or personal')):
+            self.data_group.write_text(f'#!/bin/sh\n{body}\n')
+            self.data_group.chmod(0o755)
+            ran = self.start(*self.run_args(content='internal'))
+            self.refused(ran, why)
+            self.assertNotIn('pass --content internal', ran.stderr, body)
+            self.assertIn('from a folder data-group can read', ran.stderr, body)
+            self.refused(self.start(*self.run_args(content='auto')), 'pass --content internal')
+
     def by_folder(self, **answers):
         """data-group answering by a word in the folder's path (the first match wins), open for the rest."""
         arms = ''.join(f'*{word}*) echo {mark} ;; ' for word, mark in answers.items())

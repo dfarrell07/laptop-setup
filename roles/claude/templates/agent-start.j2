@@ -597,11 +597,17 @@ manager_caller() {
 # profile says personal, or exits non-zero with its reason on stderr; anything else is a refusal. A guess stays a
 # guess (GUESSED=1, no AGENT_DATA_GROUP), so nothing reads it as confirmed, and a personal2 pair refuses it
 # (personal2_data). An explicit --group personal asks the same and must hear personal.
-auto_group() { # $1 the folder, $2 --content to ask for open, internal or personal (CONTENT) instead of work or personal (GROUP)
+auto_group() { # $1 the folder, $2 --content to ask for open, internal or personal (CONTENT) instead of work or personal (GROUP),
+	# $3 the --content mark the caller was given: one other than auto asks data-group too, so "pass it" is no way round
 	local out err rc tmpdir=$STATE hint='--group work' kinds='work or personal'
+	local noanswer missing
 	[ -z "${2:-}" ] || { hint='--content internal' kinds='open, internal or personal'; }
+	noanswer="pass $hint" missing=": pass $hint"
+	case ${3:-auto} in auto) ;; *)
+		noanswer='run it from a folder data-group can read, or install data-group (make apply CHUNK=agents)'
+		missing=': install data-group, then run it again' ;; esac
 	GUESSED=''
-	[ -x "$DATA_GROUP" ] || die "data-group not available ($DATA_GROUP: make apply CHUNK=agents): pass $hint"
+	[ -x "$DATA_GROUP" ] || die "data-group not available ($DATA_GROUP: make apply CHUNK=agents)$missing"
 	[ -z "$CHECK" ] || tmpdir=${TMPDIR:-/tmp} # check leaves nothing in the state directory
 	if [ -z "$CHECK" ]; then
 		err=$(mktemp "$tmpdir/group.XXXXXX") || die "cannot create a temporary file in $tmpdir"
@@ -616,11 +622,11 @@ auto_group() { # $1 the folder, $2 --content to ask for open, internal or person
 	[ "$err" = /dev/null ] || rm -f -- "$err"
 	if [ "$rc" -eq 4 ]; then GROUP=personal CONTENT=personal GUESSED=1; return; fi
 	[ "$rc" -ne 5 ] || [ "${2:-}" != --content ] || rc=0 # internal only because gh could not check a fork: the strict answer holds
-	if [ "$rc" -ne 0 ]; then die "refused: data-group gave no answer (exit $rc${why:+: $why}): pass $hint"; fi
+	if [ "$rc" -ne 0 ]; then die "refused: data-group gave no answer (exit $rc${why:+: $why}): $noanswer"; fi
 	case ${2:-}:$out in
 	:work | :personal) GROUP=$out ;;
 	--content:open | --content:internal | --content:personal) CONTENT=$out ;;
-	*) die "refused: data-group printed no $kinds${why:+ ($why)}: pass $hint" ;;
+	*) die "refused: data-group printed no $kinds${why:+ ($why)}: $noanswer" ;;
 	esac
 }
 
@@ -1431,7 +1437,7 @@ EOF2
 				die "refused: --dir is inside a submodule, which data-group cannot judge from its worktree: pass --content internal"
 			CONTENT=internal GUESSED=''
 		else
-			auto_group "$dir" --content
+			auto_group "$dir" --content "$content"
 		fi
 		FOLDER=$CONTENT FOLDER_GUESSED=$GUESSED
 		case $content in
