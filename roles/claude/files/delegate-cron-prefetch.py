@@ -1254,7 +1254,7 @@ def seen_commit(state_dir, task, written, listed, folders=None):
     old = read_state(state_dir, seen_rel(task)).get('keys')
     keep = [k for k in old if isinstance(k, str) and k in set(listed)] if isinstance(old, list) else []
     cover = sorted(set(written))[:60]
-    data = {'keys': sorted(set(keep))[:100], 'cover': cover}
+    data = {'keys': sorted(set(keep))[:200], 'cover': cover}  # as many as apply_commit keeps: fewer drops unchanged PRs, so they look unseen
     if folders:  # the prs/ folder of each key when it is not the repository's name (a cursor writes FOLDER#N@head)
         data['dir'] = [folders.get(k, '') for k in cover]
     return [{'state': seen_rel(task), 'data': data}]
