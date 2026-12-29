@@ -2166,11 +2166,21 @@ class Snapshot(Signatures):
                         'gh release -R o/r create v1', 'gh label -R o/r create x', 'gh workflow -R o/r run ci.yml',
                         'gh run -R o/r rerun 5', 'gh secret -R o/r set X', 'gh variable -R o/r set X',
                         'gh discussion -R o/r comment 5 -b x', 'gh cache -R o/r delete 5',
-                        'git -P push', 'git --no-pager push origin x', 'git --git-dir .git push', 'git --work-tree w push origin x'):
+                        'gh agent-task -R o/r create x', 'gh repo --yes=true delete o/r', 'gh gist --public=true create f',
+                        'gh -R o/r pr merge 5', 'gh --repo=o/r issue comment 5 -b x', 'gh -XPOST api repos/o/r/issues/1/comments -f body=x',
+                        'gh --method=POST api repos/o/r/issues', 'gh --yes=true repo delete o/r', 'gh pr new -t x', 'gh issue new -t x',
+                        'gh repo new x', 'gh release new v1', 'gh gist new f', 'gh gist rename a b', 'gh variable remove X',
+                        'gh codespace create -R o/r',
+                        'git -P push', 'git --no-pager push origin x', 'git --git-dir .git push', 'git --work-tree w push origin x',
+                        'git -p push', 'git --paginate push origin x', 'git --no-optional-locks push', 'git --bare push',
+                        'git --namespace=n push', 'git --config-env=a=B push origin x', 'git pushf', 'git pushsk origin x',
+                        'git send-pack origin', 'git lfs push origin x'):
             self.assertTrue(denied(command), command)
         for command in ('gh pr view 5 -R o/r', 'gh pr view 5 --repo o/r --json state', 'gh issue list -R o/r', 'gh run view 5 -R o/r',
                         'gh discussion view 5', 'gh label list -R o/r', 'git -C wt log --grep pushed', 'git -P log -3',
-                        'git --no-pager log --grep push', 'git --git-dir .git log -3', 'git --work-tree w status'):
+                        'git --no-pager log --grep push', 'git --git-dir .git log -3', 'git --work-tree w status',
+                        'git --git-dir .git log --grep pushed', 'git --work-tree w config push.default', 'git -P log --grep=push-fix',
+                        'git --bare log --grep pushed', 'git --no-optional-locks status', 'gh run list -R o/r'):
             self.assertFalse(denied(command), command)
 
     def test_status_without_anything_applied(self):
