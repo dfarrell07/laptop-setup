@@ -487,6 +487,27 @@ class AgentHandoffTests(unittest.TestCase):
         os.utime(marker, (future, future))
         self.assertEqual(self.stop_waiting(session, 'Waiting for CI to finish.')['decision'], 'block')
 
+    def test_a_standing_hold_marker_a_few_seconds_ahead_is_live_and_one_an_hour_ahead_is_not(self):
+        # a clock stepped back a little must not make standing_hold ask again at every turn
+        session, path = self.standing_session()
+        self.assertEqual(self.stop_standing(session)['decision'], 'block')
+        marker = path.with_suffix('.held')
+        near, far = time.time() + 10, time.time() + 3600
+        os.utime(marker, (near, near))
+        self.assertEqual(self.stop_standing(session), {})
+        os.utime(marker, (far, far))
+        self.assertEqual(self.stop_standing(session)['decision'], 'block')
+
+    def test_a_wait_hold_marker_a_few_seconds_ahead_is_live_and_one_an_hour_ahead_is_not(self):
+        session, _ = self.standing_session('Goal: x\n')
+        self.assertEqual(self.stop_waiting(session, 'Waiting for CI to finish.')['decision'], 'block')
+        marker = next((self.home / '.local/state/agent-handoff').glob('wait-held-*'))
+        near, far = time.time() + 10, time.time() + 3600
+        os.utime(marker, (near, near))
+        self.assertEqual(self.stop_waiting(session, 'Waiting for CI to finish.'), {})
+        os.utime(marker, (far, far))
+        self.assertEqual(self.stop_waiting(session, 'Waiting for CI to finish.')['decision'], 'block')
+
     def test_stop_lets_a_session_end_that_is_not_promising_anything(self):
         session, _ = self.standing_session('Goal: x\n')
         for text in ('Done. PR 12 merged and applied.', 'The gate passed.', 'Which option do you want? I will wait for you.',
@@ -1321,6 +1342,20 @@ class FutureRestartMarkerTests(unittest.TestCase):
             self.assertFalse(mod.restart_pending({'session_id': session}))
             self.assertFalse(mod.restart_live(session))
             self.assertFalse(marker.exists())  # and the stale one is removed, as an old one is
+
+    def test_restart_pending_takes_a_marker_a_few_seconds_ahead_but_not_one_an_hour_ahead(self):
+        spec = importlib.util.spec_from_file_location('agent_handoff', SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / 'marker.json'
+            mod.restart_marker_path = lambda _session: marker
+            marker.write_text('{}')
+            near, far = time.time() + 10, time.time() + 3600
+            os.utime(marker, (near, near))
+            self.assertTrue(mod.restart_pending({'session_id': 'session-id-1234'}))
+            os.utime(marker, (far, far))
+            self.assertFalse(mod.restart_pending({'session_id': 'session-id-1234'}))
 
     def test_a_marker_a_few_seconds_ahead_is_still_live_and_a_claim_far_ahead_is_not(self):
         spec = importlib.util.spec_from_file_location('agent_handoff', SCRIPT)
