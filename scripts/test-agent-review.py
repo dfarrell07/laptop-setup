@@ -93,7 +93,8 @@ class Validate(unittest.TestCase):
         self.check(context=CONTEXT + '\nsecond line is fine in context')
 
     def test_secrets_are_refused(self):
-        for bad in ('ghp_' + 'a' * 30, 'AKIA' + 'A' * 16, '-----BEGIN OPENSSH PRIVATE KEY-----', 'password: hunter2hunter2'):
+        for bad in ('ghp_' + 'a' * 30, 'AKIA' + 'A' * 16, '-----BEGIN OPENSSH PRIVATE KEY-----', 'password: hunter2hunter2',
+                    'sk-proj-' + 'a' * 30, 'sk-ant-api03-' + 'a' * 30, 'github_pat_' + 'a' * 30, 'xapp-1-' + 'A' * 20):
             with self.subTest(bad=bad), self.assertRaisesRegex(review.ReviewError, 'secret'):
                 self.check(ready_evidence=bad)
 
