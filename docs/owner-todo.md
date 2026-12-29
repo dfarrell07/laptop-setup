@@ -134,6 +134,8 @@ listed while the chunk reads N/A and is left out only when the chunk is disabled
   checked still blocks: the dependent shows "after: usb-add (can't tell)" and `Next:` is the prerequisite's own command.
   A prerequisite (a step whose `before` names it) always prints above its dependents: a stable topological order with
   the catalog order breaking ties; steps that wait on each other in a cycle keep the catalog order.
+- Logins come after the chunks, except a login about to expire: it is listed first, and a keyring login still to do goes before
+  it (the logins are kept in the keyring).
 - The first line is `Next: <command>`: the first step that waits on nothing. When the list is empty but something could not
   be checked (a chunk, a step, the logins tool, or the whole smoke run) it says so; "Nothing needs you" means everything was checked.
 - Right under `Next:` come the `WARNING` (when the live checks did not run or are stale) and a one-line "N could not be checked"
