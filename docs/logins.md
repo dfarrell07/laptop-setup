@@ -1,7 +1,8 @@
 # Logins on this machine
 
-`logins` lists every required login with `ok`, `missing`, `expiring` or `unknown`, the remaining lifetime
-when exposed, how long a fresh login lasts, and its recovery command. An absent config directory reports
+`logins` lists every required login with `ok`, `missing`, `expiring` or `unknown` and the remaining lifetime
+when exposed, one line each. A login that needs you adds what its fix asks for (`needs:`, such as a YubiKey touch),
+how long a fresh login lasts, what it blocks and its recovery command (a long command shows as `relogin NAME`). An absent config directory reports
 `n/a` (not set up), is excluded from counts and repairs, and needs no attention. Exit 0 means every applicable entry is ok;
 exit 1 means attention is needed; exit 2 means a configuration, invocation or status-write error.
 `make logins` calls the installed `~/.local/bin/logins`; first install it with the dotfiles role.
@@ -13,7 +14,8 @@ and the claude.ai sign-in of the Claude in Chrome extension are not rows. Work C
 `claude:work`) runs on Vertex, so the `gcloud-adc` row is its login; Gemini is the `agy` rows.
 
 Run `relogin` at a terminal to repair missing and expiring logins, in catalog order (VPNs first).
-Each command runs interactively, may open its normal SSO browser, and is checked again afterward.
+It first says how many logins need you and lists only those, with what each asks for; the healthy ones appear once, in the
+final list. Each command runs interactively, may open its normal SSO browser, and is checked again afterward.
 The final summary and status file reflect the re-checks, including unsuccessful repairs; a last
 `NOT logged in:` line names what to retry. Ctrl-C skips the step that is waiting and goes on.
 On Linux a browser that a step starts runs apart from the terminal, and `relogin` closes it when the last
@@ -56,9 +58,9 @@ applicable without rendering the catalog again. Missing required tools report `u
 | `konflux` | Work, API URL configured | `env -u KUBECONFIG oc login --web --kubeconfig ~/.kube/config <url>` | About 24 hours (cluster OAuth policy); relogin each working day | Per machine |
 | `ci-registry` | All, `dotfiles_ci_registry_enabled` | `ci-login` | About 30 days (app.ci OAuth token) | Per machine; dedicated kubeconfig, configured Podman authfile |
 | `registry-redhat` | Work | `make containers` in this checkout on Linux when vault registry tokens cover it; otherwise `podman login registry.redhat.io` | Registry service-account token, until revoked | Vault-backed when configured, otherwise per machine |
-| `registry-redhat-machine` | macOS, `registry.redhat.io` in `containers_macos_machine_registries` (work by default) | `make containers` in this checkout when vault registry tokens cover it; otherwise prompts for the username and token and passes the token over stdin to `sudo podman login --authfile /root/.config/containers/auth.json --password-stdin` in the machine | Registry service-account token, until revoked | Vault-backed when configured; root inside the podman machine |
+| `registry-redhat-machine` | macOS, `registry.redhat.io` in `containers_macos_machine_registries` (work by default; a personal Mac opts in from `config.yml`) | `make containers` in this checkout (vault registry tokens, YubiKey touch), then only if root in the machine is still not logged in: prompts for the username and token and passes the token over stdin to `sudo podman login --authfile /root/.config/containers/auth.json --password-stdin` in the machine ([Red Hat registry token](#red-hat-registry-token)) | Registry service-account token, until revoked | Vault-backed when configured; root inside the podman machine |
 | `gcloud-adc` | Work, Vertex for `cwork` | `gcloud auth application-default login` | Until revoked or Google asks to reauthenticate | Per machine |
-| `chrome-agents` | All; `n/a` without Chrome or before the `agents` chunk wrote the agents profile settings | `chrome-agents https://accounts.google.com/`, sign in, press Enter | Until Google or your SSO signs the profile out | Chrome profile |
+| `chrome-agents` | All; `n/a` without Chrome or before the `agents` chunk wrote the agents profile settings | `chrome-agents https://accounts.google.com/`, sign in, press Enter. On macOS the app that runs the terminal (Ghostty, Terminal, iTerm; not only Terminal.app) needs Full Disk Access to read Chrome's folder, or the row stays `unknown` and relogin skips the sign-in ([chrome.md](chrome.md)) | Until Google or your SSO signs the profile out | Chrome profile |
 | `agy` | Antigravity enabled; `n/a` until `~/.gemini` exists | `agy` with `gper`'s configured launcher arguments; finish browser sign-in | Until revoked | Per-machine keyring |
 | `agy-personal2` | Personal, Antigravity enabled; `n/a` until `gper2` creates `~/.gemini-per2` | `agy --gemini_dir=~/.gemini-per2` with `gper`'s launcher arguments, as `gper2` runs it: a null session bus on Linux, `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` on macOS | Until revoked | Per machine, in a file in `~/.gemini-per2`, outside the desktop keyring and the Keychain |
 | `drive-sync-<account>` | Linux, configured Drive accounts | `drive-sync auth <account>` | Until revoked (refreshes itself) | Per-machine OAuth grant; shared OAuth client configuration is vault-backed |
@@ -303,6 +305,28 @@ this check saw working, or already warned about, gets the "ended" notice; one th
 Notified times are kept in `${XDG_CACHE_HOME:-~/.cache}/laptop-setup/logins-notified.json`; a notice that could not be shown
 (no notifier, no session) is tried again at the next check. Texts come from the catalog and the time left, never from a probe.
 The `todo-here` item (`login-claude`) and the `make owner-todo` row appear at the same moment and show the same command.
+
+## Red Hat registry token
+
+`registry.redhat.io` takes a registry service account, not your Red Hat login. Create or look one up at
+<https://access.redhat.com/terms-based-registry/> (Registry Service Accounts): the username looks like `1234567|name` and the
+token is shown on the account's page. Podman pulls on Linux and `registry-redhat-machine` on a Mac use it.
+
+To be asked for it never again, put it in the vault once (`make vault-edit`, a YubiKey touch). The vault is shared by every
+machine, so one entry serves the Linux laptop and the Mac:
+
+```yaml
+vault_registry_tokens:
+  - registry: registry.redhat.io
+    username: "1234567|name"
+    token: "the service account token"
+```
+
+Then `relogin registry-redhat-machine` (or `make containers`) on the Mac reads it and needs only the touch and PIN; `relogin`
+asks for a username and token only when `make containers` leaves root in the podman machine logged out: the vault has no
+`registry.redhat.io` entry, the entry's token is wrong or revoked, or the touch or PIN was not given (the lines above the
+prompt say which; `make containers` prints a warning for a bad token). A personal Mac lists `registry.redhat.io` in `containers_macos_machine_registries` in
+`config.yml`; its `containers_registry_login_hosts` stays empty and is not consulted for the machine login.
 
 ## Add or customize a login
 
