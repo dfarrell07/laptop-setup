@@ -44,8 +44,9 @@ todo-here path                         # print the spool directory
   at the same time never share a file: different IDs both land, the same ID leaves one whole item (the last rename wins),
   and a reader never sees a half-written item. Agents on one account share the 100-item limit; a full account is a refusal
   (exit 1, nothing written), never a silent drop. The count and the write run under a `flock` on a private `.lock` file in the
-  account's directory (a holder that never lets go makes `add` give up after 10 seconds with a message), so two adders cannot both
-  take the last slot. Keep one ID per need and re-add it to keep a held item current. Tests:
+  account's directory (a holder that never lets go makes `add` give up after 10 seconds with a message and exit 75: try again,
+  the spool is fine), so two adders cannot both take the last slot. Keep one ID per need and re-add it to keep a held item
+  current. Tests:
   `test_many_agents_adding_at_once_lose_and_duplicate_nothing` and its neighbours.
 - **Who cleared an item**: each `done` appends a line (time, ID, the item's `by` in quotes, the agent session name and the first 8
   characters of the Claude session id) to `.done-log` in the account's own directory, `$(todo-here path)/<uid>/.done-log`;
@@ -161,9 +162,9 @@ a root password or sudo, a YubiKey touch, a browser or SSO login, a reboot, or s
    `todo-here done ID`. Clear items you added that turned out not to be needed any more.
 
 Use your own account's copy (`~/.local/bin/todo-here`, or `/Users/Shared/todo-here-bin/todo-here` on macOS and
-`/usr/local/bin/todo-here` on Linux when you run as another account). If the tool exits 2, the spool is missing or unsafe:
-say so in your report instead of working around it, and keep the step as a line `Owner: ID | N | W | C` in your
-handoff or result file so a later sweep can add it. Tested in `scripts/test-todo-here.py`.
+`/usr/local/bin/todo-here` on Linux when you run as another account). If the tool exits 75, another process held the spool's
+lock: run it again. If it exits 2, the spool is missing or unsafe: say so in your report instead of working around it, and keep the
+step as a line `Owner: ID | N | W | C` in your handoff or result file so a later sweep can add it. Tested in `scripts/test-todo-here.py`.
 
 ## The steward
 
