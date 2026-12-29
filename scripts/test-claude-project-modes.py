@@ -209,6 +209,9 @@ class ProjectModeTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual(json.loads((repo3 / '.claude/settings.local.json').read_text())['permissions']['defaultMode'],
                          'acceptEdits')
+        tracked = [p for p in out['problems'] if 'is tracked by git' in p]
+        self.assertEqual(len(tracked), 1, out)
+        self.assertNotIn('gitignore', tracked[0], 'adding it to a gitignore does not help a tracked file')
 
     def test_malformed_systemd_environment_line_does_not_crash(self):
         (self.units / 'bad.service').write_text('[Service]\nEnvironment="UNCLOSED\nExecStart=/usr/bin/true\n')
