@@ -256,6 +256,10 @@ class OwnerTodoTests(unittest.TestCase):
         rows = [{'name': 'ci-registry', 'title': 'CI registry', 'state': 'expiring', 'fix': 'ci-login'},
                 {'name': 'keyring', 'title': 'Keyring', 'state': 'missing', 'fix': 'keyring-login'}]
         self.assertEqual([i['name'] for i in build([], rows)['items']], ['keyring', 'ci-registry'])
+        # with no deadline the keyring stays among the other logins, after the chunks
+        rows[0]['state'] = 'missing'
+        result = build([chunk('sys_time_dns', 'DIRTY', root=True)], rows)
+        self.assertEqual([i['name'] for i in result['items']], ['sys_time_dns', 'ci-registry', 'keyring'])
 
     def test_command_line_reads_files_and_prints_json(self):
         with tempfile.TemporaryDirectory() as directory:

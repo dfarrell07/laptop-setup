@@ -486,16 +486,17 @@ def action_items(state, actions, chunk_done, acks, linux, now=None, probe=run_pr
 
 
 def order_items(items, catalog, unknown=()):
-    """Order by the catalog, actions just before the chunk they name, logins last (one that is about to expire first); mark what waits on another listed step.
+    """Order by the catalog, actions just before the chunk they name, logins last (one that is about to expire first, with a keyring step before it); mark what waits on another listed step.
     Returns the items with `blocked_by`; the first without it is what to run next."""
     names = list(catalog)
+    deadline = any(i['kind'] == 'login' and i.get('state') == 'expiring' for i in items)
     def rank(item):
         if item['kind'] == 'chunk':
             return (names.index(item['name']) if item['name'] in names else len(names), 1)
         if item['kind'] == 'action':
             before = item.get('before')
             return (names.index(before) if before in names else len(names), 0)
-        if item.get('name') == 'keyring':
+        if item.get('name') == 'keyring' and deadline:
             return (-2, 0)  # the logins are kept in it: one with a deadline cannot be renewed while it is locked
         return (-1 if item.get('state') == 'expiring' else len(names) + 1, 0)  # a login with a deadline comes before the rest
     ordered = sorted(items, key=rank)
