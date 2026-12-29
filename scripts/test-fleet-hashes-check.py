@@ -45,6 +45,11 @@ class Parse(unittest.TestCase):
         self.assertEqual(fhc.parse_todo(TODO, 'fleet-sign-thinkpad'), (CAT, SWARM))
         self.assertEqual(fhc.parse_todo(TODO, 'fleet-sign-mac'), (OTHER, OTHER))
 
+    def test_a_wrapped_line_between_the_words_still_gives_the_hashes(self):
+        text = (f'dfarrell: fleet-sign-thinkpad  [YubiKey touch]  Sign\n    why: Expected: catalog\n         sha256 {CAT} and swarm\n'
+                f'         digest {SWARM} (main)\n')
+        self.assertEqual(fhc.parse_todo(text, 'fleet-sign-thinkpad'), (CAT, SWARM))
+
     def test_a_missing_item_is_none_and_one_without_hashes_is_unknown(self):
         self.assertIsNone(fhc.parse_todo(TODO, 'fleet-sign-nothing'))
         with self.assertRaises(fhc.Unknown):

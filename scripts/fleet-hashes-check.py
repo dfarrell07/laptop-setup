@@ -27,8 +27,8 @@ HEX = r'([0-9a-f]{64})'
 # `catalog sha256   X`
 CATALOG_RE = re.compile(r'^catalog sha256\s+' + HEX, re.M)
 SWARM_RE = re.compile(r'^swarm signing digest\s+' + HEX, re.M)
-TODO_CATALOG_RE = re.compile(r'catalog sha256\s+' + HEX)
-TODO_SWARM_RE = re.compile(r'swarm digest\s+' + HEX)
+TODO_CATALOG_RE = re.compile(r'catalog\s+sha256\s+' + HEX)  # `todo-here list` wraps long lines, even between two words
+TODO_SWARM_RE = re.compile(r'swarm\s+digest\s+' + HEX)
 
 
 class Unknown(Exception):
