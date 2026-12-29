@@ -281,14 +281,14 @@ settings:
     enabled: true
     workers: 1       # 1 or 2
     prompts: elastic # folder name under prompts/
-    content: open
+    content: personal
 tasks:               # at most 60
   - id: merges-laptop-setup       # a-z 0-9 -, unique, at most 40
     cron: "30 6 * * 1-5"          # five fields, or @hourly @daily @weekly
     prompt: prompts/01-laptop-setup-recent-merges.txt
     sha256: <hash of that file>   # the prompt is run only if its bytes match
     kind: review                  # lookup, review or audit
-    content: open                 # open, internal or personal
+    content: personal             # open, internal or personal; a prompt with a CHECKOUT line is personal
     web: false                    # optional, default false: no web search, shell network or gh in the run
     guard: ~/src/notes            # optional: run this repository's hooks and deny rules inside the run
     timeout_min: 40               # optional, 5 to 60; default 50. The staged catalog uses the prompt's budget plus 15
