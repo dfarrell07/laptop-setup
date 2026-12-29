@@ -56,14 +56,18 @@ def data_dir(platform):
     return os.path.join(home, '.config', 'google-chrome')
 
 
-def profile_directory(directory, name):
+def profile_directory(directory, name, platform):
     try:
         with open(os.path.join(directory, 'Local State'), encoding='utf-8') as handle:
             state = json.load(handle)
     except FileNotFoundError:
         return FALLBACK_DIRECTORY  # Chrome has not run yet
     except (OSError, ValueError) as err:
-        fail("cannot read Chrome's Local State (%s); quit Chrome and retry" % type(err).__name__)
+        remedy = 'quit Chrome and retry'
+        if isinstance(err, PermissionError) and platform == 'darwin':  # macOS app data protection
+            remedy = ('macOS is blocking it: turn on Full Disk Access (System Settings, Privacy & Security) for the '
+                      'terminal app in use, or for tmux inside tmux, then quit and reopen it')
+        fail("cannot read Chrome's Local State (%s); %s" % (type(err).__name__, remedy))
     profile = state.get('profile') if isinstance(state, dict) else None
     cache = profile.get('info_cache') if isinstance(profile, dict) else None
     matches = sorted(key for key, info in (cache.items() if isinstance(cache, dict) else [])
@@ -147,7 +151,7 @@ def main(argv, platform=sys.platform):
     if any(not arg.strip() or arg.strip().startswith('-') for arg in argv):
         fail('takes only URLs, none empty; it passes Chrome no flags (never remote debugging or automation)', 2)
     data = data_dir(platform)
-    directory = profile_directory(data, PROFILE_NAME)
+    directory = profile_directory(data, PROFILE_NAME, platform)
     flag = '--profile-directory=' + directory
     if platform == 'darwin':
         opener = shutil.which('open')  # PATH only, no fixed fallback: a caller (a test) can keep the real one out
