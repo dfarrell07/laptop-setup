@@ -976,6 +976,10 @@ sys.exit(p.returncode if p.returncode >= 0 else 1)'
 # server it started has left the group)
 LIMIT_PY='import os, signal, subprocess, sys
 p = subprocess.Popen(sys.argv[2:], start_new_session=True)
+def stop(*_):  # the job is unloaded: the run ends with it
+    os.killpg(p.pid, signal.SIGTERM)
+    sys.exit(143)
+signal.signal(signal.SIGTERM, stop)
 try:
     sys.exit(p.wait(timeout=float(sys.argv[1])))
 except subprocess.TimeoutExpired:
