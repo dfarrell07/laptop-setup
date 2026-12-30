@@ -145,7 +145,7 @@ QUEUE_MAX_AGE = 24 * 3600  # a fetched item that has found no free slot for this
 QUEUE_MAX = 20
 RATE_WAIT_MIN = 15
 ROOM_WAIT_MIN = 5  # between two asks for an account: delegate reads an account's usage at most this often
-RECENT_WALL_MIN = 360  # minutes a fired wall-clock minute is remembered (a fall-back repeats within the hour or two)
+RECENT_WALL_MIN = 26 * 60  # minutes a fired wall-clock minute is remembered: a fall-back, or a machine carried west, shows it again
 CLOCK_STEP_MIN = 60  # a step back of at most this many minutes does not make the scan start again
 RECENT_WALL_KEEP = 130  # how many are kept: a per-minute cron fires 60 times in the hour a fall-back repeats
 
@@ -577,13 +577,14 @@ def wall_key(dt):
     return [dt.year, dt.month, dt.day, dt.hour, dt.minute]
 
 
-def occurrences(cron, start_min, end_min):
+def occurrences(cron, start_min, end_min, left=None):
     """Scheduled occurrences in the epoch minutes (start_min, end_min], as (epoch minute, wall key), oldest first, by the
     wall clock of the local zone. Fall-back: a fixed-time job (no wildcard minute or hour) fires once for a wall minute the
     clock shows twice, however many other minutes of that hour it also matches; a wildcard job follows the clock.
-    Spring-forward: a wall minute the clock skipped fires once, at the first minute after the gap."""
+    Spring-forward: a wall minute the clock skipped fires once, at the first minute after the gap. left: what the wall clock
+    showed at start_min when that was earlier than this zone says (the machine was carried east): the same kind of gap."""
     out = []
-    prev = datetime.datetime.fromtimestamp(start_min * 60)
+    prev = left or datetime.datetime.fromtimestamp(start_min * 60)
     done = set()
     for e in range(start_min + 1, end_min + 1):
         dt = datetime.datetime.fromtimestamp(e * 60)
@@ -1380,6 +1381,10 @@ def clean_state(state, runs_root, staged_dir, snap_dir):
     out = {'v': 1, 'seen': None}
     if _num(state.get('seen')) is not None:
         out['seen'] = state['seen']
+    try:
+        out['seen_wall'] = wall_key(datetime.datetime(*[int(x) for x in state['seen_wall']][:5]))
+    except (KeyError, TypeError, ValueError, OverflowError):
+        pass  # none yet, or damaged: the zone counts as unchanged
     for key in ('last_tick', 'generation'):
         if _num(state.get(key)) is not None:
             out[key] = state[key]
@@ -2724,8 +2729,9 @@ def scan_clock(ctx, cat, ts):
     state = ctx.state
     now_min = int(ts // 60)
     seen = state.get('seen')
+    now_wall = wall_key(datetime.datetime.fromtimestamp(now_min * 60))
     if seen is None:
-        state['seen'] = now_min  # first tick ever: no history to catch up
+        state['seen'], state['seen_wall'] = now_min, now_wall  # first tick ever: no history to catch up
         return
     if 0 < seen - now_min <= CLOCK_STEP_MIN:
         # A small step back (an NTP correction): everything up to `seen` was already registered, so nothing is scanned
@@ -2736,7 +2742,7 @@ def scan_clock(ctx, cat, ts):
     if seen > now_min:
         # The clock went back (a correction, a bad battery or an NTP step). Scanning from a `seen` in the future would find
         # nothing until the clock caught up, and a `pending` from that future would run at once: start again from here.
-        state['seen'] = now_min
+        state['seen'], state['seen_wall'] = now_min, now_wall
         for task in cat.tasks:
             st = ctx.task_state(task['id'])
             # a wall minute from the future was fired by a clock that was wrong: it must not hide the real one
@@ -2750,20 +2756,25 @@ def scan_clock(ctx, cat, ts):
     start = max(seen, now_min - SCAN_CAP_MIN)
     if now_min <= start:
         return
+    # the wall clock at the last scan, when the time zone has changed since to one further east: the wall minutes it skipped
+    # were never shown to a scan, and a task due in them still runs once
+    left = datetime.datetime(*state['seen_wall']) if state.get('seen_wall') else None
+    if left is not None and not datetime.timedelta(0) < datetime.datetime.fromtimestamp(seen * 60) - left <= datetime.timedelta(hours=26):
+        left = None  # the same zone, one further west (recent_walls covers that), or no real wall clock
     for task in cat.tasks:
         cron = cat.crons.get(task['id'])
         st = ctx.task_state(task['id'])
         if cron is None:
             continue
-        found = occurrences(cron, start, now_min)
+        found = occurrences(cron, start, now_min, left if start == seen else None)
         if start > seen and not found:
             # a long absence: the minute scan covers only the last SCAN_CAP_MIN, and this task did not fire inside it; the
             # latest occurrence before that still counts (the task runs once, however long the machine was off)
             older = previous_at_or_before(cron, datetime.datetime.fromtimestamp(start * 60))
             if older is not None:
                 e = int(time.mktime(older.timetuple()) // 60)
-                if e > seen:
-                    found = [(e, wall_key(older))]
+                if e > seen or (left is not None and older > left):
+                    found = [(max(e, seen + 1), wall_key(older))]
         recent = [w for w in st.get('recent_walls', []) if now_min - w[1] <= RECENT_WALL_MIN]
         if not cron.clock:
             # a wall minute that already fired is not a second occurrence when a fall-back shows it again, even in a later
@@ -2781,7 +2792,7 @@ def scan_clock(ctx, cat, ts):
             ctx.log('task %s: %d earlier occurrences (from %s) were superseded by a later one'
                     % (task['id'], len(superseded), stamp(superseded[0] * 60)))
         st['recent_walls'] = recent[-RECENT_WALL_KEEP:]
-    state['seen'] = now_min
+    state['seen'], state['seen_wall'] = now_min, now_wall
 
 
 def snap_parent(ctx, task_id):

@@ -338,7 +338,7 @@ elastic_sha256:                   # one entry per prompts/<folder>/*.txt
 - **Cron.** Standard five-field syntax with ranges, lists and steps; names (`mon`, `jan`) and `a/n` without a range are refused.
   When both day-of-month and day-of-week are restricted, either matching fires (as in vixie cron). A cron that never fires within
   eight years (`0 0 30 2 *`) is refused. Times are the machine's local time; in a daylight-saving change a skipped time fires
-  once at the first minute after the gap and a repeated time fires once.
+  once at the first minute after the gap and a repeated time fires once. A change of the machine's time zone counts the same way.
 - **Catch-up has no time limit.** A tick registers the occurrences since the last one. If the machine was asleep or off through
   one or more fires of a task, that task runs once when the machine is back, however long it was away (a week off still runs a
   weekly task once); several missed times of one task are one run, never a backlog. The run reviews the data of the moment it

@@ -223,10 +223,13 @@ each occurrence.
 - **Spring forward.** A time that does not exist (02:30 on the change day) fires once, at the first minute after the gap. Tests
   cover the cron maths and a multi-tick run.
 - **Fall back.** A fixed wall time that happens twice (01:30 twice) must run once. The scheduler remembers the wall minutes it has
-  fired (`recent_walls`, for 6 hours) and skips a repeat. A **wildcard** schedule (`@hourly`, `*/10`) deliberately follows the
+  fired (`recent_walls`, for 26 hours) and skips a repeat. A **wildcard** schedule (`@hourly`, `*/10`) deliberately follows the
   clock instead: the repeated hour is a real hour, so it fires again. Round 2 found the memory was too small: a per-minute task
   fires 60 times in the repeated hour but only 50 were remembered, so the first ten repeated. It now keeps 130, with a test that
   steps through the hour.
+- **Another time zone.** The wall clock at the last scan is kept (`seen_wall`). When the machine is carried east, the wall minutes
+  the change skipped are handled like a spring forward: a task due in them runs once, at once. Carried west, a fixed wall time
+  that comes again is a repeat, as in a fall-back, and does not run a second time.
 - **Clock set back.** Two cases:
   - A **small step** (60 minutes or less, an NTP correction or a battery clock): the scan position is left where it was. Nothing
     is scanned again until the clock passes it, so an `@hourly` task does not run twice for one hour, and an occurrence that had
