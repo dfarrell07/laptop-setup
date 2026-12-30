@@ -675,7 +675,8 @@ manager says the watcher's timer is not running or its last run crashed. A catal
    fell due while the machine is off runs once on return, not once per missed day.
 3. `delegate-cron status` shows the last tick under two minutes ago and no task stopped.
 4. Nothing needs a touch or a password while you are away: the catalog is signed once, ticks need no key. Edits wait for you.
-5. To stop it at once with no change to the checkout: `delegate-cron pause`. To remove it: set `delegate_cron_enabled: false` and
+5. To stop new starts at once with no change to the checkout: `delegate-cron pause` (runs already going finish). Standing agents
+   are separate: [rollout-recovery.md](rollout-recovery.md) § "Everything scheduled off". To remove it: set `delegate_cron_enabled: false` and
    apply the chunk; the catalog folder, state, log and results stay.
 
 ## Tests
