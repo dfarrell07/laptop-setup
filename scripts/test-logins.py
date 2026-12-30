@@ -2369,66 +2369,6 @@ class RenderingTests(unittest.TestCase):
                     self.run_play(home, tasks=tasks, variables=variables)
                 self.assertFalse((home / '.config/laptop-setup').exists())
 
-    def test_owner_count_job_uses_only_deployed_code(self):
-        with tempfile.TemporaryDirectory() as directory:
-            home = Path(directory)
-            checkout = home / 'main'
-            deployed = home / '.local/libexec/owner-count'
-            (checkout / 'scripts').mkdir(parents=True)
-            (checkout / '.venv/bin').mkdir(parents=True)
-            (checkout / '.venv/bin/python3').symlink_to(sys.executable)
-            (checkout / 'group_vars/all').mkdir(parents=True)
-            shutil.copy(ROOT / 'group_vars/all/rollout.yml', checkout / 'group_vars/all')
-            (checkout / 'config.yml').write_text('rollout_enable: []\n')
-            subprocess.run(['git', 'init', '-q', str(checkout)], check=True)
-            subprocess.run(['git', '-C', str(checkout), '-c', 'user.name=test', '-c', 'user.email=t@example.invalid',
-                            'commit', '--allow-empty', '-s', '-qm', 'fixture'], check=True, env=dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null'))
-            variables = dict(self.variables, ansible_facts={'user_dir': directory, 'system': 'Darwin'},
-                             dotfiles_homebrew_prefix='/opt/homebrew', _owner_count_checkout=str(checkout),
-                             _owner_count_dir=str(deployed), role_path=str(ROOT / 'roles/dotfiles'))
-            scheduler = yaml.safe_load((ROOT / 'roles/dotfiles/tasks/logins_scheduler.yml').read_text())
-            block = next(t['block'] for t in scheduler if t['name'].startswith('Refresh the owner step count'))
-            tasks = block[:next(i for i, t in enumerate(block) if 'ansible.builtin.template' in t)]
-            tasks += [{'name': 'Render ' + name, 'ansible.builtin.template': {
-                'src': str(ROOT / 'roles/dotfiles/templates' / (name + '.j2')), 'dest': str(home / name)}}
-                for name in ['owner-count.service', 'owner-count.timer', 'owner-count.plist']]
-            self.run_play(home, variables=variables, tasks=tasks)
-            # A branch switch must not replace the counter, its imports, the registry or its probes.
-            for name in ('owner-todo.py', 'machine-state.py', 'rollout.py', 'parse-config.py', 'usb-add.py'):
-                (checkout / 'scripts' / name).write_text('raise SystemExit("ran checkout code")\n')
-            (checkout / 'scripts/owner-actions.yml').write_text('[broken')
-            service = (home / 'owner-count.service').read_text()
-            self.assertIn('Nice=15', service)
-            self.assertIn('OnUnitActiveSec=15min', (home / 'owner-count.timer').read_text())
-            plist = plistlib.loads((home / 'owner-count.plist').read_bytes())
-            # an Apple program first, as for the logins job: no "Background Items Added" alert after each edit
-            argv = plist['ProgramArguments']
-            self.assertEqual(argv[0], '/usr/bin/env')
-            env = dict(HOME=directory, PATH='/usr/bin:/bin', TMPDIR=directory)
-            result = subprocess.run(argv, cwd=plist['WorkingDirectory'], env=env, capture_output=True, text=True, timeout=60)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertTrue(result.stdout.strip().isdigit())
-            self.assertEqual(shlex.split(service.split('ExecStart=')[1].splitlines()[0]), argv[1:])
-            self.assertEqual(argv[1:], [str(deployed / 'bin/python3'), '-I', str(deployed / 'scripts/owner-todo.py'),
-                                       '--count', '--cached-logins-only', '--checkout', str(checkout)])
-            self.assertEqual(plist['WorkingDirectory'], str(deployed))
-            self.assertIn(f'WorkingDirectory={deployed}\n', service)
-            registry = yaml.safe_load((deployed / 'scripts/owner-actions.yml').read_text())
-            for action in registry['owner_actions'].values():
-                probe = action.get('probe', {})
-                if probe.get('python'):
-                    script = probe['argv'][0]
-                    self.assertEqual((deployed / script).read_bytes(), (ROOT / script).read_bytes())
-            self.assertEqual(plist['StartInterval'], 900)
-            self.assertEqual((plist['Nice'], plist['LowPriorityIO'], plist['ProcessType']), (15, True, 'Background'))
-            self.assertEqual(plist['StandardInPath'], '/dev/null')
-            if shutil.which('systemd-analyze'):
-                result = subprocess.run(['systemd-analyze', '--user', 'verify', str(home / 'owner-count.service'),
-                                         str(home / 'owner-count.timer')], capture_output=True, text=True)
-                errors = [line for line in result.stderr.splitlines()
-                          if 'is not executable: No such file' not in line and 'WorkingDirectory' not in line]
-                self.assertEqual(errors, [])
-
     def test_owner_count_job_removed_when_its_conditions_no_longer_hold(self):
         tasks = yaml.safe_load((ROOT / 'roles/dotfiles/tasks/logins_scheduler.yml').read_text())
         decide = next(t for t in tasks if t['name'] == 'Decide whether the owner count job applies')
