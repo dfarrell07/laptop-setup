@@ -200,7 +200,8 @@ commit (raise `serial`) and one signature. Developer agents that push branches a
 note keepers stay
 `draft-only`. A reviewer or tester that only needs to push branches gets `posture: no-post`: the same deny list without the
 `git push` rules, so it still posts, approves and merges nothing. It also denies the common ways to skip the pre-push hook or
-change the credential helper; like a `normal` agent, nothing denies a push to its own repository's main. Apply `agents_swarm`
+change the credential helper (reading those settings too);
+like a `normal` agent, nothing denies a push to its own repository's main. Apply `agents_swarm`
 and `dotfiles` on every machine of the spec before signing one that uses it.
 The deny rules are advice (see Honest limits): they stop the named `git` and `gh`
 write forms, not a script or `curl`, and they leave read-only `gh release list`, `gh secret list` and `git config` open. Which

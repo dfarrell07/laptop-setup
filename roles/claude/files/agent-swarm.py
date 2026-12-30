@@ -91,7 +91,7 @@ TITLE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 '_.,&():-]{0,59}\Z")  # agent-star
 # without the git push rules: the agent pushes branches and posts nothing. It denies the ways round the pre-push hook and
 # the gh credential helper, which keep tokens off others' repos
 POSTURE_SHA256 = {'draft-only': 'a901519d5ae91889ccbfa8517645bd18990826c26ad18c0b81de405cae643c06',
-                  'no-post': 'c1d6c6fe22b07dc4a319f62e929dc157d20cd0b3263b19c04359be3c6dbeb6b7'}
+                  'no-post': '6832ec773fd5d6176b0fb5477a7a4d5591c7fded3ca7d5e9ff8439fbd8309877'}
 LOCK_WAIT = 10  # seconds apply waits for another apply
 NAME_BUDGET = 40  # agent-start's --name cap; the swarm passes <agent>-<sched>-<7 base36 characters>
 

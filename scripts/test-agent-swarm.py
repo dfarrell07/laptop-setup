@@ -163,12 +163,13 @@ exit "${AF_RC:-0}"
 '''
 
 
-def denied(rules, command):  # Claude Code's Bash rules: * matches any text, and a trailing ":*" is " *" or nothing
+def denied(rules, command):  # Claude Code's Bash rules: * matches any text; before a trailing ":*" it is literal
     for rule in rules:
         body = rule[len('Bash('):-1]
-        word = body.endswith(':*')
-        pattern = '.*'.join(map(re.escape, (body[:-2] if word else body).split('*')))
-        if re.fullmatch(pattern + ('( .*)?' if word else ''), command):
+        if body.endswith(':*'):
+            if command == body[:-2] or command.startswith(body[:-2] + ' '):
+                return True
+        elif re.fullmatch('.*'.join(map(re.escape, body.split('*'))), command):
             return True
     return False
 
@@ -2158,11 +2159,13 @@ class Snapshot(Signatures):
                 for name in ('draft-only', 'no-post')}
         kept = [rule for rule in deny['draft-only'] if 'push' not in rule]
         self.assertEqual(deny['no-post'][:len(kept)], kept)
+        for rule in deny['no-post']:  # such a rule would never match
+            self.assertFalse(rule.endswith(':*)') and '*' in rule[:-3], rule)
         for command in ('git push origin topic', 'git push -u origin fix/main-menu', 'git -C wt push fork main-menu',
                         'git push origin HEAD:topic', 'git push --force-with-lease origin master-plan', 'git push -d fork topic',
                         'git grep core.hooksPath docs', 'git diff origin/main -- scripts/pr-land.py',
                         'python3 scripts/test-pr-land.py', 'gh pr view 1 --json mergeable', 'gh -R o/r pr list',
-                        'gh issue view 1', 'gh pr checks 1'):
+                        'gh issue view 1', 'gh pr checks 1', 'gh pr -R o/r view 1 --json comments'):
             self.assertFalse(denied(deny['no-post'], command), command)
         for command in ('git push --no-verify origin topic', 'git -C wt push --no-verify origin topic',
                         'git -c core.hooksPath=/dev/null push origin topic', 'git -c core.hookspath=x push u topic',
@@ -2170,7 +2173,11 @@ class Snapshot(Signatures):
                         'git -c url.a.pushInsteadOf=b push u topic', 'GIT_CONFIG_COUNT=1 git push u topic',
                         'git send-pack o topic', 'scripts/pr-land.py 1', 'gh pr comment 1', 'gh pr new',
                         'gh -R o/r pr merge 1', 'gh pr -R o/r comment 1', 'gh issue -R o/r comment 1',
-                        'gh -R o/r pr ready 1', 'gh --repo o/r issue close 1', 'gh issue unlock 1'):
+                        'gh -R o/r pr ready 1', 'gh --repo o/r issue close 1', 'gh issue unlock 1', 'gh -R o/r pr merge',
+                        'gh pr -R o/r review 1 --approve', 'gh -R o/r release create v1', 'gh pr revert 1',
+                        'gh discussion comment 1', '.venv/bin/python3 scripts/pr-land.py 1', '/r/scripts/pr-land.py 1',
+                        'git -c credential.https://github.com.helper=x push u topic',
+                        'git config credential.https://github.com.helper x'):
             self.assertTrue(denied(deny['no-post'], command), command)
 
     def test_a_no_post_agent_gets_its_own_posture_file(self):
