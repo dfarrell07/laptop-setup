@@ -390,10 +390,44 @@ class Policy(NotesCase):
 
     def test_secrets_are_refused_with_nothing_written(self):
         for text in ('-----BEGIN OPENSSH PRIVATE KEY-----', 'ghp_' + 'a' * 30, 'AKIA' + 'A' * 16, 'password: hunter2hunter2',
-                     'AGE-SECRET-KEY-1ABCDEF'):
+                     'AGE-SECRET-KEY-1ABCDEF', 'github_pat_' + 'a1' * 15, 'sk-proj-' + 'a1_' * 10, 'sk-ant-' + 'a1-' * 10, 'xapp-1-' + 'a' * 12,
+                     'Authorization: Bearer ' + 'a1.' * 10, 'Bearer Zm9v/YmFyYmF6cXV4MTIzNDU2Nzg5MA=='):
             err = self.refused('--area', 'review', '--id', 'i', '--event', 'item', payload={'x': text})
             self.assertIn('secret', err)
             self.assertNotIn(text, err)
+
+    def test_names_that_only_look_like_tokens_are_not_refused(self):
+        for text in ('sk-ssh-ed25519-cert-v01@openssh.com', 'fix-sk-learn-compatibility-in-the-notebook', 'xapp-config-for-slack',
+                     'Bearer roles/claude/files/agent-notes.py', 'forbearer roles/claude/files/agent-notes.py',
+                     'Bearer /roles/claude/files/agent-notes-v2.py is next'):
+            with self.subTest(text=text):
+                done = self.m1.append('review', 'i', 'item', {'x': text})
+                self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_secret_under_a_camel_case_key_is_refused_and_prose_is_not(self):
+        value = 'y' * 12
+        for key in ('accessToken', 'apiKey', 'clientSecret', 'privateKey', 'dbPassword', 'ACCESSToken', 'AWSSecretKey'):
+            with self.subTest(key=key):
+                self.assertIn('secret', self.refused('--area', 'review', '--id', 'i', '--event', 'item', payload={key: value}))
+        for key in ('tokenizer', 'passwordless', 'keyboard'):      # the word must stand alone
+            with self.subTest(key=key):
+                done = self.m1.append('review', 'i', 'item', {key: value})
+                self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_secret_nested_under_a_sensitive_key_is_refused(self):
+        for payload in ({'token': ['y' * 12]}, {'credentials': {'value': 'y' * 12}}, {'a': {'secretKey': [{'b': 'y' * 12}]}}):
+            with self.subTest(payload=payload):
+                self.assertIn('secret', self.refused('--area', 'review', '--id', 'i', '--event', 'item', payload=payload))
+        done = self.m1.append('review', 'i', 'item', {'token': ['short'], 'tokenizer': {'v': 'y' * 12}})
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_payload_nested_too_deep_is_refused_for_that_and_not_as_a_secret(self):
+        deep = {'a': 1}
+        for _ in range(21):
+            deep = {'a': deep}
+        err = self.refused('--area', 'review', '--id', 'i', '--event', 'item', payload=deep)
+        self.assertIn('nested more than 20 levels', err)
+        self.assertNotIn('secret', err)
 
     def test_unknown_area_event_and_id_are_refused(self):
         self.assertIn('unknown area', self.refused('--area', 'nope', '--id', 'i', '--event', 'item'))
