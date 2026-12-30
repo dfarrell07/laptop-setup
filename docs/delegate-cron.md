@@ -588,8 +588,9 @@ How it behaves:
   run that wrote none records nothing and is fetched again. A CI result that finishes after the last ok run does not change the
   head or update time, so it is not seen until the next snapshot; there the prompts still read the checks of every pull request
   they skip and report a failure no kept `findings.md` has.
-- **Time:** a fetch runs inside one tick and is not cut short; a slow GitHub can hold the tick lock for minutes, and the next ticks
-  skip while it does.
+- **Time:** a fetch runs inside one tick; a slow GitHub can hold the tick lock for minutes, and the next ticks skip while it does. A
+  tick still going after ten minutes is ended (by systemd, and by itself on macOS, where launchd has no such limit; where it hung
+  is then in `~/Library/Logs/delegate-cron.log`), and the next one goes on.
 - **The module** `delegate-cron-prefetch.py` sits next to the script (mode 0700, owned by you, not group- or world-writable, or it
   is not loaded) and is loaded only when a task asks for a prefetch. `validate` refuses a task whose `prefetch` is not valid.
   State and queue entries are re-checked on every tick: a snapshot path, item name or commit step outside what this script

@@ -4601,6 +4601,33 @@ class CommandTests(Base):
         self.assertIn('no task nope', err)
         self.assertEqual(len(self.env.runs()), 2)
 
+    def test_a_tick_that_hangs_ends_itself_says_where_and_frees_the_lock(self):
+        self.env.write_catalog([task()])
+        self.env.tick(self.at(6, 0))
+        pipe, trace = os.pipe(), self.env.tmp / 'stderr'
+
+        def hung_read(_ctx):
+            os.read(pipe[0], 1)
+
+        pid = os.fork()
+        if pid == 0:  # the tick, as launchd would start it: nothing outside it has a time limit
+            try:
+                os.dup2(os.open(trace, os.O_WRONLY | os.O_CREAT, 0o600), 2)
+                self.env.dc.UNIT_TIMEOUT, self.env.dc.harvest = 1, hung_read
+                self.env.dc.cmd_tick(None, self.env.settings)
+            finally:
+                os._exit(0)
+        end = time.monotonic() + 20
+        while os.waitpid(pid, os.WNOHANG) == (0, 0):
+            if time.monotonic() > end:
+                os.kill(pid, 9)
+                os.waitpid(pid, 0)
+                self.fail('the tick still hangs')
+            time.sleep(0.1)
+        self.assertIn('in hung_read', trace.read_text())
+        self.env.tick(self.at(6, 30))
+        self.assertEqual(len(self.env.runs()), 1)
+
     def test_run_refuses_an_untrusted_catalog(self):
         self.env.write_catalog(sign=False)
         code, out, err = self.env.cli('run', 't1')
