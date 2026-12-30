@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """scripts/fleet-agents.py (make fleet-agents, fleet-ensure-on, fleet-ensure-off): restage a swarm choice, and the ensure switch.
 A temporary home, a fake `agent-swarm` and a fake `make` that log their arguments; no key, no touch, no network."""
+import contextlib
 import importlib.util
 import json
 import os
@@ -140,6 +141,15 @@ class Case(unittest.TestCase):
         with mock.patch.dict(os.environ, env):
             return fa.ensure(mock.Mock(state=state), out=self.out.append, home=self.home, root=self.root,
                              make=str(self.tmp / 'make'))
+
+    @contextlib.contextmanager
+    def raises_unedited(self, state):
+        """A config.yml that cannot be edited: `on` refuses; `off` stops the timer all the same, then fails and says so."""
+        with mock.patch.object(fa, 'stop_timer', return_value=True) as stopped, \
+                self.assertRaises(fa.Refusal if state == 'on' else fa.StepFailed) as caught:
+            yield caught
+        self.assertEqual(stopped.call_count, 0 if state == 'on' else 1)
+        self.assertEqual('config.yml not changed' in str(caught.exception), state == 'off')
 
 
 class AgentsTests(Case):
@@ -285,7 +295,7 @@ class EnsureTests(Case):
                 self.assertEqual(handle.read(), after)
         with open(self.config, 'w', newline='') as handle:
             handle.write('agent_swarm_ensure_enabled: true\n"agent_swarm_ensure_enabled": true\n')
-        with self.assertRaises(fa.Refusal):
+        with self.raises_unedited('off'):
             self.ensure('off')
 
     def test_on_is_refused_while_the_account_of_an_agent_to_start_is_signed_out(self):
@@ -723,12 +733,24 @@ class EnsureTests(Case):
                      'agent_swarm_ensure_enabled: # keep\n  true\n', 'agent_swarm_ensure_enabled: maybe\n',
                      'agent_swarm_ensure_enabled:\n'):
             self.config.write_text(text)
-            for state in ('on', 'off'):
-                with self.assertRaises(fa.Refusal, msg=(text, state)):
-                    self.ensure(state)
+            with self.assertRaises(fa.Refusal, msg=text):
+                self.ensure('on')
+            deployed = self.home / '.local/libexec/agent-swarm/settings.json'
+            deployed.parent.mkdir(parents=True, exist_ok=True)
+            deployed.write_text('{"ensure_enabled": true}')
+            with self.raises_unedited('off'):
+                self.ensure('off')
+            self.assertEqual(json.loads(deployed.read_text()), {'ensure_enabled': False}, text)
             self.assertEqual(self.config.read_text(), text)
         self.config.write_text('# agent_swarm_ensure_enabled: true is the example\nx: 1\n')  # a comment is no key
         self.assertEqual(self.ensure('on'), 0)
+
+    def test_every_yaml_word_for_true_or_false_is_edited(self):
+        for word in ('yes', 'On', 'no', 'OFF', "'yes'"):
+            for value in (True, False):
+                self.config.write_text(f'agent_swarm_ensure_enabled: {word}  # mine\n')
+                fa.write_config(self.config, value)
+                self.assertEqual(self.config.read_text(), f'agent_swarm_ensure_enabled: {str(value).lower()}  # mine\n', word)
 
     def test_adding_the_line_to_a_crlf_file_uses_crlf(self):
         with open(self.config, 'w', newline='') as handle:
@@ -751,7 +773,7 @@ class EnsureTests(Case):
 
     def test_an_escaped_quoted_key_is_refused_and_pyyaml_vouches_for_the_result(self):
         self.config.write_text('"agent_swarm_ensure_ena\\u0062led": true\n')
-        with self.assertRaises(fa.Refusal):  # off cannot reach a key the text edit does not see
+        with self.raises_unedited('off'):  # off cannot reach a key the text edit does not see
             self.ensure('off')
         self.config.write_text('profile: work\n')
         with mock.patch.object(fa, 'parsed_config', return_value={fa.SWITCH: False}), self.assertRaises(fa.Refusal) as caught:
@@ -921,9 +943,9 @@ class EnsureFailureCaseTests(Case):
             for text in ('agent_swarm_ensure_enabled: true\nagent_swarm_ensure_enabled: false\n',
                          'agent_swarm_ensure_enabled: false\nx: 1\n"agent_swarm_ensure_enabled": false\n'):
                 self.config.write_text(text)
-                with self.assertRaises(fa.Refusal, msg=(state, text)) as caught:
+                with self.raises_unedited(state) as caught:
                     self.ensure(state)
-                self.assertEqual(str(caught.exception), 'agent_swarm_ensure_enabled appears 2 times in config.yml: keep one and run this again')
+                self.assertIn('agent_swarm_ensure_enabled appears 2 times in config.yml: keep one and run this again', str(caught.exception))
                 self.assertEqual(self.config.read_text(), text)
         self.assertEqual(self.applies(), [])
 
@@ -942,7 +964,7 @@ class EnsureFailureCaseTests(Case):
                             ('off', 'agent_swarm_ensure_enabled: false\n"agent_swarm_ensure_ena\\u0062led": true\n')):
             self.config.write_text(text)
             self.log.unlink(missing_ok=True)
-            with self.assertRaises(fa.Refusal, msg=(state, text)) as caught:
+            with self.raises_unedited(state) as caught:
                 self.ensure(state)
             self.assertIn('still read', str(caught.exception))
             self.assertEqual(self.config.read_text(), text)
