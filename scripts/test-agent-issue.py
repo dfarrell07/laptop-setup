@@ -143,7 +143,11 @@ class AgentIssueTests(unittest.TestCase):
         self.prs([pr])
 
     def ready(self, claim, **kw):
-        return self.ok('ready', claim, '--pr', '7', '--head', HEAD, session=kw.get('session', 'dev-1'))
+        """The developer calls it ready, and no agent merged it in its day (unless fresh)."""
+        out = self.ok('ready', claim, '--pr', '7', '--head', HEAD, session=kw.get('session', 'dev-1'))
+        if not kw.get('fresh'):
+            self.edit(claim, ready_at=int(time.time()) - 90000)
+        return out
 
     def test_an_issue_is_filed_once_per_repository_whatever_its_spacing(self):
         first = self.add('One  thing\nis broken.')
@@ -448,6 +452,53 @@ class AgentIssueTests(unittest.TestCase):
         done = self.run_tool('add', '--repo', 'proj', '--file', str(secret))
         self.assertNotEqual(done.returncode, 0)
         self.assertEqual(self.records('issues'), {})
+
+    def test_an_agent_merges_only_the_ready_pull_request_at_the_reviewed_commit(self):
+        claim = self.request(self.add())
+        self.started(claim)
+        self.pr(claim)
+        other = 'b' * 40
+
+        def refused(head=HEAD, session='peer'):
+            done = self.run_tool('merge', claim, '--head', head, session=session)
+            self.assertEqual(done.returncode, 1, done.stdout)
+            log = self.work / 'gh.log'
+            self.assertNotIn('pr merge', log.read_text() if log.exists() else '')
+            return done.stderr
+
+        self.assertIn('no pull request called ready', refused())
+        self.ready(claim)
+        self.assertIn('never merges', refused(session=f'claude-personal-proj-fix-{claim}'))
+        self.assertIn('the commit you reviewed', refused(head=other))
+        for change in ({'headRefOid': other}, {'number': 8}, {'isDraft': True}, {'state': 'CLOSED'}, {'mergeable': 'CONFLICTING'},
+                       {'baseRefName': 'release'}, {'statusCheckRollup': [{'conclusion': 'FAILURE'}]}, {'isCrossRepository': True}):
+            with self.subTest(change=change):
+                self.pr(claim, **change)
+                refused()
+        self.pr(claim)
+        self.ok('merge', claim, '--head', HEAD, session='peer')
+        merges = [line for line in (self.work / 'gh.log').read_text().splitlines() if line.startswith('pr merge')]
+        self.assertEqual(merges, [f'pr merge 7 -R someone/proj --rebase --match-head-commit {HEAD}'])
+
+    def test_a_ready_pull_request_is_an_agents_to_merge_for_a_day(self):
+        claim = self.request(self.add())
+        self.assertIn('hand it over', self.ok('prompt', claim, agentd=True))
+        self.started(claim)
+        self.pr(claim)
+        self.edit(claim, waiting=1)
+        self.ready(claim, fresh=True)
+        self.ok('tick', agentd=True)
+        self.assertEqual(self.listed(), [])
+        self.assertNotIn(' stuck ', self.ok('list'))  # its developer has done its part
+        self.edit(claim, ready_at=int(time.time()) + 10 ** 7)  # a clock that was wrong then hides nothing
+        self.ok('tick', agentd=True)
+        self.assertEqual(self.listed(), [f'fix-pr-{claim}'])
+        self.edit(claim, ready_at=int(time.time()) - 90000)
+        ready_at = self.records('claims')[claim]['ready_at']
+        self.ok('ready', claim, '--pr', '7', '--head', HEAD, session='dev-1')  # said again: no new day
+        self.assertEqual(self.records('claims')[claim]['ready_at'], ready_at)
+        self.ok('tick', agentd=True)
+        self.assertEqual(self.listed(), [f'fix-pr-{claim}'])
 
     def test_a_pull_request_closed_unmerged_drops_the_claim_even_while_the_list_fails(self):
         ident = self.add()
