@@ -648,7 +648,7 @@ def put_back(home, name, files):
     pending = []
     try:
         for rel in sorted(files, key=lambda rel: rel == SIGS[name]):
-            (folder / rel).parent.mkdir(parents=True, exist_ok=True)
+            (folder / rel).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             fd, tmp = tempfile.mkstemp(dir=(folder / rel).parent, prefix=(folder / rel).name + '.fleet-sign.')
             pending.append((tmp, folder / rel))
             with os.fdopen(fd, 'wb') as handle:
