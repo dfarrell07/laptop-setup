@@ -145,7 +145,9 @@
     - name: "SECURITY: Fail on krew checksum mismatch"
       ansible.builtin.fail:
         msg: "SECURITY: SHA256 checksum mismatch downloading krew: {{ ansible_failed_result.msg | default('') }}"
-      when: "'checksum' in (ansible_failed_result.msg | default('') | lower)"
+      when: >-
+        (_krew_verified_binary is defined and _krew_verified_binary is failed) or
+        'checksum' in (ansible_failed_result.msg | default('') | lower)
 
     - name: Record krew installation failure (CSB)
       ansible.builtin.include_tasks: "{{ common_project_root }}/common/tasks/csb-failure-handler.yml"

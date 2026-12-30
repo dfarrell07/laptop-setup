@@ -31,25 +31,17 @@
     - name: Check if root crontab exists
       ansible.builtin.stat:
         path: /var/spool/cron/root
+        get_checksum: false
+        get_mime: false
       register: system_root_crontab_stat
       failed_when: false
-
-    - name: Read root crontab if it exists
-      ansible.builtin.slurp:
-        src: /var/spool/cron/root
-      register: system_root_crontab_content
-      when: system_root_crontab_stat.stat.exists | default(false)
 
     - name: Warn if root crontab contains pre-existing jobs
       ansible.builtin.debug:
         msg: >-
-          WARNING: /var/spool/cron/root exists with content — pre-existing root cron
-          jobs may persist outside Ansible management:
-          {{ system_root_crontab_content.content | b64decode | trim }}
-      when:
-        - system_root_crontab_stat.stat.exists | default(false)
-        - system_root_crontab_content.content is defined
-        - (system_root_crontab_content.content | b64decode | trim) | length > 0
+          WARNING: /var/spool/cron/root exists ({{ system_root_crontab_stat.stat.size }} bytes).
+          Pre-existing root cron jobs may persist outside Ansible management.
+      when: system_root_crontab_stat.stat.size | default(0) > 0
 
     - name: Stat cron paths to harden (absent paths are legitimately skipped)
       ansible.builtin.stat:
@@ -85,17 +77,6 @@
       loop_control:
         label: "{{ item.item.path }}"
       when: item.stat.exists | default(false)
-      register: _system_cron_harden
-      failed_when: false
-
-    - name: Warn when cron permission hardening failed
-      ansible.builtin.debug:
-        msg: >-
-          WARNING: cron permission hardening failed for
-          {{ _system_cron_harden.results | selectattr('failed', 'defined') | selectattr('failed')
-             | map(attribute='item.item.path') | list }} — these paths keep their previous
-          owner/mode (CIS 5.1.2-5.1.7).
-      when: _system_cron_harden.results | selectattr('failed', 'defined') | selectattr('failed') | list | length > 0
 
     - name: Check whether /etc/cron.d exists
       ansible.builtin.stat:

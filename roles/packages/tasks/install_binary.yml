@@ -26,7 +26,7 @@
       check_mode: false
 
     - name: Fetch and SHA256-verify binary — {{ binary_name }}
-      when: version_string not in (_install_binary_check.stdout + _install_binary_check.stderr)
+      when: _install_binary_check.rc != 0 or version_string not in (_install_binary_check.stdout + _install_binary_check.stderr)
       ansible.builtin.get_url:
         url: "{{ url }}"
         dest: "{{ dest }}"

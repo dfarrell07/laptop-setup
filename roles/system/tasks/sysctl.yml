@@ -66,15 +66,18 @@
     - name: Assert no toggle-managed or hardening-critical keys in extra dicts
       ansible.builtin.assert:
         that:
-          - "(_item.dict.keys() | intersect(_managed_keys)) | length == 0"
+          - _managed_overrides | length == 0
         fail_msg: >-
           Managed sysctl keys
-          {{ _item.dict.keys() | intersect(_managed_keys) | join(', ') }}
+          {{ _managed_overrides | join(', ') }}
           found in {{ _item.name }}. Toggle-managed keys (sysrq, panic, ptrace_scope, io_uring,
           ip_forward, accept_ra, ...) are set through their system_* toggle variable in config.yml
           (see default.config.yml), not through system_sysctl_extra or system_sysctl_extra_additional.
           Static CIS/STIG keys (rp_filter, kptr_restrict, suid_dumpable, ...) cannot be overridden at all.
       vars:
+        _managed_overrides: >-
+          {{ _item.dict.keys() | map('string') | map('regex_replace', '^-+', '') | map('replace', '/', '.')
+             | map('regex_replace', '\\.+', '.') | map('regex_replace', '^\\.|\\.$', '') | intersect(_managed_keys) }}
         _managed_keys: >-
           {{ (system_sysctl_hardening.keys() | reject('eq', 'vm.swappiness') | list)
           + (_sysctl_toggle_values.keys() | list) + ['kernel.modules_disabled'] }}

@@ -4751,28 +4751,165 @@ class SystemSafetyTests(unittest.TestCase):
         sshd_names = [t.get('name', '') for t in yaml.safe_load((ROOT / 'roles/system/tasks/sshd.yml').read_text())]
         self.assertNotIn(names[fail_idx], sshd_names)
 
-    def test_usbguard_assertion_rejects_comment_only_rules(self):
-        """usbguard-rules.conf.j2 always renders 4 comment header lines, so stat.size > 0 never fails. The assertion
-        must verify at least one active allow rule in the deployed file."""
-        import base64
-        task = production_task('roles/system/tasks/usbguard.yml',
-                               'Assert USBGuard rules.conf has at least one allow rule (keyboard safety)')
-        template = jinja2.Environment(undefined=jinja2.StrictUndefined).from_string(
-            (ROOT / 'roles/system/templates/usbguard-rules.conf.j2').read_text())
-        empty_rendered = template.render(ansible_managed='test', system_usbguard_whitelist=[], system_usbguard_extra_rules=[])
-        self.assertGreater(len(empty_rendered), 0)
-        with self.assertRaises(AssertionError):
-            run_tasks([task], {
-                'system_usbguard_rules_stat': {'stat': {'exists': True, 'size': len(empty_rendered)}},
-                '_system_usbguard_rules_raw': {'content': base64.b64encode(empty_rendered.encode()).decode()},
-            })
-        good_rendered = template.render(ansible_managed='test',
-                                        system_usbguard_whitelist=['allow with-interface equals { 03:01:01 }'],
-                                        system_usbguard_extra_rules=[])
-        run_tasks([task], {
-            'system_usbguard_rules_stat': {'stat': {'exists': True, 'size': len(good_rendered)}},
-            '_system_usbguard_rules_raw': {'content': base64.b64encode(good_rendered.encode()).decode()},
-        })
+    def test_usbguard_rejects_empty_candidate_before_replacing_rules(self):
+        block = production_task('roles/system/tasks/usbguard.yml', 'Install and enable USBGuard')['block']
+        with tempfile.TemporaryDirectory() as directory:
+            dest = Path(directory) / 'rules.conf'
+            good = 'allow id 1050:0407'
+            dest.write_text(good)
+            tasks = block[next(i for i, t in enumerate(block) if t['name'].startswith('Warn about USBGuard')):
+                          next(i for i, t in enumerate(block) if t['name'].startswith('Enforce usbguard'))]
+            tasks = json.loads(json.dumps(tasks).replace('/etc/usbguard/rules.conf', str(dest))
+                               .replace('usbguard-rules.conf.j2', str(ROOT / 'roles/system/templates/usbguard-rules.conf.j2')))
+            for task in tasks:
+                if 'ansible.builtin.template' in task:
+                    task.pop('notify')
+                    for field in ('owner', 'group'):
+                        task['ansible.builtin.template'].pop(field)
+            variables = dict(_system_usbguard_pending=False, system_usbguard_whitelist=[], system_usbguard_extra_rules=[])
+            with self.assertRaisesRegex(AssertionError, 'no allow rules'):
+                run_tasks(tasks, variables)
+            self.assertEqual(dest.read_text(), good)
+            run_tasks(tasks, dict(variables, system_usbguard_extra_rules=[good]))
+            self.assertIn(good, dest.read_text().splitlines())
+
+    def test_sshd_failed_validation_preserves_previous_config(self):
+        deploy = production_task('roles/system/tasks/sshd.yml', 'Deploy and validate sshd hardening config')
+        with tempfile.TemporaryDirectory() as directory:
+            dest = Path(directory) / '00-hardening.conf'
+            candidate = Path(directory) / 'candidate'
+            candidate.write_text('broken\n')
+            # Isolate the drop-in transaction, including the production rescue.
+            deploy['block'] = deploy['block'][next(i for i, t in enumerate(deploy['block'])
+                                                   if 'Generate missing SSH host keys' in t['name']) + 1:]
+            deploy.pop('when')
+            deploy = json.loads(json.dumps(deploy).replace('/etc/ssh/sshd_config.d', directory)
+                                .replace('sshd-hardening.conf.j2', str(candidate)))
+            for task in deploy['block'] + deploy['rescue']:
+                task.pop('notify', None)
+                for module in ('ansible.builtin.template', 'ansible.builtin.copy'):
+                    for field in ('owner', 'group'):
+                        task.get(module, {}).pop(field, None)
+                if task['name'].startswith('Validate sshd config'):
+                    task['ansible.builtin.command']['cmd'] = '/usr/bin/false'
+            for old in (None, 'Port 722\nPasswordAuthentication no\n'):
+                if old:
+                    dest.write_text(old)
+                with self.assertRaisesRegex(AssertionError, 'validating 00-hardening'):
+                    run_tasks([deploy], {})
+                self.assertEqual(dest.read_text() if dest.exists() else None, old)
+
+    def test_fips_stops_before_firewall(self):
+        tasks = yaml.safe_load((ROOT / 'roles/system/tasks/main.yml').read_text())
+        core = next(i for i, t in enumerate(tasks) if t.get('ansible.builtin.import_tasks') == 'hardening_core.yml')
+        guards = [t for t in tasks[:core] if 'FIPS' in t['name']]
+        self.assertEqual(guards[0]['tags'], ['sys_remote_access'])
+        with self.assertRaisesRegex(AssertionError, 'FIPS is incompatible'):
+            run_tasks(guards, dict(csb_rhel=False, ansible_facts={'fips': True}))
+        run_tasks(guards, dict(csb_rhel=False, ansible_facts={'fips': False}))
+
+    def test_ssh_repair_checks_local_port_and_process(self):
+        task = production_task('roles/system/tasks/sshd.yml',
+                               'Detect sshd not yet listening on the configured port (interrupted earlier run)')
+        probe = task['ansible.builtin.shell']['cmd'].replace('{{ ssh_port | int }}', '722').replace("{{ 'ssh' if is_apt else 'sshd' }}", 'sshd')
+        for port, proc, expected in [(722, 'sshd', ''), (722, 'other', 'not-listening'), (1722, 'sshd', 'not-listening')]:
+            line = f'LISTEN 0 128 [::]:{port} *:* users:(("{proc}",pid=1,fd=3))'
+            script = f"systemctl() {{ :; }}\nss() {{ echo '{line}'; }}\n" + probe
+            self.assertEqual(subprocess.check_output(['/bin/bash', '-c', script], text=True).strip(), expected)
+
+    def test_identity_comes_from_invoking_uid(self):
+        tasks = yaml.safe_load((ROOT / 'pre-flight.yml').read_text())[0]['tasks']
+        capture = next(t for t in tasks if t['name'] == 'Capture real user identity for early checks')
+        account = pwd.getpwuid(os.getuid())
+        facts = run_tasks([capture], {})[0]['ansible_facts']
+        self.assertEqual((facts['real_user_id'], facts['real_user_home']), (account.pw_name, account.pw_dir))
+
+    def test_root_cron_notice_does_not_print_jobs(self):
+        block = yaml.safe_load((ROOT / 'roles/system/tasks/cron.yml').read_text())[0]['block']
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'root'
+            path.write_text('TOKEN=fixture-canary\n')
+            tasks = [t for t in block if 'root crontab' in t['name'] and 'non-root' not in t['name']]
+            tasks = json.loads(json.dumps(tasks).replace('/var/spool/cron/root', str(path)))
+            log = json.dumps(run_tasks(tasks, {}))
+            self.assertNotIn('fixture-canary', log)
+            self.assertIn(f'{path.stat().st_size} bytes', log)
+
+    def test_hardening_write_failures_are_fatal(self):
+        for filename, name in [('cron', 'Harden cron directory permissions (CIS 5.1.2-5.1.7)'),
+                               ('firmware', 'Harden fwupd configuration (OnlyTrusted, UriSchemes)')]:
+            with self.subTest(filename=filename):
+                task = production_task(f'roles/system/tasks/{filename}.yml', name)
+                task.pop('ansible.builtin.file' if filename == 'cron' else 'community.general.ini_file')
+                task['ansible.builtin.command'] = {'cmd': '/usr/bin/false'}
+                with self.assertRaisesRegex(AssertionError, 'non-zero return code'):
+                    run_tasks([task], dict(csb_rhel=False, system_is_container=False, _system_cron_harden_stat={
+                        'results': [{'item': {'path': 'fixture'}, 'stat': {'exists': True}}]}))
+
+    def test_aging_does_not_expire_password_on_apply(self):
+        source = yaml.safe_load((ROOT / 'roles/system/tasks/account_hardening.yml').read_text())
+        tasks = source[next(i for i, t in enumerate(source) if t.get('register') == '_shadow_entry_result') + 1:
+                       next(i for i, t in enumerate(source) if t['name'].startswith('Warn if password aging'))]
+        def replace_chage(tasks):
+            for task in tasks:
+                if task.get('register') == '_chage_result':
+                    task['ansible.builtin.command'] = {'cmd': '/usr/bin/true'}
+                replace_chage(task.get('block', []))
+        replace_chage(tasks)
+        for age in (1, 366, 396):
+            with self.subTest(age=age):
+                entry = ['x', str(20000 - age), '0', '99999', '7', '']
+                variables = dict(real_user_id='fixture', csb_rhel=False, system_is_container=False,
+                                 ansible_facts={'date_time': {'epoch': 20000 * 86400}},
+                                 system_pass_min_days=1, system_pass_max_days=365, system_pass_warn_age=7, system_inactive_days=30,
+                                 _shadow_entry_result={'ansible_facts': {'getent_shadow': {'fixture': entry}}})
+                if age > 365:
+                    with self.assertRaisesRegex(AssertionError, 'renew'):
+                        run_tasks(tasks, variables)
+                else:
+                    self.assertTrue(run_tasks(tasks, variables)[-1]['changed'])
+
+    def test_failed_version_probe_reinstalls_even_with_matching_output(self):
+        for kind in ('binary', 'tarball'):
+            with self.subTest(kind=kind):
+                download = yaml.safe_load((ROOT / f'roles/packages/tasks/install_{kind}.yml').read_text())[0]['block'][1]
+                task = {'ansible.builtin.debug': {'msg': 'repair'}, 'when': download['when'],
+                        'vars': {f'_install_{kind}_check': '{{ item }}', 'version_string': 'v2'},
+                        'loop': [dict(rc=rc, stdout=out, stderr='') for rc, out in [(0, 'v2'), (124, 'v2'), (127, ''), (0, 'v1')]]}
+                results = run_tasks([task], {})[0]['results']
+                self.assertEqual([r.get('skipped', False) for r in results], [True, False, False, False])
+
+    def test_unverified_krew_never_runs(self):
+        install = yaml.safe_load((ROOT / 'roles/packages/tasks/install_krew.yml').read_text())[0]
+        repair = next(t for t in install['block'] if t['name'].startswith('Install or repair'))
+        verify = next(t for t in repair['block'] if t['name'].startswith('Verify the extracted'))
+        main = yaml.safe_load((ROOT / 'roles/packages/tasks/main.yml').read_text())
+        stat_task = next(t for t in main if t.get('register') == '_krew_binary_stat')
+        plugins = next(t for t in main if t.get('name', '').startswith('Krew post-install'))
+        update = dict(plugins['block'][0], when=plugins['when'])
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            launcher = home / '.krew/bin/kubectl-krew'
+            launcher.parent.mkdir(parents=True)
+            marker = home / 'executed'
+            binary = home / 'krew-linux_amd64'
+            binary.write_text(f'#!/bin/sh\ntouch "{marker}"\n')
+            binary.chmod(0o755)
+            launcher.symlink_to(binary)
+            variables = dict(ansible_facts={'user_dir': directory}, _packages_linux_x86_work=True, csb_rhel=False,
+                             packages_krew_binary_sha256='0' * 64, _krew_bootstrap_tmpdir={'path': directory})
+            with self.subTest('failed repair'):
+                run_tasks([stat_task, update], variables)
+                self.assertFalse(marker.exists())
+            with self.subTest('matching launcher'):
+                import hashlib
+                digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+                run_tasks([stat_task, update], dict(variables, packages_krew_binary_sha256=digest))
+                self.assertTrue(marker.exists())
+            with self.subTest('checksum failure'):
+                install['block'] = [verify]
+                with self.assertRaisesRegex(AssertionError, 'SECURITY: SHA256'):
+                    run_tasks([install], variables)
 
     def test_unpinned_keyscan_host_skips_rescan_when_already_in_known_hosts(self):
         """Genuine TOFU: unpinned hosts must check known_hosts before ssh-keyscan so a changed key is not silently overwritten."""
@@ -4804,8 +4941,7 @@ class SystemSafetyTests(unittest.TestCase):
 
     def test_package_download_rescues_refail_on_checksum_mismatch(self):
         for rel in ('roles/packages/tasks/install_binary.yml', 'roles/packages/tasks/install_tarball.yml',
-                    'roles/packages/tasks/install_oc_opm.yml', 'roles/packages/tasks/install_kubectl_upstream.yml',
-                    'roles/packages/tasks/install_krew.yml'):
+                    'roles/packages/tasks/install_oc_opm.yml', 'roles/packages/tasks/install_kubectl_upstream.yml'):
             tasks = yaml.safe_load((ROOT / rel).read_text())
             rescues = [t['rescue'] for t in tasks if 'rescue' in t]
             self.assertTrue(rescues, rel)

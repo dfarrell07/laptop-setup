@@ -568,19 +568,21 @@
 - name: Stat krew binary after installation
   ansible.builtin.stat:
     path: "{{ ansible_facts['user_dir'] }}/.krew/bin/kubectl-krew"
+    follow: true
+    checksum_algorithm: sha256
   register: _krew_binary_stat
   when: _packages_linux_x86_work
 
-- name: Warn if krew binary is missing
+- name: Warn if krew binary is missing or unverified
   ansible.builtin.debug:
     msg: >-
-      WARNING: krew binary is missing at
+      WARNING: krew binary is missing or unverified at
       {{ ansible_facts['user_dir'] }}/.krew/bin/kubectl-krew; krew plugins are skipped.
       Installation may have failed (offline?). Re-run `make packages` when online,
       or install manually from https://krew.sigs.k8s.io/docs/user-guide/setup/install/
   when:
     - _packages_linux_x86_work
-    - not _krew_binary_stat.stat.exists
+    - (_krew_binary_stat.stat.checksum | default('')) != packages_krew_binary_sha256
     - not csb_detected
     - not ansible_check_mode  # install not simulated in check mode
 
@@ -588,11 +590,11 @@
   ansible.builtin.include_tasks: install_subctl_versions.yml
 
 - name: Krew post-install — plugin index update and SHA256-pinned plugin installation
-  # Guard: skip when the krew binary is absent (install failed or was skipped) so the rescue
+  # Guard: skip when the launcher target is missing or unverified (install failed or was skipped) so the rescue
   # below does not record a second, misleading krew-plugins failure.
   when:
     - _packages_linux_x86_work
-    - _krew_binary_stat.stat.exists | default(false)
+    - (_krew_binary_stat.stat.checksum | default('')) == packages_krew_binary_sha256
     - not ansible_check_mode  # plugin installs use tempfile paths check mode never creates
   block:
     - name: Update krew plugin index

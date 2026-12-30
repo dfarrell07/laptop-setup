@@ -223,28 +223,19 @@
     key: "{{ real_user_id }}"
     fail_key: false
   register: _shadow_entry_result
+  no_log: true
   check_mode: false
   when:
     - not csb_rhel
     - not system_is_container
     - real_user_id | length > 0
 
-- name: Set password aging and inactive lock for existing user account
-  ansible.builtin.command:
-    argv:
-      - chage
-      - -m
-      - "{{ system_pass_min_days }}"
-      - -M
-      - "{{ system_pass_max_days }}"
-      - -W
-      - "{{ system_pass_warn_age }}"
-      - -I
-      - "{{ system_inactive_days }}"
-      - "{{ real_user_id }}"
+- name: Check and apply password aging to the existing user account
   vars:
     _entry: "{{ (_shadow_entry_result.ansible_facts.getent_shadow | default({})).get(real_user_id) }}"
-  register: _chage_result
+    _today: "{{ ansible_facts.date_time.epoch | int // 86400 }}"
+    _expires: "{{ _entry[1] | int + system_pass_max_days | int }}"
+    _inactive: "{{ _expires + system_inactive_days | int }}"
   when:
     # IPA/SSSD domain users have no /etc/shadow entry (_entry is none); RHEL CSB skips entirely.
     - not csb_rhel
@@ -254,8 +245,31 @@
     - >-
       _entry[2:6] | map("string") | list !=
       [system_pass_min_days, system_pass_max_days, system_pass_warn_age, system_inactive_days] | map("string") | list
-  changed_when: _chage_result.rc == 0
-  failed_when: false
+  block:
+    - name: Refuse to expire the provisioning password or disable the account immediately
+      ansible.builtin.assert:
+        that: system_pass_max_days | int < 0 or (_entry[1] | int > 0 and _today < _expires)
+        fail_msg: >-
+          The proposed password policy would immediately
+          {{ 'disable the account' if system_inactive_days | int >= 0 and _today >= _inactive else 'expire the password' }}
+          for {{ real_user_id }}. Please renew the password with passwd before applying sys_signin.
+
+    - name: Set password aging and inactive lock for existing user account
+      ansible.builtin.command:
+        argv:
+          - chage
+          - -m
+          - "{{ system_pass_min_days }}"
+          - -M
+          - "{{ system_pass_max_days }}"
+          - -W
+          - "{{ system_pass_warn_age }}"
+          - -I
+          - "{{ system_inactive_days }}"
+          - "{{ real_user_id }}"
+      register: _chage_result
+      changed_when: _chage_result.rc == 0
+      failed_when: false
 
 - name: Warn if password aging chage command failed
   ansible.builtin.debug:

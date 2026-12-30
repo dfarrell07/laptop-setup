@@ -85,25 +85,36 @@
             sudo diff /etc/ssh/sshd_config /etc/ssh/sshd_config.rpmnew
       when: system_sshd_rpmnew.stat.exists | default(false)
 
-- name: Probe FIPS mode
-  ansible.builtin.slurp:
-    src: /proc/sys/crypto/fips_enabled
-  register: _system_fips_probe
-  failed_when: false
-  changed_when: false
-  check_mode: false  # read-only probe
-  when: is_linux | bool
+# --- SELinux SSH port label ---
+# The facts gathered at play start can predate the SELinux Python bindings (installed by main.yml;
+# fresh images). The refresh in hardening_core.yml is tagged sys_baseline, so a sys_remote_access-only
+# run skips it and the label below would be skipped silently while Port 722 is still deployed.
+- name: Refresh SELinux facts before the SSH port label  # noqa: no-handler
+  ansible.builtin.setup:
+    filter: ansible_selinux
+  when:
+    - ssh_port | int != 22
+    - is_dnf
+    - not csb_rhel
+    - not system_is_container
+    - ansible_facts['selinux'].status | default('') != 'enabled'
 
-- name: Set system_fips_mode fact
-  ansible.builtin.set_fact:
-    system_fips_mode: "{{ (_system_fips_probe.content | default('MA==') | b64decode | trim) == '1' }}"
-  when: is_linux | bool
+# Label first. A failed label must leave the working drop-in untouched.
+- name: Apply SELinux port label for non-default SSH port
+  community.general.seport:
+    ports: "{{ ssh_port }}"
+    proto: tcp
+    setype: ssh_port_t
+    state: present
+  when:
+    - ssh_port | int != 22
+    - ansible_facts['selinux'].status | default('') == 'enabled'
+    - not csb_rhel
 
 - name: Deploy and validate sshd hardening config
   when:
     - _system_sshd_binary.stat.exists
     - not csb_rhel  # CSB: IT manages sshd via Satellite/SCAP; AllowUsers + non-FIPS algorithms conflict
-    - not (system_fips_mode | default(false) | bool)  # FIPS: chacha20-poly1305 not FIPS-approved; let crypto-policies manage ciphers
   block:
     - name: Remove unauthorized drop-ins from /etc/ssh/sshd_config.d  # noqa: command-instead-of-module
       ansible.builtin.find:
@@ -178,66 +189,52 @@
       check_mode: false  # idempotent; must run in check mode so sshd -t below succeeds
       when: system_is_container  # containers skip sshd.service start, so sshd-keygen.service never runs
 
-    - name: Deploy sshd hardening config to temp location
-      ansible.builtin.template:
-        src: sshd-hardening.conf.j2
-        dest: /etc/ssh/sshd_config.d/.00-hardening.conf.tmp
-        owner: root
-        group: root
-        mode: "0600"
-      changed_when: false  # validation scratch is removed in this transaction
+    - name: Check for an existing SSH hardening drop-in
+      ansible.builtin.stat:
+        path: /etc/ssh/sshd_config.d/00-hardening.conf
+      register: _sshd_before
 
-    # Check mode writes no temp file to move, so show the drop-in diff directly instead.
-    - name: Preview sshd hardening drop-in changes
+    - name: Preserve the previous SSH hardening drop-in during validation
+      ansible.builtin.slurp:
+        src: /etc/ssh/sshd_config.d/00-hardening.conf
+      register: _sshd_previous
+      when: _sshd_before.stat.exists
+
+    - name: Deploy sshd hardening drop-in atomically
       ansible.builtin.template:
         src: sshd-hardening.conf.j2
         dest: /etc/ssh/sshd_config.d/00-hardening.conf
-        owner: root
-        group: root
-        mode: "0600"
-      when: ansible_check_mode
-
-    - name: Atomically move config to production location for validation
-      ansible.builtin.copy:
-        src: /etc/ssh/sshd_config.d/.00-hardening.conf.tmp
-        dest: /etc/ssh/sshd_config.d/00-hardening.conf
-        remote_src: true
         owner: root
         group: root
         mode: "0600"
       notify: Restart sshd
-      when: not ansible_check_mode
 
     - name: Validate sshd config after deploying new drop-in
       ansible.builtin.command:
         cmd: sshd -t
       changed_when: false
-      when: not ansible_check_mode  # Skip in dry-run - template/copy don't write in check mode
-      # If this fails, rescue block removes 00-hardening.conf before sshd restart
-
-    - name: Remove temp file
-      ansible.builtin.file:
-        path: /etc/ssh/sshd_config.d/.00-hardening.conf.tmp
-        state: absent
-      changed_when: false  # validation scratch leaves no persistent change
+      when: not ansible_check_mode
 
   rescue:
-    - name: Remove broken sshd drop-in to prevent SSH lockout on next restart
+    - name: Restore the previous SSH hardening drop-in
+      ansible.builtin.copy:
+        content: "{{ _sshd_previous.content | b64decode }}"
+        dest: /etc/ssh/sshd_config.d/00-hardening.conf
+        owner: root
+        group: root
+        mode: "0600"
+      when: _sshd_previous.content is defined
+
+    - name: Remove the failed first deployment of the SSH hardening drop-in
       ansible.builtin.file:
         path: /etc/ssh/sshd_config.d/00-hardening.conf
         state: absent
+      when: _sshd_before.stat.exists is defined and not _sshd_before.stat.exists
 
-    - name: Remove temp sshd config file
-      ansible.builtin.file:
-        path: /etc/ssh/sshd_config.d/.00-hardening.conf.tmp
-        state: absent
-      failed_when: false
-
-    - name: Fail after cleaning up broken sshd drop-in
+    - name: Fail after rolling back the sshd drop-in
       ansible.builtin.fail:
         msg: >-
-          Deploying or validating 00-hardening.conf failed, so the drop-in has been removed
-          to prevent SSH lockout on reboot. Error from '{{ ansible_failed_task.name | default('unknown') }}':
+          Deploying or validating 00-hardening.conf failed in '{{ ansible_failed_task.name | default('unknown') }}'.
           {{ ansible_failed_result.msg | default(ansible_failed_result.stderr | default('unknown')) | truncate(300) }}
 
 # Mask the SSH socket unit (ssh.socket on Debian, sshd.socket elsewhere) to prevent port-22 socket
@@ -276,50 +273,6 @@
     - not csb_rhel
     - not system_is_container  # masking sshd.socket kills the container SSH connection
     - _system_sshd_socket_load.stdout in ['loaded', 'masked']
-
-# --- SELinux SSH port label ---
-# The facts gathered at play start can predate the SELinux Python bindings (installed by main.yml;
-# fresh images). The refresh in hardening_core.yml is tagged sys_baseline, so a sys_remote_access-only
-# run skips it and the label below would be skipped silently while Port 722 is still deployed.
-- name: Refresh SELinux facts before the SSH port label  # noqa: no-handler
-  ansible.builtin.setup:
-    filter: ansible_selinux
-  when:
-    - ssh_port | int != 22
-    - is_dnf
-    - not csb_rhel
-    - not system_is_container
-    - ansible_facts['selinux'].status | default('') != 'enabled'
-
-- name: Label non-default SSH port for SELinux
-  when:
-    - ssh_port | int != 22
-    - ansible_facts['selinux'].status | default('') == 'enabled'
-    - not csb_rhel  # RHEL CSB: IT owns sshd; the port-722 drop-in is not deployed, so no label is needed
-  block:
-    - name: Apply SELinux port label for non-default SSH port
-      community.general.seport:
-        ports: "{{ ssh_port }}"
-        proto: tcp
-        setype: ssh_port_t
-        state: present
-      # No failed_when: false — if the SELinux port label fails, sshd CANNOT bind the
-      # new port under SELinux enforcing. Without this label, the sshd restart handler
-      # will kill sshd (stop succeeds, start denied by SELinux) leaving the machine
-      # SSH-inaccessible. Make this a hard failure so the operator sees it before restart.
-
-  rescue:
-    - name: Remove sshd drop-in after SELinux port label failure to prevent SSH lockout
-      ansible.builtin.file:
-        path: /etc/ssh/sshd_config.d/00-hardening.conf
-        state: absent
-
-    - name: Fail after cleaning up sshd drop-in due to SELinux port label failure
-      ansible.builtin.fail:
-        msg: >-
-          SELinux port label for port {{ ssh_port }} failed — 00-hardening.conf has been removed
-          to prevent SSH lockout on next sshd restart. Install policycoreutils-python-utils
-          and re-run make system.
 
 # --- Crypto policy ---
 - name: Check current crypto policy
@@ -372,7 +325,8 @@
     cmd: |
       set -o pipefail
       systemctl is-active --quiet {{ 'ssh' if is_apt else 'sshd' }} || exit 0
-      ss -Htln "sport = :{{ ssh_port | int }}" | grep -q . || echo not-listening
+      ss -Htlpn "sport = :{{ ssh_port | int }}" |
+        awk -v port={{ ssh_port | int }} '$4 ~ (":" port "$") && /\("sshd",pid=/ { found=1 } END { exit !found }' || echo not-listening
     executable: /bin/bash
   register: _sshd_port_live
   changed_when: "'not-listening' in _sshd_port_live.stdout"

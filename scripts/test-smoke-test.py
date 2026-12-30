@@ -2782,6 +2782,40 @@ class ChunkVerifyTests(unittest.TestCase):
             (dropin / '50-fqin.conf').write_text('unqualified-search-registries = []\n')
             self.assertEqual(run('true', 'yes'), 'fqin-enforcement PASS')
 
+    def test_ssh_bootstrap_key_must_decode(self):
+        snippet = self.slice('_ak="$HOME/.ssh/authorized_keys"', 'unset _ak')
+        with tempfile.TemporaryDirectory() as directory:
+            d = Path(directory)
+            (d / '.ssh').mkdir()
+            subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(d / 'key')], check=True)
+            public = (d / 'key.pub').read_text()
+            for key, good in [('ssh-ed25519 truncated', False), ('restrict ' + public, False), (public, True)]:
+                (d / '.ssh/authorized_keys').write_text(key)
+                out = self.run_snippet('check_perms() { :; }\n' + snippet, os.environ['PATH'],
+                                       {'HOME': directory, 'SCRIPT_DIR': str(ROOT / 'scripts')})
+                self.assertEqual('authorized-keys-ed25519 PASS' in out, good, out)
+
+    def test_usbguard_explicitly_disabled(self):
+        snippet = self.slice('  # USBGuard (verify', '  # bpfman.socket enabled')
+        with tempfile.TemporaryDirectory() as directory:
+            d = Path(directory)
+            self.stub(d, 'usbguard', 'exit 0')
+            self.stub(d, 'systemctl', """
+case "$1" in
+  is-active) echo "${STATE% *}" ;;
+  is-enabled) [ "${STATE#* }" = not-found ] || echo "${STATE#* }" ;;
+  show) [ "${STATE#* }" = not-found ] && echo not-found ;;
+esac
+exit 1
+""")
+            for state, good in [('inactive disabled', True), ('inactive enabled', False), ('active disabled', False),
+                                ('active enabled', False), ('inactive not-found', True), ('', False)]:
+                if state == 'inactive not-found':
+                    (d / 'usbguard').unlink()
+                out = self.run_snippet('_usbguard_enabled=false\n' + snippet, str(d), {'STATE': state})
+                for name in ['usbguard', 'usbguard-implicit-policy', 'usbguard-yubikey-rule']:
+                    self.assertIn(name + (' PASS' if good else ' FAIL'), out)
+
     def test_sshd_port_checks_read_slow_producers_whole(self):
         """semanage and ss still writing when the port line matches must not turn into a FAIL (SIGPIPE under pipefail)."""
         snippet = self.slice('if [[ -n "$_ssh_port" ]] && command -v semanage', '\n    fi\n    if [[ "$zone" == "drop" ]]')
@@ -2789,12 +2823,17 @@ class ChunkVerifyTests(unittest.TestCase):
             bindir = Path(directory) / 'bin'
             bindir.mkdir()
             self.stub(bindir, 'semanage', 'echo "ssh_port_t tcp 722"; sleep 0.3; echo "other_t tcp 1"\n')
-            self.stub(bindir, 'ss', 'echo "LISTEN 0 128 0.0.0.0:722"; sleep 0.3; echo "LISTEN 0 128 0.0.0.0:80"\n')
+            self.stub(bindir, 'ss', 'echo "LISTEN 0 128 0.0.0.0:722 *:* users:((\\"sshd\\",pid=1,fd=4))"; sleep 0.3; echo "LISTEN 0 128 0.0.0.0:80"\n')
             out = self.run_snippet('_ssh_port=722\n' + snippet, f'{bindir}:{os.environ["PATH"]}')
             self.assertEqual(out.splitlines(), ['selinux-ssh-port PASS ', 'sshd-port-bound PASS'])
             self.stub(bindir, 'ss', 'echo "LISTEN 0 128 0.0.0.0:80"\n')
             self.assertIn('sshd-port-bound FAIL', self.run_snippet('_ssh_port=722\n' + snippet,
                                                                   f'{bindir}:{os.environ["PATH"]}'))
+
+            for addr, proc in [('0.0.0.0:722', 'other'), ('[::]:1722', 'sshd'), ('*:722', 'sshd-helper')]:
+                self.stub(bindir, 'ss', f'echo \'LISTEN 0 128 {addr} *:* users:(("{proc}",pid=1,fd=3))\'\n')
+                self.assertIn('sshd-port-bound FAIL', self.run_snippet('_ssh_port=722\n' + snippet,
+                                                                      f'{bindir}:{os.environ["PATH"]}'))
 
     def test_kernel_lockdown_needs_the_boot_argument_not_only_secure_boot(self):
         snippet = self.slice('  # Kernel lockdown (system_kernel_lockdown', '  # Secure Boot (informational')

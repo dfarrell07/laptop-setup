@@ -29,21 +29,50 @@ STALE_KEY = yaml.safe_load((ROOT / 'molecule/shared/ci-default-vars.yml').read_t
 
 
 class KnownHostsTests(unittest.TestCase):
-    def converge(self, home):
+    def converge(self, home, tasks=TASKS):
         playbook = home / 'test.yml'
         playbook.write_text(yaml.safe_dump([{
             'name': 'Isolated production known_hosts tasks', 'hosts': 'localhost',
             'gather_facts': False,
             'vars': {'ansible_facts': {'user_dir': str(home)}, 'ssh_github_known_hosts_fallback': [KEY]},
-            'tasks': TASKS,
+            'tasks': tasks,
         }]))
         result = subprocess.run(
             [str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(playbook)],
-            cwd=ROOT, capture_output=True, text=True, timeout=60,
+            cwd=ROOT, capture_output=True, text=True, timeout=max(60, int(os.environ.get("LAPTOP_SETUP_TEST_TIMEOUT", 0))),
             env=dict(os.environ, ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh')),
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return int(re.findall(r'changed=([0-9]+)', result.stdout)[-1])
+
+    def test_pin_removes_tofu_keys_but_preserves_markers_and_aliases(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            (home / '.ssh').mkdir()
+            hosts = home / '.ssh/known_hosts'
+            host = 'git.example.com'
+            key = home / 'stale'
+            subprocess.run(['ssh-keygen', '-q', '-t', 'ecdsa', '-C', 'fixture', '-N', '', '-f', str(key)], check=True)
+            stale = key.with_suffix('.pub').read_text().strip()
+            hosts.write_text(f'{host} {stale}\n')
+            subprocess.run(['ssh-keygen', '-q', '-H', '-f', str(hosts)], check=True, capture_output=True)
+            markers = f'@revoked {host} {STALE_KEY}\n@cert-authority {host} {STALE_KEY}\n'
+            with hosts.open('a') as out:
+                out.write(f'{host},alias.example.com {stale}\n{host},shared.example.com {KEY}\n' + markers)
+            pin = subprocess.check_output(['ssh-keygen', '-lf', '-'], input=KEY, text=True).split()[1]
+            block = yaml.safe_load((ROOT / 'roles/ssh/tasks/keyscan_host.yml').read_text())[1]
+            block['vars']['_keyscan_host'] = {'host': host, 'fingerprint': pin}
+            for task in block['block']:
+                if task.get('register') == '_ssh_keyscan_result':
+                    task['ansible.builtin.command'] = {'argv': ['echo', f'{host} {KEY}']}
+            self.converge(home, [block])
+            matched = subprocess.check_output(['ssh-keygen', '-F', host, '-f', str(hosts)], text=True)
+            self.assertIn(KEY, matched)
+            self.assertNotIn(stale, matched)
+            self.assertIn(markers, hosts.read_text())
+            self.assertIn(stale, subprocess.check_output(['ssh-keygen', '-F', 'alias.example.com', '-f', str(hosts)], text=True))
+            self.assertIn(KEY, subprocess.check_output(['ssh-keygen', '-F', 'shared.example.com', '-f', str(hosts)], text=True))
+            self.assertEqual(self.converge(home, [block]), 0)
 
     def test_fresh_seed_is_private_and_repeat_is_unchanged(self):
         with tempfile.TemporaryDirectory() as directory:

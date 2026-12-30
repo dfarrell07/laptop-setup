@@ -274,6 +274,15 @@
     - lookup('env', 'STY') == ''      # GNU screen sets $STY; also safe
   tags: [sys_remote_access]
 
+# Our ed25519-only SSH policy is incompatible with FIPS. Do not switch the firewall
+# to ssh_port if we cannot deploy the matching sshd configuration.
+- name: Refuse an incompatible SSH policy on FIPS hosts
+  ansible.builtin.assert:
+    that: not ansible_facts['fips']
+    fail_msg: FIPS is incompatible with the SSH key policy. Skip sys_remote_access and retain the existing firewall and sshd settings.
+  when: not csb_rhel
+  tags: [sys_remote_access]
+
 - name: "Hardening core (mounts, firewall, kernel, sysctl, coredumps, modules blacklist, kernel lockdown)"
   ansible.builtin.import_tasks: hardening_core.yml
 
