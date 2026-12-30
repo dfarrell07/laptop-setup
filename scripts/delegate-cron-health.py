@@ -5,7 +5,8 @@
 It reads `delegate-cron status --json` now and judges it with delegate-cron-watch's own rules, so it does not depend on the
 `todo-here`; it changes no state of its own. From the watcher come the awake time a task has waited, its two-look rule (a
 stale tick or no answer counts only once the watcher has seen it too: just after wake both are normal) and its timer, which
-is asked for directly (the age of its state says nothing after a weekend asleep).
+is asked for directly (the age of its state says nothing after a weekend asleep). An agent repairs these first: a finding is
+the owner's only once it has stood for the hours below, unless nothing records how long (a dead or older watcher).
 Exit status: 0 nothing wrong (delegate-cron off here, all well, or only the unsigned catalog that the step
 `delegate-cron-sign` already lists), 1 something is wrong, 2 cannot tell (unreadable config.yml, the command not deployed or
 too slow to answer).
@@ -25,7 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WATCHER = ROOT / 'roles/claude/files/delegate-cron-watch.py'
 CALL_SECONDS = 2.5  # for `status`
 DEADLINE_SECONDS = 4.0  # for all the calls together: owner-todo gives a probe 5 s
-WAIT_HOURS = 6  # a task due for this long, machine awake, has missed its night (the watcher calls it starved at 24)
+RUN_HOURS = 24  # watched time a run that failed or a pause may stand; what stops every run: the watcher's OWNER_AFTER_HOURS
 TIMER = 'delegate-cron-watch'
 LABEL = 'com.laptop-setup.delegate-cron-watch'
 TRUE_WORDS = ('true', 'yes', 'on', '1')
@@ -83,6 +84,19 @@ def summary(watch, data):
     return 'ok: %d tasks, %s' % (len(data['tasks']), last)
 
 
+def with_agents(watch, found):
+    """The findings an agent still has time to repair. A finding the watcher has not recorded yet has just begun; `state` is not
+    one of its kinds, a starved task has waited its day already, and a watcher that records no times holds nothing back."""
+    stood = watch.load_stood(watch.state_dir())
+    if stood is None:
+        return []
+
+    def hours(kind):
+        return watch.OWNER_AFTER_HOURS if kind in watch.OWNER_NEEDS else RUN_HOURS
+    return [f for f in sorted(found) if f.split(':')[0] not in ('state', 'starved')
+            and stood.get(f, {'awake': 0})['awake'] < hours(f.split(':')[0]) * 3600]
+
+
 def check(config_path, command, platform=sys.platform):
     """(exit status, line)."""
     try:
@@ -103,14 +117,11 @@ def check(config_path, command, platform=sys.platform):
     data, why = watch.read_status()
     if data is None and 'did not finish' in why:
         return 2, why  # a busy machine, not a finding
-    found, waits = watch.find_problems(data, why, findings, tracked)
+    found, _waits = watch.find_problems(data, why, findings, tracked)
     found, _ = watch.confirm(found, findings, suspects)
     if data and data.get('state_error'):  # status then shows an empty state: 'no tick' would name the wrong thing
         found.pop('stale-clock', None)
         found['state'] = str(data['state_error'])
-    for task, wait in waits.items():
-        if wait['awake'] >= WAIT_HOURS * 3600 and 'starved:' + task not in found:
-            found['waiting:' + task] = 'task %s has been due for %d h and has not started' % (task, wait['awake'] // 3600)
     # `verify` also says no to an edited or older catalog: the step delegate-cron-sign lists every such case
     unsure = None
     if 'untrusted' in found:
@@ -120,11 +131,16 @@ def check(config_path, command, platform=sys.platform):
         if code not in (0, 1):  # not finished, killed or crashed: no verdict
             unsure = 'delegate-cron verify gave no answer'
     problem = timer_problem(platform, deadline)
+    held = [] if problem else with_agents(watch, found)
+    for finding in held:
+        del found[finding]
     if problem:
         found['watcher'] = problem
     if unsure and not found:
         return 2, unsure
     if not found:
+        if held:
+            return 0, watch.clean('an agent repairs this first: %s' % ', '.join(held), 160)
         if data is None:
             return 2, why
         if data.get('trust') != 'ok':

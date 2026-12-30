@@ -301,7 +301,7 @@ class WatcherAgainstTheRealStatus(Scenario):
             seen = self.run_for([code], 30, 40)
             self.assertEqual(seen[30][0], 1, (code, seen[30]))
             self.assertIn('stopped:t1', seen[30][1])
-            self.assertTrue(self.todo_calls.exists(), 'a stopped task is a step for the owner')
+            self.assertFalse(self.todo_calls.exists(), 'a stopped task is an agent\'s to repair first')
 
     def test_starts_that_keep_failing_are_flagged_the_same_morning(self):
         seen = self.run_for([1] * 60, 30, 240)
@@ -364,9 +364,12 @@ class WatcherAgainstTheRealStatus(Scenario):
         code, out = self.watch(self.at(6, 22))
         self.assertIn('stale-clock', out)
         self.assertEqual(code, 1)
+        self.assertFalse(self.todo_calls.exists())  # an agent repairs a timer
+        for minute in range(30, 400, 10):  # none has in six hours: the owner hears of it
+            self.watch(self.at(6, 0) + minute * MIN)
         self.assertIn('add delegate-cron-stale-clock --needs in person', self.todo_calls.read_text())
-        self.env.tick(self.at(6, 23))
-        self.assertEqual(self.watch(self.at(6, 24))[0], 0)
+        self.env.tick(self.at(12, 41))
+        self.assertEqual(self.watch(self.at(12, 42))[0], 0)
         self.assertIn('done delegate-cron-stale-clock', self.todo_calls.read_text())
 
     def test_pause_is_seen_and_resume_clears_it(self):
