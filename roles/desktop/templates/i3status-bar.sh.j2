@@ -408,8 +408,8 @@ chip_temp_milli() { # chip name
 # The text follows the workspaces open now and the display: swaybar right-aligns it and lets it run over the workspace
 # buttons at the left edge, so each update gets the longest text that fits next to the buttons (a button is its name's
 # length plus 2 characters wide; just the number with strip_workspace_name), in the room bar_room() works out from the active outputs. Little in the way: the clear
-# text; more workspaces or a smaller display: the network totals go first, then the text is shorter a level at a time, none
-# of them dropping another field. Each level adds to the ones before:
+# text; more workspaces or a smaller display: the text is shorter a level at a time, and only when the shortest is still too
+# long do the network totals go; no other field is dropped. Each level adds to the ones before:
 #   1 shorter names (CLD 5 CDX 1 AGY 1 for Claude, Codex, Gemini), "off" for "muted"
 #   2 no units: %, and °C, and the one unit of the disk, NET (when both rates share it)
 #   3 no label on RAM, BAT, WIFI, NET
@@ -569,20 +569,20 @@ bar_room() {
   return 0
 }
 fit_line() {
-  local level line0=$line blk re='\{"name":"netsum"[^}]*\}'
+  local level line0=$line re='\{"name":"netsum"[^}]*\}'
   shrink_line 0
   ((fit_text)) || return 0
   bar_room
   count_cells
   ((cell_total <= bar_room)) && return 0
-  # the network totals go first, alone
-  [[ $line0 =~ $re ]] && blk=${BASH_REMATCH[0]} && line0=${line0/",$blk"/}
-  for level in 0 1 2 3 4 5 6; do
+  for level in 1 2 3 4 5 6; do
     line=$line0
     shrink_line "$level"
     count_cells
     ((cell_total <= bar_room)) && return 0
   done
+  # even the shortest text is too long: the network totals go
+  [[ ! $line =~ $re ]] || line=${line/",${BASH_REMATCH[0]}"/}
   return 0
 }
 
