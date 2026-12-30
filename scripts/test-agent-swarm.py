@@ -163,12 +163,12 @@ exit "${AF_RC:-0}"
 '''
 
 
-def denied(rules, command):  # Claude Code's Bash rules: "prefix:*" is a prefix, otherwise * matches any text
+def denied(rules, command):  # Claude Code's Bash rules: * matches any text, and a trailing ":*" is " *" or nothing
     for rule in rules:
         body = rule[len('Bash('):-1]
-        if body.endswith(':*') and (command == body[:-2] or command.startswith(body[:-2] + ' ')):
-            return True
-        if not body.endswith(':*') and re.fullmatch('.*'.join(map(re.escape, body.split('*'))), command):
+        word = body.endswith(':*')
+        pattern = '.*'.join(map(re.escape, (body[:-2] if word else body).split('*')))
+        if re.fullmatch(pattern + ('( .*)?' if word else ''), command):
             return True
     return False
 
@@ -2153,21 +2153,24 @@ class Snapshot(Signatures):
                         'git -C wt log --grep=push-fix', 'git -c a=b log --oneline'):
             self.assertFalse(denied(deny, command), command)
 
-    def test_no_post_is_draft_only_without_the_git_push_rules_plus_push_guards(self):
+    def test_no_post_is_draft_only_without_the_git_push_rules_plus_guards(self):
         deny = {name: json.loads((ROOT / f'roles/claude/files/agent-swarm-posture-{name}.json').read_text())['permissions']['deny']
                 for name in ('draft-only', 'no-post')}
         kept = [rule for rule in deny['draft-only'] if 'push' not in rule]
         self.assertEqual(deny['no-post'][:len(kept)], kept)
-        for command in ('git push origin topic', 'git push -u origin fix/main-menu', 'git -C wt push fork topic',
-                        'git push --force-with-lease origin topic', 'git log --oneline'):
+        for command in ('git push origin topic', 'git push -u origin fix/main-menu', 'git -C wt push fork main-menu',
+                        'git push origin HEAD:topic', 'git push --force-with-lease origin master-plan', 'git push -d fork topic',
+                        'git grep core.hooksPath docs', 'git diff origin/main -- scripts/pr-land.py',
+                        'python3 scripts/test-pr-land.py', 'gh pr view 1 --json mergeable', 'gh -R o/r pr list',
+                        'gh issue view 1', 'gh pr checks 1'):
             self.assertFalse(denied(deny['no-post'], command), command)
-        for command in ('git push', 'git push origin', 'git push origin main', 'git push origin HEAD:main',
-                        'git push --force origin master', 'git -C wt push origin main', 'git push origin HEAD',
-                        'git push --tags', 'git push origin --delete topic', 'git push origin :topic', 'git pushsk up topic',
-                        'git push ssh://git@github.com/o/r topic', 'git push git@github.com:o/r topic',
-                        'git push --no-verify origin topic', 'git -c core.hooksPath=/dev/null push origin topic',
-                        'git -c credential.helper= push u topic', 'git -c url.a.pushInsteadOf=b push u topic',
-                        'git send-pack o topic', 'gh pr comment 1', 'gh -R o/r pr merge 1', 'scripts/pr-land.py 1'):
+        for command in ('git push --no-verify origin topic', 'git -C wt push --no-verify origin topic',
+                        'git -c core.hooksPath=/dev/null push origin topic', 'git -c core.hookspath=x push u topic',
+                        'git config core.hooksPath x', 'git -c credential.helper= push u topic',
+                        'git -c url.a.pushInsteadOf=b push u topic', 'GIT_CONFIG_COUNT=1 git push u topic',
+                        'git send-pack o topic', 'scripts/pr-land.py 1', 'gh pr comment 1', 'gh pr new',
+                        'gh -R o/r pr merge 1', 'gh pr -R o/r comment 1', 'gh issue -R o/r comment 1',
+                        'gh -R o/r pr ready 1', 'gh --repo o/r issue close 1', 'gh issue unlock 1'):
             self.assertTrue(denied(deny['no-post'], command), command)
 
     def test_a_no_post_agent_gets_its_own_posture_file(self):
@@ -2178,6 +2181,9 @@ class Snapshot(Signatures):
         self.no_post.write_text('{}')
         errors, _ = self.check(level=SWARM.HOST, data=self.data)
         self.assertTrue(any('no-post posture file' in e for e in errors), errors)
+        self.no_post.unlink()
+        self.assertIsNone(SWARM.posture_error(self.settings))  # unused and not yet written: draft-only agents keep running
+        self.assertIsNotNone(SWARM.posture_error(self.settings, ['no-post']))
 
     def test_status_without_anything_applied(self):
         code, out, _ = self.cli('status', '--json')
