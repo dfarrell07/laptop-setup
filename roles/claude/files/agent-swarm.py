@@ -2834,6 +2834,15 @@ def cmd_ensure(args, settings):
                     refused.append(1)
                     cancel(recent, row, now)
                     continue
+                # before the start: one that outlives this run (stopped, or over its time) is still known when the spec changes
+                started_as[agent['name']] = {'session': row['session'], 'spec': fingerprint(spec, agent, settings['machine'])}
+                try:
+                    replace_file(state, ENSURE_SPECS, json.dumps(started_as, sort_keys=True) + '\n')
+                except (OSError, SwarmError) as exc:
+                    row['why'] = 'could not write %s: %s: not started' % (ENSURE_SPECS, exc)
+                    out['result'] = 'failed'
+                    cancel(recent, row, now)
+                    continue
                 session, why, code = start_standing(settings, agent, prompt_copy, row)
                 if session is None:
                     row['why'] = shown_refusal(why)
@@ -2880,12 +2889,6 @@ def cmd_ensure(args, settings):
                         out['result'] = 'failed'
                         say('warning: ' + row['why'], sys.stderr)
                     out['started'] += 1
-                    started_as[agent['name']] = {'session': row['session'], 'spec': fingerprint(spec, agent, settings['machine'])}
-                    try:
-                        replace_file(state, ENSURE_SPECS, json.dumps(started_as, sort_keys=True) + '\n')
-                    except (OSError, SwarmError) as exc:
-                        say('warning: could not write %s: %s' % (ENSURE_SPECS, exc), sys.stderr)
-                        out['result'] = 'failed'
                     book['dead'].pop(agent['name'], None)
                     book['refused'].pop(agent['name'], None)
             if not save_book() and not book.get('damaged'):

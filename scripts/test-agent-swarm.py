@@ -3540,6 +3540,18 @@ class Ensure(Snapshot):
         self.row('running')
         self.assertEqual(self.ensure(expect=0)[1]['agents'][0]['why'], '')
 
+    def test_an_agent_whose_start_outlived_a_stopped_run_is_still_reported_when_the_spec_drops_it(self):
+        with mock.patch.object(SWARM, 'start_standing', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.ensure()  # the run is ended while agent-start works; the session it was making comes up
+        self.row('running')
+        self.data['machines']['m1']['agents'] = [a for a in self.data['machines']['m1']['agents'] if a['name'] != 'chief']
+        self.data['serial'] = self.data.get('serial', 1) + 1
+        self.write_spec()
+        self.sign()
+        self.apply()
+        code, _, err = self.cli('ensure', '--json')
+        self.assertEqual((code, 'chief is still running' in err), (1, True), err)
+
     def test_a_running_agent_the_applied_spec_dropped_is_reported(self):
         self.ensure(expect=0)
         self.row('running')
