@@ -1642,14 +1642,12 @@ EOF4
 
 	# Wait until the session has read the prompt file, so the caller may delete it once this returns, and a moment more
 	# for a harness that exits at once
-	launch_wait "$sdir" "$SESSION"
-	if [ ! -e "$sdir/launched" ]; then
-		local why
-		why=$(cat "$sdir/error" 2>/dev/null) || why="it did not start within $LAUNCH_WAIT s, or ended before it did"
+	local why
+	why=$(launch_wait "$sdir" "$SESSION") || {
 		! lock_for_cleanup || cleanup "$SESSION" >/dev/null 2>&1
 		log "failed $SESSION: $why"
 		die "$SESSION failed: $why"
-	fi
+	}
 	n=0
 	while [ ! -e "$sdir/exited" ] && [ "$n" -lt "$SETTLE" ]; do
 		sleep 0.1
@@ -1661,7 +1659,7 @@ EOF4
 		die "$SESSION: $HARNESS exited at once (rc $(cat "$sdir/exited")); its last screen: agent-start status $SESSION"
 	fi
 	# a harness sitting at a login menu or a usage-limit screen never works: end it, so the caller may use another pair
-	local screen=$sdir/screen.now why
+	local screen=$sdir/screen.now
 	t capture-pane -p -t "=$SESSION:" 2>/dev/null | cut -c 1-300 > "$screen"
 	# a message shown for a moment is no login screen: it must still be there a second later (a normal start never waits)
 	if why=$(stuck_screen "$HARNESS" "$screen" "$prompt") && sleep 1 &&
@@ -1688,17 +1686,20 @@ EOF4
 	esac
 }
 
-# Wait until session $2 (state directory $1) runs its harness or says why not. Before that it asks data-group, and so gh,
-# about its folder again, which takes long on a slow network or a machine that just booted: a session that is still there gets
-# LAUNCH_WAIT seconds, one that is gone gets no more
+# Wait until session $2 (state directory $1) runs its harness; fails, and prints why, when it does not. Before that it asks
+# data-group, and so gh, about its folder again, which takes long on a slow network or a machine that just booted: a session
+# that is still there gets LAUNCH_WAIT seconds, one that is gone gets no more
 launch_wait() {
 	local end=$((SECONDS + LAUNCH_WAIT)) n=0
 	while [ ! -e "$1/launched" ] && [ ! -e "$1/error" ] && [ "$SECONDS" -lt "$end" ]; do
 		sleep 0.05
 		n=$((n + 1))
-		[ $((n % 20)) = 0 ] || continue
-		t has-session -t "=$2" 2>/dev/null || return 0
+		[ $((n % 20)) != 0 ] || t has-session -t "=$2" 2>/dev/null || break
 	done
+	[ -e "$1/launched" ] || {
+		cat "$1/error" 2>/dev/null || echo "it did not start within $LAUNCH_WAIT s, or ended before it did"
+		return 1
+	}
 }
 
 # Start tmux session $SESSION running _exec on state directory $sdir, in $start, its window named $title (run and resume)
@@ -1739,9 +1740,7 @@ valid_handoff() {
 # A harness just relaunched must start, stay past a moment, and not sit at a sign-in or usage-limit screen
 relaunch_check() {
 	local sdir=$1 s=$2 exclude=$3 n=0 why screen
-	launch_wait "$sdir" "$s"
-	[ -e "$sdir/launched" ] ||
-		die "$s failed to start: $(cat "$sdir/error" 2>/dev/null || echo "it did not start within $LAUNCH_WAIT s, or ended before it did")"
+	why=$(launch_wait "$sdir" "$s") || die "$s failed to start: $why"
 	while [ ! -e "$sdir/exited" ] && [ "$n" -lt "$SETTLE" ]; do sleep 0.1; n=$((n + 1)); done
 	[ ! -e "$sdir/exited" ] || die "$s: $HARNESS exited at once (rc $(cat "$sdir/exited")): agent-start status $s"
 	# a resumed conversation shows its old text, which may hold any phrase: no screen check without a file to leave out
