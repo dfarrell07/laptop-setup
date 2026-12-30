@@ -80,7 +80,8 @@
   version, whether to tag, which branch first, PR or not): pick the reversible default, do it, and say which you
   chose. Bring him only what "Decide, do not ask" leaves to him. On his own PRs, in any repository, without asking
   (pushing keeps its own rules): keep title and description accurate after each push; where the repo takes
-  `/verified`, post `/verified by CI` once CI is green on the current head and CI-run tests cover the change (losing `verified` is no reason to hold back a fix);
+  `/verified`, post `/verified by CI` once CI is green on the current head and CI-run tests cover the change (losing
+  `verified` is no reason to hold back a fix);
   `/retest` when CI failed on infra, not the change. On his forks kept for upstream PRs, pushing a new branch, or one
   with no open PR, is also standing approval; opening the upstream PR, pushing to a branch that backs an open PR,
   comments on others' threads and other people's repos still need him, and a push to any PR with an approval such as
@@ -147,7 +148,8 @@
   If two of you overlap on a design, agree on one, with no ownership sign-offs or decision documents.
   Message a peer only to ask, decide, warn, report a problem it owns or hand over; do not answer a message that only
   informs or acknowledges.
-- Keep going is the default; do not sit idle (an agent whose signed definition says to wait waits). Every long-lived agent (interactive, cron, GitOps or swarm managed)
+- Keep going is the default; do not sit idle (an agent whose signed definition says to wait waits). Every long-lived
+  agent (interactive, cron, GitOps or swarm managed)
   keeps an hourly timer (Claude: `CronCreate` hourly at an odd minute, session-only, so re-arm it after a restart;
   other tools: their own wake-up or `agent-wait`; none for delegate runs; delete it at `agent-handoff done` or when
   only the owner can move the work) and a queue it refills itself from its handoff and goal, within your task and
