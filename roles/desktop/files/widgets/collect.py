@@ -2,7 +2,7 @@
 """Gather what the macOS desktop widgets show into one JSON file that Widgets.swift draws.
 
 Usage: collect.py CONFIG.json OUT.json. CONFIG: {"location": {"name", "lat", "lon"}, "tide_station": "1234567",
-"beach_animals": [{"name", "icon", "chance": [12 percentages, January first], "where"?, "note"?}], "beach_faces":
+"beach_animals": [{"name", "icon", "chance": [12 percentages, January first], "where"?, "note"?, "lines"?: {"11-2": the detail line in those months, ...}}], "beach_faces":
 degrees, "beach_behind": what lies inland ("sound"), "wave_depth": metres, "bar_height": points (Widgets.swift alone reads it), "calendar": true for the Calendar
 card (calendar.swift reads the events)}; an empty location or station leaves its part out. OUT: {"cards": [{"title", "detail"?, "color"?, "rows":
 [{"text", "detail"?, "color"?, "icon"?, "left"?, "target"?, "days"?, "chart"?, "legend"?, "body"?, "name"?, "lead"?,
@@ -479,6 +479,15 @@ def chance_on(chances, day):
     return chances[first % 12] + (chances[(first + 1) % 12] - chances[first % 12]) * (at - first)
 
 
+def line_for(lines, month):
+    """The line of the range of months, such as "11-2" or "6", that holds this month, or None."""
+    for months, line in (lines or {}).items():
+        ends = [int(end) for end in str(months).split('-')]
+        if (month - ends[0]) % 12 <= (ends[-1] - ends[0]) % 12:
+            return str(line)
+    return None
+
+
 def animals(given, today):
     """What the machine's own list says can be seen now, and how many of its entries cannot be read. First those
     nearest their own best of the year: what to look out for now. season is the chance now between the year's lowest and highest.
@@ -499,7 +508,8 @@ def animals(given, today):
                 continue
             change = chance_on(chances, today + dt.timedelta(days=15)) - now
             trend = 0 if high == low or abs(change) < (high - low) * 0.05 else 1 if change > 0 else -1
-            about = '. '.join(str(one[k])[:1].upper() + str(one[k])[1:] for k in ('where', 'note') if one.get(k))
+            about = line_for(one.get('lines'), today.month) or '. '.join(
+                str(one[k])[:1].upper() + str(one[k])[1:] for k in ('where', 'note') if one.get(k))
             place = (now - low) / (high - low) if high > low else 0  # how far up its own year it stands now
             groups[drawing == 'fish'].append(((place, now), row(
                 name.removesuffix(' (catch)'), icon=drawing if drawing in LIFE else 'sparkles',
