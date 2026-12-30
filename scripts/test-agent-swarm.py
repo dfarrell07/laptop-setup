@@ -2070,11 +2070,10 @@ class Snapshot(Signatures):
         applied.mkdir()
         SWARM.switch_current(str(applied), 'a' * 64)
         # a failure while the new pointer is written leaves the old one whole
-        for module in (SWARM, mutate(("    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)\n"
-                                      "    try:\n        try:\n            data = text",
+        for module in (SWARM, mutate(("    tmp = os.path.join(folder, '.%s-%d-%d' % (name, os.getpid(), time.monotonic_ns()))\n"
+                                      "    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)\n",
                                       "    tmp = os.path.join(folder, name)\n"
-                                      "    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)\n"
-                                      "    try:\n        try:\n            data = text"))):
+                                      "    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)\n"))):
             with self.subTest(mutant=module is not SWARM):
                 with mock.patch.object(module.os, 'fsync', side_effect=OSError('disk full')):
                     with self.assertRaises(OSError):
