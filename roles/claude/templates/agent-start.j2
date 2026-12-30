@@ -1726,7 +1726,7 @@ resume_session() {
 	# a session that wrote its result is done: reap would stop its successor, told to work on, 10 idle minutes later
 	[ "$kind" = resume ] || [ "$M_via" = swarm ] || [ -n "$M_keep" ] || [ ! -e "$RESULTS/$s.md" ] || die "refused: $s wrote its result, so it is done"
 	start=$(meta_get "$sdir" start)
-	[ -d "$start" ] && [ ! -L "$start" ] || die "refused: its folder $start is gone, so the conversation has nowhere to continue"
+	[ -d "$start" ] && [ ! -L "$start" ] || die "refused: its folder $start is gone, so the conversation has nowhere to continue" 4
 	title=$M_title
 	[ -z "$title" ] || valid_title "$title" || die "refused: title in $sdir/meta"
 	SESSION=$s
@@ -2381,13 +2381,14 @@ revive() {
 			cut_off "$s" || continue
 		fi
 		id=$(head -n 1 "$STATE/$s/conversation" 2>/dev/null)
-		valid_uuid "$id" || { echo "cannot revive $s: no conversation id recorded" >&2; rc=1; continue; }
+		valid_uuid "$id" || { echo "cannot revive $s: no conversation id recorded" >&2; [ -z "$one" ] || rc=1; continue; }
 		if [ -n "$dry" ]; then echo "would revive $s"; continue; fi
 		log "revive $s"
 		# a try that fails leaves revive-try (written in resume_session, taken away by launch), so the next one is made
 		login=1
 		[ -z "$one" ] || login=''
-		(REVIVE=1 REVIVE_LOGIN=$login resume_session "$s" "$id") || rc=1
+		# exit 4 is a refusal no later try can change (its folder is gone): said once per try, but it asks for no retry
+		(REVIVE=1 REVIVE_LOGIN=$login resume_session "$s" "$id") || { [ $? = 4 ] && [ -z "$one" ] || rc=1; }
 	done
 	return "$rc"
 }

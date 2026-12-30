@@ -3121,19 +3121,13 @@ esac
         self.assertIn('ExecStart=/bin/bash %h/.local/bin/agent-start revive\n', service)
         self.assertIn('\nKillMode=process\n', service)
         self.assertIn('WantedBy=default.target\n', service)
-        # a failed boot try (late network, the run lock held) is made again; a start limit ends it
+        # a failed boot try (late network, the run lock held) is made again
         self.assertIn('\nRestart=on-failure\n', service)
         self.assertIn('\nRestartSec=5min\n', service)
-        # a locked keyring refuses open and personal sessions until the owner logs in: the tries last hours, not minutes
-        self.assertIn('\nStartLimitIntervalSec=12h\n', service)
-        self.assertIn('\nStartLimitBurst=50\n', service)
-        # systemd's window is fixed and starts at the first try, and each try also takes time (nm-online alone up to 1
-        # minute): 50 tries of up to 9 minutes beside the 5 minute wait must be reached inside the window, or the next
-        # try would open a new one and the retries never end
-        burst = int(re.search(r'^StartLimitBurst=(\d+)$', service, re.M).group(1))
-        wait = int(re.search(r'^RestartSec=(\d+)min$', service, re.M).group(1))
-        window = int(re.search(r'^StartLimitIntervalSec=(\d+)h$', service, re.M).group(1)) * 60
-        self.assertLess(burst * (wait + 9), window)
+        # a locked keyring refuses open and personal sessions until the owner logs in, however many hours that is: no start
+        # limit (its window is fixed, so a long try would reopen it), and exit 0 once nothing is left to bring back ends it
+        self.assertIn('\nStartLimitIntervalSec=0\n', service)
+        self.assertNotIn('StartLimitBurst', service)
         verify = shutil.which('systemd-analyze')
         if verify:
             path = self.work / 'agent-start-revive.service'
@@ -3146,6 +3140,9 @@ esac
         self.assertEqual(plist['ProgramArguments'][1:], [f'{Path.home()}/.local/bin/agent-start', 'revive'])
         self.assertTrue(plist['RunAtLoad'])
         self.assertTrue(plist['AbandonProcessGroup'])
+        # a failed try is made again every 5 minutes, as on Linux; a clean exit ends it
+        self.assertEqual(plist['KeepAlive'], {'SuccessfulExit': False})
+        self.assertEqual(plist['ThrottleInterval'], 300)
         self.assertEqual(plist['ProcessType'], 'Standard')  # Background would throttle every session in its tmux server
         self.assertNotIn('StartCalendarInterval', plist)
 

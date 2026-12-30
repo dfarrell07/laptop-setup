@@ -4311,6 +4311,7 @@ class AgentStartResume(AgentStartBase):
 
     def kept(self):
         self.started(extra=['--keep'])
+        wait_for(lambda: self.calls(), 30)  # the harness records its call a moment after the pane starts
         (first,) = self.calls()
         return first, (self.state() / S / 'conversation').read_text().strip()
 
@@ -4535,10 +4536,22 @@ class AgentStartResume(AgentStartBase):
         self.kept()
         self.reboot()
         (self.state() / S / 'conversation').write_text('not-an-id\n')
+        # the login sweep asks for no retry (no later try could change it: it would only say so again); by name it fails
         result = self.start('revive')
-        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f'cannot revive {S}', result.stderr)
         self.assertTrue((self.state() / S / 'meta').exists())
+        self.assertEqual(self.start('revive', S).returncode, 1)
+
+    def test_revive_does_not_ask_for_a_retry_of_a_session_whose_folder_is_gone(self):
+        self.kept()
+        self.reboot()
+        shutil.rmtree(self.dir)
+        sweep = self.start('revive')
+        self.assertEqual(sweep.returncode, 0, sweep.stdout + sweep.stderr)
+        self.assertIn('its folder', sweep.stderr)
+        self.assertEqual(self.start('revive', S).returncode, 1)
+        self.assertEqual(len(self.calls()), 1)
 
     def test_revive_leaves_a_session_the_owner_quit_and_one_without_keep(self):
         self.kept()
