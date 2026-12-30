@@ -29,6 +29,8 @@ fi
 
 IS_LINUX=true
 [[ "$(uname -s)" == "Darwin" ]] && IS_LINUX=false
+# Agent shells may lack the system folders; macOS checks call system_profiler and sysadminctl by name (appended: PATH wins)
+$IS_LINUX || PATH="$PATH:/usr/sbin:/sbin"
 
 if [[ -t 1 ]] && ! $JSON; then
   P="\033[32m" W="\033[33m" F="\033[31m" R="\033[0m"
