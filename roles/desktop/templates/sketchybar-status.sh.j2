@@ -293,20 +293,20 @@ if [[ ${SENDER:-} != routine ]] || ((now / 1000 - slow_at >= 10)); then
 fi
 
 # Sensors, with the slow fields: one sample from macmon (no root; about 0.7 s): CPU temperature (yellow from
-# desktop_i3status_cpu_temp_max, red from 101 °C, as on Linux), GPU use, the machine's power draw and the first fan's
+# desktop_i3status_cpu_temp_max, red from the higher of that and 101 °C, as on Linux), GPU use, the machine's power draw and the first fan's
 # speed. A reading it does not give hides that field; a call that hangs leaves them as they were.
 sensor_fields() {
-  local out pct color=
+  local out pct color= red_at=$((temp_max > 101 ? temp_max : 101))
   out=$(limit macmon pipe -s 1 -i 200 2>/dev/null)
   (($? == 124)) && return
   if [[ $out =~ \"cpu_temp_avg\":([0-9]+) ]]; then
     ((BASH_REMATCH[1] >= temp_max)) && color=$yellow
-    ((BASH_REMATCH[1] >= 101)) && color=$red
+    ((BASH_REMATCH[1] >= red_at)) && color=$red
     set_field temp "${BASH_REMATCH[1]}°C" "$color"
   else
     hide temp
   fi
-  local re='"gpu_usage":\[[0-9]+,([0-9.]+(e-[0-9]+)?)\]'
+  local re='"gpu_active_ratio":([0-9.]+(e-[0-9]+)?)'  # the share of the time it was busy
   if [[ $out =~ $re ]]; then
     case ${BASH_REMATCH[1]} in
       *e-*) pct=0 ;;  # under 0.0001
@@ -318,10 +318,12 @@ sensor_fields() {
   else
     hide gpu
   fi
-  if [[ $out =~ \"sys_power\":([0-9]+) ]]; then set_field pwr "PWR ${BASH_REMATCH[1]}W"; else hide pwr; fi
+  if [[ $out =~ \"sys_power\":([0-9]+) ]] && ((BASH_REMATCH[1])); then set_field pwr "PWR ${BASH_REMATCH[1]}W"; else hide pwr; fi
   if [[ $out =~ \"rpm\":([0-9]+) ]]; then set_field fan "FAN ${BASH_REMATCH[1]}"; else hide fan; fi
 }
-if [[ -n $slow ]] && ((show_sensors)) && command -v macmon >/dev/null; then sensor_fields; fi
+if [[ -n $slow ]]; then
+  if ((show_sensors)) && command -v macmon >/dev/null; then sensor_fields; else hide temp; hide gpu; hide pwr; hide fan; fi
+fi
 
 # LOAD: 1/5/15 min, red when the 1 min load exceeds one task per CPU. One sysctl call for load, memory and pressure.
 total=
@@ -662,22 +664,25 @@ rate() { # variable bytes-per-second: 4 characters, as 999K, 9.9M, 99M, 9.9G
 # Totals downloaded and uploaded over the last 1, 5 and 15 minutes, from a sample of the counters kept with each slow run.
 # A window shows "-" without a sample that old, or when the closest one is over 30 s older (after a sleep); another
 # interface or a counter that went back starts over.
-amount() { # variable bytes: 0.3M, 54M, 1.2G
+amount() { # variable bytes: 4 characters like rate(), so that the field keeps its width: 0.3M, " 54M", 1.2G
   local t=$(($2 * 10 / 1048576)) u=M
-  ((t >= 10000)) && t=$(($2 * 10 / 1073741824)) u=G
-  if ((t < 100)); then printf -v "$1" '%d.%d%s' $((t / 10)) $((t % 10)) "$u"; else printf -v "$1" '%d%s' $((t / 10)) "$u"; fi
+  ((t >= 10240)) && t=$(($2 * 10 / 1073741824)) u=G
+  if ((t < 100)); then printf -v "$1" '%d.%d%s' $((t / 10)) $((t % 10)) "$u"; else printf -v "$1" '%3d%s' $((t / 10)) "$u"; fi
 }
 totals() { # now iface rx tx: sets sum
-  local at dev r t i a w=(60000 300000 900000) down=(- - -) up=(- - -) from=() keep=
+  local at dev r t i a w=(60000 300000 900000) down=('   -' '   -' '   -') up=('   -' '   -' '   -') from=() keep=
   while read -r at dev r t; do
     [[ $at$r$t =~ ^[0-9]+$ && $dev == "$2" ]] || continue
-    ((at < $1 && at >= $1 - 930000 && r <= $3 && t <= $4)) || continue
+    ((at < $1 && at >= $1 - 930000)) || continue
+    if ((r > $3 || t > $4)); then keep= from=(); continue; fi  # the counters restarted: nothing before counts
     keep+="$at $dev $r $t"$'\n'
     for i in 0 1 2; do  # samples are in time order: the last one old enough is the closest to the window
       ((at <= $1 - w[i] && at >= $1 - w[i] - 30000)) && from[i]="$r $t"
     done
   done 2>/dev/null <"$cache/netsum"
-  [[ -z $slow ]] || printf '%s%s %s %s %s\n' "$keep" "$1" "$2" "$3" "$4" 2>/dev/null >"$cache/netsum"
+  if [[ -n $slow ]]; then  # whole or not at all: runs overlap
+    printf '%s%s %s %s %s\n' "$keep" "$1" "$2" "$3" "$4" 2>/dev/null >"$cache/netsum.$$" && mv -f "$cache/netsum.$$" "$cache/netsum"
+  fi
   for i in 0 1 2; do
     [[ -n ${from[i]:-} ]] || continue
     read -r r t <<<"${from[i]}"

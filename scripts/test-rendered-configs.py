@@ -1627,7 +1627,7 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual(labels['vpn.0'], 'Tailscale up')
             self.assertEqual(labels['vpn.2'], 'Mullvad missing')
             self.assertEqual(labels['vpn.nc.0'], 'Work VPN up')
-            self.assertEqual(labels['net'], 'NET ↓   - ↑   - SUM ↓ - - - ↑ - - -')  # no rate before a previous sample
+            self.assertEqual(labels['net'], 'NET ↓   - ↑   - SUM ↓    -    -    - ↑    -    -    -')  # no rate before a previous sample
             self.assertEqual(first['eth'], {'drawing': 'off'})
             self.assertIn(labels['wifi'], ('WIFI   -', 'WIFI  82%'))  # the signal is read in the background
             self.assertRegex(labels['time'], r'^\w{3} \d\d \w{3} \d\d:\d\d$')
@@ -1635,7 +1635,7 @@ class RenderedConfigTests(unittest.TestCase):
             time.sleep(1.1)
             second = self.run_sketchybar_script('sketchybar_status', stubs, {'RX': str(1000 + 3 * 2**20)})
             # 3 MiB over the time between the runs: 1.1 s or more on a loaded machine
-            self.assertRegex(second['net']['label'], r'^NET ↓(\d\.\dM| \d\dM|\d{3}K) ↑  0K SUM ↓ - - - ↑ - - -$')
+            self.assertRegex(second['net']['label'], r'^NET ↓(\d\.\dM| \d\dM|\d{3}K) ↑  0K SUM ↓    -    -    - ↑    -    -    -$')
             self.assertEqual(second['net']['label.color'], first['ai']['label.color'])  # traffic: not dimmed
             self.assertEqual(second['wifi']['label'], 'WIFI  82%')  # (-52 + 110) / 70
             # The 2 s timer within 10 s of a full run: only the fast fields, the rest keep their labels
@@ -1873,7 +1873,7 @@ class RenderedConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:  # every probe answers
             items = run(name)
             self.assertEqual((items['eth']['label'], items['net']['label'], items['bat']['label'], items['upd']['label']),
-                             ('ETH 10.0.0.9', 'NET ↓   - ↑   - SUM ↓ - - - ↑ - - -', 'BAT 85% 4:00 12W', 'Install macOS'))
+                             ('ETH 10.0.0.9', 'NET ↓   - ↑   - SUM ↓    -    -    - ↑    -    -    -', 'BAT 85% 4:00 12W', 'Install macOS'))
         for probe in ('networksetup', 'ipconfig'):
             with self.subTest(hung=probe), tempfile.TemporaryDirectory() as name:
                 items = run(name, **{probe: hang})
@@ -2098,13 +2098,13 @@ class RenderedConfigTests(unittest.TestCase):
                                 'en0 1500 <Link#4> 1 0 $RX 1 0 2048 0\\n"',
                      'pmset': 'printf " -InternalBattery-0 (id=1)\\t100%%; charged; 0:00 remaining present: true\\n"'}
             items = self.run_sketchybar_script('sketchybar_status', stubs, {'RX': '1000'})
-            self.assertEqual(items['net']['label'], 'NET ↓   - ↑   - SUM ↓ - - - ↑ - - -')
+            self.assertEqual(items['net']['label'], 'NET ↓   - ↑   - SUM ↓    -    -    - ↑    -    -    -')
             self.assertEqual(items['wifi']['label'], 'WIFI   -')  # no signal reading
             self.assertEqual(items['bat']['label'], 'BAT 100%')  # full: no time left, as on Linux
             time.sleep(1.1)
             stubs['pmset'] = 'printf " -InternalBattery-0 (id=1)\\t80%%; AC attached; not charging present: true\\n"'
             items = self.run_sketchybar_script('sketchybar_status', stubs, {'RX': str(1000 + 2**20)})
-            self.assertRegex(items['net']['label'], r'^NET ↓(\d{3}K|1\.0M) ↑  0K SUM ↓ - - - ↑ - - -$')  # 1 MiB over the en0 counters
+            self.assertRegex(items['net']['label'], r'^NET ↓(\d{3}K|1\.0M) ↑  0K SUM ↓    -    -    - ↑    -    -    -$')  # 1 MiB over the en0 counters
             self.assertEqual(items['bat']['label'], 'BAT 80%')  # held below full: not charging, no ⚡
             # Discharging: the draw in watts from the smart battery (-1500 mA read unsigned, at 12 V)
             stubs['pmset'] = 'printf " -InternalBattery-0 (id=1)\\t50%%; discharging; 2:10 remaining present: true\\n"'
@@ -2136,7 +2136,7 @@ class RenderedConfigTests(unittest.TestCase):
                            'en0 1500 <Link#4> aa:bb 1 0 1000 1 0 2048 0\\n"'})
             self.assertEqual(items['vpn.0']['label'], 'Tailscale up')
             self.assertNotIn('vpn.7', items)
-            self.assertEqual(items['net']['label'], 'NET ↓   - ↑   - SUM ↓ - - - ↑ - - -')
+            self.assertEqual(items['net']['label'], 'NET ↓   - ↑   - SUM ↓    -    -    - ↑    -    -    -')
         with tempfile.TemporaryDirectory() as name:
             # Volume and network-extension probes that hang are cut off like the others; VOL stays as it was
             start = time.monotonic()
@@ -2320,8 +2320,8 @@ class RenderedConfigTests(unittest.TestCase):
             cache.mkdir(parents=True)
             now = int(time.time() * 1000)
             # ages in seconds and the MiB received by then: the closest sample at least a window old counts; one over
-            # 30 s older than its window (the 5 min one here) does not; another interface's and a later counter do not
-            rows = [(910, 'en0', 0), (400, 'en0', 100), (400, 'en7', 1), (200, 'en0', 9999), (70, 'en0', 700),
+            # 30 s older than its window (the 5 min one here) does not; another interface's does not, nor one from before the counters restarted (the 9999)
+            rows = [(920, 'en0', 9999), (910, 'en0', 0), (400, 'en0', 100), (400, 'en7', 1), (70, 'en0', 700),
                     (65, 'en0', 800), (20, 'en0', 900)]
             (cache / 'netsum').write_text(''.join(f'{now - age * 1000} {dev} {rx * mib} 0\n' for age, dev, rx in rows))
             stubs = {'__dir': name, 'route': 'echo "  interface: en0"',
@@ -2329,19 +2329,26 @@ class RenderedConfigTests(unittest.TestCase):
                      'networksetup': 'printf "Hardware Port: Wi-Fi\\nDevice: en0\\n"'}
             items = self.run_sketchybar_script('sketchybar_status', stubs, {'RX': str(2000 * mib)})
             self.assertIn('label', items['net'], items)
-            self.assertTrue(items['net']['label'].endswith(' SUM ↓ 1.1G - 1.9G ↑ 0.0M - 0.0M'), items['net']['label'])
+            self.assertTrue(items['net']['label'].endswith(' SUM ↓ 1.1G    - 1.9G ↑ 0.0M    - 0.0M'), items['net']['label'])
             kept = (cache / 'netsum').read_text().splitlines()
             self.assertEqual([line.split()[2] for line in kept], [str(v * mib) for v in (0, 100, 700, 800, 900, 2000)])
 
     def test_sketchybar_sensor_fields_come_from_one_macmon_sample(self):
-        sample = ('{"all_power":9.1,"fans":[{"name":"fan0","rpm":1003,"max_rpm":4900}],"gpu_usage":[338,0.0712],'
+        sample = ('{"all_power":9.1,"fans":[{"max_rpm":4900,"name":"fan0","rpm":1003}],"gpu_active_ratio":0.0712,'
                   '"sys_power":14.6,"temp":{"cpu_temp_avg":101.4,"gpu_temp_avg":null}}')
         with tempfile.TemporaryDirectory() as name:
             stubs = {'__dir': name, 'macmon': f"echo '{sample}'"}
             items = self.run_sketchybar_script('sketchybar_status', stubs)
             self.assertEqual([items[i]['label'] for i in ('temp', 'gpu', 'pwr', 'fan')],
                              ['101°C', 'GPU 7%', 'PWR 14W', 'FAN 1003'])
-            self.assertNotEqual(items['temp']['label.color'], items['fan']['label.color'])  # red
+            defaults = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
+            red = '0xff' + defaults['desktop_alacritty_color_normal_red'].lstrip('#').lower()
+            self.assertEqual(items['temp']['label.color'], red)
+            stubs['macmon'] = """echo '{"gpu_active_ratio":1.0,"sys_power":0.0,"temp":{"cpu_temp_avg":40.1}}'"""
+            items = self.run_sketchybar_script('sketchybar_status', stubs)
+            self.assertEqual((items['temp']['label'], items['gpu']['label']), ('40°C', 'GPU 100%'))
+            self.assertNotEqual(items['temp']['label.color'], red)
+            self.assertEqual([items['pwr'], items['fan']], [{'drawing': 'off'}] * 2)
             stubs['macmon'] = 'exit 1'
             items = self.run_sketchybar_script('sketchybar_status', stubs)
             self.assertEqual([items[i] for i in ('temp', 'gpu', 'pwr', 'fan')], [{'drawing': 'off'}] * 4)
