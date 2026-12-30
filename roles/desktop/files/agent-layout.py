@@ -1847,7 +1847,7 @@ class MacDaemon:
         """Place a pending session's window if it is there; give up on one that does not show up in GIVE_UP counted
         polls."""
         windows = None if screen_locked() else self.windows(aero)
-        if windows is None:
+        if not windows:  # no list at all, or one without any application's window: AeroSpace sees nothing just now
             return
         shown = self.client_windows(sessions, windows, ps_procs())
         wid = shown.get(s["key"])
