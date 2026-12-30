@@ -19,7 +19,8 @@ stay private; what the automation does is in the roles and [migration-checklist.
 
 Instruction files are `CLAUDE.md` in every managed Claude home, `AGENTS.md` in every Codex home and agy's `GEMINI.md`;
 the hourly sync is described in [auto-updates](auto-updates.md), and its "Machine state" note says when an apply is due.
-Codex and agy have no hook or deny-list equivalent: the baseline and the job guides it names are their only shared guidance.
+Codex and agy support hooks and deny rules too, but this repository configures none for them yet (2026-12-30): the
+baseline and the job guides it names are their only shared guidance.
 
 An agent session that needs the owner at a machine adds the step to that machine's `todo-here` list, as the `owner-steps` guide says;
 the tool, its paths, the spool and the fallback where it is missing are in [todo-here](todo-here.md),
