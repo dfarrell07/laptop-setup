@@ -471,6 +471,16 @@ class CollectTests(unittest.TestCase):
         card = self.beach(now, self.sources(now), creatures=given)
         self.assertEqual(card['scene']['life'], ['bird', 'bird', 'sparkles', 'fish'])  # not what takes luck
 
+    def test_an_animal_says_the_line_of_the_month(self):
+        def note(day, **more):
+            rows, wrong = collect.animals([{'name': 'x', 'chance': [5] * 12, 'note': 'plain', **more}], day)
+            return rows[1].get('note') if not wrong else wrong
+        lines = {'11-2': 'winter', '6': 'June'}
+        self.assertEqual([note(dt.date(2027, m, 9), lines=lines) for m in (10, 11, 1, 2, 3, 6)],
+                         ['Plain', 'winter', 'winter', 'winter', 'Plain', 'June'])
+        for bad in ('text', {'x-2': 'no'}):
+            self.assertEqual(collect.animals([{'name': 'x', 'chance': [5] * 12, 'lines': bad}], dt.date(2027, 1, 9)), ([], 1))
+
     def test_animals_are_ordered_by_where_they_stand_in_their_own_year(self):
         def animal(name, january, rest):
             return {'name': name, 'chance': [january] + [rest] * 11}
