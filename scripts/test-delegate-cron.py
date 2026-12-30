@@ -2444,6 +2444,23 @@ class HarvestTests(Base):
         self.env.tick(self.at(6, 20))
         self.assertEqual(len(self.env.runs()), 1)
 
+    def test_a_start_whose_state_cannot_be_saved_leaves_no_files_behind(self):
+        self.env.write_catalog([task()])
+        self.env.tick(self.at(6, 0))
+
+        def full(_ctx):
+            raise OSError(28, 'No space left on device')
+
+        with mock.patch.object(self.env.dc.Ctx, 'save_state', full):
+            for minute in range(30, 33):
+                with self.assertRaises(OSError):
+                    self.env.tick(self.at(6, minute))
+        self.assertEqual(os.listdir(self.env.root / 'state' / 'staged'), [])
+        self.assertEqual(os.listdir(self.env.root / 'jobs' / 't1' / 'staging' / 'open'), [])
+        self.assertEqual(self.env.runs(), [])
+        self.env.tick(self.at(6, 33))
+        self.assertEqual(len(self.env.runs()), 1)
+
     def test_a_full_disk_at_the_harvest_keeps_the_old_state_whole_and_the_failure_is_recorded_once_it_has_room(self):
         self.start_one()
         state_path = self.env.root / 'state' / 'state.json'
