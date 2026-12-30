@@ -32,7 +32,7 @@ def row(text, color=None, **extra):
 
 
 def fetch(url):
-    return run_json(['/usr/bin/curl', '-q', '-fsSL', '--max-redirs', '3', '--max-time', '10', '--max-filesize', '2000000', '-A', AGENT,
+    return run_json(['/usr/bin/curl', '-q', '-fsSL', '--max-redirs', '3', '--proto-redir', '=https', '--max-time', '10', '--max-filesize', '2000000', '-A', AGENT,
                      '-H', 'Accept: application/json', url])  # these answers are a few kB
 
 
