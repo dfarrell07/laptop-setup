@@ -3162,6 +3162,8 @@ class Ensure(Snapshot):
                         _, data, _ = self.ensure(expect=1)
                 self.assertEqual(asked.call_args.args[0], ('api.anthropic.com', 443))
                 self.assertIn('no connection to api.anthropic.com (no route)', data['agents'][0]['why'])
+                record = json.loads(Path(self.settings['state_dir'], 'ensure.json').read_text())
+                self.assertEqual(record['reasons'], {'offline': 1})  # the owner-todo probe waits on this one
                 self.assertEqual((self.calls(), self.read_book()['starts'].get('chief', [])), ([], []))
         with mock.patch.object(SWARM.socket, 'create_connection'):
             self.assertEqual(self.ensure()[1]['started'], 1)  # the first run after it is back

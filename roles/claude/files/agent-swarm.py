@@ -2710,6 +2710,7 @@ def cmd_ensure(args, settings):
                         continue
                 down[agent['pair']] = down.get(agent['pair']) or offline(settings, agent)
                 if down[agent['pair']]:
+                    count('offline')
                     row['why'] = (row['why'] + '; ' if dead == 'stalled' else '') + down[agent['pair']]
                     out['result'] = 'failed'
                     continue
