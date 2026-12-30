@@ -2,6 +2,7 @@
   "permissions": {
     "deny": [
       "Bash(gh pr merge:*)",
+      "Bash(*agent-issue merge*)",
       "Bash(gh pr review:*)",
       "Bash(gh pr close:*)",
       "Bash(gh api:*)",
@@ -48,7 +49,9 @@
       "Bash(gh repo edit*)",
       "Bash(gh * repo edit*)",
       "Bash(gh pr edit*--base*)",
-      "Bash(gh * pr edit*--base*)"
+      "Bash(gh * pr edit*--base*)",
+      "Bash(gh pr edit* -B*)",
+      "Bash(gh * pr edit* -B*)"
     ]
   }
 }
