@@ -12,8 +12,9 @@ struct Range: Decodable { let low: Double; let high: Double; let min: Double; le
 struct Row: Decodable {
     let text: String
     var detail: String?, color: String?, icon: String?, left: Double?, target: Double?, range: Range?, chart: Chart?
+    var lead: String?, name: String?, gap: Double?, hidden: Int?  // a list row; hidden: what a "+N more" row stands for
 }
-struct Card: Decodable { let title: String; let rows: [Row]; let wide: Bool? }
+struct Card: Decodable { let title: String; let rows: [Row]; let wide: Bool?; var detail: String? }
 struct Clock: Decodable { let label: String; let timezone: String? }
 struct Board: Decodable { let generated: Double?; let clocks: [Clock]; let cards: [Card] }
 struct Config: Decodable { let bar_height: CGFloat? }
@@ -39,22 +40,26 @@ final class BoardView: NSView {
     override var isFlipped: Bool { true }
 
     func text(_ s: String, _ rect: NSRect, _ size: CGFloat, _ color: NSColor, bold: Bool = false,
-              align: NSTextAlignment = .left) {
+              align: NSTextAlignment = .left, mono: Bool = false) {
         let style = NSMutableParagraphStyle()
         style.alignment = align
         style.lineBreakMode = .byTruncatingTail
-        let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: bold ? .semibold : .regular)
+        let font = mono ? NSFont(name: "DejaVuSansMono", size: size) ?? .monospacedSystemFont(ofSize: size, weight: .regular)
+            : .monospacedDigitSystemFont(ofSize: size, weight: bold ? .semibold : .regular)
         (s as NSString).draw(in: rect, withAttributes: [.font: font, .foregroundColor: color, .paragraphStyle: style])
     }
 
     func height(_ row: Row) -> CGFloat {
+        if row.name != nil { return 22 + CGFloat(row.gap ?? 0) }
         if let chart = row.chart { return chart.kind == "sea" ? 142 : 126 }
         return row.color == "big" ? 66 : row.left != nil ? 42 : row.range != nil ? 27 : line
     }
 
     // an SF Symbol centered in rect, in its own colors, or in ours when it has none (it would be black)
     func icon(_ name: String, _ rect: NSRect, _ size: CGFloat) {
-        let ours = ["moon.stars.fill": [rgb(0xf9e2af), plain], "sailboat.fill": [rgb(0xfab387), rgb(0x89dceb)]][name]
+        let ours = ["moon.stars.fill": [rgb(0xf9e2af), plain], "sailboat.fill": [rgb(0xfab387), rgb(0x89dceb)],
+                    "lock.fill": [dim], "key.fill": [dim], "globe": [dim], "hand.raised.fill": [dim],
+                    "arrow.triangle.pull": [dim]][name]
         let style = NSImage.SymbolConfiguration(pointSize: size, weight: .regular)
             .applying(ours.map { .init(paletteColors: $0) } ?? .preferringMulticolor())
         guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(style)
@@ -136,7 +141,15 @@ final class BoardView: NSView {
     func draw(_ row: Row, _ rect: NSRect) {
         let color = row.color.flatMap { colors[$0] } ?? plain
         let detail = row.detail ?? ""
-        if row.color == "big" {  // the weather now
+        if let name = row.name {  // a list: what it is under (once per group), its name, a few words
+            let y = rect.minY + CGFloat(row.gap ?? 0)
+            if let symbol = row.icon { icon(symbol, NSRect(x: rect.minX, y: y + 1, width: 16, height: 16), 11) }
+            let inset: CGFloat = row.icon == nil ? 0 : 24
+            text(row.lead ?? "", NSRect(x: rect.minX + inset, y: y, width: 136 - inset, height: 18), 13,
+                 row.icon == nil ? dim : plain)
+            text(name, NSRect(x: rect.minX + 144, y: y + 1, width: 208, height: 18), 12, color, mono: true)
+            text(row.text, NSRect(x: rect.minX + 364, y: y, width: rect.width - 364, height: 18), 13, dim)
+        } else if row.color == "big" {  // the weather now
             if let name = row.icon { icon(name, NSRect(x: rect.minX, y: rect.minY, width: 64, height: 56), 42) }
             let left = rect.minX + (row.icon == nil ? 0 : 78)
             text(row.text, NSRect(x: left, y: rect.minY, width: rect.maxX - left, height: 38), 30, color)
@@ -181,9 +194,17 @@ final class BoardView: NSView {
             if part.width > 0 { part.size.width = max(part.width, part.height) }
             bar(part).fill()
             if let target = row.target {
+                let tick = NSRect(x: full.minX + full.width * CGFloat(min(max(target, 0), 1)) - 1, y: full.minY - 2,
+                                  width: 2, height: 12)
                 plain.setFill()
-                NSRect(x: full.minX + full.width * CGFloat(min(max(target, 0), 1)) - 1, y: full.minY - 2, width: 2,
-                       height: 12).fill()
+                tick.fill()
+                if part.width > 0 {  // dark where it crosses the fill: light on light does not show
+                    NSGraphicsContext.saveGraphicsState()
+                    bar(part).addClip()
+                    rgb(0x1e1e2e).setFill()
+                    tick.fill()
+                    NSGraphicsContext.restoreGraphicsState()
+                }
             }
         }
     }
@@ -195,8 +216,9 @@ final class BoardView: NSView {
         if height(card) <= h { return card }
         var used = pad * 2 + 24 + line
         let rows = Array(card.rows.prefix { used += height($0); return used <= h })
-        let more = Row(text: "and \(card.rows.count - rows.count) more", color: "dim")
-        return Card(title: card.title, rows: rows + [more], wide: card.wide)
+        let others = card.rows.dropFirst(rows.count).reduce(0) { $0 + ($1.hidden ?? 1) }
+        let more = Row(text: "and \(others) more", color: "dim")
+        return Card(title: card.title, rows: rows + [more], wide: card.wide, detail: card.detail)
     }
 
     func panel(_ rect: NSRect) {
@@ -245,6 +267,8 @@ final class BoardView: NSView {
             panel(rect)
             text(card.title, NSRect(x: rect.minX + pad, y: rect.minY + pad, width: width - pad * 2, height: 20), 14,
                  rgb(0x89b4fa), bold: true)
+            text(card.detail ?? "", NSRect(x: rect.minX + pad, y: rect.minY + pad, width: width - pad * 2, height: 20),
+                 13, dim, align: .right)
             var top = rect.minY + pad + 24
             for row in card.rows {
                 draw(row, NSRect(x: rect.minX + pad, y: top, width: width - pad * 2, height: height(row)))

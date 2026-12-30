@@ -3,8 +3,10 @@
 
 Usage: collect.py CONFIG.json OUT.json. CONFIG: {"location": {"name", "lat", "lon"}, "tide_station": "1234567",
 "clocks": [{"label", "timezone"}]}; an empty location or station leaves its card out. OUT: {"clocks": [...],
-"cards": [{"title", "rows": [{"text", "detail"?, "color"?, "icon"?, "left"?, "target"?, "range"?, "chart"?}],
-"wide"?}]}; icon is an SF Symbol, range a day's temperatures on the scale of all days, chart a curve (see chart()).
+"cards": [{"title", "detail"?, "rows": [{"text", "detail"?, "color"?, "icon"?, "left"?, "target"?, "range"?, "chart"?,
+"name"?, "lead"?, "gap"?, "hidden"?}], "wide"?}]}; icon is an SF Symbol, range a day's temperatures on the scale of all
+days, chart a curve (see chart()). A row with a name is a list's: lead, name and text in columns, gap points below the
+one above, and hidden says how many a "+N more" row stands for.
 Network answers are cached beside OUT and a source that fails keeps its last answer, marked with its age. "generated" is
 when it was written: the viewer says so when that is old. A card that fails says so and leaves the others.
 """
@@ -36,6 +38,11 @@ ICONS = {0: ('sun.max.fill', 'moon.stars.fill'), 1: ('sun.max.fill', 'moon.stars
          **dict.fromkeys((80, 81), ('cloud.sun.rain.fill', 'cloud.moon.rain.fill')),
          **dict.fromkeys((95, 96, 99), ('cloud.bolt.rain.fill',) * 2)}
 STANDING = re.compile(r'^[ \t]*(?:[-*] )?Standing:[ \t]*(\S.*)')  # as agent-handoff reads it
+# what a step needs from the owner, the first match naming its group; anything else is "in person"
+NEEDS = (('root', 'root password', 'lock.fill'), ('touch|yubikey', 'YubiKey', 'key.fill'),
+         ('browser|sso|login', 'browser', 'globe'), ('review', 'review', 'arrow.triangle.pull'),
+         ('', 'in person', 'hand.raised.fill'))
+EACH = 5  # steps shown per group
 
 
 def row(text, color=None, **extra):
@@ -275,25 +282,54 @@ def tokens_card(report, now=None, reading=None):
     return {'title': 'Tokens', 'rows': rows or [row('no subscriptions', 'dim')]}
 
 
+def brief(text):
+    """The first clause of a note written for a full page: no asides in brackets, nothing after a full stop or semicolon."""
+    text = re.sub(r'\s*\([^()]*(?:\)|$)', '', text)
+    text = re.split(r'[;.](?:\s|$)', text.strip(), maxsplit=1)[0]
+    comma = text.rfind(', ', 35, 66) if len(text) > 66 else -1
+    return text[:comma] if comma > 0 else text
+
+
 def todo_card(cache, now=None):
-    """What is waiting on the owner, from the two files owner-todo writes: owner-count ("N <epoch> U", U: checks
-    that could not tell) and owner-steps (name, needs, command and what it is, tab-separated)."""
+    """What is waiting on the owner, by what each step needs of them, from the two files owner-todo writes: owner-count
+    ("N <epoch> U", U: checks that could not tell) and owner-steps (name, needs, command and what it is,
+    tab-separated)."""
+    title = 'Waiting on you'
     try:
         count, at, unknown = map(int, (cache / 'owner-count').read_text().split()[:3])
     except (OSError, ValueError):
-        return {'title': 'Waiting on you', 'wide': True, 'rows': [row('no count yet: make owner-todo', 'warn')]}
+        return {'title': title, 'wide': True, 'rows': [row('no count yet: make owner-todo', 'warn')]}
     try:
         lines = (cache / 'owner-steps').read_text(errors='replace').split('\n')
     except OSError:
         lines = []
-    steps = [f for f in (line.split('\t') for line in lines) if len(f) == 4]
-    rows = [row(f'{needs}: {what or name}') for name, needs, _, what in steps]
-    if unknown:
-        rows.append(row(f'{unknown} could not be checked', 'dim'))
-    if not rows:  # a count with no steps to show is not 'nothing'
-        rows = [row(f'{count} left: make owner-todo', 'warn') if count else row('nothing', 'good')]
+    found = {}
+    for name, needs, _, what in (f for f in (line.split('\t') for line in lines) if len(f) == 4):
+        name, note = re.sub(r' \[.*\]$', '', name), brief(what)  # without who queued it
+        if name in found:  # listed and queued: once, with the note that says more
+            count -= 1
+            if len(note) <= len(found[name][1]):
+                continue
+        found[name] = needs, note
+    groups = {label: [] for _, label, _ in NEEDS}
+    for name, (needs, note) in found.items():
+        label = next(label for words, label, _ in NEEDS if re.search(words, needs, re.I))
+        groups[label].append(row(note, 'dim' if note.startswith('NOT READY') else None, name=name))
+    rows = []
+    for _, label, symbol in NEEDS:
+        steps = sorted(groups[label], key=lambda r: 'color' in r)  # not ready last, else in the order to run them
+        if not steps:
+            continue
+        steps[0].update(lead=label, icon=symbol, gap=10 if rows else 4)
+        rows += steps[:EACH]
+        if len(steps) > EACH:
+            rows.append(row('', 'dim', name=f'+{len(steps) - EACH} more', hidden=len(steps) - EACH))
+    if not rows:  # a count with no steps to show is not 'nothing', and neither is a check that could not tell
+        rows = [row(f'{count} left: make owner-todo', 'warn') if count else
+                row('nothing found, but not every check ran', 'dim') if unknown else row('nothing', 'good')]
     rows += stale((now or time.time()) - at, 6 * 3600)
-    return {'title': f'Waiting on you ({count})', 'wide': True, 'rows': rows}
+    return {'title': f'{title}  {count}' if count else title, 'wide': True, 'rows': rows,
+            **({'detail': f'{unknown} could not be checked'} if unknown else {})}
 
 
 def agents_card(handoffs, now=None):
@@ -309,11 +345,15 @@ def agents_card(handoffs, now=None):
             lines = path.read_text(errors='replace').splitlines()
         except OSError:
             continue
-        name = path.stem[len('named-'):].rsplit('-', 1)[0].replace('_', ' ')
+        name = path.stem[len('named-'):].rsplit('-', 1)[0].replace('_s_', "'s ").replace('_', ' ').strip()
         doing = next((m[1].strip() for m in map(STANDING.match, lines) if m), None)
-        found.append((age, row(f"{name} ({left(age)} ago): {doing or 'nothing standing'}", None if doing else 'dim')))
+        found.append((age, row(brief(doing) if doing else 'nothing standing', None if doing else 'dim', name=name,
+                               lead=f'{left(age)} ago' if age >= 60 else 'now')))
     rows = [r for _, r in sorted(found, key=lambda pair: pair[0])]
-    return {'title': 'Agents', 'wide': True, 'rows': rows or [row('no recent sessions', 'dim')]}
+    if not rows:
+        return {'title': 'Agents', 'wide': True, 'rows': [row('no handoff in the last 12 h', 'dim')]}
+    rows[0]['gap'] = 4
+    return {'title': 'Agents', 'wide': True, 'rows': rows, 'detail': 'by last handoff'}
 
 
 def guarded(title, card, *args):
@@ -335,10 +375,10 @@ def readable(board):
     board['clocks'] = [{k: clean(c.get(k) or '') for k in ('label', 'timezone')}
                        for c in board['clocks'] if isinstance(c, dict)]
     for card in board['cards']:
-        card['title'] = clean(card['title'])
+        card.update({k: clean(card[k]) for k in ('title', 'detail') if k in card})
         for line in card['rows']:
             for part in (line, *line.get('chart', {}).get('marks', [])):
-                part.update({k: clean(part[k]) for k in ('text', 'detail') if k in part})
+                part.update({k: clean(part[k]) for k in ('text', 'detail', 'lead', 'name') if k in part})
     return board
 
 
