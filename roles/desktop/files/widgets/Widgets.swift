@@ -160,6 +160,9 @@ final class BoardView: NSView {
     // "sea" is the tide with a line at now and the next turns marked.
     func draw(_ chart: Chart, _ rect: NSRect) {
         let heat = chart.kind == "heat", sea = chart.kind == "sea"
+        // a board that is wrong draws less, never stops the viewer
+        guard chart.end > chart.start else { return }
+        let runs = chart.runs.map { $0.filter { $0.count > 1 } }.filter { !$0.isEmpty }
         let plot = heat ? NSRect(x: rect.minX + 10, y: rect.minY + 16, width: rect.width - 20, height: rect.height - 16 - 14)
             : NSRect(x: rect.minX, y: rect.minY + 18, width: rect.width, height: rect.height - 18 - 38)
         func at(_ time: Double, _ value: Double) -> NSPoint {
@@ -178,7 +181,7 @@ final class BoardView: NSView {
         let now = Date().timeIntervalSince1970, ink = sea ? rgb(0x89dceb) : plain
         NSGraphicsContext.saveGraphicsState()
         NSBezierPath(rect: rect.insetBy(dx: heat ? -8 : 0, dy: -4)).addClip()
-        for run in chart.runs where run.count > 1 {
+        for run in runs where run.count > 1 {
             let line = curve(run, 2), under = line.copy() as! NSBezierPath, foot = heat ? plot.maxY + 6 : plot.maxY
             under.line(to: NSPoint(x: at(run.last![0], 0).x, y: foot))
             under.line(to: NSPoint(x: at(run[0][0], 0).x, y: foot))
@@ -200,7 +203,7 @@ final class BoardView: NSView {
             plain.withAlphaComponent(0.55).setFill()
             NSRect(x: here - 0.5, y: rect.minY + 16, width: 1, height: plot.maxY - rect.minY - 16).fill()
             text("now", NSRect(x: here - 20, y: rect.minY, width: 40, height: 15), .small, plain, align: .center)
-            for run in chart.runs {
+            for run in runs {
                 for (a, b) in zip(run, run.dropFirst()) where a[0] <= now && now < b[0] {
                     let spot = at(now, a[1] + (b[1] - a[1]) * (now - a[0]) / (b[0] - a[0]))
                     plain.setFill()
@@ -792,9 +795,9 @@ extension BoardView {
             NSPoint(x: x0 + w * CGFloat(0.5 + bearing / 180), y: horizon - CGFloat(altitude) * rise)
         }
         func path(_ body: Body, _ color: NSColor) {
-            for run in body.past ?? [] { stroke(run.map { place($0[0], $0[1]) }, color.withAlphaComponent(0.22)) }
+            for run in body.past ?? [] { stroke(run.filter { $0.count > 1 }.map { place($0[0], $0[1]) }, color.withAlphaComponent(0.22)) }
             let left = color.withAlphaComponent(body.below ? 0.35 : 0.7)
-            for run in body.ahead ?? [] { stroke(run.map { place($0[0], $0[1]) }, left, 1.3, dash: [0.5, 4.5]) }
+            for run in body.ahead ?? [] { stroke(run.filter { $0.count > 1 }.map { place($0[0], $0[1]) }, left, 1.3, dash: [0.5, 4.5]) }
         }
         func sun(_ p: NSPoint) {
             let color = mix(0xffb27a, 0xffe9a8, up / 18), bright = CGFloat(1 - cloud * 0.4)
@@ -1143,7 +1146,7 @@ extension BoardView {
         NSGradient(starting: rgb(0x223052), ending: rgb(0x11162a))!.draw(in: rect, angle: 90)
         // the year's highest tide reaches the beach's top, the lowest its foot
         let scale = scene.tide.map { CGFloat($0.high - $0.low) } ?? 7
-        let asked = scene.waves?.depth.flatMap { Double($0.prefix { $0 != " " }) }.map { CGFloat(min($0, 40)) } ?? 10
+        let asked = scene.waves?.depth.flatMap { Double($0.prefix { $0 != " " }) }.flatMap { $0 > 0 ? CGFloat(min($0, 40)) : nil } ?? 10
         let top = rect.minY + 40 + max(rect.height - 158, 0) * 0.08, foot1 = (rect.maxY - 9 - top) / (max(scale, 1) + asked)
         let foot = top + max(scale, 1) * foot1, floor = foot + asked * foot1
         let shore = x0 + w * 0.42, deep = x0 + w * 0.57
