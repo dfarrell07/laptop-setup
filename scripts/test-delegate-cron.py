@@ -3050,6 +3050,35 @@ class PassingFailureTests(Base):
                 self.assertEqual(env.state()['tasks']['t1']['last']['outcome'], 'ok')
                 self.assertEqual(len(env.runs()), 1)
 
+    def test_a_failed_run_that_cannot_be_read_keeps_what_can_be_read_in_the_end(self):
+        for lasts, ticks in ((False, 2), (True, 3)):
+            with self.subTest(lasts=lasts):
+                env = self.env = Env()
+                self.addCleanup(env.close)
+                self.start_one()
+                env.finish(1)
+                real, failed = env.dc.os.open, []
+
+                def call(path, *args, **kwargs):
+                    if str(path).endswith('/1.md') and (lasts or not failed):
+                        failed.append(path)
+                        raise OSError(errno.EIO, 'x', str(path))
+                    return real(path, *args, **kwargs)
+                with mock.patch.object(env.dc.os, 'open', call):
+                    for minute in range(31, 31 + ticks):
+                        env.tick(self.at(6, minute))
+                self.assertEqual(env.state()['running'], [])
+                last = env.state()['tasks']['t1']['last']
+                self.assertEqual(last['outcome'], 'failed')
+                self.assertTrue(last['results'])
+
+    def test_a_run_folder_is_lost_only_when_surely_gone(self):
+        gone = self.env.dc.run_folder_gone
+        self.assertTrue(gone(str(self.env.root / 'nowhere')))
+        self.assertFalse(gone(str(self.env.root)))
+        with mock.patch.object(self.env.dc.os, 'stat', side_effect=OSError(errno.EIO, 'x')):
+            self.assertFalse(gone(str(self.env.root)))
+
     def test_a_state_file_that_cannot_be_read_just_now_is_kept_for_the_next_tick(self):
         self.start_one()
         path = self.env.root / 'state' / 'state.json'
