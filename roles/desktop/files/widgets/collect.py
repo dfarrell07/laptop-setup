@@ -230,6 +230,36 @@ def guarded(title, card, *args):
         return {'title': title, 'rows': [row('failed: see the log', 'warn')]}
 
 
+def amount(count):
+    for unit in ('K', 'M', 'G'):
+        count /= 1024
+        if count < 999.5 or unit == 'G':
+            return f'{count:.1f}{unit}' if count < 9.95 else f'{count:.0f}{unit}'
+
+
+def net_card(samples, now=None):
+    """What the default interface moved in the last 1, 5 and 15 minutes, from the bar's samples ("ms iface rx tx").
+    The bar has no room to show these beside everything else."""
+    now = (now or time.time()) * 1000
+    try:
+        lines = [(int(at), iface, int(rx), int(tx)) for at, iface, rx, tx in
+                 (line.split() for line in samples.read_text().splitlines())]
+    except (OSError, ValueError):
+        return None
+    if not lines or now - lines[-1][0] > 120000:  # no bar, or no network: no card
+        return None
+    at, iface, rx, tx = lines[-1]
+    rows = []
+    for minutes in (1, 5, 15):
+        start = at - minutes * 60000
+        # the bar's rule: the last sample of this interface from at most 30 s before the window's start
+        old = [line for line in lines if line[1] == iface and start - 30000 <= line[0] <= start]
+        down, up = (rx - old[-1][2], tx - old[-1][3]) if old else (-1, -1)
+        moved = f'down {amount(down)}, up {amount(up)}' if down >= 0 and up >= 0 else 'not yet known'
+        rows.append(row(f'{minutes} min:  {moved}'))
+    return {'title': 'Network', 'rows': rows}
+
+
 def collect(config, cache, home):
     place = config.get('location') or {}
     cards = []
@@ -238,6 +268,7 @@ def collect(config, cache, home):
         cards += [guarded('Alerts', alerts_card, cache, place), guarded('Weather', weather_card, cache, place)]
     if config.get('tide_station'):
         cards.append(guarded('Tides', tides_card, cache, str(config['tide_station'])))
+    cards.append(guarded('Network', net_card, home / '.cache/sketchybar/netsum'))
     local = home / '.local/bin'
     cards.append(guarded('Tokens', tokens_card, run_json([str(local / 'delegate'), 'tokens', '--json'])))
     cards.append(guarded('Waiting on you', todo_card, run_json([str(local / 'todo-here'), 'list', '--json'])))
