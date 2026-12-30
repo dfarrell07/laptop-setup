@@ -70,8 +70,10 @@ upload interrupted by sleep starts over on the next run.
   (`nmcli -t -g GENERAL.METERED dev show <dev>` says `yes` or `yes (guessed)`, as for a phone hotspot); a manual
   `drive-sync push` uploads anyway. macOS: not detected. Its Low Data Mode and "expensive" interface flags are visible
   only to apps through the Network framework, with no command-line equivalent a script can rely on, so the Mac's agent
-  pushes on any network; push by hand or unload the agent (`launchctl bootout gui/$(id -u)/com.laptop-setup.drive-sync-push`)
-  while on a hotspot. A restore of this host's copy leaves `.drive-sync-restoring` until a full restore completes (a subpath
+  pushes on any network; push by hand, or keep the agent off while on a hotspot: `launchctl disable
+  gui/$(id -u)/com.laptop-setup.drive-sync-push`, then `launchctl bootout` of the same name (a bootout alone lasts until
+  the next login; an apply leaves a disabled job off). `launchctl enable` of that name and an apply bring it back.
+  A restore of this host's copy leaves `.drive-sync-restoring` until a full restore completes (a subpath
   pull never clears it), and pushes refuse while it is there, so a restore that failed halfway is never pushed over
   Drive (run the pull again). `--contimeout 60s --timeout 5m` end a hung connection;
   `--transfers 2` bounds memory to about 128 MB.

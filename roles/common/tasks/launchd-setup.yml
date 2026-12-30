@@ -33,6 +33,7 @@
 
 # Earlier applies (and one from an older checkout) wrote the plists to ~/Library/LaunchAgents. Moved, not rewritten: an
 # unchanged job is then unchanged to the caller's template task, so it keeps running (a reload would end getty sessions).
+# Where both exist, the new one is current: the old one is only removed.
 - name: Move the jobs' plists out of ~/Library/LaunchAgents (macOS)
   ansible.builtin.command:
     argv:
@@ -41,4 +42,11 @@
       - "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/{{ item }}.plist"
       - "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/{{ item }}.plist"
     removes: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/{{ item }}.plist"
+    creates: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/{{ item }}.plist"
+  loop: "{{ _launchd_setup_labels }}"
+
+- name: Remove the jobs' old plists from ~/Library/LaunchAgents (macOS)
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/{{ item }}.plist"
+    state: absent
   loop: "{{ _launchd_setup_labels }}"

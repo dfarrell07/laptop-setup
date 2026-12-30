@@ -70,6 +70,11 @@
             path: "{{ _desktop_agent_plist }}"
           register: _desktop_agent_old
 
+        - name: Remove the LaunchAgent plist - {{ _desktop_agent_item.name }}
+          ansible.builtin.file:
+            path: "{{ _desktop_agent_plist }}"
+            state: absent
+
         - name: Unload the job - {{ _desktop_agent_item.name }}  # noqa: command-instead-of-module
           ansible.builtin.command:
             argv:
@@ -80,8 +85,3 @@
           changed_when: _desktop_agent_bootout.rc == 0
           failed_when: false  # not loaded
           when: _desktop_agent_old.stat.exists
-
-        - name: Remove the LaunchAgent plist - {{ _desktop_agent_item.name }}
-          ansible.builtin.file:
-            path: "{{ _desktop_agent_plist }}"
-            state: absent

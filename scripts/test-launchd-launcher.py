@@ -5,10 +5,12 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import runpy
 import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -62,10 +64,10 @@ class Setup(unittest.TestCase):
         self.assertTrue(launcher['RunAtLoad'])
         self.assertTrue(os.access(launcher['ProgramArguments'][1], os.X_OK))
         self.assertEqual(self.play(), 0)
-        # an older checkout's apply writes it to the old place again: the newer file wins
+        # an older checkout's apply writes it to the old place again: the file in the new place stays
         (agents / 'com.x.old.plist').write_text('again')
         self.assertEqual(self.play(), 1)
-        self.assertEqual(moved.read_text(), 'again')
+        self.assertEqual(moved.read_text(), 'com.x.old')
         self.assertFalse((agents / 'com.x.old.plist').exists())
 
 
@@ -83,8 +85,14 @@ echo "$*" >> calls
 case $1 in
   print-disabled) cat disabled 2>/dev/null ;;
   print) [ -f "loaded-${2##*/}" ] || exit 113 ;;
+  bootout) rm -f "user-${2##*/}" ;;
+  getenv)
+    left=$(cat sock-after 2>/dev/null || echo 0)
+    if [ "$left" -gt 0 ]; then echo $((left - 1)) > sock-after; else echo "$HOME/.ssh/ssh-agent.socket"; fi ;;
   bootstrap)
     label=${3##*/}; label=${label%.plist}
+    # an apply that loads the job first
+    if [ -f "race-$label" ]; then touch "loaded-$label"; echo "Bootstrap failed: 37"; exit 37; fi
     left=$(cat "bad-$label" 2>/dev/null || echo 0)
     if [ "$left" -gt 0 ]; then echo $((left - 1)) > "bad-$label"; echo "Bootstrap failed: 5"; exit 5; fi
     touch "loaded-$label" ;;
@@ -122,6 +130,29 @@ esac
         self.assertEqual([Path(plist).stem for _, plist in self.load()[1]],
                          ['com.x.ssh-agent.env', 'com.x.a', 'com.x.ssh-agent'])
 
+    def test_waits_for_the_agent_socket_before_the_next_job(self):
+        for label in ('com.x.a', 'com.x.ssh-agent.env'):
+            self.job(label)
+        (self.home / 'sock-after').write_text('2')
+        result, _ = self.load()
+        calls = [line.split()[0] for line in (self.home / 'calls').read_text().splitlines()]
+        first, second = [i for i, call in enumerate(calls) if call == 'bootstrap']
+        self.assertEqual(calls[first:second].count('getenv'), 3)
+        self.assertNotIn('SSH_AUTH_SOCK', result.stdout)
+
+    def test_a_job_loaded_meanwhile_is_no_failure(self):
+        self.job('com.x.a')
+        (self.home / 'race-com.x.a').touch()
+        result, booted = self.load()
+        self.assertEqual((result.returncode, result.stdout, len(booted)), (0, '', 1))
+
+    def test_the_user_domain_copy_goes_before_the_bootstrap(self):
+        self.job('com.laptop-setup.user-update')
+        self.load()
+        calls = (self.home / 'calls').read_text().splitlines()
+        out = calls.index(f'bootout user/{os.getuid()}/com.laptop-setup.user-update')
+        self.assertLess(out, next(i for i, call in enumerate(calls) if call.startswith('bootstrap')))
+
     def test_empty_directory(self):
         result, booted = self.load()
         self.assertEqual((result.returncode, result.stdout, result.stderr, booted), (0, '', '', []))
@@ -140,6 +171,40 @@ esac
 
 
 class Roles(unittest.TestCase):
+    def test_a_job_turned_off_loses_its_plist_before_the_bootout(self):
+        """The launcher can run between the two: a plist still there would load the job again."""
+        cases = {  # file: (the task that takes the plist away, the bootout)
+            'roles/containers/tasks/macos-cleanup.yml': ('Remove disabled Podman machine LaunchAgent plist', 'Unload disabled'),
+            'roles/drive_sync/tasks/macos_off.yml': ('Remove the push agent plist', 'Unload the push agent'),
+            'roles/desktop/tasks/macos_agent.yml': ('Remove the LaunchAgent plist', 'Unload the job'),
+            'roles/dotfiles/tasks/auto_apply.yml': ('Remove the unattended apply files', 'Unload the unattended apply'),
+            'roles/dotfiles/tasks/logins_scheduler.yml': ('Remove the owner count files', 'Unload the owner count'),
+            'roles/packages/tasks/install_brew.yml': ('Remove the disabled update agent', 'Unload the disabled update job'),
+            'roles/packages/tasks/main.yml': ('Remove the user updater script', 'Unload the user update job'),
+            'roles/common/tasks/agent_config_sync.yml': ('Remove the agent instruction sync files',
+                                                         'Unload the agent instruction sync launchd'),
+            'roles/claude/tasks/launchd_cleanup.yml': ('Move the disabled launchd plist aside', 'Unload disabled'),
+        }
+        for path, (remove, unload) in cases.items():
+            with self.subTest(path=path):
+                text = (ROOT / path).read_text()
+                self.assertLess(text.index(f'- name: {remove}'), text.index(f'- name: {unload}'))
+
+    def test_fleet_ensure_off_removes_the_plist_before_the_bootout(self):
+        fleet = runpy.run_path(str(ROOT / 'scripts/fleet-agents.py'))
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name)
+            plist = home / JOBS / 'com.x.claude-agent-swarm-ensure.plist'
+            plist.parent.mkdir(parents=True)
+            plist.write_text('')
+            seen = []
+            stop = fleet['stop_timer']
+            with mock.patch.dict(stop.__globals__, {'mac_jobs': lambda _: [plist.stem],
+                                                    'call': lambda *argv: seen.append((argv[1], plist.exists())) or 0}), \
+                    mock.patch.object(stop.__globals__['sys'], 'platform', 'darwin'):
+                self.assertTrue(stop(home))
+        self.assertEqual(seen, [('bootout', False)])
+
     def test_no_role_puts_another_job_in_library_launchagents(self):
         """macOS posts a notice for each one; agentd_migrate.yml only removes jobs of an old name from there."""
         found = {str(p.relative_to(ROOT)) for p in ROOT.glob('roles/*/tasks/*.yml')

@@ -1,12 +1,17 @@
 ---
-# roles/drive_sync/tasks/macos_off.yml — stop the macOS push agent (no account, no OAuth client or no rclone): unload
-# it and remove its plist, which launchd would otherwise load again at the next login. The agent is booted out whether or
-# not the plist is still there (launchd keeps a loaded job after its file was deleted), and a work machine fails the run
-# if launchd still has the job.
+# roles/drive_sync/tasks/macos_off.yml — stop the macOS push agent (no account, no OAuth client or no rclone): remove its
+# plist, which the launcher would otherwise load again, then unload it (in that order, so it cannot between the two). The
+# agent is booted out whether or not the plist is still there (launchd keeps a loaded job after its file was deleted), and a
+# work machine fails the run if launchd still has the job.
 - name: Prepare the launchd directory to remove the push agent (macOS)
   ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-setup.yml"
   vars:
     _launchd_setup_labels: [com.laptop-setup.drive-sync-push]
+
+- name: Remove the push agent plist (macOS)
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.drive-sync-push.plist"
+    state: absent
 
 - name: Unload the push agent (macOS)
   ansible.builtin.command:
@@ -17,11 +22,6 @@
   loop_control:
     loop_var: _drive_sync_off_domain
   loop: ["gui/{{ ansible_facts['user_uid'] }}", "user/{{ ansible_facts['user_uid'] }}"]
-
-- name: Remove the push agent plist (macOS)
-  ansible.builtin.file:
-    path: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.drive-sync-push.plist"
-    state: absent
 
 # launchctl print exits 0 while the job is loaded in the domain and 113 with "Could not find ..." when it is not (or the
 # domain is not there); any other answer is a query error, which proves nothing. bootout returns before launchd finishes

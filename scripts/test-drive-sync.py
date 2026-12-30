@@ -890,7 +890,7 @@ class RoleTests(unittest.TestCase):
     def test_work_mac_boots_the_agent_out_and_checks_launchd_even_with_no_plist(self):
         source = (ROOT / 'roles/drive_sync/tasks/macos_off.yml').read_text()
         # the bootout does not depend on the plist (a loaded job outlives its file) and a work machine verifies with launchctl print
-        bootout = source[source.index('Unload the push agent'):source.index('Remove the push agent plist')]
+        bootout = source[source.index('Unload the push agent'):source.index('Look for the push agent in launchd')]
         self.assertNotIn('\n  when:', bootout)  # failed_when: is fine
         self.assertIn('launchctl, print', source)
         self.assertIn("profile == 'work'", source)

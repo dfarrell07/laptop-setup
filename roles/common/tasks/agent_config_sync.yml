@@ -247,14 +247,6 @@
         - not (is_macos | default(false))
         - _agent_sync_user_manager.stat.exists | default(false)
 
-    - name: Unload the agent instruction sync launchd agent (macOS)  # noqa: command-instead-of-module
-      ansible.builtin.command:
-        argv: [/bin/launchctl, bootout, "gui/{{ ansible_facts['user_uid'] }}/com.laptop-setup.agent-config-sync"]
-      register: _agent_sync_bootout
-      changed_when: _agent_sync_bootout.rc == 0
-      failed_when: false
-      when: is_macos | default(false)
-
     - name: Prepare the launchd directory to remove the agent instruction sync (macOS)
       ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-setup.yml"
       vars:
@@ -272,6 +264,14 @@
         - .local/share/laptop-setup/launchd/com.laptop-setup.agent-config-sync.plist
         - .local/bin/laptop-agent-config-sync
         - .config/laptop-setup/agent-sync
+
+    - name: Unload the agent instruction sync launchd agent (macOS)  # noqa: command-instead-of-module
+      ansible.builtin.command:
+        argv: [/bin/launchctl, bootout, "gui/{{ ansible_facts['user_uid'] }}/com.laptop-setup.agent-config-sync"]
+      register: _agent_sync_bootout
+      changed_when: _agent_sync_bootout.rc == 0
+      failed_when: false
+      when: is_macos | default(false)
 
     - name: Reload the systemd user manager after removing the sync units
       ansible.builtin.systemd:

@@ -557,11 +557,17 @@ def stop_timer(home):
         return False
     for label in jobs:
         job = f'gui/{os.getuid()}/{label}'
+        plists = [home / directory / f'{label}.plist' for directory in LAUNCHD_DIRS]
+        plists = [plist for plist in plists if plist.exists()]
+        for plist in plists:  # aside first: the launcher cannot load it again once booted out
+            plist.replace(f'{plist}.off')
         # 113 is launchctl's "no such service": any other failure of print cannot show the job is gone
         if call('launchctl', 'bootout', job) != 0 and call('launchctl', 'print', job) != 113:
+            for plist in plists:
+                Path(f'{plist}.off').replace(plist)
             return False
-        for directory in LAUNCHD_DIRS:
-            (home / directory / f'{label}.plist').unlink(missing_ok=True)
+        for plist in plists:
+            Path(f'{plist}.off').unlink()
     return True
 
 

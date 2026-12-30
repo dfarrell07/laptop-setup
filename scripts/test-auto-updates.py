@@ -210,7 +210,7 @@ class AutoUpdateTests(unittest.TestCase):
             plan = run_play(home, tasks, variables, '--check')
             self.assertRegex(plan, r'changed=1 ')
             self.assertIn('would be bootstrapped', plan)
-            self.assertEqual({l.split()[0] for l in log.read_text().splitlines()}, {'print'})
+            self.assertEqual({l.split()[0] for l in log.read_text().splitlines()}, {'print', 'print-disabled'})  # reads only
             (home / 'loaded').touch()
             run_play(home, tasks, {**variables, 'packages_user_updates_npm': ['@openai/codex', 'other']})
             self.assertEqual([l.split()[0] for l in log.read_text().splitlines()][-2:], ['bootout', 'bootstrap'])
@@ -281,10 +281,51 @@ class AutoUpdateTests(unittest.TestCase):
                          '_launchd_agent_label': 'job', '_launchd_agent_plist': f'{name}/job.plist', '_launchd_agent_changed': True}
             (home / 'rc').write_text('36')
             run_play(home, tasks, variables)
-            self.assertEqual([line.split()[0] for line in log.read_text().splitlines()], ['print', 'print', 'bootout', 'bootstrap', 'bootstrap'])
+            self.assertEqual([line.split()[0] for line in log.read_text().splitlines()], ['print', 'print-disabled', 'print-disabled', 'print', 'bootout', 'bootstrap', 'bootstrap'])
             (home / 'rc').write_text('5')
             with self.assertRaises(AssertionError):
                 run_play(home, tasks, variables)
+            # still going after every retry: print finds the old job, which is not a loaded new one
+            (home / 'rc').write_text('36')
+            stub(home, 'launchctl', 'case $1 in bootout) exit 36 ;; bootstrap) echo still-ending >&2; exit 5 ;; esac\n')
+            pending = list(tasks)
+            while pending:
+                task = pending.pop()
+                pending += task.get('block', []) + task.get('rescue', [])
+                if 'delay' in task:
+                    task['delay'] = 0
+            with self.assertRaises(AssertionError) as failed:
+                run_play(home, tasks, variables)
+            self.assertIn('still-ending', str(failed.exception))
+
+    def test_launchd_job_loaded_meanwhile_or_disabled(self):
+        tasks = yaml.safe_load((ROOT / 'roles/common/tasks/launchd-agent.yml').read_text())
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name)
+            log = home / 'launchctl.log'
+            # bootstrap always fails; with the file race, the job is loaded by someone else meanwhile
+            stub(home, 'launchctl', f'echo "$*" >> {log}\ncase "$1" in\n'
+                 f'  print) [ -f {home}/loaded ] ;;\n'
+                 f'  print-disabled) cat {home}/disabled 2>/dev/null; true ;;\n'
+                 f'  bootstrap) [ ! -f {home}/race ] || touch {home}/loaded; echo "Bootstrap failed: 5" >&2; exit 5 ;;\n'
+                 '  *) exit 1 ;;\nesac\n')
+            variables = {'ansible_facts': {'user_uid': '501'}, '_launchd_agent_launchctl': str(home / 'launchctl'),
+                         '_launchd_agent_label': 'com.x.job', '_launchd_agent_plist': f'{name}/job.plist',
+                         '_launchd_agent_changed': False, '_launchd_agent_domain': 'gui/501'}
+            (home / 'race').touch()
+            run_play(home, tasks, variables)
+            self.assertIn('bootstrap gui/501', log.read_text())
+            for unwanted in ('race', 'loaded'):
+                (home / unwanted).unlink()
+            with self.assertRaises(AssertionError) as failed:
+                run_play(home, tasks, variables)
+            self.assertIn('Bootstrap failed: 5', str(failed.exception))
+            for word in ('disabled', 'true'):
+                with self.subTest(word=word):
+                    (home / 'disabled').write_text(f'\t"com.x.job" => {word}\n')
+                    log.unlink()
+                    self.assertIn('com.x.job is disabled', run_play(home, tasks, variables))
+                    self.assertNotIn('bootstrap', log.read_text())
 
     def run_updater(self, home, npm_rc=0, container_exists=True, podman_broken=False, outdated_fails=False, container='fedora-dev',
                     distrobox_hangs=False, runtime_dir=True):
