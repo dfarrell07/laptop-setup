@@ -179,6 +179,22 @@ def target(marker, record, opts):
     return session
 
 
+def number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def sound(entry):
+    """True for a ledger entry of the shape this program writes: times, halt_until and pending (session, id, pid, at)."""
+    if not isinstance(entry, dict):
+        return False
+    times, halt, pending = entry.get("times", []), entry.get("halt_until", 0), entry.get("pending")
+    if not isinstance(times, list) or not all(number(t) for t in times) or not number(halt):
+        return False
+    return pending is None or (isinstance(pending, dict) and isinstance(pending.get("session"), str)
+                               and isinstance(pending.get("id"), str) and isinstance(pending.get("pid"), int)
+                               and number(pending.get("at")) and isinstance(pending.get("started", ""), str))
+
+
 class Ledger:
     """Restart times and halts per handoff file (the session id changes with every restart)."""
 
@@ -189,8 +205,12 @@ class Ledger:
             assert isinstance(self.data, dict)
         except FileNotFoundError:
             self.data = {}
+        # an entry of the wrong shape is set aside, kept as it is: only restarts of its own handoff stop, not every run
+        self.damaged = {key for key, entry in self.data.items() if not sound(entry)}
 
     def allowed(self, key, now):
+        if key in self.damaged:
+            raise Refused("the ledger entry for this handoff is damaged: remove it from %s to allow restarts" % self.path)
         entry = self.data.get(key) or {}
         if now < entry.get("halt_until", 0):
             raise Refused("restarts of this handoff are halted after a failed one")
@@ -210,7 +230,8 @@ class Ledger:
 
     def unfinished(self):
         """{handoff: {session, id, pid, at}} for restarts that began and have no known outcome."""
-        return {key: entry["pending"] for key, entry in self.data.items() if isinstance(entry.get("pending"), dict)}
+        return {key: entry["pending"] for key, entry in self.data.items()
+                if key not in self.damaged and isinstance(entry.get("pending"), dict)}
 
     def pending(self, key, what):
         entry = self.data.setdefault(key, {})
