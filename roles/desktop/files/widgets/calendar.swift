@@ -50,6 +50,7 @@ func answer() -> Never {
     exit(0)
 }
 
+if arguments[0] == "events" { alarm(15) }  // open(1) does not stop a hung app
 if arguments[0] == "request" {
     let asked = DispatchSemaphore(value: 0)
     store.requestFullAccessToEvents { _, _ in asked.signal() }

@@ -92,12 +92,17 @@
       loop:
         - {src: calendar.swift, dest: calendar.swift}
         - {src: calendar-Info.plist, dest: DesktopCalendar.app/Contents/Info.plist}
+        - {src: calendar.entitlements, dest: calendar.entitlements}
 
     # the signature is written last, so a failed build or signing is tried again
     - name: Check the Calendar app's sources and signature
       ansible.builtin.stat:
         path: "{{ _desktop_calendar_dir }}/{{ item }}"
-      loop: [calendar.swift, DesktopCalendar.app/Contents/Info.plist, DesktopCalendar.app/Contents/_CodeSignature/CodeResources]
+      loop:
+        - calendar.swift
+        - DesktopCalendar.app/Contents/Info.plist
+        - DesktopCalendar.app/Contents/_CodeSignature/CodeResources
+        - calendar.entitlements
       register: _desktop_calendar_built
 
     - name: Build and sign the Calendar app
@@ -105,6 +110,7 @@
         not _desktop_calendar_built.results[2].stat.exists
         or _desktop_calendar_built.results[0].stat.mtime | default(0) > _desktop_calendar_built.results[2].stat.mtime
         or _desktop_calendar_built.results[1].stat.mtime | default(0) > _desktop_calendar_built.results[2].stat.mtime
+        or _desktop_calendar_built.results[3].stat.mtime | default(0) > _desktop_calendar_built.results[2].stat.mtime
       block:
         - name: Build the Calendar app
           ansible.builtin.command:
@@ -119,7 +125,17 @@
         # ad hoc: macOS keys the calendar access to this build, so a rebuild needs make calendar-access again
         - name: Sign the Calendar app
           ansible.builtin.command:
-            argv: [/usr/bin/codesign, --force, --sign, "-", "{{ _desktop_calendar_app }}"]
+            argv:
+              - /usr/bin/codesign
+              - --force
+              - --sign
+              - "-"
+              # hardened: no other process can load its code into the app and borrow the calendar access
+              - --options
+              - runtime
+              - --entitlements
+              - "{{ _desktop_calendar_dir }}/calendar.entitlements"
+              - "{{ _desktop_calendar_app }}"
           changed_when: true
 
 # Turned off: the app and the events it read go
@@ -130,6 +146,7 @@
   loop:
     - .local/share/laptop-setup/widgets/DesktopCalendar.app
     - .local/share/laptop-setup/widgets/calendar.swift
+    - .local/share/laptop-setup/widgets/calendar.entitlements
     - .cache/laptop-setup/widgets/cache/calendar.json
     - .cache/laptop-setup/widgets/cache/calendar-answer.json
   when: desktop_macos_widgets | bool and not desktop_widgets_calendar | bool

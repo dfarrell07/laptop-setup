@@ -584,6 +584,12 @@ class CollectTests(unittest.TestCase):
         defaults = (ROOT / 'roles/desktop/defaults/main.yml').read_text()
         self.assertIn('\ndesktop_widgets_calendar: false\n', defaults)
 
+    def test_the_calendar_app_is_signed_hardened_with_only_the_calendar_entitlement(self):
+        tasks = (ROOT / 'roles/desktop/tasks/macos_widgets.yml').read_text()
+        self.assertRegex(tasks, r'- --options\n +- runtime\n +- --entitlements\n')
+        granted = plistlib.loads((ROOT / 'roles/desktop/files/widgets/calendar.entitlements').read_bytes())
+        self.assertEqual(granted, {'com.apple.security.personal-information.calendars': True})
+
     def test_only_the_owners_target_asks_for_calendar_access(self):
         folder = ROOT / 'roles/desktop/files/widgets'
         source = (folder / 'calendar.swift').read_text()
