@@ -4007,6 +4007,10 @@ class Ensure(Snapshot):
         for _ in range(SWARM.ENSURE_ASKS + 2):  # also in the runs that do not ask
             self.ensure(env=limit, expect=1)
             self.assertEqual(self.recorded_reasons(), {'start-refused: limit': 1})
+        self.book(refused={'chief': [time.time()]}, limited={'chief': time.time()})
+        with mock.patch.object(SWARM, 'twins', return_value=['by-hand']):  # what keeps it down now is no limit
+            self.ensure(env=limit, expect=1)
+        self.assertEqual(self.recorded_reasons(), {'start-refused': 1})
         self.book(refused={}, limited={'chief': time.time()})
         self.ensure(env={'AF_RUN_RC': '3', 'AF_RUN_SAYS': limit['AF_RUN_SAYS'].replace('[limit]', '[login]')}, expect=1)
         self.assertEqual(self.recorded_reasons(), {'start-refused': 1})

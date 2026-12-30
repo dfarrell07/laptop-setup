@@ -2725,6 +2725,7 @@ def cmd_ensure(args, settings):
                     row['why'] = (row.get('why') or '') + ' (the attempt might not have been taken back in %s)' % ENSURE_STARTS
                     out['result'] = 'failed'
             refused_accounts = {}  # (pair, model): agents its account refused in this run
+            limits = set()  # the accounts whose refusals were usage limits, and the agents that wait for nothing else in this run
             down = {}  # pair: why it cannot be reached, asked until it is down (a dead name server answers slowly)
             for agent, row, dead in todo:
                 if host_errors(agent):
@@ -2736,6 +2737,8 @@ def cmd_ensure(args, settings):
                 if asked_later(agent['name']):
                     row['why'] = asked_later(agent['name'])
                     out['result'] = 'failed'
+                    if agent['name'] in book['limited']:
+                        limits.add(agent['name'])
                     continue
                 beside = ', '.join(twins(agent, sessions))
                 if beside:
@@ -2758,6 +2761,8 @@ def cmd_ensure(args, settings):
                 if refused_accounts.get(account, 0) >= 2:  # two agents said so: it is the account, and the rest would only ask again
                     row['why'] = '%s is logged out or out of quota: started once it works again' % agent['pair']
                     out['result'] = 'failed'
+                    if account in limits:
+                        limits.add(agent['name'])
                     continue
                 if book.get('damaged'):
                     row['why'] = '%s is damaged: remove it to start again' % ENSURE_STARTS
@@ -2901,6 +2906,7 @@ def cmd_ensure(args, settings):
                     book['limited'].pop(agent['name'], None)
                     if code == 3 and why.endswith('[limit]'):  # agent-start's own word for a usage limit: it passes by itself
                         book['limited'][agent['name']] = now
+                        limits.update((account, agent['name']))
                     if code == 3:
                         refused_accounts[account] = refused_accounts.get(account, 0) + 1
                     asks = code == 3 or (refusal and not passes)
@@ -2935,8 +2941,8 @@ def cmd_ensure(args, settings):
                     book['refused'].pop(agent['name'], None)
                     book['limited'].pop(agent['name'], None)
             for row in out['agents']:
-                if row['state'] in ('missing', 'dead') and book['refused'].get(row['name']):
-                    count('start-refused: limit' if row['name'] in book['limited'] else 'start-refused')
+                if row['state'] in ('missing', 'dead') and (row['name'] in limits or book['refused'].get(row['name'])):
+                    count('start-refused: limit' if row['name'] in limits else 'start-refused')
             if not save_book():
                 out['result'] = 'failed'
         elif not plan_only and not save_book():  # nothing to start: keep the dead-since times (a damaged book keeps none, so none is ever due)
