@@ -8,6 +8,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import signal
 from pathlib import Path
 import plistlib
 import pty
@@ -3071,13 +3072,23 @@ esac
         state = lambda: subprocess.run(['ps', '-o', 'stat=', '-p', str(hung)], capture_output=True, text=True).stdout  # noqa: E731
         self.assertTrue(wait_for(lambda: state()[:1] in ('', 'Z')), 'what it waited on is ended too')
         (self.home / 'hung').unlink()
-        run = subprocess.Popen(['agentd', 'upkeep'], env=self.env(), cwd=self.mgr_dir, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL)
-        self.assertTrue(wait_for(lambda: (self.home / 'hung').exists() and (self.home / 'hung').read_text().strip()))
-        run.terminate()  # as launchd does when an apply unloads the job
-        self.assertEqual(run.wait(timeout=20), 143)
-        hung = int((self.home / 'hung').read_text())
-        self.assertTrue(wait_for(lambda: state()[:1] in ('', 'Z')), 'the run ends with its job')
+        # as launchd does when an apply unloads the job, and as a closed terminal or Ctrl-C does
+        for stop in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            (self.home / 'hung').unlink(missing_ok=True)
+            run = subprocess.Popen(['agentd', 'upkeep'], env=self.env(), cwd=self.mgr_dir, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+            self.assertTrue(wait_for(lambda: (self.home / 'hung').exists() and (self.home / 'hung').read_text().strip()))
+            run.send_signal(stop)
+            self.assertEqual(run.wait(timeout=20), 128 + stop)
+            hung = int((self.home / 'hung').read_text())
+            self.assertTrue(wait_for(lambda: state()[:1] in ('', 'Z')), 'the run ends with its job')
+        # what it runs is asked first: it has time to end by itself
+        (self.home / 'hung').unlink()
+        executable(self.home / '.local/bin/agent-getty',
+                   '#!/bin/sh\ntrap \'echo >"$HOME/asked"; exit 0\' TERM\necho $$ >"$HOME/hung"\nwhile :; do sleep 1; done\n')
+        result = self.manager('upkeep', env={'AGENTD_UPKEEP_SECS': '2'}, timeout=30)
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue((self.home / 'asked').exists())
         executable(self.home / '.local/bin/agent-getty', '#!/bin/sh\nexit 1\n')  # and a run that ends keeps its status and output
         self.agents_json({'cwd': str(self.mgr_dir), 'status': 'busy', 'kind': 'interactive'})
         result = self.manager('upkeep')

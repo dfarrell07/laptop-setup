@@ -972,18 +972,36 @@ except subprocess.TimeoutExpired:
     sys.exit(124)
 sys.stdout.buffer.write(out)
 sys.exit(p.returncode if p.returncode >= 0 else 1)'
-# A command with a deadline and its output where it goes: $1 seconds, then the command. Past it the process group is killed (a tmux
-# server it started has left the group)
+# A command with a deadline and its output where it goes: $1 seconds, then the command. Past it, or when the run itself is
+# told to stop, its process group (a tmux server it started has left it) is asked to end, so that a harness saves what it
+# holds, and killed 10 s later: launchd kills the job itself 20 s after it asked
 LIMIT_PY='import os, signal, subprocess, sys
+def send(sig):
+    try:
+        os.killpg(p.pid, sig)
+    except ProcessLookupError:
+        pass
+def end():
+    send(signal.SIGTERM)
+    try:
+        p.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass
+    send(signal.SIGKILL)  # the leader may have ended and left others
+    p.wait()
+def stop(num, _):  # the job is unloaded, or the owner pressed Ctrl-C: the run ends with it
+    for s in STOPS:
+        signal.signal(s, signal.SIG_IGN)  # once: a second one must not cut the wait short
+    end()
+    sys.exit(128 + num)
+STOPS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 p = subprocess.Popen(sys.argv[2:], start_new_session=True)
-def stop(*_):  # the job is unloaded: the run ends with it
-    os.killpg(p.pid, signal.SIGTERM)
-    sys.exit(143)
-signal.signal(signal.SIGTERM, stop)
+for s in STOPS:
+    signal.signal(s, stop)
 try:
     sys.exit(p.wait(timeout=float(sys.argv[1])))
 except subprocess.TimeoutExpired:
-    os.killpg(p.pid, signal.SIGKILL)
+    end()
     sys.exit("agentd: upkeep did not end in %s s: stopped" % sys.argv[1])'
 IFS= read -r -d '' NUDGES_PY <<'PY' || true
 import fcntl
