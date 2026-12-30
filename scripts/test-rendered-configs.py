@@ -2431,7 +2431,7 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual((cache / 'room').read_text(), '1400000\n')
 
     FIT_FIELDS = {  # item: the clear text, then the text at the last level
-        'cpu': ('CPU 05%', '05'), 'temp': ('57°C', '57'), 'gpu': ('GPU 7%', '7'), 'pwr': ('PWR 14W', '14W'),
+        'cpu': ('CPU 05%', '05'), 'temp': ('CPU 57°C GPU 42°C SSD 31°C', '57/42/31'), 'gpu': ('GPU 7%', '7'), 'pwr': ('PWR 14W', '14W'),
         'fan': ('FAN 20%', '20'), 'load': ('LOAD 1.20 1.10 1.00', '1.20'), 'ram': ('RAM 12.3/16', '12.3/16'),
         'disk.0': ('/ 488.3/931.5G', '/ 488.3/931.5'), 'disk.1': ('/data 812.0M/1.8T', '/data 812.0M/1.8T'),
         'bat': ('BAT ⚡85% 1:30', '⚡85 1:30'), 'vol': ('VOL muted', 'off'), 'mic': ('MIC on', 'on'), 'ctr': ('CTR 3', '3'),
@@ -2471,6 +2471,17 @@ class RenderedConfigTests(unittest.TestCase):
             defaults = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
             red = '0xff' + defaults['desktop_alacritty_color_normal_red'].lstrip('#').lower()
             self.assertEqual(items['temp']['label.color'], red)
+            stubs['mac-temps'] = 'echo gpu 42; echo ssd 31'
+            items = self.run_sketchybar_script('sketchybar_status', stubs)
+            self.assertEqual(items['temp']['label'], 'CPU 101°C GPU 42°C SSD 31°C')
+            stubs['mac-temps'] = 'echo ssd 31'  # the GPU powered down
+            items = self.run_sketchybar_script('sketchybar_status', stubs)
+            self.assertEqual(items['temp']['label'], 'CPU 101°C SSD 31°C')
+            with tempfile.TemporaryDirectory() as fresh:  # a hung reader: the field is not touched
+                hung = {**stubs, '__dir': fresh, 'mac-temps': 'sleep 9'}
+                self.assertNotIn('temp', self.run_sketchybar_script('sketchybar_status', hung))
+            del stubs['mac-temps']
+            Path(name, 'mac-temps').unlink(missing_ok=True)
             stubs['macmon'] = """echo '{"gpu_active_ratio":1.0,"sys_power":0.0,"temp":{"cpu_temp_avg":40.1}}'"""
             items = self.run_sketchybar_script('sketchybar_status', stubs)
             self.assertEqual((items['temp']['label'], items['gpu']['label']), (' 40°C', 'GPU 100%'))

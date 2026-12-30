@@ -49,6 +49,50 @@
         label: "{{ item.dest }}"
       register: _desktop_sketchybar_config
 
+    - name: Build the bar's GPU and SSD temperature reader (macOS)
+      when: desktop_macos_bar_sensors | bool and desktop_status_extra_temps | bool
+      block:
+        - name: Ensure the reader's directories (macOS)
+          ansible.builtin.file:
+            path: "{{ ansible_facts['user_dir'] }}/{{ item }}"
+            state: directory
+            mode: "0755"
+          loop: [.local/bin, .local/share/laptop-setup/bar]
+
+        - name: Copy the reader's source (macOS)
+          ansible.builtin.copy:
+            src: mac-temps.swift
+            dest: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/bar/mac-temps.swift"
+            mode: "0600"
+          register: _desktop_mac_temps_source
+
+        - name: Check the reader's source and program (macOS)
+          ansible.builtin.stat:
+            path: "{{ ansible_facts['user_dir'] }}/{{ item }}"
+          loop: [.local/share/laptop-setup/bar/mac-temps.swift, .local/bin/mac-temps]
+          register: _desktop_mac_temps
+
+        - name: Build the reader (macOS)
+          ansible.builtin.command:
+            argv:
+              - "{{ _desktop_swiftc | default('/usr/bin/swiftc') }}"  # tests stub it
+              - -O
+              - -o
+              - "{{ ansible_facts['user_dir'] }}/.local/bin/mac-temps"
+              - "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/bar/mac-temps.swift"
+          changed_when: true
+          # newer source than program: also after a build that failed
+          when: >-
+            not _desktop_mac_temps.results[1].stat.exists
+            or _desktop_mac_temps_source is changed
+            or _desktop_mac_temps.results[0].stat.mtime | default(0) > _desktop_mac_temps.results[1].stat.mtime
+      rescue:
+        - name: Report that the bar stays without GPU and SSD temperatures (macOS)
+          ansible.builtin.debug:
+            msg: >-
+              WARNING: the temperature reader did not build ({{ ansible_failed_result.stderr | default(ansible_failed_result.msg, true) }});
+              the bar shows the CPU one only. Command line tools: xcode-select --install
+
     - name: Remove retired SketchyBar plugins (macOS)
       ansible.builtin.file:
         path: "{{ ansible_facts['user_dir'] }}/.config/sketchybar/plugins/{{ item }}"

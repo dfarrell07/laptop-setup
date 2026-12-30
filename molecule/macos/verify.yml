@@ -134,6 +134,12 @@
         that: verify_aerospace.stat.exists
         fail_msg: "AeroSpace config not deployed"
 
+    # Built by the desktop role; a failed build only warns there, so it is checked here
+    - name: Check the bar's temperature reader was built
+      ansible.builtin.command:
+        argv: ["{{ ansible_user_dir }}/.local/bin/mac-temps"]
+      changed_when: false
+
     # Built from pinned source by the packages role (packages_macos_source_builds)
     - name: Check SketchyBar and JankyBorders run at the pinned versions
       ansible.builtin.command:
