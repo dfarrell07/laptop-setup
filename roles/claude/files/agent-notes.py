@@ -68,7 +68,7 @@ CAMEL = re.compile(r'(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])')  # access
 NAME = re.compile(r'([a-z0-9]{1,16})-(\d{8})-([0-9a-f]{12})\.note')
 SECRET = re.compile(r'(-----BEGIN [A-Z ]*PRIVATE KEY-----|AGE-SECRET-KEY-|\bgh[pousr]_[A-Za-z0-9]{20,}|\bAKIA[0-9A-Z]{16}\b'
                     r'|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bxapp-\d-[A-Za-z0-9-]{10,}|\bsk-(?:ant|proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|\bsk-[A-Za-z0-9]{20,}|\bglpat-[A-Za-z0-9_-]{20,}'
-                    r'|\bgithub_pat_[A-Za-z0-9_]{20,}|\b(?i:bearer)\s+(?:(?=[A-Za-z0-9._~+=-]*\d)[A-Za-z0-9._~+=-]{20,}|(?=[A-Za-z0-9+/=_-]*\d)[A-Za-z0-9+/=_-]{20,}(?![A-Za-z0-9._~+/=-]))'
+                    r'|\bgithub_pat_[A-Za-z0-9_]{20,}|\b(?i:bearer)\s+(?:(?=[A-Za-z0-9._~+=-]*\d)[A-Za-z0-9._~+=-]{20,}|(?=[A-Za-z0-9+/=_-]*\d)[A-Za-z0-9+/=_-]{20,}(?!\.?[A-Za-z0-9_~+/=-]))'
                     r'|(?i:password|token|secret)\s*[:=]\s*\S{8,})')
 
 
@@ -453,7 +453,7 @@ def spool_bytes(spool):
 
 
 def strings_in(value, depth=0):
-    """Every string in a decoded JSON value, at any depth (keys too)."""
+    """Every string value in a decoded JSON value, at any depth (key names are scanned on their own)."""
     if depth > 20:
         return
     if isinstance(value, str):
@@ -462,8 +462,7 @@ def strings_in(value, depth=0):
         for v in value:
             yield from strings_in(v, depth + 1)
     elif isinstance(value, dict):
-        for k, v in value.items():
-            yield k
+        for v in value.values():
             yield from strings_in(v, depth + 1)
 
 
