@@ -4932,7 +4932,7 @@ class SystemSafetyTests(unittest.TestCase):
                         'vars': {f'_install_{kind}_check': '{{ item }}', 'version_string': 'v2'},
                         'loop': [dict(rc=rc, stdout=out, stderr='') for rc, out in [(0, 'v2'), (124, 'v2'), (127, ''), (0, 'v1')]]}
                 results = run_tasks([task], {})[0]['results']
-                self.assertEqual([r.get('skipped', False) for r in results], [True, False, False, False])
+                self.assertEqual(['skip_reason' in r for r in results], [True, False, False, False])
 
     def test_unverified_krew_never_runs(self):
         install = yaml.safe_load((ROOT / 'roles/packages/tasks/install_krew.yml').read_text())[0]
