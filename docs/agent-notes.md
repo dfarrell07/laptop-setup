@@ -34,6 +34,7 @@ counted on stderr. A counter gap or a repeat for an author is reported on stderr
 | `journal` | `item update` | per-job journals of scheduled runs and long-running agents (see "Journals") |
 | `steps` | `item update` | owner-step ledger: id = todo-here item ID; payload state (added, cleared, held, dropped), by, why, evidence |
 | `facts` | `item update` | verified facts: id = subject key such as `key:id_rh_git`; payload claim, evidence, checked-at, invalid-after |
+| `memory` | `item update` | agent memory files; nothing writes them yet |
 | `runs`, `machine`, `project` | `item update` | per-run records, per-machine state, per-project notes |
 | others in `store.yml` | `item update` | whatever the store lists |
 
