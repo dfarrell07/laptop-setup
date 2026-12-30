@@ -234,7 +234,7 @@
     # The drop zone already allows only ssh_port; without this the sshd still on 22 is unreachable.
     - name: Check whether SSH still listens on port 22
       ansible.builtin.command:
-        argv: [ss, -Htln, "sport = :22"]
+        argv: [ss, -Htlpn, "sport = :22"]
       register: _sshd_on_22
       changed_when: false
       check_mode: false
@@ -250,7 +250,8 @@
         - ssh_port | int != 22
         - system_firewalld_running | default(false) | bool
         - system_firewall_manage_zone | bool
-        - _sshd_on_22.stdout | trim | length > 0
+        # sshd itself, or systemd holding the port for a socket unit; never open 22 for another service.
+        - _sshd_on_22.stdout is search('"(sshd|systemd)",pid=')
 
     - name: Fail after rolling back the sshd drop-in
       ansible.builtin.fail:

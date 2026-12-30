@@ -4862,7 +4862,8 @@ class SystemSafetyTests(unittest.TestCase):
         reopen.pop('ansible.posix.firewalld')
         reopen['ansible.builtin.debug'] = {'msg': 'reopened'}
         values = {'ssh_port': 722, 'system_firewalld_running': True, 'system_firewall_manage_zone': True}
-        for listener, reopened in (('LISTEN 0 128 0.0.0.0:22 0.0.0.0:*', True), ('', False)):
+        line = 'LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("%s",pid=1,fd=3))'
+        for listener, reopened in ((line % 'sshd', True), (line % 'systemd', True), (line % 'nginx', False), ('', False)):
             fake = dict(check, **{'ansible.builtin.command': {'argv': ['printf', '%s', listener]}})
             results = run_tasks([fake, reopen], values)
             self.assertEqual(any(r.get('msg') == 'reopened' for r in results), reopened, listener)
