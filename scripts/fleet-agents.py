@@ -504,13 +504,24 @@ def checkout_state(root):
         raise Refusal(f'{root} is {ahead} commit(s) ahead of its upstream: push or drop them first')
 
 
+def call(*argv):
+    """The exit code of a service manager command, None when it could not run."""
+    try:
+        return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, env=clean_env(), timeout=60).returncode
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def timer_active(home):
+    """Whether the ensure timer is loaded and running: the role's enable task ignores its own failure."""
+    if sys.platform != 'darwin':
+        return call('systemctl', '--user', 'is-active', 'agent-swarm-ensure.timer') == 0
+    plists = list((home / 'Library/LaunchAgents').glob('com.*.claude-agent-swarm-ensure.plist'))
+    return bool(plists) and all(call('launchctl', 'print', f'gui/{os.getuid()}/{p.stem}') == 0 for p in plists)
+
+
 def stop_timer(home):
     """Stops the ensure timer without an apply, as the role's off tasks do. False when it may still be running."""
-    def call(*argv):
-        try:
-            return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, env=clean_env(), timeout=60).returncode
-        except (OSError, subprocess.SubprocessError):
-            return None
     if sys.platform != 'darwin':
         if not (home / '.config/systemd/user/agent-swarm-ensure.timer').exists():
             return True
@@ -570,6 +581,8 @@ def ensure(args, out=print, home=None, root=None, make='make'):
             if not run_apply(make, root):
                 raise StepFailed('make apply CHUNK=agents_swarm NOSUDO=1 NOKEY=1 failed or was stopped')
             if value:
+                if not timer_active(home):
+                    raise StepFailed('the ensure timer is not running (read the apply output above)')
                 clean, why = plan_is_clean(home, on=True, expect=expect)  # the one plan checked is the one shown below
                 if not clean:
                     raise StepFailed(f'the ensure plan does not show ensure working ({why})')

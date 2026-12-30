@@ -199,6 +199,8 @@ if sys.argv[1:3] == ['--user', 'enable']:
         sys.stderr.write('Failed to enable unit: Unit file %s does not exist.\\n' % sys.argv[-1])
         sys.exit(1)
     timers = sorted(set(timers + [sys.argv[-1]]))
+elif sys.argv[1:3] == ['--user', 'is-active']:
+    sys.exit(0 if sys.argv[-1] in timers else 3)
 elif sys.argv[1:3] == ['--user', 'disable']:
     timers = [t for t in timers if t != sys.argv[-1]]
 json.dump(timers, open(path + '.tmp', 'w'))

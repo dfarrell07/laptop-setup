@@ -20,6 +20,7 @@ _spec = importlib.util.spec_from_file_location('fleet_agents', ROOT / 'scripts/f
 fa = importlib.util.module_from_spec(_spec)
 sys.modules['fleet_agents'] = fa
 _spec.loader.exec_module(fa)
+REAL_TIMER_ACTIVE = fa.timer_active
 
 DIGEST = 'ab' * 32
 # validate: ok unless the spec file says "bad"; ensure --plan --json: prints $FAKE_PLAN (a json line), exit $FAKE_PLAN_EXIT
@@ -72,6 +73,9 @@ class Case(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix='fleet-agents-test.')).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        timer = mock.patch.object(fa, 'timer_active', return_value=True)  # no service manager in a test
+        timer.start()
+        self.addCleanup(timer.stop)
         self.home = self.tmp / 'home'
         self.root = self.tmp / 'repo'
         self.root.mkdir()
@@ -236,6 +240,30 @@ class EnsureTests(Case):
                 self.ensure('on', plan, code)
         self.assertEqual(self.config.read_text(), 'profile: work\n')
         self.assertFalse([l for l in self.logged() if l.startswith('make')])
+
+    def test_on_fails_and_takes_the_line_back_when_the_timer_is_not_running(self):
+        with mock.patch.object(fa, 'timer_active', return_value=False), self.assertRaises(fa.StepFailed) as caught:
+            self.ensure('on')
+        self.assertIn('the ensure timer is not running', str(caught.exception))
+        self.assertEqual(self.config.read_text(), 'profile: work\n')
+
+    def test_the_timer_is_asked_for_by_the_name_of_each_system(self):
+        calls = []
+
+        def fake(argv, **_kwargs):
+            calls.append(' '.join(argv))
+            return fa.subprocess.CompletedProcess(argv, 0)
+        plist = self.home / 'Library/LaunchAgents/com.x.claude-agent-swarm-ensure.plist'
+        with mock.patch.object(fa.subprocess, 'run', fake):
+            with mock.patch.object(fa.sys, 'platform', 'linux'):
+                self.assertTrue(REAL_TIMER_ACTIVE(self.home))
+            with mock.patch.object(fa.sys, 'platform', 'darwin'):
+                self.assertFalse(REAL_TIMER_ACTIVE(self.home))  # no LaunchAgent at all
+                plist.parent.mkdir(parents=True)
+                plist.write_text('x')
+                self.assertTrue(REAL_TIMER_ACTIVE(self.home))
+        self.assertEqual(calls, ['systemctl --user is-active agent-swarm-ensure.timer',
+                                 'launchctl print gui/%d/com.x.claude-agent-swarm-ensure' % os.getuid()])
 
     def test_off_sets_the_line_to_false_and_applies_without_a_plan_check(self):
         self.config.write_text('profile: work\nagent_swarm_ensure_enabled: true\n')
@@ -521,6 +549,7 @@ class EnsureTests(Case):
                 'from pathlib import Path\n'
                 'spec = importlib.util.spec_from_file_location("fa", sys.argv[1])\n'
                 'fa = importlib.util.module_from_spec(spec); sys.modules["fa"] = fa; spec.loader.exec_module(fa)\n'
+                'fa.timer_active = lambda home: True\n'
                 'try:\n'
                 '    fa.ensure(types.SimpleNamespace(state="on"), home=Path(sys.argv[2]), root=Path(sys.argv[3]), make=sys.argv[4])\n'
                 'except fa.StepFailed as err:\n'
