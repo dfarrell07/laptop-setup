@@ -260,6 +260,9 @@ session that runs an agent a window, so they can be browsed on the workspaces. I
   the fewest windows). Sessions of no project share the `agent-start` workspace. The focused workspace does not
   change. The assignment is kept while the project has an agent or a window the daemon put there. AeroSpace workspaces
   keep their numbers (no `N:project` names).
+- **Workspaces**: 1 to 20, so projects rarely share one. `alt-1` to `alt-0` go to 1 to 10 and `ctrl-alt-1` to
+  `ctrl-alt-0` to 11 to 20 (add `shift` to move the focused window there). VoiceOver takes `ctrl-alt` while it is on.
+  The bar shows a workspace only while it has windows or is on a monitor. There is no next/previous workspace key.
 - **Reserved workspaces** (`reserved_workspaces`, default `[1]`, so the desktop widgets stay visible there): no viewer
   is placed on one, and a pin to one is ignored. A viewer found there (one the daemon placed, or a window of its
   terminal titled `agent: ...`) is moved to its project's workspace; other windows are never touched.

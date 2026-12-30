@@ -2370,15 +2370,16 @@ class RenderedConfigTests(unittest.TestCase):
                  for k in ('focused_ws_bg', 'active_ws_bg', 'inactive_ws_bg')}
         with tempfile.TemporaryDirectory() as name:
             stubs = {'__dir': name, 'aerospace': 'case "$*" in "list-workspaces --focused") echo 2;;'
-                     ' "list-workspaces --all") printf "1\\n2\\n3\\nS\\n";;'
+                     ' "list-workspaces --all") printf "1\\n2\\n3\\n12\\nS\\n";;'
                      ' "list-workspaces --monitor all --visible") printf "2\\n3\\n";;'
                      ' "list-modes --current") echo "$MODE";; esac'}
             items = self.run_sketchybar_script('sketchybar_workspaces', stubs,
                                                {'AEROSPACE': str(Path(name) / 'aerospace'), 'MODE': 'resize'})
             self.assertEqual(items['ws.2']['background.color'], color['focused_ws_bg'])
             self.assertEqual(items['ws.3']['background.color'], color['active_ws_bg'])  # shown on another monitor
-            for ws in ('ws.1', 'ws.S'):
+            for ws in ('ws.1', 'ws.12', 'ws.S'):
                 self.assertEqual(items[ws]['background.color'], color['inactive_ws_bg'])
+            self.assertEqual([items[f'ws.{ws}'] for ws in (11, 20)], [{'drawing': 'off'}] * 2)
             self.assertEqual(items['ws.4'], {'drawing': 'off'})  # no windows, not shown: gone, as in i3
             self.assertEqual(items['mode'], {'drawing': 'on', 'label': 'resize'})
             # A stale FOCUSED_WORKSPACE from an older event never wins over the live query; main mode hides
@@ -2405,7 +2406,7 @@ class RenderedConfigTests(unittest.TestCase):
             # No AeroSpace at all (not running, or not installed): every button hides, as before
             stubs['aerospace'] = 'exit 1'
             items = self.run_sketchybar_script('sketchybar_workspaces', stubs, {'AEROSPACE': str(Path(name) / 'aerospace')})
-            self.assertEqual({items[f'ws.{ws}']['drawing'] for ws in (*range(1, 11), 'S')}, {'off'})
+            self.assertEqual({items[f'ws.{ws}']['drawing'] for ws in (*range(1, 21), 'S')}, {'off'})
 
     def test_sketchybar_workspaces_keep_the_room_when_the_paint_hangs(self):
         with tempfile.TemporaryDirectory() as name:
@@ -2707,6 +2708,16 @@ class RenderedConfigTests(unittest.TestCase):
         self.assertEqual(built['exec-on-workspace-change'][1:], ['--trigger', 'aerospace_workspace_change'])
         self.assertEqual(unbuilt['gaps']['outer']['top'], 0)  # no empty strip while the menu bar still shows
         self.assertNotIn('exec-on-workspace-change', unbuilt)
+
+    def test_aerospace_binds_workspaces_1_to_20_and_the_bar_lists_them_in_order(self):
+        import tomllib
+        bindings = tomllib.loads(self.read('aerospace_bar'))['mode']['main']['binding']
+        for n in range(1, 21):
+            prefix, digit = 'alt' if n <= 10 else 'ctrl-alt', n % 10
+            self.assertEqual(bindings[f'{prefix}-{digit}'], f'workspace {n}')
+            self.assertEqual(bindings[f'{prefix}-shift-{digit}'], f'move-node-to-workspace {n}')
+        items = re.findall(r'--add item ws\.(\S+) left', self.read('sketchybarrc'))
+        self.assertEqual(items, [*map(str, range(1, 21)), 'S'])
 
     def test_aerospace_focus_follows_the_mouse_like_sway_unless_turned_off(self):
         import tomllib

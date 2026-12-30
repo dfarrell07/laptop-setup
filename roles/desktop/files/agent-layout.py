@@ -68,6 +68,11 @@ START_SOCKET = HOME / ".local/state/agent-start/tmux.sock"
 
 # ---------------------------------------------------------------------------------------------- configuration
 
+def last_workspace():
+    """sway and i3 bind workspaces 1-10; aerospace.toml.j2 binds 1-20 on macOS."""
+    return 20 if MACOS else 10
+
+
 def load_config(path=None):
     """The deployed config.json over the defaults; ValueError names the first bad key."""
     path = Path(path) if path else HOME / ".config/agent-layout/config.json"
@@ -83,10 +88,11 @@ def load_config(path=None):
     for key in ("follow", "open_shells", "open_started", "reopen_closed"):
         if not isinstance(config[key], bool):
             raise ValueError(key + " must be true or false")
+    last = last_workspace()
     reserved = config["reserved_workspaces"]
-    if not isinstance(reserved, list) or not all(type(n) is int and 1 <= n <= 10 for n in reserved) \
-            or len(set(reserved)) >= 10:
-        raise ValueError("reserved_workspaces must be a list of workspace numbers (1 to 10) that leaves one free")
+    if not isinstance(reserved, list) or not all(type(n) is int and 1 <= n <= last for n in reserved) \
+            or len(set(reserved)) >= last:
+        raise ValueError(f"reserved_workspaces must be a list of workspace numbers (1 to {last}) that leaves one free")
     terminals = MAC_TERMINALS if MACOS else TERMINALS
     if config["terminal"] not in terminals:
         raise ValueError("terminal must be one of " + ", ".join(sorted(terminals)))
@@ -98,14 +104,14 @@ def load_config(path=None):
     # a bad output entry costs that workspace its output, not the whole daemon
     outputs = config["outputs"]
     if not isinstance(outputs, dict):
-        log("config: outputs must map workspace numbers (1 to 10) to output names: ignored")
+        log(f"config: outputs must map workspace numbers (1 to {last}) to output names: ignored")
         outputs = {}
     good = {}
     for k, v in outputs.items():
-        if isinstance(k, str) and k.isdigit() and 1 <= int(k) <= 10 and isinstance(v, str) and OUTPUT_NAME.match(v):
+        if isinstance(k, str) and k.isdigit() and 1 <= int(k) <= last and isinstance(v, str) and OUTPUT_NAME.match(v):
             good[k] = v
         else:
-            log(f"config: outputs entry {k!r}: {v!r} is not a workspace number (1 to 10) and an output name: skipped")
+            log(f"config: outputs entry {k!r}: {v!r} is not a workspace (1 to {last}) and an output name: skipped")
     config["outputs"] = good
     names, numbers = set(), set()
     for p in config["projects"]:
@@ -115,8 +121,8 @@ def load_config(path=None):
             raise ValueError("project names must be unique: " + p["name"])
         names.add(p["name"])
         ws = p.get("workspace")
-        if ws is not None and (not isinstance(ws, int) or isinstance(ws, bool) or not 1 <= ws <= 10 or ws in numbers):
-            raise ValueError("pinned workspaces must be distinct integers from 1 to 10: " + p["name"])
+        if ws is not None and (not isinstance(ws, int) or isinstance(ws, bool) or not 1 <= ws <= last or ws in numbers):
+            raise ValueError(f"pinned workspaces must be distinct integers from 1 to {last}: " + p["name"])
         numbers.add(ws)
         paths = p.get("paths", [])
         if not isinstance(paths, list) or not all(isinstance(x, str) and x.startswith(("/", "~/")) for x in paths):
@@ -412,7 +418,7 @@ def target_workspace(model, project, config):
     held = sorted({w["workspace"] for w in model.agents(project) if adoptable(w["workspace"])}, key=int)
     if held:
         return f"{held[0]}:{project}", held[0]
-    for n in range(1, 11):
+    for n in range(1, last_workspace() + 1):
         if n in claimed or pins.get(n, project) != project:
             continue
         here = [name for name in model.workspaces if model.ws_number(name) == n]
@@ -1958,7 +1964,7 @@ class MacDaemon:
         if number is None or number in reserved:
             owner = {n: p for p, n in state["projects"].items() if n not in reserved}
             spaces = {}
-            for n in range(1, 11):
+            for n in range(1, last_workspace() + 1):
                 here = [[w] for w, name in where.items() if name == str(n) and w != wid]
                 if here or n in owner:
                     spaces[f"{n}:{owner[n]}" if n in owner else str(n)] = (0, here)
@@ -1970,7 +1976,7 @@ class MacDaemon:
             def load(n):
                 here = [w for w, name in where.items() if name == str(n) and w != wid]
                 return sum(w in info for w in here), len(here), n
-            number = min((n for n in range(1, 11) if n not in reserved), key=load)
+            number = min((n for n in range(1, last_workspace() + 1) if n not in reserved), key=load)
             log(f"no free workspace for {project}: it shares workspace {number}")
         ws = str(number)
         # an AeroSpace window that is already there sits next to whatever had focus: move it to the end of the row

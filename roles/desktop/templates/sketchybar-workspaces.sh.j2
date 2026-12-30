@@ -35,7 +35,7 @@ mode=$(query list-modes --current) || exit 0
 
 args=()
 used=0  # the buttons' width: each its name and 6 points of padding a side
-for ws in 1 2 3 4 5 6 7 8 9 10 S; do
+for ws in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 S; do
   if [[ $ws == "$focused" ]]; then
     args+=(--set "ws.$ws" drawing=on background.drawing=on background.color="$focused_bg" label.color="$focused_fg")
   elif [[ $visible == *$'\n'"$ws"$'\n'* ]]; then
