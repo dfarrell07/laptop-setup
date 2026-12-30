@@ -46,7 +46,7 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(rows['five-hour']['detail'], 'week 80% 5d  ·  3% left, 1h')
         self.assertEqual([rows[n]['detail'] for n in ('old', 'reset')], ['50% left (old), 24h', '80% left, 24h'])
         self.assertEqual([rows[n]['text'] for n in ('none', 'gone')], ['none  ?', 'gone  logged out'])
-        self.assertEqual((rows['lapsing']['used'], rows['lapsing']['target']), (0.02, 0.762))
+        self.assertEqual((rows['lapsing']['left'], rows['lapsing']['target']), (0.98, 0.238))
         self.assertEqual(collect.tokens_card(None)['rows'][0]['color'], 'warn')
 
     def test_a_passed_week_beside_a_live_short_window_keeps_the_card(self):

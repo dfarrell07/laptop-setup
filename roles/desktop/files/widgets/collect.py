@@ -3,7 +3,7 @@
 
 Usage: collect.py CONFIG.json OUT.json. CONFIG: {"location": {"name", "lat", "lon"}, "tide_station": "1234567",
 "clocks": [{"label", "timezone"}]}; an empty location or station leaves its card out. OUT: {"clocks": [...],
-"cards": [{"title", "rows": [{"text", "detail"?, "color"?, "icon"?, "used"?, "target"?, "range"?, "chart"?}],
+"cards": [{"title", "rows": [{"text", "detail"?, "color"?, "icon"?, "left"?, "target"?, "range"?, "chart"?}],
 "wide"?}]}; icon is an SF Symbol, range a day's temperatures on the scale of all days, chart a curve (see chart()).
 Network answers are cached beside OUT and a source that fails keeps its last answer, marked with its age. "generated" is
 when it was written: the viewer says so when that is old. A card that fails says so and leaves the others.
@@ -244,8 +244,8 @@ def load_reading(path=Path(__file__).with_name('tokens.py')):
 
 
 def tokens_card(report, now=None, reading=None):
-    """One meter per subscription, the idle ones too: how much of its window is used against where an even spend would
-    be. Behind that target is quota about to lapse."""
+    """One meter per subscription, the idle ones too: how much of its quota is left against what an even spend would
+    leave. Past that tick is quota about to lapse."""
     if not report:
         return {'title': 'Tokens', 'rows': [row('tk gave no answer', 'warn')]}
     reading = reading or load_reading()
@@ -259,8 +259,7 @@ def tokens_card(report, now=None, reading=None):
             continue
         pool = quota['shown']
         window, reset = pool.get('window') or 0, pool['reset'] - now
-        used = 1 - pool['left'] / 100
-        target = min(max(1 - reset / window, 0), 1) if window else None
+        target = min(max(reset / window, 0), 1) if window else None
         color = None
         # what lapses is the longest window's quota, so its reset sets how urgent that is, whichever figure is shown
         if quota['behind'] or quota['unstarted']:
@@ -271,7 +270,7 @@ def tokens_card(report, now=None, reading=None):
                   if quota['short'] and 'long_left' in quota else '')
         old = ' (old)' if quota['stale'] else ''
         rows.append(row(name, color, detail=f"{longer}{pool['left']:.0f}% left{old}, {left(reset)}",
-                        used=round(used, 3), **({'target': round(target, 3)} if target is not None else {})))
+                        left=round(pool['left'] / 100, 3), **({'target': round(target, 3)} if target is not None else {})))
     rows += [row(f"{entry.get('target', '?')}  logged out", 'warn') for entry in report.get('unauthenticated') or []]
     return {'title': 'Tokens', 'rows': rows or [row('no subscriptions', 'dim')]}
 
