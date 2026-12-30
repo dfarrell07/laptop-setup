@@ -1972,6 +1972,21 @@ class RenderedConfigTests(unittest.TestCase):
                     self.assertLess(time.monotonic() - start, 12)  # one osascript is cut off at 2 s (the MIC click's read; it then sets nothing)
                     self.assertEqual(result.stderr, '')
 
+    def test_sketchybar_cache_written_before_the_clock_was_set_back_is_not_fresh(self):
+        quiet = {c: 'exit 1' for c in ('iostat', 'sysctl', 'vm_stat', 'df', 'pmset', 'osascript', 'ps', 'podman', 'scutil',
+                                       'route', 'ipconfig', 'networksetup', 'netstat', 'system_profiler', 'ioreg')}
+        with tempfile.TemporaryDirectory() as name:
+            cache = Path(name, '.cache/sketchybar')
+            cache.mkdir(parents=True)
+            later = (time.time() + 3600,) * 2
+            for stamp in ('slow', 'upd'):
+                (cache / stamp).write_text('')
+                os.utime(cache / stamp, later)
+            stubs = {'__dir': name, **quiet,
+                     'defaults': 'printf \'(\\n    {\\n        "Display Name" = "Command Line Tools";\\n    }\\n)\\n\''}
+            items = self.run_sketchybar_script('sketchybar_status', stubs, {'SENDER': 'routine'})
+            self.assertEqual(items['upd'].get('label'), 'Update available')  # a slow field, asked again
+
     def test_sketchybar_status_shows_accented_volumes(self):
         """/Volumes/Données shows though config.yml has it in NFC and df prints the volume's NFD name; a control
         character is dropped from a name; an ASCII name that is not a mount point still hides."""
