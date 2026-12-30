@@ -68,6 +68,8 @@ class CollectTests(unittest.TestCase):
                              ['down 1.1G, up 0.0M', 'not yet known', 'not yet known'])
             # a counter that went back: nothing before counts, though the latest is above the old sample
             self.assertEqual(moved((300000, 'en0', 1000 * mib, 0), (200000, 'en0', 1, 0), last), ['not yet known'] * 3)
+            self.assertEqual(moved((300000, 'en0', 0, 4096), (200000, 'en0', 1, 0), last), ['not yet known'] * 3)  # tx only
+            self.assertEqual(moved((65000, 'en0', 0, 0), last, (-1000, 'en0', 9999 * mib, 4096))[0], 'down 1.9G, up 0.0M')
             self.assertEqual(collect.amount(1023 * mib), '1023M')
             self.assertEqual(collect.amount(mib - 1), '0.9M')
             self.assertIsNotNone(moved(last, now=NOW + 119))
