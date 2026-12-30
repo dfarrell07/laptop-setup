@@ -269,9 +269,9 @@ def launch_agents(agent_dir):
         yield path.name, argv, data.get("WorkingDirectory"), data.get("EnvironmentVariables") or {}
 
 
-def check_launches(mode, unit_dir, agent_dir, excludes=()):
+def check_launches(mode, unit_dir, agent_dirs, excludes=()):
     problems = []
-    for name, argv, workdir, env in [*systemd_units(unit_dir), *launch_agents(agent_dir)]:
+    for name, argv, workdir, env in [*systemd_units(unit_dir), *(job for d in agent_dirs for job in launch_agents(d))]:
         if workdir and excluded(workdir, excludes):
             continue
         msg = launch_problem(name, argv, workdir, env, mode)
@@ -289,14 +289,16 @@ def main():
     ap.add_argument("--root", action="append", default=[], help="directory to search for checkouts (repeatable)")
     ap.add_argument("--depth", type=int, default=4)
     ap.add_argument("--unit-dir", default="~/.config/systemd/user")
-    ap.add_argument("--agent-dir", default="~/Library/LaunchAgents")
+    ap.add_argument("--agent-dir", action="append", default=[],
+                    help="directory of LaunchAgents (repeatable; default: ~/Library/LaunchAgents and laptop-setup's)")
     ap.add_argument("--exclude-file", default="~/.config/claude/project-mode-exclude")
     args = ap.parse_args()
     roots = args.root or [os.path.expanduser("~")]
     excludes = read_excludes(args.exclude_file)
     changed, problems = check_checkouts(find_checkouts(roots, args.depth), args.mode, args.apply, excludes)
-    problems += check_launches(args.mode, os.path.expanduser(args.unit_dir), os.path.expanduser(args.agent_dir),
-                               excludes)
+    agent_dirs = args.agent_dir or ["~/Library/LaunchAgents", "~/.local/share/laptop-setup/launchd"]
+    problems += check_launches(args.mode, os.path.expanduser(args.unit_dir),
+                               [os.path.expanduser(d) for d in agent_dirs], excludes)
     print(json.dumps({"changed": changed, "problems": problems}, indent=1))
     return 1 if problems else 0
 

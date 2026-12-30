@@ -196,7 +196,7 @@ class AutoUpdateTests(unittest.TestCase):
                          'packages_user_updates_npm': ['@openai/codex']}
             first = run_play(home, tasks, variables)
             self.assertNotIn('would be bootstrapped', first)  # the check-mode report stays out of a real run
-            bootstrap = f'bootstrap gui/501 {name}/Library/LaunchAgents/com.laptop-setup.user-update.plist'
+            bootstrap = f'bootstrap gui/501 {name}/.local/share/laptop-setup/launchd/com.laptop-setup.user-update.plist'
             calls = log.read_text().splitlines()
             self.assertIn('bootout user/501/com.laptop-setup.user-update', calls)
             self.assertLess(calls.index('bootout user/501/com.laptop-setup.user-update'), calls.index(bootstrap))
@@ -217,7 +217,7 @@ class AutoUpdateTests(unittest.TestCase):
             self.assertFalse((home / '.config/systemd').exists())  # no systemd units on macOS
             script = home / '.local/bin/laptop-user-update'
             self.assertEqual(script.stat().st_mode & 0o777, 0o755)
-            agent = plistlib.loads((home / 'Library/LaunchAgents/com.laptop-setup.user-update.plist').read_bytes())
+            agent = plistlib.loads((home / '.local/share/laptop-setup/launchd/com.laptop-setup.user-update.plist').read_bytes())
             # the wrapper, then the log and the script with no container argument (no distrobox on macOS)
             wrapper, logfile = agent['ProgramArguments'][:3], name + '/.local/state/log/laptop-user-update.log'
             self.assertEqual(agent['ProgramArguments'][3:], ['laptop-user-update', logfile, str(script)])
@@ -423,13 +423,13 @@ class AutoUpdateTests(unittest.TestCase):
             (stubs / 'id').symlink_to(shutil.which('id'))
             stub(stubs, 'launchctl', 'case "$2" in user/*) [ -n "$EXIT" ] || exit 113; '
                  'printf "\\tstate = not running\\n\\tlast exit code = %s\\n" "$EXIT" ;; *) exit 113 ;; esac')
-            (home / 'Library/LaunchAgents').mkdir(parents=True)
+            (home / '.local/share/laptop-setup/launchd').mkdir(parents=True)
             for off, exit_code, agent, expected in [
                     ('false', '(never exited)', False, 'user-updates PASS'), ('false', '0', False, 'user-updates PASS'),
                     ('false', '1', False, 'user-updates FAIL'), ('false', '', False, 'user-updates WARN'),
                     ('true', '', False, 'user-updates PASS'), ('true', '', True, 'user-updates WARN')]:
                 with self.subTest(off=off, exit_code=exit_code, agent=agent):
-                    plist = home / 'Library/LaunchAgents/com.laptop-setup.user-update.plist'
+                    plist = home / '.local/share/laptop-setup/launchd/com.laptop-setup.user-update.plist'
                     plist.write_text('') if agent else plist.unlink(missing_ok=True)
                     run = subprocess.run([shutil.which('bash'), '-eu', '-o', 'pipefail', '-c',
                                           'record() { printf "%s %s\\n" "$1" "$2"; };'

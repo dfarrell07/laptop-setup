@@ -555,6 +555,7 @@ claude_deny_write_only:
   - "~/.local/bin/**"  # Claude-the-agent only; Ansible deploys claude-queue-poller.sh here
   - "~/.config/autostart/**"
   - "~/Library/LaunchAgents/**"
+  - "~/.local/share/laptop-setup/launchd/**"  # our LaunchAgents: whatever is here starts at login
   # Chrome and Chromium user data dirs: reads are denied per secret file (claude_chromium_deny_globs), writes wholesale.
   # NativeMessagingHosts manifests name binaries Chrome runs outside its sandbox; Local State turns on flags.
   - "~/.config/google-chrome/**"

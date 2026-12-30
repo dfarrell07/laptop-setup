@@ -135,8 +135,7 @@
         state: directory
         mode: "0755"
       loop: >-
-        {{ ['.local/bin'] + (['Library/LaunchAgents', '.local/state/log'] if is_macos | default(false)
-                             else ['.config/systemd/user']) }}
+        {{ ['.local/bin'] + ([] if is_macos | default(false) else ['.config/systemd/user']) }}
 
     - name: Deploy the agent instruction sync script
       ansible.builtin.copy:
@@ -170,10 +169,15 @@
     - name: Agent instruction sync launchd agent (macOS)
       when: is_macos | default(false)
       block:
+        - name: Prepare the launchd directory for the agent instruction sync (macOS)
+          ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-setup.yml"
+          vars:
+            _launchd_setup_labels: [com.laptop-setup.agent-config-sync]
+
         - name: Deploy the agent instruction sync launchd agent (macOS)
           ansible.builtin.template:
             src: "{{ role_path }}/../common/templates/laptop-agent-config-sync.plist.j2"
-            dest: "{{ _agent_sync_home }}/Library/LaunchAgents/com.laptop-setup.agent-config-sync.plist"
+            dest: "{{ _agent_sync_home }}/.local/share/laptop-setup/launchd/com.laptop-setup.agent-config-sync.plist"
             mode: "0644"
           register: _agent_sync_plist
 
@@ -181,7 +185,7 @@
           ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-agent.yml"
           vars:
             _launchd_agent_label: com.laptop-setup.agent-config-sync
-            _launchd_agent_plist: "{{ _agent_sync_home }}/Library/LaunchAgents/com.laptop-setup.agent-config-sync.plist"
+            _launchd_agent_plist: "{{ _agent_sync_home }}/.local/share/laptop-setup/launchd/com.laptop-setup.agent-config-sync.plist"
             _launchd_agent_changed: "{{ _agent_sync_plist is changed }}"
 
     # One run now, so the status (make verify CHUNK=agents) describes this apply, not the last hourly run. The last
@@ -251,6 +255,12 @@
       failed_when: false
       when: is_macos | default(false)
 
+    - name: Prepare the launchd directory to remove the agent instruction sync (macOS)
+      ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-setup.yml"
+      vars:
+        _launchd_setup_labels: [com.laptop-setup.agent-config-sync]
+      when: is_macos | default(false)
+
     - name: Remove the agent instruction sync files
       ansible.builtin.file:
         path: "{{ ansible_facts['user_dir'] }}/{{ item }}"
@@ -259,7 +269,7 @@
         - .config/systemd/user/laptop-agent-config-sync.service
         - .config/systemd/user/laptop-agent-config-sync.timer
         - .config/systemd/user/timers.target.wants/laptop-agent-config-sync.timer
-        - Library/LaunchAgents/com.laptop-setup.agent-config-sync.plist
+        - .local/share/laptop-setup/launchd/com.laptop-setup.agent-config-sync.plist
         - .local/bin/laptop-agent-config-sync
         - .config/laptop-setup/agent-sync
 

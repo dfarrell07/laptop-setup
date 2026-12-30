@@ -284,14 +284,12 @@
   when: is_macos
   vars:
     _swarm_ensure_plist: >-
-      {{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.{{ dotfiles_github_user }}.claude-agent-swarm-ensure.plist
+      {{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.{{ dotfiles_github_user }}.claude-agent-swarm-ensure.plist
   block:
-    - name: Ensure the LaunchAgents folder exists for agent-swarm ensure (macOS)
-      ansible.builtin.file:
-        path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents"
-        state: directory
-        mode: "0755"
-      when: _swarm_on and agent_swarm_ensure_enabled | bool
+    - name: Prepare the launchd directory for agent-swarm ensure (macOS)
+      ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-setup.yml"
+      vars:
+        _launchd_setup_labels: ["com.{{ dotfiles_github_user }}.claude-agent-swarm-ensure"]
 
     - name: Remove the agent-swarm ensure LaunchAgent when ensure is off (macOS)
       ansible.builtin.include_tasks: launchd_cleanup.yml

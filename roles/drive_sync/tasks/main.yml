@@ -112,7 +112,7 @@
         path: "{{ ansible_facts['user_dir'] }}/{{ item }}"
         state: directory
         mode: "0755"
-      loop: "{{ ['.local/bin'] + (['.config/systemd/user'] if is_linux else ['Library/LaunchAgents', '.local/state/log']) }}"
+      loop: "{{ ['.local/bin'] + (['.config/systemd/user'] if is_linux else ['.local/state/log']) }}"
 
     - name: Warn that the OAuth client is not in the vault
       tags: [secret]
@@ -338,10 +338,16 @@
     - name: Push agent (macOS)
       when: is_macos
       block:
+        - name: Prepare the launchd directory for the push agent (macOS)
+          ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-setup.yml"
+          vars:
+            _launchd_setup_labels: [com.laptop-setup.drive-sync-push]
+          when: _drive_sync_on | bool
+
         - name: Deploy the push agent (macOS)
           ansible.builtin.template:
             src: drive-sync-push.plist.j2
-            dest: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.drive-sync-push.plist"
+            dest: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.drive-sync-push.plist"
             mode: "0644"
           register: _drive_sync_plist
           when: _drive_sync_on | bool
@@ -359,7 +365,7 @@
           ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-agent.yml"
           vars:
             _launchd_agent_label: com.laptop-setup.drive-sync-push
-            _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.drive-sync-push.plist"
+            _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.drive-sync-push.plist"
             _launchd_agent_changed: "{{ _drive_sync_plist is changed }}"
             _launchd_agent_domain: >-
               {{ 'gui' if _drive_sync_gui.rc | default(1) == 0 else 'user' }}/{{ ansible_facts['user_uid'] }}

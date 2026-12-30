@@ -1435,7 +1435,7 @@ print -r -- "PARENT:$CLAUDE_CODE_USE_VERTEX:$CODEX_HOME:$ANTHROPIC_API_KEY:${DBU
             gpg = fixture / '.gnupg/public-keys.d'
             gpg.mkdir(parents=True)
             (gpg / 'pubring.db').symlink_to(outside)
-            agents = fixture / 'Library/LaunchAgents'
+            agents = fixture / '.local/share/laptop-setup/launchd'
             agents.mkdir(parents=True)
             (agents / 'com.fixture-owner.claude-queue.plist').write_text('fixture plist\n')
             (fixture / '.vimrc').symlink_to(outside)
@@ -1470,7 +1470,7 @@ print -r -- "PARENT:$CLAUDE_CODE_USE_VERTEX:$CODEX_HOME:$ANTHROPIC_API_KEY:${DBU
             self.assertFalse((backup / '.codex/skills/outside').exists())
             self.assertFalse((backup / '.codex-personal/auth.json').exists())
             self.assertFalse((backup / '.gnupg/public-keys.d/pubring.db').exists())
-            self.assertTrue((backup / 'Library/LaunchAgents/com.fixture-owner.claude-queue.plist').exists())
+            self.assertTrue((backup / '.local/share/laptop-setup/launchd/com.fixture-owner.claude-queue.plist').exists())
             self.assertEqual(backup.stat().st_mode & 0o777, 0o700)
             self.assertEqual((backup / '.codex/config.toml').stat().st_mode & 0o777, 0o600)
             self.assertIn('skipping external', result.stderr)

@@ -4077,6 +4077,7 @@ class MacTaskTests(unittest.TestCase):
                 'claude_queue_config_dir': '/config', 'claude_queue_max_turns': 5, 'claude_queue_timeout': 60,
                 'claude_queue_host_label': 'h', 'claude_queue_max_issues_per_run': 1, 'claude_log_dir': '/logs',
                 'claude_queue_allowed_authors': []},
+            'roles/common/templates/launchd-launcher.plist.j2': common,
             'roles/containers/templates/podman-machine.plist.j2': {**common,
                 'containers_macos_machine_label': 'com.example.podman',
                 'containers_macos_machine_ensure_script': '/a&b', 'dotfiles_homebrew_prefix': '/opt/homebrew',

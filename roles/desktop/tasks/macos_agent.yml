@@ -9,7 +9,8 @@
       label: "{{ desktop_macos_agent_prefix }}.{{ _desktop_agent_item.name }}"
       args: "{{ _desktop_agent_item.args }}"
     _desktop_agent_plist: >-
-      {{ ansible_facts['user_dir'] }}/Library/LaunchAgents/{{ desktop_macos_agent_prefix }}.{{ _desktop_agent_item.name }}.plist
+      {{ ansible_facts['user_dir'] ~ '/.local/share/laptop-setup/launchd/'
+         ~ desktop_macos_agent_prefix ~ '.' ~ _desktop_agent_item.name ~ '.plist' }}
   block:
     - name: Check the program is installed - {{ _desktop_agent_item.name }}
       ansible.builtin.stat:

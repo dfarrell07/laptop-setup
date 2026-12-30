@@ -669,7 +669,7 @@ class RoleTests(unittest.TestCase):
                     conf.write_text(text)
                 if case == 'make drive-connect not finished':
                     conf.with_name(conf.name + '.drive-connect-before-owner').write_text('')
-                plist = home / 'Library/LaunchAgents/com.laptop-setup.drive-sync-push.plist'
+                plist = home / '.local/share/laptop-setup/launchd/com.laptop-setup.drive-sync-push.plist'
                 plist.parent.mkdir(parents=True)
                 plist.write_text('<plist/>\n')  # from an earlier keyed run: a keyless run never removes it
                 with mock.patch.dict(os.environ, {'PATH': f'{stubs}:{os.environ["PATH"]}'}):
@@ -830,7 +830,8 @@ class RoleTests(unittest.TestCase):
         stub.chmod(0o755)
         tasks = yaml.safe_load((ROOT / 'roles/drive_sync/tasks/macos_off.yml').read_text().replace('/bin/launchctl', str(stub)))
         play = [{'hosts': 'localhost', 'gather_facts': False,
-                 'vars': {'ansible_facts': {'user_dir': str(home), 'user_uid': '501'}, 'profile': profile}, 'tasks': tasks}]
+                 'vars': {'ansible_facts': {'user_dir': str(home), 'user_uid': '501'}, 'profile': profile,
+                          'role_path': str(ROOT / 'roles/drive_sync')}, 'tasks': tasks}]
         (d / 'off.yml').write_text(yaml.safe_dump(play))
         result = subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(d / 'off.yml'),
                                  *(['--check'] if check else [])], capture_output=True,
@@ -874,7 +875,7 @@ class RoleTests(unittest.TestCase):
     def test_work_mac_removes_the_launch_agent_then_stops_without_a_clear_not_loaded_answer(self):
         with tempfile.TemporaryDirectory() as name:
             home = Path(name) / 'home'
-            plist = home / 'Library/LaunchAgents/com.laptop-setup.drive-sync-push.plist'
+            plist = home / '.local/share/laptop-setup/launchd/com.laptop-setup.drive-sync-push.plist'
             plist.parent.mkdir(parents=True)
             plist.write_text('<plist/>\n')  # from an earlier personal run
             (home / '.local/bin').mkdir(parents=True)

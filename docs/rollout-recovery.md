@@ -128,7 +128,7 @@ password. A GRUB password (`system_grub_password_enabled`) blocks the edit.
   `make smoke-test-user`, not this chunk's verify: WARN `no ok run yet` or `no ok run in two days` when runs only skip): set it to false and run
   `make apply CHUNK=dotfiles NOSUDO=1`; by hand, `systemctl --user disable --now laptop-auto-apply.timer` (macOS:
   `launchctl bootout gui/$(id -u)/com.laptop-setup.auto-apply`), delete `~/.local/bin/laptop-auto-apply` with its
-  unit files (macOS: `~/Library/LaunchAgents/com.laptop-setup.auto-apply.plist`), then `systemctl --user daemon-reload`
+  unit files (macOS: `~/.local/share/laptop-setup/launchd/com.laptop-setup.auto-apply.plist`), then `systemctl --user daemon-reload`
   on Linux. Its `status`, `attempted` and `last-ok` files stay in `~/.config/laptop-setup/auto-apply` and its logs in
   `~/.local/state/laptop-setup/auto-apply` for a later look; delete them by hand if wanted. When the job itself applies that
   change on macOS it leaves its own registration loaded until the next login (a bootout would end the run).
@@ -137,9 +137,12 @@ password. A GRUB password (`system_grub_password_enabled`) blocks the edit.
   Homebrew agent.
   It writes `~/.zshenv` (the PATH for every zsh, including ssh remote commands, plus `KIND_EXPERIMENTAL_PROVIDER=podman`
   and `DOCKER_HOST` at the podman machine's API socket while it exists) and
-  `~/Library/LaunchAgents/<ssh-agent label>.env.plist`, which at each login points launchd's `SSH_AUTH_SOCK` (GUI apps,
+  `~/.local/share/laptop-setup/launchd/<ssh-agent label>.env.plist`, which at each login points launchd's `SSH_AUTH_SOCK` (GUI apps,
   launchd jobs) at the Homebrew agent and sets launchd's `PATH` from `~/.zshenv`. Undo: delete both, then
   `launchctl unsetenv SSH_AUTH_SOCK` and `launchctl unsetenv PATH`.
+  Any chunk with a macOS job also writes `~/Library/LaunchAgents/com.laptop-setup.launcher.plist` and
+  `~/.local/bin/laptop-launchd-load`, which load the plists in `~/.local/share/laptop-setup/launchd` at login. Undo: move
+  those plists to `~/Library/LaunchAgents` (one notice each), then delete both files.
 - **Linux:** `~/.config/systemd/user/dbus-broker.service.d/50-nofile.conf` raises the user D-Bus broker's open-file limit
   from its next start, a reboot (at 1024 it exits on EMFILE and ends the session). Undo: delete it,
   `systemctl --user daemon-reload`, reboot.
@@ -199,7 +202,7 @@ password. A GRUB password (`system_grub_password_enabled`) blocks the edit.
   (the display sleep minutes or more, as the `macos-screen` WARN suggests), and `screenlock on` (`sysadminctl
   -screenLock immediate -password -`) for the password.
 - **macOS bar and borders** (`desktop_macos_bar`, `desktop_macos_borders`, on with AeroSpace): SketchyBar and JankyBorders
-  run from `~/Library/LaunchAgents/com.laptop-setup.{sketchybar,borders}.plist` (logs in `~/.local/state/log/`), and the
+  run from `~/.local/share/laptop-setup/launchd/com.laptop-setup.{sketchybar,borders}.plist` (logs in `~/.local/state/log/`), and the
   menu bar auto-hides (`_HIHideMenuBar`; it still slides in at the top edge). Undo: set both to `false` in `config.yml`
   and run `make apply CHUNK=desktop NOSUDO=1`: it unloads and removes both jobs and shows the menu bar again. Without the
   agent: `launchctl bootout gui/$(id -u)/com.laptop-setup.sketchybar` (and `.borders`), delete the plists, and choose
@@ -268,20 +271,20 @@ open until you are done. To undo:
   Agent temp (docs/agent-config.md § "Agent temp space"): the settings restore above drops its `env` entries;
   `systemctl --user disable --now agent-tmp-clean.timer`, delete `~/.config/systemd/user/agent-tmp-clean.{service,timer}`,
   `~/.local/bin/agent-tmp-clean` and `~/.config/user-tmpfiles.d/agent-tmp.conf` (macOS: `launchctl bootout
-  gui/$(id -u)/com.laptop-setup.agent-tmp-clean` and delete `~/Library/LaunchAgents/com.laptop-setup.agent-tmp-clean.plist`),
+  gui/$(id -u)/com.laptop-setup.agent-tmp-clean` and delete `~/.local/share/laptop-setup/launchd/com.laptop-setup.agent-tmp-clean.plist`),
   then `~/tmp/t` once no agent session uses it. macOS notes sync and Chrome clone cleanup: `launchctl bootout
   gui/$(id -u)/com.laptop-setup.agent-notes-sync` (and `.chrome-clone-clean`), delete their plists in
-  `~/Library/LaunchAgents` and `~/.local/bin/chrome-clone-clean`. Delegate budget log (docs/agent-config.md § "Delegate budget log"):
+  `~/.local/share/laptop-setup/launchd` and `~/.local/bin/chrome-clone-clean`. Delegate budget log (docs/agent-config.md § "Delegate budget log"):
   `systemctl --user disable --now delegate-budget-log.timer`, delete
   `~/.config/systemd/user/delegate-budget-log.{service,timer}`, `~/.local/bin/delegate-budget-log` and
   the whole `~/.local/state/delegate` directory, lock file included (macOS: `launchctl bootout gui/$(id -u)/com.laptop-setup.delegate-budget-log` and
-  delete its plist in `~/Library/LaunchAgents`). Delegate lapse burner (macOS, docs/agent-config.md § "Delegate lapse burner"):
+  delete its plist in `~/.local/share/laptop-setup/launchd`). Delegate lapse burner (macOS, docs/agent-config.md § "Delegate lapse burner"):
   `launchctl bootout gui/$(id -u)/com.laptop-setup.delegate-lapse-burner`, delete its plist, `~/.local/bin/delegate-lapse-burner` and
   `~/.local/share/delegate-lapse-prompts`. claude-skills refresh (docs/auto-updates.md):
   `systemctl --user disable --now claude-marketplace-refresh.timer`, delete
   `~/.config/systemd/user/claude-marketplace-refresh.{service,timer}` (then `systemctl --user daemon-reload`) and
   `~/.local/bin/claude-marketplace-refresh` (macOS:
-  `launchctl bootout gui/$(id -u)/com.<github user>.claude-marketplace-refresh` and delete its plist in `~/Library/LaunchAgents`;
+  `launchctl bootout gui/$(id -u)/com.<github user>.claude-marketplace-refresh` and delete its plist in `~/.local/share/laptop-setup/launchd`;
   or set `claude_marketplace_refresh_enabled: false` and apply). Jira:
   `acli jira auth logout` and delete `~/.config/laptop-setup/acli-token.sha256` and `acli-token-configured` there. If `claude_queue_enabled` was on:
   `systemctl --user disable --now claude-queue.timer`, delete
@@ -289,7 +292,7 @@ open until you are done. To undo:
   `sudo rm /etc/logrotate.d/claude-queue-poller`. If `agent_getty_pairs` was set: `systemctl --user stop 'agent-getty@*'` and
   `systemctl --user disable agent-getty@<pair>` per pair (macOS: `launchctl bootout
   gui/$(id -u)/com.<user>.claude-getty-<pair>` per pair), delete
-  `~/.config/systemd/user/agent-getty@.service` (macOS: `~/Library/LaunchAgents/com.<user>.claude-getty-*.plist`) and
+  `~/.config/systemd/user/agent-getty@.service` (macOS: `~/.local/share/laptop-setup/launchd/com.<user>.claude-getty-*.plist`) and
   `~/.local/bin/agent-getty`, then `systemctl --user daemon-reload`; `agy remote-control stop`
   if agy/personal was listed. agent-start: `agent-start list`, then `agent-start stop <session>` for each (it keeps a
   worktree with changes and says so), and delete `~/.local/bin/agent-start`, `~/.local/libexec/agent-start` and, once
@@ -302,7 +305,7 @@ open until you are done. To undo:
   sandbox requirement); `sudo dnf remove socat` if wanted. The hourly instruction sync rewrites restored instruction files from
   `main`: first `systemctl --user disable --now laptop-agent-config-sync.timer` (macOS: `launchctl bootout
   gui/$(id -u)/com.laptop-setup.agent-config-sync`), delete `~/.config/systemd/user/laptop-agent-config-sync.{service,timer}` (macOS:
-  `~/Library/LaunchAgents/com.laptop-setup.agent-config-sync.plist`), `~/.local/bin/laptop-agent-config-sync` and
+  `~/.local/share/laptop-setup/launchd/com.laptop-setup.agent-config-sync.plist`), `~/.local/bin/laptop-agent-config-sync` and
   `~/.config/laptop-setup/agent-sync`, or set `agent_config_sync_enabled: false` and re-apply. Browser tools: set
   `agents_browser_cli_enabled: false` and re-apply (removes `~/.local/bin/playwright-cli` and
   `~/.config/laptop-setup/playwright-cli`), or delete both by hand; first stop open sessions with the private copy
@@ -329,7 +332,7 @@ open until you are done. To undo:
   `~/.local/bin/drive-sync`, `~/.config/drive-sync/` and `~/.config/rclone/drive-sync.conf` (the tokens), then
   `systemctl --user daemon-reload`. macOS: `launchctl bootout gui/$(id -u)/com.laptop-setup.drive-sync-push` (`user/$(id -u)/...` if loaded without a
   graphical login), delete
-  `~/Library/LaunchAgents/com.laptop-setup.drive-sync-push.plist` and `~/.local/state/log/drive-sync-push.log`, plus the
+  `~/.local/share/laptop-setup/launchd/com.laptop-setup.drive-sync-push.plist` and `~/.local/state/log/drive-sync-push.log`, plus the
   same command and config files. `~/drive/` and the Drive copies are data: keep or delete them by hand. Revoke the
   tokens at Google Account > Security > Third-party access; that cuts every machine seeded from the same token too.
   Tokens copied into the vault (`vault_drive_tokens`) stay there until removed with `make vault-edit`. Work machines
@@ -381,7 +384,7 @@ open until you are done. To undo:
   `/etc/containers/registries.conf` (it lists unqualified search registries) and `containers_enforce_fqin_override: false` (the default),
   the drop-in is skipped and `fqin-enforcement` passes with a "not enforced" note. Set the override to `true` to enforce.
 - **macOS:** the chunk creates the podman machine VM (`containers_macos_machine_*`), starts it and loads
-  `~/Library/LaunchAgents/com.laptop-setup.podman-machine.plist`. Every 5 minutes it runs
+  `~/.local/share/laptop-setup/launchd/com.laptop-setup.podman-machine.plist`. Every 5 minutes it runs
   `~/.local/libexec/podman-machine-ensure`, which starts a stopped machine unless `~/.local/state/podman-machine.hold`
   exists (touch it before `podman machine stop` to keep the machine stopped) and trims a running machine's disk hourly.
   Undo: `launchctl bootout gui/$(id -u)/com.laptop-setup.podman-machine`, delete the plist and the ensure script, then

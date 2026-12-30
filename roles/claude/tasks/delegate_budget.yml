@@ -57,16 +57,15 @@
 - name: Log the delegate budget (macOS)
   when: is_macos
   block:
-    - name: Ensure the LaunchAgents directory exists for the budget log (macOS)
-      ansible.builtin.file:
-        path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents"
-        state: directory
-        mode: "0755"
+    - name: Prepare the launchd directory for the budget log (macOS)
+      ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-setup.yml"
+      vars:
+        _launchd_setup_labels: [com.laptop-setup.delegate-budget-log]
 
     - name: Deploy the delegate budget log LaunchAgent (macOS)
       ansible.builtin.template:
         src: delegate-budget-log.plist.j2
-        dest: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-budget-log.plist"
+        dest: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.delegate-budget-log.plist"
         mode: "0644"
       register: _claude_delegate_budget_plist
 
@@ -74,5 +73,5 @@
       ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-agent.yml"
       vars:
         _launchd_agent_label: com.laptop-setup.delegate-budget-log
-        _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-budget-log.plist"
+        _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.delegate-budget-log.plist"
         _launchd_agent_changed: "{{ _claude_delegate_budget_plist is changed }}"

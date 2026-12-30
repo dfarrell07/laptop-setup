@@ -515,11 +515,19 @@ def call(*argv):
         return None
 
 
+# The role's directory, and the one it used before (roles/common/tasks/launchd-setup.yml)
+LAUNCHD_DIRS = ('.local/share/laptop-setup/launchd', 'Library/LaunchAgents')
+
+
+def ensure_plists(home):
+    return [p for d in LAUNCHD_DIRS for p in (home / d).glob('com.*.claude-agent-swarm-ensure.plist')]
+
+
 def timer_active(home):
     """Whether the ensure timer is loaded and running: the role's enable task ignores its own failure."""
     if sys.platform != 'darwin':
         return call('systemctl', '--user', 'is-active', 'agent-swarm-ensure.timer') == 0
-    plists = list((home / 'Library/LaunchAgents').glob('com.*.claude-agent-swarm-ensure.plist'))
+    plists = ensure_plists(home)
     return bool(plists) and all(call('launchctl', 'print', f'gui/{os.getuid()}/{p.stem}') == 0 for p in plists)
 
 
@@ -534,7 +542,7 @@ def mac_jobs(home):
         return None
     labels = {line.split()[-1] for line in result.stdout.splitlines() if line.split()}
     labels = {label for label in labels if label.startswith('com.') and label.endswith('.claude-agent-swarm-ensure')}
-    return sorted(labels | {p.stem for p in (home / 'Library/LaunchAgents').glob('com.*.claude-agent-swarm-ensure.plist')})
+    return sorted(labels | {p.stem for p in ensure_plists(home)})
 
 
 def stop_timer(home):
@@ -552,7 +560,8 @@ def stop_timer(home):
         # 113 is launchctl's "no such service": any other failure of print cannot show the job is gone
         if call('launchctl', 'bootout', job) != 0 and call('launchctl', 'print', job) != 113:
             return False
-        (home / f'Library/LaunchAgents/{label}.plist').unlink(missing_ok=True)
+        for directory in LAUNCHD_DIRS:
+            (home / directory / f'{label}.plist').unlink(missing_ok=True)
     return True
 
 

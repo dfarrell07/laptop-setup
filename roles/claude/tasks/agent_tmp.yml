@@ -123,16 +123,15 @@
 - name: Age the agent temp root (macOS)
   when: is_macos
   block:
-    - name: Ensure the LaunchAgents directory exists (macOS)
-      ansible.builtin.file:
-        path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents"
-        state: directory
-        mode: "0755"
+    - name: Prepare the launchd directory for the cleanup jobs (macOS)
+      ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-setup.yml"
+      vars:
+        _launchd_setup_labels: [com.laptop-setup.agent-tmp-clean, com.laptop-setup.chrome-clone-clean]
 
     - name: Deploy the agent temp cleanup LaunchAgent (macOS)
       ansible.builtin.template:
         src: agent-tmp-clean.plist.j2
-        dest: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.agent-tmp-clean.plist"
+        dest: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.agent-tmp-clean.plist"
         mode: "0644"
       register: _claude_agent_tmp_plist
 
@@ -140,7 +139,7 @@
       ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-agent.yml"
       vars:
         _launchd_agent_label: com.laptop-setup.agent-tmp-clean
-        _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.agent-tmp-clean.plist"
+        _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.agent-tmp-clean.plist"
         _launchd_agent_changed: "{{ _claude_agent_tmp_plist is changed }}"
 
     # Chrome copies its app into a code_sign_clone directory at launch; a crashed or killed Chrome leaves the copy
@@ -154,7 +153,7 @@
     - name: Deploy the Chrome clone cleanup LaunchAgent (macOS)
       ansible.builtin.template:
         src: chrome-clone-clean.plist.j2
-        dest: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.chrome-clone-clean.plist"
+        dest: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.chrome-clone-clean.plist"
         mode: "0644"
       register: _claude_chrome_clone_plist
 

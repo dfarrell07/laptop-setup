@@ -4,21 +4,18 @@
 # border (desktop_macos_borders). Both run from LaunchAgents as the user, no sudo; the packages chunk builds the
 # binaries (packages_macos_source_builds). Turning a toggle off stops and removes its job.
 
+- name: Prepare the launchd directory for the bar and border (macOS)
+  ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-setup.yml"
+  vars:
+    _launchd_setup_labels:
+      - "{{ desktop_macos_agent_prefix }}.sketchybar"
+      - "{{ desktop_macos_agent_prefix }}.borders"
+
 # Before the agents run (they remove a turned-off job): was the bar's job installed?
 - name: Check for the bar's LaunchAgent (macOS)
   ansible.builtin.stat:
-    path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/{{ desktop_macos_agent_prefix }}.sketchybar.plist"
+    path: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/{{ desktop_macos_agent_prefix }}.sketchybar.plist"
   register: _desktop_bar_plist_before
-
-- name: Ensure the LaunchAgents and log directories (macOS)
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: directory
-    mode: "0755"
-  loop:
-    - "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents"
-    - "{{ ansible_facts['user_dir'] }}/.local/state/log"
-  when: desktop_macos_bar | bool or desktop_macos_borders | bool
 
 - name: Deploy the SketchyBar bar (macOS)
   when: desktop_macos_bar | bool

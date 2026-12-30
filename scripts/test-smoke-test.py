@@ -3211,8 +3211,8 @@ class DriveSyncSmokeTests(unittest.TestCase):
             for name in ('systemctl', 'launchctl'):
                 (stubs / name).chmod(0o755)
             if 'plist' in job:
-                (home / 'Library/LaunchAgents').mkdir(parents=True)
-                (home / 'Library/LaunchAgents/com.laptop-setup.drive-sync-push.plist').write_text('')
+                (home / '.local/share/laptop-setup/launchd').mkdir(parents=True)
+                (home / '.local/share/laptop-setup/launchd/com.laptop-setup.drive-sync-push.plist').write_text('')
                 job = job.replace('plist', '')
             if command:
                 (home / '.local/bin').mkdir(parents=True, exist_ok=True)

@@ -725,6 +725,10 @@ _drive_foreign_sections() {
 # a positively detected container (CI's Molecule containers) systemctl --user often has no manager to ask and answers nothing at
 # all; with no user manager nothing is loaded, so an empty answer there counts as inactive (any other answer still counts as a
 # job, and on a real machine an empty answer still fails). Unit files left behind are caught by the checks that follow.
+# The push job's plist: in our launchd directory, or where earlier applies put it (macOS)
+_drive_plist() {
+  [[ -e "$HOME/.local/share/laptop-setup/launchd/$_drive_label.plist" || -e "$HOME/Library/LaunchAgents/$_drive_label.plist" ]]
+}
 _drive_job_active() {
   local u st o
   if $IS_LINUX; then
@@ -774,7 +778,7 @@ if [[ "$profile" == "work" ]]; then
     # a deployed unit is a push job waiting for a manager: in a container (or a toolbox on a work host) the manager cannot be asked
     record "drive-sync-push" "FAIL" "a personal Drive push unit is deployed on a work machine (~/.config/systemd/user/drive-sync-push.timer or .service): make apply CHUNK=drive_sync"
   elif { $IS_LINUX && [[ -z "$CONTAINER" ]] && systemctl --user is-enabled --quiet drive-sync-push.timer 2>/dev/null; } ||
-     [[ -e "$HOME/Library/LaunchAgents/$_drive_label.plist" || -e "$HOME/.local/bin/drive-sync" ]]; then
+     _drive_plist || [[ -e "$HOME/.local/bin/drive-sync" ]]; then
     record "drive-sync-push" "WARN" "leftover personal Drive push on a work machine: make apply CHUNK=drive_sync"
   else record "drive-sync-push" "PASS" "not applicable (work machine)"; fi
 elif [[ -z "$_drive_accounts" ]]; then
@@ -785,7 +789,7 @@ elif [[ -z "$_drive_accounts" ]]; then
   else record "drive-sync-auth" "PASS"; fi
   if $IS_LINUX && [[ -z "$CONTAINER" ]] && systemctl --user is-enabled --quiet drive-sync-push.timer 2>/dev/null; then
     record "drive-sync-push" "WARN" "no drive_sync_accounts but drive-sync-push.timer is enabled: make apply CHUNK=drive_sync"
-  elif ! $IS_LINUX && [[ -e "$HOME/Library/LaunchAgents/$_drive_label.plist" ]]; then
+  elif ! $IS_LINUX && _drive_plist; then
     record "drive-sync-push" "WARN" "no drive_sync_accounts but the $_drive_label LaunchAgent is deployed: make apply CHUNK=drive_sync"
   else record "drive-sync-push" "PASS" "not applicable (no drive_sync_accounts)"; fi
 elif [[ -n "$CONTAINER" ]]; then
@@ -858,7 +862,7 @@ else
     if _drive_job_active; then _drive_pull_bad+=" a push job is loaded or running on a work machine, or its state could not be read;"; fi
     if { $IS_LINUX && systemctl --user is-enabled --quiet drive-sync-push.timer 2>/dev/null; } ||
        { $IS_LINUX && [[ -e "$HOME/.config/systemd/user/drive-sync-push.timer" || -e "$HOME/.config/systemd/user/drive-sync-push.service" ]]; } ||
-       [[ -e "$HOME/Library/LaunchAgents/$_drive_label.plist" ]]; then
+       _drive_plist; then
       _drive_pull_bad+=" a push job exists on a work machine;"
     fi
     if [[ -e "$HOME/.local/bin/drive-sync" ]]; then _drive_pull_bad+=" the drive-sync command exists on a work machine;"; fi
@@ -884,7 +888,7 @@ else
   unset _drive_pull_bad _drive_pull_warn _dn _dsc _dbad _dtk _dty _dtyo _doth
 fi
 unset _drive_accounts _drive_ro_accounts _drive_ro_missing _drive_label _da _db _k _drive_conf _drive_foreign _drive_work_bad _drive_overlap
-unset -f _drive_section _drive_has_token _drive_token_hash _drive_ro_enrolled _drive_foreign_sections _drive_job_active
+unset -f _drive_section _drive_has_token _drive_token_hash _drive_ro_enrolled _drive_foreign_sections _drive_job_active _drive_plist
 # Agent CLI logins (personal Claude homes, extra Claude dirs, personal Codex): logging in is an interactive owner step, so WARN with the
 # command and never start one. Each Claude home is checked as cper/cper2 run it: CLAUDE_CONFIG_DIR set to that home
 # (on macOS the Keychain item depends on it) and the backend and token variables claude_personal clears unset, so an
@@ -1058,7 +1062,7 @@ fi
 if ! $IS_LINUX && [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   _uu_label=com.laptop-setup.user-update
   if $_user_updates_off; then
-    if [[ -f "$HOME/Library/LaunchAgents/$_uu_label.plist" ]]; then
+    if [[ -f "$HOME/.local/share/laptop-setup/launchd/$_uu_label.plist" || -f "$HOME/Library/LaunchAgents/$_uu_label.plist" ]]; then
       record "user-updates" "WARN" "disabled in config but the launchd agent is still installed (make packages removes it)"
     else record "user-updates" "PASS" "disabled in config"; fi
   elif [[ "$EUID" -eq 0 ]]; then
@@ -1748,6 +1752,16 @@ if ! $IS_LINUX && [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   else record "macos-launchd-ssh-auth-sock" "PASS"; fi
   unset _brew _zpath _missing _sock _agent_rc _sev
   unset -f _first
+  # Every other LaunchAgent of ours starts at login through this one (roles/common/tasks/launchd-setup.yml)
+  _dir="$HOME/.local/share/laptop-setup/launchd"
+  if [[ ! -f "$HOME/Library/LaunchAgents/com.laptop-setup.launcher.plist" || ! -x "$HOME/.local/bin/laptop-launchd-load" || ! -d "$_dir" ]]; then
+    record "macos-launcher" "FAIL" "the job that starts our LaunchAgents at login is not installed — run: make apply CHUNK=dotfiles"
+  elif [[ -n "$(find "$_dir" -maxdepth 0 \( -perm -020 -o -perm -002 \))" ]]; then
+    record "macos-launcher" "FAIL" "others can write to $_dir, whose jobs start at login — run: make apply CHUNK=dotfiles"
+  elif launchctl print-disabled "gui/$(id -u)" 2>/dev/null | grep -Eq '"com\.laptop-setup\.launcher" => (disabled|true)'; then
+    record "macos-launcher" "FAIL" "com.laptop-setup.launcher is disabled, so none of our LaunchAgents starts at the next login — run: launchctl enable gui/$(id -u)/com.laptop-setup.launcher"
+  else record "macos-launcher" "PASS"; fi
+  unset _dir
   # GUI apps and launchd jobs get launchd's PATH, which the dotfiles LaunchAgent sets to what ~/.zshenv builds
   if $_launchd_gnu; then _want=$(env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin zsh -c 'print -r -- $PATH' 2>/dev/null || true)
   else _want=$(env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin zsh -c 'print -r -- ${(j.:.)path:#*/libexec/gnubin}' 2>/dev/null || true); fi
@@ -2912,7 +2926,7 @@ if [[ "$_agent_sync" == yes && -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     record "agent-config-sync" "SKIP" "user scope is unreachable under sudo; re-run: make smoke-test-user"
   elif [[ ! -f "$_as_dir/sync.conf" ]] \
        || { $IS_LINUX && ! systemctl --user is-enabled laptop-agent-config-sync.timer &>/dev/null; } \
-       || { ! $IS_LINUX && [[ ! -f "$HOME/Library/LaunchAgents/com.laptop-setup.agent-config-sync.plist" ]]; }; then
+       || { ! $IS_LINUX && [[ ! -f "$HOME/.local/share/laptop-setup/launchd/com.laptop-setup.agent-config-sync.plist" ]]; }; then
     record "agent-config-sync" "WARN" "the hourly agent instruction sync is not set up — run: make apply CHUNK=agents NOKEY=1 NOSUDO=1"
   elif [[ ! -f "$_as_dir/status" ]]; then
     record "agent-config-sync" "WARN" "has not run yet (laptop-agent-config-sync)"
@@ -4871,7 +4885,7 @@ if [[ -n "$ONLY" ]]; then
       continue
     fi
     # macOS-only checks have nothing to verify on Linux
-    if $IS_LINUX && [[ " podman-machine docker-shim macos-dev-tools macos-zshenv-path macos-launchd-ssh-auth-sock macos-launchd-path aerospace-running aerospace-config macos-sketchybar macos-borders macos-widgets macos-agent-layout macos-git-difftool macos-remote-access macos-firewall macos-always-on macos-auto-updates macos-hostname macos-screen macos-screen-lock tailscaled-daemon usr-local-bin macos-aerospace-app podman-machine-registry-login " == *" $_only_name "* ]]; then
+    if $IS_LINUX && [[ " podman-machine docker-shim macos-dev-tools macos-launcher macos-zshenv-path macos-launchd-ssh-auth-sock macos-launchd-path aerospace-running aerospace-config macos-sketchybar macos-borders macos-widgets macos-agent-layout macos-git-difftool macos-remote-access macos-firewall macos-always-on macos-auto-updates macos-hostname macos-screen macos-screen-lock tailscaled-daemon usr-local-bin macos-aerospace-app podman-machine-registry-login " == *" $_only_name "* ]]; then
       $JSON || printf 'N/A   %s (macOS-only check; nothing to verify on Linux)\n' "$_only_name"
       continue
     fi
