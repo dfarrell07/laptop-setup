@@ -493,8 +493,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   desktop_macos_widgets: true  (roles/desktop/defaults) — desktop widgets on macOS, with
 #     desktop_widgets_location: {name: Town, lat: 0.0, lon: 0.0} (weather and US storm alerts),
 #     desktop_widgets_tide_station: '0000000' (NOAA) and
-#     desktop_widgets_clocks: [{label: Home}, {label: UTC, timezone: UTC}]
-#   desktop_i3status_timezones: []  (roles/desktop/defaults) — extra clocks after local time, as a {label, timezone}
+#     desktop_widgets_clocks: [{label: Home}, {label: UTC, timezone: UTC}]; by default with desktop_i3status_timezones
+#   desktop_i3status_timezones: []  (roles/desktop/defaults) — extra clocks on the Linux bar and the macOS widgets, as a {label, timezone}
 #     list, e.g. [{label: IN, timezone: Asia/Kolkata}]
 #   desktop_bar_time_format: '%a %d %b %H:%M'  (roles/desktop/defaults) — local time on the Linux and macOS bars
 #     (strftime), e.g. '%Y-%m-%d %H:%M:%S'

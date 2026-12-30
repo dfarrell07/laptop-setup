@@ -63,8 +63,8 @@
     _launchd_agent_changed: "{{ _logins_plist is changed }}"
   when: is_macos
 
-# The bar's Owner item reads ~/.cache/laptop-setup/owner-count; without this only make owner-todo and an apply's epilogue
-# wrote it, so it went stale between applies. Every 15 minutes the main checkout recounts from cached checks and the logins
+# The sway bar and the macOS widgets read ~/.cache/laptop-setup/owner-count; without this only make owner-todo and an
+# apply's epilogue wrote it, so it went stale between applies. Every 15 minutes the main checkout recounts from cached checks and the logins
 # job's status file (a few seconds, no root, no network login check). The main worktree, also when this apply runs from a
 # linked one. It runs whatever that worktree has checked out (a feature branch there included).
 - name: Find the main laptop-setup checkout for the owner count
