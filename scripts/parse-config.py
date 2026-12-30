@@ -261,11 +261,13 @@ VPN_STATUS_SHAPE = re.compile(
     r'|nmcli( -t)?( -f [A-Za-z0-9_,.-]+)? connection show --active'
     r'|(warp-cli|nordvpn|protonvpn-cli|expressvpn) status'
     r'|openvpn3 sessions-list')
+# One exact argv beside the shapes: the macOS ExpressVPN default (its tunnel process)
+VPN_EXACT_COMMAND = ['pgrep', '-lf', r'ExpressVPN\.app/Contents/MacOS/(lightway|openvpn)']
 VPN_KEYS = ('desktop_i3status_vpns', 'desktop_i3status_vpns_extra')
 
 
 def vpn_status_command(command):
-    return (isinstance(command, list) and command and all(isinstance(t, str) and VPN_TOKEN.fullmatch(t) for t in command)
+    return command == VPN_EXACT_COMMAND or (isinstance(command, list) and command and all(isinstance(t, str) and VPN_TOKEN.fullmatch(t) for t in command)
             and bool(VPN_STATUS_SHAPE.fullmatch(' '.join(command))))
 
 
