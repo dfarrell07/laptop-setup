@@ -1845,7 +1845,7 @@ resume_session() {
 	# nor joins one that took its title since the login revive looked: at boot the lock is held by the swarm's own starts
 	if [ -n "${REVIVE_TITLE:-}" ] && title_taken "$REVIVE_TITLE"; then
 		supersede_by_running "$s" "$REVIVE_TITLE" # as at the sweep's own look
-		unlock; echo "not revived: $s (a session started meanwhile has its title)"; return 0
+		unlock; echo "not revived: $s (a session started meanwhile has its title)"; return 6 # no try was made
 	fi
 	if [ -n "${REVIVE_LOGIN:-}" ]; then
 		# the owner may have quit it, or a result may have come, while this waited for the lock
@@ -2584,7 +2584,7 @@ revive() {
 			[ -z "$login" ] || [ ! -e "$STATE/$s/revive-try" ] || pending="$pending $s"
 		else
 			st=$?
-			[ "$st" = 4 ] && [ -z "$one" ] || rc=1
+			[ "$st" = 6 ] || { [ "$st" = 4 ] && [ -z "$one" ]; } || rc=1
 		fi
 		# refused for good (4): an older session of the title may have it
 		[ "$st" = 4 ] || tried+="$title"$'\n'

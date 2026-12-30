@@ -4618,13 +4618,29 @@ class AgentStartResume(AgentStartBase):
         self.assertIn(f'resumed: {S[:-2]}zz ', result.stdout, result.stderr)
         self.assertNotIn(f'resumed: {S} ', result.stdout)
 
+    def test_a_running_one_shot_under_the_title_holds_a_kept_session_back_without_parking_it(self):
+        self.started(extra=['--keep', '--title', 'Chief'])
+        self.assertTrue(wait_for(lambda: len(self.calls()) == 1))
+        self.reboot()
+        self.started(name='zz', extra=['--title', 'chief'])
+        result = self.start('revive')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f'not revived: {S} ', result.stdout)
+        self.assertFalse((self.state() / S / 'parked').exists())
+
     def test_a_replacement_started_while_revive_waits_for_the_lock_is_not_joined_by_the_old_session(self):
+        self.title_taken_at_the_lock(['--keep'])
+
+    def test_a_one_shot_started_while_revive_waits_for_the_lock_holds_the_old_session_back(self):
+        self.title_taken_at_the_lock([])
+
+    def title_taken_at_the_lock(self, keep):
         # at boot the swarm's ensure holds the lock while it starts an agent; revive, past its look at the titles, waits for it
         self.started(extra=['--keep', '--title', 'Chief'])
         self.assertTrue(wait_for(lambda: len(self.calls()) == 1))
         self.reboot()
         other = S[:-2] + 'zz'
-        self.started(name='zz', extra=['--keep', '--title', 'Other'])
+        self.started(name='zz', extra=[*keep, '--title', 'Other'])
         mark = self.state() / S / 'revive-try'  # of an earlier failed try
         mark.write_text('4 1\n')
         lock = open(self.state() / 'lock.flock', 'a')
@@ -4642,8 +4658,8 @@ class AgentStartResume(AgentStartBase):
         self.assertEqual(waiting.returncode, 0, out + err)
         self.assertIn(f'not revived: {S} ', out)
         self.assertEqual(self.sessions(), [other])
-        self.assertTrue((self.state() / S / 'parked').exists())
-        self.assertFalse(mark.exists())  # the sweep does not wait for a try it did not make
+        self.assertEqual((self.state() / S / 'parked').exists(), bool(keep))  # a one-shot only holds it back
+        self.assertEqual(mark.exists(), not keep)  # no try was made, so an earlier one's mark still says to make one
 
     def test_a_revive_that_fails_does_not_hand_the_title_to_the_older_session_in_the_same_sweep(self):
         self.started(extra=['--keep', '--title', 'Chief'])
