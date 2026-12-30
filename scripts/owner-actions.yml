@@ -58,7 +58,8 @@ owner_actions:
       with: the commit is the newest on main at GitHub and has no local change, and the agents are the ones you want. The
       catalog sha256 and swarm digest above the question must match the todo-here item fleet-sign-thinkpad or fleet-sign-mac. Run it
       again after a prompt, schedule or agent set change. An agent does the rest, with no touch: the make fleet-post-sign
-      line it prints, then make fleet-ensure-on once Claude is signed in here
+      line it prints, then make fleet-ensure-on once Claude is signed in here and you have ended the sessions started by hand
+      that do a listed agent's work (agent-start stop SESSION; docs/delegate-cron.md, "Setting it up")
     for: delegate_cron
     probe: {argv: [scripts/delegate-cron-setup.py], python: true}
   delegate-cron-health:
