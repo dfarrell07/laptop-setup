@@ -497,6 +497,15 @@ class PostureTests(unittest.TestCase):
                     'gh pr merge 5', 'gh -R OWNER/REPO pr merge 5'):
             self.assertTrue(any(rule.match(cmd) for rule in rules), cmd)
         self.assertFalse(any(rule.match('gh pr -R OWNER/REPO view 5') for rule in rules))
+        for cmd in ('gh pr -R OWNER/REPO view 5 --json mergeable,reviewDecision',
+                    'gh pr --repo OWNER/REPO list --search review-requested:@me', 'git push -u origin fix-heads/maintenance'):
+            self.assertFalse(any(rule.match(cmd) for rule in rules), f'{cmd} is safe and must not be refused')
+
+    def test_git_global_options_and_gh_aliases_do_not_get_past_the_push_and_merge_denies(self):
+        rules = self.deny_rules()
+        for cmd in ('git -c remote.origin.push=HEAD:refs/heads/main push origin', 'git -c x=y push origin main',
+                    'git --git-dir=.git push origin work:main', 'gh alias set m "pr merge"', 'gh -R OWNER/REPO alias set m "pr merge"'):
+            self.assertTrue(any(rule.match(cmd) for rule in rules), cmd)
 
     def test_a_push_to_main_or_master_written_as_heads_slash_name_is_refused(self):
         rules = self.deny_rules()
