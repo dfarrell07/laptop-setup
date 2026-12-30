@@ -3017,7 +3017,8 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   elif [[ ! -x "$HOME/.local/bin/agent-cred" ]]; then
     record "agent-cred" "SKIP" "not deployed here (chunk agents)"
   elif [[ ! -x "$HOME/.local/bin/bws" ]]; then
-    record "agent-cred" "FAIL" "bws is missing: make apply CHUNK=agents NOKEY=1 NOSUDO=1"
+    # Not a FAIL: packages_install_binaries: false (make offline, CI containers) leaves bws out on purpose.
+    record "agent-cred" "WARN" "bws is missing (binary downloads off, or: make apply CHUNK=agents NOKEY=1 NOSUDO=1)"
   else
     _ac_to=$(command -v timeout || command -v gtimeout || true)
     _ac_rc=0
