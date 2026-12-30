@@ -449,11 +449,16 @@ open until you are done. To undo:
 ## agents_swarm
 
 - **Why:** `agent-swarm` ([agent-swarm.md](agent-swarm.md)): validates, signs and snapshots the owner's spec of each machine's
-  agents. Off by default (`agent_swarm_enabled: false`); this phase starts and schedules nothing.
-- **Breaks if wrong:** nothing runs from it yet. A wrong `agent_swarm_allowed_signers` makes `agent-swarm apply` refuse
-  every spec (empty or wrong key) or accept a spec signed by that key; the role accepts only `sk-ssh-ed25519` touch keys.
+  agents. Off by default (`agent_swarm_enabled: false`); it starts nothing until `make fleet-ensure-on`, whose timer then keeps the
+  signed standing agents running.
+- **Breaks if wrong:** a bad list, once signed, is what the timer starts. A wrong `agent_swarm_allowed_signers` makes
+  `agent-swarm apply` refuse every spec (empty or wrong key) or accept a spec signed by that key; the role accepts only
+  `sk-ssh-ed25519` touch keys.
 - **Verify:** `make verify CHUNK=agents_swarm` (`agent-swarm`: the wrapper runs and the shipped example passes
   `validate --syntax-only`; PASS when off), then `agent-swarm status`.
+- **Undo a bad list:** `make fleet-ensure-off`, then an agent stages the earlier list with a `serial` above the bad one's (an older
+  serial is refused; the last signed lists are in `~/.local/state/agent-swarm/applied/`), `make fleet-sign`, `agentd stop SESSION` for
+  each session that `agent-swarm ensure --plan` says is left behind or runs an older definition, `make fleet-ensure-on`.
 - **Undo:** set `agent_swarm_enabled: false` and apply the chunk again: it removes `~/.local/bin/agent-swarm` and
   `~/.local/libexec/agent-swarm` (script, settings, allowed signers, example). The owner's spec folder (`agent_swarm_dir`)
   and the applied snapshots in `~/.local/state/agent-swarm` stay; delete them by hand if wanted.
