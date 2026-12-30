@@ -27,8 +27,10 @@
   <!-- delegate's workers are children of this job: without this launchd kills them when the tick exits -->
   <key>AbandonProcessGroup</key>
   <true/>
+  <!-- Standard: the runs keep this job's class and have a time limit; Background would throttle them. Nice and
+       LowPriorityIO below are the systemd unit's Nice=15 and idle I/O -->
   <key>ProcessType</key>
-  <string>Background</string>
+  <string>Standard</string>
   <key>Nice</key>
   <integer>15</integer>
   <key>LowPriorityIO</key>
