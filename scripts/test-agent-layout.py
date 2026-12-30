@@ -761,7 +761,8 @@ elif name == "aerospace" and args[0] == "focus":
         json.dump(state, f)
 elif name == "aerospace" and args[0] == "list-workspaces":
     monitors = state.get("monitors", {})
-    print(json.dumps([{"workspace": str(n), "monitor-id": monitors.get(str(n), 1)} for n in range(1, 21)]))
+    listed = {"1", *monitors, *(w["workspace"] for w in state["windows"] if "workspace" in w)}
+    print(json.dumps([{"workspace": n, "monitor-id": monitors.get(n, 1)} for n in listed]))
 elif name == "aerospace" and args[0] == "move-node-to-workspace":
     fails = state.get("fail_moves", {})
     if state.get("move_fails") or fails.get(args[3]):
@@ -1082,7 +1083,7 @@ class MacTests(unittest.TestCase):
             d.poll()
             self.assertEqual(self.mac_state()["caps"], old_caps)
         d.poll()
-        self.assertEqual(self.mac_state()["caps"], [2] * al.last_workspace())
+        self.assertEqual(self.mac_state()["caps"], {"1": 2})
         self.assertIn("103", self.mac_state()["apps"])
 
         windows[2]["workspace"] = "2"
@@ -1162,6 +1163,33 @@ class MacTests(unittest.TestCase):
         self.change(monitors={"1": 1})
         d.poll()
         self.assertEqual(self.windows(), {101: "1", 102: "1", 103: "2"})
+
+    def test_spread_ignores_workspaces_appearing_and_only_checks_the_one_that_shrank(self):
+        self.widths = [1512, 2560]
+        d = self.daemon_setup([("a", "ls", 1), ("b", "ls", 2), ("c", "ls", 3)])
+        d.poll()
+        self.change()
+        self.state["windows"][2]["workspace"] = "1"  # three there by hand
+        self.save()
+        moved = self.moves()
+        for monitors in ({"4": 2}, {}, {"4": 2}, {"4": 1}):
+            self.change(monitors=monitors)
+            d.poll()
+            self.assertEqual(self.moves(), moved)
+        self.widths = [1500, 2560]  # same column counts, but the displays changed
+        d.poll()
+        self.assertEqual(self.windows()[103], "2")
+
+    def test_spread_starts_over_for_a_different_monitor_change(self):
+        d = self.three_abreast()
+        d.GIVE_UP = 2
+        self.change(move_fails=True)
+        for width in (1512, 600):
+            self.widths = [width]
+            d.poll()
+        self.change(move_fails=False)
+        d.poll()
+        self.assertEqual(self.windows(), {101: "1", 102: "3", 103: "2"})
 
     def test_daemon_leaves_a_third_window_daniel_moved_there(self):
         self.widths = [1512]
@@ -1385,6 +1413,24 @@ class MacTests(unittest.TestCase):
         al.write_state("macos.json", {"projects": {"ls": 1}})  # assigned before the reservation
         d.poll()
         self.assertEqual((self.windows(), self.mac_state()["projects"]), ({101: "2"}, {"ls": [2]}))
+
+    def test_daemon_gives_up_per_window_on_a_reserved_workspace(self):
+        d = self.daemon_setup([("a", "ls", 1), ("b", "ls", 2)], reserved_workspaces=[1])
+        d.GIVE_UP = 2
+        d.poll()
+        self.change(fail_moves={"2": 5})
+        self.state["windows"][0]["workspace"] = "1"
+        self.save()
+        moved = len(self.moves())
+        with unittest.mock.patch.object(al, "log") as log:
+            d.poll()
+            d.poll()
+            self.change()
+            self.state["windows"][1]["workspace"] = "1"
+            self.save()
+            d.poll()
+            self.assertEqual(len(self.moves()), moved + 3)
+            self.assertEqual(sum("off a reserved workspace" in c.args[0] for c in log.call_args_list), 1)
 
     def test_daemon_moves_only_its_viewers_off_a_reserved_workspace(self):
         d = self.daemon_setup([("a", "ls", 1), ("mine", "ls", 2)], reserved_workspaces=[1])
@@ -1617,6 +1663,49 @@ class MacTests(unittest.TestCase):
             out = self.run_main("show", "ls")[1]
         for name in ("ls-1", "job"):
             self.assertIn(f"{name}: opened in Terminal (AeroSpace did not move it to workspace 3)", out)
+
+    def test_linux_and_mac_use_different_state_locks(self):
+        with al.state_lock():
+            self.assertTrue((al.STATE_DIR / "state.lock").exists())
+        with al.mac_state_lock():
+            self.assertTrue((al.STATE_DIR / "macos.lock").exists())
+
+    def test_show_keeps_the_daemon_from_opening_again_before_attach(self):
+        d = self.daemon_setup([("a", "ls", 1)], reopen_closed=True)
+        d.WAIT = 0
+        with unittest.mock.patch.object(al, "open_window", return_value=True) as opened:
+            self.run_main("show", "ls")
+            d.poll()
+            self.assertEqual(opened.call_count, 1)
+        self.assertEqual(self.mac_state()["seen"], list(self.mac_state()["pending"]))
+
+    def test_show_reads_windows_and_opens_under_the_mac_lock(self):
+        self.daemon_setup([("a", "ls", 1)])
+        real = al.subprocess.run
+
+        def run(argv, **kw):
+            if Path(argv[0]).name == "open" or "list-windows" in argv:
+                with open(al.STATE_DIR / "macos.lock", "a") as f, self.assertRaises(BlockingIOError):
+                    al.fcntl.flock(f, al.fcntl.LOCK_EX | al.fcntl.LOCK_NB)
+            return real(argv, **kw)
+        al.STATE_DIR.mkdir(exist_ok=True)
+        with unittest.mock.patch.object(al.subprocess, "run", run):
+            self.assertEqual(self.run_main("show", "ls")[0], 0)
+
+    def test_show_waits_for_attach_even_when_the_window_title_is_visible(self):
+        d = self.daemon_setup([("a", "ls", 1)], reopen_closed=True)
+        real = al.open_window
+
+        def delayed(*args):
+            opened = real(*args)
+            self.change()
+            self.state["servers"]["default"]["clients"] = []
+            self.save()
+            return opened
+        with unittest.mock.patch.object(al, "open_window", delayed):
+            self.run_main("show", "ls")
+        d.poll()
+        self.assertEqual(self.opened(), ["a"])
 
     def test_daemon_recognizes_the_window_show_placed_on_poll_and_spread(self):
         d = self.daemon_setup([("a", "ls", 1)])

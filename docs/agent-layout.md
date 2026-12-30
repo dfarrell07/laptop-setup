@@ -266,12 +266,13 @@ session that runs an agent a window, so they can be browsed on the workspaces. I
   The bar shows a workspace only while it has windows or is on a monitor. There is no next/previous workspace key.
 - **Reserved workspaces** (`reserved_workspaces`, default `[1]`, so the desktop widgets stay visible there): no viewer
   is placed on one, and a pin to one is ignored. A viewer found there (one the daemon placed, or a window of its
-  terminal titled `agent: ...`) is moved to its project's workspace; other windows are never touched.
+  terminal titled `agent: ...`) is moved to its project's workspace. After 12 failed attempts the daemon logs it once
+  and leaves that window alone while it stays there. Other windows are never touched.
 - **Side by side, never stacked**: a workspace takes as many windows as its monitor holds columns of
   `min_column_width` (700), and at most three: two on a laptop, three on a desktop monitor. Other windows there count
-  too. When a monitor is plugged in or out, or a workspace changes monitors, the newest viewers over that number move
-  to a workspace with room.
-  Otherwise a window is placed once and moved again only off a reserved workspace.
+  too. When the list of display widths changes, the daemon checks all listed workspaces. Otherwise it checks only
+  workspaces that lost columns. The newest viewers over the limit move to a workspace with room. Each new monitor
+  layout gets up to 12 polls to finish those moves. An empty workspace appearing or disappearing alone triggers no moves.
 - **State**: `~/.local/state/agent-layout/macos.json`; log `agent-layout.log` there, and
   `~/.local/state/log/agent-layout.log` for launchd's. Deleting the state file makes the next poll count every session
   as new (those a window shows are still left alone).
@@ -286,7 +287,8 @@ tabs, `jump` or `hide` on macOS.
 - `agent-layout status`: whether the daemon runs, and the agent sessions on all those servers by project, with busy or
   idle from `claude agents --json`; `(open)` marks one a terminal on this screen shows.
 - `agent-layout show <project>` (a project here, not a session): one window of the layout's terminal per agent session
-  of the project that no terminal shows. It moves to a workspace of the project, chosen as the daemon does; `show` says so
+  of the project that no terminal shows. The daemon waits for a window opened by `show` while tmux attaches and can
+  finish placing it on a later poll. It moves to a workspace of the project, chosen as the daemon does; `show` says so
   when AeroSpace could not place it (not found, not answering, no new window seen, or the move failed). With
   Terminal.app, names are passed to a fixed AppleScript as arguments, never spliced into it.
 
