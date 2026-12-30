@@ -963,12 +963,15 @@ class EnsureFailureCaseTests(Case):
         self.assertEqual(self.applies(), [])
 
     def test_a_config_that_is_not_utf8_is_refused_not_a_traceback(self):
-        for state in ('on', 'off'):
-            self.config.write_bytes(b'profile: \xff\xfe\n')
-            with self.assertRaises(fa.Refusal, msg=state) as caught:
-                self.ensure(state)
-            self.assertEqual(str(caught.exception), f'{self.config} is not valid UTF-8: fix or recreate it')
-            self.assertEqual(self.config.read_bytes(), b'profile: \xff\xfe\n')
+        said = f'{self.config} is not valid UTF-8: fix or recreate it'
+        self.config.write_bytes(b'profile: \xff\xfe\n')
+        with self.assertRaises(fa.Refusal) as caught:
+            self.ensure('on')
+        self.assertEqual(str(caught.exception), said)
+        with self.assertRaises(fa.StepFailed) as failed:  # off still stops what is deployed, and says config.yml was left
+            self.ensure('off')
+        self.assertIn(f'config.yml not changed ({said})', str(failed.exception))
+        self.assertEqual(self.config.read_bytes(), b'profile: \xff\xfe\n')
         self.assertEqual(self.applies(), [])
 
     def test_a_literal_repeated_key_is_refused_for_on_and_off_with_the_bytes_kept(self):
