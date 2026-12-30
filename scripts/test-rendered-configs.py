@@ -4855,6 +4855,18 @@ class SystemSafetyTests(unittest.TestCase):
                     run_tasks([deploy], {'ssh_port': 722, 'system_firewalld_running': False})
                 self.assertEqual(dest.read_text() if dest.exists() else None, old)
 
+    def test_sshd_rollback_reopens_port_22_only_while_it_has_a_listener(self):
+        rescue = production_task('roles/system/tasks/sshd.yml', 'Deploy and validate sshd hardening config')['rescue']
+        check = next(t for t in rescue if t['name'] == 'Check whether SSH still listens on port 22')
+        reopen = dict(next(t for t in rescue if t['name'] == 'Keep port 22 open while SSH still listens there'))
+        reopen.pop('ansible.posix.firewalld')
+        reopen['ansible.builtin.debug'] = {'msg': 'reopened'}
+        values = {'ssh_port': 722, 'system_firewalld_running': True, 'system_firewall_manage_zone': True}
+        for listener, reopened in (('LISTEN 0 128 0.0.0.0:22 0.0.0.0:*', True), ('', False)):
+            fake = dict(check, **{'ansible.builtin.command': {'argv': ['printf', '%s', listener]}})
+            results = run_tasks([fake, reopen], values)
+            self.assertEqual(any(r.get('msg') == 'reopened' for r in results), reopened, listener)
+
     def test_fips_stops_before_firewall(self):
         tasks = yaml.safe_load((ROOT / 'roles/system/tasks/main.yml').read_text())
         core = next(i for i, t in enumerate(tasks) if t.get('ansible.builtin.import_tasks') == 'hardening_core.yml')
