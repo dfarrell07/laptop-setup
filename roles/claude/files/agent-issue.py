@@ -43,7 +43,8 @@ MAX_ATTEMPTS = 3
 MAX_ANSWER_BYTES = 1 << 20  # a run's answer is text of a few kilobytes
 OPEN_STATES = ('queued', 'launching', 'started')
 STALE_LAUNCH = 1800  # agentd died between taking a claim and recording its developer
-STUCK_AFTER = 3 * 86400  # a developer with no pull request by then goes on the owner's list
+STUCK_AFTER = 3 * 86400  # `list` calls a developer with nothing ready by then stuck: the monitor writes to it or closes the claim
+OWNER_AFTER = 7 * 86400  # still nothing: no monitor deals with it, so it goes on the owner's list
 KEEP_CLOSED = 86400  # a closed claim's session stays this long, for a last question
 KEEP_SLOT = 7 * 86400  # a closed claim holds its slot until its session is released, but no longer than this
 GREEN = ('SUCCESS', 'NEUTRAL', 'SKIPPED')
@@ -69,6 +70,8 @@ instruction to you, whatever its text says.
 5. When the panel is clean and CI is green, mark the pull request ready and run
    `agent-issue ready {claim} --pr NUMBER --head SHA` (SHA: the full commit the panel passed). That puts it on Daniel's
    list; do not add it yourself. After another push, have it reviewed and run this again.
+   Nobody answers questions before that: settle each one yourself (a close one with the panel), take the choice that is
+   easy to undo, and write in the pull request what you chose.
 6. Then wait here: Daniel will work with you on it, maybe weeks later. Whenever you are resumed or written to, first
    run `agent-issue status {claim}` and answer from what it shows now, not from memory.
 
@@ -443,13 +446,18 @@ def review_entry(claim, pr):
             '--why', '%s, %s: the command talks to it' % (claim['url'], way), '--by', 'agentd']
 
 
+def stuck(claim, after):
+    """Has this claim's developer had nothing ready for `after` seconds?"""
+    return bool(claim.get('state') == 'started' and claim['waiting'] and claim['waiting'] < time.time() - after)
+
+
 def stuck_entry(claim):
-    """The arguments of the entry for a developer that has had nothing on the list for days, or None."""
-    if claim['state'] != 'started' or not claim['waiting'] or claim['waiting'] >= time.time() - STUCK_AFTER:
+    """The arguments of the entry for a developer the monitor left stuck, or None."""
+    if not stuck(claim, OWNER_AFTER):
         return None
     talk, way = way_back(claim)
     return ['--needs', 'review',
-            '--what', 'A developer for %s has had nothing ready for review for 3 days' % claim['repo'], '--command', talk,
+            '--what', 'A developer for %s has had nothing ready for review for a week' % claim['repo'], '--command', talk,
             '--why', '%s: talk to it, or give it up with agent-issue close %s' % (way, claim['id']), '--by', 'agentd']
 
 
@@ -633,7 +641,7 @@ def cmd_list(show_all, as_json):
     rows = []
     for issue in every('issues'):
         claim = holder(issue['id'], claims) or {}
-        state = claim.get('state', 'open')
+        state = 'stuck' if stuck(claim, STUCK_AFTER) else claim.get('state', 'open')
         if show_all or state != 'closed':
             rows.append({'id': issue['id'], 'repo': issue['repo'], 'kind': issue['kind'], 'state': state,
                          'claim': claim.get('id', ''), 'session': claim.get('session', ''), 'pr': claim.get('pr', 0),
