@@ -497,6 +497,10 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     desktop_widgets_tide_station: '0000000' (NOAA), desktop_widgets_beach_faces: 180 (compass degrees out to sea),
 #     desktop_widgets_beach_notes: [{months: 11-4, text: Whales pass, icon: whale}] (icons: roles/desktop/defaults) and
 #     desktop_widgets_clocks: [{label: Home}, {label: UTC, timezone: UTC}]; by default with desktop_i3status_timezones.
+#     desktop_widgets_calendar: true (default false) adds a Calendar card with today's and tomorrow's next events. After
+#     `make apply CHUNK=desktop NOSUDO=1`, run `make calendar-access` yourself in a terminal and answer the macOS prompt
+#     (again after a change to calendar.swift rebuilds its app). Event titles and times stay on this machine.
+#     Undo: set false, apply, then `tccutil reset Calendar local.laptop-setup.desktop-calendar`
 #     The location's lat/lon (2 decimals) is sent to api.open-meteo.com, marine-api.open-meteo.com and api.weather.gov,
 #     the tide station number to NOAA (api.tidesandcurrents.noaa.gov)
 #   desktop_i3status_timezones: []  (roles/desktop/defaults) — extra clocks on the Linux bar and the macOS widgets, as a {label, timezone}

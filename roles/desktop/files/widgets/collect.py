@@ -3,7 +3,8 @@
 
 Usage: collect.py CONFIG.json OUT.json. CONFIG: {"location": {"name", "lat", "lon"}, "tide_station": "1234567",
 "clocks": [{"label", "timezone"}], "beach_notes": [{"months": "11-4", "text", "icon"?}], "beach_faces": degrees,
-"bar_height": points (Widgets.swift alone reads it)}; an empty location or station leaves its part out. OUT: {"clocks": [...], "cards": [{"title", "detail"?, "rows": [{"text",
+"bar_height": points (Widgets.swift alone reads it), "calendar": true for the Calendar card (calendar.swift reads the
+events)}; an empty location or station leaves its part out. OUT: {"clocks": [...], "cards": [{"title", "detail"?, "rows": [{"text",
 "detail"?, "color"?, "icon"?, "left"?, "target"?, "range"?, "chart"?, "name"?, "lead"?, "gap"?, "hidden"?}], "wide"?,
 "scene"?}]}; icon is an SF Symbol or one of LIFE, range a day's temperatures on the scale of all days, chart a curve (see
 chart()), scene the picture of the beach (see beach_card()). A row with a name is a list's: lead, name and text in
@@ -700,6 +701,54 @@ def agents_card(handoffs, now=None):
     return {'title': 'Agents', 'wide': True, 'rows': rows, 'detail': 'by last handoff'}
 
 
+def calendar_events(app, answer):
+    """What calendar.swift's app says. It is started with open(1) so that the calendar access is its own; "events"
+    never asks for it."""
+    answer.unlink(missing_ok=True)
+    try:
+        subprocess.run(['/usr/bin/open', '-n', '-g', '-j', '-W', str(app), '--args', 'events', str(answer)],
+                       capture_output=True, timeout=20, check=True)
+        return json.loads(answer.read_text())
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f'Calendar: {type(error).__name__}', file=sys.stderr)
+        return None
+    finally:
+        answer.unlink(missing_ok=True)
+
+
+def calendar_card(cache, app, now=None, get=None):
+    """The next events of today and of tomorrow, a few of each; without access, only how to give it."""
+    title = 'Calendar'
+    data, age = cached(cache, 'calendar', str(app), 240,
+                       lambda d: isinstance(d, dict) and isinstance(d.get('access'), str) and isinstance(d.get('events'), list),
+                       get or (lambda _: calendar_events(app, cache / 'calendar-answer.json')))
+    if data is None:
+        return {'title': title, 'rows': [row('no answer: see the log', 'warn')]}
+    if data['access'] != 'full':
+        return {'title': title, 'rows': [row('no access: make calendar-access', 'dim')]}
+    now = now or time.time()
+    today = dt.date.fromtimestamp(now)
+    days = {today: [], today + dt.timedelta(days=1): []}
+    for event in sorted(data['events'], key=lambda e: (not e['allDay'], e['start'])):
+        if event['end'] <= now and event['start'] < now:  # over; one of no length stays until its time
+            continue
+        day = max(dt.date.fromtimestamp(event['start']), today)  # begun before today: today's
+        if day in days:
+            when = ('all day' if event['allDay'] else 'now' if event['start'] <= now
+                    else dt.datetime.fromtimestamp(event['start']).strftime('%H:%M'))
+            days[day].append(row(event['title'] or '(no title)', detail=when))
+    first, second = days.values()
+
+    def few(rows):
+        more = len(rows) - EACH
+        return rows if more <= 0 else rows[:EACH] + [row(f'+{more} more', 'dim', hidden=more)]
+
+    rows = few(first) or [row('nothing more today' if second else 'nothing today or tomorrow', 'dim', hidden=0)]
+    if second:
+        rows += [row('Tomorrow', 'dim', hidden=0)] + few(second)
+    return {'title': title, 'rows': stale(age, 900) + rows}
+
+
 def tried(title, call, *args):
     """What call gives, or None after an error, which the log has: one source's surprise is that source's alone."""
     try:
@@ -763,6 +812,9 @@ def collect(config, cache, home):
                              config.get('beach_faces')))
         if unread:  # else its weather and alerts would be gone without a word
             cards[-1]['rows'].insert(0, row('the location cannot be read', 'warn'))
+    if config.get('calendar') is True:
+        app = home / '.local/share/laptop-setup/widgets/DesktopCalendar.app'
+        cards.append(guarded('Calendar', calendar_card, cache, app))
     local = home / '.local/bin'
     cards.append(guarded('Tokens', tokens_card, run_json([str(local / 'delegate'), 'tokens', '--json'])))
     # last of the left column: a short screen cuts it

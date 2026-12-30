@@ -8,6 +8,9 @@ import json
 import math
 import os
 from pathlib import Path
+import plistlib
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -538,6 +541,72 @@ class CollectTests(unittest.TestCase):
                 self.assertIn(part, log.getvalue())
             for hidden in ('12.35', 'example.invalid', token):
                 self.assertNotIn(hidden, log.getvalue())
+
+    def test_the_calendar_card_shows_a_few_of_today_and_tomorrow(self):
+        now = dt.datetime(2027, 1, 15, 12).timestamp()  # local time, as the card's days are
+        hour = 3600
+
+        def event(title, start, length=hour, all_day=False):
+            return {'title': title, 'start': now + start, 'end': now + start + length, 'allDay': all_day}
+
+        events = [event('over', -3 * hour), event('running', -hour / 2), event('a', hour), event('b', 2 * hour),
+                  event('c', 3 * hour), event('d', 4 * hour), event('whole', -12 * hour, 24 * hour, True),
+                  event('next', 24 * hour), event('', 25 * hour), event('later', 48 * hour)]
+
+        def card(data):
+            with tempfile.TemporaryDirectory() as name:
+                return collect.calendar_card(Path(name), Path('app'), now, lambda _: data)
+
+        rows = card({'access': 'full', 'events': events})['rows']
+        self.assertEqual([(r['text'], r.get('detail')) for r in rows],
+                         [('whole', 'all day'), ('running', 'now'), ('a', '13:00'), ('+3 more', None),
+                          ('Tomorrow', None), ('next', '12:00'), ('(no title)', '13:00')])
+        self.assertEqual(card({'access': 'full', 'events': [event('t', 24 * hour)]})['rows'][0]['text'],
+                         'nothing more today')
+        self.assertEqual([r['text'] for r in card({'access': 'full', 'events': []})['rows']],
+                         ['nothing today or tomorrow'])
+        for access in ('notDetermined', 'denied', 'restricted', 'writeOnly'):
+            self.assertEqual(card({'access': access, 'events': events})['rows'],
+                             [{'text': 'no access: make calendar-access', 'color': 'dim'}])
+        self.assertEqual(card(None)['rows'][0]['color'], 'warn')
+
+    def test_the_calendar_card_is_there_only_when_turned_on(self):
+        asked, events = [], collect.calendar_events
+        collect.calendar_events = lambda app, answer: asked.append(app) or {'access': 'notDetermined', 'events': []}
+        try:
+            for config in ({}, {'calendar': False}, {'calendar': 'true'}):
+                self.assertNotIn('Calendar', [c['title'] for c in self.collected(config)], config)
+            self.assertEqual(asked, [])
+            self.assertIn('Calendar', [c['title'] for c in self.collected({'calendar': True})])
+            self.assertEqual(len(asked), 1)
+        finally:
+            collect.calendar_events = events
+        defaults = (ROOT / 'roles/desktop/defaults/main.yml').read_text()
+        self.assertIn('\ndesktop_widgets_calendar: false\n', defaults)
+
+    def test_only_the_owners_target_asks_for_calendar_access(self):
+        folder = ROOT / 'roles/desktop/files/widgets'
+        source = (folder / 'calendar.swift').read_text()
+        self.assertEqual(source.count('requestFullAccessToEvents'), 1)
+        self.assertIn('if arguments[0] == "request" {', source.split('requestFullAccessToEvents')[0])
+        for path in (folder / 'collect.py', ROOT / 'roles/desktop/tasks/macos_widgets.yml'):
+            self.assertNotRegex(path.read_text(), r"'request'|--args,? +request")
+        plist = plistlib.loads((folder / 'calendar-Info.plist').read_bytes())
+        self.assertTrue(plist['LSUIElement'])
+        self.assertIn('NSCalendarsFullAccessUsageDescription', plist)
+        # no terminal: it stops before anything is opened
+        with tempfile.TemporaryDirectory() as home:
+            done = subprocess.run(['make', '-s', '-C', str(ROOT), 'calendar-access'], stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, env={**os.environ, 'HOME': home})
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('terminal' if sys.platform == 'darwin' else 'macOS', done.stderr)
+
+    @unittest.skipUnless(sys.platform == 'darwin' and Path('/usr/bin/swiftc').exists(), 'needs swiftc')
+    def test_the_swift_sources_type_check(self):  # checks only: nothing runs
+        for name in ('Widgets.swift', 'calendar.swift'):
+            done = subprocess.run(['/usr/bin/swiftc', '-typecheck', str(ROOT / 'roles/desktop/files/widgets' / name)],
+                                  capture_output=True, text=True, timeout=300)
+            self.assertEqual(done.returncode, 0, done.stderr)
 
 
 if __name__ == '__main__':

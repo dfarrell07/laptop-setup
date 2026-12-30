@@ -187,7 +187,8 @@ password. A GRUB password (`system_grub_password_enabled`) blocks the edit.
 - **macOS undo:** first any step here that runs `make apply CHUNK=desktop` (widgets and agent-layout, the bar, a desktop Mac kept unlocked), since an apply
   writes the defaults again. Widgets: set `desktop_macos_widgets: false`; agent-layout: set
   `desktop_agent_layout_enabled: false`; then `make apply CHUNK=desktop NOSUDO=1`, which removes each job (and the widgets'
-  files). Then `defaults delete <domain> <key>` for each entry in `desktop_macos_defaults` (macOS defaults return; for the
+  files). The Calendar card alone: `desktop_widgets_calendar: false`, apply, then
+  `tccutil reset Calendar local.laptop-setup.desktop-calendar`. Then `defaults delete <domain> <key>` for each entry in `desktop_macos_defaults` (macOS defaults return; for the
   `currentHost` one, `defaults -currentHost delete com.apple.screensaver idleTime`), then
   `killall Dock SystemUIServer Finder`; restore or delete `~/.config/ghostty/config` and `~/.config/aerospace/aerospace.toml`
   (both managed: a run replaces hand edits and keeps the old file beside it as `<file>.<pid>.<date>@<time>~`).
