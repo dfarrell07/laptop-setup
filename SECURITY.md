@@ -362,7 +362,8 @@ setting into code run as the user or root, or a persistent foothold. On Linux `d
 (sway/i3 exec lines, `TERMINAL=`) are names from a fixed list, as on macOS: no paths, so no shells, `sudo` or `env`. The
 status bars (sway/i3 and SketchyBar) run each VPN's command every 15 s, so `desktop_i3status_vpns` and `_extra` take only
 read-only status commands of fixed shapes (`tailscale status`, `mullvad status`, `netbird status`, `wg show [iface]`,
-`nmcli [-t] [-f FIELDS] connection show --active`, a few others), plain tokens only. Chrome policy (written as root) is
+`nmcli [-t] [-f FIELDS] connection show --active`, a few others), plain tokens only (one exact exception: the macOS
+ExpressVPN default's `pgrep -lf` pattern). Chrome policy (written as root) is
 limited to the policies the role supports. Extensions come only from the tracked `desktop_chrome_extensions_allowed`
 (read from `roles/desktop/defaults/main.yml` itself; add an ID there by PR): `desktop_chrome_extensions` and `_extra`
 (root-written external-extension files, which Chrome on Linux installs silently in every profile) and the extension

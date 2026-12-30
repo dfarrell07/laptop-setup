@@ -73,10 +73,10 @@ desktop_i3status_cpu_temp_path: ""  # set correct hwmon sysfs path in config.yml
 # permanently yellow field. Zen 4 mobile chips (Ryzen 7040) hold their 100 °C firmware limit under sustained load, so a
 # reading near 100.x is that limit, not a cap in the bar: it stays yellow, and red means above the limit
 desktop_i3status_cpu_temp_max: 90
-# Status-bar VPN blocks via the bar wrapper: one per entry of desktop_i3status_vpns, always shown ("NetBird up" in
-# green, "Tailscale down", "<name> missing" in yellow when its command is not installed, "<name> ?" when it answers
-# nothing or times out repeatedly), plus active NetworkManager
-# VPN/WireGuard connections by name
+# Status-bar VPN blocks via the bar wrapper: one per entry of desktop_i3status_vpns ("NetBird up" in green,
+# "Tailscale down", "<name> missing" in yellow when its command is not installed, "<name> ?" when it answers nothing or
+# times out repeatedly), plus one per active NetworkManager VPN/WireGuard connection. An entry's `show` is "always" or
+# "connected" (hidden unless up); the default is "always" for one named NetBird, Tailscale or Mullvad, else "connected"
 desktop_i3status_vpn: true
 # "VM N" in the bar, beside CTR and AI: running virtual machines (libvirt guests of the user and system sessions on
 # Linux, podman machines on macOS), checked at most every 30 s. No field at zero or without the tool.
@@ -102,30 +102,49 @@ desktop_i3status_fallback_chars: 235
 # `connected`. NetBird (IT's VPN, CSB machines only) counts as up while its management connection is: peers or Signal
 # can still be down. An entry with `alert_down: true` (default false) shows "down" in red: NetBird has it, because
 # Tailscale being up does not carry the internal traffic; a missing command stays yellow, an unknown state plain.
+# ExpressVPN is in the default list, shown only while connected. Linux asks its CLI (the pattern skips leading terminal
+# colour codes); macOS looks for the app's tunnel process.
 # Mullvad (outside-world traffic) is in the default list only where the setup installs or expects it: a personal, non-CSB
 # Fedora host (not a container) with install_vpn and repo_mullvad on, or a personal Mac with install_vpn on; never on CSB,
 # Debian or RHEL, so no permanent "missing". On a Mac the cask is the owner's step (docs/mullvad.md), so the field reads
 # "Mullvad missing" until it is installed. Add a VPN
 # in config.yml with desktop_i3status_vpns_extra, e.g.
-#   desktop_i3status_vpns_extra: [{name: WireGuard, command: [wg, show, wg0], connected: '^interface', alert_down: true}]
-# (an extra entry named like a default one, NetBird, Tailscale or Mullvad in any case, replaces that default)
+#   desktop_i3status_vpns_extra: [{name: WireGuard, command: [wg, show, wg0], connected: '^interface', alert_down: true,
+#                                  show: always}]
+# (an extra entry named like a default one, NetBird, Tailscale, Mullvad or ExpressVPN in any case, replaces that default)
 desktop_i3status_vpns_extra: []
+# Shown names for VPNs, as {raw: Shown}: raw is a NetworkManager connection (or entry) name, any case. A VPN is listed
+# once per shown name, a configured entry's field first. Adds to (or overrides) the interface names of NetBird and
+# Mullvad below, which NetworkManager lists as connections. Example: {corp-wg: Corp}
+desktop_i3status_vpn_names: {}
+desktop_i3status_vpn_names_builtin: {wt0: NetBird, wg0-mullvad: Mullvad}
+# Both merged, keys lower-cased, for the bar
+desktop_i3status_vpn_shown: >-
+  {{ dict((desktop_i3status_vpn_names_builtin | combine(desktop_i3status_vpn_names)).keys() | map('lower')
+          | zip((desktop_i3status_vpn_names_builtin | combine(desktop_i3status_vpn_names)).values())) }}
 # Lower-cased names of the extra entries: one of these replaces the default entry of the same name (any case)
 desktop_i3status_vpns_extra_names: >-
   {{ desktop_i3status_vpns_extra | selectattr('name', 'defined') | map(attribute='name') | map('string') | map('lower') | list }}
 desktop_i3status_vpns: >-
-  {{ ([{'name': 'NetBird', 'command': ['netbird', 'status'], 'connected': '^Management: Connected', 'alert_down': true}]
+  {{ ([{'name': 'NetBird', 'command': ['netbird', 'status'], 'connected': '^Management: Connected', 'alert_down': true,
+        'show': 'always'}]
       if csb_detected | default(false) | bool and 'netbird' not in desktop_i3status_vpns_extra_names else [])
      + ([{'name': 'Tailscale', 'command': ['tailscale', 'status', '--json', '--peers=false'],
-          'connected': '"BackendState": *"Running"'}]
+          'connected': '"BackendState": *"Running"',
+          'show': 'always'}]
         if 'tailscale' not in desktop_i3status_vpns_extra_names else [])
-     + ([{'name': 'Mullvad', 'command': ['mullvad', 'status'], 'connected': '^Connected'}]
+     + ([{'name': 'Mullvad', 'command': ['mullvad', 'status'], 'connected': '^Connected', 'show': 'always'}]
         if profile | default('work') == 'personal' and not csb_detected | default(false) | bool
            and install_vpn | default(true) | bool
            and (is_macos | default(false) | bool
                 or (is_fedora | default(false) | bool and is_dnf | default(false) | bool and repo_mullvad | default(true) | bool
                     and not system_is_container | default(false) | bool))
            and 'mullvad' not in desktop_i3status_vpns_extra_names else [])
+     + ([{'name': 'ExpressVPN',
+          'command': ['pgrep', '-lf', 'ExpressVPN\.app/Contents/MacOS/(lightway|openvpn)']
+                     if is_macos | default(false) | bool else ['expressvpn', 'status'],
+          'connected': 'MacOS/(lightway|openvpn)' if is_macos | default(false) | bool else '^(.\[[0-9;]*m)*Connected to'}]
+        if 'expressvpn' not in desktop_i3status_vpns_extra_names else [])
      + desktop_i3status_vpns_extra }}
 # Status-bar disk fields, in order ("/ 120/477G": free out of the size, the unit once when both share it); unmounted
 # paths are skipped. / is the whole btrfs volume (/home, containers, VMs); /tmp is RAM-backed tmpfs, so it shows memory that builds can fill

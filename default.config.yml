@@ -458,12 +458,16 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     answers nothing or keeps timing out): NetBird on CSB
 #     machines, Tailscale, Mullvad (only where the setup installs or expects it: personal profile, non-CSB Fedora, not a
 #     container, with repo_mullvad, or a Mac, and install_vpn on; on a Mac it reads "missing" until the owner installs the
-#     cask), then desktop_i3status_vpns_extra, plus active NetworkManager VPNs. Add one with
+#     cask), ExpressVPN, then desktop_i3status_vpns_extra, plus one per other active NetworkManager VPN. Add one with
 #     desktop_i3status_vpns_extra: [{name: Corp, command: [wg, show, wg0], connected: '^interface', alert_down: true}]
+#     show: connected|always (optional): connected hides the field unless up; the default is always for
+#     NetBird, Tailscale and Mullvad, connected for the rest.
 #     (read-only status commands only: tailscale/mullvad/netbird status, wg show [iface], nmcli connection show --active, ...).
 #     alert_down: true (optional, true or false) shows that VPN's "down" in red: NetBird has it (its loss cuts internal
-#     traffic); Tailscale and Mullvad do not. An extra entry named like any default one (NetBird, Tailscale or Mullvad, case-insensitive)
-#     replaces that default.
+#     traffic); Tailscale and Mullvad do not. An extra entry named like any default one (NetBird, Tailscale, Mullvad or
+#     ExpressVPN, case-insensitive) replaces that default.
+#   desktop_i3status_vpn_names: {}  (roles/desktop/defaults) — rename a VPN in the bar, {raw: Shown}, e.g. {corp-wg: Corp};
+#     one field per shown name (Linux bar)
 #     Mullvad (account, CLI, bar field, macOS cask): docs/mullvad.md
 #   desktop_status_vm: true  (roles/desktop/defaults) — "VM N" in the Linux and macOS bars, beside CTR and AI: running libvirt
 #     guests (virsh, read-only: the user session and, when it answers without a prompt, the system one) on Linux, running

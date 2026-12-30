@@ -5,7 +5,7 @@
 # update" (a core package is newer than the boot), "Update failed" (an automatic update job failed), CSB FAIL (IT's last compliance run failed),
 # Owner (first in the bar: steps left for make owner-todo, from its count file), the RAM field's color (memory pressure), MIC (the default microphone: muted, or on in yellow), CTR (running rootless Podman
 # containers), VM (running libvirt guests, with desktop_status_vm), AI (running agents, by provider), with desktop_i3status_vpn one block per configured VPN (up, down, ? or
-# missing) plus active NetworkManager VPNs, and NET (download and upload rate of the default-route network card).
+# missing; some only while up) and per other active NetworkManager VPN, and NET (download and upload rate of the default-route network card).
 # It also takes the bar's clicks (i3bar click_events): VOL mutes, scrolls the volume and right-click opens pavucontrol;
 # MIC mutes; CPU, LOAD, temperatures and RAM open htop; the network and VPN fields open net-menu (Wi-Fi and VPNs)
 # on sway, else nmtui or nm-connection-editor; right-click on a network or VPN field opens nm-connection-editor.
@@ -19,9 +19,14 @@ fallback_chars={{ desktop_i3status_fallback_chars | int }}
 show_extra_temps={{ desktop_status_extra_temps | bool | ternary('1', '0') }}
 # VPNs (NetBird on CSB, Tailscale, desktop_i3status_vpns_extra): names, status commands, the regex that means connected
 {% set _vpns = desktop_i3status_vpns if desktop_i3status_vpn | bool else [] %}
-vpn_names=({% for v in _vpns %}{{ v.name | quote }} {% endfor %})
+vpn_names=({% for v in _vpns %}{{ desktop_i3status_vpn_shown.get(v.name | lower, v.name) | quote }} {% endfor %})
 vpn_connected=({% for v in _vpns %}{{ v.connected | quote }} {% endfor %})
 vpn_alert=({% for v in _vpns %}{{ 1 if v.alert_down | default(false) | bool else 0 }} {% endfor %})  # 1: down shows red
+vpn_always=({% for v in _vpns %}{{ 1 if v.show | default('always' if v.name | lower in ['netbird', 'tailscale', 'mullvad'] else 'connected') == 'always' else 0 }} {% endfor %})  # 0: shown only while up
+declare -A vpn_shown=()  # lower-cased NetworkManager connection name -> the name shown
+{% for raw, shown in desktop_i3status_vpn_shown.items() %}
+vpn_shown[{{ raw | quote }}]={{ shown | quote }}
+{% endfor %}
 {% for v in _vpns %}
 vpn_cmd_{{ loop.index0 }}=({{ v.command | map('quote') | join(' ') }})
 {% endfor %}
@@ -73,7 +78,7 @@ bounded() {
   return $rc
 }
 
-# One block per configured VPN, always shown: up (green), down (red when its entry has alert_down: NetBird, whose loss
+# One block per configured VPN (one not vpn_always only while up): up (green), down (red when its entry has alert_down: NetBird, whose loss
 # cuts internal traffic; plain otherwise), or missing (yellow: its command is not installed). The
 # commands run at most every 15 s (a status call can take half a second; the bar updates every few seconds), so
 # this sets vpn_cache instead of printing: a $(...) subshell would lose the cache. A status command that times out
@@ -88,7 +93,8 @@ nm_last=()
 nm_misses=0
 vpn_fields() {
   if ((SECONDS - vpn_cache_at >= 15)); then
-    local i out rc state fields= t nm=()
+    local i j=0 out rc state fields= t name nm=()
+    local -A seen=()  # lower-cased names that have a field
     for i in "${!vpn_names[@]}"; do
       local -n cmd="vpn_cmd_$i"
       if ! command -v "${cmd[0]}" >/dev/null; then
@@ -112,6 +118,9 @@ vpn_fields() {
         fi
       fi
       vpn_state[i]=$state
+      unset -n cmd
+      [[ $state == up ]] || ((vpn_always[i])) || continue
+      seen[${vpn_names[i],,}]=1
       case $state in
         up) fields+="$(field "vpn$i" "${vpn_names[i]} up" "$green")," ;;
         missing) fields+="$(field "vpn$i" "${vpn_names[i]} missing" "$yellow")," ;;
@@ -120,7 +129,6 @@ vpn_fields() {
           else fields+="$(field "vpn$i" "${vpn_names[i]} down"),"; fi ;;
         *) fields+="$(field "vpn$i" "${vpn_names[i]} $state")," ;;
       esac
-      unset -n cmd
     done
     # Active NetworkManager VPNs: bounded like the status commands; a timeout keeps the last list (three refreshes at
     # most), any other failure clears it. -e no keeps a ":" in a name as it is; the name is read last.
@@ -139,10 +147,14 @@ vpn_fields() {
       fi
       nm_last=(${nm[@]+"${nm[@]}"})
     fi
-    if ((${#nm[@]})); then
-      local IFS=,
-      fields+="$(field vpn "VPN ${nm[*]}" "$green"),"
-    fi
+    for t in ${nm[@]+"${nm[@]}"}; do
+      [[ -n $t ]] || continue
+      name=${vpn_shown[${t,,}]-$t}
+      [[ -z ${seen[${name,,}]-} ]] || continue  # never one VPN twice
+      seen[${name,,}]=1
+      fields+="$(field "vpn-nm$j" "$name up" "$green"),"
+      j=$((j + 1))
+    done
     vpn_cache=$fields
     vpn_cache_at=$SECONDS
   fi

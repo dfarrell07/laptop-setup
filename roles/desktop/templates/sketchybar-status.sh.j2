@@ -30,6 +30,7 @@ show_vm={{ desktop_status_vm | bool | ternary('1', '0') }}
 vpn_names=({% for v in _vpns %}{{ v.name | quote }} {% endfor %})
 vpn_connected=({% for v in _vpns %}{{ v.connected | quote }} {% endfor %})
 vpn_alert=({% for v in _vpns %}{{ 1 if v.alert_down | default(false) | bool else 0 }} {% endfor %})  # 1: down shows red
+vpn_always=({% for v in _vpns %}{{ 1 if v.show | default('always' if v.name | lower in ['netbird', 'tailscale', 'mullvad'] else 'connected') == 'always' else 0 }} {% endfor %})  # 0: shown only while up
 {% for v in _vpns %}
 vpn_cmd_{{ loop.index0 }}=({{ v.command | map('quote') | join(' ') }})
 {% endfor %}
@@ -512,6 +513,7 @@ if [[ -n $slow ]]; then
     while read -r i state; do
       [[ $i == nc || ( $i =~ ^[0-9]+$ && -n ${vpn_names[i]+set} ) ]] || continue  # a cache from a longer VPN list
       [[ $i == nc ]] || state=${state%% *}  # "up 2": the miss count is not part of the state
+      if [[ $i != nc && $state != up ]] && ((!${vpn_always[i]:-1})); then hide "vpn.$i"; continue; fi
       case $i:$state in
         nc:*) nc+="${nc:+,}$state" ;;
         *:up) set_field "vpn.$i" "${vpn_names[i]} up" "$green" ;;

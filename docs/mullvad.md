@@ -55,8 +55,9 @@ Options, not set by provisioning (decide per machine; read `mullvad --help` firs
 The sway/i3 bar and the macOS SketchyBar show one field per VPN, in this order: NetBird (CSB machines), Tailscale,
 Mullvad (only where the setup installs or expects it: a personal, non-CSB Fedora host, not a container, with
 `install_vpn` and `repo_mullvad` on, or a personal Mac with `install_vpn` on; the Mac cask is your step, so an eligible Mac
-shows `Mullvad missing` until you install it), then entries from `desktop_i3status_vpns_extra`, then active NetworkManager or macOS
-VPN services. A Mullvad field reads:
+shows `Mullvad missing` until you install it), then ExpressVPN, entries from `desktop_i3status_vpns_extra`, then active
+NetworkManager or macOS VPN services. ExpressVPN and extra entries (unless `show: always`) appear only while connected. The
+Linux bar gives each NetworkManager VPN its own field and renames with `desktop_i3status_vpn_names`. A Mullvad field reads:
 
 - `Mullvad up` (green): `mullvad status` prints a line starting with `Connected`.
 - `Mullvad down` (plain): the tool is installed and not connected. Mullvad has no `alert_down`: being off is normal for a

@@ -21,7 +21,8 @@ ANSIBLE = ROOT / '.venv/bin/ansible-playbook'
 if not ANSIBLE.exists():
     ANSIBLE = Path(shutil.which('ansible-playbook'))
 
-VPN_CLIENTS = ('tailscale', 'tailscaled', 'netbird', 'mullvad', 'mullvad-daemon', 'wg', 'wg-quick', 'nmcli', 'openvpn')
+VPN_CLIENTS = ('tailscale', 'tailscaled', 'netbird', 'mullvad', 'mullvad-daemon', 'wg', 'wg-quick', 'nmcli', 'openvpn',
+               'expressvpn')
 _CLEAN_BIN = []
 
 
@@ -455,7 +456,7 @@ class AutoUpdateTests(unittest.TestCase):
                 palette = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
                 green, yellow = (palette[f'desktop_alacritty_color_normal_{c}'] for c in ('green', 'yellow'))
                 self.assertEqual(vpn, [('NetBird up', green), ('Tailscale down', None),
-                                       ('Mullvad missing', yellow), ('VPN corp-wg', green)], result.stderr)
+                                       ('Mullvad missing', yellow), ('corp-wg up', green)], result.stderr)
                 self.assertEqual(blocks[-1]['name'], 'wireless')  # VPN blocks go before the Wi-Fi field
             self.assertEqual((directory / 'netbird.calls').read_text().count('run'), 1)
 
@@ -501,10 +502,10 @@ class AutoUpdateTests(unittest.TestCase):
         for entry, ok in cases:
             with self.subTest(entry=entry), tempfile.TemporaryDirectory() as name:
                 if ok:
-                    run_play(Path(name), [check], {'desktop_i3status_vpns': [entry]})
+                    run_play(Path(name), [check], {'desktop_i3status_vpns': [entry], 'desktop_i3status_vpn_names': {}})
                 else:
                     with self.assertRaises(AssertionError):
-                        run_play(Path(name), [check], {'desktop_i3status_vpns': [entry]})
+                        run_play(Path(name), [check], {'desktop_i3status_vpns': [entry], 'desktop_i3status_vpn_names': {}})
 
     def test_bar_vpn_assert_runs_wherever_a_bar_renders_the_list(self):
         tasks = yaml.safe_load((ROOT / 'roles/desktop/tasks/main.yml').read_text())
@@ -521,10 +522,11 @@ class AutoUpdateTests(unittest.TestCase):
 
     def test_bar_vpn_list_has_netbird_only_on_csb_machines(self):
         defaults = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
-        for csb, names in [(False, 'Tailscale'), (True, 'NetBird Tailscale')]:
-            with self.subTest(csb=csb), tempfile.TemporaryDirectory() as name:
+        for csb, mac, names in [(False, False, 'Tailscale ExpressVPN'), (True, False, 'NetBird Tailscale ExpressVPN'),
+                                (False, True, 'Tailscale ExpressVPN')]:
+            with self.subTest(csb=csb, mac=mac), tempfile.TemporaryDirectory() as name:
                 script = render(Path(name), 'roles/desktop/templates/i3status-bar.sh.j2',
-                                {**defaults, 'csb_detected': csb, 'ansible_managed': 'test'}, 'bar-status')
+                                {**defaults, 'csb_detected': csb, 'is_macos': mac, 'ansible_managed': 'test'}, 'bar-status')
                 line = next(l for l in script.splitlines() if l.startswith('vpn_names='))
                 self.assertEqual(line, f'vpn_names=({names} )')
 
@@ -535,17 +537,17 @@ class AutoUpdateTests(unittest.TestCase):
         netbird = {'name': 'Netbird', 'command': ['netbird', 'status'], 'connected': '^Management: Connected'}
         fedora = {'is_fedora': True, 'is_dnf': True, 'repo_mullvad': True, 'install_vpn': True}
         for profile, csb, extra, names, alerts, commands in [
-                ('personal', False, [], 'Tailscale Mullvad', '0 0', None),
-                ('work', False, [], 'Tailscale', '0', None),
-                ('personal', True, [], 'NetBird Tailscale', '1 0', None),  # never on a CSB machine, whatever the profile
-                ('work', True, [], 'NetBird Tailscale', '1 0', None),
+                ('personal', False, [], 'Tailscale Mullvad ExpressVPN', '0 0 0', None),
+                ('work', False, [], 'Tailscale ExpressVPN', '0 0', None),
+                ('personal', True, [], 'NetBird Tailscale ExpressVPN', '1 0 0', None),  # never on a CSB machine, whatever the profile
+                ('work', True, [], 'NetBird Tailscale ExpressVPN', '1 0 0', None),
                 # an extra entry of the same name (any case) replaces that default entry, whichever it is: listed once,
                 # with the extra's own command and no alert unless it sets one
-                ('personal', False, [mullvad], 'Tailscale mullvad', '0 0', 'mullvad status'),
-                ('work', False, [mullvad], 'Tailscale mullvad', '0 0', 'mullvad status'),
-                ('personal', False, [tailscale], 'Mullvad TAILSCALE', '0 0', 'tailscale status'),
-                ('work', True, [netbird], 'Tailscale Netbird', '0 0', 'netbird status'),
-                ('personal', True, [tailscale, netbird], 'TAILSCALE Netbird', '0 0', 'netbird status')]:
+                ('personal', False, [mullvad], 'Tailscale ExpressVPN mullvad', '0 0 0', 'mullvad status'),
+                ('work', False, [mullvad], 'Tailscale ExpressVPN mullvad', '0 0 0', 'mullvad status'),
+                ('personal', False, [tailscale], 'Mullvad ExpressVPN TAILSCALE', '0 0 0', 'tailscale status'),
+                ('work', True, [netbird], 'Tailscale ExpressVPN Netbird', '0 0 0', 'netbird status'),
+                ('personal', True, [tailscale, netbird], 'ExpressVPN TAILSCALE Netbird', '0 0 0', 'netbird status')]:
             with self.subTest(profile=profile, csb=csb, extra=bool(extra)), tempfile.TemporaryDirectory() as name:
                 script = render(Path(name), 'roles/desktop/templates/i3status-bar.sh.j2',
                                 {**defaults, **fedora, 'profile': profile, 'csb_detected': csb,
@@ -575,7 +577,7 @@ class AutoUpdateTests(unittest.TestCase):
                                 {**defaults, **host, 'profile': 'personal', 'csb_detected': False, 'ansible_managed': 'test'},
                                 'bar-status')
                 line = next(l for l in script.splitlines() if l.startswith('vpn_names='))
-                self.assertEqual(line, 'vpn_names=(Tailscale Mullvad )' if shown else 'vpn_names=(Tailscale )')
+                self.assertEqual(line, f'vpn_names=(Tailscale {"Mullvad " if shown else ""}ExpressVPN )')
 
     def test_mullvad_cask_is_only_a_warning_because_make_apply_cannot_answer_sudo(self):
         brew = yaml.safe_load((ROOT / 'roles/packages/tasks/install_brew.yml').read_text())

@@ -308,17 +308,26 @@
       - desktop_i3status_vpns | map(attribute='connected') | reject('string') | list | length == 0
       - desktop_i3status_vpns | map(attribute='connected') | select('eq', '') | list | length == 0
       - desktop_i3status_vpns | selectattr('alert_down', 'defined') | map(attribute='alert_down') | reject('boolean') | list | length == 0
+      - >-
+        desktop_i3status_vpns | selectattr('show', 'defined') | map(attribute='show')
+        | reject('in', ['connected', 'always']) | list | length == 0
+      - desktop_i3status_vpn_names is mapping
+      - desktop_i3status_vpn_names.values() | reject('string') | list | length == 0
+      - desktop_i3status_vpn_names.values() | reject('match', '^[A-Za-z0-9][A-Za-z0-9 ._-]{0,31}\Z') | list | length == 0
+      - desktop_i3status_vpn_names.keys() | map('string') | select('search', '[\x00-\x1f\x7f]') | list | length == 0
       # control characters (a YAML block scalar's trailing newline) would break the bar's JSON or match every line
       - desktop_i3status_vpns | map(attribute='name') | select('search', '[\x00-\x1f\x7f]') | list | length == 0
       - desktop_i3status_vpns | map(attribute='connected') | select('search', '[\x00-\x1f\x7f]') | list | length == 0
       # The bar (sway/i3, and SketchyBar on macOS) runs command every 15 s: only read-only VPN status commands, every
       # argument a plain token and the argv one of these shapes (VPN_STATUS_SHAPE in scripts/parse-config.py, kept equal
-      # by a test). No interpreters, env or other paths.
+      # by a test). No interpreters, env or other paths. One exact argv beside the shapes: the macOS ExpressVPN default.
       - >-
-        desktop_i3status_vpns | map(attribute='command') | flatten | map('string')
-        | reject('match', '^[A-Za-z0-9_.:=,-]+\Z') | list | length == 0
+        desktop_i3status_vpns | map(attribute='command')
+        | reject('eq', ['pgrep', '-lf', 'ExpressVPN\\.app/Contents/MacOS/(lightway|openvpn)'])
+        | flatten | map('string') | reject('match', '^[A-Za-z0-9_.:=,-]+\Z') | list | length == 0
       - >-
-        desktop_i3status_vpns | map(attribute='command') | map('join', ' ')
+        desktop_i3status_vpns | map(attribute='command')
+        | reject('eq', ['pgrep', '-lf', 'ExpressVPN\\.app/Contents/MacOS/(lightway|openvpn)']) | map('join', ' ')
         | reject('match', '^(' ~ 'tailscale status( (--json|--peers=(true|false)|--self(=(true|false))?|--active))*'
         ~ '|mullvad status( (-v|--verbose|--json))*'
         ~ '|netbird status( (-d|--detail|--json|--yaml))*'
@@ -327,11 +336,12 @@
         ~ '|(warp-cli|nordvpn|protonvpn-cli|expressvpn) status'
         ~ '|openvpn3 sessions-list' ~ ')\Z') | list | length == 0
     fail_msg: >-
-      desktop_i3status_vpns must be a list of {name, command, connected[, alert_down]}: name 1-32 letters, digits, space, . _ -;
+      desktop_i3status_vpns must be a list of {name, command, connected[, alert_down, show]}: name 1-32 letters, digits, space, . _ -;
       command a read-only VPN status argv (tailscale status [--json|--peers=false|...], mullvad status [-v|--json],
       netbird status [-d|--json|--yaml], wg show [iface], nmcli [-t] [-f FIELDS] connection show --active,
       warp-cli/nordvpn/protonvpn-cli/expressvpn status, openvpn3 sessions-list); connected a non-empty extended regex;
-      alert_down (optional) true or false: true shows the VPN's "down" state in red.
+      alert_down (optional) true or false: true shows the VPN's "down" state in red; show (optional) connected or always.
+      desktop_i3status_vpn_names must map a connection name to a shown name (the same characters as name).
       Example: {name: Mullvad, command: [mullvad, status], connected: '^Connected'}
   when:
     - desktop_i3status_vpn | bool
