@@ -408,6 +408,12 @@ class AgentConfigSyncTests(unittest.TestCase):
             self.assertTrue(data.endswith(b'\n') and not data.endswith(b'\n\n') and not data.rstrip(b'\n').endswith((b' ', b'\t')),
                             part)
 
+    def test_each_instruction_file_stays_small(self):
+        # Every session reads its file on every turn, and Codex cuts instructions off at 32 KiB, project files included.
+        for parts in (PARTS[:1], PARTS):  # Codex and agy get the baseline; Claude also gets its own part
+            self.assertLess(sum((ROOT / part).stat().st_size for part in parts), 24_000,
+                            f'trim {parts} or move a section into a job guide')
+
     def test_sync_matches_the_templates_then_follows_main(self):
         rendered = self.apply(run_sync=False)  # the templates' bytes
         applied = self.apply()
