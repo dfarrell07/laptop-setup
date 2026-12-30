@@ -51,6 +51,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -613,12 +614,23 @@ def atomic_write(target, data, mode):
         raise
 
 
-def signed_trees(home):
-    """{name: {rel: bytes}} of each installed tree that has a signature now, the signature and the tool's own files included."""
+def verifies(home, name, env):
+    """Whether the tool's own verify accepts the installed tree now."""
+    tool = home / '.local/bin' / ('delegate-cron' if name == 'delegate-cron' else 'agent-swarm')
+    try:
+        return subprocess.run([str(tool), 'verify'], env=env, stdin=subprocess.DEVNULL, capture_output=True, check=False,
+                              timeout=60).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def signed_trees(home, env):
+    """{name: {rel: bytes}} of each installed tree whose signature verifies now, the signature and the tool's own files included.
+    A signature file that no longer covers its files (a run killed after the install) is not worth putting back."""
     found = {}
     for name in DIRS:
         folder = installed_path(home, name)
-        if not (folder / SIGS[name]).is_file():
+        if not (folder / SIGS[name]).is_file() or not verifies(home, name, env):
             continue
         files = installed_tree(home, name)
         for rel in TOOL_FILES.get(name, (SIGS[name],)):
@@ -629,14 +641,65 @@ def signed_trees(home):
 
 
 def put_back(home, name, files):
-    """The installed tree as signed_trees saw it; the signature goes first and comes back last, so it never covers other files."""
+    """The installed tree as signed_trees saw it. Every old file is written beside its target before anything changes (a full
+    disk then changes nothing); the signature goes first and comes back last, so it never covers other files."""
     folder = installed_path(home, name)
-    (folder / SIGS[name]).unlink(missing_ok=True)
-    for rel in set(installed_tree(home, name)) - set(files):
-        (folder / rel).unlink(missing_ok=True)
-    for rel in sorted(files, key=lambda rel: rel == SIGS[name]):
-        (folder / rel).parent.mkdir(parents=True, exist_ok=True)
-        atomic_write(folder / rel, files[rel], 0o600)
+    extra = set(installed_tree(home, name)) - set(files)
+    pending = []
+    try:
+        for rel in sorted(files, key=lambda rel: rel == SIGS[name]):
+            (folder / rel).parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=(folder / rel).parent, prefix=(folder / rel).name + '.fleet-sign.')
+            pending.append((tmp, folder / rel))
+            with os.fdopen(fd, 'wb') as handle:
+                handle.write(files[rel])
+        (folder / SIGS[name]).unlink(missing_ok=True)
+        for rel in extra:
+            (folder / rel).unlink(missing_ok=True)
+        for tmp, target in pending:
+            os.replace(tmp, target)
+    finally:
+        for tmp, _target in pending:
+            Path(tmp).unlink(missing_ok=True)
+
+
+def stop_signals():
+    """SIGTERM and SIGHUP end the run the way ctrl-C does, so the previous files are put back. An ignored one stays ignored."""
+    def stop(signum, _frame):
+        raise KeyboardInterrupt(f'signal {signum}')
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        if signal.getsignal(sig) != signal.SIG_IGN:
+            signal.signal(sig, stop)
+
+
+def restore_previous(home, before, verified, bad, env):
+    """After a failed run: each tree signed before goes back, unless its new signature verified. Returns (names put back, names
+    to say something about, whether the new catalog stays). Not to be interrupted: the old files exist only in memory."""
+    restored, notes, cron_stays = [], [], False
+    old_handlers = [(sig, signal.signal(sig, signal.SIG_IGN)) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)]
+    try:
+        for tree, files in before.items():
+            if tree in verified:
+                continue
+            if tree == 'delegate-cron' and generation_conflict(home, files[DIRS[tree]]):
+                # a tick took the new catalog already, so the scheduler would refuse the old one as older
+                cron_stays = tree not in bad and verifies(home, tree, env)
+                if not cron_stays and tree not in bad:
+                    bad.append(tree)
+                notes.append('the new delegate-cron files stay, as the scheduler already took their generation'
+                             + ('' if cron_stays else ': they are not signed, so timed work is stopped until the next signing'))
+                continue
+            try:
+                put_back(home, tree, files)
+                restored.append(tree)
+            except (OSError, StepFailed) as why:
+                notes.append(f'COULD NOT PUT BACK the previous {tree} files ({safe(why)}): sign again')
+                if tree not in bad:
+                    bad.append(tree)
+    finally:
+        for sig, handler in old_handlers:
+            signal.signal(sig, handler)
+    return restored, notes, cron_stays
 
 
 def config_after(text, signer):
@@ -1104,7 +1167,7 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
                 out(f'fleet-sign: {step} (no sudo, no touch; can take several minutes on a busy machine) ...')
                 run(step, [make, 'apply', f'CHUNK={chunk}', 'NOKEY=1', 'NOSUDO=1'], log, env, cwd=root, out=out)
             step = 'install'
-            before = signed_trees(home)
+            before = signed_trees(home, env)
             install(home, staged, stale)
             touches = 0
             # a FAIL line (a delegate that ignores DELEGATE_SCHEDULED) stops here too, with nothing signed. Both trees are checked before either touch: a swarm that would be refused (validation, or a serial not above the
@@ -1159,15 +1222,8 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
         bad = err.names if isinstance(err, TreeChanged) else [n for t, n in (('delegate-cron', 'delegate-cron'), ('agent-swarm', 'swarm'))
                                                               if step.startswith(t) and ('verify' in step
                                                                                          or (not isinstance(err, StepFailed) and 'sign' in step))]
-        restored = []
-        for tree, files in before.items():  # never a new tree under an old signature: the previous one stays in force
-            if tree in verified:
-                continue
-            try:
-                put_back(home, tree, files)
-                restored.append(tree)
-            except (OSError, StepFailed) as why:
-                kept.append(f'{tree} (could not put back the previous files: {safe(why)})')
+        bad = list(bad)
+        restored, said, cron_stays = restore_previous(home, before, verified, bad, env)
         for tree in (t for t in bad if t not in restored):
             try:
                 os.unlink(installed_path(home, tree) / SIGS[tree])
@@ -1179,6 +1235,7 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
         note = f'; removed {", ".join(removed)}' if removed else ''
         if restored:
             note += f'; put back what was signed before: {", ".join(restored)}'
+        note += ''.join(f'; {line}' for line in said)
         if kept:
             note += f'; COULD NOT REMOVE {", ".join(kept)}, a signature that is not to be trusted: remove it by hand'
         partial = cron_live and not swarm_live and 'delegate-cron' not in bad
@@ -1186,7 +1243,7 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
             note += ('; PARTIAL: the delegate-cron catalog is signed and verified (its scheduler can now run tasks) but the swarm is NOT '
                      'confirmed applied (check `agent-swarm status`), so no standing agents are confirmed from this run; fix the cause and '
                      'run it again (the catalog stays as signed)')
-        if partial or any(name.startswith('delegate-cron/') for name in kept):  # a catalog signature that stayed is live too
+        if partial or cron_stays or any(name.startswith('delegate-cron/') for name in kept):  # a catalog signature that stayed is live too
             burner, interrupted = burner_note(interrupted, lambda: remove_burner(make, logpath, env, root, out))
             note += burner
         done = cron_live and swarm_live and not bad
@@ -1211,4 +1268,5 @@ def socket_name():
 
 if __name__ == '__main__':
     sys.pycache_prefix = '/dev/null/none'  # nor any cached byte code of a later import (PyYAML in .venv)
+    stop_signals()
     sys.exit(main())

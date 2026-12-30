@@ -10,6 +10,7 @@ import py_compile
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import string
 import subprocess
@@ -1553,6 +1554,12 @@ class FleetSign(Case):
 class FailedResign(Case):
     """A run that fails puts back whatever was signed before: new files under an old signature would stop all timed work."""
 
+    def setUp(self):
+        super().setUp()
+        self.good = mock.patch.object(fs, 'verifies', return_value=True)  # the previous signatures cover their files
+        self.good.start()
+        self.addCleanup(mock.patch.stopall)
+
     def signed_before(self):
         base = self.home / '.config/laptop-setup'
         old = {'delegate-cron/catalog.yml': b'tasks: [old]\n', 'delegate-cron/prompts/old.md': b'old\n',
@@ -1586,6 +1593,54 @@ class FailedResign(Case):
                          {k: v for k, v in old.items() if k.startswith('swarm/')}, self.text())
         self.assertEqual(now['delegate-cron/catalog.yml'], self.stage.joinpath('delegate-cron/catalog.yml').read_bytes())
         self.assertIn('put back what was signed before: swarm', self.text())
+
+    def test_a_tree_whose_old_signature_no_longer_verified_is_not_put_back(self):
+        base, old = self.signed_before()
+        os.environ['FLEET_FAIL'] = 'delegate-cron verify'
+        with mock.patch.object(fs, 'verifies', return_value=False):
+            self.assertEqual(self.go(), 1, self.text())
+        self.assertNotIn('put back', self.text())
+        self.assertFalse((base / 'delegate-cron/catalog.yml.sig').exists(), 'the unverified signature goes, as before')
+
+    def test_an_interrupt_during_the_restore_does_not_lose_the_old_files(self):
+        base, old = self.signed_before()
+        os.environ['FLEET_FAIL'] = 'delegate-cron validate'
+        real = os.replace
+
+        def interrupted(src, dst):
+            if 'fleet-sign.' in str(src) and Path(dst).name == 'old.md':
+                os.kill(os.getpid(), signal.SIGINT)
+            real(src, dst)
+
+        with mock.patch.object(fs.os, 'replace', interrupted):
+            self.assertEqual(self.go(), 1, self.text())
+        self.assertEqual(self.installed(base), old, self.text())
+
+    def test_a_catalog_the_scheduler_already_took_is_not_replaced_by_the_older_one(self):
+        base, old = self.signed_before()
+        os.environ['FLEET_FAIL'] = 'delegate-cron verify'
+        taken = lambda home, catalog: 'older' if catalog == old['delegate-cron/catalog.yml'] else None
+        with mock.patch.object(fs, 'generation_conflict', taken):
+            self.assertEqual(self.go(), 1, self.text())
+        self.assertEqual((base / 'delegate-cron/catalog.yml').read_bytes(), self.stage.joinpath('delegate-cron/catalog.yml').read_bytes())
+        self.assertIn('the scheduler already took their generation', self.text())
+        self.assertEqual((base / 'swarm/swarm.sig').read_bytes(), old['swarm/swarm.sig'])
+
+    def test_a_full_disk_during_the_restore_is_said_and_leaves_no_old_signature_on_new_files(self):
+        base, old = self.signed_before()
+        os.environ['FLEET_FAIL'] = 'delegate-cron validate'
+        real = fs.tempfile.mkstemp
+
+        def full(**kwargs):
+            if kwargs['prefix'].startswith('old.md.'):
+                raise OSError(28, 'No space left on device')
+            return real(**kwargs)
+
+        with mock.patch.object(fs.tempfile, 'mkstemp', full):
+            self.assertEqual(self.go(), 1, self.text())
+        self.assertIn('COULD NOT PUT BACK the previous delegate-cron files', self.text())
+        self.assertFalse((base / 'delegate-cron/catalog.yml.sig').exists())
+        self.assertFalse(list(base.rglob('*.fleet-sign.*')))
 
 
 class StaleStaging(Case):
