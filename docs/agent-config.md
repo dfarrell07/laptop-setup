@@ -9,6 +9,7 @@ stay private; what the automation does is in the roles and [migration-checklist.
 | What | Source | Reaches | On change |
 | --- | --- | --- | --- |
 | Working agreements | `agent-baseline.md` (common), `claude-instructions.md` (claude) | every instruction file | hourly from `main` |
+| Claude Duet's own rules | [claude-duet.md](../roles/common/files/claude-duet.md) | Claude Duet, the owner's chat | not loaded: it compares `main` with its memory when asked and before the day's first brief, and updates on the owner's yes |
 | Skills | the `claude-skills` plugin | every Claude home | `autoUpdate`, each session; marketplace refresh timer, 30 min; each apply |
 | `delegate` command | `~/.local/bin/delegate` (claude role) runs the plugin's copy | every agent CLI | with the plugin; each agents apply |
 | `token-stats`, `tk` | `~/.local/bin/token-stats` and `tk` (claude role) run `delegate tokens` | every agent CLI | each agents apply |

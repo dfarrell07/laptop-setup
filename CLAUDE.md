@@ -148,7 +148,7 @@ runs `git_repos` for one `repo_category`. Scenario names are in `molecule/`.
 
 - One vault file, `secrets/vault.yml`; password from a YubiKey via `make setup-yubikeys`; `make vault-edit|vault-view`.
   `vault-pass.sh` is written by `scripts/write-vault-pass.sh`. Shared across machines (`make vault-share-init`,
-  `vault-join`, `vault-add-key`): [docs/shared-vault.md](docs/shared-vault.md).
+  `vault-join`, `vault-add-key`): [docs/shared-vault.md](docs/shared-vault.md). Secrets that the playbook deploys for agents come from it.
 - **Never define `vault_*` variables in `config.yml`**: its values (`set_fact`, precedence 19) outrank `group_vars` and silently shadow the
   vault value. `common/tasks/pre_flight_checks.yml` asserts this.
 - **The GRUB password hash must be vault-sourced** (`system_grub_password_enabled: true`): generate with `grub2-mkpasswd-pbkdf2`, store as
