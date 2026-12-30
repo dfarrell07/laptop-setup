@@ -3987,6 +3987,17 @@ class MacTaskTests(unittest.TestCase):
         plist = plistlib.loads(text.encode())
         self.assertEqual((plist['AbandonProcessGroup'], plist['ProcessType']), (True, 'Standard'))
 
+    def test_delegate_cron_job_is_not_throttled_as_background(self):
+        """The runs a tick starts are its children and work under a time limit: Background would throttle them. The low priority is
+        the systemd unit's own (Nice=15, idle I/O)."""
+        import plistlib
+        text = jinja2.Environment(undefined=jinja2.StrictUndefined, autoescape=False).from_string(
+            (ROOT / 'roles/claude/templates/delegate-cron.plist.j2').read_text()).render(
+            ansible_facts={'user_dir': '/Users/u'}, ansible_managed='test')
+        plist = plistlib.loads(text.encode())
+        self.assertEqual((plist['AbandonProcessGroup'], plist['ProcessType']), (True, 'Standard'))
+        self.assertEqual((plist['Nice'], plist['LowPriorityIO']), (15, True))
+
     def test_launchd_plist_values_escape_xml_metacharacters(self):
         """Dynamic plist strings remain valid XML when a path or label contains XML metacharacters."""
         import plistlib
