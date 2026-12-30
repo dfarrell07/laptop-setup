@@ -481,11 +481,14 @@ def chance_on(chances, day):
 
 def line_for(lines, month):
     """The line of the range of months, such as "11-2" or "6", that holds this month, or None."""
+    found = None
     for months, line in (lines or {}).items():
         ends = [int(end) for end in str(months).split('-')]
-        if (month - ends[0]) % 12 <= (ends[-1] - ends[0]) % 12:
-            return str(line)
-    return None
+        if len(ends) > 2 or not all(1 <= end <= 12 for end in ends) or not isinstance(line, str):
+            raise ValueError(months)
+        if found is None and (month - ends[0]) % 12 <= (ends[-1] - ends[0]) % 12:
+            found = line
+    return found
 
 
 def animals(given, today):
