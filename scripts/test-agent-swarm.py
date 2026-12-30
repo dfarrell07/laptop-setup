@@ -163,6 +163,16 @@ exit "${AF_RC:-0}"
 '''
 
 
+def denied(rules, command):  # Claude Code's Bash rules: "prefix:*" is a prefix, otherwise * matches any text
+    for rule in rules:
+        body = rule[len('Bash('):-1]
+        if body.endswith(':*') and (command == body[:-2] or command.startswith(body[:-2] + ' ')):
+            return True
+        if not body.endswith(':*') and re.fullmatch('.*'.join(map(re.escape, body.split('*'))), command):
+            return True
+    return False
+
+
 class SwarmBase(unittest.TestCase):
     """A spec folder, settings, a root with project folders and a stub agent-start in a temporary directory."""
 
@@ -187,6 +197,9 @@ class SwarmBase(unittest.TestCase):
         self.posture = self.tmp / 'posture-draft-only.json'
         shutil.copy(ROOT / 'roles/claude/files/agent-swarm-posture-draft-only.json', self.posture)
         self.posture.chmod(0o600)
+        self.no_post = self.tmp / 'posture-no-post.json'
+        shutil.copy(ROOT / 'roles/claude/files/agent-swarm-posture-no-post.json', self.no_post)
+        self.no_post.chmod(0o600)
         self.signers = self.tmp / 'allowed_signers'
         self.signers.write_text(f'agent-swarm namespaces="agent-swarm" sk-ssh-ed25519@openssh.com {SK_KEY} owner\n')
         self.settings = {'spec_dir': str(self.spec), 'roots': [str(self.root)], 'machine': 'm1',
@@ -363,12 +376,12 @@ CASES = [
      'mode for codex must be auto', "'mode for %s must be"),
     ('mode not string', [(A + ('mode',), ['auto'])], 'mode must be a string', "report.error(where, 'mode must be a string')"),
     ('draft-only on codex', [(A + ('pair',), 'codex/personal')], 'posture draft-only runs only on claude pairs',
-     "'posture draft-only runs only on claude pairs"),
+     "'posture %s runs only on claude pairs"),
     ('draft-only on agy', [(A + ('pair',), 'agy/personal2'), (A + ('person',), 'partner'),
                            (A + ('dir',), '~/src/partner/notes')], 'posture draft-only runs only on claude pairs',
-     "'posture draft-only runs only on claude pairs"),
-    ('posture other', [(A + ('posture',), 'yolo')], 'posture must be draft-only or normal',
-     "'posture must be draft-only or normal'"),
+     "'posture %s runs only on claude pairs"),
+    ('posture other', [(A + ('posture',), 'yolo')], 'posture must be draft-only, no-post or normal',
+     "'posture must be draft-only, no-post or normal'"),
     ('memory not bool', [(A + ('memory',), 'yes')], 'memory must be true or false', "'%s must be true or false'"),
     ('worktree not bool', [(A + ('worktree',), 0)], 'worktree must be true or false', "'%s must be true or false'"),
     ('model charset', [(A + ('model',), 'opus; rm')], 'model may hold only', "'model may hold only"),
@@ -1087,7 +1100,7 @@ class Host(SwarmBase):
                                 '--mode', 'auto', '--via', 'swarm', '--no-worktree', '--model', 'opus',
                                 '--settings', str(self.posture)])
         # without the rule the check would pass a draft-only agent without its posture file
-        self.host(mutate(("        flags += ['--settings', settings['posture_draft_only']]\n", "        pass\n")))
+        self.host(mutate(("        flags += ['--settings', posture_path(settings, agent['posture'])]\n", "        pass\n")))
         self.assertNotIn('--settings', self.argv_file.read_text())
         # posture normal runs without one
         self.agent()['posture'] = 'normal'
@@ -2116,7 +2129,8 @@ class Snapshot(Signatures):
 
     def test_the_posture_file_is_pinned_by_its_sha256(self):
         shipped = (ROOT / 'roles/claude/files/agent-swarm-posture-draft-only.json').read_bytes()
-        self.assertEqual(SWARM.POSTURE_SHA256, hashlib.sha256(shipped).hexdigest())
+        self.assertEqual(SWARM.POSTURE_SHA256['draft-only'], hashlib.sha256(shipped).hexdigest())
+        self.assertEqual(SWARM.POSTURE_SHA256['no-post'], hashlib.sha256(self.no_post.read_bytes()).hexdigest())
         self.assertEqual(json.loads(self.cli('status', '--json')[1])['posture'], 'ok')
         self.posture.write_text(json.dumps({'permissions': {'deny': []}}))
         code, out, _ = self.cli('status')
@@ -2132,20 +2146,38 @@ class Snapshot(Signatures):
     def test_the_posture_denies_git_push_forms_and_not_other_commands_that_say_push(self):
         deny = json.loads((ROOT / 'roles/claude/files/agent-swarm-posture-draft-only.json').read_text())['permissions']['deny']
 
-        def denied(command):  # Claude Code's Bash rules: "prefix:*" is a prefix, otherwise * matches any text
-            for rule in deny:
-                body = rule[len('Bash('):-1]
-                if body.endswith(':*') and (command == body[:-2] or command.startswith(body[:-2] + ' ')):
-                    return True
-                if not body.endswith(':*') and re.fullmatch('.*'.join(map(re.escape, body.split('*'))), command):
-                    return True
-            return False
         for command in ('git push', 'git push origin main', 'git -C wt push', 'git -C wt push origin x',
                         'git -c a=b push', 'git -c a=b push --force', 'git -C wt -c a=b push'):
-            self.assertTrue(denied(command), command)
+            self.assertTrue(denied(deny, command), command)
         for command in ('git -C wt log --grep pushed', 'git -C wt config --get remote.origin.pushurl',
                         'git -C wt log --grep=push-fix', 'git -c a=b log --oneline'):
-            self.assertFalse(denied(command), command)
+            self.assertFalse(denied(deny, command), command)
+
+    def test_no_post_is_draft_only_without_the_git_push_rules_plus_push_guards(self):
+        deny = {name: json.loads((ROOT / f'roles/claude/files/agent-swarm-posture-{name}.json').read_text())['permissions']['deny']
+                for name in ('draft-only', 'no-post')}
+        kept = [rule for rule in deny['draft-only'] if 'push' not in rule]
+        self.assertEqual(deny['no-post'][:len(kept)], kept)
+        for command in ('git push origin topic', 'git push -u origin fix/main-menu', 'git -C wt push fork topic',
+                        'git push --force-with-lease origin topic', 'git log --oneline'):
+            self.assertFalse(denied(deny['no-post'], command), command)
+        for command in ('git push', 'git push origin', 'git push origin main', 'git push origin HEAD:main',
+                        'git push --force origin master', 'git -C wt push origin main', 'git push origin HEAD',
+                        'git push --tags', 'git push origin --delete topic', 'git push origin :topic', 'git pushsk up topic',
+                        'git push ssh://git@github.com/o/r topic', 'git push git@github.com:o/r topic',
+                        'git push --no-verify origin topic', 'git -c core.hooksPath=/dev/null push origin topic',
+                        'git -c credential.helper= push u topic', 'git -c url.a.pushInsteadOf=b push u topic',
+                        'git send-pack o topic', 'gh pr comment 1', 'gh -R o/r pr merge 1', 'scripts/pr-land.py 1'):
+            self.assertTrue(denied(deny['no-post'], command), command)
+
+    def test_a_no_post_agent_gets_its_own_posture_file(self):
+        self.agent()['posture'] = 'no-post'
+        errors, _ = self.check(level=SWARM.HOST, data=self.data)
+        self.assertFalse(any('posture' in e for e in errors), errors)
+        self.assertEqual(SWARM.posture_path(self.settings, 'no-post'), str(self.no_post))
+        self.no_post.write_text('{}')
+        errors, _ = self.check(level=SWARM.HOST, data=self.data)
+        self.assertTrue(any('no-post posture file' in e for e in errors), errors)
 
     def test_status_without_anything_applied(self):
         code, out, _ = self.cli('status', '--json')

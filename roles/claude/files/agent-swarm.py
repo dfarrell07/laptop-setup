@@ -87,8 +87,11 @@ ENSURE_WINDOW = 86400
 ENSURE_ASKS = 6  # refusals of an agent's start (its account, a content mark; each is a launch) since its last start, then once an hour
 ENSURE_ASK_AGAIN = 3600
 TITLE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 '_.,&():-]{0,59}\Z")  # agent-start --title, before the word count
-# sha256 of the shipped posture-draft-only.json: validate and status show a same-user edit of the deployed copy
-POSTURE_SHA256 = 'a901519d5ae91889ccbfa8517645bd18990826c26ad18c0b81de405cae643c06'
+# sha256 of the shipped posture files: validate and status show a same-user edit of a deployed copy. no-post is draft-only
+# without the git push rules: the agent pushes branches and posts nothing. It denies pushes to main and ways round the
+# pre-push hook and the gh credential helper, which keep tokens off others' repos
+POSTURE_SHA256 = {'draft-only': 'a901519d5ae91889ccbfa8517645bd18990826c26ad18c0b81de405cae643c06',
+                  'no-post': '489736e5ffc6dd747de6ae31711779417114fd8981bcb16a4e9cd6ee12eacc30'}
 LOCK_WAIT = 10  # seconds apply waits for another apply
 NAME_BUDGET = 40  # agent-start's --name cap; the swarm passes <agent>-<sched>-<7 base36 characters>
 
@@ -767,11 +770,11 @@ def check_agent(report, where, agent, home):
                      'on a plan approval)' % (harness, ' or '.join(MODES[harness])))
     out['mode'] = mode
     posture = agent.get('posture', 'draft-only')
-    if posture not in ('draft-only', 'normal'):
-        report.error(where, 'posture must be draft-only or normal')
-    elif posture == 'draft-only' and harness and harness != 'claude':
-        report.error(where, 'posture draft-only runs only on claude pairs (its posture file is agent-start --settings, '
-                     'which only claude takes): set posture: normal for a %s agent' % harness)
+    if posture not in ('draft-only', 'no-post', 'normal'):
+        report.error(where, 'posture must be draft-only, no-post or normal')
+    elif posture != 'normal' and harness and harness != 'claude':
+        report.error(where, 'posture %s runs only on claude pairs (its posture file is agent-start --settings, '
+                     'which only claude takes): set posture: normal for a %s agent' % (posture, harness))
     out['posture'] = posture
     for key, default in (('memory', False), ('worktree', True)):
         value = agent.get(key, default)
@@ -998,22 +1001,32 @@ def validate(spec_data, spec, settings, level, machine=None):
     return report, result
 
 
-def posture_error(settings):
-    """Why the deployed draft-only posture file is not the shipped one, or None."""
-    try:
-        body = read_file_nofollow(settings['posture_draft_only'], 65536)
-    except (OSError, SwarmError) as exc:
-        return 'cannot read the draft-only posture file (%s)' % exc
-    if hashlib.sha256(body).hexdigest() != POSTURE_SHA256:
-        return ('the draft-only posture file %s differs from the shipped one (edited after the chunk wrote it): '
-                'make apply CHUNK=agents_swarm NOSUDO=1' % settings['posture_draft_only'])
+def posture_path(settings, name):
+    """The deployed file of a posture: they lie together, so settings.json names only the draft-only one."""
+    if name == 'draft-only':
+        return settings['posture_draft_only']
+    return os.path.join(os.path.dirname(settings['posture_draft_only']), 'posture-%s.json' % name)
+
+
+def posture_error(settings, names=tuple(POSTURE_SHA256)):
+    """Why a deployed posture file is not the shipped one, or None."""
+    for name in names:
+        path = posture_path(settings, name)
+        try:
+            body = read_file_nofollow(path, 65536)
+        except (OSError, SwarmError) as exc:
+            return 'cannot read the %s posture file (%s)' % (name, exc)
+        if hashlib.sha256(body).hexdigest() != POSTURE_SHA256[name]:
+            return ('the %s posture file %s differs from the shipped one (edited after the chunk wrote it): '
+                    'make apply CHUNK=agents_swarm NOSUDO=1' % (name, path))
     return None
 
 
 def host_checks(report, agents, spec, settings):
     """This machine's facts: roots, folders on disk and agent-start's own check of each agent."""
-    if any(a['posture'] == 'draft-only' for a in agents):
-        why = posture_error(settings)
+    used = [name for name in POSTURE_SHA256 if any(a['posture'] == name for a in agents)]
+    if used:
+        why = posture_error(settings, used)
         if why:
             report.error('posture', why)
     roots = []
@@ -1064,8 +1077,8 @@ def session_flags(agent, settings):
         flags.append('--no-worktree')
     if agent['model']:
         flags += ['--model', agent['model']]
-    if agent['posture'] == 'draft-only':
-        flags += ['--settings', settings['posture_draft_only']]
+    if agent['posture'] != 'normal':
+        flags += ['--settings', posture_path(settings, agent['posture'])]
     return flags
 
 

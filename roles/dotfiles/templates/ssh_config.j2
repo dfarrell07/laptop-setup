@@ -19,6 +19,9 @@ Host gh gist github.com gist.github.com
     IdentityFile ~/.ssh/{{ dotfiles_ssh_hardware_key_basename }}
     HostKeyAlgorithms ssh-ed25519
     StrictHostKeyChecking yes
+    # no shared connection: one left open by a touched push would take later pushes, to any repository, without a touch
+    ControlMaster no
+    ControlPath none
     # SK enforcement via IdentityFile+IdentitiesOnly rather than PubkeyAcceptedAlgorithms:
     # On Fedora-patched OpenSSH 10.2+ the crypto-policies layer intersects PubkeyAcceptedAlgorithms
     # with HostKeyAlgorithms; restricting to sk-ssh-ed25519 variants (which GitHub does not offer
