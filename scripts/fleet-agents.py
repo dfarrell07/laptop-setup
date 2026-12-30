@@ -16,6 +16,7 @@
       SIGTERM or SIGHUP anywhere after the edit begins take back the line this run turned on and apply again; when config.yml cannot
       be put back (it changed meanwhile, or the save failed) nothing more is run and the message says to run `make fleet-ensure-off`.
       A stopped apply is ended with its whole process group (SIGTERM, then SIGKILL after a minute) before the second one starts.
+      `off` stops the timer and the deployed switch even when config.yml cannot be edited; it then fails and says so.
       The repository default stays off.
 
 Exit status: 0 done, 1 a step failed, 2 usage or a refusal before anything changed. Python standard library only.
@@ -213,15 +214,15 @@ SWITCH_RE = re.compile(r"""^(["']?)agent_swarm_ensure_enabled\1[ \t]*:[ \t]*([^#
 def set_switch(text, value):
     """The config.yml text with exactly one top-level `agent_swarm_ensure_enabled: true|false` line holding value, keeping a
     trailing comment and the line ending; the key may be quoted. Refuses a repeated key, a key in any other form (indented, in a
-    flow mapping) and a value that is not plain true or false (an empty one with the value on the next line included): edit
-    those by hand. Off with no key writes nothing."""
+    flow mapping) and a value that is no plain YAML word for true or false (an empty one with the value on the next line
+    included): edit those by hand. Off with no key writes nothing."""
     found = list(SWITCH_RE.finditer(text))
     mentions = [line for line in text.splitlines() if SWITCH in line.split('#', 1)[0]]
     if len(mentions) != len(found):
         raise Refusal(f'{SWITCH} appears in config.yml in a form this does not edit (indented or in a flow mapping): fix it by hand')
     if len(found) > 1:
         raise Refusal(f'{SWITCH} appears {len(found)} times in config.yml: keep one and run this again')
-    if found and found[0].group(2).strip().strip('"\'').lower() not in ('true', 'false'):
+    if found and found[0].group(2).strip().strip('"\'').lower() not in ('true', 'false', 'yes', 'no', 'on', 'off'):
         raise Refusal(f'{SWITCH} in config.yml is not plain true or false: fix it by hand')
     word = 'true' if value else 'false'
     if found:
@@ -630,8 +631,10 @@ def ensure(args, out=print, home=None, root=None, make='make'):
                 if not clean:
                     raise StepFailed(f'the ensure plan does not show ensure working ({why})')
                 out(f'ensure plan after the apply: {why}')
-        except Refusal:
-            raise  # nothing of this run was written
+        except Refusal as err:
+            if value:
+                raise  # nothing of this run was written
+            problem = str(err)
         except StepFailed as err:
             problem = str(err)
         except BaseException as err:  # a timeout, a missing tool, ctrl-C or SIGTERM after the edit began: the same way back
