@@ -951,6 +951,8 @@ def validate(spec_data, spec, settings, level, machine=None):
                 report.error(awhere, 'schedules must be a non-empty list (a scheduled agent runs on its cron; set '
                              'keepalive: true for a standing agent)')
                 schedules = []
+            else:  # it would be signed and applied, and then silently never run
+                report.warn(awhere, 'nothing starts a scheduled agent yet: give its work to a delegate-cron task')
             ids, out['schedules'] = set(), []
             for j, sched in enumerate(schedules):
                 sid = check_schedule(report, '%s.schedules[%d]' % (awhere, j), sched, out['name'],
