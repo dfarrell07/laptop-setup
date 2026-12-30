@@ -1688,6 +1688,12 @@ EOF4
 		log "exited $SESSION rc=$(cat "$sdir/exited")"
 		die "$SESSION: $HARNESS exited at once (rc $(cat "$sdir/exited")); its last screen: agent-start status $SESSION"
 	fi
+	# a session whose tmux server went down after it noted its launch writes no exit note: it is gone, not up
+	t has-session -t "=$SESSION" 2>/dev/null || {
+		! lock_for_cleanup || cleanup "$SESSION" >/dev/null 2>&1
+		log "failed $SESSION: gone right after it began"
+		die "$SESSION failed: it ended before it was up"
+	}
 	# a harness sitting at a login menu or a usage-limit screen never works: end it, so the caller may use another pair
 	local screen=$sdir/screen.now
 	t capture-pane -p -t "=$SESSION:" 2>/dev/null | cut -c 1-300 > "$screen"
