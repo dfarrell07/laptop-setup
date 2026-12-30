@@ -79,7 +79,8 @@ agent-start list | stalled | status S | attach S | stop [--if-no-typing] [--if-d
   (see **Data classes**) is the delegate-style mark: it asks `data-group --content`.
 - **Environment:** built from an allowlist (`HOME`, `PATH`, locale, display, `SSH_AUTH_SOCK` and the like), plus
   `AGENT_DATA_GROUP` (`--group`, unless data-group only guessed, for auto or personal), `AGENT_DATA_CONTENT` (`--content` only),
-  `AGENT_START_DEPTH=1`, `AGENT_START_SESSION`, `AGENT_RESULT_FILE` and, for Claude, `AGENT_REPORT_TO`. Nothing else
+  `AGENT_START_DEPTH=1`, `AGENT_START_SESSION`, `AGENT_RESULT_FILE`, who it is (`AGENT_HARNESS`, `AGENT_ACCOUNT`: the pair is
+  `HARNESS/ACCOUNT`, and `AGENT_NAME`, the session's name, as `AGENT_START_SESSION`) and, for Claude, `AGENT_REPORT_TO`. Nothing else
   from the caller or the tmux server: no other account's variables, no `DELEGATE_DEPTH` (a started session
   is a root, so it may delegate) and no caller session or messaging variables.
   `claude/personal` and `claude/personal2` sessions run with `ENABLE_CLAUDEAI_MCP_SERVERS=false`, as the manager does: the account's

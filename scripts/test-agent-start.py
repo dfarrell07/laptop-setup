@@ -1211,6 +1211,7 @@ class AgentStartStartedSession(AgentStartBase):
         self.started('codex/personal', name='t2')
         argv, env, _ = self.call('codex')
         self.assertNotIn('AGENT_REPORT_TO', env)
+        self.assertEqual((env['AGENT_HARNESS'], env['AGENT_ACCOUNT'], env['AGENT_NAME']), ('codex', 'personal', env['AGENT_START_SESSION']))
         self.assertNotIn('send one message', argv[-1])
         self.assertIn('Then stop', argv[-1])
 
@@ -4636,6 +4637,8 @@ class AgentStartResume(AgentStartBase):
         self.assertEqual((second / 'cwd').read_text(), (first / 'cwd').read_text())
         env = dict(line.split('=', 1) for line in (second / 'env').read_text().splitlines() if '=' in line)
         self.assertEqual(env['AGENT_START_SESSION'], S)
+        self.assertEqual({k: env.get(k) for k in ('AGENT_HARNESS', 'AGENT_ACCOUNT', 'AGENT_NAME')},
+                         {'AGENT_HARNESS': 'claude', 'AGENT_ACCOUNT': 'personal', 'AGENT_NAME': S})  # kept through a resume
         self.assertEqual(env['CLAUDE_CONFIG_DIR'], str(self.out / 'homes/claude'))
         self.assertEqual(self.sessions(), [S])
         self.assertFalse((self.state() / S / 'resume').exists())  # consumed by the launch
