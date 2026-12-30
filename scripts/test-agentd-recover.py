@@ -245,7 +245,7 @@ class RecoverTests(unittest.TestCase):
         slow.chmod(0o755)
         with self.assertRaises(mod.Refused) as caught:
             mod.recover(self.record(pid=1), str(self.state), str(slow), str(claude), [str(self.home / '.claude')],
-                        wait=-59, home=str(self.home))
+                        wait=-419, home=str(self.home))  # a limit of one second
         self.assertIn('outcome unknown', str(caught.exception))
 
     def test_a_session_agent_start_did_not_start_never_reaches_agent_start(self):

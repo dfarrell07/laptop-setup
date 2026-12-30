@@ -1645,6 +1645,13 @@ class AgentStartListStopReap(AgentStartBase):
         self.assertEqual(row[:3], [S, 'running', 'no'])
         self.assertRegex(row[3], r'^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ$')
         self.assertEqual(row[4:], ['0m', '0m', 'claude/personal', '-', str(self.dir)])
+        # STARTED is the latest launch: a resume or restart after a reboot must not read as a session the reboot ended
+        launched = self.state() / S / 'launched'
+        self.assertRegex(launched.read_text(), r'^\d+\n$')
+        launched.write_text('4102444800\n')
+        self.assertEqual(self.start('list').stdout.splitlines()[1].split()[3], '2100-01-01T00:00:00Z')
+        launched.write_text('')  # a full disk: the record's own time
+        self.assertEqual(self.start('list').stdout.splitlines()[1].split()[3], row[3])
         result = self.state() / f'results/{S}.md'
         result.write_text('done\n')
         status = self.start('status', S).stdout

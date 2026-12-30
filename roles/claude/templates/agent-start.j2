@@ -190,7 +190,7 @@ list     every session, one line each:
            STATE    running (its tmux pane is alive), exited:N (the harness exited with code N; 0 is a normal
                     end) or ended (its pane is gone without an exit code: killed, or the machine restarted)
            RESULT   yes when it wrote its summary file ($AGENT_RESULT_FILE), no until then
-           STARTED  start time (UTC); AGE  time since then (m, h, d)
+           STARTED  time of its latest launch (UTC: a resume or restart is one); AGE  time since then (m, h, d)
            IDLE     time since its screen last changed (a working agent's spinner keeps it near 0m; a long
                     IDLE means it is waiting for input or stuck); - when it isn't running
            PAIR     harness/account it runs on (+swarm after it when a swarm started it); TITLE  its --title (- when none; it holds spaces, so it is
@@ -2015,7 +2015,7 @@ $text
 ---
 $footer"
 	fi
-	: > "$sdir/launched"
+	date +%s > "$sdir/launched" # this launch's time, which list shows
 	rm -f "$sdir/parked"
 	LAUNCH_ERR=''
 	SECONDS=0
@@ -2592,7 +2592,9 @@ list)
 	printf '%-40s %-9s %-6s %-20s %-5s %-5s %-22s %-28s %s\n' SESSION STATE RESULT STARTED AGE IDLE PAIR TITLE DIR
 	[ -n "$(sessions)" ] || echo "(no sessions: none started, or all stopped or reaped)"
 	for s in $(sessions); do
-		st=$(meta_get "$STATE/$s" started) idle=-
+		st=$(meta_get "$STATE/$s" started) idle=- at=''
+		[ ! -f "$STATE/$s/launched" ] || read -r at < "$STATE/$s/launched" || :
+		case $at in '' | *[!0-9]*) ;; *) st=$at ;; esac
 		if alive "$s" && act=$(screen_at "$s") && [ -n "$act" ]; then
 			idle=$(age "$act")
 		fi
