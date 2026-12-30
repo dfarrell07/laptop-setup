@@ -1891,10 +1891,13 @@ class AgentManagerAttachTests(AgentManagerFixture, unittest.TestCase):
         self.swarm_stub(status={'machine': 'm', 'applied': self.DIGEST, 'errors': [],
                                 'agents': [{'name': 'x', 'pair': 'claude/personal', 'keepalive': True}]},
                         plan={'result': 'failed', 'enabled': True,
-                              'agents': [{'name': 'x', 'session': 's', 'state': 'blocked', 'why': 'a session of that name'}]},
+                              'agents': [{'name': 'x', 'session': 's', 'state': 'blocked', 'why': 'a session of that name'}],
+                              'reasons': {'blocked': 1, 'damaged-ledger': 1, 'stalled: no-answer': 1}},
                         json_rc=1)
         result = self.manager('fleet', 'status')
         self.assertEqual(result.returncode, 1)
+        self.assertIn('ensure-starts.json is damaged: no agent is started until it is removed', result.stdout)
+        self.assertIn('agent-start stalled gives no answer', result.stdout)
         self.assertRegex(result.stdout, r'x +standing +claude/personal +blocked +s\n    a session of that name')
         self.assertIn('ensure plan: failed (exit 1)', result.stdout)
 

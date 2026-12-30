@@ -3493,6 +3493,7 @@ class Ensure(Snapshot):
         with mock.patch.dict(self.env, AF_STALLED_RC='1'):
             _, _, err = self.ensure(expect=1)  # a hung agent would not be seen: three such runs in a row are reported
             self.assertIn('stalled gave no answer', err)
+            self.assertEqual(self.recorded_reasons(), {'stalled: no-answer': 1})  # what the owner's line names
             self.ensure('--plan', expect=0)
         self.assertEqual(self.read_book()['stalled'], {'chief': 5})
         with self.stalled('login'):
@@ -3980,6 +3981,18 @@ class Ensure(Snapshot):
         for _ in range(3):
             _, data, _ = self.ensure(expect=1)
             self.assertEqual((data['result'], data['agents'][0]['state'], self.calls()), ('failed', 'dead', []))
+            self.assertEqual(self.recorded_reasons(), {'damaged-ledger': 1})
+        self.row('running')
+        with self.stalled('limit'):  # a limit beside it is not the cause: the owner-todo step would wait for the limit
+            self.ensure(expect=1)
+        self.assertEqual(self.recorded_reasons(), {'damaged-ledger': 1, 'stalled: limit': 1})
+
+    def test_a_start_the_account_refuses_is_counted_in_the_record(self):
+        self.ensure(env={'AF_RUN_RC': '3'}, expect=1)
+        self.assertEqual(self.recorded_reasons(), {'start-refused': 1})
+
+    def recorded_reasons(self):
+        return json.loads((self.state / SWARM.ENSURE_FILE).read_text())['reasons']
 
     def test_the_book_keeps_numbers_only(self):
         now = time.time()

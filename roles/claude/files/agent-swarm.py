@@ -2410,8 +2410,8 @@ def cmd_ensure(args, settings):
     enabled = settings.get('ensure_enabled', False) is True
     plan_only = args.plan or not enabled
     out = {'at': int(time.time()), 'result': 'no-snapshot', 'spec': 0, 'running': 0, 'missing': 0, 'started': 0,
-           'serial': None, 'agents': [], 'enabled': enabled, 'plan': plan_only, 'dropped': []}
-    reasons = {}
+           'serial': None, 'agents': [], 'enabled': enabled, 'plan': plan_only, 'dropped': [], 'reasons': {}}
+    reasons = out['reasons']
 
     def count(reason):
         reasons[reason] = reasons.get(reason, 0) + 1
@@ -2605,6 +2605,7 @@ def cmd_ensure(args, settings):
                 if stuck is False:
                     stuck = stalled_sessions(settings)
                     if stuck is None:
+                        count('stalled: no-answer')
                         say('warning: agent-start stalled gave no answer: a stuck agent is not seen', sys.stderr)
                 kind = None if stuck is None else stuck.get(session)  # no answer keeps the grace as it was
                 if kind:
@@ -2645,6 +2646,8 @@ def cmd_ensure(args, settings):
                                    'stop %s' % (dropped, old['session'])), sys.stderr)
         # what a caller (fleet-agents after an apply) needs to know before it trusts the timer to start anything
         out['ledger'] = 'damaged' if book.get('damaged') else 'ok'
+        if book.get('damaged'):
+            count('damaged-ledger')
         for row in out['agents']:
             row['starts_left'] = 0 if book.get('damaged') else starts_left(row['name'])
         # true only when ensure could start any standing agent that goes missing: on, a sound ledger, a roster, no blocked
@@ -2921,6 +2924,9 @@ def cmd_ensure(args, settings):
                     out['started'] += 1
                     book['dead'].pop(agent['name'], None)
                     book['refused'].pop(agent['name'], None)
+            for row in out['agents']:
+                if row['state'] in ('missing', 'dead') and book['refused'].get(row['name']):
+                    count('start-refused')
             if not save_book():
                 out['result'] = 'failed'
         elif not plan_only and not save_book():  # nothing to start: keep the dead-since times (a damaged book keeps none, so none is ever due)
