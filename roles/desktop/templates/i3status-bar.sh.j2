@@ -183,8 +183,9 @@ rate() { # variable bytes-per-second: 4 characters, as 999K, 9.9M, 99M, 9.9G
     printf -v "$1" '%3d%s' $((b / d)) "$u"
   fi
 }
-# SUM: what came and went on that card in the last 1, 5 and 15 minutes, "-" while the history (a sample every 5 s) has
-# none within 30 s of the start of the window, as in the first minutes and after a suspend.
+# SUM: what came and went on that card in the last 1, 5 and 15 minutes, from a sample at every update; "-" while there is
+# none within 30 s before the start of the window, as in the first minutes and after a suspend. Timed by the uptime,
+# which counts suspend and does not step with the clock.
 sum_at=()
 sum_rx=()
 sum_tx=()
@@ -199,9 +200,7 @@ amount() { # variable bytes: MiB or GiB, one decimal under 10
 }
 net_sums() { # microseconds rx tx: appends the SUM field to net_field
   local now=$1 rx=$2 tx=$3 window from i v w down= up=
-  if ((${#sum_at[@]} == 0 || now - sum_at[${#sum_at[@]} - 1] >= 5000000)); then
-    sum_at+=("$now") sum_rx+=("$rx") sum_tx+=("$tx")
-  fi
+  sum_at+=("$now") sum_rx+=("$rx") sum_tx+=("$tx")
   while ((${#sum_at[@]} > 1 && sum_at[1] <= now - 900000000)); do
     sum_at=("${sum_at[@]:1}") sum_rx=("${sum_rx[@]:1}") sum_tx=("${sum_tx[@]:1}")
   done
@@ -244,7 +243,8 @@ net_update() {
   if [[ $iface != "$net_iface" ]] || ((rx < net_rx || tx < net_tx)); then sum_at=() sum_rx=() sum_tx=(); fi
   net_iface=$iface net_at=$now net_rx=$rx net_tx=$tx
   net_field="$(field net "NET ↓$down ↑$up" ${color:+"$color"}),"
-  net_sums "$now" "$rx" "$tx"
+  read -r now _ </proc/uptime  # seconds with two decimals
+  net_sums $((${now/./} * 10000)) "$rx" "$tx"
 }
 
 # Agents running, by provider: "Claude 2 Codex 1 Gemini 1" (a provider with none is left out, "0" when there is none).
@@ -491,9 +491,6 @@ shrink_text() { # name text level: sets shrunk, the text at that level
 }
 shrink_line() { # level: rewrites $line from its clear forms
   local name rest blk re text
-  # the totals go first
-  re='\{"name":"netsum"[^}]*\}'
-  [[ $line =~ $re ]] && blk=${BASH_REMATCH[0]} && line=${line/",$blk"/}
   for name in load agents cpu_usage cpu_temperature temp_GPU temp_SSD memory disk_info battery wireless volume mic \
     containers vms net; do
     re="\\{\"name\":\"$name\"[^}]*\"full_text\":\"([^\"]*)\"[^}]*\\}"
@@ -545,9 +542,14 @@ bar_room() {
   return 0
 }
 fit_line() {
-  local level line0=$line
+  local level line0 blk re='\{"name":"netsum"[^}]*\}'
   ((fit_text)) || return 0
   bar_room
+  count_cells
+  ((cell_total <= bar_room)) && return 0
+  # the network totals go first, alone
+  [[ $line =~ $re ]] && blk=${BASH_REMATCH[0]} && line=${line/",$blk"/}
+  line0=$line
   count_cells
   ((cell_total <= bar_room)) && return 0
   for level in 1 2 3 4 5 6; do
