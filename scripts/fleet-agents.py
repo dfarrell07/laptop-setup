@@ -567,8 +567,8 @@ def settings_off(home):
 
 
 def off_without_apply(home, config, why, out):
-    """The off switch of a checkout that must not be deployed: config.yml says false, then what is deployed is switched off."""
-    out(f'{why}; nothing is applied from it')
+    """The off switch of a checkout that must not be deployed, or whose apply failed: config.yml says false, then what is deployed is switched off."""
+    out(why)
     failed = []  # every step is tried: one file that cannot be edited must not leave the timer starting agents
     if config.is_file() or config.is_symlink():  # first: a later apply keeps it off even when a step below fails
         try:
@@ -597,7 +597,7 @@ def ensure(args, out=print, home=None, root=None, make='make'):
     except Refusal as err:
         if value:
             raise
-        return off_without_apply(home, config, str(err), out)
+        return off_without_apply(home, config, f'{err}; nothing is applied from it', out)
     expect = None
     if value:
         clean, why = plan_is_clean(home, need_start=True)
@@ -637,7 +637,9 @@ def ensure(args, out=print, home=None, root=None, make='make'):
                 f'the plan could not be read: {type(err).__name__}')
         if problem is not None:  # the stop handlers stay until the way back is done
             try:
-                said = way_back(make, root, config, value, before, written, problem)
+                if not value:  # off must work when the apply does not: what is deployed is switched off all the same
+                    return off_without_apply(home, config, problem, out)
+                said = way_back(make, root, config, before, written, problem)
             except KeyboardInterrupt:
                 said = f'{problem}: stopped again on the way back; check {SWITCH} in config.yml and run `make fleet-ensure-off`'
             raise StepFailed(said)
@@ -649,12 +651,10 @@ def ensure(args, out=print, home=None, root=None, make='make'):
     return 0
 
 
-def way_back(make, root, config, value, before, written, headline):
-    """The message for a step that failed or was stopped after config.yml may have been edited; for `on`, the edit is taken back
+def way_back(make, root, config, before, written, headline):
+    """The message for a step of `on` that failed or was stopped after config.yml may have been edited: the edit is taken back
     and the timer applied again, unless the file could not be put back (then nothing more is run and the owner is told how to be sure)."""
     off = 'run `make fleet-ensure-off` so the switch and the timer are both off'
-    if not value:
-        return f'{headline}: config.yml keeps its current {SWITCH} line; run it again, or `make fleet-ensure-off` to be sure it is off'
     if before is None:
         return f'{headline}: the switch was already on or the edit was not finished; {off}, and look at `agent-swarm ensure --plan`'
     what, restored = put_back(config, before, written)
