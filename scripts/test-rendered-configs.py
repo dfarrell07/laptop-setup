@@ -1134,16 +1134,16 @@ class RenderedConfigTests(unittest.TestCase):
     @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
     def test_bar_vpn_names_keep_colons_and_never_break_the_json(self):
         """A NetworkManager connection name with a colon (inside or trailing) is shown whole (nmcli -e no), and a tab, a control character,
-        a quote or a backslash in a name (or in a configured VPN's) cannot make the JSON invalid."""
+        a quote, a brace or a backslash in a name (or in a configured VPN's) cannot make the JSON invalid."""
         wifi = '[{"name":"wireless","full_text":"W"}]'
         nmcli = ('[ "$*" = "-t -e no -f TYPE,NAME connection show --active" ] || exit 2; '
-                 'printf "vpn:Work: Lab\\nwifi:Home\\nvpn:Tab\\there\\001end\\"q\\\\\\\\b\\nwireguard:wg:0\\nvpn:Edge:\\n"')
+                 'printf "vpn:Work: Lab\\nwifi:Home\\nvpn:Tab\\there\\001end\\"q\\\\\\\\b\\nwireguard:wg:0\\nvpn:Edge:\\nvpn:{Br}ace\\n"')
         with tempfile.TemporaryDirectory() as name:
             arrays, result = self.run_bar(self.read('bar_status_quote'), name, [wifi], {'nmcli': nmcli, 'corpvpn': 'exit 1'})
             self.assertEqual(len(arrays), 1, result.stdout + result.stderr)
             texts = {b['name']: b['full_text'] for b in arrays[0]}
             self.assertEqual([t for n, t in texts.items() if n.startswith('vpn-nm')],  # a trailing colon stays
-                             ['Work: Lab up', 'Tab here endqb up', 'wg:0 up', 'Edge: up'])
+                             ['Work: Lab up', 'Tab here endqb up', 'wg:0 up', 'Edge: up', 'Brace up'])
             self.assertEqual(texts['vpn2'], 'Corp ?')  # the configured name lost its quote and backslash too
 
     @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')

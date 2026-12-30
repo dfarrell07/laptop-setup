@@ -50,10 +50,10 @@ trap 'rm -rf "$bar_tmp"' EXIT
 boot_time=$(awk '/^btime/ {print $2}' /proc/stat)
 
 field() { # name text [color]
-  # The text may hold a connection name or a configured VPN name: control characters become spaces, and a quote or
-  # backslash is dropped, so the JSON stays valid whatever the name holds
+  # The text may hold a connection name or a configured VPN name: control characters become spaces, and a quote, brace or
+  # backslash is dropped, so the JSON stays valid and shrink_line finds each block
   local t=${2//[[:cntrl:]]/ }
-  t=${t//[\"\\]/}
+  t=${t//[\"\\\{\}]/}
   if (($# > 2)); then
     printf '{"name":"%s","full_text":"%s","color":"%s"}' "$1" "$t" "$3"
   else
@@ -121,7 +121,7 @@ vpn_fields() {
       unset -n cmd
       [[ $state == up ]] || ((vpn_always[i])) || continue
       name=${vpn_names[i]//[[:cntrl:]]/ }
-      name=${name//[\"\\]/}
+      name=${name//[\"\\\{\}]/}
       [[ -z ${seen[k${name,,}]-} ]] || continue  # never one VPN twice
       seen[k${name,,}]=1
       case $state in
@@ -154,7 +154,7 @@ vpn_fields() {
       [[ -n $t ]] || continue
       name=${vpn_shown[${t,,}]-$t}
       t=${name//[[:cntrl:]]/ }
-      t=${t//[\"\\]/}
+      t=${t//[\"\\\{\}]/}
       [[ -z ${seen[k${t,,}]-} ]] || continue
       seen[k${t,,}]=1
       fields+="$(field "vpn-nm$j" "$name up" "$green"),"
