@@ -59,7 +59,7 @@ case $RESUME_WAIT in '' | *[!0-9]* | ???*) RESUME_WAIT=20 ;; esac # at most 99: 
 TRUST_RETRY=${AGENT_START_TRUST_RETRY:-0.3} # seconds between the 5 asks of a busy trust file
 case $TRUST_RETRY in '' | *[!0-9.]* | *.*.*) TRUST_RETRY=0.3 ;; esac
 # Seconds a start waits for its session's own checks before the harness (launch_wait); with the checks before it, under the
-# 400 s the swarm gives a start
+# 600 s the swarm gives a start
 LAUNCH_WAIT=${AGENT_START_LAUNCH_WAIT:-120}
 case $LAUNCH_WAIT in '' | 0* | *[!0-9]* | ????*) LAUNCH_WAIT=120 ;; esac
 # Seconds a command waits for the run lock: a run holds it across git worktree add and the trust checks, which take long
@@ -1196,7 +1196,8 @@ swarm_folder() {
 		awk -v w="worktree $2" '$0 == w { on = 1 } $0 == "" { on = 0 } on && $0 == "locked initializing" { f = 1 } END { exit !f }'; then
 		git -C "$1" worktree unlock "$2" >&2 || die "refused: git cannot unlock the unfinished worktree $2"
 		# nothing in it yet: drop git's record, as there is nothing to move aside
-		[ -n "$(ls -A "$2")" ] || git -C "$1" worktree remove "$2" >&2 ||
+		# git refuses to remove a folder that never got its .git file, but not a missing one
+		[ -n "$(ls -A "$2")" ] || { rmdir "$2" && git -C "$1" worktree remove "$2" >&2; } ||
 			die "refused: git cannot remove the unfinished worktree $2"
 		log "unlocked the unfinished worktree $2 (its run was killed)"
 	fi

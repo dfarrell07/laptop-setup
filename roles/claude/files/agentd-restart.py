@@ -226,7 +226,7 @@ class Ledger:
         os.replace(tmp, self.path)
 
 
-def command(argv, limit=180):
+def command(argv, limit=300):
     """Run ARGV: (None, its output) when it succeeded, else (what it said, ""). A hung one is terminated, never killed."""
     try:
         proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL)

@@ -2303,7 +2303,7 @@ def start_standing(settings, agent, prompt_path, row=None):
     argv += session_flags(agent, settings)
     try:
         # bytes, decoded here, and lines end at a newline only: a CR, NEL or U+2028 inside one is part of it
-        run = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=400)
+        run = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=600)
         stdout, stderr = (b.decode('utf-8', 'replace') for b in (run.stdout, run.stderr))
     except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
         return None, 'agent-start run could not run: %s' % exc, 1
@@ -2710,7 +2710,7 @@ def cmd_ensure(args, settings):
                         continue
                 down[agent['pair']] = down.get(agent['pair']) or offline(settings, agent)
                 if down[agent['pair']]:
-                    row['why'] = down[agent['pair']]
+                    row['why'] = (row['why'] + '; ' if dead == 'stalled' else '') + down[agent['pair']]
                     out['result'] = 'failed'
                     continue
                 account = (agent['pair'], agent['model'])
@@ -2755,6 +2755,8 @@ def cmd_ensure(args, settings):
                                     why = 'the applied spec changed since it was read: left for the next run'
                         except SwarmError as exc:
                             why = str(exc)
+                    if not why and switched_off(settings):
+                        why = 'starts were switched off since this run began: left running'
                     if why:
                         row['why'] = why
                         out['result'] = 'failed'
