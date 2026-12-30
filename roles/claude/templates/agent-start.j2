@@ -269,6 +269,13 @@ load_live() {
 	esac
 }
 alive() { printf '%s\n' "$LIVE" | grep -qxF -- "$1"; }
+# load_live, but 124 when tmux has not answered in $1 seconds; any other failure is load_live's own (it asks again, and it fails fast)
+live_within() {
+	local out rc=0
+	[ -S "$SOCK" ] || { LIVE=''; return 0; }
+	out=$(PROBE_SECS=$1 probe tmux -S "$SOCK" -f /dev/null list-sessions -F '#{session_name}') || rc=$?
+	case $rc in 0) LIVE=$out ;; 124) return 124 ;; *) load_live ;; esac
+}
 # When a session's screen last changed. window_activity: a detached session's session_activity never moves on output, only
 # on a client's keys, so it would call a working session idle since it started
 screen_at() { t display-message -p -t "=$1:" '#{window_activity}' 2>/dev/null; }
@@ -2790,11 +2797,14 @@ wait) # one blocking call for any harness: run it as a background job, as agent-
 	known "$2"
 	end=$((SECONDS + secs))
 	while :; do
-		load_live # first: a harness that wrote its result and exited meanwhile is seen as done, not as gone
+		left=$((end - SECONDS)); [ "$left" -ge 1 ] || left=1
+		# first: a harness that wrote its result and exited meanwhile is seen as done, not as gone; a tmux that does not answer
+		# in time is the deadline passing
+		live_within "$left" || { echo "$2 wrote no result in $secs s"; exit 124; }
 		[ ! -f "$RESULTS/$2.md" ] || { echo "result: $RESULTS/$2.md"; exit 0; }
 		alive "$2" || { echo "$2 ended with no result"; exit 1; }
 		[ "$SECONDS" -lt "$end" ] || { echo "$2 wrote no result in $secs s"; exit 124; }
-		sleep 2
+		[ "$left" -ge 2 ] && sleep 2 || sleep 1
 	done ;;
 list)
 	load_live
