@@ -1095,6 +1095,7 @@ class ArtifactsTests(Base):
 
     def test_a_failed_run_near_its_limit_counts_as_having_hit_it(self):
         self.start_one(timeout_min=5)
+        self.env.tick(self.at(6, 33))  # a look in between: a longer gap would count as sleep
         self.env.finish(1)
         self.env.tick(self.at(6, 36))  # 6 minutes after the start: past 90% of 5
         self.assertIn('hit_limit yes\n', (self.result_folder() / 'outcome').read_text())
@@ -2116,7 +2117,7 @@ class TickTests(Base):
                     ctx.state[key] = [{'id': 'prs', 'item': busy, 'elastic': False}]
                     ctx.task_state('prs')['queue'] = [{'item': i, 'snap': '/none', 'at': 1000} for i in ('pr7', 'pr8')]
                     asked = []
-                    with mock.patch.object(dc, 'try_task', lambda c, k, t, ts, due, entry: asked.append(entry['item']) or ('started', '')):
+                    with mock.patch.object(dc, 'try_task', lambda c, k, t, due, entry: asked.append(entry['item']) or ('started', '')):
                         dc.process_queues(ctx, cat, 1000, time.monotonic() + 60)
                     self.assertEqual(asked, started)
 
