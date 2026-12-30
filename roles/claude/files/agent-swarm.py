@@ -2021,6 +2021,11 @@ def status_data(settings):
                 data['verified'] = True
             except SwarmError as exc:
                 data['errors'].append(str(exc))
+            used = [n for n in POSTURE_SHA256 if any(a.get('posture') == n for a in data['agents'])]
+            why = used and posture_error(settings, used)  # a file an applied agent needs, missing included
+            if why:
+                data['posture'] = 'changed'
+                data['errors'].append(why)
     try:
         spec = load_spec(settings['spec_dir'])
         data['spec'] = 'same' if current and spec.digest == current[:64] else 'changed'

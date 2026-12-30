@@ -2192,6 +2192,17 @@ class Snapshot(Signatures):
         self.assertIsNone(SWARM.posture_error(self.settings))  # unused and not yet written: draft-only agents keep running
         self.assertIsNotNone(SWARM.posture_error(self.settings, ['no-post']))
 
+    def test_status_reports_a_posture_file_an_applied_agent_needs_and_lacks(self):
+        self.agent()['posture'] = 'no-post'
+        self.write_spec()
+        self.sign()
+        self.apply()
+        self.assertEqual(self.status_json()['posture'], 'ok')
+        self.no_post.unlink()
+        status = self.status_json()
+        self.assertEqual(status['posture'], 'changed')
+        self.assertTrue(any('no-post posture file' in e for e in status['errors']), status['errors'])
+
     def test_status_without_anything_applied(self):
         code, out, _ = self.cli('status', '--json')
         self.assertEqual(code, 0)
