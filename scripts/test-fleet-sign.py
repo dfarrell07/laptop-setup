@@ -1024,6 +1024,21 @@ class FleetSign(Case):
                 self.assertNotIn('generation: 3', self.text())
         self.assertEqual((folder / 'catalog.yml').read_text(), 'generation: 2\ntasks: [x]\n')
 
+    def test_a_run_that_stops_before_the_catalog_is_signed_says_the_scheduler_is_stopped(self):
+        # a second run: the scheduler took an earlier catalog, and the install replaced it
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('generation: 2\ntasks: [x]\n')
+        state = self.home / '.config/laptop-setup/delegate-cron/state/state.json'
+        tool = self.home / '.local/bin/delegate-cron'
+        note = 'the scheduler is stopped'
+        for taken, verify, said in ((True, 1, True), (True, 0, False), (False, 1, False)):
+            with self.subTest(taken=taken, verify=verify):
+                state.parent.mkdir(parents=True, exist_ok=True)
+                state.write_text('{"generation": 1}' if taken else '{}')
+                tool.write_text(f'#!/bin/sh\ncase $1 in check) exit 3;; verify) exit {verify};; esac\n')
+                self.assertEqual(self.go(), 1, self.text())
+                self.assertIn('FAILED at delegate-cron check (first)', self.out[-1])
+                self.assertEqual(note in self.out[-1], said, self.out[-1])
+
     def test_an_earlier_install_at_a_generation_the_scheduler_passed_is_still_raised(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('generation: 1\ntasks: [x]\n')
         folder = self.home / '.config/laptop-setup/delegate-cron'
