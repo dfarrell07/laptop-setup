@@ -51,6 +51,17 @@ class CollectTests(unittest.TestCase):
         self.assertEqual((rows['lapsing']['used'], rows['lapsing']['target']), (0.02, 0.762))
         self.assertEqual(collect.tokens_card(None)['rows'][0]['color'], 'warn')
 
+    def test_network_totals_come_from_the_bars_samples(self):
+        with tempfile.TemporaryDirectory() as name:
+            samples = Path(name, 'netsum')
+            at = NOW * 1000
+            samples.write_text(f'{at - 310000} en0 0 0\n{at - 70000} en1 5 5\n{at - 65000} en0 1048576 0\n'
+                               f'{at} en0 3145728 2048\n')
+            rows = [r['text'] for r in collect.net_card(samples, NOW)['rows']]
+            self.assertEqual(rows, ['1 min:  down 2.0M, up 2.0K', '5 min:  down 3.0M, up 2.0K', '15 min:  not yet known'])
+            self.assertIsNone(collect.net_card(samples, NOW + 600))
+            self.assertIsNone(collect.net_card(Path(name, 'none'), NOW))
+
     def test_network_answers_are_cached_and_a_failure_keeps_the_last_good_one(self):
         with tempfile.TemporaryDirectory() as name:
             cache, calls = Path(name), []
