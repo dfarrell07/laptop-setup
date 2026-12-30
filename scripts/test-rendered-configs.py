@@ -1629,17 +1629,17 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual(labels['vpn.0'], 'Tailscale up')
             self.assertEqual(labels['vpn.2'], 'Mullvad missing')
             self.assertEqual(labels['vpn.nc.0'], 'Work VPN up')
-            self.assertEqual(labels['net'], 'NET ↓   - ↑   - SUM ↓    -    -    - ↑    -    -    -')  # no rate before a previous sample
+            self.assertEqual(labels['net'], 'NET ↓- ↑- SUM ↓ - - - ↑ - - -')  # no rate before a previous sample
             self.assertEqual(first['eth'], {'drawing': 'off'})
-            self.assertIn(labels['wifi'], ('WIFI   -', 'WIFI  82%'))  # the signal is read in the background
+            self.assertIn(labels['wifi'], ('WIFI -', 'WIFI 82%'))  # the signal is read in the background
             self.assertRegex(labels['time'], r'^\w{3} \d\d \w{3} \d\d:\d\d$')
             self.assertFalse({'todo', 'tz.0'} & set(first))  # the widgets' matters, not the machine's
             time.sleep(1.1)
             second = self.run_sketchybar_script('sketchybar_status', stubs, {'RX': str(1000 + 3 * 2**20)})
             # 3 MiB over the time between the runs: 1.1 s or more on a loaded machine
-            self.assertRegex(second['net']['label'], r'^NET ↓(\d\.\dM| \d\dM|\d{3}K) ↑  0K SUM ↓    -    -    - ↑    -    -    -$')
+            self.assertRegex(second['net']['label'], r'^NET ↓(\d\.\dM|\d\dM|\d{3}K) ↑0K SUM ↓ - - - ↑ - - -$')
             self.assertEqual(second['net']['label.color'], first['ai']['label.color'])  # traffic: not dimmed
-            self.assertEqual(second['wifi']['label'], 'WIFI  82%')  # (-52 + 110) / 70
+            self.assertEqual(second['wifi']['label'], 'WIFI 82%')  # (-52 + 110) / 70
             # The 2 s timer within 10 s of a full run: only the fast fields, the rest keep their labels
             routine = self.run_sketchybar_script('sketchybar_status', stubs, {'RX': str(1000 + 3 * 2**20),
                                                                              'SENDER': 'routine'})
@@ -1735,7 +1735,7 @@ class RenderedConfigTests(unittest.TestCase):
             stubs.pop('mullvad')
             stubs['pgrep'] = 'echo "7 /Applications/ExpressVPN.app/Contents/MacOS/lightway -v"'
             items = self.run_sketchybar_script('sketchybar_status_vpns', {**stubs, 'tailscale': hang})
-            self.assertEqual((items['vpn.0']['label'], items['vpn.0']['label.color']), ('NetBird up', green))
+            self.assertEqual((items['vpn.0']['label'], items['vpn.0']['label.color']), ('NetBird   up', green))  # as wide as the "down" before
             self.assertEqual(items['vpn.1']['label'], 'Tailscale down')  # a timeout keeps the last state
             self.assertEqual((items['vpn.3']['label'], items['vpn.3']['label.color']), ('Mullvad missing', yellow))
             self.assertEqual((items['vpn.2']['label'], items['vpn.2']['drawing']), ('ExpressVPN up', 'on'))
@@ -1802,7 +1802,7 @@ class RenderedConfigTests(unittest.TestCase):
                              [f'{k} {s}' for k, s in zip(keys, ('?', '?', '?', 'up'))])
             # an expired cache and a timeout: "up" with two misses so far is kept (the third miss), with three it is "?"
             cache = Path(name, '.cache/sketchybar/vpn')
-            for line, label, written in (('1 up 2', 'Tailscale up', '1 up 3'), ('1 up 3', 'Tailscale ?', '1 ?'),
+            for line, label, written in (('1 up 2', 'Tailscale up', '1 up 3'), ('1 up 3', 'Tailscale  ?', '1 ?'),
                                          ('1 up', 'Tailscale up', '1 up 1')):
                 with self.subTest(line=line):
                     cache.write_text(keys[1] + line[1:] + '\n')
@@ -1839,7 +1839,7 @@ class RenderedConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:  # every probe answers
             items = run(name)
             self.assertEqual((items['eth']['label'], items['net']['label'], items['bat']['label'], items['upd']['label']),
-                             ('ETH 10.0.0.9', 'NET ↓   - ↑   - SUM ↓    -    -    - ↑    -    -    -', 'BAT 85% 4:00 12W', 'Install macOS'))
+                             ('ETH 10.0.0.9', 'NET ↓- ↑- SUM ↓ - - - ↑ - - -', 'BAT 85% 4:00 12W', 'Install macOS'))
         for probe in ('networksetup', 'ipconfig'):
             with self.subTest(hung=probe), tempfile.TemporaryDirectory() as name:
                 items = run(name, **{probe: hang})
@@ -2022,7 +2022,7 @@ class RenderedConfigTests(unittest.TestCase):
                                                                      'osascript': 'echo "55|false|0"',
                                                                      'iostat': 'sleep 5'}, {'SENDER': 'volume_change'})
             fg = items['vol']['label.color']
-            self.assertEqual([items[i].pop('label.width') for i in ('vol', 'mic')], ['84', '84'])
+            self.assertEqual([items[i].pop('label.width') for i in ('vol', 'mic')], ['68', '84'])
             self.assertEqual(items, {'vol': {'label': 'VOL 55%', 'label.color': fg, 'drawing': 'on'},
                                      'mic': {'label': 'MIC muted', 'label.color': fg, 'drawing': 'on'}})
         with tempfile.TemporaryDirectory() as name:
@@ -2056,20 +2056,20 @@ class RenderedConfigTests(unittest.TestCase):
                                 'en0 1500 <Link#4> 1 0 $RX 1 0 2048 0\\n"',
                      'pmset': 'printf " -InternalBattery-0 (id=1)\\t100%%; charged; 0:00 remaining present: true\\n"'}
             items = self.run_sketchybar_script('sketchybar_status', stubs, {'RX': '1000'})
-            self.assertEqual(items['net']['label'], 'NET ↓   - ↑   - SUM ↓    -    -    - ↑    -    -    -')
-            self.assertEqual(items['wifi']['label'], 'WIFI   -')  # no signal reading
+            self.assertEqual(items['net']['label'], 'NET ↓- ↑- SUM ↓ - - - ↑ - - -')
+            self.assertEqual(items['wifi']['label'], 'WIFI -')  # no signal reading
             self.assertEqual(items['bat']['label'], 'BAT 100%')  # full: no time left, as on Linux
             time.sleep(1.1)
             stubs['pmset'] = 'printf " -InternalBattery-0 (id=1)\\t80%%; AC attached; not charging present: true\\n"'
             items = self.run_sketchybar_script('sketchybar_status', stubs, {'RX': str(1000 + 2**20)})
-            self.assertRegex(items['net']['label'], r'^NET ↓(\d{3}K|1\.0M) ↑  0K SUM ↓    -    -    - ↑    -    -    -$')  # 1 MiB over the en0 counters
-            self.assertEqual(items['bat']['label'], 'BAT 80%')  # held below full: not charging, no ⚡
+            self.assertRegex(items['net']['label'], r'^NET ↓(\d{3}K|1\.0M) ↑0K SUM ↓ - - - ↑ - - -$')  # 1 MiB over the en0 counters
+            self.assertEqual(items['bat']['label'], 'BAT  80%')  # held below full: not charging, no ⚡
             # Discharging: the draw in watts from the smart battery (-1500 mA read unsigned, at 12 V)
             stubs['pmset'] = 'printf " -InternalBattery-0 (id=1)\\t50%%; discharging; 2:10 remaining present: true\\n"'
             stubs['ioreg'] = ('printf \'    "Amperage" = 18446744073709550116\\n    "Voltage" = 12000\\n'
                               '    "InstantAmperage" = 1\\n\'')
             items = self.run_sketchybar_script('sketchybar_status', stubs, {'RX': str(1000 + 2**20)})
-            self.assertEqual(items['bat']['label'], 'BAT 50% 2:10 18W')
+            self.assertEqual(items['bat']['label'], 'BAT  50% 2:10 18W')
         with tempfile.TemporaryDirectory() as name:
             # A podman that hangs past its 5 s keeps the last count (an expired cache) instead of hiding CTR
             cache = Path(name, '.cache/sketchybar')
@@ -2094,7 +2094,7 @@ class RenderedConfigTests(unittest.TestCase):
                            'en0 1500 <Link#4> aa:bb 1 0 1000 1 0 2048 0\\n"'})
             self.assertEqual(items['vpn.0']['label'], 'Tailscale up')
             self.assertNotIn('vpn.7', items)
-            self.assertEqual(items['net']['label'], 'NET ↓   - ↑   - SUM ↓    -    -    - ↑    -    -    -')
+            self.assertEqual(items['net']['label'], 'NET ↓- ↑- SUM ↓ - - - ↑ - - -')
         with tempfile.TemporaryDirectory() as name:
             # Volume and network-extension probes that hang are cut off like the others; VOL stays as it was
             start = time.monotonic()
@@ -2267,7 +2267,7 @@ class RenderedConfigTests(unittest.TestCase):
         'disk.0': ('/ 488.3/931.5G', '/ 488.3/931.5'), 'disk.1': ('/data 812.0M/1.8T', '/data 812.0M/1.8T'),
         'bat': ('BAT ⚡85% 1:30', '⚡85 1:30'), 'vol': ('VOL muted', 'off'), 'mic': ('MIC on', 'on'), 'ctr': ('CTR 3', '3'),
         'vm': ('VM 1', '1'), 'ai': ('Claude 5 Codex 1', '5/1/0'), 'vpn.0': ('CORP down', 'CORP down'),
-        'net': ('NET ↓  6K ↑  3K SUM ↓ 54M 310M 1.2G ↑ 2.1M 9.0M 40M', '↓6 ↑3'), 'wifi': ('WIFI  85%', '85'), 'eth': ('ETH 10.0.0.2', 'ETH 10.0.0.2'),
+        'net': ('NET ↓6K ↑3K SUM ↓ 54M 310M 1.2G ↑ 2.1M 9.0M 40M', '↓6 ↑3'), 'wifi': ('WIFI 85%', '85'), 'eth': ('ETH 10.0.0.2', 'ETH 10.0.0.2'),
         'time': ('Tue 29 Dec 16:42', 'Tue 29 Dec 16:42'),
     }
 
@@ -2287,7 +2287,7 @@ class RenderedConfigTests(unittest.TestCase):
                      'networksetup': 'printf "Hardware Port: Wi-Fi\\nDevice: en0\\n"'}
             items = self.run_sketchybar_script('sketchybar_status', stubs, {'RX': str(2000 * mib)})
             self.assertIn('label', items['net'], items)
-            self.assertTrue(items['net']['label'].endswith(' SUM ↓ 1.1G    - 1.9G ↑ 0.0M    - 0.0M'), items['net']['label'])
+            self.assertTrue(items['net']['label'].endswith(' SUM ↓ 1.1G - 1.9G ↑ 0.0M - 0.0M'), items['net']['label'])
             kept = (cache / 'netsum').read_text().splitlines()
             self.assertEqual([line.split()[2] for line in kept], [str(v * mib) for v in (0, 100, 700, 800, 900, 2000)])
 
@@ -2304,7 +2304,7 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual(items['temp']['label.color'], red)
             stubs['macmon'] = """echo '{"gpu_active_ratio":1.0,"sys_power":0.0,"temp":{"cpu_temp_avg":40.1}}'"""
             items = self.run_sketchybar_script('sketchybar_status', stubs)
-            self.assertEqual((items['temp']['label'], items['gpu']['label']), ('40°C', 'GPU 100%'))
+            self.assertEqual((items['temp']['label'], items['gpu']['label']), (' 40°C', 'GPU 100%'))
             self.assertNotEqual(items['temp']['label.color'], red)
             self.assertEqual([items['pwr'], items['fan']], [{'drawing': 'off'}] * 2)
             for fan in ('{"rpm":1003}', '{"max_rpm":0,"rpm":1003}'):  # no top speed to take a share of
@@ -2353,29 +2353,77 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual({item: v['label'] for item, v in items.items() if v['drawing'] == 'on'},
                              {item: clear for item, (clear, _) in self.FIT_FIELDS.items()})
 
-    def test_sketchybar_no_field_changes_width_with_its_value(self):
+    def sketchybar_shown(self, item, shown, level=0):
+        """The text measure() makes of each (second, label) shown in turn."""
         script = self.read('sketchybar_status')
         functions = ''.join(script[script.index(f'{f}() {{'):script.index('\n}\n', script.index(f'{f}() {{')) + 3]
-                            for f in ('agents_count', 'shrink', 'widest', 'measure'))
-        sums = 'SUM ↓    -    -    - ↑    -    -    -', 'SUM ↓ 999G 999G 999G ↑ 1.2G 9.0M  40M'
-        values = {
-            'cpu': ('CPU 05%', 'CPU 100%'), 'temp': ('9°C', '100°C'),
-            'gpu': ('GPU 0%', 'GPU 100%'), 'pwr': ('PWR 4W', 'PWR 140W'), 'fan': ('FAN 0%', 'FAN 20%', 'FAN 100%'),
-            'load': ('LOAD 0.01 0.10 1.00', 'LOAD 99.99 42.00 10.00'), 'ram': ('RAM 0.9/16', 'RAM 15.9/16'),
-            'disk.0': ('/ 9.5/931.5G', '/ 488.3/931.5G', '/ 812.0M/931.5G'),
-            'bat': ('BAT 5%', 'BAT ⚡100% 1:30', 'BAT 100% 12:00 18W'), 'vol': ('VOL 5%', 'VOL 100%', 'VOL muted'),
-            'mic': ('MIC on', 'MIC muted'), 'ctr': ('CTR 1', 'CTR 12'), 'vm': ('VM 1', 'VM 10'), 'ai': ('AI 0', 'Claude 2 Codex 1', 'Claude 12 Codex 3', 'Claude 2 Codex 1 Gemini 1'),
-            'net': (f'NET ↓  0K ↑  0K {sums[0]}', f'NET ↓   - ↑   - {sums[0]}', f'NET ↓999K ↑9.9G {sums[1]}',
-                    f'NET ↓1.0M ↑2.0M {sums[1]}'),
-            'eth': ('ETH 10.0.0.2', 'ETH 192.168.100.200'), 'wifi': ('WIFI   -', 'WIFI   5%', 'WIFI 100%'),
-            'vpn.0': ('CORP ?', 'CORP up', 'CORP down'),
-        }
-        run = 'cw=7826\n' + functions + 'for level in 0 1 2 3 4 5 6; do measure "$1" $level "$2"; echo "$w"; done\n'
-        for item, labels in values.items():
-            widths = {label: subprocess.run(['/bin/bash', '-uc', run, 'bash', item, label], capture_output=True,
-                                            text=True, check=True).stdout.split() for label in labels}
-            self.assertEqual(len({tuple(v) for v in widths.values()}), 1, f'{item}: {widths}')
-            self.assertEqual(len(widths[labels[0]]), 7, item)
+                            for f in ('agents_count', 'shrink', 'measure'))
+        run = 'cw=1000\n' + functions + ('item=$1 level=$2; shift 2\nwhile (($#)); do sec=$1; '
+                                         'measure "$item" "$level" "$2"; echo "$((w - 13))|$s"; shift 2; done\n')
+        args = [str(x) for pair in shown for x in pair]
+        out = subprocess.run([SKETCHYBAR_BASH, '-uc', run, 'bash', item, str(level), *args], capture_output=True,
+                             text=True, check=True)
+        self.assertEqual(out.stderr, '')
+        texts = []
+        for line in out.stdout.splitlines():
+            width, text = line.split('|')
+            self.assertEqual(int(width), len(text) + text.count('⚡'), text)  # the width sent is the text's
+            texts.append(text)
+        return texts
+
+    def test_sketchybar_words_hold_the_widest_of_the_last_300_seconds(self):
+        for item, shown, texts in (
+                # nothing reserved for what was not shown; grows at once; 300 s later the room goes
+                ('gpu', ((1000, 'GPU 7%'), (1002, 'GPU 100%'), (1004, 'GPU 7%'), (1301, 'GPU 7%'), (1302, 'GPU 7%')),
+                 ['GPU 7%', 'GPU 100%', 'GPU   7%', 'GPU   7%', 'GPU 7%']),
+                # exactly the widest of that time, each width by its own age
+                ('gpu', ((1000, 'GPU 100%'), (1200, 'GPU 12%'), (1300, 'GPU 7%'), (1499, 'GPU 7%'), (1500, 'GPU 7%')),
+                 ['GPU 100%', 'GPU  12%', 'GPU  7%', 'GPU  7%', 'GPU 7%']),
+                # needing the width again starts the wait over
+                ('gpu', ((1000, 'GPU 10%'), (1200, 'GPU 10%'), (1400, 'GPU 7%'), (1500, 'GPU 7%')),
+                 ['GPU 10%', 'GPU 10%', 'GPU  7%', 'GPU 7%']),
+                ('gpu', ((1000, 'GPU 100%'), (1299, 'GPU 10%'), (1300, 'GPU 7%')), ['GPU 100%', 'GPU  10%', 'GPU  7%']),
+                # a clock set back drops the room, instead of keeping it until the old time comes round
+                ('gpu', ((9000, 'GPU 10%'), (1000, 'GPU 7%')), ['GPU 10%', 'GPU 7%']),
+                # an agent provider that is gone takes no room
+                ('ai', ((1000, 'Claude 12'), (1002, 'Claude 12 Codex 1'), (1004, 'Claude 9')),
+                 ['Claude 12', 'Claude 12 Codex 1', 'Claude  9']),
+                # nor does another word get its room: values go by the name before them
+                ('ai', ((1000, 'Claude 12 Codex 1'), (1002, 'Codex 2 Gemini 1'), (1004, 'AI 0')),
+                 ['Claude 12 Codex 1', 'Codex 2 Gemini 1', 'AI 0']),
+                ('vpn.nc.0', ((1000, 'Work VPN 2 up, Long Name up'), (1002, 'B up'), (1004, 'C 3 up')),
+                 ['Work VPN 2 up, Long Name up', 'B up', 'C 3 up']),
+                ('vpn.0', ((1000, 'Mullvad missing'), (1002, 'Mullvad up')), ['Mullvad missing', 'Mullvad      up']),
+                ('bat', ((1000, 'BAT 85% 11:30 9W'), (1002, 'BAT 85% 9W')), ['BAT 85% 11:30 9W', 'BAT 85% 9W']),
+                ('bat', ((1000, 'BAT ⚡100% 1:30'), (1002, 'BAT 99% 12:30 9W')), ['BAT ⚡100% 1:30', 'BAT    99% 12:30 9W']),
+                # as typed: no pathname expansion
+                ('disk.0', ((1000, '/* 9.5/931.5G'),), ['/* 9.5/931.5G'])):
+            self.assertEqual(self.sketchybar_shown(item, shown), texts, shown)
+
+    def test_sketchybar_ticking_values_do_not_move_their_neighbours(self):
+        net = ('NET ↓999K ↑9.9M SUM ↓ 1.6M 500M 14M ↑ 3.0M 7.5M 16M', 'NET ↓0K ↑16K SUM ↓ 17M 5.1M 14M ↑ 3.0M 7.6M 16M',
+               'NET ↓1.0M ↑2.0M SUM ↓ 1.7M 5.1M 14M ↑ 3.0M 7.6M 16M')
+        for level in range(7):  # the shortened texts drop units: each level keeps widths of its own
+            texts = self.sketchybar_shown('net', [(1000, label) for label in net], level)
+            self.assertEqual({len(t) for t in texts}, {len(texts[0])}, texts)
+
+    def test_sketchybar_level_waits_like_the_widths_before_it_goes_back(self):
+        with tempfile.TemporaryDirectory() as name:
+            cache = Path(name, '.cache/sketchybar')
+            cache.mkdir(parents=True)
+
+            def level(label, quiet=0):
+                if quiet:
+                    (cache / 'widths').write_text(re.sub(r'@(\d+)', lambda m: f'@{int(m[1]) - quiet}',
+                                                         (cache / 'widths').read_text()))
+                (cache / 'fields').write_text(f'ai\ton\t0xffcdd6f4\t{label}\n')
+                self.run_sketchybar_script('sketchybar_status', {'__dir': name}, {'SENDER': 'refit'})
+                return int((cache / 'level').read_text()) if (cache / 'level').exists() else 0
+
+            (cache / 'widths').write_text('held_ai_0_Claude_1 x\nPATH 1@2\nheld_ai_0_Claude_1 40@\n\n')  # a damaged cache is ignored
+            (cache / 'room').write_text('80000\n')  # "Claude 5" takes 77 points, "Claude 10" 85, "CLD 10" 61
+            self.assertEqual([level(x) for x in ('Claude 5', 'Claude 10', 'Claude 5')], [0, 1, 1])
+            self.assertEqual(level('Claude 5', quiet=300), 0)
 
     def test_sketchybar_fit_keeps_the_level_without_a_room_and_ignores_stale_fields(self):
         with tempfile.TemporaryDirectory() as name:
@@ -2387,7 +2435,7 @@ class RenderedConfigTests(unittest.TestCase):
             (cache / 'level').write_text('6\n')
             items = self.run_sketchybar_script('sketchybar_status', {'__dir': name}, {'SENDER': 'refit'})
             self.assertEqual(items, {'ai': {'label': 'AI 0', 'label.color': '0xffcdd6f4', 'drawing': 'on',
-                                            'label.width': '225'}})  # as wide as the widest counts
+                                            'label.width': '45'}})  # its own four characters
             self.assertEqual((cache / 'fields').read_text(), fields)  # nothing new: not rewritten
             (cache / 'room').write_text('')  # caught mid-write, or not measured yet
             self.assertIsNone(self.run_sketchybar_script('sketchybar_status', {'__dir': name}, {'SENDER': 'refit'}))
