@@ -685,7 +685,7 @@ def ensure(args, out=print, home=None, root=None, make='make'):
     finally:
         for sig, handler in restore:
             signal.signal(sig, handler)
-    out('done: ' + ('the ensure timer starts missing standing agents (3 starts a day each at most)' if value
+    out('done: ' + ('the ensure timer starts missing standing agents (each at most 3 starts a day in one boot, 12 across boots)' if value
                     else 'ensure is off: nothing is started'))
     return 0
 

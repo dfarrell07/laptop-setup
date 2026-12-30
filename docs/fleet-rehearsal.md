@@ -22,7 +22,8 @@ Owner at the machine, in the checkout that holds `config.yml` (the checkout is c
 3. `make fleet-sign`: pulls, checks the todo hashes, shows the values, a typed `yes`, then two YubiKey touches (catalog, swarm). The one step
    the owner must do.
 4. `make fleet-post-sign CATALOG=<sha256> SWARM=<digest>` (the line `fleet-sign` printed). Read-only. Allow up to 4 minutes after the
-   signature before the scheduler's own `status` is judged.
+   signature before the scheduler's own `status` is judged. Exit 0 passes (it names the `todo-here done` command to run), 1 fails
+   and 3 means a check was skipped. A FAIL for a `blocked` agent alone clears at step 5: end that session, then run this again.
 5. End the hand-started sessions that do a listed agent's work ([how](agent-swarm.md#owner-workflow)), then
    `make fleet-ensure-on` (after `CHOICE=none`: `make fleet-ensure-off`). It refuses unless `agent-swarm ensure --plan` is clean and a
    start is possible, edits one line in `config.yml`, applies `agents_swarm` (no sudo, no vault) and re-reads the plan pinned to the
@@ -73,24 +74,26 @@ touch) and reports what differs:
 
 ## Silent-failure and human-needed risks, ranked
 
-1. Three starts in 24 hours is the cap per agent and every restart counts, so an agent that dies three times is `gave-up`: ensure exits 1
-   (a failed unit, nothing else shows it) and starts nothing until the ledger ages out (24 hours). A live `agent-swarm ensure` shows
+1. Three starts in one boot within 24 hours is the cap per agent (12 across boots) and every restart counts, so an agent that dies
+   three times is `gave-up`: ensure exits 1 (a failed unit, and the `agent-swarm-health` step of `make owner-todo`) and starts
+   nothing for it until the ledger ages out or, for the cap of 3, the machine reboots. A live `agent-swarm ensure` shows
    `gave-up`; `ensure --plan --json` shows `starts_left: 0` and `start_possible: false`, and `make fleet-ensure-on` then refuses (or, after
    its apply, rolls back), which looks like a fault in the make target.
-2. The apply enables the timer with `ignore_errors` and a debug warning: with no user manager (no linger, no session) the switch is on
-   and `fleet-ensure-on` passes, but nothing ticks. Check `systemctl --user is-active agent-swarm-ensure.timer` after step 5
-   (`loginctl show-user $USER -p Linger` must say `yes`; it does on the ThinkPad).
-3. `agents_swarm` did not list `agent_artifacts.py`, the posture file, the ensure unit templates or the launchd task files in its catalog
-   paths, so a change to them did not make `make state` call the chunk pending (fixed in this change).
-4. A start run from inside an agent session is refused (`AGENT_START_DEPTH` set): the timer never has it, but `agent-swarm ensure`
+2. The apply enables the timer with `ignore_errors` and a debug warning: with no user manager (no linger, no session) the timer does
+   not start, and `fleet-ensure-on` then fails and takes its change back. Check
+   `systemctl --user is-active agent-swarm-ensure.timer` after step 5 (`loginctl show-user $USER -p Linger` must say `yes`; it does on the ThinkPad).
+3. A start run from inside an agent session is refused (`AGENT_START_DEPTH` set): the timer never has it, but `agent-swarm ensure`
    typed in an agent's shell does and exits 1 when it has something to start. `fleet-agents.py` drops the variable for its own reads;
    the Scheduler handoff notes `agent-swarm validate` needing `env -u AGENT_START_DEPTH` too (the launcher check it runs).
-5. `fleet-ensure-on` and `fleet-ensure-off` run in the checkout you are in: in a checkout with another `config.yml` (a clone with its
+4. `fleet-ensure-on` and `fleet-ensure-off` run in the checkout you are in: in a checkout with another `config.yml` (a clone with its
    own) they act on that one, not the one the machine is applied from (the ThinkPad's is `~/laptop-setup`, not the `~/src` clone). A
    dirty or ahead checkout is refused, with nothing changed.
-6. The timer's `PATH` is `~/.local/bin:~/.npm-global/bin:/usr/local/bin:/usr/bin:/bin`: `agent-start`, `tmux`, `git` and `claude` are
+5. The timer's `PATH` is `~/.local/bin:~/.npm-global/bin:/usr/local/bin:/usr/bin:/bin`: `agent-start`, `tmux`, `git` and `claude` are
    found there on the ThinkPad; a tool installed elsewhere is not found by a tick, only by a terminal.
-7. One tick starts the missing agents one after the other (600 seconds each at most); a slow launcher delays the rest and the next
+6. One tick starts the missing agents one after the other (600 seconds each at most); a slow launcher delays the rest and the next
    tick starts only when the run has ended.
-8. The standing prompts are signed, so a prompt change means a new serial, a new touch pair and `fleet-sign` again; ensure keeps
-   running the old applied snapshot meanwhile (`agent-swarm status` shows `spec: changed`).
+7. The standing prompts are signed, so a prompt change means a new serial, a new touch pair and `fleet-sign` again; ensure keeps
+   running the old applied snapshot meanwhile (`agent-swarm status` shows `spec: changed`). After that signature, a running agent
+   whose entry or prompt changed keeps the old definition and every timer run fails until it is stopped:
+   `agentd stop NAME` for
+   each agent reported as running an older definition.
