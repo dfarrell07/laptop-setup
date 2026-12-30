@@ -905,10 +905,10 @@ class RenderedConfigTests(unittest.TestCase):
         update = self.run_linux_bar({'virsh': 'printf "a\\n"', 'podman': 'printf "c1\\n"'})
         self.assertRegex(update, r'"full_text":"CTR 1".*"full_text":"VM 2".*"full_text":"AI 0".*"name":"wireless"')
 
-    def test_bar_net_rates_are_four_characters(self):
+    def test_bar_net_rates_are_at_most_four_characters(self):
         rate = re.search(r'^rate\(\) \{.*?^\}$', self.read('bar_status'), re.M | re.S).group(0)
-        cases = {0: '  0K', 1023: '  0K', 1536: '  1K', 999 * 2**10: '999K', 1000 * 2**10: '0.9M',
-                 3 * 2**19: '1.5M', 12 * 2**20: ' 12M', 999 * 2**20: '999M', 5 * 2**29: '2.5G', 123 * 2**30: '123G'}
+        cases = {0: '0K', 1023: '0K', 1536: '1K', 999 * 2**10: '999K', 1000 * 2**10: '0.9M',
+                 3 * 2**19: '1.5M', 12 * 2**20: '12M', 999 * 2**20: '999M', 5 * 2**29: '2.5G', 123 * 2**30: '123G'}
         script = rate + ''.join(f'\nrate x {b}; printf "%s|" "$x"' for b in cases)
         result = subprocess.run(['bash', '-c', script], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.stdout.split('|')[:-1], list(cases.values()), result.stderr)
@@ -975,10 +975,20 @@ class RenderedConfigTests(unittest.TestCase):
                                     env=dict(os.environ, PATH=f'{stubs}:/usr/bin:/bin', HOME=name))
             self.assertEqual(result.stderr, '')
             first, second = result.stdout.splitlines()[-2:]
-            self.assertIn('{"name":"net","full_text":"NET ↓   - ↑   -"},{"name":"netsum",', first)  # no sample yet
+            self.assertIn('{"name":"net","full_text":"NET ↓- ↑-"},{"name":"netsum",', first)  # no sample yet
             self.assertRegex(second, r'\{"name":"net","full_text":"NET ↓( {0,2}\d+|\d\.\d)[KMG] ↑( {0,2}\d+|\d\.\d)[KMG]"'
                                      r'(,"color":"#[0-9a-fA-F]{6}")?\},\{"name":"netsum","full_text":"SUM ↓ - - - ↑ - - -"\},\{"name":"wireless"')
             json.loads(second.lstrip(','))
+
+    def test_bar_fields_hold_their_width_while_values_change(self):
+        script = self.read('bar_status')
+        function = re.search(r'^hold_words\(\) \{.*?^\}$\n', script, re.M | re.S).group(0)
+        run = function + ('declare -A held=() held_at=(); hold_s=300\n'
+                          'show() { hold_words f "$1"; printf "%s|\\n" "$shrunk"; }\n'
+                          'show "NET 9K"; show "NET 999K"; show "NET 9K"; SECONDS=$((SECONDS + 301)); show "NET 9K"')
+        out = subprocess.run(['bash', '-uc', run], capture_output=True, text=True, check=True, timeout=30).stdout
+        # nothing reserved before it was needed; grows at once; holds; shrinks once the room has gone unused for long
+        self.assertEqual(out, 'NET 9K|\nNET 999K|\nNET   9K|\nNET 9K|\n')
 
     def run_bar(self, script_text, directory, i3status_updates, stubs=None, env=None, timeout=60):
         """Run a rendered Linux bar wrapper against a stub i3status that prints the given update arrays (JSON text;
@@ -1007,6 +1017,8 @@ class RenderedConfigTests(unittest.TestCase):
         result = subprocess.run(['bash', str(script)], capture_output=True, text=True, timeout=timeout,
                                 env=dict(os.environ, PATH=f'{stub_dir}:{clean_system_path()}', HOME=str(directory), **(env or {})))
         arrays = [json.loads(line.lstrip(',')) for line in result.stdout.splitlines() if line.lstrip(',').startswith('[{')]
+        for block in (b for array in arrays for b in array):  # without the padding that holds a field's width
+            block['full_text'] = ' '.join(block['full_text'].split())
         return arrays, result
 
     @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3, timeout')
@@ -1504,7 +1516,7 @@ class RenderedConfigTests(unittest.TestCase):
         clear = by_name(full)
         self.assertEqual({k: clear[k] for k in ('load', 'agents', 'temp_GPU', 'memory', 'battery', 'volume', 'wireless')},
                          {'load': 'LOAD 0.95 0.40 0.36', 'agents': 'Claude 2 Codex 1', 'temp_GPU': 'GPU 37.0\u00b0C',
-                          'memory': 'RAM 4.5/61.4', 'battery': 'BAT 96%', 'volume': 'VOL muted', 'wireless': 'WIFI  63%'})
+                          'memory': 'RAM 4.5/61', 'battery': 'BAT 96%', 'volume': 'VOL muted', 'wireless': 'WIFI 63%'})
         self.assertEqual(clear['cpu_temperature'], 'CPU 43.8\u00b0C')
         self.assertEqual(clear['vms'], 'VM 1')
         self.assertEqual(disks(full), ['/ 259.2/952.3G', '/tmp 812.0M/1.1T'])
@@ -1534,7 +1546,7 @@ class RenderedConfigTests(unittest.TestCase):
                          ('CPU 43.8', 'GPU 37.0', 'BAT 96', 'WIFI 63'))
         self.assertEqual(disks(levels[1]), ['/ 259.2/952.3', '/tmp 812.0M/1.1T'])  # the unit stays where they differ
         # 3 no label on RAM and BAT; 4 none on CPU usage and LOAD, still three averages
-        self.assertEqual((texts[2]['memory'], texts[2]['battery'], texts[2]['cpu_usage']), ('4.5/61.4', '96', 'CPU 09'))
+        self.assertEqual((texts[2]['memory'], texts[2]['battery'], texts[2]['cpu_usage']), ('4.5/61', '96', 'CPU 09'))
         self.assertEqual((texts[3]['cpu_usage'], texts[3]['load']), ('09', '0.95 0.40 0.36'))
         # 5 no label on the rest, the agents as counts; 6 only the first load average
         self.assertEqual({k: texts[4][k] for k in ('cpu_temperature', 'temp_GPU', 'temp_SSD', 'volume', 'agents', 'vms')},
@@ -1551,7 +1563,7 @@ class RenderedConfigTests(unittest.TestCase):
         self.assertEqual(names_of(many), names_of(full))
         self.assertNotEqual(by_name(many), clear)
         self.assertEqual(run(wide, ['1', '2']), run(wide - 3, ['1']))  # each button: its name's length + 2
-        self.assertEqual(run(wide, sway=False), run(wide - 3, ten))  # no sway: ten buttons reserved
+        self.assertEqual(run(wide, sway=False), run(wide, ten))  # no sway: ten buttons reserved
         # the bar strips workspace names: "1:laptop-setup" is a button "1"
         self.assertEqual(run(wide, ['1:laptop-setup']), run(wide, ['1']))
         # the busiest output counts, not all of them added
@@ -2681,7 +2693,7 @@ class RenderedConfigTests(unittest.TestCase):
                                         env=dict(os.environ, PATH=f'{stubs}:/usr/bin:/bin', HOME=name, BAR_PSI_MEMORY=str(psi)))
                 blocks = json.loads(result.stdout.splitlines()[-1])
                 ram = next(b for b in blocks if b['name'] == 'memory')
-                self.assertEqual((ram['full_text'], ram.get('color')), ('RAM 13.9/61.4', color), avg10)
+                self.assertEqual((ram['full_text'], ram.get('color')), ('RAM 13.9/61', color), avg10)
                 self.assertFalse(any(b['name'] == 'stall' for b in blocks))  # one field: no separate stall
 
     @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
