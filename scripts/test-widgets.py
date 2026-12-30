@@ -24,12 +24,15 @@ SPEC.loader.exec_module(collect)
 
 NOW = 1_800_000_000
 SPECIES = {
-    'bird': 'gannet loon scoter pelican osprey sanderling willet',
-    'whale': 'rightwhale humpback', 'shell': 'shellbed eggcase', 'turtle': 'seaturtle turtletracks',
-    'jellyfish': 'jelly', 'crab': 'ghostcrab molecrab', 'shark': '',
+    'bird': 'gannet loon scoter pelican osprey sanderling willet '
+            'laughinggull ringbill cormorant royaltern turnstone oystercatcher skimmer egret',
+    'whale': 'rightwhale humpback', 'shell': 'shellbed eggcase coquina sharktooth whelk sanddollar seastar',
+    'turtle': 'seaturtle turtletracks',
+    'jellyfish': 'jelly manowar combjelly', 'crab': 'ghostcrab molecrab horseshoe fiddler', 'shark': '',
     'fish': 'smallshark dogfish whiting blackdrum reddrum speckledtrout bluefish spot '
-            'croaker sheepshead flounder spanish kingmackerel pompano',
-    'dolphin': 'dolphin', 'seal': 'seal', 'ray': 'ray',
+            'croaker sheepshead flounder spanish kingmackerel pompano weakfish stingray puffer',
+    'leaper': 'mullet',
+    'dolphin': 'dolphin', 'seal': 'seal', 'ray': 'ray', 'butterfly': 'monarch',
 }
 
 
@@ -470,7 +473,9 @@ class CollectTests(unittest.TestCase):
         self.assertEqual([shown[n]['icon'] for n in ('Whale', 'Glow', 'Jelly', 'Drum')], ['whale', 'sparkles', 'jelly', 'fish'])
         self.assertEqual((shown['Whale']['season']['text'], shown['Whale']['season']['most']), ('0.6%', '0.6%'))
         self.assertEqual([r['text'] for r in rows if r.get('spare')], ['Glow', 'Jelly'])  # what a short screen leaves out
-        self.assertTrue(all('estimated' in shown[n]['detail'] for n in ('Wildlife', 'Fish to catch')))
+        self.assertTrue(all('rough' in shown[n]['detail'] for n in ('Wildlife', 'Fish to catch')))
+        rare, common = animal('Rare', 0.3, *[0.1] * 11), animal('Common', 60, *[80] * 5, 30, *[80] * 5)
+        self.assertEqual([r['text'] for r in collect.animals([rare, common], dt.date(2027, 1, 16))[0][1:]], ['Common', 'Rare'])
         trends = [collect.animals(given[1:2], dt.date(2026, month, 20))[0][1]['season']['trend'] for month in (11, 3)]
         self.assertEqual(trends, [1, -1])
         for bad in ({'name': 'x'}, 5, animal('x', *[1] * 11, 101), {'name': 'x', 'chance': [1] * 11}, {'name': 'x', 'chance': [None] * 12}):
