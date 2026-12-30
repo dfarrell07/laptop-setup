@@ -4896,12 +4896,17 @@ class AgentStartResume(AgentStartBase):
 
     def test_reap_does_not_stop_a_session_that_is_running_again_when_it_gets_the_lock(self):
         self.started()
-        self.reboot()  # ended: reap decides to stop it ...
+        go = self.work / 'go'
+        # a session that is idle, then writes: idle for the limit at reap's first look, working again when it gets the lock
+        subprocess.run(['tmux', '-S', str(self.sock()), 'respawn-pane', '-k', '-t', f'={S}:',
+                        f'while [ ! -e {go} ]; do sleep 0.2; done; echo working; sleep 300'], check=True)
+        time.sleep(3)
         lock = self.hold_the_run_lock()
-        waiting = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'reap', '--ended-only'], env=self.env(),
+        waiting = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'reap', '--older-than', '2s'], env=self.env(),
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.work)
         time.sleep(2)  # past its look at the sessions, at the lock
-        subprocess.run(['tmux', '-S', str(self.sock()), 'new-session', '-d', '-s', S, 'sleep 300'], check=True)  # ... then it runs
+        go.write_text('')
+        time.sleep(1)  # its output is the activity
         fcntl.flock(lock, fcntl.LOCK_UN)
         out, err = waiting.communicate(timeout=60)
         self.assertEqual(waiting.returncode, 0, out + err)
