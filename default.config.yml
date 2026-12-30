@@ -496,6 +496,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     desktop_widgets_location: {name: Town, lat: 0.0, lon: 0.0} (weather, waves and US storm alerts),
 #     desktop_widgets_tide_station: '0000000' (NOAA), desktop_widgets_beach_faces: 180 (compass degrees out to sea),
 #     desktop_widgets_wave_depth: 3 (metres of water the length of the waves is worked out for),
+#     desktop_widgets_beach_behind: sound (what lies inland of the beach, to name where the wind comes from),
 #     desktop_widgets_beach_animals: [{name: Gannet, icon: bird, where: offshore, note: Steep dives,
 #       chance: [60, 60, 50, 20, 5, 1, 0, 0, 1, 5, 30, 50]}] (estimated percent in an hour, January first; icon fish: a catch).
 #     desktop_widgets_calendar: true (default false) adds a Calendar card with today's and tomorrow's next events. After

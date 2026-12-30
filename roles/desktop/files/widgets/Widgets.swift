@@ -21,6 +21,7 @@ struct Row: Decodable {
     var legend: [[String]]?, body: [Row]?
     var lead: String?, name: String?, gap: Double?  // a list row
     var note: String?, season: Season?, times: [Until]?, spare: Bool?
+    var columns: [String]?  // over a list of seasons: low, the line, high, now
     var tall: Bool?  // ours, where there is room: a list's text on as many lines as it needs, an animal's note under it
 }
 // What collect.py knows of the beach now. What is missing was not known, and is not drawn.
@@ -30,7 +31,8 @@ struct Body: Decodable {
     let text: String?, lit: Double?, limb: Double?, rise: Double?, past: [[[Double]]]?, ahead: [[[Double]]]?
 }
 struct Air: Decodable { let text: String; let detail: String; let cloud: Double; let kind: String; let heavy: Bool }
-struct Wind: Decodable { let speed: Double; let text: String; let toward: Double? }  // toward: 0 out to sea
+// toward: 0 out to sea; side: from the ocean, from behind the beach or along it
+struct Wind: Decodable { let speed: Double; let text: String; let toward: Double?; let side: String?, title: String?, behind: String? }
 struct Waves: Decodable { let height: Double; let period: Double; let text: String; let every: String?, length: String?, depth: String? }
 struct Tide: Decodable {
     let height: Double, low: Double, high: Double, from: Double, to: Double; let rising: Bool
@@ -101,6 +103,7 @@ final class BoardView: NSView {
         if let chart = row.chart { return chart.kind == "sea" ? 108 : 126 }
         if let legend = row.legend { return CGFloat(places(legend, width).last!.y) + 28 }
         if row.season != nil { return row.tall == true ? 37 : 21 }
+        if row.columns != nil { return line + 15 }
         return row.left != nil ? 36 : row.range != nil ? 27 : line
     }
 
@@ -305,6 +308,13 @@ final class BoardView: NSView {
             text(row.text, NSRect(x: start, y: rect.minY, width: rect.maxX - start - taken, height: line), .body, color)
             text(detail, NSRect(x: rect.minX, y: rect.minY + (beside == .small ? 2 : 0), width: rect.width, height: line), beside,
                  row.color == nil ? dim : color, align: .right)
+        }
+        if let columns = row.columns, columns.count == 4 {  // each over its own column, as draw(Season) sets them
+            let end = rect.maxX - 14, from = rect.minX + 212, to = end - 90, y = rect.minY + line - 1
+            text(columns[0], NSRect(x: from - 60, y: y, width: 51, height: 15), .small, dim, align: .right)
+            text(columns[1], NSRect(x: from, y: y, width: to - from, height: 15), .small, dim, align: .center)
+            text(columns[2], NSRect(x: to + 9, y: y, width: 36, height: 15), .small, dim)
+            text(columns[3], NSRect(x: end - 46, y: y, width: 46, height: 15), .small, plain, bold: true, align: .right)
         }
         if let chart = row.chart {
             draw(chart, NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height - 8))
@@ -849,6 +859,17 @@ extension BoardView {
         }
         if let wind = scene.wind {
             var beside = x0 + 50
+            if let toward, let title = wind.title {
+                windFrom(NSPoint(x: x0 + pad, y: y0 + 56), toward, wind.side ?? "", wind.behind ?? "")
+                label(title, NSRect(x: x0 + pad + 54, y: y0 + 63, width: 200, height: line), .body, bold: true)
+                label(wind.text, NSRect(x: x0 + pad + 54, y: y0 + 83, width: 220, height: 16), .small)
+                if wind.side == "behind" {  // what brings the bugs, marked in its color
+                    colors["warn"]!.setFill()
+                    let wide = size(title, .body).width * 1.06
+                    NSRect(x: x0 + pad + 54, y: y0 + 81, width: min(wide, 200), height: 2).fill()
+                }
+                taken.append(NSRect(x: x0 + pad, y: y0 + 54, width: 270, height: 56))
+            }
             if let toward {
                 let pole = NSPoint(x: x0 + w * 0.17, y: ground), top = NSPoint(x: pole.x, y: ground - 58)
                 stroke([pole, NSPoint(x: top.x, y: top.y - 11)], rgb(0xeff1f5, 0.95), 2)
@@ -856,7 +877,7 @@ extension BoardView {
                 taken.append(NSRect(x: top.x - 24, y: top.y - 30, width: 48, height: 60))
                 beside = pole.x + 16
             }
-            note(wind.text, NSPoint(x: beside, y: ground - 10))
+            if wind.title == nil { note(wind.text, NSPoint(x: beside, y: ground - 10)) }
         }
         for (i, name) in life.filter({ ["crab", "shell"].contains($0) }).prefix(2).enumerated() {
             creature(name, NSPoint(x: x0 + w * (i == 0 ? 0.76 : 0.83), y: ground - 1), 13, mix(0xb4a6b0, 0x5f4c42, light))
@@ -909,15 +930,46 @@ extension BoardView {
         NSGraphicsContext.restoreGraphicsState()
     }
 
+    // A small plan of the land as it lies from the beach: the ocean ahead at the top, what is behind at the bottom, and an
+    // arrow across it the way the wind blows. The water it comes from is lit.
+    func windFrom(_ at: NSPoint, _ toward: CGFloat, _ side: String, _ behind: String) {
+        let box = NSRect(x: at.x, y: at.y, width: 46, height: 52)
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(roundedRect: box, xRadius: 7, yRadius: 7).addClip()
+        (side == "ocean" ? rgb(0x2f86c9) : rgb(0x27455e)).setFill()
+        NSRect(x: box.minX, y: box.minY, width: box.width, height: 20).fill()
+        rgb(0xc9b28a).setFill()
+        NSRect(x: box.minX, y: box.minY + 20, width: box.width, height: 12).fill()
+        (side == "behind" ? rgb(0xd98e32) : rgb(0x3d5650)).setFill()
+        NSRect(x: box.minX, y: box.minY + 32, width: box.width, height: 20).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        let way = NSPoint(x: sin(toward), y: -cos(toward)), across = NSPoint(x: -way.y, y: way.x)
+        func point(_ along: CGFloat, _ off: CGFloat = 0) -> NSPoint {
+            NSPoint(x: box.midX + way.x * along + across.x * off, y: box.midY + way.y * along + across.y * off)
+        }
+        let arrow = NSBezierPath()
+        arrow.move(to: point(21))
+        for (along, off) in [(7, 9), (7, 3), (-20, 3), (-20, -3), (7, -3), (7, -9)] as [(CGFloat, CGFloat)] {
+            arrow.line(to: point(along, off))
+        }
+        arrow.close()
+        arrow.lineWidth = 2.5
+        rgb(0x11111b, 0.9).setStroke()
+        arrow.stroke()
+        rgb(0xffffff).setFill()
+        arrow.fill()
+    }
+
     // A windsock on its pole as seen from the beach: a cone that points where the wind blows, foreshortened when that is out
-    // to sea (toward 0) or at the viewer. It hangs in a calm and stands out from 17 mph (15 knots).
+    // to sea (toward 0) or at the viewer. It sags in a light air, less than a real one so that its way still
+    // reads, and stands out from 15 mph.
     func windsock(_ top: NSPoint, _ toward: CGFloat, _ speed: CGFloat) {
-        let droop = (1 - min(speed / 17, 1)) * 1.25, long: CGFloat = 46
+        let droop = (1 - min(speed / 15, 1)) * 0.7, long: CGFloat = 46
         let right = sin(toward) * cos(droop), away = cos(toward) * cos(droop), down = sin(droop)
         // seen a little from above: what is farther out stands higher, and all of it smaller
         func ring(_ part: CGFloat) -> NSBezierPath {
             let size = 1 - 0.3 * away * part, r = (9 - 4.5 * part) * size
-            let center = NSPoint(x: top.x + long * part * right * size, y: top.y + long * part * (down - away * (away > 0 ? 0.65 : 0.5)) * size)
+            let center = NSPoint(x: top.x + long * part * right * size, y: top.y + long * part * (down - away * (away > 0 ? 0.85 : 0.7)) * size)
             // the round opening is turned as the cone is: a circle seen from its end, a line from the side
             let flat = max(sqrt(max(1 - right * right - down * down, 0)), 0.22), turn = NSAffineTransform()
             turn.translateX(by: center.x, yBy: center.y)
