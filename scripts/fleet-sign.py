@@ -933,10 +933,11 @@ def swarm_floor_refusal(argv, env, cwd, log):
     return None
 
 
-def prepare(home, root):
+def prepare(home, root, as_main=False):
     """What the owner is shown and what gets signed, from the staging folders as they are now: (staged, notes, digests, the
     render to stage after the yes, or None). The render of a clean main and the generation bump are applied in memory,
-    so every hash here is of the bytes that would be installed. fleet-sign and --preview both run exactly this."""
+    so every hash here is of the bytes that would be installed. fleet-sign and --preview both run exactly this. as_main (--as-main,
+    a preview only): the checkout is a copy of a commit of main, so staging that is older is rendered as on a clean main."""
     staged = read_staged(home)
     notes = []
     machine = 'macos' if sys.platform == 'darwin' else 'linux'  # the stager's own default
@@ -946,6 +947,7 @@ def prepare(home, root):
     if checkout_state(root) != (where, on_main):  # what is said of the commit must hold for what was rendered from it
         raise Refusal('the checkout changed while it was read: nothing changed here, run the same command again')
     differ = render_differences(want, staged['delegate-cron'])
+    on_main = on_main or as_main
     restage = bool(differ) and on_main
     more = f' (+{len(differ) - 5} more)' if len(differ) > 5 else ''
     if differ and not on_main:
@@ -981,13 +983,13 @@ def post_sign_line(catalog_sha, swarm_digest_):
     return f'make fleet-post-sign CATALOG={catalog_sha} SWARM={swarm_digest_}'
 
 
-def preview(home, root, out):
+def preview(home, root, out, as_main=False):
     """The values `make fleet-sign` would show for the staging as it is now, and the fleet-post-sign line it would print. Reads only: no
     key, no touch, no install, no config.yml write."""
     try:
         # the refusals a real run makes before it shows anything, with a stand-in key (none of them depend on which key)
         config_after(read_config(root / 'config.yml'), 'ssh-sk-placeholder PREVIEWKEYPLACEHOLDER preview')
-        staged, notes, digests, _restage = prepare(home, root)
+        staged, notes, digests, _restage = prepare(home, root, as_main)
     except Refusal as err:
         out(f'fleet-sign-preview: refused, as fleet-sign would: {safe(err)}')
         return 2
@@ -1013,6 +1015,7 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
     parser = argparse.ArgumentParser(prog='fleet-sign', description=__doc__.splitlines()[0])
     parser.add_argument('--key', help='the touch key public file (id_..._sk.pub) next to its handle')
     parser.add_argument('--preview', action='store_true', help='print the catalog sha256, swarm digest and fleet-post-sign line a run would show')
+    parser.add_argument('--as-main', action='store_true', help='with --preview: judge this checkout as a clean main (fleet-hashes-check)')
     args = parser.parse_args(argv)
     home = home or Path.home()
     root = root or ROOT
@@ -1020,7 +1023,9 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
         out('fleet-sign: run it as yourself, not root')
         return 2
     if args.preview:
-        return preview(home, root, out)
+        return preview(home, root, out, args.as_main)
+    if args.as_main:
+        parser.error('--as-main needs --preview')
     if not args.key:
         parser.error('--key is required (or --preview)')
     tty = (sys.stdin.isatty() and sys.stdout.isatty()) if tty is None else tty

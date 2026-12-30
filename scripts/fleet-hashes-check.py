@@ -100,7 +100,9 @@ def preview_at(ref, python, config, repo):
                 (tree / 'config.yml').chmod(0o600)
             except OSError as err:
                 raise Unknown(f'could not copy {config}: {err}') from None
-        done = run([python, str(tree / 'scripts/fleet-sign.py'), '--preview'], timeout=300, cwd=tree)
+        # the copy is detached, where fleet-sign refuses staging older than the tree; on a clean main it renders the tree, so ask for that
+        judge = ['--as-main'] if ref in ('origin/main', 'refs/remotes/origin/main') else []
+        done = run([python, str(tree / 'scripts/fleet-sign.py'), '--preview', *judge], timeout=300, cwd=tree)
         if done.returncode != 0:
             raise Unknown(f'fleet-sign --preview at {ref} exited {done.returncode}:\n' + (done.stdout + done.stderr)[-800:])
         return parse_preview(done.stdout)

@@ -129,6 +129,21 @@ class RealGit(unittest.TestCase):
             self.assertEqual(fhc.preview_at('HEAD', 'python3', repo / 'config.yml', repo), (CAT, OTHER))
             self.assertEqual(subprocess.run(['git', '-C', str(repo), 'worktree', 'list'], capture_output=True, text=True).stdout.count('\n'), 1)
 
+    def test_only_origin_main_is_previewed_as_a_clean_main(self):
+        """Older staging is refused in a detached copy: without --as-main a prompt merged to main read as "cannot tell", never as moved."""
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d) / 'repo'
+            repo.mkdir()
+            self.git(repo, 'init', '-q', '-b', 'main')
+            self.make_repo(repo, SWARM)
+            script = repo / 'scripts/fleet-sign.py'
+            script.write_text('import sys\nif "--as-main" not in sys.argv: sys.exit("refused: older staging")\n' + script.read_text().split('\n', 1)[1])
+            self.git(repo, 'commit', '-qam', 'refuses')
+            self.git(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+            self.assertEqual(fhc.preview_at('origin/main', 'python3', repo / 'config.yml', repo), (CAT, SWARM))
+            with self.assertRaises(fhc.Unknown):  # his own tree: a refusal there is what fleet-sign would say too
+                fhc.preview_at('HEAD', 'python3', repo / 'config.yml', repo)
+
     def test_a_relative_python_path_is_resolved_before_the_worktree_runs_it(self):
         """`make fleet-hashes-check` passes .venv/bin/python3 when the checkout has a venv; the preview runs in another folder."""
         with tempfile.TemporaryDirectory() as d:
