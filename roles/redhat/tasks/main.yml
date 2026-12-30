@@ -15,6 +15,7 @@
   register: _rh_cert_result
 
 - name: Record cert package install failure
+  tags: [become]
   ansible.builtin.include_tasks: "{{ common_project_root }}/common/tasks/csb-failure-handler.yml"
   vars:
     _csb_role: redhat
@@ -57,6 +58,7 @@
   register: _vpn_result
 
 - name: Record VPN package install failure
+  tags: [become]
   ansible.builtin.include_tasks: "{{ common_project_root }}/common/tasks/csb-failure-handler.yml"
   vars:
     _csb_role: redhat
@@ -101,6 +103,7 @@
       not in ['/sbin/nologin', '/usr/sbin/nologin', '/usr/bin/nologin', '/bin/false']
 
 - name: Record splunk account hardening failure
+  tags: [become]
   ansible.builtin.include_tasks: "{{ common_project_root }}/common/tasks/csb-failure-handler.yml"
   vars:
     _csb_role: redhat

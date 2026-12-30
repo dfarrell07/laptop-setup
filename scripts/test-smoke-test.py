@@ -3278,6 +3278,7 @@ class DriveSyncSmokeTests(unittest.TestCase):
             # launchctl print gui/<uid>/<label>: the job's state, "Could not find service" (rc 113) when it is not loaded,
             # or an unrelated error (JOB=error)
             (stubs / 'launchctl').write_text('#!/bin/sh\n[ "$JOB" != error ] || { echo "Operation not permitted" >&2; exit 5; }\n'
+                                             'if [ "$JOB" = absent ]; then case $2 in gui/*) echo "Could not find domain" >&2; exit 112;; esac; JOB=; fi\n'
                                              '[ -n "$JOB" ] || { echo "Could not find service" >&2; exit 113; }\n'
                                              'case $2 in gui/*) printf "%b\\n" "$JOB" ;; '
                                              '*) echo "Could not find domain" >&2; exit 113 ;; esac\n')
@@ -3577,7 +3578,8 @@ class DriveSyncSmokeTests(unittest.TestCase):
         # a failed unit is not running, nor is an inactive or missing one
         got = self.run_block(True, systemd='is-failed:drive-sync-push.service', **work)
         self.assertEqual(got['drive-sync-push'], 'PASS not applicable (work machine)')
-        # launchd: "Could not find" with rc 113 is not loaded; any other answer is not a proof of that
+        # No GUI domain (112), no service in the user domain (113). A query error proves neither.
+        self.assertEqual(self.run_block(False, job='absent', **work)['drive-sync-push'], 'PASS not applicable (work machine)')
         got = self.run_block(False, job='error', **work)
         self.assertTrue(got['drive-sync-push'].startswith('FAIL a personal Drive push job is loaded or running'), got)
         self.assertTrue(got['drive-pull-readonly'].startswith('FAIL a push job is loaded or running'), got)

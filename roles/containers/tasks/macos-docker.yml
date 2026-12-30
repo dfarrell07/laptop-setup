@@ -40,6 +40,22 @@
     mode: "0755"
   when: _containers_docker_shim_wanted | bool
 
+- name: Inspect the local docker command without following links (macOS)
+  ansible.builtin.stat:
+    path: "{{ ansible_facts['user_dir'] }}/.local/bin/docker"
+    get_checksum: false
+    get_mime: false
+  register: _containers_docker_command
+
+- name: Check for a laptop-setup docker shim (macOS)
+  ansible.builtin.command:
+    argv: [/usr/bin/grep, -qF, "Managed by laptop-setup (containers chunk)", "{{ ansible_facts['user_dir'] }}/.local/bin/docker"]
+  register: _containers_docker_shim_ours
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: _containers_docker_command.stat.isreg | default(false)
+
 - name: Deploy the docker-to-podman shim (macOS)
   ansible.builtin.copy:
     dest: "{{ ansible_facts['user_dir'] }}/.local/bin/docker"
@@ -48,21 +64,14 @@
       #!/bin/sh
       # Managed by laptop-setup (containers chunk): docker runs podman, as podman-docker does on Linux
       exec "{{ containers_podman_bin }}" "$@"
-  when: _containers_docker_shim_wanted | bool
+  when:
+    - _containers_docker_shim_wanted | bool
+    - not _containers_docker_command.stat.exists or _containers_docker_shim_ours.rc | default(1) == 0
 
-- name: Remove the docker shim when it is not wanted (macOS)
-  when: not _containers_docker_shim_wanted | bool
-  block:
-    - name: Check for a laptop-setup docker shim (macOS)
-      ansible.builtin.command:
-        argv: [/usr/bin/grep, -qF, "Managed by laptop-setup (containers chunk)", "{{ ansible_facts['user_dir'] }}/.local/bin/docker"]
-      register: _containers_docker_shim_ours
-      changed_when: false
-      failed_when: false
-      check_mode: false
-
-    - name: Remove the laptop-setup docker shim (macOS)
-      ansible.builtin.file:
-        path: "{{ ansible_facts['user_dir'] }}/.local/bin/docker"
-        state: absent
-      when: _containers_docker_shim_ours.rc == 0
+- name: Remove the laptop-setup docker shim (macOS)
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/.local/bin/docker"
+    state: absent
+  when:
+    - not (_containers_docker_shim_wanted | bool)
+    - _containers_docker_shim_ours.rc | default(1) == 0

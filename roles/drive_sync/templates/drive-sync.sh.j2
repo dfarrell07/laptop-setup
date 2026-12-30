@@ -196,6 +196,8 @@ push() {
   return "$failed"
 }
 
+{% include 'pulled-paths.sh.j2' %}
+
 pull() {
   [[ $# -eq 2 ]] || die "usage: drive-sync pull <account> <host>/<path>"
   local account=$1 path=${2%/} host dest
@@ -217,13 +219,24 @@ pull() {
   fi
   local stat
   stat=$(rc lsjson --stat "$src") || die "nothing to pull at $src"
-  # A full restore (or the pull that left the marker) clears it on success; a subpath pull never clears a marker
-  # left by a failed full restore, so pushes stay refused until the whole copy is back
-  local created=false
-  [[ -n $restoring && $path == "$HOST" ]] && created=true
-  if [[ -n $restoring && ! -e $restoring ]]; then
-    mkdir -p "$ROOT/$account" && touch "$restoring" || die "cannot write $restoring"
-    created=true
+  # A subpath restored into an empty account leaves a partial tree. Only a full restore may
+  # unblock pushes then, or after a failed restore. Count only files a push would include.
+  local clear_marker=false local_files
+  if [[ -n $restoring ]]; then
+    mkdir -p "$ROOT/$account"
+    if [[ $path == "$HOST" ]]; then
+      clear_marker=true
+    elif [[ ! -e $restoring ]]; then
+      local_files=$(rc lsf -R --files-only "${FILTERS[@]}" "$ROOT/$account") || die "cannot list $ROOT/$account"
+      [[ -z $local_files ]] || clear_marker=true
+    fi
+    touch "$restoring" || die "cannot write $restoring"
+  else
+    [[ $path != *[[:cntrl:]]* ]] || die "bad path '$2'"
+    local parts=()
+    IFS=/ read -ra parts <<<"$path"
+    check_pulled_path "$account"
+    no_links_below_pulled "$account" "$dest" "${parts[@]}"
   fi
   if grep -q '"IsDir": *false' <<<"$stat"; then  # one file
     mkdir -p "$(dirname "$dest")"
@@ -232,7 +245,7 @@ pull() {
     mkdir -p "$dest"
     rc copy "$src" "$dest" "${FILTERS[@]}" "${opts[@]}"
   fi
-  if $created; then rm -f -- "$restoring"; fi
+  if $clear_marker; then rm -f -- "$restoring"; fi
 }
 
 # After a reinstall (new machine-id): claim this host's folder and restore it in one step. Pushes refuse until the

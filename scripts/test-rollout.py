@@ -319,6 +319,11 @@ class TagTests(unittest.TestCase):
         skip = set(args[args.index('--skip-tags') + 1].split(',')) if '--skip-tags' in args else set()
         return [n for n, t in self.tasks if (t & positive or 'always' in t) and not t & skip]
 
+    def test_redhat_nosudo_skips_failure_handlers_for_skipped_tasks(self):
+        handlers = [name for name in self.selected('redhat') if name.startswith('redhat : Record ')]
+        self.assertEqual(len(handlers), 3)
+        self.assertFalse(set(handlers) & set(self.selected('redhat', no_sudo=True)))
+
     def test_containers_provides_its_own_root_prerequisites(self):
         # Rootless podman and rootless kind need these before sys_signin and sys_sysctl, which come much later in the order
         own = ['containers : Add a subordinate ID range for the user where it has none',

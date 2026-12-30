@@ -11,7 +11,7 @@ image={{ distrobox_container_image | regex_replace('[\r\n]', '') }}
 # if the container runtime assigns a deep slice path that systemd cannot fully introspect.
 # Tested with Podman rootless + crun; if systemd fails to start, remove --cgroupns=private
 # and document the specific runtime version as a known exception.
-{% if distrobox_use_host_network %}
+{% if distrobox_use_host_network | bool %}
 # Host networking: container shares the host network namespace.
 # Required for OVN-K/bpfman scenarios; set distrobox_use_host_network: false for general dev.
 # Distrobox supplies --network=host itself; a second network flag conflicts.

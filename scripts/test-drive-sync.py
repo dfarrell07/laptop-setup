@@ -362,6 +362,36 @@ class DriveSyncTests(unittest.TestCase):
         (self.root / 'owner/model.bin').write_text('x')
         self.assertIn('a restore of', self.run_sync('push', 'owner').stderr)
 
+    @unittest.skipUnless(shutil.which('rclone'), 'rclone required')
+    def test_partial_restore_of_an_empty_account_blocks_push_until_full_restore(self):
+        remote = self.root / 'remote'
+        backup = remote / 'laptop-drive/lap1'
+        backup.mkdir(parents=True)
+        for filename in ('a', 'b'):
+            (backup / filename).write_text(filename)
+        self.conf.write_text(f'[drive-owner]\ntype = alias\nremote = {remote}\ntoken = present\n')
+        (self.bin / 'rclone').unlink()
+        (self.bin / 'rclone').symlink_to(shutil.which('rclone'))
+        result = self.run_sync('pull', 'owner', 'lap1/a')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / 'owner/a').read_text(), 'a')
+        self.env['RCLONE_DRY_RUN'] = 'true'
+        self.assertIn('a restore of', self.run_sync('push', 'owner').stderr)
+        del self.env['RCLONE_DRY_RUN']
+        result = self.run_sync('pull', 'owner', 'lap1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / 'owner/b').read_text(), 'b')
+        self.assertFalse((self.root / 'owner/.drive-sync-restoring').exists())
+
+    def test_other_host_pull_refuses_linked_ancestors_and_nested_links(self):
+        dest = self.root / 'owner/.pulled/lap2/d'
+        dest.mkdir(parents=True)
+        (dest / 'link').symlink_to(self.bin)
+        for path in ('lap2/d/link/a.bin', 'lap2/d', 'lap2/d/link'):
+            with self.subTest(path):
+                self.assertIn('symlink', self.run_sync('pull', 'owner', path).stderr)
+        self.assertFalse(self.calls('copy') or self.calls('copyto'))
+
     def test_a_subpath_pull_never_clears_a_failed_restore(self):
         self.run_sync('pull', 'owner', 'lap1', copy_fail=1)
         self.assertTrue((self.root / 'owner/.drive-sync-restoring').exists())
@@ -612,6 +642,29 @@ class RenderTests(unittest.TestCase):
 class RoleTests(unittest.TestCase):
     """The role in a throwaway home: vault tokens seed; a work machine refuses accounts and loses an earlier setup."""
 
+    def oauth_off_skip_tags(self):
+        wrapper = runpy.run_path(str(ROOT / 'scripts/test-keyless.py'))['WrapperTests']()
+        wrapper.setUp()
+        self.addCleanup(wrapper.doCleanups)
+        result = wrapper.run_wrapper(['--tags', 'common,drive_sync'], {
+            'profile': 'personal', 'drive_sync_accounts': ['owner'], 'drive_sync_oauth_enabled': False}, fail_helper=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        args = json.loads(result.stdout)['args']
+        skip = args[args.index('--skip-tags') + 1]
+        self.assertIn('secret', skip.split(','))
+        return skip
+
+    def test_explicit_oauth_off_removes_existing_mac_job_even_without_vault(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            plist = home / '.local/share/laptop-setup/launchd/com.laptop-setup.drive-sync-push.plist'
+            plist.parent.mkdir(parents=True)
+            plist.touch()
+            result = self.run_role(home, nokey=self.oauth_off_skip_tags(), drive_sync_oauth_enabled=False,
+                                   is_linux=False, is_macos=True, dotfiles_homebrew_prefix=BREW)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse(plist.exists())
+
     def run_role(self, home, nokey=False, post_tasks=None, **variables):
         import runpy
         fixture = runpy.run_path(str(ROOT / 'scripts/secret-test-fixture.py'))['secret_fixture']
@@ -630,7 +683,7 @@ class RoleTests(unittest.TestCase):
         env = dict(os.environ, ANSIBLE_NOCOLOR='1',
                    ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh'))
         if nokey:
-            command += ['--skip-tags', 'secret']
+            command += ['--skip-tags', 'secret' if nokey is True else nokey]
             env.pop('ANSIBLE_VAULT_PASSWORD_FILE', None)
         return subprocess.run(command, capture_output=True, text=True, timeout=300, cwd=ROOT, env=env)
 
@@ -759,7 +812,7 @@ class RoleTests(unittest.TestCase):
 
     @unittest.skipUnless(Path(f'/run/user/{os.getuid()}/systemd/private').exists(), 'needs a systemd user manager')
     def test_oauth_off_or_client_removed_stops_the_linux_timer(self):
-        for case, variables in (('oauth off', {'drive_sync_oauth_enabled': False}),
+        for case, variables in (('oauth off', {'drive_sync_oauth_enabled': False, 'nokey': self.oauth_off_skip_tags()}),
                                 ('no client', {'drive_sync_client_id': '', 'drive_sync_client_secret': ''})):
             with self.subTest(case), tempfile.TemporaryDirectory() as name:
                 home, stubs = Path(name) / 'home', Path(name) / 'stubs'
@@ -840,7 +893,9 @@ class RoleTests(unittest.TestCase):
 
     def test_work_mac_boots_the_agent_out_of_both_domains_and_needs_a_clear_not_loaded_answer(self):
         label = 'com.laptop-setup.drive-sync-push'
-        cases = (('not loaded in either domain', 113, 'Could not find service', True),
+        cases = (('absent domain', 112, 'Could not find domain', True),
+                 ('112 with another text is no proof', 112, 'something else', False),
+                 ('not loaded in either domain', 113, 'Could not find service', True),
                  ('still loaded', 0, '', False),
                  ('another error is no proof', 5, 'Operation not permitted', False),
                  ('113 with another text is no proof', 113, 'something else', False))
@@ -2003,6 +2058,15 @@ class DriveConnectTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn('drive-sync auth owner', self.calls())
         self.assertEqual(self.conf.read_text(), text)
+
+    def test_new_client_removes_colon_token_before_consent(self):
+        self.conf.parent.mkdir(parents=True)
+        self.conf.write_text('[drive-owner]\ntype: drive\nToken: old\n')
+        self.client_json()
+        result = self.run_connect()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('drive-sync auth owner', self.calls())
+        self.assertNotIn('old', self.conf.read_text())
 
     def test_a_new_client_drops_an_old_token_and_a_rerun_still_removes_the_download(self):
         self.conf.parent.mkdir(parents=True)

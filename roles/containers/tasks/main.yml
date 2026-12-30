@@ -64,6 +64,28 @@
     mode: "0700"
   when: is_linux
 
+# An empty scope overrides the transport default. A more specific unsigned scope
+# would also override its signed parent, even if the JSON keys were distinct.
+- name: Validate unsigned registry scopes before writing the image policy
+  vars:
+    _label: '[a-z0-9](?:[a-z0-9-]*[a-z0-9])?'
+    _port: '(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])'
+    _scope: '^{{ _label }}(?:\.{{ _label }})*(?::{{ _port }})?(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*\Z'
+  ansible.builtin.assert:
+    that:
+      - containers_policy_unsigned_registries is sequence and containers_policy_unsigned_registries is not string
+      - containers_policy_unsigned_registries is not mapping
+      - containers_policy_unsigned_registries | reject('string') | list | length == 0
+      - containers_policy_unsigned_registries | reject('match', _scope) | list | length == 0
+      - containers_policy_unsigned_registries | unique | length == containers_policy_unsigned_registries | length
+      - >-
+        not is_dnf or containers_policy_unsigned_registries
+        | select('match', '^registry\.(redhat\.io|access\.redhat\.com)(/|$)') | list | length == 0
+    fail_msg: Invalid or conflicting unsigned registry scope in containers_policy_unsigned_registries.
+  when:
+    - is_linux
+    - containers_policy_enabled | bool
+
 # Deploy /etc/containers/policy.json equivalent at user scope.
 # Default rejects all registries not explicitly listed, preventing accidental pulls
 # from unknown or compromised registries. GPG signature enforcement is added for

@@ -97,9 +97,40 @@ class GitReposSkipTests(unittest.TestCase):
         self.assertIn('FAILED to clone', out)
         self.assertIn('no commit checked out', out)
 
+    def test_existing_destination_requires_the_expected_origin_for_owner_hooks(self):
+        repos = []
+        for dest, url in [('other', 'https://example.invalid/unrelated.git'),
+                          ('wrong', 'https://github.com/me/unrelated.git'), ('right', 'git@github.com:me/right.git')]:
+            directory = self.home / 'src' / dest
+            git('init', '-q', str(directory))
+            git('remote', 'add', 'origin', url, cwd=directory)
+            repos.append({'url': f'https://github.com/me/{dest}.git', 'dest': dest, 'hooks': True})
+        self.kept_by_probe(repos, only=("Opt the owner's repos into their own .githooks",),
+                           git_repos_filtered=repos, git_repos_available_dests=['other', 'wrong', 'right'],
+                           dotfiles_github_user='me')
+        for repo in repos:
+            dest = repo['dest']
+            result = subprocess.run(['git', 'config', '--local', '--get', 'laptop.repoHooks'],
+                                    cwd=self.home / 'src' / dest, capture_output=True, text=True)
+            self.assertEqual(result.stdout.strip(), '.githooks' if dest == 'right' else '', dest)
+
+    def test_match_user_applies_to_both_ssh_lookups(self):
+        (self.home / '.ssh/config').write_text('Host fixture\n  HostName 127.0.0.1\n'
+                                              'Match user git\n  Port 2222\n  HostKeyAlias work-key\n')
+        repos = [{'url': 'git@fixture:a', 'dest': 'a'}, {'url': 'ssh://git@fixture/b', 'dest': 'b'},
+                 {'url': 'other@fixture:c', 'dest': 'c'}]
+        only = ('Parse SSH git URLs', 'Set git hosts to probe', 'Check for an ssh client config',
+                'Resolve SSH git hosts through the ssh config', 'Set git host probes',
+                'Check SSH git repo hosts are in known_hosts', 'Defer SSH repos whose host key is not seeded')
+        self.assertEqual(self.kept_by_probe(repos, only=only, git_repos_filtered=repos), ['c'])
+        self.assertIn('work-key', self.probe_output)
+        self.assertIn('|127.0.0.1|2222', self.probe_output)
+
     def test_clones_abort_stalled_transfers(self):
         tasks = {t.get('name'): t for t in yaml.safe_load((ROOT / 'roles/git_repos/tasks/main.yml').read_text())}
         clone = tasks['Clone repositories']
+        self.assertFalse(clone['ansible.builtin.git'].get('accept_newhostkey'))
+        self.assertIn('StrictHostKeyChecking=yes', clone['ansible.builtin.git']['ssh_opts'])
         unshallow = tasks['Fetch full history and all branches for formerly shallow clones']
         for opts in (clone['ansible.builtin.git']['ssh_opts'], unshallow['environment']['GIT_SSH_COMMAND']):
             for option in ('ConnectTimeout=', 'ServerAliveInterval=', 'ServerAliveCountMax='):
@@ -126,6 +157,8 @@ class GitReposSkipTests(unittest.TestCase):
         tasks = yaml.safe_load((ROOT / 'roles/git_repos/tasks/main.yml').read_text())
         end = next(i for i, t in enumerate(tasks) if t.get('name') == until)
         tasks = [t for t in tasks if t.get('name') in only] if only else tasks[:end + 1]
+        if only and 'Set git host probes' in only:
+            tasks.append({'ansible.builtin.debug': {'var': '_git_repos_probe'}})
         tasks += [{'ansible.builtin.debug': {'msg': 'KEPT={{ git_repos_filtered | map(attribute="dest") | join(",") }}'}}]
         variables = {'ansible_facts': {'user_dir': str(self.home)}, 'profile': 'work', 'git_repos_list': repos,
                      'git_repos_base_dir': str(self.home / 'src'), 'git_repos_category_filter': '',
