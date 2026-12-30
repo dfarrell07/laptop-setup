@@ -206,7 +206,7 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   12 hours is only parked: its conversation stays, to resume on demand. At
   login `agent-start-revive.service` (macOS: `com.<user>.claude-agent-revive`) runs `agent-start revive`
   ([agent-start](agent-start.md)); a failed Linux try (no network yet, the run lock held, a keyring still locked) is made
-  again every 5 minutes for 6 hours. Every session `agentd start` makes is `--keep` (a claude pair only), so a reboot does not end
+  again every 5 minutes, 50 times at most. Every session `agentd start` makes is `--keep` (a claude pair only), so a reboot does not end
   it: the revive resumes it, and it stays until the manager runs `agentd stop` (a finished one is parked after 12
   hours idle, never reaped). A session that started before this change has no conversation id and is not revived.
 - **Login nudges:** a bash timer cannot message a running session (and `tmux send-keys` stays forbidden), so the upkeep only
