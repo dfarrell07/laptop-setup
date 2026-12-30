@@ -2564,7 +2564,7 @@ revive() {
 				continue
 			fi
 			if [ -n "$title" ] && LIVE='' title_taken "$title" "$deferred"; then
-				echo "not revived: $s (a newer session of its title waits for the next sweep)"; continue
+				echo "not revived: $s (a newer session of its title was not tried: run agent-start revive again)"; continue
 			fi
 			# one try per title and sweep: a newer one that failed gets the title on the next try, not an older one now
 			if [ -n "$title" ] && LIVE='' title_taken "$title" "$tried"; then # as run compares titles
@@ -2594,7 +2594,7 @@ revive() {
 			st=$?
 			[ "$st" = 6 ] || { [ "$st" = 4 ] && [ -z "$one" ]; } || rc=1
 		fi
-		# refused for good (4): an older session of the title may have it. No try made (6): none is, but none is parked either
+		# refused for good (4): an older session of the title may have it. No try made (6): no older one is tried or parked
 		if [ "$st" = 6 ]; then deferred+="$title"$'\n'; elif [ "$st" != 4 ]; then tried+="$title"$'\n'; fi
 	done
 	# a try is made once its harness has stayed up RAN_OK seconds (or its end was the owner's: the launch took the mark

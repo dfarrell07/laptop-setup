@@ -427,6 +427,19 @@ class AgentIssueTests(unittest.TestCase):
         self.assertNotIn('Traceback', done.stderr)
         self.assertIn('0123456789', done.stderr)
 
+    def test_a_claim_from_an_older_version_or_missing_an_optional_key_is_still_used(self):
+        first, second = self.add(), self.add()
+        folder = self.home / '.local/state/agent-issue/claims'
+        folder.mkdir(parents=True, exist_ok=True)
+        old = {'repo': 'proj', 'host': 'h', 'session': '', 'dir': '', 'attempts': 0, 'pr': 0, 'url': ''}
+        for ident, extra in (('00000000aa', {'issues': [first], 'state': 'queued', 'created': 1}),
+                             ('00000000bb', {'issues': [second], 'state': 'closed', 'created': 2})):
+            (folder / (ident + '.json')).write_text(json.dumps({**old, **extra, 'id': ident}))
+        for command in (['list'], ['stale'], ['releasable'], ['take']):
+            done = self.run_tool(*command, agentd=True)
+            self.assertEqual((done.returncode, done.stderr), (0, ''), command)
+        self.assertIn('00000000aa', done.stdout)
+
     def test_add_reads_stdin_only_not_a_file_of_the_callers_choosing(self):
         secret = self.home / 'not-an-issue.txt'
         secret.write_text('pretend this is a credential file')

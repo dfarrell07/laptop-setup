@@ -114,13 +114,22 @@ def locked():
         yield
 
 
+# What a claim holds besides id, repo, issues, state and created; one an older version wrote lacks some of them
+CLAIM_DEFAULTS = {'outcome': '', 'launched': 0, 'started': 0, 'closed': 0, 'host': '', 'session': '', 'name': '', 'dir': '',
+                  'attempts': 0, 'ready': '', 'ready_pr': 0, 'waiting': 0, 'listed': '', 'stuck': '', 'pr': 0, 'url': '',
+                  'released': False}
+
+
 def load(kind, ident):
     pattern = ID if kind == 'issues' else CLAIM
     if not pattern.fullmatch(ident):
         raise Refused('not an id: %r' % ident[:40])
     try:
         with open(os.path.join(state_dir(), kind, ident + '.json')) as handle:
-            return json.load(handle)
+            record = json.load(handle)
+        if kind == 'claims' and isinstance(record, dict):
+            record = {**CLAIM_DEFAULTS, **record}
+        return record
     except FileNotFoundError:
         raise Refused('no %s %s' % (kind[:-1], ident)) from None
 
@@ -137,8 +146,8 @@ def well_formed(kind, ident, record):
     if not isinstance(record, dict) or record.get('id') != ident:
         return False
     wanted = {'created': (int, float)}
-    if kind == 'claims':
-        wanted.update(launched=(int, float), state=str, repo=str, outcome=str, name=str, issues=list)
+    if kind == 'claims':  # every version wrote these; load() fills in the rest
+        wanted.update(launched=(int, float), closed=(int, float), state=str, repo=str, issues=list)
     return all(isinstance(record.get(key), types) and not isinstance(record[key], bool) for key, types in wanted.items())
 
 
@@ -280,10 +289,8 @@ def claim_of(cfg, repo, idents):
         if sum(1 for c in claims if c['state'] in OPEN_STATES or kept(c, now)) >= cfg['open_cap']:
             raise Refused('%d developers are already open (agent-issue list, agent-issue close CLAIM)' % cfg['open_cap'])
         ident = secrets.token_hex(5)
-        save('claims', {'id': ident, 'repo': repo, 'issues': idents, 'state': 'queued', 'outcome': '', 'created': now,
-                        'launched': 0, 'started': 0, 'closed': 0, 'host': socket.gethostname().split('.')[0],
-                        'session': '', 'name': '', 'dir': '', 'attempts': 0, 'ready': '', 'ready_pr': 0, 'waiting': 0, 'listed': '', 'stuck': '',
-                        'pr': 0, 'url': '', 'released': False})
+        save('claims', {**CLAIM_DEFAULTS, 'id': ident, 'repo': repo, 'issues': idents, 'state': 'queued', 'created': now,
+                        'host': socket.gethostname().split('.')[0]})
     return ident
 
 
