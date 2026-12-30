@@ -548,13 +548,18 @@
       changed_when: _packages_user_update_bootout.rc == 0
       failed_when: false
 
+    - name: Prepare the launchd directory to remove the user update agent (macOS)
+      ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-setup.yml"
+      vars:
+        _launchd_setup_labels: [com.laptop-setup.user-update]
+
     - name: Remove the user updater script and launchd agent (macOS)
       ansible.builtin.file:
         path: "{{ ansible_facts['user_dir'] }}/{{ item }}"
         state: absent
       loop:
         - .local/bin/laptop-user-update
-        - Library/LaunchAgents/com.laptop-setup.user-update.plist
+        - .local/share/laptop-setup/launchd/com.laptop-setup.user-update.plist
 
 - name: Install krew
   ansible.builtin.include_tasks: install_krew.yml

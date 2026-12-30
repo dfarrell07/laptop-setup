@@ -626,7 +626,7 @@ class Burner(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as home:
             if plist:
-                agents = Path(home) / 'Library/LaunchAgents'
+                agents = Path(home) / '.local/share/laptop-setup/launchd'
                 agents.mkdir(parents=True)
                 (agents / (afs.BURNER_LABEL + '.plist')).write_text('x')
             seen = []

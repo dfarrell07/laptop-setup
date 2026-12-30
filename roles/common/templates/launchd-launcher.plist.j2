@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Managed by laptop-setup. Keep this file as it is: macOS alerts about each change (roles/common/tasks/launchd-setup.yml) -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.laptop-setup.launcher</string>
+  <key>ProgramArguments</key>
+  <!-- An Apple program first, as in our other jobs: an edited script then posts no notice -->
+  <array>
+    <string>/bin/sh</string>
+    <string>{{ ansible_facts['user_dir'] | e }}/.local/bin/laptop-launchd-load</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>{{ ansible_facts['user_dir'] | e }}/.local/state/log/launchd-launcher.log</string>
+  <key>StandardErrorPath</key><string>{{ ansible_facts['user_dir'] | e }}/.local/state/log/launchd-launcher.log</string>
+</dict>
+</plist>

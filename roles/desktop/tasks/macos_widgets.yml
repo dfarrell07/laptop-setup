@@ -5,6 +5,11 @@
 # files/widgets/Widgets.swift draws them at the desktop's level, built here with the Command Line Tools' swiftc.
 # The location, tide station, beach notes and clocks are the machine's config.yml, never the repository's.
 
+- name: Prepare the launchd directory for the widgets (macOS)
+  ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-setup.yml"
+  vars:
+    _launchd_setup_labels: ["{{ desktop_macos_agent_prefix }}.desktop-widgets"]
+
 - name: Deploy the desktop widgets (macOS)
   when: desktop_macos_widgets | bool
   vars:
@@ -18,13 +23,6 @@
       loop:
         - "{{ _desktop_widgets_dir }}"
         - "{{ ansible_facts['user_dir'] }}/.cache/laptop-setup/widgets"
-
-    - name: Ensure the program and LaunchAgent directories exist
-      ansible.builtin.file:
-        path: "{{ ansible_facts['user_dir'] }}/{{ item }}"
-        state: directory
-        mode: "0755"  # as the other tasks set them
-      loop: [.local/bin, .local/state/log, Library/LaunchAgents]
 
     - name: Copy the widgets' sources
       ansible.builtin.copy:

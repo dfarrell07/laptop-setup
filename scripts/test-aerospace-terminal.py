@@ -252,7 +252,7 @@ esac
                          '_desktop_sketchybar_bin': {'stat': {'executable': True}}},
                 'tasks': [{'ansible.builtin.include_role': {'name': str(ROOT / 'roles/desktop'),
                                                             'tasks_from': 'macos_bar'}}]}]))
-            agents = home / 'Library/LaunchAgents'
+            agents = home / '.local/share/laptop-setup/launchd'
 
             def run(*extra, failed=False):
                 log.unlink(missing_ok=True)
@@ -348,7 +348,7 @@ esac
                          'is_macos': True, '_desktop_launchctl': str(launchctl)},
                 'tasks': [{'ansible.builtin.include_role': {'name': str(ROOT / 'roles/desktop'),
                                                             'tasks_from': 'macos_layout'}}]}]))
-            plist = home / 'Library/LaunchAgents/com.laptop-setup.agent-layout.plist'
+            plist = home / '.local/share/laptop-setup/launchd/com.laptop-setup.agent-layout.plist'
             self.assertTrue(defaults['desktop_agent_layout_defaults']['open_started'])
 
             def run(**extra):

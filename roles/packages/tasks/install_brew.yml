@@ -435,20 +435,15 @@
       ansible.builtin.set_fact:
         _packages_brew_launchd_domain: "{{ 'gui' if _packages_brew_gui_domain.rc == 0 else 'user' }}/{{ ansible_facts['user_uid'] }}"
 
-    - name: Ensure Homebrew update support directories exist
-      ansible.builtin.file:
-        path: "{{ item }}"
-        state: directory
-        mode: '0755'
-      loop:
-        - "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents"
-        - "{{ ansible_facts['user_dir'] }}/.local/state/log"
-      when: packages_brew_autoupdate_interval | int > 0
+    - name: Prepare the launchd directory for the Homebrew update agent
+      ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-setup.yml"
+      vars:
+        _launchd_setup_labels: [com.laptop-setup.homebrew-update]
 
     - name: Deploy the periodic Homebrew metadata update agent
       ansible.builtin.template:
         src: homebrew-update.plist.j2
-        dest: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.homebrew-update.plist"
+        dest: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.homebrew-update.plist"
         mode: '0644'
       register: _packages_brew_update_plist
       when: packages_brew_autoupdate_interval | int > 0
@@ -467,13 +462,13 @@
       ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-agent.yml"
       vars:
         _launchd_agent_label: com.laptop-setup.homebrew-update
-        _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.homebrew-update.plist"
+        _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.homebrew-update.plist"
         _launchd_agent_changed: "{{ _packages_brew_update_plist is changed }}"
         _launchd_agent_domain: "{{ _packages_brew_launchd_domain }}"
       when: packages_brew_autoupdate_interval | int > 0
 
     - name: Remove the disabled update agent
       ansible.builtin.file:
-        path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.homebrew-update.plist"
+        path: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.homebrew-update.plist"
         state: absent
       when: packages_brew_autoupdate_interval | int == 0

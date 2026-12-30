@@ -2,8 +2,9 @@
 # Load a LaunchAgent, reloading it when its plist changed (macOS).
 # Params: _launchd_agent_label (the plist's Label), _launchd_agent_plist (its path), _launchd_agent_changed (bool),
 # _launchd_agent_domain (default gui/<uid>), _launchd_agent_launchctl (default /bin/launchctl; tests stub it).
-# Without a graphical login (a run over SSH alone) and no explicit domain, the job is left for launchd to load from
-# ~/Library/LaunchAgents at the next login: loading it into user/<uid> instead could leave it running twice then.
+# launchd-setup.yml prepares the plist's directory, ~/.local/share/laptop-setup/launchd, first.
+# Without a graphical login (a run over SSH alone) and no explicit domain, the job is left for the launcher
+# (com.laptop-setup.launcher) to load at the next login: in user/<uid> instead it could be running twice then.
 - name: Load launchd job {{ _launchd_agent_label }}
   vars:
     _launchd_agent_dom: "{{ _launchd_agent_domain | default('gui/' ~ ansible_facts['user_uid']) }}"

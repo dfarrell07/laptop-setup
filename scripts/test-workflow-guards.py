@@ -215,7 +215,8 @@ class WorkflowGuardTests(unittest.TestCase):
                      'scripts/owner-todo.py', 'scripts/vault-pass.sh',
                      'scripts/rollout.py'}  # parse-config.py only reads the wrapper that runs it
         if paths == 'PACKAGES_PATHS':
-            mentioned.add('roles/common/tasks/launchd-agent.yml')  # install_brew.yml: macOS only, this scenario is Linux
+            # install_brew.yml: macOS only, this scenario is Linux
+            mentioned |= {'roles/common/tasks/launchd-agent.yml', 'roles/common/tasks/launchd-setup.yml'}
         # vault-shared.sh: the smoke test runs only `refresh-helper --check`, which reaches none of these
         unreached = {f'scripts/{name}' for name in (
             'agent-notes-init.py', 'vault-merge.py', 'vault-set-acli-token.py', 'vault-set-agent-notes.py', 'vault-set-drive-token.py',

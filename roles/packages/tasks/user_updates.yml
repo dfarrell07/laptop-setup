@@ -16,12 +16,12 @@
       container name, and packages_user_updates_npm and packages_user_updates_pipx_skip lists of package names
       (letters, digits, '_', '.', '-', and an npm @scope/).
 
-- name: Create user bin and systemd unit (macOS LaunchAgents and log) directories
+- name: Create user bin and systemd unit directories
   ansible.builtin.file:
     path: "{{ ansible_facts['user_dir'] }}/{{ item }}"
     state: directory
     mode: "0755"
-  loop: "{{ ['.local/bin'] + (['Library/LaunchAgents', '.local/state/log'] if is_macos else ['.config/systemd/user']) }}"
+  loop: "{{ ['.local/bin'] + ([] if is_macos else ['.config/systemd/user']) }}"
 
 - name: Deploy the user update script
   ansible.builtin.copy:
@@ -66,10 +66,15 @@
     _packages_user_update_domain: >-
       {{ 'gui' if _packages_user_update_gui.rc | default(1) == 0 else 'user' }}/{{ ansible_facts['user_uid'] }}
   block:
+    - name: Prepare the launchd directory for the user update agent (macOS)
+      ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-setup.yml"
+      vars:
+        _launchd_setup_labels: [com.laptop-setup.user-update]
+
     - name: Deploy the user update launchd agent (macOS)
       ansible.builtin.template:
         src: laptop-user-update.plist.j2
-        dest: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.user-update.plist"
+        dest: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.user-update.plist"
         mode: "0644"
       register: _packages_user_update_plist
 
@@ -85,6 +90,6 @@
       ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-agent.yml"
       vars:
         _launchd_agent_label: com.laptop-setup.user-update
-        _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.user-update.plist"
+        _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.user-update.plist"
         _launchd_agent_changed: "{{ _packages_user_update_plist is changed }}"
         _launchd_agent_domain: "{{ _packages_user_update_domain }}"

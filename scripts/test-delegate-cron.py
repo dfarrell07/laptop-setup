@@ -5280,7 +5280,7 @@ class RoleTests(unittest.TestCase):
 
     def test_the_burner_is_not_installed_while_delegate_cron_is_on(self):
         burner = yaml.safe_load((ROOT / 'roles/claude/tasks/delegate_lapse_burner.yml').read_text())
-        self.assertIn('not (_cron_verified | default(false) | bool)', [t.get('when') for t in burner][2])
+        self.assertIn('not (_cron_verified | default(false) | bool)', [t.get('when') for t in burner][3])
         self.assertTrue(any(t.get('vars', {}).get('_launchd_enabled') is False and '_cron_verified' in t.get('when', '')
                             for t in burner))
 
@@ -5329,7 +5329,7 @@ class RoleTests(unittest.TestCase):
         task_ = dict(removal[0])
         self.assertEqual(task_['when'], '_cron_verified | bool')
         home = self.out / ('home-%d' % time.monotonic_ns())
-        agents = home / 'Library' / 'LaunchAgents'
+        agents = home / '.local/share/laptop-setup/launchd'
         agents.mkdir(parents=True)
         burner = agents / 'com.laptop-setup.delegate-lapse-burner.plist'
         burner.write_text('<plist/>')

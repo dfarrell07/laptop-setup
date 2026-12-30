@@ -1056,7 +1056,7 @@
       {{ [] if not is_macos else [
          {'label': 'queue',
           'plist_path': ansible_facts['user_dir'] ~
-          '/Library/LaunchAgents/com.' ~ dotfiles_github_user ~
+          '/.local/share/laptop-setup/launchd/com.' ~ dotfiles_github_user ~
           '.claude-queue.plist',
           'enabled': claude_queue_enabled | bool}] }}
 
@@ -1064,7 +1064,7 @@
   ansible.builtin.set_fact:
     _claude_launchd_agents: >-
       {{ _claude_launchd_agents + [{'label': 'getty-' ~ item,
-          'plist_path': ansible_facts['user_dir'] ~ '/Library/LaunchAgents/com.' ~ dotfiles_github_user ~
+          'plist_path': ansible_facts['user_dir'] ~ '/.local/share/laptop-setup/launchd/com.' ~ dotfiles_github_user ~
           '.claude-getty-' ~ item ~ '.plist',
           'template': 'agent-getty.plist.j2',
           'enabled': (item | replace('-', '/', 1)) in agent_getty_pairs}] }}
@@ -1077,7 +1077,7 @@
   ansible.builtin.set_fact:
     _claude_launchd_agents: >-
       {{ _claude_launchd_agents + [{'label': item.label,
-          'plist_path': ansible_facts['user_dir'] ~ '/Library/LaunchAgents/com.' ~ dotfiles_github_user ~
+          'plist_path': ansible_facts['user_dir'] ~ '/.local/share/laptop-setup/launchd/com.' ~ dotfiles_github_user ~
           '.claude-' ~ item.label ~ '.plist',
           'template': item.template,
           'enabled': 'claude/agentd' in agent_getty_pairs}] }}
@@ -1096,9 +1096,18 @@
   ansible.builtin.set_fact:
     _claude_launchd_agents: >-
       {{ _claude_launchd_agents + [{'label': 'marketplace-refresh',
-          'plist_path': ansible_facts['user_dir'] ~ '/Library/LaunchAgents/com.' ~ dotfiles_github_user ~
+          'plist_path': ansible_facts['user_dir'] ~ '/.local/share/laptop-setup/launchd/com.' ~ dotfiles_github_user ~
           '.claude-marketplace-refresh.plist',
           'enabled': claude_marketplace_refresh_enabled | bool}] }}
+  when: is_macos
+
+# On or off: the cleanup then finds a job an earlier apply left behind
+- name: Prepare the launchd directory (macOS)
+  ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-setup.yml"
+  vars:
+    _launchd_setup_labels: >-
+      {{ _claude_launchd_agents | map(attribute='plist_path') | map('basename')
+         | map('regex_replace', '[.]plist$', '') | list }}
   when: is_macos
 
 # --- macOS: launchd cleanup when disabled ---

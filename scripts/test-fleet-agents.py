@@ -265,7 +265,7 @@ class EnsureTests(Case):
         def fake(argv, **_kwargs):
             calls.append(' '.join(argv))
             return fa.subprocess.CompletedProcess(argv, 0)
-        plist = self.home / 'Library/LaunchAgents/com.x.claude-agent-swarm-ensure.plist'
+        plist = self.home / '.local/share/laptop-setup/launchd/com.x.claude-agent-swarm-ensure.plist'
         with mock.patch.object(fa.subprocess, 'run', fake):
             with mock.patch.object(fa.sys, 'platform', 'linux'):
                 self.assertTrue(REAL_TIMER_ACTIVE(self.home))
@@ -663,7 +663,7 @@ class EnsureTests(Case):
                                       '[ "$1" = list ] && exit 0\nexit "${TIMER_RC:-0}"\n' % (tool, log))
             (stubs / tool).chmod(0o755)
         unit = self.home / '.config/systemd/user/agent-swarm-ensure.timer'
-        plist = self.home / 'Library/LaunchAgents/com.x.claude-agent-swarm-ensure.plist'
+        plist = self.home / '.local/share/laptop-setup/launchd/com.x.claude-agent-swarm-ensure.plist'
         for path in (unit, plist):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('x')

@@ -1,0 +1,44 @@
+---
+# Prepare the directory our LaunchAgents live in, ~/.local/share/laptop-setup/launchd (macOS). Include it before a task
+# that writes, checks or removes a plist there; launchd-agent.yml then loads the job.
+# Params: _launchd_setup_labels (the labels the caller manages, on or off).
+# macOS posts "App Background Activity" for each new plist in ~/Library/LaunchAgents, and for none loaded from elsewhere
+# (docs/prompt-free-agents.md, "Background Items: sh"). So one job there, com.laptop-setup.launcher, loads the rest at login.
+# Its plist must stay the same: a change posts the notice again. Change the script instead.
+- name: Ensure the launchd job and log directories (macOS)
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/{{ item.path }}"
+    state: directory
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: Library/LaunchAgents, mode: "0755"}
+    - {path: .local/bin, mode: "0755"}
+    - {path: .local/state/log, mode: "0755"}
+    - {path: .local/share/laptop-setup/launchd, mode: "0700"}
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Deploy the launchd launcher script (macOS)
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../common/files/laptop-launchd-load.sh"
+    dest: "{{ ansible_facts['user_dir'] }}/.local/bin/laptop-launchd-load"
+    mode: "0755"
+
+# Not loaded here: the caller loads its own jobs, and the launcher has nothing to add before the next login
+- name: Deploy the launchd launcher's LaunchAgent (macOS)
+  ansible.builtin.template:
+    src: "{{ role_path }}/../common/templates/launchd-launcher.plist.j2"
+    dest: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.launcher.plist"
+    mode: "0644"
+
+# Earlier applies (and one from an older checkout) wrote the plists to ~/Library/LaunchAgents. Moved, not rewritten: an
+# unchanged job is then unchanged to the caller's template task, so it keeps running (a reload would end getty sessions).
+- name: Move the jobs' plists out of ~/Library/LaunchAgents (macOS)
+  ansible.builtin.command:
+    argv:
+      - /bin/mv
+      - -f
+      - "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/{{ item }}.plist"
+      - "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/{{ item }}.plist"
+    removes: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/{{ item }}.plist"
+  loop: "{{ _launchd_setup_labels }}"

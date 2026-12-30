@@ -1034,13 +1034,13 @@ class AutoApplyRoleTests(unittest.TestCase):
     def test_macos_job_is_not_reloaded_from_its_own_run(self):
         result = self.play(env={'LAPTOP_AUTO_APPLY_RUNNING': '1'}, auto_apply_enabled=True, is_macos=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertTrue((self.home / 'Library/LaunchAgents/com.laptop-setup.auto-apply.plist').exists())
+        self.assertTrue((self.home / '.local/share/laptop-setup/launchd/com.laptop-setup.auto-apply.plist').exists())
         self.assertEqual(self.launchctl_calls(), [])
         self.assertIn('changed during its own run', result.stdout)
         result = self.play(env={'LAPTOP_AUTO_APPLY_RUNNING': '1'}, is_macos=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.launchctl_calls(), [])
-        self.assertFalse((self.home / 'Library/LaunchAgents/com.laptop-setup.auto-apply.plist').exists())
+        self.assertFalse((self.home / '.local/share/laptop-setup/launchd/com.laptop-setup.auto-apply.plist').exists())
         # From an apply outside the job it is loaded, and unloaded when turned off
         self.play(auto_apply_enabled=True, is_macos=True)
         self.assertIn('bootstrap gui/test', ' '.join(self.launchctl_calls()))

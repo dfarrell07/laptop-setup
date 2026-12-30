@@ -1,9 +1,16 @@
 ---
 - name: Ensure the login scheduler directory exists
   ansible.builtin.file:
-    path: "{{ ansible_facts['user_dir'] }}/{{ 'Library/LaunchAgents' if is_macos else '.config/systemd/user' }}"
+    path: "{{ ansible_facts['user_dir'] }}/.config/systemd/user"
     state: directory
     mode: "0755"
+  when: is_linux
+
+- name: Prepare the launchd directory for the login checks (macOS)
+  ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-setup.yml"
+  vars:
+    _launchd_setup_labels: [com.laptop-setup.logins, com.laptop-setup.owner-count]
+  when: is_macos
 
 - name: Deploy login status service and timer
   ansible.builtin.template:
@@ -50,7 +57,7 @@
 - name: Deploy the login status LaunchAgent
   ansible.builtin.template:
     src: logins.plist.j2
-    dest: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.logins.plist"
+    dest: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.logins.plist"
     mode: "0644"
   register: _logins_plist
   when: is_macos
@@ -59,7 +66,7 @@
   ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-agent.yml"
   vars:
     _launchd_agent_label: com.laptop-setup.logins
-    _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.logins.plist"
+    _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.logins.plist"
     _launchd_agent_changed: "{{ _logins_plist is changed }}"
   when: is_macos
 
@@ -130,7 +137,7 @@
     - name: Deploy the owner count LaunchAgent
       ansible.builtin.template:
         src: owner-count.plist.j2
-        dest: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.owner-count.plist"
+        dest: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.owner-count.plist"
         mode: "0644"
       register: _owner_count_plist
       when: is_macos
@@ -139,7 +146,7 @@
       ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-agent.yml"
       vars:
         _launchd_agent_label: com.laptop-setup.owner-count
-        _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.owner-count.plist"
+        _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.owner-count.plist"
         _launchd_agent_changed: "{{ _owner_count_plist is changed }}"
       when: is_macos
 
@@ -150,7 +157,7 @@
     - name: Check for an installed owner count timer
       ansible.builtin.stat:
         path: >-
-          {{ ansible_facts['user_dir'] }}/{{ 'Library/LaunchAgents/com.laptop-setup.owner-count.plist' if is_macos
+          {{ ansible_facts['user_dir'] }}/{{ '.local/share/laptop-setup/launchd/com.laptop-setup.owner-count.plist' if is_macos
              else '.config/systemd/user/owner-count.timer' }}
       register: _owner_count_installed
 
@@ -179,7 +186,7 @@
         - .config/systemd/user/owner-count.service
         - .config/systemd/user/owner-count.timer
         - .config/systemd/user/timers.target.wants/owner-count.timer
-        - Library/LaunchAgents/com.laptop-setup.owner-count.plist
+        - .local/share/laptop-setup/launchd/com.laptop-setup.owner-count.plist
 
     - name: Reload the systemd user manager after removing the owner count units
       ansible.builtin.systemd_service:

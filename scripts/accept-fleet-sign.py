@@ -761,10 +761,10 @@ def check_burner(repo, apply_checkout):
     if sys.platform != 'darwin':
         report('SKIP', 'burner on this machine', 'macOS only: run on the Mac after `make apply CHUNK=agents`')
         return
-    plist = HOME / 'Library/LaunchAgents' / (BURNER_LABEL + '.plist')
+    plists = [HOME / d / (BURNER_LABEL + '.plist') for d in ('.local/share/laptop-setup/launchd', 'Library/LaunchAgents')]
     loaded = probe_exit(['/bin/launchctl', 'print', 'gui/%d/%s' % (os.getuid(), BURNER_LABEL)], 113)  # 113: could not find service
     running = probe_exit(['/usr/bin/pgrep', '-f', '/delegate-lapse-burner( |$)'], 1)  # 1: no process matched
-    left = [what for what, there in (('LaunchAgent plist', plist.exists()), ('job loaded', loaded), ('process running', running))
+    left = [what for what, there in (('LaunchAgent plist', any(p.exists() for p in plists)), ('job loaded', loaded), ('process running', running))
             if there]
     unknown = [what for what, there in (('job loaded', loaded), ('process running', running)) if there is None]
     if unknown:

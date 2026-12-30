@@ -59,8 +59,7 @@
         mode: "{{ '0700' if item.startswith('.config/laptop-setup') else '0755' }}"
       loop: >-
         {{ ['.config/laptop-setup', '.config/laptop-setup/auto-apply', '.local/bin']
-           + (['Library/LaunchAgents', '.local/state/log'] if is_macos
-              else ['.config/systemd/user', '.config/systemd/user/timers.target.wants']) }}
+           + ([] if is_macos else ['.config/systemd/user', '.config/systemd/user/timers.target.wants']) }}
 
     - name: Write the unattended apply settings
       vars:
@@ -111,10 +110,16 @@
         force: true
       when: is_linux and not _auto_apply_user_manager.stat.exists and not ansible_check_mode
 
+    - name: Prepare the launchd directory for the unattended apply (macOS)
+      ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-setup.yml"
+      vars:
+        _launchd_setup_labels: [com.laptop-setup.auto-apply]
+      when: is_macos
+
     - name: Deploy the unattended apply LaunchAgent
       ansible.builtin.template:
         src: laptop-auto-apply.plist.j2
-        dest: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.auto-apply.plist"
+        dest: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.auto-apply.plist"
         mode: "0644"
       register: _auto_apply_plist
       when: is_macos
@@ -123,7 +128,7 @@
       ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-agent.yml"
       vars:
         _launchd_agent_label: com.laptop-setup.auto-apply
-        _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.auto-apply.plist"
+        _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.auto-apply.plist"
         _launchd_agent_changed: "{{ _auto_apply_plist is changed }}"
       when: is_macos and not (_auto_apply_in_job | bool)
 
@@ -165,6 +170,12 @@
         - is_macos and _auto_apply_installed.stat.exists
         - lookup('ansible.builtin.env', 'LAPTOP_AUTO_APPLY_RUNNING') != '1'
 
+    - name: Prepare the launchd directory to remove the unattended apply (macOS)
+      ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-setup.yml"
+      vars:
+        _launchd_setup_labels: [com.laptop-setup.auto-apply]
+      when: is_macos
+
     # The status and attempt record stay in ~/.config/laptop-setup/auto-apply for a later look
     - name: Remove the unattended apply files
       ansible.builtin.file:
@@ -174,7 +185,7 @@
         - .config/systemd/user/laptop-auto-apply.service
         - .config/systemd/user/laptop-auto-apply.timer
         - .config/systemd/user/timers.target.wants/laptop-auto-apply.timer
-        - Library/LaunchAgents/com.laptop-setup.auto-apply.plist
+        - .local/share/laptop-setup/launchd/com.laptop-setup.auto-apply.plist
         - .local/bin/laptop-auto-apply
         - .config/laptop-setup/auto-apply/auto-apply.conf
 

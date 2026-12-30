@@ -2385,7 +2385,7 @@ class RenderingTests(unittest.TestCase):
         removal = dict(removal, block=[t for t in removal['block'] if t is not unload])
         installed = ['.config/systemd/user/owner-count.service', '.config/systemd/user/owner-count.timer',
                      '.config/systemd/user/timers.target.wants/owner-count.timer',
-                     'Library/LaunchAgents/com.laptop-setup.owner-count.plist']
+                     '.local/share/laptop-setup/launchd/com.laptop-setup.owner-count.plist']
         cases = [  # (name, system, checkout, venv exists, job wanted)
             ('no venv', 'Linux', '/home/u/laptop-setup', False, False),
             ('no venv mac', 'Darwin', '{home}/laptop-setup', False, False),

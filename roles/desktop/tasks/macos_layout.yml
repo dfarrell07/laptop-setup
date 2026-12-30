@@ -11,13 +11,10 @@
       {{ desktop_agent_layout_enabled | bool and desktop_environment == 'aerospace'
          and _layout.open_started | bool and _layout.terminal in ['ghostty', 'alacritty'] }}
 
-- name: Ensure the LaunchAgents and log directories for agent-layout (macOS)
-  ansible.builtin.file:
-    path: "{{ ansible_facts['user_dir'] }}/{{ item }}"
-    state: directory
-    mode: "0755"
-  loop: [Library/LaunchAgents, .local/state/log]
-  when: _desktop_layout_daemon | bool
+- name: Prepare the launchd directory for agent-layout (macOS)
+  ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-setup.yml"
+  vars:
+    _launchd_setup_labels: ["{{ desktop_macos_agent_prefix }}.agent-layout"]
 
 - name: Run the agent-layout LaunchAgent (macOS)
   ansible.builtin.include_tasks: macos_agent.yml

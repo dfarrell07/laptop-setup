@@ -153,9 +153,9 @@
         - .config/sketchybar/plugins/workspaces.sh
         - .config/sketchybar/plugins/click.sh
         - .config/sketchybar/plugins/memory.sh
-        - Library/LaunchAgents/com.laptop-setup.sketchybar.plist
-        - Library/LaunchAgents/com.laptop-setup.borders.plist
-        - Library/LaunchAgents/com.laptop-setup.desktop-widgets.plist
+        - .local/share/laptop-setup/launchd/com.laptop-setup.sketchybar.plist
+        - .local/share/laptop-setup/launchd/com.laptop-setup.borders.plist
+        - .local/share/laptop-setup/launchd/com.laptop-setup.desktop-widgets.plist
       register: verify_bar_files
       failed_when: not verify_bar_files.stat.exists
 
@@ -226,9 +226,20 @@
         label: "{{ item.item.domain }} {{ item.item.key }}"
 
     # --- launchd services (macOS) ---
+    - name: Look for plists of ours in ~/Library/LaunchAgents
+      ansible.builtin.find:
+        paths: "{{ ansible_user_dir }}/Library/LaunchAgents"
+        patterns: ["com.laptop-setup.*.plist", "com.{{ dotfiles_github_user }}.*.plist"]
+      register: verify_launch_agents
+
+    - name: Assert only the launcher is there (each one posts a macOS notice)
+      ansible.builtin.assert:
+        that: verify_launch_agents.files | map(attribute='path') | map('basename') | list == ['com.laptop-setup.launcher.plist']
+        fail_msg: "Unexpected LaunchAgents: {{ verify_launch_agents.files | map(attribute='path') | list }}"
+
     - name: Verify SSH agent launchd plist deployed
       ansible.builtin.stat:
-        path: "{{ ansible_user_dir }}/Library/LaunchAgents/com.{{ dotfiles_github_user }}.ssh-agent.plist"
+        path: "{{ ansible_user_dir }}/.local/share/laptop-setup/launchd/com.{{ dotfiles_github_user }}.ssh-agent.plist"
       register: verify_ssh_plist
 
     - name: Assert SSH agent plist exists
@@ -242,7 +253,7 @@
           - "{{ ansible_playbook_python }}"
           - -c
           - "import json,plistlib,sys; print(json.dumps(plistlib.load(open(sys.argv[1], 'rb'))))"
-          - "{{ ansible_user_dir }}/Library/LaunchAgents/com.{{ dotfiles_github_user }}.ssh-agent.plist"
+          - "{{ ansible_user_dir }}/.local/share/laptop-setup/launchd/com.{{ dotfiles_github_user }}.ssh-agent.plist"
       register: verify_ssh_plist_content
       changed_when: false
 
@@ -261,7 +272,7 @@
           - "{{ ansible_playbook_python }}"
           - -c
           - "import json,plistlib,sys; print(json.dumps(plistlib.load(open(sys.argv[1], 'rb'))))"
-          - "{{ ansible_user_dir }}/Library/LaunchAgents/com.laptop-setup.homebrew-update.plist"
+          - "{{ ansible_user_dir }}/.local/share/laptop-setup/launchd/com.laptop-setup.homebrew-update.plist"
       register: verify_brew_update_plist
       changed_when: false
 

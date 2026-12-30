@@ -714,6 +714,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-agent-host-fda.py' \
 	'.venv/bin/python3 -I scripts/test-agent-unsigned.py' \
 	'.venv/bin/python3 -I scripts/test-widgets.py' \
+	'.venv/bin/python3 -I scripts/test-launchd-launcher.py' \
 	'.venv/bin/python3 -I scripts/test-logins.py' \
 	'.venv/bin/python3 -I scripts/test-gh-keyring-guard.py' \
 	'.venv/bin/python3 -I scripts/test-acli-session-guard.py' \

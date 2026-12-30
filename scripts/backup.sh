@@ -177,6 +177,9 @@ DOTFILES=(
 )
 if [[ -n "$GITHUB_USER" ]]; then
   DOTFILES+=(
+    ".local/share/laptop-setup/launchd/com.${GITHUB_USER}.ssh-agent.plist"
+    ".local/share/laptop-setup/launchd/com.${GITHUB_USER}.claude-queue.plist"
+    # Before the first apply that moves them (roles/common/tasks/launchd-setup.yml)
     "Library/LaunchAgents/com.${GITHUB_USER}.ssh-agent.plist"
     "Library/LaunchAgents/com.${GITHUB_USER}.claude-queue.plist"
   )

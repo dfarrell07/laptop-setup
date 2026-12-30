@@ -27,7 +27,7 @@ rollout_catalog:
   packages:
     secrets: false
     desc: Packages, pinned binaries, Go tools, pipx, krew, daily user-space updater
-    paths: [roles/packages/**, roles/common/tasks/launchd-agent.yml, common/tasks/csb-failure-handler.yml,
+    paths: [roles/packages/**, roles/common/*launchd*, common/tasks/csb-failure-handler.yml,
             common/tasks/become_probe.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
             common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
@@ -53,7 +53,7 @@ rollout_catalog:
   dotfiles:
     secrets: false
     desc: Shell, git (incl. commit signing), ssh client config, tmux and tool config
-    paths: [roles/dotfiles/**, group_vars/all/logins.yml, roles/common/tasks/launchd-agent.yml,
+    paths: [roles/dotfiles/**, group_vars/all/logins.yml, roles/common/*launchd*,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
             common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
             common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
@@ -68,7 +68,7 @@ rollout_catalog:
       - git-fsync
       - ssh-config-hash-known-hosts
       - ssh-config-github-strict
-    verify_macos: [macos-zshenv-path, macos-launchd-ssh-auth-sock, macos-launchd-path, macos-git-difftool]
+    verify_macos: [macos-launcher, macos-zshenv-path, macos-launchd-ssh-auth-sock, macos-launchd-path, macos-git-difftool]
   desktop:
     secrets: false
     desc: GNOME, sway, i3 or AeroSpace configuration
@@ -77,7 +77,7 @@ rollout_catalog:
             roles/desktop/files/terminal_profiles.py, roles/desktop/files/macos_wallpaper.py,
             roles/desktop/files/widgets/*, roles/desktop/files/bar-tokens.py,
             roles/desktop/templates/**,
-            roles/common/tasks/launchd-agent.yml, common/tasks/become_probe.yml,
+            roles/common/*launchd*, common/tasks/become_probe.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
             common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
             common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
@@ -96,7 +96,7 @@ rollout_catalog:
             scripts/machine-lock.py,
             roles/common/templates/agent-baseline.md.j2, roles/common/templates/laptop-agent-config-sync.*.j2,
             roles/dotfiles/defaults/main.yml, roles/dotfiles/templates/ssh-agent.service.j2,
-            roles/common/tasks/launchd-agent.yml, common/tasks/csb-failure-handler.yml, common/tasks/become_probe.yml,
+            roles/common/*launchd*, common/tasks/csb-failure-handler.yml, common/tasks/become_probe.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
             common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
             common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
@@ -130,7 +130,7 @@ rollout_catalog:
   drive_sync:
     secrets: true
     desc: ~/drive directories pushed one way to Google Drive, or pulled read-only on a work machine (opt-in per account)
-    paths: [roles/drive_sync/**, roles/common/tasks/launchd-agent.yml,
+    paths: [roles/drive_sync/**, roles/common/*launchd*,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
             common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
             common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
@@ -153,7 +153,7 @@ rollout_catalog:
   containers:
     secrets: true
     desc: Podman config, pull policy and registries, subuid/subgid, linger, kind modules; the podman machine VM on macOS
-    paths: [roles/containers/**, roles/common/tasks/rootless_podman.yml, roles/common/tasks/launchd-agent.yml,
+    paths: [roles/containers/**, roles/common/tasks/rootless_podman.yml, roles/common/*launchd*,
             common/tasks/become_probe.yml,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
             common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
@@ -211,7 +211,7 @@ rollout_catalog:
             roles/claude/files/agent-swarm.py, roles/claude/files/agent_artifacts.py, roles/claude/files/agent-swarm-example/**,
             roles/claude/files/agent-swarm-posture-*.json, roles/claude/templates/agent-swarm*.j2,
             roles/drive_sync/defaults/main.yml,
-            roles/claude/tasks/launchd_load.yml, roles/claude/tasks/launchd_cleanup.yml, roles/common/tasks/launchd-agent.yml,
+            roles/claude/tasks/launchd_load.yml, roles/claude/tasks/launchd_cleanup.yml, roles/common/*launchd*,
             site.yml, pre-flight.yml, default.config.yml, group_vars/all/vars.yml, roles/common/tasks/main.yml,
             common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
             common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
@@ -224,7 +224,7 @@ rollout_catalog:
     secrets: false
     desc: delegate-cron, timer-driven delegate runs from the owner's signed catalog (no LLM session; docs/delegate-cron.md)
     paths: [roles/claude/tasks/main.yml, roles/claude/defaults/main.yml, roles/claude/tasks/delegate_cron.yml,
-            roles/claude/tasks/delegate_lapse_burner.yml, roles/common/tasks/launchd-agent.yml,
+            roles/claude/tasks/delegate_lapse_burner.yml, roles/common/*launchd*,
             roles/claude/tasks/delegate_cron_verified.yml, roles/claude/tasks/launchd_cleanup.yml,
             roles/claude/files/delegate-cron.py, roles/claude/files/delegate-cron-prefetch.py,
             roles/claude/files/delegate-cron-watch.py, roles/claude/files/agent_artifacts.py,

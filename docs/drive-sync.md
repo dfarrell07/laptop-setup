@@ -155,7 +155,7 @@ Same command, same layout, same Drive folders as on Fedora, so a file pushed fro
 
 - rclone, flock (discoteq's, compatible with util-linux's), gitleaks and bash come from Homebrew (`make packages`).
   The command runs under Homebrew's bash (macOS's own is 3.2).
-- The push runs from the LaunchAgent `~/Library/LaunchAgents/com.laptop-setup.drive-sync-push.plist`
+- The push runs from the LaunchAgent `~/.local/share/laptop-setup/launchd/com.laptop-setup.drive-sync-push.plist`
   (`StartInterval` 1800 s; an interval missed during sleep runs once on wake), logging to
   `~/.local/state/log/drive-sync-push.log` (last 2000 lines kept). The smoke check reads its `last exit code` from
   `launchctl print gui/$(id -u)/com.laptop-setup.drive-sync-push`.

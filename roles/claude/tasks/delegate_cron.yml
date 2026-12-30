@@ -260,17 +260,18 @@
 - name: Run delegate-cron (macOS)
   when: is_macos
   block:
-    - name: Ensure the LaunchAgents directory exists for delegate-cron (macOS)
-      ansible.builtin.file:
-        path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents"
-        state: directory
-        mode: "0755"
-      when: _cron_on
+    - name: Prepare the launchd directory for delegate-cron (macOS)
+      ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-setup.yml"
+      vars:
+        _launchd_setup_labels:
+          - com.laptop-setup.delegate-cron
+          - com.laptop-setup.delegate-cron-watch
+          - com.laptop-setup.delegate-lapse-burner
 
     - name: Deploy the delegate-cron LaunchAgent (macOS)
       ansible.builtin.template:
         src: delegate-cron.plist.j2
-        dest: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-cron.plist"
+        dest: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.delegate-cron.plist"
         mode: "0644"
       register: _cron_plist
       when: _cron_on
@@ -279,14 +280,14 @@
       ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-agent.yml"
       vars:
         _launchd_agent_label: com.laptop-setup.delegate-cron
-        _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-cron.plist"
+        _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.delegate-cron.plist"
         _launchd_agent_changed: "{{ _cron_plist is changed }}"
       when: _cron_on
 
     - name: Deploy the delegate-cron watcher LaunchAgent (macOS)
       ansible.builtin.template:
         src: delegate-cron-watch.plist.j2
-        dest: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-cron-watch.plist"
+        dest: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.delegate-cron-watch.plist"
         mode: "0644"
       register: _cron_watch_plist
       when: _cron_on
@@ -295,7 +296,7 @@
       ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-agent.yml"
       vars:
         _launchd_agent_label: com.laptop-setup.delegate-cron-watch
-        _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-cron-watch.plist"
+        _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.delegate-cron-watch.plist"
         _launchd_agent_changed: "{{ _cron_watch_plist is changed }}"
       when: _cron_on
 
@@ -309,7 +310,8 @@
       ansible.builtin.include_tasks: launchd_cleanup.yml
       vars:
         _launchd_label: com.laptop-setup.delegate-lapse-burner
-        _launchd_plist_path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-lapse-burner.plist"
+        _launchd_plist_path: >-
+          {{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.delegate-lapse-burner.plist
         _launchd_enabled: false
       when: _cron_verified | bool
 
@@ -317,7 +319,7 @@
       ansible.builtin.include_tasks: launchd_cleanup.yml
       vars:
         _launchd_label: com.laptop-setup.delegate-cron
-        _launchd_plist_path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-cron.plist"
+        _launchd_plist_path: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.delegate-cron.plist"
         _launchd_enabled: false
       when: not _cron_on
 
@@ -325,7 +327,7 @@
       ansible.builtin.include_tasks: launchd_cleanup.yml
       vars:
         _launchd_label: com.laptop-setup.delegate-cron-watch
-        _launchd_plist_path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-cron-watch.plist"
+        _launchd_plist_path: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.delegate-cron-watch.plist"
         _launchd_enabled: false
       when: not _cron_on
 

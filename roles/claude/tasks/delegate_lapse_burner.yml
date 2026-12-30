@@ -22,6 +22,12 @@
   ansible.builtin.include_tasks: delegate_cron_verified.yml
   when: is_macos
 
+- name: Prepare the launchd directory for the lapse burner (macOS)
+  ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-setup.yml"
+  vars:
+    _launchd_setup_labels: [com.laptop-setup.delegate-lapse-burner]
+  when: is_macos
+
 - name: Run the delegate lapse burner (macOS)
   when: is_macos and not (_cron_verified | default(false) | bool)
   block:
@@ -72,16 +78,10 @@
             item.path | basename not in
             (query('ansible.builtin.fileglob', role_path ~ '/files/lapse-prompts/*.txt') | map('basename') | list)
 
-        - name: Ensure the LaunchAgents directory exists for the lapse burner (macOS)
-          ansible.builtin.file:
-            path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents"
-            state: directory
-            mode: "0755"
-
         - name: Deploy the delegate lapse burner LaunchAgent (macOS)
           ansible.builtin.template:
             src: delegate-lapse-burner.plist.j2
-            dest: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-lapse-burner.plist"
+            dest: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.delegate-lapse-burner.plist"
             mode: "0644"
           register: _claude_lapse_burner_plist
 
@@ -89,7 +89,8 @@
           ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-agent.yml"
           vars:
             _launchd_agent_label: com.laptop-setup.delegate-lapse-burner
-            _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-lapse-burner.plist"
+            _launchd_agent_plist: >-
+              {{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.delegate-lapse-burner.plist
             _launchd_agent_changed: "{{ _claude_lapse_burner_plist is changed }}"
 
     - name: Remove the delegate lapse burner when personal2 or the toggle is disabled (macOS)
@@ -101,7 +102,8 @@
           ansible.builtin.include_tasks: launchd_cleanup.yml
           vars:
             _launchd_label: com.laptop-setup.delegate-lapse-burner
-            _launchd_plist_path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-lapse-burner.plist"
+            _launchd_plist_path: >-
+              {{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.delegate-lapse-burner.plist
             _launchd_enabled: false
 
         - name: Remove the delegate lapse burner script and prompts when disabled (macOS)
@@ -117,5 +119,5 @@
   ansible.builtin.include_tasks: launchd_cleanup.yml
   vars:
     _launchd_label: com.laptop-setup.delegate-lapse-burner
-    _launchd_plist_path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/com.laptop-setup.delegate-lapse-burner.plist"
+    _launchd_plist_path: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/com.laptop-setup.delegate-lapse-burner.plist"
     _launchd_enabled: false
