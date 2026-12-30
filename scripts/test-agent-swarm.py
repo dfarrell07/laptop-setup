@@ -3800,6 +3800,20 @@ class Ensure(Snapshot):
         _, data, _ = self.ensure(module=mutant, env={'AF_RUN_RC': '1', 'AF_RUN_SAYS': long}, expect=1)
         self.assertGreater(len(data['agents'][0]['why']), 400)
 
+    def test_a_start_its_session_refused_before_the_harness_ran_uses_none_of_the_day(self):
+        # the session asks data-group about its folder again: gh failing just then is a refusal like run's own
+        says = CHIEF_SESSION + ' failed: refused at launch: /x reads as internal, which a session marked --content personal may not hold'
+        env = {'AF_RUN_RC': '1', 'AF_RUN_SAYS': says}
+        for _ in range(4):
+            _, data, _ = self.ensure(env=env, expect=1)
+            self.assertEqual(data['agents'][0]['state'], 'missing')
+        book = json.loads((self.state / 'ensure-starts.json').read_text())
+        self.assertEqual((book['starts']['chief'], len(book['refused']['chief'])), ([], 4))
+        # another session's words, or a session that failed for another reason, count as a start
+        for other in (says.replace('chief', 'other'), CHIEF_SESSION + ' failed: it did not start: refused at launch: x'):
+            self.ensure(env={'AF_RUN_RC': '1', 'AF_RUN_SAYS': other}, expect=1)
+        self.assertEqual(len(json.loads((self.state / 'ensure-starts.json').read_text())['starts']['chief']), 2)
+
     def test_a_kept_worktree_of_the_replaced_session_is_named_in_the_row(self):
         # agent-start stop leaves a worktree whose folder changed: its path is the only way to the work the handoff speaks of
         kept = '/home/x/.local/state/agent-start/worktrees/claude-personal-other.AbCdEf'

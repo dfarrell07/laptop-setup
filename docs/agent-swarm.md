@@ -355,8 +355,8 @@ no agents is `ok`. `ensure` also refuses (it prints `wrong-home` and exits 1;
 the running sessions through `$HOME`, so under another one every agent would read as missing. A same-name session the swarm
 did not start makes the run `failed`: the agent stays down until the owner looks. That holds for `--plan` and with the switch
 off too, so a first `--plan` can
-exit 1. The folder of a standing agent has an ASCII name. A start that agent-start refuses before it launches anything does
-not count toward the 3 starts a day, nor does one refused because the account is logged out or out of quota (agent-start's
+exit 1. The folder of a standing agent has an ASCII name. A start that agent-start refuses before its harness runs (at once,
+or `refused at launch`, when the session looks at its folder again) does not count toward the 3 starts a day, nor does one refused because the account is logged out or out of quota (agent-start's
 exit 3). Another run holding its lock, a running session, by hand or an earlier spec's agent, with the title it starts with, and agent-start's
 trust file kept busy by a running session (agent-start's own refusal, matched whole on its full line, not the part shown: a
 tool's message that quotes it does not count) are asked again at every run. A refusal because data-group gave no answer is not
