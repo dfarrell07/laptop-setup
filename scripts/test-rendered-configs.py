@@ -3903,6 +3903,16 @@ class MacTaskTests(unittest.TestCase):
             claude_queue_timeout=1800, dotfiles_github_user='u', dotfiles_homebrew_prefix='/opt/homebrew')
         self.assertEqual(plistlib.loads(text.encode())['ProcessType'], 'Standard')
 
+    def test_agentd_restart_job_is_not_throttled_as_background(self):
+        """Restarting the only session starts a new tmux server from this job: launchd's Background type would throttle every agent
+        that server holds from then on."""
+        import plistlib
+        text = jinja2.Environment(undefined=jinja2.StrictUndefined, autoescape=False).from_string(
+            (ROOT / 'roles/claude/templates/agentd-restart.plist.j2').read_text()).render(
+            ansible_facts={'user_dir': '/Users/u'}, ansible_managed='test', dotfiles_github_user='u')
+        plist = plistlib.loads(text.encode())
+        self.assertEqual((plist['AbandonProcessGroup'], plist['ProcessType']), (True, 'Standard'))
+
     def test_launchd_plist_values_escape_xml_metacharacters(self):
         """Dynamic plist strings remain valid XML when a path or label contains XML metacharacters."""
         import plistlib
