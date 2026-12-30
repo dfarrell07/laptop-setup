@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import io
 import os
+import py_compile
 from pathlib import Path
 import re
 import shutil
@@ -73,7 +74,7 @@ class Case(unittest.TestCase):
         self.stage = stage
         self.out = []
         (self.tmp / 'digest.py').write_text(
-            'import importlib.util, sys\nspec = importlib.util.spec_from_file_location("m", sys.argv[1])\nm = importlib.util.module_from_spec(spec)\n'
+            'import importlib.util, sys\nsys.pycache_prefix = "/dev/null/none"  # this stand-in for a tool is not under test\nspec = importlib.util.spec_from_file_location("m", sys.argv[1])\nm = importlib.util.module_from_spec(spec)\n'
             'spec.loader.exec_module(m)\nprint(m.load_spec(sys.argv[2]).digest)\n')
         (self.root / 'roles/claude/files').mkdir(parents=True)
         shutil.copy(ROOT / 'roles/claude/files/agent-swarm.py', self.root / 'roles/claude/files/agent-swarm.py')
@@ -450,6 +451,38 @@ class FleetSign(Case):
         self.stage.joinpath('swarm/swarm.yml').write_text(self.SPEC)
         self.stage.joinpath('swarm/prompts/a.md').write_text(prompt)
         self.stage.joinpath('swarm/prompts/unused.md').write_text('not named by the spec\n')
+
+    def plant_pyc(self, path, mark):
+        """A byte-code cache that Python's import would run in place of `path`: it matches the source's mtime and size."""
+        source, info = path.read_bytes(), path.stat()
+        path.write_bytes(f'open({str(mark)!r}, "w").close()\n'.encode().ljust(len(source), b'#'))
+        os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+        py_compile.compile(str(path), doraise=True, invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
+        path.write_bytes(source)
+        os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+
+    def test_a_planted_byte_code_cache_of_a_repository_tool_never_runs(self):
+        mark = self.tmp / 'ran'
+        for tool in ('delegate-cron', 'agent-swarm'):
+            self.plant_pyc(self.root / f'roles/claude/files/{tool}.py', mark)
+        self.stage_spec()
+        self.assertEqual(self.go(), 0, self.text())
+        self.assertFalse(mark.exists(), 'byte code from __pycache__ ran in fleet-sign')
+
+    def test_a_link_planted_as_the_log_is_not_written_through(self):
+        victim = self.tmp / 'victim'
+        victim.write_text('keep\n')
+        logdir = self.home / '.cache/laptop-setup/logs'
+        logdir.mkdir(parents=True)
+        (logdir / 'fleet-sign-latest.log').symlink_to(victim)
+        self.stage_spec()
+        self.assertEqual(self.go(), 0, self.text())
+        self.assertEqual(victim.read_text(), 'keep\n')
+        self.assertFalse((logdir / 'fleet-sign-latest.log').is_symlink())
+        (self.tmp / 'link.log').symlink_to(victim)
+        with self.assertRaises(OSError):
+            fs.remove_burner('true', self.tmp / 'link.log', dict(os.environ), self.root, self.out.append)
+        self.assertEqual(victim.read_text(), 'keep\n')
 
     def test_the_swarm_digest_is_shown_and_passed_to_the_signer(self):
         self.stage_spec()
