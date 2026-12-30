@@ -2339,7 +2339,7 @@ class RenderedConfigTests(unittest.TestCase):
             counts = tokens.delegated(runs)
         self.assertEqual(counts, {'codex:personal2': 1})
         color, label = tokens.field(report, {'Claude': 3, 'Codex': 2}, counts, now)
-        self.assertEqual((color, label), ('bad', 'AI CLD 65×3 CLD2 98×0! CDX2 3h×1 GEM ?×0 AGC 0×0'))
+        self.assertEqual((color, label), ('bad', 'AI CLD 65×3 CLD2 98×0! CDX2 3h×1 GEM 50?×0 AGC 0×0'))
         # one agent on it: still marked, no longer red; on a work machine the terminals are the work accounts'
         self.assertEqual(tokens.field(report, {}, {'claude:personal2': 1}, now)[0], 'warn')
         report['machine'] = 'work machine'
@@ -2348,11 +2348,50 @@ class RenderedConfigTests(unittest.TestCase):
         script = self.read('sketchybar_status')
         start = script.index('shrink_quota() {')
         shrink = script[start:script.index('\nshrink() {', start)]
-        for level, expected in ((1, 'AI CLD 65×3 CLD2 98×0! CDX2 3h×1 GEM ?×0 AGC 0×0'),
-                                (3, 'AI CLD 65×3 CLD2 98×0! CDX2 3h×1'), (5, 'CLD ×3 CLD2 98×0! CDX2 ×1')):
+        for level, expected in ((1, 'AI CLD 65×3 CLD2 98×0! CDX2 3h×1 GEM 50?×0 AGC 0×0'),
+                                (3, 'AI CLD 65×3 CLD2 98×0! CDX2 3h×1 GEM 50?×0'),
+                                (5, 'CLD ×3 CLD2 98×0! CDX2 ×1 GEM 50?×0')):
             result = subprocess.run(['/bin/bash', '-euc', f'{shrink}\nshrink_quota {level} "{label}"; echo "$s"'],
                                     capture_output=True, text=True)
             self.assertEqual(result.stdout, expected + '\n', result.stderr)
+        idle = subprocess.run(['/bin/bash', '-euc', f'{shrink}\nshrink_quota 3 "AI CLD 65×0"; echo "$s"'],
+                              capture_output=True, text=True)
+        self.assertEqual(idle.stdout, 'AI 0\n', idle.stderr)
+
+        def one(pools, state='ahead', **extra):
+            report = {'accounts': [dict(account('codex:personal', pools, state), **extra)]}
+            return tokens.field(report, {}, {}, now)
+
+        day = 86400
+        # an empty day window leaves the week to lapse, unless it outlasts the week
+        self.assertEqual(one([(0, day, 3600), (67, week, 25 * 3600)], 'behind'), ('bad', 'AI CDX 0h×0!'))
+        self.assertEqual(one([(0, day, 30 * 3600), (67, week, 25 * 3600)], 'behind'), ('', 'AI CDX 0h×0'))
+        self.assertEqual(one([(100, week, week)], 'unstarted'), ('warn', 'AI CDX 100×0!'))
+        self.assertEqual(one([(95, 30 * day, day)], None), ('bad', 'AI CDX 95×0!'))  # a month tk does not plan
+        # a refilled short window leaves the week's figure; a model's own limit and a passed week do not count
+        self.assertEqual(one([(3, five, -60), (80, week, 500000)]), ('', 'AI CDX 80×0'))
+        self.assertEqual(one([(80, week, -60)]), ('', 'AI CDX ?×0'))
+        opus = account('claude:personal', [(80, week, 500000)])
+        opus['pools'].append({'left': 0, 'window': week, 'reset': now + 500000, 'model': 'opus'})
+        self.assertEqual(tokens.field({'accounts': [opus]}, {}, {}, now)[1], 'AI CLD 80×0')
+        out = {'accounts': [], 'unauthenticated': [{'target': 'codex:personal'}]}
+        self.assertEqual(tokens.field(out, {}, {}, now), ('warn', 'AI CDX ?×0!'))
+        with tempfile.TemporaryDirectory() as name:
+            run = Path(name, 'chain')
+            run.mkdir()
+            (run / 'plan.json').write_text(json.dumps({'targets': ['a', 'b'], 'chain': True, 'pid': os.getpid()}))
+            self.assertEqual(tokens.delegated(Path(name)), {'a': 1})
+
+    def test_sketchybar_quota_probe_keeps_the_last_field_when_tk_is_slow(self):
+        script = self.read('sketchybar_status')
+        start = script.index('quota_probe() {')
+        probe = script[start:script.index('\n  }\n', start) + 5]
+        with tempfile.TemporaryDirectory() as name:
+            Path(name, 'quota').write_text('warn\tAI CLD 1×0!\n')
+            for rc, expected in ((124, 'warn\tAI CLD 1×0!\n'), (1, '')):
+                stub = f'cache={name}; limit() {{ [[ $1 == delegate ]] && return {rc}; return 1; }}\n{probe}\nquota_probe x'
+                result = subprocess.run(['/bin/bash', '-uc', stub], capture_output=True, text=True)
+                self.assertEqual(result.stdout, expected, result.stderr)
 
     def test_sketchybar_net_totals_count_back_one_five_and_fifteen_minutes(self):
         mib = 2**20

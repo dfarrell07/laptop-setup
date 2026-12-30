@@ -75,20 +75,20 @@ agents_count() { # text name: sets count to the number after name, 0 without it
   count=0
   [[ $1 =~ (^|\ )$2\ ([0-9]+) ]] && count=${BASH_REMATCH[2]}
 }
-# The quota field's "NAME LEFT×AGENTS" pairs at a level, never dropping one marked "!": sets s
+# The quota field's "NAME LEFT×AGENTS" pairs at a level, never dropping one with "!" or "?": sets s
 shrink_quota() { # level text
   local words i entry
   read -ra words <<<"${2#AI }"
   s=
   for ((i = 0; i + 1 < ${#words[@]}; i += 2)); do
     entry=${words[i + 1]}
-    if [[ $entry != *'!' ]]; then
+    if [[ $entry != *'!' && $entry != *'?'* ]]; then
       (($1 < 3)) || [[ $entry != *×0 ]] || continue
       (($1 < 5)) || entry=×${entry##*×}
     fi
     s+="${s:+ }${words[i]} $entry"
   done
-  (($1 >= 5)) || s="AI${s:+ $s}"
+  if (($1 >= 5)); then s=${s:-0}; else s="AI ${s:-0}"; fi
 }
 shrink() { # item level text: sets s
   local item=$1 level=$2 down up
@@ -153,7 +153,7 @@ width() { # level: sets need, the shown fields' width in thousandths of a point 
   for ((i = 0; i < ${#st_item[@]}; i++)); do
     [[ ${st_draw[i]} == on ]] || continue
     shrink "${st_item[i]}" "$1" "${st_label[i]}"
-    t=${s//↓/v} t=${t//↑/v} t=${t//⚡/vv} t=${t//°/v}
+    t=${s//↓/v} t=${t//↑/v} t=${t//⚡/vv} t=${t//°/v} t=${t//×/v}
     need=$((need + ${#t} * cw + 14000))
   done
 }
@@ -518,7 +518,14 @@ if [[ -n $slow ]]; then
   if [[ -n $vm && $vm != 0 ]]; then set_field vm "VM $vm"; else hide vm; fi
 
   # With delegate installed, the AI field shows each subscription's quota too (files/bar-tokens.py; tk is cache-only)
-  quota_probe() { PATH=$PATH:$HOME/.npm-global/bin limit delegate tokens --json | limit /usr/bin/python3 -I "$HOME/.config/sketchybar/plugins/tokens.py" "$1" "$HOME/.cache/delegate/runs"; }
+  quota_probe() {
+    local out rc
+    out=$(PATH=$PATH:$HOME/.npm-global/bin limit delegate tokens --json)
+    rc=$?
+    # a slow tk keeps the last field, for ten minutes at most
+    if ((rc == 124)); then find "$cache/quota" -mmin -10 -exec cat {} + 2>/dev/null; return; fi
+    limit /usr/bin/python3 -I "$HOME/.config/sketchybar/plugins/tokens.py" "$1" "$HOME/.cache/delegate/runs" <<<"$out"
+  }
 
   # AI: running agents by provider, "Claude 2 Codex 1 Gemini 1" (none left out, "AI 0" for none): terminals running a
   # claude, codex or agy process, each terminal once (ps shows no terminal as ??), plus agy's remote-control daemon
