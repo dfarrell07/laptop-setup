@@ -457,15 +457,15 @@ signs.
 
 ## The Mac mini's standing agents (proposed, unsigned)
 
-Two, the fewest that keep the scheduled work moving after a restart. Their entries and prompts are in the private spec;
-the list is reviewed when the owner signs it.
+The list, with each agent's folder and posture, is in the private spec only and can hold more than the two below: compare
+the signing screen with that, not with this page. The two that keep the scheduled work moving after a restart:
 
 - `monitor`, in `~/src/agent-monitor` (no worktree): reads the scheduled runs' results and asks for developers. Those
   findings and requests (the agent-issue work, in review) are per machine, so without it the Mac's are never acted on.
 - `mac-setup`, in a worktree of `~/src/<owner>/laptop-setup`, applying from the main checkout: applies merged changes on
   this Mac and keeps the owner's to-do lists true. Launchd auto-apply already covers dotfiles, agents and desktop, so it
-  takes the other chunks. It never runs provisioning that needs root or a touch, nor `delegate_cron` or `fleet-sign`. Its
-  posture is the default, `draft-only`. Its interactive predecessors are closed before `ensure` starts it.
+  takes the other chunks. It never runs provisioning that needs root or a touch, nor `delegate_cron` or `fleet-sign`.
+  Its interactive predecessors are closed before `ensure` starts it.
 
 Left out on purpose:
 
