@@ -180,7 +180,8 @@ def target(marker, record, opts):
 
 
 def number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    """A time: finite and within a few thousand years, so that arithmetic on it cannot overflow or never compare."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 1e11
 
 
 def sound(entry):
@@ -191,7 +192,7 @@ def sound(entry):
     if not isinstance(times, list) or not all(number(t) for t in times) or not number(halt):
         return False
     return pending is None or (isinstance(pending, dict) and isinstance(pending.get("session"), str)
-                               and isinstance(pending.get("id"), str) and isinstance(pending.get("pid"), int)
+                               and isinstance(pending.get("id"), str) and isinstance(pending.get("pid"), int) and 0 < pending["pid"] < 2 ** 31
                                and number(pending.get("at")) and isinstance(pending.get("started", ""), str))
 
 
@@ -202,7 +203,8 @@ class Ledger:
         self.path = path
         try:
             self.data = json.loads(path.read_text())
-            assert isinstance(self.data, dict)
+            if not isinstance(self.data, dict):
+                raise ValueError("the restart ledger is not a JSON object")
         except FileNotFoundError:
             self.data = {}
         # an entry of the wrong shape is set aside, kept as it is: only restarts of its own handoff stop, not every run

@@ -350,7 +350,10 @@ class RestartTests(unittest.TestCase):
         ledger.parent.mkdir(parents=True)
         damaged = {'null': None, 'list': [1], 'empty pending': {'pending': {}}, 'text times': {'times': 'x'},
                    'pending as text': {'pending': 'x'}, 'no pid': {'pending': {'session': 's', 'id': OLD, 'at': 1}},
-                   'halt as text': {'halt_until': 'later'}, 'bool time': {'times': [True]}}
+                   'halt as text': {'halt_until': 'later'}, 'bool time': {'times': [True]},
+                   'huge pid': {'pending': {'session': 's', 'id': OLD, 'pid': 10 ** 30, 'at': 1}},
+                   'huge time': {'times': [10 ** 400]}, 'nan time': {'pending': {'session': 's', 'id': OLD, 'pid': 5, 'at': float('nan')}},
+                   'pid -1': {'pending': {'session': 's', 'id': OLD, 'pid': -1, 'at': 1}}}
         ledger.write_text(json.dumps({**damaged, str(self.handoff): {'pending': {
             'session': NAME, 'id': OLD, 'pid': self.old, 'started': 'another start', 'at': time.time()}}}))
         result = self.run_it()
@@ -359,7 +362,7 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(self.calls(), [f'resume {NAME} --session-id {OLD} --pid {self.old}'])
         kept = json.loads(ledger.read_text())
         for key, value in damaged.items():
-            self.assertEqual(kept[key], value, f'the damaged entry {key!r} is kept as it was, not rewritten')
+            self.assertEqual(json.dumps(kept[key]), json.dumps(value), f'the damaged entry {key!r} is kept as it was, not rewritten')
 
     def test_a_damaged_entry_for_a_handoff_refuses_only_that_handoffs_restart(self):
         ledger = self.home / '.local/state/agentd/restarts.json'
