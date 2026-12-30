@@ -20,8 +20,6 @@
   <dict>
     <key>PATH</key>
     <string>{{ _packages_brew_prefix.stdout | e }}/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
-    <key>HOMEBREW_NO_AUTO_UPDATE</key>
-    <string>1</string>
   </dict>
   <key>StandardOutPath</key>
   <string>{{ ansible_facts['user_dir'] | e }}/.local/state/log/homebrew-update.log</string>
