@@ -73,7 +73,7 @@ Not covered here: the scheduled-task path of delegate-cron (Scheduler QA), the r
    dirty or ahead checkout is refused, with nothing changed.
 6. The timer's `PATH` is `~/.local/bin:~/.npm-global/bin:/usr/local/bin:/usr/bin:/bin`: `agent-start`, `tmux`, `git` and `claude` are
    found there on the ThinkPad; a tool installed elsewhere is not found by a tick, only by a terminal.
-7. One tick starts the missing agents one after the other (400 seconds each at most); a slow launcher delays the rest and the next
+7. One tick starts the missing agents one after the other (600 seconds each at most); a slow launcher delays the rest and the next
    tick starts only when the run has ended.
 8. The standing prompts are signed, so a prompt change means a new serial, a new touch pair and `fleet-sign` again; ensure keeps
    running the old applied snapshot meanwhile (`agent-swarm status` shows `spec: changed`).
