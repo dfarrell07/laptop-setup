@@ -124,6 +124,7 @@ width() { # level: sets need, the shown fields' width in thousandths of a point 
 }
 # One run at a time merges and sends: the timer, volume, power and refit runs overlap, and one holding an older read
 # would put old labels back. A killed run's lock goes after 5 s; a run that cannot take it goes on without.
+# A takeover can still move a lock made after its check; at worst two runs then send at once.
 lock() { # sets held when this run took it
   local n t
   held=
