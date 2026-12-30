@@ -2858,11 +2858,18 @@ class AgentStartSwarm(AgentStartBase):
             (wt / 'link').unlink()
             (wt / 'link').symlink_to('nowhere')
 
-        def sequence(wt):  # a cherry-pick or revert stopped part way, the tree clean
-            gd = subprocess.run(['git', '-C', str(wt), 'rev-parse', '--absolute-git-dir'], capture_output=True, text=True, check=True)
-            (Path(gd.stdout.strip()) / 'sequencer').mkdir()
+        def picked(wt):  # a conflicting cherry-pick resolved to what was there: the status is clean, the pick under way
+            git('checkout', '-qb', 'theirs', cwd=wt)
+            commit(wt)
+            git('checkout', '-qb', 'ours', 'HEAD~1', cwd=wt)
+            (wt / 'work').write_text('z\n')
+            git('add', 'work', cwd=wt)
+            git('commit', '-qm', 'ours', cwd=wt)
+            subprocess.run(['git', '-C', str(wt), 'cherry-pick', 'theirs'], capture_output=True)
+            git('checkout', '--ours', 'work', cwd=wt)
+            git('add', 'work', cwd=wt)
 
-        for work in (stash, bisect, left_behind, rebase, hidden_edit, hidden_link, sequence, untracked):
+        for work in (stash, bisect, left_behind, rebase, hidden_edit, hidden_link, picked, untracked):
             with self.subTest(work=work.__name__):
                 wt = self.standing(src)
                 work(wt)
@@ -4627,15 +4634,12 @@ class AgentStartResume(AgentStartBase):
         self.assertTrue(wait_for(lambda: f'revive {S}' in log.read_text()))
         meta = self.state() / other / 'meta'  # as if it had started under the title just now
         meta.write_text(meta.read_text().replace('title=Other', 'title=chief'))
-        mark = self.state() / S / 'revive-try'  # an earlier failed try's: kept, so the session is still wanted if the holder dies
-        mark.write_text('4 1\n')
         fcntl.flock(lock, fcntl.LOCK_UN)
         out, err = waiting.communicate(timeout=60)
         self.assertEqual(waiting.returncode, 0, out + err)
         self.assertIn(f'not revived: {S} ', out)
         self.assertEqual(self.sessions(), [other])
         self.assertTrue((self.state() / S / 'parked').exists())
-        self.assertTrue(mark.exists())
 
     def test_a_revive_that_fails_does_not_hand_the_title_to_the_older_session_in_the_same_sweep(self):
         self.started(extra=['--keep', '--title', 'Chief'])
@@ -4652,21 +4656,7 @@ class AgentStartResume(AgentStartBase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(f'not revived: {S} ', result.stdout)
         self.assertNotIn(f'revive {S}\n', (self.state() / 'agent-start.log').read_text())
-        self.assertFalse((self.state() / S / 'parked').exists())  # the newer one did not last: the older is still wanted
-
-    def test_a_title_holder_that_does_not_last_does_not_park_the_old_session(self):
-        self.started(extra=['--keep', '--title', 'Chief'])
-        self.assertTrue(wait_for(lambda: len(self.calls()) == 1))
-        self.reboot()
-        stub = (self.bin / 'claude').read_text()
-        (self.bin / 'claude').write_text(stub.replace('exec sleep 300', 'sleep 3'))
-        self.started(name='zz', extra=['--title', 'chief'])
-        (self.bin / 'claude').write_text(stub)
-        first = self.start('revive', AGENT_START_RAN='8')
-        self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
-        self.assertFalse((self.state() / S / 'parked').exists())
-        again = self.start('revive')
-        self.assertIn(f'resumed: {S} ', again.stdout, again.stderr)
+        self.assertTrue((self.state() / S / 'parked').exists())  # superseded, whether the newer one's try fails or not
 
     def test_a_revive_that_could_not_take_the_lock_leaves_the_session_for_the_next_try(self):
         # the boot revive runs beside the swarm's first ensure: when it fails, agent-start-revive.service runs it again

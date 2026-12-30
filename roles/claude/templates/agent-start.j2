@@ -1017,7 +1017,7 @@ pids_under() {
 harness_of() {
 	local p k
 	for p in $(t list-panes -s -t "=$1" -F '#{pane_pid}' 2>/dev/null); do
-		case $(ps -ww -o command= -p "$p" 2>/dev/null) in *" _launch $STATE/$1") ;; *) continue ;; esac
+		case $(ps -ww -o command= -p "$p" 2>/dev/null) in *" _launch "*"/$1") ;; *) continue ;; esac
 		for k in $(pids_under "$p"); do echo "$k $(started "$k" | tr -s ' ' _)"; done
 	done
 }
@@ -1830,7 +1830,8 @@ resume_session() {
 	if [ -n "${REVIVE:-}" ] && alive "$s"; then unlock; echo "running: $s"; return 0; fi
 	# nor joins one that took its title since the login revive looked: at boot the lock is held by the swarm's own starts
 	if [ -n "${REVIVE_TITLE:-}" ] && title_taken "$REVIVE_TITLE"; then
-		unlock; echo "not revived: $s (a session started meanwhile has its title)"; return 6
+		: > "$sdir/parked" # superseded, as at the sweep's own look
+		unlock; echo "not revived: $s (a session started meanwhile has its title)"; return 0
 	fi
 	if [ -n "${REVIVE_LOGIN:-}" ]; then
 		# the owner may have quit it, or a result may have come, while this waited for the lock
@@ -2109,7 +2110,9 @@ $footer"
 hidden_work() {
 	local gd f left
 	gd=$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null) || { echo 'something git cannot read'; return; }
-	if [ -e "$gd/rebase-merge" ] || [ -e "$gd/rebase-apply" ] || [ -e "$gd/sequencer" ]; then echo 'a rebase, cherry-pick or revert under way'; return; fi
+	for f in rebase-merge rebase-apply sequencer MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD; do
+		[ ! -e "$gd/$f" ] || { echo 'a merge, rebase, cherry-pick or revert under way'; return; }
+	done
 	left=$(git -C "$1" reflog show --format=%gs HEAD 2>/dev/null |
 		awk '$1 == "checkout:" && $4 ~ /^[0-9a-f]+$/ && length($4) >= 40 { print $4 }' | sort -u)
 	# shellcheck disable=SC2086 # hashes, one word each
@@ -2511,7 +2514,7 @@ cut_off() {
 }
 
 revive() {
-	local s id title='' rc=0 dry='' one='' login pending='' left end start st tried='' older=''
+	local s id title='' rc=0 dry='' one='' login pending='' left end start st tried=''
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--dry-run) dry=1 ;;
@@ -2532,17 +2535,18 @@ revive() {
 			kept "$s" || continue
 			if alive "$s"; then continue; fi
 			cut_off "$s" || continue
-			# run refuses a title in use, so revive does too: its replacement, started since, does the same work
+			# run refuses a title in use, so revive does too: its replacement, started since, does the same work. The older one is
+			# parked, so that it does not come back once the replacement has ended
 			load_live
 			title=$(meta_get "$STATE/$s" title)
 			if [ -n "$title" ] && title_taken "$title"; then
-				[ -n "$dry" ] || older+=" $s"
+				[ -n "$dry" ] || : > "$STATE/$s/parked"
 				echo "not revived: $s (a running session has its title; agent-start revive $s continues it anyway)"
 				continue
 			fi
 			# one try per title and sweep: a newer one that failed gets the title on the next try, not an older one now
 			if [ -n "$title" ] && LIVE='' title_taken "$title" "$tried"; then # as run compares titles
-				[ -n "$dry" ] || older+=" $s"
+				[ -n "$dry" ] || : > "$STATE/$s/parked"
 				echo "not revived: $s (a newer session of its title is tried first)"; continue
 			fi
 		fi
@@ -2566,8 +2570,7 @@ revive() {
 			[ -z "$login" ] || [ ! -e "$STATE/$s/revive-try" ] || pending="$pending $s"
 		else
 			st=$?
-			if [ "$st" = 6 ]; then older+=" $s"
-			else [ "$st" = 4 ] && [ -z "$one" ] || rc=1; fi
+			[ "$st" = 4 ] && [ -z "$one" ] || rc=1
 		fi
 		# refused for good (4): an older session of the title may have it
 		[ "$st" = 4 ] || tried+="$title"$'\n'
@@ -2600,18 +2603,6 @@ revive() {
 		if alive "$s"; then rm -f "$STATE/$s/revive-try"
 		else echo "revive $s: its session ended before it had run $RAN_OK seconds" >&2; rc=1; fi
 	done
-	# a session left for its title: parked for good once the holder has lasted as long as a try has to, so that it does not
-	# come back when that one ends. A holder gone by then (one the owner quit this soon included) has not: try again
-	if [ -n "$older" ]; then
-		while [ "$SECONDS" -lt "$end" ]; do sleep 1; done
-		lock # against a revive by name meanwhile: a session that runs again holds its own title
-		load_live
-		for s in $older; do
-			if alive "$s"; then continue; fi
-			if title_taken "$(meta_get "$STATE/$s" title)"; then : > "$STATE/$s/parked"; else rc=1; fi
-		done
-		unlock
-	fi
 	return "$rc"
 }
 

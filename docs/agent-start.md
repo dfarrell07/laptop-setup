@@ -174,7 +174,7 @@ rendered within that wait. `stop` ends
 the session and removes its worktree only when it is the path `run` made for the session, the session's state is unchanged
 since `run`, the worktree has no changes (untracked and ignored files count, except regenerable caches such as `__pycache__`,
 and so does a file marked assume-unchanged or skip-worktree), its `HEAD` is on a branch, a remote's or a tag (a stash or a
-bisect is none), and it has no rebase, cherry-pick or revert under way and no commit on no branch that a checkout left behind;
+bisect is none), and it has no merge, rebase, cherry-pick or revert under way and no commit on no branch that a checkout left behind;
 otherwise it keeps it
 and says so, in a sentence and in a line a program can match, `kept-worktree: <path>` on its own line of stdout (
 the exit code stays 0). `stop --if-no-typing` refuses, under
@@ -301,9 +301,9 @@ conversations, is not followed. On a resume the hook tells the session to refres
 Without S it continues each kept session that was cut off: not running, no result yet, and no exit code of its own (a
 reboot or logout took the tmux server; a session the owner quit stays ended). With the machine manager on
 ([agentd](agentd.md)) that runs at login: `agent-start-revive.service`, or `com.<user>.claude-agent-revive` on macOS.
-Of the ones that share a title only the newest is tried, and none while a running session has that title; once that
-one has lasted the minute below, the others are parked (only `revive S` brings them back), and if it has not, the sweep
-fails and is tried again. `--dry-run` only names them. A login try leaves a `revive-try` mark (seconds to run, tries made) that makes the next
+Of the ones that share a title only the newest is tried, and none while a running session has that title: the others
+are superseded and parked, so that only `revive S` brings them back.
+`--dry-run` only names them. A login try leaves a `revive-try` mark (seconds to run, tries made) that makes the next
 revive count the session as cut off whatever exit code a harness that failed left. The launch takes the mark away when
 its harness has run a minute (`AGENT_START_RAN`) or someone typed in its terminal, so a later quit by the owner stays a
 quit, and the sweep waits for that: a harness that ends sooner fails the sweep (exit 1), and the unit tries again. After
