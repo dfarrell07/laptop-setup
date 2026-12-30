@@ -426,17 +426,19 @@ class AgentGettyTests(unittest.TestCase):
                         log.read_text() if log.exists() else 'no log')
 
     def test_the_trust_dialog_is_answered_yes_never_no(self):
-        # Claude 2.1.358: two options, "No, cancel" marked first; Enter there would end the daemon
+        # Claude 2.1.358: two options, "No, cancel" marked first; Enter there would end the daemon. The answered dialog
+        # stays on screen here: the next question under it must still get its own answer, not another Enter.
         prompt = ('s=0; draw() { printf \'\\033[2J\\033[H\'; echo "  | Folder: HOMEDIR"; echo "  Trust this folder?"; '
                   'if [ $s = 0 ]; then echo "  > No, cancel"; echo "    Yes, I trust this folder"; '
-                  'else echo "    No, cancel"; echo "  > Yes, I trust this folder"; fi; }; draw; '
-                  'while IFS= read -r -s -n1 c; do case $c in B) s=1; draw ;; "") break ;; esac; done; echo "chose $s" >> LOG\n')
+                  'else echo "    No, cancel"; echo "  > Yes, I trust this folder"; fi; echo "  enter to confirm"; }; draw; '
+                  'while IFS= read -r -s -n1 c; do case $c in B) s=1; draw ;; "") break ;; esac; done; echo "chose $s" >> LOG; '
+                  'echo "Enable Remote Control? (y/n)"; read -r a; echo "remote $a" >> LOG\n')
         env, log = self.script_env('dialog', prompt.replace('LOG', str(self.out / 'log-dialog')).replace('HOMEDIR', str(self.home)))
         proc = self.getty(env, 'run', 'claude-personal')
         self.addCleanup(self.reap, proc)
         self.addCleanup(self.stop_server, env, 'claude-personal')
-        self.assertTrue(wait_for(lambda: log.exists() and 'chose' in log.read_text(), timeout=30))
-        self.assertIn('chose 1', log.read_text())
+        self.assertTrue(wait_for(lambda: log.exists() and 'remote y' in log.read_text(), timeout=30))
+        self.assertIn('chose 1\nremote y\n', log.read_text())
 
     def test_a_first_start_also_enables_remote_control(self):
         # A profile's first remote-control run asks, after the trust question, whether to enable Remote Control

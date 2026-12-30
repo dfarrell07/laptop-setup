@@ -373,11 +373,13 @@ command_for() {
 # ("✔ Connected · <account>"); at boot the network may come late, so this keeps watching for up to 10 minutes (every
 # 2 s while no question is on screen). Claude 2.1.358 asks for trust with a two-option dialog, "No, cancel" preselected,
 # for a home directory at every start: the arrow moves to "Yes" first, and Enter is sent only once "Yes" is marked. Its
-# border and marker may be drawn as "_" (no UTF-8 locale), so lines are matched from their first letter. Any
-# other prompt is left for the owner (agent-getty attach).
+# border and marker may be drawn as "_" (no UTF-8 locale), so lines are matched from their first letter. Only the
+# dialog at the bottom of the screen counts (an answered one may stay above the next question), and only for DIR with
+# the two plain options. The arrow is pressed at most 5 times. Any other prompt is left for the owner (agent-getty
+# attach).
 answer_prompts() {
 	local n=0 seen=0 last=-100 asked='' screen q count step key trust_answers=0 remote_answers=0
-	local yes='Yes, I trust this folder'
+	local yes='Yes, I trust this folder' no='No, cancel' mark='^[[:space:]]*(❯|>|_)[[:space:]]+' downs=0 lines
 	local trust="Trust $DIR? [y/N]" remote='Enable Remote Control? (y/n)'
 	while [ "$n" -lt 600 ]; do
 		alive || return
@@ -388,25 +390,34 @@ answer_prompts() {
 			return
 		elif printf '%s\n' "$screen" | grep -qxF "$trust"; then
 			q=$trust count=$trust_answers
-		elif printf '%s\n' "$screen" | grep -qF "$yes" &&
-			printf '%s\n' "$screen" | sed -e 's/^[^A-Za-z]*//' -e 's/[[:space:]]*$//' | grep -qxF "Folder: $DIR"; then
-			q=$yes count=$trust_answers
 		elif printf '%s\n' "$screen" | grep -qxF "$remote"; then
 			q=$remote count=$remote_answers
+		else
+			lines=$(printf '%s\n' "$screen" | sed -e 's/^[^A-Za-z]*//' -e 's/[[:space:]]*$//' -e '/^$/d')
+			if [[ ${lines##*$'\n'} == 'enter to confirm'* ]] && printf '%s\n' "$lines" | grep -qxF "Folder: $DIR" &&
+				printf '%s\n' "$lines" | grep -qxF "$yes" && printf '%s\n' "$lines" | grep -qxF "$no"; then
+				q=$yes count=$trust_answers
+			fi
 		fi
 		if [ -n "$q" ]; then
 			if [ "$q" != "$asked" ]; then asked=$q seen=$SECONDS; fi
 			if [ "$count" -lt 3 ] && [ $((SECONDS - seen)) -ge 1 ] && [ $((SECONDS - last)) -ge 3 ]; then
 				key='y Enter'
 				if [ "$q" = "$yes" ]; then # "No" is marked until the arrow has moved, and moving alone is not an answer
-					key=Down
-					printf '%s\n' "$screen" | grep -qE "^[[:space:]]*[^[:space:]A-Za-z]+[[:space:]]*$yes" && key=Enter
+					key=
+					if printf '%s\n' "$screen" | grep -qE "$mark${yes}[[:space:]]*\$"; then
+						key=Enter
+					elif [ "$downs" -lt 5 ] && printf '%s\n' "$screen" | grep -qE "$mark${no}[[:space:]]*\$"; then
+						key=Down downs=$((downs + 1))
+					fi
 				fi
-				# shellcheck disable=SC2086 # "y Enter" is two keys
-				t send-keys -t "=getty-$PAIR:" $key
-				last=$SECONDS
-				if [ "$q" = "$remote" ]; then remote_answers=$((remote_answers + 1))
-				elif [ "$key" != Down ]; then trust_answers=$((trust_answers + 1)); fi
+				if [ -n "$key" ]; then
+					# shellcheck disable=SC2086 # "y Enter" is two keys
+					t send-keys -t "=getty-$PAIR:" $key
+					last=$SECONDS
+					if [ "$q" = "$remote" ]; then remote_answers=$((remote_answers + 1))
+					elif [ "$key" != Down ]; then trust_answers=$((trust_answers + 1)); fi
+				fi
 			fi
 			step=1 # a question is on screen: look again soon, for the answer and for a redraw
 		else
