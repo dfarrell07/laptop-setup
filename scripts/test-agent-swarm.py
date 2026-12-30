@@ -3168,6 +3168,47 @@ class Ensure(Snapshot):
             self.ensure(module=mutant, env={'AF_RUN_RC': '3'}, expect=1)
         self.assertEqual(len(self.calls()), 8)
 
+    def test_a_running_agent_of_an_older_definition_is_reported_and_never_stopped(self):
+        self.ensure(expect=0)
+        self.row('running')
+        self.assertEqual(self.ensure(expect=0)[1]['agents'][0]['why'], '')  # as applied: nothing to say
+        (self.spec / 'prompts/chief.md').write_text('Stand by, and push nothing.\n')
+        self.data['serial'] = self.data.get('serial', 1) + 1
+        self.write_spec()
+        self.sign()
+        self.apply()
+        self.log.write_text('')
+        for argv in ((), ('--plan',), ('chief',)):
+            code, data, _ = self.ensure(*argv)
+            row, = data['agents']
+            self.assertEqual(row['state'], 'running', argv)
+            self.assertIn('older definition', row['why'], argv)
+            self.assertIn('agentd stop chief', row['why'], argv)
+            self.assertEqual((data['result'], code), ('failed', 0 if argv == ('chief',) else 1), argv)
+        self.assertEqual(self.calls(), [])
+        self.sessions()  # closed: started with the new definition, and quiet from then on
+        self.ensure(expect=0)
+        self.row('running')
+        self.assertEqual(self.ensure(expect=0)[1]['agents'][0]['why'], '')
+
+    def test_a_running_agent_the_applied_spec_dropped_is_reported(self):
+        self.ensure(expect=0)
+        self.row('running')
+        self.data['machines']['m1']['agents'] = [a for a in self.data['machines']['m1']['agents'] if a['name'] != 'chief']
+        self.data['serial'] = self.data.get('serial', 1) + 1
+        self.write_spec()
+        self.sign()
+        self.apply()
+        self.log.write_text('')
+        code, _, err = self.cli('ensure', '--json')
+        self.assertEqual(code, 1, err)
+        self.assertIn('chief is still running', err)
+        self.assertIn('agent-start stop %s' % CHIEF_SESSION, err)
+        self.assertEqual(self.calls(), [])
+        self.sessions()
+        code, _, err = self.cli('ensure', '--json')
+        self.assertEqual((code, 'still running' in err), (0, False), err)
+
     def test_a_hand_started_session_with_the_agents_title_stops_the_start(self):
         # the agent starts as "Chief of Staff-personal", so agent-start lets both run: ensure does not start the second one
         def listed(name, title, pair='claude/personal', state='running'):

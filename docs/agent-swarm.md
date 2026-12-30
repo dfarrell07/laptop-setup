@@ -297,7 +297,9 @@ exists (a plan runs the same host checks as a real run; a run with nothing to st
 `agent-swarm ensure [--plan] [--json] [--expect-applied DIGEST]` reads only the verified applied snapshot (never the spec folder) and,
 for each standing agent on this machine, looks for a session of the agent's name in `agent-start list`:
 
-- running: left alone;
+- running: left alone. When it was started from another definition (fields or prompt) than the applied one, the row says so
+  and the run is `failed` until `agentd stop NAME` closes it and the next run starts it anew. A running agent the applied spec
+  no longer declares is named on stderr with its `agent-start stop` line, and fails the run too;
 - missing: started with `agent-start run --via swarm` (`--title`, `--prompt-file` from the snapshot);
 - dead for more than 10 minutes, and swarm-started: its record and window are cleared (`agent-start stop`) and it is started again;
   sooner, left for an in-place restart. Dead means agent-start reports `exited:N` or `ended`: the harness process is already gone.
