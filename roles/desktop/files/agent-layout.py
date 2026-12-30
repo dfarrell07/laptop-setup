@@ -1818,6 +1818,8 @@ class MacDaemon:
             state["projects"] = {p: n for p, n in state["projects"].items() if p in alive or any(
                 (str(n), w) in there for c in state["columns"].get(str(n), []) for w in c)}
         by_key = {s["key"]: s for s in sessions}
+        # a session that left the screen, or has no agent for now, starts its STABLE wait again
+        self.since = {k: t for k, t in (self.since or {}).items() if k in by_key and by_key[k]["shown"]}
         for key in list(state["pending"]):
             if key in by_key:
                 self.try_place(aero, by_key[key], sessions, state, count=True)
