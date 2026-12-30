@@ -103,8 +103,9 @@ class CollectTests(unittest.TestCase):
         curls = [argv for argv in asked if argv[0] == '/usr/bin/curl']
         self.assertEqual(len(curls), 2)
         for argv in curls:
-            self.assertEqual(argv[1:7], ['-fsS', '--max-time', '10', '--max-filesize', '2000000', '-A'])
-            self.assertEqual(argv[7], collect.AGENT)
+            self.assertEqual(argv[1:10], ['-q', '-fsSL', '--max-redirs', '3', '--max-time', '10',
+                                          '--max-filesize', '2000000', '-A'])  # -q first: no ~/.curlrc
+            self.assertEqual(argv[10], collect.AGENT)
         self.assertTrue(curls[0][-1].endswith('point=12.35,-7.65'), curls[0][-1])
         self.assertIn('latitude=12.35&longitude=-7.65&', curls[1][-1])
 

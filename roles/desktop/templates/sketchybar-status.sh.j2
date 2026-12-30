@@ -524,11 +524,12 @@ if [[ -n $slow ]]; then
   # AI: running agents by provider, "Claude 2 Codex 1 Gemini 1" (none left out, "AI 0" for none): terminals running a
   # claude, codex or agy process, each terminal once (ps shows no terminal as ??), plus agy's remote-control daemon
   # A ps that times out leaves the field as it was. ucomm: comm is cut at 16 characters when it is not the last column,
-  # which loses an agent started by its full path.
+  # which loses an agent started by its full path. An executable
+  # named otherwise (a versioned file) is known by its argv[0].
   ps_out=$(limit ps -eo tty=,ucomm=,args= 2>/dev/null)
   ps_rc=$?
   if ((ps_rc != 124)); then
-    ai=$(awk '{c = $2}
+    ai=$(awk '{c = $2; if (c !~ /^(claude|codex|agy)$/) { n = split($3, p, "/"); c = p[n] } }
       c ~ /^(claude|codex|agy)$/ {
         if ($1 == "??") { if (c != "agy" || $4 != "remote-control") next; key = "??agy" } else key = $1
         if (!seen[key]++) k[c]++
