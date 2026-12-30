@@ -4394,6 +4394,18 @@ class AgentStartResume(AgentStartBase):
         (self.state() / S / 'exited').write_text('0\n')
         self.assertEqual(self.start('revive').stdout, '')
 
+    def test_another_way_back_ends_a_failed_revive_try(self):
+        # a session a resume brought back, whose later end is the owner's, must not be revived by a stale mark
+        _, sid = self.kept()
+        self.reboot()
+        (self.state() / S / 'revive-try').write_text('')
+        result = self.resume(session_id=sid)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse((self.state() / S / 'revive-try').exists())
+        subprocess.run(['tmux', '-S', str(self.sock()), 'kill-server'], check=True)
+        (self.state() / S / 'exited').write_text('0\n')
+        self.assertEqual(self.start('revive').stdout, '')
+
     def test_a_revive_does_not_start_a_session_the_owner_quit_while_it_waited_for_the_lock(self):
         _, sid = self.kept()
         self.reboot()
@@ -4403,11 +4415,14 @@ class AgentStartResume(AgentStartBase):
         waiting = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'revive'],
                                    env=self.env(AGENT_START_LOCK_WAIT='30'), stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, text=True, cwd=self.work)
-        time.sleep(1)
+        # past its first look at the session, waiting for the lock
+        log = self.state() / 'agent-start.log'
+        self.assertTrue(wait_for(lambda: log.exists() and f'revive {S}' in log.read_text()))
         (self.state() / S / 'exited').write_text('0\n')  # a clean quit, as the owner's
         fcntl.flock(lock, fcntl.LOCK_UN)
         out, err = waiting.communicate(timeout=60)
         self.assertEqual(waiting.returncode, 0, out + err)
+        self.assertIn(f'not cut off: {S}', out)
         self.assertEqual(len(self.calls()), 1)
         self.assertNotIn('resumed', out)
 

@@ -3126,7 +3126,10 @@ esac
         self.assertIn('\nRestartSec=5min\n', service)
         # a locked keyring refuses open and personal sessions until the owner logs in: the tries last hours, not minutes
         self.assertIn('\nStartLimitIntervalSec=6h\n', service)
-        self.assertIn('\nStartLimitBurst=72\n', service)
+        self.assertIn('\nStartLimitBurst=50\n', service)
+        # systemd's window is fixed and starts at the first try, and each try also takes time: the burst must be reached
+        # well inside the window, or the 51st try would open a new one and the retries never end
+        self.assertLess(50 * (5 + 1), 6 * 60)
         verify = shutil.which('systemd-analyze')
         if verify:
             path = self.work / 'agent-start-revive.service'
