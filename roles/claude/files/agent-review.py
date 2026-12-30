@@ -420,8 +420,8 @@ def fold(events, signers=None):
         state = items.get(ident)
         if state is None and kind == 'answer' and signers:
             early.append((ident, None, event))  # dated before its item by another clock
-        if kind in ('resolve', 'drop') and 'revision' in payload and (state is None or payload['revision'] != state['revision']):
-            early_resolutions.append(event)  # the reviewed revision may be dated after its resolution
+        if kind in ('resolve', 'drop') and 'revision' in payload:
+            early_resolutions.append(event)  # judged after every update: clocks may date either one first
             continue
         if kind == 'item':
             fields = read_fields(ident, payload)

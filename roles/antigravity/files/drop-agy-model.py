@@ -38,7 +38,8 @@ def main(argv):
             os.chmod(tmp, 0o600)
             now = os.stat(path)
             if (now.st_mtime_ns, now.st_size, now.st_ino) != (before.st_mtime_ns, before.st_size, before.st_ino):
-                print('busy')
+                os.unlink(tmp)
+                print('unchanged')  # agy wrote meanwhile: the next apply retries
                 return
             os.replace(tmp, path)
         except BaseException:

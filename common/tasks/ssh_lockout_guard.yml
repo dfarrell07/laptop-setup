@@ -50,7 +50,8 @@
     _pf_hardening_selected: >-
       {{ ansible_run_tags | default(['all']) | intersect(_pf_sshd_tags) | length > 0
          and ansible_skip_tags | default([]) | intersect(_pf_sshd_tags) | length == 0
-         and (desktop_macos_remote_login | default(true) | bool if _pf_mac else not csb_rhel | default(false)) }}
+         and (desktop_macos_remote_login | default(desktop_macos_always_on | default(false)) | bool if _pf_mac
+              else not csb_rhel | default(false)) }}
   ansible.builtin.set_fact:
     # load_secrets.yml independently validates every exclusive key replacement.
     _pf_ssh_login_ok: >-

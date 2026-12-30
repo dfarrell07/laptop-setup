@@ -635,8 +635,11 @@ class InputGuardTests(unittest.TestCase):
                                                   ('Linux', False, False, True), ('Linux', True, True, False)]:
             with self.subTest(system=system, ready=ready, over_ssh=over_ssh):
                 self.check(checks, {'ansible_facts': {'system': system}, '_secret_authorized_keys_ready': ready,
-                                   '_pf_decoded_authorized_keys': {'rc': 1}},
+                                   'desktop_macos_always_on': True, '_pf_decoded_authorized_keys': {'rc': 1}},
                            accepted, SSH_ENV if over_ssh else None)
+
+        self.check(checks, {'ansible_facts': {'system': 'Darwin'}, '_secret_authorized_keys_ready': False,
+                            '_pf_decoded_authorized_keys': {'rc': 1}}, True, SSH_ENV)
 
         for task in checks:
             task['tags'] = ['always']  # inherited from pre-flight.yml
@@ -646,7 +649,8 @@ class InputGuardTests(unittest.TestCase):
             ('desktop', 'become', 'Darwin', True),
         ]:
             with self.subTest(tags=tags, skip=skip):
-                self.check(checks, {'ansible_facts': {'system': system}, '_pf_decoded_authorized_keys': {'rc': 1}},
+                self.check(checks, {'ansible_facts': {'system': system}, 'desktop_macos_remote_login': True,
+                                   '_pf_decoded_authorized_keys': {'rc': 1}},
                            accepted, dict(SSH_ENV, ANSIBLE_RUN_TAGS=tags, ANSIBLE_SKIP_TAGS=skip))
 
     def test_ssh_auth_key_types_every_line(self):
