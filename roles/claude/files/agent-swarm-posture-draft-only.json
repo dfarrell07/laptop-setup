@@ -104,7 +104,8 @@
       "Bash(python scripts/pr-land.py*)",
       "Bash(/*/pr-land.py*)",
       "Bash(python */pr-land.py*)",
-      "Bash(.venv/bin/python*/pr-land.py*)"
+      "Bash(.venv/bin/python*/pr-land.py*)",
+      "Bash(./.venv/bin/python*/pr-land.py*)"
     ]
   }
 }
