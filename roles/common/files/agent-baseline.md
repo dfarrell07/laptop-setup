@@ -84,7 +84,7 @@
   Only these are his: a password or YubiKey, signing (his key, or a legal or upstream sign-off), a browser login or
   anything physical, a public post or sign-off in his name (any message sent as him: mail, chat, a comment on someone
   else's thread), money, permanent deletion (of data nothing can restore, not your own scratch), and a change that gives
-  agents rights beyond what he has said. The own-repo grants below and `-s` are not on that list. This settles questions
+  agents rights beyond what he has said. The own-repo grants above and `-s` are not on that list. This settles questions
   and lifts no limit: deny rules and guards, the push, merge and publish rules, repository settings, each repository's
   own limits, other people's repos and a restriction he set still hold. No question dialogs: they freeze the session,
   peer messages included (Claude denies them). Leave a question that is his pending with a recommended default, surface
