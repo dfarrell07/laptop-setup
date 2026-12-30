@@ -40,9 +40,9 @@ Each agent's status is one of: GitOps-managed today (signed, and applied by agen
    store), never in this public repository; the repository carries the tools and the example.
 3. **agentd is the only reconciler.** It reads `agent-swarm status --json` and the applied snapshot, and starts only what is
    listed and missing. A missing or unverified snapshot means it starts nothing and says so; it does not fall back to a file
-   the owner has not signed. The reconciler is `agent-swarm ensure`; the only callers are `agentd fleet ensure` and, for one
+   the owner has not signed. The reconciler is `agent-swarm ensure`; the callers are its timer, `agentd fleet ensure` and, for one
    agent, `agentd start NAME`. It acts only on entries marked `keepalive: true` (spec version stays 1). It stops only a swarm session
-   that has been dead past a grace period (and clears its record), never a live one. It is off until
+   that has been dead past a grace period (and clears its record), or that hangs or waits at a limit menu. It is off until
    `agent_swarm_ensure_enabled` is set; its first run is `--plan` only.
 4. **Restart, not compaction.** A long-lived agent restarts clean from its handoff (local file authoritative, mirrored to the notes
    store); agentd is the executor, using the restart marker contract.
