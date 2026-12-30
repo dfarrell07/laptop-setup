@@ -967,6 +967,10 @@ class MacTests(unittest.TestCase):
         self.change(no_window=True)
         d.poll()
         self.assertEqual((len(self.opened()), len(self.mac_state()["pending"]), self.moves()), (1, 1, []))
+        for _ in range(d.GIVE_UP + 1):  # nor does a list with no window at all
+            d.poll()
+        self.assertEqual(list(self.mac_state()["pending"].values()), [0])
+        self.change(windows=[{"window-id": 9, "app-name": "Safari", "app-pid": 9, "workspace": "2"}])
         for _ in range(d.GIVE_UP - 1):
             d.poll()
         self.locked = True  # neither a locked screen nor a silent AeroSpace counts
