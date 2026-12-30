@@ -92,6 +92,28 @@ class AutoUpdateTests(unittest.TestCase):
                 self.assertEqual(result.returncode == 0, removed, result.stdout + result.stderr)
                 self.assertEqual(plist.exists(), not removed)
 
+    def test_launchd_cleanup_waits_for_a_job_launchd_is_still_ending(self):
+        for has_plist in (True, False):
+            with tempfile.TemporaryDirectory() as name:
+                directory = Path(name)
+                count = directory / 'prints'
+                stub(directory, 'launchctl', f'[ "$1" = print ] || exit 36; echo x >>"{count}"; '
+                     f'[ "$(wc -l <"{count}")" -lt 3 ] && exit 0; exit 113')
+                plist = directory / 'com.example.job.plist'
+                if has_plist:
+                    plist.touch()
+                (directory / 'play.yml').write_text(yaml.safe_dump([{
+                    'hosts': 'localhost', 'gather_facts': False,
+                    'vars': {'ansible_facts': {'user_uid': '501'}, '_launchd_label': 'job',
+                             '_launchd_plist_path': str(plist), '_launchd_enabled': False},
+                    'tasks': yaml.safe_load((ROOT / 'roles/claude/tasks/launchd_cleanup.yml').read_text())}]))
+                result = subprocess.run([str(ROOT / '.venv/bin/ansible-playbook'), '-i', 'localhost,', '-c', 'local',
+                                         str(directory / 'play.yml')], cwd=ROOT, capture_output=True, text=True,
+                                        timeout=120, env=dict(os.environ, PATH=f"{directory}:{os.environ['PATH']}"))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertFalse(plist.exists())
+                self.assertEqual(len(count.read_text().split()), 3)
+
     def test_disabled_podman_machine_has_launchd_cleanup(self):
         tasks = yaml.safe_load((ROOT / 'roles/containers/tasks/main.yml').read_text())
         task = next(task for task in tasks if task.get('name') == 'Remove disabled Podman machine LaunchAgent (macOS)')

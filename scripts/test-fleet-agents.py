@@ -702,6 +702,13 @@ class EnsureTests(Case):
             with mock.patch.dict(os.environ, TIMER_RC='1', PRINT_RC='5'), self.assertRaises(fa.StepFailed):
                 self.ensure('off')
             self.assertTrue(plist.exists())
+            answers = iter([36, 0, 0, 112])  # still ending the job: bootout, then print until it is gone
+            with mock.patch.object(fa, 'call', lambda *argv: next(answers)), mock.patch.object(fa.time, 'sleep'):
+                self.assertTrue(fa.unloaded('gui/1/job'))
+            with mock.patch.object(fa, 'unloaded', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                fa.stop_timer(self.home)
+            self.assertTrue(plist.exists())
+            self.assertFalse(Path(f'{plist}.off').exists())
             self.assertEqual(self.ensure('off'), 0)
         self.assertIn('launchctl bootout gui/%d/com.x.claude-agent-swarm-ensure' % os.getuid(), log.read_text())
         self.assertFalse(plist.exists())
