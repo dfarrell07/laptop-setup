@@ -22,8 +22,9 @@ plugins={{ ansible_facts['user_dir'] }}/.config/sketchybar/plugins
   label.padding_left=6 label.padding_right=6 padding_left=0 padding_right=0 \
   background.height={{ (desktop_macos_bar_height | int) - 6 }} background.corner_radius=0
 
-# what status.sh last showed: an earlier config's fields must not count against the room
+# what status.sh last showed, and how wide: an earlier config's fields must not count against the room
 : 2>/dev/null >"$HOME/.cache/sketchybar/fields"
+: 2>/dev/null >"$HOME/.cache/sketchybar/widths"
 
 # AeroSpace triggers these (aerospace.toml.j2: exec-on-workspace-change, on-focus-changed, on-mode-changed)
 "$sketchybar" --add event aerospace_workspace_change --add event aerospace_mode_change

@@ -62,7 +62,7 @@ hide() { new_item+=("$1") new_draw+=(off) new_color+=("$fg") new_label+=(""); }
 # The bar's text follows the room left of it: workspaces.sh writes that room (the narrowest display less the workspace
 # buttons), and every label is shortened to the first level, from 0 (the clear forms), at which the shown fields fit.
 # The levels add up and drop no field, in the Linux bar's order (i3status-bar.sh.j2):
-#   1 no network totals, short agent names, "off" for muted, no padding in NET and WIFI
+#   1 no network totals, short agent names, "off" for muted
 #   2 no %, no disk unit where one is shown, no NET unit where both rates share it
 #   3 no label on RAM, BAT, WIFI, NET
 #   4 no label on CPU and LOAD
@@ -80,8 +80,6 @@ shrink() { # item level text: sets s
   case $item in
     ai) s=${s/Claude/CLD} s=${s/Codex/CDX} s=${s/Gemini/AGY} ;;
     vol | mic) s=${s/muted/off} ;;
-    net | wifi) while [[ $s == *'  '* ]]; do s=${s//  / }; done
-      s=${s//↓ /↓} s=${s//↑ /↑} ;;
   esac
   ((level >= 2)) || return 0
   case $item in
@@ -127,47 +125,50 @@ shrink() { # item level text: sets s
   [[ $item == load ]] && s=${s%% *}
   return 0
 }
-# No field changes width with its value: each is as wide as the widest value here (bash shrinks it like the label, so
-# this holds at every level). Trailing spaces would not do: SketchyBar measures a label by its glyphs, so it gets a fixed
-# label.width. A longer value than these still gets its room. No entry: the text is as wide whatever it reads.
-widest() { # item label: sets forms
-  local of=${2##*/}
-  forms=()
-  case $1 in
-    cpu) forms=('CPU 100%') ;;
-    temp) forms=('100°C') ;;
-    gpu) forms=('GPU 100%') ;;
-    pwr) forms=('PWR 999W') ;;
-    fan) forms=('FAN 100%') ;;
-    load) forms=('LOAD 99.99 99.99 99.99') ;;
-    ram) forms=("RAM $of.0/$of") ;;
-    disk.*) forms=("${2% *} 999.9M/$of") ;;
-    bat) forms=('BAT ⚡100% 99:59' 'BAT 100% 99:59 99W') ;;
-    vol) forms=('VOL 100%' 'VOL muted') ;;
-    mic) forms=('MIC muted') ;;
-    ctr) forms=('CTR 99') ;;
-    vm) forms=('VM 99') ;;
-    ai) forms=('Claude 99 Codex 99 Gemini 9') ;;
-    net) forms=('NET ↓999K ↑999M SUM ↓ 999M 999M 999M ↑ 999M 999M 999M') ;;  # two units: neither is dropped
-    eth) forms=('ETH 255.255.255.255') ;;
-    wifi) forms=('WIFI 100%') ;;
-    vpn.nc.*) ;;
-    vpn.*) forms=("${2% *} down") ;;
-  esac
-}
+# Each value in a field is padded on its left to the widest it was in the last 300 s, as on the Linux bar: it grows at
+# once, so values that tick do not move their neighbours, and nothing is reserved for a value that has not shown up. Kept
+# per level, as the shortened texts vary differently, in held_<item>_<level>_<name>_<n>="width@last second ..." (cache/widths
+# between runs), widest and oldest first, for the nth value after a name: Codex never gets the room of Claude's count.
+# SketchyBar measures a label by its glyphs, so the width is sent too, as a fixed label.width.
 # Counted in bytes, so a non-ASCII name (a disk, a VPN), wide ones included, never counts as less than it takes.
-measure() { # item level label: sets s (the label at that level) and w (the field's label width in points, padding included)
-  local form t n=0 LC_ALL=C
-  widest "$1" "$3"
-  for form in ${forms[@]+"${forms[@]}"} "$3"; do  # the label last: s is its
-    shrink "$1" "$2" "$form"
-    t=${s//↓/v} t=${t//↑/v} t=${t//⚡/vv} t=${t//°/v}
-    ((${#t} <= n)) || n=${#t}
+measure() { # item level label: sets s (the padded label at that level) and w (its label.width in points, padding included)
+  local item=$1 prefix=held_${1//./_}_$2 name= nth=0 chars=0 word t n width widest keep key LC_ALL=C IFS=' '
+  shrink "$1" "$2" "$3"
+  set -f
+  set -- $s
+  set +f
+  s=
+  for word; do
+    t=${word//↓/v} t=${t//↑/v} t=${t//⚡/vv} t=${t//°/v}
+    n=${#t} widest=${#t} keep= key=
+    case $item:$word in
+      vpn.*:up | vpn.*:up, | vpn.*:down | vpn.*:missing | vpn.*:\?) key=1 ;;
+      vpn.*) ;;  # a name, digits or not
+      bat:*W) key=W ;;  # the time left before it comes and goes
+      *:*[0-9]* | *:*- | *:on | *:off | *:muted) key=1 ;;
+    esac
+    if [[ -z $key ]]; then
+      ((nth == 0)) || name= nth=0
+      name+=_${word//[^a-zA-Z0-9]/_}
+    else
+      nth=$((nth + 1))
+      [[ $key == W ]] || key=$nth
+      key=${prefix}${name}_$key
+      for t in ${!key:-}; do
+        width=${t%@*} t=${t#*@}
+        ((width > n && t <= sec && sec - t < 300)) || continue  # one from the future: the clock was set back
+        keep+="$width@$t "
+        ((width <= widest)) || widest=$width
+      done
+      printf -v "$key" '%s' "$keep$n@$sec"
+      printf -v word '%*s%s' $((widest - n)) '' "$word"
+    fi
+    s+="${s:+ }$word" chars=$((chars + widest + 1))
   done
-  w=$(((n * cw + 999) / 1000 + 13))
+  w=$((((chars - 1) * cw + 999) / 1000 + 13))
 }
 width() { # level: sets need, the shown fields' width in thousandths of a point (and a point of separator each)
-  local i s w forms
+  local i s w
   need=0
   for ((i = 0; i < ${#st_item[@]}; i++)); do
     [[ ${st_draw[i]} == on ]] || continue
@@ -198,7 +199,8 @@ lock() { # sets held when this run took it
 # Merges this run's fields into the ones shown (cache/fields), picks the level and sends this run's fields, or all of
 # them when the level changes
 fit_emit() {
-  local i j item draw color label level was= room= need s w forms all=
+  local i j item draw color label level was= room= need s w all= key widths sec
+  local valid='^([0-9]{1,4}@[0-9]{1,11} )+$'
   st_item=() st_draw=() st_color=() st_label=()
   lock
   while IFS=$'\t' read -r item draw color label; do
@@ -211,6 +213,10 @@ fit_emit() {
   ((${#new_item[@]} == 0)) || { for ((i = 0; i < ${#st_item[@]}; i++)); do
     printf '%s\t%s\t%s\t%s\n' "${st_item[i]}" "${st_draw[i]}" "${st_color[i]}" "${st_label[i]}"
   done 2>/dev/null >"$cache/fields.$$" && mv -f "$cache/fields.$$" "$cache/fields" 2>/dev/null; }
+  sec=$(date +%s)  # read under the lock: never before a width another run just wrote
+  while read -r key widths; do
+    [[ $key =~ ^held_[a-zA-Z0-9_]+$ && "$widths " =~ $valid ]] && ((sec - ${widths##*@} < 300)) && printf -v "$key" '%s' "$widths"
+  done 2>/dev/null <"$cache/widths"
   read -r was 2>/dev/null <"$cache/level"
   [[ $was =~ ^[0-6]$ ]] || was=0
   read -r room 2>/dev/null <"$cache/room"
@@ -236,11 +242,14 @@ fit_emit() {
     if [[ ${new_draw[i]} == on ]]; then
       measure "${new_item[i]}" "$level" "${new_label[i]}"
       args+=(--set "${new_item[i]}" label="$s" label.color="${new_color[i]}" drawing=on)
-      ((${#forms[@]} == 0)) || args+=(label.width="$w")
+      # no value in these: SketchyBar's own measure is exact, for a non-ASCII name too
+      [[ ${new_item[i]} == time || ${new_item[i]} == vpn.nc.* ]] || args+=(label.width="$w")
     else
       args+=(--set "${new_item[i]}" drawing=off)
     fi
   done
+  # written in place, without a process: a line cut short is ignored or has expired
+  for key in ${!held_@}; do printf '%s %s\n' "$key" "${!key}"; done 2>/dev/null >"$cache/widths"
   # nothing to say: bash 3.2 calls an empty "${args[@]}" unbound
   ((${#args[@]} == 0)) || limit "$sketchybar" "${args[@]}"
   [[ -z $held ]] || rm -f "$cache/lock"
@@ -660,9 +669,9 @@ if [[ -n $slow ]]; then
         q=$(((dbm + 110) * 100 / 70))
         ((q < 0)) && q=0
         ((q > 100)) && q=100
-        set_field wifi "$(printf 'WIFI %3d%%' "$q")"
+        set_field wifi "WIFI ${q}%"
       else
-        set_field wifi "WIFI   -"
+        set_field wifi "WIFI -"
       fi
     else
       hide wifi
@@ -672,28 +681,28 @@ if [[ -n $slow ]]; then
 fi
 
 # NET: download and upload rate since the last run on the default-route interface, or, when a VPN tunnel (utun)
-# carries it, the first link above (its traffic crosses that card), as on Linux: four characters each (999K, 9.9M,
+# carries it, the first link above (its traffic crosses that card), as on Linux: up to four characters each (999K, 9.9M,
 # 99M, the Linux bar's rate()), dimmed under 1K/s down, "-" until a second sample. No field without a link.
-rate() { # variable bytes-per-second: 4 characters, as 999K, 9.9M, 99M, 9.9G
+rate() { # variable bytes-per-second: at most 4 characters, as 999K, 9.9M, 99M, 9.9G
   local b=$2 u=K d=1024
   ((b >= 1000 * 1024)) && u=M d=$((1024 * 1024))
   ((b >= 1000 * 1024 * 1024)) && u=G d=$((1024 * 1024 * 1024))
   if [[ $u != K ]] && ((b * 10 / d < 100)); then
     printf -v "$1" '%d.%d%s' $((b * 10 / d / 10)) $((b * 10 / d % 10)) "$u"
   else
-    printf -v "$1" '%3d%s' $((b / d)) "$u"
+    printf -v "$1" '%d%s' $((b / d)) "$u"
   fi
 }
 # Totals downloaded and uploaded over the last 1, 5 and 15 minutes, from a sample of the counters kept with each slow run.
 # A window shows "-" without a sample that old, or when the closest one is over 30 s older (after a sleep); another
 # interface or a counter that went back starts over.
-amount() { # variable bytes: 4 characters like rate(), so that the field keeps its width: 0.3M, " 54M", 1.2G
+amount() { # variable bytes: at most 4 characters like rate(): 0.3M, 54M, 1.2G
   local t=$(($2 * 10 / 1048576)) u=M
   ((t >= 10240)) && t=$(($2 * 10 / 1073741824)) u=G
-  if ((t < 100)); then printf -v "$1" '%d.%d%s' $((t / 10)) $((t % 10)) "$u"; else printf -v "$1" '%3d%s' $((t / 10)) "$u"; fi
+  if ((t < 100)); then printf -v "$1" '%d.%d%s' $((t / 10)) $((t % 10)) "$u"; else printf -v "$1" '%d%s' $((t / 10)) "$u"; fi
 }
 totals() { # now iface rx tx: sets sum
-  local at dev r t i a w=(60000 300000 900000) down=('   -' '   -' '   -') up=('   -' '   -' '   -') from=() keep=
+  local at dev r t i a w=(60000 300000 900000) down=(- - -) up=(- - -) from=() keep=
   while read -r at dev r t; do
     [[ $at$r$t =~ ^[0-9]+$ && $dev == "$2" ]] || continue
     ((at < $1 && at >= $1 - 930000)) || continue
@@ -744,14 +753,14 @@ elif [[ -n $iface ]]; then
   done <<<"$ns_out"
   # after the slow fields, which take a second or more, the time of these counters, not of the run's start
   [[ -n $slow ]] && read -r now < <(perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000')
-  down='   -'
-  up='   -'
+  down=-
+  up=-
   color=
   if read -r prev_at prev_iface prev_rx prev_tx 2>/dev/null <"$cache/net" && [[ $prev_iface == "$iface" ]] &&
     [[ $prev_at$prev_rx$prev_tx${rx:-x}${tx:-x}$now =~ ^[0-9]+$ ]] && ((now > prev_at && rx >= prev_rx && tx >= prev_tx)); then
     rate down $(((rx - prev_rx) * 1000 / (now - prev_at)))
     rate up $(((tx - prev_tx) * 1000 / (now - prev_at)))
-    [[ $down == '  0K' ]] && color=$idle
+    [[ $down == 0K ]] && color=$idle
   fi
   [[ ${rx:-}${tx:-} =~ ^[0-9]+$ && $now != 0 ]] && echo "$now $iface $rx $tx" >"$cache/net" 2>/dev/null
   sum=
