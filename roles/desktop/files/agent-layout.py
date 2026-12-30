@@ -1543,7 +1543,8 @@ def open_window(terminal, title, argv, background=False):
         # -n starts an instance per window, and macOS Ghostty stays running after its last window closes by default
         app = ["-gna", "Ghostty", str(HOME)] if background else ["-na", "Ghostty"]
         cmd = ["open", *app, "--args", "--title=" + title,
-               "--quit-after-last-window-closed=true", "-e", *argv]
+               "--quit-after-last-window-closed=true",
+               "--window-save-state=never", "-e", *argv]
     else:
         cmd = ["open", "-gna" if background else "-na", "Alacritty", "--args", "--title", title, "-e", *argv]
     try:
@@ -1596,11 +1597,8 @@ def show(config, project):
         print(f"agent-layout: no tmux session runs an agent of {project}", file=sys.stderr)
         return 1
     app = MAC_TERMINALS[config["terminal"]]
-    ws = next((p.get("workspace") for p in config["projects"] if p["name"] == project), None) \
-        or load_mac_state()["projects"].get(project)
-    if ws in config["reserved_workspaces"]:  # assigned before the workspace was reserved
-        ws = None
-    aero = aerospace_cli() if ws else None
+    daemon, owned = MacDaemon(config), load_mac_state()["projects"]
+    aero = aerospace_cli()
     rc = 0
     for s in sessions:
         name = printable(s["name"])
@@ -1621,16 +1619,18 @@ def show(config, project):
             rc = 1
             continue
         where = ""
-        if ws and not aero:
-            where = f" (not moved to workspace {ws}: AeroSpace not found)"
+        if not aero and (owned.get(project) or any(p["name"] == project and p.get("workspace") for p in config["projects"])):
+            where = " (not moved: AeroSpace not found)"
         elif aero and before is None:
-            where = f" (not moved to workspace {ws}: AeroSpace did not answer)"
+            where = " (not moved: AeroSpace did not answer)"
         elif aero:
-            where = f" (not moved to workspace {ws}: AeroSpace saw no new window)"
+            where = " (not moved: AeroSpace saw no new window)"
         for _ in range(25 if before is not None else 0):  # the window appears a moment after open returns
             time.sleep(0.2)
             new = (aerospace_windows(aero, app) or set()) - before
             if new:
+                ws = daemon.choose(aero, project, max(new), daemon.windows(aero) or [], owned)
+                owned.setdefault(project, []).append(ws)
                 moved = aerospace_run(aero, "move-node-to-workspace", "--window-id", str(max(new)), str(ws))
                 where = f", on workspace {ws}" if moved else f" (AeroSpace did not move it to workspace {ws})"
                 break
@@ -1642,22 +1642,24 @@ def show(config, project):
 
 MAC_STATE = "macos.json"
 HOP = "agent-layout"  # a passing AeroSpace workspace: a move there and back puts a window at the end of a row
+MAX_COLUMNS = 3  # more windows side by side are too busy to read, however wide the monitor
 
 
 def load_mac_state():
     """seen: keys of the sessions that have had their window. pending: key -> polls that looked for its window, until
-    placed. projects: project -> workspace. columns: workspace -> the daemon's columns, left to right, each a list
-    of window ids (more than one: a stack). apps: window id in columns -> its application's pid. hop: window id -> the
-    workspace it leaves HOP for. focus: key of a pending window -> the window that had the focus before it. opened:
-    key -> [windows opened without one staying, when the last was]."""
-    state = {"seen": [], "pending": {}, "projects": {}, "columns": {}, "apps": {}, "hop": {}, "focus": {},
-             "opened": {}}
+    placed. projects: project -> its workspaces. apps: id of a window the daemon placed -> its application's pid.
+    hop: window id -> the workspace it leaves HOP for. focus: key of a pending window -> the window that had the focus
+    before it. opened: key -> [windows opened without one staying, when the last was]. widths: the monitors' widths
+    when the workspaces were last checked for more windows than fit."""
+    state = {"seen": [], "pending": {}, "projects": {}, "apps": {}, "hop": {}, "focus": {}, "opened": {},
+             "widths": []}
     path = STATE_DIR / MAC_STATE
     try:
         data = json.loads(path.read_text())
         if not all(isinstance(data.get(k, v), type(v)) for k, v in state.items()):
             raise ValueError("wrong types")
         state.update((k, data[k]) for k in state if k in data)
+        state["projects"] = {p: n if isinstance(n, list) else [n] for p, n in state["projects"].items()}
     except OSError:
         pass
     except (ValueError, TypeError, AttributeError):
@@ -1716,20 +1718,6 @@ def placed_windows(state, windows):
     application's pid must match too."""
     return {w["window-id"] for w in windows if str(w["window-id"]) in state["apps"]
             and state["apps"][str(w["window-id"])] == w.get("app-pid")}
-
-
-def synthetic_model(workspaces, info):
-    """A Model, as for sway, of {workspace name: (width, columns)}, a column being a list of window ids, so that
-    target_workspace() and placement() decide here as on Linux. info: window id -> what classify() would say."""
-    nodes = []
-    for index, (name, (width, columns)) in enumerate(workspaces.items()):
-        kids = []
-        for i, column in enumerate(columns):
-            leaves = [{"id": w, "type": "con", "pid": 1, "nodes": []} for w in column]
-            kids.append(leaves[0] if len(leaves) == 1 else
-                        {"id": -(index * 100 + i + 1), "type": "con", "layout": "splitv", "nodes": leaves})
-        nodes.append({"type": "workspace", "name": name, "rect": {"width": width}, "nodes": kids})
-    return Model({"type": "root", "nodes": nodes}, lambda w: info.get(w["id"], {}))
 
 
 def window_of(pids, procs, windows):
@@ -1814,9 +1802,10 @@ class MacDaemon:
         if not unknown:  # a project keeps its workspace while it has an agent, or a window the daemon put there
             alive = {s["project"] or SESSION_PROJECT for s in sessions}
             mine = placed_windows(state, windows)
-            there = {(str(w.get("workspace")), w["window-id"]) for w in windows if w["window-id"] in mine}
-            state["projects"] = {p: n for p, n in state["projects"].items() if p in alive or any(
-                (str(n), w) in there for c in state["columns"].get(str(n), []) for w in c)}
+            there = {str(w.get("workspace")) for w in windows if w["window-id"] in mine}
+            state["projects"] = {p: kept for p, ns in state["projects"].items()
+                                 if (kept := [n for n in ns if p in alive or str(n) in there])}
+            state["apps"] = {str(w): state["apps"][str(w)] for w in mine}
         by_key = {s["key"]: s for s in sessions}
         # a session that left the screen, or has no agent for now, starts its STABLE wait again
         self.since = {k: t for k, t in (self.since or {}).items() if k in by_key and by_key[k]["shown"]}
@@ -1824,6 +1813,10 @@ class MacDaemon:
             if key in by_key:
                 self.try_place(aero, by_key[key], sessions, state, count=True)
         self.clear_reserved(aero, sessions, state)
+        widths = display_widths()
+        if widths and widths != state["widths"]:  # a monitor came or went, or nothing was checked yet
+            self.spread(aero, sessions, state)
+            state["widths"] = widths
         # oldest first, so that the first agent of a project takes the left column
         for s in sorted(sessions, key=lambda s: (s["created"], s["name"])):
             if excluded(s, self.config) or not self.wants_window(s, state):
@@ -1959,31 +1952,39 @@ class MacDaemon:
         state["focus"].pop(s["key"], None)
         self.save(state)
 
+    def columns(self, aero, number):
+        """How many windows a workspace takes side by side on its monitor."""
+        return max(1, min(MAX_COLUMNS, self.width(aero, str(number)) // self.config["min_column_width"]))
+
+    def choose(self, aero, project, wid, windows, owned):
+        """The workspace for one more window of a project: one of its own with room, else an empty one, else the one
+        with the fewest windows. Windows are never stacked."""
+        reserved, last = set(self.config["reserved_workspaces"]), last_workspace()
+        here = collections.Counter(str(w.get("workspace")) for w in windows if w["window-id"] != wid)
+        pins = {p["workspace"]: p["name"] for p in self.config["projects"] if p.get("workspace")}
+        mine = sorted({n for n, p in pins.items() if p == project} | set(owned.get(project, [])),
+                      key=lambda n: pins.get(n) != project)
+        mine = [n for n in mine if n not in reserved]
+        for n in mine:
+            if here[str(n)] < self.columns(aero, n):
+                return n
+        taken = {n for ns in owned.values() for n in ns} | set(pins) | reserved
+        if project == SESSION_PROJECT:  # background agents: from 10 down, out of the way of the projects
+            order = [*range(10, 0, -1), *range(11, last + 1)]
+        else:  # next to the project's others
+            after = max(mine, default=0)
+            order = [*range(after + 1, last + 1), *range(1, after + 1)]
+        number = next((n for n in order if n not in taken and not here[str(n)]), None)
+        if number is None:
+            number = min((n for n in range(1, last + 1) if n not in reserved), key=lambda n: (here[str(n)], n not in mine, n))
+            log(f"no free workspace for {project}: it shares workspace {number}")
+        return number
+
     def place(self, aero, s, wid, sessions, shown, windows, state):
-        """Move one window to its project's workspace and into its column; False to try again later."""
+        """Move one window to a workspace of its project that has room; False to try again later."""
         project = s["project"] or SESSION_PROJECT
         where = {w["window-id"]: str(w.get("workspace")) for w in windows}
-        info = {shown[x["key"]]: {"kind": "agent", "project": x["project"] or SESSION_PROJECT, "order": x["created"]}
-                for x in sessions if x["key"] in shown}
-        reserved = self.config["reserved_workspaces"]
-        number = state["projects"].get(project)  # kept, also when another project shares it
-        if number is None or number in reserved:
-            owner = {n: p for p, n in state["projects"].items() if n not in reserved}
-            spaces = {}
-            for n in range(1, last_workspace() + 1):
-                here = [[w] for w, name in where.items() if name == str(n) and w != wid]
-                if here or n in owner:
-                    spaces[f"{n}:{owner[n]}" if n in owner else str(n)] = (0, here)
-            # a reserved workspace counts as pinned to a project no name can match
-            pins = self.config["projects"] + [{"name": "/reserved", "workspace": n} for n in reserved]
-            model = synthetic_model(spaces, info)
-            number = model.ws_number(target_workspace(model, project, dict(self.config, projects=pins))[0])
-        if number is None:  # all taken: share the one with the fewest agent windows, then the fewest windows
-            def load(n):
-                here = [w for w, name in where.items() if name == str(n) and w != wid]
-                return sum(w in info for w in here), len(here), n
-            number = min((n for n in range(1, last_workspace() + 1) if n not in reserved), key=load)
-            log(f"no free workspace for {project}: it shares workspace {number}")
+        number = self.choose(aero, project, wid, windows, state["projects"])
         ws = str(number)
         # an AeroSpace window that is already there sits next to whatever had focus: move it to the end of the row
         if where.get(wid) == ws:
@@ -1994,9 +1995,25 @@ class MacDaemon:
         if not self.move(aero, wid, ws) and not (str(wid) in state["hop"] and self.move(aero, wid, ws)):
             return False
         state["hop"].pop(str(wid), None)
-        state["projects"][project] = number
-        self.fit(aero, wid, ws, info, windows, state)
+        owned = [n for n in state["projects"].get(project, []) if n not in self.config["reserved_workspaces"]]
+        state["projects"][project] = owned if number in owned else [*owned, number]
+        state["apps"][str(wid)] = next((w.get("app-pid") for w in windows if w["window-id"] == wid), None)
+        aerospace_run(aero, "balance-sizes", "--workspace", ws)
         return True
+
+    def spread(self, aero, sessions, state):
+        """Move the daemon's newest windows off workspaces that hold more than fit, as after unplugging a monitor."""
+        windows = self.windows(aero) or []
+        shown = self.client_windows(sessions, windows, ps_procs())
+        mine = placed_windows(state, windows)
+        for s in sorted(sessions, key=lambda s: (s["created"], s["name"]), reverse=True):
+            wid = shown.get(s["key"])
+            if wid not in mine:
+                continue
+            ws = next((str(w.get("workspace")) for w in windows if w["window-id"] == wid), "")
+            if ws.isdigit() and sum(str(w.get("workspace")) == ws for w in windows) > self.columns(aero, ws):
+                self.place(aero, s, wid, sessions, shown, windows, state)
+                windows = self.windows(aero) or windows
 
     def move(self, aero, wid, ws):
         return aerospace_run(aero, "move-node-to-workspace", "--window-id", str(wid), str(ws))
@@ -2006,42 +2023,6 @@ class MacDaemon:
         on_hop = {str(w.get("window-id")) for w in windows if str(w.get("workspace")) == HOP}
         state["hop"] = {wid: ws for wid, ws in state["hop"].items() if wid in on_hop and not self.move(aero, wid, ws)}
         self.save(state)
-
-    def fit(self, aero, wid, ws, info, windows, state):
-        """The window is at the right end of the workspace's row: leave it there as a new column, or walk it left
-        into the column placement() picks. AeroSpace reports no tree, so the columns are those the daemon made, and
-        it stacks only on a workspace that holds nothing else: a walk left could take in a window of Daniel's."""
-        where = {w["window-id"]: str(w.get("workspace")) for w in windows}
-        mine = placed_windows(state, windows)
-        columns = [[w for w in c if w in mine and where.get(w) == ws and w != wid] for c in state["columns"].get(ws, [])]
-        columns = [c for c in columns if c]
-        others = [[w] for w, name in where.items() if name == ws and w != wid and not any(w in c for c in columns)]
-        model = synthetic_model({ws: (self.width(aero, ws), others + columns), "new": (0, [[wid]])}, info)
-        how = placement(model, wid, ws, self.config)
-        target = None if others else next((c for c in columns if how[0] == "stack" and how[1] in c), None)
-        if target is None:  # a new column
-            columns.append([wid])
-        elif self.stack(aero, wid, columns, target):
-            target.append(wid)
-        else:  # still the daemon's (left out, it would count as Daniel's); a half-done stack can leave columns wrong
-            columns.append([wid])
-        state["columns"][ws] = columns
-        state["apps"][str(wid)] = next((w.get("app-pid") for w in windows if w["window-id"] == wid), None)
-        kept = {str(w) for every in state["columns"].values() for c in every for w in c}
-        state["apps"] = {w: pid for w, pid in state["apps"].items() if w in kept}
-
-    def stack(self, aero, wid, columns, target):
-        """Move a window from the right end of the row to the bottom of the target column."""
-        def step(*command):
-            return aerospace_run(aero, command[0], "--window-id", str(wid), *command[1:])
-        left = ("move", "--boundaries-action", "fail", "left")
-        for column in reversed(columns[columns.index(target) + 1:]):
-            # past a window in one step; a stack is entered, then left
-            if not all(step(*left) for _ in range(2 if len(column) > 1 else 1)):
-                return False
-        if len(target) > 1:
-            return step(*left)
-        return step("join-with", "left") and step("layout", "v_tiles")
 
     def width(self, aero, ws):
         """The logical width of the monitor that shows (or will show) a workspace; two columns when unknown."""
