@@ -138,9 +138,14 @@ def runs(points, step):
 
 def alert_rows(data):
     """What the US weather service warns of here."""
-    rows = []
+    rows, bad = [], 0
     for feature in data['features']:
-        info = feature.get('properties') or {}
+        try:
+            info = dict(feature.get('properties') or {})
+        except (AttributeError, TypeError, ValueError) as error:
+            print(f'alerts: {error!r}', file=sys.stderr)
+            bad += 1
+            continue
         color = 'bad' if info.get('severity') in ('Extreme', 'Severe') else 'warn'
         until = info.get('ends') or info.get('expires')
         suffix = ''
@@ -153,7 +158,7 @@ def alert_rows(data):
             except (AttributeError, TypeError, ValueError, OverflowError):
                 pass  # a date that cannot be read: the alert without it
         rows.append(row(f"{info.get('event', 'Alert')}{suffix}", color, icon='exclamationmark.triangle.fill'))
-    return rows
+    return rows + ([row('an alert cannot be read', 'warn')] if bad else [])
 
 
 def forecast(cache, place, get=fetch):
@@ -375,17 +380,20 @@ def tide_events(turns, now):
 
 
 def sky_now(sky, place, now):
-    """The light of the picture: the sun, the moon and the sun's way across today, by azimuth (east to west, looking
-    toward the equator) and altitude. All computed."""
+    """The light of the picture: the sun, the moon and the sun's way across today, by altitude and by x, from 0 at the
+    left to 1 at the right as seen looking toward the equator (east to west north of it, west to east south of it). x is
+    how far east or west it stands, which never jumps, as an azimuth does for a body passing behind the viewer. All
+    computed."""
     lat, lon = place['lat'], place['lon']
 
     def spot(body, at):
         up, azimuth = sky.place(body, at, lat, lon)
-        return {'x': round(min(max(sky.turn(azimuth - (180 if lat >= 0 else 0)) / 260 + 0.5, 0), 1), 4),
+        east = math.cos(math.radians(up)) * math.sin(math.radians(azimuth))
+        return {'x': round(0.5 - (east if lat >= 0 else -east) / 2, 4),
                 'up': round(up, 2)}
     midnight = dt.datetime.combine(dt.date.fromtimestamp(now), dt.time()).timestamp()
     path = [spot(sky.sun, midnight + i * 1200) for i in range(73)]
-    ahead = [t for t in sky.crossings(now, now + 86400, lat, lon) if t[0] > now]
+    ahead = sky.crossings(now, now + 86400, lat, lon)
     share = sky.lit(now)
     scene = {'sun': spot(sky.sun, now), 'path': [p for p in path if p['up'] > -0.8],
              'moon': {**spot(sky.moon, now), 'lit': round(share, 3), 'limb': round(sky.limb(now, lat, lon), 1),
@@ -407,7 +415,7 @@ def nights(sky, place, now):
 
 
 def sky_events(sky, place, now):
-    """A full or new moon and the peak of a meteor shower, from the evening before."""
+    """A full or new moon from the evening before, and the peak of a meteor shower from two evenings before."""
     rows = []
     for angle, text, name in ((180, 'Full moon', 'moonphase.full.moon'), (0, 'New moon, dark sky', 'moonphase.new.moon')):
         at = sky.nearest_phase(angle, now)
@@ -468,17 +476,26 @@ def beach_card(cache, place, station, weather, notes=(), faces=None, now=None, g
     if place:
         url = f"https://api.weather.gov/alerts/active?point={place['lat']},{place['lon']}"
         answer = tried('alerts', cached, cache, 'alerts', url, 300, has('features', list), get)
-        events += tried('alerts', alert_rows, answer[0]) or [] if answer and answer[0] else []  # an old one still warns
+        if answer and answer[0]:  # an old one still warns
+            warnings = tried('alerts', alert_rows, answer[0])
+            if warnings is None:
+                missing.append('alerts')
+            events += warnings or []
         take('alerts', answer, lambda data: [], 900)
         scene.update(take('weather', weather, air_now) or {})
-        scene.update(take('waves', tried('waves', waves, cache, place, get), sea_now) or {})
+        sea = tried('waves', waves, cache, place, get)
+        # inland the marine model answers with nulls alone: no sea, which is no failure
+        if not (sea and sea[0] and all(sea[0]['current'].get(k, 0) is None
+                                       for k in ('wave_height', 'wave_period', 'sea_surface_temperature'))):
+            scene.update(take('waves', sea, sea_now) or {})
         sky = tried('sky', load, 'sky')
         if sky:
             scene.update(tried('sky', sky_now, sky, place, now) or {})
             dark = tried('sky', nights, sky, place, now) or []
             events += tried('sky', sky_events, sky, place, now) or []
-    if 'wind' in scene and isinstance(faces, (int, float)):  # how much of it blows out to sea (1) or in from it (-1)
-        scene['wind']['across'] = round(-math.cos(math.radians(scene['wind']['from'] - faces)), 3)
+    facing = None if faces in (None, '') else tried('beach faces', number, faces, 1)
+    if 'wind' in scene and facing is not None:  # how much of it blows out to sea (1) or in from it (-1)
+        scene['wind']['across'] = round(-math.cos(math.radians(scene['wind']['from'] - facing)), 3)
     if station:
         turns, curve, late = tried('tides', tides, cache, station, when, get) or ([], [], 0)
         if late > 3600 or late < 0:
@@ -493,11 +510,13 @@ def beach_card(cache, place, station, weather, notes=(), faces=None, now=None, g
     life, wrong = seasonal(notes, when)
     scene['life'] = [r['icon'] for r in life if 'icon' in r]
     rows += life
+    if facing is None and faces not in (None, ''):
+        rows.append(row('the way the beach faces cannot be read', 'warn'))
     if wrong:
         rows.append(row(f'{wrong} of the beach notes cannot be read', 'warn'))
     if missing:
         rows.append(row(f"no answer: {', '.join(missing)}", 'warn'))
-    if 'tide' not in scene:
+    if station and 'tide' not in scene:
         rows.append(row('the waterline is not known, only drawn', 'dim'))
     if old:
         rows.append(row(f"out of date: {', '.join(old)}", 'warn'))
@@ -705,22 +724,31 @@ def tidy(value):
     return clean(value) if isinstance(value, str) else value
 
 
+def located(location):
+    """The place, rounded to about a kilometre (all a forecast needs, and all that leaves this machine), or {} when none
+    is set; an error for one that cannot be read."""
+    if location.get('lat') is None or location.get('lon') is None:
+        return {}
+    return {**location, 'lat': number(location['lat'], 2), 'lon': number(location['lon'], 2)}
+
+
 def collect(config, cache, home):
     place, station = config.get('location') or {}, str(config.get('tide_station') or '')
     cards, weather = [], None
-    if place.get('lat') is None or place.get('lon') is None:
-        place = None
-    else:
-        # about a kilometre is all a forecast needs, and all that leaves this machine
-        place = {**place, 'lat': round(float(place['lat']), 2), 'lon': round(float(place['lon']), 2)}
+    place = tried('location', located, place)
+    unread = place is None
+    if place:
         weather = tried('Weather', forecast, cache, place)
     if place or station:
         cards.append(guarded('Beach', beach_card, cache, place, station, weather, config.get('beach_notes') or [],
                              config.get('beach_faces')))
-    if place:
-        cards.append(guarded('Forecast', weather_card, *(weather or (None, 0))))
     local = home / '.local/bin'
     cards.append(guarded('Tokens', tokens_card, run_json([str(local / 'delegate'), 'tokens', '--json'])))
+    # last of the left column: a short screen cuts it
+    if place:
+        cards.append(guarded('Forecast', weather_card, *(weather or (None, 0))))
+    elif unread:
+        cards.append({'title': 'Forecast', 'rows': [row('the location cannot be read', 'warn')]})
     cards.append(guarded('Waiting on you', todo_card, home / '.cache/laptop-setup'))
     cards.append(guarded('Agents', agents_card, home / '.local/state/agent-handoff'))
     return readable({'generated': time.time(), 'clocks': config.get('clocks') or [], 'cards': cards})

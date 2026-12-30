@@ -17,10 +17,10 @@ struct Row: Decodable {
     var lead: String?, name: String?, gap: Double?, hidden: Int?  // a list row; hidden: what a "+N more" row stands for
 }
 // What collect.py knows of the beach now. What is missing was not known, and is not drawn.
-struct Spot: Decodable { let x: Double; let up: Double }  // 0 east to 1 west, degrees above the horizon
+struct Spot: Decodable { let x: Double; let up: Double }  // 0 left to 1 right, degrees above the horizon
 struct Moon: Decodable { let x: Double; let up: Double; let lit: Double; let limb: Double; let text: String }
 struct Air: Decodable { let text: String; let detail: String; let cloud: Double; let kind: String; let heavy: Bool }
-struct Wind: Decodable { let speed: Double; let from: Double; let text: String; let across: Double? }
+struct Wind: Decodable { let speed: Double; let text: String; let across: Double? }
 struct Waves: Decodable { let height: Double; let period: Double; let text: String }
 struct Tide: Decodable {
     let height: Double, low: Double, high: Double, last: Double, next: Double; let rising: Bool
@@ -315,7 +315,8 @@ final class BoardView: NSView {
             }
         }
         for card in short {
-            let fitted = cut(card, to: bounds.height - y - gap)
+            let room = bounds.height - y - gap, fitted = cut(card, to: room)
+            if height(fitted) > room { continue }  // not even its title fits: not off the screen
             show(fitted, place(gap, narrow, height(fitted)))
         }
         y = gap
@@ -323,6 +324,7 @@ final class BoardView: NSView {
             let room = bounds.height - y - gap, share = room / CGFloat(long.count - i)
             let later = long.dropFirst(i + 1).reduce(0) { $0 + min(height($1), share) + gap }
             let fitted = cut(card, to: min(height(card), room - later))
+            if height(fitted) > room { continue }
             show(fitted, place(gap * 2 + narrow, wide, height(fitted)))
         }
     }
@@ -428,7 +430,8 @@ extension BoardView {
         }
         let scale = (scene.tide.map { CGFloat($0.high - $0.low) } ?? 7).magnitude
         let foot1 = (foot - top) / max(scale, 1)  // one foot of height
-        func height(_ feet: Double) -> CGFloat { foot - CGFloat(feet - (scene.tide?.low ?? 0)) * foot1 }
+        // kept on the beach: a height far outside the year's would take seconds to draw
+        func height(_ feet: Double) -> CGFloat { min(max(foot - CGFloat(feet - (scene.tide?.low ?? 0)) * foot1, top), foot) }
         func reach(_ y: CGFloat) -> CGFloat { shore + (deep - shore) * (y - top) / (foot - top) }
         let sea = scene.tide.map { height($0.height) } ?? (top + foot) / 2
         let edge = reach(sea)
