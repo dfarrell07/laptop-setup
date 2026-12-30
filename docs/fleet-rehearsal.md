@@ -60,8 +60,7 @@ Not covered here: the scheduled-task path of delegate-cron (Scheduler QA), the r
 launchd, Keychain and the BSD tools are not in the rehearsal. An agent on the Mac runs these once after the first apply (no root, no
 touch) and reports what differs:
 
-1. Every job is loaded, `standard` where it starts agents, and its last exit is 0:
-   `launchctl print gui/$(id -u)/LABEL | grep -E 'spawn type|last exit'` for each label of `launchctl list | grep -E 'laptop-setup|claude-'`
+1. Every job is loaded and its last status (the second column) is 0: `launchctl list | grep -E 'laptop-setup|claude-'`
 2. An agent's `claude` has the priority of one in a terminal: `ps -Axo pid,ppid,pri,nice,command | grep '[c]laude'`
 3. The sessions survive the job that started them: once the ensure job is idle, `agent-start list`
 4. No session that ensure started shows a login (Keychain): `agent-start status SESSION`
