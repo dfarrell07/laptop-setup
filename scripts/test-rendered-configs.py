@@ -3441,9 +3441,10 @@ class RenderedConfigTests(unittest.TestCase):
             (d / 'bin/podman').write_text(
                 '#!/bin/sh\n'
                 'case "$1 $2" in\n'
-                '  "machine inspect") echo running ;;\n'
-                '  "system prune") echo "prune $3 sock=${SSH_AUTH_SOCK:-}" >> "$LOG"; exit "${PRUNE_RC:-0}" ;;\n'
-                '  "machine ssh") echo "trim" >> "$LOG" ;;\n'
+                '  "machine inspect") case "$4" in *Rootful*) echo "${ROOTFUL:-false}";; *) echo running;; esac ;;\n'
+                '  "system prune") echo "pruned $CONTAINER_CONNECTION" >> "$LOG" ;;\n'
+                '  "machine ssh") case "$4" in *prune*) echo "$3 $4 sock=${SSH_AUTH_SOCK:-}" >> "$LOG"; '
+                'exit "${PRUNE_RC:-0}";; *) echo trim >> "$LOG";; esac ;;\n'
                 'esac\n')
             (d / 'bin/podman').chmod(0o755)
             script, log, pruned, trimmed = d / 'ensure', d / 'log', d / 'pruned', d / 'trimmed'
@@ -3456,16 +3457,16 @@ class RenderedConfigTests(unittest.TestCase):
                 trimmed.unlink(missing_ok=True)
                 result = subprocess.run(['sh', str(script)], capture_output=True, text=True, timeout=30,
                                         env={'PATH': f'{d}/bin:/usr/bin:/bin', 'LOG': str(log),
-                                             'SSH_AUTH_SOCK': '/agent.sock', **env})
+                                             'SSH_AUTH_SOCK': '/agent.sock', 'CONTAINER_CONNECTION': 'unrelated', **env})
                 return result.stdout, log.read_text()
-            self.assertEqual(run(), ('', 'prune --force sock=\ntrim\n'))  # first run: prune, then trim
+            self.assertEqual(run(), ('', 'podman-machine-default podman system prune --force sock=\ntrim\n'))  # first run: prune, then trim
             self.assertEqual(run(), ('', 'trim\n'))  # pruned within the week
             os.utime(pruned, (time.time() - 8 * 86400,) * 2)
-            self.assertEqual(run(), ('', 'prune --force sock=\ntrim\n'))
+            self.assertEqual(run(ROOTFUL='true'), ('', 'podman-machine-default sudo podman system prune --force sock=\ntrim\n'))
             os.utime(pruned, (time.time() - 8 * 86400,) * 2)
             out, logged = run(PRUNE_RC='1')
             self.assertTrue(out.endswith(' pruning podman-machine-default failed\n'), out)
-            self.assertEqual(logged, 'prune --force sock=\ntrim\n')  # a failed prune still trims
+            self.assertEqual(logged, 'podman-machine-default podman system prune --force sock=\ntrim\n')  # a failed prune still trims
             (d / 'hold').write_text('')
             os.utime(pruned, (time.time() - 8 * 86400,) * 2)
             self.assertEqual(run(), ('', ''))  # on hold: left alone
@@ -3478,13 +3479,24 @@ class RenderedConfigTests(unittest.TestCase):
             stubs = {
                 # stop and start are logged; $START_RC fails the start
                 'podman': 'case "$1 $2" in\n'
-                          '  "machine inspect") echo running ;;\n'
+                          '  "machine inspect") case "$4" in *ConfigDir*) echo /config;; *) echo running;; esac ;;\n'
                           '  "machine stop") echo "stop $3" >> "$LOG"; exit "${STOP_RC:-0}" ;;\n'
                           '  "machine start") echo "start $3" >> "$LOG"; exit "${START_RC:-0}" ;;\n'
                           '  "machine ssh") echo trim >> "$LOG" ;;\n'
                           'esac\n',
-                'pgrep': '[ "$1 $3 $4 $5" = "-u -f -- /(krunkit|vfkit) .*/machine/[a-z]*/podman-machine-default-" ] &&\n'
-                         '[ "$2" = "$(id -u)" ] && [ -n "${VMPID:-}" ] && echo "$VMPID"\n',
+                'plutil': '[ "$2" = ImagePath.Path ] && [ "$6" = /config/podman-machine-default.json ] && echo "$DISK"\n',
+                # Exercise the old pgrep pattern too. The overlapping name appears first.
+                # The next query after locking is after the stop, when only a live test VM keeps its disk.
+                'pgrep': 'ps | grep -E -- "$5" | cut -d" " -f1\n',
+                'ps': 'echo "${OTHER_ONLY:-777} S /bin/krunkit --device virtio-blk,path=${DISK%-arm64.raw}-other-arm64.raw"\n'
+                      '[ -z "$OTHER_ONLY" ] || exit 0\n'
+                      '[ -n "$VMPID" ] || exit 0\n'
+                      'if grep -q "^lock " "$LOG"; then\n'
+                      '  if [ -n "$REUSED" ]; then echo "$VMPID S /bin/vfkit --device virtio-blk,path=/other.raw"; exit; fi\n'
+                      '  /bin/ps -p "$VMPID" -o stat= -o command= | grep -v "^ *Z" | grep -q /krunkit || exit 0\n'
+                      'fi\n'
+                      'echo "$VMPID S /bin/krunkit --device virtio-blk,path=$DISK"\n'
+                      '[ -z "$DUPLICATE" ] || echo "888 S /bin/vfkit --device virtio-blk,path=$DISK"\n',
                 'top': '[ "$1 $2 $3 $4 $5 $6" = "-l 1 -pid $VMPID -stats mem" ] || exit 2\nprintf "PID MEM\\n%s\\n" "$MEM"\n',
                 # a lock named in $HELD is busy (75); otherwise logs it and runs the rest
                 'lockf': '[ "$1 $2 $3 $4" = "-k -s -t 0" ] || exit 2\n'
@@ -3506,17 +3518,20 @@ class RenderedConfigTests(unittest.TestCase):
                 log.write_text('')
                 if trimmed:
                     (d / 'trimmed').touch()  # trimmed this hour: the log shows only the recycle
-                # the default VM pid is this test's own process, never a real krunkit; the stubborn case takes 20 s
+                # Only the polite and stubborn cases use a real process.
                 result = subprocess.run(['sh', str(script)], capture_output=True, text=True, timeout=60,
-                                        env={'PATH': f'{d}/bin:/usr/bin:/bin', 'LOG': str(log), 'VMPID': str(os.getpid()),
+                                        env={'PATH': f'{d}/bin:/usr/bin:/bin', 'LOG': str(log), 'VMPID': '99999999',
+                                             'DISK': '/data/machine/applehv/podman-machine-default-arm64.raw',
                                              **env})
                 return result.returncode, result.stdout, log.read_text()
+            self.assertEqual(run(MEM='20G', OTHER_ONLY='99999999'), (0, '', ''))
+            self.assertEqual(run(MEM='20G', DUPLICATE='1'), (0, '', ''))
             self.assertEqual(run(MEM='12G'), (0, '', ''))  # 12288 MB: not over
             self.assertEqual(run(MEM='9000M+'), (0, '', ''))
             self.assertEqual(run(MEM='900K'), (0, '', ''))
             self.assertEqual(run(MEM=''), (0, '', ''))  # the process ended: top prints only its header
             self.assertFalse(recycled.exists())
-            rc, out, logged = run(MEM='13G')
+            rc, out, logged = run(MEM='13G', REUSED='1')
             self.assertEqual((rc, logged), (0, restarted))
             self.assertTrue(out.endswith(' restarting podman-machine-default at 13312 MB\n'), out)
             self.assertEqual(run(MEM='20G'), (0, '', ''))  # restarted within 6h
@@ -3557,7 +3572,7 @@ class RenderedConfigTests(unittest.TestCase):
                         os.killpg(vm.pid, signal.SIGKILL)
             # a podman that ignores TERM must not hold the locks for good: the watchdog (10 minutes, 10 s here 1 s) ends it with KILL
             script.write_text(script.read_text().replace('sleep 600 &&', 'sleep 1 &&').replace('&& sleep 10 &&', '&& sleep 1 &&'))
-            (d / 'bin/podman').write_text('#!/bin/sh\ncase "$1 $2" in\n  "machine inspect") echo running ;;\n  "machine stop") trap "" TERM; while :; do sleep 1; done ;;\n'
+            (d / 'bin/podman').write_text('#!/bin/sh\ncase "$1 $2" in\n  "machine inspect") case "$4" in *ConfigDir*) echo /config;; *) echo running;; esac ;;\n  "machine stop") trap "" TERM; while :; do sleep 1; done ;;\n'
                                           '  "machine start") echo "start $3" >> "$LOG" ;;\nesac\n')
             os.utime(recycled, (time.time() - 7 * 3600,) * 2)
             started = time.time()
@@ -4259,6 +4274,46 @@ class MacTaskTests(unittest.TestCase):
             'is_macos': True, 'desktop_macos_firewall_allow': ['/opt/homebrew/bin/mosh-server'],
             '_desktop_fw_apps': {'stdout': listing}, '_desktop_fw_allow_paths': {'results': [{'rc': 0, 'stdout': current}]}})
         self.assertEqual([r['msg'] for r in results[0]['results']], [old])
+
+    def test_docker_shim_preserves_custom_commands_and_links(self):
+        tasks = yaml.safe_load((ROOT / 'roles/containers/tasks/macos-docker.yml').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            docker = Path(directory) / '.local/bin/docker'
+            docker.parent.mkdir(parents=True)
+            values = {'ansible_facts': {'user_dir': directory}, 'containers_podman_bin': '/bin/sh',
+                      'containers_macos_machine_enabled': True, 'containers_macos_docker_shim': True,
+                      '_containers_real_docker': {'results': []}}
+            custom = '#!/bin/sh\necho custom\n'
+            docker.write_text(custom)
+            docker.chmod(0o755)
+            run_tasks(tasks[1:], values)  # no installed Docker
+            self.assertEqual(docker.read_text(), custom)
+            docker.unlink()
+            docker.symlink_to('missing')
+            run_tasks(tasks[1:], values)
+            self.assertTrue(docker.is_symlink())
+            docker.unlink()
+            run_tasks(tasks[1:], values)
+            self.assertIn('Managed by laptop-setup', docker.read_text())
+            run_tasks(tasks[1:], dict(values, containers_macos_docker_shim=False))
+            self.assertFalse(docker.exists())
+
+    def test_unsigned_policy_scopes_are_validated_before_rendering(self):
+        tasks = yaml.safe_load((ROOT / 'roles/containers/tasks/main.yml').read_text())
+        tasks = [t for t in tasks if t.get('name', '').startswith(('Validate unsigned registry', 'Deploy container image pull'))]
+        with tempfile.TemporaryDirectory() as directory:
+            tasks[-1]['ansible.builtin.template']['src'] = str(ROOT / 'roles/containers/templates/policy.json.j2')
+            variables = {'containers_config_dir': directory, 'containers_policy_enabled': True, 'is_linux': True,
+                         'is_dnf': True, 'containers_policy_rh_gpg_key': '/key'}
+            policy = Path(directory) / 'policy.json'
+            for bad in ['*', '', 'bad host', 'host/', 'host:abc', 'host:65536', 'registry.redhat.io', 'registry.access.redhat.com']:
+                with self.subTest(bad):
+                    with self.assertRaisesRegex(AssertionError, 'unsigned registry'):
+                        run_tasks(tasks, dict(variables, containers_policy_unsigned_registries=[bad]))
+                    self.assertFalse(policy.exists())
+            good = 'registry.example.org:5000/team'
+            run_tasks(tasks, dict(variables, containers_policy_unsigned_registries=[good]))
+            self.assertIn(good, json.loads(policy.read_text())['transports']['docker'])
 
     def test_docker_shim_needs_podman_and_no_runnable_docker(self):
         task = production_task('roles/containers/tasks/macos-docker.yml', 'Decide whether the docker shim is wanted (macOS)')

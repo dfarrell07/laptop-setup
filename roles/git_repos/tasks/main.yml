@@ -78,17 +78,17 @@
     - git_repos_filtered | length == 0
 
 # Git reaches a repo over ssh for ssh://, git+ssh:// and ssh+git:// URLs and for the scp-like [user@]host:path (no
-# scheme, a colon before any slash). Map each such URL to the host and port git hands ssh: "host", or "host:port" when
+# scheme, a colon before any slash). Map each such URL to the SSH destination including the user, plus ":port" when
 # an ssh:// URL names a port; "" when the host cannot be read here for sure (brackets, %-escapes, other characters),
 # and such a repo is never cloned. The SSH host filters below all use this map. Tested in scripts/test-git-repos.py.
 - name: Parse SSH git URLs
   vars:
     # (patterns and replacements here, not in the {% %} blocks, where Jinja would read their backslashes)
     _ssh_scheme: '^(ssh|git\+ssh|ssh\+git)://'
-    _ssh_url: '^(?:ssh|git\+ssh|ssh\+git)://(?:[^/:%]*@)?([A-Za-z0-9][A-Za-z0-9._-]*)(?::([0-9]*))?/.*$'
+    _ssh_url: '^(?:ssh|git\+ssh|ssh\+git)://((?:[A-Za-z0-9._+][A-Za-z0-9._+-]*@)?[A-Za-z0-9][A-Za-z0-9._-]*)(?::([0-9]*))?/.*$'
     _ssh_url_key: '\1:\2'
     _other_url: '^([A-Za-z][A-Za-z0-9+.-]*://|[A-Za-z0-9._~-]*::)'  # another scheme, or a remote helper
-    _scp_url: '^(?:[^/:]*@)?([A-Za-z0-9][A-Za-z0-9._-]*):.*$'
+    _scp_url: '^((?:[A-Za-z0-9._+][A-Za-z0-9._+-]*@)?[A-Za-z0-9][A-Za-z0-9._-]*):.*$'
     _scp_url_key: '\1'
   ansible.builtin.set_fact:
     _git_repos_ssh_urls: >-
@@ -113,7 +113,8 @@
     # SSH hosts as written in the URL ("host", or "host:port" when the URL names a port); ssh -G below resolves them
     _git_repos_ssh_hosts: >-
       {{ git_repos_filtered | map(attribute='url') | select('in', _git_repos_ssh_urls)
-         | map('extract', _git_repos_ssh_urls) | select | reject('match', '^github\.com(:|$)') | unique | list }}
+         | map('extract', _git_repos_ssh_urls) | select | reject('match', '^([^@]+@)?github\.com(:|$)')
+         | unique(case_sensitive=true) | list }}
     # https hosts as host:port (not probed when a proxy is set: git would go through it)
     _git_repos_https_hosts: >-
       {{ [] if (lookup('env', 'https_proxy') or lookup('env', 'HTTPS_PROXY')) else
@@ -151,7 +152,7 @@
       {%- set key = r.item if ':' in r.item else r.item ~ ':22' -%}
       {%- set lines = r.stdout | default('') -%}
       {%- if r.rc | default(1) != 0 -%}
-      {%- set _ = out.append(key ~ '|' ~ key | replace(':', '|')) -%}
+      {%- set _ = out.append(key ~ '|' ~ key.split('@')[-1] | replace(':', '|')) -%}
       {%- elif not (lines is search('(?m)^proxy(jump|command) (?!none$)')) -%}
       {%- set host = (lines.splitlines() | select('match', '^hostname ') | first).split(' ')[1] -%}
       {%- set port = (lines.splitlines() | select('match', '^port ') | first).split(' ')[1] -%}
@@ -200,7 +201,8 @@
     - name: Warn about unreachable git hosts
       ansible.builtin.debug:
         msg: >-
-          Skipping repos on {{ _unreachable | map('regex_replace', ':[0-9]+$', '') | unique | join(', ') }} this run:
+          Skipping repos on {{ _unreachable | map('regex_replace', '^.*@', '') | map('regex_replace', ':[0-9]+$', '')
+             | unique | join(', ') }} this run:
           unreachable (VPN down?) on {{ _unreachable | join(', ') }}. Run 'make apply CHUNK=repos' once it answers.
 
     - name: Drop repos on unreachable git hosts
@@ -214,7 +216,7 @@
     # the hosts (no port) of the SSH URLs still in the run
     _ssh_hosts_in_use: >-
       {{ git_repos_filtered | map(attribute='url') | select('in', _git_repos_ssh_urls) | map('extract', _git_repos_ssh_urls)
-         | select | map('regex_replace', ':[0-9]*$', '') | list }}
+         | select | map('regex_replace', '^.*@', '') | map('regex_replace', ':[0-9]*$', '') | list }}
   ansible.builtin.set_fact:
     _git_repos_work_hosts: >-
       {{ dotfiles_ssh_work_hosts | default([]) | map(attribute='host') | select('in', git_repos_filtered | map(attribute='url')
@@ -241,7 +243,7 @@
     - name: Drop repos on internal hosts
       vars:
         _work_ssh_urls: >-
-          {{ _git_repos_ssh_urls | dict2items | selectattr('value', 'match', '^(' ~ (_git_repos_work_hosts
+          {{ _git_repos_ssh_urls | dict2items | selectattr('value', 'match', '^([^@]+@)?(' ~ (_git_repos_work_hosts
              | map('regex_escape') | join('|')) ~ ')(:|$)') | map(attribute='key') | list }}
       ansible.builtin.set_fact:
         git_repos_filtered: >-
@@ -277,7 +279,7 @@
   ansible.builtin.include_tasks: "{{ common_project_root }}/common/tasks/git-lfs-setup.yml"
   when: git_repos_filtered | length > 0
 
-# accept_newhostkey below would trust an unseen host key, so SSH repos are cloned only from
+# Strict host key checking below allows SSH clones only from
 # hosts the ssh role already seeded (pinned fingerprint, TOFU keyscan or the pinned github.com key).
 # Unseeded hosts (off VPN, fingerprint not yet pinned) are deferred to a later 'make apply CHUNK=ssh_client', then
 # 'make apply CHUNK=repos', instead of failing the run.
@@ -306,7 +308,7 @@
       - "{{ item.split(':')[1] | default('') }}"
   loop: >-
     {{ git_repos_filtered | default([]) | map(attribute='url') | select('in', _git_repos_ssh_urls)
-       | map('extract', _git_repos_ssh_urls) | select | unique | list }}
+       | map('extract', _git_repos_ssh_urls) | select | unique(case_sensitive=true) | list }}
   register: _git_repos_known_hosts
   changed_when: false
   failed_when: false
@@ -334,7 +336,7 @@
     - name: Warn about deferred SSH repos
       ansible.builtin.debug:
         msg: >-
-          Skipping SSH repos on {{ _unseeded_names | join(', ') }}: no known_hosts entry (host
+          Skipping SSH repos on {{ _unseeded_names | unique | join(', ') }}: no known_hosts entry (host
           unreachable or its fingerprint is not pinned in ssh_work_keyscan_hosts). Pin the
           fingerprint, then run 'make apply CHUNK=ssh_client' and 'make apply CHUNK=repos' on a network that reaches the host.
           The ssh role seeds port 22 only: for another port add the verified key as [host]:port yourself.
@@ -366,11 +368,8 @@
     # SECURITY: submodule URLs not validated by pre-flight TOFU guard; disable to prevent attacker-controlled .gitmodules redirect
     recursive: false
     depth: "{{ item.depth | default(omit) }}"
-    # SECURITY: TOFU: SSH git hostnames should be pre-seeded via
-    # ssh_work_keyscan_hosts (github.com exempt — always seeded from a pinned key); add new hosts to ssh_work_keyscan_hosts in config.yml
-    accept_newhostkey: true
     # Abort a stalled transfer: SSH with no banner in 30 s or 4 unanswered 15 s keepalives, HTTPS below 1 KB/s for 60 s.
-    ssh_opts: -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=4
+    ssh_opts: -o StrictHostKeyChecking=yes -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=4
   environment:
     GIT_TERMINAL_PROMPT: "0"  # prevent interactive credential prompt from hanging make repos
     GIT_CONFIG_NOSYSTEM: "1"  # prevent /etc/gitconfig injection (core.fsmonitor RCE, url.insteadOf redirect)
@@ -533,6 +532,13 @@
   ansible.builtin.shell:
     cmd: >-
       set -euo pipefail;
+      expected={{ item.url | quote }};
+      origin=$(git remote get-url --all origin) || exit 0;
+      case "$origin" in
+        git@github.com:*) origin="https://github.com/${origin#git@github.com:}";;
+        ssh://git@github.com/*) origin="https://github.com/${origin#ssh://git@github.com/}";;
+      esac;
+      [ "${origin%.git}" = "${expected%.git}" ] || exit 0;
       out="";
       [ "$(git config --local --get laptop.repoHooks || true)" = .githooks ] ||
       { git config --local laptop.repoHooks .githooks; out=updated; };

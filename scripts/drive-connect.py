@@ -161,13 +161,14 @@ def write_remote(conf, account, client_id, secret, drop_token=False):
             found = found or inside
             out.append(line)
             continue
-        key = re.match(r'^\s*([A-Za-z_]+)\s*=', line)
-        if inside and key and drop_token and key.group(1) == 'token':
+        match = re.match(r'^\s*([A-Za-z_]+)\s*[:=]', line)
+        key = match.group(1).lower() if match else None
+        if inside and drop_token and key == 'token':
             continue
-        if inside and key and key.group(1) in wanted:
-            if key.group(1) not in done:
-                out.append(f'{key.group(1)} = {wanted[key.group(1)]}')
-                done.add(key.group(1))
+        if inside and key in wanted:
+            if key not in done:
+                out.append(f'{key} = {wanted[key]}')
+                done.add(key)
             continue
         out.append(line)
     if inside:

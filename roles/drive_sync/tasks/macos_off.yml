@@ -23,8 +23,8 @@
     loop_var: _drive_sync_off_domain
   loop: ["gui/{{ ansible_facts['user_uid'] }}", "user/{{ ansible_facts['user_uid'] }}"]
 
-# launchctl print exits 0 while the job is loaded in the domain and 113 with "Could not find ..." when it is not (or the
-# domain is not there); any other answer is a query error, which proves nothing. bootout returns before launchd finishes
+# launchctl print exits 0 while the job is loaded in the domain, 112 for a missing domain and 113 for a missing
+# service ("Could not find ..."); any other answer is a query error, which proves nothing. bootout returns before launchd finishes
 # tearing the job down, so a job still there is looked at again. Check mode boots nothing out: it only says so.
 - name: Look for the push agent in launchd (macOS)
   ansible.builtin.command:
@@ -54,14 +54,14 @@
 - name: Refuse a work machine whose push agent is loaded in launchd or cannot be checked (macOS)
   vars:
     _gone: >-
-      {{ _drive_sync_launchd.results | selectattr('rc', 'equalto', 113)
+      {{ _drive_sync_launchd.results | selectattr('rc', 'in', [112, 113])
          | rejectattr('stderr', 'search', 'Could not find') | rejectattr('stdout', 'search', 'Could not find') | list }}
     _other: >-  # in check mode a loaded job (rc 0) is only reported, above
-      {{ _drive_sync_launchd.results | rejectattr('rc', 'in', [0, 113] if ansible_check_mode else [113]) | list }}
+      {{ _drive_sync_launchd.results | rejectattr('rc', 'in', [0, 112, 113] if ansible_check_mode else [112, 113]) | list }}
   ansible.builtin.assert:
     that: (_gone | length) + (_other | length) == 0
     fail_msg: >-
       com.laptop-setup.drive-sync-push is still loaded in launchd after launchctl bootout, or launchctl print gave no clear
-      "not loaded" answer (rc 113 and "Could not find ..."). Pushing to a personal Drive from a work machine is not
+      "not loaded" answer (rc 112 or 113 and "Could not find ..."). Pushing to a personal Drive from a work machine is not
       allowed: run launchctl bootout gui/$(id -u)/com.laptop-setup.drive-sync-push by hand, then make apply CHUNK=drive_sync.
   when: profile == 'work'

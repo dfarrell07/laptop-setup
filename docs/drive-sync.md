@@ -73,9 +73,8 @@ upload interrupted by sleep starts over on the next run.
   pushes on any network; push by hand, or keep the agent off while on a hotspot: `launchctl disable
   gui/$(id -u)/com.laptop-setup.drive-sync-push`, then `launchctl bootout` of the same name (a bootout alone lasts until
   the next login; an apply leaves a disabled job off). `launchctl enable` of that name and an apply bring it back.
-  A restore of this host's copy leaves `.drive-sync-restoring` until a full restore completes (a subpath
-  pull never clears it), and pushes refuse while it is there, so a restore that failed halfway is never pushed over
-  Drive (run the pull again). `--contimeout 60s --timeout 5m` end a hung connection;
+  A failed restore or a partial restore into an empty account leaves `.drive-sync-restoring`. Pushes refuse until
+  a full restore of this host's copy succeeds, so the next push cannot delete files still waiting to be restored. `--contimeout 60s --timeout 5m` end a hung connection;
   `--transfers 2` bounds memory to about 128 MB.
 - Every refusal (empty source, quota, a gitleaks finding, gitleaks missing, a token Drive refuses, a symlink,
   a folder another machine owns) exits non-zero,
@@ -143,8 +142,8 @@ touches (one to open it, a second to sign the commit when the vault is shared). 
 (the role's keys, mode 0600; a remote that already has a client keeps it, and a different one is refused), runs
 `drive-sync auth <account>` unless the remote has a token, saves client and token in one vault edit
 (`make vault-drive-token WITH_CLIENT=1`, which refuses a vault holding a different client), deletes the downloaded JSON,
-then applies `drive_sync` keyless and pushes once. A keyless apply turns the push job on when a remote has a client and a
-token in `drive-sync.conf` (it never turns it off; a keyed apply still decides from the vault). Run it again after a
+then applies `drive_sync` keyless and pushes once. With OAuth enabled, a keyless apply turns the push job on when a remote
+has a client and a token in `drive-sync.conf`. A keyed apply uses the vault client. Run it again after a
 failure: finished steps are skipped (a client this run wrote is taken out again when the vault save fails, so the
 sign-in repeats). To stop pushes, set `drive_sync_oauth_enabled: false` or remove the account: removing the client
 from the vault alone stops them only until the next keyless apply. On a machine whose vault already holds the client, `make apply CHUNK=drive_sync`
@@ -189,8 +188,8 @@ credential in it cannot be ruled out, and only a missing file counts as nothing 
 accounts; `drive-sync-push` WARNs while an enabled push timer, LaunchAgent or the command is still there and FAILs while a push unit
 file (timer or service under `~/.config/systemd/user`) is deployed or a push job is loaded or running, or its state cannot be read
 (`systemctl --user is-active` must answer `inactive` or `failed`, so `activating` (a oneshot service starting), `active`,
-`reloading`, an empty answer or an error fails; `launchctl print` must answer rc 113 "Could not find ...", any other answer fails: a job
-outlives its deleted files). The role's own check after
+`reloading`, an empty answer or an error fails; `launchctl print` must report "Could not find ..." for a missing domain (112) or service (113),
+since a job can outlive its deleted files). The role's own check after
 stopping the job asks the same and fails the run on anything else (with no systemd user manager there is nothing to ask).
 `drive-pull-readonly` FAILs for the same leftovers, a `-ro` section that is not exactly one `type = drive` with exactly one
 `scope = drive.readonly` (at most one token, no setting beyond `type`, `client_id`, `client_secret`, `scope`, `token` and

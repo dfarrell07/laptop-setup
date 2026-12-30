@@ -12,14 +12,25 @@
         src: /etc/yum.repos.d/{{ _repos_dnf_repo }}.repo
       register: _repos_dnf_existing
       failed_when: false
-    - name: Remove a repo file that does not trust only the pinned key for {{ _repos_dnf_repo }}
-      ansible.builtin.yum_repository:
-        name: "{{ _repos_dnf_repo }}"
-        state: absent
+    # yum_repository itself cannot remove a section with duplicate options (strict ConfigParser).
+    # Match only this repo, keeping other sections. A continuation could add another key.
+    - name: Remove the section unless it trusts only the pinned key for {{ _repos_dnf_repo }}
+      vars:
+        _section: '(?ms)^[ \t]*\[{{ _repos_dnf_repo | regex_escape }}\][^\n]*\n.*?(?=^[ \t]*\[|\Z)'
+        _matches: "{{ _repos_dnf_existing.content | b64decode | regex_findall(_section) }}"
+        _body: "{{ _matches | first | default('') }}"
+        _key: "file:///etc/pki/rpm-gpg/RPM-GPG-KEY-laptop-setup-{{ _repos_dnf_key }}"
+      ansible.builtin.replace:
+        path: /etc/yum.repos.d/{{ _repos_dnf_repo }}.repo
+        regexp: "{{ _section }}"
+        replace: ''
       when:
         - _repos_dnf_existing.content is defined
         - >-
-          not ((_repos_dnf_existing.content | b64decode) is search('(?m)^gpgcheck\s*=\s*1\s*$')
-          and (_repos_dnf_existing.content | b64decode) is search('(?m)^gpgkey\s*=\s*'
-          ~ (('file:///etc/pki/rpm-gpg/RPM-GPG-KEY-laptop-setup-' ~ _repos_dnf_key) | regex_escape) ~ '\s*$')
-          and (_repos_dnf_existing.content | b64decode) is search('(?m)^includepkgs\s*=\s*\S'))
+          _matches | length != 1
+          or _body is search('(?m)^[ \t]+\S')
+          or _body is search('(?im)^pkg_gpgcheck[ \t]*=')
+          or _body | regex_findall('(?im)^gpgcheck[ \t]*=[ \t]*(.*)$') | map('trim') | list != ['1']
+          or _body | regex_findall('(?im)^gpgkey[ \t]*=[ \t]*(.*)$') | map('trim') | list != [_key]
+          or _body | regex_findall('(?im)^includepkgs[ \t]*=') | length != 1
+          or not _body is search('(?im)^includepkgs[ \t]*=[ \t]*\S')

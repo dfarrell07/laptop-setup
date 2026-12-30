@@ -720,7 +720,7 @@ _drive_foreign_sections() {
 }
 # Is a push job loaded or running right now (not just enabled or present as a file)? The units, and the LaunchAgent in either
 # launchd domain. Only an explicit "not there" answer counts as no: systemctl is-active must say inactive or failed (a unit that
-# does not exist is inactive), launchctl print must say rc 113 "Could not find ..."; activating, active, reloading, an empty
+# does not exist is inactive), launchctl print must say "Could not find ..." with rc 112 or 113. Activating, active, reloading, an empty
 # answer or any other error is a job (or a state nobody can vouch for), so returns 0 and the caller fails. One exception: inside
 # a positively detected container (CI's Molecule containers) systemctl --user often has no manager to ask and answers nothing at
 # all; with no user manager nothing is loaded, so an empty answer there counts as inactive (any other answer still counts as a
@@ -741,7 +741,7 @@ _drive_job_active() {
   fi
   for u in "gui/$(id -u)" "user/$(id -u)"; do
     o=$(launchctl print "$u/$_drive_label" 2>&1) && return 0
-    [[ $? -eq 113 && $o == *"Could not find"* ]] || return 0
+    [[ $? == 11[23] && $o == *"Could not find"* ]] || return 0
   done
   return 1
 }

@@ -25,7 +25,7 @@ if not ANSIBLE.exists():
 
 class PodmanRuntimeTests(unittest.TestCase):
     def test_template_selects_exactly_one_network(self):
-        for host_network in [True, False]:
+        for host_network in [True, False, 'true', 'false']:
             with self.subTest(host_network=host_network), tempfile.TemporaryDirectory() as directory:
                 directory = Path(directory)
                 ini = directory / 'distrobox.ini'
@@ -53,7 +53,7 @@ class PodmanRuntimeTests(unittest.TestCase):
                 for flag in shlex.split(section['additional_flags']):
                     if flag.startswith('--network='):
                         networks.append(flag.split('=', 1)[1])
-                self.assertEqual(networks, ['host' if host_network else 'pasta'])
+                self.assertEqual(networks, ['host' if host_network in (True, 'true') else 'pasta'])
 
     def test_helper_moves_runtime_first_and_drops_remote_settings(self):
         remote = {'CONTAINER_HOST': '', 'CONTAINER_CONNECTION': 'untrusted-fixture',

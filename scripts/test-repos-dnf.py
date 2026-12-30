@@ -91,6 +91,35 @@ def tasks_named(path, *names):
     return [task for task in tasks if task.get('name') in names] if names else tasks
 
 
+class CleanupTests(unittest.TestCase):
+    def test_unsafe_overrides_and_continued_keys_are_removed_before_an_abort(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            key = 'file:///etc/pki/rpm-gpg/RPM-GPG-KEY-laptop-setup-fixture'
+            text = f'[fixture]\ngpgcheck = 1\ngpgkey = {key}\nincludepkgs = x\n'
+            cases = [text, text + 'gpgcheck = 0\n', text + 'pkg_gpgcheck = 0\n',
+                     text.replace(key, key + '\n    https://example.invalid/key'),
+                     text.replace('includepkgs', '[other]\nincludepkgs')]
+            source = (REPOS_DNF / 'tasks/remove_unpinned_repo.yml').read_text()
+            tasks = []
+            for i, content in enumerate(cases):
+                path = base / f'{i}.repo'
+                path.write_text(content)
+                tasks.extend(yaml.safe_load(source.replace('/etc/yum.repos.d/{{ _repos_dnf_repo }}.repo', str(path))))
+            play = base / 'play.yml'
+            play.write_text(yaml.safe_dump([{'hosts': 'localhost', 'gather_facts': False, 'tasks': tasks,
+                'vars': {'csb_detected': False, '_repos_dnf_repo': 'fixture', '_repos_dnf_key': 'fixture'}}]))
+            result = subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(play)],
+                                    cwd=ROOT, capture_output=True, text=True, timeout=TEST_TIMEOUT)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for i in range(len(cases)):
+                with self.subTest(case=i):
+                    path = base / f'{i}.repo'
+                    self.assertEqual('[fixture]' in path.read_text(), i == 0)
+                    if '[other]' in cases[i]:
+                        self.assertIn('[other]', path.read_text())
+
+
 class Harness(unittest.TestCase):
     LINUX_ONLY = True  # the dnf tasks and the key check (rpm in a scratch rpmdb); a class that needs neither clears it
 
@@ -344,7 +373,7 @@ class RedHatInternalRepoTests(Harness):
                                          'gpgkey = https://pkgs.example.internal/repo/key.gpg\nenabled = 1\n')
         result = self.redhat([], 'B')
         self.assertEqual(result.returncode, 2, result.output)
-        self.assertEqual(self.calls('ansible.builtin.yum_repository'), [{'name': 'redhat-internal', 'state': 'absent'}])
+        self.assertNotIn('[redhat-internal]', self.redhat_repo_file.read_text())
         self.assertEqual(self.imports(), [])
 
     def test_csb_repo_file_is_left_alone_when_the_run_stops(self):
@@ -361,7 +390,7 @@ class RedHatInternalRepoTests(Harness):
                                          f'gpgkey = file://{self.key_dest}\nincludepkgs = rhpkg\nenabled = 1\n')
         result = self.redhat([self.fpr['A']], 'A', config={'repos_dnf_redhat_gpg_fingerprint': self.fpr['A']})
         self.assertEqual(result.returncode, 0, result.output)
-        self.assertNotIn({'name': 'redhat-internal', 'state': 'absent'}, self.calls('ansible.builtin.yum_repository'))
+        self.assertIn('[redhat-internal]', self.redhat_repo_file.read_text())
 
 
 class PublicRepoTests(Harness):
@@ -426,7 +455,7 @@ class PublicRepoTests(Harness):
                              'gpgkey = https://pkgs.tailscale.com/stable/fedora/repo.gpg\n')
         result = self.run_block('Add Tailscale repo', 'B', {})
         self.assertEqual(result.returncode, 2, result.output)
-        self.assertEqual(self.calls('ansible.builtin.yum_repository'), [{'name': 'tailscale-stable', 'state': 'absent'}])
+        self.assertNotIn('[tailscale-stable]', repo_file.read_text())
         self.setUp()  # the shape this role writes is kept
         (self.repos_dir / 'tailscale-stable.repo').write_text(
             f'[tailscale-stable]\ngpgcheck = 1\ngpgkey = file://{self.run_dir}/key-tailscale\nincludepkgs = tailscale\n')
@@ -563,13 +592,13 @@ class VendorRepoKeyTests(Harness):
                     f'[{name}]\nbaseurl = https://example.invalid/\ngpgcheck = 1\ngpgkey = https://example.invalid/key.asc\n')
                 result = self.run_repo(block, 'B')
                 self.assertEqual(result.returncode, 2, result.output)
-                self.assertEqual(self.calls('ansible.builtin.yum_repository'), [{'name': name, 'state': 'absent'}])
+                self.assertNotIn(f'[{name}]', (self.repos_dir / f'{name}.repo').read_text())
                 self.setUp()
                 (self.repos_dir / f'{name}.repo').write_text(
                     f'[{name}]\ngpgcheck = 1\ngpgkey = file://{self.run_dir}/key-{name}\nincludepkgs = x\n')
                 result = self.run_repo(block, 'A')
                 self.assertEqual(result.returncode, 0, result.output)
-                self.assertNotIn({'name': name, 'state': 'absent'}, self.calls('ansible.builtin.yum_repository'))
+                self.assertIn(f'[{name}]', (self.repos_dir / f'{name}.repo').read_text())
 
     def test_chrome_repo_url_must_be_plain_https(self):
         if platform.machine() != 'x86_64':

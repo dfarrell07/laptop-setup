@@ -20,7 +20,17 @@ if [ "$state" = running ]; then
 {% endif %}
   rstamp={{ containers_macos_machine_recycle_stamp | quote }}
   if [ -z "$(find "$rstamp" -mmin -{{ [containers_macos_machine_recycle_hours | int, 1] | max * 60 }} 2>/dev/null)" ]; then
-    pid=$(pgrep -u "$(id -u)" -f -- "/(krunkit|vfkit) .*/machine/[a-z]*/$name-" | head -n 1)
+    # Inspect exposes the config directory. The machine JSON there names the actual disk,
+    # including its architecture. A name prefix can also match a different machine.
+    dir=$("$podman" machine inspect --format '{{ '{{' }}.ConfigDir.Path{{ '}}' }}' "$name" 2>/dev/null)
+    disk=$([ -n "$dir" ] && plutil -extract ImagePath.Path raw -o - "$dir/$name.json" 2>/dev/null)
+    match_vm='
+      $2 !~ /^Z/ && $3 ~ /(^|\/)(krunkit|vfkit)$/ {
+        pos = index($0, ",path=" disk)
+        if (pos && substr($0, pos + 6 + length(disk), 1) ~ /^([, ]|$)$/) { pid = $1; count++ }
+      }
+      END { if (count == 1) print pid }'
+    pid=$([ -n "$disk" ] && ps -ww -U "$(id -u)" -o pid= -o stat= -o command= | awk -v disk="$disk" "$match_vm")
     mb=$([ -n "$pid" ] && top -l 1 -pid "$pid" -stats mem | tail -n 1 | awk '$1 ~ /^[0-9]/ {
       v = $1; sub(/[+-]$/, "", v); u = substr(v, length(v)); n = substr(v, 1, length(v) - 1) + 0
       if (u == "K") n /= 1024; else if (u == "G") n *= 1024; else if (u == "T") n *= 1048576; else if (u != "M") n = 0
@@ -39,11 +49,12 @@ if [ "$state" = running ]; then
         # the process measured above, TERM then KILL, before starting. A zombie (Z) counts as gone.
         bounded "$1" machine stop "$2"
         vm=$5
-        gone() { ! ps -p "$vm" -o stat= -o command= 2>/dev/null | grep -v "^ *Z" | grep -q -e krunkit -e vfkit; }
+        disk=$6 match_vm=$7
+        gone() { [ "$(ps -ww -U "$(id -u)" -o pid= -o stat= -o command= | awk -v disk="$disk" "$match_vm")" != "$vm" ]; }
         waitgone() { i=0; while [ "$i" -lt "$1" ] && ! gone; do sleep 1; i=$((i + 1)); done; gone; }
         waitgone 10 || { kill "$vm"; waitgone 10; } || { kill -9 "$vm"; waitgone 5; } || {
           echo "$(date "+%Y-%m-%d %H:%M:%S") VM process $vm of $2 survived kill -9"; exit 2; }
-        bounded "$1" machine start "$2" || exit 1' sh "$podman" "$name" "$rstamp" "$mb" "$pid" 2>/dev/null || rc=$?
+        bounded "$1" machine start "$2" || exit 1' sh "$podman" "$name" "$rstamp" "$mb" "$pid" "$disk" "$match_vm" 2>/dev/null || rc=$?
       # 75: a lock is held (busy: try at the next check). A failed start is retried by the next check, which finds it stopped.
       if [ "$rc" != 0 ] && [ "$rc" != 75 ]; then
         touch "$rstamp"  # e.g. a lock file that cannot be opened: log it once per interval, not every check
@@ -55,12 +66,17 @@ if [ "$state" = running ]; then
 {% endif %}
 {% if containers_prune_enabled | bool %}
   # containers_prune_enabled: weekly, like Linux's podman-prune.timer (containers_prune_schedule is systemd-only).
-  # Stopped containers and dangling images; volumes are kept. Before the trim, which then returns the space. It prunes the
-  # default connection's storage (rootful on a rootful machine, where the images are).
+  # Prune inside the named machine, using its preferred storage even when another
+  # connection is the default. Keep volumes. Trim afterwards to return the space.
   pstamp={{ containers_macos_machine_prune_stamp | quote }}
   if [ -z "$(find "$pstamp" -mtime -7 2>/dev/null)" ]; then
     touch "$pstamp"
-    SSH_AUTH_SOCK= "$podman" system prune --force >/dev/null 2>&1 ||
+    case $("$podman" machine inspect --format '{{ '{{' }}.Rootful{{ '}}' }}' "$name" 2>/dev/null) in
+      true) prune='sudo podman system prune --force' ;;
+      false) prune='podman system prune --force' ;;
+      *) prune= ;;
+    esac
+    [ -n "$prune" ] && SSH_AUTH_SOCK= "$podman" machine ssh "$name" "$prune" >/dev/null 2>&1 ||
       echo "$(date '+%Y-%m-%d %H:%M:%S') pruning $name failed"
   fi
 {% endif %}

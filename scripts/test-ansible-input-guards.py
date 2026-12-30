@@ -519,6 +519,54 @@ class InputGuardTests(unittest.TestCase):
         walk(yaml.safe_load((ROOT / 'roles/notes/tasks/main.yml').read_text()))
         return found
 
+    def test_transcrypt_password_is_literal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stub = Path(directory) / 'transcrypt'
+            stub.write_text('#!/bin/sh\nprintf %s "$4" > received\n')
+            stub.chmod(0o755)
+            self.check(self.notes_tasks('Initialize transcrypt'), {
+                'notes_transcrypt_bin_path': str(stub), 'notes_repo_path': directory,
+                'notes_transcrypt_cipher': 'aes-256-cbc', 'notes_transcrypt_enabled': True,
+                '_notes_transcrypt_bin': {'stat': {'exists': True}},
+                '_secrets': {'vault_notes_transcrypt_password': 'test$HOME'}}, True)
+            self.assertEqual((stub.parent / 'received').read_text(), 'test$HOME')
+
+    @unittest.skipUnless(shutil.which('gitleaks') and shutil.which('openssl'), 'needs gitleaks and openssl')
+    def test_mixed_notes_checkout_still_scans_plaintext(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            env = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+            subprocess.run(['git', 'init', '-q'], cwd=repo, env=env, check=True)
+            (repo / '.gitattributes').write_text('private filter=transcrypt\n')
+            (repo / 'private').write_text('private content\n')
+            (repo / 'plain').write_text('github_token = gh' + 'p_' + os.urandom(18).hex() + '\n')
+            clean = 'openssl enc -aes-256-cbc -pbkdf2 -pass pass:fixture'
+            subprocess.run(['git', '-c', 'filter.transcrypt.clean=' + clean, 'add', '.'], cwd=repo, env=env, check=True)
+            self.assertTrue(subprocess.check_output(['git', 'show', ':private'], cwd=repo, env=env).startswith(b'Salted__'))
+            config = repo / '.gitleaks.toml'
+            config.write_text(
+                '# Allow all blobs — transcrypt encrypts file contents before staging.\n'
+                '# The global pre-commit hook (core.hooksPath) would otherwise flag\n'
+                '# every commit in this repo as containing "secrets" (AES-256-CBC ciphertext).\n'
+                '[allowlist]\n'
+                '  description = "Transcrypt-encrypted notes repo — all blobs are encrypted ciphertext"\n'
+                "  paths = ['.*']\n")
+            exclude = repo / '.git/info/exclude'
+            exclude.write_text('keep\n.gitleaks.toml\n')
+            tasks = self.notes_tasks('Deploy gitleaks repo protection', 'Check for the old notes allowlist',
+                                     'Remove the old notes allowlist')
+            variables = {'notes_repo_path': directory, '_notes_transcrypt_inited': True,
+                         '_notes_transcrypt_bin': {'stat': {'exists': True}}}
+            self.check(tasks, variables, True)
+            result = subprocess.run(['sh', str(ROOT / 'roles/dotfiles/files/git-template-pre-commit')],
+                                    cwd=repo, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertFalse(config.exists())
+            self.assertEqual(exclude.read_text(), 'keep\n')
+            config.write_text('# custom\n')
+            self.check(tasks, variables, True)
+            self.assertEqual(config.read_text(), '# custom\n')
+
     def test_transcrypt_is_the_installed_root_owned_binary(self):
         """transcrypt receives the notes vault password: only the packages role's binary may run."""
         task = guard('roles/notes/tasks/main.yml', 'SECURITY assert transcrypt is the installed binary')

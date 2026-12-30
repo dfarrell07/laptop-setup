@@ -133,6 +133,7 @@
         - name: Initialize transcrypt
           tags: [secret]
           ansible.builtin.command:
+            expand_argument_vars: false
             argv:
               - "{{ notes_transcrypt_bin_path }}"
               - -c
@@ -162,32 +163,27 @@
             # default(0) required: skipped tasks have no .rc; prevents UndefinedError
             - _notes_transcrypt_init_result.rc | default(0) != 0
 
-        # Only an encrypted repo may skip secret scanning: in a plaintext checkout (no password,
-        # transcrypt missing, init failed) this allowlist would let secrets be committed unscanned.
-        - name: Deploy gitleaks repo protection
-          when: >-
-            _notes_transcrypt_bin.stat.exists and (_notes_transcrypt_inited | default(false)
-            or (_notes_transcrypt_init_result.rc | default(1)) == 0)
-          block:
-            - name: Deploy gitleaks allowlist for notes repo
-              ansible.builtin.copy:
-                dest: "{{ notes_repo_path }}/.gitleaks.toml"
-                mode: "0644"
-                force: false  # create-once: do not overwrite a committed custom allowlist
-                content: |
-                  # Allow all blobs — transcrypt encrypts file contents before staging.
-                  # The global pre-commit hook (core.hooksPath) would otherwise flag
-                  # every commit in this repo as containing "secrets" (AES-256-CBC ciphertext).
-                  [allowlist]
-                    description = "Transcrypt-encrypted notes repo — all blobs are encrypted ciphertext"
-                    paths = ['.*']
+        # Transcrypt filters only the paths in .gitattributes. Retire the exact all-paths
+        # allowlist deployed by earlier versions, preserving custom files and links.
+        - name: Check for the old notes allowlist
+          ansible.builtin.stat:
+            path: "{{ notes_repo_path }}/.gitleaks.toml"
+            checksum_algorithm: sha256
+          register: _notes_allowlist
 
-            - name: Suppress gitleaks allowlist from git status
+        - name: Remove the old notes allowlist
+          when: _notes_allowlist.stat.checksum | default('') == '559b6888f1b2aa03eed0695b8e00be944c73c9773ef57c203fd6525dcc3a074d'
+          block:
+            - name: Delete the generated gitleaks configuration
+              ansible.builtin.file:
+                path: "{{ notes_repo_path }}/.gitleaks.toml"
+                state: absent
+
+            - name: Stop hiding the generated gitleaks configuration
               ansible.builtin.lineinfile:
                 path: "{{ notes_repo_path }}/.git/info/exclude"
                 line: ".gitleaks.toml"
-                create: true
-                mode: '0600'
+                state: absent
 
         # password rotation is not automatic; manual re-init required if vault_notes_transcrypt_password changes
         - name: Warn if transcrypt already initialized

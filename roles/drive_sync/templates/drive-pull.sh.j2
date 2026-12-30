@@ -157,38 +157,7 @@ lock() {
   flock -n 9 || { echo "drive-pull: waiting for a running pull" >&2; flock 9; }
 }
 
-# No symlink anywhere on the way from $HOME down to ~/drive/<account>/.pulled (the drive root, the account folder and
-# .pulled included): a link there would send the downloads somewhere else. Prints .pulled with links resolved.
-pulled_root() {
-  local pulled="$ROOT/$1/.pulled" cur=$HOME rel part
-  [[ -d $pulled ]] || die "$pulled is missing: make apply CHUNK=drive_sync"
-  if [[ $pulled == "$HOME"/* ]]; then rel=${pulled#"$HOME"/}; else cur=; rel=${pulled#/}; fi
-  while [[ -n $rel ]]; do
-    part=${rel%%/*}
-    if [[ $rel == */* ]]; then rel=${rel#*/}; else rel=; fi
-    cur="$cur/$part"
-    [[ ! -L $cur ]] || die "$cur is a symlink: refusing to pull into $pulled (make apply CHUNK=drive_sync)"
-  done
-  (cd -P -- "$pulled" && pwd -P)
-}
-
-# No link on the way down from .pulled to the destination, and none inside it (a link would send a download out of
-# .pulled). $1: account, $2: destination, then the path parts. Run before Drive is asked and again right before anything is
-# created for the download.
-no_links_below_pulled() {
-  local account=$1 dest=$2 cur link part
-  shift 2
-  cur="$ROOT/$account/.pulled"
-  for part in "$@"; do
-    cur="$cur/$part"
-    [[ ! -L $cur ]] || die "$cur is a symlink: a pull stays inside $ROOT/$account/.pulled"
-    [[ -e $cur ]] || break
-  done
-  if [[ -d $dest ]]; then
-    link=$(find "$dest" -type l -print -quit)
-    [[ -z $link ]] || die "$link is a symlink: a pull stays inside $ROOT/$account/.pulled"
-  fi
-}
+{% include 'pulled-paths.sh.j2' %}
 
 STAGE=
 drop_stage() { [[ -z $STAGE ]] || rm -rf -- "$STAGE"; }

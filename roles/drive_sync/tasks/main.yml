@@ -246,8 +246,8 @@
 
     # A keyless run (NOKEY=1, or make drive-connect, which spends its one vault touch on saving the client and token)
     # cannot see the vault's OAuth client. A remote already set up in the rclone config (a client_id and a token line)
-    # is enough to push, so such a run turns pushes on; it never turns them off. Only whether the lines exist is read. A
-    # remote make drive-connect has not finished (its undo file exists: the vault may not hold that client) does not count.
+    # is enough to enable pushes when OAuth is enabled. Only whether the lines exist is read. A remote that
+    # make drive-connect has not finished (its undo file exists and the vault may lack that client) does not count.
     - name: Check which Drive remotes are set up locally (keyless run)
       ansible.builtin.command:
         argv:
@@ -303,7 +303,9 @@
         - not (ansible_check_mode and _drive_sync_units is changed)
         - _drive_sync_on | bool
 
-    - name: Stop the push timer while rclone is missing
+    # Explicit disablement selects no vault fields, so the wrapper skips secret tasks.
+    # A keyless run with OAuth enabled cannot infer a missing client from an unloaded vault.
+    - name: Stop the push timer when disabled or missing rclone or the OAuth client
       ansible.builtin.systemd:
         name: drive-sync-push.timer
         scope: user
@@ -313,28 +315,11 @@
         - is_linux
         - _drive_sync_user_manager.stat.exists
         - not (ansible_check_mode and _drive_sync_units is changed)
-        - _drive_sync_rclone.rc != 0
-
-    # The OAuth flag turned off or the client removed from the vault: a timer from an earlier run would keep pushing.
-    # Tagged secret like the enable task, so a keyless run (no vault loaded) leaves the timer as it is.
-    - name: Stop the push timer while the OAuth client is missing
-      tags: [secret]
-      ansible.builtin.systemd:
-        name: drive-sync-push.timer
-        scope: user
-        enabled: false
-        state: stopped
-      when:
-        - is_linux
-        - _drive_sync_user_manager.stat.exists
-        - not (ansible_check_mode and _drive_sync_units is changed)
-        - >-
-          not (drive_sync_oauth_enabled | bool
-          and _secrets.vault_drive_oauth_client_id | default('') | length > 0
-          and _secrets.vault_drive_oauth_client_secret | default('') | length > 0)
+        - not (_drive_sync_on | bool)
+        - not (drive_sync_oauth_enabled | bool) or _drive_sync_rclone.rc != 0 or not (_drive_sync_keyless | bool)
 
     # macOS: a LaunchAgent every 30 minutes, in the GUI login domain or the user domain when no one is logged in at the
-    # console (an SSH-only session), as the user update agent does. A keyless run only turns it on (see above).
+    # console (an SSH-only session), as the user update agent does.
     - name: Push agent (macOS)
       when: is_macos
       block:
@@ -375,7 +360,7 @@
           ansible.builtin.include_tasks: macos_off.yml
           when:
             - not (_drive_sync_on | bool)
-            - not (_drive_sync_keyless | bool)
+            - not (drive_sync_oauth_enabled | bool) or not (_drive_sync_keyless | bool)
 
 # Pull-only accounts (any profile): a drive.readonly remote and the drive-pull command, nothing that writes to Drive. The
 # vault supplies only the OAuth client (id and secret, which are not token secrets); no token is ever written or read

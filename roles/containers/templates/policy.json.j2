@@ -23,7 +23,7 @@
             ]{{ ',' if containers_policy_unsigned_registries | length > 0 else '' }}
 {% endif %}
 {% for registry in containers_policy_unsigned_registries %}
-            "{{ registry | regex_replace('[^A-Za-z0-9./:-]', '') }}": [
+            {{ registry | to_json }}: [
                 {
                     "type": "insecureAcceptAnything"
                 }
