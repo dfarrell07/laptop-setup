@@ -742,6 +742,8 @@ def collect(config, cache, home):
     if place or station:
         cards.append(guarded('Beach', beach_card, cache, place, station, weather, config.get('beach_notes') or [],
                              config.get('beach_faces')))
+        if unread:  # else its weather and alerts would be gone without a word
+            cards[-1]['rows'].insert(0, row('the location cannot be read', 'warn'))
     local = home / '.local/bin'
     cards.append(guarded('Tokens', tokens_card, run_json([str(local / 'delegate'), 'tokens', '--json'])))
     # last of the left column: a short screen cuts it

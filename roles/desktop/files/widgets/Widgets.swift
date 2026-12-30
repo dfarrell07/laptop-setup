@@ -314,8 +314,10 @@ final class BoardView: NSView {
                 top += height(row)
             }
         }
-        for card in short {
-            let room = bounds.height - y - gap, fitted = cut(card, to: room)
+        for (i, card) in short.enumerated() {  // each leaves the later ones a title and a line
+            let room = bounds.height - y - gap
+            let later = short.dropFirst(i + 1).reduce(0) { $0 + min(height($1), head($1) + pad + line) + gap }
+            let fitted = cut(card, to: room - later)
             if height(fitted) > room { continue }  // not even its title fits: not off the screen
             show(fitted, place(gap, narrow, height(fitted)))
         }
