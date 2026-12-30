@@ -44,7 +44,7 @@ class CollectTests(unittest.TestCase):
         self.assertNotIn('color', rows['on-pace'])
         self.assertEqual((rows['lapsing']['color'], rows['behind']['color'], rows['spent']['color']),
                          ('bad', 'warn', 'dim'))
-        self.assertEqual(rows['five-hour']['text'], 'five-hour  3% left, resets 1h')
+        self.assertEqual(rows['five-hour']['text'], 'five-hour  3% left, resets 1h, week or more 80%, resets 5d')
         self.assertEqual([rows[n]['text'] for n in ('old', 'none', 'reset', 'gone')],
                          ['old  50% left, resets 24h (old reading)', 'none  ?', 'reset  80% left, resets 24h',
                           'gone  logged out'])

@@ -177,12 +177,15 @@ def tokens_card(report, now=None, reading=None):
         used = 1 - pool['left'] / 100
         target = min(max(1 - reset / window, 0), 1) if window else None
         color = None
+        # what lapses is the longest window's quota, so its reset sets how urgent that is, whichever figure is shown
         if quota['behind'] or quota['unstarted']:
             color = 'bad' if quota['reset'] - now < 48 * 3600 else 'warn'
         elif pool['left'] <= 0:
             color = 'dim'
+        longer = (f", week or more {quota['long_left']:.0f}%, resets {left(quota['reset'] - now)}"
+                  if quota['short'] and quota['reset'] > now else '')
         age = ' (old reading)' if quota['stale'] else ''
-        rows.append(row(f"{name}  {pool['left']:.0f}% left, resets {left(reset)}{age}", color, used=round(used, 3),
+        rows.append(row(f"{name}  {pool['left']:.0f}% left, resets {left(reset)}{longer}{age}", color, used=round(used, 3),
                         **({'target': round(target, 3)} if target is not None else {})))
     rows += [row(f"{entry.get('target', '?')}  logged out", 'warn') for entry in report.get('unauthenticated') or []]
     return {'title': 'Tokens', 'rows': rows or [row('no subscriptions', 'dim')]}
