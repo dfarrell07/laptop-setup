@@ -48,7 +48,8 @@ MAC_TERMINALS = {"terminal": "Terminal", "ghostty": "Ghostty", "alacritty": "Ala
 SAFE_SESSION = re.compile(r"^[A-Za-z0-9._@%+,=-]{1,64}$")
 REMOTE_CLIENTS = {"sshd", "sshd-session", "mosh-server"}  # a tmux client below one of these is not on this screen
 DEFAULTS = {"projects": [], "min_column_width": 700, "follow": True, "open_shells": True, "open_started": True,
-            "terminal": "alacritty", "outputs": {}, "exclude_sessions": []}
+            "terminal": "alacritty", "outputs": {}, "exclude_sessions": [], "reserved_workspaces": [],  # macOS: [1]
+            "reopen_closed": True}  # macOS
 OUTPUT_NAME = re.compile(r"^[A-Za-z0-9_/-]{1,64}$")  # what the sway template lets through into a workspace rule
 # a browser window belongs to a project when its whole title is the project's name (Chrome: Name window), with at
 # most the browser's own suffix after it, so a page that merely starts with the name does not move a window
@@ -74,14 +75,18 @@ def load_config(path=None):
     if not isinstance(data, dict):
         raise ValueError("config must be a JSON object")
     # every Mac has Terminal.app; Alacritty may not be installed there
-    config = dict(DEFAULTS, **({"terminal": "terminal"} if MACOS else {}))
+    config = dict(DEFAULTS, **({"terminal": "terminal", "reserved_workspaces": [1]} if MACOS else {}))
     config.update(data)
     width = config["min_column_width"]
     if not isinstance(width, int) or isinstance(width, bool) or width < 100:
         raise ValueError("min_column_width must be an integer of at least 100")
-    for key in ("follow", "open_shells", "open_started"):
+    for key in ("follow", "open_shells", "open_started", "reopen_closed"):
         if not isinstance(config[key], bool):
             raise ValueError(key + " must be true or false")
+    reserved = config["reserved_workspaces"]
+    if not isinstance(reserved, list) or not all(type(n) is int and 1 <= n <= 10 for n in reserved) \
+            or len(set(reserved)) >= 10:
+        raise ValueError("reserved_workspaces must be a list of workspace numbers (1 to 10) that leaves one free")
     terminals = MAC_TERMINALS if MACOS else TERMINALS
     if config["terminal"] not in terminals:
         raise ValueError("terminal must be one of " + ", ".join(sorted(terminals)))
@@ -116,6 +121,9 @@ def load_config(path=None):
         paths = p.get("paths", [])
         if not isinstance(paths, list) or not all(isinstance(x, str) and x.startswith(("/", "~/")) for x in paths):
             raise ValueError("project paths must be absolute or start with ~/: " + p["name"])
+        if MACOS and ws in reserved:  # the reservation wins over a pin
+            log(f"config: {p['name']} is pinned to reserved workspace {ws}: the pin is ignored")
+            del p["workspace"]
     return config
 
 
@@ -1584,6 +1592,8 @@ def show(config, project):
     app = MAC_TERMINALS[config["terminal"]]
     ws = next((p.get("workspace") for p in config["projects"] if p["name"] == project), None) \
         or load_mac_state()["projects"].get(project)
+    if ws in config["reserved_workspaces"]:  # assigned before the workspace was reserved
+        ws = None
     aero = aerospace_cli() if ws else None
     rc = 0
     for s in sessions:
@@ -1632,8 +1642,10 @@ def load_mac_state():
     """seen: keys of the sessions that have had their window. pending: key -> polls that looked for its window, until
     placed. projects: project -> workspace. columns: workspace -> the daemon's columns, left to right, each a list
     of window ids (more than one: a stack). apps: window id in columns -> its application's pid. hop: window id -> the
-    workspace it leaves HOP for. focus: key of a pending window -> the window that had the focus before it."""
-    state = {"seen": [], "pending": {}, "projects": {}, "columns": {}, "apps": {}, "hop": {}, "focus": {}}
+    workspace it leaves HOP for. focus: key of a pending window -> the window that had the focus before it. opened:
+    key -> [windows opened without one staying, when the last was]."""
+    state = {"seen": [], "pending": {}, "projects": {}, "columns": {}, "apps": {}, "hop": {}, "focus": {},
+             "opened": {}}
     path = STATE_DIR / MAC_STATE
     try:
         data = json.loads(path.read_text())
@@ -1729,13 +1741,16 @@ def window_of(pids, procs, windows):
 
 
 class MacDaemon:
-    """Each poll: one window for each agent session that no terminal shows and that has not had one, moved to its
-    project's workspace. A window is placed once; after that it is Daniel's, and closing it is final until the
-    session ends."""
+    """Each poll: one window for each agent session that no terminal shows, moved to its project's workspace. A window
+    is placed once; after that it is Daniel's, except that it is moved off a reserved workspace, and a closed one is
+    opened again (reopen_closed off: closing is final until the session ends)."""
 
     WAIT = 25      # looks, 0.2 s apart, for a window just opened; later polls look again
     GIVE_UP = 12   # polls, unlocked and with AeroSpace answering, before a window that never showed up is left
     MAX_TRIES = 3  # failed `open` calls before a session is left alone
+    # reopening: at most MAX_OPENS windows in a row, BACKOFF s after the first and doubling; a session a terminal
+    # still shows STABLE s after its last window starts over
+    MAX_OPENS, BACKOFF, STABLE = 5, 30, 60
     NO_AEROSPACE = "AeroSpace does not answer: no windows opened until it does"
     NO_TMUX = "no windows opened: tmux or ps cannot be run"
 
@@ -1789,6 +1804,7 @@ class MacDaemon:
         state["seen"] = [k for k in state["seen"] if k in keep]
         state["pending"] = {k: v for k, v in state["pending"].items() if k in keep}
         state["focus"] = {k: v for k, v in state["focus"].items() if k in state["pending"]}
+        state["opened"] = {k: v for k, v in state["opened"].items() if k in keep}
         if not unknown:  # a project keeps its workspace while it has an agent, or a window the daemon put there
             alive = {s["project"] or SESSION_PROJECT for s in sessions}
             mine = placed_windows(state, windows)
@@ -1799,14 +1815,50 @@ class MacDaemon:
         for key in list(state["pending"]):
             if key in by_key:
                 self.try_place(aero, by_key[key], sessions, state, count=True)
+        self.clear_reserved(aero, sessions, state)
         # oldest first, so that the first agent of a project takes the left column
         for s in sorted(sessions, key=lambda s: (s["created"], s["name"])):
-            if s["key"] in state["seen"] or excluded(s, self.config):
+            if excluded(s, self.config) or not self.wants_window(s, state):
                 continue
             if paused() or screen_locked():
                 break
             self.open(aero, s, sessions, state)
         self.save(state)
+
+    def wants_window(self, s, state):
+        """Whether open() should look at a session: one that has not had a window, or, with reopen_closed, one that no
+        terminal shows, whose window is not still awaited and whose backoff has passed."""
+        key, seen = s["key"], s["key"] in state["seen"]
+        if not self.config["reopen_closed"]:
+            return not seen
+        count, at = state["opened"].get(key, (0, 0))
+        if s["shown"]:
+            if time.time() - at >= self.STABLE:
+                state["opened"].pop(key, None)
+            return not seen
+        if key in state["pending"] or (seen and not attach_argv(s)) or count >= self.MAX_OPENS:
+            return False
+        return not count or time.time() - at >= self.BACKOFF * 2 ** (count - 1)
+
+    def clear_reserved(self, aero, sessions, state):
+        """A viewer of ours (one the daemon placed, or titled as one) on a reserved workspace moves to its project's;
+        any other window there is left alone."""
+        reserved = {str(n) for n in self.config["reserved_workspaces"]}
+        windows = self.windows(aero) if reserved else None
+        if not windows:
+            return
+        ours = placed_windows(state, windows)
+        app = MAC_TERMINALS[self.config["terminal"]]
+        there = [w for w in windows if str(w.get("workspace")) in reserved and w.get("app-name") == app
+                 and (w["window-id"] in ours or str(w.get("window-title")).startswith(VIEWER))]
+        if not there:
+            return
+        procs = ps_procs()
+        wrong = self.client_windows(sessions, there, procs)
+        shown = dict(self.client_windows(sessions, windows, procs), **wrong)
+        for s in sessions:
+            if s["key"] in wrong and s["key"] not in state["pending"] and not excluded(s, self.config):
+                self.place(aero, s, wrong[s["key"]], sessions, shown, self.windows(aero) or windows, state)
 
     def open(self, aero, s, sessions, state):
         if not s["shown"] and not s["unsure"]:
@@ -1823,6 +1875,11 @@ class MacDaemon:
                         if x["key"] in state["focus"] and title == VIEWER + x["name"]), had)
             if had:
                 state["focus"][s["key"]] = had
+            if self.config["reopen_closed"]:
+                count = state["opened"].get(s["key"], (0, 0))[0] + 1
+                state["opened"][s["key"]] = [count, time.time()]
+                if count == self.MAX_OPENS:
+                    log(f"{printable(s['name'])}: window {count} in a row, the last until a terminal shows it for a while")
             if open_window(self.config["terminal"], VIEWER + s["name"], argv, background=True) is False:
                 tries = self.attempts[s["key"]] = self.attempts.get(s["key"], 0) + 1
                 if tries == 1:
@@ -1855,7 +1912,7 @@ class MacDaemon:
 
     def windows(self, aero):
         return aerospace_json(aero, "list-windows", "--all", "--format",
-                              "%{window-id}%{app-pid}%{app-name}%{workspace}")
+                              "%{window-id}%{app-pid}%{app-name}%{workspace}%{window-title}")
 
     def client_windows(self, sessions, windows, procs):
         """session key -> the window of the layout's terminal that shows it."""
@@ -1896,17 +1953,25 @@ class MacDaemon:
         where = {w["window-id"]: str(w.get("workspace")) for w in windows}
         info = {shown[x["key"]]: {"kind": "agent", "project": x["project"] or SESSION_PROJECT, "order": x["created"]}
                 for x in sessions if x["key"] in shown}
-        owner = {n: p for p, n in state["projects"].items()}
-        spaces = {}
-        for n in range(1, 11):
-            here = [[w] for w, name in where.items() if name == str(n) and w != wid]
-            if here or n in owner:
-                spaces[f"{n}:{owner[n]}" if n in owner else str(n)] = (0, here)
-        model = synthetic_model(spaces, info)
-        number = model.ws_number(target_workspace(model, project, self.config)[0])
-        if number is None:
-            log(f"no free workspace for {project}: its window stays where it is")
-            return True
+        reserved = self.config["reserved_workspaces"]
+        number = state["projects"].get(project)  # kept, also when another project shares it
+        if number is None or number in reserved:
+            owner = {n: p for p, n in state["projects"].items() if n not in reserved}
+            spaces = {}
+            for n in range(1, 11):
+                here = [[w] for w, name in where.items() if name == str(n) and w != wid]
+                if here or n in owner:
+                    spaces[f"{n}:{owner[n]}" if n in owner else str(n)] = (0, here)
+            # a reserved workspace counts as pinned to a project no name can match
+            pins = self.config["projects"] + [{"name": "/reserved", "workspace": n} for n in reserved]
+            model = synthetic_model(spaces, info)
+            number = model.ws_number(target_workspace(model, project, dict(self.config, projects=pins))[0])
+        if number is None:  # all taken: share the one with the fewest agent windows, then the fewest windows
+            def load(n):
+                here = [w for w, name in where.items() if name == str(n) and w != wid]
+                return sum(w in info for w in here), len(here), n
+            number = min((n for n in range(1, 11) if n not in reserved), key=load)
+            log(f"no free workspace for {project}: it shares workspace {number}")
         ws = str(number)
         # an AeroSpace window that is already there sits next to whatever had focus: move it to the end of the row
         if where.get(wid) == ws:
