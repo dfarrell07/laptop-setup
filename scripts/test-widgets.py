@@ -181,9 +181,8 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(scene['air'], {'text': '40°', 'detail': 'Heavy rain, feels 33°', 'cloud': 0.86, 'kind': 'rain',
                                         'heavy': True})
         self.assertEqual((scene['wind']['text'], scene['wind']['across']), ('9 mph NW, gusts 25', 1.0))  # out to sea
-        self.assertEqual((scene['waves']['text'], scene['water']), ('waves 3.4 ft, 6 s', 'water 55°'))
-        self.assertEqual(card['rows'][0]['text'], 'Tide coming in')
-        self.assertEqual(card['rows'][0]['detail'], 'high in 3h 00m')
+        self.assertEqual((scene['waves']['text'], scene['water']), ('waves 3.4 ft', 'water 55°'))
+        self.assertEqual((scene['tide']['way'], scene['tide']['turn']), ('Tide coming in', 'high in 3h 00m'))
         chart = card['rows'][0]['chart']
         self.assertEqual((len(chart['runs']), len(chart['marks']), len(chart['nights'])), (1, 4, 1))
         self.assertEqual({(m['text'], m['above']) for m in chart['marks']}, {('0.0 ft', True), ('4.0 ft', False)})
