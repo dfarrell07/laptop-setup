@@ -217,7 +217,7 @@ def day_rows(data, now):
             date = dt.datetime.fromtimestamp(day + data['utc_offset_seconds'], dt.timezone.utc)
             if day + 86400 > now:  # else over, in an answer kept through an outage
                 found.append({'name': f'{date:%a}', 'icon': icon(days['weather_code'][i]), 'low': low, 'high': high})
-        except (TypeError, IndexError, ValueError):
+        except (TypeError, IndexError, ValueError, OverflowError, OSError):
             continue  # a day without its numbers: the others still show
     return [row('', days=found)] if found else []
 

@@ -890,6 +890,11 @@ class LayoutTests(unittest.TestCase):
         self.assertTrue(card['bare'])
         self.assertTrue(self.placed([card], 1512, 900)[0].startswith('Forecast|'))
 
+    def test_a_scene_that_is_wrong_draws_and_stops_nothing(self):
+        scene = {'waves': {'height': 3, 'period': 6, 'text': '3 ft', 'depth': '-7 ft'}, 'water_c': 12, 'air': {'cloud': -1, 'text': '', 'detail': '', 'kind': '', 'heavy': False},
+                 'sun': {'up': 5, 'bearing': 0, 'below': False, 'past': [[[0], [0]]], 'ahead': [[[]]]}}
+        self.assertTrue(self.placed([{'title': 'Beach', 'scene': scene, 'rows': self.LINE[:1]}], 1512, 1200))
+
     def test_an_old_board_with_negative_waves_draws(self):
         scene = {'waves': {'height': -2, 'period': 6, 'text': '-2 ft'}, 'water_c': 12}
         self.assertTrue(self.placed([{'title': 'Beach', 'scene': scene, 'rows': self.LINE[:1]}], 1512, 1200))
