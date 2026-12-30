@@ -395,8 +395,8 @@ spec and each agent's state,
 LaunchAgent on macOS) runs `agent-swarm ensure` 2 minutes after boot or login (on macOS 5 minutes after the agent loads)
 and every 5 minutes, so a standing agent comes back after a reboot or a crash within the 3-starts-a-day cap. Starts
 before the machine's last boot count only toward a cap of 12 a day, which stops an agent that takes the machine down each
-time, so ordinary restarts of the machine do not use the 3 up; its dead sessions keep their 10 minutes, so after a
-reboot the agents are back in about 12 to 20 minutes. A launch that fails also uses one of the 3, so three failures
+time, so ordinary restarts of the machine do not use the 3 up; a session the reboot ended is replaced at the first run, without
+the 10 minutes. A launch that fails also uses one of the 3, so three failures
 in a row on this schedule (one slow boot can do it) stop further starts until the oldest of
 them is 24 hours old (`gave-up`); a refused one (the account, a held agent-start lock, a full pool on an older
 agent-start) is refunded. On macOS check the job with
