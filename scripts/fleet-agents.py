@@ -520,28 +520,59 @@ def timer_active(home):
     return bool(plists) and all(call('launchctl', 'print', f'gui/{os.getuid()}/{p.stem}') == 0 for p in plists)
 
 
+def mac_jobs(home):
+    """The ensure job's labels: of the plists, and of jobs still loaded whose plist is gone. None when launchd cannot be asked."""
+    try:
+        result = subprocess.run(['launchctl', 'list'], stdin=subprocess.DEVNULL, capture_output=True, text=True, env=clean_env(),
+                                timeout=60, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    labels = {line.split()[-1] for line in result.stdout.splitlines() if line.split()}
+    labels = {label for label in labels if label.startswith('com.') and label.endswith('.claude-agent-swarm-ensure')}
+    return sorted(labels | {p.stem for p in (home / 'Library/LaunchAgents').glob('com.*.claude-agent-swarm-ensure.plist')})
+
+
 def stop_timer(home):
     """Stops the ensure timer without an apply, as the role's off tasks do. False when it may still be running."""
     if sys.platform != 'darwin':
-        if not (home / '.config/systemd/user/agent-swarm-ensure.timer').exists():
-            return True
+        if not (home / '.config/systemd/user/agent-swarm-ensure.timer').exists():  # a timer can stay loaded after its file
+            return call('systemctl', '--user', 'is-active', 'agent-swarm-ensure.timer') not in (0, None)
         return call('systemctl', '--user', 'disable', '--now', 'agent-swarm-ensure.timer') == 0
-    for plist in sorted((home / 'Library/LaunchAgents').glob('com.*.claude-agent-swarm-ensure.plist')):
-        job = f'gui/{os.getuid()}/{plist.stem}'
-        call('launchctl', 'bootout', job)  # fails for a job not loaded: print says whether one is left
-        if call('launchctl', 'print', job) in (0, None):
+    jobs = mac_jobs(home)
+    if jobs is None:
+        return False
+    for label in jobs:
+        job = f'gui/{os.getuid()}/{label}'
+        # 113 is launchctl's "no such service": any other failure of print cannot show the job is gone
+        if call('launchctl', 'bootout', job) != 0 and call('launchctl', 'print', job) != 113:
             return False
-        plist.unlink()
+        (home / f'Library/LaunchAgents/{label}.plist').unlink(missing_ok=True)
     return True
 
 
+def settings_off(home):
+    """The deployed switch too, which agent-swarm reads: else a manual `agent-swarm ensure` or `agentd start` still starts."""
+    path = home / '.local/libexec/agent-swarm/settings.json'
+    if not path.is_file():
+        return
+    try:
+        data = json.loads(path.read_text())
+        data['ensure_enabled'] = False
+        save_config(path, json.dumps(data, indent=4, sort_keys=True) + '\n')
+    except (OSError, ValueError, TypeError) as err:
+        raise StepFailed(f'could not switch ensure off in {path}: {err}') from None
+
+
 def off_without_apply(home, config, why, out):
-    """The off switch of a checkout that must not be deployed: the timer is stopped, then config.yml says false."""
+    """The off switch of a checkout that must not be deployed: config.yml says false, then what is deployed is switched off."""
     out(f'{why}; nothing is applied from it')
+    if config.is_file() or config.is_symlink():  # first: a later apply keeps it off even when a step below fails
+        write_config(config, False)
+    settings_off(home)
     if not stop_timer(home):
         raise StepFailed('could not stop the agent-swarm ensure timer: stop it by hand, then run `make fleet-ensure-off` again')
-    if config.is_file() or config.is_symlink():
-        write_config(config, False)
     out(f'done: the ensure timer is stopped and {SWITCH} is off; `make apply CHUNK=agents_swarm` on a clean checkout removes its files')
     return 0
 

@@ -608,22 +608,37 @@ class EnsureTests(Case):
         stubs = self.tmp / 'timer-bin'
         stubs.mkdir()
         log = self.tmp / 'timer.log'
-        for tool in ('systemctl', 'launchctl'):  # launchctl print of a job that is gone exits non-zero
-            (stubs / tool).write_text('#!/bin/sh\necho "%s $*" >>"%s"\n[ "$1" != print ] && exit "${TIMER_RC:-0}"\nexit 113\n' % (tool, log))
+        for tool in ('systemctl', 'launchctl'):  # launchctl print of a job that is gone exits 113
+            (stubs / tool).write_text('#!/bin/sh\necho "%s $*" >>"%s"\n[ "$1" = print ] && exit "${PRINT_RC:-113}"\n'
+                                      '[ "$1" = list ] && exit 0\nexit "${TIMER_RC:-0}"\n' % (tool, log))
             (stubs / tool).chmod(0o755)
         unit = self.home / '.config/systemd/user/agent-swarm-ensure.timer'
         plist = self.home / 'Library/LaunchAgents/com.x.claude-agent-swarm-ensure.plist'
         for path in (unit, plist):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('x')
+        deployed = self.home / '.local/libexec/agent-swarm/settings.json'
+        deployed.parent.mkdir(parents=True)
+        deployed.write_text('{"ensure_enabled": true, "state_dir": "s"}')
         path = {'PATH': '%s:%s' % (stubs, os.environ['PATH'])}
         with mock.patch.dict(os.environ, path), mock.patch.object(fa.sys, 'platform', 'linux'):
             self.assertEqual(self.ensure('off'), 0)
             self.assertIn('systemctl --user disable --now agent-swarm-ensure.timer', log.read_text())
+            self.assertEqual(json.loads(deployed.read_text()), {'ensure_enabled': False, 'state_dir': 's'})
+            self.config.write_text('agent_swarm_ensure_enabled: true\n')
             with mock.patch.dict(os.environ, TIMER_RC='1'), self.assertRaises(fa.StepFailed) as caught:
                 self.ensure('off')
             self.assertIn('could not stop', str(caught.exception))
+            self.assertEqual(self.config.read_text(), 'agent_swarm_ensure_enabled: false\n', 'a later apply keeps it off')
+            unit.unlink()
+            with self.assertRaises(fa.StepFailed):  # the file is gone and the stub still calls the unit active
+                self.ensure('off')
         with mock.patch.dict(os.environ, path), mock.patch.object(fa.sys, 'platform', 'darwin'):
+            with mock.patch.dict(os.environ, TIMER_RC='1', PRINT_RC='0'), self.assertRaises(fa.StepFailed):
+                self.ensure('off')
+            with mock.patch.dict(os.environ, TIMER_RC='1', PRINT_RC='5'), self.assertRaises(fa.StepFailed):
+                self.ensure('off')
+            self.assertTrue(plist.exists())
             self.assertEqual(self.ensure('off'), 0)
         self.assertIn('launchctl bootout gui/%d/com.x.claude-agent-swarm-ensure' % os.getuid(), log.read_text())
         self.assertFalse(plist.exists())
