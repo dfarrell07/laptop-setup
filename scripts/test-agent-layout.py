@@ -1071,6 +1071,75 @@ class MacTests(unittest.TestCase):
         d.poll()
         self.assertEqual(self.windows(), {101: "1", 102: "1", 103: "2"})
 
+    def test_spread_gives_up_on_an_unlisted_window_and_leaves_it_where_the_user_put_it(self):
+        d = self.three_abreast()
+        old_caps = self.mac_state()["caps"]
+        self.change()
+        windows = self.state["windows"]
+        self.change(windows=windows[:2])  # Ghostty still runs, but AeroSpace omits its newest window
+        self.widths = [1512]
+        for _ in range(d.GIVE_UP - 1):
+            d.poll()
+            self.assertEqual(self.mac_state()["caps"], old_caps)
+        d.poll()
+        self.assertEqual(self.mac_state()["caps"], [2] * al.last_workspace())
+        self.assertIn("103", self.mac_state()["apps"])
+
+        windows[2]["workspace"] = "2"
+        self.change(windows=windows)
+        d.poll()
+        self.change()
+        self.state["windows"][2]["workspace"] = "1"  # moved back by hand, three on a two-column monitor
+        self.save()
+        moved = self.moves()
+        d.poll()
+        self.assertEqual(self.moves(), moved)
+        self.assertEqual(self.windows()[103], "1")
+
+    def test_spread_retries_a_failed_tmux_client_scan_without_moving_anything(self):
+        d = self.three_abreast()
+        self.widths = [1512]
+        moved = self.moves()
+        sessions = al.scan_tmux(d.projects)[0]
+        with unittest.mock.patch.object(al, "client_pids", return_value=None):
+            self.assertFalse(d.spread(al.aerospace_cli(), sessions, self.mac_state()))
+        self.assertEqual(self.moves(), moved)
+        self.assertTrue(d.spread(al.aerospace_cli(), sessions, self.mac_state()))
+        self.assertEqual(self.windows(), {101: "1", 102: "1", 103: "2"})
+
+    def test_spread_stops_when_aerospace_cannot_list_windows_after_a_move(self):
+        d = self.three_abreast()
+        self.widths = [600]  # one column: two windows need to move
+        aero = al.aerospace_cli()
+        sessions = al.scan_tmux(d.projects)[0]
+        state = self.mac_state()
+        with unittest.mock.patch.object(d, "windows", side_effect=[d.windows(aero), None]):
+            self.assertFalse(d.spread(aero, sessions, state))
+        self.assertEqual(self.windows(), {101: "1", 102: "1", 103: "2"})
+        self.assertTrue(d.spread(aero, sessions, state))
+        self.assertEqual(self.windows(), {101: "1", 102: "3", 103: "2"})
+
+    def test_spread_leaves_windows_in_place_when_all_agent_workspaces_are_full(self):
+        d = self.three_abreast()
+        d.config["reserved_workspaces"] = list(range(3, al.last_workspace() + 1))
+        self.change()
+        self.state["windows"].extend({"window-id": i, "app-name": "Safari", "workspace": "2"} for i in (7, 8))
+        self.save()
+        self.widths = [1512]
+        moved = self.moves()
+        d.poll()
+        self.assertEqual(self.moves(), moved)
+        self.assertEqual(self.windows(), {101: "1", 102: "1", 103: "1", 7: "2", 8: "2"})
+
+    def test_spread_tries_owned_workspaces_in_numeric_order(self):
+        d = self.three_abreast()
+        state = self.mac_state()
+        state["projects"]["ls"] = [8, 3]
+        al.write_state("macos.json", state)
+        self.widths = [1512]
+        d.poll()
+        self.assertEqual(self.windows(), {101: "1", 102: "1", 103: "3"})
+
     def test_daemon_keeps_its_windows_through_an_empty_list(self):
         d = self.three_abreast()
         self.state = json.loads((self.fake / "state.json").read_text())
@@ -1548,6 +1617,21 @@ class MacTests(unittest.TestCase):
             out = self.run_main("show", "ls")[1]
         for name in ("ls-1", "job"):
             self.assertIn(f"{name}: opened in Terminal (AeroSpace did not move it to workspace 3)", out)
+
+    def test_daemon_recognizes_the_window_show_placed_on_poll_and_spread(self):
+        d = self.daemon_setup([("a", "ls", 1)])
+        rc, out, err = self.run_main("show", "ls")
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(self.windows(), {101: "1"})
+        self.change()
+        apps = {"101": self.state["windows"][0]["app-pid"]}
+        self.assertEqual(self.mac_state()["apps"], apps)
+        moved = self.moves()
+        d.poll()
+        self.assertEqual(self.mac_state()["apps"], apps)
+        self.assertTrue(d.spread(al.aerospace_cli(), al.scan_tmux(d.projects)[0], self.mac_state()))
+        self.assertEqual(self.opened(), ["a"])
+        self.assertEqual(self.moves(), moved)
 
     def test_show_again_does_not_duplicate_a_local_window(self):
         self.state["servers"]["default"]["clients"].append((501, "ls-1"))
