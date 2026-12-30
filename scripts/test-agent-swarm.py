@@ -3522,6 +3522,9 @@ class Ensure(Snapshot):
         self.ensure(expect=0)
         self.row('running')
         self.assertEqual(self.ensure(expect=0)[1]['agents'][0]['why'], '')  # as applied: nothing to say
+        # a later agent-swarm that knows one more field: the signed definition is the same, so no agent is outdated
+        with mock.patch.object(SWARM, 'AGENT_FIELDS', SWARM.AGENT_FIELDS + ('effort',)):
+            self.assertEqual(self.ensure(expect=0)[1]['agents'][0]['why'], '')
         (self.spec / 'prompts/chief.md').write_text('Stand by, and push nothing.\n')
         self.data['serial'] = self.data.get('serial', 1) + 1
         self.write_spec()
