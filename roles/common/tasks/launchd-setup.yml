@@ -7,16 +7,17 @@
 # Its plist must stay the same: a change posts the notice again. Change the script instead.
 - name: Ensure the launchd job and log directories (macOS)
   ansible.builtin.file:
-    path: "{{ ansible_facts['user_dir'] }}/{{ item.path }}"
+    path: "{{ ansible_facts['user_dir'] }}/{{ _launchd_dir.path }}"
     state: directory
-    mode: "{{ item.mode }}"
+    mode: "{{ _launchd_dir.mode }}"
   loop:
     - {path: Library/LaunchAgents, mode: "0755"}
     - {path: .local/bin, mode: "0755"}
     - {path: .local/state/log, mode: "0755"}
     - {path: .local/share/laptop-setup/launchd, mode: "0700"}
   loop_control:
-    label: "{{ item.path }}"
+    loop_var: _launchd_dir  # not item: a caller may loop over it
+    label: "{{ _launchd_dir.path }}"
 
 - name: Deploy the launchd launcher script (macOS)
   ansible.builtin.copy:
@@ -39,14 +40,18 @@
     argv:
       - /bin/mv
       - -f
-      - "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/{{ item }}.plist"
-      - "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/{{ item }}.plist"
-    removes: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/{{ item }}.plist"
-    creates: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/{{ item }}.plist"
+      - "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/{{ _launchd_setup_label }}.plist"
+      - "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/{{ _launchd_setup_label }}.plist"
+    removes: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/{{ _launchd_setup_label }}.plist"
+    creates: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/{{ _launchd_setup_label }}.plist"
   loop: "{{ _launchd_setup_labels }}"
+  loop_control:
+    loop_var: _launchd_setup_label
 
 - name: Remove the jobs' old plists from ~/Library/LaunchAgents (macOS)
   ansible.builtin.file:
-    path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/{{ item }}.plist"
+    path: "{{ ansible_facts['user_dir'] }}/Library/LaunchAgents/{{ _launchd_setup_label }}.plist"
     state: absent
   loop: "{{ _launchd_setup_labels }}"
+  loop_control:
+    loop_var: _launchd_setup_label
