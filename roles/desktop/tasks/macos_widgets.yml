@@ -4,6 +4,8 @@
 # owner and what the agents are doing. files/widgets/collect.py gathers them (sky.py: sun and moon),
 # files/widgets/Widgets.swift draws them at the desktop's level, built here with the Command Line Tools' swiftc.
 # The location, tide station, beach notes and clocks are the machine's config.yml, never the repository's.
+# desktop_widgets_calendar (default off) adds a small app, files/widgets/calendar.swift, that reads the calendar. Nothing
+# here starts it: calendar access is asked only by the owner's `make calendar-access`.
 
 - name: Prepare the launchd directory for the widgets (macOS)
   ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-setup.yml"
@@ -43,6 +45,7 @@
           {{ {'location': desktop_widgets_location, 'tide_station': desktop_widgets_tide_station | string,
               'clocks': desktop_widgets_clocks, 'beach_notes': desktop_widgets_beach_notes,
               'beach_faces': desktop_widgets_beach_faces,
+              'calendar': desktop_widgets_calendar | bool,
               'bar_height': (desktop_macos_bar_height | int) if desktop_macos_bar | bool else 0} | to_json }}
         dest: "{{ _desktop_widgets_dir }}/config.json"
         mode: "0600"
@@ -68,6 +71,68 @@
       when: >-
         not _desktop_widgets_built.results[1].stat.exists
         or _desktop_widgets_built.results[0].stat.mtime | default(0) > _desktop_widgets_built.results[1].stat.mtime
+
+- name: Deploy the Calendar card's app (macOS)
+  when: desktop_macos_widgets | bool and desktop_widgets_calendar | bool
+  vars:
+    _desktop_calendar_dir: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/widgets"
+    _desktop_calendar_app: "{{ _desktop_calendar_dir }}/DesktopCalendar.app"
+  block:
+    - name: Ensure the Calendar app's directories exist
+      ansible.builtin.file:
+        path: "{{ _desktop_calendar_app }}/Contents/MacOS"
+        state: directory
+        mode: "0700"
+
+    - name: Copy the Calendar app's source and description
+      ansible.builtin.copy:
+        src: "widgets/{{ item.src }}"
+        dest: "{{ _desktop_calendar_dir }}/{{ item.dest }}"
+        mode: "0600"
+      loop:
+        - {src: calendar.swift, dest: calendar.swift}
+        - {src: calendar-Info.plist, dest: DesktopCalendar.app/Contents/Info.plist}
+
+    # the signature is written last, so a failed build or signing is tried again
+    - name: Check the Calendar app's sources and signature
+      ansible.builtin.stat:
+        path: "{{ _desktop_calendar_dir }}/{{ item }}"
+      loop: [calendar.swift, DesktopCalendar.app/Contents/Info.plist, DesktopCalendar.app/Contents/_CodeSignature/CodeResources]
+      register: _desktop_calendar_built
+
+    - name: Build and sign the Calendar app
+      when: >-
+        not _desktop_calendar_built.results[2].stat.exists
+        or _desktop_calendar_built.results[0].stat.mtime | default(0) > _desktop_calendar_built.results[2].stat.mtime
+        or _desktop_calendar_built.results[1].stat.mtime | default(0) > _desktop_calendar_built.results[2].stat.mtime
+      block:
+        - name: Build the Calendar app
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/swiftc
+              - -O
+              - -o
+              - "{{ _desktop_calendar_app }}/Contents/MacOS/desktop-calendar"
+              - "{{ _desktop_calendar_dir }}/calendar.swift"
+          changed_when: true
+
+        # ad hoc: macOS keys the calendar access to this build, so a rebuild needs make calendar-access again
+        - name: Sign the Calendar app
+          ansible.builtin.command:
+            argv: [/usr/bin/codesign, --force, --sign, "-", "{{ _desktop_calendar_app }}"]
+          changed_when: true
+
+# Turned off: the app and the events it read go
+- name: Remove the Calendar card's files (macOS)
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/{{ item }}"
+    state: absent
+  loop:
+    - .local/share/laptop-setup/widgets/DesktopCalendar.app
+    - .local/share/laptop-setup/widgets/calendar.swift
+    - .cache/laptop-setup/widgets/cache/calendar.json
+    - .cache/laptop-setup/widgets/cache/calendar-answer.json
+  when: desktop_macos_widgets | bool and not desktop_widgets_calendar | bool
 
 - name: Run or remove the widgets' LaunchAgent (macOS)
   ansible.builtin.include_tasks: macos_agent.yml

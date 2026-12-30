@@ -2,7 +2,7 @@
        dotfiles packages repos notes \
        ssh desktop system repos_dnf redhat containers claude codex container \
        container-rebuild csb-audit ssh-keys github-ssh-keys vault-init vault-import vault-edit vault-view pull vault-share-init vault-join vault-add-key \
-       vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token drive-connect agent-notes-init vault-merge acli-token acli-login gh-review-token fleet-sign fleet-sign-preview fleet-hashes-check fleet-post-sign fleet-agents fleet-ensure-on fleet-ensure-off schedule-review yubikey-check yubikey-sync update hooks pw-migrate agent-cred-setup agent-cred-add agent-cred-check gate worktree-prep agents-report rehearse-fleet \
+       vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token drive-connect agent-notes-init calendar-access vault-merge acli-token acli-login gh-review-token fleet-sign fleet-sign-preview fleet-hashes-check fleet-post-sign fleet-agents fleet-ensure-on fleet-ensure-off schedule-review yubikey-check yubikey-sync update hooks pw-migrate agent-cred-setup agent-cred-add agent-cred-check gate worktree-prep agents-report rehearse-fleet \
        smoke-test-container smoke-test-user logins relogin owner-todo owner-ack \
        ci syntax-check shellcheck markdownlint commitlint check-vars-sync \
        test-scripts test-poller test-gitleaks test-% \
@@ -202,6 +202,7 @@ help:
 	@echo "  vault-merge FILE=path  Merge a private YAML fragment (or FILE.age sealed to your YubiKeys) into the vault, shared or local [FORCE=1] [DRY_RUN=1] [ADD_AUTH_KEYS=1]"
 	@echo "  acli-token             Ask for an Atlassian API token (hidden), store it in the vault, then make acli-login"
 	@echo "  agent-notes-init       This machine's agent-notes setup: shared vault, private repo, keys, sync and check"
+	@echo "  calendar-access        macOS: give the desktop Calendar card its calendar access (you, at the prompt)"
 	@echo "  yubikey-check [SERIALS=\"A B\"]  Are the plugged-in YubiKeys equivalent (vault recipients, SSH, signers)? Read-only, no touch"
 	@echo "  yubikey-sync [SERIALS=\"A B\"] [APPLY=1]  The guided fix for what yubikey-check shows: print the plan, or with APPLY=1 walk it step by step in a terminal"
 	@echo "  fleet-sign [KEY=key.pub]  Pull, check the todo hashes, install and sign the staged catalog and swarm (two touches)"
@@ -1032,6 +1033,22 @@ acli-token: guard-not-root
 # This machine's agent-notes setup (docs/agent-notes-setup.md), the same command on every machine: a YubiKey touch opens the
 # shared vault (a second signs its commit when the store entry is new), then the GitHub repository, this machine's keys and
 # checkout, a sync and a check. REPO=owner/name names the repository when the entry is first made.
+# The owner's: shows the macOS calendar permission prompt for the desktop Calendar card (desktop_widgets_calendar). It
+# needs a terminal, so that no agent or script raises the prompt. The card shows at its next minute.
+calendar-access: guard-not-root
+	@[ "$$(uname)" = Darwin ] || { printf '%s\n' 'ERROR: calendar-access is for macOS' >&2; exit 2; }
+	@[ -t 0 ] || { printf '%s\n' 'ERROR: calendar-access shows a permission prompt: run it yourself in a terminal' >&2; exit 2; }
+	@app="$$HOME/.local/share/laptop-setup/widgets/DesktopCalendar.app"; cache="$$HOME/.cache/laptop-setup/widgets/cache"; \
+	[ -x "$$app/Contents/MacOS/desktop-calendar" ] || { printf '%s\n' 'ERROR: not built: set desktop_widgets_calendar: true in config.yml, then make apply CHUNK=desktop NOSUDO=1' >&2; exit 2; }; \
+	answer="$$cache/calendar-access.json"; mkdir -p "$$cache" && rm -f "$$answer" || exit 1; \
+	/usr/bin/open -n -W "$$app" --args request "$$answer" || exit 1; \
+	if grep -q '"access":"full"' "$$answer" 2>/dev/null; then \
+	  rm -f "$$answer" "$$cache/calendar.json"; echo 'Calendar access given.'; \
+	else \
+	  rm -f "$$answer"; \
+	  echo 'No calendar access: allow Desktop Calendar in System Settings > Privacy & Security > Calendars.' >&2; exit 1; \
+	fi
+
 agent-notes-init: guard-not-root
 	@python3 -I scripts/agent-notes-init.py precheck
 	@scripts/vault-shared.sh agent-notes $(if $(filter command line,$(origin REPO)),"$$REPO")
