@@ -9,11 +9,13 @@ import math
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SPEC = importlib.util.spec_from_file_location('collect', ROOT / 'roles/desktop/files/widgets/collect.py')
@@ -40,42 +42,108 @@ class CollectTests(unittest.TestCase):
     def test_tokens_shows_idle_subscriptions_and_flags_quota_about_to_lapse(self):
         week, five = 604800, 18000
         card = collect.tokens_card({'accounts': [
-            account('on-pace', [(60, five, 3600), (64, week, 6 * 86400)]),
+            account('on-pace', [(60, five, 3600), (84, week, 6 * 86400)]),
             account('lapsing', [(98, week, 40 * 3600)], 'behind'),
             account('behind', [(90, week, 5 * 86400)], 'behind'),
             account('five-hour', [(3, five, 3600), (80, week, 5 * 86400)]),
             account('spent', [(0, week, 86400)]),
+            account('stopped', [(0, five, 18 * 3600), (58, week, 5 * 86400)]),
+            account('both', [(0, five, 3600), (0, week, 3 * 86400)]),
             account('old', [(50, week, 86400)], age=3 * 3600),
             account('reset', [(3, five, -60), (80, week, 86400)]),
             account('none', []),
         ], 'unauthenticated': [{'target': 'gone'}]}, now=NOW, reading=READING)
-        rows = {r['text'].split()[0]: r for r in card['rows']}
-        self.assertEqual(rows['on-pace']['detail'], '64% left, 6d')
+        rows = {r['text'].split()[0]: r for r in card['rows'] if r['text']}
+        self.assertEqual(rows['on-pace']['detail'], '84% left, resets in 6d')
         self.assertNotIn('color', rows['on-pace'])
         self.assertEqual((rows['lapsing']['color'], rows['behind']['color'], rows['spent']['color']),
                          ('bad', 'warn', 'dim'))
-        self.assertEqual(rows['five-hour']['detail'], '5h limit 3% (1h)  ·  80% left, 5d')
+        # nothing can be spent now: never green, and it says until when
+        self.assertEqual([(rows[n].get('color'), rows[n]['detail']) for n in ('spent', 'stopped', 'both')],
+                         [('dim', 'used up, back in 24h'), ('low', 'blocked 18h  \u00b7  58% left, resets in 5d'),
+                          ('dim', 'used up, back in 3d')])
+        self.assertEqual([rows[n].get('blocked') for n in ('spent', 'stopped', 'both')], [None, True, None])
+        # a block that outlasts the week loses what is left of it: never a healthy color; a share used up is said
+        def pool(window, left, hours):
+            return {'window': window * 3600, 'left': left, 'reset': NOW + hours * 3600}
+        shown = {r['text']: r for r in collect.tokens_card({'accounts': [
+            {'target': 'lost', 'pools': [pool(24, 0, 17), pool(168, 58, 12)]},
+            {'target': 'late', 'pools': [pool(24, 0, 100), pool(168, 90, 72)]},
+            {'target': 'shared', 'verdict': 'blocked', 'why': 'shared: 30d 61% used', 'pools': [pool(720, 39, 315)]},
+        ]}, NOW, READING)['rows'] if r['text']}
+        self.assertEqual([(shown[n]['color'], shown[n]['blocked'], shown[n]['detail']) for n in ('lost', 'late')],
+                         [('bad', True, 'blocked 17h  \u00b7  58% left, lost in 12h'),
+                          ('bad', True, 'blocked 4d  \u00b7  90% left, lost in 3d')])
+        self.assertEqual((shown['shared'].get('color'), shown['shared']['blocked'], shown['shared']['detail']),
+                         (None, True, 'at our share  \u00b7  39% left, 13d'))
+        # what the colors and the tick mean is on the card
+        legend = next(r['legend'] for r in card['rows'] if 'legend' in r)
+        self.assertEqual([swatch for swatch, _ in legend], ['good', 'tick', 'low', 'warn', 'bad', 'blocked'])
+        self.assertNotIn('detail', collect.tokens_card(None))
+        self.assertEqual(rows['five-hour']['detail'], '5h: 3% left (1h)  ·  80% left, 5d')
         # the meter and its tick are the week's, as the color is
         self.assertEqual((rows['five-hour']['left'], rows['five-hour']['target']), (0.8, 0.714))
-        self.assertEqual([rows[n]['detail'] for n in ('old', 'reset')], ['50% left (old), 24h', '80% left, 24h'])
+        self.assertEqual([rows[n]['detail'] for n in ('old', 'reset')], ['50% left (old), resets in 24h', '80% left, resets in 24h'])
         self.assertEqual([rows[n]['text'] for n in ('none', 'gone')], ['none  ?', 'gone  logged out'])
         self.assertEqual((rows['lapsing']['left'], rows['lapsing']['target']), (0.98, 0.238))
         self.assertEqual(collect.tokens_card(None)['rows'][0]['color'], 'warn')
 
+    def test_every_color_follows_from_where_the_bar_ends_against_its_tick(self):
+        # half a week to go, so the tick is at 50%: more than 5 points short runs out early, more than 5 past is spare
+        for left, hours, color in ((44, 84, 'low'), (46, 84, None), (54, 84, None), (56, 84, 'warn'), (2, 41, 'low'),
+                                   (90, 2, 'bad')):
+            pools = {'target': 'a', 'pools': [{'window': 604800, 'left': left, 'reset': NOW + hours * 3600}]}
+            card = collect.tokens_card({'accounts': [pools]}, NOW, READING)
+            own, total = card['rows'][-1], card['rows'][0]
+            self.assertEqual(own.get('color'), color, (left, hours))
+            self.assertEqual(total.get('color'), {'bad': 'warn'}.get(color, color), (left, hours))
+
+    def test_a_refilled_week_not_read_since_is_no_meter_and_no_part_of_the_total(self):
+        spent = {'target': 'a', 'pools': [{'window': 86400, 'left': 0, 'reset': NOW + 5 * 3600},
+                                          {'window': 604800, 'left': 58, 'reset': NOW - 60}]}
+        other = {'target': 'b', 'pools': [{'window': 604800, 'left': 50, 'reset': NOW + 302400}]}
+        rows = collect.tokens_card({'accounts': [spent, other]}, NOW, READING)['rows']
+        self.assertEqual((rows[0]['left'], rows[0]['target']), (0.5, 0.5))
+        self.assertEqual(rows[-2], {'text': 'a', 'color': 'dim', 'detail': 'refilled, not read since  \u00b7  24h back in 5h'})
+
+    def test_all_subscriptions_together_are_set_against_an_even_spend(self):
+        def card(*left, cache=None, now=NOW):
+            accounts = [account(f'a{i}', [(part, 604800, 302400)]) for i, part in enumerate(left)]
+            return collect.tokens_card({'accounts': [*accounts, account('none', [])]}, now, READING, cache)
+        for left, said in (((40, 20), 'spending faster than evenly'), ((50, 48), 'on pace'), ((90, 60), 'room to spend more')):
+            self.assertEqual(card(*left)['detail'], said)
+        total = card(40, 20)['rows'][0]
+        self.assertEqual((total['text'], total['detail'], total['left'], total['target']),
+                         ('All together', '30% left, 50% if spent evenly', 0.3, 0.5))
+        self.assertEqual([r['text'] for r in card()['rows']], ['none  ?'])  # nothing to add up
+
+        def curve(card):
+            return next((r['chart'] for r in card['rows'] if 'chart' in r), None)
+        with tempfile.TemporaryDirectory() as name:
+            cache = Path(name)
+            self.assertIsNone(curve(card(40, cache=cache)))  # a history of one moment is no curve
+            card(39, cache=cache, now=NOW + 60)  # kept four times an hour only
+            burn = curve(card(30, cache=cache, now=NOW + 3600))
+            self.assertEqual(burn['runs'], [[[NOW, 0.4], [NOW + 3600, 0.3]]])
+            self.assertEqual((burn['kind'], burn['low'], burn['high'], burn['guide'][0][0]), ('burn', 0, 1, [NOW, 0.5]))
+            self.assertIsNone(curve(card(30, cache=cache, now=NOW + 9 * 86400)))  # older than a week: gone
+            (cache / 'tokens.json').write_text('[5, "x"')
+            self.assertEqual(card(30, cache=cache)['rows'][0]['text'], 'All together')
+
     def test_a_passed_week_beside_a_live_short_window_keeps_the_card(self):
         card = collect.tokens_card({'accounts': [account('a', [(3, 18000, 3600), (80, 604800, -60)])]},
                                    now=NOW, reading=READING)
-        self.assertEqual([(r['text'], r['detail']) for r in card['rows']], [('a', '3% left, 1h')])
+        self.assertEqual([(r['text'], r['detail']) for r in card['rows'][-1:]], [('a', 'refilled, not read since  \u00b7  5h: 3% left')])
         month = collect.tokens_card({'accounts': [account('m', [(3, 18000, 3600), (80, 30 * 86400, 20 * 86400)])]},
                                     now=NOW, reading=READING)
-        self.assertEqual(month['rows'][0]['detail'], '5h limit 3% (1h)  ·  80% left, 20d')
+        self.assertEqual(month['rows'][-1]['detail'], '5h: 3% left (1h)  ·  80% left, 20d')
         self.assertEqual([collect.left(s) for s in (-5, 59, 3599, 7199, 129599, 129600 + 86399)],
                          ['0m', '0m', '59m', '1h', '35h', '2d'])
 
     def test_a_figure_that_is_none_takes_only_its_own_row(self):
         card = collect.tokens_card({'accounts': [account('nan', [(float('nan'), 604800, 3600)]),
                                                  account('good', [(50, 604800, 86400)])]}, now=NOW, reading=READING)
-        self.assertEqual([r['text'] for r in card['rows']], ['nan  ?', 'good'])
+        self.assertEqual([r['text'] for r in card['rows'][-2:]], ['nan  ?', 'good'])
         json.dumps(card, allow_nan=False)
 
     def test_network_answers_are_cached_and_a_failure_keeps_the_last_good_one(self):
@@ -130,6 +198,7 @@ class CollectTests(unittest.TestCase):
         self.assertTrue(curls[1][-1].endswith('point=12.35,-7.65'), curls[1][-1])
         for i in (0, 2):
             self.assertIn('latitude=12.35&longitude=-7.65&', curls[i][-1])
+            self.assertNotIn('fahrenheit', curls[i][-1])
 
     def test_the_sun_and_the_moon_are_where_the_almanac_has_them(self):
         # US Naval Observatory: phases, and the sun at 40 N 75 W on 2026-06-21
@@ -165,36 +234,54 @@ class CollectTests(unittest.TestCase):
                  'v': str(4 * (i % 2) if hilo else 2 - 2 * math.cos(math.pi * i / 12)), 'type': 'LH'[i % 2]}
                 for i in range(1500 if hilo else 240)]}
         answers = {'alerts': {'features': []}, 'tides': tide, 'marine': {'current': {
-            'wave_height': 3.44, 'wave_period': 6.2, 'sea_surface_temperature': 54.6}}, **answers}
+            'wave_height': 3.44, 'wave_period': 6.2, 'sea_surface_temperature': 12.6}}, **answers}
 
         def get(url):
             found = answers['tides' if 'tidesandcurrents' in url else 'marine' if 'marine' in url else 'alerts']
             return found(url) if callable(found) else found
         return get
 
-    AIR = {'temperature_2m': 40.4, 'apparent_temperature': 33, 'weather_code': 65, 'cloud_cover': 86, 'wind_speed_10m': 9,
+    AIR = {'temperature_2m': 10.4, 'apparent_temperature': 3, 'weather_code': 65, 'cloud_cover': 86, 'wind_speed_10m': 9,
            'wind_direction_10m': 315, 'wind_gusts_10m': 25}
 
     def test_the_beach_is_drawn_from_every_source(self):
         now = utc(2026, 12, 29, 15)  # halfway from the low at 12 to the high at 18
         card = self.beach(now, self.sources(now), ({'current': self.AIR}, 0), faces=135)
         scene = card['scene']
-        self.assertEqual((scene['tide']['height'], scene['tide']['rising'], scene['tide']['last'], scene['tide']['next']),
-                         (2.0, True, 0.0, 4.0))
-        self.assertEqual(scene['air'], {'text': '40°', 'detail': 'Heavy rain, feels 33°', 'cloud': 0.86, 'kind': 'rain',
+        self.assertEqual([scene['tide'][k] for k in ('height', 'rising', 'from', 'to', 'level')], [2.0, True, 0.0, 4.0, '2.0 ft'])
+        self.assertEqual(scene['air'], {'text': '10°C', 'detail': 'Heavy rain, feels 3°', 'cloud': 0.86, 'kind': 'rain',
                                         'heavy': True})
         self.assertEqual((scene['wind']['text'], scene['wind']['across']), ('9 mph NW, gusts 25', 1.0))  # out to sea
-        self.assertEqual((scene['waves']['text'], scene['water']), ('waves 3.4 ft', 'water 55°'))
-        self.assertEqual((scene['tide']['way'], scene['tide']['turn']), ('Tide coming in', 'high in 3h 00m'))
+        self.assertEqual({k: scene['waves'][k] for k in ('every', 'text', 'length')},
+                         {'every': '6 s', 'text': '3.4 ft', 'length': '101 ft'})
+        self.assertEqual(scene['waves']['depth'], '10 ft')
+        self.assertEqual([scene['tide'][k] for k in ('until', 'togo')], ['high in 3h 00m', '2.0 of 4.0 ft to go'])
+        falling = self.beach(now + 8.5 * 3600, self.sources(now))['scene']['tide']
+        self.assertEqual((falling['until'], falling['rising']), ('low in 30m', False))
         chart = card['rows'][0]['chart']
-        self.assertEqual((len(chart['runs']), len(chart['marks']), len(chart['nights'])), (1, 4, 1))
-        self.assertEqual({(m['text'], m['above']) for m in chart['marks']}, {('0.0 ft', True), ('4.0 ft', False)})
+        self.assertEqual((len(chart['runs']), chart['start'] < now < chart['end']), (1, True))
+        # the turns to come alone, each with what it is
+        self.assertTrue(all(m['at'] > now for m in chart['marks']))
+        self.assertEqual([(m['text'].split()[0], m['detail']) for m in chart['marks']],
+                         [('High', '4.0 ft'), ('Low', '0.0 ft')] * 2)
         self.assertGreater(scene['sun']['up'], 0)
         self.assertNotIn('across', self.beach(now, self.sources(now), ({'current': self.AIR}, 0))['scene']['wind'])
 
+    def test_the_length_of_waves_is_that_of_linear_theory(self):
+        # the Shore Protection Manual's example, a 10 s wave from deep water to 3 m; then both limits: gT²/2π and T√(gd)
+        for period, depth, metres in ((10, 200, 156.1), (10, 3, 53.2), (5, 100, 39.03), (20, 1, 20 * math.sqrt(9.81))):
+            self.assertAlmostEqual(collect.wavelength(period, depth), metres, delta=metres * 0.005)
+        now = utc(2026, 12, 29, 15)
+        for depth, said in ((2, ('84 ft', '7 ft')), (None, ('101 ft', '10 ft')), ('deep', ('101 ft', '10 ft'))):
+            with contextlib.redirect_stderr(io.StringIO()):
+                waves = self.beach(now, self.sources(now), depth=depth)['scene']['waves']
+            self.assertEqual((waves['length'], waves['depth']), said)
+        calm = {'current': {'wave_height': 0, 'wave_period': 0, 'sea_surface_temperature': 12}}
+        self.assertNotIn('every', self.beach(now, self.sources(now, marine=calm))['scene']['waves'])
+
     def test_a_missing_source_leaves_out_only_its_part(self):
         now = utc(2026, 12, 29, 15)
-        parts = {'air', 'wind', 'waves', 'water', 'tide'}
+        parts = {'air', 'wind', 'waves', 'water_c', 'tide'}
 
         def left(card):
             return parts & set(card['scene']), [r['text'] for r in card['rows'] if r.get('color') == 'warn']
@@ -203,7 +290,7 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(left(self.beach(now, self.sources(now), (good[0], 7200))),
                          (parts - {'air', 'wind'}, ['out of date: weather 2 h ago']))
         self.assertEqual(left(self.beach(now, self.sources(now, marine=None), good)),
-                         (parts - {'waves', 'water'}, ['no answer: waves']))
+                         (parts - {'waves', 'water_c'}, ['no answer: waves']))
         half = {'current': {'wave_height': None, 'wave_period': 5, 'sea_surface_temperature': 60}}
         self.assertEqual(left(self.beach(now, self.sources(now, marine=half), good)), (parts - {'waves'}, []))
         card = self.beach(now, self.sources(now, tides=None), good)
@@ -241,9 +328,8 @@ class CollectTests(unittest.TestCase):
 
     def test_events_are_announced_when_they_are_near(self):
         turns = [(NOW + i * 21600, (5 if i != 9 else 7) if i % 2 else 1 - (i == 8), 'LH'[i % 2]) for i in range(1400)]
-        # past the chart's day a row says the height; on the chart it does not, except a low under the boat
-        for now, high, low in ((NOW, ', 7.0 ft', ', 0.0 ft'), (NOW + 5 * 21600, '', ''),
-                               (NOW + 8 * 21600 - 3600, '', ', 0.0 ft')):
+        # the row says the height on the chart's day too: a short screen has no chart
+        for now, high, low in ((NOW, ', 7.0 ft', ', 0.0 ft'), (NOW + 5 * 21600, ', 7.0 ft', ', 0.0 ft')):
             rows = [r['text'].rsplit(' ', 2)[0] for r in collect.tide_events(turns, now)]
             self.assertEqual(rows, [f'Unusually high tide{high}', f'Unusually low tide{low}'])
         self.assertEqual(collect.tide_events(turns, NOW + 20 * 21600), [])
@@ -253,6 +339,60 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(names, ['Geminid'])
         self.assertIn('Full moon', collect.sky_events(SKY, place, utc(2026, 12, 23, 20))[0]['text'])
         self.assertEqual(collect.sky_events(SKY, place, utc(2026, 12, 18, 20)), [])
+
+    def test_the_sun_and_the_moon_say_how_long_until_they_rise_or_set(self):
+        place, met = {'lat': 40.0, 'lon': -75.0}, set()
+        for hour in range(0, 30 * 24, 5):  # a month has every pair of up and down
+            now = utc(2026, 12, 1) + hour * 3600
+            sky = collect.sky_now(SKY, place, now)
+            met.add((sky['sun']['below'], sky['moon']['below']))
+            for name, body in (('sun', SKY.sun), ('moon', SKY.moon)):
+                spot = sky[name]
+                self.assertEqual(spot['below'], spot['up'] < -0.833, (name, now))
+                word, text = spot['text'].split(' ', 1)
+                self.assertEqual(word, name + ('rise' if spot['below'] else 'set'))
+                left = sum(int(part[:-1]) * {'h': 60, 'm': 1}[part[-1]] for part in text.split()) * 60
+                # at that time and not before it, it is at the horizon
+                self.assertAlmostEqual(SKY.place(body, now + left, 40, -75)[0], -0.833, delta=0.25)
+                # above it goes to the right and below back to the left, ever nearer to where it is heading
+                self.assertEqual(spot['to'], 0 if spot['below'] else 1)
+                later = collect.sky_now(SKY, place, now + 600)[name]
+                if later['below'] == spot['below']:
+                    self.assertLess(abs(later['x'] - spot['to']), abs(spot['x'] - spot['to']))
+        self.assertEqual(len(met), 4)
+
+    def test_a_day_without_a_moonrise_counts_down_to_the_next_one(self):
+        days = [utc(2026, 12, d, 5) for d in range(1, 31)]  # from midnight to midnight there
+        bare = [d for d in days if not any(rises for _, rises in SKY.crossings(d, d + 86400, 40, -75, SKY.moon))]
+        self.assertTrue(bare)
+        for day in bare:
+            moons = [collect.sky_now(SKY, {'lat': 40.0, 'lon': -75.0}, day + h * 3600)['moon'] for h in range(24)]
+            self.assertTrue(all('text' in moon for moon in moons))
+            self.assertTrue(moons[-1]['text'].startswith('moonrise'))
+
+    def test_a_sun_that_does_not_set_has_light_and_no_countdown(self):
+        for month, up in ((6, True), (12, False)):
+            sun = collect.sky_now(SKY, {'lat': 80.0, 'lon': 0.0}, utc(2026, month, 21))['sun']
+            self.assertEqual((sun['up'] > 0, 'text' in sun, 'x' in sun), (up, False, False))
+
+    def test_fish_are_the_months_with_those_that_like_the_water_first(self):
+        fish = [{'name': 'Cold', 'months': '11-2', 'water_c': [4, 12], 'where': 'pier', 'bait': 'worms'},
+                {'name': 'Mild', 'months': '9-12', 'water_c': [10, 20]}, {'name': 'Any', 'months': 12},
+                {'name': 'Warm', 'months': '1-12', 'water_c': [20, 28]}, {'name': 'Summer', 'months': '6-8', 'water_c': [4, 28]},
+                {'name': 'Rare', 'months': 12, 'water_c': [10, 20], 'weak': True}, {'name': 'Shut', 'months': 12, 'closed': True}]
+        december = dt.date(2026, 12, 1)
+        rows, wrong = collect.fishing([*fish, {'name': 'x'}, 5], december, 15.0)
+        self.assertEqual([(r['text'], r.get('detail')) for r in rows], [
+            ('Fish to expect in December', None), ('Mild', ''), ('Any', ''), ('Cold', 'pier, worms'),
+            ('also Warm, Rare, Shut (closed)', None)])
+        self.assertEqual(wrong, 2)
+        self.assertEqual([r['text'] for r in collect.fishing(fish, december, None)[0]][1:4], ['Cold', 'Mild', 'Any'])
+        self.assertEqual(collect.fishing(fish[:1], dt.date(2026, 6, 1), 15.0), ([], 0))
+        now = utc(2026, 12, 29, 15)
+        notes = [{'months': 12, 'text': f'n{i}'} for i in range(5)]
+        rows = [r['text'] for r in self.beach(now, self.sources(now), notes=notes, fish=fish)['rows']]
+        self.assertEqual((rows[-5:-3], sum(r in {n['text'] for n in notes} for r in rows)), (['Fish to expect in December', 'Mild'], 2))
+        self.assertIn('1 of the fish cannot be read', [r['text'] for r in self.beach(now, self.sources(now), fish=5)['rows']])
 
     def test_beach_notes_follow_the_month_and_take_turns(self):
         self.assertEqual([m for m in range(1, 13) if collect.in_season('11-4', m)], [1, 2, 3, 4, 11, 12])
@@ -331,12 +471,12 @@ class CollectTests(unittest.TestCase):
     def test_a_location_that_cannot_be_read_stops_no_other_card(self):
         for location in ({'lat': '12,3', 'lon': 1}, 'Town', {'lat': 'nan', 'lon': 1}):
             cards = self.collected({'location': location})
-            self.assertEqual([c['title'] for c in cards], ['Tokens', 'Forecast', 'Waiting on you', 'Agents'])
-            self.assertEqual(cards[1]['rows'], [{'text': 'the location cannot be read', 'color': 'warn'}])
+            self.assertEqual([c['title'] for c in cards], ['Forecast', 'Waiting on you', 'Agents', 'Tokens'])
+            self.assertEqual(cards[0]['rows'], [{'text': 'the location cannot be read', 'color': 'warn'}])
 
     def test_tokens_stand_above_the_forecast_which_a_short_screen_cuts(self):
         cards = self.collected({'location': {'lat': 40, 'lon': -75}})
-        self.assertEqual([c['title'] for c in cards][:3], ['Beach', 'Tokens', 'Forecast'])
+        self.assertEqual([c['title'] for c in cards][:3], ['Beach', 'Forecast', 'Waiting on you'])
 
     def test_the_way_the_beach_faces_is_a_number_or_said_to_be_none(self):
         now = utc(2026, 12, 29, 15)
@@ -346,13 +486,11 @@ class CollectTests(unittest.TestCase):
             self.assertEqual(card['scene']['wind'].get('across'), across, faces)
             self.assertEqual('the way the beach faces cannot be read' in [r['text'] for r in card['rows']], warned, faces)
 
-    def test_the_sun_crosses_a_tropical_sky_without_a_jump(self):
-        # the noon sun of late June stands north of 21 N, and that of late December south of 21 S
-        for lat, now in ((21.0, utc(2026, 6, 21, 12)), (-21.0, utc(2026, 12, 21, 12))):
-            xs = [p['x'] for p in collect.sky_now(SKY, {'lat': lat, 'lon': 0.0}, now)['path']]
-            self.assertLess(max(abs(b - a) for a, b in zip(xs, xs[1:])), 0.1, lat)
-            # as seen toward the equator: rising at the left north of it, at the right south of it
-            self.assertEqual((xs[0] < 0.5, xs[-1] > 0.5), (lat > 0, lat > 0), xs)
+    def test_the_sun_goes_the_other_way_south_of_the_equator(self):
+        for lat, ways in ((21.0, (1, 0)), (-21.0, (0, 1))):  # by day, by night
+            suns = [collect.sky_now(SKY, {'lat': lat, 'lon': 0.0}, utc(2026, 6, 21, hour))['sun'] for hour in (10, 22)]
+            self.assertEqual(tuple(sun['to'] for sun in suns), ways)
+            self.assertEqual([sun['x'] < 0.5 for sun in suns], [lat > 0, lat < 0])
 
     def test_inland_and_without_a_station_nothing_is_missing(self):
         now = utc(2026, 12, 29, 15)
@@ -373,9 +511,10 @@ class CollectTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:
             self.assertEqual(collect.todo_card(Path(name))['rows'][0]['color'], 'warn')  # no count yet
         card = self.todo([('a', 'root password', 'do a')], unknown=1, now=NOW + 60)
-        self.assertEqual((card['title'], card['detail'], card['wide']),
-                         ('Waiting on you  1', '1 could not be checked', True))
-        self.assertEqual([(r['name'], r['text']) for r in card['rows']], [('a', 'do a')])
+        self.assertEqual((card['title'], card['detail'], card['column']),
+                         ('Waiting on you  1', '1 could not be checked', 2))
+        self.assertEqual(card['color'], 'warn')
+        self.assertEqual([(r['name'], r['text']) for r in card['rows']], [('a', 'Do a')])
         self.assertEqual(self.todo([('a', 'you', 'x')], now=NOW + 7 * 3600)['rows'][0]['text'], 'last update 7 h ago')
         card = self.todo([])
         self.assertEqual((card['title'], [r['text'] for r in card['rows']]), ('Waiting on you', ['nothing']))
@@ -389,16 +528,14 @@ class CollectTests(unittest.TestCase):
                           ('web', 'SSO', 'x'), ('key', 'a YubiKey touch', 'x'), ('later', 'root', 'NOT READY: x'),
                           ('sudo [Some Session]', 'root password', 'x')])
         self.assertEqual([(r.get('lead'), r['name'], r.get('color')) for r in card['rows']],
-                         [('root password', 'sudo', None), (None, 'later', 'dim'), ('YubiKey', 'key', None),
-                          ('browser', 'web', None), ('review', 'pr', None), ('in person', 'hands', None)])
+                         [('root password  2', 'sudo', None), (None, 'later', 'dim'), ('YubiKey  1', 'key', None),
+                          ('browser  1', 'web', None), ('review  1', 'pr', None), ('in person  1', 'hands', None)])
         self.assertEqual([r['gap'] for r in card['rows'] if 'gap' in r], [4, 10, 10, 10, 10])
 
-    def test_waiting_on_you_shows_three_of_a_group_and_counts_the_rest(self):
-        steps = [('wait', 'root', 'NOT READY: x'), *((f's{i}', 'root', 'x') for i in range(7))]
-        card = self.todo(steps)
-        self.assertEqual([r['name'] for r in card['rows']], ['s0', 's1', 's2', '+5 more'])
-        self.assertEqual((card['rows'][-1]['hidden'], card['title']), (5, 'Waiting on you  8'))
-        self.assertEqual(len(self.todo(steps[1:4])['rows']), 3)
+    def test_waiting_on_you_shows_every_step(self):
+        card = self.todo([('wait', 'root', 'NOT READY: x'), *((f's{i}', 'root', 'x') for i in range(30))])
+        self.assertEqual([r['name'] for r in card['rows']], [*(f's{i}' for i in range(30)), 'wait'])
+        self.assertEqual((card['rows'][0]['lead'], card['title']), ('root password  31', 'Waiting on you  31'))
 
     def test_waiting_on_you_shows_a_step_listed_and_queued_once(self):
         listed = ('lamp', 'your click', 'Short reason. The long one follows')
@@ -407,8 +544,13 @@ class CollectTests(unittest.TestCase):
             card = self.todo(steps + [('other', 'you', 'x')])
             self.assertEqual(card['title'], 'Waiting on you  2')
             self.assertEqual([(r['name'], r['text']) for r in card['rows']],
-                             [('lamp', 'Replace the bulb in the hall lamp'), ('other', 'x')])
+                             [('lamp', 'Replace the bulb in the hall lamp'), ('other', 'X')])
 
+    def test_a_note_that_fits_its_column_is_not_cut(self):
+        note = 'Replace every one of the old bulbs in the long upstairs hallway, then the two by the back door'
+        self.assertEqual(collect.brief(note), note)
+
+    @mock.patch.object(collect, 'NOTE', 48)
     def test_notes_are_shortened_to_their_first_clause(self):
         self.assertEqual([collect.brief(collect.clause(t)) for t in (
             'Water it (once, outside) today. Then more', 'Paint the fence; then wait', 'Read v1.2 (cut off',
@@ -417,6 +559,7 @@ class CollectTests(unittest.TestCase):
             ['Water it today', 'Paint the fence', 'Read v1.2',
              'Buy a long ladder for the gutters at the back\u2026', 'Short, with a comma'])
 
+    @mock.patch.object(collect, 'NOTE', 48)
     def test_a_shortened_note_ends_at_a_word_with_nothing_left_open(self):
         for text, short in (
                 ('Replace every one of the old bulbs in the long upstairs hallway', 'Replace every one of the old bulbs in the long\u2026'),
@@ -425,11 +568,12 @@ class CollectTests(unittest.TestCase):
                 ('Open the panel [the second one', 'Open the panel the second one\u2026'),
                 ('Wait for the parts,', 'Wait for the parts\u2026'),
                 ("Check the neighbours' gate isn't 'stuck'", "Check the neighbours' gate isn't 'stuck'"),
-                ('x' * 60, 'x' * 47 + '\u2026')):
+                ('x' * 60, 'X' + 'x' * 46 + '\u2026')):
             clause = collect.clause(text)
             self.assertEqual(collect.brief(clause), short)
             self.assertLessEqual(len(collect.brief(clause)), collect.NOTE)
 
+    @mock.patch.object(collect, 'NOTE', 48)
     def test_a_standing_line_that_wraps_is_joined(self):
         for lines, whole in (
                 (['- Standing: the "new', '  bar" work', '- Done: x'], 'the "new bar" work'),
@@ -440,45 +584,56 @@ class CollectTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:
             Path(name, 'named-A-bb.md').write_text('Standing: answer "why does the meter\n  jump when the'
                                                    ' laptop wakes from a long sleep" for good\n')
-            self.assertEqual(collect.agents_card(Path(name))['rows'][0]['text'], 'answer why does the meter jump when the laptop\u2026')
+            self.assertEqual(collect.agents_card(Path(name))['rows'][0]['body'][0]['text'],
+                             'Answer why does the meter jump when the laptop\u2026')
 
     def test_agents_card_lists_every_recent_session(self):
         with tempfile.TemporaryDirectory() as name:
             now = time.time()
-            for file, age, body in (('named-Mac_Setup-aa.md', 5, '# h\n- Standing: bar work (widgets); then more\n'),
+            Path(name, 'owner-steps').write_text('a [Mac Setup]\troot\tx\ty\nb [Mac Setup]\troot\tx\ty\nc\troot\tx\ty\n')
+            for file, age, body in (('named-Mac_Setup-aa.md', 5, '# h\n- Standing: bar work (widgets); then more\n'
+                                     '## Now\n- **paint** the bar\n'),
                                     ('named-Sam_s_Health-bb.md', 120, '# h\n'),
                                     ('named-Old-cc.md', 13 * 3600, 'Standing: x\n'),
                                     ('named-Done-dd.md', 90, 'Standing: x\n'), ('named-Done-dd.done', 30, '{}'),
-                                    *((f'named-N{i}-ee.md', 200 + i, '') for i in range(20))):
+                                    *((f'named-N{i}-ee.md', 200 + i, 'Standing: x\n') for i in range(20))):
                 path = Path(name, file)
                 path.write_text(body)
                 os.utime(path, (now - age, now - age))
-            card = collect.agents_card(Path(name), now)
-        self.assertEqual([(r['lead'], r['name'], r['text'], r.get('color')) for r in card['rows'][:2]],
-                         [('now', 'Mac Setup', 'bar work', None), ('2m ago', "Sam's Health", 'nothing standing', 'dim')])
-        self.assertEqual((len(card['rows']), card['detail']), (22, 'by last handoff'))
+            card = collect.agents_card(Path(name), Path(name), now)
+        self.assertEqual([(r['text'], r['detail'], [(b['text'], b.get('color')) for b in r['body']]) for r in card['rows'][:3]], [
+            ('Mac Setup', 'now', [('Paint the bar', None), ('Bar work', 'dim'), ('2 steps waiting on you', 'warn')]),
+            ("Sam's Health", '2m ago', [('Its notes do not say what it is doing', 'dim')]), ('N0', '3m ago', [('X', None)])])
+        self.assertEqual((len(card['rows']), card['column'], 'detail' in card), (22, 3, False))
         with tempfile.TemporaryDirectory() as name:
-            self.assertEqual([r['text'] for r in collect.agents_card(Path(name))['rows']], ['no handoff in the last 12 h'])
+            self.assertEqual([r['text'] for r in collect.agents_card(Path(name))['rows']], ['no notes from any in the last 12 h'])
+
+    def test_what_an_agent_is_doing_is_found_in_its_notes(self):
+        for lines, what in (
+                (['## In flight', '- a', 'Next: paint', '  the shed', '- b'], 'paint the shed'),
+                (['## Done', '- a', '## Now', '- PR 5 merged', '1. 10:30 review', '   it', '- c'], 'review it'),
+                (['## Update (late)', '- a', '- ~11:xx b', '- c done'], 'b'),
+                (['## Update', '- a', '### Next steps', '- b'], 'b'),
+                (['## Limits', '- a'], None), ([], None)):
+            self.assertEqual(collect.doing(lines), what, lines)
 
     def test_no_string_swift_cannot_read_reaches_the_file(self):
-        board = collect.readable({'clocks': [{'label': 5}, {'label': 'a\ud800b', 'timezone': 'UTC'}, 'junk'],
-                                  'cards': [{'title': 't\ud800', 'rows': [{'text': 'two\n lines  ' + 'x' * 300}]}]})
-        self.assertEqual(board['clocks'], [{'label': '5', 'timezone': ''}, {'label': 'a?b', 'timezone': 'UTC'}])
+        board = collect.tidy({'cards': [{'title': 't\ud800', 'rows': [{'text': 'two\n lines  ' + 'x' * 300}]}]})
         self.assertEqual(board['cards'][0]['title'], 't?')
         self.assertEqual(board['cards'][0]['rows'][0]['text'], ('two lines  ' + 'x' * 300)[:200])
         json.dumps(board, ensure_ascii=False).encode()
-        card = collect.readable({'clocks': [], 'cards': [{'title': '', 'detail': 'a\nb', 'rows': [
+        card = collect.tidy({'cards': [{'title': '', 'detail': 'a\nb', 'rows': [
             {'text': '', 'lead': 'c\td', 'name': 'e\ud800'}]}]})['cards'][0]
         self.assertEqual((card['detail'], card['rows'][0]['lead'], card['rows'][0]['name']), ('a b', 'c d', 'e?'))
         marks = [{'text': 'a\nb', 'detail': 'c\ud800'}]
-        board = collect.readable({'clocks': [], 'cards': [{'title': '', 'rows': [
+        board = collect.tidy({'cards': [{'title': '', 'rows': [
             {'text': '', 'detail': 'd\ud800', 'chart': {'marks': marks}}]}]})
         row = board['cards'][0]['rows'][0]
         self.assertEqual((row['detail'], row['chart']['marks']), ('d?', [{'text': 'a b', 'detail': 'c?'}]))
 
     def test_without_a_location_there_are_no_weather_cards_and_no_request(self):
         with tempfile.TemporaryDirectory() as name:
-            result = collect.collect({'location': {}, 'clocks': [{'label': 'UTC'}]}, Path(name), Path(name))
+            result = collect.collect({'location': {}}, Path(name), Path(name))
         self.assertFalse({'Beach', 'Forecast'} & {c['title'] for c in result['cards']})
         json.dumps(result)
 
@@ -491,24 +646,13 @@ class CollectTests(unittest.TestCase):
         hours = {'time': [NOW], 'temperature_2m': [50], 'weather_code': [3], 'is_day': [1]}
         forecast = collect.weather_card({'hourly': hours}, 7200, NOW)['rows']
         todo = self.todo([('a', 'you', 'x')], now=NOW + 7 * 3600)['rows']
-        tokens = collect.tokens_card({'accounts': [account('a', [(50, 604800, 86400)])],
+        tokens = collect.tokens_card({'accounts': [account('a', [(14, 604800, 86400)])],
                                       'unauthenticated': [{'target': 'gone'}]}, now=NOW, reading=READING)['rows']
         for rows, first in ((beach, 4), (forecast, 1), (todo, 1), (tokens, 1)):
             status = [r.get('color') in ('warn', 'dim') for r in rows]
             self.assertEqual(status, [True] * first + [False] * (len(rows) - first), rows)
 
     def test_a_setting_of_the_wrong_type_is_said_and_stops_nothing(self):
-        warning = [{'text': 'the clocks cannot all be read', 'color': 'warn'}]
-        for clocks, kept in ((5, 0), ('UTC', 0), (['UTC'], 0), ({'label': 'a'}, 0), ([{'label': 'a'}, 'UTC'], 1)):
-            run_json, collect.run_json = collect.run_json, lambda argv: None
-            try:
-                with tempfile.TemporaryDirectory() as name, contextlib.redirect_stderr(io.StringIO()):
-                    result = collect.collect({'clocks': clocks}, Path(name), Path(name))
-            finally:
-                collect.run_json = run_json
-            self.assertEqual((len(result['clocks']), result['cards'][0]['rows']), (kept, warning), clocks)
-        for clocks in (None, [], [{'label': 'a'}]):
-            self.assertEqual(self.collected({'clocks': clocks})[0]['title'], 'Tokens')
         now = utc(2026, 12, 29, 15)
         for notes in (5, 'whales', {'months': '1-12', 'text': 'x'}):
             card = self.beach(now, self.sources(now), ({'current': self.AIR}, 0), notes=notes)
@@ -517,7 +661,7 @@ class CollectTests(unittest.TestCase):
     def test_only_an_empty_location_leaves_the_weather_out_silently(self):
         for location in ({'lat': 40, 'long': -75}, {'name': 'Town'}, {'lat': 40, 'lon': None}):
             cards = self.collected({'location': location})
-            self.assertEqual(cards[1]['rows'], [{'text': 'the location cannot be read', 'color': 'warn'}], location)
+            self.assertEqual(cards[0]['rows'], [{'text': 'the location cannot be read', 'color': 'warn'}], location)
         for location in (None, {}):
             self.assertNotIn('Forecast', [c['title'] for c in self.collected({'location': location})])
 
@@ -613,6 +757,66 @@ class CollectTests(unittest.TestCase):
             done = subprocess.run(['/usr/bin/swiftc', '-typecheck', str(ROOT / 'roles/desktop/files/widgets' / name)],
                                   capture_output=True, text=True, timeout=300)
             self.assertEqual(done.returncode, 0, done.stderr)
+
+
+# prints where BoardView.arrange puts each card: title, left edge, height, rows, last row
+LAYOUT = '''
+let view = BoardView()
+view.board = try! JSONDecoder().decode(Board.self, from: FileManager.default.contents(atPath: CommandLine.arguments[1])!)
+view.frame = NSRect(x: 0, y: 0, width: Double(CommandLine.arguments[2])!, height: Double(CommandLine.arguments[3])!)
+for (card, rect) in view.arrange(view.board.cards) {
+    print(card.title, Int(rect.minX), Int(rect.height), card.rows.count, card.rows.last!.text, separator: "|")
+}
+'''
+
+
+@unittest.skipUnless(sys.platform == 'darwin' and shutil.which('swiftc'), 'the viewer builds on macOS alone')
+class LayoutTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+        source = (ROOT / 'roles/desktop/files/widgets/Widgets.swift').read_text()
+        (cls.folder / 'main.swift').write_text(source.split('let arguments = Array(CommandLine.arguments.dropFirst())')[0] + LAYOUT)
+        subprocess.run(['swiftc', str(cls.folder / 'main.swift'), '-o', str(cls.folder / 'layout')], check=True, timeout=300)
+
+    def placed(self, cards, width, height):
+        (self.folder / 'board.json').write_text(json.dumps({'cards': cards}))
+        return subprocess.run([str(self.folder / 'layout'), str(self.folder / 'board.json'), str(width), str(height)], check=True,
+                              capture_output=True, text=True, timeout=60).stdout.splitlines()
+
+    CHART = {'kind': 'heat', 'start': 0, 'end': 1, 'low': 0, 'high': 1, 'runs': [], 'marks': []}
+    LINE = [{'text': f'r{i}'} for i in range(10)]
+    SHORT = [{'title': 'A', 'rows': LINE}, {'title': 'B', 'rows': [{'text': 'curve', 'chart': CHART}, *LINE[:4]]}]  # 252 and 258
+    AGENTS = {'title': 'G', 'column': 3, 'rows': LINE[:3]}  # 112
+
+    def steps(self, count):
+        return {'title': 'W', 'column': 2, 'rows': [{'text': 'x ' * 150, 'name': f's{i}'} for i in range(count - 1)]
+                + [{'text': 'last', 'name': 'end'}]}
+
+    def test_what_waits_has_the_middle_and_the_three_columns_stand_together(self):
+        for width, weather, middle, right in ((1512, 14, 448, 1078), (2560, 321, 755, 1819)):
+            self.assertEqual(self.placed([*self.SHORT, self.steps(5), self.AGENTS], width, 600),
+                             [f'A|{weather}|252|10|r9', f'B|{weather}|258|5|r3', f'W|{middle}|572|5|last',
+                              f'G|{right}|112|3|r2'])
+
+    def test_every_step_shows_while_it_can_fit(self):
+        self.assertEqual(self.placed([self.steps(38)], 1512, 920), ['W|448|892|38|last'])  # on one line each
+        self.assertEqual(self.placed([self.steps(50)], 1512, 920)[0].split('|')[4], 'and 13 more')
+
+    def test_a_card_too_high_for_its_column_is_cut_there_and_never_shows_a_title_alone(self):
+        cards = [*self.SHORT, self.AGENTS]
+        self.assertEqual(self.placed(cards, 1512, 500), ['A|14|212|8|and 3 more', 'B|14|238|4|and 2 more', 'G|1078|112|3|r2'])
+        self.assertEqual(self.placed(cards, 1512, 300), ['A|14|112|3|and 8 more', 'G|1078|112|3|r2'])
+
+    def test_a_short_screen_drops_the_picture_and_keeps_the_warnings(self):
+        warned = [{'title': 'Beach', 'rows': [{'text': 'Tsunami Warning', 'color': 'bad'}, *self.LINE[:5]], 'scene': {}}]
+        self.assertEqual(self.placed(warned, 1280, 700)[0].split('|')[3:], ['6', 'r4'])
+
+    def test_a_screen_too_narrow_for_three_columns_has_the_agents_under_what_waits(self):
+        self.assertEqual([line.split('|')[:2] for line in self.placed([self.SHORT[0], self.steps(5), self.AGENTS], 1280, 600)],
+                         [['A', '14'], ['W', '448'], ['G', '448']])
 
 
 if __name__ == '__main__':
