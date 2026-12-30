@@ -4582,6 +4582,28 @@ class AgentStartResume(AgentStartBase):
         self.assertIn(f'resumed: {S[:-2]}zz ', result.stdout, result.stderr)
         self.assertIn(f'not revived: {S} ', result.stdout)
 
+    def test_a_replacement_started_while_revive_waits_for_the_lock_is_not_joined_by_the_old_session(self):
+        # at boot the swarm's ensure holds the lock while it starts an agent; revive, past its look at the titles, waits for it
+        self.started(extra=['--keep', '--title', 'Chief'])
+        self.assertTrue(wait_for(lambda: len(self.calls()) == 1))
+        self.reboot()
+        other = S[:-2] + 'zz'
+        self.started(name='zz', extra=['--title', 'Other'])
+        lock = open(self.state() / 'lock.flock', 'a')
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        waiting = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'revive'], env=self.env(),
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.work)
+        log = self.state() / 'agent-start.log'
+        self.assertTrue(wait_for(lambda: f'revive {S}' in log.read_text()))
+        meta = self.state() / other / 'meta'  # as if it had started under the title just now
+        meta.write_text(meta.read_text().replace('title=Other', 'title=chief'))
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        out, err = waiting.communicate(timeout=60)
+        self.assertEqual(waiting.returncode, 0, out + err)
+        self.assertIn(f'not revived: {S} ', out)
+        self.assertEqual(self.sessions(), [other])
+
     def test_a_revive_that_could_not_take_the_lock_leaves_the_session_for_the_next_try(self):
         # the boot revive runs beside the swarm's first ensure: when it fails, agent-start-revive.service runs it again
         # (Restart=on-failure), and that only helps when the failed try left the session as it found it

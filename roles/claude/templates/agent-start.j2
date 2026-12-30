@@ -1818,6 +1818,10 @@ resume_session() {
 	if ! valid_sdir "$sdir" || [ ! -d "$start" ]; then unlock; die "refused: $s was stopped meanwhile"; fi
 	# revive never stops a running session: another revive, or the owner, may have started it since it looked
 	if [ -n "${REVIVE:-}" ] && alive "$s"; then unlock; echo "running: $s"; return 0; fi
+	# nor joins one that took its title since the login revive looked: at boot the lock is held by the swarm's own starts
+	if [ -n "${REVIVE_TITLE:-}" ] && title_taken "$REVIVE_TITLE"; then
+		unlock; echo "not revived: $s (a session started meanwhile has its title)"; return 0
+	fi
 	if [ -n "${REVIVE_LOGIN:-}" ]; then
 		# the owner may have quit it, or a result may have come, while this waited for the lock
 		cut_off "$s" || { unlock; echo "not cut off: $s"; return 0; }
@@ -2497,7 +2501,7 @@ cut_off() {
 }
 
 revive() {
-	local s id title rc=0 dry='' one='' login pending='' left end start
+	local s id title='' rc=0 dry='' one='' login pending='' left end start
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--dry-run) dry=1 ;;
@@ -2541,7 +2545,7 @@ revive() {
 		login=1
 		[ -z "$one" ] || login=''
 		# exit 4 is a refusal no later try can change (its folder is gone, or it has failed every try): it asks for no retry
-		if (REVIVE=1 REVIVE_LOGIN=$login resume_session "$s" "$id"); then
+		if (REVIVE=1 REVIVE_LOGIN=$login REVIVE_TITLE=$title resume_session "$s" "$id"); then
 			[ -z "$login" ] || [ ! -e "$STATE/$s/revive-try" ] || pending="$pending $s"
 		else
 			[ $? = 4 ] && [ -z "$one" ] || rc=1
