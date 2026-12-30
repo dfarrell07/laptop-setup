@@ -225,11 +225,13 @@ class CollectTests(unittest.TestCase):
                 points[80]['v'] = 'nan'
                 del points[90:96]
         rows = self.beach(now, self.sources(now, tides=lambda url: tide(url, drop)))['rows']
-        self.assertEqual([len(run) > 1 for run in rows[0]['chart']['runs']], [True] * 3)
+        chart = next(r['chart'] for r in rows if 'chart' in r)
+        self.assertEqual([len(run) > 1 for run in chart['runs']], [True] * 3)
         # a station with only highs and lows: no curve, and the height between two turns
         none = {'error': {'message': 'No Predictions data was found.'}}
         card = self.beach(now, self.sources(now, tides=lambda url: tide(url, lambda points, hilo: None if hilo else none)))
-        self.assertEqual((card['rows'][0]['chart']['runs'], card['scene']['tide']['height']), ([], 2.0))
+        chart = next(r['chart'] for r in card['rows'] if 'chart' in r)
+        self.assertEqual((chart['runs'], card['scene']['tide']['height']), ([], 2.0))
         # just before a turn the direction is still that of the turn to come
         self.assertTrue(self.beach(now + 3 * 3600 - 60, full)['scene']['tide']['rising'])
         self.assertFalse(self.beach(now + 3 * 3600 + 60, full)['scene']['tide']['rising'])
@@ -371,7 +373,7 @@ class CollectTests(unittest.TestCase):
         self.assertEqual((card['title'], card['detail'], card['wide']),
                          ('Waiting on you  1', '1 could not be checked', True))
         self.assertEqual([(r['name'], r['text']) for r in card['rows']], [('a', 'do a')])
-        self.assertEqual(self.todo([('a', 'you', 'x')], now=NOW + 7 * 3600)['rows'][-1]['text'], 'last update 7 h ago')
+        self.assertEqual(self.todo([('a', 'you', 'x')], now=NOW + 7 * 3600)['rows'][0]['text'], 'last update 7 h ago')
         card = self.todo([])
         self.assertEqual((card['title'], [r['text'] for r in card['rows']]), ('Waiting on you', ['nothing']))
         self.assertNotIn('detail', card)
@@ -476,6 +478,59 @@ class CollectTests(unittest.TestCase):
             result = collect.collect({'location': {}, 'clocks': [{'label': 'UTC'}]}, Path(name), Path(name))
         self.assertFalse({'Beach', 'Forecast'} & {c['title'] for c in result['cards']})
         json.dumps(result)
+
+    def test_a_warning_is_never_the_trailing_row_which_a_short_screen_cuts(self):
+        now = utc(2026, 12, 29, 15)
+        notes = [{'months': '1-12', 'text': 'n'}, {}]
+        with contextlib.redirect_stderr(io.StringIO()):
+            beach = self.beach(now, self.sources(now, marine=None), ({'current': self.AIR}, 7200), notes=notes,
+                               faces='south')['rows']
+        hours = {'time': [NOW], 'temperature_2m': [50], 'weather_code': [3], 'is_day': [1]}
+        forecast = collect.weather_card({'hourly': hours}, 7200, NOW)['rows']
+        todo = self.todo([('a', 'you', 'x')], now=NOW + 7 * 3600)['rows']
+        tokens = collect.tokens_card({'accounts': [account('a', [(50, 604800, 86400)])],
+                                      'unauthenticated': [{'target': 'gone'}]}, now=NOW, reading=READING)['rows']
+        for rows, first in ((beach, 4), (forecast, 1), (todo, 1), (tokens, 1)):
+            status = [r.get('color') in ('warn', 'dim') for r in rows]
+            self.assertEqual(status, [True] * first + [False] * (len(rows) - first), rows)
+
+    def test_a_setting_of_the_wrong_type_is_said_and_stops_nothing(self):
+        warning = [{'text': 'the clocks cannot all be read', 'color': 'warn'}]
+        for clocks, kept in ((5, 0), ('UTC', 0), (['UTC'], 0), ({'label': 'a'}, 0), ([{'label': 'a'}, 'UTC'], 1)):
+            run_json, collect.run_json = collect.run_json, lambda argv: None
+            try:
+                with tempfile.TemporaryDirectory() as name, contextlib.redirect_stderr(io.StringIO()):
+                    result = collect.collect({'clocks': clocks}, Path(name), Path(name))
+            finally:
+                collect.run_json = run_json
+            self.assertEqual((len(result['clocks']), result['cards'][0]['rows']), (kept, warning), clocks)
+        for clocks in (None, [], [{'label': 'a'}]):
+            self.assertEqual(self.collected({'clocks': clocks})[0]['title'], 'Tokens')
+        now = utc(2026, 12, 29, 15)
+        for notes in (5, 'whales', {'months': '1-12', 'text': 'x'}):
+            card = self.beach(now, self.sources(now), ({'current': self.AIR}, 0), notes=notes)
+            self.assertIn('1 of the beach notes cannot be read', [r['text'] for r in card['rows']], notes)
+
+    def test_only_an_empty_location_leaves_the_weather_out_silently(self):
+        for location in ({'lat': 40, 'long': -75}, {'name': 'Town'}, {'lat': 40, 'lon': None}):
+            cards = self.collected({'location': location})
+            self.assertEqual(cards[1]['rows'], [{'text': 'the location cannot be read', 'color': 'warn'}], location)
+        for location in (None, {}):
+            self.assertNotIn('Forecast', [c['title'] for c in self.collected({'location': location})])
+
+    def test_a_failed_program_is_named_in_the_log_without_its_arguments(self):
+        secret = 'https://example.invalid/?latitude=12.35'
+        token = 'sk-' + 'a1' * 30
+        script = f'echo "first" >&2; echo "bad {secret} {token}" >&2; exit 3'
+        for argv, said in ((['/bin/sh', '-c', script, secret], ('sh: ', '3', 'bad ')),
+                           (['/nonexistent/prog', secret], ('prog: ', 'No such file')),
+                           (['/bin/echo', secret], ('echo: ', 'Expecting value'))):
+            with contextlib.redirect_stderr(io.StringIO()) as log:
+                self.assertIsNone(collect.run_json(argv))
+            for part in said:
+                self.assertIn(part, log.getvalue())
+            for hidden in ('12.35', 'example.invalid', token):
+                self.assertNotIn(hidden, log.getvalue())
 
 
 if __name__ == '__main__':

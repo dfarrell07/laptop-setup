@@ -2,8 +2,8 @@
 """Gather what the macOS desktop widgets show into one JSON file that Widgets.swift draws.
 
 Usage: collect.py CONFIG.json OUT.json. CONFIG: {"location": {"name", "lat", "lon"}, "tide_station": "1234567",
-"clocks": [{"label", "timezone"}], "beach_notes": [{"months": "11-4", "text", "icon"?}], "beach_faces": degrees}; an
-empty location or station leaves its part out. OUT: {"clocks": [...], "cards": [{"title", "detail"?, "rows": [{"text",
+"clocks": [{"label", "timezone"}], "beach_notes": [{"months": "11-4", "text", "icon"?}], "beach_faces": degrees,
+"bar_height": points (Widgets.swift alone reads it)}; an empty location or station leaves its part out. OUT: {"clocks": [...], "cards": [{"title", "detail"?, "rows": [{"text",
 "detail"?, "color"?, "icon"?, "left"?, "target"?, "range"?, "chart"?, "name"?, "lead"?, "gap"?, "hidden"?}], "wide"?,
 "scene"?}]}; icon is an SF Symbol or one of LIFE, range a day's temperatures on the scale of all days, chart a curve (see
 chart()), scene the picture of the beach (see beach_card()). A row with a name is a list's: lead, name and text in
@@ -112,7 +112,15 @@ def run_json(argv):
         env = {**os.environ, 'PATH': f"{os.environ.get('PATH', '')}:{Path.home()}/.npm-global/bin"}
         done = subprocess.run(argv, capture_output=True, text=True, timeout=20, check=True, env=env)
         return json.loads(done.stdout)
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        # not the error's own text, which holds the arguments: the URL there has the location
+        why = (f'exit {error.returncode}' if isinstance(error, subprocess.CalledProcessError)
+               else getattr(error, 'strerror', None) or ('timed out' if isinstance(error, subprocess.TimeoutExpired)
+                                                         else str(error)))
+        said = (getattr(error, 'stderr', None) or '')
+        said = said.decode(errors='replace') if isinstance(said, bytes) else said
+        said = re.sub(r'https?://\S+|[\w-]{32,}', '...', said).strip()[-300:]  # nor an address or a token it repeats
+        print(f'{Path(argv[0]).name}: {why}' + (f': {said}' if said else ''), file=sys.stderr)
         return None
 
 
@@ -219,7 +227,8 @@ def weather_card(data, age, now=None):
             rows += part()
         except (KeyError, TypeError, ValueError):
             pass  # that part alone
-    return {'title': 'Forecast', 'rows': rows + stale(age, 3600) if rows else [row('no weather answer', 'warn')]}
+    # its age first, as on every card: a short screen cuts the last rows
+    return {'title': 'Forecast', 'rows': stale(age, 3600) + rows if rows else [row('no weather answer', 'warn')]}
 
 
 def air_now(data):
@@ -440,6 +449,8 @@ def in_season(months, month):
 
 def seasonal(notes, today):
     """What the machine's own list says to look out for this month, three at a time, others each day."""
+    if not isinstance(notes, (list, tuple)):
+        return [], 1
     found, wrong = [], 0
     for note in notes:
         try:
@@ -469,7 +480,7 @@ def beach_card(cache, place, station, weather, notes=(), faces=None, now=None, g
             old.append(f'{name} {ago(age)}' if age > 0 else name)
         else:
             found = tried(name, use, data)
-            if not found and found != []:
+            if found in (None, {}):  # [] is what the alerts give
                 missing.append(name)
             return found
         return None
@@ -504,22 +515,22 @@ def beach_card(cache, place, station, weather, notes=(), faces=None, now=None, g
         if 'tide' not in scene:
             missing.append('tides')
         events += tried('tides', tide_events, turns, now) or []
-    rows = [r for r in events if 'color' in r]
-    rows += tried('tides', tide_row, turns, curve, now, dark) or []
-    rows += [r for r in events if 'color' not in r]
     life, wrong = seasonal(notes, when)
     scene['life'] = [r['icon'] for r in life if 'icon' in r]
-    rows += life
-    if facing is None and faces not in (None, ''):
-        rows.append(row('the way the beach faces cannot be read', 'warn'))
-    if wrong:
-        rows.append(row(f'{wrong} of the beach notes cannot be read', 'warn'))
+    # alerts, then what is wrong with the card, then the rest: a short screen cuts the last rows
+    rows = [r for r in events if 'color' in r]
+    if old:
+        rows.append(row(f"out of date: {', '.join(old)}", 'warn'))
     if missing:
         rows.append(row(f"no answer: {', '.join(missing)}", 'warn'))
     if station and 'tide' not in scene:
         rows.append(row('the waterline is not known, only drawn', 'dim'))
-    if old:
-        rows.append(row(f"out of date: {', '.join(old)}", 'warn'))
+    if facing is None and faces not in (None, ''):
+        rows.append(row('the way the beach faces cannot be read', 'warn'))
+    if wrong:
+        rows.append(row(f'{wrong} of the beach notes cannot be read', 'warn'))
+    rows += tried('tides', tide_row, turns, curve, now, dark) or []
+    rows += [r for r in events if 'color' not in r] + life
     return {'title': (place or {}).get('name') or 'Beach', 'scene': scene, 'rows': rows}
 
 
@@ -569,13 +580,13 @@ def tokens_card(report, now=None, reading=None):
         return {'title': 'Tokens', 'rows': [row('tk gave no answer', 'warn')]}
     reading = reading or load('tokens').reading
     now = now or time.time()
-    rows = []
+    # logged out first: a short screen cuts the last rows
+    rows = [row(f"{entry.get('target', '?')}  logged out", 'warn') for entry in report.get('unauthenticated') or []]
     for account in report.get('accounts', []):
         try:
             rows.append(token_row(account, reading, now))
         except (KeyError, TypeError, ValueError, OverflowError):  # a figure that is none: that account alone
             rows.append(row(f"{account.get('target', '?')}  ?", 'dim'))
-    rows += [row(f"{entry.get('target', '?')}  logged out", 'warn') for entry in report.get('unauthenticated') or []]
     return {'title': 'Tokens', 'rows': rows or [row('no subscriptions', 'dim')]}
 
 
@@ -646,7 +657,7 @@ def todo_card(cache, now=None):
     if not rows:  # a count with no steps to show is not 'nothing', and neither is a check that could not tell
         rows = [row(f'{count} left: make owner-todo', 'warn') if count else
                 row('nothing found, but not every check ran', 'dim') if unknown else row('nothing', 'good')]
-    rows += stale((now or time.time()) - at, 6 * 3600)
+    rows = stale((now or time.time()) - at, 6 * 3600) + rows
     return {'title': f'{title}  {count}' if count else title, 'wide': True, 'rows': rows,
             **({'detail': f'{unknown} could not be checked'} if unknown else {})}
 
@@ -726,15 +737,19 @@ def tidy(value):
 
 def located(location):
     """The place, rounded to about a kilometre (all a forecast needs, and all that leaves this machine), or {} when none
-    is set; an error for one that cannot be read."""
-    if location.get('lat') is None or location.get('lon') is None:
+    is set; an error for one that cannot be read, a misspelt or missing lat or lon included."""
+    if not location:
         return {}
-    return {**location, 'lat': number(location['lat'], 2), 'lon': number(location['lon'], 2)}
+    return {**location, 'lat': number(location.get('lat'), 2), 'lon': number(location.get('lon'), 2)}
 
 
 def collect(config, cache, home):
     place, station = config.get('location') or {}, str(config.get('tide_station') or '')
     cards, weather = [], None
+    clocks = config.get('clocks') or []
+    if not (isinstance(clocks, list) and all(isinstance(c, dict) for c in clocks)):
+        cards.append({'title': 'Clocks', 'rows': [row('the clocks cannot all be read', 'warn')]})
+        clocks = clocks if isinstance(clocks, list) else []
     place = tried('location', located, place)
     unread = place is None
     if place:
@@ -753,7 +768,7 @@ def collect(config, cache, home):
         cards.append({'title': 'Forecast', 'rows': [row('the location cannot be read', 'warn')]})
     cards.append(guarded('Waiting on you', todo_card, home / '.cache/laptop-setup'))
     cards.append(guarded('Agents', agents_card, home / '.local/state/agent-handoff'))
-    return readable({'generated': time.time(), 'clocks': config.get('clocks') or [], 'cards': cards})
+    return readable({'generated': time.time(), 'clocks': clocks, 'cards': cards})
 
 
 def main(argv):

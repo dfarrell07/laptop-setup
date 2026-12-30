@@ -10,10 +10,10 @@ struct Chart: Decodable {
     let kind: String; let start: Double; let end: Double; let low: Double; let high: Double
     let runs: [[[Double]]]; let marks: [Mark]; let nights: [[Double]]?
 }
-struct Range: Decodable { let low: Double; let high: Double; let min: Double; let max: Double }
+struct Span: Decodable { let low: Double; let high: Double; let min: Double; let max: Double }
 struct Row: Decodable {
     let text: String
-    var detail: String?, color: String?, icon: String?, left: Double?, target: Double?, range: Range?, chart: Chart?
+    var detail: String?, color: String?, icon: String?, left: Double?, target: Double?, range: Span?, chart: Chart?
     var lead: String?, name: String?, gap: Double?, hidden: Int?  // a list row; hidden: what a "+N more" row stands for
 }
 // What collect.py knows of the beach now. What is missing was not known, and is not drawn.
@@ -430,7 +430,7 @@ extension BoardView {
             let t = (x - a.0) / (b.0 - a.0)
             return a.1 + (b.1 - a.1) * (i < 4 ? t * t * (3 - 2 * t) : i == 5 ? t * (0.32 + 0.68 * t) : t)
         }
-        let scale = (scene.tide.map { CGFloat($0.high - $0.low) } ?? 7).magnitude
+        let scale = scene.tide.map { CGFloat($0.high - $0.low) } ?? 7
         let foot1 = (foot - top) / max(scale, 1)  // one foot of height
         // kept on the beach: a height far outside the year's would take seconds to draw
         func height(_ feet: Double) -> CGFloat { min(max(foot - CGFloat(feet - (scene.tide?.low ?? 0)) * foot1, top), foot) }
@@ -722,7 +722,7 @@ guard arguments.count == 4 else {
 }
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)  // no Dock icon, no menu bar
-var windows: [NSWindow] = []
+var window: NSWindow?
 let view = BoardView()
 // our bar lies over the top of the screen: macOS does not count it out of the visible area
 let barHeight = FileManager.default.contents(atPath: arguments[2])
@@ -730,21 +730,21 @@ let barHeight = FileManager.default.contents(atPath: arguments[2])
 
 // One window over the main screen's visible area below the bar, remade when the displays change
 func layout() {
-    windows.forEach { $0.orderOut(nil) }
-    windows = []
+    window?.orderOut(nil)
+    window = nil
     guard let screen = NSScreen.screens.first else { return }
     var area = screen.visibleFrame
     area.size.height = min(area.maxY, screen.frame.maxY - barHeight) - area.minY
-    let window = NSWindow(contentRect: area, styleMask: .borderless, backing: .buffered, defer: false)
-    window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
-    window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
-    window.backgroundColor = .clear
-    window.isOpaque = false
-    window.hasShadow = false
-    window.ignoresMouseEvents = true
-    window.contentView = view
-    window.orderFront(nil)
-    windows = [window]
+    let made = NSWindow(contentRect: area, styleMask: .borderless, backing: .buffered, defer: false)
+    made.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
+    made.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+    made.backgroundColor = .clear
+    made.isOpaque = false
+    made.hasShadow = false
+    made.ignoresMouseEvents = true
+    made.contentView = view
+    made.orderFront(nil)
+    window = made
 }
 func reload() {
     if let data = FileManager.default.contents(atPath: arguments[3]) {
@@ -768,7 +768,11 @@ func collect() {
     process.executableURL = URL(fileURLWithPath: arguments[0])
     process.arguments = ["-I", arguments[1], arguments[2], arguments[3]]
     process.terminationHandler = { _ in DispatchQueue.main.async { reload() } }
-    try? process.run()
+    do {
+        try process.run()
+    } catch {
+        FileHandle.standardError.write("\(arguments[0]): \(error.localizedDescription)\n".data(using: .utf8)!)
+    }
     collector = process
 }
 
