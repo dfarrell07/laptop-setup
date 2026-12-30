@@ -211,9 +211,10 @@ laptop-setup's `origin/main` after a fetch.
   prompt, not this file.
 - Jira: `acli` (use `~/.local/bin/acli`); `unauthorized` is rarely an expired token and never a reason to run
   `acli ... auth login` or make a token: docs/logins.md § "Jira (`acli`) for agents".
-- Start a heavy job that is not one of laptop-setup's make targets (a lab run, a big build or test suite) as `heavy-wait
-  && CMD` where `heavy-wait` is installed: it waits while memory is short, by default at most 30 minutes (then exit 75
-  and CMD does not run), so make the whole line one background command the harness tracks, with no trailing `&`.
+- Start a heavy job that is not one of laptop-setup's make targets (a lab run, a big build or test suite) as
+  `heavy-wait && CMD` where `heavy-wait` is installed: it waits while memory is short, by default at most 30 minutes
+  (then exit 75 and CMD does not run), so make the whole line one background command the harness tracks, with no
+  trailing `&`.
 - Before large downloads/builds, check free space. `/tmp` may be RAM-backed: use `$TMPDIR`, never a hardcoded `/tmp`.
   Leave scratch in the agent temp root (`~/tmp/t`: Claude's scratchpad and, on Linux, agents' `$TMPDIR`): whatever has
   not changed for 7 days and no process works in is removed automatically. Delete only your own, by literal absolute
