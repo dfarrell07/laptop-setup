@@ -610,6 +610,19 @@ class EnsureTests(Case):
         with self.assertRaises(fa.Refusal):
             self.ensure('on')
 
+    def test_off_whose_apply_fails_still_stops_what_is_deployed(self):
+        self.config.write_text('agent_swarm_ensure_enabled: true\n')
+        deployed = self.home / '.local/libexec/agent-swarm/settings.json'
+        deployed.parent.mkdir(parents=True)
+        deployed.write_text('{"ensure_enabled": true}')
+        with mock.patch.object(fa, 'stop_timer', return_value=True) as stopped:
+            self.assertEqual(self.ensure('off', make_exit=1), 0)
+        stopped.assert_called_once_with(self.home)
+        self.assertEqual(json.loads(deployed.read_text()), {'ensure_enabled': False})
+        self.assertEqual(self.config.read_text(), 'agent_swarm_ensure_enabled: false\n')
+        with mock.patch.object(fa, 'stop_timer', return_value=False), self.assertRaisesRegex(fa.StepFailed, 'could not stop'):
+            self.ensure('off', make_exit=1)
+
     def test_off_on_a_dirty_checkout_applies_nothing_and_stops_the_timer(self):
         (self.root / 'new.txt').write_text('x')
         self.config.write_text('agent_swarm_ensure_enabled: true\n')
