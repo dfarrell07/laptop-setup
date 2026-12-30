@@ -659,7 +659,7 @@ rate() { # variable bytes-per-second: at most 4 characters, as 999K, 9.9M, 99M, 
 # interface or a counter that went back starts over.
 amount() { # variable bytes: at most 4 characters like rate(): 0.3M, 54M, 1.2G
   local t=$(($2 * 10 / 1048576)) u=M
-  ((t >= 10240)) && t=$(($2 * 10 / 1073741824)) u=G
+  ((t >= 10000)) && t=$(($2 * 10 / 1073741824)) u=G
   if ((t < 100)); then printf -v "$1" '%d.%d%s' $((t / 10)) $((t % 10)) "$u"; else printf -v "$1" '%d%s' $((t / 10)) "$u"; fi
 }
 totals() { # now iface rx tx: sets sum

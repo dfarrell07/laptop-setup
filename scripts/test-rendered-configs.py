@@ -234,18 +234,19 @@ def hosts(text):
 
 VPN_CLIENTS = ('tailscale', 'tailscaled', 'netbird', 'mullvad', 'mullvad-daemon', 'wg', 'wg-quick', 'nmcli', 'openvpn',
                'expressvpn')
+HOST_ONLY = VPN_CLIENTS + ('podman',)  # left out of the clean path: a test that has podman go away must not find the host's
 _CLEAN_BIN = []
 
 
 def clean_system_path():
-    """A directory of symlinks to /usr/bin and /bin without the VPN clients: the bar tests put it after their stubs, so a
-    VPN client installed on the host (tailscale here) never answers for a command a test left out or meant as missing."""
+    """A directory of symlinks to /usr/bin and /bin without the VPN clients and podman: the bar tests put it after their
+    stubs, so one installed on the host (tailscale here) never answers for a command a test left out or meant as missing."""
     if not _CLEAN_BIN:
         directory = Path(tempfile.mkdtemp(prefix='clean-bin-'))
         atexit.register(shutil.rmtree, directory, True)
         for source in ('/usr/bin', '/bin'):
             for entry in sorted(Path(source).iterdir()):
-                if entry.name not in VPN_CLIENTS and not (directory / entry.name).exists():
+                if entry.name not in HOST_ONLY and not (directory / entry.name).exists():
                     (directory / entry.name).symlink_to(entry)
         _CLEAN_BIN.append(directory)
     return str(_CLEAN_BIN[0])
@@ -777,7 +778,8 @@ class RenderedConfigTests(unittest.TestCase):
                 (stubs / command).chmod(0o755)
             stub('i3status', 'printf \'{"version":1}\\n[\\n[{"name":"disk_info","full_text":"/ 120.5 GiB/476.9 GiB"},'
                              '{"name":"disk_info","full_text":"/tmp 3.1 GiB/1.1 TiB"},'
-                             '{"name":"disk_info","full_text":"/data 812.0 MiB/952.3 GiB"}]\\n\'')
+                             '{"name":"disk_info","full_text":"/data 812.0 MiB/952.3 GiB"},'
+                             '{"name":"disk_info","full_text":"/full 640 KiB/1.0 GiB"}]\\n\'')
             for quiet in ['nmcli', 'tailscale', 'rpm', 'virsh', 'podman', 'ps', 'wpctl']:
                 stub(quiet, 'exit 1')
             script = stubs / 'bar-status'
@@ -789,6 +791,7 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertIn('"full_text":"/ 120.5/476.9G"', update)
             self.assertIn('"full_text":"/tmp 3.1G/1.1T"', update)
             self.assertIn('"full_text":"/data 812.0M/952.3G"', update)
+            self.assertIn('"full_text":"/full 640K/1.0G"', update)  # a nearly full disk
 
     def run_linux_bar(self, stubs, name='bar_status', timeout=30, sockets=('virtqemud-sock',), system_active=True,
                       qemu=True, updates=1):
@@ -904,6 +907,51 @@ class RenderedConfigTests(unittest.TestCase):
         # it sits beside CTR, before AI
         update = self.run_linux_bar({'virsh': 'printf "a\\n"', 'podman': 'printf "c1\\n"'})
         self.assertRegex(update, r'"full_text":"CTR 1".*"full_text":"VM 2".*"full_text":"AI 0".*"name":"wireless"')
+
+    def test_mac_bar_amounts_are_at_most_four_characters(self):
+        amount = re.search(r'^amount\(\) \{.*?^\}$', self.read('sketchybar_status'), re.M | re.S).group(0)
+        cases = {0: '0.0M', 300 * 2**10: '0.2M', 54 * 2**20: '54M', 999 * 2**20: '999M', 1000 * 2**20: '0.9G',
+                 1023 * 2**20: '0.9G', 2**30: '1.0G', 123 * 2**30: '123G'}
+        script = amount + ''.join(f'\namount x {b}; printf "%s|" "$x"' for b in cases)
+        result = subprocess.run([SKETCHYBAR_BASH, '-c', script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.stdout.split('|')[:-1], list(cases.values()), result.stderr)
+        self.assertTrue(all(len(v) <= 4 for v in cases.values()))
+
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
+    def test_bar_drops_ctr_when_podman_goes_away_and_keeps_the_outputs_when_a_query_fails(self):
+        wifi = '[{"name":"wireless","full_text":"W"}]'
+        with tempfile.TemporaryDirectory() as name:
+            # podman answers once and removes itself: the next look (30 s on) finds no podman, so no stale count
+            arrays, result = self.run_bar(self.read('bar_status'), name, [wifi, 'sleep 31', wifi],
+                                          {'podman': 'printf "c1\\n"; rm "$0"'})
+            self.assertEqual(len(arrays), 2, result.stderr)
+            self.assertIn('containers', [b['name'] for b in arrays[0]])
+            self.assertNotIn('containers', [b['name'] for b in arrays[1]])
+        # a get_outputs answer jq cannot read, after one that worked, leaves the figures it gave: the 600 px display (91 cells)
+        # still shortens the text, where the 1000 cells the fallback would allow leave it whole
+        blocks = ('[{"name":"cpu_usage","full_text":"CPU 09%"},{"name":"load","full_text":"LOAD 0.95 0.40 0.36"},'
+                  '{"name":"memory","full_text":"RAM 4.5 GiB/61.4 GiB"},{"name":"disk_info","full_text":"/ 259.2 GiB/952.3 GiB"},'
+                  '{"name":"volume","full_text":"VOL muted"},{"name":"wireless","full_text":"WIFI  63%"},'
+                  '{"name":"time","full_text":"Tue 29 Dec 15:54"}]')
+
+        def run(width, second_fails):
+            with tempfile.TemporaryDirectory() as name:
+                script = self.read('bar_status').replace('fallback_chars=235', 'fallback_chars=1000')
+                self.assertIn('fallback_chars=1000', script)
+                Path(name, 'out.json').write_text(f'[{{"name":"eDP-1","active":true,"rect":{{"width":{width}}}}}]')
+                sway = (f'case "$*" in *get_outputs*) n=$(cat "{name}/n" 2>/dev/null || echo 0); echo $((n + 1)) > "{name}/n"; '
+                        f'if [ "$n" -ge 1 ] && [ {int(second_fails)} = 1 ]; then echo not-json; exit 0; fi; cat "{name}/out.json";; *) echo "[]";; esac')
+                arrays, result = self.run_bar(script, name, [blocks, 'sleep 20', blocks], {'swaymsg': sway})
+                self.assertEqual(len(arrays), 2, result.stderr)
+                return arrays
+        cells = lambda arr: sum(len(b['full_text']) + 1 for b in arr)
+        # the net rates are the machine's own: left out, as they differ between runs
+        without_net = lambda arr: [b for b in arr if b['name'] != 'net']
+        whole = run(5000, False)[1]
+        kept, answered = run(600, True), run(600, False)
+        self.assertEqual(without_net(kept[1]), without_net(answered[1]))
+        self.assertLess(cells(answered[1]), cells(whole))  # it did shorten
+        self.assertLess(cells(kept[1]), cells(whole))  # and kept the room the first query gave
 
     def test_bar_net_rates_are_at_most_four_characters(self):
         rate = re.search(r'^rate\(\) \{.*?^\}$', self.read('bar_status'), re.M | re.S).group(0)
