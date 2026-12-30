@@ -162,6 +162,36 @@ class AgentHandoffTests(unittest.TestCase):
         self.assertIn('goal: provisioning', out)
         self.assertNotIn('goal: hooks', out)
 
+    def agent_start_env(self, name, folder):
+        self.env.update(AGENT_START_SESSION='codex-personal-x', AGENT_NAME=name, AGENT_START_DIR=str(folder))
+
+    def test_a_session_agent_start_started_without_a_claude_id_is_keyed_from_its_environment(self):
+        self.register('aaaaaaaa-1', "Daniel's Health", self.repo)
+        from_claude = self.path_of('aaaaaaaa-1')
+        del self.env['CLAUDE_CODE_SESSION_ID']
+        self.agent_start_env("Daniel's Health", self.repo)
+        self.assertEqual(Path(self.run_it('path', cwd=self.home).stdout.strip()), from_claude)  # the same file, from anywhere
+        self.assertEqual(Path(self.run_it('path', cwd=self.repo / 'sub').stdout.strip()), from_claude)
+        self.agent_start_env('Other Name', self.repo)
+        self.assertNotEqual(Path(self.run_it('path').stdout.strip()), from_claude)
+
+    def test_a_claude_session_keeps_its_registry_and_a_stray_environment_is_ignored(self):
+        self.register('aaaaaaaa-1', 'Reviews', self.repo)
+        own = self.path_of('aaaaaaaa-1')
+        self.agent_start_env('Someone Else', self.repo)  # a nested claude inherits its parent's environment
+        self.assertEqual(self.path_of('aaaaaaaa-1'), own)
+        self.env['CLAUDE_CODE_SESSION_ID'] = 'zzzzzzzz-9'  # unregistered: unnamed, never the parent's handoff
+        self.assertRegex(Path(self.run_it('path').stdout.strip()).name, r'^src_proj-[0-9a-f]{10}\.md$')
+
+    def test_an_incomplete_agent_start_environment_names_nobody(self):
+        for env in ({'AGENT_NAME': 'X'}, {'AGENT_START_SESSION': 's', 'AGENT_NAME': 'X'},
+                    {'AGENT_START_SESSION': 's', 'AGENT_NAME': ' ', 'AGENT_START_DIR': str(self.repo)},
+                    {'AGENT_START_SESSION': 's', 'AGENT_NAME': 'X', 'AGENT_START_DIR': 'relative/dir'}):
+            self.env.update(env)
+            self.assertRegex(Path(self.run_it('path').stdout.strip()).name, r'^src_proj-[0-9a-f]{10}\.md$', env)
+            for k in env:
+                del self.env[k]
+
     def test_a_name_finds_its_handoff_after_clear_restart_and_a_cd(self):
         self.register('aaaaaaaa-1', 'Reviews', self.home)  # started outside any repository
         first = self.path_of('aaaaaaaa-1', cwd=self.home)

@@ -543,7 +543,9 @@ more often.
 - **Handoff.** Detail lost to earlier compaction is what the handoff file is for. `agent-handoff path` names one file
   in `~/.local/state/agent-handoff/` per session the person named (`claude -n` or `/rename`, read from the home's
   `sessions/*.json`) and the folder it started in, so long-lived roles sharing a checkout keep apart and find theirs
-  again after `/clear` or a restart. Unnamed sessions get one per checkout (its git top level, a readable slug plus a
+  again after `/clear` or a restart. A Codex or Antigravity session `agent-start` started has no Claude session id: its
+  `AGENT_NAME` and `AGENT_START_DIR` give the same two parts, so the same name and folder reach the same file from either
+  harness (the CLI only: the hooks are Claude's). Unnamed sessions get one per checkout (its git top level, a readable slug plus a
   hash of the path) or, outside a repository, per session (`CLAUDE_CODE_SESSION_ID`, which compaction keeps and
   `/clear` replaces). A named session with no file yet is told where the folder's unnamed one is, never given it; at
   startup it is told where its own is. The
