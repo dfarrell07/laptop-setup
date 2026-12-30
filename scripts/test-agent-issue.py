@@ -312,7 +312,7 @@ class AgentIssueTests(unittest.TestCase):
         self.assertEqual(self.records('claims')[claim]['ready'], HEAD)
         listing = [line for line in self.log('gh') if line.startswith('pr list')][-1]
         self.assertIn(f'--head fix/issue-{claim}', listing)
-        self.assertIn('-R someone/proj', listing)
+        self.assertIn('-R github.com/someone/proj', listing)
 
     def test_a_ready_pull_request_is_listed_once_and_taken_off_when_it_changes(self):
         claim = self.request(self.add())
@@ -485,8 +485,13 @@ class AgentIssueTests(unittest.TestCase):
         self.ok('merge', claim, '--head', HEAD, session='peer')
         merges = [line for line in (self.work / 'gh.log').read_text().splitlines() if line.startswith('pr merge')]
         self.assertEqual(merges, [f'pr merge 7 -R github.com/someone/proj --rebase --match-head-commit {HEAD}'])
-        for posture in ('agent-issue-posture.json', 'agent-swarm-posture-no-post.json', 'agent-swarm-posture-draft-only.json'):
-            self.assertIn('Bash(*agent-issue merge*)', json.loads((SCRIPT.parent / posture).read_text())['permissions']['deny'])
+        denies = [SCRIPT.parent / p for p in ('agent-issue-posture.json', 'agent-swarm-posture-no-post.json',
+                                              'agent-swarm-posture-draft-only.json')]
+        denies.append(SCRIPT.parent / 'agent-monitor/settings.local.json')
+        for settings in denies:
+            self.assertIn('Bash(*agent-issue merge*)', json.loads(settings.read_text())['permissions']['deny'], settings)
+        done = subprocess.run([sys.executable, str(SCRIPT), '--', 'merge', 'x', '--head', 'y'], capture_output=True, text=True)
+        self.assertEqual((done.returncode, 'without --' in done.stderr), (1, True))
 
     def test_a_ready_pull_request_is_an_agents_to_merge_for_a_day(self):
         claim = self.request(self.add())

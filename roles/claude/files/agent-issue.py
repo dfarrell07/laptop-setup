@@ -396,12 +396,13 @@ def pull_request(cfg, claim):
     """The claim's own pull request (our branch, not from a fork), or None: an open one against the default branch, else
     one merged into it, else the one the developer called ready, else the newest."""
     repo = slug(repo_folder(cfg, claim['repo']))
-    out = command('gh', 'pr', 'list', '-R', repo, '--head', 'fix/issue-' + claim['id'], '--state', 'all', '--json',
+    host_repo = 'github.com/' + repo  # the host the merge goes to, whatever GH_HOST says
+    out = command('gh', 'pr', 'list', '-R', host_repo, '--head', 'fix/issue-' + claim['id'], '--state', 'all', '--json',
                   'number,state,isDraft,isCrossRepository,headRefOid,baseRefName,mergeable,statusCheckRollup')
     mine = [p for p in json.loads(out) if not p['isCrossRepository']]
     if not mine:
         return None
-    view = json.loads(command('gh', 'repo', 'view', repo, '--json', 'defaultBranchRef'))
+    view = json.loads(command('gh', 'repo', 'view', host_repo, '--json', 'defaultBranchRef'))
     base = view['defaultBranchRef']['name']  # GitHub's word: the checkout's origin/HEAD can be old
     current = [p for p in mine if p['state'] == 'OPEN' and p['baseRefName'] == base]
     merged = [p for p in mine if p['state'] == 'MERGED' and p['baseRefName'] == base]
@@ -467,6 +468,9 @@ def cmd_merge(cfg, ident, head):
         raise Refused('claim %s has no pull request called ready' % ident)
     if head != claim['ready']:
         raise Refused('the developer called another commit ready: review that one (agent-issue status %s)' % ident)
+    if not claim['ready_repo']:
+        raise Refused('claim %s was called ready before repositories were recorded: the developer runs agent-issue ready again'
+                      % ident)
     pr = pull_request(cfg, claim)
     problem = unready(claim, pr)
     if not problem and (pr['repo'], pr['number'], pr['headRefOid']) != (claim['ready_repo'], claim['ready_pr'], head):
@@ -477,7 +481,7 @@ def cmd_merge(cfg, ident, head):
         now = load('claims', ident)
         if any(now[key] != claim[key] for key in ('state', 'ready', 'ready_pr', 'ready_repo')):
             raise Refused('claim %s changed while it was checked' % ident)
-    command('gh', 'pr', 'merge', str(pr['number']), '-R', 'github.com/' + pr['repo'], '--rebase', '--match-head-commit', head)
+        command('gh', 'pr', 'merge', str(pr['number']), '-R', 'github.com/' + pr['repo'], '--rebase', '--match-head-commit', head)
     print('merged %s#%d at %s' % (pr['repo'], pr['number'], head[:12]))
 
 
@@ -857,6 +861,10 @@ def run(args):
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ['--']:  # `agent-issue -- merge` would slip past the deny rules on the command's text
+        print('agent-issue: name the command first, without --', file=sys.stderr)
+        return 1
     args = parse(argv)
     try:
         return run(args) or 0
