@@ -213,6 +213,8 @@ desktop_agent_layout:
   open_started: true              # a viewer per new agent-start session
   terminal: alacritty             # alacritty or foot; macOS: ghostty (default), terminal or alacritty
   exclude_sessions: [private-notes]  # macOS: tmux sessions or -L servers never opened (default none)
+  reserved_workspaces: [1]        # macOS: no viewer on these (default [1]; [] reserves none)
+  reopen_closed: true             # macOS: a closed viewer is opened again while its session lives
   outputs: {3: HDMI-A-1}          # workspace number -> output; filled from desktop_sway_workspace_outputs
 ```
 
@@ -240,21 +242,30 @@ session that runs an agent a window, so they can be browsed on the workspaces. I
   on the default tmux server, every `-L` server in the socket folder (agent-getty's too) and agent-start's socket.
   `exclude_sessions` names sessions, or `-L` servers, never opened; it is empty by default, and your list is the whole
   list.
-- **When**: once per session, renamed or not. A session a terminal on this screen already shows gets no window (a
-  client under sshd or mosh does not count). The first run opens all live ones. A window you close stays closed until
-  that session ends; `agent-layout show <project>` opens it again. Nothing is opened or placed while the screen is
-  locked, since AeroSpace sees no new window then.
+- **When**: for as long as the session lives, renamed or not. A session a terminal on this screen already shows gets
+  no window (a client under sshd or mosh does not count). The first run opens all live ones. A window you close (or
+  detach) is opened again at the next poll (`reopen_closed`, default on; off, it stays closed until the session ends
+  and `agent-layout show <project>` opens it). A window that does not stay is retried at most five times, 30 s apart
+  and doubling, then left until a terminal shows the session for a minute (or the session ends). There is no `hide`
+  on macOS: to keep one session off the screen, name it in `exclude_sessions` (applied by the next apply) and close
+  its window; `pause` stops reopening for all of them. Nothing is opened or placed while the screen is locked, since
+  AeroSpace sees no new window then.
 - **The window**: Ghostty, opened with `open -gna` and the home folder (without a folder a background Ghostty makes no
   window); the daemon then gives the focus back to the window that had it. It is attached with
   `tmux attach-session -t =<name>` (agent-start sessions: `agent-start attach <name>`), titled `agent: <name>`.
   Names with other characters than letters, digits and `._@%+,=-` are not opened.
 - **Where**: the project rules above, from the pane's folder (no git is run under `~/Documents`, `~/Desktop`,
   `~/Downloads` or `/Volumes`, which macOS would ask about; the path rules still apply). A project gets its pinned
-  workspace, else the lowest one with no window; sessions of no project share the `agent-start` workspace. The focused
-  workspace does not change. The assignment is kept while the project has an agent or a window the daemon put there.
-  AeroSpace workspaces keep their numbers (no `N:project` names).
+  workspace, else the lowest one with no window; with none free it shares the one with the fewest agent windows (then
+  the fewest windows). Sessions of no project share the `agent-start` workspace. The focused workspace does not
+  change. The assignment is kept while the project has an agent or a window the daemon put there. AeroSpace workspaces
+  keep their numbers (no `N:project` names).
+- **Reserved workspaces** (`reserved_workspaces`, default `[1]`, so the desktop widgets stay visible there): no viewer
+  is placed on one, and a pin to one is ignored. A viewer found there (one the daemon placed, or a window of its
+  terminal titled `agent: ...`) is moved to its project's workspace; other windows are never touched.
 - **Columns**: one per agent while the monitor holds another of `min_column_width`, then stacked (`v_tiles`) as on
-  Linux, the first agent keeping its own column. A window is placed once and never moved again. It stacks only on a
+  Linux, the first agent keeping its own column. A window is placed once and moved again only off a reserved
+  workspace. It stacks only on a
   workspace that holds nothing but windows the daemon placed: with any other window there, the new one is a column of
   its own. AeroSpace reports no window tree, so after you rearrange those windows a later stack can land one column
   off.
