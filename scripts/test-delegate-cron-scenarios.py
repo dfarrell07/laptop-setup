@@ -136,6 +136,25 @@ class SleepAndClock(Scenario):
             self.env.tick(left + 4 * DAY + minute * MIN)
         self.assertEqual(len(self.run_dirs()), 1)
 
+    def test_a_machine_that_sleeps_in_the_middle_of_a_tick_keeps_its_run(self):
+        self.one_daily(timeout_min=10)
+        self.env.tick(self.at(6, 30))
+        self.env.tick(self.at(6, 31))
+        prune = self.env.dc.prune_snapshots
+
+        def nap(ctx, ts):  # the lid is closed after this tick looked at the run, and opened eight hours later
+            self.env.dc.NOW[0] += 8 * HOUR
+            prune(ctx, ts)
+
+        self.env.dc.prune_snapshots = nap
+        self.env.tick(self.at(6, 32))
+        self.env.dc.prune_snapshots = prune
+        self.env.tick(self.at(14, 33))
+        self.assertEqual([r['id'] for r in self.env.state()['running']], ['t1'])
+        self.env.finish(0)
+        self.env.tick(self.at(14, 34))
+        self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'ok')
+
     def test_a_machine_asleep_over_a_fire_starts_it_once_when_inside_the_window(self):
         self.one_daily()
         self.env.finish(0)

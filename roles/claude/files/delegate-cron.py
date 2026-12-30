@@ -2666,9 +2666,9 @@ def harvest(ctx):
     still = []
     for run in ctx.state['running']:
         run['started'] = min(run['started'], int(now()))  # the clock was ahead when it started
-        # since the last tick, or the start or a look after it (`delegate-cron run`, a tick that was killed): no time counts twice
-        seen = run.get('looked', run['started'])
-        gap = now() - (max(ctx.state.get('last_tick', 0), seen) if seen <= now() else seen)
+        # since the last look at this run, or its start: no time counts twice. Not since `last_tick`, the end of a tick: the
+        # machine may have slept inside that tick, after its look
+        gap = now() - run.get('looked', run['started'])
         if gap > SLEEP_GAP or gap < 0:  # below 0 the clock was put back: what the jump ahead added is taken off again
             run['asleep'] = max(0, run.get('asleep', 0) + int(gap))
         run['looked'] = int(now())
