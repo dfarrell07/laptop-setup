@@ -89,7 +89,9 @@ ENSURE_DAY_STARTS = 12  # and in ENSURE_WINDOW over all boots: an agent that tak
 ENSURE_WINDOW = 86400
 ENSURE_ASKS = 6  # refusals of an agent's start (its account, a content mark; each is a launch) since its last start, then once an hour
 ENSURE_ASK_AGAIN = 3600
-REVIVE_TRIES = 12 * 3600  # seconds awake since boot after which the boot job of agent-start revive has made its last try
+# seconds awake since boot after which the boot job of agent-start revive is past its last try (96, 5 minutes apart, each up
+# to a little over a minute). A backstop: the dry run already says `left:` for a session it gave up, but not where the job never ran
+REVIVE_TRIES = 12 * 3600
 API_HOSTS = {'claude/personal': 'api.anthropic.com', 'claude/personal2': 'api.anthropic.com'}  # what a pair's first turn needs
 TITLE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 '_.,&():-]{0,59}\Z")  # agent-start --title, before the word count
 # sha256 of the shipped posture files: validate and status show a same-user edit of a deployed copy. no-post is draft-only
