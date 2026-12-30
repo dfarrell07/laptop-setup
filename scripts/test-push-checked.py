@@ -33,6 +33,10 @@ class PushChecked(unittest.TestCase):
     def git(self, *args, cwd):
         return subprocess.run(['git', *args], cwd=cwd, env=self.env, capture_output=True, text=True, check=True)
 
+    def failing_lint(self):
+        (self.repo / 'Makefile').write_text('lint:\n\t@exit 7\n')
+        self.git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-a', '-m', 'lint fails', cwd=self.repo)
+
     def run_tool(self, *args):
         return subprocess.run([sys.executable, 'scripts/push-checked.py', *args], cwd=self.repo, env=self.env,
                               capture_output=True, text=True, timeout=120)
@@ -53,20 +57,20 @@ class PushChecked(unittest.TestCase):
         self.assertFalse(self.pushed())
 
     def test_a_failing_lint_stops_the_push(self):
-        (self.repo / 'Makefile').write_text('lint:\n\t@exit 7\n')
+        self.failing_lint()
         done = self.run_tool('--test', 'scripts/test-ok.py', '--', '-u', 'origin', 'work')
         self.assertEqual(done.returncode, 1)
         self.assertIn('make lint exited', done.stderr)
         self.assertFalse(self.pushed())
 
     def test_no_lint_skips_the_lint(self):
-        (self.repo / 'Makefile').write_text('lint:\n\t@exit 7\n')
+        self.failing_lint()
         done = self.run_tool('--no-lint', '--test', 'scripts/test-ok.py', '--', '-u', 'origin', 'work')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertTrue(self.pushed())
 
     def test_an_abbreviated_option_does_not_skip_the_lint(self):
-        (self.repo / 'Makefile').write_text('lint:\n\t@exit 7\n')
+        self.failing_lint()
         done = self.run_tool('--no', '--test', 'scripts/test-ok.py', '--', '-u', 'origin', 'work')
         self.assertNotEqual(done.returncode, 0, done.stdout)
         self.assertFalse(self.pushed(), '--no must not count as --no-lint')
@@ -81,9 +85,24 @@ class PushChecked(unittest.TestCase):
         self.assertEqual(done.returncode, 2)
         self.assertFalse(self.pushed())
 
-    def test_a_push_failure_is_the_exit_code(self):
+    def test_a_rejected_push_is_exit_3_not_the_check_failure_code(self):
         done = self.run_tool('--test', 'scripts/test-ok.py', '--', 'nowhere', 'work')
-        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(done.returncode, 3, done.stderr)
+        self.assertIn('git push failed', done.stderr)
+
+    def test_an_uncommitted_change_to_a_tracked_file_is_refused_before_any_check(self):
+        (self.repo / 'scripts/test-ok.py').write_text('import sys\nsys.exit(0)  # edited, not committed\n')
+        done = self.run_tool('--test', 'scripts/test-ok.py', '--', '-u', 'origin', 'work')
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('uncommitted', done.stderr)
+        self.assertNotIn('push-checked: ' + sys.executable, done.stdout, 'no check ran')
+        self.assertFalse(self.pushed())
+
+    def test_an_untracked_file_does_not_block_the_push(self):
+        (self.repo / 'scratch.txt').write_text('x\n')
+        done = self.run_tool('--test', 'scripts/test-ok.py', '--', '-u', 'origin', 'work')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(self.pushed())
 
 
 if __name__ == '__main__':
