@@ -98,8 +98,9 @@ agy:RESOURCE_EXHAUSTED
 agy:exhausted your capacity"
 umask 077
 
-# Every git here reads folders an agent may have written: its config must not run a program (core.fsmonitor, hooks)
-git() { command git -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
+# Every git here reads folders an agent may have written: its config must not run a program (core.fsmonitor, hooks), nor hide
+# new files from the look before a worktree is removed (git's own in worktree remove included)
+git() { command git -c core.fsmonitor=false -c core.hooksPath=/dev/null -c status.showUntrackedFiles=normal "$@"; }
 
 # The harness (not this script) runs under 022 where no one else can enter the home directory, as the shells under ~/src
 # do (zshrc.j2): agents write shared worktrees that peers and container builds must read. macOS homes are 755, so 077 stays
@@ -2056,10 +2057,29 @@ $footer"
 	exit "$rc"
 }
 
+# What worktree $1 holds that git worktree remove neither refuses nor keeps, in a few words; nothing when there is none.
+# HEAD's own commit is the caller's question. A commit made on a detached HEAD that a checkout then left is only in the
+# worktree's own log, which goes with it; one an amend or a reset replaced was given up on purpose
+hidden_work() {
+	local gd f left
+	gd=$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null) || { echo 'something git cannot read'; return; }
+	if [ -e "$gd/rebase-merge" ] || [ -e "$gd/rebase-apply" ]; then echo 'a rebase under way'; return; fi
+	left=$(git -C "$1" reflog show --format=%gs HEAD 2>/dev/null |
+		awk '$1 == "checkout:" && $4 ~ /^[0-9a-f]+$/ && length($4) >= 40 { print $4 }' | sort -u)
+	# shellcheck disable=SC2086 # hashes, one word each
+	if [ -n "$left" ] && [ -n "$(git -C "$1" rev-list --ignore-missing -n 1 $left --not --branches --remotes --tags 2>/dev/null)" ]; then
+		echo 'commits on no branch that a checkout left behind'
+		return
+	fi
+	while IFS= read -r -d '' f; do # h, s: assume-unchanged; S: skip-worktree (a sparse checkout's own are not there)
+		case $f in 'h '* | 's '* | 'S '*) [ ! -e "$1/${f#??}" ] || { echo 'a file git was told not to look at'; return; } ;; esac
+	done < <(git -C "$1" ls-files -v -z 2>/dev/null)
+}
+
 # Remove worktree $2 of session $1 ($3 its repository, $4 the pair whose trust it got) when nothing would be lost and
 # take back its trust; otherwise keep it and say so. Only the path run made for session $1 is ever removed.
 drop_worktree() {
-	local s=$1 wt=$2 top=$3 pair=$4 ignored
+	local s=$1 wt=$2 top=$3 pair=$4 ignored hidden
 	case $wt in "$STATE/worktrees/$s".??????) ;; *) return 0 ;; esac
 	case ${wt##*.} in *[!A-Za-z0-9]*) return 0 ;; esac
 	[ -d "$wt" ] && [ ! -L "$wt" ] || return 0
@@ -2070,7 +2090,11 @@ drop_worktree() {
 	if [ -n "$ignored" ]; then
 		echo "kept worktree $wt: it has ignored files ($ignored), which git would delete with it (git -C $top worktree remove --force $wt when done)"
 		echo "kept-worktree: $wt"
-	elif [ -n "$(git -C "$wt" for-each-ref --contains HEAD --count=1 2>/dev/null)" ] &&
+	elif hidden=$(hidden_work "$wt") && [ -n "$hidden" ]; then
+		echo "kept worktree $wt: it has $hidden (git -C $top worktree remove $wt when done)"
+		echo "kept-worktree: $wt"
+	# not any ref: a stash is dropped one day, and a bisect's refs go with the worktree
+	elif [ -n "$(git -C "$wt" for-each-ref --contains HEAD --count=1 refs/heads refs/remotes refs/tags 2>/dev/null)" ] &&
 		git -C "$top" worktree remove "$wt" 2>/dev/null; then
 		echo "removed worktree $wt"
 		forget_trust "$pair" "$wt" --remove "$s"
