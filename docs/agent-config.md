@@ -9,6 +9,7 @@ stay private; what the automation does is in the roles and [migration-checklist.
 | What | Source | Reaches | On change |
 | --- | --- | --- | --- |
 | Working agreements | `agent-baseline.md` (common), `claude-instructions.md` (claude) | every instruction file | hourly from `main` |
+| Job guides, read on demand | `roles/claude/files/agent-guides/` | every agent's shell, `agent-guide show NAME` | each agents apply |
 | Skills | the `claude-skills` plugin | every Claude home | `autoUpdate`, each session; marketplace refresh timer, 30 min; each apply |
 | `delegate` command | `~/.local/bin/delegate` (claude role) runs the plugin's copy | every agent CLI | with the plugin; each agents apply |
 | `token-stats`, `tk` | `~/.local/bin/token-stats` and `tk` (claude role) run `delegate tokens` | every agent CLI | each agents apply |
@@ -18,9 +19,9 @@ stay private; what the automation does is in the roles and [migration-checklist.
 
 Instruction files are `CLAUDE.md` in every managed Claude home, `AGENTS.md` in every Codex home and agy's `GEMINI.md`;
 the hourly sync is described in [auto-updates](auto-updates.md), and its "Machine state" note says when an apply is due.
-Codex and agy have no hook or deny-list equivalent: the baseline is their only shared guidance.
+Codex and agy have no hook or deny-list equivalent: the baseline and the job guides it names are their only shared guidance.
 
-An agent session that needs the owner at a machine adds the step to that machine's `todo-here` list, as the baseline says;
+An agent session that needs the owner at a machine adds the step to that machine's `todo-here` list, as the `owner-steps` guide says;
 the tool, its paths, the spool and the fallback where it is missing are in [todo-here](todo-here.md),
 and `make owner-todo` shows the list.
 
@@ -224,8 +225,9 @@ from a user timer (`agent-notes-sync.timer`, every 10 minutes) and after an `app
 
 ## Job guides
 
-The owner's standing guidance for one kind of job lives in one short file per job in `roles/claude/files/agent-guides/`
-(`review-comments` first: comments on another person's PR, and the form of every reviewer's finding), deployed to
+The owner's standing guidance for one kind of job, and the working rules only that job needs, live in one short file per job in `roles/claude/files/agent-guides/`
+(`review-comments`: comments on another person's PR, and the form of every reviewer's finding; `owner-steps`,
+`review-panel`, `delegate` and `report-problem`: moved out of the baseline to keep what every session loads short), deployed to
 `~/.local/share/agent-guides/` by `make apply CHUNK=agents`. `agent-guide list` names them and `agent-guide show NAME`
 prints one. The baseline tells every agent to read the guide before such a job; scheduled
 and started agents should put `agent-guide show NAME` first in their prompt, so a correction reaches every later run.
@@ -233,8 +235,9 @@ and started agents should put `agent-guide show NAME` first in their prompt, so 
 - **Capture.** When the owner says how a job should be done, the agent adds it to that job's guide in a pull request: dated,
   his words kept, one rule per item. It does not go into the baseline, which every agent rereads on every turn.
 - **Limits.** A guide has a front matter (`job` equal to the file name, `purpose`, `updated`) and stays under 6000 bytes;
-  `scripts/test-agent-guide.py` checks both. Only the owner's own feedback goes in: an agent never adds a rule of its own,
-  and the pull request history shows who changed what.
+  `scripts/test-agent-guide.py` checks both. An agent never adds a rule of its own: a guide holds the owner's feedback and
+  rules moved out of the baseline, which names each guide with the moment to read it. The pull request history shows who
+  changed what.
 - **Not the notes store.** The agent notes store is what agents learn at run time. A guide is curated, reviewed text.
 
 ## Questions never block

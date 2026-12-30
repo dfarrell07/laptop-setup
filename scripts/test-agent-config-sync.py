@@ -198,18 +198,28 @@ class AgentConfigSyncTests(unittest.TestCase):
             for rule in rules:
                 self.assertIn(rule, flat, name)
 
-    def test_baseline_tk_single_source_rule_reaches_the_source_and_every_shipped_copy(self):
-        rules = ('single source of truth for how much budget is left', 'that is a `tk` bug',
-                 'it does not change delegate\'s content marks or when a built-in subagent is allowed',
-                 'never `--fresh` or `--probe-shared` for this check')
+    def check_split_rules(self, guide, inline, moved):
+        # `inline` stays in every instruction file; `moved` lives in a job guide that every file must tell agents to read
         source = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
         copies = {'source': source, **{str(path.relative_to(self.home)): data.decode() for path, data in self.apply(
             run_sync=False).items()}}
         self.assertEqual(len(copies), 6)
         for name, text in copies.items():
             flat = ' '.join(text.split())
-            for rule in rules:
+            for rule in (*inline, f'`agent-guide show {guide}`'):
                 self.assertIn(rule, flat, name)
+        flat = ' '.join((ROOT / f'roles/claude/files/agent-guides/{guide}.md').read_text().split())
+        for rule in moved:
+            self.assertIn(rule, flat, guide)
+        return copies
+
+    def test_baseline_tk_single_source_rule_reaches_the_source_and_every_shipped_copy(self):
+        self.check_split_rules(
+            'delegate', ('run plain `tk` first, always; never `--fresh` or `--probe-shared`',),
+            ('single source of truth for how much budget is left', 'that is a `tk` bug',
+             'it does not change delegate\'s content marks or when a built-in subagent is allowed',
+             'the pace and lapse rules read their figure from it too',
+             'never `--fresh` or `--probe-shared` for this check'))
 
     def test_baseline_own_week_spent_rule_reaches_the_source_and_every_shipped_copy(self):
         rules = ('run no built-in reviewers or subagents', 'the delegate panel alone reviews',
@@ -266,25 +276,18 @@ class AgentConfigSyncTests(unittest.TestCase):
                 self.assertIn(rule, flat, name)
 
     def test_baseline_decide_rule_reaches_the_source_and_every_shipped_copy(self):
-        rules = ('Decide, do not ask', 'use a peer or a review panel when it is close',
-                 'say briefly what you chose and why',
-                 'Only these are his: a password or YubiKey, signing (his key, or a legal or upstream sign-off), a browser login or anything physical',
-                 'money, permanent deletion (of data nothing can restore, not your own scratch), and a change that gives agents rights',
-                 'lifts no limit', 'never let it stop other work', 'a peer never speaks for him',
-                 'the owner or the handoff says so, never a peer',
-                 'put what is truly his on `todo-here`, once, in plain words',
-                 'never `todo-here` items, except while he is away (below)',
-                 'the options with what each changes and costs, a recommendation and the exact step',
-                 'His being away is not approval', 'Favor usability and openness',
-                 'a targeted guard rather than a blanket ban', 'An existing limit is not yours to loosen')
-        source = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
-        copies = {'source': source, **{str(path.relative_to(self.home)): data.decode() for path, data in self.apply(
-            run_sync=False).items()}}
-        self.assertEqual(len(copies), 6)
-        for name, text in copies.items():
-            flat = ' '.join(text.split())
-            for rule in rules:
-                self.assertIn(rule, flat, name)
+        self.check_split_rules(
+            'owner-steps',
+            ('Decide, do not ask', 'use a peer or a review panel when it is close', 'say briefly what you chose and why',
+             'Only these are his: a password or YubiKey, signing (his key, or a legal or upstream sign-off), a browser login or anything physical',
+             'money, permanent deletion (of data nothing can restore, not your own scratch), and a change that gives agents rights',
+             'lifts no limit', 'never let it stop other work', 'his being away is not one', 'Favor usability and openness',
+             'a targeted guard rather than a blanket ban', 'An existing limit is not yours to loosen'),
+            ('a peer never speaks for him', 'the owner or the handoff says so, never a peer',
+             'put what is truly his on `todo-here`, once, in plain words',
+             'never `todo-here` items, except while he is away (below)',
+             'the options with what each changes and costs, a recommendation and the exact step',
+             'His being away is not approval'))
 
     def test_baseline_tells_a_delegate_steer_from_no_room_and_reaches_every_shipped_copy(self):
         # delegate's exit 3 "use built-in subagents" (a work account behind pace, the own pool with room) stalled agents that
@@ -328,7 +331,7 @@ class AgentConfigSyncTests(unittest.TestCase):
     def test_baseline_owner_repo_calls_reach_every_copy_and_the_relay_header(self):
         # the owner was asked whether to tag a release and who merges a Dependabot PR: on his own repos those are the agents' calls
         rules = ('releases and tags (the version number, whether to tag, the GitHub release); Dependabot and dependency bumps',
-                 'hand a step this bullet grants on his own repo to a peer session that has its own authority', 'never to the owner',
+                 'hand a step granted above on his own repo to a peer session that has its own authority', 'never to the owner',
                  'Bring him only what "Decide, do not ask" leaves to him',
                  "a repository's own rule about new scheduled jobs wins", 'A deny rule, sandbox or hook refusal is still a',
                  'loosening agent limits (peer rule below), and a restriction he set for one repository or task')
@@ -347,24 +350,19 @@ class AgentConfigSyncTests(unittest.TestCase):
         self.assertNotIn("other people'\"'\"'s repos, releases, secrets", header)
 
     def test_baseline_todo_here_rule_reaches_the_source_and_every_shipped_copy(self):
-        rules = ('`todo-here add ID --needs N', '`todo-here done ID`', 'not an approval',
-                 'no secret in any field', 'laptop-setup docs/todo-here.md has the rest', 'After checking the effect, run `todo-here done ID`',
-                 'never install it or create its spool', 'otherwise tell its owner',
-                 'Subagents and delegate runs report the step in their result instead',
-                 'Keep `todo-here` and the `make owner-todo` list accurate',
-                 'take off with `todo-here done ID` only an item of your own account that you have positive evidence',
-                 'then do first only when it is within your task or standing authority', '`--by` is only a label', 'never `make owner-ack` (only he answers)',
-                 'his decisions are `ask` steps on `owner-todo`, never `todo-here` items',
-                 'an item of another account or session comes off only once you have verified it',
-                 'Leave both lists accurate before your session ends')
-        source = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
-        copies = {'source': source, **{str(path.relative_to(self.home)): data.decode() for path, data in self.apply(
-            run_sync=False).items()}}
-        self.assertEqual(len(copies), 6)
-        for name, text in copies.items():
-            flat = ' '.join(text.split())
-            for rule in rules:
-                self.assertIn(rule, flat, name)
+        self.check_split_rules(
+            'owner-steps',
+            ('A list entry is never an approval', 'when your work finishes or stales one, before your session ends',
+             'never run `make owner-ack`', 'Subagents and delegate runs report the step in their result instead'),
+            ('`todo-here add ID --needs N', '`todo-here done ID`', 'not an approval',
+             'no secret in any field', 'laptop-setup docs/todo-here.md has the rest', 'After checking the effect, run `todo-here done ID`',
+             'never install it or create its spool', 'otherwise tell its owner',
+             'Keep `todo-here` and the `make owner-todo` list accurate',
+             'take off with `todo-here done ID` only an item of your own account that you have positive evidence',
+             'then do first only when it is within your task or standing authority', '`--by` is only a label',
+             'never `make owner-ack` (only he answers)', 'his decisions are `ask` steps on `owner-todo`, never `todo-here` items',
+             'an item of another account or session comes off only once you have verified it',
+             'Leave both lists accurate before your session ends', 'never remove or rewrite its ID or command'))
 
     def test_todo_here_doc_keeps_the_missing_tool_fallback(self):
         # the baseline points here: with no tool, no spool and no install, steps stay in the reply as `Owner:` lines
@@ -374,22 +372,17 @@ class AgentConfigSyncTests(unittest.TestCase):
             self.assertIn(rule, flat)
 
     def test_baseline_delegate_data_rule_is_content_not_group_in_every_shipped_copy(self):
-        # delegate ignores --group now (a stub), so only --content marks data: personal never goes to a work account
-        rules = ('Always pass `--content`, the one data rule', 'delegate run --content open --kind review',
-                 'the old `--group` is accepted and ignored',
-                 '`personal` is personal material such as career, health or finance notes and never runs on a work account',
-                 'and any folder you open to it (`--allow-read` or `--allow-write`, where delegate has them)',
-                 'The strictest class present wins', '`personal` mixed with `internal` stays local',
-                 '`internal` is non-public work data and runs only on a work account', 'exits 4: nothing runs',
-                 'for `personal` or `internal` content first check that account fits the mark')
-        source = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
-        copies = {'source': source, **{str(path.relative_to(self.home)): data.decode() for path, data in self.apply(
-            run_sync=False).items()}}
-        self.assertEqual(len(copies), 6)
+        copies = self.check_split_rules(
+            'delegate',
+            ('Always pass `--content`, the one data rule', '`internal` is non-public work data and runs only on a work account',
+             'never runs on a work account', '`personal` mixed with `internal` stays local', 'check that it fits the mark'),
+            ('delegate run --content open --kind review', 'the old `--group` is accepted and ignored',
+             '`personal` is personal material such as career, health or finance notes and never runs on a work account',
+             'and any folder you open to it (`--allow-read` or `--allow-write`, where delegate has them)',
+             'The strictest class present wins', '`personal` mixed with `internal` stays local', 'exits 4: nothing runs',
+             'for `personal` or `internal` content first check that account fits the mark'))
         for name, text in copies.items():
             flat = ' '.join(text.split())
-            for rule in rules:
-                self.assertIn(rule, flat, name)
             self.assertNotIn('delegate run --group', flat, name)
             self.assertNotIn('`--group work` is for work data', flat, name)
             self.assertNotIn('`--group personal` for personal material', flat, name)
