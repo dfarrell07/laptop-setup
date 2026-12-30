@@ -478,8 +478,15 @@ class CollectTests(unittest.TestCase):
         lines = {'11-2': 'winter', '6': 'June'}
         self.assertEqual([note(dt.date(2027, m, 9), lines=lines) for m in (10, 11, 1, 2, 3, 6)],
                          ['Plain', 'winter', 'winter', 'winter', 'Plain', 'June'])
-        for bad in ('text', {'x-2': 'no'}):
+        for bad in ('text', {'x-2': 'no'}, {'0': 'no'}, {'13': 'no'}, {'1-2-3': 'no'}, {'1': None}):
             self.assertEqual(collect.animals([{'name': 'x', 'chance': [5] * 12, 'lines': bad}], dt.date(2027, 1, 9)), ([], 1))
+
+    def test_each_part_of_the_list_keeps_only_its_first_rows(self):
+        given = [{'name': f'{icon}{i}', 'icon': icon, 'chance': [5] * 12} for icon in ('bird', 'fish') for i in range(12)]
+        rows = collect.animals(given, dt.date(2027, 1, 16))[0]
+        split = [r['text'] for r in rows].index('Fish to catch')
+        self.assertEqual((split - 1, len(rows) - split - 1), (7, 4))
+        self.assertEqual([sum(not r.get('spare') for r in part) for part in (rows[1:split], rows[split + 1:])], [3, 2])
 
     def test_animals_are_ordered_by_where_they_stand_in_their_own_year(self):
         def animal(name, january, rest):

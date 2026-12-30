@@ -1110,8 +1110,9 @@ extension BoardView {
     // is farther out standing higher and smaller (toward 0 is out to sea). Only its tail sags, more in a light air, so
     // that its way still reads; its shadow lies on the sand below, pointing the same way. It stands out from 15 mph.
     func windsock(_ top: NSPoint, _ toward: CGFloat, _ speed: CGFloat, _ ground: CGFloat) {
-        let droop = (1 - min(speed / 15, 1)) * 1.1, long: CGFloat = 50, tilt: CGFloat = 0.75
+        let droop = (1 - min(speed / 15, 1)) * 1.1, long: CGFloat = 50
         let right = sin(toward), away = cos(toward)
+        let tilt: CGFloat = away >= 0 ? 0.75 : 0.3  // toward the eye it dips less, to stay clear of the pole's foot
         // how far along the ground and how far down the cloth is, at a part of its length
         func reach(_ part: CGFloat) -> (CGFloat, CGFloat) {
             (0..<24).reduce((0, 0)) { sum, i in
