@@ -273,7 +273,7 @@ screen_at() { t display-message -p -t "=$1:" '#{window_activity}' 2>/dev/null; }
 
 # The log names prompt files, never their text
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$LOG"; }
-abspath() { (cd "$1" 2>/dev/null && pwd -P); }
+abspath() { (CDPATH='' cd -P -- "$1" 2>/dev/null && pwd -P); } # -P: a link before a .. is resolved first, as the harness's open does
 under() { case $1/ in "$2"/*) return 0 ;; esac; return 1; }
 
 # Guardrails against a delegated child or a started session starting or stopping sessions, not a security boundary:
@@ -566,6 +566,7 @@ pair_env() {
 # the manager path: from agentd (manager_caller) in run, and from a state directory run recorded as the
 # manager's (via=manager) in _launch. Every other caller gets "unknown --mode".
 mode_args() {
+	case $MODE in *:*) die "unknown --mode '$MODE' for $HARNESS (see agent-start --help)" 2 ;; esac # a colon would match the pair below
 	case $HARNESS:$MODE:${VIA:-} in
 	claude:default:* | claude:acceptEdits:* | claude:plan:* | claude:auto:* | claude:dontAsk:*) MODEARGS="--permission-mode $MODE" ;;
 	codex:read-only:*) MODEARGS='--sandbox read-only --ask-for-approval never' ;;

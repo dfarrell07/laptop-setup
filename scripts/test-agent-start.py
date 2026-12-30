@@ -546,7 +546,8 @@ class AgentStartRefusals(AgentStartBase):
         self.refused(self.start(*self.run_args(group='team')), '--group must be work, personal or auto')
         self.refused(self.start(*self.run_args(name='a b')), '--name may hold only')
         for pair, mode in (('claude/personal', 'bypassPermissions'), ('codex/personal', 'danger-full-access'),
-                           ('agy/personal', 'dangerously-skip-permissions'), ('claude/personal', 'yolo')):
+                           ('agy/personal', 'dangerously-skip-permissions'), ('claude/personal', 'yolo'),
+                           ('claude/personal', 'auto:extra --verbose'), ('agy/personal', 'auto:x')):  # no extra words in a mode
             self.refused(self.start(*self.run_args(pair, extra=['--mode', mode])), f"unknown --mode '{mode}'")
         # bypass is the manager's alone (scripts/test-agentd.py): a caller that is not agentd is refused,
         # with or without the manager's marker variable
@@ -3663,6 +3664,18 @@ class AgentStartAddDirAndSettings(AgentStartBase):
         self.assertNotIn(str(f), meta)
         status = self.start('status', S).stdout
         self.assertIn(f'settings={copy}\n', status)
+
+    def test_a_posture_path_with_a_link_before_dot_dot_names_the_file_the_harness_would_open(self):
+        # a/link -> a/leaf: link/../posture.json is a/posture.json to the kernel (and python), not the file beside link
+        d = self.work / 'a'
+        (d / 'leaf').mkdir(parents=True)
+        (self.work / 'link').symlink_to(d / 'leaf')
+        (d / 'posture.json').write_text('{"permissions": {"deny": ["Read(a)"]}}\n')
+        (d / 'posture.json').chmod(0o600)
+        (self.work / 'posture.json').write_text('{"permissions": {"deny": ["Edit(beside)"]}}\n')
+        (self.work / 'posture.json').chmod(0o600)
+        self.started(extra=['--settings', f'{self.work}/link/../posture.json'])
+        self.assertEqual((self.state() / S / 'settings.json').read_text(), (d / 'posture.json').read_text())
 
     def test_editing_the_posture_file_after_run_changes_nothing_for_the_session(self):
         f = self.settings_file()
