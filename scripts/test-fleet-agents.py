@@ -233,7 +233,9 @@ class EnsureTests(Case):
     def test_on_is_refused_without_a_clean_plan_and_changes_nothing(self):
         cases = [(json.dumps({'result': 'unverified', 'agents': []}), 1),
                  (json.dumps({'result': 'ok', 'agents': []}), 0),  # no standing agent
-                 (json.dumps({'result': 'ok', 'agents': [{'name': 'a', 'state': 'blocked'}]}), 0),
+                 (json.dumps({'result': 'ok', 'start_possible': True, 'agents': [{'name': 'a', 'state': 'blocked'}]}), 0),
+                 (json.dumps({'result': 'ok', 'start_possible': True, 'agents': [{'name': 'a', 'state': 'missing'}]}), 1),  # exit 1 whatever it says
+                 (json.dumps({'result': 'ok', 'start_possible': True, 'agents': [{'name': 'a', 'state': 'missing'}, {'name': 'b', 'state': 'new'}]}), 0),
                  ('not json', 0)]
         for plan, code in cases:
             with self.assertRaises(fa.Refusal, msg=plan):
@@ -479,9 +481,15 @@ class EnsureTests(Case):
 
     def test_a_child_that_never_ends_is_killed_after_the_wait(self):
         started = time.monotonic()
-        with mock.patch.object(fa, 'GROUP_WAIT', 1):
+        real, left = fa.stop_group, []
+
+        def stop(proc):
+            real(proc)
+            left.append(not fa.group_gone(proc.pid))  # looked at here: the child would write long after this test is over
+        with mock.patch.object(fa, 'GROUP_WAIT', 1), mock.patch.object(fa, 'stop_group', stop):
             message = self.stopped_run(FAKE_STOP_1='TERM', FAKE_ORPHAN='1', FAKE_ORPHAN_SLEEP='30')
         self.assertLess(time.monotonic() - started, 25)
+        self.assertEqual(left, [False])
         self.assertNotIn('late write of apply 1', self.logged())  # killed before it wrote
         self.assertIn('so the timer follows the switch put back', message)
 
@@ -926,6 +934,20 @@ class RestageSafetyTests(Case):
             self.agents('none')
         self.assertIn('another make fleet-agents', str(caught.exception))
         self.assertEqual((self.staging / 'swarm/swarm.yml').read_text(), 'old: spec\n')
+
+    def test_a_swap_that_fails_between_its_two_renames_puts_the_old_spec_back(self):
+        self.agents('monitor')
+        before = (self.staging / 'swarm/swarm.yml').read_text()
+        real = os.rename
+
+        def rename(src, dst):
+            if '.new.' in str(src):
+                raise OSError(28, 'No space left on device')
+            real(src, dst)
+        with mock.patch.object(fa.os, 'rename', rename), self.assertRaises(OSError):
+            self.agents('none')
+        self.assertEqual((self.staging / 'swarm/swarm.yml').read_text(), before)
+        self.assertEqual([p.name for p in self.staging.glob('swarm.*')], [])
 
     def test_the_staged_copy_is_private_and_a_nested_link_is_refused(self):
         self.agents('monitor')
