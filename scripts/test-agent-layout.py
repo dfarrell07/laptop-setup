@@ -1350,7 +1350,19 @@ class MacTests(unittest.TestCase):
         d.wants_window(shown, state)
         self.assertNotIn("k", state["opened"])
 
+    def test_a_gap_without_the_agent_starts_the_stable_wait_again(self):
+        now = self.clock()
+        d = self.daemon_setup([("a", "ls", 1)], reopen_closed=True)
+        d.poll()
+        d.poll()  # seen on screen
+        key = next(iter(d.since))
+        with unittest.mock.patch.object(al, "topmost_agent", return_value=None):
+            now[0] += d.STABLE
+            d.poll()
+        self.assertNotIn(key, d.since)
+
     def test_a_viewer_is_given_up_on_while_no_window_is_listed_at_all(self):
+        self.clock()
         d = self.daemon_setup([("a", "ls", 1)], reopen_closed=True)
         self.change(no_window=True, windows=[])
         with unittest.mock.patch.object(al.time, "sleep"):
