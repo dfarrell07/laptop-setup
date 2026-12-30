@@ -88,10 +88,10 @@ ENSURE_ASKS = 6  # refusals of an agent's start (its account, a content mark; ea
 ENSURE_ASK_AGAIN = 3600
 TITLE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 '_.,&():-]{0,59}\Z")  # agent-start --title, before the word count
 # sha256 of the shipped posture files: validate and status show a same-user edit of a deployed copy. no-post is draft-only
-# without the git push rules: the agent pushes branches and posts nothing. It denies pushes to main and ways round the
-# pre-push hook and the gh credential helper, which keep tokens off others' repos
+# without the git push rules: the agent pushes branches and posts nothing. It denies the ways round the pre-push hook and
+# the gh credential helper, which keep tokens off others' repos
 POSTURE_SHA256 = {'draft-only': 'a901519d5ae91889ccbfa8517645bd18990826c26ad18c0b81de405cae643c06',
-                  'no-post': '489736e5ffc6dd747de6ae31711779417114fd8981bcb16a4e9cd6ee12eacc30'}
+                  'no-post': 'c1d6c6fe22b07dc4a319f62e929dc157d20cd0b3263b19c04359be3c6dbeb6b7'}
 LOCK_WAIT = 10  # seconds apply waits for another apply
 NAME_BUDGET = 40  # agent-start's --name cap; the swarm passes <agent>-<sched>-<7 base36 characters>
 
@@ -1008,10 +1008,12 @@ def posture_path(settings, name):
     return os.path.join(os.path.dirname(settings['posture_draft_only']), 'posture-%s.json' % name)
 
 
-def posture_error(settings, names=tuple(POSTURE_SHA256)):
+def posture_error(settings, names=None):
     """Why a deployed posture file is not the shipped one, or None."""
-    for name in names:
+    for name in names or POSTURE_SHA256:
         path = posture_path(settings, name)
+        if not names and name != 'draft-only' and not os.path.lexists(path):
+            continue  # no agent asked for it, and agent-start refuses a start whose file is missing
         try:
             body = read_file_nofollow(path, 65536)
         except (OSError, SwarmError) as exc:

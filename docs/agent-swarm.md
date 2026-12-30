@@ -199,9 +199,9 @@ decision because it lets a restarted agent do more than the tool's default. Afte
 commit (raise `serial`) and one signature. Developer agents that push branches and merge their own pull requests need it;
 note keepers stay
 `draft-only`. A reviewer or tester that only needs to push branches gets `posture: no-post`: the same deny list without the
-`git push` rules, so it still posts, approves and merges nothing. It also denies pushes of main or master, of tags and of
-deletions, `git pushsk`, and the flags that skip the pre-push hook or change the credential helper. Apply `agents_swarm`
-on every machine of the spec before signing one that uses it.
+`git push` rules, so it still posts, approves and merges nothing. It also denies the common ways to skip the pre-push hook or
+change the credential helper; like a `normal` agent, nothing denies a push to its own repository's main. Apply `agents_swarm`
+and `dotfiles` on every machine of the spec before signing one that uses it.
 The deny rules are advice (see Honest limits): they stop the named `git` and `gh`
 write forms, not a script or `curl`, and they leave read-only `gh release list`, `gh secret list` and `git config` open. Which
 entries on a machine those are is recorded in that machine's `CLAUDE.local.md` and its private spec, not here.
@@ -259,7 +259,8 @@ neither is a file mode (every agent runs as the same user).
   the snapshots and (once the engine exists) stop its timer. It cannot make an unsigned spec verify, so tampering shows in
   `status`, but nothing here stops it. Checking that the snapshot was written by the owner's own user, not merely owned
   by it, comes with the engine (P2).
-- **Posture is advice under `auto`.** `draft-only` sessions will get deny rules (agent-start `--settings`) for pushes and posts, but
+- **Posture is advice under `auto`.** `draft-only` sessions will get deny rules (agent-start `--settings`) for pushes and posts
+  (`no-post` sessions for posts), matched against the command's text, so
   Bash deny rules can be bypassed (`curl`, a script), and `delegate run` reaches other accounts. The strong control for a
   reviewer is a read-only token, an owner decision for a later phase.
 - **Same-user changes after the check.** The prompt copy a start uses (0600, in a private folder) and the posture file it passes are
