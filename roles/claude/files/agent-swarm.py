@@ -2235,10 +2235,12 @@ def read_ensure_specs(settings):
         return {}
 
 
-def fingerprint(spec, agent):
-    """What a standing agent is started from: its fields and its prompt."""
+def fingerprint(spec, agent, machine):
+    """What a standing agent is started from: its entry as signed (not this tool's reading of it, which an upgrade can change
+    for every running agent at once) and its prompt."""
     body = spec.files.get(agent['prompt'], b'')
-    fields = json.dumps([agent.get(k) for k in AGENT_FIELDS + ('worktree',)], sort_keys=True, default=str).encode('utf-8')
+    entry = [a for a in spec.data['machines'][machine]['agents'] if a.get('name') == agent['name']]
+    fields = json.dumps(entry, sort_keys=True, default=str).encode('utf-8')
     return hashlib.sha256(fields + b'\0' + body).hexdigest()
 
 
@@ -2569,7 +2571,7 @@ def cmd_ensure(args, settings):
                 row['state'] = 'running'
                 book['dead'].pop(agent['name'], None)
                 book['refused'].pop(agent['name'], None)  # started by hand since: the old refusals say nothing about the next start
-                if old and old['session'] == session and old['spec'] != fingerprint(spec, agent):
+                if old and old['session'] == session and old['spec'] != fingerprint(spec, agent, settings['machine']):
                     # a live session is never stopped here: say so until someone does
                     row['why'] = ('runs an older definition than the applied one: close it with `agentd stop %s` and the '
                                   'next run starts it anew' % agent['name'])
@@ -2878,7 +2880,7 @@ def cmd_ensure(args, settings):
                         out['result'] = 'failed'
                         say('warning: ' + row['why'], sys.stderr)
                     out['started'] += 1
-                    started_as[agent['name']] = {'session': row['session'], 'spec': fingerprint(spec, agent)}
+                    started_as[agent['name']] = {'session': row['session'], 'spec': fingerprint(spec, agent, settings['machine'])}
                     try:
                         replace_file(state, ENSURE_SPECS, json.dumps(started_as, sort_keys=True) + '\n')
                     except (OSError, SwarmError) as exc:
