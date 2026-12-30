@@ -1646,6 +1646,87 @@ class Snapshot(Signatures):
                            "            raise SwarmError(why)\n",
                            "")))
 
+    def test_status_calls_nothing_verified_when_the_signer_is_unpinned_or_the_pointer_moved_back(self):
+        # agents-report and fleet-agents trust `verified` and `agents`: both need the signature and the floor, not the digest alone
+        self.sign()
+        self.apply()
+        first = (self.applied() / 'current').read_text()
+        self.resign(2)
+        self.apply()
+        self.assertTrue(self.status_json()['verified'])
+        newest = (self.applied() / 'current').read_text()
+        (self.applied() / 'current').write_text(first)
+        status = self.status_json()
+        self.assertEqual((status['verified'], status['agents']), (False, []))
+        (self.applied() / 'current').write_text(newest)
+        self.assertTrue(self.status_json()['verified'])
+        self.pin(self.make_key('stranger'))
+        status = self.status_json()
+        self.assertEqual((status['verified'], status['agents'], status['signature']), (False, [], 'bad'))
+
+    def test_status_lists_no_agents_of_a_signed_snapshot_that_no_longer_validates(self):
+        # a rule the installed tool gained after the spec was signed
+        self.sign()
+        self.apply()
+        real = SWARM.validate
+
+        def stricter(data, spec, settings, level, machine=None):
+            report, result = real(data, spec, settings, level, machine)
+            report.error('agent rev', 'a newer rule')
+            return report, result
+        with mock.patch.object(SWARM, 'validate', stricter):
+            status = self.status_json()
+        self.assertEqual((status['verified'], status['agents']), (False, []))
+        self.assertTrue(any('a newer rule' in e for e in status['errors']), status['errors'])
+
+    def test_a_snapshot_that_does_not_verify_does_not_raise_the_floor(self):
+        # a folder with a high serial and a digest that fits its name, but no good signature, must not lock out the owner's next spec
+        self.sign()
+        self.apply()
+        self.data['serial'] = 900
+        self.write_spec()
+        forged = SWARM.load_spec(str(self.spec))
+        folder = self.applied() / f'{forged.digest}-{time.time_ns()}-1'
+        shutil.copytree(self.spec, folder)
+        folder.chmod(0o700)
+        (folder / 'swarm.sig').write_text('not a signature\n')
+        self.assertEqual(SWARM.load_applied(self.settings, folder.name).data['serial'], 900)
+        self.assertEqual(SWARM.serial_floor(self.settings)[0], 1)
+        self.resign(2)
+        self.apply()
+
+    def test_a_snapshot_that_was_not_copied_whole_is_never_switched_to(self):
+        self.sign()
+        self.apply()
+        before = (self.applied() / 'current').read_text()
+        self.resign(2)
+        real = SWARM.write_snapshot
+
+        def damaged(stage, spec, meta):
+            real(stage, spec, meta)
+            path = Path(stage) / 'prompts/a.md'
+            path.chmod(0o600)
+            path.write_text('cut')
+        with mock.patch.object(SWARM, 'write_snapshot', damaged):
+            _, err = self.apply(expect=1)
+        self.assertIn('does not match the spec it was copied from', err)
+        self.assertEqual((self.applied() / 'current').read_text(), before)
+        self.assertEqual(self.floor().read_text().split()[0], '1')
+
+    def test_a_spec_edited_while_the_key_waits_is_not_given_the_signature(self):
+        real = subprocess.run
+
+        def slow_touch(argv, *a, **k):
+            result = real(argv, *a, **k)
+            if 'sign' in argv:
+                (self.spec / 'prompts/a.md').write_text('Another task.\n')
+            return result
+        with mock.patch.object(SWARM.subprocess, 'run', slow_touch):
+            code, _, err = self.cli('sign', '--key', str(self.key))
+        self.assertEqual(code, 1)
+        self.assertIn('changed while it was being signed', err)
+        self.assertFalse((self.spec / 'swarm.sig').exists())
+
     def test_a_pointer_moved_back_does_not_lower_the_floor(self):
         self.sign()
         self.apply()
@@ -2834,6 +2915,40 @@ class Ensure(Snapshot):
         self.save_settings()
         self.ensure(module=mutant)
         self.assertEqual(len(self.calls()), 1)
+
+    def test_ensure_is_off_when_the_settings_do_not_name_the_switch(self):
+        del self.settings['ensure_enabled']  # settings a role older than the switch wrote
+        self.save_settings()
+        _, data, _ = self.ensure(expect=0)
+        self.assertEqual((data['enabled'], data['result'], data['started'], self.calls()), (False, 'disabled', 0, []))
+
+    def test_a_signed_snapshot_that_no_longer_validates_or_a_changed_posture_file_starts_nothing(self):
+        real = SWARM.validate
+
+        def stricter(data, spec, settings, level, machine=None):
+            report, result = real(data, spec, settings, level, machine)
+            report.error('agent chief', 'a newer rule')
+            return report, result
+        with mock.patch.object(SWARM, 'validate', stricter):
+            _, data, err = self.ensure(expect=1)
+        self.assertEqual((data['result'], self.calls()), ('unverified', []))
+        self.assertIn('a newer rule', err)
+        self.posture.write_bytes(self.posture.read_bytes() + b' ')
+        _, data, _ = self.ensure(expect=1)
+        self.assertEqual((data['result'], self.calls()), ('unverified', []))
+
+    def test_an_agent_seen_running_or_started_again_gets_a_whole_grace_when_it_dies_later(self):
+        long_ago = time.time() - SWARM.DEAD_GRACE - 5
+        self.book(dead={'chief': long_ago})
+        self.row('running')  # resumed by hand after it was seen dead
+        self.ensure(expect=0)
+        self.assertEqual(self.read_book()['dead'], {})
+        self.row('exited:1')
+        self.ensure(expect=0)
+        self.assertEqual(self.calls(), [])  # dead just now: not replaced on the old time
+        self.book(dead={'chief': long_ago})
+        _, data, _ = self.ensure(expect=0)
+        self.assertEqual((data['started'], self.read_book()['dead']), (1, {}))  # nor is the fresh session, if it dies
 
     def test_an_unverified_snapshot_starts_nothing(self):
         snap = self.current()
