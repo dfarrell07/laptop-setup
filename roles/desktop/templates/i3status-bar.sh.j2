@@ -5,7 +5,7 @@
 # update" (a core package is newer than the boot), "Update failed" (an automatic update job failed), CSB FAIL (IT's last compliance run failed),
 # Owner (first in the bar: steps left for make owner-todo, from its count file), the RAM field's color (memory pressure), MIC (the default microphone: muted, or on in yellow), CTR (running rootless Podman
 # containers), VM (running libvirt guests, with desktop_status_vm), AI (running agents, by provider), with desktop_i3status_vpn one block per configured VPN (up, down, ? or
-# missing; some only while up) and per other active NetworkManager VPN, and NET (download and upload rate of the default-route network card).
+# missing; some only while up) and per other active NetworkManager VPN, NET (download and upload rate of the default-route network card) and SUM (its totals over 1, 5 and 15 minutes).
 # It also takes the bar's clicks (i3bar click_events): VOL mutes, scrolls the volume and right-click opens pavucontrol;
 # MIC mutes; CPU, LOAD, temperatures and RAM open htop; the network and VPN fields open net-menu (Wi-Fi and VPNs)
 # on sway, else nmtui or nm-connection-editor; right-click on a network or VPN field opens nm-connection-editor.
@@ -183,6 +183,42 @@ rate() { # variable bytes-per-second: 4 characters, as 999K, 9.9M, 99M, 9.9G
     printf -v "$1" '%3d%s' $((b / d)) "$u"
   fi
 }
+# SUM: what came and went on that card in the last 1, 5 and 15 minutes, "-" while the history (a sample every 5 s) has
+# none within 30 s of the start of the window, as in the first minutes and after a suspend.
+sum_at=()
+sum_rx=()
+sum_tx=()
+amount() { # variable bytes: MiB or GiB, one decimal under 10
+  local b=$2 u=M d=$((1024 * 1024))
+  ((b >= 1000 * d)) && u=G d=$((d * 1024))
+  if ((b * 10 / d < 100)); then
+    printf -v "$1" '%d.%d%s' $((b * 10 / d / 10)) $((b * 10 / d % 10)) "$u"
+  else
+    printf -v "$1" '%d%s' $((b / d)) "$u"
+  fi
+}
+net_sums() { # microseconds rx tx: appends the SUM field to net_field
+  local now=$1 rx=$2 tx=$3 window from i v w down= up=
+  if ((${#sum_at[@]} == 0 || now - sum_at[${#sum_at[@]} - 1] >= 5000000)); then
+    sum_at+=("$now") sum_rx+=("$rx") sum_tx+=("$tx")
+  fi
+  while ((${#sum_at[@]} > 1 && sum_at[1] <= now - 900000000)); do
+    sum_at=("${sum_at[@]:1}") sum_rx=("${sum_rx[@]:1}") sum_tx=("${sum_tx[@]:1}")
+  done
+  for window in 60 300 900; do
+    from=$((now - window * 1000000)) v=- w=-
+    for ((i = ${#sum_at[@]} - 1; i >= 0; i--)); do
+      ((sum_at[i] <= from)) || continue
+      if ((from - sum_at[i] <= 30000000)); then
+        amount v $((rx - sum_rx[i]))
+        amount w $((tx - sum_tx[i]))
+      fi
+      break
+    done
+    down+=" $v" up+=" $w"
+  done
+  net_field+="$(field netsum "SUM ↓$down ↑$up"),"
+}
 net_update() {
   local name dest mask metric key best= iface= rx tx now down='   -' up='   -' color=
   { # /proc/net/route: Iface Destination Gateway Flags RefCnt Use Metric Mask ... (main table only)
@@ -204,8 +240,11 @@ net_update() {
     rate up $(((tx - net_tx) * 1000000 / (now - net_at)))
     [[ $down == '  0K' ]] && color=$idle
   fi
+  # another card, or counters that started over: the history is not comparable
+  if [[ $iface != "$net_iface" ]] || ((rx < net_rx || tx < net_tx)); then sum_at=() sum_rx=() sum_tx=(); fi
   net_iface=$iface net_at=$now net_rx=$rx net_tx=$tx
   net_field="$(field net "NET ↓$down ↑$up" ${color:+"$color"}),"
+  net_sums "$now" "$rx" "$tx"
 }
 
 # Agents running, by provider: "Claude 2 Codex 1 Gemini 1" (a provider with none is left out, "0" when there is none).
@@ -312,13 +351,13 @@ clicks() {
       volume:5) timeout 2 wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%- ;;
       mic:1) timeout 2 wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle ;;
       cpu_usage:1 | load:1 | cpu_temperature:1 | temp_GPU:1 | temp_SSD:1 | memory:1) in_term htop ;;
-      wireless:1 | ethernet:1 | net:1 | vpn*:1)
+      wireless:1 | ethernet:1 | net:1 | netsum:1 | vpn*:1)
         if [[ -n ${WAYLAND_DISPLAY-} && -x $HOME/.local/bin/net-menu ]] && command -v wofi >/dev/null; then
           launch "$HOME/.local/bin/net-menu"
         elif command -v nmtui >/dev/null; then in_term nmtui; elif command -v nm-connection-editor >/dev/null; then
           launch nm-connection-editor
         fi ;;
-      wireless:3 | ethernet:3 | net:3 | vpn*:3) command -v nm-connection-editor >/dev/null && launch nm-connection-editor ;;
+      wireless:3 | ethernet:3 | net:3 | netsum:3 | vpn*:3) command -v nm-connection-editor >/dev/null && launch nm-connection-editor ;;
       *) continue ;;
     esac </dev/null >/dev/null 2>&1
     pkill -USR1 -P $$ -x i3status
@@ -452,6 +491,9 @@ shrink_text() { # name text level: sets shrunk, the text at that level
 }
 shrink_line() { # level: rewrites $line from its clear forms
   local name rest blk re text
+  # the totals go first
+  re='\{"name":"netsum"[^}]*\}'
+  [[ $line =~ $re ]] && blk=${BASH_REMATCH[0]} && line=${line/",$blk"/}
   for name in load agents cpu_usage cpu_temperature temp_GPU temp_SSD memory disk_info battery wireless volume mic \
     containers vms net; do
     re="\\{\"name\":\"$name\"[^}]*\"full_text\":\"([^\"]*)\"[^}]*\\}"
