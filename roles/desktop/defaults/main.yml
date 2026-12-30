@@ -417,7 +417,7 @@ desktop_aerospace_backups_kept: 2  # copies of replaced aerospace.toml files kep
 desktop_macos_tiling_wm: "{{ desktop_environment == 'aerospace' }}"
 # The sway/i3 bar on macOS: SketchyBar (packages_macos_source_builds) takes the menu bar's place at the top with the
 # AeroSpace workspaces and binding mode on the left and the i3status fields on the right (the desktop_bar_* colors and
-# the desktop_i3status_* timezones, disks and VPNs), and the macOS menu bar auto-hides: it slides in while the pointer
+# the desktop_i3status_* disks and VPNs), and the macOS menu bar auto-hides: it slides in while the pointer
 # is at the top edge. A launchd job runs the bar. Turning it off stops and removes the job and shows the menu bar again.
 # The bar sits above windows and below the menu bar, so clicks on it can reveal the menu bar instead (macOS 27 keeps an
 # invisible menu bar strip there: FelixKratz/SketchyBar#852); it is for reading, keyboard first, like i3bar.

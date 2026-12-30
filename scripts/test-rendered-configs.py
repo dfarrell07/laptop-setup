@@ -1736,6 +1736,17 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual(third['vol']['label'], 'VOL 40%')
             self.assertEqual(third['cpu']['icon.drawing'], 'off')  # CPU is first: no separator
 
+    def test_sketchybar_reads_cpu_load_and_ram_after_the_slow_probes(self):
+        with tempfile.TemporaryDirectory() as name:
+            quiet = ('pmset', 'osascript', 'ps', 'podman', 'scutil', 'route', 'ipconfig', 'networksetup', 'netstat',
+                     'defaults', 'system_profiler', 'ioreg', 'tailscale')
+            stubs = {'__dir': name, **{c: 'exit 1' for c in quiet},
+                     **{c: f"echo {c} >>'{name}/order'; exit 1" for c in ('df', 'iostat', 'sysctl', 'vm_stat')}}
+            self.run_sketchybar_script('sketchybar_status', stubs)
+            order = Path(name, 'order').read_text().split()
+            self.assertLess(max(i for i, c in enumerate(order) if c == 'df'), order.index('iostat'), order)
+            self.assertLess(order.index('iostat'), order.index('sysctl'), order)
+
     def test_sketchybar_update_field_at_each_stage_of_a_macos_update(self):
         def entry(name, version, build=None, macos=True):
             lines = [f'"Display Name" = "{name}";', f'"Display Version" = "{version}";']
