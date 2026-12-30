@@ -1683,17 +1683,18 @@ EOF4
 		sleep 0.1
 		n=$((n + 1))
 	done
+	# a session whose tmux server went down after it noted its launch writes no exit note: it is gone, not up (a harness that
+	# just ended wrote its note before its session went, hence the second look)
+	if [ ! -e "$sdir/exited" ] && ! t has-session -t "=$SESSION" 2>/dev/null && [ ! -e "$sdir/exited" ]; then
+		! lock_for_cleanup || cleanup "$SESSION" >/dev/null 2>&1
+		log "failed $SESSION: gone right after it began"
+		die "$SESSION failed: it ended before it was up"
+	fi
 	if [ -e "$sdir/exited" ]; then
 		sleep 0.2 # its last screen
 		log "exited $SESSION rc=$(cat "$sdir/exited")"
 		die "$SESSION: $HARNESS exited at once (rc $(cat "$sdir/exited")); its last screen: agent-start status $SESSION"
 	fi
-	# a session whose tmux server went down after it noted its launch writes no exit note: it is gone, not up
-	t has-session -t "=$SESSION" 2>/dev/null || {
-		! lock_for_cleanup || cleanup "$SESSION" >/dev/null 2>&1
-		log "failed $SESSION: gone right after it began"
-		die "$SESSION failed: it ended before it was up"
-	}
 	# a harness sitting at a login menu or a usage-limit screen never works: end it, so the caller may use another pair
 	local screen=$sdir/screen.now
 	t capture-pane -p -t "=$SESSION:" 2>/dev/null | cut -c 1-300 > "$screen"
@@ -1779,6 +1780,7 @@ relaunch_check() {
 	why=$(launch_wait "$sdir" "$s") || die "$s failed to start: $why"
 	while [ ! -e "$sdir/exited" ] && [ "$n" -lt "$SETTLE" ]; do sleep 0.1; n=$((n + 1)); done
 	[ ! -e "$sdir/exited" ] || die "$s: $HARNESS exited at once (rc $(cat "$sdir/exited")): agent-start status $s"
+	t has-session -t "=$s" 2>/dev/null || die "$s failed: it ended before it was up" # its server went down, which leaves no exit note
 	# a resumed conversation shows its old text, which may hold any phrase: no screen check without a file to leave out
 	[ -n "$exclude" ] || return 0
 	screen=$sdir/screen.now

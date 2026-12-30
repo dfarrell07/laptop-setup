@@ -1850,7 +1850,8 @@ class AgentStartListStopReap(AgentStartBase):
         result = self.start(*self.run_args(extra=['--no-worktree']), AGENT_START_SETTLE='20')
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn('it ended before it was up', result.stderr)
-        self.assertEqual(self.sessions(), [])
+        self.assertFalse((self.state() / S).exists())  # cleaned up, not left for reap
+        self.assertTrue((self.state() / f'results/{S}.failed').exists())
 
     def test_a_stuck_login_still_exits_3_when_the_lock_for_its_cleanup_stays_taken(self):
         (self.bin / 'claude').write_text('#!/bin/bash\necho "Select login method:"\nexec sleep 300\n')
@@ -5300,6 +5301,15 @@ class AgentStartResume(AgentStartBase):
         result = self.start('resume', S, '--session-id', '3fa9c1d2-0000-4000-8000-123456789abc', AGENT_START_SETTLE='30')
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn('exited at once (rc 7)', result.stderr)
+
+    def test_resume_fails_when_its_session_is_gone_right_after_it_began(self):
+        self.started()
+        self.calls()
+        (self.bin / 'claude').write_text('#!/bin/bash\ntrap "" HUP\n'
+                                         'tmux -S "$HOME/.local/state/agent-start/tmux.sock" kill-server\nexec sleep 5\n')
+        result = self.start('resume', S, '--session-id', '3fa9c1d2-0000-4000-8000-123456789abc', AGENT_START_SETTLE='20')
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('it ended before it was up', result.stderr)
 
     def test_restart_reports_a_fresh_session_that_exits_at_once(self):
         self.started()
