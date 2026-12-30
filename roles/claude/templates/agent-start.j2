@@ -1196,6 +1196,20 @@ taken = {norm(x) for x in sys.argv[2].splitlines() + sys.argv[3].splitlines()}
 sys.exit(0 if t in taken else 1)' "$1" "$titles" "$LIVE"
 }
 
+# Park kept session $1, superseded by another of its title, so that only `revive $1` brings it back; a try's mark goes
+# too, or the sweep that just left it would wait for it
+supersede() {
+	: > "$STATE/$1/parked"
+	rm -f "$STATE/$1/revive-try"
+}
+
+# supersede $1 when a running --keep session holds its title $2: a one-shot under that title only holds it for now
+supersede_by_running() {
+	local x held=''
+	for x in $LIVE; do ! kept "$x" || held+="$x "; done
+	! LIVE=$held title_taken "$2" || supersede "$1"
+}
+
 # Take back the worktree run just made and the session's state directory, for a refusal
 abort_wt() {
 	git -C "$top" worktree remove --force "$wtpath" >/dev/null 2>&1
@@ -1830,7 +1844,7 @@ resume_session() {
 	if [ -n "${REVIVE:-}" ] && alive "$s"; then unlock; echo "running: $s"; return 0; fi
 	# nor joins one that took its title since the login revive looked: at boot the lock is held by the swarm's own starts
 	if [ -n "${REVIVE_TITLE:-}" ] && title_taken "$REVIVE_TITLE"; then
-		: > "$sdir/parked" # superseded, as at the sweep's own look
+		supersede_by_running "$s" "$REVIVE_TITLE" # as at the sweep's own look
 		unlock; echo "not revived: $s (a session started meanwhile has its title)"; return 0
 	fi
 	if [ -n "${REVIVE_LOGIN:-}" ]; then
@@ -1852,7 +1866,7 @@ resume_session() {
 		case $pane in '' | *[!0-9]*) unlock; die "refused: cannot read the pane of $s" ;; esac
 		# the pane's process is this script's _launch, whose one child is the harness: only that child is signalled
 		case $(ps -ww -o command= -p "$pane" 2>/dev/null) in
-		*" _launch $sdir") ;;
+		*" _launch "*"/$s") ;;
 		*) unlock; die "refused: the pane of $s is not agent-start's own launch" ;;
 		esac
 		kids=$(pgrep -P "$pane" 2>/dev/null)
@@ -2536,17 +2550,17 @@ revive() {
 			if alive "$s"; then continue; fi
 			cut_off "$s" || continue
 			# run refuses a title in use, so revive does too: its replacement, started since, does the same work. The older one is
-			# parked, so that it does not come back once the replacement has ended
+			# parked when the replacement is a --keep one, so that it does not come back once that has ended
 			load_live
 			title=$(meta_get "$STATE/$s" title)
 			if [ -n "$title" ] && title_taken "$title"; then
-				[ -n "$dry" ] || : > "$STATE/$s/parked"
+				[ -n "$dry" ] || supersede_by_running "$s" "$title"
 				echo "not revived: $s (a running session has its title; agent-start revive $s continues it anyway)"
 				continue
 			fi
 			# one try per title and sweep: a newer one that failed gets the title on the next try, not an older one now
 			if [ -n "$title" ] && LIVE='' title_taken "$title" "$tried"; then # as run compares titles
-				[ -n "$dry" ] || : > "$STATE/$s/parked"
+				[ -n "$dry" ] || supersede "$s"
 				echo "not revived: $s (a newer session of its title is tried first)"; continue
 			fi
 		fi

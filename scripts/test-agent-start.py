@@ -4622,7 +4622,9 @@ class AgentStartResume(AgentStartBase):
         self.assertTrue(wait_for(lambda: len(self.calls()) == 1))
         self.reboot()
         other = S[:-2] + 'zz'
-        self.started(name='zz', extra=['--title', 'Other'])
+        self.started(name='zz', extra=['--keep', '--title', 'Other'])
+        mark = self.state() / S / 'revive-try'  # of an earlier failed try
+        mark.write_text('4 1\n')
         lock = open(self.state() / 'lock.flock', 'a')
         self.addCleanup(lock.close)
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -4632,12 +4634,14 @@ class AgentStartResume(AgentStartBase):
         self.assertTrue(wait_for(lambda: f'revive {S}' in log.read_text()))
         meta = self.state() / other / 'meta'  # as if it had started under the title just now
         meta.write_text(meta.read_text().replace('title=Other', 'title=chief'))
+        (meta.parent / 'meta.sum').write_text(self.digest(meta.parent))
         fcntl.flock(lock, fcntl.LOCK_UN)
         out, err = waiting.communicate(timeout=60)
         self.assertEqual(waiting.returncode, 0, out + err)
         self.assertIn(f'not revived: {S} ', out)
         self.assertEqual(self.sessions(), [other])
         self.assertTrue((self.state() / S / 'parked').exists())
+        self.assertFalse(mark.exists())  # the sweep does not wait for a try it did not make
 
     def test_a_revive_that_fails_does_not_hand_the_title_to_the_older_session_in_the_same_sweep(self):
         self.started(extra=['--keep', '--title', 'Chief'])
@@ -4650,6 +4654,7 @@ class AgentStartResume(AgentStartBase):
             (self.state() / session / 'exited').unlink(missing_ok=True)
         (self.bin / 'claude').write_text('#!/bin/sh\nexit 1\n')
         self.assertEqual(self.start('revive', '--dry-run').stdout.count('would revive'), 1)
+        self.assertFalse((self.state() / S / 'parked').exists())  # a dry run parks nothing
         result = self.start('revive')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(f'not revived: {S} ', result.stdout)
