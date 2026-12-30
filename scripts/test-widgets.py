@@ -187,36 +187,80 @@ class CollectTests(unittest.TestCase):
         self.assertEqual([(r['text'], r['color']) for r in card['rows']], [('Surge', 'bad'), ('Alert', 'warn'), ('Odd', 'warn'), ('Odder', 'warn')])
         self.assertEqual(collect.guarded('Tides', lambda: [][0])['rows'][0]['color'], 'warn')
 
-    def test_waiting_on_you_is_what_the_bar_counts(self):
+    def todo(self, steps, count=None, unknown=0, now=NOW):
+        """The card for owner-todo's files: steps as (name, needs, what)."""
         with tempfile.TemporaryDirectory() as name:
             cache = Path(name)
-            self.assertEqual(collect.todo_card(cache)['rows'][0]['color'], 'warn')  # no count yet
-            (cache / 'owner-count').write_text(f'9 {NOW} 1\n')
-            (cache / 'owner-steps').write_text(''.join(f'step{i}\troot\tmake x\tdo {i}\n' for i in range(9))
+            (cache / 'owner-count').write_text(f'{len(steps) if count is None else count} {NOW} {unknown}\n')
+            (cache / 'owner-steps').write_text(''.join(f'{n}\t{needs}\tmake x\t{what}\n' for n, needs, what in steps)
                                                + 'short\tline\n')
-            card = collect.todo_card(cache, NOW + 60)
-            self.assertEqual((card['title'], card['wide'], len(card['rows'])), ('Waiting on you (9)', True, 10))
-            self.assertEqual([card['rows'][i]['text'] for i in (0, -1)], ['root: do 0', '1 could not be checked'])
-            self.assertEqual(collect.todo_card(cache, NOW + 7 * 3600)['rows'][-1]['text'], 'last update 7 h ago')
-            (cache / 'owner-count').write_text(f'0 {NOW} 0\n')
-            (cache / 'owner-steps').write_text('')
-            self.assertEqual([r['text'] for r in collect.todo_card(cache, NOW)['rows']], ['nothing'])
-            (cache / 'owner-count').write_text(f'3 {NOW} 0\n')  # a count with no steps is not 'nothing'
-            self.assertEqual([r['text'] for r in collect.todo_card(cache, NOW)['rows']], ['3 left: make owner-todo'])
+            return collect.todo_card(cache, now)
+
+    def test_waiting_on_you_is_what_the_bar_counts(self):
+        with tempfile.TemporaryDirectory() as name:
+            self.assertEqual(collect.todo_card(Path(name))['rows'][0]['color'], 'warn')  # no count yet
+        card = self.todo([('a', 'root password', 'do a')], unknown=1, now=NOW + 60)
+        self.assertEqual((card['title'], card['detail'], card['wide']),
+                         ('Waiting on you  1', '1 could not be checked', True))
+        self.assertEqual([(r['name'], r['text']) for r in card['rows']], [('a', 'do a')])
+        self.assertEqual(self.todo([('a', 'you', 'x')], now=NOW + 7 * 3600)['rows'][-1]['text'], 'last update 7 h ago')
+        card = self.todo([])
+        self.assertEqual((card['title'], [r['text'] for r in card['rows']]), ('Waiting on you', ['nothing']))
+        self.assertNotIn('detail', card)
+        self.assertEqual([r['text'] for r in self.todo([], unknown=2)['rows']],
+                         ['nothing found, but not every check ran'])
+        self.assertEqual([r['text'] for r in self.todo([], count=3)['rows']], ['3 left: make owner-todo'])
+
+    def test_waiting_on_you_is_grouped_by_what_each_step_needs(self):
+        card = self.todo([('hands', 'your click in System Settings', 'x'), ('pr', 'your review', 'x'),
+                          ('web', 'SSO', 'x'), ('key', 'a YubiKey touch', 'x'), ('later', 'root', 'NOT READY: x'),
+                          ('sudo [Some Session]', 'root password', 'x')])
+        self.assertEqual([(r.get('lead'), r['name'], r.get('color')) for r in card['rows']],
+                         [('root password', 'sudo', None), (None, 'later', 'dim'), ('YubiKey', 'key', None),
+                          ('browser', 'web', None), ('review', 'pr', None), ('in person', 'hands', None)])
+        self.assertEqual([r['gap'] for r in card['rows'] if 'gap' in r], [4, 10, 10, 10, 10])
+
+    def test_waiting_on_you_shows_five_of_a_group_and_counts_the_rest(self):
+        steps = [('wait', 'root', 'NOT READY: x'), *((f's{i}', 'root', 'x') for i in range(7))]
+        card = self.todo(steps)
+        self.assertEqual([r['name'] for r in card['rows']], ['s0', 's1', 's2', 's3', 's4', '+3 more'])
+        self.assertEqual((card['rows'][-1]['hidden'], card['title']), (3, 'Waiting on you  8'))
+        self.assertEqual(len(self.todo(steps[1:6])['rows']), 5)
+
+    def test_waiting_on_you_shows_a_step_listed_and_queued_once(self):
+        listed = ('lamp', 'your click', 'Short reason. The long one follows')
+        queued = ('lamp [Some Session]', 'in person', 'Replace the bulb in the hall lamp')
+        for steps in ([listed, queued], [queued, listed]):
+            card = self.todo(steps + [('other', 'you', 'x')])
+            self.assertEqual(card['title'], 'Waiting on you  2')
+            self.assertEqual([(r['name'], r['text']) for r in card['rows']],
+                             [('lamp', 'Replace the bulb in the hall lamp'), ('other', 'x')])
+
+    def test_notes_are_shortened_to_their_first_clause(self):
+        self.assertEqual([collect.brief(t) for t in (
+            'Water it (once, outside) today. Then more', 'Paint the fence; then wait', 'Read v1.2 (cut off',
+            'Buy a long ladder for the gutters at the back, then put it away in the shed',
+            'Short, with a comma')],
+            ['Water it today', 'Paint the fence', 'Read v1.2',
+             'Buy a long ladder for the gutters at the back', 'Short, with a comma'])
 
     def test_agents_card_lists_every_recent_session(self):
         with tempfile.TemporaryDirectory() as name:
             now = time.time()
-            for file, age, body in (('named-Mac_Setup-aa.md', 60, '# h\n- Standing: bar work\n'),
-                                    ('named-Idle-bb.md', 120, '# h\n'), ('named-Old-cc.md', 13 * 3600, 'Standing: x\n'),
+            for file, age, body in (('named-Mac_Setup-aa.md', 5, '# h\n- Standing: bar work (widgets); then more\n'),
+                                    ('named-Sam_s_Health-bb.md', 120, '# h\n'),
+                                    ('named-Old-cc.md', 13 * 3600, 'Standing: x\n'),
                                     ('named-Done-dd.md', 90, 'Standing: x\n'), ('named-Done-dd.done', 30, '{}'),
                                     *((f'named-N{i}-ee.md', 200 + i, '') for i in range(20))):
                 path = Path(name, file)
                 path.write_text(body)
                 os.utime(path, (now - age, now - age))
-            rows = collect.agents_card(Path(name), now)['rows']
-        self.assertEqual([r['text'] for r in rows[:2]], ['Mac Setup (1m ago): bar work', 'Idle (2m ago): nothing standing'])
-        self.assertEqual(len(rows), 22)
+            card = collect.agents_card(Path(name), now)
+        self.assertEqual([(r['lead'], r['name'], r['text'], r.get('color')) for r in card['rows'][:2]],
+                         [('now', 'Mac Setup', 'bar work', None), ('2m ago', "Sam's Health", 'nothing standing', 'dim')])
+        self.assertEqual((len(card['rows']), card['detail']), (22, 'by last handoff'))
+        with tempfile.TemporaryDirectory() as name:
+            self.assertEqual([r['text'] for r in collect.agents_card(Path(name))['rows']], ['no handoff in the last 12 h'])
 
     def test_no_string_swift_cannot_read_reaches_the_file(self):
         board = collect.readable({'clocks': [{'label': 5}, {'label': 'a\ud800b', 'timezone': 'UTC'}, 'junk'],
@@ -225,6 +269,9 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(board['cards'][0]['title'], 't?')
         self.assertEqual(board['cards'][0]['rows'][0]['text'], ('two lines  ' + 'x' * 300)[:200])
         json.dumps(board, ensure_ascii=False).encode()
+        card = collect.readable({'clocks': [], 'cards': [{'title': '', 'detail': 'a\nb', 'rows': [
+            {'text': '', 'lead': 'c\td', 'name': 'e\ud800'}]}]})['cards'][0]
+        self.assertEqual((card['detail'], card['rows'][0]['lead'], card['rows'][0]['name']), ('a b', 'c d', 'e?'))
         marks = [{'text': 'a\nb', 'detail': 'c\ud800'}]
         board = collect.readable({'clocks': [], 'cards': [{'title': '', 'rows': [
             {'text': '', 'detail': 'd\ud800', 'chart': {'marks': marks}}]}]})
