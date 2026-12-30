@@ -187,6 +187,22 @@ class MachineLockTests(unittest.TestCase):
         self.assertEqual(self.run_lock('true').returncode, 0)
         self.assertLess(time.monotonic() - started, 5)
 
+    def test_termination_stops_descendants_before_releasing_the_lock(self):
+        with subprocess.Popen(self.command('sh', '-c', "(trap '' TERM; echo ready; exec sleep 4) & wait"),
+                              env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as first:
+            self.assertEqual(first.stdout.readline(), 'ready\n')
+            first.terminate()
+            first.communicate(timeout=3)
+            self.assertNotEqual(first.returncode, 0)
+        self.assertEqual(self.run_lock('true').returncode, 0)
+
+    def test_ctrl_c_reaches_the_job(self):
+        first = self.start(sys.executable, '-c', 'import signal, sys, time; signal.signal(signal.SIGINT, lambda *_: sys.exit(130)); '
+                           'print("ready", flush=True); time.sleep(10)')
+        self.assertEqual(first.stdout.readline(), 'ready\n')
+        first.send_signal(signal.SIGINT)
+        self.assertEqual(first.wait(timeout=4), 130)
+
     def test_a_lock_path_that_is_a_directory_is_an_error_not_a_traceback(self):
         (self.dir / 'gate.lock').mkdir(parents=True)
         self.dir.chmod(0o700)

@@ -458,6 +458,30 @@ class TodoQueueTests(unittest.TestCase):
                 self.assertEqual(self.names(self.merged([], {'items': [dict(row, id='a', uid=uid)]})), [label])
         self.assertEqual(self.names(self.merged([], {'items': [dict(row, id='a', uid=os.geteuid(), by=by + 'x')]})), [f'a [{by}]'])
 
+    def test_only_fresh_good_logins_clear_their_generated_reminders(self):
+        reminder = self.step('login-claude', 'relogin claude', by='logins')
+        queue = {'items': [reminder, dict(reminder, by='manual'), dict(reminder, uid=os.geteuid() + 1, account='work'),
+                           dict(reminder, command='another command')]}
+        for state in ('ok', 'n/a', 'unknown'):
+            logins = {'logins': [{'name': 'claude', 'state': state}]}
+            for live in (True, False):
+                with self.subTest(state=state, live=live):
+                    result = todo.build({'chunks': []}, logins, CATALOG, list(CATALOG), rollout, live=live, queue=queue)
+                    self.assertEqual(len(result['items']), 3 if live and state != 'unknown' else 4)
+                    self.assertIn('login-claude [work, logins]', self.names(result))
+                    self.assertIn('login-claude [manual]', self.names(result))
+                    self.assertIn('another command', [item['command'] for item in result['items']])
+
+    def test_brief_uses_a_live_login_answer_even_with_cached_smoke_checks(self):
+        queue = {'items': [self.step('login-claude', 'relogin claude', by='logins')]}
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(todo, 'live_todo', return_value=queue), \
+                mock.patch.object(todo, 'live_state', return_value={'chunks': []}), mock.patch.object(todo, 'write_count') as write, \
+                mock.patch.object(todo, 'live_logins', return_value={'logins': [{'name': 'claude', 'state': 'ok'}]}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            none = write_registry(directory, 'owner_actions: {}\n')
+            todo.main(['--brief', '--actions', str(none)])
+        self.assertEqual(self.names(write.call_args.args[0]), [])
+
     def test_a_queued_login_task_stays_while_the_login_row_is_not_listed(self):
         rows = [{'name': 'acli', 'state': 'ok'}]
         queued = {'items': [{'id': 'login-acli', 'needs': ['browser login'], 'what': 'x', 'command': 'relogin acli', 'why': ''}]}

@@ -36,18 +36,19 @@ ROOT = Path(__file__).resolve().parent.parent
 LOGIN_TODO = ('missing', 'expiring', 'expired', 'failed')
 
 
-def load_rollout():
-    spec = importlib.util.spec_from_file_location('rollout', ROOT / 'scripts/rollout.py')
+def load_machine_state():
+    spec = importlib.util.spec_from_file_location('machine_state', ROOT / 'scripts/machine-state.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-def live_state(fast=False, seconds=900):
+def live_state(fast=False, seconds=900, checkout=None):
     mode = '--quick' if fast else '--owner'  # --quick reads the cached smoke run: instant, possibly stale
     try:
         out = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/machine-state.py'), 'report', mode, '--json']
-                             + (['--no-save'] if fast else []), capture_output=True, text=True, errors='replace', timeout=seconds)
+                             + (['--no-save'] if fast else []) + (['--checkout', str(checkout)] if checkout else []),
+                             capture_output=True, text=True, errors='replace', timeout=seconds)
     except subprocess.TimeoutExpired:
         raise SystemExit(f'owner-todo: machine-state took over {seconds} s')
     if out.returncode or not out.stdout.strip():
@@ -243,12 +244,11 @@ def command_problem(command, needs=''):
     return ''
 
 
-def todo_items(todo, logged):
+def todo_items(todo, commands):
     """Steps from `todo-here list --json`, as (items, notes). `login-NAME` from this account, with the command of the listed
     login row NAME, is that task (`logins --todo` queued it), so it shows once; another account's item, or one with another
     command, is still shown. Notes say what could not be read: an unreadable queue is not an empty one."""
     items, notes = [], []
-    commands = {row['name']: row['command'] for row in logged}
     rows = todo.get('items') if isinstance(todo, dict) else None
     if not isinstance(rows, list):
         return items, ['queue unreadable: unexpected JSON']
@@ -548,9 +548,14 @@ def is_step(row, item):
     return item['kind'] != 'todo' and command in (item['command'], item.get('fix'))
 
 
-def build(state, logins, catalog, enabled, rollout, live=True, actions=None, acks=None, probe=run_probe, queue=NO_QUEUE):
+def build(state, logins, catalog, enabled, rollout, live=True, actions=None, acks=None, probe=run_probe, queue=NO_QUEUE, logins_live=False):
     logged = login_items(logins)
-    queued, queue_notes = todo_items(queue, logged)
+    commands = {row['name']: row['command'] for row in logged}
+    if (live or logins_live) and not logins.get('failed'):
+        # A named renewal can succeed before the next scheduled queue synchronization.
+        commands.update({row['name']: 'relogin ' + shlex.quote(row['name']) for row in logins.get('logins', [])
+                         if row.get('state') in ('ok', 'n/a') and row.get('name')})
+    queued, queue_notes = todo_items(queue, commands)
     covered = {LOGIN_CHECKS[i['name']] for i in logged if i['name'] in LOGIN_CHECKS}
     rows = {c['name']: c for c in state.get('chunks', [])}
     def chunk_done(name):
@@ -839,6 +844,7 @@ def main(argv=None):
     parser.add_argument('--watch', action='store_true', help='show the list again whenever an apply or an answer changes it (Ctrl-C ends)')
     parser.add_argument('--cached-logins-only', action='store_true',
                         help='with --count: never run the logins tool; no fresh status file counts as could not check (the scheduled job)')
+    parser.add_argument('--checkout', type=Path, help='with --count: read Git state and configuration from this checkout')
     parser.add_argument('--interval', type=float, default=5.0, help=argparse.SUPPRESS)
     parser.add_argument('--rounds', type=int, default=None, help=argparse.SUPPRESS)
     parser.add_argument('--state')
@@ -857,8 +863,11 @@ def main(argv=None):
     except RegistryError as error:
         print(f'owner-todo: {error}', file=sys.stderr)
         return 2
-    rollout = load_rollout()
-    catalog, enabled = rollout.resolve()
+    if args.checkout and not args.count:
+        parser.error('--checkout requires --count')
+    machine_state = load_machine_state()
+    rollout = machine_state.rollout
+    catalog, enabled = machine_state.selection(args.checkout) if args.checkout else rollout.resolve()
     try:
         check_names(actions, catalog)
     except RegistryError as error:
@@ -872,17 +881,20 @@ def main(argv=None):
         if args.watch:  # an edit to a registry shows up on the next redraw; a bad one is an error line, not a dead watcher
             actions = load_actions(registries)
             check_names(actions, catalog)
-        state = json.loads(Path(args.state).read_text()) if args.state else live_state(fast, 30 if fast else 900)
+        state = json.loads(Path(args.state).read_text()) if args.state else live_state(fast, 30 if fast else 900, args.checkout)
+        logins_live = False
         if args.logins:
             logins = json.loads(Path(args.logins).read_text())
         else:
             logins = (args.count or args.fast) and not args.state and cached_logins() or None
             if logins is None:
+                logins_live = not args.cached_logins_only
                 logins = ({'logins': [], 'failed': 'no logins status file under 2 h old (the logins job writes it hourly)'}
                           if args.cached_logins_only else live_logins(seconds))
         queue = (json.loads(Path(args.todo).read_text()) if args.todo else
                  {'items': []} if args.state else live_todo(BRIEF_TODO_SECONDS if args.brief else 10 if args.watch else 30))  # a canned state (tests) has no live queue
-        result = build(state, logins, catalog, enabled, rollout, live=not fast, actions=actions, acks=load_acks(ack_path), queue=queue)
+        result = build(state, logins, catalog, enabled, rollout, live=not fast, actions=actions, acks=load_acks(ack_path),
+                       queue=queue, logins_live=logins_live)
         if not args.state:  # a canned state (tests, replays) is not this machine's count
             write_count(result)
         return result

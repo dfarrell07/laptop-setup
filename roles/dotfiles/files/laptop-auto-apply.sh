@@ -228,11 +228,13 @@ git_clean() {
   local hidden tracked untracked
   # git status does not show changes to files marked skip-worktree (S) or assume-unchanged (lower case): only the
   # encrypted vault may be (make vault-init marks it)
-  hidden=$(git ls-files -v 2>/dev/null | grep -E '^([a-z]|S) ' | cut -c3- | grep -vx 'secrets/vault.yml' | head -n 5)
+  hidden=$(git ls-files -v 2>/dev/null) || { echo "git inspection failed: ls-files -v"; return 1; }
+  hidden=$(printf '%s\n' "$hidden" | grep -E '^([a-z]|S) ' | cut -c3- | grep -vx 'secrets/vault.yml' | head -n 5)
   [ -z "$hidden" ] || { echo "files git does not check for changes: $(printf '%s' "$hidden" | tr '\n' ' ')"; return 1; }
-  tracked=$(git status --porcelain --untracked-files=no 2>/dev/null | cut -c4- | head -n 5)
+  tracked=$(git status --porcelain --untracked-files=no 2>/dev/null) || { echo "git inspection failed: status"; return 1; }
+  tracked=$(printf '%s\n' "$tracked" | cut -c4- | head -n 5)
   [ -z "$tracked" ] || { echo "tracked changes: $(printf '%s' "$tracked" | tr '\n' ' ')"; return 1; }
-  untracked=$(git ls-files --others --exclude-standard 2>/dev/null)
+  untracked=$(git ls-files --others --exclude-standard 2>/dev/null) || { echo "git inspection failed: ls-files --others"; return 1; }
   # The empty lock Fedora's toolbox leaves in the working directory: the wrapper allows it too (parse-config.py)
   if [ ! -L toolbox ] && [ ! -L toolbox/migrate.lock ] && [ -f toolbox/migrate.lock ] && [ ! -s toolbox/migrate.lock ]; then
     untracked=$(printf '%s' "$untracked" | grep -vx 'toolbox/migrate.lock')
@@ -338,7 +340,10 @@ for row in json.load(open(sys.argv[1], encoding="utf-8"))["chunks"]:
                     for c in row.get("checks", {}).values())
     only = warned if str(row.get("evidence", "")).startswith("warning checks: ") and not unchecked else ""
     failing = any(c.get("status") == "FAIL" for c in row.get("checks", {}).values())
-    print(row["name"], row["state"], row.get("verify_checks", 0), int(bool(owner)), only or "-", int(failing))
+    bad = [c for c in row.get("checks", {}).values() if c.get("status") not in ("PASS", "N/A")]
+    root_only = owner and bad and all(c.get("status") in ("FAIL", "WARN") and str(c.get("detail", "")).endswith(" (needs sudo)")
+                                      for c in bad)
+    print(row["name"], row["state"], row.get("verify_checks", 0), int(bool(owner)), only or "-", int(failing), int(bool(root_only)))
 ' "$state_json") || finish error "cannot read make state JSON"
 
 # The last try of a chunk at this commit and config.yml: "<result> <epoch>", or nothing
@@ -382,14 +387,14 @@ for chunk in $chunks; do
   row=$(printf '%s\n' "$rows" | grep -E "^$chunk " | head -n 1)
   # shellcheck disable=SC2086  # split "<chunk> <state> <checks>" into fields
   set -- $row
-  state=${2:-missing} checks=${3:-0} root_pending=${4:-0} state_warnings=${5:--} failing=${6:-0}
+  state=${2:-missing} checks=${3:-0} root_pending=${4:-0} state_warnings=${5:--} failing=${6:-0} root_only=${7:-0}
   case "$state" in DIRTY|PENDING) ;; *) continue ;; esac
   due=$((due + 1))
   # shellcheck disable=SC2046  # "<result> <epoch>" into fields
   set -- $(last_try "$chunk")
   last=${1:-} last_at=${2:-}
   # A root-pending record only holds while the chunk is still waiting for the owner's root apply
-  [ "$last" != root-pending ] || [ "$root_pending" = 1 ] || last=stale
+  [ "$last" != root-pending ] || [ "$root_only" = 1 ] || last=stale
   # A "warned" record (an older runner, which counted any warning as applied) matches nothing: verified again
   case "$last" in
     ok|owner-warned)

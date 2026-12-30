@@ -176,8 +176,9 @@ figure includes it. A plain `make owner-todo` runs the checks, but reuses its ow
   The first two fields are the ones to rely on; more may be added after them. A status bar
   reads that file and never runs a probe itself; treat a file older than a few hours as stale. Any run of `owner-todo`
   refreshes it, an agent's included, and the dotfiles chunk schedules one: the owner-count job (a LaunchAgent on macOS, a
-  systemd user timer on Linux; `roles/dotfiles/tasks/logins_scheduler.yml`) runs the main checkout's `owner-todo.py --count`
-  every 15 minutes and at login, so the count never waits for someone to run it. In `--count` and `--fast` the logins come
+  systemd user timer on Linux; `roles/dotfiles/tasks/logins_scheduler.yml`) runs `owner-todo.py --count`
+  every 15 minutes and at login. The job reads Git state and configuration from the main checkout. The dotfiles apply
+  installs its Python environment, scripts and action registry under `~/.local/libexec/owner-count`. In `--count` and `--fast` the logins come
   from the hourly logins job's status file (`~/.cache/laptop-setup/logins-status.json`) while it is under 2 hours old, so the
   scheduled count checks no login over the network; it passes `--cached-logins-only`, so with no fresh file the logins count
   as could not check instead of being checked live.

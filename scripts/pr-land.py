@@ -47,7 +47,7 @@ def view(number, repo):
     raise RuntimeError(f'gh pr view {number}: {(done.stderr or done.stdout).strip()}')
 
 
-def replaced(repo, head):
+def replaced(repo, head, number):
     """The newest run of the same workflow and event for each older run on HEAD, by the older run's id. A PR closed and
     reopened has several runs on one commit, and GitHub keeps the checks of all of them. A run for another event replaces
     nothing: a manually started run skips the steps that only a pull request's run has."""
@@ -55,13 +55,18 @@ def replaced(repo, head):
     done = gh(['api', f'{path}/actions/runs?head_sha={head}&per_page=100'], check=False)
     newest, out = {}, {}
     for run in sorted(json.loads(done.stdout)['workflow_runs'] if done.returncode == 0 else [], key=lambda run: -run['id']):
-        newer = newest.setdefault((run['workflow_id'], run['event']), run)
+        prs = run.get('pull_requests') or []
+        repo_id = (run.get('repository') or {}).get('id')
+        if len(prs) != 1 or not repo_id or prs[0].get('number') != number or (
+                ((prs[0].get('base') or {}).get('repo') or {}).get('id') != repo_id):
+            continue  # no unambiguous link to this PR
+        newer = newest.setdefault((repo_id, run['workflow_id'], run['event']), run)
         if newer is not run:
             out[str(run['id'])] = newer
     return out
 
 
-def checks(data, repo):
+def checks(data, repo, number):
     """(name, pending, bad, run id or None) for each check of a PR: check runs and commit statuses alike. A bad check of a
     replaced run is pending until the newer run is over, and then gone when that run succeeded: its own checks say how it
     went. A newer run that failed or was cancelled leaves the bad check standing, as its jobs may never reach the rollup."""
@@ -76,7 +81,7 @@ def checks(data, repo):
             bad = item.get('state') in BAD
         match = re.search(r'/actions/runs/(\d+)', item.get('detailsUrl') or item.get('targetUrl') or '')
         out.append((name, pending, bad, match.group(1) if match else None))
-    newer = replaced(repo, data['headRefOid']) if any(bad for _, _, bad, _ in out) else {}
+    newer = replaced(repo, data['headRefOid'], number) if any(bad for _, _, bad, _ in out) else {}
     seen = {(name, run) for name, _, _, run in out}
     settled = []
     for name, pending, bad, run in out:
@@ -157,7 +162,7 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
         if data.get('mergeable') == 'CONFLICTING':
             say(f'#{number} conflicts with its base: rebase it first')
             return 2
-        rolled = checks(data, repo)
+        rolled = checks(data, repo, number)
         pending = [name for name, wait, _, _ in rolled if wait]
         if not rolled:
             pending = ['(no checks reported yet)']  # right after a push the rollup is empty for a while
@@ -232,11 +237,16 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
             return 1
         for _ in range(10):  # the merge commit shows up a moment later
             data = view(number, repo)
+            if data['state'] == 'CLOSED':
+                say(f'#{number} was closed without a merge')
+                return 4
             if data['state'] == 'MERGED' and (data.get('mergeCommit') or {}).get('oid'):
                 return finish(data, repo, number, say)
             sleep(min(args.poll, 3))
-        say(f'MERGED {repo or "this repo"}#{number} unknown')
-        return 0
+        if data['state'] == 'MERGED':
+            return finish(data, repo, number, say)
+        say(f'timed out confirming the merge of #{number}')
+        return 3
 
 
 def finish(data, repo, number, say):

@@ -309,6 +309,16 @@ class Swarm(Base):
             self.assertEqual([r['kind'] for r in rows if r['title'] == 'EVPN' and r['kind'] == 'interactive session'], ['interactive session'])
             self.assertEqual(len([r for r in rows if r['title'] == 'EVPN-open']), 0, rows)  # the swarm session is the agent's row, not an extra
 
+    def test_named_session_is_reserved_before_matching_old_titles(self):
+        agents = [dict(name=n, title=n.title(), pair='claude/test', dir='/home/u/repo') for n in ('alpha', 'beta')]
+        status = {'machine': 'box', 'verified': True, 'agents': agents}
+        for order in (agents, agents[::-1]):
+            self.write('.local/state/fleet-staging/swarm/swarm.yml', json.dumps({'machines': {'box': {'agents': order}}}))
+            old = ar.row('ThinkPad', 'Alpha', 'swarm long-lived agent', state='running', last=NOW, session='claude-test-repo-beta')
+            with mock.patch.object(ar, 'run', fake_run({('agent-swarm', 'status'): (0, json.dumps(status))})):
+                rows = ar.collect_swarm('ThinkPad', 6, self.report(), [old])
+            self.assertEqual({r['name']: r['state'] for r in rows}, {'Alpha': 'stopped', 'Beta': 'running'})
+
     def test_the_swarms_own_session_is_the_agents_whatever_its_title(self):
         # started under an earlier spec's title: the session name is what agent-swarm goes by
         self.write('.local/state/fleet-staging/swarm/swarm.yml', SWARM_YML)
@@ -814,6 +824,14 @@ class Hardening(Base):
         rc, _ = ar.run(['hang'], timeout=2)
         self.assertIsNone(rc)
         self.assertLess(time.time() - t, 10)
+
+    def test_detached_pipe_holder_cannot_extend_the_timeout(self):
+        self.stub('detach', f'''exec "{sys.executable}" -c 'import subprocess, time
+subprocess.Popen(["sleep", "2"], start_new_session=True)
+time.sleep(5)' ''')
+        start = time.monotonic()
+        self.assertIsNone(ar.run(['detach'], timeout=0.4)[0])
+        self.assertLess(time.monotonic() - start, 1.6)
 
     def test_the_overall_deadline_cuts_later_calls(self):
         self.stub('quick', 'echo hi')

@@ -1053,6 +1053,24 @@ sys.exit(int(os.environ.get('ACLI_RC', '0')))
             row = json.loads(self.run_tool([entry], '--json').stdout)['logins'][0]
             self.assertEqual(row['state'], state)
 
+    def test_drive_pull_uses_the_accounts_local_enrollment_and_scope(self):
+        config = self.home / 'rclone.conf'
+        config.write_text('[drive-test-ro]\ntoken = fake\n')
+        entry = self.entry('rclone', name='drive-pull-test', config=str(config), remote='drive-test-ro')
+        self.stub('drive-pull', '''
+import os, sys
+assert sys.argv[1:] == ['status', '--local']
+print('other: token present (not checked with Drive)')
+print(os.environ['STATUS'])
+''')
+        for line, expected in [('test: holds a token that drive-pull auth did not enrol here, so it is not used (drive-pull auth test)', 'missing'),
+                               ('test: not exactly one drive.readonly section: make apply CHUNK=drive_sync', 'missing'),
+                               ('test: not authorized (drive-pull auth test)', 'missing'),
+                               ('test: token present (not checked with Drive)', 'ok'), ('', 'unknown'), ('test: unexpected', 'unknown')]:
+            with self.subTest(line=line):
+                result = self.run_tool([entry], '--json', env={'STATUS': line})
+                self.assertEqual(json.loads(result.stdout)['logins'][0]['state'], expected)
+
     def test_network_failures_are_unknown_and_only_auth_failures_are_missing(self):
         errors = ['dial tcp: connection refused', 'lookup host: no such host', 'network is unreachable',
                   'TLS handshake timeout', 'HTTP 500 Internal Server Error', 'HTTP 503 Service Unavailable',
@@ -2104,7 +2122,8 @@ class RenderingTests(unittest.TestCase):
                                  dotfiles_ci_registry_enabled=True, dotfiles_konflux_api_url='https://cluster.invalid',
                                  claude_extra_config_dirs=['~/.claude-third', '~/.claude-third', '~/.claude-per2',
                                                            '~/.claude-personal2'],
-                                 drive_sync_accounts=['personal'], drive_sync_config='~/.config/rclone/custom.conf',
+                                 drive_sync_accounts=['personal'], drive_sync_readonly_accounts=['a--b', 'sample-'],
+                                 drive_sync_config='~/.config/rclone/custom.conf',
                                  agent_getty_pairs=['claude/agentd'] if profile == 'personal' else ['claude/personal'],
                                  dotfiles_github_user='someone')
                 tasks.append({'name': 'Render ' + system + profile, 'vars': variables, 'ansible.builtin.template': {
@@ -2121,6 +2140,13 @@ class RenderingTests(unittest.TestCase):
                 self.assertEqual('registry-redhat' in names, profile == 'work')
                 self.assertEqual('gcloud-adc' in names, profile == 'work')
                 self.assertEqual('drive-sync-personal' in names, system == 'Linux')
+                if system == 'Linux':
+                    spec = importlib.util.spec_from_file_location('logins', TOOL)
+                    module = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(module)
+                    loaded = [entry['name'] for entry in module.read_entries(path)]
+                    self.assertIn('drive-pull-a--b', loaded)
+                    self.assertIn('drive-pull-sample-', loaded)
                 self.assertEqual('claude-default-keychain' in names, system == 'Darwin')
                 self.assertIn('ci-registry', names)
                 self.assertEqual(names.count('claude-dir-claude-third'), 1)
@@ -2343,26 +2369,56 @@ class RenderingTests(unittest.TestCase):
                     self.run_play(home, tasks=tasks, variables=variables)
                 self.assertFalse((home / '.config/laptop-setup').exists())
 
-    def test_owner_count_job_renders_the_main_checkouts_quick_count(self):
+    def test_owner_count_job_uses_only_deployed_code(self):
         with tempfile.TemporaryDirectory() as directory:
-            home, checkout = Path(directory), '/home/u/laptop-setup'
+            home = Path(directory)
+            checkout = home / 'main'
+            deployed = home / '.local/libexec/owner-count'
+            (checkout / 'scripts').mkdir(parents=True)
+            (checkout / '.venv/bin').mkdir(parents=True)
+            (checkout / '.venv/bin/python3').symlink_to(sys.executable)
+            (checkout / 'group_vars/all').mkdir(parents=True)
+            shutil.copy(ROOT / 'group_vars/all/rollout.yml', checkout / 'group_vars/all')
+            (checkout / 'config.yml').write_text('rollout_enable: []\n')
+            subprocess.run(['git', 'init', '-q', str(checkout)], check=True)
+            subprocess.run(['git', '-C', str(checkout), '-c', 'user.name=test', '-c', 'user.email=t@example.invalid',
+                            'commit', '--allow-empty', '-s', '-qm', 'fixture'], check=True, env=dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null'))
             variables = dict(self.variables, ansible_facts={'user_dir': directory, 'system': 'Darwin'},
-                             dotfiles_homebrew_prefix='/opt/homebrew', _owner_count_checkout=checkout)
-            tasks = [{'name': 'Render ' + name, 'ansible.builtin.template': {
+                             dotfiles_homebrew_prefix='/opt/homebrew', _owner_count_checkout=str(checkout),
+                             _owner_count_dir=str(deployed), role_path=str(ROOT / 'roles/dotfiles'))
+            scheduler = yaml.safe_load((ROOT / 'roles/dotfiles/tasks/logins_scheduler.yml').read_text())
+            block = next(t['block'] for t in scheduler if t['name'].startswith('Refresh the owner step count'))
+            tasks = block[:next(i for i, t in enumerate(block) if 'ansible.builtin.template' in t)]
+            tasks += [{'name': 'Render ' + name, 'ansible.builtin.template': {
                 'src': str(ROOT / 'roles/dotfiles/templates' / (name + '.j2')), 'dest': str(home / name)}}
                 for name in ['owner-count.service', 'owner-count.timer', 'owner-count.plist']]
             self.run_play(home, variables=variables, tasks=tasks)
+            # A branch switch must not replace the counter, its imports, the registry or its probes.
+            for name in ('owner-todo.py', 'machine-state.py', 'rollout.py', 'parse-config.py', 'usb-add.py'):
+                (checkout / 'scripts' / name).write_text('raise SystemExit("ran checkout code")\n')
+            (checkout / 'scripts/owner-actions.yml').write_text('[broken')
             service = (home / 'owner-count.service').read_text()
-            self.assertIn(f'ExecStart="{checkout}/.venv/bin/python3" -I "{checkout}/scripts/owner-todo.py" --count '
-                          '--cached-logins-only\n', service)
-            self.assertIn(f'WorkingDirectory={checkout}\n', service)
             self.assertIn('Nice=15', service)
             self.assertIn('OnUnitActiveSec=15min', (home / 'owner-count.timer').read_text())
             plist = plistlib.loads((home / 'owner-count.plist').read_bytes())
             # an Apple program first, as for the logins job: no "Background Items Added" alert after each edit
-            self.assertEqual(plist['ProgramArguments'], ['/usr/bin/env', checkout + '/.venv/bin/python3', '-I',
-                                                         checkout + '/scripts/owner-todo.py', '--count', '--cached-logins-only'])
-            self.assertEqual(plist['WorkingDirectory'], checkout)
+            argv = plist['ProgramArguments']
+            self.assertEqual(argv[0], '/usr/bin/env')
+            env = dict(HOME=directory, PATH='/usr/bin:/bin', TMPDIR=directory)
+            result = subprocess.run(argv, cwd=plist['WorkingDirectory'], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(result.stdout.strip().isdigit())
+            self.assertEqual(shlex.split(service.split('ExecStart=')[1].splitlines()[0]), argv[1:])
+            self.assertEqual(argv[1:], [str(deployed / 'bin/python3'), '-I', str(deployed / 'scripts/owner-todo.py'),
+                                       '--count', '--cached-logins-only', '--checkout', str(checkout)])
+            self.assertEqual(plist['WorkingDirectory'], str(deployed))
+            self.assertIn(f'WorkingDirectory={deployed}\n', service)
+            registry = yaml.safe_load((deployed / 'scripts/owner-actions.yml').read_text())
+            for action in registry['owner_actions'].values():
+                probe = action.get('probe', {})
+                if probe.get('python'):
+                    script = probe['argv'][0]
+                    self.assertEqual((deployed / script).read_bytes(), (ROOT / script).read_bytes())
             self.assertEqual(plist['StartInterval'], 900)
             self.assertEqual((plist['Nice'], plist['LowPriorityIO'], plist['ProcessType']), (15, True, 'Background'))
             self.assertEqual(plist['StandardInPath'], '/dev/null')

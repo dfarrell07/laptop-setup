@@ -731,6 +731,16 @@ class StateFileTests(unittest.TestCase):
             with mock.patch.dict(os.environ, ALLOW_OLDER='1'), mock.patch('sys.stderr', new_callable=io.StringIO):
                 self.assertEqual(state.main(argv), 0)
 
+    def test_guard_refuses_a_patch_with_different_indentation(self):
+        self.applied_branch('owned/settings.yml', 'parent:\n  enabled: true\n')
+        self.change('owned/settings.yml', 'parent:\nenabled: true\n', 'different nesting')
+        self.assertEqual([files for _, _, files in self.lacking()], [['owned/settings.yml']])
+
+    def test_guard_checks_indentation_even_when_the_commit_metadata_matches(self):
+        self.applied_branch('owned/a', '  enabled: true\n')
+        self.change('owned/a', 'enabled: true\n')
+        self.assertEqual([files for _, _, files in self.lacking()], [['owned/a']])
+
     def test_guard_accepts_the_change_after_a_rebase_merge(self):
         self.applied_branch()
         self.change('elsewhere', 'x\n')

@@ -297,9 +297,23 @@ class AutoApplyTests(unittest.TestCase):
         self.assertIn('desktop', (self.base / 'attempted').read_text())
         self.assertIn('root-pending', (self.base / 'attempted').read_text())
         first = len(self.calls())
+        row = chunk('desktop', 'PENDING', 2, root_pending=True)
+        row['checks'] = {'macos-firewall': {'status': 'FAIL', 'detail': 'off (needs sudo)'}, 'a': {'status': 'PASS'}}
+        self.write_state([row])
         self.assertEqual(self.run_job().returncode, 0)
         self.assertEqual(self.applies(first), [])
         self.assertRegex(self.status(), r"^ok .*waiting for the owner's root apply: desktop")
+
+    def test_root_pending_does_not_hide_a_new_failure(self):
+        self.desktop(root_pending=True)
+        self.assertEqual(self.run_job(FAKE_VERIFY_RC='1', FAKE_VERIFY_OUT=self.ROOT_ONLY).returncode, 0)
+        row = chunk('desktop', 'PENDING', 2, root_pending=True)
+        row['checks'] = {'macos-firewall': {'status': 'PASS'}, 'a': {'status': 'FAIL', 'detail': 'missing'}}
+        self.write_state([row])
+        result = self.run_job(FAKE_VERIFY_RC='1', FAKE_VERIFY_OUT='PASS  macos-firewall\\nFAIL  a — missing\\n'
+                              + self.SUMMARY.format(p=1, w=0, f=1, s=0, t=2))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('verify failed: desktop', self.status())
 
     def test_root_pending_for_owned_and_config_changes_too(self):
         for why in ('owned', 'config'):
@@ -611,6 +625,18 @@ class AutoApplyTests(unittest.TestCase):
         self.assert_skipped(self.run_job(), 'checkout is on feature, not main')
         self.assertEqual(self.calls(), [])
         self.assertFalse((self.base / 'last-ok').exists())
+
+    def test_failed_git_inspection_skips_before_running_checkout_code(self):
+        wrapper = self.bin / 'git'
+        for query in ('ls-files -v', 'ls-files --others', 'status --porcelain'):
+            with self.subTest(query=query):
+                wrapper.write_text(f'#!/bin/sh\ncase "$*" in *"{query}"*) exit 128;; esac\nexec "{shutil.which("git")}" "$@"\n')
+                wrapper.chmod(0o755)
+                if query.startswith('status'):
+                    (self.checkout / 'scripts/parse-config.py').write_text(FAKE_PARSE_CONFIG + '\n# changed\n')
+                self.assert_skipped(self.run_job(), 'git inspection failed')
+                self.assertFalse(self.parse_log.exists())
+                self.assertEqual(self.calls(), [])
 
     def test_skips_tracked_changes(self):
         (self.checkout / '.gitignore').write_text('changed\n')
