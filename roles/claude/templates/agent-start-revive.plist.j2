@@ -22,7 +22,7 @@
   <string>{{ ansible_facts['user_dir'] | e }}</string>
   <key>RunAtLoad</key>
   <true/>
-  <!-- a failed try (no network yet, the run lock held) is made again every 5 minutes, as Restart=on-failure does -->
+  <!-- a failed try (no network yet, the run lock held) is made again at most every 5 minutes, as Restart=on-failure does -->
   <key>KeepAlive</key>
   <dict>
     <key>SuccessfulExit</key>
