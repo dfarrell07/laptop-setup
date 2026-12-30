@@ -1831,6 +1831,8 @@ class MacDaemon:
             self.open(aero, s, sessions, state)
         self.save(state)
 
+    since = None  # key -> when this daemon first saw its viewer
+
     def wants_window(self, s, state):
         """Whether open() should look at a session: one that has not had a window, or, with reopen_closed, one that no
         terminal shows, whose window is not still awaited and whose backoff has passed."""
@@ -1838,10 +1840,12 @@ class MacDaemon:
         if not self.config["reopen_closed"]:
             return not seen
         count, at = state["opened"].get(key, (0, 0))
-        if s["shown"]:
-            if time.time() - at >= self.STABLE:
+        self.since = {} if self.since is None else self.since
+        if s["shown"]:  # a viewer that stayed STABLE clears the count; a passing client does not
+            if time.time() - self.since.setdefault(key, time.time()) >= self.STABLE:
                 state["opened"].pop(key, None)
             return not seen
+        self.since.pop(key, None)
         if key in state["pending"] or (seen and not attach_argv(s)) or count >= self.MAX_OPENS:
             return False
         return not count or time.time() - at >= self.BACKOFF * 2 ** (count - 1)
@@ -1938,7 +1942,7 @@ class MacDaemon:
         """Place a pending session's window if it is there; give up on one that does not show up in GIVE_UP counted
         polls."""
         windows = None if screen_locked() else self.windows(aero)
-        if not windows:  # no list at all, or one without any application's window: AeroSpace sees nothing just now
+        if windows is None or (not windows and s["shown"]):  # no list, or a viewer exists that AeroSpace sees not yet
             return
         shown = self.client_windows(sessions, windows, ps_procs())
         wid = shown.get(s["key"])
