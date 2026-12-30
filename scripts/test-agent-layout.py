@@ -1336,6 +1336,32 @@ class MacTests(unittest.TestCase):
         d.poll()
         self.assertEqual(self.opened(), ["a"])
 
+    def test_a_passing_client_does_not_clear_the_open_count(self):
+        now = self.clock()
+        d = self.daemon_setup(reopen_closed=True)
+        state = {"opened": {"k": [2, now[0]]}, "pending": {}, "seen": []}
+        shown = {"key": "k", "shown": True}
+        d.wants_window(shown, state)
+        d.wants_window({"key": "k", "shown": False, "panes": []}, {"opened": {}, "pending": {}, "seen": []})
+        now[0] += d.STABLE
+        d.wants_window(shown, state)  # seen again only now: not STABLE yet
+        self.assertIn("k", state["opened"])
+        now[0] += d.STABLE
+        d.wants_window(shown, state)
+        self.assertNotIn("k", state["opened"])
+
+    def test_a_viewer_is_given_up_on_while_no_window_is_listed_at_all(self):
+        d = self.daemon_setup([("a", "ls", 1)], reopen_closed=True)
+        self.change(no_window=True, windows=[])
+        with unittest.mock.patch.object(al.time, "sleep"):
+            for _ in range(d.GIVE_UP + 2):
+                d.poll()
+                self.change()
+                self.state["servers"]["default"]["clients"] = []
+                self.save()
+        saved = json.loads((self.home / ".local/state/agent-layout/macos.json").read_text())
+        self.assertEqual((self.opened(), saved["pending"]), (["a"], {}))
+
     def test_daemon_backs_off_and_gives_up_on_a_viewer_that_never_stays(self):
         now = self.clock()
         for failure in ("no_window", "open_fails"):
@@ -1348,8 +1374,10 @@ class MacTests(unittest.TestCase):
                     self.change(windows=[{"window-id": 9, "app-name": "Safari", "app-pid": 9, "workspace": "2"}])
                 times = []
                 with unittest.mock.patch.dict(os.environ, {}), unittest.mock.patch.object(
-                        d, "client_windows", return_value={}):
-                    for _ in range(600):  # 50 minutes of polls
+                        d, "client_windows", return_value={}), \
+                        unittest.mock.patch.object(al, "ps_procs", return_value=al.ps_procs()), \
+                        unittest.mock.patch.object(al.time, "sleep"):  # the clock is faked: no real waits
+                    for _ in range(60):  # 50 minutes of polls, coarse: each starts fake tools
                         before = len(self.calls("open"))
                         if failure == "no_window":
                             self.change()
@@ -1358,7 +1386,7 @@ class MacTests(unittest.TestCase):
                         d.poll()
                         if len(self.calls("open")) > before:
                             times.append(now[0])
-                        now[0] += 5
+                        now[0] += 50
                 gaps = [b - a for a, b in zip(times, times[1:])]
                 self.assertEqual(len(times), d.MAX_OPENS, gaps)
                 self.assertTrue(all(g >= d.BACKOFF * 2 ** i for i, g in enumerate(gaps)), gaps)
