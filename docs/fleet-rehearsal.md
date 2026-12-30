@@ -55,6 +55,23 @@ sessions must end (`agent-start stop` refuses inside an agent's session), and wh
 Not covered here: the scheduled-task path of delegate-cron (Scheduler QA), the real `make apply`, a real user manager, real
 `agent-start` and tmux.
 
+## The first apply on a Mac
+
+launchd, Keychain and the BSD tools are not in the rehearsal. An agent on the Mac runs these once after the first apply (no root, no
+touch) and reports what differs:
+
+1. Every job is loaded, `standard` where it starts agents, and its last exit is 0:
+   `launchctl print gui/$(id -u)/LABEL | grep -E 'spawn type|last exit'` for each label of `launchctl list | grep -E 'laptop-setup|claude-'`
+2. An agent's `claude` has the priority of one in a terminal: `ps -Axo pid,ppid,pri,nice,command | grep '[c]laude'`
+3. The sessions survive the job that started them: once the ensure job is idle, `agent-start list`
+4. No session that ensure started shows a login (Keychain): `agent-start status SESSION`
+5. Both signatures verify with the system's ssh-keygen: `agent-swarm verify; delegate-cron verify`
+6. The timed jobs find their Python: `launchctl kickstart gui/$(id -u)/com.laptop-setup.delegate-cron`, then `delegate-cron status` shows
+   a tick of this minute
+7. A changed job loads again: `make apply CHUNK=delegate_cron NOSUDO=1` after a change to one of its plists. `launchctl bootout` answers 36
+   while the job is still ending; the apply then waits for it.
+8. After a reboot nothing runs before the login (FileVault); after it, the kept sessions and the agents are back within ten minutes.
+
 ## Silent-failure and human-needed risks, ranked
 
 1. Three starts in 24 hours is the cap per agent and every restart counts, so an agent that dies three times is `gave-up`: ensure exits 1
