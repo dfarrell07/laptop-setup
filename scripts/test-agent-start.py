@@ -1818,8 +1818,22 @@ class AgentStartListStopReap(AgentStartBase):
         self.data_group.write_text('#!/bin/sh\n[ -z "$AGENT_START_SESSION" ] || '
                                    'tmux -S "$HOME/.local/state/agent-start/tmux.sock" kill-server\necho personal\n')
         begun = time.monotonic()
-        self.refused(self.start(*args), 'or ended before it did')
+        # the kill reaches the session's own processes a moment after tmux answers: the launcher may still note its launch
+        # and call the harness first, so either text is right, and a harness call may have been recorded
+        result = self.start(*args)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertRegex(result.stderr, 'or ended before it did|it ended before it was up')
+        self.assertEqual(self.sessions(), [])
         self.assertLess(time.monotonic() - begun, 40)
+
+    def test_a_start_fails_when_its_session_is_gone_right_after_it_began(self):
+        # the harness outlives its tmux server (it ignores the hangup) and the launcher does not: nothing notes an exit
+        (self.bin / 'claude').write_text('#!/bin/bash\ntrap "" HUP\n'
+                                         'tmux -S "$HOME/.local/state/agent-start/tmux.sock" kill-server\nexec sleep 5\n')
+        result = self.start(*self.run_args(extra=['--no-worktree']), AGENT_START_SETTLE='20')
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('it ended before it was up', result.stderr)
+        self.assertEqual(self.sessions(), [])
 
     def test_a_stuck_login_still_exits_3_when_the_lock_for_its_cleanup_stays_taken(self):
         (self.bin / 'claude').write_text('#!/bin/bash\necho "Select login method:"\nexec sleep 300\n')
