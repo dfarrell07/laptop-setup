@@ -86,6 +86,8 @@ desktop_status_vm: true
 # named with the CPU's named too ("CPU 43.8°C GPU 37.0°C SSD 32.9°C"); a chip the machine lacks adds nothing; false
 # keeps the CPU number alone.
 desktop_status_extra_temps: true
+# macOS bar: CPU temperature, GPU use, power draw and fan speed after CPU, read with macmon (no root; Apple Silicon)
+desktop_macos_bar_sensors: true
 # Pixels of gap after each field in the Linux bar (swaybar's own default is 9); a narrower gap leaves the workspace buttons
 # room when the fields run to the screen's width. 9 leaves the gaps alone.
 desktop_i3status_separator_width: 5

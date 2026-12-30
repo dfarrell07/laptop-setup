@@ -48,7 +48,7 @@ case $item in
       sound 'set volume input volume 0'
     fi
     ;;
-  cpu | load | ram) limit open -a 'Activity Monitor' ;;
+  cpu | temp | gpu | pwr | fan | load | ram) limit open -a 'Activity Monitor' ;;
   bat) settings com.apple.Battery-Settings.extension ;;
   net | eth) settings com.apple.Network-Settings.extension ;;
   wifi) settings com.apple.wifi-settings-extension ;;
