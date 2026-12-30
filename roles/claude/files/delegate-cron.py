@@ -2045,7 +2045,13 @@ def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic,
         reservation['artifacts'] = {'kind': kind_name[0], 'name': kind_name[1], 'class': content,
                                     'run': os.path.basename(run_dir)}
     ctx.state['launching'].append(reservation)
-    ctx.save_state()
+    try:
+        ctx.save_state()
+    except BaseException:  # a full disk: no saved state names these files, and every tick would leave another pair
+        drop_staged(staged)
+        if run_dir:
+            artifacts_module().drop_empty(run_dir)
+        raise
     # always: the prompt carries text from outside, so the run never reads the home. A delegate without the flag refuses it.
     argv = ['run', '--kind', kind, '--content', content, '--prompt-file', staged, '--confine']
     for path in reads:
