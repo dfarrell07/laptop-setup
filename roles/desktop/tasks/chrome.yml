@@ -451,12 +451,16 @@
           'default_site_settings': desktop_chrome_default_site_settings if _chrome_manage else {},
           'extensions': _chrome_extensions,
           'search_engines': (desktop_chrome_search_engines + desktop_chrome_search_engines_extra)
-            if _chrome_manage else []} }}
+            if _chrome_manage else [],
+          'profile_names': {'agents': agents_chrome_profile_name | default('Agents'),
+                            'main': desktop_chrome_main_profile_name,
+                            'main_directory': desktop_chrome_main_profile_directory} if _chrome_manage else {}} }}
     _chrome_helper: >-
       {{ [ansible_facts.get('python', {}).get('executable', 'python3'), '-I', '-c',
           lookup('ansible.builtin.file', role_path ~ '/files/chrome.py')] }}
     _chrome_prefs_status: "{{ _chrome_prefs.stdout_lines | default([]) | first | default('') }}"
     _chrome_search_status: "{{ _chrome_search.stdout_lines | default([]) | first | default('') }}"
+    _chrome_names_status: "{{ _chrome_names.stdout_lines | default([]) | first | default('') }}"
   block:
     # No secrets: the smoke checks and make chrome-extensions read the same file.
     - name: Write the Chrome settings for the helper
@@ -502,6 +506,26 @@
           WARNING: Chrome is running, so its search engines were not set: quit Chrome ({{ 'Cmd-Q' if is_macos else
           'every window' }}), then run make apply CHUNK=chrome again.
       when: _chrome_search_status == 'running' and _chrome_prefs_status != 'running'
+
+    - name: Name the agents and main personal Chrome profiles
+      ansible.builtin.command:
+        argv: "{{ _chrome_helper + ['names', '-'] + (['--check'] if ansible_check_mode else []) }}"
+        stdin: "{{ _chrome_spec | to_json }}"
+      register: _chrome_names
+      changed_when: _chrome_names_status == 'changed'
+      check_mode: false
+
+    - name: Report a Chrome profile name already taken
+      ansible.builtin.debug:
+        msg: "WARNING: {{ _chrome_names.stderr_lines | join('; ') }}"
+      when: _chrome_names.stderr_lines | default([]) | length > 0
+
+    - name: Warn that Chrome must be closed to name its profiles
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: Chrome is running, so its profiles were not named: quit Chrome ({{ 'Cmd-Q' if is_macos else
+          'every window' }}), then run make apply CHUNK=chrome again.
+      when: _chrome_names_status == 'running' and _chrome_prefs_status != 'running'
 
     - name: Warn that Chrome's data cannot be read
       ansible.builtin.debug:

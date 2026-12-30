@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Chrome profile settings that no policy can set, and an audit of the declared extensions (docs/chrome.md).
 
-Usage: chrome.py prefs SPEC [--check] | search SPEC [--check] | extensions SPEC | policy SPEC | open SPEC
+Usage: chrome.py prefs|search|names SPEC [--check] | extensions SPEC | policy SPEC | open SPEC
 
 SPEC is the JSON the desktop role renders from its desktop_chrome_* variables (~/.config/laptop-setup/chrome.json), or -
 to read it from stdin.
@@ -18,6 +18,9 @@ search     Sets the declared search engines (site-search shortcuts) in each pers
            list; an engine the user added keeps its place when it leaves the list. Same words as prefs, plus
            unsupported (a Web Data this helper cannot read or write; the reason on stderr); nothing is written while
            Chrome runs. --check writes nothing.
+names      Names the profiles the picker would otherwise show as "Person 1" or "Your Chrome": the one in directory Agents
+           (which also gets an orange theme and a fox avatar, once, where it has neither chosen) and the main personal
+           one. Only a default name, or one the helper set, is replaced. Same words as prefs.
 extensions Lists, per personal profile, declared extensions that are missing or disabled and Web Store extensions
            installed by hand that are not declared. Prints "ok", "absent", "blocked" (the data dir or Local State
            cannot be read), or one problem per line.
@@ -53,6 +56,12 @@ COLOR_SCHEMES = {'system': 0, 'light': 1, 'dark': 2}
 POLICY_FILE = 'laptop-setup.json'
 EXCEPTIONS = ('profile', 'content_settings', 'exceptions')
 DEFAULTS = ('profile', 'default_content_setting_values')
+AGENTS_DIRECTORY = 'Agents'  # the directory chrome-agents has Chrome create
+# Chrome's generated names (the flag is_using_default_name is what counts; this covers a Local State without it)
+GENERATED_NAME = re.compile(r'Person [0-9]+|Your Chrome')
+AGENTS_AVATAR = 31  # IDR_PROFILE_AVATAR_31, the origami fox
+AGENTS_COLOR = 0xFFE8710A - 2 ** 32  # orange, as the signed SkColor Chrome stores
+VIBRANT = 3  # ui.mojom.BrowserColorVariant kVibrant
 
 
 def fail(msg):
@@ -158,7 +167,24 @@ def load_spec(path):
             fail(f'policy {name} must be one of {sorted(POLICY_VALUES[name])}, not {policies[name]!r}')
     spec['policies'] = policies
     spec['search_engines'] = check_search_engines(spec.get('search_engines') or [])
+    spec['profile_names'] = check_profile_names(spec.get('profile_names') or {})
     return spec
+
+
+def check_profile_names(names):
+    """{agents, main, main_directory}; an empty name leaves that profile alone."""
+    if not isinstance(names, dict) or not all(isinstance(v, str) for v in names.values()):
+        fail('profile_names must be a map of strings')
+    for key in ('agents', 'main'):
+        name = names.get(key, '')
+        if name and not (len(name) <= 100 and name.strip() == name and printable(name)):
+            fail(f'profile_names.{key}: {name!r} must be at most 100 visible characters')
+    if names.get('main') and names.get('main') == names.get('agents'):
+        fail('the main and agents Chrome profiles cannot have the same name')
+    directory = names.get('main_directory', 'Default')
+    if not re.fullmatch(r'Default|Profile [0-9]+', directory):
+        fail(f'profile_names.main_directory must be Default or "Profile N", not {directory!r}')
+    return names
 
 
 SEARCH_URL = re.compile(rf'https://({LABEL}(?:\.{LABEL})*)(?::([0-9]{{1,5}}))?/[^\s\x00-\x1f\x7f]*')  # fullmatch
@@ -424,6 +450,116 @@ def apply_prefs(spec, check, unreadable):
         partial = {name: units for name, units in applied.items() if name not in written}
         partial.update({name: units for name, units in new_state.items() if name in written})
         write_json(state_file, new_state if complete else partial, 0o600)
+    return 'changed'
+
+
+# --- names ---
+def replaceable_name(info, prefs, ours):
+    """Whether a profile's name is Chrome's own or one the helper set, in both Local State and Preferences (which
+    Chrome copies over Local State when it loads the profile). Anything else is the user's choice."""
+    name, flag = info.get('name'), info.get('is_using_default_name')
+    if not (name == ours or flag is True
+            or (flag is None and isinstance(name, str) and GENERATED_NAME.fullmatch(name))):
+        return False
+    return (get_path(prefs, ('profile', 'using_default_name')) is not False
+            or get_path(prefs, ('profile', 'name')) == ours)
+
+
+def agents_style(info, prefs):
+    """(Preferences writes, Local State writes) for an avatar and theme color, each only where none was chosen."""
+    writes, entry = [], {}
+    if (get_path(prefs, ('profile', 'using_default_avatar')) is not False
+            and not get_path(prefs, ('profile', 'using_gaia_avatar'))
+            and info.get('is_using_default_avatar') is not False and not info.get('use_gaia_picture')):
+        writes += [(('profile', 'avatar_index'), AGENTS_AVATAR), (('profile', 'using_default_avatar'), False),
+                   (('profile', 'using_gaia_avatar'), False)]
+        entry = {'avatar_icon': f'chrome://theme/IDR_PROFILE_AVATAR_{AGENTS_AVATAR}',
+                 'is_using_default_avatar': False, 'use_gaia_picture': False}
+    if not (get_path(prefs, ('extensions', 'theme', 'id')) or get_path(prefs, ('browser', 'theme', 'user_color2'))
+            or get_path(prefs, ('browser', 'theme', 'is_grayscale2'))
+            or get_path(prefs, ('autogenerated', 'theme', 'color'))):
+        writes += [(('extensions', 'theme', 'id'), 'user_color_theme_id'),
+                   (('browser', 'theme', 'user_color2'), AGENTS_COLOR),
+                   (('browser', 'theme', 'color_variant2'), VIBRANT)]
+    return writes, entry
+
+
+def names_file(spec):
+    return Path(spec.get('state_dir') or Path.home() / '.config/laptop-setup') / 'chrome-profile-names.json'
+
+
+def cmd_names(spec, check):
+    """Names the agents profile (directory Agents) and the main personal profile (main_directory). A profile that is
+    missing, whose wanted name another profile has, or whose name the user chose is left alone, as is a main profile
+    that is not personal or is the agents one."""
+    data_dir = Path(spec['user_data_dir']).expanduser()
+    want = spec['profile_names']
+    local_state = data_dir / 'Local State'
+    try:
+        if not (data_dir.is_dir() and local_state.is_file()):
+            return 'absent'
+        try:
+            state = json.loads(local_state.read_text(encoding='utf-8'))
+        except (UnicodeDecodeError, ValueError):
+            return 'unchanged'  # prefs reports it
+        cache = get_path(state, ('profile', 'info_cache'))
+        if not isinstance(cache, dict):
+            return 'unchanged'
+        record = read_json(names_file(spec))
+        ours = record.get('names') if isinstance(record.get('names'), dict) else {}
+        styled = record.get('styled') is True
+        targets = [(AGENTS_DIRECTORY, want.get('agents'))]
+        main = want.get('main_directory', 'Default')
+        info = cache.get(main)
+        if (main in personal_profiles(cache, set(spec['personal_domains']))
+                and info.get('name') != want.get('agents')):
+            targets.append((main, want.get('main')))
+        plans = []
+        for directory, name in targets:
+            info, path = cache.get(directory), data_dir / directory / 'Preferences'
+            if not (name and isinstance(info, dict) and path.is_file()):
+                continue
+            if any(d != directory and isinstance(i, dict) and i.get('name') == name for d, i in cache.items()):
+                print(f'chrome.py: another Chrome profile is already named {name!r}: {directory} is left as it is',
+                      file=sys.stderr)
+                continue
+            prefs = read_json(path)
+            writes, entry = [], {}
+            if replaceable_name(info, prefs, ours.get(directory)):
+                writes = [(('profile', 'name'), name), (('profile', 'using_default_name'), False)]
+                entry = {'name': name, 'is_using_default_name': False}
+            if directory == AGENTS_DIRECTORY and not styled:
+                style, style_entry = agents_style(info, prefs)
+                writes, entry, styled = writes + style, {**entry, **style_entry}, True
+            todo = [(p, v) for p, v in writes if not same(get_path(prefs, p), v)]
+            entry = {k: v for k, v in entry.items() if info.get(k) != v}
+            if todo or entry:
+                plans.append((directory, path, prefs, todo, entry))
+    except PermissionError:
+        return 'blocked'
+    if not plans:
+        if styled and record.get('styled') is not True and not check:
+            write_json(names_file(spec), {'names': ours, 'styled': True}, 0o600)
+        return 'unchanged'
+    if chrome_running(data_dir):
+        return 'running'
+    if check:
+        return 'changed'
+    for directory, path, prefs, todo, entry in plans:
+        if todo:
+            backup(path)
+            for key, value in todo:
+                set_path(prefs, key, value)
+            write_json(path, prefs, path.stat().st_mode & 0o777, compact=True)
+        cache[directory].update(entry)
+        if 'name' in entry or any(key == ('profile', 'name') for key, _ in todo):
+            ours[directory] = cache[directory]['name']
+    if chrome_running(data_dir):  # Chrome started meanwhile: it rewrites Local State itself; re-run
+        return 'running'
+    if any(entry for *_, entry in plans):
+        backup(local_state)
+        write_json(local_state, state, local_state.stat().st_mode & 0o777, compact=True)
+    write_json(names_file(spec), {'names': ours, 'styled': styled}, 0o600)
     return 'changed'
 
 
@@ -750,13 +886,15 @@ def cmd_policy(spec):
 
 
 def main(argv):
-    if len(argv) < 2 or argv[0] not in ('prefs', 'search', 'extensions', 'policy', 'open'):
+    if len(argv) < 2 or argv[0] not in ('prefs', 'search', 'names', 'extensions', 'policy', 'open'):
         sys.exit(__doc__)
     spec = load_spec(argv[1])
     if argv[0] == 'prefs':
         return cmd_prefs(spec, '--check' in argv[2:])
     if argv[0] == 'search':
         return cmd_search(spec, '--check' in argv[2:])
+    if argv[0] == 'names':
+        return cmd_names(spec, '--check' in argv[2:])
     if argv[0] == 'extensions':
         return cmd_extensions(spec)
     if argv[0] == 'open':

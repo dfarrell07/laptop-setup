@@ -111,6 +111,77 @@ class ChromeHelperTests(unittest.TestCase):
     def prefs(self, name):
         return json.loads((self.data / name / 'Preferences').read_text())
 
+    # --- profile names ---
+    def names(self, *args, **spec):
+        spec.setdefault('profile_names', {'agents': 'Agents', 'main': 'Personal', 'main_directory': 'Default'})
+        return self.out('names', *args, **spec)
+
+    def cache(self, name):
+        return json.loads((self.data / 'Local State').read_text())['profile']['info_cache'][name]
+
+    def test_default_names_are_replaced_and_only_agents_is_styled(self):
+        default = {'name': 'Person 1', 'is_using_default_name': True, **consumer()}
+        agents = {'name': 'Your Chrome', 'is_using_default_name': True, **consumer()}
+        self.profile('Default', {'profile': {'name': 'Person 1'}}, default)
+        self.profile('Agents', {'profile': {'name': 'Your Chrome'}}, agents)
+        family = self.profile('Profile 1', {}, {'name': 'Person 2', 'is_using_default_name': True, **consumer()})
+        before = family.read_text()
+        self.assertEqual(self.names('--check'), 'changed')
+        self.assertEqual(self.cache('Default')['name'], 'Person 1')
+        self.assertEqual(self.names(), 'changed')
+        for directory, name in (('Default', 'Personal'), ('Agents', 'Agents')):
+            self.assertEqual((self.cache(directory)['name'], self.cache(directory)['is_using_default_name']),
+                             (name, False))
+            self.assertEqual(self.prefs(directory)['profile']['name'], name)
+            self.assertIs(self.prefs(directory)['profile']['using_default_name'], False)
+        self.assertEqual(self.prefs('Agents')['profile']['avatar_index'], 31)
+        self.assertEqual(self.prefs('Agents')['extensions']['theme']['id'], 'user_color_theme_id')
+        self.assertLess(self.prefs('Agents')['browser']['theme']['user_color2'], 0)
+        self.assertNotIn('extensions', self.prefs('Default'))
+        self.assertNotIn('avatar_index', self.prefs('Default')['profile'])
+        self.assertEqual((family.read_text(), self.cache('Profile 1')['name']), (before, 'Person 2'))
+        self.assertEqual(self.names(), 'unchanged')
+        # a configured name replaces the one set before, but never one chosen in Chrome
+        other = {'agents': 'Agents', 'main': 'Mine', 'main_directory': 'Default'}
+        self.assertEqual(self.names(profile_names=other), 'changed')
+        self.assertEqual(self.cache('Default')['name'], 'Mine')
+        state = json.loads((self.data / 'Local State').read_text())
+        state['profile']['info_cache']['Default']['name'] = 'Chosen'
+        (self.data / 'Local State').write_text(json.dumps(state))
+        self.assertEqual(self.names(), 'unchanged')
+        self.assertEqual(self.cache('Default')['name'], 'Chosen')
+
+    def test_chosen_names_looks_and_work_profiles_are_left_alone(self):
+        chosen = {'name': 'Me', 'is_using_default_name': False, **consumer()}
+        self.profile('Default', {'profile': {'name': 'Me', 'using_default_name': False}}, chosen)
+        self.profile('Agents', {'profile': {'using_default_avatar': False, 'avatar_index': 5},
+                                'extensions': {'theme': {'id': 'x'}}},
+                     {'name': 'Robot', 'is_using_default_name': False})
+        self.assertEqual(self.names(), 'unchanged')
+        self.assertEqual(self.prefs('Agents')['profile']['avatar_index'], 5)
+        shutil.rmtree(self.data / 'Default')
+        self.profile('Default', {}, {'name': 'Person 1', 'is_using_default_name': True, **WORK})
+        self.assertEqual(self.names(), 'unchanged')
+        self.assertEqual(self.cache('Default')['name'], 'Person 1')
+
+    def test_a_taken_name_a_missing_agents_profile_and_a_running_chrome(self):
+        default = {'name': 'Person 1', 'is_using_default_name': True, **consumer()}
+        self.profile('Default', {}, default)
+        self.assertEqual(self.names(profile_names={'agents': 'Agents', 'main': '', 'main_directory': 'Default'}),
+                         'unchanged')
+        self.profile('Profile 1', {}, {'name': 'Agents', 'is_using_default_name': False})
+        self.profile('Agents', {}, {'name': 'Person 2', 'is_using_default_name': True})
+        os.symlink(f'{os.uname().nodename}-{os.getpid()}', self.data / 'SingletonLock')
+        self.assertEqual(self.names(), 'running')
+        self.assertEqual(self.cache('Default')['name'], 'Person 1')
+        (self.data / 'SingletonLock').unlink()
+        self.assertEqual(self.names(), 'changed')
+        self.assertEqual((self.cache('Default')['name'], self.cache('Agents')['name']), ('Personal', 'Person 2'))
+        self.assertNotIn('extensions', self.prefs('Agents'))
+        code, _, err = self.run_helper('names', profile_names={'agents': 'A', 'main': 'A'})
+        self.assertNotEqual(code, 0)
+        self.assertIn('same name', err)
+
     # --- page zoom (every profile) ---
     def test_zoom_in_every_profile_keeps_other_prefs_and_is_idempotent(self):
         default = self.profile('Default', {'browser': {'x': 1}, 'partition': {'per_host_zoom_levels': {'a': 1}}}, WORK)
@@ -796,7 +867,8 @@ class SmokeAloneTests(unittest.TestCase):
                 shutil.copy(ROOT / 'scripts/smoke-test.sh', Path(tmp) / 'scripts/smoke-test.sh')
                 helper = Path(tmp) / 'roles/desktop/files/chrome.py'
                 helper.parent.mkdir(parents=True)
-                helper.write_text('import sys\ncmd = sys.argv[1]\nif cmd == "search":\n    ' + search
+                helper.write_text('import sys\ncmd = sys.argv[1]\nif cmd == "names":\n    print("unchanged")\n'
+                                  'elif cmd == "search":\n    ' + search
                                   + '\nelif cmd == "prefs":\n    print("unchanged")\nelse:\n    print("ok")\n')
                 out = subprocess.run(['bash', str(Path(tmp) / 'scripts/smoke-test.sh'), '--only', 'chrome-profiles'],
                                      capture_output=True, text=True, timeout=300, env=dict(os.environ, HOME=str(home)))

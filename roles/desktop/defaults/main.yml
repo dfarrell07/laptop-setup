@@ -625,6 +625,11 @@ desktop_chrome_manage: true
 # Personal profiles: signed in with a consumer Google account (not Workspace, not managed) of one of these domains.
 # Work, unsigned and other profiles keep only the page zoom.
 desktop_chrome_personal_domains: [gmail.com, googlemail.com]
+# What Chrome's profile picker shows for the main personal profile (in this directory), beside the agents' one
+# (agents_chrome_profile_name, roles/claude/defaults). Only a default name ("Person 1", "Your Chrome") or one set
+# here is replaced, and only in a personal profile; '' leaves it alone. Put a name of your own in config.yml.
+desktop_chrome_main_profile_name: Personal
+desktop_chrome_main_profile_directory: Default
 
 # Extensions for every personal profile. install: false allows one without installing it (no "undeclared" warning).
 # Installed as external extensions (Web Store, user can remove) where this machine's Chrome policy is ours; on a CSB

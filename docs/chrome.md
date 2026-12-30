@@ -17,6 +17,23 @@ these settings are rewritten on every run: a profile that is signed out or unkno
 other profiles get only the page zoom. If `Local State` cannot be read, no profile counts as personal: the run sets only
 the zoom and warns, and the checks warn. The audit output names profile directories, never accounts.
 
+### Names in the profile picker
+
+`make apply CHUNK=chrome` (`files/chrome.py names`) names two profiles so the picker tells them apart, both signed in to
+one person's name otherwise:
+
+- the one in directory `Agents` (which `chrome-agents` has Chrome create): `agents_chrome_profile_name`, `Agents`, with
+  an orange theme and an origami fox avatar;
+- the main personal one (`desktop_chrome_main_profile_directory`, `Default`): `desktop_chrome_main_profile_name`,
+  `Personal`. Set your own in `config.yml`.
+
+Only Chrome's own names ("Person 1", "Your Chrome") or one the helper set before are replaced, so a name you chose
+stays; `''` leaves the main profile alone. The main one must be personal (above), so a work profile is never renamed,
+and no other profile is touched. Nothing is renamed when another profile already has the wanted name (the run says so).
+The avatar and theme are set once, and only where none was chosen; change them in Chrome as you like. Chrome must be
+closed. The picker may show the new color only after that profile has been opened once. If `Agents` does not exist yet,
+run `chrome-agents`, quit Chrome and apply again. `desktop_chrome_manage: false` turns this off.
+
 ## Three levels
 
 - **Enforced**: mandatory policy, `/etc/opt/chrome/policies/managed/laptop-setup.json` from
