@@ -1613,7 +1613,7 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual(labels['ai'], 'Claude 2 Codex 1 Gemini 1')
             self.assertEqual(labels['vpn.0'], 'Tailscale up')
             self.assertEqual(labels['vpn.2'], 'Mullvad missing')
-            self.assertEqual(labels['vpn.nc'], 'VPN Work VPN')
+            self.assertEqual(labels['vpn.nc.0'], 'Work VPN up')
             self.assertEqual(labels['net'], 'NET ↓   - ↑   -')  # no rate before a previous sample
             self.assertEqual(first['eth'], {'drawing': 'off'})
             self.assertIn(labels['wifi'], ('WIFI   -', 'WIFI  82%'))  # the signal is read in the background
@@ -1684,7 +1684,7 @@ class RenderedConfigTests(unittest.TestCase):
 
     def test_sketchybar_three_vpns_each_have_their_own_state_colour_and_cache_entry(self):
         """NetBird (alert_down), Tailscale and Mullvad: vpn.0, 1 and 3 each show their own state (only the NetBird down
-        is red), a timeout keeps the last state of that VPN only, and the items sit before vpn.nc in the bar."""
+        is red), a timeout keeps the last state of that VPN only, and the items sit before the service fields in the bar."""
         quiet = {c: 'exit 1' for c in ('iostat', 'sysctl', 'vm_stat', 'df', 'pmset', 'osascript', 'ps', 'podman', 'scutil',
                                        'route', 'ipconfig', 'networksetup', 'netstat', 'defaults',
                                        'system_profiler', 'ioreg', 'pgrep')}
@@ -1730,6 +1730,26 @@ class RenderedConfigTests(unittest.TestCase):
             items = self.run_sketchybar_script('sketchybar_status_vpns', {'__dir': name, **quiet})
             self.assertNotIn('vpn.4', items)
 
+    def test_sketchybar_names_each_connected_vpn_service_once(self):
+        """One field per macOS VPN service, renamed by desktop_i3status_vpn_names in any case, none for a name that
+        already has a field; more than four share the last slot."""
+        quiet = {c: 'exit 1' for c in ('iostat', 'sysctl', 'vm_stat', 'df', 'pmset', 'osascript', 'ps', 'podman',
+                                       'route', 'ipconfig', 'networksetup', 'netstat', 'defaults', 'system_profiler',
+                                       'ioreg', 'netbird', 'pgrep')}
+
+        def services(*names):
+            return 'printf "%s\\n" ' + ' '.join(f'\'* (Connected)  ABC VPN "{n}" [IPSec]\'' for n in names)
+
+        for names, expected in (
+                (('TAILSCALE', 'WT0', 'One', 'one'), ['NetBird up', 'One up']),
+                (('A', 'B', 'C', 'D', 'E', 'F'), ['A up', 'B up', 'C up', 'D up, E up, F up'])):
+            with self.subTest(names=names), tempfile.TemporaryDirectory() as name:
+                items = self.run_sketchybar_script('sketchybar_status', {
+                    '__dir': name, **quiet, 'netbird': 'exit 1', 'tailscale': 'echo \'"BackendState": "Running"\'',
+                    'mullvad': 'echo Connected', 'scutil': services(*names)})
+                self.assertEqual([items[f'vpn.nc.{i}'].get('label') for i in range(4) if f'vpn.nc.{i}' in items
+                                  and items[f'vpn.nc.{i}'].get('drawing') != 'off'], expected)
+
     def test_sketchybarrc_three_vpns_come_before_the_connected_services(self):
         with tempfile.TemporaryDirectory() as name:
             log = Path(name) / 'calls'
@@ -1740,8 +1760,8 @@ class RenderedConfigTests(unittest.TestCase):
             result = subprocess.run(['bash', str(Path(name) / 'rc')], capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             right = re.findall(r'--add item (\S+) right', log.read_text())[::-1]
-            self.assertEqual(right[right.index('ai') + 1:right.index('net')], ['vpn.0', 'vpn.1', 'vpn.2', 'vpn.3', 'vpn.nc'])
-            self.assertIn('--set vpn.nc drawing=off', log.read_text())  # the services field hides until one connects
+            self.assertEqual(right[right.index('ai') + 1:right.index('net')], ['vpn.0', 'vpn.1', 'vpn.2', 'vpn.3', 'vpn.nc.0', 'vpn.nc.1', 'vpn.nc.2', 'vpn.nc.3'])
+            self.assertIn('--set vpn.nc.0 drawing=off', log.read_text())  # service fields hide until one connects
 
     def test_sketchybar_owner_field_reads_the_owner_todo_count_file(self):
         """Owner N in yellow from ~/.cache/laptop-setup/owner-count ("N <epoch> U"), Owner ? at 0 with U unchecked,
@@ -1874,14 +1894,14 @@ class RenderedConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:
             cache = Path(name, '.cache/sketchybar/vpn')
             cache.parent.mkdir(parents=True)
-            for scutil, label in ((connected, 'VPN Corp VPN'), (hang, 'VPN Corp VPN'), ('exit 1', None)):
+            for scutil, label in ((connected, 'Corp VPN up'), (hang, 'Corp VPN up'), ('exit 1', None)):
                 with self.subTest(scutil=scutil):
                     items = self.run_sketchybar_script('sketchybar_status_vpns', {
                         '__dir': name, **quiet, 'mullvad': 'echo Connected', 'scutil': scutil})
                     if label:
-                        self.assertEqual(items['vpn.nc']['label'], label)
+                        self.assertEqual(items['vpn.nc.0']['label'], label)
                     else:
-                        self.assertEqual(items['vpn.nc'], {'drawing': 'off'})
+                        self.assertEqual(items['vpn.nc.0'], {'drawing': 'off'})
                     os.utime(cache, (time.time() - 60, time.time() - 60))  # the next run asks again
         with tempfile.TemporaryDirectory() as name:  # 255 is an answer of "nothing", whatever the last state was
             cache = Path(name, '.cache/sketchybar/vpn')
@@ -2361,7 +2381,8 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertIn('--subscribe todo mouse.entered mouse.exited mouse.exited.global', log.read_text())
             # added right to left, so reversed they read left to right as on Linux
             self.assertEqual(right[::-1], ['status', 'todo', 'upd', 'cpu', 'load', 'ram', 'disk.0', 'disk.1', 'disk.2',
-                                           'bat', 'vol', 'mic', 'ctr', 'vm', 'ai', 'vpn.0', 'vpn.1', 'vpn.2', 'vpn.nc', 'net', 'eth',
+                                           'bat', 'vol', 'mic', 'ctr', 'vm', 'ai', 'vpn.0', 'vpn.1', 'vpn.2',
+                                           'vpn.nc.0', 'vpn.nc.1', 'vpn.nc.2', 'vpn.nc.3', 'net', 'eth',
                                            'wifi', 'time', 'tz.0', 'tz.1'])
             self.assertEqual(re.findall(r'--add item (ws\.\S+) left', log.read_text()),
                              [f'ws.{w}' for w in [*range(1, 11), 'S']])
