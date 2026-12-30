@@ -5,7 +5,7 @@
 # auto-hides (desktop_macos_bar). Left: AeroSpace workspaces as i3bar buttons (only those that exist: shown or with
 # windows; click to switch) and the binding mode. Right: the i3status fields in the Linux order, kept current by
 # plugins/status.sh, with the clicks the Linux bar takes (plugins/click.sh). Colors are the desktop_bar_* palette.
-{% macro sb(hex) %}0xff{{ (hex | regex_replace('[^0-9a-fA-F]', ''))[-6:] | lower }}{% endmacro %}
+{% macro sb(hex) %}0xff{{ (hex | regex_replace('[^0-9a-fA-F]', ''))[:6] | lower }}{% endmacro %}
 {% set _font = desktop_wm_font_family | regex_replace('[^A-Za-z0-9 ]', '') %}
 set -u
 sketchybar={{ ansible_facts['user_dir'] }}/.local/bin/sketchybar

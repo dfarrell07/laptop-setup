@@ -28,7 +28,9 @@ swapped=$(awk -v m="${swap:-0}" 'BEGIN {printf "%.1f GiB", m / 1024}')
 
 # Resident memory per program, named as people know them; the podman machine is its VM process
 top=$(ps -axo rss=,comm= 2>/dev/null | awk '
-  {n = $0; sub(/^ *[0-9]+ /, "", n); sub(".*/", "", n)  # names may have spaces (Google Chrome Helper)
+  {n = $0; sub(/^ *[0-9]+ /, "", n)
+   if (n ~ /\/claude\/versions\//) n = "claude"  # the native build runs as .../claude/versions/<version>
+   sub(".*/", "", n)  # names may have spaces (Google Chrome Helper)
    if (n ~ /^(krunkit|vfkit|qemu-system-.*)$/) n = "podman VM"
    else if (n == "claude") n = "Claude Code"
    else if (n ~ /^Google Chrome/) n = "Chrome"

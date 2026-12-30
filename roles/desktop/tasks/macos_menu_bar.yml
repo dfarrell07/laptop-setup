@@ -1,0 +1,28 @@
+---
+# roles/desktop/tasks/macos_menu_bar.yml (macOS): the menu bar's auto-hide setting, from macos_bar.yml
+# (_desktop_menu_bar_hide: true or false), and the notification that applies it to running apps.
+- name: Set whether the menu bar auto-hides (macOS)
+  community.general.osx_defaults:
+    domain: NSGlobalDomain
+    key: _HIHideMenuBar
+    type: bool
+    value: "{{ _desktop_menu_bar_hide | bool }}"
+    check_type: false  # a value stored as an int (defaults write -int 1) is compared, not a failure
+    path: "{{ _desktop_defaults_path | default(omit) }}"  # tests: a stub defaults(1)
+  register: _desktop_menu_bar
+
+# What System Settings posts after the menu bar setting changes: running apps hide or show the menu bar at once
+- name: Tell running apps the menu bar setting changed (macOS)
+  ansible.builtin.command:
+    argv:
+      - "{{ _desktop_osascript | default('/usr/bin/osascript') }}"  # tests: a stub
+      - -l
+      - JavaScript
+      - -e
+      - >-
+        ObjC.import('Foundation');
+        $.NSDistributedNotificationCenter.defaultCenter.postNotificationNameObjectUserInfoDeliverImmediately(
+        'AppleInterfaceMenuBarHidingChangedNotification', $(), $(), true)
+  changed_when: true
+  failed_when: false  # without a login session the change applies at the next login
+  when: not ansible_check_mode and _desktop_menu_bar is changed

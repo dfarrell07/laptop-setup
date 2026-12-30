@@ -254,13 +254,13 @@ esac
                                                             'tasks_from': 'macos_bar'}}]}]))
             agents = home / 'Library/LaunchAgents'
 
-            def run(*extra):
+            def run(*extra, failed=False):
                 log.unlink(missing_ok=True)
                 result = subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(play),
                                          '-e', 'desktop_environment=aerospace', *extra], cwd=ROOT,
                     env=dict(os.environ, ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh')),
                     capture_output=True, text=True, timeout=max(120, TEST_TIMEOUT))
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(result.returncode != 0, failed, result.stdout + result.stderr)
                 return (log.read_text() if log.exists() else ''), int(re.findall(r'changed=(\d+)', result.stdout)[-1])
 
             calls, _ = run()
@@ -269,6 +269,9 @@ esac
                 self.assertIn(f'<string>{bin_dir / name}</string>', plist.read_text())
                 self.assertIn(f'launchctl bootstrap gui/501 {plist}', calls)
             self.assertIn('<string>active_color=0xff89b4fa</string>', (agents / 'com.laptop-setup.borders.plist').read_text())
+            run('-e', 'desktop_bar_focused_ws_bg=#285577ff')  # sway's #RRGGBBAA: the alpha is dropped
+            self.assertIn('<string>active_color=0xff285577</string>', (agents / 'com.laptop-setup.borders.plist').read_text())
+            run()
             for name in ('sketchybarrc', 'plugins/status.sh', 'plugins/workspaces.sh', 'plugins/click.sh',
                          'plugins/memory.sh'):
                 self.assertTrue(os.access(home / '.config/sketchybar' / name, os.X_OK), name)
@@ -295,6 +298,19 @@ esac
             self.assertFalse((agents / 'com.laptop-setup.borders.plist').exists())
             self.assertNotIn('com.laptop-setup.borders', calls)
 
+            # A turned-off bar's apply that fails later: the menu bar already shows again
+            menu_bar.write_text('1\n')
+            plist = agents / 'com.laptop-setup.sketchybar.plist'
+            saved = plist.read_text()
+            (bin_dir / 'borders').write_text('#!/bin/sh\n')
+            (bin_dir / 'borders').chmod(0o755)
+            real = launchctl.read_text()
+            launchctl.write_text(real.replace('bootstrap) touch', 'bootstrap) exit 5; touch'))
+            run('-e', 'desktop_macos_bar=false', failed=True)
+            self.assertEqual(menu_bar.read_text().strip(), '0')
+            launchctl.write_text(real)
+            plist.write_text(saved)
+            menu_bar.write_text('1\n')
             # The bar turned off: its job goes and the menu bar shows again; after that the setting is the user's
             calls, _ = run('-e', 'desktop_macos_bar=false')
             self.assertIn('launchctl bootout gui/501/com.laptop-setup.sketchybar', calls)

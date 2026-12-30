@@ -962,6 +962,16 @@ class MacTests(unittest.TestCase):
                                         *moved(105), left(105), left(105), *joined(105), *moved(106), left(106)])
         self.assertEqual(self.mac_state()["columns"], {"1": [[101], [102, 105], [103, 104, 106]]})
 
+    def test_daemon_keeps_a_window_whose_stacking_failed_as_its_own_column(self):
+        self.widths = [1400]  # two columns
+        d = self.daemon_setup([(f"s{i}", "ls", i) for i in range(1, 4)])
+        with unittest.mock.patch.object(d, "stack", return_value=False):
+            d.poll()
+        self.assertEqual(self.mac_state()["columns"], {"1": [[101], [102], [103]]})
+        self.add_session("s4", created=4)
+        d.poll()  # later windows still stack
+        self.assertIn(["join-with", "--window-id", "104", "left"], self.moves())
+
     def test_daemon_waits_for_a_window_and_gives_up(self):
         d = self.daemon_setup([("a", "ls", 1)])
         self.change(no_window=True)
@@ -1211,6 +1221,18 @@ class MacTests(unittest.TestCase):
         self.assertIn("ls-1: opened in Terminal (not moved to workspace 3: AeroSpace did not answer)", out)
         (self.bin / "aerospace").unlink()
         self.assertIn("(not moved to workspace 3: AeroSpace not found)", self.run_main("show", "ls")[1])
+
+    def test_show_goes_on_when_aerospace_hangs_on_a_move(self):
+        real = al.subprocess.run
+
+        def run(argv, **kw):
+            if "move-node-to-workspace" in argv:
+                raise al.subprocess.TimeoutExpired(argv, kw.get("timeout"))
+            return real(argv, **kw)
+        with unittest.mock.patch.object(al.subprocess, "run", run):
+            out = self.run_main("show", "ls")[1]
+        for name in ("ls-1", "job"):
+            self.assertIn(f"{name}: opened in Terminal (AeroSpace did not move it to workspace 3)", out)
 
     def test_show_again_does_not_duplicate_a_local_window(self):
         self.state["servers"]["default"]["clients"].append((501, "ls-1"))
