@@ -73,7 +73,9 @@ class AeroSpaceTests(unittest.TestCase):
                                    OPENED=str(record), LISTED=str(listed)), check=False, timeout=30)
                     self.assertEqual(listed.read_text(), 'Say "It\'s" On\n')  # .app stripped, headings and files dropped
                     self.assertEqual(record.read_text() if record.exists() else None, opened)
-                self.assertIn('using {control down, command down}', bindings['alt-ctrl-l'])  # macOS lock-screen shortcut
+                # locks by itself: no other application scripted, so no Automation prompt
+                self.assertIn('SACLockScreenImmediate()', bindings['alt-ctrl-l'])
+                self.assertNotRegex(bindings['alt-ctrl-l'], r'System Events|tell application')
                 self.assertEqual(re.findall(r'changed=(\d+)', run())[-1], '0')
                 # Managed like the Ghostty config: a re-run replaces hand edits and an old seeded copy (template
                 # updates land), keeping the replaced file beside it
