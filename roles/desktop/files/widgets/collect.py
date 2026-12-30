@@ -528,7 +528,7 @@ def animals(given, today):
         except (KeyError, TypeError, ValueError, AttributeError):
             wrong += 1
     rows = []
-    for fish, title, few, most in ((False, 'Wildlife', 3, 7), (True, 'Fish to catch', 2, 4)):
+    for fish, title, few, most in ((False, 'Wildlife', 3, 12), (True, 'Fish to catch', 2, 7)):
         found = [r for _, r in sorted(groups[fish], key=lambda g: g[0], reverse=True)[:most]]
         if found:
             rows.append(row(title, 'dim', columns=['low', 'over the year', 'high', 'now'],
