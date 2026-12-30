@@ -606,9 +606,9 @@ by the unit as failed; `--quiet` prints nothing when well).
 | Finding | When | Owner step in `todo-here` |
 | --- | --- | --- |
 | `unavailable` | `delegate-cron` is missing, fails or prints no status, on two looks in a row | yes (look at it) |
-| `untrusted` | the catalog is not trusted: nothing starts | yes (one touch to sign); none before the first catalog (`delegate-cron-sign`) |
+| `untrusted` | the catalog is not trusted: nothing starts | yes (`make fleet-sign`); none before the first catalog (`delegate-cron-sign`) |
 | `stale-clock` | no tick for 10 minutes, or never, on two looks in a row (a machine just woken runs its timers in any order) | yes |
-| `stopped:ID` | delegate refused the task (exit 2 or 4) | yes (fix the catalog, sign) |
+| `stopped:ID` | delegate refused the task (exit 2 or 4) | yes (an agent stages the fix, then `make fleet-sign`) |
 | `failing:ID` | `delegate run` (or a prefetch) failed to start the task 3 times in a row (`fails`) | no |
 | `failed:ID` | last outcome `failed`, `no-result`, `stuck`, `lost` or `expired` (a queued item that waited too long) | no |
 | `starved:ID` | due, or with fetched work queued, for 24 hours of watched time and not started, while ticks are fresh | no |
