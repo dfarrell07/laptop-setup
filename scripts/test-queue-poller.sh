@@ -481,11 +481,11 @@ assert_contains "exact Bash command without edits: run with Bash, no edit tools"
 _qdone
 Q_SETUP='git -C "$_Q/clone" remote set-url origin https://github.com/someone-else/testrepo.git' CLAUDE_ACT='echo x > f' _qrun 20 "Origin"
 assert_not_contains "origin mismatch: claude not run" "claude -p" "$_q_gh"
-_q_failed "origin mismatch" "pushes to origin \`https://github.com/someone-else/testrepo.git\`, not github.com/owner/testrepo"
+_q_failed "origin mismatch" "invalid remote.origin.url setting"
 # Pulls from the right repo but pushes elsewhere (a pushurl): refused too
 Q_SETUP='git -C "$_Q/clone" config remote.origin.pushurl "$_Q/elsewhere.git"' CLAUDE_ACT='echo x > f' _qrun 21 "Pushurl"
 assert_not_contains "pushurl mismatch: claude not run" "claude -p" "$_q_gh"
-_q_failed "pushurl mismatch" "pushes to origin \`$_Q/elsewhere.git\`"
+_q_failed "pushurl mismatch" "invalid remote.origin.pushurl setting"
 
 # HOST_LABEL names the host in the "Processing started" comment, and only when set
 CLAUDE_QUEUE_HOST_LABEL=myhost _qrun 12 "Host"
