@@ -2361,6 +2361,15 @@ def stop_dead(settings, agent, session, only='--if-dead'):
     return None, (kept[-1] if kept and os.path.isabs(kept[-1]) else None)  # a worktree it would not remove: the owner's work
 
 
+def switched_off(settings):
+    """Whether starts were switched off since this run began: one that starts several agents takes many minutes, and what stops
+    the timer (`make fleet-ensure-off`) does not end it. Settings that are gone or unreadable count as off."""
+    try:
+        return load_settings(settings['path']).get('ensure_enabled', False) is not True
+    except SwarmError:
+        return True
+
+
 def cmd_ensure(args, settings):
     """Start the standing agents (keepalive: true) of the applied, verified snapshot that are not running. Stops only a
     session of the swarm that has been dead for DEAD_GRACE (listed again just before); fails closed on a snapshot that does not verify, and starts nothing while the switch is off or with --plan.
@@ -2724,6 +2733,10 @@ def cmd_ensure(args, settings):
                         row.update(state='gave-up', why=gave_up(agent['name']))
                     out['result'] = 'failed'
                     continue
+                if switched_off(settings):
+                    row['why'] = 'starts were switched off since this run began: not started'
+                    out['result'] = 'failed'
+                    continue
                 recent.append(now)
                 if not save_book():
                     recent.remove(now)
@@ -2928,6 +2941,7 @@ def main(argv=None):
         args.spec = plain_path(args.spec)
     try:
         settings = load_settings(args.config or CONFIG)
+        settings['path'] = args.config or CONFIG
         return {'validate': cmd_validate, 'plan': cmd_plan, 'sign': cmd_sign, 'verify': cmd_verify, 'apply': cmd_apply,
                 'status': cmd_status, 'results': cmd_results, 'ensure': cmd_ensure}[args.cmd](args, settings)
     except FileNotFoundError as exc:
