@@ -3,7 +3,16 @@
 // Usage: desktop-widgets PYTHON collect.py CONFIG.json OUT.json
 import AppKit
 
-struct Row: Decodable { let text: String; let color: String?; let used: Double?; let target: Double? }
+struct Mark: Decodable { let at: Double; let value: Double; let text: String; let detail: String?; let icon: String? }
+struct Chart: Decodable {
+    let kind: String; let start: Double; let end: Double; let low: Double; let high: Double
+    let points: [[Double]]; let marks: [Mark]
+}
+struct Range: Decodable { let low: Double; let high: Double; let min: Double; let max: Double }
+struct Row: Decodable {
+    let text: String
+    var detail: String?, color: String?, icon: String?, used: Double?, target: Double?, range: Range?, chart: Chart?
+}
 struct Card: Decodable { let title: String; let rows: [Row]; let wide: Bool? }
 struct Clock: Decodable { let label: String; let timezone: String? }
 struct Board: Decodable { let generated: Double?; let clocks: [Clock]; let cards: [Card] }
@@ -15,7 +24,12 @@ func rgb(_ hex: UInt32, _ alpha: CGFloat = 1) -> NSColor {
 }
 let colors = ["dim": rgb(0x9399b2), "good": rgb(0xa6e3a1), "warn": rgb(0xf9e2af), "bad": rgb(0xf38ba8),
               "big": rgb(0xcdd6f4)]
-let plain = rgb(0xcdd6f4)
+let plain = rgb(0xcdd6f4), dim = rgb(0x9399b2), track = rgb(0x45475a)
+// what a temperature looks like, from 20 °F to 100 °F
+let heat = NSGradient(colors: [0x89b4fa, 0x74c7ec, 0x94e2d5, 0xa6e3a1, 0xf9e2af, 0xfab387, 0xf38ba8].map { rgb($0) })!
+func warmth(_ degrees: Double) -> NSColor {
+    heat.interpolatedColor(atLocation: CGFloat(min(max((degrees - 20) / 80, 0), 1)))
+}
 
 // Draws two columns at the screen's left edge (notifications cover its right): the clocks and short cards, then the
 // "wide" cards, which share the height and say how many rows did not fit.
@@ -24,14 +38,155 @@ final class BoardView: NSView {
     let narrow: CGFloat = 420, wide: CGFloat = 840, gap: CGFloat = 14, pad: CGFloat = 14, line: CGFloat = 20
     override var isFlipped: Bool { true }
 
-    func text(_ s: String, _ rect: NSRect, _ size: CGFloat, _ color: NSColor, bold: Bool = false) {
+    func text(_ s: String, _ rect: NSRect, _ size: CGFloat, _ color: NSColor, bold: Bool = false,
+              align: NSTextAlignment = .left) {
         let style = NSMutableParagraphStyle()
+        style.alignment = align
         style.lineBreakMode = .byTruncatingTail
         let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: bold ? .semibold : .regular)
         (s as NSString).draw(in: rect, withAttributes: [.font: font, .foregroundColor: color, .paragraphStyle: style])
     }
 
-    func height(_ row: Row) -> CGFloat { (row.color == "big" ? 40 : line) + (row.used == nil ? 0 : 10) }
+    func height(_ row: Row) -> CGFloat {
+        if let chart = row.chart { return chart.kind == "sea" ? 142 : 126 }
+        return row.color == "big" ? 66 : row.used != nil ? 42 : row.range != nil ? 27 : line
+    }
+
+    // an SF Symbol centered in rect, in its own colors, or in ours when it has none (it would be black)
+    func icon(_ name: String, _ rect: NSRect, _ size: CGFloat) {
+        let ours = ["moon.stars.fill": [rgb(0xf9e2af), plain], "sailboat.fill": [rgb(0xfab387), rgb(0x89dceb)]][name]
+        let style = NSImage.SymbolConfiguration(pointSize: size, weight: .regular)
+            .applying(ours.map { .init(paletteColors: $0) } ?? .preferringMulticolor())
+        guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(style)
+        else { return }
+        let at = NSRect(x: rect.midX - image.size.width / 2, y: rect.midY - image.size.height / 2,
+                        width: image.size.width, height: image.size.height)
+        image.draw(in: at, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+    }
+
+    func bar(_ rect: NSRect) -> NSBezierPath {
+        NSBezierPath(roundedRect: rect, xRadius: rect.height / 2, yRadius: rect.height / 2)
+    }
+
+    // The points as a line in plot (the lowest value at its bottom), with a mark's text at each marked one: "sea" fills
+    // the water below it, with a boat where it is now, "heat" colors it by temperature under the marks' icons.
+    func draw(_ chart: Chart, _ rect: NSRect) {
+        let sea = chart.kind == "sea"
+        let plot = sea ? NSRect(x: rect.minX, y: rect.minY + 26, width: rect.width, height: rect.height - 26 - 40)
+            : NSRect(x: rect.minX + 12, y: rect.minY + 50, width: rect.width - 24, height: rect.height - 50 - 24)
+        func at(_ time: Double, _ value: Double) -> NSPoint {
+            let up = chart.high > chart.low ? (value - chart.low) / (chart.high - chart.low) : 0.5
+            return NSPoint(x: plot.minX + plot.width * CGFloat((time - chart.start) / (chart.end - chart.start)),
+                           y: plot.maxY - plot.height * CGFloat(up))
+        }
+        let line = chart.points.map { at($0[0], $0[1]) }
+        let now = Date().timeIntervalSince1970
+        if let first = line.first, let last = line.last, line.count > 1 {
+            let curve = NSBezierPath()
+            curve.lineWidth = 2.5
+            curve.lineJoinStyle = .round
+            curve.move(to: first)
+            line.dropFirst().forEach { curve.line(to: $0) }
+            let under = curve.copy() as! NSBezierPath
+            under.line(to: NSPoint(x: last.x, y: sea ? rect.maxY : plot.maxY + 6))
+            under.line(to: NSPoint(x: first.x, y: sea ? rect.maxY : plot.maxY + 6))
+            NSGraphicsContext.saveGraphicsState()
+            if sea { NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8).addClip() }
+            let shades = sea ? [rgb(0x74c7ec, 0.75), rgb(0x1e66f5, 0.45)] : [rgb(0xcdd6f4, 0.14), rgb(0xcdd6f4, 0)]
+            NSGradient(colors: shades)!.draw(in: under, angle: 90)
+            if sea {
+                rgb(0x89dceb).setStroke()
+                curve.stroke()
+            } else {
+                for (i, (a, b)) in zip(line, line.dropFirst()).enumerated() {
+                    let piece = NSBezierPath()
+                    piece.lineWidth = 3
+                    piece.lineCapStyle = .round
+                    piece.move(to: a)
+                    piece.line(to: b)
+                    warmth((chart.points[i][1] + chart.points[i + 1][1]) / 2).setStroke()
+                    piece.stroke()
+                }
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            if sea, let i = chart.points.indices.dropLast().first(where: {
+                chart.points[$0][0] <= now && now < chart.points[$0 + 1][0] }) {
+                let (a, b) = (chart.points[i], chart.points[i + 1])
+                let here = at(now, a[1] + (b[1] - a[1]) * (now - a[0]) / (b[0] - a[0]))
+                icon("sailboat.fill", NSRect(x: min(max(here.x, rect.minX + 11), rect.maxX - 11) - 11, y: here.y - 20,
+                                             width: 22, height: 22), 18)
+            }
+        }
+        for mark in chart.marks {
+            let point = at(mark.at, mark.value)
+            let slot = NSRect(x: min(max(point.x - 24, rect.minX - (sea ? 0 : 12)), rect.maxX - (sea ? 48 : 36)), y: 0,
+                              width: 48, height: 15)
+            plain.setFill()
+            if sea { NSBezierPath(ovalIn: NSRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6)).fill() }
+            if let name = mark.icon { icon(name, slot.offsetBy(dx: 0, dy: rect.minY + 7), 15) }
+            text(mark.text, slot.offsetBy(dx: 0, dy: sea ? point.y + 9 : point.y - 20), 12, plain, bold: true,
+                 align: .center)
+            if let detail = mark.detail {
+                text(detail, slot.offsetBy(dx: 0, dy: sea ? point.y + 23 : rect.maxY - 17), 11, sea ? plain : dim,
+                     align: .center)
+            }
+        }
+    }
+
+    func draw(_ row: Row, _ rect: NSRect) {
+        let color = row.color.flatMap { colors[$0] } ?? plain
+        let detail = row.detail ?? ""
+        if row.color == "big" {  // the weather now
+            if let name = row.icon { icon(name, NSRect(x: rect.minX, y: rect.minY, width: 64, height: 56), 42) }
+            let left = rect.minX + (row.icon == nil ? 0 : 78)
+            text(row.text, NSRect(x: left, y: rect.minY, width: rect.maxX - left, height: 38), 30, color)
+            text(detail, NSRect(x: left, y: rect.minY + 37, width: rect.maxX - left, height: 18), 13, dim)
+        } else if let range = row.range {  // a day: its icon, chance of rain and temperatures on all days' scale
+            text(row.text, rect.offsetBy(dx: 0, dy: 3), 14, color)
+            if let name = row.icon { icon(name, NSRect(x: rect.minX + 44, y: rect.minY, width: 28, height: 24), 17) }
+            text(detail, NSRect(x: rect.minX + 78, y: rect.minY + 5, width: 40, height: 16), 12, rgb(0x89dceb))
+            func degrees(_ value: Double, _ x: CGFloat, _ color: NSColor) {
+                text(String(format: "%.0f°", value), NSRect(x: x, y: rect.minY + 3, width: 36, height: 18), 14, color,
+                     align: .right)
+            }
+            degrees(range.low, rect.minX + 118, dim)
+            degrees(range.high, rect.maxX - 36, plain)
+            let full = NSRect(x: rect.minX + 166, y: rect.minY + 9, width: rect.width - 166 - 44, height: 7)
+            track.setFill()
+            bar(full).fill()
+            let scale = range.max > range.min ? full.width / CGFloat(range.max - range.min) : 0
+            let part = NSRect(x: full.minX + CGFloat(range.low - range.min) * scale, y: full.minY,
+                              width: max(CGFloat(range.high - range.low) * scale, full.height), height: full.height)
+            NSGradient(starting: warmth(range.low), ending: warmth(range.high))!.draw(in: bar(part), angle: 0)
+        } else {
+            let size: CGFloat = row.used == nil ? 13 : 14
+            let taken = detail.isEmpty ? 0 : 12 + (detail as NSString).size(
+                withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)]).width
+            text(row.text, NSRect(x: rect.minX, y: rect.minY, width: rect.width - taken, height: line), size, color,
+                 bold: row.used != nil || row.chart != nil)
+            text(detail, NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: line), 13,
+                 row.color == nil ? dim : color, align: .right)
+        }
+        if let chart = row.chart {
+            let top: CGFloat = chart.kind == "sea" ? 22 : 0
+            draw(chart, NSRect(x: rect.minX, y: rect.minY + top, width: rect.width, height: rect.height - top - 8))
+        }
+        if let used = row.used {  // a meter: the part used, and a tick where an even spend would be
+            let full = NSRect(x: rect.minX, y: rect.minY + 22, width: rect.width, height: 8)
+            track.setFill()
+            bar(full).fill()
+            (row.color == nil ? colors["good"]! : color).setFill()
+            var part = full
+            part.size.width *= CGFloat(min(max(used, 0), 1))
+            if part.width > 0 { part.size.width = max(part.width, part.height) }
+            bar(part).fill()
+            if let target = row.target {
+                plain.setFill()
+                NSRect(x: full.minX + full.width * CGFloat(min(max(target, 0), 1)) - 1, y: full.minY - 2, width: 2,
+                       height: 12).fill()
+            }
+        }
+    }
 
     func height(_ card: Card) -> CGFloat { card.rows.reduce(pad * 2 + 24) { $0 + height($1) } }
 
@@ -40,7 +195,7 @@ final class BoardView: NSView {
         if height(card) <= h { return card }
         var used = pad * 2 + 24 + line
         let rows = Array(card.rows.prefix { used += height($0); return used <= h })
-        let more = Row(text: "and \(card.rows.count - rows.count) more", color: "dim", used: nil, target: nil)
+        let more = Row(text: "and \(card.rows.count - rows.count) more", color: "dim")
         return Card(title: card.title, rows: rows + [more], wide: card.wide)
     }
 
@@ -82,8 +237,8 @@ final class BoardView: NSView {
             let format = DateFormatter()
             format.dateFormat = "EEE HH:mm"
             let since = at == 0 ? "nothing read yet" : "since \(format.string(from: Date(timeIntervalSince1970: at)))"
-            short.insert(Card(title: "Not updated", rows: [Row(text: "\(since): see the log", color: "bad",
-                                                               used: nil, target: nil)], wide: nil), at: 0)
+            short.insert(Card(title: "Not updated", rows: [Row(text: "\(since): see the log", color: "bad")],
+                              wide: nil), at: 0)
         }
         func show(_ card: Card, _ rect: NSRect) {
             let width = rect.width
@@ -92,28 +247,14 @@ final class BoardView: NSView {
                  rgb(0x89b4fa), bold: true)
             var top = rect.minY + pad + 24
             for row in card.rows {
-                let big = row.color == "big"
-                text(row.text, NSRect(x: rect.minX + pad, y: top, width: width - pad * 2, height: big ? 38 : line),
-                     big ? 28 : 13, row.color.flatMap { colors[$0] } ?? plain)
-                top += big ? 40 : line
-                if let used = row.used {  // a meter: the part used, and a tick where an even spend would be
-                    let full = NSRect(x: rect.minX + pad, y: top + 1, width: width - pad * 2, height: 5)
-                    rgb(0x45475a).setFill()
-                    NSBezierPath(roundedRect: full, xRadius: 2, yRadius: 2).fill()
-                    (row.color.flatMap { colors[$0] } ?? colors["good"]!).setFill()
-                    var part = full
-                    part.size.width *= CGFloat(min(max(used, 0), 1))
-                    NSBezierPath(roundedRect: part, xRadius: 2, yRadius: 2).fill()
-                    if let target = row.target {
-                        plain.setFill()
-                        NSRect(x: full.minX + full.width * CGFloat(min(max(target, 0), 1)) - 1, y: top - 1, width: 2,
-                               height: 9).fill()
-                    }
-                    top += 10
-                }
+                draw(row, NSRect(x: rect.minX + pad, y: top, width: width - pad * 2, height: height(row)))
+                top += height(row)
             }
         }
-        for card in short { show(card, place(gap, narrow, height(card))) }
+        for card in short {
+            let fitted = cut(card, to: bounds.height - y - gap)
+            show(fitted, place(gap, narrow, height(fitted)))
+        }
         y = gap
         for (i, card) in long.enumerated() {  // each may take what the later ones leave of an even share
             let room = bounds.height - y - gap, share = room / CGFloat(long.count - i)
