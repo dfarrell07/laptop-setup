@@ -522,7 +522,14 @@ class CollectTests(unittest.TestCase):
         secret = 'https://example.invalid/?latitude=12.35'
         token = 'sk-' + 'a1' * 30
         script = f'echo "first" >&2; echo "bad {secret} {token}" >&2; exit 3'
-        for argv, said in ((['/bin/sh', '-c', script, secret], ('sh: ', '3', 'bad ')),
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        curl = os.path.join(folder.name, 'curl')  # only curl's stderr is logged
+        os.symlink('/bin/sh', curl)
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            self.assertIsNone(collect.run_json(['/bin/sh', '-c', script, secret]))
+        self.assertEqual(log.getvalue(), 'sh: exit 3\n')
+        for argv, said in (([curl, '-c', script, secret], ('curl: ', '3', 'bad ')),
                            (['/nonexistent/prog', secret], ('prog: ', 'No such file')),
                            (['/bin/echo', secret], ('echo: ', 'Expecting value'))):
             with contextlib.redirect_stderr(io.StringIO()) as log:
