@@ -132,7 +132,13 @@ lock() { # sets held when this run took it
     if { : >"$cache/lock"; } 2>/dev/null; then set +C; held=1; return; fi
     set +C
     t=$(date -r "$cache/lock" +%s 2>/dev/null) || continue  # released meanwhile
-    if (($(date +%s) - t > 5)); then rm -f "$cache/lock"; else sleep 0.05; fi
+    if (($(date +%s) - t <= 5)); then
+      sleep 0.05
+    elif mv "$cache/lock" "$cache/lock.$$" 2>/dev/null; then # one run gets it
+      t=$(date -r "$cache/lock.$$" +%s 2>/dev/null) || t=0
+      (($(date +%s) - t > 5)) || ln "$cache/lock.$$" "$cache/lock" 2>/dev/null # a new run's: give it back
+      rm -f "$cache/lock.$$"
+    fi
   done
 }
 # Merges this run's fields into the ones shown (cache/fields), picks the level and sends this run's fields, or all of
@@ -181,18 +187,18 @@ fit_emit() {
     fi
   done
   # nothing to say: bash 3.2 calls an empty "${args[@]}" unbound
-  ((${#args[@]} == 0)) || "$sketchybar" "${args[@]}"
+  ((${#args[@]} == 0)) || limit "$sketchybar" "${args[@]}"
   [[ -z $held ]] || rm -f "$cache/lock"
 }
+{% endraw %}
+{% include 'sketchybar-limit.sh.j2' %}
+{% raw %}
+
 # the room changed (workspaces.sh): no probe, only the fields shown at their new level
 if [[ ${SENDER:-} == refit ]]; then
   fit_emit
   exit 0
 fi
-
-{% endraw %}
-{% include 'sketchybar-limit.sh.j2' %}
-{% raw %}
 
 # VOL and MIC from one osascript: output volume or muted, then the input volume (0 is MIC muted, as macOS has no input
 # mute; MIC on in yellow otherwise, as on Linux). No field without that device (a Mac mini has no microphone). Both are
@@ -566,8 +572,7 @@ if [[ -n $slow ]]; then
       hide wifi
     fi
   fi
-
-  audio_fields
+  audio=1 # read just before the send
 fi
 
 # NET: download and upload rate since the last run on the default-route interface, or, when a VPN tunnel (utun)
@@ -632,5 +637,7 @@ for i in $( ((${#tz_labels[@]})) && echo "${!tz_labels[@]}"); do  # bash 3.2 und
   set_field "tz.$i" "${tz_labels[i]} $(TZ=${tz_zones[i]} date '+%a %H:%M')"
 done
 
+# last: a volume key pressed during the probes above must not be undone
+[[ -z ${audio:-} ]] || audio_fields
 fit_emit
 {% endraw %}

@@ -2221,13 +2221,14 @@ class RenderedConfigTests(unittest.TestCase):
             cache.mkdir(parents=True)
             fields = 'ai\ton\t0xffcdd6f4\tAI 0\ntz.7\ton\t0xffcdd6f4\t' + 'x' * 200 + '\n'
             (cache / 'fields').write_text(fields)
-            (cache / 'room').write_text('0\n')
+            (cache / 'room').write_text('100000\n')  # AI 0 fits as it is; the stale tz.7 would not
+            (cache / 'level').write_text('6\n')
             items = self.run_sketchybar_script('sketchybar_status', {'__dir': name}, {'SENDER': 'refit'})
             self.assertEqual(items, {'ai': {'label': 'AI 0', 'label.color': '0xffcdd6f4', 'drawing': 'on'}})
             self.assertEqual((cache / 'fields').read_text(), fields)  # nothing new: not rewritten
             (cache / 'room').write_text('')  # caught mid-write, or not measured yet
             self.assertIsNone(self.run_sketchybar_script('sketchybar_status', {'__dir': name}, {'SENDER': 'refit'}))
-            self.assertEqual((cache / 'level').read_text(), '6\n')
+            self.assertEqual((cache / 'level').read_text(), '0\n')
 
     def test_sketchybar_run_that_changes_the_level_sends_every_field_again(self):
         with tempfile.TemporaryDirectory() as name:
