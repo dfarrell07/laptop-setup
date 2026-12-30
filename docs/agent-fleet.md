@@ -123,7 +123,7 @@ running session as it is, and restarts keep its recorded title, folder and flags
 `pair`, or the last part of `dir`) makes `ensure` try to start a second session: it never stops the old one, which keeps
 its title. Either way:
 
-1. Pause anything that runs `ensure` on a timer, and let a run in progress finish.
+1. `make fleet-ensure-off` (with the switch off a run by hand starts nothing either).
 2. Check that the new start can succeed. `ensure` starts an agent at most three times in 24 hours (since the last boot,
    and 12 over all boots) per spec name: if the name the spec will have has used them up, remove
    `~/.local/state/agent-swarm/ensure-starts.json` once you know why. `agent-start list` must show no other session
@@ -131,8 +131,8 @@ its title. Either way:
    session with the new title.
 3. Have the session commit its work to a branch (its worktree is normally detached) and save its handoff. Note the branch
    and its repository, the handoff path, and the files `agent-swarm results <name>` lists.
-4. Raise `serial`, sign and apply. Stop the old session (`agent-start stop <session name>`; note any kept worktree), run
-   `agent-swarm ensure`, check that it started one, and resume the timer.
+4. Raise `serial`, sign and apply. Stop the old session (`agent-start stop <session name>`; note any kept worktree), then
+   `make fleet-ensure-on`, and check that its first run started the new one.
 5. `ensure` hands the new session only the signed prompt, so message it the handoff path, the branch and its repository,
    and any kept worktree.
 
