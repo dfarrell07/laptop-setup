@@ -129,7 +129,7 @@ def tides_card(cache, station, now=None, get=fetch):
     query = urllib.parse.urlencode({
         'station': station, 'product': 'predictions', 'datum': 'MLLW', 'interval': 'hilo', 'units': 'english',
         'time_zone': 'gmt', 'format': 'json', 'begin_date': f'{now.astimezone(dt.timezone.utc):%Y%m%d}', 'range': 48})
-    data, _ = cached(cache, 'tides', f'https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?{query}', 6 * 3600,
+    data, age = cached(cache, 'tides', f'https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?{query}', 6 * 3600,
                      has('predictions', list), get, key=station)  # yesterday's answer still holds today's tides
     rows = []
     try:
@@ -140,7 +140,8 @@ def tides_card(cache, station, now=None, get=fetch):
                 rows.append(row(f"{kind}  {when:%a %H:%M}  {float(tide['v']):.1f} ft"))
     except (KeyError, TypeError, ValueError):
         rows = []
-    return {'title': 'Tides', 'rows': rows or [row('no tide answer', 'warn')]}
+    # a refresh is due every six hours: older than that by an hour is an outage
+    return {'title': 'Tides', 'rows': rows + stale(age, 7 * 3600) if rows else [row('no tide answer', 'warn')]}
 
 
 def left(seconds):
