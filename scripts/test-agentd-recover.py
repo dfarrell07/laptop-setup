@@ -64,44 +64,11 @@ class ResolveTests(unittest.TestCase):
         self.assertIn('no running session with id', str(caught.exception))
 
 
-class FlagTests(unittest.TestCase):
-    def test_allowlisted_flags_are_copied(self):
-        flags = mod.relaunch_flags(['/usr/bin/claude', '--continue', '-n', 'Mac Setup', '--model', 'sonnet',
-                                    '--permission-mode=dontAsk', '--remote-control', '--autocompact', '100000', '--no-chrome'])
-        self.assertEqual(flags, ['-n', 'Mac Setup', '--model', 'sonnet', '--permission-mode', 'dontAsk', '--remote-control',
-                                 '--autocompact', '100000', '--no-chrome'])
-
-    def test_any_other_flag_or_a_prompt_refuses(self):
-        for args in (['--settings', '/x'], ['--add-dir', '/y'], ['--mcp-config', 'a'], ['fix', 'the', 'bug'], ['--model'],
-                     ['--allowedTools', 'Bash'], ['--'], ['-n=x'], ['--resume=abc', 'fix-the-bug'], ['--continue=x']):
-            with self.assertRaises(mod.Refused, msg=str(args)):
-                mod.relaunch_flags(['claude', *args])
-
-    def test_a_value_that_looks_like_a_flag_refuses_in_both_forms(self):
-        for args in (['--name', '--settings'], ['--name=--dangerously-skip-permissions'], ['-n', '-x']):
-            with self.assertRaises(mod.Refused, msg=str(args)):
-                mod.relaunch_flags(['claude', *args])
-
-    def test_a_value_may_contain_flag_text_and_spaces(self):
-        self.assertEqual(mod.relaunch_flags(['claude', '-n', 'a --settings /x b']), ['-n', 'a --settings /x b'])
-
-    def test_resume_flags_are_not_copied(self):
-        self.assertEqual(mod.relaunch_flags(['claude', '--resume', 'abc', '--remote-control']), ['--remote-control'])
-        self.assertEqual(mod.relaunch_flags(['claude', '--resume=abc']), [])
-
-    def test_only_claude_programs_count(self):
-        for argv in (None, [], ['python3', '-n', 'x'], ['node', 'server.js']):
-            with self.assertRaises(mod.Refused, msg=str(argv)):
-                mod.relaunch_flags(argv)
-        self.assertEqual(mod.relaunch_flags(['node', '/x/claude', '--no-chrome']), ['--no-chrome'])
-        self.assertEqual(mod.relaunch_flags(['/a b/claude/versions/2.1.0', '--no-chrome']), ['--no-chrome'])
-
-
 class PlanTests(unittest.TestCase):
     def test_busy_or_unknown_status_refuses(self):
         for status in ('busy', 'unknown'):
             with self.assertRaises(mod.Refused):
-                mod.plan(rec(A, status=status, cwd='/tmp'), ['/tmp'], argv=['claude'])
+                mod.plan(rec(A, status=status, cwd='/tmp'), ['/tmp'])
 
     def test_folder_outside_the_roots_refuses_even_through_a_link(self):
         with tempfile.TemporaryDirectory() as name:
@@ -114,37 +81,18 @@ class PlanTests(unittest.TestCase):
             (root / 'link').symlink_to(outside)
             for cwd in (root / 'link', sibling, 'relative/path'):
                 with self.assertRaises(mod.Refused, msg=str(cwd)):
-                    mod.plan(rec(A, cwd=str(cwd)), [str(root)], argv=['claude'])
+                    mod.plan(rec(A, cwd=str(cwd)), [str(root)])
             inside = root / 'repo'
             inside.mkdir()
-            got = mod.plan(rec(A, cwd=str(inside)), [str(root)], argv=['claude', '--permission-mode', 'plan', '--remote-control'])
-            self.assertEqual((got['mode'], got['cwd']), ('plan', os.path.realpath(inside)))
-            self.assertEqual(got['flags'].count('--remote-control'), 1)
-            plain = mod.plan(rec(A, cwd=str(inside)), [str(root)], argv=['claude'])
-            self.assertEqual(plain['flags'], ['--remote-control'])  # a recovery reattaches Remote Control
+            got = mod.plan(rec(A, cwd=str(inside)), [str(root)])
+            self.assertEqual(got['cwd'], os.path.realpath(inside))
 
-    def test_account_rules_and_unreadable_arguments_refuse(self):
+    def test_account_rules_refuse(self):
         with tempfile.TemporaryDirectory() as name:
             with self.assertRaises(mod.Refused):
-                mod.plan(rec(A, cwd=name), [name], argv=['claude'], caller_accounts=['.claude-per2'])
+                mod.plan(rec(A, cwd=name), [name], caller_accounts=['.claude-per2'])
             with self.assertRaises(mod.Refused):
-                mod.plan(rec(A, cwd=name, account='.claude-work'), [name], argv=['claude'])  # Vertex: no Remote Control
-            with self.assertRaises(mod.Refused):
-                mod.plan(rec(A, cwd=name, pid=2 ** 22 + 12345), [name])  # no such process: nothing is read, nothing guessed
-
-    def test_the_arguments_of_a_real_process_are_read_exactly(self):
-        import sys
-        proc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)', 'a b', "c'd"])
-        self.addCleanup(proc.kill)
-        self.addCleanup(proc.wait)
-        got = None
-        for _ in range(50):
-            got = mod.argv_of(proc.pid)
-            if got and got[-2:] == ['a b', "c'd"]:
-                break
-            import time
-            time.sleep(0.1)
-        self.assertEqual(got[-2:], ['a b', "c'd"])
+                mod.plan(rec(A, cwd=name, account='.claude-work'), [name])  # Vertex: no Remote Control
 
 
 class RecoverTests(unittest.TestCase):
@@ -265,16 +213,6 @@ class RecoverTests(unittest.TestCase):
         bad.mkdir()
         (bad / 'meta').write_bytes(b'pair=claude/personal\nstart=\xff\xfe\n')
         self.assertEqual(mod.agent_start_session(self.record(), str(self.state)), 'claude-personal-proj-t1')
-
-    def test_run_plans_without_the_process_flags_a_normal_agent_start_session_has(self):
-        # the prompt, --settings and --add-dir of an agent-start launch refuse relaunch_flags; --run does not need them
-        record = self.record()
-        agent_start_argv = ['claude', '--permission-mode', 'auto', '--no-chrome', '--settings', '/s.json', '--add-dir', '/d',
-                            '--name', 'x', 'Task from agent-start (prompt file: /p):\n\ndo it']
-        with self.assertRaises(mod.Refused):
-            mod.plan(record, [str(self.home / 'src')], argv=agent_start_argv)
-        got = mod.plan(record, [str(self.home / 'src')], argv=agent_start_argv, flags=False)
-        self.assertEqual((got['flags'], got['steps']), ([], []))
 
     def test_run_through_main_resumes_and_exits_by_the_outcome(self):
         self.session()
