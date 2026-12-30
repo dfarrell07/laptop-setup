@@ -556,7 +556,8 @@ bar_room() {
     outputs_at=$SECONDS
     # a query that fails or times out leaves the last figures
     if bounded outputs 1 swaymsg -t get_outputs -r; then
-      out=$(jq -r '.[] | select(.active and .power != false) | "\(.name) \(.rect.width)"' <<<"$bounded_out" 2>/dev/null) && outputs_cache=$out
+      # one JSON array and nothing else: an empty reply is no answer, where jq would exit 0 and clear the figures
+      out=$(jq -rs 'if length == 1 and (.[0] | type) == "array" then .[0][] | select(.active and .power != false) | "\(.name) \(.rect.width)" else error("not one array") end' <<<"$bounded_out" 2>/dev/null) && outputs_cache=$out
     fi
   fi
   r=
