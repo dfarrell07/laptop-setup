@@ -3227,6 +3227,14 @@ class Ensure(Snapshot):
         self.assertEqual([c.split(' ')[0] for c in self.calls()], ['stop', 'run'])
         self.assertEqual((code, data['agents'][0]['state'], data['running']), (1, 'missing', 0))
 
+    def test_a_hung_agent_is_not_stopped_when_its_prompt_copy_cannot_be_written(self):
+        self.row('running')
+        self.book(stalled={'chief': 0})
+        with self.stalled('hung'), mock.patch.object(SWARM, 'standing_prompt', return_value=(None, 'disk full')):
+            code, data, _ = self.ensure()
+        self.assertEqual((code, self.calls(), data['agents'][0]['why']), (1, [], 'disk full'))
+        self.assertEqual(self.read_book()['starts'].get('chief', []), [])
+
     def test_a_failed_stalled_listing_keeps_the_grace_and_another_kind_ends_it(self):
         self.row('running')
         self.book(stalled={'chief': 5})
@@ -3304,6 +3312,8 @@ class Ensure(Snapshot):
         self.assertIn('chief is still running', err)
         self.assertIn('agent-start stop %s' % CHIEF_SESSION, err)
         self.assertEqual(self.calls(), [])
+        code, _, err = self.cli('ensure', '--plan', '--json')  # a plan says it and passes: agentd and fleet ensure act on its status
+        self.assertEqual((code, 'still running' in err), (0, True), err)
         self.sessions()
         code, _, err = self.cli('ensure', '--json')
         self.assertEqual((code, 'still running' in err), (0, False), err)

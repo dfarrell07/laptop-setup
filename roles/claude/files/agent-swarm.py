@@ -2524,7 +2524,8 @@ def cmd_ensure(args, settings):
             for dropped, old in sorted(started_as.items()):
                 found = sessions.get(old['session'])
                 if dropped not in declared and found and found[:2] == ('running', True):
-                    out['result'] = 'failed'
+                    if not plan_only:
+                        out['result'] = 'failed'
                     say(shown_text('warning: %s is still running, and the applied spec no longer declares it: agent-start '
                                    'stop %s' % (dropped, old['session'])), sys.stderr)
         # what a caller (fleet-agents after an apply) needs to know before it trusts the timer to start anything
@@ -2648,6 +2649,19 @@ def cmd_ensure(args, settings):
                     continue
                 if dead == 'stalled':
                     if agent['prompt'] not in spec.files or (stalled_sessions(settings) or {}).get(row['session']) not in STALL_RESTARTS:  # it moved on meanwhile
+                        cancel(recent, row, now)
+                        continue
+                    prompt_copy, why = standing_prompt(settings, agent, spec.files[agent['prompt']])
+                    if prompt_copy is not None:
+                        try:
+                            with Lock(os.path.join(state, 'lock')):
+                                if (read_current(settings) or '')[:64] != current[:64]:
+                                    why = 'the applied spec changed since it was read: left for the next run'
+                        except SwarmError as exc:
+                            why = str(exc)
+                    if why:
+                        row['why'] = why
+                        out['result'] = 'failed'
                         cancel(recent, row, now)
                         continue
                     why, kept = stop_dead(settings, agent, row['session'], '--if-no-typing')
