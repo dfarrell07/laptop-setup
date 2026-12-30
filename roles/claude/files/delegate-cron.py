@@ -2789,7 +2789,7 @@ def scan_clock(ctx, cat, ts):
                 e = int(time.mktime(older.timetuple()) // 60)
                 if e > seen or (left is not None and older > left):
                     found = [(max(e, seen + 1), wall_key(older))]
-        recent = [w for w in st.get('recent_walls', []) if now_min - w[1] <= RECENT_WALL_MIN]
+        recent = [w for w in st.get('recent_walls', []) if seen - w[1] <= RECENT_WALL_MIN]
         if not cron.clock:
             # a wall minute that already fired is not a second occurrence when a fall-back shows it again, even in a later
             # tick (a wildcard minute or hour follows the clock instead, so those repeat)
