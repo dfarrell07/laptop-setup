@@ -189,8 +189,8 @@ def parse_slots(cfg, text):
                 # is kept as a digest behind a NUL, which a cleaned label never holds (the state holds short ids).
                 sid = full if len(full) <= MAX_ID else "\0sha256:" + hashlib.sha256(full.encode()).hexdigest()[:32]
                 slots[sid] = full[:MAX_LABEL]
-                if len(slots) >= MAX_SLOTS:
-                    break
+                if len(slots) > MAX_SLOTS:
+                    raise Fail(f'slot response exceeds the {MAX_SLOTS} distinct slot limit')
         return slots
     try:
         items = dig(json.loads(text), cfg["json_path"])

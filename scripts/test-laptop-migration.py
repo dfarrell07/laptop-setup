@@ -302,6 +302,35 @@ class MigrationTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(config.read_text(), original)
 
+    def test_codex_and_agy_helpers_preserve_edits_that_land_before_staging(self):
+        import contextlib
+        import io
+
+        helpers = [
+            (ROOT / 'roles/codex/files/set-codex-keys.py', 'config.toml', 'model = "retired"\n',
+             ['approval_policy="never"'], 'model = "cli-model"\n'),
+            (ROOT / 'roles/antigravity/files/drop-agy-model.py', 'settings.json',
+             '{"model":"retired","verbosity":"normal"}\n', ['retired'],
+             '{"model":"cli-model","verbosity":"high"}\n')]
+        for helper, filename, original, args, concurrent in helpers:
+            with self.subTest(helper=helper.name), tempfile.TemporaryDirectory() as name:
+                config = Path(name) / filename
+                config.write_text(original)
+                spec = importlib.util.spec_from_file_location('racy_settings_helper', helper)
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                real_chmod = module.os.chmod
+
+                def cli_edit(path, mode):
+                    real_chmod(path, mode)
+                    config.write_text(concurrent)
+
+                output = io.StringIO()
+                with mock.patch.object(module.os, 'chmod', side_effect=cli_edit), contextlib.redirect_stdout(output):
+                    module.main(['helper', str(config), *args])
+                self.assertEqual(output.getvalue().strip(), 'busy')
+                self.assertEqual(config.read_text(), concurrent)
+
     def test_antigravity_agreements_are_managed_per_home(self):
         production = yaml.safe_load((ROOT / 'roles/antigravity/tasks/main.yml').read_text())
         selected = [task for task in production if task.get('name') in [
@@ -590,6 +619,7 @@ class MigrationTests(unittest.TestCase):
         key = 'fixture-key-' + 'x' * 24
         personal_login = json.dumps({'auth_mode': 'chatgpt', 'tokens': {'refresh_token': 'fixture'}})
         cases = [('missing', {}, True), ('chatgpt', {}, True), ('apikey', {}, False),
+                 ('warning-apikey', {}, False),
                  ('apikey', {'codex_api_key_rotate': True}, True), ('missing', {'profile': 'personal'}, False)]
         for mode, extra, expect_login in cases:
             with self.subTest(mode=mode, extra=extra), tempfile.TemporaryDirectory() as name:
@@ -601,6 +631,7 @@ class MigrationTests(unittest.TestCase):
                     '#!/bin/sh\n'
                     'if [ "$1" = --version ]; then echo codex-cli 999.0.0; exit 0; fi\n'
                     'if [ "$1 $2" = "login status" ]; then\n'
+                    '  grep -q warning-apikey "$CODEX_HOME/auth.json" 2>/dev/null && { echo "WARNING: status follows" >&2; echo "API key configured - sk-***" >&2; exit 0; }\n'
                     '  grep -q apikey "$CODEX_HOME/auth.json" 2>/dev/null && { echo "API key configured - sk-***" >&2; exit 0; }\n'
                     '  grep -q chatgpt "$CODEX_HOME/auth.json" 2>/dev/null && { echo "Logged in using ChatGPT" >&2; exit 0; }\n'
                     '  echo "Not logged in" >&2; exit 1\n'
@@ -611,7 +642,7 @@ class MigrationTests(unittest.TestCase):
                 codex.chmod(0o755)
                 if mode != 'missing':
                     (directory / '.codex').mkdir(mode=0o700)
-                    (directory / '.codex/auth.json').write_text(json.dumps({'auth_mode': mode}))
+                    (directory / '.codex/auth.json').write_text(json.dumps({'auth_mode': 'apikey' if mode == 'warning-apikey' else mode}))
                 (directory / '.codex-personal').mkdir(mode=0o700)
                 (directory / '.codex-personal/auth.json').write_text(personal_login)
                 variables = {'ansible_facts': {'user_dir': name}, 'packages_install_binaries': False,

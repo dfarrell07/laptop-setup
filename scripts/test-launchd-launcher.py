@@ -83,7 +83,7 @@ class Load(unittest.TestCase):
 cd "$HOME" || exit 1
 echo "$*" >> calls
 case $1 in
-  print-disabled) cat disabled 2>/dev/null ;;
+  print-disabled) cat "disabled-$2" 2>/dev/null || cat disabled 2>/dev/null ;;
   print) [ -f "loaded-${2##*/}" ] || exit 113 ;;
   bootout) rm -f "user-${2##*/}" ;;
   getenv)
@@ -123,6 +123,15 @@ esac
         self.assertCountEqual(booted, [[f'gui/{os.getuid()}', str(self.home / JOBS / f'{label}.plist')]
                                        for label in ('com.x.a', 'com.x.a.env')])
         self.assertEqual(self.load()[1], [])  # again: nothing left to load
+
+    def test_a_user_domain_disabled_job_is_not_loaded(self):
+        self.job('com.x.user-off')
+        disabled = self.home / f'disabled-user/{os.getuid()}'
+        disabled.parent.mkdir(parents=True, exist_ok=True)
+        disabled.write_text('"com.x.user-off" => disabled\n')
+        result, booted = self.load()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(booted, [])
 
     def test_ssh_agent_env_job_loads_first(self):
         for label in ('com.x.a', 'com.x.ssh-agent', 'com.x.ssh-agent.env'):

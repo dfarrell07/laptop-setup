@@ -44,7 +44,7 @@ KILL_REASON = ('`pkill -f` matches every command line that contains the pattern:
                'or kill the one pid you recorded (`kill PID`).')
 SEPARATORS = re.compile(r'[;|(){}\n]|(?<![<>])&(?!>)')  # not the & of 2>&1, >&2 or &>file
 BACKTICK = re.compile(r'`[^`]*`')
-WAIT_WORD = re.compile(r'(?:^|[;&|(){}\n])\s*wait\b')
+WAIT_WORD = re.compile(r'(?:^|[;&|(){}\n])\s*wait(?:\s|$)')
 DETACH_WORD = re.compile(r'(?:^|[;&|(){}\n])\s*(?:nohup|setsid|disown)\b')
 HEREDOC = re.compile(r'(?<!<)<<(?!<)-?\s*(?:\'([^\']+)\'|"([^"]+)"|\\?([A-Za-z_][A-Za-z0-9_]*))')
 
@@ -205,7 +205,7 @@ def decide(command, background):
     seen = [shown] + [script for script, _ in scripts]
     if any(pkill_full(t) for t in seen):
         return KILL_REASON
-    if background and any(has_detach(t) and not WAIT_WORD.search(t) for t in seen):
+    if background and any(has_detach(t) and not any(m.start() + m.group().rfind('wait') > t.rfind('&') for m in WAIT_WORD.finditer(t)) for t in seen):
         return DETACH_REASON
     if unbounded_loop(shown) or any(unbounded_loop(script) and not bounded for script, bounded in scripts):
         return LOOP_REASON

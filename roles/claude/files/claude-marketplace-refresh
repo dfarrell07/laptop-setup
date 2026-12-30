@@ -19,7 +19,10 @@ bin=${CLAUDE_BIN:-}
 
 # Two runs at once (the timer firing while an apply runs it) would fight over the clone and Claude's plugin files: the second
 # one skips. mkdir is atomic on Linux and macOS; a lock left by a killed run is taken over after 30 minutes.
-lock=${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/claude-marketplace-refresh.$(id -u).lock
+state=${XDG_STATE_HOME:-$HOME/.local/state}/laptop-setup
+mkdir -p "$state" || exit 1
+chmod 700 "$state" 2>/dev/null || true
+lock=$state/claude-marketplace-refresh.lock
 if ! mkdir "$lock" 2>/dev/null; then
   if [[ -n $(find "$lock" -maxdepth 0 -mmin +30 2>/dev/null) ]]; then
     rmdir "$lock" 2>/dev/null && mkdir "$lock" 2>/dev/null || exit 0

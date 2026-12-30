@@ -218,6 +218,26 @@ class ReapTests(unittest.TestCase):
         log = (Path(self.tmp) / 'state/laptop-setup/orphan-reap.log').read_text()
         self.assertIn('sparing orphan 100', log)  # the log must not end at "ending orphan" with nothing after it
 
+    def test_a_candidate_that_leaves_the_temp_root_or_drops_memory_is_spared(self):
+        self.proc.add(100, start_day=0.5)
+        self.proc.add(200, start_day=0.5)
+        calls = []
+        outside = Path(self.tmp) / 'outside'
+        outside.mkdir()
+
+        def sleep(seconds):
+            cwd = self.proc.base / '200/cwd'
+            cwd.unlink()
+            cwd.symlink_to(outside)
+            status = self.proc.base / '200/status'
+            status.write_text(status.read_text().replace('VmRSS:\t5120000 kB', 'VmRSS:\t10 kB'))
+
+        env = {'AGENT_ORPHAN_REAP_PROC': str(self.proc.base), 'AGENT_ORPHAN_REAP_UID': str(UID),
+               'XDG_STATE_HOME': str(Path(self.tmp) / 'state'), 'HOME': self.tmp}
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stderr(io.StringIO()):
+            reap.main(['--root', str(self.proc.work)], kill=lambda pid, sig: calls.append((pid, sig)), sleep=sleep)
+        self.assertEqual(calls, [(100, signal.SIGTERM), (100, signal.SIGKILL)])
+
     def test_a_child_that_is_reparented_and_becomes_an_agent_is_not_killed(self):
         self.proc.add(100, start_day=0.5)
         self.proc.add(101, ppid=100, rss_mb=1)

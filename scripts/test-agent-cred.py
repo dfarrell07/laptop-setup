@@ -126,6 +126,19 @@ class AgentCredTests(unittest.TestCase):
             r = self.child('print(%r)' % f)
             self.assertNotIn(f, r.stdout, f)
 
+    def test_form_encoded_password_is_redacted_across_split_reads(self):
+        secret = 'Fake Pass+Word#23'
+        encoded = urllib.parse.quote_plus(secret)
+        self.assertEqual(encoded, 'Fake+Pass%2BWord%2323')
+        red = agent_cred.Redactor({'fake.password': secret})
+        output = b''.join(red.feed(encoded[i:i + 3].encode()) for i in range(0, len(encoded), 3)) + red.finish()
+        self.assertNotIn(b'Fake+Pass%2BWord%2323', output)
+        mixed = 'Fake+Pass%2bWord%2323'
+        red = agent_cred.Redactor({'fake.password': secret})
+        output = b''.join(red.feed(mixed[i:i + 2].encode()) for i in range(0, len(mixed), 2)) + red.finish()
+        self.assertNotIn(mixed.encode(), output)
+        self.assertIn(b'[REDACTED:fake.password]', output)
+
     def test_secret_split_across_writes_is_redacted(self):
         code = ('import os,sys,time\np=os.environ["GYM_PASS"]\n'
                 'for i in range(0,len(p),3):\n sys.stdout.write(p[i:i+3]); sys.stdout.flush(); time.sleep(0.02)\n')
@@ -316,6 +329,8 @@ class AgentCredTests(unittest.TestCase):
     def test_deploy_task_installs_it(self):
         text = DEPLOY.read_text()
         self.assertIn('agent-cred.py', text)
+        self.assertIn('when: packages_install_binaries | bool\n  block:', text)
+        self.assertLess(text.index('when: packages_install_binaries | bool'), text.index('Pick the bws release asset'))
         self.assertIn('.local/bin/agent-cred', text)
         self.assertIn('"0755"', text)
 

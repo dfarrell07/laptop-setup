@@ -1077,6 +1077,24 @@ class OpenChromeTests(unittest.TestCase):
         self.assertTrue((outside / 'keep').exists())
         subprocess.run(['pkill', '-f', '--', f'--user-data-dir={self.chrome}/agent-abc123def456-forged'])
 
+    def test_close_refuses_a_symlinked_session_directory_before_cleanup(self):
+        self.opened('-s=linked', 'open')
+        session = self.chrome / 'agent-abc123def456-linked'
+        fixture = self.home / 'unrelated-session-fixture'
+        fixture.mkdir()
+        for name in ('marker.json', 'config.json'):
+            (fixture / name).write_text('preserve')
+        (fixture / 'data').mkdir()
+        (fixture / 'data/marker').write_text('preserve')
+        shutil.rmtree(session)
+        session.symlink_to(fixture, target_is_directory=True)
+        result = self.cli('-s=linked', 'close')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((fixture / 'marker.json').read_text(), 'preserve')
+        self.assertEqual((fixture / 'config.json').read_text(), 'preserve')
+        self.assertEqual((fixture / 'data/marker').read_text(), 'preserve')
+        subprocess.run(['pkill', '-f', '--', f'--user-data-dir={session}/data'])
+
     def test_close_leaves_unrelated_processes_that_name_the_directory(self):
         data = self.chrome / 'agent-abc123def456-other/data'
         self.opened('-s=other', 'open')

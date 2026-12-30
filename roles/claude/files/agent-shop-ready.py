@@ -28,10 +28,11 @@ def checks():
         if rc != 0:
             out.append(("gap", "agents Chrome policy", f"`chrome-agents --policy` failed (exit {rc})"))
         first = (text.splitlines() or [""])[0][:120]
-        ask = first.startswith("personal profile")
-        out.append(("ok", "agents Chrome policy", first or "no policy text"))
-        out.append(("ok", "payment rule", "the agent stops before paying; the owner confirms each order"
-                    + (" (this machine asks before using the browser at all)" if ask else "")))
+        if rc == 0:
+            ask = first.startswith("personal profile")
+            out.append(("ok", "agents Chrome policy", first or "no policy text"))
+            out.append(("ok", "payment rule", "the agent stops before paying; the owner confirms each order"
+                        + (" (this machine asks before using the browser at all)" if ask else "")))
     out.append(("ok" if shutil.which("playwright-cli") else "gap", "public browsing (playwright-cli)",
                 "present" if shutil.which("playwright-cli") else "missing: make apply CHUNK=agents NOKEY=1 NOSUDO=1"))
     out.append(("owner", "Claude in Chrome signed in, in the Agents profile", "not readable by an agent: `make verify CHUNK=agents` "

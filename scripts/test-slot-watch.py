@@ -208,6 +208,10 @@ class SlotWatchTests(unittest.TestCase):
         self.assertEqual(len(both), 2)
         many = sw.parse_slots({'slots_regex': r'(?P<t>\d+)'}, '1 ' * 5000 + ''.join(f'{n} ' for n in range(5000)))
         self.assertLessEqual(len(many), sw.MAX_SLOTS)
+        exactly = ' '.join(str(n) for n in range(sw.MAX_SLOTS))
+        self.assertEqual(len(sw.parse_slots({'slots_regex': r'(?P<t>\d+)'}, exactly)), sw.MAX_SLOTS)
+        with self.assertRaisesRegex(sw.Fail, '1000 distinct slot limit'):
+            sw.parse_slots({'slots_regex': r'(?P<t>\d+)'}, exactly + ' 1000')
 
     def test_text_mode_diffs_page_text_with_no_network_and_no_credential(self):
         self.write_cfg({'slots_regex': r'(?P<day>\w+) (?P<start>[\d:]+) (?P<lane>Lane \d)'})

@@ -20,6 +20,7 @@ def main(argv):
         sys.exit('drop-agy-model: usage: SETTINGS_JSON [--check] RETIRED_MODEL...')
     path, retired = os.path.realpath(args[0]), args[1:]
     try:
+        before = os.stat(path)
         with open(path, encoding='utf-8') as handle:
             settings = json.load(handle)
     except (OSError, ValueError):
@@ -35,6 +36,10 @@ def main(argv):
                 json.dump(settings, handle, indent=2)
                 handle.write('\n')
             os.chmod(tmp, 0o600)
+            now = os.stat(path)
+            if (now.st_mtime_ns, now.st_size, now.st_ino) != (before.st_mtime_ns, before.st_size, before.st_ino):
+                print('busy')
+                return
             os.replace(tmp, path)
         except BaseException:
             try:

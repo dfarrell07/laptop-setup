@@ -87,6 +87,10 @@
       - |
         import os, sys
         home, repo = os.path.realpath(sys.argv[1]), os.path.realpath(sys.argv[2])
+        instance_paths = [os.path.realpath(path) for path in sys.argv[4].splitlines()]
+        if any(os.path.commonpath([left, right]) in (left, right)
+               for i, left in enumerate(instance_paths) for right in instance_paths[i + 1:]):
+            sys.exit('Claude instance dirs must resolve to separate, non-overlapping directories.')
         for path in map(os.path.realpath, sys.argv[3].splitlines()):
             if path == home or os.path.commonpath([home, path]) != home or os.path.commonpath([repo, path]) in (repo, path):
                 sys.exit('Claude config dirs must resolve strictly inside the home directory, outside the repository.')
@@ -101,6 +105,7 @@
       - "{{ ansible_facts['user_dir'] }}"
       - "{{ common_project_root | default(playbook_dir) }}"
       - "{{ (_claude_instances + [claude_queue_config_dir, claude_runtime_config_dir]) | join('\n') }}"
+      - "{{ _claude_instances | join('\n') }}"
   changed_when: false
   check_mode: false
 
@@ -484,7 +489,7 @@
     argv: >-
       {{ [ansible_facts.get('python', {}).get('executable', 'python3'), '-I', '-c',
           lookup('ansible.builtin.file', role_path ~ '/files/merge-claude-settings.py'),
-          item ~ '/settings.json', '--remove-legacy', item ~ '/settings.local.json', '--defaults',
+          item ~ '/settings.json', '--defaults',
           _claude_settings_seed | to_json, '--retire', (claude_retired_deny
               + (['ReportFindings', 'ScheduleWakeup', 'AskUserQuestion'] + claude_artifact_tools
               if item in [claude_default_config_dir, claude_work_config_dir, agentd_home] else [])) | to_json]
