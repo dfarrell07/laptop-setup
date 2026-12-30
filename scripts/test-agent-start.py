@@ -2809,6 +2809,62 @@ class AgentStartSwarm(AgentStartBase):
         self.assertEqual([p.exists() for p in (*aside, wt)], [False, True, True])  # work, and the running session's own, stay
         self.assertEqual(self.sessions(), [session])
 
+    def test_a_worktree_that_holds_work_git_would_delete_without_a_word_is_kept(self):
+        """git worktree remove takes the worktree's own log, refs and rebase state with it, and does not look at files it was told to
+        hide; reap removes them unattended."""
+        src = self.repo()
+        session = 'claude-personal-src-s1'
+
+        def commit(wt, *more):
+            (wt / 'work').write_text('x\n')
+            git('add', 'work', cwd=wt)
+            git('commit', '-qm', 'work', *more, cwd=wt)
+
+        def stash(wt):
+            commit(wt)
+            (wt / 'work').write_text('y\n')
+            git('stash', cwd=wt)
+
+        def bisect(wt):
+            commit(wt)
+            git('bisect', 'start', cwd=wt)
+            git('bisect', 'bad', 'HEAD', cwd=wt)
+
+        def left_behind(wt):
+            commit(wt)
+            git('checkout', '-q', '--detach', 'HEAD~1', cwd=wt)
+
+        def rebase(wt):
+            commit(wt)
+            git('-c', "sequence.editor=sed -i.bak '1s/^/break\\\n/'", 'rebase', '-i', 'HEAD~1', cwd=wt)
+
+        def hidden_edit(wt):
+            tracked = subprocess.run(['git', '-C', str(wt), 'ls-files'], capture_output=True, text=True, check=True).stdout.split()[0]
+            git('update-index', '--skip-worktree', tracked, cwd=wt)
+            (wt / tracked).write_text('mine\n')
+
+        def untracked(wt):
+            git('config', 'status.showUntrackedFiles', 'no', cwd=src)
+            (wt / 'new').write_text('x\n')
+            self.addCleanup(git, 'config', '--unset', 'status.showUntrackedFiles', cwd=src)
+
+        for work in (stash, bisect, left_behind, rebase, hidden_edit, untracked):
+            with self.subTest(work=work.__name__):
+                wt = self.standing(src)
+                work(wt)
+                out = self.start('stop', session).stdout
+                self.assertIn(f'kept-worktree: {wt}\n', out)
+                self.assertTrue(wt.is_dir())
+        git('config', 'status.showUntrackedFiles', 'normal', cwd=src)
+        # nothing to lose: a commit an amend replaced, and a branch that was left and then deleted
+        wt = self.standing(src)
+        git('checkout', '-qb', 'topic', cwd=wt)
+        commit(wt)
+        git('commit', '-q', '--amend', '-m', 'again', cwd=wt)
+        git('checkout', '-q', '--detach', 'HEAD~1', cwd=wt)
+        git('branch', '-qD', 'topic', cwd=wt)
+        self.assertIn(f'removed worktree {wt}', self.start('stop', session).stdout)
+
     def test_a_standing_agent_the_swarm_starts_comes_back_the_same_after_a_crash_and_a_reboot(self):
         """agent-swarm's own start, list, status and stop calls against this agent-start: the harness gets the spec's mode,
         posture file, title, folder and account, and after its process dies (and after a reboot) the swarm's stop and start

@@ -170,9 +170,11 @@ is ignored, and the phrase must still be on screen a second later) is ended, its
 its screen printed and `run` exits 3, so a caller such as delegate can use another pair; the check sees what
 rendered within that wait. `stop` ends
 the session and removes its worktree only when it is the path `run` made for the session, the session's state is unchanged
-since `run`, the worktree has no changes (untracked and ignored files count, except regenerable caches such as
-`__pycache__`) and its `HEAD` is on a branch; otherwise it keeps it and says so, in a sentence and in a line a program
-can match, `kept-worktree: <path>` on its own line of stdout (the exit code stays 0). `stop --if-no-typing` refuses, under
+since `run`, the worktree has no changes (untracked and ignored files count, except regenerable caches such as `__pycache__`,
+and so does a file marked assume-unchanged or skip-worktree), its `HEAD` is on a branch, a remote's or a tag (a stash or a
+bisect is none), and it has no rebase under way and no commit on no branch that a checkout left behind; otherwise it keeps it
+and says so, in a sentence and in a line a program can match, `kept-worktree: <path>` on its own line of stdout (
+the exit code stays 0). `stop --if-no-typing` refuses, under
 the same lock, a session where a key was pressed in an attached terminal within the last hour, or where tmux does not say
 who is attached; an open window alone does not count, but a control-mode client (`tmux -CC`) does, as its keys cannot
 be told apart. Not seen: keys pressed after that look, and keys pressed in the same
