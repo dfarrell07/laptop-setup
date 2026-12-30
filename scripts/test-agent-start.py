@@ -3229,6 +3229,20 @@ class AgentStartSwarm(AgentStartBase):
         self.assertEqual(list((self.state()).glob('.stalled.*')), [])
         self.assertEqual(self.start('stalled', 'x').returncode, 2)
 
+    def test_stop_ends_a_harness_that_ignores_the_hangup_before_its_worktree_goes(self):
+        (self.bin / 'claude').write_text('#!/bin/bash\ntrap "" HUP TERM\necho $$ > "$HOME/harness.pid"\n'
+                                         'setsid sh -c \'echo $$ > "$HOME/build.pid"; exec sleep 300\' &\nwhile :; do sleep 1; done\n')
+        self.started(extra=['--no-worktree'])
+        files = [self.home / 'harness.pid', self.home / 'build.pid']  # the build has a session of its own, as claude's commands do
+        self.assertTrue(wait_for(lambda: all(f.exists() and f.read_text().strip() for f in files)))
+        pids = [f.read_text().strip() for f in files]
+        self.addCleanup(subprocess.run, ['kill', '-KILL', *pids], capture_output=True)
+        out = self.start('stop', S)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        for pid in pids:
+            state = subprocess.run(['ps', '-o', 'stat=', '-p', pid], capture_output=True, text=True).stdout
+            self.assertIn(state.strip()[:1], ('', 'Z'))  # gone (a test machine without an init keeps the dead entry)
+
     def test_stalled_tells_a_limit_menu_that_waits_for_a_key_from_a_limit_that_passes(self):
         (self.bin / 'claude').write_text('#!/bin/bash\n[ "$1" != agents ] || { cat "$HOME/agents.json"; exit 0; }\n'
                                          'echo $$ > "$HOME/harness.pid"; sleep 5\necho "You\'ve hit your weekly limit"\nsleep 7\n'
@@ -4748,6 +4762,18 @@ class AgentStartResume(AgentStartBase):
         self.assertEqual(argv[argv.index('--resume') + 1], sid)
         self.assertFalse((self.state() / S / 'parked').exists())
 
+    def test_reap_parks_a_hung_harness_only_with_its_process_gone(self):
+        stub = self.bin / 'claude'
+        stub.write_text(stub.read_text().replace('\n', "\ntrap '' HUP\n", 1))
+        self.kept()
+        pane = self.tmux('display-message', '-p', '-t', f'={S}:', '#{pane_pid}').stdout.strip()
+        pid = subprocess.run(['pgrep', '-P', pane], capture_output=True, text=True, check=True).stdout.strip()
+        self.finish()
+        result = self.start('reap', '--ended-only', AGENT_START_KEEP_IDLE='0', AGENT_START_RESUME_WAIT='1')
+        self.assertIn(f'parked {S}', result.stdout, result.stderr)
+        state = subprocess.run(['ps', '-o', 'stat=', '-p', pid], capture_output=True, text=True).stdout.strip()
+        self.assertIn(state[:1], ('', 'Z'), 'a revive would run the same conversation beside it')
+
     def test_stop_if_no_typing_releases_a_parked_session(self):
         self.kept()
         self.finish()
@@ -5034,6 +5060,18 @@ class AgentStartResume(AgentStartBase):
         result = self.start('stop', '--if-no-typing', S)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.state() / S).exists())
+
+    def test_stop_if_no_typing_ends_a_harness_that_ignores_the_hang_up(self):
+        stub = self.bin / 'claude'
+        text = stub.read_text()
+        stub.write_text(text.replace('\n', "\ntrap '' HUP\n", 1))  # a hung one never gets to act on it
+        self.started()
+        pane = self.tmux('display-message', '-p', '-t', f'={S}:', '#{pane_pid}').stdout.strip()
+        pid = int(subprocess.run(['pgrep', '-P', pane], capture_output=True, text=True, check=True).stdout)
+        result = self.start('stop', '--if-no-typing', S, AGENT_START_RESUME_WAIT='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()[:1]
+                         .replace('Z', ''), '', 'it would work on beside the session that replaces it')
 
     def test_stop_if_swarm_stops_only_the_swarms_session_of_that_pair_and_folder(self):
         folder = str(self.dir.resolve())
