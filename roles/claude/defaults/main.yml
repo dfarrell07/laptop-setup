@@ -98,6 +98,9 @@ _claude_delegate_budget_hours: 3
 # timer"). Whole minutes, 5 to 60. Not a config.yml setting (underscore).
 _claude_agent_notes_sync_minutes: 10
 
+# Each exact folder name asserts that its Claude memory is free of work data (docs/agent-notes.md).
+claude_agent_notes_memory_projects: []
+
 # macOS personal profile only: enable the delegate lapse burner LaunchAgent (requires claude_personal2_instance_enabled). Off by
 # default (owner, 2026-12-16): a machine whose config.yml says nothing stays off; an explicit config.yml value overrides this default.
 claude_lapse_burner_enabled: false

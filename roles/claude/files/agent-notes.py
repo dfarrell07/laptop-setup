@@ -3,6 +3,7 @@
 
   agent-notes append --area A --id ID --event E   one JSON object on stdin; writes one note into the spool
   agent-notes read --area A [--id ID] [--since TS] [--latest]   one JSON object per line on stdout
+  agent-notes restore --area memory                               stage the latest files in a private directory
   agent-notes check                                                exit 0 ok, 1 not configured, 2 broken
   agent-notes status [--json]                                      what is configured and how much is waiting
   agent-notes sync [--quick]                                       spool -> checkout -> remote; exit 0, 5 remote unreachable
@@ -26,6 +27,7 @@ Exit codes: 0 done, 5 (sync) the remote was not reached and the notes wait in th
 import argparse
 import atexit
 import base64
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
@@ -645,11 +647,12 @@ def parse_note(blob):
     return (header, header_bytes, sig_text, ciphertext) if ok else None
 
 
-def read_file(path, cap):
+def read_file(path, cap, *, dir_fd=None):
     """The bytes of a regular file (at most cap + 1 of them), opened without following a link and without blocking."""
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or (dir_fd is not None and info.st_nlink != 1):
             return None
         with os.fdopen(fd, 'rb', closefd=False) as fh:
             return fh.read(cap + 1)
@@ -658,7 +661,13 @@ def read_file(path, cap):
 
 
 def read_notes(area, item_id=None, since=None, latest=False, out=None, err=None, own_latest=False):
-    out, err = out or sys.stdout, err or sys.stderr
+    out = out or sys.stdout
+    for r in records_for(area, item_id, since, latest, err, own_latest):
+        out.write(json.dumps(r, sort_keys=True) + '\n')  # ASCII only: a note from elsewhere cannot drive a terminal
+
+
+def records_for(area, item_id=None, since=None, latest=False, err=None, own_latest=False, strict=False):
+    err = err or sys.stderr
     p = paths()
     store, _mid = need_setup(p, signing=False)
     if area not in store['areas']:
@@ -754,12 +763,106 @@ def read_notes(area, item_id=None, since=None, latest=False, out=None, err=None,
         for r in sorted(by_author.values(), key=lambda r: (r['ts'], r['author'])):
             newest[r['id']] = r
         records = list(newest.values())
-    for r in records:
-        out.write(json.dumps(r, sort_keys=True) + '\n')  # ASCII only: a note from elsewhere cannot drive a terminal
     if bad:
         err.write(f'agent-notes: {bad} note(s) in {area} failed verification and were left out\n')
     if unreadable:
         err.write(f'agent-notes: {unreadable} file(s) in {area} were not readable notes and were skipped\n')
+    if strict and (bad or unreadable):
+        raise Broken('incomplete notes for ' + area)
+    return records
+
+
+PROJECT = re.compile(r'[A-Za-z0-9_+-][A-Za-z0-9._+ -]*')
+MARKDOWN = re.compile(r'[A-Za-z0-9._+ -]+\.md')
+
+
+def latest_memory():
+    rows = records_for('memory', latest=True, strict=True)
+    for row in rows:
+        parts = row['id'].split(':')
+        if (len(parts) == 4 and parts[:2] == ['claude', row['author']]
+                and PROJECT.fullmatch(parts[2]) and MARKDOWN.fullmatch(parts[3])):
+            yield row
+
+
+@contextmanager
+def memory_directory(project):
+    """Pin each component, including the personal Claude home. Never resolve a profile or project link."""
+    fd = os.open(home(), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            for part in ('.claude', 'projects', project, 'memory'):
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            names = set(os.listdir(fd))
+        except FileNotFoundError:
+            names = set()
+        except OSError:
+            names = None  # an inaccessible or linked directory is not evidence of deletion
+        yield fd, names
+    finally:
+        os.close(fd)
+
+
+def save_memory(item_id, payload, previous):
+    if previous == payload:
+        return
+    try:
+        append('memory', item_id, 'update' if previous is not None else 'item',
+               json.dumps(payload, ensure_ascii=False).encode())
+    except Refused:
+        print(f"agent-notes: memory refused: {item_id.split(':')[-1]}", file=sys.stderr)
+
+
+def collect_memory(p, mid):
+    try:
+        projects = json.loads(read_small(p['config'] / 'memory-projects.json'))
+    except (Broken, OSError, ValueError, RecursionError):
+        return
+    if not isinstance(projects, list) or not projects or not all(isinstance(x, str) and PROJECT.fullmatch(x) for x in projects):
+        return
+    previous = {r['id']: r['payload'] for r in latest_memory() if r['author'] == mid}
+    for project in sorted(set(projects)):
+        prefix = f'claude:{mid}:{project}:'
+        with memory_directory(project) as (folder, names):
+            if names is None:
+                continue
+            for name in sorted(names):
+                if not MARKDOWN.fullmatch(name):
+                    if name.endswith('.md'):
+                        print(f'agent-notes: memory refused: {ascii(name)}', file=sys.stderr)
+                    continue
+                try:
+                    data = read_file(name, CLI_CAP, dir_fd=folder)
+                    if data is None or len(data) > CLI_CAP:
+                        raise Refused()
+                    text = data.decode('utf-8')
+                except (OSError, UnicodeError, Refused):
+                    print(f'agent-notes: memory refused: {name}', file=sys.stderr)
+                    continue
+                save_memory(prefix + name, {'text': text}, previous.get(prefix + name))
+        for item_id, payload in previous.items():
+            if item_id.startswith(prefix) and item_id[len(prefix):] not in names and not payload.get('removed'):
+                save_memory(item_id, {'text': '', 'removed': True}, payload)
+
+
+def restore_memory():
+    rows = list(latest_memory())
+    stage = Path(tempfile.mkdtemp(prefix='agent-memory-', dir=home()))
+    fd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for row in rows:
+            payload = row['payload']
+            if payload.get('removed') or not isinstance(payload.get('text'), str):
+                continue
+            # One flat, validated id per file. Exclusive creation also refuses case collisions and links.
+            dest = os.open(row['id'], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+            with os.fdopen(dest, 'wb') as fh:
+                fh.write(payload['text'].encode())
+    finally:
+        os.close(fd)
+    print(stage)
 
 
 def flag_gaps(records, err):
@@ -1103,6 +1206,8 @@ def sync(quick=False):
             _, branch, _ = git(p, mid, 'symbolic-ref', '--short', 'HEAD', ok=(0, 128))
             if branch.decode().strip() != 'main':
                 raise Broken('the checkout is not on main')
+            if not quick and 'memory' in store['areas']:
+                collect_memory(p, mid)
             moved, left = move_spool(p, store, mid)
         except Offline as e:
             return offline_exit(p, e)
@@ -1192,6 +1297,7 @@ def main(argv=None):
     r.add_argument('--latest', action='store_true')
     r.add_argument('--own-latest', action='store_true')
     r.add_argument('--json', action='store_true')
+    sub.add_parser('restore').add_argument('--area', choices=['memory'], required=True)
     sub.add_parser('check')
     y = sub.add_parser('sync')
     y.add_argument('--quick', action='store_true')
@@ -1203,6 +1309,8 @@ def main(argv=None):
             print(append(args.area, args.id, args.event, sys.stdin.buffer.read(CLI_CAP + 1)))
         elif args.cmd == 'read':
             read_notes(args.area, args.id, args.since, args.latest, own_latest=args.own_latest)
+        elif args.cmd == 'restore':
+            restore_memory()
         elif args.cmd == 'sync':
             return sync(args.quick)
         elif args.cmd == 'check':

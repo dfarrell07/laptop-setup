@@ -98,7 +98,7 @@ class NotesCase(unittest.TestCase):
         seed = self.base / 'seed'
         sh(['git', 'clone', '-q', str(self.bare), str(seed)])
         (seed / 'store.yml').write_text(f'version: 1\nrepo_id: test-store\nage_recipient: {recipient}\n'
-                                        'areas: [review, handoff, journal, steps, facts, runs]\nmax_entry_bytes: 262144\n')
+                                        'areas: [review, handoff, journal, steps, facts, runs, memory]\nmax_entry_bytes: 262144\n')
         env = {'HOME': str(self.base), 'PATH': os.environ['PATH'], 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1',
                'GIT_AUTHOR_NAME': 'n', 'GIT_AUTHOR_EMAIL': 'n@example.invalid', 'GIT_COMMITTER_NAME': 'n',
                'GIT_COMMITTER_EMAIL': 'n@example.invalid'}
@@ -799,8 +799,8 @@ class CheckAndStatus(NotesCase):
         path = self.m1.repo / 'store.yml'
         good = path.read_text()
         for bad in (good.replace('262144', '-5'), good.replace('262144', '[1, 2]'), good.replace('262144', '0'),
-                    good.replace('262144', '99999999999'), good.replace('[review, handoff, journal, steps, facts, runs]', '[../etc]'),
-                    good.replace('[review, handoff, journal, steps, facts, runs]', '[/abs]'), good + 'x' * 70000):
+                    good.replace('262144', '99999999999'), good.replace('[review, handoff, journal, steps, facts, runs, memory]', '[../etc]'),
+                    good.replace('[review, handoff, journal, steps, facts, runs, memory]', '[/abs]'), good + 'x' * 70000):
             path.write_text(bad)
             done = self.m1.run('check')
             self.assertEqual(done.returncode, 2, (bad[-40:], done.stdout, done.stderr))
@@ -920,6 +920,99 @@ class CheckAndStatus(NotesCase):
         info = json.loads(self.m1.run('status', '--json').stdout)
         self.assertEqual((info['spooled'], info['notes']), (0, 1))
         self.assertIn('1 note(s) in the checkout', self.m1.run('status').stdout)
+
+
+class Memory(NotesCase):
+    def setUp(self):
+        super().setUp()
+        self.projects = self.m1.home / '.claude/projects'
+        self.folder = self.projects / '-demo/memory'
+        self.folder.mkdir(parents=True)
+        self.file = self.folder / 'MEMORY.md'
+        self.file.write_bytes(b'first\r\n')
+        self.allow = self.m1.config / 'memory-projects.json'
+        self.allow.write_text('["-demo"]')
+
+    def collect(self):
+        done = self.m1.run('sync')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stderr
+
+    def test_changes_removal_and_restore_on_another_machine(self):
+        self.collect()
+        self.collect()
+        self.file.write_text('second')
+        self.collect()
+        self.assertEqual(self.m2.run('sync').returncode, 0)
+        done = self.m2.run('restore', '--area', 'memory')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        stage = Path(done.stdout.strip())
+        self.assertEqual(stage.parent, self.m2.home)
+        self.assertEqual(stage.stat().st_mode & 0o777, 0o700)
+        restored = stage / 'claude:m1:-demo:MEMORY.md'
+        self.assertEqual(restored.read_text(), 'second')
+        self.assertEqual(restored.stat().st_mode & 0o777, 0o600)
+        self.file.unlink()
+        self.collect()
+        self.collect()
+        rows = self.m1.read('memory')[1]
+        self.assertEqual([r['payload'] for r in rows], [{'text': 'first\r\n'}, {'text': 'second'}, {'text': '', 'removed': True}])
+        self.assertTrue(all(r['id'] == restored.name for r in rows))
+        again = self.m1.run('restore', '--area', 'memory')
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(list(Path(again.stdout.strip()).iterdir()), [])
+
+    def test_opt_in_only_no_links_or_profile_overrides(self):
+        self.allow.unlink()
+        self.collect()
+        for value in ('[]', 'bad', '"-demo"', '["-demo", "../other"]'):
+            self.allow.write_text(value)
+            self.collect()
+        self.assertEqual(self.m1.read('memory')[1], [])
+        work = self.m1.home / '.claude-work'
+        other = work / 'projects/-demo/memory'
+        other.mkdir(parents=True)
+        (other / 'work.md').write_text('private')
+        self.m1.env['CLAUDE_CONFIG_DIR'] = str(work)
+        (self.projects / '-link').symlink_to(other.parent)
+        (self.folder / 'linked.md').symlink_to(other / 'work.md')
+        (self.folder / 'extra.txt').write_text('ignored')
+        unlisted = self.projects / '-other/memory'
+        unlisted.mkdir(parents=True)
+        (unlisted / 'file.md').write_text('private')
+        self.allow.write_text('["-demo", "-link"]')
+        self.collect()
+        self.allow.write_text('[]')
+        self.file.unlink()
+        self.collect()
+        self.assertEqual([r['payload'] for r in self.m1.read('memory')[1]], [{'text': 'first\r\n'}])
+
+    def test_quick_sync_skips_memory_and_a_linked_personal_home_is_never_opened(self):
+        self.assertEqual(self.m1.run('sync', '--quick').returncode, 0)
+        personal = self.m1.home / '.claude'
+        work = self.m1.home / '.claude-work'
+        personal.rename(work)
+        personal.symlink_to(work)
+        self.collect()
+        self.assertEqual(self.m1.read('memory')[1], [])
+
+    def test_refused_by_name_only_and_no_false_deletion(self):
+        self.collect()
+        self.file.write_text('password: private-value')
+        (self.folder / 'good.md').write_text('safe')
+        err = self.collect()
+        self.assertIn('MEMORY.md', err)
+        self.assertNotIn('private-value', err)
+        self.assertEqual(len(self.m1.read('memory')[1]), 2)
+
+    def test_restore_checks_every_component_and_author(self):
+        for item in ('claude:m1:..:bad.md', 'claude:m1:demo:..', 'claude:m2:demo:other.md', 'claude:m1:demo:name:bad.md'):
+            self.assertEqual(self.m1.append('memory', item, 'update', {'text': 'bad'}).returncode, 0)
+        self.assertEqual(self.m1.append('memory', 'claude:m1:demo:ok.md', 'update', {'text': 'good'}).returncode, 0)
+        done = self.m1.run('restore', '--area', 'memory')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([f.name for f in Path(done.stdout.strip()).iterdir()], ['claude:m1:demo:ok.md'])
+        self.assertEqual(self.file.read_bytes(), b'first\r\n')
 
 
 class Sync(NotesCase):
