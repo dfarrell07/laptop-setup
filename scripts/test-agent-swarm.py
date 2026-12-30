@@ -2253,8 +2253,11 @@ class Snapshot(Signatures):
         kept = [rule for rule in deny['draft-only'] if 'push' not in rule]
         self.assertEqual(deny['no-post'][:len(kept)], kept)
         for command in ('gh pr merge 1', 'gh -R o/r pr merge 1', 'gh pr -R o/r merge 1', 'scripts/pr-land.py 1',
-                        '/r/scripts/pr-land.py 1'):
-            self.assertTrue(denied(deny['draft-only'], command), command)
+                        '/r/scripts/pr-land.py 1', 'python -I scripts/pr-land.py 1', '.venv/bin/python scripts/pr-land.py 1',
+                        '.venv/bin/python3 -I scripts/pr-land.py 1', '/r/.venv/bin/python scripts/pr-land.py 1'):
+            for name in ('draft-only', 'no-post'):
+                self.assertTrue(denied(deny[name], command), (name, command))
+        self.assertFalse(denied(deny['draft-only'], '.venv/bin/python scripts/test-pr-land.py'))
         for rule in deny['no-post']:  # such a rule would never match
             self.assertFalse(rule.endswith(':*)') and '*' in rule[:-3], rule)
         for command in ('git push origin topic', 'git push -u origin fix/main-menu', 'git -C wt push fork main-menu',
