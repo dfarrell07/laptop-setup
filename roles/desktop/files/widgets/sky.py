@@ -1,7 +1,7 @@
 """Where the sun and the moon are, computed: no request leaves the machine. Times are epoch seconds, angles degrees.
 
 Low-precision series (Meeus, Astronomical Algorithms, chapters 25 and 47, the largest terms): the sun to about 0.01
-degree and the moon to about 0.05, so a rise, set or phase is right to a few minutes. the widget tests check
+degree and the moon to about 0.05, so a rise, set or phase is right to a few minutes. The widget tests check
 them against the US Naval Observatory's times.
 """
 import math
