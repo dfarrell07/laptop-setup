@@ -157,9 +157,9 @@ class WorkflowGuardTests(unittest.TestCase):
         for paths, expected in cases:
             with self.subTest(paths=paths):
                 self.assertEqual(self.scenarios(paths), expected)
-        for event in ('push', 'schedule', 'workflow_dispatch'):
+        for event, expected in (('push', every - {'macos'}), ('schedule', every), ('workflow_dispatch', every)):
             with self.subTest(event=event):
-                self.assertEqual(self.scenarios([], event=event), every)
+                self.assertEqual(self.scenarios([], event=event), expected)
 
     @unittest.skipUnless(shutil.which('jq'), 'jq is not installed')
     def test_a_file_moved_out_of_the_macos_paths_still_runs_macos(self):
