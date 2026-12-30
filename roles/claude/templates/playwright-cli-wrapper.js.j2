@@ -314,6 +314,15 @@ async function endChromeOn(dir, only) {
 // Ends the Chrome this session started and removes what it left. The marker is trusted only for a directory that is
 // this session's throwaway one or a profile of this agent's own.
 async function stopChrome() {
+  for (const dir of [path.join(scratch, 'chrome'), sessionDir]) {
+    try {
+      const stat = fs.lstatSync(dir);
+      if (stat.isSymbolicLink() || !stat.isDirectory() || stat.uid !== process.getuid())
+        refuse(`${dir} must be a directory owned by you, not a symlink; remove it and retry.`);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
   let marker;
   try {
     marker = JSON.parse(fs.readFileSync(markerFile, 'utf8'));

@@ -84,7 +84,7 @@ class Env:
         return result
 
     def lock(self):
-        return Path(self.tmp.name) / f'claude-marketplace-refresh.{os.getuid()}.lock'
+        return Path(self.tmp.name) / '.local/state/laptop-setup/claude-marketplace-refresh.lock'
 
     def calls(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
@@ -158,13 +158,13 @@ class ScriptTests(unittest.TestCase):
     def test_a_relative_home_is_skipped(self):
         env = Env(self)
         result = subprocess.run([BASH, str(SCRIPT), 'a'], capture_output=True, text=True, timeout=60, cwd=env.tmp.name,
-                                env={'PATH': f'{env.bin}:/usr/bin:/bin', 'TMPDIR': env.tmp.name, 'FAKE_LOG': str(env.log)})
+                                env={'PATH': f'{env.bin}:/usr/bin:/bin', 'HOME': env.tmp.name, 'TMPDIR': env.tmp.name, 'FAKE_LOG': str(env.log)})
         self.assertEqual((result.returncode, result.stdout), (0, ''))
         self.assertEqual(env.calls(), [])
 
     def test_a_second_run_skips_while_the_lock_is_held_and_the_lock_is_released_after_a_run(self):
         env = Env(self)
-        env.lock().mkdir()
+        env.lock().mkdir(parents=True)
         result = env.run()
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', ''))
         self.assertEqual(env.calls(), [])
@@ -173,9 +173,18 @@ class ScriptTests(unittest.TestCase):
         self.assertEqual(len(env.calls()), 4)
         self.assertFalse(env.lock().exists())  # released on exit
 
+    def test_different_temporary_directories_share_the_same_home_lock(self):
+        env = Env(self)
+        env.lock().mkdir(parents=True)
+        other = Path(env.tmp.name) / 'other-tmp'
+        other.mkdir()
+        result = env.run(TMPDIR=str(other))
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, '', ''))
+        self.assertEqual(env.calls(), [])
+
     def test_a_lock_left_by_a_killed_run_is_taken_over_after_30_minutes(self):
         env = Env(self)
-        env.lock().mkdir()
+        env.lock().mkdir(parents=True)
         old = time.time() - 31 * 60
         os.utime(env.lock(), (old, old))
         result = env.run()

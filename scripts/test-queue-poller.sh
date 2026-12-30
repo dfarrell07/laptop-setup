@@ -2,6 +2,7 @@
 # test-queue-poller.sh — Unit tests for claude-queue-poller.sh functions.
 set -euo pipefail
 
+REAL_GIT=$(command -v git)
 POLLER="$(cd "$(dirname "$0")/../roles/claude/files" && pwd)/claude-queue-poller.sh"
 PASS=0 FAIL=0
 # The poller refuses to run without an author allowlist; stub issues are authored by "tester".
@@ -257,7 +258,7 @@ _qrun() {
 _qpoller() {
   local num="$1" title="$2"
   shift 2
-  GH_LOG_FILE="$_Q/gh.log" Q_NUM="$num" Q_TITLE="$title" CLAUDE_QUEUE_REPO="test/q" CLAUDE_BIN="$_Q/bin/claude-stub" \
+  GH_LOG_FILE="$_Q/gh.log" Q_NUM="$num" Q_TITLE="$title" Q_EFFECTIVE_URLS="${Q_EFFECTIVE_URLS:-0}" CLAUDE_QUEUE_REPO="test/q" REAL_GIT="$REAL_GIT" CLAUDE_BIN="$_Q/bin/claude-stub" \
     CLAUDE_QUEUE_TIMEOUT="${Q_TIMEOUT:-10}" HOME="$_Q/home" GIT_CONFIG_NOSYSTEM=1 GIT_COMMITTER_NAME=Poller GIT_COMMITTER_EMAIL=p@example.invalid \
     GIT_AUTHOR_NAME=Poller GIT_AUTHOR_EMAIL=p@example.invalid PATH="$_Q/bin:$PATH" "$@" bash "$_Q/poller.sh"
 }
@@ -293,6 +294,16 @@ GHEOF
   printf '#!/bin/bash\ncat >/dev/null\necho "claude $* in $PWD" >> "$GH_LOG_FILE"\necho "claude git dir $GIT_DIR" >> "$GH_LOG_FILE"\neval "${CLAUDE_ACT:-}"\nexit "${CLAUDE_RC:-0}"\n' \
     > "$_Q/bin/claude-stub"
   printf '#!/bin/bash\necho "gitleaks $*" >> "$GH_LOG_FILE"\n[ -z "${GITLEAKS_HANG:-}" ] || { echo $$ > "$GH_LOG_FILE.gitleaks"; sleep 40; }\nexit "${GITLEAKS_RC:-0}"\n' > "$_Q/bin/gitleaks"
+  cat > "$_Q/bin/git" <<EOF
+#!/bin/bash
+if [[ \${1:-} == -C && \${3:-} == remote && \${4:-} == get-url && \${5:-} == --push ]]; then
+  if [[ \${Q_EFFECTIVE_URLS:-0} != 1 ]]; then
+    if "$REAL_GIT" -C "\$2" config --get-all remote.origin.pushurl 2>/dev/null; then exit 0; fi
+    exec "$REAL_GIT" -C "\$2" config --get-all remote.origin.url
+  fi
+fi
+exec "$REAL_GIT" "\$@"
+EOF
   chmod +x "$_Q/bin"/*
   printf 'REPO_PATH[testrepo]="%s"\nREPO_REMOTE[testrepo]="owner/testrepo"\n%s\n' "$_Q/clone" "${Q_CONF:-}" \
     > "$_Q/home/.config/claude/queue-repos.conf"
@@ -611,7 +622,7 @@ case "$1 $2" in
 esac
 exit 0
 GHEOF
-  printf '#!/bin/bash\ncase "$*" in *remote.origin.url) echo https://github.com/owner/testrepo.git ;; *pushurl) exit 1 ;; esac\n' \
+  printf '#!/bin/bash\ncase "$*" in *remote.origin.url*|*remote\ get-url*) echo https://github.com/owner/testrepo.git ;; *pushurl) exit 1 ;; esac\n' \
     > "$bin/git"
   printf '#!/bin/bash\ncat >/dev/null\nexit 0\n' > "$bin/claude-stub"
   chmod +x "$bin"/*
@@ -671,6 +682,21 @@ _o=$(EVENTS_JSON="[$(_ev_q queued tester),$(_ev_q queued mallory)]" _auth_run ""
 assert_contains     "auth: last queued actor wins (foreign)" "last applied by \`mallory" "$_o"
 _o=$(EVENTS_JSON="[$(_ev_q queued mallory),$(_ev_q queued tester)]" _auth_run "")
 assert_contains     "auth: last queued actor wins (allowed)" "--add-label processing" "$_o"
+
+# Effective URLs must not be ambiguous or rewritten to another repository; a mismatched URL with a fake token
+# must never appear in the comment body.
+Q_EFFECTIVE_URLS=1 Q_SETUP='git -C "$_Q/clone" config --add remote.origin.pushurl https://github.com/owner/testrepo.git; git -C "$_Q/clone" config --add remote.origin.pushurl https://github.com/owner/testrepo.git' _qrun 70 "multiple push URLs"
+assert_contains "multiple push URLs: rejected before Claude" "ambiguous remote.origin.pushurl" "$_q_gh"
+assert_not_contains "multiple push URLs: no Claude" "claude -p" "$_q_gh"
+_qdone
+Q_EFFECTIVE_URLS=1 Q_SETUP='git -C "$_Q/clone" config --unset-all url."$_Q/origin.git".insteadOf; git -C "$_Q/clone" config url."ssh://git@github.com/evil/repo.git".insteadOf https://github.com/owner/testrepo.git' _qrun 71 "rewritten push URL"
+assert_contains "rewritten push URL: rejected" "invalid remote.origin.url setting" "$_q_gh"
+assert_not_contains "rewritten push URL: no Claude" "claude -p" "$_q_gh"
+_qdone
+Q_EFFECTIVE_URLS=1 Q_SETUP='git -C "$_Q/clone" remote set-url origin https://ghp_FAKE_TOKEN@github.com/evil/private.git' _qrun 72 "credential-bearing URL"
+assert_contains "credential URL: rejected" "invalid remote.origin.url setting" "$_q_gh"
+assert_not_contains "credential URL: token not commented" "ghp_FAKE_TOKEN" "$_q_gh"
+_qdone
 
 rm -rf "$GQL_HELPER" "$_STUBS"
 echo "Results: $PASS passed, $FAIL failed"

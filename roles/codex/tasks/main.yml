@@ -318,8 +318,8 @@
         _codex_work_needs_key: >-
           {{ _codex_login_bin.stat.exists and (codex_api_key_rotate | bool
              or _codex_work_login_status.rc | default(1) != 0
-             or not ((_codex_work_login_status.stderr | default('')).startswith('API key')
-                     or (_codex_work_login_status.stdout | default('')).startswith('API key'))) }}
+             or not ((_codex_work_login_status.stderr | default('')) is regex('(^|\\n)API key')
+                     or (_codex_work_login_status.stdout | default('')) is regex('(^|\\n)API key'))) }}
 
     - name: Report Codex API-key login not simulated in check mode
       ansible.builtin.debug:

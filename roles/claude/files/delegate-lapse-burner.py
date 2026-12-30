@@ -501,7 +501,8 @@ def refresh_checkouts(state):
     write_atomic(stamp_path, '%d\n' % time.time())  # also after a failure: do not hammer an unreachable remote
     base = os.environ.get('LAPSE_BURNER_GIT_BASE', 'https://github.com/dfarrell07')  # the tests point it at local repos
     env = {k: v for k, v in os.environ.items() if k not in ('GIT_ASKPASS', 'SSH_ASKPASS', 'GCM_INTERACTIVE')}
-    env.update(GIT_TERMINAL_PROMPT='0', GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
+    env.update(GIT_TERMINAL_PROMPT='0', GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1',
+               GIT_ALLOW_PROTOCOL='https', GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='credential.helper', GIT_CONFIG_VALUE_0=''
     # the global config is off, so the settings that matter are passed: check objects, give up on a stalled link before
     # the kill, never touch submodules, FETCH_HEAD or auto maintenance in the owner's repository
     options = ['-c', 'fetch.fsckObjects=true', '-c', 'core.askPass=', '-c', 'http.lowSpeedLimit=1000',

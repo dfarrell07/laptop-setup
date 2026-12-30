@@ -55,6 +55,24 @@ class ClaudePrivacyTests(unittest.TestCase):
                     self.assertEqual(path.stat().st_mode & 0o777, expected, str(path))
                 self.assertEqual(outside.stat().st_mode & 0o777, 0o644)
 
+    def test_resolved_instance_directories_must_not_overlap(self):
+        tasks = yaml.safe_load((ROOT / 'roles/claude/tasks/main.yml').read_text())
+        task = next(t for t in tasks if t.get('name', '').startswith('SECURITY check Claude config dirs resolve'))
+        code = task['ansible.builtin.command']['argv'][3]
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name)
+            base = home / '.claude'
+            base.mkdir()
+            alias = home / '.claude-work'
+            alias.symlink_to(base, target_is_directory=True)
+            instances = [str(base), str(alias)]
+            all_paths = instances + [str(home / '.claude-queue'), str(home / '.claude-runtime')]
+            result = subprocess.run([sys.executable, '-I', '-c', code, str(home), str(home / 'repo'),
+                                     '\n'.join(all_paths), '\n'.join(instances)],
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('separate, non-overlapping', result.stderr)
+
     def test_policy_targets_user_settings_not_local_settings(self):
         tasks = (ROOT / 'roles/claude/tasks/main.yml').read_text()
         defaults = (ROOT / 'roles/claude/defaults/main.yml').read_text()

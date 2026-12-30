@@ -38,7 +38,12 @@ def main(argv):
             sys.exit('set-codex-keys: invalid key %r' % key)
         values[key] = json.loads(value)
         wanted[key] = '%s = %s' % (key, json.dumps(values[key]))
-    old = open(path, encoding='utf-8').read() if os.path.exists(path) else ''
+    before = os.stat(path) if os.path.exists(path) else None
+    if before:
+        with open(path, encoding='utf-8') as handle:
+            old = handle.read()
+    else:
+        old = ''
     lines = old.splitlines()
     head_end = next((i for i, line in enumerate(lines) if re.match(r'\s*\[', line)), len(lines))
     head, tail = lines[:head_end], lines[head_end:]
@@ -77,6 +82,12 @@ def main(argv):
         with os.fdopen(fd, 'w', encoding='utf-8') as handle:
             handle.write(new)
         os.chmod(tmp, 0o600)
+        now = os.stat(path) if os.path.exists(path) else None
+        if (now is None) != (before is None) or (now and (now.st_mtime_ns, now.st_size, now.st_ino) !=
+                                                  (before.st_mtime_ns, before.st_size, before.st_ino)):
+            os.unlink(tmp)
+            print('busy')
+            return
         os.replace(tmp, path)
     print('changed' if changed else 'unchanged')
 

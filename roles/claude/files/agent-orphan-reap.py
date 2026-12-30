@@ -135,7 +135,11 @@ def main(argv=None, kill=os.kill, sleep=time.sleep):
             continue
         for sig in (signal.SIGTERM, signal.SIGKILL):
             now = processes(proc)  # read again: an earlier candidate's wait may have let a pid go to another process
-            alive = [t for t in family if t in now and now[t]['start'] == table[t]['start']]  # not gone, not another process's pid now
+            alive = [t for t in family if t in now and t in table and now[t]['start'] == table[t]['start']]  # same processes
+            if pid not in {candidate for candidate, _, _ in candidates(
+                    now, proc, args.root, uid, args.min_age_days * 86400, args.min_rss_mb * 1024, ticks)}:
+                say(f'sparing orphan {pid}: it no longer qualifies')
+                break
             if any(protected(now, t) for t in alive):
                 say(f'sparing orphan {pid}: it became protected')
                 break  # a member started a VM, a browser or an agent meanwhile (an exec keeps the start time; a child can be reparented): stop

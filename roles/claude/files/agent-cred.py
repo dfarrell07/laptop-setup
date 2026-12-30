@@ -143,11 +143,11 @@ def field_of(name, raw, field):
 def variants(value):
     b = value.encode()
     quoted = urllib.parse.quote(value, safe="")
-    form = urllib.parse.quote_plus(value)
-    out = {b, form.encode(), form.lower().encode(),
-           base64.b64encode(b), base64.b64encode(b).rstrip(b"="), base64.urlsafe_b64encode(b),
+    form = urllib.parse.quote_plus(value, safe='')
+    out = {b, form.lower().encode(), base64.b64encode(b), base64.b64encode(b).rstrip(b"="), base64.urlsafe_b64encode(b),
            base64.urlsafe_b64encode(b).rstrip(b"="), quoted.encode(), quoted.lower().encode(),
-           urllib.parse.quote(value, safe="!'()*~").encode(), json.dumps(value)[1:-1].encode(),
+           urllib.parse.quote(value, safe="!'()*~").encode(), form.encode(),
+           re.sub(r'%[0-9A-F]{2}', lambda m: m.group().lower(), form).encode(), json.dumps(value)[1:-1].encode(),
            json.dumps(value)[1:-1].replace("/", "\\/").encode(), html.escape(value).encode()}
     # base64 of a longer string (HTTP Basic "user:password"): the stable middle of the three alignments
     for pad in (1, 2):

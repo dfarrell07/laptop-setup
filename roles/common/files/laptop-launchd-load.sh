@@ -6,6 +6,8 @@ set -u
 launchctl=${LAPTOP_LAUNCHCTL:-/bin/launchctl} # tests stub it
 domain=gui/$(id -u)
 disabled=$("$launchctl" print-disabled "$domain" 2>/dev/null)
+disabled_user=$("$launchctl" print-disabled "user/$(id -u)" 2>/dev/null)
+disabled="$disabled $disabled_user"
 rc=0
 
 # bootstrap returns before the job ran: give the ssh-agent env job about 5 s to set SSH_AUTH_SOCK

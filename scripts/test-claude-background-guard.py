@@ -47,6 +47,10 @@ class DetachedBackgroundJobs(unittest.TestCase):
                         'python3 t.py < in.txt', 'gh pr checks 5 --watch || true'):
             self.assertEqual(decide(command, True), 'pass', command)
 
+    def test_wait_must_follow_the_final_detached_launch(self):
+        for command in ('wait; make gate &', 'a & wait; b &', 'make gate & wait-for-it'):
+            self.assertEqual(decide(command, True), 'deny', command)
+
     def test_parallel_parts_that_end_in_wait_pass(self):
         self.assertEqual(decide('make a & make b & wait', True), 'pass')
         self.assertEqual(decide('make a &\nmake b &\nwait $(jobs -p)', True), 'pass')

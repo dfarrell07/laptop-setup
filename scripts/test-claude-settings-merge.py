@@ -129,17 +129,14 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), 'changed')
         self.assertFalse(self.path.exists())
 
-    def test_legacy_file_removed_only_if_it_has_policy_shape(self):
+    def test_legacy_local_settings_are_never_deleted_by_key_shape(self):
         legacy = self.dir / 'settings.local.json'
-        legacy.write_text(json.dumps(POLICY))
-        run(self.path, POLICY, '--remove-legacy', str(legacy))
-        self.assertFalse(legacy.exists())
-        legacy.write_text(json.dumps({**POLICY, 'theme': 'dark'}))
-        self.assertEqual(run(self.path, POLICY, '--remove-legacy', str(legacy)).returncode, 0)
+        custom = {'sandbox': {'excludedCommands': ['custom command']}, 'env': {'CUSTOM': 'keep'}}
+        legacy.write_text(json.dumps(custom))
+        self.assertEqual(run(self.path, POLICY).returncode, 0)
         self.assertTrue(legacy.exists())
-        legacy.write_text('{broken')
-        self.assertEqual(run(self.path, POLICY, '--remove-legacy', str(legacy)).returncode, 0)
-        self.assertTrue(legacy.exists())
+        self.assertEqual(json.loads(legacy.read_text()), custom)
+        self.assertNotEqual(run(self.path, POLICY, '--remove-legacy', str(legacy)).returncode, 0)
 
     def test_defaults_fill_only_missing_keys(self):
         defaults = {'extraKnownMarketplaces': {'m': {'source': {'source': 'github', 'repo': 'o/m'}}},

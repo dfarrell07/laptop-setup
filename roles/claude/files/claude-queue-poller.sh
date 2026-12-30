@@ -364,16 +364,22 @@ while IFS= read -r ISSUE; do
     mark_issue_failed "$ISSUE_NUM" "Repo path not found: \`$TARGET_DIR\`"
     continue
   fi
-  # The branch is pushed to origin and the PR opened in REPO_REMOTE, so they must be the same repo.  A push goes to
-  # pushurl when one is set (pull from upstream, push to a fork); the raw values, before any insteadOf.
-  ORIGIN_URL=$(git -C "$TARGET_DIR" config --get remote.origin.pushurl \
-    || git -C "$TARGET_DIR" config --get remote.origin.url) || ORIGIN_URL=""
+  # Check every effective destination (including pushurl and insteadOf rewrites) before starting Claude.
+  ORIGIN_URLS=()
+  while IFS= read -r _url; do ORIGIN_URLS+=("$_url"); done < <(git -C "$TARGET_DIR" remote get-url --push --all origin 2>/dev/null)
+  PUSH_SETTING=remote.origin.url
+  [[ -z "$(git -C "$TARGET_DIR" config --get remote.origin.pushurl 2>/dev/null)" ]] || PUSH_SETTING=remote.origin.pushurl
+  if [[ ${#ORIGIN_URLS[@]} != 1 ]]; then
+    mark_issue_failed "$ISSUE_NUM" "The clone for github.com/$TARGET_REMOTE has an ambiguous $PUSH_SETTING setting (expected exactly one push destination)."
+    continue
+  fi
+  ORIGIN_URL=${ORIGIN_URLS[0]}
   ORIGIN_REPO="${ORIGIN_URL%.git}"
   for _prefix in https://github.com/ git@github.com: ssh://git@github.com/; do
     [[ "$ORIGIN_REPO" != "$_prefix"* ]] || ORIGIN_REPO="${ORIGIN_REPO#"$_prefix"}"
   done
   if [[ "$ORIGIN_REPO" != "$TARGET_REMOTE" ]]; then
-    mark_issue_failed "$ISSUE_NUM" "The clone at \`$TARGET_DIR\` pushes to origin \`${ORIGIN_URL:-<none>}\`, not github.com/$TARGET_REMOTE (REPO_REMOTE[$REPO_SHORT])."
+    mark_issue_failed "$ISSUE_NUM" "The clone for github.com/$TARGET_REMOTE has an invalid $PUSH_SETTING setting."
     continue
   fi
 

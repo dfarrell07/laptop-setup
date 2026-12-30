@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Merge the Ansible-managed Claude Code security policy into a user settings.json.
 
-Usage: merge-claude-settings.py SETTINGS_JSON [--check] [--remove-legacy LOCAL_JSON] [--defaults JSON]
+Usage: merge-claude-settings.py SETTINGS_JSON [--check] [--defaults JSON]
        [--retire JSON_LIST] < policy.json
 
 Prints "changed" or "unchanged". Exits non-zero (and leaves the file alone) when
@@ -118,12 +118,6 @@ def merge(existing, policy, retire=()):
     return merged
 
 
-def is_legacy_policy_file(data):
-    perms = data.get('permissions', {})
-    return (set(data) <= POLICY_KEYS and 'sandbox' in data and isinstance(perms, dict)
-            and set(perms) <= {'deny'})
-
-
 def read_text(path):
     """The file's text, or None when it does not exist."""
     try:
@@ -177,14 +171,13 @@ def main(argv):
     args = argv[1:]
     check = '--check' in args
     options = {}
-    for name in ('--remove-legacy', '--defaults', '--retire'):
+    for name in ('--defaults', '--retire'):
         if name in args:
             index = args.index(name)
             if index + 1 >= len(args):
                 fail(name + ' needs a value')
             options[name] = args[index + 1]
             del args[index:index + 2]
-    legacy = options.get('--remove-legacy')
     defaults = load_object(options.get('--defaults', '{}'), '--defaults')
     try:
         retire = json.loads(options.get('--retire', '[]'))
@@ -194,7 +187,7 @@ def main(argv):
         fail('--retire must be a JSON list of strings')
     args = [a for a in args if a != '--check']
     if len(args) != 1:
-        fail('usage: SETTINGS_JSON [--check] [--remove-legacy LOCAL_JSON] [--defaults JSON] [--retire JSON_LIST] < policy.json')
+        fail('usage: SETTINGS_JSON [--check] [--defaults JSON] [--retire JSON_LIST] < policy.json')
     # Write through a symlinked settings.json instead of replacing the link.
     path = os.path.realpath(args[0])
     policy = load_object(sys.stdin.read(), 'policy')
@@ -210,16 +203,6 @@ def main(argv):
     else:
         fail(path + ' kept changing while the policy was merged into it; nothing written: run the same make apply '
              'again')
-    if legacy and os.path.exists(legacy):
-        try:
-            with open(legacy, encoding='utf-8') as handle:
-                data = json.load(handle)
-        except ValueError:
-            data = None
-        if isinstance(data, dict) and is_legacy_policy_file(data):
-            changed = True
-            if not check:
-                os.remove(legacy)
     print('changed' if changed else 'unchanged')
 
 
