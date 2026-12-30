@@ -2009,8 +2009,8 @@ class TickTests(Base):
             self.env.tick(self.at(6, 30))
         runs = self.env.home / '.cache' / 'delegate' / 'runs'
         runs.mkdir(parents=True, exist_ok=True)
-        same = b'Review things for t1.\n'
-        cases = [('20261215T060101-aaaaaa', time.time() + 1, str(self.env.home), b'Review things for t2.\n'),  # not our bytes, same length
+        same = Path(self.env.state()['launching'][0]['staged']).read_bytes()  # what was staged: the task's prompt and what start_run adds
+        cases = [('20261215T060101-aaaaaa', time.time() + 1, str(self.env.home), same[:-1] + b'!'),  # not our bytes, same length
                  ('20261215T060102-bbbbbb', time.time() - 500, str(self.env.home), same),  # older than the reservation
                  ('20261215T060103-cccccc', time.time() + 1, '/somewhere/else', same)]  # called from elsewhere
         for name, started, where, prompt in cases:
@@ -2025,6 +2025,42 @@ class TickTests(Base):
         state = self.env.state()
         self.assertEqual((state['running'], len(state['launching'])), ([], 1))
         self.assertNotIn('adopted', self.env.log())
+        # the control: with nothing wrong the same folder is adopted
+        (runs / cases[1][0] / 'plan.json').write_text(json.dumps({'started': time.time() + 1, 'from': str(self.env.home)}))
+        with patch:
+            self.env.tick(self.at(6, 32))
+        self.assertEqual([os.path.basename(r['dir']) for r in self.env.state()['running']], [cases[1][0]])
+
+    def test_an_unconfirmed_start_holds_its_slot(self):
+        self.env.write_catalog([task('a'), task('b')], settings={'max_runs': 1})
+        self.env.tick(self.at(6, 0))
+        calls, patch = self.timed_out_start()
+        with patch:
+            self.env.tick(self.at(6, 30))
+            self.assertEqual((len(calls), len(self.env.state()['launching'])), (1, 1))  # the run may be going: b waits for its slot
+            self.env.tick(self.at(6, 31))
+        self.assertEqual(len(calls), 1)
+
+    def test_two_unconfirmed_starts_with_the_same_bytes_never_adopt_one_run_twice(self):
+        dc = self.env.dc
+        ctx = dc.Ctx(self.env.settings)
+        ctx.prepare()
+        ctx.load_state()
+        runs = self.env.home / '.cache' / 'delegate' / 'runs'
+        for name in ('20261215T060101-aaaaaa', '20261215T060102-bbbbbb'):
+            (runs / name).mkdir(parents=True)
+            (runs / name / 'prompt.md').write_bytes(b'the same')
+            (runs / name / 'plan.json').write_text(json.dumps({'started': time.time(), 'from': str(self.env.home)}))
+
+        def reserve(nonce):
+            return {'nonce': nonce * 12, 'id': 'elastic-x', 'at': int(dc.now()), 'real': time.time(), 'staged': None, 'timeout_min': 30,
+                    'elastic': True, 'prompt': 'x', 'expect': 'any', 'size': 8, 'sha': hashlib.sha256(b'the same').hexdigest(), 'due': None}
+        ctx.state['launching'] = [reserve('a'), reserve('b')]
+        dc.reconcile_launches(ctx)
+        self.assertEqual(sorted(os.path.basename(r['dir']) for r in ctx.state['running']), ['20261215T060101-aaaaaa', '20261215T060102-bbbbbb'])
+        ctx.state['launching'] = [reserve('c')]  # both folders are runs already known: this one waits for its own
+        dc.reconcile_launches(ctx)
+        self.assertEqual((len(ctx.state['running']), len(ctx.state['launching'])), (2, 1))
 
     # -- reading the run folder from what delegate printed
 
@@ -4316,6 +4352,23 @@ class SigningTests(Base):
         self.assertIn('not an SSH signature', dc.signature_touch_error(b'junk'))
         self.assertIn('unreadable', dc.signature_touch_error(
             b'-----BEGIN SSH SIGNATURE-----\n' + base64.b64encode(b'SSHSIG\x00\x00\x00\x01').rstrip(b'=') + b'\n-----END SSH SIGNATURE-----\n'))
+
+    @unittest.skipUnless(Ed25519PrivateKey, 'needs the cryptography package')
+    def test_verify_and_tick_refuse_a_catalog_signed_without_a_touch(self):
+        # ssh-keygen -Y verify accepts such a signature by a pinned key: only the flag tells that nobody touched the key
+        self.env.write_catalog([task()], sign=False)
+        cat = self.env.dc.load_catalog(self.env.settings, signature=False)
+        for flags, code, started in ((0x00, 1, 0), (0x01, 0, 1)):
+            with self.subTest(flags=flags):
+                pub, sig = sk_sign(self.env.dc.signed_message(cat.digest, cat.generation), flags)
+                self.env.signers.write_text('delegate-cron namespaces="delegate-cron" %s\n' % pub)
+                (self.env.root / 'catalog.yml.sig').write_bytes(sig)
+                got, out, _ = self.env.cli('verify')
+                self.assertEqual(got, code, out)
+                self.assertEqual('not made with a touch' in out, not started, out)
+                self.env.tick(self.at(6, 0))
+                self.env.tick(self.at(6, 30))
+                self.assertEqual(len(self.env.runs()), started)
 
     def test_a_signed_catalog_is_what_tick_trusts(self):
         self.env.write_catalog()
