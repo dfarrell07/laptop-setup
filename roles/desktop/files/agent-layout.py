@@ -1524,7 +1524,9 @@ def open_window(terminal, title, argv, background=False):
                   "set title displays custom title of t to true", "activate", "end tell", "end run"]
         cmd = ["osascript", *(x for s in script for x in ("-e", s)), line, title]
     elif terminal == "ghostty":
-        cmd = ["open", "-gna" if background else "-na", "Ghostty", "--args", "--title=" + title, "-e", *argv]
+        # -n starts an instance per window, and macOS Ghostty stays running after its last window closes by default
+        cmd = ["open", "-gna" if background else "-na", "Ghostty", "--args", "--title=" + title,
+               "--quit-after-last-window-closed=true", "-e", *argv]
     else:
         cmd = ["open", "-gna" if background else "-na", "Alacritty", "--args", "--title", title, "-e", *argv]
     try:
