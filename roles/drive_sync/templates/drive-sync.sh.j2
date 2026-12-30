@@ -246,11 +246,11 @@ pull() {
   fi
   if $check_missing; then
     local here there missing
-    here=$(rc lsf -R --files-only "${FILTERS[@]}" "$ROOT/$account") || die "cannot list $ROOT/$account"
-    there=$(rc lsf -R --files-only "${FILTERS[@]}" "$(remote "$account" "$HOST")") || die "cannot list the Drive copy"
-    there=$(grep -vxF .drive-sync-machine <<<"$there" || true)
-    missing=$(LC_ALL=C comm -23 <(LC_ALL=C sort <<<"$there") <(LC_ALL=C sort <<<"$here") | grep -c . || true)
-    ((missing)) || clear_marker=true
+    here=$(rc lsf -R --files-only "${FILTERS[@]}" "$ROOT/$account" | LC_ALL=C sort) || die "cannot list $ROOT/$account"
+    there=$(rc lsf -R --files-only "${FILTERS[@]}" --exclude /.drive-sync-machine "$(remote "$account" "$HOST")" |
+      LC_ALL=C sort) || die "cannot list the Drive copy"
+    missing=$(LC_ALL=C comm -23 <(printf '%s\n' "$there") <(printf '%s\n' "$here")) || die "cannot compare with the Drive copy"
+    [[ -n $missing ]] || clear_marker=true
   fi
   if $clear_marker; then rm -f -- "$restoring"; fi
 }

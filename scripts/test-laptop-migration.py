@@ -327,9 +327,35 @@ class MigrationTests(unittest.TestCase):
 
                 output = io.StringIO()
                 with mock.patch.object(module.os, 'chmod', side_effect=cli_edit), contextlib.redirect_stdout(output):
-                    module.main(['helper', str(config), *args])
-                self.assertEqual(output.getvalue().strip(), 'busy')
+                    result = module.main(['helper', str(config), *args])
+                if 'codex' in helper.name:  # asks its caller to merge again
+                    self.assertIs(result, False)
+                else:
+                    self.assertEqual(output.getvalue().strip(), 'unchanged')
                 self.assertEqual(config.read_text(), concurrent)
+                self.assertEqual([p.name for p in Path(name).iterdir()], [filename])
+
+    def test_codex_keys_merge_again_after_an_edit_and_give_up_loudly(self):
+        helper = str(ROOT / 'roles/codex/files/set-codex-keys.py')
+        racy = ('import os, runpy, sys\n'
+                'config, left, real = sys.argv[1], [int(sys.argv[2])], os.chmod\n'
+                'def chmod(path, mode):\n'
+                '    real(path, mode)\n'
+                '    if left[0]:\n'
+                '        left[0] -= 1\n'
+                '        open(config, "a").write("# cli\\n")\n'
+                'os.chmod = chmod\n'
+                'sys.argv = [sys.argv[3], config, sys.argv[4]]\n'
+                'runpy.run_path(sys.argv[0], run_name="__main__")\n')
+        for edits, merged in [(1, True), (99, False)]:
+            with self.subTest(edits=edits), tempfile.TemporaryDirectory() as name:
+                config = Path(name) / 'config.toml'
+                config.write_text('approval_policy = "on-request"\n')
+                result = subprocess.run([sys.executable, '-c', racy, str(config), str(edits), helper, 'approval_policy="never"'],
+                                        capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode == 0, merged, result.stderr)
+                self.assertEqual('approval_policy = "never"' in config.read_text(), merged)
+                self.assertIn('# cli', config.read_text())
 
     def test_antigravity_agreements_are_managed_per_home(self):
         production = yaml.safe_load((ROOT / 'roles/antigravity/tasks/main.yml').read_text())

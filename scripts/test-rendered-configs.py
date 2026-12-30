@@ -4835,8 +4835,9 @@ class SystemSafetyTests(unittest.TestCase):
             candidate = Path(directory) / 'candidate'
             candidate.write_text('broken\n')
             # Isolate the drop-in transaction, including the production rescue.
-            deploy['block'] = deploy['block'][next(i for i, t in enumerate(deploy['block'])
-                                                   if 'Generate missing SSH host keys' in t['name']) + 1:]
+            keys = next(i for i, t in enumerate(deploy['block']) if 'Generate missing SSH host keys' in t['name'])
+            before = next(t for t in deploy['block'] if t['name'] == 'Check for an existing SSH hardening drop-in')
+            deploy['block'] = [before] + deploy['block'][keys + 1:]
             deploy.pop('when')
             deploy = json.loads(json.dumps(deploy).replace('/etc/ssh/sshd_config.d', directory)
                                 .replace('sshd-hardening.conf.j2', str(candidate)))
@@ -4851,7 +4852,7 @@ class SystemSafetyTests(unittest.TestCase):
                 if old:
                     dest.write_text(old)
                 with self.assertRaisesRegex(AssertionError, 'validating 00-hardening'):
-                    run_tasks([deploy], {})
+                    run_tasks([deploy], {'ssh_port': 722, 'system_firewalld_running': False})
                 self.assertEqual(dest.read_text() if dest.exists() else None, old)
 
     def test_fips_stops_before_firewall(self):

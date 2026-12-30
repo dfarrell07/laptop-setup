@@ -104,6 +104,11 @@
     - _system_sshd_binary.stat.exists
     - not csb_rhel  # CSB: IT manages sshd via Satellite/SCAP; AllowUsers + non-FIPS algorithms conflict
   block:
+    - name: Check for an existing SSH hardening drop-in
+      ansible.builtin.stat:
+        path: /etc/ssh/sshd_config.d/00-hardening.conf
+      register: _sshd_before
+
     # Label first: a failed label leaves the working drop-in untouched.
     - name: Apply SELinux port label for non-default SSH port
       community.general.seport:
@@ -188,11 +193,6 @@
       changed_when: false
       check_mode: false  # idempotent; must run in check mode so sshd -t below succeeds
       when: system_is_container  # containers skip sshd.service start, so sshd-keygen.service never runs
-
-    - name: Check for an existing SSH hardening drop-in
-      ansible.builtin.stat:
-        path: /etc/ssh/sshd_config.d/00-hardening.conf
-      register: _sshd_before
 
     - name: Preserve the previous SSH hardening drop-in during validation
       ansible.builtin.slurp:
