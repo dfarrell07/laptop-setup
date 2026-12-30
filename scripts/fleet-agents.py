@@ -244,6 +244,8 @@ def save_config(config, text):
     try:
         with os.fdopen(fd, 'w', newline='') as handle:
             handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())  # config.yml has no other copy: a power cut must not leave it empty
         os.chmod(tmp, config.stat().st_mode & 0o777)
         os.replace(tmp, config)
     except BaseException:
