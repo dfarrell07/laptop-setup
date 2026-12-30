@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """agent-handoff: the short state file that lets a fresh context pick up a task (docs/agent-config.md § "Context").
 
-  agent-handoff path          the handoff file: one per named session (claude -n or /rename) and the folder it was
+  agent-handoff path          the handoff file: one per named session (claude -n or /rename, or the name `agent-start`
+                              gave a Codex or Antigravity session: AGENT_NAME) and the folder it was
                               started in; unnamed, one per checkout (its git top level), or outside a repository one
                               per session (CLAUDE_CODE_SESSION_ID: kept through compaction; /clear starts a new one)
   agent-handoff show          print it
@@ -156,6 +157,16 @@ def named(session):
     if d.get("nameSource") != "user" or not isinstance(name, str) or not isinstance(folder, str) or not name.strip():
         return None
     return name.strip(), folder
+
+
+def started_by_agent_start():
+    """(name, folder) of a session `agent-start` started on a harness with no Claude session id (Codex, Antigravity), from the
+    environment it sealed: the name it gave the harness and the folder it started in, the two parts a Claude name has in the
+    registry, so one name and folder keep one handoff whichever harness runs it. None when the environment is not complete."""
+    name, folder = os.environ.get("AGENT_NAME", "").strip(), os.environ.get("AGENT_START_DIR", "")
+    if not os.environ.get("AGENT_START_SESSION") or not name or not os.path.isabs(folder):
+        return None
+    return name, folder
 
 
 def key(cwd, session=None, owner=None):
@@ -1172,7 +1183,7 @@ def main(argv):
             pass
         return 0
     session = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    p = path_for(os.getcwd(), session, named(session))
+    p = path_for(os.getcwd(), session, named(session) if session else started_by_agent_start())
     if not p:
         print("agent-handoff: outside a repository the handoff is per session, and no session id is set "
               "(CLAUDE_CODE_SESSION_ID): work from a checkout", file=sys.stderr)
