@@ -2230,6 +2230,20 @@ def boot_time():
         return 0
 
 
+def awake_seconds():
+    """A clock that stands still while the machine sleeps (CLOCK_MONOTONIC on Linux, CLOCK_UPTIME_RAW on macOS)."""
+    return int(time.clock_gettime(getattr(time, 'CLOCK_UPTIME_RAW', time.CLOCK_MONOTONIC)))
+
+
+def failed_runs(settings):
+    """How many runs in a row had failed at the last one recorded."""
+    try:
+        with open(os.path.join(settings['state_dir'], ENSURE_FILE), 'rb') as handle:
+            return max(0, int(json.loads(handle.read(65536))['bad']))
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return 0
+
+
 def write_ensure_file(settings, data):
     replace_file(settings['state_dir'], ENSURE_FILE, json.dumps(data, sort_keys=True) + '\n')
 
@@ -2310,7 +2324,11 @@ def cmd_ensure(args, settings):
     enabled = settings.get('ensure_enabled', False) is True
     plan_only = args.plan or not enabled
     out = {'at': int(time.time()), 'result': 'no-snapshot', 'spec': 0, 'running': 0, 'missing': 0, 'started': 0,
-           'serial': None, 'agents': [], 'enabled': enabled, 'plan': plan_only}
+           'serial': None, 'agents': [], 'enabled': enabled, 'plan': plan_only, 'dropped': []}
+    reasons = {}
+
+    def count(reason):
+        reasons[reason] = reasons.get(reason, 0) + 1
 
     if args.expect_applied is not None and not re.fullmatch(r'[0-9a-f]{64}', args.expect_applied):
         say('error: --expect-applied is not 64 lowercase hex digits (before anything is read or locked)', sys.stderr)
@@ -2332,6 +2350,9 @@ def cmd_ensure(args, settings):
         out['spec'] = len(out['agents'])
         out['running'] = sum(1 for a in out['agents'] if a['state'] in ('running', 'started'))
         out['missing'] = out['spec'] - out['running']
+        for a in out['agents']:  # counts only: what the owner-todo probe reports
+            if a['state'] in ('blocked', 'gave-up'):
+                count(a['state'])
         if args.json:
             say(json.dumps(out, sort_keys=True))
         else:
@@ -2344,8 +2365,10 @@ def cmd_ensure(args, settings):
                                                 if a.get('title') else '', ': ' + a['why'] if a.get('why') else '')))
         if not args.plan and not name and not refused:  # a plan changes nothing, the file included; nor does a refused digest
             try:
-                write_ensure_file(settings, dict((k, out[k]) for k in ('at', 'result', 'spec', 'running', 'missing',
-                                                                      'started', 'serial')))
+                record = dict((k, out[k]) for k in ('at', 'result', 'spec', 'running', 'missing', 'started', 'serial'))
+                record.update(reasons=reasons, awake=awake_seconds(),
+                              bad=failed_runs(settings) + 1 if out['result'] == 'failed' else 0)
+                write_ensure_file(settings, record)
             except (OSError, SwarmError) as exc:
                 say('warning: could not write %s: %s' % (ENSURE_FILE, exc), sys.stderr)
         return code
@@ -2492,11 +2515,13 @@ def cmd_ensure(args, settings):
                     row['why'] = ('runs an older definition than the applied one: close it with `agentd stop %s` and the '
                                   'next run starts it anew' % agent['name'])
                     outdated = True
+                    count('outdated')
                 if stuck is False:
                     stuck = stalled_sessions(settings)
                 kind = None if stuck is None else stuck.get(session)  # no answer keeps the grace as it was
                 if kind:
                     stuck_seen = True
+                    count('stalled: %s' % kind)
                     row['why'] = (row['why'] + '; ' if row['why'] else '') + 'stalled: %s' % kind
                 if kind in STALL_RESTARTS:
                     since = book['stalled'][agent['name']] = min(book['stalled'].get(agent['name'], now), now)
@@ -2526,6 +2551,8 @@ def cmd_ensure(args, settings):
                 if dropped not in declared and found and found[:2] == ('running', True):
                     if not plan_only:
                         out['result'] = 'failed'
+                    count('dropped')
+                    out['dropped'].append({'name': dropped, 'session': old['session']})
                     say(shown_text('warning: %s is still running, and the applied spec no longer declares it: agent-start '
                                    'stop %s' % (dropped, old['session'])), sys.stderr)
         # what a caller (fleet-agents after an apply) needs to know before it trusts the timer to start anything

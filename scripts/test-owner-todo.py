@@ -923,8 +923,21 @@ class ActionTests(unittest.TestCase):
         well = {'at': int(time.time()), 'result': 'ok', 'running': 2, 'spec': 2}
         self.assertEqual(self.swarm_step(well), ('done', 'ok: 2 of 2 standing agents running'))
         self.assertEqual(self.swarm_step(None, config='')[0], 'done')
+        down = dict(well, result='failed', running=1, bad=1)
+        for record, want in (
+                (dict(well, running=1), 'ok: 1 of 2 standing agents running (1 down'),
+                (dict(well, running=0, spec=0), 'on, but the applied spec has no standing agent'),
+                (down, 'one ensure run failed'),
+                (dict(down, bad=9, reasons={'stalled: limit': 1}), 'waiting on a usage limit'),
+                # nine hours asleep: the record is old, the time awake since it is not
+                (dict(well, at=int(time.time()) - 32400, awake=int(time.clock_gettime(time.CLOCK_MONOTONIC)) - 60), 'ok: 2 of 2')):
+            verdict, line = self.swarm_step(record)
+            self.assertEqual(verdict, 'done', (want, line))
+            self.assertTrue(line.startswith(want), (want, line))
         for record, timer, want in (
-                (dict(well, result='failed', running=1), 'active', 'ensure: failed (1 of 2'),
+                (dict(down, bad=2), 'active', 'ensure: failed (1 of 2 running)'),
+                (dict(down, reasons={'blocked': 1, 'BAD\x1b': 1}), 'active', 'ensure: failed (1 of 2 running): 1 blocked'),
+                (dict(well, at=int(time.time()) + 90000), 'active', 'the record of the last ensure run is dated in the future'),
                 (dict(well, result='unverified'), 'active', 'ensure: unverified'),
                 (dict(well, at=int(time.time()) - 90000), 'active', 'the last ensure run was 25 h ago'),
                 (None, 'active', 'no readable record'), ('not json', 'active', 'no readable record'),

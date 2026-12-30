@@ -75,8 +75,8 @@ owner_actions:
     command: agentd fleet status
     why: >-
       the standing agents are not all kept running: a stopped ensure timer or no recent run, or a run that found an agent
-      blocked, stalled or given up, or a list it does not trust. The line names which; `agentd list` marks a stalled session
-      (docs/agent-swarm.md)
+      blocked, stalled, outdated, dropped or given up, or a list it does not trust. The line counts each; `agentd fleet
+      status` shows which agent (docs/agent-swarm.md)
     for: agents_swarm
     probe: {argv: [scripts/agent-swarm-health.py], python: true}
   todo-here-spool:

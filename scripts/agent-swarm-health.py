@@ -11,13 +11,14 @@ import argparse
 import importlib.util
 import json
 from pathlib import Path
+import re
 import sys
 import time
 
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-STALE_SECONDS = 7200  # the timer runs every 5 minutes; this leaves room for a long start and the first run after sleep
+STALE_SECONDS = 7200  # of time awake: the timer runs every 5 minutes, and a start can take long
 TIMER = 'agent-swarm-ensure.timer'
 
 
@@ -39,6 +40,18 @@ def timer_problem(shared, platform):
     return 'the ensure timer is %s' % out.strip() if code not in (None, 0) and out.strip() in ('inactive', 'failed') else None
 
 
+def awake_seconds():
+    """The same clock as agent-swarm.py awake_seconds: it stands still while the machine sleeps."""
+    return int(time.clock_gettime(getattr(time, 'CLOCK_UPTIME_RAW', time.CLOCK_MONOTONIC)))
+
+
+def reasons_of(data):
+    """{reason: count} of the record; a key or count of another shape is left out."""
+    found = data.get('reasons')
+    return {k: v for k, v in (found.items() if isinstance(found, dict) else ())
+            if isinstance(v, int) and v > 0 and re.fullmatch(r'[a-z-]{1,20}(: [a-z-]{1,20})?', k)}
+
+
 def check(config_path, record, platform=sys.platform):
     """(exit status, line)."""
     shared = load_cron_health()
@@ -55,15 +68,34 @@ def check(config_path, record, platform=sys.platform):
         return 1, problem
     try:
         data = json.loads(record.read_text())
-        at, result, running, total = (data[k] for k in ('at', 'result', 'running', 'spec'))
-        age = int(time.time() - at)
-    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError):
+        result, running, total = str(data['result'])[:30], int(data['running']), int(data['spec'])
+        age = int(time.time() - data['at'])
+        # asleep or off since is not late: after a boot the clock is small again, so this counts from the boot
+        now = awake_seconds()
+        since = now - int(data.get('awake', 0))
+        late = min(age, since if since >= 0 else now)
+        bad = int(data.get('bad', 2))
+        reasons = reasons_of(data)
+    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
         return 1, 'no readable record of an ensure run'
-    if age > STALE_SECONDS:
+    if age < -300:
+        return 1, 'the record of the last ensure run is dated in the future: was the clock set back?'
+    if late > STALE_SECONDS:
         return 1, 'the last ensure run was %d h ago' % (age // 3600)
-    if result != 'ok':
-        return 1, 'ensure: %s (%s of %s standing agents running)' % (str(result)[:30], int(running), int(total))
-    return 0, 'ok: %d of %d standing agents running' % (running, total)
+    if result not in ('ok', 'failed'):
+        return 1, 'ensure: %s (%d of %d standing agents running)' % (result, running, total)
+    if result == 'failed':
+        named = ', '.join('%d %s' % (n, reason) for reason, n in sorted(reasons.items()))
+        if set(reasons) == {'stalled: limit'}:
+            return 0, 'waiting on a usage limit (%s)' % named
+        lasting = {'blocked', 'gave-up', 'outdated', 'dropped', 'stalled: login'} & set(reasons)
+        if not lasting and bad < 2:
+            return 0, 'one ensure run failed; the next one tells'
+        return 1, 'ensure: failed (%d of %d running)%s' % (running, total, ': ' + named if named else '')
+    if not total:
+        return 0, 'on, but the applied spec has no standing agent'
+    down = ' (%d down, within its grace)' % (total - running) if running < total else ''
+    return 0, 'ok: %d of %d standing agents running%s' % (running, total, down)
 
 
 def main(argv=None):
