@@ -182,6 +182,14 @@ class ChromeHelperTests(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn('same name', err)
 
+    def test_an_interrupted_run_is_finished_by_the_next(self):
+        # Preferences were written, Local State and the record were not
+        self.profile('Default', {'profile': {'name': 'Personal', 'using_default_name': False}},
+                     {'name': 'Person 1', 'is_using_default_name': True, **consumer()})
+        self.assertEqual(self.names(), 'changed')
+        self.assertEqual(self.cache('Default')['name'], 'Personal')
+        self.assertEqual(self.names(), 'unchanged')
+
     # --- page zoom (every profile) ---
     def test_zoom_in_every_profile_keeps_other_prefs_and_is_idempotent(self):
         default = self.profile('Default', {'browser': {'x': 1}, 'partition': {'per_host_zoom_levels': {'a': 1}}}, WORK)

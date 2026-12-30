@@ -454,9 +454,13 @@ def apply_prefs(spec, check, unreadable):
 
 
 # --- names ---
-def replaceable_name(info, prefs, ours):
+def replaceable_name(info, prefs, ours, wanted):
     """Whether a profile's name is Chrome's own or one the helper set, in both Local State and Preferences (which
-    Chrome copies over Local State when it loads the profile). Anything else is the user's choice."""
+    Chrome copies over Local State when it loads the profile). Anything else is the user's choice. Preferences that
+    already hold the wanted name also count: an interrupted run leaves that, and Chrome would copy it anyway."""
+    if (get_path(prefs, ('profile', 'name')) == wanted
+            and get_path(prefs, ('profile', 'using_default_name')) is False):
+        return True
     name, flag = info.get('name'), info.get('is_using_default_name')
     if not (name == ours or flag is True
             or (flag is None and isinstance(name, str) and GENERATED_NAME.fullmatch(name))):
@@ -507,7 +511,7 @@ def cmd_names(spec, check):
             return 'unchanged'
         record = read_json(names_file(spec))
         ours = record.get('names') if isinstance(record.get('names'), dict) else {}
-        styled = record.get('styled') is True
+        styled = record.get('styled') is True and AGENTS_DIRECTORY in cache  # a recreated profile is styled again
         targets = [(AGENTS_DIRECTORY, want.get('agents'))]
         main = want.get('main_directory', 'Default')
         info = cache.get(main)
@@ -525,7 +529,7 @@ def cmd_names(spec, check):
                 continue
             prefs = read_json(path)
             writes, entry = [], {}
-            if replaceable_name(info, prefs, ours.get(directory)):
+            if replaceable_name(info, prefs, ours.get(directory), name):
                 writes = [(('profile', 'name'), name), (('profile', 'using_default_name'), False)]
                 entry = {'name': name, 'is_using_default_name': False}
             if directory == AGENTS_DIRECTORY and not styled:
@@ -546,6 +550,8 @@ def cmd_names(spec, check):
     if check:
         return 'changed'
     for directory, path, prefs, todo, entry in plans:
+        if chrome_running(data_dir):
+            return 'running'
         if todo:
             backup(path)
             for key, value in todo:
@@ -556,10 +562,10 @@ def cmd_names(spec, check):
             ours[directory] = cache[directory]['name']
     if chrome_running(data_dir):  # Chrome started meanwhile: it rewrites Local State itself; re-run
         return 'running'
+    write_json(names_file(spec), {'names': ours, 'styled': styled}, 0o600)  # before Local State: a rerun needs it
     if any(entry for *_, entry in plans):
         backup(local_state)
         write_json(local_state, state, local_state.stat().st_mode & 0o777, compact=True)
-    write_json(names_file(spec), {'names': ours, 'styled': styled}, 0o600)
     return 'changed'
 
 
