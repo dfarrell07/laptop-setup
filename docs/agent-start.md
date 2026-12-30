@@ -410,7 +410,8 @@ via. It changes four things only:
 - Its new worktree is at `worktrees/<session>.swarm0`, the same path for the same session name, so a restart starts in
   the same folder and finds the earlier [handoff](agent-fleet.md#naming-agents). It is made fresh like any other. An
   earlier one still there (kept for uncommitted work or ignored files) is first moved, unchanged, to a random path,
-  which `run` names (also in a line a program can match, `moved-worktree: <path>`), and the harness's record of the folder (trust and project settings) is dropped. `run` refuses, and
+  which `run` names (also in a line a program can match, `moved-worktree: <path>`), and the harness's record of the folder (trust and
+  project settings) is dropped. `run` refuses, and
   changes nothing, when it cannot move it (locked, submodules), when something else or a symlink is at the path, or when
   git still lists a worktree there that is gone (`git worktree prune` once you know it was not only moved by hand).
   It also refuses when that record cannot be dropped; an earlier worktree is then already at its new path.
