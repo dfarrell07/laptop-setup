@@ -4,9 +4,10 @@
 import AppKit
 
 struct Row: Decodable { let text: String; let color: String?; let used: Double?; let target: Double? }
-struct Card: Decodable { let title: String; let rows: [Row] }
+struct Card: Decodable { let title: String; let rows: [Row]; let wide: Bool? }
 struct Clock: Decodable { let label: String; let timezone: String? }
 struct Board: Decodable { let generated: Double?; let clocks: [Clock]; let cards: [Card] }
+struct Config: Decodable { let bar_height: CGFloat? }
 
 func rgb(_ hex: UInt32, _ alpha: CGFloat = 1) -> NSColor {
     NSColor(srgbRed: CGFloat(hex >> 16 & 0xff) / 255, green: CGFloat(hex >> 8 & 0xff) / 255,
@@ -16,10 +17,11 @@ let colors = ["dim": rgb(0x9399b2), "good": rgb(0xa6e3a1), "warn": rgb(0xf9e2af)
               "big": rgb(0xcdd6f4)]
 let plain = rgb(0xcdd6f4)
 
-// Draws the cards top to bottom, filling columns from the right edge of the screen leftward.
+// Draws two columns at the screen's left edge (notifications cover its right): the clocks and short cards, then the
+// "wide" cards, which share the height and say how many rows did not fit.
 final class BoardView: NSView {
-    var board = Board(generated: nil, clocks: [], cards: [])
-    let width: CGFloat = 420, gap: CGFloat = 14, pad: CGFloat = 14, line: CGFloat = 20
+    var board = Board(generated: 0, clocks: [], cards: [])  // 0: nothing read yet
+    let narrow: CGFloat = 420, wide: CGFloat = 840, gap: CGFloat = 14, pad: CGFloat = 14, line: CGFloat = 20
     override var isFlipped: Bool { true }
 
     func text(_ s: String, _ rect: NSRect, _ size: CGFloat, _ color: NSColor, bold: Bool = false) {
@@ -29,8 +31,17 @@ final class BoardView: NSView {
         (s as NSString).draw(in: rect, withAttributes: [.font: font, .foregroundColor: color, .paragraphStyle: style])
     }
 
-    func height(_ card: Card) -> CGFloat {
-        card.rows.reduce(pad * 2 + 24) { $0 + ($1.color == "big" ? 40 : line) + ($1.used == nil ? 0 : 10) }
+    func height(_ row: Row) -> CGFloat { (row.color == "big" ? 40 : line) + (row.used == nil ? 0 : 10) }
+
+    func height(_ card: Card) -> CGFloat { card.rows.reduce(pad * 2 + 24) { $0 + height($1) } }
+
+    // the card with the rows that fit in h, the last line counting the others
+    func cut(_ card: Card, to h: CGFloat) -> Card {
+        if height(card) <= h { return card }
+        var used = pad * 2 + 24 + line
+        let rows = Array(card.rows.prefix { used += height($0); return used <= h })
+        let more = Row(text: "and \(card.rows.count - rows.count) more", color: "dim", used: nil, target: nil)
+        return Card(title: card.title, rows: rows + [more], wide: card.wide)
     }
 
     func panel(_ rect: NSRect) {
@@ -39,21 +50,16 @@ final class BoardView: NSView {
     }
 
     override func draw(_ dirty: NSRect) {
-        var x = bounds.width - width - gap
         var y = gap
-        func place(_ h: CGFloat) -> NSRect {
-            if y + h > bounds.height - gap && y > gap {
-                x -= width + gap
-                y = gap
-            }
+        func place(_ x: CGFloat, _ width: CGFloat, _ h: CGFloat) -> NSRect {
             let rect = NSRect(x: x, y: y, width: width, height: h)
             y += h + gap
             return rect
         }
         if !board.clocks.isEmpty {
-            let rect = place(86)
+            let rect = place(gap, narrow, 86)
             panel(rect)
-            let slot = (width - pad * 2) / CGFloat(board.clocks.count)
+            let slot = (narrow - pad * 2) / CGFloat(board.clocks.count)
             let format = DateFormatter()
             format.locale = Locale(identifier: "en_US_POSIX")
             for (i, clock) in board.clocks.enumerated() {
@@ -70,16 +76,17 @@ final class BoardView: NSView {
                      NSRect(x: left, y: rect.minY + 54, width: slot, height: 18), 12, colors["dim"]!)
             }
         }
-        var cards = board.cards
+        var short = board.cards.filter { $0.wide != true }
+        let long = board.cards.filter { $0.wide == true }
         if let at = board.generated, Date().timeIntervalSince1970 - at > 300 {  // never old cards as current ones
             let format = DateFormatter()
             format.dateFormat = "EEE HH:mm"
-            let since = format.string(from: Date(timeIntervalSince1970: at))
-            cards.insert(Card(title: "Not updated", rows: [Row(text: "since \(since): see the log", color: "bad",
-                                                               used: nil, target: nil)]), at: 0)
+            let since = at == 0 ? "nothing read yet" : "since \(format.string(from: Date(timeIntervalSince1970: at)))"
+            short.insert(Card(title: "Not updated", rows: [Row(text: "\(since): see the log", color: "bad",
+                                                               used: nil, target: nil)], wide: nil), at: 0)
         }
-        for card in cards {
-            let rect = place(height(card))
+        func show(_ card: Card, _ rect: NSRect) {
+            let width = rect.width
             panel(rect)
             text(card.title, NSRect(x: rect.minX + pad, y: rect.minY + pad, width: width - pad * 2, height: 20), 14,
                  rgb(0x89b4fa), bold: true)
@@ -106,6 +113,14 @@ final class BoardView: NSView {
                 }
             }
         }
+        for card in short { show(card, place(gap, narrow, height(card))) }
+        y = gap
+        for (i, card) in long.enumerated() {  // each may take what the later ones leave of an even share
+            let room = bounds.height - y - gap, share = room / CGFloat(long.count - i)
+            let later = long.dropFirst(i + 1).reduce(0) { $0 + min(height($1), share) + gap }
+            let fitted = cut(card, to: min(height(card), room - later))
+            show(fitted, place(gap * 2 + narrow, wide, height(fitted)))
+        }
     }
 }
 
@@ -118,13 +133,18 @@ let app = NSApplication.shared
 app.setActivationPolicy(.accessory)  // no Dock icon, no menu bar
 var windows: [NSWindow] = []
 let view = BoardView()
+// our bar lies over the top of the screen: macOS does not count it out of the visible area
+let barHeight = FileManager.default.contents(atPath: arguments[2])
+    .flatMap { try? JSONDecoder().decode(Config.self, from: $0) }?.bar_height ?? 0
 
-// One window over the main screen's visible area, remade when the displays change
+// One window over the main screen's visible area below the bar, remade when the displays change
 func layout() {
     windows.forEach { $0.orderOut(nil) }
     windows = []
     guard let screen = NSScreen.screens.first else { return }
-    let window = NSWindow(contentRect: screen.visibleFrame, styleMask: .borderless, backing: .buffered, defer: false)
+    var area = screen.visibleFrame
+    area.size.height = min(area.maxY, screen.frame.maxY - barHeight) - area.minY
+    let window = NSWindow(contentRect: area, styleMask: .borderless, backing: .buffered, defer: false)
     window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
     window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
     window.backgroundColor = .clear
@@ -136,9 +156,12 @@ func layout() {
     windows = [window]
 }
 func reload() {
-    if let data = FileManager.default.contents(atPath: arguments[3]),
-       let board = try? JSONDecoder().decode(Board.self, from: data) {
-        view.board = board
+    if let data = FileManager.default.contents(atPath: arguments[3]) {
+        do {
+            view.board = try JSONDecoder().decode(Board.self, from: data)
+        } catch {
+            FileHandle.standardError.write("\(arguments[3]): \(error)\n".data(using: .utf8)!)
+        }
     }
     view.needsDisplay = true
 }
