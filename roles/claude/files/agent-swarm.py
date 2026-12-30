@@ -2473,8 +2473,9 @@ def cmd_ensure(args, settings):
         # a plan asks for every agent, a run only for the ones it is to start: a quiet tick pays for no host checks
         host_ok = bool(standing) and not any([host_errors(a) for a in (standing if plan_only else [t[0] for t in todo])])
         # a session started by hand with the title an agent that is not running would start under: agent-start refuses that start
-        held = dict((a['name'], title_holders(a, sessions)) for a, r in zip(standing, out['agents'])
-                    if r['state'] in ('missing', 'dead'))
+        # or a hand-started one with the declared title: agent-start would let the two run side by side, so ensure starts none
+        held = dict((a['name'], sorted(set(title_holders(a, sessions) + twins(a, sessions))))
+                    for a, r in zip(standing, out['agents']) if r['state'] in ('missing', 'dead'))
         out['start_possible'] = bool(enabled and not book.get('damaged') and out['agents'] and host_ok
                                      and not any(held.values())
                                      and all(r['state'] != 'blocked' and r['starts_left'] > 0 and os.path.isdir(r['dir'])
@@ -2498,14 +2499,14 @@ def cmd_ensure(args, settings):
                 if row['state'] != 'blocked' and host_errors(agent):
                     row['why'] = cannot + host_errors(agent)[0]
                 elif held.get(agent['name']):
-                    row['why'] = cannot + ('%s, a running session, has the title %s starts under: agent-start refuses it until '
-                                           'that is closed' % (', '.join(held[agent['name']]), row['title']))
+                    row['why'] = cannot + ('%s, a running session, has the title of %s: not started until that is closed'
+                                           % (', '.join(held[agent['name']]), row['title']))
                 elif row['state'] != 'blocked' and not row['starts_left'] and not book.get('damaged'):
                     row['why'] = cannot + gave_up(agent['name'])
                 elif row['state'] in ('missing', 'dead') and asked_later(agent['name']):
                     row['why'] = asked_later(agent['name'])
                 beside = ', '.join(twins(agent, sessions))
-                if row['state'] != 'blocked' and beside:  # a warning only: nothing is refused for it
+                if row['state'] == 'running' and beside:  # it runs already: a warning only
                     row['why'] += ('; ' if row['why'] else '') + (
                         'warning: %s, not started by the swarm, has its title and can run beside it: close that first' % beside)
         if not plan_only and todo:
@@ -2532,6 +2533,12 @@ def cmd_ensure(args, settings):
                     continue
                 if asked_later(agent['name']):
                     row['why'] = asked_later(agent['name'])
+                    out['result'] = 'failed'
+                    continue
+                beside = ', '.join(twins(agent, sessions))
+                if beside:
+                    row['why'] = ('%s, started by hand, has the title of %s: not started until that is closed'
+                                  % (beside, row['title']))
                     out['result'] = 'failed'
                     continue
                 account = (agent['pair'], agent['model'])

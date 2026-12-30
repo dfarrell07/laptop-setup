@@ -417,7 +417,8 @@ a session agent-start runs under the same session name (dead ones included) is `
 one is. One with the title the agent starts under makes agent-start refuse the start until it is closed: for an `internal` agent
 that is the declared title, and `ensure --plan` says `cannot start:` in the agent's line (and `start_possible` is false,
 so `fleet-ensure-on` refuses). An `open` or `personal` agent starts as `<title>-open` or `<title>-personal`, so a session
-with the declared title can run beside it, and `ensure --plan` only warns of it. `plan` and `ensure --plan` show the
+with the declared title could run beside it: `ensure` starts no agent while one does (`cannot start:` in the plan) and only
+warns where the agent already runs. `plan` and `ensure --plan` show the
 launch title and the session name a standing agent starts with, since they decide which handoff it picks up.
 Titles are compared whole, as agent-start does: `agent-start list` cuts one of over 28 characters, so ensure reads the whole title
 from `agent-start status`, and a session whose whole title it cannot read is never reported as holding one.

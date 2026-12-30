@@ -3168,17 +3168,19 @@ class Ensure(Snapshot):
             self.ensure(module=mutant, env={'AF_RUN_RC': '3'}, expect=1)
         self.assertEqual(len(self.calls()), 8)
 
-    def test_the_plan_warns_of_a_hand_started_session_with_the_agents_title_and_blocks_nothing(self):
-        # the agent starts as "Chief of Staff-personal", so agent-start lets both run
+    def test_a_hand_started_session_with_the_agents_title_stops_the_start(self):
+        # the agent starts as "Chief of Staff-personal", so agent-start lets both run: ensure does not start the second one
         def listed(name, title, pair='claude/personal', state='running'):
             return '%-40s %-9s no 2026-12-16T04:55:29Z 5m 1m %-22s %-28s /home/x/my /proj\n' % (name, state, pair, title)
         self.sessions(listed('claude-personal-proj-byhand', 'chief of  staff.'))
         _, data, _ = self.ensure('--plan', expect=0)
         row, = data['agents']
-        self.assertTrue(row['why'].startswith('warning: claude-personal-proj-byhand, not started by the swarm'), row)
-        self.assertEqual((data['result'], row['state'], data['start_possible']), ('ok', 'missing', True))
-        _, data, _ = self.ensure(expect=0)
-        self.assertEqual((data['started'], data['agents'][0]['why']), (1, ''))
+        self.assertTrue(row['why'].startswith('cannot start: claude-personal-proj-byhand, a running session'), row)
+        self.assertEqual((data['result'], row['state'], data['start_possible']), ('ok', 'missing', False))
+        for _ in range(2):  # no start, and none counted
+            _, data, _ = self.ensure(expect=1)
+            self.assertEqual((data['started'], self.calls(), self.read_book()['starts'].get('chief', [])), (0, [], []))
+            self.assertIn('claude-personal-proj-byhand', data['agents'][0]['why'])
         for line in (listed('claude-personal-proj-x', 'Chief'), listed('claude-personal-proj-x', '-'),
                      listed('claude-personal-proj-x', 'Chief of Staff', pair='claude/work+swarm'),  # another spec agent
                      listed('claude-personal-proj-x', 'Chief of Staff', state='exited:0')):
@@ -3379,7 +3381,7 @@ class Ensure(Snapshot):
             self.apply()
 
         declare('Chief of Staff Assistant')  # starts as "Chief of Staff Assistant-personal": 33 characters, listed as "...Assistant-..."
-        self.sessions(listed('claude-personal-proj-byhand', 'Chief of Staff Assistant'))  # another title: not refused
+        self.sessions(listed('claude-personal-proj-byhand', 'Chief of Staff Deputy'))  # another title: nothing is held
         code, data, _ = self.ensure('--plan')
         self.assertFalse(data['agents'][0]['why'].startswith('cannot start'), data['agents'][0]['why'])
         self.assertTrue(data['start_possible'])
