@@ -892,6 +892,17 @@ class AgentHandoffTests(unittest.TestCase):
         time.sleep(1)
         self.assertEqual(notes(), [])
 
+    def test_a_work_session_of_any_harness_marks_its_handoff(self):
+        for var, value in (('AGENT_DATA_GROUP', 'work'), ('AGENT_DATA_CONTENT', 'internal'),
+                           ('CODEX_HOME', '/x/codex-work')):
+            session, path = self.standing_session(text='Goal: x\n')
+            self.assertFalse(path.with_suffix('.work').exists(), var)
+            self.env[var] = value
+            self.start('resume', session)
+            self.assertTrue(path.with_suffix('.work').exists(), var)
+            del self.env[var]
+            path.with_suffix('.work').unlink()
+
     def test_a_resumed_work_session_marks_its_handoff(self):
         session, path = self.standing_session(text='Goal: x\n')
         self.env['CLAUDE_CODE_USE_VERTEX'] = 'true'
