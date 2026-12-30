@@ -55,7 +55,7 @@ def reading(account, now):
     # tk plans weeks only: pace the other long windows here, with its 5 point band
     lag = window >= 7 * 86400 and 1 - (long['reset'] - now) / window - (1 - long['left'] / 100) > 0.05
     shown = low if short else long
-    return {'left': shown['left'], 'short': short, 'reset': long['reset'], 'shown': shown,
+    return {'left': shown['left'], 'short': short, 'reset': long['reset'], 'shown': shown, 'long_left': long['left'],
             'behind': open_ and ('behind' in states or lag), 'unstarted': open_ and ('unstarted' in states or untouched),
             'stale': (account.get('age') or 0) > 7200}
 
