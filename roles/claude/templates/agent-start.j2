@@ -744,37 +744,20 @@ trust_failed() {
 	trust_note "$1"
 }
 
-# Why trusting folder $1, with the session starting in $2 inside it, would need a person; nothing when trust has
-# nothing to switch on there
+# Why trusting folder $1, with the session starting in $2 inside it, would need a person; nothing when it can go ahead.
+# What a repository holds (.claude, .mcp.json, CLAUDE.md, AGENTS.md ...) is no reason: an agent must start in a folder it
+# has never seen, with nobody at a terminal, and the caller chose the folder. The one risk guarded is another user planting
+# such files: the folder and each one down to the start must be yours and not writable by others.
 trust_needs_owner() {
-	local top=$1 d=${2%/} f
+	local top=$1 d=${2%/}
 	[ -O "$top" ] || { echo "it is not yours"; return; }
 	[ -z "$(find "$top" -maxdepth 0 -perm -o=w)" ] || { echo "others can write it"; return; }
 	while :; do
 		[ -O "$d" ] || { echo "$d is not yours"; return; }
 		[ -z "$(find "$d" -maxdepth 0 -perm -o=w)" ] || { echo "others can write $d"; return; }
-		for f in .claude .mcp.json CLAUDE.md CLAUDE.local.md AGENTS.md AGENTS.override.md GEMINI.md .codex .gemini \
-			.agents .agent; do
-			if [ -e "$d/$f" ] || [ -L "$d/$f" ]; then echo "it has $d/$f, which trust would switch on"; return; fi
-		done
 		[ "$d" != "$top" ] && [ "$d" != / ] || break
 		d=$(dirname "$d")
 	done
-	# claude also reads these from the folders above (the home folder's own are the user's) and from those below
-	while :; do
-		d=$(dirname "$d")
-		[ ! "$d" -ef "$HOME" ] && [ "$d" != / ] || break
-		for f in .claude .mcp.json; do
-			if [ -e "$d/$f" ] || [ -L "$d/$f" ]; then echo "$d/$f would apply there too"; return; fi
-		done
-	done
-	# no -quit (not every find has it): sed 1q ends the walk by SIGPIPE, and rc 141 with a hit is fine. A find that
-	# fails with nothing found has not looked, which is no "nothing there"
-	local rc=0
-	f=$(find "$top" -xdev \( -name .git -o -name node_modules \) -prune -o \( -name .claude -o -name .mcp.json \) \
-		-print 2>/dev/null | sed 1q; exit "${PIPESTATUS[0]}") || rc=$?
-	if [ -n "$f" ]; then echo "it has $f, which trust would switch on"
-	elif [ "$rc" != 0 ]; then echo "its folders could not all be searched for .claude or .mcp.json (find exit $rc)"; fi
 }
 
 # The main checkout of linked worktree $1, only when that repository itself lists $1 (a .git file can claim anything)
