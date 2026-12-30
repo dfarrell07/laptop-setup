@@ -1649,6 +1649,22 @@ class StaleStaging(Case):
                 mock.patch.object(fs.os, 'replace', side_effect=lambda *a: (steps.append('replace'), swap(*a))):
             fs.atomic_write(self.root / 'config.yml', b'profile: work\n', 0o600)
         self.assertEqual(steps, ['fsync', 'replace'])
+    def test_a_detached_copy_of_main_previews_what_main_will_show_when_asked_to(self):
+        """fleet-hashes-check previews origin/main in a detached worktree, where older staging is otherwise a refusal, not a value."""
+        self.newer_prompt()
+        shown = {}
+        for name, extra in (('main', []), ('detached', []), ('as main', ['--as-main'])):
+            if name == 'detached':
+                self.git('checkout', '-q', '--detach')
+            out = []
+            code = fs.main(['--preview', *extra], tty=False, out=out.append, home=self.home, root=self.root)
+            shown[name] = (code, [line for line in out if line.startswith(('catalog sha256', 'swarm signing digest'))])
+        self.assertEqual(shown['main'][0], 0)
+        self.assertEqual(len(shown['main'][1]), 2)
+        self.assertEqual(shown['detached'], (2, []))
+        self.assertEqual(shown['as main'], shown['main'])
+        with self.assertRaises(SystemExit), mock.patch('sys.stderr', io.StringIO()):
+            self.go('--as-main')  # never for a run that signs
 
     def test_only_a_clean_pushed_main_is_staged_again(self):
         old = self.staged()
