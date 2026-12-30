@@ -184,7 +184,7 @@ def forecast(cache, place, get=fetch):
         'current': 'temperature_2m,apparent_temperature,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,'
                    'wind_gusts_10m',
         'hourly': 'temperature_2m,weather_code,is_day',
-        'daily': 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max'})
+        'daily': 'weather_code,temperature_2m_max,temperature_2m_min'})
     return cached(cache, 'weather', f'https://api.open-meteo.com/v1/forecast?{query}', 900, has('current', dict), get)
 
 
@@ -948,9 +948,8 @@ def collect(config, cache, home):
         app = home / '.local/share/laptop-setup/widgets/DesktopCalendar.app'
         cards.append(guarded('Calendar', calendar_card, cache, app))
     local = home / '.local/bin'
-    # last of the weather's column: a short screen cuts it
     if place:
-        forecasts = [guarded('Forecast', weather_card, *(weather or (None, 0)))]
+        forecasts = [guarded('Forecast', weather_card, *(weather or (None, 0))) | {'column': 3}]
     elif unread:
         forecasts = [{'title': 'Forecast', 'column': 3, 'rows': [row('the location cannot be read', 'warn')]}]
     cards.append(guarded('Waiting on you', todo_card, home / '.cache/laptop-setup'))

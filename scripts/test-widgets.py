@@ -883,6 +883,13 @@ class LayoutTests(unittest.TestCase):
             board = collect.collect({'location': {'lat': 0, 'lon': 0, 'name': 42}}, self.folder, self.folder)
         self.assertTrue(self.placed(board['cards'], 1512, 1200)[0].startswith('Beach|'))
 
+    def test_the_forecast_that_is_collected_decodes(self):
+        data = {'utc_offset_seconds': 0, 'daily': {'time': [NOW], 'weather_code': [3], 'temperature_2m_max': [50],
+                'temperature_2m_min': [30]}}
+        card = collect.weather_card(data, 0, NOW)
+        self.assertTrue(card['bare'])
+        self.assertTrue(self.placed([card], 1512, 900)[0].startswith('Forecast|'))
+
     def test_an_old_board_with_negative_waves_draws(self):
         scene = {'waves': {'height': -2, 'period': 6, 'text': '-2 ft'}, 'water_c': 12}
         self.assertTrue(self.placed([{'title': 'Beach', 'scene': scene, 'rows': self.LINE[:1]}], 1512, 1200))
