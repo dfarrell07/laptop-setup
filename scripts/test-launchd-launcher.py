@@ -219,6 +219,17 @@ class Roles(unittest.TestCase):
                 with self.subTest(path=path.name):
                     self.assertIn('tasks/launchd-setup.yml', text)
 
+    def test_included_launchd_loops_leave_the_callers_item_alone(self):
+        # a caller loops over item and passes vars such as item.enabled, which are read lazily inside the include
+        for path in (SETUP, SETUP.with_name('launchd-agent.yml'), ROOT / 'roles/claude/tasks/launchd_cleanup.yml'):
+            tasks = yaml.safe_load(path.read_text())
+            while tasks:
+                task = tasks.pop()
+                tasks += task.get('block', []) + task.get('rescue', []) + task.get('always', [])
+                if 'loop' in task:
+                    with self.subTest(path=path.name, task=task['name']):
+                        self.assertNotEqual(task.get('loop_control', {}).get('loop_var', 'item'), 'item')
+
 
 if __name__ == '__main__':
     unittest.main()

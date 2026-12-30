@@ -65,9 +65,11 @@
 
 - name: Remove disabled launchd plist (macOS) — {{ _launchd_label }}
   ansible.builtin.file:
-    path: "{{ item }}"
+    path: "{{ _launchd_plist_copy }}"
     state: absent
   loop: ["{{ _launchd_plist_path }}", "{{ _launchd_plist_path }}.off"]
+  loop_control:
+    loop_var: _launchd_plist_copy  # the caller loops over item and its vars read it
   when:
     - not (_launchd_enabled | bool)
     - _launchd_plist_stat.stat.exists | default(false)
