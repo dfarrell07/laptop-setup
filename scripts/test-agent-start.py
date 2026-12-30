@@ -185,6 +185,7 @@ class AgentStartBase(unittest.TestCase):
     def env(self, **extra):
         env = {'HOME': str(self.home), 'PATH': f'{self.bin}:/usr/local/bin:/usr/bin:/bin', 'LANG': 'C.UTF-8',
                'USER': 'someone', 'TERM': 'xterm', 'AGENT_START_SETTLE': '3', 'AGENT_START_TRUST_RETRY': '0.02',
+               'AGENT_START_RAN': '4',
                # the caller's own account, session and messaging variables, which a started session must not get
                'CLAUDE_CODE_USE_VERTEX': '1', 'ANTHROPIC_VERTEX_PROJECT_ID': 'caller-project',
                'GOOGLE_APPLICATION_CREDENTIALS': '/caller/creds.json', 'OPENAI_API_KEY': 'caller-key',
@@ -4395,17 +4396,16 @@ class AgentStartResume(AgentStartBase):
         self.assertEqual(argv[argv.index('--resume') + 1], sid)
 
     def test_a_revive_harness_that_ran_ends_on_its_own_account(self):
-        # the mark of a try is taken away by the launch when its harness has run long enough: the owner's later quit stays
-        # a quit, however the try was made (a slow launch past the check included), and nothing brings it back
+        # the mark of a try is taken away by the launch when its harness has run long enough, and the revive waits for
+        # that: the owner's later quit stays a quit, however the try was made, and nothing brings it back
         self.kept()
         self.reboot()
-        self.quits_by_itself(3)
+        self.quits_by_itself(5)
         started = self.start('revive', AGENT_START_RAN='1')
         self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
-        self.assertTrue((self.state() / S / 'revive-try').exists())
         self.assertTrue(wait_for(lambda: (self.state() / S / 'exited').exists(), 15))
-        self.assertEqual((self.state() / S / 'exited').read_text().strip(), '0')
         self.assertFalse((self.state() / S / 'revive-try').exists())
+        self.assertEqual((self.state() / S / 'exited').read_text().strip(), '0')
         self.assertEqual(self.start('revive').stdout, '')
         self.assertEqual(len(self.calls()), 2)
 
@@ -4415,19 +4415,105 @@ class AgentStartResume(AgentStartBase):
         (self.bin / 'claude').write_text('#!/bin/sh\nexit 0\n')
         failed = self.start('revive', AGENT_START_SETTLE='30')
         self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
-        self.assertTrue((self.state() / S / 'revive-try').exists())
+        self.assertEqual((self.state() / S / 'revive-try').read_text().split(), ['4', '1'])
 
-    def test_another_way_back_is_not_revived_after_the_owner_quits(self):
-        # a session a resume brought back, whose mark an earlier failed try left, ends by the owner's own quit
+    def test_a_revive_whose_harness_ends_after_the_settle_but_before_it_has_run_long_enough_is_tried_again(self):
+        # the unit that runs revive ends on success, so a try that only looked started must not count as one
         _, sid = self.kept()
         self.reboot()
-        (self.state() / S / 'revive-try').write_text('1\n')
-        self.quits_by_itself(3)
-        result = self.resume(session_id=sid)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        good = (self.bin / 'claude').read_text()
+        self.quits_by_itself(2)
+        failed = self.start('revive', AGENT_START_RAN='30')
+        self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
+        self.assertIn('ended before it had run 30 seconds', failed.stderr)
+        self.assertTrue((self.state() / S / 'revive-try').exists())
+        (self.bin / 'claude').write_text(good)
+        again = self.start('revive')
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertIn(f'resumed: {S}', again.stdout)
+        self.assertEqual((self.state() / S / 'revive-try').read_text().split(), ['4', '2'])  # it stays while the harness runs
+        self.assertEqual(len(self.calls()), 3)
+
+    def test_a_session_that_fails_every_revive_try_is_left_after_a_few_and_by_name_still_works(self):
+        # one that can never start would be tried every 5 minutes for ever, each time with a failure note
+        self.kept()
+        self.reboot()
+        good = (self.bin / 'claude').read_text()
+        (self.bin / 'claude').write_text('#!/bin/sh\nexit 1\n')
+        for tries in (1, 2):
+            failed = self.start('revive', AGENT_START_SETTLE='30', AGENT_START_REVIVE_TRIES='2')
+            self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
+            self.assertEqual((self.state() / S / 'revive-try').read_text().split()[1], str(tries))
+        left = self.start('revive', AGENT_START_REVIVE_TRIES='2')
+        self.assertEqual(left.returncode, 0, left.stdout + left.stderr)  # no retry asked for
+        self.assertIn('failed 2 revive tries in a row', left.stderr)
+        self.assertEqual(len(self.calls()), 1)
+        (self.bin / 'claude').write_text(good)
+        by_name = self.start('revive', S, AGENT_START_REVIVE_TRIES='2')
+        self.assertEqual(by_name.returncode, 0, by_name.stdout + by_name.stderr)
+        self.assertFalse((self.state() / S / 'revive-try').exists())
+        self.assertTrue(wait_for(lambda: len(self.calls()) == 2))
+
+    def test_the_tries_of_a_session_are_counted_afresh_after_hours_and_from_an_empty_mark(self):
+        self.kept()
+        self.reboot()
+        mark = self.state() / S / 'revive-try'
+        (self.bin / 'claude').write_text('#!/bin/sh\nexit 1\n')
+        mark.write_text('4 5\n')
+        old = time.time() - 7 * 3600
+        os.utime(mark, (old, old))
+        self.start('revive', AGENT_START_SETTLE='30', AGENT_START_REVIVE_TRIES='5')
+        self.assertEqual(mark.read_text().split(), ['4', '1'])
+        mark.write_text('')  # what version 896 left
+        self.start('revive', AGENT_START_SETTLE='30', AGENT_START_REVIVE_TRIES='5')
+        self.assertEqual(mark.read_text().split(), ['4', '1'])
+
+    def test_a_revive_try_quit_by_someone_who_typed_in_it_is_not_revived_again(self):
+        # the owner attaches to a session just brought back and quits it before it has run long enough to count
+        self.kept()
+        self.reboot()
+        self.quits_by_itself(9)
+        sweep = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'revive'],
+                                 env=self.env(AGENT_START_RAN='60'), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 text=True, cwd=self.work)
+        self.addCleanup(sweep.kill)
+        self.assertTrue(wait_for(lambda: S in self.sessions()))
+        master, terminal = pty.openpty()
+        self.addCleanup(os.close, master)
+        client = subprocess.Popen([TMUX, '-S', str(self.sock()), 'attach', '-t', f'={S}'], stdin=terminal,
+                                  stdout=terminal, stderr=terminal, env=dict(self.env(), TERM='xterm'),
+                                  start_new_session=True)
+        os.close(terminal)
+        self.addCleanup(client.kill)
+        self.assertTrue(wait_for(lambda: self.tmux('list-clients', '-t', f'={S}').stdout.strip()))
+        time.sleep(1.1)  # tmux keeps whole seconds
+        os.write(master, b'x')
+        out, err = sweep.communicate(timeout=40)
+        self.assertEqual(sweep.returncode, 0, out + err)
         self.assertTrue(wait_for(lambda: (self.state() / S / 'exited').exists(), 15))
         self.assertFalse((self.state() / S / 'revive-try').exists())
+        client.kill()
         self.assertEqual(self.start('revive').stdout, '')
+
+    def test_another_way_back_is_not_revived_after_the_owner_quits(self):
+        # a session a resume brought back, whose mark an earlier failed try (or an older version) left, ends by the
+        # owner's own quit; so does one a by-name revive brought back
+        _, sid = self.kept()
+        for mark in ('60 1\n', ''):
+            subprocess.run(['tmux', '-S', str(self.sock()), 'kill-server'])  # none left once the last session ended
+            (self.state() / S / 'exited').unlink(missing_ok=True)
+            (self.state() / S / 'revive-try').write_text(mark)
+            self.quits_by_itself(3)
+            result = self.resume(session_id=sid)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse((self.state() / S / 'revive-try').exists())
+            self.assertTrue(wait_for(lambda: (self.state() / S / 'exited').exists(), 15))
+            self.assertEqual(self.start('revive').stdout, '')
+        subprocess.run(['tmux', '-S', str(self.sock()), 'kill-server'])
+        (self.state() / S / 'exited').unlink(missing_ok=True)
+        (self.state() / S / 'revive-try').write_text('60 1\n')
+        self.assertEqual(self.start('revive', S).returncode, 0)
+        self.assertFalse((self.state() / S / 'revive-try').exists())
 
     def test_a_revive_does_not_start_a_session_the_owner_quit_while_it_waited_for_the_lock(self):
         _, sid = self.kept()
@@ -4544,13 +4630,14 @@ class AgentStartResume(AgentStartBase):
         self.assertEqual(self.start('revive', S).returncode, 1)
 
     def test_revive_does_not_ask_for_a_retry_of_a_session_whose_folder_is_gone(self):
-        self.kept()
+        _, sid = self.kept()
         self.reboot()
         shutil.rmtree(self.dir)
         sweep = self.start('revive')
         self.assertEqual(sweep.returncode, 0, sweep.stdout + sweep.stderr)
         self.assertIn('its folder', sweep.stderr)
         self.assertEqual(self.start('revive', S).returncode, 1)
+        self.assertEqual(self.resume(session_id=sid).returncode, 1)  # exit 4 is for the login sweep only
         self.assertEqual(len(self.calls()), 1)
 
     def test_revive_leaves_a_session_the_owner_quit_and_one_without_keep(self):

@@ -42,6 +42,7 @@ LOG=$STATE/agent-start.log
 MAX_PROMPT=100000 # bytes: the prompt becomes one argument, and Linux caps one argument at 128 KiB
 SETTLE=${AGENT_START_SETTLE:-20} # tenths of a second run waits for a harness that exits at once
 RAN_OK=${AGENT_START_RAN:-60} # seconds a revived harness must run for its end to count as its own, not a failed try
+REVIVE_TRIES=${AGENT_START_REVIVE_TRIES:-24} # login revive tries a session gets (5 minutes apart) before it is left for a manual one
 RESULT_IDLE=${AGENT_START_RESULT_IDLE:-600} # seconds reap waits after a session wrote its result
 # seconds a finished --keep session idles before reap parks it: long, the owner may be in it over Remote Control
 KEEP_IDLE=${AGENT_START_KEEP_IDLE:-43200}
@@ -1709,7 +1710,7 @@ typed_lately() {
 # left running and nothing starts (never SIGKILL). A session this script did not start has no state directory here: refused.
 # The conversation is the caller's to name (agentd-recover reads it from claude agents --json); this checks only its shape.
 resume_session() {
-	local s=$1 id=$2 want=${3:-} kind=${4:-resume} sdir pane kids k i=0 SESSION start title
+	local s=$1 id=$2 want=${3:-} kind=${4:-resume} sdir pane kids k i=0 SESSION start title tries
 	refuse_nested ''
 	known "$s"
 	sdir=$STATE/$s
@@ -1726,7 +1727,7 @@ resume_session() {
 	# a session that wrote its result is done: reap would stop its successor, told to work on, 10 idle minutes later
 	[ "$kind" = resume ] || [ "$M_via" = swarm ] || [ -n "$M_keep" ] || [ ! -e "$RESULTS/$s.md" ] || die "refused: $s wrote its result, so it is done"
 	start=$(meta_get "$sdir" start)
-	[ -d "$start" ] && [ ! -L "$start" ] || die "refused: its folder $start is gone, so the conversation has nowhere to continue" 4
+	[ -d "$start" ] && [ ! -L "$start" ] || die "refused: its folder $start is gone, so the conversation has nowhere to continue" "${REVIVE:+4}"
 	title=$M_title
 	[ -z "$title" ] || valid_title "$title" || die "refused: title in $sdir/meta"
 	SESSION=$s
@@ -1740,8 +1741,19 @@ resume_session() {
 	if [ -n "${REVIVE_LOGIN:-}" ]; then
 		# the owner may have quit it, or a result may have come, while this waited for the lock
 		cut_off "$s" || { unlock; echo "not cut off: $s"; return 0; }
-		# a launch that fails leaves exited:N as an owner's own end would: this mark lets the next try tell them apart
-		printf '%s\n' "$RAN_OK" > "$sdir/revive-try" # the seconds its harness must run for its end to count as its own
+		# a launch that fails leaves exited:N as an owner's own end would: this mark lets the next try tell them apart. It
+		# holds the seconds its harness must run for its end to count as its own, and the tries made (counted afresh when
+		# the last was over 6 hours ago, and from an empty mark an older version left)
+		tries=0
+		if [ -e "$sdir/revive-try" ] && [ -z "$(find "$sdir/revive-try" -mmin +360 2>/dev/null)" ]; then
+			read -r _ tries < "$sdir/revive-try" || :
+		fi
+		case $tries in '' | *[!0-9]*) tries=0 ;; esac
+		# a session that cannot start (its harness dies at once on every try) must not be tried, and leave a failure note, forever
+		[ "$tries" -lt "$REVIVE_TRIES" ] || { unlock; die "refused: $s failed $tries revive tries in a row, so the login revive leaves it (agent-start revive $s tries it again)" "${REVIVE:+4}"; }
+		printf '%s %s\n' "$RAN_OK" $((tries + 1)) > "$sdir/revive-try"
+	else
+		rm -f "$sdir/revive-try" # a start the owner or a manager asked for: its end is its own
 	fi
 	if alive "$s"; then
 		[ -e "$sdir/launched" ] || { unlock; die "refused: $s is still launching (agent-start attach $s)"; }
@@ -1988,10 +2000,13 @@ $footer"
 	rc=$?
 	umask "$oldmask"
 	t capture-pane -p -t "=$session:" 2>/dev/null | tail -n 50 | cut -c 1-300 > "$sdir/screen.log"
-	# a revive try that died at once (a login that failed, a harness that crashed) keeps its mark, so the next revive
-	# tries again: only a harness that ran a minute ended on its own account
-	need=$(cat "$sdir/revive-try" 2>/dev/null) || need=''
-	[ -z "$need" ] || [ "$SECONDS" -lt "$need" ] || rm -f "$sdir/revive-try"
+	# a revive try that died soon (a login that failed, a harness that crashed) keeps its mark, so the next revive tries
+	# again: its end is the owner's own only after the seconds the mark names, or once somebody typed in its terminal
+	if [ -e "$sdir/revive-try" ]; then
+		read -r need _ < "$sdir/revive-try" || :
+		case $need in '' | *[!0-9]*) need=$RAN_OK ;; esac
+		{ [ "$SECONDS" -lt "$need" ] && ! typed_lately "$session"; } || rm -f "$sdir/revive-try"
+	fi
 	echo "$rc" > "$sdir/exited"
 	[ -e "$AGENT_RESULT_FILE" ] || failed_note "$session" "$rc" # nothing arrives for whoever waits on the result
 	exit "$rc"
@@ -2359,7 +2374,7 @@ cut_off() {
 }
 
 revive() {
-	local s id rc=0 dry='' one='' login
+	local s id rc=0 dry='' one='' login pending='' left end
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--dry-run) dry=1 ;;
@@ -2387,8 +2402,32 @@ revive() {
 		# a try that fails leaves revive-try (written in resume_session, taken away by launch), so the next one is made
 		login=1
 		[ -z "$one" ] || login=''
-		# exit 4 is a refusal no later try can change (its folder is gone): said once per try, but it asks for no retry
-		(REVIVE=1 REVIVE_LOGIN=$login resume_session "$s" "$id") || { [ $? = 4 ] && [ -z "$one" ] || rc=1; }
+		# exit 4 is a refusal no later try can change (its folder is gone, or it has failed every try): it asks for no retry
+		if (REVIVE=1 REVIVE_LOGIN=$login resume_session "$s" "$id"); then
+			[ -z "$login" ] || [ ! -e "$STATE/$s/revive-try" ] || pending="$pending $s"
+		else
+			[ $? = 4 ] && [ -z "$one" ] || rc=1
+		fi
+	done
+	# a try is made once its harness has stayed up RAN_OK seconds (or its end was the owner's: the launch took the mark
+	# away). One that ends first, after the settle, fails as one that ends at once would, and the unit that runs this
+	# tries again
+	end=$((SECONDS + RAN_OK + 1))
+	while [ -n "$pending" ] && [ "$SECONDS" -lt "$end" ]; do
+		left=''
+		for s in $pending; do
+			id=''
+			[ ! -e "$STATE/$s/exited" ] || id=1 # before the mark: the launch takes the mark away, then writes exited
+			[ -e "$STATE/$s/revive-try" ] || continue
+			if [ -n "$id" ]; then
+				echo "revive $s: its harness ended before it had run $RAN_OK seconds" >&2
+				rc=1
+			else
+				left="$left $s"
+			fi
+		done
+		pending=$left
+		[ -z "$pending" ] || sleep 1
 	done
 	return "$rc"
 }
