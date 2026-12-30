@@ -99,7 +99,8 @@ def check(config_path, record, platform=sys.platform):
         return 1, 'ensure: %s (%d of %d standing agents running)' % (result, running, total)
     if result == 'failed':
         named = ', '.join('%d %s' % (n, reason) for reason, n in sorted(reasons.items()))
-        if set(reasons) == {'stalled: limit'} and (running >= total or bad < 2):  # else another agent stays down
+        if reasons and set(reasons) <= {'stalled: limit', 'start-refused: limit'} and (
+                total - running <= reasons.get('start-refused: limit', 0) or bad < 2):  # else another agent stays down
             return 0, 'waiting on a usage limit (%s)' % named
         lasting = {'blocked', 'gave-up', 'outdated', 'dropped', 'stalled: login'} & set(reasons)
         if not lasting and bad < 2:

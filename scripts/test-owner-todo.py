@@ -939,6 +939,8 @@ class ActionTests(unittest.TestCase):
                 (dict(well, running=0, spec=0), 'on, but the applied spec has no standing agent'),
                 (down, 'one ensure run failed'),
                 (dict(down, running=2, bad=9, reasons={'stalled: limit': 1}), 'waiting on a usage limit'),
+                (dict(down, bad=9, reasons={'start-refused: limit': 1}), 'waiting on a usage limit'),
+                (dict(down, bad=9, reasons={'start-refused: limit': 1, 'stalled: limit': 1}), 'waiting on a usage limit'),
                 # nine hours asleep: the record is old, the time awake since it is not
                 (dict(well, at=int(time.time()) - 32400, awake=int(time.clock_gettime(time.CLOCK_MONOTONIC)) - 60), 'ok: 2 of 2')):
             verdict, line = self.swarm_step(record)
@@ -947,6 +949,8 @@ class ActionTests(unittest.TestCase):
         for record, timer, want in (
                 (dict(down, bad=2), 'active', 'ensure: failed (1 of 2 running)'),
                 (dict(down, bad=2, reasons={'stalled: limit': 1}), 'active', 'ensure: failed (1 of 2 running): 1 stalled: limit'),
+                (dict(down, running=0, bad=2, reasons={'start-refused: limit': 1}), 'active', 'ensure: failed (0 of 2 running)'),
+                (dict(down, bad=2, reasons={'start-refused': 1}), 'active', 'ensure: failed (1 of 2 running): 1 start-refused'),
                 (dict(down, reasons={'blocked': 1, 'BAD\x1b': 1}), 'active', 'ensure: failed (1 of 2 running): 1 blocked'),
                 (dict(down, running=2, bad=2, reasons={'damaged-ledger': 1, 'stalled: limit': 1}), 'active',
                  'ensure: failed (2 of 2 running): 1 damaged-ledger, 1 stalled: limit'),

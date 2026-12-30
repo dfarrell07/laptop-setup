@@ -312,9 +312,8 @@ for each standing agent on this machine, looks for a session of the agent's name
   session, busy with an unchanged screen, or one at a limit's menu, that lasts 30 minutes more is stopped (`agent-start stop
   --if-no-typing`, so never under someone's hands) and the agent started anew, within the same caps. The others are only reported: a
   plain limit passes by itself (claude goes on at a reset less than a day away), and only the owner answers or signs in. While the
-  account stays at its limit the new start is refused and asked again, hourly after six, as below. An agent started before this
-  record existed is compared from its next
-  start on;
+  account stays at its limit the new start is refused and asked again, hourly after six, as below, and the owner-todo step waits.
+  An agent started before this record existed is compared from its next start on;
 - missing: started with `agent-start run --via swarm` (`--title`, `--prompt-file` from the snapshot);
 - dead for more than 10 minutes, and swarm-started: its record and window are cleared (`agent-start stop`) and it is started again;
   sooner, left for an in-place restart, unless it was started before the last boot: a reboot ended it, and it is replaced at

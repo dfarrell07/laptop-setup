@@ -2232,16 +2232,17 @@ def read_ensure_book(settings):
 
         def times(key):
             return dict((k, [t for t in v if number(t)]) for k, v in book[key].items() if isinstance(v, list))
-        stalled = book.get('stalled')
+        stalled, limited = book.get('stalled'), book.get('limited')
         return {'starts': times('starts'), 'refused': times('refused'),
                 'dead': dict((k, v) for k, v in book['dead'].items() if number(v)),
-                'stalled': dict((k, v) for k, v in stalled.items() if number(v)) if isinstance(stalled, dict) else {}}
+                'stalled': dict((k, v) for k, v in stalled.items() if number(v)) if isinstance(stalled, dict) else {},
+                'limited': dict((k, v) for k, v in limited.items() if number(v)) if isinstance(limited, dict) else {}}
     except (FileNotFoundError, Missing):
         pass
     except (OSError, ValueError, OverflowError, RecursionError, SwarmError):
         say('warning: %s is damaged: nothing is started until it is removed' % path, sys.stderr)
-        return {'starts': {}, 'refused': {}, 'dead': {}, 'stalled': {}, 'damaged': True}
-    return {'starts': {}, 'refused': {}, 'dead': {}, 'stalled': {}}
+        return {'starts': {}, 'refused': {}, 'dead': {}, 'stalled': {}, 'limited': {}, 'damaged': True}
+    return {'starts': {}, 'refused': {}, 'dead': {}, 'stalled': {}, 'limited': {}}
 
 
 def read_ensure_specs(settings):
@@ -2596,6 +2597,7 @@ def cmd_ensure(args, settings):
                 row['state'] = 'running'
                 book['dead'].pop(agent['name'], None)
                 book['refused'].pop(agent['name'], None)  # started by hand since: the old refusals say nothing about the next start
+                book['limited'].pop(agent['name'], None)
                 if old and old['session'] == session and old['spec'] != fingerprint(spec, agent, settings['machine']):
                     # a live session is never stopped here: say so until someone does
                     row['why'] = ('runs an older definition than the applied one: close it with `agentd stop %s` and the '
@@ -2892,6 +2894,9 @@ def cmd_ensure(args, settings):
                         r'--title .+ is already the title or name of a running session \(agent-start list\); use another'
                         r'|.+ could not be trusted in .+: its state file stayed busy, a running session keeps writing it \(try again\)',
                         detail, re.DOTALL))
+                    book['limited'].pop(agent['name'], None)
+                    if code == 3 and why.endswith('[limit]'):  # agent-start's own word for a usage limit: it passes by itself
+                        book['limited'][agent['name']] = now
                     if code == 3:
                         refused_accounts[account] = refused_accounts.get(account, 0) + 1
                     asks = code == 3 or (refusal and not passes)
@@ -2924,9 +2929,10 @@ def cmd_ensure(args, settings):
                     out['started'] += 1
                     book['dead'].pop(agent['name'], None)
                     book['refused'].pop(agent['name'], None)
+                    book['limited'].pop(agent['name'], None)
             for row in out['agents']:
                 if row['state'] in ('missing', 'dead') and book['refused'].get(row['name']):
-                    count('start-refused')
+                    count('start-refused: limit' if row['name'] in book['limited'] else 'start-refused')
             if not save_book():
                 out['result'] = 'failed'
         elif not plan_only and not save_book():  # nothing to start: keep the dead-since times (a damaged book keeps none, so none is ever due)
