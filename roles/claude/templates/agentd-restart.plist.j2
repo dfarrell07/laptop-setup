@@ -31,7 +31,8 @@
   <string>{{ ansible_facts['user_dir'] | e }}/Library/Logs/agentd-restart.log</string>
   <key>StandardErrorPath</key>
   <string>{{ ansible_facts['user_dir'] | e }}/Library/Logs/agentd-restart.log</string>
+  <!-- Standard: the tmux server a restart may start keeps this job's class; Background would throttle every agent -->
   <key>ProcessType</key>
-  <string>Background</string>
+  <string>Standard</string>
 </dict>
 </plist>
