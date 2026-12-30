@@ -2308,9 +2308,11 @@ class AgentStartSwarm(AgentStartBase):
         git('config', 'filter.slow.smudge', 'cat', cwd=src)
         self.assertEqual((sorted((self.state() / session).iterdir()), locked.exists()), ([], True))  # no record, git's lock left
         self.assertIn('(no sessions', self.start('list').stdout)
+        (worktree / 'left').write_text('unsaved\n')  # git's lock reason is no proof that a folder holds nothing
         self.started(dir=src, extra=['--via', 'swarm'])
         self.assertEqual((worktree / 'sub/f').read_text(), '1\n')
         self.assertEqual(self.sessions(), [session])
+        self.assertEqual([p.read_text() for p in (self.state() / 'worktrees').glob(f'{session}.*/left')], ['unsaved\n'])
         # an empty record, which a power cut can leave, blocks nothing either
         self.tmux('kill-server')
         (self.state() / session / 'meta').write_text('')

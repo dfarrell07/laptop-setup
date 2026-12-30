@@ -1048,7 +1048,7 @@ lock() {
 			breaker=$(readlink "$LOCK.break" 2>/dev/null) && ! holds "$breaker" && rm -f -- "$LOCK.break"
 		fi
 		if [ "$n" -ge $((LOCK_WAIT * 10)) ]; then
-			[ -z "$soft" ] || return 1
+			[ -z "$soft" ] || { rm -f -- "$LOCK.$$"; return 1; }
 			die "another agent-start has held $LOCK for $LOCK_WAIT s (AGENT_START_LOCK_WAIT)" 5
 		fi
 		sleep 0.1
@@ -1188,11 +1188,15 @@ swarm_folder() {
 	local main aside d out
 	[ ! -L "$2" ] || die "refused: $2 is a symlink: remove it"
 	[ ! -e "$2" ] || [ -d "$2" ] || die "refused: $2 is not a folder: move it away"
-	# git worktree add killed midway leaves the lock it holds while it works: no session ever ran in that folder
+	# git worktree add killed midway leaves the lock it holds while it works. Unlocked, the folder is moved aside like any
+	# earlier one: the lock's reason is no proof that it holds nothing
 	if [ -d "$2" ] && git -C "$1" worktree list --porcelain 2>/dev/null |
 		awk -v w="worktree $2" '$0 == w { on = 1 } $0 == "" { on = 0 } on && $0 == "locked initializing" { f = 1 } END { exit !f }'; then
-		git -C "$1" worktree remove --force --force "$2" >&2 || die "refused: git cannot remove the unfinished worktree $2"
-		log "removed the unfinished worktree $2 (its run was killed)"
+		git -C "$1" worktree unlock "$2" >&2 || die "refused: git cannot unlock the unfinished worktree $2"
+		# nothing in it yet: drop git's record, as there is nothing to move aside
+		[ -n "$(ls -A "$2")" ] || git -C "$1" worktree remove "$2" >&2 ||
+			die "refused: git cannot remove the unfinished worktree $2"
+		log "unlocked the unfinished worktree $2 (its run was killed)"
 	fi
 	if [ -d "$2" ] && [ -n "$(ls -A "$2")" ]; then
 		main=$(linked_main "$2") || die "refused: $2 holds something that is not a git worktree: move it away"
