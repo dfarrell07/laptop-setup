@@ -433,11 +433,13 @@ class AgentIssueTests(unittest.TestCase):
         folder.mkdir(parents=True, exist_ok=True)
         old = {'repo': 'proj', 'host': 'h', 'session': '', 'dir': '', 'attempts': 0, 'pr': 0, 'url': ''}
         for ident, extra in (('00000000aa', {'issues': [first], 'state': 'queued', 'created': 1}),
-                             ('00000000bb', {'issues': [second], 'state': 'closed', 'created': 2})):
+                             ('00000000bb', {'issues': [second], 'state': 'closed', 'created': 2, 'session': 's1'})):
             (folder / (ident + '.json')).write_text(json.dumps({**old, **extra, 'id': ident}))
         for command in (['list'], ['stale'], ['releasable'], ['take']):
             done = self.run_tool(*command, agentd=True)
             self.assertEqual((done.returncode, done.stderr), (0, ''), command)
+            if command == ['releasable']:
+                self.assertIn('00000000bb\ts1', done.stdout)
         self.assertIn('00000000aa', done.stdout)
 
     def test_add_reads_stdin_only_not_a_file_of_the_callers_choosing(self):

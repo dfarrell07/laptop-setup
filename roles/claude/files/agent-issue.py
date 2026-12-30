@@ -146,7 +146,7 @@ def well_formed(kind, ident, record):
     if not isinstance(record, dict) or record.get('id') != ident:
         return False
     wanted = {'created': (int, float)}
-    if kind == 'claims':  # every version wrote these; load() fills in the rest
+    if kind == 'claims':  # load() has filled in what an older version did not write
         wanted.update(launched=(int, float), closed=(int, float), state=str, repo=str, issues=list)
     return all(isinstance(record.get(key), types) and not isinstance(record[key], bool) for key, types in wanted.items())
 
