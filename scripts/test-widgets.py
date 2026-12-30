@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for roles/desktop/files/widgets/collect.py, what the macOS desktop widgets show. No network."""
 import datetime as dt
+import http.client
 import importlib.util
 import json
 import os
@@ -32,6 +33,7 @@ class CollectTests(unittest.TestCase):
             account('five-hour', [(3, five, 3600), (80, week, 5 * 86400)]),
             account('spent', [(0, week, 86400)]),
             account('old', [(50, week, 86400)], age=3 * 3600),
+            account('reset', [(3, five, -60), (80, week, 86400)]),
             account('none', []),
         ]}, now=NOW)
         rows = {r['text'].split()[0]: r for r in card['rows']}
@@ -40,44 +42,57 @@ class CollectTests(unittest.TestCase):
         self.assertEqual((rows['lapsing']['color'], rows['behind']['color'], rows['spent']['color']),
                          ('bad', 'warn', 'dim'))
         self.assertEqual(rows['five-hour']['text'], 'five-hour  3% left, resets 1h')
-        self.assertEqual((rows['old']['text'], rows['none']['text']), ('old  ?', 'none  ?'))
+        self.assertEqual([rows[n]['text'] for n in ('old', 'none', 'reset')], ['old  ?', 'none  ?', 'reset  ?'])
         self.assertEqual((rows['lapsing']['used'], rows['lapsing']['target']), (0.02, 0.762))
         self.assertEqual(collect.tokens_card(None)['rows'][0]['color'], 'warn')
 
-    def test_network_answers_are_cached_and_a_failure_keeps_the_last_one(self):
+    def test_network_answers_are_cached_and_a_failure_keeps_the_last_good_one(self):
         with tempfile.TemporaryDirectory() as name:
             cache, calls = Path(name), []
+            good = collect.has('n', int)
 
             def get(url):
                 calls.append(url)
                 return {'n': len(calls)}
 
-            self.assertEqual(collect.cached(cache, 'x', 'u', 60, get)[0], {'n': 1})
-            self.assertEqual(collect.cached(cache, 'x', 'u', 60, get)[0], {'n': 1})
-            self.assertEqual(collect.cached(cache, 'x', 'u', 0, get)[0], {'n': 2})
+            def ask(url, max_age, get, key=None):
+                return collect.cached(cache, 'x', url, max_age, good, get, key)[0]
 
             def fail(url):
-                raise OSError('offline')
+                raise http.client.IncompleteRead(b'')
 
-            self.assertEqual(collect.cached(cache, 'x', 'u', 0, fail)[0], {'n': 2})
+            self.assertEqual(ask('u', 60, get), {'n': 1})
+            self.assertEqual(ask('u', 60, get), {'n': 1})
+            self.assertEqual(ask('u', 0, get), {'n': 2})
+            self.assertEqual(ask('u', 0, fail), {'n': 2})
+            self.assertEqual(ask('u', 0, lambda url: {'error': 'no'}), {'n': 2})
+            self.assertEqual(ask('u', 60, fail), {'n': 2})  # the error answer was not saved
             # another place: the old place's answer is never shown for it
-            self.assertEqual(collect.cached(cache, 'x', 'other', 60, fail), (None, 0))
+            self.assertIsNone(ask('other', 60, fail))
+            self.assertEqual(ask('today', 0, get, 'station'), {'n': 3})
+            self.assertEqual(ask('tomorrow', 0, fail, 'station'), {'n': 3})
 
     def test_tides_lists_the_next_four(self):
-        now = dt.datetime(2026, 12, 29, 12, 0)
+        now = dt.datetime(2026, 12, 29, 12, 0, tzinfo=dt.timezone.utc)
+        predictions = [{'t': f'2026-12-{day} {hour:02d}:00', 'v': '4.25', 'type': kind}
+                       for day in (29, 30) for hour, kind in ((6, 'H'), (13, 'L'), (19, 'H'))]
         with tempfile.TemporaryDirectory() as name:
-            predictions = [{'t': f'2026-12-{day} {hour:02d}:00', 'v': '4.25', 'type': kind}
-                           for day in (29, 30) for hour, kind in ((6, 'H'), (13, 'L'), (19, 'H'))]
-            cache = Path(name)
-            original = collect.fetch
-            data = {'predictions': predictions}
-            collect.cached.__defaults__ = (lambda url: data,)
-            try:
-                rows = collect.tides_card(cache, '1234567', now)['rows']
-            finally:
-                collect.cached.__defaults__ = (original,)
-        self.assertEqual([r['text'] for r in rows][:2], ['Low   Tue 13:00  4.2 ft', 'High  Tue 19:00  4.2 ft'])
+            rows = collect.tides_card(Path(name), '1234567', now, lambda url: {'predictions': predictions})['rows']
+        first = dt.datetime(2026, 12, 29, 13, 0, tzinfo=dt.timezone.utc).astimezone()
+        self.assertEqual(rows[0]['text'], f'Low   {first:%a %H:%M}  4.2 ft')
         self.assertEqual(len(rows), 4)
+
+    def test_alerts_drop_what_is_over_and_a_failed_card_is_alone(self):
+        features = [{'properties': {'event': 'Over', 'ends': '2000-01-01T00:00:00Z'}},
+                    {'properties': {'event': 'Surge', 'severity': 'Severe'}}, {'properties': None}]
+        with tempfile.TemporaryDirectory() as name:
+            collect.cached.__defaults__ = (lambda url: {'features': features}, None)
+            try:
+                card = collect.alerts_card(Path(name), {'lat': 0.0, 'lon': 0.0})
+            finally:
+                collect.cached.__defaults__ = (collect.fetch, None)
+        self.assertEqual([(r['text'], r['color']) for r in card['rows']], [('Surge', 'bad'), ('Alert', 'warn')])
+        self.assertEqual(collect.guarded('Tides', lambda: [][0])['rows'][0]['color'], 'warn')
 
     def test_todo_and_agents_cards(self):
         card = collect.todo_card({'items': [{'needs': ['YubiKey touch'], 'what': f'step {i}'} for i in range(8)]})
@@ -85,8 +100,9 @@ class CollectTests(unittest.TestCase):
                          ('Waiting on you (8)', 7, 'and 2 more'))
         with tempfile.TemporaryDirectory() as name:
             now = time.time()
-            for file, age, body in (('named-Mac_Setup-aa.md', 60, '# h\nStanding: bar work\n'),
-                                    ('named-Idle-bb.md', 120, '# h\n'), ('named-Old-cc.md', 13 * 3600, 'Standing: x\n')):
+            for file, age, body in (('named-Mac_Setup-aa.md', 60, '# h\n- Standing: bar work\n'),
+                                    ('named-Idle-bb.md', 120, '# h\n'), ('named-Old-cc.md', 13 * 3600, 'Standing: x\n'),
+                                    ('named-Done-dd.md', 90, 'Standing: x\n'), ('named-Done-dd.done', 30, '{}')):
                 path = Path(name, file)
                 path.write_text(body)
                 os.utime(path, (now - age, now - age))

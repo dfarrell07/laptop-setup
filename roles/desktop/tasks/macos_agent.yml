@@ -21,8 +21,9 @@
     - name: Warn that the program is not installed yet - {{ _desktop_agent_item.name }}
       ansible.builtin.debug:
         msg: >-
-          {{ _desktop_agent_item.args[0] }} is missing, so its launchd job is not loaded. Install it with
-          make apply CHUNK=packages, then re-run make apply CHUNK=desktop NOSUDO=1.
+          {{ _desktop_agent_item.args[0] }} is missing, so its launchd job is not loaded:
+          {{ _desktop_agent_item.missing_hint | default('install it with make apply CHUNK=packages, then re-run
+          make apply CHUNK=desktop NOSUDO=1.') }}
       when:
         - _desktop_agent_item.enabled | bool
         - not _desktop_agent_bin.stat.executable | default(false)

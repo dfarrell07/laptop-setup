@@ -156,6 +156,7 @@
         - .config/sketchybar/plugins/owner.sh
         - Library/LaunchAgents/com.laptop-setup.sketchybar.plist
         - Library/LaunchAgents/com.laptop-setup.borders.plist
+        - Library/LaunchAgents/com.laptop-setup.desktop-widgets.plist
       register: verify_bar_files
       failed_when: not verify_bar_files.stat.exists
 

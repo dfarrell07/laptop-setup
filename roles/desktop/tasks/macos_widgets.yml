@@ -17,7 +17,13 @@
       loop:
         - "{{ _desktop_widgets_dir }}"
         - "{{ ansible_facts['user_dir'] }}/.cache/laptop-setup/widgets"
-        - "{{ ansible_facts['user_dir'] }}/.local/bin"
+
+    - name: Ensure the program and LaunchAgent directories exist
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/{{ item }}"
+        state: directory
+        mode: "0755"  # as the other tasks set them
+      loop: [.local/bin, .local/state/log, Library/LaunchAgents]
 
     - name: Copy the widgets' sources
       ansible.builtin.copy:
@@ -25,7 +31,6 @@
         dest: "{{ _desktop_widgets_dir }}/{{ item }}"
         mode: "0600"
       loop: [collect.py, Widgets.swift]
-      register: _desktop_widgets_sources
 
     - name: Write the widgets' configuration
       ansible.builtin.copy:
@@ -35,10 +40,11 @@
         dest: "{{ _desktop_widgets_dir }}/config.json"
         mode: "0600"
 
-    - name: Check for the built widgets
+    - name: Check the widgets' source and program
       ansible.builtin.stat:
-        path: "{{ ansible_facts['user_dir'] }}/.local/bin/desktop-widgets"
-      register: _desktop_widgets_bin
+        path: "{{ ansible_facts['user_dir'] }}/{{ item }}"
+      loop: [.local/share/laptop-setup/widgets/Widgets.swift, .local/bin/desktop-widgets]
+      register: _desktop_widgets_built
 
     - name: Build the widgets
       ansible.builtin.command:
@@ -50,9 +56,10 @@
           - "{{ _desktop_widgets_dir }}/Widgets.swift"
       register: _desktop_widgets_build
       changed_when: true
+      # newer source than program: also after a build that failed
       when: >-
-        _desktop_widgets_sources.results | selectattr('item', 'equalto', 'Widgets.swift') | first is changed
-        or not _desktop_widgets_bin.stat.exists
+        not _desktop_widgets_built.results[1].stat.exists
+        or _desktop_widgets_built.results[0].stat.mtime | default(0) > _desktop_widgets_built.results[1].stat.mtime
 
 - name: Run or remove the widgets' LaunchAgent (macOS)
   ansible.builtin.include_tasks: macos_agent.yml
@@ -67,7 +74,20 @@
         - "{{ ansible_facts['user_dir'] }}/.cache/laptop-setup/widgets/widgets.json"
       # a rebuilt program needs a restart; the collector and its configuration are read afresh each minute
       reload: "{{ _desktop_widgets_build is defined and _desktop_widgets_build is changed }}"
-      reload_args: [/bin/launchctl, kickstart, -k, "gui/{{ ansible_facts['user_uid'] }}/{{ desktop_macos_agent_prefix }}.desktop-widgets"]
+      reload_args:
+        - "{{ _desktop_launchctl | default('/bin/launchctl') }}"
+        - kickstart
+        - -k
+        - "gui/{{ ansible_facts['user_uid'] }}/{{ desktop_macos_agent_prefix }}.desktop-widgets"
+      missing_hint: the desktop chunk builds it
   loop_control:
     loop_var: _desktop_agent_item
     label: "{{ _desktop_agent_item.name }}"
+
+# Off: nothing stays behind (the configuration holds the location)
+- name: Remove the widgets' files (macOS)
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/{{ item }}"
+    state: absent
+  loop: [.local/share/laptop-setup/widgets, .cache/laptop-setup/widgets, .local/bin/desktop-widgets]
+  when: not desktop_macos_widgets | bool
