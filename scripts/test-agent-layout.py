@@ -184,6 +184,11 @@ class BrowserTests(unittest.TestCase):
 
 
 class WorkspaceTests(unittest.TestCase):
+    def setUp(self):  # sway and i3: ten workspaces, on any host
+        patch = unittest.mock.patch.object(al, "MACOS", False)
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def test_existing_name_wins(self):
         m = model(Tree().workspace("4:evpn").workspace("1", (5, 1)), {5: ("agent", "evpn")})
         self.assertEqual(al.target_workspace(m, "evpn", CONFIG), ("4:evpn", None))
@@ -754,7 +759,7 @@ elif name == "aerospace" and args[0] == "focus":
     with open(state_path, "w") as f:
         json.dump(state, f)
 elif name == "aerospace" and args[0] == "list-workspaces":
-    print(json.dumps([{"workspace": str(n), "monitor-id": 1} for n in range(1, 11)]))
+    print(json.dumps([{"workspace": str(n), "monitor-id": 1} for n in range(1, 21)]))
 elif name == "aerospace" and args[0] == "move-node-to-workspace":
     fails = state.get("fail_moves", {})
     if state.get("move_fails") or fails.get(args[3]):
@@ -1248,7 +1253,8 @@ class MacTests(unittest.TestCase):
         config = al.load_config(self.home / ".config/agent-layout/config.json")
         self.assertEqual((config["reserved_workspaces"], config["reopen_closed"]), ([1], True))
         self.assertNotIn("workspace", config["projects"][0])  # the reservation wins over the pin
-        for bad in ({"reserved_workspaces": list(range(1, 11))}, {"reserved_workspaces": [0]},
+        for bad in ({"reserved_workspaces": list(range(1, 21))}, {"reserved_workspaces": [0]},
+                    {"reserved_workspaces": [21]}, {"projects": [{"name": "a", "workspace": 21}]},
                     {"reserved_workspaces": 1}, {"reopen_closed": "yes"}):
             self.config(bad)
             self.assertEqual(self.run_main("check-config")[0], 2, bad)
@@ -1287,7 +1293,7 @@ class MacTests(unittest.TestCase):
 
     def test_daemon_shares_the_workspace_with_the_fewest_agents(self):
         d = self.daemon_setup([("a", "ls", 1), ("b", "ls", 2), ("c", "other", 3), ("e", "..", 4)],
-                              reserved_workspaces=[1, 4, 5, 6, 7, 8, 9, 10])
+                              reserved_workspaces=[1, *range(4, 21)])
         d.poll()
         # ls takes 2 and other 3; the agent-start project has none left and shares 3, which holds fewer agents
         self.assertEqual(self.windows(), {101: "2", 102: "2", 103: "3", 104: "3"})
@@ -1295,6 +1301,12 @@ class MacTests(unittest.TestCase):
         self.add_session("f", "other", created=5)
         d.poll()  # the shared projects keep their numbers, and nothing placed moves again
         self.assertEqual(self.windows(), {101: "2", 102: "2", 103: "3", 104: "3", 105: "3"})
+
+    def test_daemon_uses_workspaces_past_10_before_sharing(self):
+        d = self.daemon_setup([("a", "ls", 1), ("b", "other", 2)], reserved_workspaces=[1, *range(2, 11)],
+                              projects=[{"name": "ls", "paths": ["~/src/ls"], "workspace": 20}])
+        d.poll()
+        self.assertEqual(self.windows(), {101: "20", 102: "11"})
 
     def test_daemon_reopens_a_closed_viewer_and_leaves_the_others_where_they_are(self):
         now = self.clock()
