@@ -629,6 +629,8 @@ retry later can tell 5, which clears on its own, from 1.
   default; a wait that runs out exits 5), since a run holds it across `git worktree add` and the trust
   checks; `stop`, `reap` and the cleanup after a failed or stuck start wait 30 s at most (a start that cannot get it
   then leaves its session for `reap` and still exits with its own status).
+- **Launch:** before its harness runs, the session asks `data-group` about its folder again. `run`, `resume` and `restart` wait
+  120 s for that (`AGENT_START_LAUNCH_WAIT`, whole seconds up to 999), or until the session is gone, then report that it did not start.
 - **Stale or edited state:** the pane runs `agent-start _exec <state dir>`, which launches only a directory directly
   under the state directory, the user's own, mode 0700, not a link, not launched before, with `meta` and `env`
   matching the digest `run` wrote. That digest is an unkeyed SHA-256 the same user can recompute: a guardrail against

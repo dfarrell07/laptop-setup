@@ -1789,6 +1789,23 @@ class AgentStartListStopReap(AgentStartBase):
         self.assertEqual([f.exists() for f in old], [False, False, True])  # results themselves stay
         self.assertTrue((results / 'new.failed').exists())
 
+    def test_a_start_waits_for_the_sessions_own_slow_folder_check(self):
+        # data-group is asked again inside the session, where a slow network makes it take longer than 10 s
+        self.data_group.write_text('#!/bin/sh\n[ -z "$AGENT_START_SESSION" ] || sleep 12\necho personal\n')
+        self.started(content='personal', extra=['--no-worktree'])
+        self.assertEqual(self.sessions(), [S])
+        self.assertEqual(self.call('claude')[1]['AGENT_DATA_CONTENT'], 'personal')
+
+    def test_a_start_does_not_wait_past_its_limit_nor_for_a_session_that_is_gone(self):
+        self.data_group.write_text('#!/bin/sh\n[ -z "$AGENT_START_SESSION" ] || sleep 30\necho personal\n')
+        args = self.run_args(content='personal', extra=['--no-worktree'])
+        self.refused(self.start(*args, AGENT_START_LAUNCH_WAIT='2'), 'it did not start within 2 s')
+        self.data_group.write_text('#!/bin/sh\n[ -z "$AGENT_START_SESSION" ] || '
+                                   'tmux -S "$HOME/.local/state/agent-start/tmux.sock" kill-server\necho personal\n')
+        begun = time.monotonic()
+        self.refused(self.start(*args), 'or ended before it did')
+        self.assertLess(time.monotonic() - begun, 40)
+
     def test_a_stuck_login_still_exits_3_when_the_lock_for_its_cleanup_stays_taken(self):
         (self.bin / 'claude').write_text('#!/bin/bash\necho "Select login method:"\nexec sleep 300\n')
         proc = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), *self.run_args(extra=['--no-worktree'])],
