@@ -2910,7 +2910,8 @@ class Ensure(Snapshot):
         self.assertEqual(self.calls(), [])
         self.assertFalse((self.state / SWARM.ENSURE_FILE).exists())
         # mutant: the switch ignored, a disabled ensure would start the agent
-        mutant = self.mutant(("    plan_only = args.plan or not enabled\n", "    plan_only = args.plan\n"))
+        mutant = self.mutant(("    plan_only = args.plan or not enabled\n", "    plan_only = args.plan\n"),
+                             ("                if switched_off(settings):\n", "                if False:\n"))  # the look just before each start
         self.settings['ensure_enabled'] = False
         self.save_settings()
         self.ensure(module=mutant)
@@ -3614,6 +3615,27 @@ class Ensure(Snapshot):
         self.assertFalse(data['start_possible'])
         self.sessions()
         self.assertTrue(self.ensure('--plan', expect=0)[1]['start_possible'])
+
+    def test_the_switch_turned_off_while_ensure_runs_holds_for_the_agents_it_has_not_started(self):
+        self.data['machines']['m1']['agents'].append(dict(CHIEF, name='second', title='Second'))
+        self.data['serial'] = 2
+        self.write_spec()
+        self.sign()
+        self.apply()
+        real, started = SWARM.start_standing, []
+
+        def start(settings, agent, *rest):
+            if not started:  # what `make fleet-ensure-off` leaves; it does not end a run that is going
+                self.settings['ensure_enabled'] = False
+                self.save_settings()
+            started.append(agent['name'])
+            return real(settings, agent, *rest)
+        with mock.patch.object(SWARM, 'start_standing', start):
+            code, data, err = self.ensure()
+        self.assertEqual(started, ['chief'], data)  # the start that was being made, and none after it
+        self.assertIn('switched off', data['agents'][1]['why'])
+        self.assertEqual(code, 1, err)
+        self.assertFalse(json.loads((self.state / SWARM.ENSURE_STARTS).read_text())['starts'].get('second'))
 
     def test_an_apply_that_drops_an_agent_while_ensure_runs_keeps_it_from_starting(self):
         # ensure reads serial 1 (chief standing), then serial 2 without chief is applied before the launch
