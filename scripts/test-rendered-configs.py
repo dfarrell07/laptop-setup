@@ -914,6 +914,26 @@ class RenderedConfigTests(unittest.TestCase):
         self.assertEqual(result.stdout.split('|')[:-1], list(cases.values()), result.stderr)
 
     @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 5')
+    def test_bar_net_totals_cover_the_windows_the_history_reaches(self):
+        script = self.read('bar_status')
+        parts = [re.search(r'^%s\(\) \{.*?^\}$' % f, script, re.M | re.S).group(0) for f in ('amount', 'net_sums')]
+        # 1 MiB down and 0.1 MiB up every 5 s for 20 minutes, then a 10 minute suspend
+        test = '\n'.join(['field() { printf %s "$2"; }', 'sum_at=() sum_rx=() sum_tx=()', *parts, '''
+            show() { net_field=; net_sums $(($1 * 1000000)) $(($1 / 5 * 1048576)) $(($1 / 5 * 104858)); echo "$net_field"; }
+            for ((s = 0; s <= 1200; s += 5)); do
+              case $s in 30 | 60 | 300 | 1200) show $s ;; *) show $s >/dev/null ;; esac
+            done
+            show 2200
+            echo ${#sum_at[@]}
+            amount x $((1000 * 1048576)); echo $x'''])
+        result = subprocess.run(['bash', '-c', test], capture_output=True, text=True, timeout=60,
+                                env=dict(os.environ, LC_ALL='C.UTF-8'))
+        lines = result.stdout.splitlines()
+        self.assertEqual(lines[:-2], ['SUM ↓ - - - ↑ - - -,', 'SUM ↓ 12M - - ↑ 1.2M - -,', 'SUM ↓ 12M 60M - ↑ 1.2M 6.0M -,',
+                                      'SUM ↓ 12M 60M 180M ↑ 1.2M 6.0M 18M,', 'SUM ↓ - - - ↑ - - -,'], result.stderr)
+        self.assertLessEqual(int(lines[-2]), 3)  # the suspend left only the newest samples
+        self.assertEqual(lines[-1], '0.9G')
+
     def test_bar_shows_default_route_throughput_before_wifi(self):
         routes = Path('/proc/net/route').read_text().splitlines()[1:]
         if not any(f[1] == f[7] == '00000000' for f in map(str.split, routes)):
@@ -933,9 +953,9 @@ class RenderedConfigTests(unittest.TestCase):
                                     env=dict(os.environ, PATH=f'{stubs}:/usr/bin:/bin', HOME=name))
             self.assertEqual(result.stderr, '')
             first, second = result.stdout.splitlines()[-2:]
-            self.assertIn('{"name":"net","full_text":"NET ↓   - ↑   -"},{"name":"wireless"', first)  # no sample yet
+            self.assertIn('{"name":"net","full_text":"NET ↓   - ↑   -"},{"name":"netsum",', first)  # no sample yet
             self.assertRegex(second, r'\{"name":"net","full_text":"NET ↓( {0,2}\d+|\d\.\d)[KMG] ↑( {0,2}\d+|\d\.\d)[KMG]"'
-                                     r'(,"color":"#[0-9a-fA-F]{6}")?\},\{"name":"wireless"')
+                                     r'(,"color":"#[0-9a-fA-F]{6}")?\},\{"name":"netsum","full_text":"SUM ↓ - - - ↑ - - -"\},\{"name":"wireless"')
             json.loads(second.lstrip(','))
 
     def run_bar(self, script_text, directory, i3status_updates, stubs=None, env=None, timeout=60):
@@ -1399,8 +1419,8 @@ class RenderedConfigTests(unittest.TestCase):
     def test_bar_text_follows_the_open_workspaces_in_levels_and_drops_no_field(self):
         """The bar's text gets the room the least wide active output leaves next to the workspace buttons open now (name
         length + 2 each): few workspaces or a wide display, the clear text; more or narrower, shorter a level at a time
-        (shorter names, no units, no labels, only the first load average last), no field ever dropped, a count on every
-        agent shown, the VM count at every level; with no sway or jq the assumed width and ten buttons; fit off leaves
+        (shorter names, no units, no labels, only the first load average last), no field but the network totals dropped, a
+        count on every agent shown, the VM count at every level; with no sway or jq the assumed width and ten buttons; fit off leaves
         the full text."""
         blocks = ('[{"name":"cpu_usage","full_text":"CPU 09%"},{"name":"load","full_text":"LOAD 0.95 0.40 0.36"},'
                   '{"name":"cpu_temperature","instance":"0","markup":"none","full_text":"44\u00b0C"},'
@@ -1458,6 +1478,7 @@ class RenderedConfigTests(unittest.TestCase):
         disks = lambda arr: [b['full_text'] for b in arr if b['name'] == 'disk_info']
         full = run(0)
         self.assertEqual(run(0, sway=False), full)
+        names_of = lambda arr: [b['name'] for b in arr if b['name'] != 'netsum']  # the totals go first
         clear = by_name(full)
         self.assertEqual({k: clear[k] for k in ('load', 'agents', 'temp_GPU', 'memory', 'battery', 'volume', 'wireless')},
                          {'load': 'LOAD 0.95 0.40 0.36', 'agents': 'Claude 2 Codex 1', 'temp_GPU': 'GPU 37.0\u00b0C',
@@ -1476,8 +1497,8 @@ class RenderedConfigTests(unittest.TestCase):
             levels.append(arr)
             width = cells(arr) + 2
         self.assertEqual(len(levels), 6)
-        for arr in levels:  # nothing is dropped
-            self.assertEqual([b['name'] for b in arr], [b['name'] for b in full])
+        for arr in levels:  # only the totals are dropped
+            self.assertEqual([b['name'] for b in arr], names_of(full))
         texts = [by_name(arr) for arr in levels]
         # 1 shorter names, a count on every agent; the load averages all stay
         self.assertEqual((texts[0]['agents'], texts[0]['load'], texts[0]['volume'], texts[0]['wireless']),
@@ -1501,7 +1522,7 @@ class RenderedConfigTests(unittest.TestCase):
         wide = cells(full) + 3
         many = run(wide, ten)
         self.assertLess(cells(many), cells(full))
-        self.assertEqual([b['name'] for b in many], [b['name'] for b in full])
+        self.assertEqual(names_of(many), names_of(full))
         self.assertNotEqual(by_name(many), clear)
         self.assertEqual(run(wide, ['1', '2']), run(wide - 3, ['1']))  # each button: its name's length + 2
         self.assertEqual(run(wide, sway=False), run(wide - 3, ten))  # no sway: ten buttons reserved
@@ -1511,7 +1532,7 @@ class RenderedConfigTests(unittest.TestCase):
         self.assertEqual(run(wide, ['1', '2', '3', '4'], outputs=['a', 'a', 'b', 'b']), run(wide - 3, ['1']))
         # ten workspaces at the default width fit with every field
         ten_default = run(235, ten)
-        self.assertEqual([b['name'] for b in ten_default], [b['name'] for b in full])
+        self.assertEqual(names_of(ten_default), names_of(full))
         self.assertLessEqual(cells(ten_default), 235 - 30)
         # the display: its width in logical pixels over 6.54 per character, less the buttons
         px = lambda room: -(-room * 654 // 100)  # least pixel width giving that many characters
@@ -1529,7 +1550,7 @@ class RenderedConfigTests(unittest.TestCase):
         self.assertEqual(run(1, outputs=['HDMI-A-1'], displays=small), full)
         # ten workspaces on the laptop panel alone still keep every field
         panel = run(1, names=ten, displays=[('eDP-1', 1536, True, True)])
-        self.assertEqual([b['name'] for b in panel], [b['name'] for b in full])
+        self.assertEqual(names_of(panel), names_of(full))
         self.assertLessEqual(cells(panel), 1536 * 100 // 654 - 30)
 
     def run_sketchybar_script(self, name, stubs, env=None, stderr=''):
@@ -2775,7 +2796,7 @@ class RenderedConfigTests(unittest.TestCase):
             routes = Path('/proc/net/route').read_text().splitlines()[1:]
             has_route = any(f[1] == f[7] == '00000000' for f in map(str.split, routes))
             names = [b['name'] for b in json.loads(lines[-1]) if b['name'] != 'csb']
-            self.assertEqual(names, ['volume', 'mic', 'agents', 'vpn0'] + ['net'] * has_route
+            self.assertEqual(names, ['volume', 'mic', 'agents', 'vpn0'] + ['net', 'netsum'] * has_route
                              + ['ethernet', 'wireless', 'tztime'])
             calls = log.read_text().splitlines()
             self.assertEqual([c for c in calls if c.startswith('wpctl set')], [
