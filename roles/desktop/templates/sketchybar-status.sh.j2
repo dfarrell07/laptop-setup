@@ -110,7 +110,7 @@ shrink() { # item level text: sets s
   ((level >= 5)) || return 0
   case $item in
     gpu) s=${s#GPU } ;;
-    temp) [[ $s != *GPU*SSD* ]] || { s=${s#CPU } s=${s/ GPU //} s=${s/ SSD //}; } ;;
+    temp) [[ $s != *GPU*SSD* ]] || { s=${s#CPU } s=${s/ GPU //} s=${s/ SSD //} s=${s/ SOC //}; } ;;
     pwr) s=${s#PWR } ;;
     fan) s=${s#FAN } ;;
     vol) s=${s#VOL } ;;
@@ -349,13 +349,13 @@ sensor_fields() {
     ((BASH_REMATCH[1] >= temp_max)) && color=$yellow
     ((BASH_REMATCH[1] >= red_at)) && color=$red
     local text="${BASH_REMATCH[1]}°C" extra= name deg
-    # GPU and SSD after the CPU one, each named as in the Linux bar, from mac-temps (files/mac-temps.swift)
+    # GPU, SSD and SoC after the CPU one, each named (GPU and SSD as in the Linux bar), from mac-temps (files/mac-temps.swift)
     if ((show_extra_temps)) && command -v mac-temps >/dev/null; then
       local temps
       temps=$(limit mac-temps 2>/dev/null)
       (($? == 124)) && text=  # hung: the field stays as it was
       while read -r name deg; do
-        case $name in gpu) extra+=" GPU ${deg}°C" ;; ssd) extra+=" SSD ${deg}°C" ;; esac
+        case $name in gpu) extra+=" GPU ${deg}°C" ;; ssd) extra+=" SSD ${deg}°C" ;; soc) extra+=" SOC ${deg}°C" ;; esac
       done <<<"$temps"
     fi
     [[ -z $extra ]] || text="CPU $text$extra"
