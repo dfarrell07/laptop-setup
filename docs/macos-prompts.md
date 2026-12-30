@@ -43,7 +43,8 @@ click is never a fix.
 | Login items added by an app (AeroSpace start-at-login) | none seen | accept for apps the owner chose to start at login | the app's own setting, deployed by the desktop role | rule here |
 | System extensions, camera, microphone, Bluetooth | none expected | not used by this setup; a new need goes in this table before it merges | none | none |
 | Accessibility, Input Monitoring, Screen Recording | AeroSpace (Accessibility), granted by the owner at its first start | grant to AeroSpace only, once; never to terminals, interpreters or agents | the owner's own step at AeroSpace's first start; an owner-todo entry needs a live check that does not prompt, so none yet | granted here |
-| Automation, `sfltool` admin dialog; Full Disk Access for anything but the two agent hosts above | agent diagnostics only | deny | hooks in [prompt-free-agents.md](prompt-free-agents.md) | merged |
+| Automation: AeroSpace to control System Events | none seen; asked at the first Alt-Ctrl-L, the lock key (`aerospace.toml.j2`) | allow, once | the owner's click at that first use | rule here |
+| Any other Automation, `sfltool` admin dialog; Full Disk Access for anything but the two agent hosts above | agent diagnostics only | deny | hooks in [prompt-free-agents.md](prompt-free-agents.md) | merged |
 
 ## Rules for code in this repository
 
@@ -61,5 +62,5 @@ click is never a fix.
 
 Only the steps the table gives the owner: Full Disk Access for tmux and Homebrew Python (`make owner-todo` lists it
 again after an upgrade) and Allow, once per build, if either still asks for Photos or Media; the AeroSpace Accessibility
-grant once; opening each new cask at its first start; and allowing his own apps' Local Network and his own credential helpers' keychain use when they first ask. Any macOS question
+grant once; letting AeroSpace control System Events at the first Alt-Ctrl-L; opening each new cask at its first start; and allowing his own apps' Local Network and his own credential helpers' keychain use when they first ask. Any macOS question
 not in the table: answer **Don't Allow** and tell the session that caused it; it is a bug in this table.

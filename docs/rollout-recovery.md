@@ -94,7 +94,10 @@ password. A GRUB password (`system_grub_password_enabled`) blocks the edit.
   `systemctl --user disable --now laptop-user-update.timer`, then delete `~/.local/bin/laptop-user-update` and
   `~/.config/systemd/user/laptop-user-update.{service,timer}` (or set `packages_user_updates_enabled: false`). On macOS:
   `launchctl bootout gui/$(id -u)/com.laptop-setup.user-update`, then delete `~/.local/bin/laptop-user-update` and
-  `~/Library/LaunchAgents/com.laptop-setup.user-update.plist`. acli on macOS is `~/.local/bin/acli` (undo: `rm ~/.local/bin/acli`).
+  `~/Library/LaunchAgents/com.laptop-setup.user-update.plist`. The Homebrew metadata refresh
+  (`com.laptop-setup.homebrew-update`, logs `~/.local/state/log/homebrew-update{,-error}.log`): set
+  `packages_brew_autoupdate_interval: 0` and `make apply CHUNK=packages`, which removes the job. A job loaded without a
+  graphical login is in `user/$(id -u)`, not `gui/$(id -u)`. acli on macOS is `~/.local/bin/acli` (undo: `rm ~/.local/bin/acli`).
 
 ## ssh_client
 
@@ -152,7 +155,9 @@ password. A GRUB password (`system_grub_password_enabled`) blocks the edit.
   `systemctl --user unmask gcr-ssh-agent.socket gcr-ssh-agent.service`, `systemctl --user disable --now ssh-agent`,
   delete `~/.config/autostart/gnome-keyring-ssh.desktop`, `~/.config/environment.d/ssh-agent.conf` and
   `~/.config/systemd/user/ssh-agent.service`, then log in again so `SSH_AUTH_SOCK` changes back. It seeds `~/.npmrc`
-  (npm prefix `~/.npm-global`) only when absent: delete it to undo.
+  (npm prefix `~/.npm-global`) only when absent: delete it to undo. On macOS also
+  `launchctl bootout gui/$(id -u)/com.laptop-setup.logins` (and `.owner-count`) and delete their plists in
+  `~/Library/LaunchAgents`.
 
 ## desktop
 
@@ -175,8 +180,12 @@ password. A GRUB password (`system_grub_password_enabled`) blocks the edit.
   `~/.config/environment.d/terminal.conf`; `sudo rm /etc/X11/xorg.conf.d/90-trackpoint.conf` where present.
   Packages: `sudo dnf history list`, `sudo dnf history info <id>` for the one transaction the desktop run installed, then
   `sudo dnf history undo <id>`. Never `dnf remove` dconf or gnome-keyring by name: GDM and gnome-session depend on them.
-- **macOS undo:** `defaults delete <domain> <key>` for each entry in `desktop_macos_defaults` (macOS defaults return), then
-  `killall Dock SystemUIServer`; restore or delete `~/.config/ghostty/config` and `~/.config/aerospace/aerospace.toml`
+- **macOS undo:** first any step here that runs `make apply CHUNK=desktop` (widgets and agent-layout, the bar), since an apply
+  writes the defaults again. Widgets: set `desktop_macos_widgets: false`; agent-layout: set
+  `desktop_agent_layout_enabled: false`; then `make apply CHUNK=desktop NOSUDO=1`, which removes each job (and the widgets'
+  files). Then `defaults delete <domain> <key>` for each entry in `desktop_macos_defaults` (macOS defaults return; for the
+  `currentHost` one, `defaults -currentHost delete com.apple.screensaver idleTime`), then
+  `killall Dock SystemUIServer Finder`; restore or delete `~/.config/ghostty/config` and `~/.config/aerospace/aerospace.toml`
   (both managed: a run replaces hand edits and keeps the old file beside it as `<file>.<pid>.<date>@<time>~`).
   Terminal.app's "When the shell exits" (`desktop_macos_terminal_shell_exit_action`) is back in Terminal > Settings >
   Profiles > Shell; set the variable to `''` first or the next run sets it again.
@@ -212,6 +221,8 @@ open until you are done. To undo:
 4. Remove the firewall entry:
    `sudo /usr/libexec/ApplicationFirewall/socketfilterfw --remove "$(realpath "$(brew --prefix)/bin/mosh-server")"`
    (`socketfilterfw --listapps` shows any older Cellar paths of mosh-server; remove those the same way).
+5. Screen Sharing, if you set `desktop_macos_screen_sharing: true`: set it to `false` and turn it off in System Settings >
+   General > Sharing.
 
 ## agents
 
@@ -259,7 +270,9 @@ open until you are done. To undo:
   `systemctl --user disable --now agent-tmp-clean.timer`, delete `~/.config/systemd/user/agent-tmp-clean.{service,timer}`,
   `~/.local/bin/agent-tmp-clean` and `~/.config/user-tmpfiles.d/agent-tmp.conf` (macOS: `launchctl bootout
   gui/$(id -u)/com.laptop-setup.agent-tmp-clean` and delete `~/Library/LaunchAgents/com.laptop-setup.agent-tmp-clean.plist`),
-  then `~/tmp/t` once no agent session uses it. Delegate budget log (docs/agent-config.md § "Delegate budget log"):
+  then `~/tmp/t` once no agent session uses it. macOS notes sync and Chrome clone cleanup: `launchctl bootout
+  gui/$(id -u)/com.laptop-setup.agent-notes-sync` (and `.chrome-clone-clean`), delete their plists in
+  `~/Library/LaunchAgents` and `~/.local/bin/chrome-clone-clean`. Delegate budget log (docs/agent-config.md § "Delegate budget log"):
   `systemctl --user disable --now delegate-budget-log.timer`, delete
   `~/.config/systemd/user/delegate-budget-log.{service,timer}`, `~/.local/bin/delegate-budget-log` and
   the whole `~/.local/state/delegate` directory, lock file included (macOS: `launchctl bootout gui/$(id -u)/com.laptop-setup.delegate-budget-log` and
@@ -315,7 +328,8 @@ open until you are done. To undo:
   `drive-sync status`.
 - **Undo:** `systemctl --user disable --now drive-sync-push.timer`, delete `~/.config/systemd/user/drive-sync-push.{service,timer}`,
   `~/.local/bin/drive-sync`, `~/.config/drive-sync/` and `~/.config/rclone/drive-sync.conf` (the tokens), then
-  `systemctl --user daemon-reload`. macOS: `launchctl bootout gui/$(id -u)/com.laptop-setup.drive-sync-push`, delete
+  `systemctl --user daemon-reload`. macOS: `launchctl bootout gui/$(id -u)/com.laptop-setup.drive-sync-push` (`user/$(id -u)/...` if loaded without a
+  graphical login), delete
   `~/Library/LaunchAgents/com.laptop-setup.drive-sync-push.plist` and `~/.local/state/log/drive-sync-push.log`, plus the
   same command and config files. `~/drive/` and the Drive copies are data: keep or delete them by hand. Revoke the
   tokens at Google Account > Security > Third-party access; that cuts every machine seeded from the same token too.
