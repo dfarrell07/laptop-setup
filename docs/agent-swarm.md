@@ -192,20 +192,18 @@ A long-lived agent is one `keepalive` entry in `swarm.yml` and one prompt file. 
    longer knows the name).
 
 Every claude entry ships `posture: draft-only` (the default): a restarted agent cannot `git push`, create or edit a pull request
-or issue, `gh pr merge`, `comment`, `review` or `close`, or write through `gh api`. A codex or agy entry has no such deny list, so
-the validator requires `posture: normal` there; that is the owner's decision like any other `normal`. An agent whose work is to
-push branches and merge its own pull requests needs a one-line change in its entry, `posture: normal`, which is the owner's
+or issue, `gh pr merge`, `comment`, `review` or `close`, or write through `gh api`. A codex or agy entry has no such deny list,
+so the validator requires `posture: normal` there; that is the owner's decision like any other `normal`. An agent whose work is
+to push branches and merge its own pull requests needs a one-line change in its entry, `posture: normal`, which is the owner's
 decision because it lets a restarted agent do more than the tool's default. After the owner says which entries get it, it is one
-commit (raise `serial`) and one signature. Developer agents that push branches and merge their own pull requests need it;
-note keepers stay
-`draft-only`. A reviewer or tester that only needs to push branches gets `posture: no-post`: the same deny list without the
-`git push` rules, so it still posts, approves and merges nothing. It also denies the common ways to skip the pre-push hook or
-change the credential helper (reading those settings too);
-like a `normal` agent, nothing denies a push to its own repository's main. Apply `agents_swarm`
-and `dotfiles` on every machine of the spec before signing one that uses it.
-The deny rules are advice (see Honest limits): they stop the named `git` and `gh`
-write forms, not a script or `curl`, and they leave read-only `gh release list`, `gh secret list` and `git config` open. Which
-entries on a machine those are is recorded in that machine's `CLAUDE.local.md` and its private spec, not here.
+commit (raise `serial`) and one signature. Developer agents that push branches and merge their own pull requests need it; note
+keepers stay `draft-only`. A reviewer or tester that only needs to push branches gets `posture: no-post`: the same deny list
+without the `git push` rules, so it still posts, approves and merges nothing. It also denies the common ways to skip the
+pre-push hook or change the credential helper (reading those settings too); like a `normal` agent, nothing denies a push to its
+own repository's main. Apply `agents_swarm` and `dotfiles` on every machine of the spec before signing one that uses it. The
+deny rules are advice (see Honest limits): they stop the named `git` and `gh` write forms, not a script or `curl`, and they
+leave read-only `gh release list`, `gh secret list` and `git config` open. Which entries on a machine those are is recorded in
+that machine's `CLAUDE.local.md` and its private spec, not here.
 
 A restart from the signed spec reproduces the team: the same names, titles, folders, pairs and prompts. Agents that must not
 be restarted unattended (a person's health notes, task sessions) stay hand-started and are not in the spec.
