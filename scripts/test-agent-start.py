@@ -2771,6 +2771,32 @@ class AgentStartSwarm(AgentStartBase):
         admin.unlink()
         self.assertEqual(swarm.start_standing(settings, agent, str(self.prompt)), ('claude-personal-src-s1', '', 0))
 
+    def test_reap_sweeps_a_standing_agents_moved_aside_worktrees_while_it_runs(self):
+        """Its state folder is always there, so without this each worktree a crash left stays for good."""
+        src = self.repo()
+        session = 'claude-personal-src-s1'
+        long_ago = time.time() - 3600
+        for n in range(3):
+            wt = self.standing(src)
+            if n < 2:
+                (wt / 'left').write_text('x\n')
+                self.start('stop', session)
+        aside = sorted(p for p in wt.parent.glob(f'{session}.*') if p.resolve() != wt)
+        self.assertEqual(len(aside), 2)
+        (aside[0] / 'left').unlink()
+        for p in (*aside, wt):
+            os.utime(p, (long_ago, long_ago))
+        # the running agent may be at work in one: a commit there, pushed, leaves nothing to lose for a moment
+        self.start('reap', '--ended-only')
+        self.assertEqual([p.exists() for p in aside], [True, True])
+        for admin in (src / '.git/worktrees').iterdir():
+            for p in admin.rglob('*'):  # not the folder itself, which each git status touches
+                os.utime(p, (long_ago - 86400, long_ago - 86400))
+        out = self.start('reap', '--ended-only').stdout
+        self.assertIn(f'removed worktree {aside[0]}', out)
+        self.assertEqual([p.exists() for p in (*aside, wt)], [False, True, True])  # work, and the running session's own, stay
+        self.assertEqual(self.sessions(), [session])
+
     def test_a_standing_agent_the_swarm_starts_comes_back_the_same_after_a_crash_and_a_reboot(self):
         """agent-swarm's own start, list, status and stop calls against this agent-start: the harness gets the spec's mode,
         posture file, title, folder and account, and after its process dies (and after a reboot) the swarm's stop and start

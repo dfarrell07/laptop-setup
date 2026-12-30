@@ -186,7 +186,9 @@ worktree in the
 session's state as soon as it exists, and `reap` also sweeps worktrees under `worktrees/` older than 5 minutes whose
 state directory is gone (a run killed in between, a state directory removed by hand) with the same remove-or-keep
 rule, and says nothing about one it keeps: a worktree kept for a reason that later clears (the work is committed to a
-branch, the files are gone) is removed by a later sweep. `reap` takes the run lock for each session and each swept
+branch, the files are gone) is removed by a later sweep. The sweep also takes the earlier worktrees of a standing agent,
+moved aside when it started again, while the agent runs, once git has recorded nothing in one for a day (the agent may finish
+its earlier work there). `reap` takes the run lock for each session and each swept
 worktree (not at all under `--dry-run`) and looks at the sessions again once it has it, so it never stops a session that is
 still starting. `reap` stops sessions that ended (the harness exited) or whose pane is dead, ones that wrote a result and then idled 10
 minutes, and ones idle longer than `--older-than` (default 12 h); `--ended-only` stops only the first two kinds, so
