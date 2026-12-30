@@ -634,6 +634,7 @@ its newest half whenever it passes 200 kB. The watcher refuses to run as root an
 `make owner-todo` asks again, so none of this waits for the watcher's timer or for `todo-here`: its step `delegate-cron-health`
 (`scripts/delegate-cron-health.py`) reads `delegate-cron status --json` at that moment and judges it with the watcher's rules,
 its two looks before a stale tick or no answer counts included.
+Standing agents have their own step, `agent-swarm-health`, from the record of the last ensure run.
 It adds `waiting:ID` for a task that has been due for 6 awake hours (from the watcher's record) and `watcher` when the service
 manager says the watcher's timer is not running or its last run crashed. A catalog that `verify` rejects is left to the step
 `delegate-cron-sign`. Run it by hand for one line and exit 0 (well), 1 (findings) or 2 (cannot tell).
