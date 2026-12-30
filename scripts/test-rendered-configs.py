@@ -2322,11 +2322,11 @@ class RenderedConfigTests(unittest.TestCase):
         spec.loader.exec_module(tokens)
         now, week, five = 1_800_000_000, 604800, 18000
 
-        def account(target, pools, state='ahead', age=5, own=False):
-            return {'target': target, 'age': age, 'own': own, 'plan': [{'state': state}],
+        def account(target, pools, state='ahead', age=5):
+            return {'target': target, 'age': age, 'plan': [{'state': state}],
                     'pools': [{'left': left, 'window': window, 'reset': now + reset} for left, window, reset in pools]}
 
-        report = {'accounts': [account('claude:personal', [(65, week, 500000)], own=True),
+        report = {'accounts': [account('claude:personal', [(65, week, 500000)]),
                                account('claude:personal2', [(98, week, 40 * 3600), (85, five, 60)], 'behind'),
                                account('codex:personal2', [(3, five, 60), (80, week, 500000)]),
                                account('agy:personal', [(50, week, 500000)], age=8000),
@@ -2343,8 +2343,10 @@ class RenderedConfigTests(unittest.TestCase):
         self.assertEqual(counts, {'codex:personal2': 1})
         color, label = tokens.field(report, {'Claude': 3, 'Codex': 2}, counts, now)
         self.assertEqual((color, label), ('bad', 'AI CLD 65×3 CLD2 98×0! CDX2 3h×1 GEM ?×0 AGC 0×0'))
-        report['accounts'][1]['own'] = True  # one agent on it: still marked, no longer red
-        self.assertEqual(tokens.field(report, {'Claude': 1}, {}, now)[0], 'warn')
+        # one agent on it: still marked, no longer red; on a work machine the terminals are the work accounts'
+        self.assertEqual(tokens.field(report, {}, {'claude:personal2': 1}, now)[0], 'warn')
+        report['machine'] = 'work machine'
+        self.assertIn('CLD 65×0', tokens.field(report, {'Claude': 3}, {}, now)[1])
 
         script = self.read('sketchybar_status')
         start = script.index('shrink_quota() {')
