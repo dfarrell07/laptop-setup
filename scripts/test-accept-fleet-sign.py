@@ -510,7 +510,7 @@ class LostPick(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.scratch = Path(self.tmp.name)
 
-    def case(self, steps, picks='codex:personal', run_code=3, rundir=False, ran_on='codex:personal'):
+    def case(self, steps, picks='codex:personal', run_code=3, rundir=False, ran_on='codex:personal', only=False, response=None):
         """`steps(call)` is what process_elastic does; `call(argv)` goes through mod.delegate_call as delegate-cron's would.
         `pick` names `picks`; `run` exits `run_code`, after making a finished run folder of a run on `ran_on` when `rundir`.
         -> ((started, proven), the healthy accounts the stub saw at each call)."""
@@ -522,7 +522,7 @@ class LostPick(unittest.TestCase):
             readings = json.loads((home / '.cache/delegate/readings.json').read_text())
             seen.append(sorted(t for t, r in readings.items() if r['pools'][0]['left'] > 0))
             if argv[:1] == ['pick']:
-                return 0, json.dumps({'action': 'run', 'targets': [picks], 'target': picks}), ''
+                return response or (0, json.dumps({'action': 'run', 'targets': [picks], 'target': picks}), '')
             if rundir:
                 folder = home / '.cache/delegate/runs/20261225T000000-abcdef'
                 folder.mkdir(parents=True)
@@ -539,8 +539,9 @@ class LostPick(unittest.TestCase):
         mod.Ctx = ctx
         mod.trust_error = lambda settings: (object(), '')
         mod.process_elastic = lambda c, cat, ts, deadline: steps(lambda argv: mod.delegate_call(holder['settings'], argv))
-        out = afs.filler_case(mod, Path('/bin/true'), self.scratch, ['codex:personal', 'claude:personal'],
-                              then=['claude:personal'], pick='codex:personal')
+        kwargs = {} if only else dict(then=['claude:personal'], pick='codex:personal')
+        healthy = ['claude:personal'] if only else ['codex:personal', 'claude:personal']
+        out = afs.filler_case(mod, Path('/bin/true'), self.scratch, healthy, **kwargs)
         return out, seen
 
     @staticmethod
@@ -549,6 +550,13 @@ class LostPick(unittest.TestCase):
             call(['pick', '--json'])
             call(['run', *run])
         return steps
+
+    def test_only_anchor_needs_empty_pick(self):
+        self.assertFalse(self.case(lambda call: None, only=True)[0][1])
+        for code, data, expected in [(0, '{}', False), (0, 'bad', False), (1, '{"targets":[]}', False), (0, '{"targets":[],"error":"timeout"}', False),
+                                     (0, '{"targets":[],"accounts":[]}', False), (0, '{"targets":[]}', True)]:
+            result, _ = self.case(lambda call: call(['pick']), only=True, response=(code, data, ''))
+            self.assertEqual(result[1], expected)
 
     def test_no_pick_at_all_proves_nothing(self):
         (started, proven), _ = self.case(lambda call: None)

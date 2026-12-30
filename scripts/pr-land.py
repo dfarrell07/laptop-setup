@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""pr-land: wait for a pull request's checks, rerun the known flaky ones, merge with a rebase, print the merge sha.
+"""pr-land: wait for a pull request's checks, rerun the known flaky ones, merge the reviewed head, print the merge sha.
 
-    scripts/pr-land.py 407                     # the repo of the current directory
-    scripts/pr-land.py 113 --repo OWNER/NAME   # another repo
+    scripts/pr-land.py 407 --reviewed-head SHA  # the repo of the current directory
+    scripts/pr-land.py 113 --reviewed-head SHA --repo OWNER/NAME   # another repo
     scripts/pr-land.py 407 --no-merge          # only wait: exit 0 when every check passed
 
 Exit codes: 0 merged (or only waited, with --no-merge), 1 a check failed that a rerun does not fix (or reruns ran out),
-2 the PR conflicts with its base, 3 timed out, 4 the PR was closed unmerged.
+2 the PR conflicts with its base, 3 timed out or requirements unreadable, 4 the PR was closed unmerged.
 The last line on success is `MERGED <repo>#<number> <sha>`: the sha to hand to whoever applies the change elsewhere.
 Only `gh` is needed. Failed checks whose name matches --rerun-re (default: the network-bound jobs that flake) are rerun
-with `gh run rerun --failed`, at most --reruns times per head commit; the aggregate "All Checks Pass" job is ignored
-when deciding, since it only repeats the others. Checks the base branch's protection requires count as pending until
+with `gh run rerun --failed`, at most --reruns times per head commit; the aggregate "All Checks Pass" job can be rerun
+with its failing job but must pass. Checks the base branch's protection requires count as pending until
 they show up: right after a push only some workflows have registered, and a merge then would be refused.
 What it waits for is printed when it changes, a job no runner has started marked (queued); a queued job is only waited
 for. While one is queued, runs of this PR that a newer run for its current head replaced are cancelled (not with
@@ -132,7 +132,7 @@ def required(repo, base):
     done = gh(['api', f'{path}/branches/{base}/protection/required_status_checks', '--jq', '.contexts[]'], check=False)
     if done.returncode == 0:
         return set(done.stdout.split('\n')) - {''}
-    if 'HTTP 404' in done.stderr:  # not protected, or no required checks
+    if 'HTTP 404' in done.stderr and ('Branch not protected' in done.stderr or 'Required status checks not enabled' in done.stderr):
         return set()
     return None  # rate limit, network: a blip must not make every check look optional
 
@@ -151,6 +151,9 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
         if data['state'] == 'CLOSED':
             say(f'#{number} was closed without a merge')
             return 4
+        if args.reviewed_head and data['headRefOid'] != args.reviewed_head:
+            say(f'#{number} changed since review: review {data["headRefOid"]} before merging')
+            return 1
         if data.get('mergeable') == 'CONFLICTING':
             say(f'#{number} conflicts with its base: rebase it first')
             return 2
@@ -163,9 +166,9 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
         if needed is None:
             needed = required(repo, data.get('baseRefName') or 'main')
             lookups += 1
-            if needed is None and lookups >= 3:  # a long outage: the merge-policy retry below remains the backstop
-                say('cannot read the required checks of the base branch: going by the reported checks only')
-                needed = set()
+            if needed is None and lookups >= 3:
+                say('cannot read the required checks of the base branch: retry later')
+                return 3
         # right after a push only some workflows have registered: a required check not shown yet is still to come
         if needed is None:
             pending.append('(required checks not read yet)')
@@ -173,7 +176,10 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
             pending += sorted(needed - {name for name, _, _, _ in rolled})
         if pending:
             awaiting_reset = False  # a rerun shows up as pending: the stale failure is gone
-        bad = [(name, run) for name, _, failed, run in rolled if failed and not AGGREGATE.search(name)]
+        bad = [(name, run) for name, _, failed, run in rolled if failed]
+        # A failed aggregate is rerun with its failing jobs, never treated as green on its own.
+        jobs = {run for name, run in bad if not AGGREGATE.search(name)}
+        bad = [(name, run) for name, run in bad if not AGGREGATE.search(name) or run not in jobs]
         flaky = all(re.search(args.rerun_re, name) and run for name, run in bad)
         if bad and not flaky:  # a hard failure does not wait for the rest
             say(f'failed: {", ".join(name for name, _ in bad)} (not a flaky job: fix it)')
@@ -214,7 +220,7 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
             say(f'#{number}: all checks passed')
             return 0
         # --match-head-commit: a push after the last look is not merged untested
-        done = gh(['pr', 'merge', str(number), '--rebase', '--match-head-commit', data['headRefOid']], repo, check=False)
+        done = gh(['pr', 'merge', str(number), '--' + args.method, '--match-head-commit', args.reviewed_head], repo, check=False)
         if done.returncode:
             say(f'merge refused: {(done.stderr or done.stdout).strip()}')
             # a required check that has not reported yet (right after a push) is refused by policy: wait, a few times
@@ -247,7 +253,11 @@ def main(argv=None):
     parser.add_argument('--poll', type=float, default=20, help='seconds between looks (default 20)')
     parser.add_argument('--reruns', type=int, default=2, help='reruns of flaky failed jobs per head commit (default 2)')
     parser.add_argument('--rerun-re', default=DEFAULT_RERUN_RE, help='names of jobs worth a rerun when they fail')
+    parser.add_argument('--method', choices=('rebase', 'squash'), default='rebase')
+    parser.add_argument('--reviewed-head', help='full commit SHA reviewed for merge')
     args = parser.parse_args(argv)
+    if not args.no_merge and not args.reviewed_head:
+        parser.error('--reviewed-head SHA is required to merge')
     try:
         return land(args)
     except (RuntimeError, OSError, ValueError) as error:

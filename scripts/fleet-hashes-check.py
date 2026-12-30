@@ -13,6 +13,7 @@ only: no key, no touch, nothing installed), and compares the two printed values 
 Exit 0: the hashes match (or, with --unpinned-ok, no todo item is open). 1: they differ (the new values and the todo command are printed). 2: could not tell (nothing is claimed).
 """
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -23,11 +24,11 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
-HEX = r'([0-9a-f]{64})'
+HEX = r'([0-9a-f]{64})\b'
 # `catalog sha256   X`
 CATALOG_RE = re.compile(r'^catalog sha256\s+' + HEX, re.M)
 SWARM_RE = re.compile(r'^swarm signing digest\s+' + HEX, re.M)
-TODO_CATALOG_RE = re.compile(r'catalog\s+sha256\s+' + HEX)  # `todo-here list` wraps long lines, even between two words
+TODO_CATALOG_RE = re.compile(r'catalog\s+sha256\s+' + HEX)
 TODO_SWARM_RE = re.compile(r'swarm\s+digest\s+' + HEX)
 
 
@@ -48,9 +49,17 @@ def parse_preview(text):
 
 
 def parse_todo(text, ident):
-    """(catalog, swarm) pinned in the why of todo item `ident` from `todo-here list` output; None when the item is not listed."""
-    blocks = [chunk for chunk in re.split(r'\n(?=\S)', text)
-              if re.match(r'[^\s:]+:\s+' + re.escape(ident) + r'(?=\s|$)', chunk.split('\n', 1)[0])]
+    try:
+        data = json.loads(text)
+        if data.get('ignored') or data.get('notes'):
+            raise Unknown('todo-here list is incomplete: repair the entries it names')
+        if not isinstance(data['items'], list):
+            raise TypeError
+        blocks = [item['why'] for item in data['items'] if item['id'] == ident]
+        if not all(isinstance(why, str) for why in blocks):
+            raise TypeError
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise Unknown('invalid todo-here list --json output') from None
     if not blocks:
         return None
     if len(blocks) > 1:
@@ -85,7 +94,6 @@ def preview_at(ref, python, config, repo):
         raise Unknown(f'no scratch folder: {err}') from None
     tree = scratch / 'tree'
     try:
-        run(['git', '-C', str(repo), 'worktree', 'prune'])  # a worktree an earlier killed run left registered
         if ref.startswith('-'):
             raise Unknown(f'{ref!r} is not a ref')
         resolved = run(['git', '-C', str(repo), 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}'])
@@ -112,41 +120,28 @@ def preview_at(ref, python, config, repo):
         except Unknown:
             pass
         shutil.rmtree(scratch, ignore_errors=True)
-        try:
-            run(['git', '-C', str(repo), 'worktree', 'prune'])
-        except Unknown:
-            pass
 
 
-def preview_here(python, repo):
-    """The preview of the checkout itself, as fleet-sign is about to run it. A detached copy would refuse staging that is older
-    than the checkout, which fleet-sign accepts on main by showing the checkout's own render."""
-    done = run([python, '-I', str(repo / 'scripts/fleet-sign.py'), '--preview'], timeout=300, cwd=repo)
-    if done.returncode != 0:
-        raise Unknown(f'fleet-sign --preview exited {done.returncode}:\n' + (done.stdout + done.stderr)[-800:])
-    return parse_preview(done.stdout)
+def default_item():
+    return 'fleet-sign-mac' if sys.platform == 'darwin' else 'fleet-sign-thinkpad'
 
 
-def pins(args):
-    if args.catalog or args.swarm:
-        if not (args.catalog and args.swarm):
-            raise Unknown('give --catalog and --swarm together')
-        return args.catalog, args.swarm
+def pins(item):
     path = f"{os.environ.get('PATH', os.defpath)}{os.pathsep}{Path.home() / '.local/bin'}"  # where it is installed, as a fallback
     try:
-        listed = run(['todo-here', 'list'], timeout=30, env={**os.environ, 'PATH': path})
+        listed = run(['todo-here', 'list', '--json'], timeout=30, env={**os.environ, 'PATH': path})
     except Unknown as err:
         if shutil.which('todo-here', path=path):
             raise
         raise Unknown(f'{err}; install it with `make apply CHUNK=agents NOKEY=1 NOSUDO=1`') from None
     if listed.returncode != 0:
         raise Unknown('todo-here list failed: ' + listed.stderr.strip()[:200])
-    found = parse_todo(listed.stdout, args.item)
+    found = parse_todo(listed.stdout, item)
     if found is None:
         if listed.stderr.strip():  # todo-here skips what it cannot read and says so only here
-            raise Unknown(f'todo item {args.item} is not listed, but the list is incomplete (run `todo-here list` and repair the entry it names): '
+            raise Unknown(f'todo item {item} is not listed, but the list is incomplete (run `todo-here list` and repair the entry it names): '
                           + listed.stderr.strip()[:300])
-        raise Unpinned(f'no open todo item {args.item}: nothing is waiting to be signed here (or pass --catalog and --swarm)')
+        raise Unpinned(f'no open todo item {item}: nothing is waiting to be signed here (or pass --catalog and --swarm)')
     return found
 
 
@@ -168,10 +163,9 @@ def main(argv=None, out=print):
 def check(argv, out):
     parser = argparse.ArgumentParser(prog='fleet-hashes-check', description=__doc__.splitlines()[0])
     parser.add_argument('--ref', default='origin/main', help='the tree to preview (default origin/main)')
-    parser.add_argument('--here', action='store_true', help='preview the checkout itself instead of a ref (make fleet-sign)')
-    parser.add_argument('--item', default='fleet-sign-mac' if sys.platform == 'darwin' else 'fleet-sign-thinkpad',
+    parser.add_argument('--item', default=default_item(),
                         help="the todo-here item that carries the pinned hashes (default: this machine's)")
-    parser.add_argument('--unpinned-ok', action='store_true', help='exit 0 when no such item is open (make fleet-sign)')
+    parser.add_argument('--unpinned-ok', action='store_true', help='exit 0 when no such item is open')
     parser.add_argument('--catalog', help='pinned catalog sha256 (instead of the todo item)')
     parser.add_argument('--swarm', help='pinned swarm digest (instead of the todo item)')
     parser.add_argument('--repo', default=str(ROOT), help='the checkout whose config.yml and remote are used')
@@ -179,18 +173,23 @@ def check(argv, out):
     args = parser.parse_args(argv)
     repo = Path(args.repo)
     try:
-        pinned = pins(args)
+        if bool(args.catalog) != bool(args.swarm):
+            raise Unknown('give --catalog and --swarm together')
+        pinned = (args.catalog, args.swarm) if args.catalog else pins(args.item)
     except Unpinned:
         if not args.unpinned_ok:
             raise
         out(f'fleet-hashes-check: no open todo item {args.item}, nothing to compare with')
         return 0
-    if not args.here and args.ref.startswith(('origin/', 'refs/remotes/')):  # a stale remote-tracking ref is the false assurance this exists to stop
+    if args.ref.startswith(('origin/', 'refs/remotes/')):  # a stale remote-tracking ref is the false assurance this exists to stop
         fetched = run(['git', '-C', str(repo), 'fetch', '-q'])
         if fetched.returncode != 0:
             raise Unknown('git fetch failed, so ' + args.ref + ' may be stale: ' + fetched.stderr.strip()[:200])
-    now = preview_here(args.python, repo) if args.here else preview_at(args.ref, args.python, repo / 'config.yml', repo)
-    seen = 'this checkout' if args.here else args.ref
+    now = preview_at(args.ref, args.python, repo / 'config.yml', repo)
+    return compare(pinned, now, args.ref, out)
+
+
+def compare(pinned, now, seen, out):
     names = ('catalog sha256', 'swarm digest')
     moved = [(n, p, c) for n, p, c in zip(names, pinned, now) if p != c]
     if not moved:
@@ -199,7 +198,7 @@ def check(argv, out):
     for name, was, is_now in moved:
         out(f'fleet-hashes-check: MOVED {name}: pinned {was}, {seen} now {is_now}')
     out(f'the todo item must carry: catalog sha256 {now[0]} and swarm digest {now[1]}')
-    if args.here:  # the owner is waiting to sign: what is his and what is not
+    if seen == "this checkout":  # the owner is waiting to sign: what is his and what is not
         out('nothing was signed or changed: what you would sign is no longer what the item was written for. Ask an agent to review the change '
             'and update the item with these values, then run make fleet-sign again')
     else:

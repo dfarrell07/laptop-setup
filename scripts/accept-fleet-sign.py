@@ -649,13 +649,15 @@ def filler_case(mod, delegate, scratch, healthy, then=None, limited=None, clock=
             named = [a.partition('=')[2] for a in argv if a.startswith('--target=')]
             named += [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == '--target']
             ran_after.append((named[-1] if named else None, got[0]))
-        if argv[:1] == ['pick'] and then is not None:
-            target = None
-            with contextlib.suppress(ValueError, AttributeError, TypeError):
-                target = json.loads(got[1]).get('target') if got[0] == 0 else None
-            picked.append(target)
-            fleet.quota(*then)
-            changed.append(True)
+        if argv[:1] == ['pick']:
+            response = None
+            with contextlib.suppress(ValueError, TypeError):
+                if got[0] == 0:
+                    response = json.loads(got[1])
+            picked.append(response if isinstance(response, dict) else {})
+            if then is not None:
+                fleet.quota(*then)
+                changed.append(True)
         return got
 
     mod.delegate_call = watched
@@ -678,12 +680,16 @@ def filler_case(mod, delegate, scratch, healthy, then=None, limited=None, clock=
     finally:
         mod.delegate_call = real_call
     proven = all(finished) and (not limited or any(limit_hit(rundir, limited) for rundir in rundirs))
+    if not clock and healthy == ['claude:personal']:
+        answer = picked[0] if len(picked) == 1 else {}
+        proven = (proven and answer.get('targets') == [] and not answer.get('target')
+                  and not answer.get('error') and answer.get('accounts') != [])
     if then is not None:  # with no pick, nothing starts and all([]) holds: that alone proves nothing
         # and the run on the picked account came after the change: refused for room (delegate's exit 3 makes no folder)
         # or one that made a folder whose agents all ran on the picked account; a call that failed otherwise before any
         # folder proves nothing, and so does a folder of another account's run
         on_pick = [s.get('target') for rundir in rundirs for s in statuses(rundir)]
-        proven = (proven and picked == [pick] and pick is not None and [t for t, _ in ran_after] == [pick]
+        proven = (proven and [p.get('target') for p in picked] == [pick] and pick is not None and [t for t, _ in ran_after] == [pick]
                   and ((bool(on_pick) and set(on_pick) == {pick}) or (not rundirs and ran_after[0][1] == NO_ROOM)))
     return fleet.started() + [ran for rundir in rundirs for ran in tools_run(rundir)], proven
 
@@ -729,7 +735,7 @@ def check_filler(mod, delegate, scratch):
         if 'claude' in started:
             report('FAIL', 'filler: ' + name, 'the filler started on claude:personal')
         elif not proven:
-            report('INCONCLUSIVE', 'filler: ' + name, 'a run did not finish, the simulated usage limit was never reached, or '
+            report('INCONCLUSIVE', 'filler: ' + name, 'missing or inconclusive pick, a run did not finish, the simulated usage limit was never reached, or '
                    'no pick of codex:personal was followed by the quota change and a run there')
         else:
             report('PASS', 'filler: ' + name, 'claude:personal not used (started: %s)' % (', '.join(sorted(set(started))) or 'nothing'))

@@ -81,6 +81,8 @@ class PrLandTests(unittest.TestCase):
         self.env = dict(os.environ, PATH=f'{base / "bin"}:{os.environ["PATH"]}', FAKE_GH_STATE=str(self.state))
 
     def land(self, views, *extra, **state):
+        if '--no-merge' not in extra and '--reviewed-head' not in extra:
+            extra += ('--reviewed-head', views[0]['headRefOid'])
         self.state.write_text(json.dumps(dict(views=views, calls=[], **state)))
         done = subprocess.run([sys.executable, '-I', str(LAND), '7', '--poll', '0', '--repo', 'o/r', *extra],
                               env=self.env, capture_output=True, text=True, timeout=60)
@@ -234,11 +236,31 @@ class PrLandTests(unittest.TestCase):
         self.assertIn('All Checks Pass', done.stdout)
         self.assertFalse(self.merged(calls))
 
-    def test_required_checks_that_cannot_be_read_are_given_up_on(self):
+    def test_required_checks_that_cannot_be_read_prevent_merging(self):
         done, calls = self.land([pr(rollup=[run_check('a')])] * 3 + [pr(state='MERGED', sha='s7')], api_errors=99)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertFalse(self.merged(calls))
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
         self.assertEqual(sum(call.startswith('api ') for call in calls), 3)
         self.assertIn('cannot read the required checks', done.stdout)
+
+    def test_failed_aggregate_blocks_merge(self):
+        done, calls = self.land([pr(rollup=[run_check('All Checks Pass', conclusion='FAILURE')]), pr(state='MERGED')])
+        self.assertIn('All Checks Pass', done.stdout)
+        self.assertFalse(self.merged(calls))
+
+    def test_merge_requires_reviewed_head(self):
+        done = subprocess.run([sys.executable, '-I', str(LAND), '7'], env=self.env, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('--reviewed-head', done.stderr)
+
+    def test_reviewed_head_must_still_match(self):
+        done, calls = self.land([pr(rollup=[queued('a')]), pr(head='h2', rollup=[run_check('a')]), pr(state='MERGED')])
+        self.assertIn('review', done.stdout)
+        self.assertFalse(self.merged(calls))
+
+    def test_squash_checked_pr(self):
+        done, calls = self.land([pr(rollup=[run_check('a')]), pr(state='MERGED', sha='s')], '--method', 'squash')
+        self.assertIn('pr merge 7 --squash --match-head-commit h1 --repo o/r', calls)
 
     def test_unknown_mergeability_waits(self):
         done, calls = self.land([pr(mergeable='UNKNOWN', rollup=[run_check('a')]), pr(rollup=[run_check('a')]),

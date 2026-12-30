@@ -3,6 +3,7 @@
 A temporary home, a fake `agent-swarm` and a fake `make` that log their arguments; no key, no touch, no network."""
 import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -153,6 +154,19 @@ class Case(unittest.TestCase):
 
 
 class AgentsTests(Case):
+    def test_install_required(self):
+        (self.home / '.local/bin/agent-swarm').unlink()
+        with self.assertRaisesRegex(fa.Refusal, 'CHUNK=agents_swarm'):
+            fa.swarm_tool(self.home)
+
+    def test_validate_copy_once_and_show_warnings(self):
+        result = subprocess.CompletedProcess([], 0, 'ok machine=macos digest=' + DIGEST, 'warning: nothing starts a scheduled agent yet')
+        with mock.patch.object(subprocess, 'run', return_value=result) as run, mock.patch('sys.stderr', new_callable=io.StringIO) as err:
+            self.agents('monitor')
+            self.assertEqual(run.call_count, 1)
+            self.assertIn('nothing starts', err.getvalue())
+
+
     def test_a_valid_choice_replaces_the_staged_spec_and_prints_the_digest(self):
         self.assertEqual(self.agents('monitor', 'macos'), 0)
         staged = self.staging / 'swarm'
@@ -228,6 +242,24 @@ class AgentsTests(Case):
 
 
 class EnsureTests(Case):
+    def test_emergency_off_survives_timeout_and_bad_bytes(self):
+        self.config.write_bytes(b'#\xff')
+        with mock.patch.object(fa, 'checkout_state', side_effect=subprocess.TimeoutExpired('git', 1)), \
+                mock.patch.object(fa, 'settings_off') as settings, mock.patch.object(fa, 'stop_timer') as timer:
+            with self.assertRaisesRegex(fa.StepFailed, 'config.yml'):
+                self.ensure('off')
+            settings.assert_called_once()
+            timer.assert_called_once()
+
+    def test_plan_requires_handover(self):
+        plan = dict(json.loads(PLAN_OK), agents=[dict(name='a', state='running', why='runs an older definition than the applied one')],
+                    dropped=[dict(name='old', session='former')])
+        with self.assertRaises(fa.Refusal) as error:
+            self.ensure('on', json.dumps(plan))
+        for command in ('agentd stop a', 'agent-start stop former'):
+            self.assertIn(command, str(error.exception))
+
+
     def test_on_needs_a_clean_plan_writes_one_line_applies_and_shows_the_plan(self):
         self.assertEqual(self.ensure('on'), 0)
         self.assertEqual(self.config.read_text(), 'profile: work\nagent_swarm_ensure_enabled: true\n')
@@ -984,7 +1016,7 @@ class RestageSafetyTests(Case):
         staged.rename(self.staging / 'swarm.old.1')
         (self.staging / 'swarm.old.2').symlink_to(self.tmp / 'nowhere')
         os.utime(self.staging / 'swarm.old.2', (4102444800, 4102444800), follow_symlinks=False)
-        with mock.patch.object(fa, 'validate_choice', side_effect=[('macos', DIGEST), fa.Refusal('no')]), self.assertRaises(fa.Refusal):
+        with mock.patch.object(fa, 'validate_choice', side_effect=fa.Refusal('no')), self.assertRaises(fa.Refusal):
             self.agents('none')
         self.assertEqual((staged / 'swarm.yml').read_text(), 'old: spec\n')  # the copy came back and stays
 

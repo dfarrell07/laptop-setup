@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """make fleet-sign [KEY=key.pub]: the owner's one command per machine for the scheduler and the agent set.
-The make target first runs `make pull` and scripts/fleet-hashes-check.py; KEY defaults to ~/.ssh/id_ed25519_sk.pub.
+The make target first runs `make pull`, then this script checks the prepared hashes against the todo item. KEY defaults to ~/.ssh/id_ed25519_sk.pub.
 
 Agents stage the unsigned delegate-cron catalog and the agent-swarm spec in ~/.local/state/fleet-staging/{delegate-cron,swarm}/
 (they may not write under ~/.config/laptop-setup). This command, run by the owner on a terminal:
   1. reads the staged files ONCE into memory and prints them: the catalog and the spec in full, the swarm prompts in full, every
      file's full sha256, the files it would remove, the key and the config.yml lines it will set; the owner reads this, types
      `yes`, and nothing else is trusted (staging is writable by any process of the same user: what is printed is exactly what is
-     installed and signed, and the installed tree is compared with it before and after each signature; the signatures are
-     removed if it changed or does not verify. A same-user process that replaces the tools themselves, or changes a file for
+     installed and signed, and the installed tree is compared with it before and after each signature. On a caught failure
+     the previous signed files are restored for each tree whose replacement has not gone live. A same-user process that replaces the tools themselves, or changes a file for
      the instant of a signature and back, cannot be ruled out by a same-user program: the signers' own digest lines at the touch
      are the last check);
      Before that `yes` the staged delegate-cron files are compared, in memory, with what the repository's scripts/stage-delegate-cron.py
@@ -21,11 +21,11 @@ Agents stage the unsigned delegate-cron catalog and the agent-swarm spec in ~/.l
      refused here);
   2. sets delegate_cron_enabled, agent_swarm_enabled and the key in agent_swarm_allowed_signers in config.yml, then applies the
      chunks agents, agents_swarm and delegate_cron with NOKEY=1 NOSUDO=1;
-  3. installs the bytes it printed into ~/.config/laptop-setup/{delegate-cron,swarm}/ (0700 folders, 0600 files) and removes any
-     other file under prompts/ there, so each tree equals staging;
-  4. before any touch, `delegate-cron check` (a FAIL line, such as a delegate that ignores DELEGATE_SCHEDULED, stops it with nothing
-     signed), `delegate-cron validate`, `agent-swarm validate` and `agent-swarm plan --require-apply` (the serial floor: a spec
-     that apply here would refuse costs no signature); then `delegate-cron sign --expect-sha256 SHA256` (the catalog's sha256 as
+  3. installs the displayed swarm files and runs `agent-swarm validate` and `agent-swarm plan --require-apply`. Only after
+     those pass does it install the displayed catalog and prompts, holding the scheduler lock during replacement of a
+     signed catalog. The lock keeps ticks out until verification or recovery. A hard kill can still interrupt replacement.
+  4. runs `delegate-cron check` and `delegate-cron validate` before any touch. A FAIL stops the run. The next commands are
+     `delegate-cron sign --expect-sha256 SHA256` (the catalog's sha256 as
      printed above), `verify`, `agent-swarm sign --expect-sha256 DIGEST`, `verify`, `apply`: two touches, back to back. A touch that
      fails (none in time, another key plugged in) is asked for again after Enter, so it does not cost the applies. Last, with no
      touch left, the delegate_cron apply again (it removes the lapse burner once it sees a verified catalog) and `check`. Just
@@ -33,7 +33,7 @@ Agents stage the unsigned delegate-cron catalog and the agent-swarm spec in ~/.l
      (real path, device, inode, size, mtime, sha256), or nothing more is signed. DIGEST is
      what agent-swarm's own digest function gives for the staged bytes (the repository's copy, computed in this process), shown with
      the spec before the `yes`; the signer refuses, before the touch, a spec with another digest;
-  5. prints one result line.
+  5. verifies both signatures and their digests again and checks the applied snapshot before reporting success.
 `make fleet-sign-preview` (`--preview`, no key or touch) runs the same preparation read-only and prints the catalog sha256 and swarm digest
 the screen will show (the generation bump included; the staged file's own hash is not that value) and the fleet-post-sign line.
 Run it again after any staged edit (a re-run raises the catalog's generation past the installed and accepted one, and past an
@@ -44,7 +44,9 @@ the line says where it stopped, as for 1). It needs no root, and the key's touch
 repository modules it loads (agent-swarm.py, delegate-cron.py, the stager); the make target prefers .venv/bin/python3.
 """
 import argparse
+from contextlib import closing, ExitStack
 from datetime import datetime
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -139,10 +141,14 @@ def read_regular(path, limit=MAX_BYTES):
 
 
 def read_staged(home):
+    return read_staging(home.resolve() / '.local/state/fleet-staging')
+
+
+def read_staging(base, trees=DIRS):
     """{'delegate-cron': {'catalog.yml': bytes, 'prompts/x': bytes}, 'swarm': {...}}, each read once."""
-    base = home / '.local/state/fleet-staging'
     staged = {}
-    for name, main_file in DIRS.items():
+    for name in trees:
+        main_file = DIRS[name]
         folder = base / name
         nothing = f'nothing is staged for {name}: run {STAGED_BY[name]}, then this again'
         if not os.path.lexists(folder):
@@ -182,6 +188,10 @@ def load_source(name, path):
     module = importlib.util.module_from_spec(importlib.util.spec_from_file_location(name, path))
     exec(compile(read_regular(path), str(path), 'exec'), module.__dict__)
     return module
+
+
+agents_tool = load_source('fleet_agents', ROOT / 'scripts/fleet-agents.py')
+hashes = load_source('fleet_hashes', ROOT / 'scripts/fleet-hashes-check.py')
 
 
 def repo_render(root, staged, machine):
@@ -479,7 +489,7 @@ def agent_summary(root, files):
                     continue
                 pair = str(agent.get('pair'))
                 posture = agent.get('posture') or ('draft-only' if pair.startswith('claude/') else 'normal')
-                runs = [f'schedule {s.get("id")} {s.get("cron")}' for s in agent.get('schedules') or [] if isinstance(s, dict)]
+                runs = [f'inactive schedule {s.get("id")} {s.get("cron")}' for s in agent.get('schedules') or [] if isinstance(s, dict)]
                 if agent.get('keepalive'):
                     runs.append('kept running')
                 lines.append(f'  {machine}/{agent.get("name")}: {pair}, content {agent.get("content") or agent.get("group")}, mode {agent.get("mode") or "auto"}, posture {posture}, '
@@ -567,6 +577,7 @@ def add_signer(text, signer):
         elif re.match(r'^\s+-\s', line):
             if gap:
                 raise Refusal(hand)
+            item = line[:len(line) - len(line.lstrip())] + f'- "{signer}"\n'
             if blob in line:
                 return text
             last = j
@@ -589,7 +600,7 @@ def read_config(config):
         raise Refusal(f'{config} is a symbolic link: replace it with a regular file')
     if not config.is_file():
         raise Refusal(f'{config} does not exist (a fresh checkout has none): create it (at least `profile: work` or `profile: personal`), then run again')
-    text = config.read_text()
+    text = config.read_bytes().decode('utf-8')
     for key in DIR_OVERRIDES:
         if any(key in line for line in text.splitlines() if not line.lstrip().startswith('#')):
             raise Refusal(f'config.yml sets {key}: the tools would sign a folder other than the one this installs into; '
@@ -617,16 +628,33 @@ def atomic_write(target, data, mode):
 
 def config_after(text, signer):
     """config.yml as a run leaves it (both switches on, the key trusted); the refusals of a config this cannot edit are made here."""
-    return add_signer(set_bool(set_bool(text, 'delegate_cron_enabled'), 'agent_swarm_enabled'), signer)
+    switches = ('delegate_cron_enabled', 'agent_swarm_enabled')
+    new = add_signer(set_bool(set_bool(text, switches[0]), switches[1]), signer)
+    try:
+        expected = agents_tool.parsed_config(text)
+        after = agents_tool.parsed_config(new)
+    except agents_tool.Refusal as err:
+        raise Refusal(str(err)) from None
+    keys = expected.setdefault('agent_swarm_allowed_signers', [])
+    if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
+        raise Refusal('config.yml needs a list of signer keys')
+    if not any(k.split()[:2] == signer.split()[:2] for k in keys):
+        expected['agent_swarm_allowed_signers'] = keys + [signer]
+    expected.update(dict.fromkeys(switches, True))
+    if after != expected or any(after.get(k) is not True for k in switches):
+        raise Refusal('cannot safely edit config.yml: set the switches and signer by hand')
+    return new
 
 
-def write_config(config, text, signer):
-    new = config_after(text, signer)
-    if new != text:
-        atomic_write(config, new.encode(), config.stat().st_mode & 0o777)
+def write_config(config, text, new):
+    with closing(agents_tool.lock_staging(config.parent, 'config.yml edit')):
+        if read_config(config) != text:
+            raise Refusal('config.yml changed since review: review it again')
+        if new != text:
+            atomic_write(config, new.encode(), config.stat().st_mode & 0o777)
 
 
-def swarm_digest(root, files, home=None):
+def swarm_digest(root, files, home=None, notes=None):
     """The digest agent-swarm signs for the staged spec (sha256 over swarm.yml and each prompt it names), computed in this process
     from the bytes the owner is shown, with the repository's own agent-swarm.py (the file the agents_swarm chunk installs): no
     temporary folder, no installed tool, so it works on a first provision. `sign --expect-sha256` then refuses before the touch any
@@ -658,8 +686,8 @@ def swarm_digest(root, files, home=None):
     if report.errors:
         more = f' (+{len(report.errors) - 3} more)' if len(report.errors) > 3 else ''
         raise Refusal(f'agent-swarm would refuse the staged swarm spec: {safe("; ".join(report.errors[:3]))}{more}')
-    # the serial floor of this machine, before the yes: refused later (plan --require-apply) the new catalog is already installed
-    # unsigned, and the scheduler starts nothing until a run gets through
+    if notes is not None:
+        notes.extend(safe(warning) for warning in report.warnings)
     real = os.path.realpath(home or Path.home())
     try:
         why = module.floor_error(module.serial_of(spec), spec.digest, module.serial_floor(
@@ -846,9 +874,14 @@ def run(step, argv, log, env, cwd=None, interactive=False, out=print):
     return [] if interactive else step_lines(log.name, start)
 
 
-def ready_to_sign(home, staged, keygen, cron):
+def ready_to_sign(home, staged, keygen, cron, root):
     """Just before each try of a touch: the ssh-keygen both signers selected is still that file, and for the catalog the scheduler
     has not accepted another one at its generation meanwhile."""
+    try:
+        if signing_keygen(root) != keygen['selected']:
+            raise StepFailed('ssh-keygen selection changed since review')
+    except Refusal as err:
+        raise StepFailed(str(err)) from None
     check_keygen(keygen)
     conflict = generation_conflict(home, staged['delegate-cron']['catalog.yml']) if cron else None
     if conflict:
@@ -981,7 +1014,7 @@ def prepare(home, root, as_main=False):
     if conflict:
         raise Refusal(conflict)
     check_placeholders(staged)
-    digests = {'swarm': swarm_digest(root, staged['swarm'], str(home))}
+    digests = {'swarm': swarm_digest(root, staged['swarm'], str(home), notes)}
     selected = signing_keygen(root)
     try:
         digests['keygen'] = keygen_identity(selected)
@@ -1030,7 +1063,7 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
     parser.add_argument('--preview', action='store_true', help='print the catalog sha256, swarm digest and fleet-post-sign line a run would show')
     parser.add_argument('--as-main', action='store_true', help='with --preview: judge this checkout as a clean main (fleet-hashes-check)')
     args = parser.parse_args(argv)
-    home = home or Path.home()
+    home = (home or Path.home()).resolve()
     root = root or ROOT
     if os.geteuid() == 0:
         out('fleet-sign: run it as yourself, not root')
@@ -1046,9 +1079,64 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
         out('fleet-sign: needs a terminal: the owner reads what is printed and types yes')
         return 2
     try:
-        signer, private = read_key(args.key)
+        with closing(agents_tool.lock_staging(home, 'fleet-sign or fleet-ensure-on')), ExitStack() as scheduler:
+            return deploy(home, root, args.key, ask, out, make, scheduler)
+    except (agents_tool.Refusal, OSError) as err:
+        out(f'fleet-sign: {safe(err)}')
+        return 2
+
+
+def roster_note(root, home, staged, enabled):
+    module = load_source('fleet_roster', root / 'roles/claude/files/agent-swarm.py')
+
+    def roster(files):
+        raw = files['swarm.yml']
+        data = module.parse_yaml(raw)
+        spec = module.Spec(None, data, {'swarm.yml': raw, **{r: files[r] for r in module.prompt_refs(data)}}, None)
+        return spec.digest, {f"{machine}/{a['name']}": module.fingerprint(spec, a, machine)
+                             for machine, body in data['machines'].items() for a in body.get('agents') or [] if a.get('keepalive')}
+
+    _, new = roster(staged)
+    try:
+        digest, old = roster(installed_tree(home, 'swarm'))
+    except (KeyError, TypeError, AttributeError, module.SwarmError):
+        digest, old = None, {}
+    changes = [f'{safe(name)} ' + ('added' if name not in old else 'removed' if name not in new else 'changed')
+               for name in sorted(old.keys() | new.keys()) if old.get(name) != new.get(name)]
+    note = f'ensure is {"on" if enabled else "off"}, standing roster ' + (', '.join(changes) or 'unchanged')
+    if enabled and (changes or not digest or agents_tool.applied_digest(home) != digest):
+        raise Refusal(note + ': run make fleet-ensure-off before signing a changed or unverified roster')
+    return note
+
+
+def lock_scheduler(home, stack):
+    # A tick takes the same lock before reading the catalog and skips a busy deployment.
+    state = installed_path(home, 'delegate-cron') / 'state'
+    state.mkdir(mode=0o700, exist_ok=True)
+    plain_dir(state, 'scheduler state')
+    fd = os.open(state / 'lock', os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    stack.callback(os.close, fd)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise StepFailed('scheduler is busy: retry when its current tick finishes') from None
+
+
+def deploy(home, root, key, ask, out, make, scheduler):
+    try:
+        signer, private = read_key(key)
         config_text = read_config(root / 'config.yml')
         staged, notes, digests, restage = prepare(home, root)
+        try:
+            pinned = hashes.pins(hashes.default_item())
+        except hashes.Unpinned:
+            pass
+        except hashes.Unknown as err:
+            raise Refusal(str(err)) from None
+        else:
+            now = (sha(staged['delegate-cron']['catalog.yml']), digests['swarm'])
+            if hashes.compare(pinned, now, 'this checkout', out):
+                return 2
         keygen = digests['keygen']
         # the fingerprint comes from the very ssh-keygen both signers use, never one found through PATH
         result = subprocess.run([keygen['selected'], '-lf', str(private.with_name(private.name + '.pub'))], capture_output=True,
@@ -1057,6 +1145,14 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
             raise Refusal(f'{safe(keygen["selected"])} -l cannot read the public key')
         stale = stale_files(home, staged)
         after = config_after(config_text, signer)
+        enabled = agents_tool.parsed_switch(after)
+        settings = home / '.local/libexec/agent-swarm/settings.json'
+        if settings.exists():
+            deployed = json.loads(read_regular(settings))
+            if not isinstance(deployed, dict):
+                raise Refusal(f'invalid swarm settings in {settings}')
+            enabled = enabled or deployed.get('ensure_enabled')
+        notes.append(roster_note(root, home, staged['swarm'], enabled))
         env = {**os.environ, 'PATH': f'{home}/.local/bin:{os.environ.get("PATH", "")}', 'SSH_ASKPASS_REQUIRE': 'never'}
         show(home, staged, signer, result.stdout.strip(), stale, notes, out, signer_lines(after), digests,
              agents=agent_summary(root, staged['swarm']))
@@ -1075,8 +1171,8 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
         if answer != 'yes':
             out('fleet-sign: nothing changed (only the whole word yes goes on)')
             return 2
-        write_config(root / 'config.yml', config_text, signer)
-    except Refusal as err:
+        write_config(root / 'config.yml', config_text, after)
+    except (Refusal, agents_tool.Refusal, ValueError, StepFailed) as err:
         out(f'fleet-sign: refused, nothing changed: {safe(err)}')
         return 2
     except OSError as err:
@@ -1093,6 +1189,7 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
     logdir.mkdir(parents=True, exist_ok=True)
     logpath = logdir / 'fleet-sign-latest.log'
     step = 'start'
+    previous = {}
     cron_live = swarm_live = False
     try:
         logpath.unlink(missing_ok=True)  # never through a link someone left there: 'x' creates the file or fails
@@ -1106,26 +1203,35 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
                 step = f'apply {chunk}'
                 out(f'fleet-sign: {step} (no sudo, no touch; can take several minutes on a busy machine) ...')
                 run(step, [make, 'apply', f'CHUNK={chunk}', 'NOKEY=1', 'NOSUDO=1'], log, env, cwd=root, out=out)
+
+            def install_tree(name):
+                path = installed_path(home, name) / SIGS[name]
+                if path.is_file() and not path.is_symlink():
+                    if name == 'delegate-cron':
+                        lock_scheduler(home, scheduler)
+                    previous[name] = installed_tree(home, name), read_regular(path)
+                install(home, {name: staged[name]}, stale)
+
+            # Leave the live scheduler alone until the swarm passes its host and serial checks.
             step = 'install'
-            install(home, staged, stale)
-            touches = 0
-            # a FAIL line (a delegate that ignores DELEGATE_SCHEDULED) stops here too, with nothing signed. Both trees are checked before either touch: a swarm that would be refused (validation, or a serial not above the
-            # one applied here) must not cost a catalog signature that then goes live without it
+            install_tree('swarm')
             swarm_tool = str(home / '.local/bin/agent-swarm')
-            for step, argv, interactive in (
-                    ('delegate-cron check (first)', ['delegate-cron', 'check'], False),
-                    ('delegate-cron validate', ['delegate-cron', 'validate'], False),
-                    ('agent-swarm validate', ['agent-swarm', 'validate'], False)):
-                argv = [str(home / '.local/bin' / argv[0]), *argv[1:]]
-                out(f'fleet-sign: {step} (before any touch) ...')
-                for line in run(step, argv, log, env, cwd=root, out=out):
-                    if line.startswith('warning:') and 'trust' in line:  # yours to answer, in that folder: an agent cannot
-                        out(f'fleet-sign:   | {safe(line[:300])}')
+            step = 'agent-swarm validate'
+            out(f'fleet-sign: {step} (before any touch) ...')
+            for line in run(step, [swarm_tool, 'validate'], log, env, cwd=root, out=out):
+                if line.startswith('warning:') and 'trust' in line:
+                    out(f'fleet-sign:   | {safe(line[:300])}')
             step = 'agent-swarm plan (serial floor)'
             out(f'fleet-sign: {step} (before any touch) ...')
             why = swarm_floor_refusal([swarm_tool, 'plan', '--require-apply'], env, root, log)
             if why:
                 raise StepFailed(f'{step}: apply would refuse the swarm spec: {why}')
+            step = 'install'
+            install_tree('delegate-cron')
+            for command, step in (('check', 'delegate-cron check (first)'), ('validate', 'delegate-cron validate')):
+                out(f'fleet-sign: {step} (before any touch) ...')
+                run(step, [str(home / '.local/bin/delegate-cron'), command], log, env, cwd=root, out=out)
+            touches = 0
             for step, argv, interactive in (
                     ('delegate-cron sign (touch the key)',
                      ['delegate-cron', 'sign', '--key', str(private), '--expect-sha256', sha(staged['delegate-cron']['catalog.yml'])], True),
@@ -1143,15 +1249,25 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
                     touches += 1
                     out(f'fleet-sign: >>> TOUCH NEEDED ({touches} of 2): {step}. Watch the YubiKey; touch it when it blinks. <<<')
                     sign_step(step, argv, log, env, root, out, ask, lambda: verify_installed(home, staged),
-                              lambda cron=step.startswith('delegate-cron'): ready_to_sign(home, staged, keygen, cron), touches)
+                              lambda cron=step.startswith('delegate-cron'): ready_to_sign(home, staged, keygen, cron, root), touches)
                 else:
                     out(f'fleet-sign: {step}' + (' (no touch left: you can go) ...' if step.startswith('apply') else ' ...'))
                     run(step, argv, log, env, cwd=root, out=out)
-                cron_live = cron_live or step == 'delegate-cron verify'
+                if step == 'delegate-cron verify':
+                    cron_live = True
+                    scheduler.close()
                 swarm_live = swarm_live or step == 'agent-swarm apply'
             step = 'final check'
             verify_installed(home, staged)
-    except (StepFailed, KeyboardInterrupt, OSError) as err:  # OSError: such as a full disk under the log
+            step = 'final verification'
+            for tool, expected in (('delegate-cron', 'ok signed catalog sha256 ' + sha(staged['delegate-cron']['catalog.yml'])),
+                                   ('agent-swarm', 'ok signature digest=' + digests['swarm'])):
+                lines = run(step, [str(home / '.local/bin' / tool), 'verify'], log, env, cwd=root, out=out)
+                if expected not in lines:
+                    raise StepFailed(f'{tool} did not verify the confirmed digest')
+            if agents_tool.applied_digest(home) != digests['swarm']:
+                raise StepFailed('the verified swarm snapshot is not current')
+    except (Refusal, agents_tool.Refusal, StepFailed, KeyboardInterrupt, OSError) as err:  # OSError: such as a full disk under the log
         interrupted = isinstance(err, KeyboardInterrupt)
         removed, kept = [], []
         # a signature over files that are not the shown ones must not stay; only the failing tree's own signature goes (a ctrl-c
@@ -1159,7 +1275,21 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
         bad = err.names if isinstance(err, TreeChanged) else [n for t, n in (('delegate-cron', 'delegate-cron'), ('agent-swarm', 'swarm'))
                                                               if step.startswith(t) and ('verify' in step
                                                                                          or (not isinstance(err, StepFailed) and 'sign' in step))]
+        for tree, (files, signature) in previous.items():
+            if (cron_live if tree == 'delegate-cron' else swarm_live):
+                continue
+            try:
+                current = installed_tree(home, tree)
+                if current != files:
+                    install(home, {tree: files}, {tree: current.keys() - files.keys()})
+                path = installed_path(home, tree) / SIGS[tree]
+                if not path.exists() or read_regular(path) != signature:
+                    atomic_write(path, signature, 0o600)
+            except (OSError, Refusal, StepFailed) as restore:
+                out(f'fleet-sign: could not restore {tree}: {safe(restore)}')
         for tree in bad:
+            if tree in previous:
+                continue
             try:
                 os.unlink(installed_path(home, tree) / SIGS[tree])
                 removed.append(f'{tree}/{SIGS[tree]}')
@@ -1167,6 +1297,7 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
                 pass
             except OSError as why:
                 kept.append(f'{tree}/{SIGS[tree]} ({safe(why.strerror or why)})')
+        scheduler.close()
         note = f'; removed {", ".join(removed)}' if removed else ''
         if kept:
             note += f'; COULD NOT REMOVE {", ".join(kept)}, a signature that is not to be trusted: remove it by hand'
@@ -1180,7 +1311,7 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
             note += burner
         if not cron_live or 'delegate-cron' in bad:
             note += scheduler_note(home, env)
-        done = cron_live and swarm_live and not bad
+        done = cron_live and swarm_live and not bad and step != 'final verification'
         if done:
             note += ('; both signatures are in place and applied, so no touch is left: after the fix an agent can finish with '
                      '`make apply CHUNK=delegate_cron NOKEY=1 NOSUDO=1` and `delegate-cron check`')

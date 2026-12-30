@@ -22,6 +22,7 @@
 Exit status: 0 done, 1 a step failed, 2 usage or a refusal before anything changed. Python standard library only.
 """
 import argparse
+from contextlib import closing
 import fcntl
 import json
 import os
@@ -57,11 +58,11 @@ def home_dir(home=None):
 
 
 def swarm_tool(home):
-    """The installed agent-swarm (what the agents_swarm chunk puts in ~/.local/bin), else this repository's copy."""
+    """The installed agent-swarm (what the agents_swarm chunk puts in ~/.local/bin)."""
     installed = home / '.local/bin/agent-swarm'
     if installed.is_file() and os.access(installed, os.X_OK):
         return [str(installed)]
-    return [sys.executable, '-I', str(ROOT / 'roles/claude/files/agent-swarm.py')]
+    raise Refusal('install agent-swarm first: make apply CHUNK=agents_swarm NOSUDO=1 NOKEY=1')
 
 
 def clean_env():
@@ -108,6 +109,9 @@ def validate_choice(home, folder, machine):
         raise Refusal('agent-swarm validate refuses this choice, so nothing is restaged:\n  ' + '\n  '.join(tail))
     if machine and found.group(1) != machine:
         raise Refusal(f'the choice validates for machine {found.group(1)}, not {machine}: run this on {machine}')
+    for line in (result.stdout + '\n' + result.stderr).splitlines():
+        if line.startswith('warning:'):
+            print(line, file=sys.stderr)
     return found.group(1), found.group(2)
 
 
@@ -121,7 +125,7 @@ class FolderLock:
             self.fd = None
 
 
-def lock_staging(staging):
+def lock_staging(staging, operation='make fleet-agents'):
     """One restage at a time: two would delete each other's working copies. The lock is on the folder itself: a lock file
     could be replaced under its holder, a folder cannot."""
     fd = os.open(staging, os.O_RDONLY | os.O_DIRECTORY)
@@ -129,7 +133,7 @@ def lock_staging(staging):
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         os.close(fd)
-        raise Refusal('another make fleet-agents is running: wait for it')
+        raise Refusal(f'another {operation} is running: wait for it')
     return FolderLock(fd)
 
 
@@ -198,7 +202,6 @@ def restage_locked(staging, target, folder, machine, home, validate):
 def agents(args, out=print, home=None):
     home = home_dir(home)
     folder = choice_folder(home, args.choice)
-    machine, digest = validate_choice(home, folder, args.machine)  # a first look: refuse early, before anything is copied
     machine, digest = restage(home, folder, args.machine)
     out(f'staged choice {args.choice} for {machine}: digest {digest}')
     last = ('then make fleet-ensure-off (CHOICE=none has no standing agent, so fleet-ensure-on would refuse; off makes sure the timer '
@@ -307,7 +310,10 @@ def write_config(config, value):
         raise Refusal('the edit would change another value in config.yml (a multi-line string holding the switch line?): do it by hand')
     if new == old:
         return None, None
-    save_config(config, new)
+    with closing(lock_staging(config.parent, 'config.yml edit')):
+        if read_config(config) != old:
+            raise Refusal('config.yml changed during the edit: review it and retry')
+        save_config(config, new)
     return old, new
 
 
@@ -317,9 +323,10 @@ def put_back(config, before, written):
     stop leaves it False). The compare and the replace
     are not one step: a save by hand in that instant is lost (a window of microseconds, in a run the owner started and is watching)."""
     try:
-        if read_config(config) == written:
-            save_config(config, before)
-            return 'config.yml is put back as it was', True
+        with closing(lock_staging(config.parent, 'config.yml edit')):
+            if read_config(config) == written:
+                save_config(config, before)
+                return 'config.yml is put back as it was', True
     except (OSError, Refusal):
         pass
     except KeyboardInterrupt:
@@ -404,6 +411,21 @@ def applied_digest(home):
     return digest
 
 
+def handover(data):
+    issues = []
+    for row in data['agents']:
+        why = str(row.get('why', ''))
+        if row['state'] == 'blocked':
+            issues.append(f"{row['name']} is blocked ({row.get('session')}): {why}")
+        elif why.startswith('runs an older definition'):
+            issues.append(f"{row['name']} is outdated: agentd stop {row['name']}")
+    if data.get('reasons', {}).get('outdated') and not issues:
+        issues.append('outdated sessions: check agent-swarm ensure --plan')
+    for row in data.get('dropped', []):
+        issues.append(f"{row['name']} was dropped: agent-start stop {row['session']}")
+    return issues
+
+
 def plan_is_clean(home, on=False, expect=None, need_start=False):
     """`agent-swarm ensure --plan --json` for the applied spec: (clean, why). Fails closed on any shape it does not know. With on=True
     (after the switch was applied) the plan must say `ok` with `enabled` and `start_possible` both explicitly true: a `disabled`
@@ -422,8 +444,12 @@ def plan_is_clean(home, on=False, expect=None, need_start=False):
                                              isinstance(r.get('state'), str) for r in rows):
         return False, 'agent-swarm ensure --plan printed a result this does not understand'
     # every agent that something holds up, first: a blocked one alone makes the plan exit 1, which does not say what to end
-    held = [f"{row['name']} is blocked ({row.get('session')}): {row.get('why')}" if row['state'] == 'blocked' else f"{row['name']} {row['why']}"
-            for row in rows if row['state'] == 'blocked' or ((on or need_start) and str(row.get('why')).startswith('cannot start'))]
+    try:
+        held = handover(data)
+    except (TypeError, KeyError, AttributeError):
+        return False, 'invalid handover records in ensure plan'
+    if on or need_start:
+        held.extend(f"{row['name']} {row['why']}" for row in rows if str(row.get('why')).startswith('cannot start'))
     if held:  # one agent is enough for start_possible to be false after the apply
         return False, '\n  '.join(held)
     if result.returncode != 0 or data.get('result') not in ('ok', 'disabled'):
@@ -607,17 +633,20 @@ def off_without_apply(home, config, why, out):
     """The off switch of a checkout that must not be deployed, or whose apply failed: config.yml says false, then what is deployed is switched off."""
     out(why)
     failed = []  # every step is tried: one file that cannot be edited must not leave the timer starting agents
-    if config.is_file() or config.is_symlink():  # first: a later apply keeps it off even when a step below fails
-        try:
+    try:
+        if config.is_file() or config.is_symlink():
             write_config(config, False)
-        except (Refusal, OSError) as err:
-            failed.append(f'config.yml not changed ({err}), so a later apply of agents_swarm can switch it on again')
+    except (Refusal, OSError, ValueError, RecursionError) as err:
+        failed.append(f'config.yml not changed ({err}), so a later apply of agents_swarm can switch it on again')
     try:
         settings_off(home)
-    except StepFailed as err:
+    except (StepFailed, OSError, ValueError, RecursionError) as err:
         failed.append(str(err))
-    if not stop_timer(home):
-        failed.append('could not stop the agent-swarm ensure timer: stop it by hand')
+    try:
+        if not stop_timer(home):
+            failed.append('could not stop the agent-swarm ensure timer: stop it by hand')
+    except (OSError, ValueError, subprocess.SubprocessError, StepFailed) as err:
+        failed.append(f'could not stop the agent-swarm ensure timer: {err}')
     if failed:
         raise StepFailed(f'{"; ".join(failed)}; then run `make fleet-ensure-off` again')
     out(f'done: the ensure timer is stopped and {SWITCH} is off; `make apply CHUNK=agents_swarm` on a clean checkout removes its files')
@@ -627,11 +656,17 @@ def off_without_apply(home, config, why, out):
 def ensure(args, out=print, home=None, root=None, make='make'):
     home = home_dir(home)
     root = Path(root) if root else ROOT
-    value = args.state == 'on'
+    if args.state == 'on':
+        with closing(lock_staging(home, 'fleet-sign or fleet-ensure-on')):
+            return set_ensure(home, root, True, make, out)
+    return set_ensure(home, root, False, make, out)
+
+
+def set_ensure(home, root, value, make, out):
     config = root / 'config.yml'
     try:
         checkout_state(root)
-    except Refusal as err:
+    except (Refusal, OSError, ValueError, subprocess.SubprocessError) as err:
         if value:
             raise
         return off_without_apply(home, config, f'{err}; nothing is applied from it', out)

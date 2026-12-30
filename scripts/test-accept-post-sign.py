@@ -46,6 +46,11 @@ def squash(text):
     return '\n'.join(' '.join(line.split()) for line in text.splitlines())
 
 
+def plan(result, standing=0, started=0):
+    return json.dumps(dict(plan=True, result=result, spec=standing, started=started,
+                           agents=[dict(name='a', state='running')] * standing))
+
+
 class Case(unittest.TestCase):
     platform = 'linux'
 
@@ -85,7 +90,7 @@ class Case(unittest.TestCase):
         self.plan_for(CATALOG)
         self.put('agent-swarm.verify', 'ok signature digest=%s\n' % DIGEST)
         self.put('agent-swarm.status', json.dumps({'verified': True, 'errors': [], 'serial': 4, 'applied': DIGEST}))
-        self.put('agent-swarm.ensure', 'ensure host: disabled (0 standing, 0 running, 0 missing, 0 started; plan only)\n')
+        self.put('agent-swarm.ensure', plan('disabled', 0, 0))
         self.put('systemctl', 'active\n')
         self.todos([{'id': 'login-konflux'}])
         patches = [mock.patch.object(aps, 'HOME', self.home), mock.patch.object(aps, 'REPO', repo),
@@ -129,6 +134,19 @@ class Case(unittest.TestCase):
 
 
 class Linux(Case):
+    def test_incomplete_watcher(self):
+        self.put('todo-here.list', json.dumps(dict(items=[], ignored=1, notes=['bad file'])))
+        self.assertIn('SKIP  watcher', self.run_check()[1])
+
+    def test_plan_requires_handover(self):
+        self.put('agent-swarm.ensure', json.dumps(dict(result='ok', spec=1, started=0, plan=True,
+                 agents=[dict(name='a', state='running', why='runs an older definition than the applied one')],
+                 dropped=[dict(name='old', session='former')])))
+        text = self.failed(self.run_check()[1])
+        for command in ('agentd stop a', 'agent-start stop former'):
+            self.assertIn(command, text)
+
+
     def test_signed_machine_passes_and_changes_nothing(self):
         code, text = self.run_check()
         self.assertEqual((code, self.failed(text)), (0, ''), text)
@@ -207,7 +225,7 @@ class Linux(Case):
 
     def test_a_pass_with_the_switch_off_names_the_step_that_starts_the_standing_agents(self):
         for state, standing, named in (('disabled', 2, True), ('disabled', 0, False), ('ok', 2, False)):
-            self.put('agent-swarm.ensure', f'ensure host: {state} ({standing} standing, 0 running, {standing} missing, 0 started; plan only)\n')
+            self.put('agent-swarm.ensure', plan(state, standing))
             text = self.run_check()[1]
             self.assertIn('next: close the owner', text)
             self.assertEqual('make fleet-ensure-on' in text, named, text)
@@ -551,18 +569,18 @@ class Linux(Case):
         _code, text = self.run_check()
         self.assertIn('FAIL  swarm ensure --plan', text)
         self.put('agent-swarm.verify', 'ok signature digest=%s\n' % DIGEST)
-        self.put('agent-swarm.ensure', 'ensure host: no-snapshot (0 standing, 0 running, 0 missing, 0 started; plan only)\n')
+        self.put('agent-swarm.ensure', plan('no-snapshot', 0, 0))
         aps.RESULTS.clear()
         _code, text = self.run_check()
         self.assertIn('FAIL  swarm ensure --plan', text)
         self.assertIn('no-snapshot', text)
-        for odd in ('ensure host: ok (1 standing, 1 running, 0 missing, 1 started; plan only)\n', '', 'something else\n', 'ensure host: failed (0 standing)\n', 'ensure host: unverified (0 standing)\n',
+        for odd in (plan('ok', 1, 1), '', 'something else\n', 'ensure host: failed (0 standing)\n', 'ensure host: unverified (0 standing)\n',
                     'ensure host: disabled\n', 'ensure host: ok\n'):
             self.put('agent-swarm.ensure', odd)
             aps.RESULTS.clear()
             _code, text = self.run_check()
             self.assertIn('FAIL  swarm ensure --plan', text, odd)
-        self.put('agent-swarm.ensure', 'ensure host: ok (1 standing, 1 running, 0 missing, 0 started; plan only)\n')
+        self.put('agent-swarm.ensure', plan('ok', 1, 0))
         aps.RESULTS.clear()
         self.put('systemctl', 'active\n')
         _code, text = self.run_check()
@@ -575,13 +593,13 @@ class Linux(Case):
         self.assertIn('elastic', text)
 
     def test_the_ensure_timer_is_required_when_ensure_is_on_and_not_when_it_is_off(self):
-        self.put('agent-swarm.ensure', 'ensure host: ok (1 standing, 1 running, 0 missing, 0 started; plan only)\n')
+        self.put('agent-swarm.ensure', plan('ok', 1, 0))
         (self.bin / 'systemctl').write_text('#!/bin/sh\necho "$*" >> "$STUB/calls"\ncase "$*" in *agent-swarm-ensure*) echo inactive; exit 3;; esac\n'
                                             'echo active\n')
         _code, text = self.run_check()
         self.assertIn('FAIL  timers', text)
         self.assertIn('agent-swarm-ensure.timer', text)
-        self.put('agent-swarm.ensure', 'ensure host: disabled (0 standing, 0 running, 0 missing, 0 started; plan only)\n')
+        self.put('agent-swarm.ensure', plan('disabled', 0, 0))
         aps.RESULTS.clear()
         _code, text = self.run_check()
         self.assertIn('PASS  timers', text)
@@ -723,13 +741,12 @@ class Linux(Case):
     def test_a_status_with_no_applied_snapshot_and_an_unverified_plan_names_both(self):
         self.put('agent-swarm.status', json.dumps({'verified': False, 'errors': ['no applied snapshot: nothing was applied here'],
                                                    'serial': None, 'applied': None, 'signature': 'ok', 'spec': 'ok'}))
-        self.put('agent-swarm.ensure', 'ensure host: unverified (0 standing, 0 running, 0 missing, 0 started; plan only)\n', 1)
+        self.put('agent-swarm.ensure', plan('unverified', 0, 0), 1)
         code, text = self.run_check('--run', 'alpha')
         flat = squash(text)
         self.assertEqual(code, 1, text)
         self.assertIn('FAIL swarm status verified=False applied=None (verify says %s) signature=ok spec=ok errors=[\'no applied snapshot' % DIGEST[:12], flat)
-        self.assertIn('FAIL swarm ensure --plan exit 1, result unverified (needs ok, or disabled while the switch is off): '
-                      'ensure host: unverified (0 standing, 0 running, 0 missing, 0 started; plan only)', flat)
+        self.assertIn('FAIL swarm ensure --plan exit 1, result unverified (needs ok, or disabled while the switch is off)', flat)
         self.assertIn('ensure --plan --expect-applied %s' % DIGEST, self.calls())
         self.assertNotIn('delegate-cron run', self.calls())
 
@@ -737,7 +754,7 @@ class Linux(Case):
         floor = 'applied snapshot: serial 3 is below serial 5, the highest applied here'
         self.put('agent-swarm.status', json.dumps({'verified': False, 'errors': [floor], 'serial': 3, 'applied': DIGEST,
                                                    'signature': 'ok', 'spec': 'ok'}))
-        self.put('agent-swarm.ensure', 'ensure host: unverified (0 standing, 0 running, 0 missing, 0 started; plan only)\n', 1)
+        self.put('agent-swarm.ensure', plan('unverified', 0, 0), 1)
         code, text = self.run_check()
         self.assertEqual(code, 1, text)
         self.assertIn('FAIL swarm status verified=False applied=%s' % DIGEST[:12], squash(text))
@@ -752,7 +769,7 @@ class Linux(Case):
         posture = 'the draft-only posture file p/posture.yml differs from the shipped one (edited after the chunk wrote it)'
         self.put('agent-swarm.status', json.dumps({'verified': False, 'errors': [posture], 'serial': 4, 'applied': DIGEST,
                                                    'signature': 'ok', 'spec': 'ok'}))
-        self.put('agent-swarm.ensure', 'ensure host: failed (1 standing, 0 running, 0 missing, 0 started; plan only)\n', 1)
+        self.put('agent-swarm.ensure', plan('failed', 1, 0), 1)
         code, text = self.run_check('--run', 'alpha')
         flat = squash(text)
         self.assertEqual(code, 1, text)
@@ -800,7 +817,7 @@ class Mac(Case):
         self.assertIn('PASS  burner', text)
 
     def test_the_ensure_job_is_found_by_its_suffix_when_ensure_is_on(self):
-        self.put('agent-swarm.ensure', 'ensure host: ok (1 standing, 1 running, 0 missing, 0 started; plan only)\n')
+        self.put('agent-swarm.ensure', plan('ok', 1, 0))
         (self.bin / 'launchctl').write_text(BURNER_ABSENT + '')
         (self.bin / 'launchctl').write_text('#!/bin/sh\ncase "$1" in list) echo "123 0 com.dfarrell07.claude-agent-swarm-ensure";; '
                                             'print) case "$*" in *lapse-burner*) exit 113;; esac;; esac\nexit 0\n')
@@ -821,7 +838,7 @@ class Mac(Case):
                                             '*lapse-burner*) exit 113;; esac;; esac\nexit 0\n' % row)
 
     def test_a_loaded_idle_interval_job_counts_as_loaded(self):
-        self.put('agent-swarm.ensure', 'ensure host: ok (1 standing, 1 running, 0 missing, 0 started; plan only)\n')
+        self.put('agent-swarm.ensure', plan('ok', 1, 0))
         for row in ('-\t0\tcom.dfarrell07.claude-agent-swarm-ensure', '-       0       com.dfarrell07.claude-agent-swarm-ensure'):
             self.listing(row)
             aps.RESULTS.clear()
@@ -831,7 +848,7 @@ class Mac(Case):
 
     def test_a_loaded_job_with_a_nonzero_last_exit_still_counts_as_loaded(self):
         # the check pins registration, not the last run's health (the scheduler's own status and check cover that): said here so it is on purpose
-        self.put('agent-swarm.ensure', 'ensure host: ok (1 standing, 1 running, 0 missing, 0 started; plan only)\n')
+        self.put('agent-swarm.ensure', plan('ok', 1, 0))
         for row in ('-\t78\tcom.dfarrell07.claude-agent-swarm-ensure', '4242\t-9\tcom.dfarrell07.claude-agent-swarm-ensure'):
             self.listing(row)
             aps.RESULTS.clear()
@@ -839,7 +856,7 @@ class Mac(Case):
             self.assertIn('PASS timers delegate-cron, delegate-cron-watch, agent-swarm-ensure are loaded', squash(text), row)
 
     def test_an_idle_row_of_another_job_does_not_stand_in_for_the_ensure_job(self):
-        self.put('agent-swarm.ensure', 'ensure host: ok (1 standing, 1 running, 0 missing, 0 started; plan only)\n')
+        self.put('agent-swarm.ensure', plan('ok', 1, 0))
         self.listing('-\t0\tcom.dfarrell07.claude-agent-swarm-ensure-other')
         _code, text = self.run_check()
         self.assertIn('FAIL timers not running: agent-swarm-ensure', squash(text))

@@ -36,6 +36,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import subprocess
 import sys
 import time
@@ -292,7 +293,8 @@ def check_watcher(ready):
         return
     code, out = run(['todo-here', 'list', '--json'], data=True)
     try:
-        items = json.loads(out)['items']
+        listing = json.loads(out)
+        items = listing['items']
         if not isinstance(items, list):
             raise TypeError('items is not a list')
         if not all(isinstance(i, dict) and isinstance(i.get('id'), str) and i['id'] for i in items):
@@ -307,6 +309,10 @@ def check_watcher(ready):
     # whoever reads this result, so it is a note, not a failure
     open_items = [i for i in ids if re.search(r'delegate-cron', i, re.I)]
     noted = [i for i in ids if re.search(r'fleet-sign', i, re.I)]
+    if listing.get('ignored') or listing.get('notes'):
+        report('SKIP', 'watcher', 'incomplete todo-here listing, readable items: ' + ', '.join(ids))
+        if not open_items:
+            return
     report('FAIL' if open_items else 'PASS', 'watcher', 'still open: %s' % ', '.join(open_items) if open_items
            else 'no delegate-cron to-do open' + (' (to close once this passes: %s)' % ', '.join(noted) if noted else ''))
 
@@ -346,18 +352,23 @@ def check_swarm(expect, stage_root):
     if not digest:  # nothing signed: a plan without --expect-applied would pass on `no-snapshot`
         report('FAIL', 'swarm ensure --plan', 'not run: there is no signed digest to expect applied')
         return None, 0
-    code, out = run(['env', '-u', 'AGENT_START_DEPTH', 'agent-swarm', 'ensure', '--plan', '--expect-applied', digest])
-    first = (out.splitlines() or [''])[0]
-    found = re.fullmatch(r'ensure \S+: (\S+) \((\d+) standing, \d+ running, \d+ missing, (\d+) started(?:; plan only)?\)', first)
-    result = found.group(1) if found else None
-    if found and int(found.group(3)) != 0:  # a plan starts nothing: a count here means this was not a plan
-        result = 'started-%s' % found.group(3)
-    if code == 0 and result in ('ok', 'disabled'):
-        report('PASS', 'swarm ensure --plan', first[:150] + ' (nothing started)')
+    code, out = run(['env', '-u', 'AGENT_START_DEPTH', 'agent-swarm', 'ensure', '--plan', '--expect-applied', digest, '--json'], data=True)
+    try:
+        plan = json.loads(out)
+        result, standing = plan['result'], plan['spec']
+        if plan['plan'] is not True or plan['started'] != 0 or not isinstance(plan['agents'], list) or standing != len(plan['agents']):
+            raise ValueError
+        issues = runpy.run_path(str(Path(__file__).with_name('fleet-agents.py')))['handover'](plan)
+    except (KeyError, ValueError, TypeError, AttributeError):
+        report('FAIL', 'swarm ensure --plan', 'invalid plan: ' + out[:120])
+        return None, 0
+    if issues:
+        report('FAIL', 'swarm ensure --plan', 'handover needed: ' + ', '.join(issues))
+    elif code == 0 and result in ('ok', 'disabled'):
+        report('PASS', 'swarm ensure --plan', f'{result}, {standing} standing (nothing started)')
     else:
-        report('FAIL', 'swarm ensure --plan', 'exit %d, result %s (needs ok, or disabled while the switch is off): %s' % (
-            code, result, (first or 'no output')[:120]))
-    return result == 'ok', int(found.group(2)) if found else 0
+        report('FAIL', 'swarm ensure --plan', f'exit {code}, result {result} (needs ok, or disabled while the switch is off)')
+    return result == 'ok', standing
 
 
 def check_burner(ready):

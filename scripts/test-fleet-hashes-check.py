@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """scripts/fleet-hashes-check.py: match, moved hashes, and "cannot tell" are three different answers, and the check runs the ref's own tree."""
 import importlib.util
+import json
 import os
 from pathlib import Path
 import shutil
@@ -22,16 +23,13 @@ catalog sha256       {CAT}
 swarm signing digest {SWARM}
 make fleet-post-sign CATALOG={CAT} SWARM={SWARM}
 '''
-TODO = f'''dfarrell: other-item  [in person]  Something else
-    run: true
-    why: no hashes here
-dfarrell: fleet-sign-thinkpad  [YubiKey touch]  Sign the fleet
-    run: make fleet-sign KEY=k
-    why: Screen must show catalog sha256 {CAT} and swarm digest {SWARM} (checked today)
-dfarrell: fleet-sign-mac  [YubiKey touch]  Sign the Mac
-    run: make fleet-sign KEY=k
-    why: Screen must show catalog sha256 {OTHER} and swarm digest {OTHER}
-'''
+def listing(*ids, why=f'catalog sha256 {CAT} and swarm digest {SWARM}'):
+    return json.dumps({'items': [dict(id=i, why=why) for i in ids]})
+
+
+TODO = json.dumps({'items': [dict(id='other-item', why='none'),
+                             dict(id='fleet-sign-thinkpad', why=f'catalog sha256 {CAT} and swarm digest {SWARM}'),
+                             dict(id='fleet-sign-mac', why=f'catalog sha256 {OTHER} and swarm digest {OTHER}')]})
 
 
 class Parse(unittest.TestCase):
@@ -46,10 +44,11 @@ class Parse(unittest.TestCase):
         self.assertEqual(fhc.parse_todo(TODO, 'fleet-sign-thinkpad'), (CAT, SWARM))
         self.assertEqual(fhc.parse_todo(TODO, 'fleet-sign-mac'), (OTHER, OTHER))
 
-    def test_a_wrapped_line_between_the_words_still_gives_the_hashes(self):
-        text = (f'dfarrell: fleet-sign-thinkpad  [YubiKey touch]  Sign\n    why: Expected: catalog\n         sha256 {CAT} and swarm\n'
-                f'         digest {SWARM} (main)\n')
-        self.assertEqual(fhc.parse_todo(text, 'fleet-sign-thinkpad'), (CAT, SWARM))
+    def test_overlong_digest(self):
+        with self.assertRaises(fhc.Unknown):
+            fhc.parse_preview(PREVIEW.replace(CAT, CAT+'a'))
+        with self.assertRaises(fhc.Unknown):
+            fhc.parse_todo(TODO.replace(SWARM, SWARM+'b'), 'fleet-sign-thinkpad')
 
     def test_a_missing_item_is_none_and_one_without_hashes_is_unknown(self):
         self.assertIsNone(fhc.parse_todo(TODO, 'fleet-sign-nothing'))
@@ -94,7 +93,7 @@ class Main(unittest.TestCase):
 
     def test_no_todo_item_and_no_pins_is_two(self):
         out = []
-        listed = subprocess.CompletedProcess([], 0, stdout='', stderr='')
+        listed = subprocess.CompletedProcess([], 0, stdout=listing(), stderr='')
         with mock.patch.object(fhc, 'run', return_value=listed):
             self.assertEqual(fhc.main([], out=out.append), 2)
         self.assertIn('no open todo item', out[0])
@@ -217,28 +216,17 @@ class Attacks(unittest.TestCase):
             with self.assertRaises(fhc.Unknown):
                 fhc.preview_at(ref, 'python3', Path('/nonexistent/config.yml'), ROOT)
 
-    def test_an_item_whose_name_only_starts_with_the_id_is_not_matched(self):
-        text = (f'dfarrell: fleet-sign-thinkpad-old  [YubiKey touch]  Old\n    why: catalog sha256 {OTHER} and swarm digest {OTHER}\n'
-                f'dfarrell: fleet-sign-thinkpad  [YubiKey touch]  Sign\n    why: catalog sha256 {CAT} and swarm digest {SWARM}\n')
-        self.assertEqual(fhc.parse_todo(text, 'fleet-sign-thinkpad'), (CAT, SWARM))
-
-    def test_an_item_that_only_mentions_the_id_in_its_text_is_not_matched(self):
-        text = f'dfarrell: other  [x]  see fleet-sign-thinkpad first\n    why: catalog sha256 {OTHER} and swarm digest {OTHER}\n'
-        self.assertIsNone(fhc.parse_todo(text, 'fleet-sign-thinkpad'))
-
-    def test_the_same_id_listed_twice_is_ambiguous(self):
-        item = f'dfarrell: fleet-sign-thinkpad  [x]  Sign\n    why: catalog sha256 {CAT} and swarm digest {SWARM}\n'
+    def test_only_the_exact_id_and_why_count(self):
+        self.assertIsNone(fhc.parse_todo(listing('x-old', why='x'), 'x'))
         with self.assertRaises(fhc.Unknown):
-            fhc.parse_todo(item + item, 'fleet-sign-thinkpad')
-
-    def test_two_hash_pairs_in_one_item_are_ambiguous(self):
-        text = f'dfarrell: fleet-sign-thinkpad  [YubiKey touch]  Sign\n    why: catalog sha256 {CAT} and swarm digest {SWARM}; was catalog sha256 {OTHER} and swarm digest {OTHER}\n'
+            fhc.parse_todo(listing('x', 'x'), 'x')
         with self.assertRaises(fhc.Unknown):
-            fhc.parse_todo(text, 'fleet-sign-thinkpad')
+            fhc.parse_todo(listing('x', why=f'catalog sha256 {CAT} swarm digest {SWARM} swarm digest {OTHER}'), 'x')
 
-    def test_the_same_pair_twice_is_not_ambiguous(self):
-        text = f'dfarrell: fleet-sign-thinkpad  [x]  Sign\n    why: catalog sha256 {CAT} and swarm digest {SWARM} (catalog sha256 {CAT})\n'
-        self.assertEqual(fhc.parse_todo(text, 'fleet-sign-thinkpad'), (CAT, SWARM))
+    def test_no_prune(self):
+        with mock.patch.object(fhc, 'run') as run, self.assertRaises(fhc.Unknown):
+            fhc.preview_at('-bad', 'python3', Path('config.yml'), ROOT)
+        self.assertFalse(any('prune' in call.args[0] for call in run.call_args_list))
 
     def test_sigterm_runs_the_cleanup(self):
         with self.assertRaises(SystemExit) as raised:
@@ -251,7 +239,7 @@ class Unpinned(unittest.TestCase):
 
     def run_main(self, argv, listed, platform='linux'):
         out = []
-        done = subprocess.CompletedProcess([], 0, stdout=listed, stderr='')
+        done = subprocess.CompletedProcess([], 0, stdout=listed or listing(), stderr='')
         with mock.patch.object(fhc, 'run', return_value=done), mock.patch.object(fhc.sys, 'platform', platform), \
                 mock.patch.object(fhc, 'preview_at', return_value=(CAT, SWARM)):
             code = fhc.main(argv, out=out.append)
@@ -264,32 +252,18 @@ class Unpinned(unittest.TestCase):
         self.assertEqual(self.run_main(['--ref', 'HEAD'], '')[0], 2)
 
     def test_an_item_without_hashes_still_stops(self):
-        listed = 'dfarrell: fleet-sign-thinkpad  [x]  Sign\n    why: NOT READY\n'
+        listed = listing('fleet-sign-thinkpad', why='NOT READY')
         self.assertEqual(self.run_main(['--ref', 'HEAD', '--unpinned-ok'], listed)[0], 2)
 
     def test_an_incomplete_list_is_not_no_item(self):
         out = []
-        done = subprocess.CompletedProcess([], 0, stdout='', stderr='todo-here: skipped 1 item')
+        done = subprocess.CompletedProcess([], 0, stdout=listing(), stderr='todo-here: skipped 1 item')
         with mock.patch.object(fhc, 'run', return_value=done):
-            self.assertEqual(fhc.main(['--here', '--unpinned-ok'], out=out.append), 2)
+            self.assertEqual(fhc.main(['--unpinned-ok'], out=out.append), 2)
         self.assertIn('incomplete', out[0])
 
-    def test_here_runs_the_checkouts_own_fleet_sign_and_no_git(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)  # not a git checkout: nothing may be copied into a worktree or fetched
-            (repo / 'scripts').mkdir()
-            (repo / 'scripts/fleet-sign.py').write_text(f'print({PREVIEW!r})\n')
-            out = []
-            argv = ['--here', '--repo', tmp, '--catalog', CAT, '--swarm', SWARM]
-            self.assertEqual(fhc.main(argv, out=out.append), 0, out)
-            self.assertIn('this checkout', out[0])
-            argv[4] = OTHER  # the owner waits to sign: he is told that nothing happened and whose turn it is
-            self.assertEqual(fhc.main(argv, out=out.append), 1, out)
-            self.assertIn('nothing was signed or changed', out[-1])
-            self.assertIn('Ask an agent', out[-1])
-
     def test_the_default_item_is_this_machines(self):
-        listed = f'dfarrell: fleet-sign-mac  [x]  Sign\n    why: catalog sha256 {OTHER} and swarm digest {OTHER}\n'
+        listed = TODO
         self.assertEqual(self.run_main(['--ref', 'HEAD'], listed, platform='darwin')[0], 1)
 
 
@@ -319,20 +293,18 @@ class MakeFleetSign(unittest.TestCase):
     def test_it_pulls_then_checks_the_checkout_then_signs_with_the_usual_key(self):
         done, ran = self.make(env={'KEY': '/elsewhere.pub'})
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual([line.split()[0] for line in ran], ['pull.sh', 'vault-shared.sh', 'fleet-hashes-check.py', 'fleet-sign.py'])
-        self.assertIn('--here --unpinned-ok', ran[2])
-        self.assertEqual(ran[3], 'fleet-sign.py --key /h/.ssh/id_ed25519_sk.pub')
+        self.assertEqual([line.split()[0] for line in ran], ['pull.sh', 'vault-shared.sh', 'fleet-sign.py'])
+        self.assertEqual(ran[2], 'fleet-sign.py --key /h/.ssh/id_ed25519_sk.pub')
 
     def test_a_key_on_the_command_line_is_used(self):
         done, ran = self.make('KEY=/k.pub')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(ran[-1], 'fleet-sign.py --key /k.pub')
 
-    def test_a_failed_pull_or_check_signs_nothing(self):
-        for name in ('pull.sh', 'fleet-hashes-check.py'):
-            done, ran = self.make(failing=(name,))
-            self.assertNotEqual(done.returncode, 0, name)
-            self.assertEqual(ran[-1].split()[0], name)
+    def test_a_failed_pull_signs_nothing(self):
+        done, ran = self.make(failing=('pull.sh',))
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(ran[-1], 'pull.sh')
 
 
 if __name__ == '__main__':
