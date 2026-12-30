@@ -276,7 +276,7 @@ class WorkflowGuardTests(unittest.TestCase):
 
     def test_a_newer_push_cancels_the_run_before_it_but_no_scheduled_one(self):
         workflow = yaml.safe_load((ROOT / '.github/workflows/molecule.yml').read_text())
-        self.assertIn('github.event_name', workflow['concurrency']['group'])  # else a push cancels the weekly run
+        self.assertIn('github.event_name', workflow['concurrency']['group'])  # else a push cancels the daily run
         self.assertEqual(workflow['concurrency']['cancel-in-progress'],
                          "${{ github.event_name == 'pull_request' || github.event_name == 'push' }}")
         # a run that a newer push cancelled must not open a "failed on main" issue
@@ -294,7 +294,7 @@ class WorkflowGuardTests(unittest.TestCase):
                   job('Create Issue on Failure', None)]
         starved = job('Molecule (macOS)', 'cancelled', None, 0)
         cases = [('starved', [starved], False),
-                 ('starved in the weekly schedule', [starved], True),
+                 ('starved in the daily schedule', [starved], True),
                  ('starved and a real failure', [starved, job('Molecule (Fedora)', 'failure')], True),
                  ('macOS ran and failed', [job('Molecule (macOS)', 'failure')], True),
                  ('macOS ran and hit its time limit', [job('Molecule (macOS)', 'cancelled')], True),
