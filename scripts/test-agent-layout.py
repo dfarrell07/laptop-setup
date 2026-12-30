@@ -1396,6 +1396,7 @@ class MacTests(unittest.TestCase):
         d = self.daemon_setup([("a", "ls", 1)], reopen_closed=True)
         for n in range(d.MAX_OPENS + 2):  # closed by hand each time, after a while on screen
             d.poll()
+            d.poll()  # first seen on screen
             now[0] += d.STABLE
             d.poll()
             self.close_window(101 + n)
