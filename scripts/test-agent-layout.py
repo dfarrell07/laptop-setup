@@ -861,7 +861,7 @@ class MacTests(unittest.TestCase):
         return {w["window-id"]: w["workspace"] for w in data["windows"]}
 
     def moves(self):
-        return [c for c in self.calls("aerospace") if not c[0].startswith("list-")]
+        return [c for c in self.calls("aerospace") if not c[0].startswith(("list-", "balance-"))]
 
     def mac_state(self):
         return json.loads((self.home / ".local/state/agent-layout/macos.json").read_text())
@@ -1003,9 +1003,9 @@ class MacTests(unittest.TestCase):
         d = self.daemon_setup([("a", "ls", 1), ("b", "other", 2), ("c", "ls", 3), ("x", "..", 4)])  # ".." is the home folder: no project
         self.change(windows=[{"window-id": 7, "app-name": "Safari", "app-pid": 7, "workspace": "1"}])
         d.poll()
-        # workspace 1 is taken by a window of Daniel's; no project goes to the agent-start workspace
-        self.assertEqual(self.windows(), {7: "1", 101: "2", 102: "3", 103: "2", 104: "4"})
-        self.assertEqual(self.mac_state()["projects"], {"ls": 2, "other": 3, "agent-start": 4})
+        # workspace 1 is taken by a window of Daniel's; sessions of no project take workspaces from 10 down
+        self.assertEqual(self.windows(), {7: "1", 101: "2", 102: "3", 103: "2", 104: "10"})
+        self.assertEqual(self.mac_state()["projects"], {"ls": [2], "other": [3], "agent-start": [10]})
         self.assertFalse(any("--focus-follows-window" in c for c in self.moves()))
         self.assertFalse(any(c[0] == "workspace" for c in self.calls("aerospace")))
         moved = len(self.moves())
@@ -1023,37 +1023,43 @@ class MacTests(unittest.TestCase):
         d.poll()  # the fake opens windows on workspace 1
         self.assertEqual([c[-2:] for c in self.moves()], [["101", "agent-layout"], ["101", "1"]])
 
-    def test_daemon_stacks_past_the_columns_the_width_holds(self):
-        self.widths = [2100]  # three columns of 700
-        d = self.daemon_setup([(f"s{i}", "ls", i) for i in range(1, 7)])
+    def test_daemon_never_stacks_and_gives_a_full_project_another_workspace(self):
+        self.widths = [2560]  # three columns of 700
+        d = self.daemon_setup([(f"s{i}", "ls", i) for i in range(1, 8)] + [("b", "other", 8)])
         d.poll()
+        self.assertEqual(self.windows(), {101: "1", 102: "1", 103: "1", 104: "2", 105: "2", 106: "2", 107: "3",
+                                          108: "4"})
+        self.assertEqual(self.mac_state()["projects"], {"ls": [1, 2, 3], "other": [4]})
+        self.assertFalse([c for c in self.moves() if c[0] != "move-node-to-workspace"])
 
-        def step(wid, *command):
-            return [command[0], "--window-id", str(wid), *command[1:]]
+    def test_daemon_shows_at_most_two_on_a_laptop_and_three_on_a_wide_monitor(self):
+        for width, fit in ((1512, 2), (1800, 2), (2560, 3), (5120, 3), (600, 1)):
+            self.widths = [width]
+            d = self.daemon_setup()
+            self.assertEqual(d.columns(al.aerospace_cli(), 2), fit, width)
 
-        def moved(wid):  # the windows opened on workspace 1 go to the end of its row by way of a passing one
-            return [step(wid, "move-node-to-workspace", ws) for ws in ("agent-layout", "1")]
+    def test_daemon_spreads_its_newest_windows_when_the_monitor_narrows(self):
+        self.widths = [2560]
+        d = self.daemon_setup([("a", "ls", 1), ("b", "ls", 2), ("c", "ls", 3)])
+        d.poll()
+        self.assertEqual(self.windows(), {101: "1", 102: "1", 103: "1"})
+        d.poll()
+        moved = len(self.moves())
+        self.widths = [1512]  # unplugged
+        d.poll()
+        self.assertEqual(self.windows(), {101: "1", 102: "1", 103: "2"})
+        d.poll()
+        self.assertEqual(len(self.moves()), moved + 1)
 
-        def left(wid):
-            return step(wid, "move", "--boundaries-action", "fail", "left")
-
-        def joined(wid):
-            return [step(wid, "join-with", "left"), step(wid, "layout", "v_tiles")]
-        # As on Linux, the first agent keeps its column. s4 joins the rightmost window; s5 walks past that stack (in
-        # and out of it) to the middle one; s6 is taken into the rightmost stack
-        self.assertEqual(self.moves(), [*moved(101), *moved(102), *moved(103), *moved(104), *joined(104),
-                                        *moved(105), left(105), left(105), *joined(105), *moved(106), left(106)])
-        self.assertEqual(self.mac_state()["columns"], {"1": [[101], [102, 105], [103, 104, 106]]})
-
-    def test_daemon_keeps_a_window_whose_stacking_failed_as_its_own_column(self):
-        self.widths = [1400]  # two columns
-        d = self.daemon_setup([(f"s{i}", "ls", i) for i in range(1, 4)])
-        with unittest.mock.patch.object(d, "stack", return_value=False):
-            d.poll()
-        self.assertEqual(self.mac_state()["columns"], {"1": [[101], [102], [103]]})
-        self.add_session("s4", created=4)
-        d.poll()  # later windows still stack
-        self.assertIn(["join-with", "--window-id", "104", "left"], self.moves())
+    def test_daemon_leaves_a_third_window_daniel_moved_there(self):
+        self.widths = [1512]
+        d = self.daemon_setup([("a", "ls", 1), ("b", "ls", 2), ("c", "ls", 3)])
+        d.poll()
+        self.state = json.loads((self.fake / "state.json").read_text())
+        next(w for w in self.state["windows"] if w["window-id"] == 103)["workspace"] = "1"
+        self.save()
+        d.poll()
+        self.assertEqual(self.windows()[103], "1")
 
     def test_daemon_waits_for_a_window_and_gives_up(self):
         d = self.daemon_setup([("a", "ls", 1)])
@@ -1086,7 +1092,7 @@ class MacTests(unittest.TestCase):
         d.poll()
         self.assertEqual((self.opened(), self.windows(), self.mac_state()["pending"]), (["a"], {101: "1"}, {}))
 
-    def test_daemon_never_stacks_on_a_workspace_with_another_window(self):
+    def test_daemon_counts_other_windows_as_columns(self):
         self.widths = [1400]  # two columns
         d = self.daemon_setup([("a", "ls", 1), ("b", "ls", 2)])
         d.poll()
@@ -1098,7 +1104,7 @@ class MacTests(unittest.TestCase):
         d.poll()
         self.assertEqual(self.opened(), ["a", "b", "c", "e"])
         self.assertFalse([c for c in self.moves() if c[0] != "move-node-to-workspace"])
-        self.assertEqual(self.mac_state()["columns"], {"1": [[101], [102], [103], [104]]})
+        self.assertEqual(self.windows(), {9: "1", 101: "1", 102: "1", 103: "2", 104: "2"})
 
     def test_daemon_does_not_take_a_reused_window_id_for_its_own(self):
         self.widths = [1400]  # two columns
@@ -1111,7 +1117,7 @@ class MacTests(unittest.TestCase):
         d.poll()
         self.assertEqual(self.opened(), ["a", "b", "c"])
         self.assertFalse([c for c in self.moves() if c[0] != "move-node-to-workspace"])
-        self.assertEqual(self.mac_state()["columns"], {"1": [[102], [103]]})
+        self.assertEqual((self.windows()[102], self.windows()[103]), ("1", "2"))
         self.assertEqual(sorted(self.mac_state()["apps"]), ["102", "103"])
 
     def test_daemon_keeps_its_state_while_tmux_is_missing(self):
@@ -1266,7 +1272,7 @@ class MacTests(unittest.TestCase):
                               projects=[{"name": "ls", "paths": ["~/src/ls"], "workspace": 1}])
         al.write_state("macos.json", {"projects": {"ls": 1}})  # assigned before the reservation
         d.poll()
-        self.assertEqual((self.windows(), self.mac_state()["projects"]), ({101: "2"}, {"ls": 2}))
+        self.assertEqual((self.windows(), self.mac_state()["projects"]), ({101: "2"}, {"ls": [2]}))
 
     def test_daemon_moves_only_its_viewers_off_a_reserved_workspace(self):
         d = self.daemon_setup([("a", "ls", 1), ("mine", "ls", 2)], reserved_workspaces=[1])
@@ -1297,7 +1303,7 @@ class MacTests(unittest.TestCase):
         d.poll()
         # ls takes 2 and other 3; the agent-start project has none left and shares 3, which holds fewer agents
         self.assertEqual(self.windows(), {101: "2", 102: "2", 103: "3", 104: "3"})
-        self.assertEqual(self.mac_state()["projects"], {"ls": 2, "other": 3, "agent-start": 3})
+        self.assertEqual(self.mac_state()["projects"], {"ls": [2], "other": [3], "agent-start": [3]})
         self.add_session("f", "other", created=5)
         d.poll()  # the shared projects keep their numbers, and nothing placed moves again
         self.assertEqual(self.windows(), {101: "2", 102: "2", 103: "3", 104: "3", 105: "3"})
@@ -1484,9 +1490,9 @@ class MacTests(unittest.TestCase):
         self.save()
         (self.bin / "aerospace").write_text("#!/bin/sh\nexit 1\n")  # AeroSpace not answering at all
         out = self.run_main("show", "ls")[1]
-        self.assertIn("ls-1: opened in Terminal (not moved to workspace 3: AeroSpace did not answer)", out)
+        self.assertIn("ls-1: opened in Terminal (not moved: AeroSpace did not answer)", out)
         (self.bin / "aerospace").unlink()
-        self.assertIn("(not moved to workspace 3: AeroSpace not found)", self.run_main("show", "ls")[1])
+        self.assertIn("(not moved: AeroSpace not found)", self.run_main("show", "ls")[1])
 
     def test_show_goes_on_when_aerospace_hangs_on_a_move(self):
         real = al.subprocess.run
@@ -1507,13 +1513,12 @@ class MacTests(unittest.TestCase):
         self.assertIn("ls-1: already open in a terminal", out)
         self.assertEqual([c[-1] for c in self.calls("osascript")], ["agent: job"])
 
-    def test_ghostty_gets_argv_and_no_pin_means_no_move(self):
+    def test_ghostty_gets_argv_and_one_window(self):
         self.config({"projects": [{"name": "ls", "paths": ["~/src/ls"]}], "terminal": "ghostty"})
         self.run_main("show", "ls")
         self.assertEqual(self.calls("open")[0], ["-na", "Ghostty", "--args", "--title=agent: ls-1",
-                                                 "--quit-after-last-window-closed=true", "-e",
+                                                 "--quit-after-last-window-closed=true", "--window-save-state=never", "-e",
                                                  str(self.bin / "tmux"), "attach-session", "-t", "=ls-1"])
-        self.assertEqual(self.calls("aerospace"), [])
 
     def test_unknown_project_and_terminals_per_platform(self):
         rc, _, err = self.run_main("show", "nope")

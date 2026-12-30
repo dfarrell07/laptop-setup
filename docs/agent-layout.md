@@ -251,27 +251,26 @@ session that runs an agent a window, so they can be browsed on the workspaces. I
   its window; `pause` stops reopening for all of them. Nothing is opened or placed while the screen is locked, since
   AeroSpace sees no new window then.
 - **The window**: Ghostty, opened with `open -gna` and the home folder (without a folder a background Ghostty makes no
-  window); the daemon then gives the focus back to the window that had it. It is attached with
+  window); the daemon then gives the focus back to the window that had it. Saved window state is off
+  (`--window-save-state=never`), or a viewer brings back the windows of one that was killed.
+  It is attached with
   `tmux attach-session -t =<name>` (agent-start sessions: `agent-start attach <name>`), titled `agent: <name>`.
   Names with other characters than letters, digits and `._@%+,=-` are not opened.
-- **Where**: the project rules above, from the pane's folder (no git is run under `~/Documents`, `~/Desktop`,
-  `~/Downloads` or `/Volumes`, which macOS would ask about; the path rules still apply). A project gets its pinned
-  workspace, else the lowest one with no window; with none free it shares the one with the fewest agent windows (then
-  the fewest windows). Sessions of no project share the `agent-start` workspace. The focused workspace does not
-  change. The assignment is kept while the project has an agent or a window the daemon put there. AeroSpace workspaces
-  keep their numbers (no `N:project` names).
+- **Where**: a workspace of the session's project (the rules above, from the pane's folder; no git is run under
+  `~/Documents`, `~/Desktop`, `~/Downloads` or `/Volumes`, which macOS would ask about). A project gets its pinned
+  workspace, else the lowest empty one. When that is full it takes the next empty one, so a project can span several.
+  Sessions of no project (such as agent-getty's) take workspaces from 10 down, away from the projects. With none
+  empty a window goes to the one with the fewest windows. The focused workspace does not change.
 - **Workspaces**: 1 to 20, so projects rarely share one. `alt-1` to `alt-0` go to 1 to 10 and `ctrl-alt-1` to
   `ctrl-alt-0` to 11 to 20 (add `shift` to move the focused window there). VoiceOver takes `ctrl-alt` while it is on.
   The bar shows a workspace only while it has windows or is on a monitor. There is no next/previous workspace key.
 - **Reserved workspaces** (`reserved_workspaces`, default `[1]`, so the desktop widgets stay visible there): no viewer
   is placed on one, and a pin to one is ignored. A viewer found there (one the daemon placed, or a window of its
   terminal titled `agent: ...`) is moved to its project's workspace; other windows are never touched.
-- **Columns**: one per agent while the monitor holds another of `min_column_width`, then stacked (`v_tiles`) as on
-  Linux, the first agent keeping its own column. A window is placed once and moved again only off a reserved
-  workspace. It stacks only on a
-  workspace that holds nothing but windows the daemon placed: with any other window there, the new one is a column of
-  its own. AeroSpace reports no window tree, so after you rearrange those windows a later stack can land one column
-  off.
+- **Side by side, never stacked**: a workspace takes as many windows as its monitor holds columns of
+  `min_column_width` (700), and at most three: two on a laptop, three on a desktop monitor. Other windows there count
+  too. When a monitor is plugged in or out, the newest viewers over that number move to a workspace with room.
+  Otherwise a window is placed once and moved again only off a reserved workspace.
 - **State**: `~/.local/state/agent-layout/macos.json`; log `agent-layout.log` there, and
   `~/.local/state/log/agent-layout.log` for launchd's. Deleting the state file makes the next poll count every session
   as new (those a window shows are still left alone).
@@ -286,7 +285,7 @@ tabs, `jump` or `hide` on macOS.
 - `agent-layout status`: whether the daemon runs, and the agent sessions on all those servers by project, with busy or
   idle from `claude agents --json`; `(open)` marks one a terminal on this screen shows.
 - `agent-layout show <project>` (a project here, not a session): one window of the layout's terminal per agent session
-  of the project that no terminal shows. It moves to the project's pinned or daemon-assigned workspace; `show` says so
+  of the project that no terminal shows. It moves to a workspace of the project, chosen as the daemon does; `show` says so
   when AeroSpace could not place it (not found, not answering, no new window seen, or the move failed). With
   Terminal.app, names are passed to a fixed AppleScript as arguments, never spliced into it.
 
