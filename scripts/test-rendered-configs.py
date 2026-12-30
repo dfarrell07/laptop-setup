@@ -3212,7 +3212,8 @@ class RenderedConfigTests(unittest.TestCase):
         arguments = [a.replace('&amp;', '&') for a in
                      re.findall(r'<string>([^<]*)</string>', env.split('<array>')[1].split('</array>')[0])]
         self.assertEqual(arguments[0:2] + arguments[3:], ['/bin/zsh', '-c', 'zsh', socket])
-        # run the job's command with a stub launchctl: SSH_AUTH_SOCK, then the PATH zsh -c built (from ~/.zshenv)
+        # run the job's command with a stub launchctl: the PATH zsh -c built (from ~/.zshenv), then SSH_AUTH_SOCK,
+        # which the launcher waits for
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / 'log'
             stub = Path(directory) / 'launchctl'
@@ -3220,7 +3221,7 @@ class RenderedConfigTests(unittest.TestCase):
             stub.chmod(0o755)
             command = arguments[2].replace('/bin/launchctl', str(stub))
             subprocess.run(['/bin/sh', '-c', command, 'zsh', socket], env={'PATH': '/opt/x/bin:/usr/bin:/bin'}, check=True)
-            self.assertEqual(log.read_text().splitlines(), [f'setenv SSH_AUTH_SOCK {socket}', 'setenv PATH /opt/x/bin:/usr/bin:/bin'])
+            self.assertEqual(log.read_text().splitlines(), ['setenv PATH /opt/x/bin:/usr/bin:/bin', f'setenv SSH_AUTH_SOCK {socket}'])
         self.assertIn('<key>RunAtLoad</key>', env)
         self.assertNotIn('KeepAlive', env)  # a one-shot at login: kept alive, launchd would rerun it forever
         if shutil.which('plutil'):
