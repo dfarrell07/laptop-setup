@@ -35,8 +35,8 @@ logs and transcripts. The wrapper and the vault scripts disable xtrace, but do n
 `system_install_usbguard: true` (default) enforces from first start: devices present then are kept, later ones are blocked unless a rule
 allows them. Before the first `sys_usbguard` run every device in use must be connected and added (`make usb-add`); blocked afterwards:
 `make usb-add`, then `make apply CHUNK=sys_usbguard`. Internal devices on AMD laptops such as the ThinkPad P16v Gen 1 report `not used`,
-not `hardwired`, so the base rule misses them and each needs a VID:PID rule (`system_usbguard_whitelist` in
-`roles/system/defaults/main.yml`). More: `references/troubleshooting.md`.
+not `hardwired`, so the base rule misses them and each needs a VID:PID rule in `system_usbguard_extra_rules` (`config.yml`; `make
+usb-add` writes it). Never set `system_usbguard_whitelist` for this: it replaces the base rules. More: `references/troubleshooting.md`.
 
 ### Internal SSH git hosts
 
@@ -63,7 +63,7 @@ make machines [HAS=commit] [CHUNK=x]  # applies on each machine; also publishes 
 make owner-todo [JSON=1] [FAST=1] [COUNT=1]  # only what the owner must do (root, touch, SSO), checked live (about 1 min; FAST: cached); docs/owner-todo.md
 make status                 # chunks on/off and needs: none, key, root or both; group_vars/all/rollout.yml
 make plan CHUNK=x           # preview one chunk (--check --diff, NOKEY/NOSUDO); all: make check (owner)
-make apply CHUNK=x [NOKEY=1] [NOSUDO=1]  # apply one enabled chunk (high-risk ones need a typed name and a terminal); NOKEY skips secret tasks with no vault password helper, NOSUDO skips root-only (become) tasks (a later sudo run applies them; refused for sys_*, nosudo:false)
+make apply CHUNK=x [NOKEY=1] [NOSUDO=1]  # apply one enabled chunk (high-risk ones need a typed name and a terminal); NOKEY skips secret tasks with no vault password helper, NOSUDO skips root-only (become) tasks (a later sudo run applies them; NOSUDO is refused for sys_*, nosudo:false)
 make verify CHUNK=x         # smoke checks for that chunk (all enabled if no CHUNK); fails on WARN/SKIP; sys_* need sudo; exits 1 for chunks with no check (repos redhat repos_dnf; desktop on Linux): use make plan
 make all | offline | minimal  # owner's: full / no binary downloads (still needs network) / dotfiles+ssh+repos, no sudo
 make pull                   # git pull --ff-only keeping the encrypted vault (skip-worktree) across stub changes
