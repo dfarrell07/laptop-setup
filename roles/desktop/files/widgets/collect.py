@@ -707,7 +707,7 @@ def calendar_events(app, answer):
     answer.unlink(missing_ok=True)
     try:
         subprocess.run(['/usr/bin/open', '-n', '-g', '-j', '-W', str(app), '--args', 'events', str(answer)],
-                       capture_output=True, timeout=20, check=True)
+                       capture_output=True, timeout=20)  # open may fail for an app that answered and quit at once
         return json.loads(answer.read_text())
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f'Calendar: {type(error).__name__}', file=sys.stderr)
@@ -828,6 +828,7 @@ def collect(config, cache, home):
 
 
 def main(argv):
+    os.umask(0o077)  # what it writes can name events and agents
     config = json.loads(Path(argv[1]).read_text())
     out = Path(argv[2])
     cache = out.parent / 'cache'

@@ -1041,7 +1041,7 @@ calendar-access: guard-not-root
 	@app="$$HOME/.local/share/laptop-setup/widgets/DesktopCalendar.app"; cache="$$HOME/.cache/laptop-setup/widgets/cache"; \
 	[ -x "$$app/Contents/MacOS/desktop-calendar" ] || { printf '%s\n' 'ERROR: not built: set desktop_widgets_calendar: true in config.yml, then make apply CHUNK=desktop NOSUDO=1' >&2; exit 2; }; \
 	answer="$$cache/calendar-access.json"; mkdir -p "$$cache" && rm -f "$$answer" || exit 1; \
-	/usr/bin/open -n -W "$$app" --args request "$$answer" || exit 1; \
+	/usr/bin/open -n -W "$$app" --args request "$$answer"; \
 	if grep -q '"access":"full"' "$$answer" 2>/dev/null; then \
 	  rm -f "$$answer" "$$cache/calendar.json"; echo 'Calendar access given.'; \
 	else \
