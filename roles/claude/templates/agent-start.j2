@@ -744,19 +744,39 @@ trust_failed() {
 	trust_note "$1"
 }
 
+# Whether others can write folder $1: anyone but the user, or a group that is not the user's own
+others_write() {
+	[ -n "$(find "$1" -maxdepth 0 \( -perm -o=w -o \( -perm -g=w ! -group "$(id -gn)" \) \))" ]
+}
+
 # Why trusting folder $1, with the session starting in $2 inside it, would need a person; nothing when it can go ahead.
 # What a repository holds (.claude, .mcp.json, CLAUDE.md, AGENTS.md ...) is no reason: an agent must start in a folder it
-# has never seen, with nobody at a terminal, and the caller chose the folder. The one risk guarded is another user planting
-# such files: the folder and each one down to the start must be yours and not writable by others.
+# has never seen, with nobody at a terminal, and the caller chose the folder. The one risk guarded is someone else planting
+# such files, or swapping the folder: $1 and each folder down to the start must be the user's and not writable by others,
+# and each folder above $1 (up to the home folder) the user's or root's, not writable by others unless sticky (/tmp), and
+# holding no .claude, .mcp.json or CLAUDE.md of another user's, which the harness would also read there.
 trust_needs_owner() {
-	local top=$1 d=${2%/}
+	local top=$1 d=${2%/} f
 	[ -O "$top" ] || { echo "it is not yours"; return; }
-	[ -z "$(find "$top" -maxdepth 0 -perm -o=w)" ] || { echo "others can write it"; return; }
+	! others_write "$top" || { echo "others can write it"; return; }
 	while :; do
 		[ -O "$d" ] || { echo "$d is not yours"; return; }
-		[ -z "$(find "$d" -maxdepth 0 -perm -o=w)" ] || { echo "others can write $d"; return; }
+		! others_write "$d" || { echo "others can write $d"; return; }
 		[ "$d" != "$top" ] && [ "$d" != / ] || break
 		d=$(dirname "$d")
+	done
+	d=$top
+	while :; do
+		d=$(dirname "$d")
+		[ "$d" != / ] && [ ! "$d" -ef "$HOME" ] || break
+		[ -O "$d" ] || [ -n "$(find "$d" -maxdepth 0 -user root)" ] || { echo "$d is not yours"; return; }
+		if others_write "$d" && [ -z "$(find "$d" -maxdepth 0 -perm -1000)" ]; then echo "others can write $d"; return; fi
+		for f in .claude .mcp.json CLAUDE.md; do
+			if { [ -e "$d/$f" ] || [ -L "$d/$f" ]; } && [ -n "$(find "$d/$f" -maxdepth 0 ! -user "$(id -un)" ! -user root)" ]; then
+				echo "$d/$f is not yours"
+				return
+			fi
+		done
 	done
 }
 
@@ -843,18 +863,18 @@ trust_up() {
 # What run says when nobody can answer for untrusted project $1, and trust_needs_owner said $2 ($3 --add-dir: for an extra folder)
 trust_refusal() {
 	if [ "${3:-}" = --add-dir ]; then
-		echo "--add-dir $1 is not trusted in $HOMEDIR and $2, so the session would stop at \"trust this folder?\" for it: open it there once and answer, or drop this --add-dir"
+		echo "--add-dir $1 is not trusted in $HOMEDIR and $2, so no session is started with it: make it yours and not writable by others, or drop this --add-dir"
 	else
-		echo "$1 is not trusted in $HOMEDIR and $2: open it there once and answer, or pass another --dir (a session can write elsewhere by absolute path)"
+		echo "$1 is not trusted in $HOMEDIR and $2: make it yours and not writable by others, or pass another --dir (a session can write elsewhere by absolute path)"
 	fi
 }
 
 # A session nobody watches must not stop at "trust this folder?" (roles/common/files/agent-trust.py, the role's copy).
 # $1 the project (D's repository, else D), $2 the new worktree if any, $3 where the session starts, $4 set when $1 is a
 # repository ($5 --add-dir: for an extra folder, which changes only the refusal's words, with $6 as the name it gives the
-# folder). A trusted project passes its trust to the worktree. Otherwise a folder with nothing for trust to switch
-# on is trusted until the session is stopped (TRUSTED), and any other is refused (TRUST_WHY) unless a person is at
-# the terminal to answer.
+# folder). A trusted project passes its trust to the worktree. Otherwise the folder is trusted until the session is
+# stopped (TRUSTED), whatever it holds; one that is not the user's, or that others can write, is refused (TRUST_WHY)
+# unless a person is at the terminal to answer (trust_needs_owner).
 seed_trust() {
 	local project=$1 wt=$2 start=$3 repo=$4 d out target
 	TRUSTED='' TRUST_WHY=''
@@ -889,7 +909,7 @@ seed_trust() {
 			if [ "$out" = changed ] && [ -z "$wt" ]; then TRUSTED=$target; fi
 			return 0
 		fi
-		# something appeared between the check and the grant: take back what this run granted
+		# the folder's owner or mode changed between the check and the grant: take back what this run granted
 		if [ "$out" = changed ]; then
 			if [ -n "$wt" ]; then trust_run --remove "$target" >/dev/null || true; else trust_run --revoke "$target" >/dev/null || true; fi
 		fi
@@ -903,7 +923,7 @@ seed_trust() {
 # directory you trust?" (its answer there lasts for the session only, but a trusted folder skips the question). Each folder
 # goes through seed_trust as a project of its own, and it is that folder itself, the one the checks looked at, that is
 # granted: never the top of the repository it lies in (a .git file can name any top, through core.worktree), and so a
-# subfolder of a repository does not need the whole repository clean. A folder inside a repository counts as trusted by
+# subfolder of a repository is granted by itself. A folder inside a repository counts as trusted by
 # its own entry, by the trusted top of its repository (trust_up: a real claude start did not ask for a folder below a
 # trusted top) or, for a linked worktree, by its main checkout's; a trusted parent of the repository does not count.
 # The main checkouts of linked folders are in meta (add_main=) before the first grant.

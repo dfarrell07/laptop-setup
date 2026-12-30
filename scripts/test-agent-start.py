@@ -78,14 +78,12 @@ umask > "$d/umask"
 exec sleep 300
 '''
 
-# A find as BSD's (macOS): the GNU-only primaries fail, so a script using one is caught on Linux too. $HOME/find-broken
-# makes the tree search (the one with -prune) fail without output, as an unreadable folder would.
+# A find as BSD's (macOS): the GNU-only primaries fail, so a script using one is caught on Linux too.
 FIND_STUB = '''#!/bin/bash
 for a in "$@"; do
 	case $a in -quit | -printf | -regextype | -executable | -readable | -ignore_readdir_race | -xtype)
 		echo "find: unknown primary or operator: $a" >&2; exit 1 ;;
 	esac
-	if [ "$a" = -prune ] && [ -e "$HOME/find-broken" ]; then echo "find: cannot search" >&2; exit 1; fi
 done
 exec {find} "$@"
 '''
@@ -2292,6 +2290,25 @@ class AgentStartTrust(AgentStartBase):
         self.refused(self.start(*self.run_args(dir=open_to_all)), 'others can write')
         self.assertEqual(self.trusted(state), [])
         self.assertEqual(self.sessions(), [])
+        # a group other than the user's can write it; and a parent others can write could swap or hold files for the folder
+        other = [g for g in os.getgroups() if g != os.getgid()]
+        if other:
+            grouped = self.work / 'grouped'
+            grouped.mkdir()
+            os.chown(grouped, -1, other[0])
+            grouped.chmod(0o770)
+            shutil.rmtree(self.home / 'calls', ignore_errors=True)
+            self.refused(self.start(*self.run_args(dir=grouped)), 'others can write')
+        parent = self.work / 'open-parent'
+        parent.mkdir()
+        (parent / 'mine').mkdir(mode=0o700)
+        parent.chmod(0o777)
+        shutil.rmtree(self.home / 'calls', ignore_errors=True)
+        self.refused(self.start(*self.run_args(dir=parent / 'mine')), f'others can write {parent}')
+        parent.chmod(0o1777)  # sticky, as /tmp is: others cannot swap the folder
+        self.started(dir=parent / 'mine')
+        self.start('stop', 'claude-personal-mine-t1')
+        self.assertEqual(self.trusted(state), [])
 
     def test_codex_and_agy_start_in_a_never_seen_folder_with_agent_files_and_take_trust_back(self):
         self.trust_state()
@@ -3989,7 +4006,7 @@ class AgentStartAddDirAndSettings(AgentStartBase):
                              extra=['--add-dir', str(a)])[1:]).stdout)
             self.start('stop', session)
         self.assertEqual(self.trusted(state), [])
-        # only --dir's own trust (the folder with nothing to switch on) is ever written to their files
+        # only --dir's own trust is ever written to their files
         self.assertNotIn(str(a), codex.read_text())
         self.assertNotIn(str(a), agy.read_text())
 

@@ -96,8 +96,8 @@ agent-start list | stalled | status S | attach S | stop [--if-no-typing] [--if-d
   detached at `origin/HEAD` (else `origin/main` or `origin/master`; fetch first if it may be stale), or at the current `HEAD` with
   `--here`; `--no-worktree`
   works in `--dir` itself. A worktree of a repository the harness already trusts is trusted too, with the role's copy
-  of `agent-trust.py` run by Ansible's python3, and `stop` takes that trust back; any other folder makes the harness
-  ask first, which `run` says, and `agent-start attach` answers.
+  of `agent-trust.py` run by Ansible's python3, and `stop` takes that trust back; any other folder is trusted for the
+  session too (§ "Folder trust"), unless it is not yours or others can write it.
 - **Prompt:** the file's text, under a fixed first line and with a closing request to write `$AGENT_RESULT_FILE`, is
   the harness's initial-prompt argument (`claude "<prompt>"`, `codex "<prompt>"`, `agy -i "<prompt>"`; agy runs with
   the failing browser stand-ins first on `PATH`, `BROWSER` pointing at one and empty displays, since a signed-out agy
@@ -140,9 +140,10 @@ agent-start list | stalled | status S | attach S | stop [--if-no-typing] [--if-d
   it. Any other folder is trusted until the session is stopped, whatever it holds (`.claude`, `.mcp.json`, `CLAUDE.md`,
   `AGENTS.md`, `.codex`, `.gemini`, ..., there or around it): `run` writes the grant for that exact folder (or the new
   worktree) into the harness's own state file, for Claude, Codex and Antigravity alike, and takes it back at stop. The one
-  guard is another user planting such files: a folder that is not yours, or that others can write (it, or a folder
-  between it and the start), is refused with the reason, unless `run` has a terminal, where the session asks and you
-  attach. The helper edits the harness's state file, which a running session of yours rewrites
+  guard is another user planting such files or swapping the folder: one that is not yours, or that others or a group
+  other than yours can write (it, or a folder between it and the start), is refused with the reason, unless `run` has a
+  terminal, where the session asks and you attach. The folders above it up to your home folder must be yours or root's
+  and not writable by others (a sticky `/tmp` is fine) and hold no `.claude`, `.mcp.json` or `CLAUDE.md` of someone else's. The helper edits the harness's state file, which a running session of yours rewrites
   all the time: a busy answer is retried 5 times, 0.3 s apart (`AGENT_START_TRUST_RETRY`, in seconds, which the tests
   shorten; also when taking trust back), and a grant still busy with no terminal is a refusal, never a session left at
   the dialog.
@@ -374,7 +375,8 @@ compaction"). Claude sessions only.
 `agent-start check ARGS` takes the arguments of `run` and goes through the same validation code, so it refuses what `run`
 refuses with the same words and exit code (a bad pair, mode, name, `--via`, prompt file, `--dir`, the personal2 data rule,
 a folder `data-group` answers work for, `--chrome` conditions, a manager session without a repository, a folder that holds
-`agent-start`'s state, a worktree base that does not exist, and the trust refusal for a session without a worktree, a folder that is not yours or that others can write).
+`agent-start`'s state, a worktree base that does not exist, and the trust refusal for a session without a worktree:
+a folder that is not yours or that others can write).
 Where `run` would go on to take the lock and make anything, `check` stops: it creates no state directory, lock,
 worktree or tmux server, starts no harness and changes no trust file. Its one side effect is the
 question `--group auto` and `--group personal` ask: `data-group` can
@@ -389,8 +391,8 @@ With `--add-dir` on a claude pair the line also has `add_trust=` after `trust=`.
 
 - `group` is the resolved group (`--group auto` asks `data-group` as `run` does); the word `guessed=1` follows
   `mode` and `trust` when only the machine's profile says personal.
-- `trust` is `trusted` (the folder or one above it is trusted already), `untrusted` (`run` would grant trust to a folder
-  with nothing to switch on, or refuse; an answer the helper cannot give counts as not trusted, as for `run`) or `unknown`
+- `trust` is `trusted` (the folder or one above it is trusted already), `untrusted` (`run` would grant trust to the folder,
+  or refuse one that is not yours or that others can write; an answer the helper cannot give counts as not trusted, as for `run`) or `unknown`
   (no helper or no state file). It is read only. `add_trust` is the same for the `--add-dir` folders together:
   `untrusted` when any is (`run` would grant it, or refuse, and `check` refuses with `run`'s words), else `unknown`
   when any is, else `trusted`.
