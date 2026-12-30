@@ -1244,7 +1244,8 @@ class MacTests(unittest.TestCase):
     def test_ghostty_gets_argv_and_no_pin_means_no_move(self):
         self.config({"projects": [{"name": "ls", "paths": ["~/src/ls"]}], "terminal": "ghostty"})
         self.run_main("show", "ls")
-        self.assertEqual(self.calls("open")[0], ["-na", "Ghostty", "--args", "--title=agent: ls-1", "-e",
+        self.assertEqual(self.calls("open")[0], ["-na", "Ghostty", "--args", "--title=agent: ls-1",
+                                                 "--quit-after-last-window-closed=true", "-e",
                                                  str(self.bin / "tmux"), "attach-session", "-t", "=ls-1"])
         self.assertEqual(self.calls("aerospace"), [])
 
