@@ -469,7 +469,13 @@ class AgentIssueTests(unittest.TestCase):
         self.assertIn('no pull request called ready', refused())
         self.ready(claim)
         self.assertIn('never merges', refused(session=f'claude-personal-proj-fix-{claim}'))
-        self.assertIn('the commit you reviewed', refused(head=other))
+        self.assertIn('another commit ready', refused(head=other))
+        for env in ({'DELEGATE_DEPTH': '1'},):
+            done = self.run_tool('merge', claim, '--head', HEAD, session='peer', env=env)
+            self.assertIn('never merges', done.stderr)
+        self.git('-C', str(self.work / 'proj'), 'remote', 'set-url', 'origin', 'https://github.com/elsewhere/proj.git')
+        self.assertIn('not the pull request that was called ready', refused())
+        self.git('-C', str(self.work / 'proj'), 'remote', 'set-url', 'origin', 'https://github.com/someone/proj.git')
         for change in ({'headRefOid': other}, {'number': 8}, {'isDraft': True}, {'state': 'CLOSED'}, {'mergeable': 'CONFLICTING'},
                        {'baseRefName': 'release'}, {'statusCheckRollup': [{'conclusion': 'FAILURE'}]}, {'isCrossRepository': True}):
             with self.subTest(change=change):
@@ -478,7 +484,9 @@ class AgentIssueTests(unittest.TestCase):
         self.pr(claim)
         self.ok('merge', claim, '--head', HEAD, session='peer')
         merges = [line for line in (self.work / 'gh.log').read_text().splitlines() if line.startswith('pr merge')]
-        self.assertEqual(merges, [f'pr merge 7 -R someone/proj --rebase --match-head-commit {HEAD}'])
+        self.assertEqual(merges, [f'pr merge 7 -R github.com/someone/proj --rebase --match-head-commit {HEAD}'])
+        for posture in ('agent-issue-posture.json', 'agent-swarm-posture-no-post.json', 'agent-swarm-posture-draft-only.json'):
+            self.assertIn('Bash(*agent-issue merge*)', json.loads((SCRIPT.parent / posture).read_text())['permissions']['deny'])
 
     def test_a_ready_pull_request_is_an_agents_to_merge_for_a_day(self):
         claim = self.request(self.add())

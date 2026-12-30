@@ -58,9 +58,12 @@ request, has a delegate panel review it until nothing blocks, waits for CI, mark
 default branch, green and mergeable (a missing required review does not count).
 It never merges. In a repository of the owner's own it sends the pull request to a running agent that looks after that repository, which
 reviews it and merges it with `agent-issue merge CLAIM --head SHA`. That command takes the repository and the pull request from
-the claim (the developer's own `fix/issue-CLAIM` branch, not a fork), needs SHA to be both the commit reviewed and the one called
-ready, needs the pull request still open, green, mergeable and against the default branch, rebases with `--match-head-commit`, and
-refuses a developer session. It is a narrow path, not a lock: it does not stop a session from calling GitHub itself. What that
+the claim (the developer's own `fix/issue-CLAIM` branch, not a fork), needs SHA to be the commit called ready (that it was reviewed is
+the caller's word), in the same repository and pull request, needs the pull request still open, green, mergeable and against the default branch, rebases with `--match-head-commit`, and
+refuses a developer session (by the session name in the
+environment) and a delegate run; the postures that deny `gh pr merge` deny it too. "Green" means the checks GitHub reports,
+and the base is read just before the merge, which `gh` cannot pin. It is a narrow path, not a lock: it does not stop a
+session from calling GitHub itself. What that
 agent may not merge, such as a looser agent limit, stays the owner's. The developer writes
 its result file only when ready or done, so an unfinished one is resumed after a reboot.
 

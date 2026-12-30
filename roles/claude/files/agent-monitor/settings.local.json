@@ -10,6 +10,7 @@
     ],
     "deny": [
       "Bash(agent-issue add:*)",
+      "Bash(*agent-issue merge*)",
       "Bash(gh:*)",
       "Bash(git:*)",
       "Bash(bash:*)",

@@ -7,6 +7,7 @@
   agent-issue show ID                        one issue's text
   agent-issue status CLAIM                   the claim's pull request now: state, checks, reviews, comments
   agent-issue ready CLAIM --pr N --head SHA  a developer: the panel passed this commit and the pull request is ready
+  agent-issue merge CLAIM --head SHA         an agent: merge the claim's ready pull request at the commit it reviewed
   agent-issue close CLAIM                    give up a claim; its issues can be requested again
   agent-issue resumed                        SessionStart hook: tells a resumed developer to look at its pull request
 
@@ -120,7 +121,7 @@ def locked():
 
 # What a claim holds besides id, repo, issues, state and created; one an older version wrote lacks some of them
 CLAIM_DEFAULTS = {'outcome': '', 'launched': 0, 'started': 0, 'closed': 0, 'host': '', 'session': '', 'name': '', 'dir': '',
-                  'attempts': 0, 'ready': '', 'ready_pr': 0, 'ready_at': 0, 'waiting': 0, 'listed': '', 'stuck': '', 'pr': 0, 'url': '',
+                  'attempts': 0, 'ready': '', 'ready_pr': 0, 'ready_repo': '', 'ready_at': 0, 'waiting': 0, 'listed': '', 'stuck': '', 'pr': 0, 'url': '',
                   'released': False}
 
 
@@ -450,7 +451,7 @@ def cmd_ready(cfg, ident, number, head):
             raise Refused('claim %s is %s now' % (ident, claim['state']))
         if claim['ready_pr'] != number:
             claim['ready_at'] = int(time.time())  # a later push of the same pull request starts no new day
-        claim.update(ready=head, ready_pr=number)
+        claim.update(ready=head, ready_pr=number, ready_repo=pr['repo'])
         save('claims', claim)
     print('recorded %s#%d at %s: if no agent merges it, agentd lists it for Daniel in a day' % (pr['repo'], number, head[:12]))
 
@@ -458,20 +459,25 @@ def cmd_ready(cfg, ident, number, head):
 def cmd_merge(cfg, ident, head):
     """The one merge an agent makes of a developer's fix: the pull request of the claim's own branch, at the commit the developer
     called ready and the merging agent reviewed. Nothing to choose: the repository, number and method come from here."""
+    if DEVELOPER.search(os.environ.get('AGENT_START_SESSION', '')) or os.environ.get('DELEGATE_DEPTH'):
+        raise Refused('a developer session or a delegate run never merges')
     claim = load('claims', ident)
-    if DEVELOPER.search(os.environ.get('AGENT_START_SESSION', '')):
-        raise Refused('a developer session never merges')
+    claim['id'] = ident  # the branch merged is the one of the claim asked for, whatever the record says
     if claim['state'] != 'started' or not claim['ready']:
         raise Refused('claim %s has no pull request called ready' % ident)
     if head != claim['ready']:
-        raise Refused('--head takes the commit you reviewed, and the developer called %s ready' % claim['ready'])
+        raise Refused('the developer called another commit ready: review that one (agent-issue status %s)' % ident)
     pr = pull_request(cfg, claim)
     problem = unready(claim, pr)
-    if not problem and (pr['number'], pr['headRefOid']) != (claim['ready_pr'], head):
-        problem = 'the pull request moved since it was called ready: #%d at %s' % (pr['number'], pr['headRefOid'])
+    if not problem and (pr['repo'], pr['number'], pr['headRefOid']) != (claim['ready_repo'], claim['ready_pr'], head):
+        problem = 'not the pull request that was called ready: %s#%d at %s' % (pr['repo'], pr['number'], pr['headRefOid'])
     if problem:
         raise Refused(problem)
-    command('gh', 'pr', 'merge', str(pr['number']), '-R', pr['repo'], '--rebase', '--match-head-commit', head)
+    with locked():  # closed, or called ready anew, while GitHub was asked
+        now = load('claims', ident)
+        if any(now[key] != claim[key] for key in ('state', 'ready', 'ready_pr', 'ready_repo')):
+            raise Refused('claim %s changed while it was checked' % ident)
+    command('gh', 'pr', 'merge', str(pr['number']), '-R', 'github.com/' + pr['repo'], '--rebase', '--match-head-commit', head)
     print('merged %s#%d at %s' % (pr['repo'], pr['number'], head[:12]))
 
 

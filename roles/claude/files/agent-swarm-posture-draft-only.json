@@ -4,6 +4,7 @@
       "Bash(gh pr review:*)",
       "Bash(gh pr comment:*)",
       "Bash(gh pr merge:*)",
+      "Bash(*agent-issue merge*)",
       "Bash(gh pr close:*)",
       "Bash(gh api -X*)",
       "Bash(gh api * -X*)",
