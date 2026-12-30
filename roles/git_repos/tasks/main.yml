@@ -202,7 +202,7 @@
       ansible.builtin.debug:
         msg: >-
           Skipping repos on {{ _unreachable | map('regex_replace', '^.*@', '') | map('regex_replace', ':[0-9]+$', '')
-             | unique | join(', ') }} this run:
+          | unique | join(', ') }} this run:
           unreachable (VPN down?) on {{ _unreachable | join(', ') }}. Run 'make apply CHUNK=repos' once it answers.
 
     - name: Drop repos on unreachable git hosts
