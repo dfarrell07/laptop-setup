@@ -98,6 +98,12 @@ class PushChecked(unittest.TestCase):
         self.assertNotIn('push-checked: ' + sys.executable, done.stdout, 'no check ran')
         self.assertFalse(self.pushed())
 
+    def test_a_failed_git_status_stops_the_push_instead_of_skipping_the_check(self):
+        shutil.rmtree(self.repo / '.git')
+        done = self.run_tool('--test', 'scripts/test-ok.py', '--', '-u', 'origin', 'work')
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('git status failed', done.stderr)
+
     def test_an_untracked_file_does_not_block_the_push(self):
         (self.repo / 'scratch.txt').write_text('x\n')
         done = self.run_tool('--test', 'scripts/test-ok.py', '--', '-u', 'origin', 'work')

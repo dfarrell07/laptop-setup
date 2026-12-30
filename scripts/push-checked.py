@@ -48,7 +48,10 @@ def main(argv):
             print(f'push-checked: no such test in this repository: {name}', file=sys.stderr)
             return 2
     dirty = subprocess.run(['git', 'status', '--porcelain', '--untracked-files=no'], cwd=ROOT, capture_output=True, text=True)
-    if dirty.returncode == 0 and dirty.stdout.strip():
+    if dirty.returncode:
+        print('push-checked: git status failed: %s' % dirty.stderr.strip(), file=sys.stderr)
+        return 2
+    if dirty.stdout.strip():
         print('push-checked: uncommitted changes to tracked files: the checks would run on them, but the push sends only the commits;\n'
               'commit or set them aside first\n' + dirty.stdout.rstrip(), file=sys.stderr)
         return 2
