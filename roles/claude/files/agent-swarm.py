@@ -1150,7 +1150,7 @@ def agent_start_check(report, where, agent, spec, settings):
                          'agent needs a folder data-group confirms')
         else:
             report.warn(where, 'only the machine\'s profile says this folder is personal (guessed=1)')
-    if facts.get('trust') != 'trusted':
+    if facts.get('trust') not in ('trusted', 'untrusted'):  # untrusted and not refused: run grants the folder for the session
         report.warn(where, 'folder trust is %s: a fire may be refused until the folder is trusted' % facts.get('trust'))
 
 

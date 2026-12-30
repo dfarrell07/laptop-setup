@@ -1212,8 +1212,6 @@ class Host(SwarmBase):
              "'agent-start check resolved %s=%s", 'error'),
             ({'AF_OUT': 'ok pair=claude/personal content=personal mode=auto trust=trusted guessed=1'},
              "only the machine's profile says", "report.warn(where, 'only the machine", 'warning'),
-            ({'AF_OUT': 'ok pair=claude/personal content=personal mode=auto trust=untrusted'}, 'folder trust is untrusted',
-             "report.warn(where, 'folder trust is %s", 'warning'),
             ({'AF_OUT': 'ok pair=claude/personal content=personal mode=auto trust=unknown'}, 'folder trust is unknown',
              "report.warn(where, 'folder trust is %s", 'warning'),
         ]
