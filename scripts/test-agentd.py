@@ -3061,6 +3061,14 @@ esac
         hung = int((self.home / 'hung').read_text())
         state = lambda: subprocess.run(['ps', '-o', 'stat=', '-p', str(hung)], capture_output=True, text=True).stdout  # noqa: E731
         self.assertTrue(wait_for(lambda: state()[:1] in ('', 'Z')), 'what it waited on is ended too')
+        (self.home / 'hung').unlink()
+        run = subprocess.Popen(['agentd', 'upkeep'], env=self.env(), cwd=self.mgr_dir, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+        self.assertTrue(wait_for(lambda: (self.home / 'hung').exists() and (self.home / 'hung').read_text().strip()))
+        run.terminate()  # as launchd does when an apply unloads the job
+        self.assertEqual(run.wait(timeout=20), 143)
+        hung = int((self.home / 'hung').read_text())
+        self.assertTrue(wait_for(lambda: state()[:1] in ('', 'Z')), 'the run ends with its job')
         executable(self.home / '.local/bin/agent-getty', '#!/bin/sh\nexit 1\n')  # and a run that ends keeps its status and output
         self.agents_json({'cwd': str(self.mgr_dir), 'status': 'busy', 'kind': 'interactive'})
         result = self.manager('upkeep')
