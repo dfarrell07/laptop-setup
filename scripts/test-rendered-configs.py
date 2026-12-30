@@ -1467,7 +1467,8 @@ class RenderedConfigTests(unittest.TestCase):
     def test_bar_text_follows_the_open_workspaces_in_levels_and_drops_no_field(self):
         """The bar's text gets the room the least wide active output leaves next to the workspace buttons open now (name
         length + 2 each): few workspaces or a wide display, the clear text; more or narrower, shorter a level at a time
-        (shorter names, no units, no labels, only the first load average last), no field but the network totals dropped, a
+        (shorter names, no units, no labels, only the first load average last), no field dropped but the network totals, and those
+        only after the last level, a
         count on every agent shown, the VM count at every level; with no sway or jq the assumed width and ten buttons; fit off leaves
         the full text."""
         blocks = ('[{"name":"cpu_usage","full_text":"CPU 09%"},{"name":"load","full_text":"LOAD 0.95 0.40 0.36"},'
@@ -1526,7 +1527,7 @@ class RenderedConfigTests(unittest.TestCase):
         disks = lambda arr: [b['full_text'] for b in arr if b['name'] == 'disk_info']
         full = run(0)
         self.assertEqual(run(0, sway=False), full)
-        names_of = lambda arr: [b['name'] for b in arr if b['name'] != 'netsum']  # the totals go first
+        names_of = lambda arr: [b['name'] for b in arr if b['name'] != 'netsum']  # the totals may go, last
         clear = by_name(full)
         self.assertEqual({k: clear[k] for k in ('load', 'agents', 'temp_GPU', 'memory', 'battery', 'volume', 'wireless')},
                          {'load': 'LOAD 0.95 0.40 0.36', 'agents': 'Claude 2 Codex 1', 'temp_GPU': 'GPU 37.0\u00b0C',
@@ -1536,21 +1537,21 @@ class RenderedConfigTests(unittest.TestCase):
         self.assertEqual(disks(full), ['/ 259.2/952.3G', '/tmp 812.0M/1.1T'])
         # the width is the text plus the one button of the one workspace (1 + 2); a cell less and it shortens
         self.assertEqual(run(cells(full) + 3), full)
-        # the totals go alone, before anything is shortened
-        without = [b for b in full if b['name'] != 'netsum']
-        if without != full:
-            self.assertEqual(run(cells(full) + 2), without)
         # one run per level, each told to fit in one cell less than the last one took
-        levels, width = [], cells(without) + 2
-        while len(levels) < 8:
+        levels, width = [], cells(full) + 2
+        while len(levels) < 9:
             arr = run(width)
             if levels and cells(arr) == cells(levels[-1]):
                 break
             levels.append(arr)
             width = cells(arr) + 2
-        self.assertEqual(len(levels), 6)
-        for arr in levels:  # only the totals are dropped
-            self.assertEqual([b['name'] for b in arr], names_of(full))
+        every = [b['name'] for b in full]
+        for arr in levels[:6]:  # shortened, with every field and the totals
+            self.assertEqual([b['name'] for b in arr], every)
+        # past the last level the totals go, alone (absent on a host with no default route)
+        self.assertEqual(len(levels), 6 + ('netsum' in every))
+        if 'netsum' in every:
+            self.assertEqual(levels.pop(), [b for b in levels[5] if b['name'] != 'netsum'])
         texts = [by_name(arr) for arr in levels]
         # 1 shorter names, a count on every agent; the load averages all stay
         self.assertEqual((texts[0]['agents'], texts[0]['load'], texts[0]['volume'], texts[0]['wireless']),
@@ -1588,7 +1589,7 @@ class RenderedConfigTests(unittest.TestCase):
         self.assertLessEqual(cells(ten_default), 235 - 30)
         # the display: its width in logical pixels over 6.54 per character, less the buttons
         px = lambda room: -(-room * 654 // 100)  # least pixel width giving that many characters
-        small = [('eDP-1', px(cells(without) + 2), True, True)]
+        small = [('eDP-1', px(cells(full) + 2), True, True)]
         big = [('DP-1', 2560, True, True)]
         self.assertEqual(run(1, displays=small), levels[0])  # the laptop panel alone: shorter
         self.assertEqual(run(1, displays=[('eDP-1', px(cells(full) + 3), True, True)]), full)
