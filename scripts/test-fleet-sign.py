@@ -1452,7 +1452,7 @@ class FleetSign(Case):
     def test_a_folder_that_is_not_trusted_is_on_the_screen_before_the_touches(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         tool = self.home / '.local/bin/agent-swarm'
-        warning = 'warning: agent mon: folder trust is untrusted: a fire may be refused until the folder is trusted'
+        warning = 'warning: agent mon: folder trust is unknown: a fire may be refused until the folder is trusted'
         tool.write_text(tool.read_text().replace('#!/bin/sh\n', f'#!/bin/sh\n[ "$1" = validate ] && echo "{warning}" >&2\n', 1))
         self.assertEqual(self.go(), 0, self.text())
         self.assertLess(self.out.index(f'fleet-sign:   | {warning}'), next(i for i, line in enumerate(self.out) if 'TOUCH NEEDED' in line))
