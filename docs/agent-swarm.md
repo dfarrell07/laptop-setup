@@ -348,7 +348,9 @@ stop NAME` clears it sooner) or the switch being off exits 1 and the line says w
 It fails closed: a snapshot whose signature or digest no longer verifies, or a call from inside an agent-start session that
 has an agent to start (with none it is only a check, with the exit code a run would give), starts nothing and exits 1. An agent
 that no longer fits this machine (its folder, or whatever `agent-start check` refuses, such as an `open` folder while `gh` is
-logged out) is not started, uses none of its starts and makes the run `failed`; the others start. Nothing applied yet is
+logged out) is not started, uses none of its starts and makes the run `failed`; the others start. So is a Claude agent while
+`api.anthropic.com` takes no connection (after a boot without a network, say): Claude started offline gives its first prompt up after
+about 4 minutes and idles for good, and that session would read as running. Nothing applied yet is
 `no-snapshot`: nothing to ensure, exit 0 (a removed `applied/current` after a serial was applied is `unverified`, exit 1). An
 applied spec that does not name this machine at all (the hostname changed, or `agent_swarm_machine` has a typo) is
 `machine-not-in-spec`, exit 1, and `status` reports it as an error with `verified: false`; a spec that names the machine with
