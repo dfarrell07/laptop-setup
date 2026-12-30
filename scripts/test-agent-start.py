@@ -368,6 +368,20 @@ runpy.run_path(real, run_name='__main__')
             release()
 
 
+    def hold_the_run_lock(self):
+        # the lock a run takes where it takes it: a flock file on Linux with util-linux, else (macOS) the link lock, which
+        # names a live pid. Returns the function that lets it go.
+        if sys.platform.startswith('linux') and shutil.which('flock'):
+            lock = open(self.state() / 'lock.flock', 'a')
+            self.addCleanup(lock.close)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return lambda: fcntl.flock(lock, fcntl.LOCK_UN)
+        link = self.state() / 'lock'
+        os.symlink(str(os.getpid()), link)
+        self.addCleanup(lambda: link.unlink(missing_ok=True))
+        return lambda: link.unlink(missing_ok=True)
+
+
 @unittest.skipUnless(TMUX, 'tmux not installed')
 class AgentStartRefusals(AgentStartBase):
     """Requests that are refused, and what each one leaves behind (nothing)."""
@@ -1860,9 +1874,7 @@ class AgentStartListStopReap(AgentStartBase):
         self.assertTrue(wait_for(lambda: (self.state() / S / 'launched').exists()))
         # run has let go of its lock by now: a flock on Linux, elsewhere a link naming a live pid
         if sys.platform.startswith('linux'):
-            lock = open(self.state() / 'lock.flock', 'a')
-            self.addCleanup(lock.close)
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            release = self.hold_the_run_lock()
         else:
             (self.state() / 'lock').symlink_to(str(os.getpid()))
             self.addCleanup((self.state() / 'lock').unlink, missing_ok=True)
@@ -3354,7 +3366,7 @@ class AgentStartSwarm(AgentStartBase):
 
     def test_stop_ends_a_harness_that_ignores_the_hangup_before_its_worktree_goes(self):
         (self.bin / 'claude').write_text('#!/bin/bash\ntrap "" HUP TERM\necho $$ > "$HOME/harness.pid"\n'
-                                         'setsid sh -c \'echo $$ > "$HOME/build.pid"; exec sleep 300\' &\nwhile :; do sleep 1; done\n')
+                                         'perl -MPOSIX -e \'POSIX::setsid(); exec @ARGV\' sh -c \'echo $$ > "$HOME/build.pid"; exec sleep 300\' &\nwhile :; do sleep 1; done\n')
         self.started(extra=['--no-worktree'])
         files = [self.home / 'harness.pid', self.home / 'build.pid']  # the build has a session of its own, as claude's commands do
         self.assertTrue(wait_for(lambda: all(f.exists() and f.read_text().strip() for f in files)))
@@ -3368,7 +3380,7 @@ class AgentStartSwarm(AgentStartBase):
 
     def test_stop_ends_what_stays_after_the_hang_up_whichever_pane_is_selected(self):
         # the harness leaves on the hang-up, what it started does not; the owner has split the window meanwhile
-        (self.bin / 'claude').write_text('#!/bin/bash\nsetsid bash -c \'trap "" HUP; echo $$ > "$HOME/build.pid"; '
+        (self.bin / 'claude').write_text('#!/bin/bash\nperl -MPOSIX -e \'POSIX::setsid(); exec @ARGV\' bash -c \'trap "" HUP; echo $$ > "$HOME/build.pid"; '
                                          'exec sleep 300\' &\nwhile :; do sleep 1; done\n')
         self.started(extra=['--no-worktree'])
         pid_file = self.home / 'build.pid'
@@ -4771,9 +4783,7 @@ class AgentStartResume(AgentStartBase):
         self.started(name='zz', extra=[*keep, '--title', 'Other'])
         mark = self.state() / S / 'revive-try'  # of an earlier failed try
         mark.write_text('4 1\n')
-        lock = open(self.state() / 'lock.flock', 'a')
-        self.addCleanup(lock.close)
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        release = self.hold_the_run_lock()
         script = 'agent-start'
         if older:  # the one-shot is gone by the time the sweep reaches the older session
             said = 'echo "not revived: $s (a session started meanwhile has its title)"; '
@@ -4787,7 +4797,7 @@ class AgentStartResume(AgentStartBase):
         meta = self.state() / other / 'meta'  # as if it had started under the title just now
         meta.write_text(meta.read_text().replace('title=Other', 'title=chief'))
         (meta.parent / 'meta.sum').write_text(self.digest(meta.parent))
-        fcntl.flock(lock, fcntl.LOCK_UN)
+        release()
         out, err = waiting.communicate(timeout=60)
         self.assertEqual(waiting.returncode, 0, out + err)
         self.assertIn(f'not revived: {S} ', out)
@@ -4822,25 +4832,17 @@ class AgentStartResume(AgentStartBase):
         # (Restart=on-failure), and that only helps when the failed try left the session as it found it
         _, sid = self.kept()
         self.reboot()
-        lock = open(self.state() / 'lock.flock', 'a')
-        self.addCleanup(lock.close)
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        release = self.hold_the_run_lock()
         busy = self.start('revive', AGENT_START_LOCK_WAIT='3')
         self.assertEqual(busy.returncode, 1, busy.stdout + busy.stderr)
         self.assertEqual(len(self.calls()), 1)
         self.assertIn(f'would revive {S}', self.start('revive', '--dry-run').stdout)
-        fcntl.flock(lock, fcntl.LOCK_UN)
+        release()
         again = self.start('revive')
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertTrue(wait_for(lambda: len(self.calls()) == 2))
         argv = self.argv(self.calls()[1])
         self.assertEqual(argv[argv.index('--resume') + 1], sid)
-
-    def hold_the_run_lock(self):
-        lock = open(self.state() / 'lock.flock', 'a')
-        self.addCleanup(lock.close)
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        return lock
 
     def test_a_revive_that_could_not_take_the_lock_parks_no_older_session_of_the_title(self):
         self.started(extra=['--keep', '--title', 'Chief'])
@@ -4860,14 +4862,14 @@ class AgentStartResume(AgentStartBase):
     def test_a_revive_waiting_for_the_lock_resumes_the_conversation_recorded_when_it_gets_it(self):
         self.kept()
         self.reboot()
-        lock = self.hold_the_run_lock()
+        release = self.hold_the_run_lock()
         waiting = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'revive', S], env=self.env(),
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.work)
         log = self.state() / 'agent-start.log'
         self.assertTrue(wait_for(lambda: f'revive {S}' in log.read_text()))
         new = '22222222-2222-4222-8222-222222222222'  # a restart or /clear changed it while the lock was awaited
         (self.state() / S / 'conversation').write_text(new + '\n')
-        fcntl.flock(lock, fcntl.LOCK_UN)
+        release()
         out, err = waiting.communicate(timeout=60)
         self.assertEqual(waiting.returncode, 0, out + err)
         self.assertTrue(wait_for(lambda: len(self.calls()) == 2))
@@ -4901,13 +4903,13 @@ class AgentStartResume(AgentStartBase):
         subprocess.run(['tmux', '-S', str(self.sock()), 'respawn-pane', '-k', '-t', f'={S}:',
                         f'while [ ! -e {go} ]; do sleep 0.2; done; echo working; sleep 300'], check=True)
         time.sleep(3)
-        lock = self.hold_the_run_lock()
+        release = self.hold_the_run_lock()
         waiting = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'reap', '--older-than', '2s'], env=self.env(),
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.work)
         time.sleep(2)  # past its look at the sessions, at the lock
         go.write_text('')
         time.sleep(1)  # its output is the activity
-        fcntl.flock(lock, fcntl.LOCK_UN)
+        release()
         out, err = waiting.communicate(timeout=60)
         self.assertEqual(waiting.returncode, 0, out + err)
         self.assertNotIn('reaping', out)
@@ -5058,9 +5060,7 @@ class AgentStartResume(AgentStartBase):
     def test_a_revive_does_not_start_a_session_the_owner_quit_while_it_waited_for_the_lock(self):
         _, sid = self.kept()
         self.reboot()
-        lock = open(self.state() / 'lock.flock', 'a')
-        self.addCleanup(lock.close)
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        release = self.hold_the_run_lock()
         waiting = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'revive'],
                                    env=self.env(AGENT_START_LOCK_WAIT='30'), stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, text=True, cwd=self.work)
@@ -5068,7 +5068,7 @@ class AgentStartResume(AgentStartBase):
         log = self.state() / 'agent-start.log'
         self.assertTrue(wait_for(lambda: log.exists() and f'revive {S}' in log.read_text()))
         (self.state() / S / 'exited').write_text('0\n')  # a clean quit, as the owner's
-        fcntl.flock(lock, fcntl.LOCK_UN)
+        release()
         out, err = waiting.communicate(timeout=60)
         self.assertEqual(waiting.returncode, 0, out + err)
         self.assertIn(f'not cut off: {S}', out)
