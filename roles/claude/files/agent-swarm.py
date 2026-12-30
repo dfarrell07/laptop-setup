@@ -78,6 +78,8 @@ SERIAL_MAX = 2 ** 63 - 1
 KEEP_OLD = 5  # snapshots kept besides the current one
 ENSURE_FILE = 'ensure.json'  # in the state folder: the last ensure run, counts only (board rows read it)
 ENSURE_STARTS = 'ensure-starts.json'  # in the state folder: when ensure last started each standing agent
+STALL_GRACE = 1800  # seconds a session stays stalled before ensure replaces it
+STALL_RESTARTS = ('hung',)  # the stalls a new session clears: a limit resumes by itself, and its text may only be quoted
 ENSURE_SPECS = 'ensure-specs.json'  # in the state folder: the definition ensure last started each standing agent with
 ENSURE_MAX_STARTS = 3  # starts of one standing agent ensure makes in ENSURE_WINDOW seconds and one boot, then it gives up
 ENSURE_DAY_STARTS = 12  # and in ENSURE_WINDOW over all boots: an agent that takes the machine down is not started for ever
@@ -2185,14 +2187,16 @@ def read_ensure_book(settings):
 
         def times(key):
             return dict((k, [t for t in v if number(t)]) for k, v in book[key].items() if isinstance(v, list))
+        stalled = book.get('stalled')
         return {'starts': times('starts'), 'refused': times('refused'),
-                'dead': dict((k, v) for k, v in book['dead'].items() if number(v))}
+                'dead': dict((k, v) for k, v in book['dead'].items() if number(v)),
+                'stalled': dict((k, v) for k, v in stalled.items() if number(v)) if isinstance(stalled, dict) else {}}
     except (FileNotFoundError, Missing):
         pass
     except (OSError, ValueError, OverflowError, RecursionError, SwarmError):
         say('warning: %s is damaged: nothing is started until it is removed' % path, sys.stderr)
-        return {'starts': {}, 'refused': {}, 'dead': {}, 'damaged': True}
-    return {'starts': {}, 'refused': {}, 'dead': {}}
+        return {'starts': {}, 'refused': {}, 'dead': {}, 'stalled': {}, 'damaged': True}
+    return {'starts': {}, 'refused': {}, 'dead': {}, 'stalled': {}}
 
 
 def read_ensure_specs(settings):
@@ -2209,7 +2213,7 @@ def read_ensure_specs(settings):
 def fingerprint(spec, agent):
     """What a standing agent is started from: its fields and its prompt."""
     body = spec.files.get(agent['prompt'], b'')
-    fields = json.dumps([agent.get(k) for k in AGENT_FIELDS], sort_keys=True, default=str).encode('utf-8')
+    fields = json.dumps([agent.get(k) for k in AGENT_FIELDS + ('worktree',)], sort_keys=True, default=str).encode('utf-8')
     return hashlib.sha256(fields + b'\0' + body).hexdigest()
 
 
@@ -2265,10 +2269,22 @@ def shown_refusal(why):
     return head + sep + tail[:300] if sep else why[:300]
 
 
-def stop_dead(settings, agent, session):
+def stalled_sessions(settings):
+    """{session: kind} from `agent-start stalled`: the running sessions whose screen looks stuck. None for no answer."""
+    try:
+        run = subprocess.run([settings['agent_start'], 'stalled'], stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if run.returncode != 0:
+        return None
+    rows = [line.split('\t') for line in run.stdout.decode('utf-8', 'replace').split('\n')]
+    return dict((r[0], r[2]) for r in rows if len(r) >= 3)
+
+
+def stop_dead(settings, agent, session, only='--if-dead'):
     try:
         # bytes, decoded here: text mode would turn a CR in a path into a line end
-        run = subprocess.run([settings['agent_start'], 'stop', '--if-dead', '--if-swarm', agent['pair'], agent['dir'], session],
+        run = subprocess.run([settings['agent_start'], 'stop', only, '--if-swarm', agent['pair'], agent['dir'], session],
                              stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
         stdout, stderr = (b.decode('utf-8', 'replace') for b in (run.stdout, run.stderr))
     except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
@@ -2448,13 +2464,21 @@ def cmd_ensure(args, settings):
             return True
         todo = []
         started_as = read_ensure_specs(settings)
-        outdated = False
+        outdated = stuck_seen = False
+        stuck = False  # not asked yet
         for agent in standing:
             session = session_prefix(agent['pair'], agent['dir']) + agent['name']
             found = sessions.get(session)
+            old = started_as.get(agent['name'])
+            earlier = old and old['session'] != session and sessions.get(old['session'])
+            if not found or found[0] != 'running':
+                book['stalled'].pop(agent['name'], None)
             row = {'name': agent['name'], 'session': session, 'state': 'missing', 'why': '', 'pair': agent['pair'],
                    'dir': agent['dir'], 'title': launch_title(agent)}
-            if found and not found[1]:
+            if earlier and earlier[:2] == ('running', True):
+                row.update(state='blocked', why='its session from before its folder or pair changed still runs: agent-start stop '
+                           '%s' % old['session'])
+            elif found and not found[1]:
                 row.update(state='blocked', why='a session of that name that the swarm did not start is there: left alone')
             elif found and session_identity(settings, session) != (agent['pair'], agent['dir']):
                 row.update(state='blocked', why='a swarm session of that name for another folder or pair is there, or '
@@ -2463,24 +2487,38 @@ def cmd_ensure(args, settings):
                 row['state'] = 'running'
                 book['dead'].pop(agent['name'], None)
                 book['refused'].pop(agent['name'], None)  # started by hand since: the old refusals say nothing about the next start
-                old = started_as.get(agent['name'])
                 if old and old['session'] == session and old['spec'] != fingerprint(spec, agent):
                     # a live session is never stopped here: say so until someone does
                     row['why'] = ('runs an older definition than the applied one: close it with `agentd stop %s` and the '
                                   'next run starts it anew' % agent['name'])
                     outdated = True
+                if stuck is False:
+                    stuck = stalled_sessions(settings)
+                kind = None if stuck is None else stuck.get(session)  # no answer keeps the grace as it was
+                if kind:
+                    stuck_seen = True
+                    row['why'] = (row['why'] + '; ' if row['why'] else '') + 'stalled: %s' % kind
+                if kind in STALL_RESTARTS:
+                    since = book['stalled'][agent['name']] = min(book['stalled'].get(agent['name'], now), now)
+                    row['why'] += ' for %ds' % (now - since)
+                    if now - since >= STALL_GRACE:
+                        todo.append((agent, row, 'stalled'))
+                elif stuck is not None:
+                    book['stalled'].pop(agent['name'], None)
             elif found:
                 # a time after now (the clock was stepped back since) is one of this run: the grace counts from now, never negative
                 since = book['dead'][agent['name']] = min(book['dead'].setdefault(agent['name'], now), now)
                 row.update(state='dead', why='%s for %ds' % (found[0], now - since))
                 if now - since >= DEAD_GRACE:
-                    todo.append((agent, row, True))
+                    todo.append((agent, row, 'dead'))
             else:
                 book['dead'].pop(agent['name'], None)
-                todo.append((agent, row, False))
+                todo.append((agent, row, ''))
             out['agents'].append(row)
         # a blocked agent stays down until the owner looks
-        out['result'] = 'failed' if outdated or any(r['state'] == 'blocked' for r in out['agents']) else 'ok'
+        # a plan and a named run do not fail on a warning: agentd stop and fleet ensure act on their exit code
+        warned = (outdated or stuck_seen) and not plan_only and not name
+        out['result'] = 'failed' if warned or any(r['state'] == 'blocked' for r in out['agents']) else 'ok'
         if not name:  # an agent the applied spec no longer declares, still running: nothing else lists it
             declared = set(a['name'] for a in standing)
             for dropped, old in sorted(started_as.items()):
@@ -2576,6 +2614,12 @@ def cmd_ensure(args, settings):
                                   % (beside, row['title']))
                     out['result'] = 'failed'
                     continue
+                if dead == 'stalled':  # a title another session holds would refuse the new start: keep the one there is
+                    holders = [s for s in title_holders(agent, sessions) if s != row['session']]
+                    if holders:
+                        row['why'] += '; not restarted while %s has its title' % ', '.join(holders)
+                        out['result'] = 'failed'
+                        continue
                 account = (agent['pair'], agent['model'])
                 if refused_accounts.get(account, 0) >= 2:  # two agents said so: it is the account, and the rest would only ask again
                     row['why'] = '%s is logged out or out of quota: started once it works again' % agent['pair']
@@ -2590,7 +2634,10 @@ def cmd_ensure(args, settings):
                 if ahead:
                     save_book()  # clamped: a date far ahead must not keep counting as now at every run
                 if not row['starts_left']:
-                    row.update(state='gave-up', why=gave_up(agent['name']))
+                    if dead == 'stalled':  # it still runs
+                        row['why'] += '; ' + gave_up(agent['name'])
+                    else:
+                        row.update(state='gave-up', why=gave_up(agent['name']))
                     out['result'] = 'failed'
                     continue
                 recent.append(now)
@@ -2599,7 +2646,21 @@ def cmd_ensure(args, settings):
                     row['why'] = 'could not record the attempt in %s: not started' % ENSURE_STARTS
                     out['result'] = 'failed'
                     continue
-                if dead:
+                if dead == 'stalled':
+                    if agent['prompt'] not in spec.files or (stalled_sessions(settings) or {}).get(row['session']) not in STALL_RESTARTS:  # it moved on meanwhile
+                        cancel(recent, row, now)
+                        continue
+                    why, kept = stop_dead(settings, agent, row['session'], '--if-no-typing')
+                    if kept:
+                        row['kept_worktree'] = kept
+                    if why:
+                        row['why'] = why
+                        out['result'] = 'failed'
+                        cancel(recent, row, now)
+                        continue
+                    book['stalled'].pop(agent['name'], None)
+                    row.update(state='missing', why='its hung session was stopped')
+                elif dead:
                     try:  # the list is read again just before the stop: a session resumed meanwhile is left alone
                         again = agent_start_sessions(settings).get(row['session'])
                     except SwarmError as exc:
@@ -2686,7 +2747,7 @@ def cmd_ensure(args, settings):
                     if code in (3, 4, 5) or refusal:
                         cancel(recent, row, now)
                 else:
-                    row.update(state='started', session=session or row['session'])
+                    row.update(state='started', session=session or row['session'], why='')
                     # an apply that landed during the start (it takes minutes) may have dropped the agent: say so and fail the run, never stop it
                     left = None
                     try:

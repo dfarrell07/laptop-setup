@@ -2230,6 +2230,8 @@ status) printf 'session: %s\\nstate: running\\npair=%s\\ndir=%s\\nvia=swarm\\n' 
 stop) [ -z "$AF_RESUMED" ] || cp "$AF_RESUMED" "$AF_LIST2"
      [ -z "$AF_KEPT" ] || echo "kept-worktree: $AF_KEPT"
      [ "${AF_STOP_RC:-0}" = 0 ] || { echo "agent-start: cannot stop" >&2; exit "$AF_STOP_RC"; } ;;
+stalled) [ "${AF_STALLED_RC:-0}" = 0 ] || exit "$AF_STALLED_RC"
+     [ -z "$AF_STALLED" ] || printf '%b' "$AF_STALLED" ;;
 esac
 '''
 LIST_HEAD = 'SESSION STATE RESULT STARTED AGE IDLE PAIR TITLE DIR\n'
@@ -2560,7 +2562,7 @@ class Ensure(Snapshot):
         self.assertEqual((data['agents'][0]['state'], data['running'], data['missing']), ('blocked', 0, 1))
         self.assertEqual(self.calls(), [])
         # mutant: the foreign session counted as running
-        mutant = self.mutant(("            if found and not found[1]:\n", "            if False:\n"))
+        mutant = self.mutant(("            elif found and not found[1]:\n", "            elif False:\n"))
         _, data, _ = self.ensure(module=mutant)
         self.assertEqual((data['agents'][0]['state'], data['running']), ('running', 1))
 
@@ -3048,7 +3050,7 @@ class Ensure(Snapshot):
             self.book(dead={'chief': time.time() - SWARM.DEAD_GRACE - 5})
             _, data, _ = self.ensure(expect=code)
             self.assertEqual((data['agents'][0]['state'], self.calls()), (state, []))
-            self.assertEqual(self.read_book(), {'starts': {'chief': []}, 'refused': {}, 'dead': {}})
+            self.assertEqual(self.read_book(), {'starts': {'chief': []}, 'refused': {}, 'dead': {}, 'stalled': {}})
         # a failed second listing says nothing: the attempt is taken back and the dead-since time stays
         (self.tmp / 'list2').unlink()
         self.log.write_text('')
@@ -3056,12 +3058,12 @@ class Ensure(Snapshot):
         self.book(dead={'chief': since})
         _, data, _ = self.ensure(env={'AF_LIST_FAIL2': '1'}, expect=1)
         self.assertEqual((data['result'], self.calls()), ('failed', []))
-        self.assertEqual(self.read_book(), {'starts': {'chief': []}, 'refused': {}, 'dead': {'chief': since}})
+        self.assertEqual(self.read_book(), {'starts': {'chief': []}, 'refused': {}, 'dead': {'chief': since}, 'stalled': {}})
         # output that is not text is the same: a failed listing, the attempt taken back
         self.log.write_text('')
         _, data, _ = self.ensure(env={'AF_LIST_BAD2': '1'}, expect=1)
         self.assertEqual((data['result'], self.calls()), ('failed', []))
-        self.assertEqual(self.read_book(), {'starts': {'chief': []}, 'refused': {}, 'dead': {'chief': since}})
+        self.assertEqual(self.read_book(), {'starts': {'chief': []}, 'refused': {}, 'dead': {'chief': since}, 'stalled': {}})
         # mutant: no second look
         mutant = self.mutant(("                    if again is False or again is None or again[0] == 'running' or not again[1]:\n",
                               "                    if False:\n"))
@@ -3168,6 +3170,101 @@ class Ensure(Snapshot):
             self.ensure(module=mutant, env={'AF_RUN_RC': '3'}, expect=1)
         self.assertEqual(len(self.calls()), 8)
 
+    def stalled(self, kind):
+        return mock.patch.dict(self.env, AF_STALLED='%s\\tclaude/personal+swarm\\t%s\\tsome screen\\n' % (CHIEF_SESSION, kind))
+
+    def test_an_agent_stalled_on_a_limit_or_hung_screen_is_restarted_after_the_grace(self):
+        for kind in ('hung',):
+            self.book()
+            self.row('running')
+            self.log.write_text('')
+            with self.stalled(kind):
+                _, data, _ = self.ensure()
+                self.assertEqual(self.calls(), [], kind)  # first sight: its grace starts
+                self.assertIn('stalled: %s' % kind, data['agents'][0]['why'])
+                self.assertEqual(data['result'], 'failed')
+                since = self.read_book()['stalled']['chief']
+                self.book(stalled={'chief': since - SWARM.STALL_GRACE})
+                _, data, _ = self.ensure()
+            stop, run = self.calls()
+            self.assertEqual(stop, 'stop --if-no-typing --if-swarm claude/personal %s %s' % (self.root / 'other', CHIEF_SESSION))
+            self.assertTrue(run.startswith('run '), run)
+            self.assertEqual((data['agents'][0]['state'], data['agents'][0]['why']), ('started', ''), kind)
+            self.assertNotIn('chief', self.read_book().get('stalled', {}))
+
+    def test_a_stall_that_passes_or_needs_the_owner_stops_nothing(self):
+        self.row('running')
+        for kind in ('login', 'error', 'unchecked', 'limit'):  # a limit resumes by itself, or its text is only quoted
+            self.book(stalled={'chief': 0})
+            with self.stalled(kind):
+                _, data, _ = self.ensure()
+            self.assertIn('stalled: %s' % kind, data['agents'][0]['why'])
+            self.assertEqual((data['result'], self.calls()), ('failed', []), kind)
+        self.book(stalled={'chief': 0})
+        _, data, _ = self.ensure(expect=0)  # it moved on: forgotten
+        self.assertEqual((data['agents'][0]['why'], self.read_book()['stalled'], self.calls()), ('', {}, []))
+        self.settings['ensure_enabled'] = False
+        self.save_settings()
+        self.book(stalled={'chief': 0})
+        with self.stalled('hung'):
+            self.ensure()
+        self.assertEqual(self.calls(), [])
+
+    def test_a_refused_stop_of_a_stalled_agent_starts_nothing_and_counts_nothing(self):
+        self.row('running')
+        self.book(stalled={'chief': 0})
+        with self.stalled('hung'), mock.patch.dict(self.env, AF_STOP_RC='1'):
+            code, data, _ = self.ensure()
+        self.assertEqual((code, [c.split(' ')[0] for c in self.calls()]), (1, ['stop']))
+        self.assertIn('cannot stop', data['agents'][0]['why'])
+        self.assertEqual(self.read_book()['starts'].get('chief', []), [])
+
+    def test_a_start_refused_after_the_stop_of_a_hung_agent_is_not_reported_as_running(self):
+        self.row('running')
+        self.book(stalled={'chief': 0})
+        with self.stalled('hung'), mock.patch.dict(self.env, AF_RUN_RC='3'):
+            code, data, _ = self.ensure()
+        self.assertEqual([c.split(' ')[0] for c in self.calls()], ['stop', 'run'])
+        self.assertEqual((code, data['agents'][0]['state'], data['running']), (1, 'missing', 0))
+
+    def test_a_failed_stalled_listing_keeps_the_grace_and_another_kind_ends_it(self):
+        self.row('running')
+        self.book(stalled={'chief': 5})
+        with mock.patch.dict(self.env, AF_STALLED_RC='1'):
+            self.ensure(expect=0)
+        self.assertEqual(self.read_book()['stalled'], {'chief': 5})
+        with self.stalled('login'):
+            self.ensure()
+        self.assertEqual(self.read_book()['stalled'], {})
+
+    def test_a_hung_agent_is_not_stopped_while_another_session_holds_its_title(self):
+        self.row('running')
+        self.book(stalled={'chief': 0})
+        with self.stalled('hung'), mock.patch.object(SWARM, 'title_holders', return_value=['by-hand']):
+            _, data, _ = self.ensure(expect=1)
+        self.assertEqual((data['agents'][0]['state'], self.calls()), ('running', []))
+        self.assertIn('by-hand', data['agents'][0]['why'])
+
+    def test_an_agent_at_its_cap_and_hung_is_still_shown_running(self):
+        self.row('running')
+        self.book(stalled={'chief': 0}, starts={'chief': [time.time()] * 3})
+        with self.stalled('hung'):
+            _, data, _ = self.ensure(expect=1)
+        self.assertEqual((data['agents'][0]['state'], self.calls()), ('running', []))
+        self.assertIn('started 3 times', data['agents'][0]['why'])
+
+    def test_a_running_session_of_an_earlier_folder_blocks_a_second_start(self):
+        self.ensure(expect=0)
+        specs = self.state / SWARM.ENSURE_SPECS
+        record = json.loads(specs.read_text())
+        record['chief']['session'] = 'claude-personal-elsewhere-chief'
+        specs.write_text(json.dumps(record))
+        self.row('running', name='claude-personal-elsewhere-chief')
+        self.log.write_text('')
+        _, data, _ = self.ensure(expect=1)
+        self.assertEqual((data['agents'][0]['state'], self.calls()), ('blocked', []))
+        self.assertIn('agent-start stop claude-personal-elsewhere-chief', data['agents'][0]['why'])
+
     def test_a_running_agent_of_an_older_definition_is_reported_and_never_stopped(self):
         self.ensure(expect=0)
         self.row('running')
@@ -3184,7 +3281,9 @@ class Ensure(Snapshot):
             self.assertEqual(row['state'], 'running', argv)
             self.assertIn('older definition', row['why'], argv)
             self.assertIn('agentd stop chief', row['why'], argv)
-            self.assertEqual((data['result'], code), ('failed', 0 if argv == ('chief',) else 1), argv)
+            # only the timer's run fails on it: agentd stop and fleet ensure read the exit of a plan and a named run
+            self.assertEqual((data['result'], code), ('failed', 1) if not argv else ('ok', 0), argv)
+        self.assertEqual(self.ensure('chief', '--plan')[0], 0)
         self.assertEqual(self.calls(), [])
         self.sessions()  # closed: started with the new definition, and quiet from then on
         self.ensure(expect=0)
