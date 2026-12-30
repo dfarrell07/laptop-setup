@@ -333,16 +333,18 @@ runpy.run_path(real, run_name='__main__')
             self.started(name=name)
         self.tmux('kill-server')  # all four have ended
         tmux = (self.bin / 'tmux').read_text()  # each stop is slow
-        (self.bin / 'tmux').write_text(tmux.replace('\n', '\ncase $* in *kill-session*) sleep 1.5 ;; esac\n', 1))
+        order = self.bin / 'order'
+        (self.bin / 'tmux').write_text(tmux.replace(
+            '\n', f'\ncase $* in *kill-session*) sleep 1.5; echo stop >>"{order}" ;; *new-session*) echo new >>"{order}" ;; esac\n', 1))
         reaping = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'reap'], env=self.env(), cwd=self.work,
                                    stdout=subprocess.PIPE, text=True)
         time.sleep(0.7)
-        began = time.monotonic()
         self.started(name='newcomer')
-        # waiting for one session's stop (1.5 s), not for all four (6 s)
-        self.assertLess(time.monotonic() - began, 4.5)
         out = reaping.communicate(timeout=60)[0]
         self.assertEqual(out.count('reaping '), 4, out)
+        events = order.read_text().split()
+        self.assertEqual(events.count('stop'), 4, events)
+        self.assertEqual(events[-1], 'stop', events)  # the newcomer started between two stops, not after all four
         # a dry run reads only: it does not wait for a lock someone holds
         if system == 'Linux':
             lock = open(self.state() / 'lock.flock', 'a')
@@ -977,33 +979,27 @@ class AgentStartRefusals(AgentStartBase):
         began = time.monotonic()
         self.assertEqual(self.start('stop', self.sessions()[0]).returncode, 0)
         self.started(name='after')
-        self.assertLess(time.monotonic() - began, 10)
+        self.assertLess(time.monotonic() - began, 60)  # a run that waits for the lock takes 300 s
         # nor does a tmux server started without systemd-run
         self.tmux('kill-server')
         (self.bin / 'systemd-run').write_text('#!/bin/sh\nexit 1\n')
         began = time.monotonic()
         self.started(name='plain1')
         self.started(name='plain2')
-        self.assertLess(time.monotonic() - began, 10)
+        self.assertLess(time.monotonic() - began, 60)
         # and a run lets go of the lock before it waits for its harness: two runs, each waiting 4 s, overlap
         self.tmux('kill-server')
-        env = self.env(AGENT_START_SETTLE='40')
-        began = time.monotonic()
+        env = self.env(AGENT_START_SETTLE='100')
+        starts = self.bin / 'starts'
+        tmux = (self.bin / 'tmux').read_text()
+        (self.bin / 'tmux').write_text(tmux.replace('\n', f'\ncase $* in *new-session*) date +%s >>"{starts}" ;; esac\n', 1))
         procs = [subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), *self.run_args(name=f'o{i}')], env=env,
                                   cwd=self.work, stdout=subprocess.PIPE, stderr=subprocess.PIPE) for i in range(2)]
         self.assertEqual([p.wait(timeout=60) for p in procs], [0, 0])
         for p in procs:
             p.communicate()
-        pair = time.monotonic() - began
-        # against one run alone, so a slower host (macOS: a polling link lock) does not decide it: two runs that kept
-        # the lock through their 4 s waits would take twice one run, the overlapped pair at least 2 s less
-        self.tmux('kill-server')
-        began = time.monotonic()
-        proc = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), *self.run_args(name='solo')], env=env,
-                                cwd=self.work, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        self.assertEqual(proc.wait(timeout=60), 0)
-        proc.communicate()
-        self.assertLess(pair, 2 * (time.monotonic() - began) - 2)
+        first, second = sorted(map(int, starts.read_text().split()))
+        self.assertLess(second - first, 8)  # a run that kept the lock through its 10 s wait would put them 10 s apart
 
 
 @unittest.skipUnless(TMUX, 'tmux not installed')
