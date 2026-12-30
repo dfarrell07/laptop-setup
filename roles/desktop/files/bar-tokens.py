@@ -30,7 +30,8 @@ def alive(pid):
 
 def reading(account, now):
     """What tk's account entry says about its quota, or None for nothing. "left", "short" (a shorter window's figure),
-    "reset" and "window" (of the longest one), "behind", "unstarted" and "stale"."""
+    "reset" (of the longest one), "shown" (the pool whose figure that is), "behind", "unstarted" and "stale". The
+    widgets read accounts with this too."""
     # a single model's limit says nothing about the account
     pools = [p for p in account.get('pools') or []
              if p.get('model') is None and p.get('left') is not None and p.get('reset')]
@@ -42,7 +43,7 @@ def reading(account, now):
         return None
     low = min(live, key=lambda p: p['left'])
     if long['reset'] <= now:  # refilled since: only a shorter window's figure still says something, and nothing lapses
-        return {'left': low['left'], 'short': True, 'reset': low['reset'], 'window': low.get('window') or 0,
+        return {'left': low['left'], 'short': True, 'reset': low['reset'], 'shown': low,
                 'behind': False, 'unstarted': False, 'stale': (account.get('age') or 0) > 7200}
     short = low is not long and low['left'] < 20
     window = long.get('window') or 0
@@ -53,7 +54,8 @@ def reading(account, now):
     untouched = window >= 7 * 86400 and long['left'] >= 100 and long['reset'] - now >= window - 120
     # tk plans weeks only: pace the other long windows here, with its 5 point band
     lag = window >= 7 * 86400 and 1 - (long['reset'] - now) / window - (1 - long['left'] / 100) > 0.05
-    return {'left': (low if short else long)['left'], 'short': short, 'reset': long['reset'], 'window': window,
+    shown = low if short else long
+    return {'left': shown['left'], 'short': short, 'reset': long['reset'], 'shown': shown,
             'behind': open_ and ('behind' in states or lag), 'unstarted': open_ and ('unstarted' in states or untouched),
             'stale': (account.get('age') or 0) > 7200}
 

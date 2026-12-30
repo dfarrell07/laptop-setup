@@ -32,6 +32,12 @@
         mode: "0600"
       loop: [collect.py, Widgets.swift]
 
+    - name: Deploy the reading of token quota the widgets share with the bar
+      ansible.builtin.copy:
+        src: bar-tokens.py
+        dest: "{{ _desktop_widgets_dir }}/tokens.py"
+        mode: "0600"
+
     - name: Write the widgets' configuration
       ansible.builtin.copy:
         content: >-

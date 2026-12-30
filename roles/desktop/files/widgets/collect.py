@@ -8,6 +8,7 @@ source that fails keeps its last answer, marked with its age. "generated" is whe
 when that is old. A card that fails says so and leaves the others.
 """
 import datetime as dt
+import importlib.util
 import http.client
 import json
 import os
@@ -25,7 +26,6 @@ WEATHER = {0: 'Clear', 1: 'Mostly clear', 2: 'Partly cloudy', 3: 'Overcast', 45:
            65: 'Heavy rain', 66: 'Freezing rain', 67: 'Freezing rain', 71: 'Light snow', 73: 'Snow', 75: 'Heavy snow',
            77: 'Snow', 80: 'Showers', 81: 'Showers', 82: 'Heavy showers', 85: 'Snow showers', 86: 'Snow showers',
            95: 'Thunderstorm', 96: 'Thunderstorm, hail', 99: 'Thunderstorm, hail'}
-STALE_HOURS = 2  # token readings older than this show as unknown
 STANDING = re.compile(r'^[ \t]*(?:[-*] )?Standing:[ \t]*(\S.*)')  # as agent-handoff reads it
 
 
@@ -150,36 +150,41 @@ def left(seconds):
     return f'{seconds / 3600:.0f}h' if seconds >= 3600 else f'{max(seconds, 0) / 60:.0f}m'
 
 
-def tokens_card(report, now=None):
-    """One meter per subscription, the idle ones too: how much of its binding window is used against where an even
-    spend would be. Behind that target is quota about to lapse."""
+def load_reading(path=Path(__file__).with_name('tokens.py')):
+    """The bar's reading of a tk account (files/bar-tokens.py, installed beside this as tokens.py)."""
+    spec = importlib.util.spec_from_file_location('tokens', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.reading
+
+
+def tokens_card(report, now=None, reading=None):
+    """One meter per subscription, the idle ones too: how much of its window is used against where an even spend would
+    be. Behind that target is quota about to lapse."""
     if not report:
         return {'title': 'Tokens', 'rows': [row('tk gave no answer', 'warn')]}
+    reading = reading or load_reading()
     now = now or time.time()
     rows = []
     for account in report.get('accounts', []):
         name = account.get('target', '?')
-        pools = [p for p in account.get('pools') or [] if p.get('left') is not None and p.get('reset')]
-        # an old reading, or one from before its window reset, says nothing about now
-        if not pools or (account.get('age') or 0) > STALE_HOURS * 3600 or any(p['reset'] <= now for p in pools):
+        quota = reading(account, now)
+        if quota is None:
             rows.append(row(f'{name}  ?', 'dim'))
             continue
-        # the weekly or longer window, unless a shorter one is nearly empty
-        pool = max(pools, key=lambda p: p.get('window') or 0)
-        low = min(pools, key=lambda p: p['left'])
-        if low is not pool and low['left'] < 20:
-            pool = low
+        pool = quota['shown']
         window, reset = pool.get('window') or 0, pool['reset'] - now
         used = 1 - pool['left'] / 100
         target = min(max(1 - reset / window, 0), 1) if window else None
-        state = [p.get('state') for p in account.get('plan') or []]
         color = None
-        if pool['left'] <= 0:
+        if quota['behind'] or quota['unstarted']:
+            color = 'bad' if quota['reset'] - now < 48 * 3600 else 'warn'
+        elif pool['left'] <= 0:
             color = 'dim'
-        elif 'behind' in state:
-            color = 'bad' if reset < 48 * 3600 else 'warn'
-        rows.append(row(f"{name}  {pool['left']:.0f}% left, resets {left(reset)}", color, used=round(used, 3),
+        age = ' (old reading)' if quota['stale'] else ''
+        rows.append(row(f"{name}  {pool['left']:.0f}% left, resets {left(reset)}{age}", color, used=round(used, 3),
                         **({'target': round(target, 3)} if target is not None else {})))
+    rows += [row(f"{entry.get('target', '?')}  logged out", 'warn') for entry in report.get('unauthenticated') or []]
     return {'title': 'Tokens', 'rows': rows or [row('no subscriptions', 'dim')]}
 
 

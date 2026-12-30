@@ -23,6 +23,9 @@ def account(target, pools, state='ahead', age=5):
             'pools': [{'left': left, 'window': window, 'reset': NOW + reset} for left, window, reset in pools]}
 
 
+READING = collect.load_reading(ROOT / 'roles/desktop/files/bar-tokens.py')
+
+
 class CollectTests(unittest.TestCase):
     def test_tokens_shows_idle_subscriptions_and_flags_quota_about_to_lapse(self):
         week, five = 604800, 18000
@@ -35,14 +38,16 @@ class CollectTests(unittest.TestCase):
             account('old', [(50, week, 86400)], age=3 * 3600),
             account('reset', [(3, five, -60), (80, week, 86400)]),
             account('none', []),
-        ]}, now=NOW)
+        ], 'unauthenticated': [{'target': 'gone'}]}, now=NOW, reading=READING)
         rows = {r['text'].split()[0]: r for r in card['rows']}
         self.assertEqual(rows['on-pace']['text'], 'on-pace  64% left, resets 6d')
         self.assertNotIn('color', rows['on-pace'])
         self.assertEqual((rows['lapsing']['color'], rows['behind']['color'], rows['spent']['color']),
                          ('bad', 'warn', 'dim'))
         self.assertEqual(rows['five-hour']['text'], 'five-hour  3% left, resets 1h')
-        self.assertEqual([rows[n]['text'] for n in ('old', 'none', 'reset')], ['old  ?', 'none  ?', 'reset  ?'])
+        self.assertEqual([rows[n]['text'] for n in ('old', 'none', 'reset', 'gone')],
+                         ['old  50% left, resets 24h (old reading)', 'none  ?', 'reset  80% left, resets 24h',
+                          'gone  logged out'])
         self.assertEqual((rows['lapsing']['used'], rows['lapsing']['target']), (0.02, 0.762))
         self.assertEqual(collect.tokens_card(None)['rows'][0]['color'], 'warn')
 
