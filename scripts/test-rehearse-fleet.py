@@ -386,7 +386,7 @@ class Doc(unittest.TestCase):
 
     def test_the_risk_constants_match_the_code(self):
         swarm = (ROOT / 'roles/claude/files/agent-swarm.py').read_text()
-        for text in ('ENSURE_MAX_STARTS = 3', 'ENSURE_WINDOW = 86400', 'DEAD_GRACE = 600', 'timeout=400'):
+        for text in ('ENSURE_MAX_STARTS = 3', 'ENSURE_WINDOW = 86400', 'DEAD_GRACE = 600', 'timeout=600'):
             self.assertIn(text, swarm)
         self.assertIn('Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin',
                       (ROOT / 'roles/claude/templates/agent-swarm-ensure.service.j2').read_text())
