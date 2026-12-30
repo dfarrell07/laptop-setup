@@ -360,7 +360,13 @@
       "Bash(gh issue -* unpin *)",
       "Bash(.venv/bin/python3 scripts/pr-land.py*)",
       "Bash(python scripts/pr-land.py*)",
-      "Bash(/*/pr-land.py*)"
+      "Bash(/*/pr-land.py*)",
+      "Bash(gh discussion edit)",
+      "Bash(gh discussion edit *)",
+      "Bash(gh * discussion edit)",
+      "Bash(gh * discussion edit *)",
+      "Bash(gh discussion -* edit)",
+      "Bash(gh discussion -* edit *)"
     ]
   }
 }
