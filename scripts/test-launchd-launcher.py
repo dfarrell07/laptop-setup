@@ -116,6 +116,12 @@ esac
                                        for label in ('com.x.a', 'com.x.a.env')])
         self.assertEqual(self.load()[1], [])  # again: nothing left to load
 
+    def test_ssh_agent_env_job_loads_first(self):
+        for label in ('com.x.a', 'com.x.ssh-agent', 'com.x.ssh-agent.env'):
+            self.job(label)
+        self.assertEqual([Path(plist).stem for _, plist in self.load()[1]],
+                         ['com.x.ssh-agent.env', 'com.x.a', 'com.x.ssh-agent'])
+
     def test_empty_directory(self):
         result, booted = self.load()
         self.assertEqual((result.returncode, result.stdout, result.stderr, booted), (0, '', '', []))
@@ -125,8 +131,10 @@ esac
             self.job(label)
         (self.home / 'bad-com.x.a').write_text('9')
         (self.home / 'bad-com.x.b').write_text('1')
-        result, _ = self.load()
+        result, booted = self.load()
         self.assertEqual(result.returncode, 1)
+        # every job once, then only the failures
+        self.assertEqual([Path(plist).stem for _, plist in booted], [f'com.x.{n}' for n in 'abcaba'])
         self.assertIn('could not load com.x.a: Bootstrap failed: 5', result.stdout)
         self.assertEqual(sorted(p.name for p in self.home.glob('loaded-*')), ['loaded-com.x.b', 'loaded-com.x.c'])
 

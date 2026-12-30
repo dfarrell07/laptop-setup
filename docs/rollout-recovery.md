@@ -143,6 +143,8 @@ password. A GRUB password (`system_grub_password_enabled`) blocks the edit.
   Any chunk with a macOS job also writes `~/Library/LaunchAgents/com.laptop-setup.launcher.plist` and
   `~/.local/bin/laptop-launchd-load`, which load the plists in `~/.local/share/laptop-setup/launchd` at login. Undo: move
   those plists to `~/Library/LaunchAgents` (one notice each), then delete both files.
+  An apply from an older checkout can leave a disabled job's plist in `~/.local/share/laptop-setup/launchd`, which then
+  starts at login; an apply from current code fixes it.
 - **Linux:** `~/.config/systemd/user/dbus-broker.service.d/50-nofile.conf` raises the user D-Bus broker's open-file limit
   from its next start, a reboot (at 1024 it exits on EMFILE and ends the session). Undo: delete it,
   `systemctl --user daemon-reload`, reboot.

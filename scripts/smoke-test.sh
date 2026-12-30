@@ -1761,7 +1761,21 @@ if ! $IS_LINUX && [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   elif launchctl print-disabled "gui/$(id -u)" 2>/dev/null | grep -Eq '"com\.laptop-setup\.launcher" => (disabled|true)'; then
     record "macos-launcher" "FAIL" "com.laptop-setup.launcher is disabled, so none of our LaunchAgents starts at the next login — run: launchctl enable gui/$(id -u)/com.laptop-setup.launcher"
   else record "macos-launcher" "PASS"; fi
-  unset _dir
+  # The launcher's failure at login is silent: name each job that is neither loaded nor disabled
+  _unloaded=0
+  _disabled=$(launchctl print-disabled "gui/$(id -u)" 2>/dev/null || true)
+  for _plist in "$_dir"/*.plist; do
+    [[ -f "$_plist" ]] || continue
+    _label=${_plist##*/} _label=${_label%.plist}
+    case $_disabled in *"\"$_label\" => disabled"* | *"\"$_label\" => true"*) continue ;; esac
+    # some jobs of a run without a graphical login are in user/<uid>
+    launchctl print "gui/$(id -u)/$_label" &>/dev/null || launchctl print "user/$(id -u)/$_label" &>/dev/null || {
+      _unloaded=1
+      record "macos-launcher-jobs" "WARN" "$_label is not loaded — see ~/.local/state/log/launchd-launcher.log, or run: launchctl bootstrap gui/$(id -u) $_plist"
+    }
+  done
+  [[ $_unloaded -ne 0 ]] || record "macos-launcher-jobs" "PASS"
+  unset _dir _unloaded _disabled _plist _label
   # GUI apps and launchd jobs get launchd's PATH, which the dotfiles LaunchAgent sets to what ~/.zshenv builds
   if $_launchd_gnu; then _want=$(env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin zsh -c 'print -r -- $PATH' 2>/dev/null || true)
   else _want=$(env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin zsh -c 'print -r -- ${(j.:.)path:#*/libexec/gnubin}' 2>/dev/null || true); fi
@@ -4885,7 +4899,7 @@ if [[ -n "$ONLY" ]]; then
       continue
     fi
     # macOS-only checks have nothing to verify on Linux
-    if $IS_LINUX && [[ " podman-machine docker-shim macos-dev-tools macos-launcher macos-zshenv-path macos-launchd-ssh-auth-sock macos-launchd-path aerospace-running aerospace-config macos-sketchybar macos-borders macos-widgets macos-agent-layout macos-git-difftool macos-remote-access macos-firewall macos-always-on macos-auto-updates macos-hostname macos-screen macos-screen-lock tailscaled-daemon usr-local-bin macos-aerospace-app podman-machine-registry-login " == *" $_only_name "* ]]; then
+    if $IS_LINUX && [[ " podman-machine docker-shim macos-dev-tools macos-launcher macos-launcher-jobs macos-zshenv-path macos-launchd-ssh-auth-sock macos-launchd-path aerospace-running aerospace-config macos-sketchybar macos-borders macos-widgets macos-agent-layout macos-git-difftool macos-remote-access macos-firewall macos-always-on macos-auto-updates macos-hostname macos-screen macos-screen-lock tailscaled-daemon usr-local-bin macos-aerospace-app podman-machine-registry-login " == *" $_only_name "* ]]; then
       $JSON || printf 'N/A   %s (macOS-only check; nothing to verify on Linux)\n' "$_only_name"
       continue
     fi
