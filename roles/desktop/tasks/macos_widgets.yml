@@ -1,0 +1,73 @@
+---
+# roles/desktop/tasks/macos_widgets.yml (macOS): our desktop widgets (desktop_macos_widgets): clocks, weather, tides,
+# storm alerts, token quota, what waits on the owner and what the agents are doing. files/widgets/collect.py gathers
+# them, files/widgets/Widgets.swift draws them at the desktop's level, built here with the Command Line Tools' swiftc.
+# The location, tide station and clocks are the machine's config.yml, never the repository's.
+
+- name: Deploy the desktop widgets (macOS)
+  when: desktop_macos_widgets | bool
+  vars:
+    _desktop_widgets_dir: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/widgets"
+  block:
+    - name: Ensure the widgets and their state directories exist
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0700"
+      loop:
+        - "{{ _desktop_widgets_dir }}"
+        - "{{ ansible_facts['user_dir'] }}/.cache/laptop-setup/widgets"
+        - "{{ ansible_facts['user_dir'] }}/.local/bin"
+
+    - name: Copy the widgets' sources
+      ansible.builtin.copy:
+        src: "widgets/{{ item }}"
+        dest: "{{ _desktop_widgets_dir }}/{{ item }}"
+        mode: "0600"
+      loop: [collect.py, Widgets.swift]
+      register: _desktop_widgets_sources
+
+    - name: Write the widgets' configuration
+      ansible.builtin.copy:
+        content: >-
+          {{ {'location': desktop_widgets_location, 'tide_station': desktop_widgets_tide_station | string,
+              'clocks': desktop_widgets_clocks} | to_json }}
+        dest: "{{ _desktop_widgets_dir }}/config.json"
+        mode: "0600"
+
+    - name: Check for the built widgets
+      ansible.builtin.stat:
+        path: "{{ ansible_facts['user_dir'] }}/.local/bin/desktop-widgets"
+      register: _desktop_widgets_bin
+
+    - name: Build the widgets
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/swiftc
+          - -O
+          - -o
+          - "{{ ansible_facts['user_dir'] }}/.local/bin/desktop-widgets"
+          - "{{ _desktop_widgets_dir }}/Widgets.swift"
+      register: _desktop_widgets_build
+      changed_when: true
+      when: >-
+        _desktop_widgets_sources.results | selectattr('item', 'equalto', 'Widgets.swift') | first is changed
+        or not _desktop_widgets_bin.stat.exists
+
+- name: Run or remove the widgets' LaunchAgent (macOS)
+  ansible.builtin.include_tasks: macos_agent.yml
+  loop:
+    - name: desktop-widgets
+      enabled: "{{ desktop_macos_widgets | bool }}"
+      args:
+        - "{{ ansible_facts['user_dir'] }}/.local/bin/desktop-widgets"
+        - /usr/bin/python3
+        - "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/widgets/collect.py"
+        - "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/widgets/config.json"
+        - "{{ ansible_facts['user_dir'] }}/.cache/laptop-setup/widgets/widgets.json"
+      # a rebuilt program needs a restart; the collector and its configuration are read afresh each minute
+      reload: "{{ _desktop_widgets_build is defined and _desktop_widgets_build is changed }}"
+      reload_args: [/bin/launchctl, kickstart, -k, "gui/{{ ansible_facts['user_uid'] }}/{{ desktop_macos_agent_prefix }}.desktop-widgets"]
+  loop_control:
+    loop_var: _desktop_agent_item
+    label: "{{ _desktop_agent_item.name }}"

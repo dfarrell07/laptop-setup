@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""Gather what the macOS desktop widgets show into one JSON file that Widgets.swift draws.
+
+Usage: collect.py CONFIG.json OUT.json. CONFIG: {"location": {"name", "lat", "lon"}, "tide_station": "1234567",
+"clocks": [{"label", "timezone"}]}; an empty location or station leaves its card out. OUT: {"clocks": [...],
+"cards": [{"title", "rows": [{"text", "color"?, "used"?, "target"?}]}]}. Network answers are cached beside OUT and a
+source that fails keeps its last answer, marked with its age.
+"""
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+
+AGENT = 'desktop-widgets (generic client)'
+WEATHER = {0: 'Clear', 1: 'Mostly clear', 2: 'Partly cloudy', 3: 'Overcast', 45: 'Fog', 48: 'Fog', 51: 'Drizzle',
+           53: 'Drizzle', 55: 'Drizzle', 56: 'Freezing drizzle', 57: 'Freezing drizzle', 61: 'Light rain', 63: 'Rain',
+           65: 'Heavy rain', 66: 'Freezing rain', 67: 'Freezing rain', 71: 'Light snow', 73: 'Snow', 75: 'Heavy snow',
+           77: 'Snow', 80: 'Showers', 81: 'Showers', 82: 'Heavy showers', 85: 'Snow showers', 86: 'Snow showers',
+           95: 'Thunderstorm', 96: 'Thunderstorm, hail', 99: 'Thunderstorm, hail'}
+STALE_HOURS = 2  # token readings older than this show as unknown
+
+
+def row(text, color=None, **extra):
+    return {'text': text, **({'color': color} if color else {}), **extra}
+
+
+def fetch(url):
+    request = urllib.request.Request(url, headers={'User-Agent': AGENT, 'Accept': 'application/json'})
+    with urllib.request.urlopen(request, timeout=10) as answer:
+        return json.load(answer)
+
+
+def cached(cache, name, url, max_age, get=fetch):
+    """The JSON at url, at most max_age seconds old; the last good answer when the fetch fails: (data, age)."""
+    path = cache / f'{name}.json'
+    try:
+        saved = json.loads(path.read_text())
+        if saved['url'] != url:
+            saved = None
+    except (OSError, ValueError, KeyError):
+        saved = None
+    if saved and time.time() - saved['at'] < max_age:
+        return saved['data'], time.time() - saved['at']
+    try:
+        data = get(url)
+    except (OSError, ValueError):
+        return (saved['data'], time.time() - saved['at']) if saved else (None, 0)
+    path.write_text(json.dumps({'url': url, 'at': time.time(), 'data': data}))
+    return data, 0
+
+
+def run_json(argv):
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=20, check=True)
+        return json.loads(done.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def stale(age, limit):
+    return [row(f'last update {int(age // 3600)} h ago' if age >= 3600 else f'last update {int(age // 60)} min ago',
+                'dim')] if age > limit else []
+
+
+def alerts_card(cache, place):
+    url = f"https://api.weather.gov/alerts/active?point={place['lat']:.4f},{place['lon']:.4f}"
+    data, age = cached(cache, 'alerts', url, 300)
+    if data is None:
+        return {'title': 'Alerts', 'rows': [row('no answer from weather.gov', 'warn')]}
+    rows = []
+    for feature in data.get('features', []):
+        info = feature.get('properties', {})
+        color = 'bad' if info.get('severity') in ('Extreme', 'Severe') else 'warn'
+        until = info.get('ends') or info.get('expires')
+        suffix = f" until {dt.datetime.fromisoformat(until).astimezone():%a %H:%M}" if until else ''
+        rows.append(row(f"{info.get('event', 'Alert')}{suffix}", color))
+    rows += stale(age, 900)
+    # nothing to say: no card
+    return {'title': 'Alerts', 'rows': rows} if rows else None
+
+
+def weather_card(cache, place):
+    query = urllib.parse.urlencode({
+        'latitude': place['lat'], 'longitude': place['lon'], 'timezone': 'auto', 'forecast_days': 5,
+        'temperature_unit': 'fahrenheit', 'wind_speed_unit': 'mph',
+        'current': 'temperature_2m,apparent_temperature,weather_code,wind_speed_10m',
+        'daily': 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max'})
+    data, age = cached(cache, 'weather', f'https://api.open-meteo.com/v1/forecast?{query}', 900)
+    title = place.get('name') or 'Weather'
+    try:
+        now, days = data['current'], data['daily']
+        rows = [row(f"{now['temperature_2m']:.0f}° {WEATHER.get(now['weather_code'], '')}", 'big'),
+                row(f"feels {now['apparent_temperature']:.0f}°, wind {now['wind_speed_10m']:.0f} mph", 'dim')]
+        for i, day in enumerate(days['time']):
+            rain = days['precipitation_probability_max'][i]
+            rows.append(row(f"{dt.date.fromisoformat(day):%a}  {days['temperature_2m_max'][i]:.0f}° / "
+                            f"{days['temperature_2m_min'][i]:.0f}°  {WEATHER.get(days['weather_code'][i], '')}"
+                            f"{f'  {rain}%' if rain else ''}"))
+    except (KeyError, TypeError, IndexError, ValueError):
+        return {'title': title, 'rows': [row('no weather answer', 'warn')]}
+    return {'title': title, 'rows': rows + stale(age, 3600)}
+
+
+def tides_card(cache, station, now=None):
+    now = now or dt.datetime.now()
+    query = urllib.parse.urlencode({
+        'station': station, 'product': 'predictions', 'datum': 'MLLW', 'interval': 'hilo', 'units': 'english',
+        'time_zone': 'lst_ldt', 'format': 'json', 'begin_date': f'{now:%Y%m%d}', 'range': 48})
+    data, _ = cached(cache, 'tides', f'https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?{query}', 6 * 3600)
+    rows = []
+    try:
+        for tide in data['predictions']:
+            when = dt.datetime.strptime(tide['t'], '%Y-%m-%d %H:%M')
+            if when >= now and len(rows) < 4:
+                kind = 'High' if tide['type'] == 'H' else 'Low '
+                rows.append(row(f"{kind}  {when:%a %H:%M}  {float(tide['v']):.1f} ft"))
+    except (KeyError, TypeError, ValueError):
+        rows = []
+    return {'title': 'Tides', 'rows': rows or [row('no tide answer', 'warn')]}
+
+
+def left(seconds):
+    if seconds >= 36 * 3600:
+        return f'{seconds / 86400:.0f}d'
+    return f'{seconds / 3600:.0f}h' if seconds >= 3600 else f'{max(seconds, 0) / 60:.0f}m'
+
+
+def tokens_card(report, now=None):
+    """One meter per subscription, the idle ones too: how much of its binding window is used against where an even
+    spend would be. Behind that target is quota about to lapse."""
+    if not report:
+        return {'title': 'Tokens', 'rows': [row('tk gave no answer', 'warn')]}
+    now = now or time.time()
+    rows = []
+    for account in report.get('accounts', []):
+        name = account.get('target', '?')
+        pools = [p for p in account.get('pools') or [] if p.get('left') is not None and p.get('reset')]
+        if not pools or (account.get('age') or 0) > STALE_HOURS * 3600:
+            rows.append(row(f'{name}  ?', 'dim'))
+            continue
+        # the weekly or longer window, unless a shorter one is nearly empty
+        pool = max(pools, key=lambda p: p.get('window') or 0)
+        low = min(pools, key=lambda p: p['left'])
+        if low is not pool and low['left'] < 20:
+            pool = low
+        window, reset = pool.get('window') or 0, pool['reset'] - now
+        used = 1 - pool['left'] / 100
+        target = min(max(1 - reset / window, 0), 1) if window else None
+        state = [p.get('state') for p in account.get('plan') or []]
+        color = None
+        if pool['left'] <= 0:
+            color = 'dim'
+        elif 'behind' in state:
+            color = 'bad' if reset < 48 * 3600 else 'warn'
+        rows.append(row(f"{name}  {pool['left']:.0f}% left, resets {left(reset)}", color, used=round(used, 3),
+                        **({'target': round(target, 3)} if target is not None else {})))
+    return {'title': 'Tokens', 'rows': rows or [row('no subscriptions', 'dim')]}
+
+
+def todo_card(report, limit=6):
+    if report is None:
+        return {'title': 'Waiting on you', 'rows': [row('todo-here gave no answer', 'warn')]}
+    items = report.get('items', [])
+    rows = [row(f"{'/'.join(i.get('needs', []))}: {i.get('what', i.get('id', ''))}") for i in items[:limit]]
+    if len(items) > limit:
+        rows.append(row(f'and {len(items) - limit} more', 'dim'))
+    return {'title': f'Waiting on you ({len(items)})', 'rows': rows or [row('nothing', 'good')]}
+
+
+def agents_card(handoffs, now=None, limit=8):
+    """Named sessions with a handoff written in the last 12 hours, newest first, with what each says it is doing."""
+    now = now or time.time()
+    found = []
+    for path in handoffs.glob('named-*.md'):
+        try:
+            age = now - path.stat().st_mtime
+            if age > 12 * 3600:
+                continue
+            lines = path.read_text(errors='replace').splitlines()
+        except OSError:
+            continue
+        name = path.stem[len('named-'):].rsplit('-', 1)[0].replace('_', ' ')
+        doing = next((line[len('Standing:'):].strip() for line in lines if line.startswith('Standing:')), None)
+        found.append((age, row(f"{name} ({left(age)} ago): {doing or 'nothing standing'}", None if doing else 'dim')))
+    rows = [r for _, r in sorted(found, key=lambda pair: pair[0])[:limit]]
+    return {'title': 'Agents', 'rows': rows or [row('no recent sessions', 'dim')]}
+
+
+def collect(config, cache, home):
+    place = config.get('location') or {}
+    cards = []
+    if place.get('lat') is not None and place.get('lon') is not None:
+        place = {**place, 'lat': float(place['lat']), 'lon': float(place['lon'])}
+        cards += [alerts_card(cache, place), weather_card(cache, place)]
+    if config.get('tide_station'):
+        cards.append(tides_card(cache, str(config['tide_station'])))
+    local = home / '.local/bin'
+    cards.append(tokens_card(run_json([str(local / 'delegate'), 'tokens', '--json'])))
+    cards.append(todo_card(run_json([str(local / 'todo-here'), 'list', '--json'])))
+    cards.append(agents_card(home / '.local/state/agent-handoff'))
+    return {'clocks': config.get('clocks') or [], 'cards': [c for c in cards if c]}
+
+
+def main(argv):
+    config = json.loads(Path(argv[1]).read_text())
+    out = Path(argv[2])
+    cache = out.parent / 'cache'
+    cache.mkdir(parents=True, exist_ok=True)
+    result = collect(config, cache, Path.home())
+    temp = out.with_name(f'{out.name}.{os.getpid()}')
+    temp.write_text(json.dumps(result))
+    temp.replace(out)
+
+
+if __name__ == '__main__':
+    main(sys.argv)
