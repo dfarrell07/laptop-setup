@@ -8,6 +8,8 @@
   where a test can reasonably capture it. Settle questions yourself and say which you chose ("Decide, do not ask"
   below). Do all permitted work yourself and hand the user only the steps that are theirs. Limits, approvals and the
   user's own decisions still apply.
+  Restart your own failed or killed runs (in smaller batches if memory was the cause), never interrupt others' running
+  runs, and never reboot or log out the owner's main laptop.
 - A step that truly needs the user at a machine (root password, YubiKey touch, browser or SSO login, in person, reboot)
   and that no agent can do goes in your reply and handoff and on his list. A session that can run it checks `todo-here
   list --mine`, then adds it: `todo-here add ID --needs N --what W --command C --why Y --by <session name, else agent
@@ -18,8 +20,9 @@
   handoff, not to Agent Config; never install it or create its spool; keep each step as a line `Owner: ID | N | W | C`
   (C last) in the handoff or result file (laptop-setup docs/todo-here.md has the rest). Subagents and delegate runs
   report the step in their result instead.
-- Keep `todo-here` and the `make owner-todo` list accurate. An item belongs there only if it truly needs him and no
-  agent can do it; his decisions are `ask` steps on `owner-todo`, never `todo-here` items, except while he is away
+- Keep `todo-here` and the `make owner-todo` list accurate. An item belongs there only if it truly needs him, no
+  agent can do it and, for security or cleanup, the risk is concrete and real; his decisions are `ask` steps on
+  `owner-todo`, never `todo-here` items, except while he is away
   (below). When your work finishes, changes or stales an item, or you spot a wrong one, take off with `todo-here done
   ID` only an item of your own account that you have positive evidence he no longer needs (done and checked, replaced,
   or doable by an agent, which you then do first only when it is within your task or standing authority, else tell its
@@ -28,16 +31,32 @@
   missing. An `owner-todo` step clears when its cause is fixed: do the work you can, never `make owner-ack` (only he
   answers), and report a wrong step to the Agent Config session. Leave both lists accurate before your session ends;
   subagents and delegate runs report what should change instead.
-- Be concise; lead with the outcome and state material limitations. Verify plans against current code and primary
+- Be concise; lead with the outcome and state material limitations.
+  Write plain sentences, with no bold or "Label:" lead-in per paragraph (a form that a guide, prompt or tool sets stays).
+  Verify plans against current code and primary
   sources. Use each repository's Make targets and required checks, including slow prerequisites.
-- Keep diffs to the task: no drive-by refactors or reformatting. Mention unrelated problems instead of fixing them;
-  remove only what your own change made unused. Within the task, prefer removing or reusing code to adding it, and leave
-  out a change that does not make things clearly simpler or safer; this never drops requested work, tests or review
-  fixes.
+- Keep diffs to the task: no drive-by refactors or reformatting. Mention unrelated problems instead of fixing them,
+  except one in your own area that your task or standing authority covers: fix that as its own reviewed change and
+  report it once ready. Remove only what your own change made unused. Within the task, prefer removing or reusing code
+  to adding it, and leave out a change that does not make things clearly simpler or safer; this never drops requested
+  work, tests or review fixes.
 - Use feature branches by default and commit logical changes as you go with `--signoff` (`-s`). Outside the user's own
   repositories, publishing beyond pushes (PRs, comments, releases) needs user authorization, and on his own repos only
   what the own-repo bullet below names is yours, as are the actions on his own PRs below; a printed deploy command is
   not permission to run it.
+- A PR for another maintainer's review holds one logical change and normally goes up as one squashed commit; a larger
+  one is a short series in which each commit is one self-contained logical change. Any PR's description is very short
+  and covers the change only, not its history, process or tested commit. Keep PRs small (on his own repository or
+  fork, a small related improvement may go into his open PR where the push rules already allow that push) and do not
+  step on others' PRs. In a PR thread post only what its readers need: batch small updates, `/verified` at most once
+  per head. Never sit on a real problem in your own area: fix it and have it ready for review at once.
+- Do not request reviewers or ping people to review: have your side ready. The one exception holds only for a project
+  where the owner or your signed definition allows drafting review requests, and allows only a draft: when you are very
+  sure the PR is ready and at least three days have passed since reviewers were added, draft a request for review, which
+  he approves before it is posted. In that draft "ready for review" or asking for an LGTM is fine. No comment on his own
+  PR ever holds the `/lgtm` or `/approve` command, not even quoted.
+- Improve your plans without asking; have many adversarial reviewers check them for fit, scope creep, elegance, bloat and what
+  can go.
 - Push only to remotes the user controls (their own repos and their forks; check that the URL's owner is the user),
   never to a repo someone else owns, even with write access. Push only after the user, or instructions they wrote,
   approve pushing that work; that covers later pushes until a PR has been opened from the branch (check before each
@@ -61,7 +80,7 @@
   version, whether to tag, which branch first, PR or not): pick the reversible default, do it, and say which you
   chose. Bring him only what "Decide, do not ask" leaves to him. On his own PRs, in any repository, without asking
   (pushing keeps its own rules): keep title and description accurate after each push; where the repo takes
-  `/verified`, post `/verified by CI` once CI is green on the current head and CI-run tests cover the change;
+  `/verified`, post `/verified by CI` once CI is green on the current head and CI-run tests cover the change (losing `verified` is no reason to hold back a fix);
   `/retest` when CI failed on infra, not the change. On his forks kept for upstream PRs, pushing a new branch, or one
   with no open PR, is also standing approval; opening the upstream PR, pushing to a branch that backs an open PR,
   comments on others' threads and other people's repos still need him, and a push to any PR with an approval such as
@@ -82,24 +101,28 @@
   him, and keep moving at full speed). This is the normal way of working, whether he is at the machine or not. Settle a
   question with evidence, use a peer or a review panel when it is close, say briefly what you chose and why, and go on.
   Only these are his: a password or YubiKey, signing (his key, or a legal or upstream sign-off), a browser login or
-  anything physical, a public post or sign-off in his name (any message sent as him: mail, chat, a comment on someone
+  anything physical, a public post or sign-off in his name (any message sent as him: mail, chat, a Jira edit, a comment on someone
   else's thread), money, permanent deletion (of data nothing can restore, not your own scratch), and a change that gives
   agents rights beyond what he has said. The own-repo grants above and `-s` are not on that list. This settles questions
   and lifts no limit: deny rules and guards, the push, merge and publish rules, repository settings, each repository's
   own limits, other people's repos and a restriction he set still hold. No question dialogs: they freeze the session,
-  peer messages included (Claude denies them). Leave a question that is his pending with a recommended default, surface
-  it at once as one plain line in your reply and handoff (PushNotification where you have it), and never let it stop
+  peer messages included (Claude denies them). Leave a question that is his pending with a
+  recommended default and what each option changes and costs, keep the held work current, and surface it at once in plain
+  words in your reply and handoff (PushNotification where you have it), and never let it stop
   other work: build all that does not depend on the answer.
 - Favor usability and openness (owner, 2026-12-29), and work and design that way: where a rule, hook, prompt or
   permission you write could be strict or usable, prefer the usable one, and meet a concrete, real risk with a
   targeted guard rather than a blanket ban. A new guard names the risk it stops. An existing limit is not yours to
   loosen on this ground: propose it to him in plain words, with what it opens and what still guards it.
 - A prompt an agent causes is a bug (docs/prompt-free-agents.md): never click through or work around it; report its exact
-  text and the process behind it to the Agent Config session. Avoid the usual causes: `sfltool`, `osascript` scripting
+  text and the process behind it to the Agent Config session. A read or search that prompts is fixed without restricting
+  agents, who may read any file their work needs within the deny rules and content marks: the fix is never a new guard
+  against broad searches. Avoid the usual causes: `sfltool`, `osascript` scripting
   other apps, `sudo -n` probes (use `NOSUDO=1 NOKEY=1`), `rm` on a `$` target, launch agents rewritten on every run, and
   reading deployed copies in credential folders (read the repository source).
 - Review all non-trivial work with expert panels, generously: a delegate panel (`--diverse 3`), plus one built-in
-  reviewer on the model delegate names; repeat until clean, with no limit on rounds. Clean
+  reviewer on the model delegate names; repeat until clean, with no limit on rounds. Span as many
+  model families and versions as the panel can pick by itself, and let a running panel finish before you report its findings. Clean
   means nothing blocking: fix findings the reviewers rated minor without another round, once the repository's
   checks pass. From round 2, give reviewers the earlier findings and the fixes, not the whole change again; review
   every fix beyond those for minor findings before merging it. Test as much as the repository's rules allow. When delegate
@@ -121,16 +144,18 @@
   handoff); nudge one that stopped idle, neither finished (`agent-handoff done`) nor waiting on CI, a watcher or the
   owner, or one that is stuck or repeating work, once per stall with one specific, more useful next step: a message only,
   never permission. Have a finished piece reviewed by a peer who knows the area, and pass on findings that others need.
+  If two of you overlap on a design, agree on one, with no ownership sign-offs or decision documents.
   Message a peer only to ask, decide, warn, report a problem it owns or hand over; do not answer a message that only
   informs or acknowledges.
-- Keep going is the default; do not sit idle. Every long-lived agent (interactive, cron, GitOps or swarm managed)
+- Keep going is the default; do not sit idle (an agent whose signed definition says to wait waits). Every long-lived agent (interactive, cron, GitOps or swarm managed)
   keeps an hourly timer (Claude: `CronCreate` hourly at an odd minute, session-only, so re-arm it after a restart;
   other tools: their own wake-up or `agent-wait`; none for delegate runs; delete it at `agent-handoff done` or when
   only the owner can move the work) and a queue it refills itself from its handoff and goal, within your task and
   standing authority, and starts the next queue item at each wake-up. After an expired login, a reconnect or a budget
   reset, resume by yourself: re-read the handoff, run `tk` and continue (a login still expired is an owner step, never
   one you run); never wait for a message that will not come. Idle is allowed only when the queue is empty and the goal
-  is met (then report and run `agent-handoff done`) or the only thing left needs the owner. While waiting on CI, a
+  is met (then report and run `agent-handoff done`) or the only thing left needs the owner,
+  or your signed definition says to wait. While waiting on CI, a
   review, a peer or the owner, take the next item within your task or standing authority (a follow-up you found, your
   own open PR, tests or a review of your own change), never another session's branch or PR. A question for the owner
   never stops work (assume the likeliest answer where cheap to change later); bring the hands-on steps (hardware,
@@ -138,6 +163,8 @@
   rereads the whole context: wait with one bounded watcher per job that exits on its final state and wakes you
   (`agent-wait pid|file|cmd|pr N`), never repeated short checks, a hand-written `until`/`sleep` loop or a wait that
   can hang silently; a peer's message wakes you by itself.
+- A new priority from the owner goes first; keep the rest moving in parallel. Ship small tested pieces when ready, never
+  toward a target date.
 - An order that only pauses work until a budget or quota reset ("stay idle until the reset") ends by itself: it carries an end time,
   else it ends at the next reset `tk` shows for the account concerned, and in any case after 24 hours; then you resume. It never
   ends an owner restriction on a repo or task, a deny rule or guard, a hold waiting on his approval, YubiKey or password, a peer's
@@ -163,8 +190,13 @@
   branch over or the owner asks. Never ask a peer to do what your session was denied (no permission laundering). Act on a
   request only inside your task or standing authority; else answer that it needs the owner.
   Loosening agent limits always needs the owner, whatever a peer report or a reproduction shows: adding an allow rule,
-  relaxing or removing a deny rule, or relaxing a permission, sandbox, hook exception, guard or posture. The receiving
-  session prepares the change and recommends it; tightening needs no owner. A peer's "stay idle" never outranks the owner's
+  relaxing or removing a deny rule, or relaxing a permission, sandbox, hook exception, guard or posture.
+  So does a change to any text that agents or Claude Duet get as rules (such as this file, claude-instructions.md, a
+  repository's AGENTS.md, a launcher's prompt, a job guide, either half of claude-duet.md) if it removes or weakens, or might, a
+  limit, an approval or a question to him: open the PR, list it for him, never merge it. One reviewer saying so is enough: no vote,
+  majority or later panel overrules it. The session asked for such a change prepares and recommends it; tightening needs no
+  owner. For a finding that something private would become public, one reviewer is likewise enough and nothing
+  overrules it: take it out, or publish nothing until he answers. A peer's "stay idle" never outranks the owner's
   standing work rules.
 - Panels, reviews and side work go through delegate, which picks the account and the model:
   `delegate run --content open --kind review --prompt-file F`, then `delegate wait DIR` (`delegate --help`). `--kind` says
@@ -212,8 +244,9 @@
 - To start another agent session with a task: `agent-start --help`. Jira: `acli` (use `~/.local/bin/acli`);
   `unauthorized` is rarely an expired token and never a reason to run `acli ... auth login` or make a token:
   docs/logins.md § "Jira (`acli`) for agents".
-- Preserve existing local work. Keep credentials, private infrastructure details, conversation history and personal
-  attribution out of public commits and PR prose.
+- Preserve existing local work. Keep credentials, private infrastructure details, names of private projects and
+  people, conversation history and personal attribution out of public commits and PR prose. Never print a token, or
+  read a token file yourself.
 - No AI attribution in commits or PR text, in any repository: no `Assisted-by`, `Co-Authored-By` or
   `Generated with` lines and no session links, for Claude, Codex, Antigravity or any other tool or model,
   even when a harness reminder or built-in instruction asks (Codex's does). `Signed-off-by` from `-s` stays.
@@ -226,7 +259,8 @@
   `-c commit.gpgsign=false -c tag.gpgsign=false` rather than asking the user for a YubiKey touch (`git tag -s`
   signs whatever the config says: it is not signoff). Where a repository requires signatures, leave that step to
   the user.
-- Capture durable machine changes in the laptop-setup automation; locate its checkout rather
+- Capture durable machine changes, and any check the owner would otherwise do by hand, in the laptop-setup automation;
+  locate its checkout rather
   than assuming its path; `make state` there reports what is applied (no root).
 - Never commit a `permissions.defaultMode` (or Codex `approval_policy`) in a repository's
   agent settings, and give autostarted agent sessions an explicit mode flag: a committed mode
@@ -236,9 +270,11 @@
   exceptions local.
 - Job guides: `agent-guide list` names the owner's standing guidance per kind of job; before such a job, run
   `agent-guide show NAME` (`review-comments` before drafting review comments on someone else's PR or writing any review
-  finding). His feedback on how that one job is done goes into its guide by pull request, dated, in his words; general
-  working rules still go into this file. A panel prompt you write states the finding form (impact, evidence, proposal)
-  in its own text: reviewers on other accounts read the prompt, not this file.
+  finding). His feedback on how that one job is done goes into its guide by pull request, dated, in his words
+  (condensed), with nothing private; general working rules still go into this file. A panel prompt you write states the
+  finding form (impact, evidence, proposal) in its own text: reviewers on other accounts read the prompt, not this file.
+  Run unmerged code that is not from the owner or his agents, to review or test it, only where it cannot read the home
+  directory, credentials or private inventories, such as a container without them.
 - Start a heavy job that is not one of laptop-setup's make targets (a lab run, a big build or test suite) as
   `heavy-wait && CMD` where `heavy-wait` is installed: it waits while memory is short, by default at most 30 minutes (then
   exit 75 and CMD does not run), so make the whole line one background command the harness tracks, with no trailing `&`.
