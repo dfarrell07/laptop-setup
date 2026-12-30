@@ -308,9 +308,10 @@ for each standing agent on this machine, looks for a session of the agent's name
   and the run is `failed` until `agentd stop NAME` closes it and the next run starts it anew. A running agent the applied spec
   no longer declares is named on stderr with its `agent-start stop` line, and fails the run too;
 - running but stalled (`agent-start stalled`): the row says so and the timer's run is `failed` (a plan and a named run are not).
-  A `hung` session, busy with an unchanged screen, that lasts 30 minutes more is stopped (`agent-start stop --if-no-typing`, so
-  never under someone's hands) and the agent started anew, within the same caps. A limit or sign-in screen is only reported: a
-  limit resumes by itself, and only the owner signs in. An agent started before this record existed is compared from its next
+  A `hung` session, busy with an unchanged screen, or one at a usage limit's menu (`limit-menu`) that lasts 30 minutes more is stopped (`agent-start stop --if-no-typing`, so
+  never under someone's hands) and the agent started anew, within the same caps. A plain limit, a sign-in screen or an open
+  question (`waiting`) is only reported: claude goes on by itself at a reset less than a day away, and only the owner signs in.
+  While the account stays at its limit the new start is refused and asked again, hourly after six, as below. An agent started before this record existed is compared from its next
   start on;
 - missing: started with `agent-start run --via swarm` (`--title`, `--prompt-file` from the snapshot);
 - dead for more than 10 minutes, and swarm-started: its record and window are cleared (`agent-start stop`) and it is started again;

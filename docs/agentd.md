@@ -247,7 +247,8 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
   that replaces it.
 - **Stalled sessions:** `agentd list` ends the row of a session that looks stuck with `stalled: KIND (detail)`
   (`agent-start stalled`, [agent-start](agent-start.md): a sign-in or usage-limit phrase on a screen unchanged for 5
-  minutes, or a Claude session busy with a screen unchanged for 30). Upkeep says each one in its journal, and for a sign-in
+  minutes, or a Claude session busy or waiting for an answer with a screen unchanged for 30). Upkeep says each one in its
+  journal, and for a sign-in
   phrase whose account says it is signed out (`login`; `error` when it is signed in or cannot be asked) puts
   `relogin NAME` on the owner's list ([todo-here](todo-here.md), id `agentd-stalled-NAME`, one an account) unless it or the
   logins check's `login-NAME` is there; the item is cleared once no session of that account is one (kept while the account

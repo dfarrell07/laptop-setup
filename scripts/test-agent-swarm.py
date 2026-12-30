@@ -3396,7 +3396,7 @@ class Ensure(Snapshot):
         return mock.patch.dict(self.env, AF_STALLED='%s\\tclaude/personal+swarm\\t%s\\tsome screen\\n' % (CHIEF_SESSION, kind))
 
     def test_an_agent_stalled_on_a_limit_or_hung_screen_is_restarted_after_the_grace(self):
-        for kind in ('hung',):
+        for kind in ('hung', 'limit-menu'):
             self.book()
             self.row('running')
             self.log.write_text('')
@@ -3416,7 +3416,7 @@ class Ensure(Snapshot):
 
     def test_a_stall_that_passes_or_needs_the_owner_stops_nothing(self):
         self.row('running')
-        for kind in ('login', 'error', 'unchecked', 'limit'):  # a limit resumes by itself, or its text is only quoted
+        for kind in ('login', 'error', 'unchecked', 'limit', 'waiting'):  # a plain limit resumes by itself
             self.book(stalled={'chief': 0})
             with self.stalled(kind):
                 _, data, _ = self.ensure()
