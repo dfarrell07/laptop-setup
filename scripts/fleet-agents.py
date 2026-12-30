@@ -577,7 +577,7 @@ def off_without_apply(home, config, why, out):
         try:
             write_config(config, False)
         except (Refusal, OSError) as err:
-            failed.append(f'config.yml not changed ({err})')
+            failed.append(f'config.yml not changed ({err}), so a later apply of agents_swarm can switch it on again')
     try:
         settings_off(home)
     except StepFailed as err:
