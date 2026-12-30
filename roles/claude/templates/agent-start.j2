@@ -2003,7 +2003,8 @@ $footer"
 	# a revive try that died soon (a login that failed, a harness that crashed) keeps its mark, so the next revive tries
 	# again: its end is the owner's own only after the seconds the mark names, or once somebody typed in its terminal
 	if [ -e "$sdir/revive-try" ]; then
-		read -r need _ < "$sdir/revive-try" || :
+		need=''
+		read -r need _ < "$sdir/revive-try" 2>/dev/null || :
 		case $need in '' | *[!0-9]*) need=$RAN_OK ;; esac
 		{ [ "$SECONDS" -lt "$need" ] && ! typed_lately "$session"; } || rm -f "$sdir/revive-try"
 	fi

@@ -3,12 +3,12 @@
 # Run now: systemctl --user reset-failed agent-start-revive; systemctl --user start agent-start-revive
 [Unit]
 Description=Resume kept agent-start sessions
-# a try that failed (no network yet, the swarm's first ensure holding the run lock, no memory, a keyring still locked
-# until the owner logs in, a harness that ends within a minute) is made again every 5 minutes for as long as it takes: it
-# exits 0 once nothing it can bring back is left (a session that failed 24 tries in a row is left too). A growing delay (RestartSteps) is not used, as in agent-getty@.service: systemd resets it only on a
-# manual start. No start limit either: its window is fixed, so a try that outlasted it would reopen it and a limit
-# could not tell a long wait from a loop. A session a failed try left is tried again; one the harness ended by itself
-# is not
+# a try that failed (no network yet, the swarm's first ensure holding the run lock, no memory, a keyring still locked, a
+# harness that ends within a minute) is made again every 5 minutes: it exits 0 once nothing it can bring back is left. A
+# session gets 24 tries (about 2 hours of failing), then the sweep leaves it for `agent-start revive S`. A growing delay
+# (RestartSteps) is not used, as in agent-getty@.service: systemd resets it only on a manual start. No start limit
+# either: its window is fixed, so a try that outlasted it would reopen it and a limit could not tell a long wait from a
+# loop. A session a failed try left is tried again; one the harness ended by itself is not
 StartLimitIntervalSec=0
 
 [Service]
