@@ -39,13 +39,17 @@
       vars:
         # older macOS prints "true" where newer prints "disabled"
         _launchd_agent_off: >-
-          {{ _launchd_agent_disabled.stdout | default('')
+          {{ _launchd_agent_disabled.results | default([]) | map(attribute='stdout') | join(' ')
              is search('"' ~ (_launchd_agent_label | regex_escape) ~ '" => (disabled|true)') }}
       block:
         - name: Read the disabled launchd jobs - {{ _launchd_agent_label }}  # noqa: command-instead-of-module
           ansible.builtin.command:
-            argv: ["{{ _launchd_agent_bin }}", print-disabled, "{{ _launchd_agent_dom }}"]
+            argv: ["{{ _launchd_agent_bin }}", print-disabled, "{{ _launchd_agent_disabled_dom }}"]
           register: _launchd_agent_disabled
+          # both: a job disabled in gui/<uid> must not start in user/<uid> after an apply over SSH alone
+          loop: ["{{ _launchd_agent_dom }}", "{{ _launchd_agent_alternate_dom }}"]
+          loop_control:
+            loop_var: _launchd_agent_disabled_dom
           changed_when: false
           failed_when: false
           check_mode: false  # read-only probe
@@ -79,7 +83,8 @@
 
             # bootout returns before launchd finishes tearing the job down, so an immediate bootstrap can fail
             # ("Bootstrap failed: 5: Input/output error"): retry until it loads.
-            # The launcher or another run can load it first: accept a job that is loaded once the retries are over
+            # The launcher or another run can load it first: accept a job that is loaded once the retries are over.
+            # They outlast ExitTimeOut (20 s), so the job found then is not the old one still going away
             - name: Bootstrap launchd job, or find it loaded - {{ _launchd_agent_label }}
               when: _launchd_agent_job.rc != 0 or _launchd_agent_changed | bool
               block:
@@ -87,7 +92,7 @@
                   ansible.builtin.command:
                     argv: ["{{ _launchd_agent_bin }}", bootstrap, "{{ _launchd_agent_dom }}", "{{ _launchd_agent_plist }}"]
                   register: _launchd_agent_bootstrap
-                  retries: "{{ 70 if _launchd_agent_bootout.rc | default(0) == 36 else 5 }}"
+                  retries: "{{ 70 if _launchd_agent_bootout.rc | default(0) == 36 else 12 }}"
                   delay: 2
                   until: _launchd_agent_bootstrap.rc == 0
                   changed_when: true
