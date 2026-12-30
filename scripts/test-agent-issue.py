@@ -485,9 +485,31 @@ class PostureTests(unittest.TestCase):
         def refused(cmd):
             return any(rule.match(cmd) for rule in rules)
         self.assertTrue(refused('gh -R OWNER/REPO api -X PUT repos/OWNER/REPO/pulls/1/merge'))
+        self.assertTrue(refused('gh --hostname github.com api user'))
         self.assertTrue(refused('gh api repos/OWNER/REPO'))
         self.assertFalse(refused('gh pr create --title "Docs: gh api guard" --body "api timeout"'))
         self.assertFalse(refused('gh pr view 5 -R api-gateway/x'))
+        self.assertFalse(refused('gh -R OWNER/REPO pr view 5 --json apiUrl,title'))
+
+    def test_a_flag_between_pr_and_the_subcommand_does_not_get_past_the_merge_review_and_close_denies(self):
+        rules = self.deny_rules()
+        for cmd in ('gh pr -R OWNER/REPO merge 5', 'gh pr --repo OWNER/REPO close 5', 'gh pr -R OWNER/REPO review 5 --approve',
+                    'gh pr merge 5', 'gh -R OWNER/REPO pr merge 5'):
+            self.assertTrue(any(rule.match(cmd) for rule in rules), cmd)
+        self.assertFalse(any(rule.match('gh pr -R OWNER/REPO view 5') for rule in rules))
+
+    def test_a_push_to_main_or_master_written_as_heads_slash_name_is_refused(self):
+        rules = self.deny_rules()
+        for branch in ('main', 'master'):
+            for push in ('git push', 'git -C /some/dir push'):
+                cmd = f'{push} origin work:heads/{branch}'
+                self.assertTrue(any(rule.match(cmd) for rule in rules), cmd)
+        self.assertFalse(any(rule.match('git push -u origin fix-heads') for rule in rules))
+
+    def deny_rules(self):
+        deny = json.loads((ROOT / 'roles/claude/files/agent-issue-posture.json').read_text())['permissions']['deny']
+        return [re.compile(re.escape(r[len('Bash('):-1].removesuffix(':*')).replace(r'\*', '.*') + ('' if r.endswith(':*)') else '$'))
+                for r in deny if r.startswith('Bash(')]
 
 
 if __name__ == '__main__':
