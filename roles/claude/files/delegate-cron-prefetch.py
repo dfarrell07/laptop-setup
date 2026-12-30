@@ -40,6 +40,10 @@ class FetchError(Exception):
     status = None
 
 
+class TickShort(FetchError):
+    """A first fetch not started because too little of the tick is left: nothing failed."""
+
+
 class RateLimited(FetchError):
     """GitHub says wait: the task is `waiting`, not failed."""
 
@@ -436,7 +440,7 @@ def maybe_repack(env, path):
 def ensure_mirror(env, state_dir, repo, refspecs, timeout=GIT_TIMEOUT, folder='mirrors', first_timeout=None):
     """A cached bare mirror of repo, fetched for refspecs (a list). -> its path. folder: where under state_dir (the checkout
     refresh's full-depth mirrors have a folder of their own). first_timeout: the time allowed while the mirror has no
-    refs/heads/main yet (its first, full fetch is the slow one); too little of it raises FetchError."""
+    refs/heads/main yet (its first, full fetch is the slow one); too little of it raises TickShort."""
     path = mirror_path(state_dir, repo, folder)
     root = os.path.dirname(path)
     try:
@@ -470,7 +474,7 @@ def ensure_mirror(env, state_dir, repo, refspecs, timeout=GIT_TIMEOUT, folder='m
             if first_fetch_backed_off(path):  # an earlier first fetch failed: not again every tick
                 raise FetchError('a first fetch failed lately: not tried again yet')
             if first_timeout < 3 * timeout:
-                raise FetchError('too little of the tick is left for a first fetch')
+                raise TickShort('too little of the tick is left for a first fetch')
             timeout = first_timeout
         try:
             ran = True
@@ -539,11 +543,11 @@ def checkout_repo(env, src):
     return match.group(1)
 
 
-def refresh_main(env, src, state_dir, budget=None, repo=None):
+def refresh_main(env, src, state_dir, budget=None, repo=None, info=None):
     """Fetch main of the checkout's GitHub repository into our own mirror (never into the owner's checkout, whose config could
     name a command to run or a branch to move). Never fatal: not a plain GitHub origin, offline, slow (FETCH_TIMEOUT) or
     refused means no refresh. budget: seconds left of the tick, when there is one (a first full fetch is skipped when too
-    little is left). repo: the owner/name the caller authorized the grant for: that repository is the one fetched, and a folder whose
+    little is left, and info, a dict, gets 'short'). repo: the owner/name the caller authorized the grant for: that repository is the one fetched, and a folder whose
     origin names another one now gets no refresh (the origin is not read a second time to choose what to fetch).
     -> (mirror path, commit) or None."""
     now = checkout_repo(env, src)
@@ -557,6 +561,10 @@ def refresh_main(env, src, state_dir, budget=None, repo=None):
         if git(env, ['rev-parse', '--is-shallow-repository'], cwd=mirror, want_out=True, local=True, bare=True)[1].strip() != b'false':
             return None  # a shallow mirror (not one of ours): its copy would have a broken history
         head = git(env, ['rev-parse', '--verify', '-q', 'refs/heads/main^{commit}'], cwd=mirror, want_out=True, local=True, bare=True)[1]
+    except TickShort:
+        if info is not None:
+            info['short'] = True
+        return None
     except FetchError:
         return None
     head = head.decode('ascii', 'replace').strip()
@@ -598,10 +606,10 @@ def checkout_snapshot(env, src, parent, state_dir=None, info=None, budget=None, 
     of the folder (no local config, untracked or ignored file, or unpushed branch). One copy per commit below parent,
     shared by the runs that start on it. With state_dir, main is first fetched from the checkout's GitHub origin into our own
     mirror there (refresh_main) and the copy is made from that; the checkout itself is only read. info (a dict, optional)
-    gets 'refreshed': whether that worked (repo: the one repository it may be fetched from, see refresh_main); otherwise the copy is of the checkout's origin/main as it was.
+    gets 'refreshed': whether that worked, and 'short' as in refresh_main (repo: the one repository it may be fetched from, see refresh_main); otherwise the copy is of the checkout's origin/main as it was.
     -> (its path, the commit)."""
     head = checkout_head(env, src)  # a folder that is no checkout fails before anything is fetched
-    source, fresh = src, (refresh_main(env, src, state_dir, budget, repo) if state_dir else None)
+    source, fresh = src, (refresh_main(env, src, state_dir, budget, repo, info) if state_dir else None)
     if fresh:
         try:
             dest = copy_commit(env, fresh[0], fresh[1], parent)

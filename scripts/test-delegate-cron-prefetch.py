@@ -561,6 +561,7 @@ class CheckoutRefresh(CheckoutBase):
             info = {}
             self.assertEqual(pf.checkout_snapshot(self.env, str(self.src), self.copies, str(self.state), info, 30)[1], self.old)
         self.assertFalse(info['refreshed'])
+        self.assertTrue(info['short'])  # the scheduler waits on this, and counts no failure
         self.assertFalse(any(call.args[1][0] == 'fetch' for call in spy.call_args_list))
         self.assertFalse(self.mirror().exists() and pf.has_refs(self.env, str(self.mirror())))  # a skipped fetch discards nothing
 
