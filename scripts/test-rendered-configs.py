@@ -2393,6 +2393,8 @@ class RenderedConfigTests(unittest.TestCase):
                  ['Claude 12 Codex 1', 'Codex 2 Gemini 1', 'AI 0']),
                 ('vpn.nc.0', ((1000, 'Work VPN 2 up, Long Name up'), (1002, 'B up'), (1004, 'C 3 up')),
                  ['Work VPN 2 up, Long Name up', 'B up', 'C 3 up']),
+                # the clock has no label.width: as written, no pad as it gets shorter
+                ('time', ((1000, 'Jan  5 12:59'), (1002, 'Jan  5 1:00')), ['Jan  5 12:59', 'Jan  5 1:00']),
                 ('vpn.0', ((1000, 'Mullvad missing'), (1002, 'Mullvad up')), ['Mullvad missing', 'Mullvad      up']),
                 ('bat', ((1000, 'BAT 85% 11:30 9W'), (1002, 'BAT 85% 9W')), ['BAT 85% 11:30 9W', 'BAT 85% 9W']),
                 ('bat', ((1000, 'BAT ⚡100% 1:30'), (1002, 'BAT 99% 12:30 9W')), ['BAT ⚡100% 1:30', 'BAT    99% 12:30 9W']),
