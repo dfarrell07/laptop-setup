@@ -166,7 +166,8 @@ What the owner does at a machine, in order; an agent can do everything else.
    tasks still run, on 60 anonymous calls an hour, and `fleet-post-sign` fails its `check` line.
 5. End the sessions started by hand that do a listed agent's work, once each has committed and saved its handoff: `agent-start stop
    SESSION` at a terminal (it refuses inside an agent's session), `/exit` for a plain `claude`
-   ([how](agent-swarm.md#owner-workflow)).
+   ([how](agent-swarm.md#owner-workflow)). An agent finds them, has each commit and save its handoff, and hands over one line with
+   the names; from the app, one message with those names has the machine manager run `agentd stop` for each.
 
 An agent runs the `make fleet-post-sign` line that step 2 printed and, after step 5, `make fleet-ensure-on`. That one refuses while a
 session agent-start lists has an agent's title or session name, and names each; a plain `claude` it cannot see, and the agent would
@@ -613,7 +614,7 @@ by the unit as failed; `--quiet` prints nothing when well).
 | --- | --- | --- |
 | `unavailable` | `delegate-cron` is missing, fails or prints no status, on two looks in a row | after 6 hours |
 | `untrusted` | the catalog is not trusted: nothing starts | yes (`make fleet-sign`); none before the first catalog (`delegate-cron-sign`) |
-| `stale-clock` | no tick for 10 minutes, or never, on two looks in a row (a machine just woken runs its timers in any order) | after 6 hours |
+| `stale-clock` | no tick for 10 minutes, or never, on two looks in a row (a just woken machine runs timers in any order) | after 6 hours |
 | `stopped:ID` | delegate refused the task (exit 2 or 4) | after 6 hours |
 | `failing:ID` | `delegate run` (or a prefetch) failed to start the task 3 times in a row (`fails`) | no |
 | `failed:ID` | last outcome `failed`, `no-result`, `stuck`, `lost` or `expired` (a queued item that waited too long) | no |
