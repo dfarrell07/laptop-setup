@@ -420,21 +420,21 @@ def plan_is_clean(home, on=False, expect=None, need_start=False):
     if not isinstance(rows, list) or not all(isinstance(r, dict) and isinstance(r.get('name'), str) and
                                              isinstance(r.get('state'), str) for r in rows):
         return False, 'agent-swarm ensure --plan printed a result this does not understand'
+    # every agent that something holds up, first: a blocked one alone makes the plan exit 1, which does not say what to end
+    held = [f"{row['name']} is blocked ({row.get('session')}): {row.get('why')}" if row['state'] == 'blocked' else f"{row['name']} {row['why']}"
+            for row in rows if row['state'] == 'blocked' or ((on or need_start) and str(row.get('why')).startswith('cannot start'))]
+    if held:  # one agent is enough for start_possible to be false after the apply
+        return False, '\n  '.join(held)
     if result.returncode != 0 or data.get('result') not in ('ok', 'disabled'):
         return False, f"agent-swarm ensure --plan: {data.get('result')} (exit {result.returncode})"
     if any(row['state'] not in PLAN_STATES for row in rows):
         return False, 'agent-swarm ensure --plan printed a state this does not know'
-    for row in rows if on or need_start else ():  # one agent is enough for start_possible to be false after the apply
-        if str(row.get('why')).startswith('cannot start'):
-            return False, f"{row['name']} {row['why']}"
     if on:
         if data.get('result') != 'ok':
             return False, f"the plan says {data.get('result')}, not ok: ensure is not on"
         for key in ('enabled', 'start_possible'):
             if data.get(key) is not True:
                 return False, f'the plan says {key} is {data.get(key)!r} (it must be true): no missing agent would be started'
-    if any(row['state'] == 'blocked' for row in rows):
-        return False, 'a standing agent is blocked: look at `agent-swarm ensure --plan`'
     if not rows:
         return False, 'the applied spec has no standing agent (keepalive: true) for this machine: nothing to ensure'
     if need_start and 'start_possible' not in data:
@@ -604,7 +604,7 @@ def ensure(args, out=print, home=None, root=None, make='make'):
     if value:
         clean, why = plan_is_clean(home, need_start=True)
         if not clean:
-            known = any(word in why for word in ('start_possible', 'cannot start', 'relogin'))
+            known = any(word in why for word in ('start_possible', 'cannot start', 'is blocked', 'relogin'))
             raise Refusal(f'{why}: config.yml is not changed' + ('' if known else '; apply a signed spec with standing agents first'))
         expect = applied_digest(home)
         if expect is None:
