@@ -166,15 +166,17 @@ def recover(record, state, agent_start, claude, homes, wait=60, home=None):
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL)
     except OSError as why:
         raise Refused("cannot run agent-start: %s" % clean(why, 200))
+    # resume can wait 300 s for the run lock, then stops the harness and waits 120 s for the new launch's checks
+    limit = wait + 420
     try:
-        out, err = proc.communicate(timeout=wait + 60)
+        out, err = proc.communicate(timeout=limit)
     except subprocess.TimeoutExpired:
         proc.terminate()  # never SIGKILL: the outcome is unknown, look at agent-start list
         try:
             proc.wait(5)
         except subprocess.TimeoutExpired:
             pass
-        raise Refused("agent-start resume did not finish in %d s: outcome unknown (agent-start list)" % (wait + 60))
+        raise Refused("agent-start resume did not finish in %d s: outcome unknown (agent-start list)" % limit)
     if proc.returncode != 0:
         raise Refused("agent-start resume refused: " + clean(err.strip() or out.strip(), 300))
     deadline = time.time() + wait
