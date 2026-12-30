@@ -87,7 +87,7 @@ desktop_status_vm: true
 # keeps the CPU number alone.
 desktop_status_extra_temps: true
 # macOS bar: CPU temperature, GPU use, power draw and fan speed after CPU, read with macmon (no root; Apple Silicon).
-# desktop_status_extra_temps adds GPU and SSD there too, from a small reader built by the desktop chunk.
+# desktop_status_extra_temps adds GPU, SSD and SoC die there too, from a small reader built by the desktop chunk.
 desktop_macos_bar_sensors: true
 # Pixels of gap after each field in the Linux bar (swaybar's own default is 9); a narrower gap leaves the workspace buttons
 # room when the fields run to the screen's width. 9 leaves the gaps alone.
