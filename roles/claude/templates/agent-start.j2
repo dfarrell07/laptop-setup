@@ -1819,6 +1819,7 @@ resume_session() {
 	if [ -n "${REVIVE:-}" ] && alive "$s"; then unlock; echo "running: $s"; return 0; fi
 	# nor joins one that took its title since the login revive looked: at boot the lock is held by the swarm's own starts
 	if [ -n "${REVIVE_TITLE:-}" ] && title_taken "$REVIVE_TITLE"; then
+		rm -f "$sdir/revive-try" # the sweep would read an earlier try's mark as this one's failure
 		unlock; echo "not revived: $s (a session started meanwhile has its title)"; return 0
 	fi
 	if [ -n "${REVIVE_LOGIN:-}" ]; then
@@ -2500,7 +2501,7 @@ cut_off() {
 }
 
 revive() {
-	local s id title='' rc=0 dry='' one='' login pending='' left end start
+	local s id title='' rc=0 dry='' one='' login pending='' left end start st tried=''
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--dry-run) dry=1 ;;
@@ -2528,6 +2529,10 @@ revive() {
 				echo "not revived: $s (a running session has its title; agent-start revive $s continues it anyway)"
 				continue
 			fi
+			# one try per title and sweep: a newer one that failed gets the title on the next try, not an older one now
+			if [ -n "$title" ] && printf '%s' "$tried" | grep -Fxiq -- "$title"; then
+				echo "not revived: $s (a newer session of its title is tried first)"; continue
+			fi
 		fi
 		id=$(head -n 1 "$STATE/$s/conversation" 2>/dev/null)
 		valid_uuid "$id" || { echo "cannot revive $s: no conversation id recorded" >&2; [ -z "$one" ] || rc=1; continue; }
@@ -2545,10 +2550,14 @@ revive() {
 		[ -z "$one" ] || login=''
 		# exit 4 is a refusal no later try can change (its folder is gone, or it has failed every try): it asks for no retry
 		if (REVIVE=1 REVIVE_LOGIN=$login REVIVE_TITLE=$title resume_session "$s" "$id"); then
+			st=0
 			[ -z "$login" ] || [ ! -e "$STATE/$s/revive-try" ] || pending="$pending $s"
 		else
-			[ $? = 4 ] && [ -z "$one" ] || rc=1
+			st=$?
+			[ "$st" = 4 ] && [ -z "$one" ] || rc=1
 		fi
+		# refused for good (4): an older session of the title may have it
+		[ "$st" = 4 ] || tried+="$title"$'\n'
 	done
 	# a try is made once its harness has stayed up RAN_OK seconds (or its end was the owner's: the launch took the mark
 	# away). One that ends first, after the settle, fails as one that ends at once would, and the unit that runs this

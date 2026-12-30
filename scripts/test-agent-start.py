@@ -4598,11 +4598,29 @@ class AgentStartResume(AgentStartBase):
         self.assertTrue(wait_for(lambda: f'revive {S}' in log.read_text()))
         meta = self.state() / other / 'meta'  # as if it had started under the title just now
         meta.write_text(meta.read_text().replace('title=Other', 'title=chief'))
+        mark = self.state() / S / 'revive-try'  # left by an earlier failed try: the sweep would read it as this one's
+        mark.write_text('4 1\n')
         fcntl.flock(lock, fcntl.LOCK_UN)
         out, err = waiting.communicate(timeout=60)
         self.assertEqual(waiting.returncode, 0, out + err)
         self.assertIn(f'not revived: {S} ', out)
         self.assertEqual(self.sessions(), [other])
+        self.assertFalse(mark.exists())
+
+    def test_a_revive_that_fails_does_not_hand_the_title_to_the_older_session_in_the_same_sweep(self):
+        self.started(extra=['--keep', '--title', 'Chief'])
+        self.assertTrue(wait_for(lambda: len(self.calls()) == 1))
+        self.reboot()
+        time.sleep(1.1)  # start times are whole seconds
+        self.started(name='zz', extra=['--keep', '--title', 'chief'])
+        subprocess.run(['tmux', '-S', str(self.sock()), 'kill-server'], check=True)
+        for session in (S, S[:-2] + 'zz'):
+            (self.state() / session / 'exited').unlink(missing_ok=True)
+        (self.bin / 'claude').write_text('#!/bin/sh\nexit 1\n')
+        result = self.start('revive')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f'not revived: {S} ', result.stdout)
+        self.assertNotIn(f'revive {S}\n', (self.state() / 'agent-start.log').read_text())
 
     def test_a_revive_that_could_not_take_the_lock_leaves_the_session_for_the_next_try(self):
         # the boot revive runs beside the swarm's first ensure: when it fails, agent-start-revive.service runs it again
