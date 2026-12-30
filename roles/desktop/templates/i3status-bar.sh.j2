@@ -1,6 +1,6 @@
 #!/bin/bash
 # {{ ansible_managed }}
-# Bar status_command: runs i3status and rewrites each update. Drops the GiB unit from RAM, shortens disk units
+# Bar status_command: runs i3status and rewrites each update. Drops the GiB unit from RAM (total in whole GiB), shortens disk units
 # (893.1G), adds watts to the battery while discharging, and adds fields i3status cannot produce: "Restart to
 # update" (a core package is newer than the boot), "Update failed" (an automatic update job failed), CSB FAIL (IT's last compliance run failed),
 # Owner (first in the bar: steps left for make owner-todo, from its count file), the RAM field's color (memory pressure), MIC (the default microphone: muted, or on in yellow), CTR (running rootless Podman
@@ -173,14 +173,14 @@ net_iface=
 net_at=0
 net_rx=0
 net_tx=0
-rate() { # variable bytes-per-second: 4 characters, as 999K, 9.9M, 99M, 9.9G
+rate() { # variable bytes-per-second: as 999K, 9.9M, 99M, 9.9G
   local b=$2 u=K d=1024
   ((b >= 1000 * 1024)) && u=M d=$((1024 * 1024))
   ((b >= 1000 * 1024 * 1024)) && u=G d=$((1024 * 1024 * 1024))
   if [[ $u != K ]] && ((b * 10 / d < 100)); then
     printf -v "$1" '%d.%d%s' $((b * 10 / d / 10)) $((b * 10 / d % 10)) "$u"
   else
-    printf -v "$1" '%3d%s' $((b / d)) "$u"
+    printf -v "$1" '%d%s' $((b / d)) "$u"
   fi
 }
 # SUM: what came and went on that card in the last 1, 5 and 15 minutes, from a sample at every update; "-" while there is
@@ -219,7 +219,7 @@ net_sums() { # microseconds rx tx: appends the SUM field to net_field
   net_field+="$(field netsum "SUM ↓$down ↑$up"),"
 }
 net_update() {
-  local name dest mask metric key best= iface= rx tx now down='   -' up='   -' color=
+  local name dest mask metric key best= iface= rx tx now down=- up=- color=
   { # /proc/net/route: Iface Destination Gateway Flags RefCnt Use Metric Mask ... (main table only)
     read -r _
     while read -r name dest _ _ _ _ metric mask _; do
@@ -237,7 +237,7 @@ net_update() {
   if [[ $iface == "$net_iface" ]] && ((now > net_at && rx >= net_rx && tx >= net_tx)); then
     rate down $(((rx - net_rx) * 1000000 / (now - net_at)))
     rate up $(((tx - net_tx) * 1000000 / (now - net_at)))
-    [[ $down == '  0K' ]] && color=$idle
+    [[ $down == 0K ]] && color=$idle
   fi
   # another card, or counters that started over: the history is not comparable
   if [[ $iface != "$net_iface" ]] || ((rx < net_rx || tx < net_tx)); then sum_at=() sum_rx=() sum_tx=(); fi
@@ -489,16 +489,35 @@ shrink_text() { # name text level: sets shrunk, the text at that level
   esac
   shrunk=$t
 }
+# The bar holds still while values change: each word of a field takes the widest it has needed in the last hold_s
+# seconds, padded on its left. It grows at once, shrinks later, and keeps no room for what it has not shown.
+declare -A held=() held_at=()
+hold_s=300
+hold_words() { # key text: sets shrunk, the text with its words at their held widths
+  local word key i=0 pad out=
+  local -a words
+  read -ra words <<<"$2"
+  for word in "${words[@]}"; do
+    key=$1/$((i++))
+    if ((${#word} >= ${held[$key]:-0} || SECONDS - ${held_at[$key]:-0} >= hold_s)); then
+      held[$key]=${#word} held_at[$key]=$SECONDS
+    fi
+    printf -v pad '%*s' $((held[$key] - ${#word})) ''
+    out+=${out:+ }$pad$word
+  done
+  shrunk=$out
+}
 shrink_line() { # level: rewrites $line from its clear forms
-  local name rest blk re text
+  local name rest blk re text nth
   for name in load agents cpu_usage cpu_temperature temp_GPU temp_SSD memory disk_info battery wireless volume mic \
-    containers vms net; do
+    containers vms 'vpn[-a-z0-9]*' net netsum; do
     re="\\{\"name\":\"$name\"[^}]*\"full_text\":\"([^\"]*)\"[^}]*\\}"
-    rest=$line
+    rest=$line nth=0
     while [[ $rest =~ $re ]]; do
       blk=${BASH_REMATCH[0]}
       text=${BASH_REMATCH[1]}
       shrink_text "$name" "$text" "$1"
+      hold_words "$name/$((nth++))/$1" "$shrunk"
       [[ $shrunk == "$text" ]] || line=${line/"$blk"/"${blk/"\"full_text\":\"$text\""/"\"full_text\":\"$shrunk\""}"}
       rest=${rest#*"$blk"}
     done
@@ -542,17 +561,15 @@ bar_room() {
   return 0
 }
 fit_line() {
-  local level line0 blk re='\{"name":"netsum"[^}]*\}'
+  local level line0=$line blk re='\{"name":"netsum"[^}]*\}'
+  shrink_line 0
   ((fit_text)) || return 0
   bar_room
   count_cells
   ((cell_total <= bar_room)) && return 0
   # the network totals go first, alone
-  [[ $line =~ $re ]] && blk=${BASH_REMATCH[0]} && line=${line/",$blk"/}
-  line0=$line
-  count_cells
-  ((cell_total <= bar_room)) && return 0
-  for level in 1 2 3 4 5 6; do
+  [[ $line0 =~ $re ]] && blk=${BASH_REMATCH[0]} && line0=${line0/",$blk"/}
+  for level in 0 1 2 3 4 5 6; do
     line=$line0
     shrink_line "$level"
     count_cells
@@ -680,6 +697,9 @@ i3status --config "$HOME/.config/i3status/config" </dev/null | {
     if [[ $line =~ $mem_re ]]; then
       blk=${BASH_REMATCH[0]}
       new=${blk// GiB/}
+      # the total never changes: whole GiB, rounded
+      [[ $new =~ /([0-9]+)[.,]([0-9])\" ]] &&
+        new=${new/"${BASH_REMATCH[0]}"/"/$((BASH_REMATCH[1] + (BASH_REMATCH[2] >= 5)))\""}
       avg10=avg10=0
       { read -r _ avg10 _ <"${BAR_PSI_MEMORY:-/proc/pressure/memory}"; } 2>/dev/null  # tests: a file of their own
       stall=${avg10#avg10=}
