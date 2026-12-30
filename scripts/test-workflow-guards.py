@@ -145,6 +145,7 @@ class WorkflowGuardTests(unittest.TestCase):
                  (['roles/system/tasks/main.yml', 'Makefile'], every - gated),
                  (['molecule/macos/converge.yml'], every - {'packages-binaries'}),
                  (['roles/system/defaults/main.yml'], every - {'packages-binaries'}),
+                 (['roles/common/files/agent-baseline.md'], every - gated),
                  (['roles/desktop/templates/sway-config.j2'], every - {'packages-binaries'}),
                  (['molecule/fedora/verify.yml', 'roles/dotfiles/templates/zshrc.j2'], every - {'packages-binaries'}),
                  (['molecule/packages-binaries/verify.yml'], every - {'macos'}),
@@ -294,7 +295,8 @@ class WorkflowGuardTests(unittest.TestCase):
                   job('Create Issue on Failure', None)]
         starved = job('Molecule (macOS)', 'cancelled', None, 0)
         cases = [('starved', [starved], False),
-                 ('starved in the daily schedule', [starved], True),
+                 ('starved on the last attempt', [starved], True),
+                 ('starved on a push', [starved], True),
                  ('starved and a real failure', [starved, job('Molecule (Fedora)', 'failure')], True),
                  ('macOS ran and failed', [job('Molecule (macOS)', 'failure')], True),
                  ('macOS ran and hit its time limit', [job('Molecule (macOS)', 'cancelled')], True),
@@ -316,8 +318,8 @@ class WorkflowGuardTests(unittest.TestCase):
                     if jobs is not None:
                         fixture.write_text(json.dumps({'jobs': always + jobs}))
                     env = dict(os.environ, PATH=f'{root}{os.pathsep}{os.environ["PATH"]}', JOBS=str(fixture), FILED=str(filed),
-                               GH_REPO='o/r', EVENT_NAME='schedule' if 'schedule' in name else 'push', SHA='0' * 40,
-                               GITHUB_RUN_ID='1', GITHUB_RUN_ATTEMPT='1', GITHUB_SERVER_URL='https://github.com', GITHUB_REPOSITORY='o/r')
+                               GH_REPO='o/r', EVENT_NAME='push' if 'push' in name else 'schedule', SHA='0' * 40,
+                               GITHUB_RUN_ID='1', GITHUB_RUN_ATTEMPT='4' if 'last attempt' in name else '1', GITHUB_SERVER_URL='https://github.com', GITHUB_REPOSITORY='o/r')
                     result = subprocess.run(['bash', '-e', '-c', step['run']], env=env, capture_output=True, text=True,
                                             check=False)
                     self.assertEqual(result.returncode, 0, result.stderr)
