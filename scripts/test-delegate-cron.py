@@ -3839,6 +3839,17 @@ class NoLlmTests(Base):
         self.assertEqual(argv[argv.index('--guard') + 1], str(Path(self.env.settings['home']) / 'notes-repo'))
         self.assertEqual(argv[argv.index('--content') + 1], 'personal')
 
+    def test_a_guard_that_delegate_cannot_read_now_is_tried_again_and_does_not_stop_the_task(self):
+        self.env.write_catalog([task(content='personal', guard='~/notes-repo')])
+        self.env.cfg({'run_codes': [2]})
+        self.env.tick(self.at(6, 0))
+        self.env.tick(self.at(6, 30))
+        state = self.env.state()['tasks']['t1']
+        self.assertEqual((state.get('stopped'), state['fails']), (None, 1))
+        self.assertIn('unusable guard folder', self.env.log())
+        self.env.tick(self.at(6, 36))
+        self.assertEqual(len(self.env.state()['running']), 1)
+
     def test_web_and_guard_are_checked_and_personal_web_needs_a_guard(self):
         for extra, words in (({'web': 'off'}, 'web must be true or false'),
                              ({'guard': 'relative/path'}, 'guard must be a directory'),
