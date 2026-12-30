@@ -2145,15 +2145,18 @@ signed_out() {
 	return 2
 }
 
-# Whether the claude auth status text $1 names a loginExpiresAt that has passed (an unreadable one has not)
+# Whether the claude auth status text $1 says its claude.ai login's loginExpiresAt has passed (an unreadable one has not)
 login_expired() {
 	local py
 	py=$(trust_py) && [ -n "$py" ] || return 1
 	printf '%s\n' "$1" | "$py" -I -c '
 import datetime, json, sys
 try:
-    when = datetime.datetime.fromisoformat(json.load(sys.stdin)["loginExpiresAt"].replace("Z", "+00:00"))
-    sys.exit(0 if when.tzinfo and when < datetime.datetime.now(datetime.timezone.utc) else 1)
+    status = json.load(sys.stdin)
+    when = datetime.datetime.fromisoformat(status["loginExpiresAt"].replace("Z", "+00:00"))
+    # only the claude.ai login expires this way: another credential (an API key) may carry the session
+    sys.exit(0 if status["authMethod"] == "claude.ai" and when.tzinfo
+             and when < datetime.datetime.now(datetime.timezone.utc) else 1)
 except (ValueError, KeyError, TypeError, AttributeError):
     sys.exit(1)'
 }

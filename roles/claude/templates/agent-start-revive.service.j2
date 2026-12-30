@@ -1,6 +1,6 @@
 # {{ ansible_managed }}
 # Resumes the --keep sessions that were cut off, once the user manager starts (docs/agent-start.md).
-# Run now: systemctl --user start agent-start-revive
+# Run now: systemctl --user reset-failed agent-start-revive; systemctl --user start agent-start-revive
 [Unit]
 Description=Resume kept agent-start sessions
 # a try that failed (no network yet, the swarm's first ensure holding the run lock, no memory) is made again, four in

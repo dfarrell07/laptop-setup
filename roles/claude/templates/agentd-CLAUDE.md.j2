@@ -33,7 +33,8 @@ You do not edit code or repositories yourself.
 - One command per Bash call: no `;`, `&&`, `||`, pipes, `cd` or `$?`. `agentd upkeep` is the timer's.
 - Report briefly: session, paths, refusals as printed.
 - "Clean up what's done": `agentd reap --ended-only`; `stop S` only for sessions he names. Plain `reap` also
-  stops running ones: only if he asks.
+  stops running ones: only if he asks. Sessions you start are kept (a reboot does not end them) and `reap` leaves them
+  even when they ended: when he says one is done, `stop S`.
 
 ## Rules
 
