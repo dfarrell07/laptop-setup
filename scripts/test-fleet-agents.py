@@ -610,6 +610,13 @@ class EnsureTests(Case):
         with self.assertRaises(fa.Refusal):
             self.ensure('on')
 
+    def test_a_config_is_on_the_disk_before_it_takes_the_name(self):
+        steps, sync, swap = [], os.fsync, os.replace
+        with mock.patch.object(fa.os, 'fsync', side_effect=lambda fd: (steps.append('fsync'), sync(fd))), \
+                mock.patch.object(fa.os, 'replace', side_effect=lambda *a: (steps.append('replace'), swap(*a))):
+            fa.save_config(self.config, 'profile: work\n')
+        self.assertEqual(steps, ['fsync', 'replace'])
+
     def test_off_whose_apply_fails_still_stops_what_is_deployed(self):
         self.config.write_text('agent_swarm_ensure_enabled: true\n')
         deployed = self.home / '.local/libexec/agent-swarm/settings.json'

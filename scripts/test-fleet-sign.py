@@ -1643,6 +1643,13 @@ class StaleStaging(Case):
         self.assertEqual({rel: (installed / rel).read_bytes() for rel in self.staged()}, self.staged())
         self.assertIn(self.out[-1].split('read-only: ', 1)[1], out, 'the preview printed the very line')
 
+    def test_a_config_is_on_the_disk_before_it_takes_the_name(self):
+        steps, sync, swap = [], os.fsync, os.replace
+        with mock.patch.object(fs.os, 'fsync', side_effect=lambda fd: (steps.append('fsync'), sync(fd))), \
+                mock.patch.object(fs.os, 'replace', side_effect=lambda *a: (steps.append('replace'), swap(*a))):
+            fs.atomic_write(self.root / 'config.yml', b'profile: work\n', 0o600)
+        self.assertEqual(steps, ['fsync', 'replace'])
+
     def test_only_a_clean_pushed_main_is_staged_again(self):
         old = self.staged()
         self.newer_prompt(subject=None)

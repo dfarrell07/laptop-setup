@@ -603,6 +603,8 @@ def atomic_write(target, data, mode):
     try:
         with os.fdopen(fd, 'wb') as handle:
             handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())  # config.yml has no other copy: a power cut must not leave it empty
         os.chmod(tmp, mode)
         os.replace(tmp, target)
     except BaseException:
