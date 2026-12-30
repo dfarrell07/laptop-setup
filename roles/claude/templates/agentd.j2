@@ -972,6 +972,15 @@ except subprocess.TimeoutExpired:
     sys.exit(124)
 sys.stdout.buffer.write(out)
 sys.exit(p.returncode if p.returncode >= 0 else 1)'
+# A command with a deadline and its output where it goes: $1 seconds, then the command. Past it the process group is killed (a tmux
+# server it started has left the group)
+LIMIT_PY='import os, signal, subprocess, sys
+p = subprocess.Popen(sys.argv[2:], start_new_session=True)
+try:
+    sys.exit(p.wait(timeout=float(sys.argv[1])))
+except subprocess.TimeoutExpired:
+    os.killpg(p.pid, signal.SIGKILL)
+    sys.exit("agentd: upkeep did not end in %s s: stopped" % sys.argv[1])'
 IFS= read -r -d '' NUDGES_PY <<'PY' || true
 import fcntl
 import hashlib
@@ -1586,7 +1595,14 @@ fleet) shift; fleet "$@" ;;
 restart) shift; exec "$AGENT_RESTART" "$@" ;;
 repos) [ $# = 1 ] || die "usage: agentd repos" 2; list_repos ;;
 session-state) if [ $# = 1 ]; then session_state; else shift; nudges "$@"; fi ;;
-upkeep) [ $# = 1 ] || die "usage: agentd upkeep" 2; upkeep ;;
+upkeep)
+	[ $# = 1 ] || die "usage: agentd upkeep" 2
+	# launchd has no time limit for a job (systemd's unit has TimeoutStartSec): a run that hangs would stop every later one
+	if [ "$(uname)" = Darwin ] && [ -z "${AGENTD_LIMITED:-}" ]; then
+		AGENTD_LIMITED=1 exec "$(pybin)" -I -c "$LIMIT_PY" "${AGENTD_UPKEEP_SECS:-600}" "$BASH" "$0" upkeep
+	fi
+	unset AGENTD_LIMITED # not for the sessions it starts
+	upkeep ;;
 -h | --help | help) usage ;;
 *) usage >&2; exit 2 ;;
 esac
