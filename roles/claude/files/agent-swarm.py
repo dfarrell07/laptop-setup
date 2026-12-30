@@ -29,6 +29,7 @@ import os
 import posixpath
 import pwd
 import re
+import socket
 import stat
 import struct
 import subprocess
@@ -87,6 +88,7 @@ ENSURE_DAY_STARTS = 12  # and in ENSURE_WINDOW over all boots: an agent that tak
 ENSURE_WINDOW = 86400
 ENSURE_ASKS = 6  # refusals of an agent's start (its account, a content mark; each is a launch) since its last start, then once an hour
 ENSURE_ASK_AGAIN = 3600
+API_HOSTS = {'claude/personal': 'api.anthropic.com', 'claude/personal2': 'api.anthropic.com'}  # what a pair's first turn needs
 TITLE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 '_.,&():-]{0,59}\Z")  # agent-start --title, before the word count
 # sha256 of the shipped posture files: validate and status show a same-user edit of a deployed copy. no-post is draft-only
 # without the git push rules: the agent pushes branches and posts nothing. It denies the ways round the pre-push hook and
@@ -2279,6 +2281,19 @@ def write_ensure_file(settings, data):
     replace_file(settings['state_dir'], ENSURE_FILE, json.dumps(data, sort_keys=True) + '\n')
 
 
+def offline(settings, agent):
+    """Why the agent's account cannot be reached now, or ''. A harness started without a network shows its prompt, gives its
+    first turn up after a few minutes and then idles for good, and that session reads as running."""
+    host = API_HOSTS.get(agent['pair'])
+    if not host or settings.get('api_check') is not True or os.environ.get('HTTPS_PROXY') or os.environ.get('https_proxy'):
+        return ''
+    try:
+        socket.create_connection((host, 443), timeout=10).close()
+    except OSError as exc:
+        return 'no connection to %s (%s): started once there is one' % (host, exc)
+    return ''
+
+
 def start_standing(settings, agent, prompt_path, row=None):
     """agent-start run for one standing agent, from the verified snapshot's prompt. Returns (session or None, message, exit).
     An earlier worktree the start moved aside (the fresh one takes its path) is put in row['kept_worktree'], started or not."""
@@ -2660,6 +2675,7 @@ def cmd_ensure(args, settings):
                     row['why'] = (row.get('why') or '') + ' (the attempt might not have been taken back in %s)' % ENSURE_STARTS
                     out['result'] = 'failed'
             refused_accounts = {}  # (pair, model): agents its account refused in this run
+            down = {}  # pair: why it cannot be reached, asked until it is down (a dead name server answers slowly)
             for agent, row, dead in todo:
                 if host_errors(agent):
                     row['why'] = host_errors(agent)[0]
@@ -2683,6 +2699,11 @@ def cmd_ensure(args, settings):
                         row['why'] += '; not restarted while %s has its title' % ', '.join(holders)
                         out['result'] = 'failed'
                         continue
+                down[agent['pair']] = down.get(agent['pair']) or offline(settings, agent)
+                if down[agent['pair']]:
+                    row['why'] = down[agent['pair']]
+                    out['result'] = 'failed'
+                    continue
                 account = (agent['pair'], agent['model'])
                 if refused_accounts.get(account, 0) >= 2:  # two agents said so: it is the account, and the rest would only ask again
                     row['why'] = '%s is logged out or out of quota: started once it works again' % agent['pair']

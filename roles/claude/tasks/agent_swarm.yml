@@ -154,6 +154,7 @@
           roots: "{{ _swarm_roots }}"
           machine: "{{ agent_swarm_machine }}"
           ensure_enabled: "{{ agent_swarm_ensure_enabled | bool }}"
+          api_check: true  # ensure starts an agent only while its account's API answers
           allowed_signers: "{{ _swarm_libexec }}/allowed_signers"
           agent_start: "{{ ansible_facts['user_dir'] }}/.local/bin/agent-start"
           state_dir: "{{ _swarm_state }}"

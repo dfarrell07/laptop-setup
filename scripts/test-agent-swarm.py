@@ -3141,6 +3141,29 @@ class Ensure(Snapshot):
         with mock.patch.object(fresh.sys, 'platform', 'darwin'), mock.patch.object(fresh.subprocess, 'run', side_effect=OSError):
             self.assertEqual(fresh.boot_time(), 0)
 
+    def test_nothing_is_started_or_stopped_while_the_api_takes_no_connection(self):
+        self.settings['api_check'] = True  # as the role writes it
+        self.save_settings()
+        self.assertIn('api_check: true', TASKS.read_text())
+        proxies = mock.patch.dict(os.environ)
+        proxies.start()
+        self.addCleanup(proxies.stop)
+        for name in ('HTTPS_PROXY', 'https_proxy'):
+            os.environ.pop(name, None)
+        now = time.time()
+        for state, book in (('', {}), ('ended', {'dead': {'chief': now - 5000}})):
+            with self.subTest(state=state):
+                self.row(state) if state else self.sessions()
+                self.book(**book)
+                with mock.patch.object(SWARM.socket, 'create_connection', side_effect=OSError('no route')) as asked:
+                    for _ in range(5):  # more often than the cap of 3: a boot without a network uses up no start
+                        _, data, _ = self.ensure(expect=1)
+                self.assertEqual(asked.call_args.args[0], ('api.anthropic.com', 443))
+                self.assertIn('no connection to api.anthropic.com (no route)', data['agents'][0]['why'])
+                self.assertEqual((self.calls(), self.read_book()['starts'].get('chief', [])), ([], []))
+        with mock.patch.object(SWARM.socket, 'create_connection'):
+            self.assertEqual(self.ensure()[1]['started'], 1)  # the first run after it is back
+
     def read_book(self):
         return json.loads((self.state / SWARM.ENSURE_STARTS).read_text())
 
