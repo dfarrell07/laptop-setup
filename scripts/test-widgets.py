@@ -479,7 +479,7 @@ class CollectTests(unittest.TestCase):
         self.assertEqual([r['text'] for r in rows[1:]], ['Rare at its best', 'Common at its low'])
         self.assertEqual(rows[0]['columns'], ['low', 'over the year', 'high', 'now'])
 
-    def test_weather_has_a_curve_of_hours_and_a_range_for_each_day(self):
+    def test_weather_has_a_curve_of_hours_and_the_days_side_by_side(self):
         now = NOW + 900
         midnight = NOW - 40000
         data = {'utc_offset_seconds': -midnight % 86400,
@@ -491,23 +491,21 @@ class CollectTests(unittest.TestCase):
 
         def card(data):
             return collect.weather_card(data, 0, now)['rows']
-        hours, *days = card(data)
-        chart = hours['chart']
+        hours, coming = card(data)
+        days, chart = coming['days'], hours['chart']
         self.assertTrue(all(chart['start'] <= at <= chart['end'] for at, _ in chart['runs'][0]))
         self.assertEqual((len(chart['runs'][0]), len(chart['marks'])), (24, 8))
         self.assertEqual({m['icon'] for m in chart['marks']}, {'cloud.rain.fill'})
         # yesterday, in an answer kept through an outage, is gone; a code nobody knows still has an icon
-        self.assertEqual([(d['detail'], d['icon'], d['range']['low'], d['range']['high']) for d in days],
-                         [('20%', 'cloud.sun.rain.fill', 35, 60), ('', 'cloud.fill', 40, 70)])
-        self.assertEqual({(d['range']['min'], d['range']['max']) for d in days}, {(35, 70)})
+        self.assertEqual([(d['icon'], d['low'], d['high']) for d in days], [('cloud.sun.rain.fill', 35, 60), ('cloud.fill', 40, 70)])
         # hours that cannot be read leave out the curve alone; a number that is none never reaches the file
         for bad in (None, {}, {**data['hourly'], 'temperature_2m': [float('nan')] * 72}):
-            self.assertEqual([('chart' in r) for r in card({**data, 'hourly': bad})], [False] * 2)
+            self.assertEqual([('chart' in r) for r in card({**data, 'hourly': bad})], [False])
         # one hour or one day without a number is that one alone, and the curve does not cross the gap
         temperatures = [None if h == 20 else 50 for h in range(72)]
         days = {**data['daily'], 'temperature_2m_max': [50, None, 70]}
-        hours, *days = card({**data, 'hourly': {**data['hourly'], 'temperature_2m': temperatures}, 'daily': days})
-        self.assertEqual((len(hours['chart']['runs']), len(days)), (2, 1))
+        hours, coming = card({**data, 'hourly': {**data['hourly'], 'temperature_2m': temperatures}, 'daily': days})
+        self.assertEqual((len(hours['chart']['runs']), len(coming['days'])), (2, 1))
         self.assertEqual([r['text'] for r in collect.weather_card(None, 0)['rows']], ['no weather answer'])
         self.assertEqual(set(collect.ICONS), set(collect.WEATHER))
 
@@ -559,12 +557,13 @@ class CollectTests(unittest.TestCase):
     def test_a_location_that_cannot_be_read_stops_no_other_card(self):
         for location in ({'lat': '12,3', 'lon': 1}, 'Town', {'lat': 'nan', 'lon': 1}):
             cards = self.collected({'location': location})
-            self.assertEqual([c['title'] for c in cards], ['Forecast', 'Waiting on you', 'Agents', 'Tokens'])
-            self.assertEqual(cards[0]['rows'], [{'text': 'the location cannot be read', 'color': 'warn'}])
+            self.assertEqual([c['title'] for c in cards], ['Waiting on you', 'Agents', 'Tokens', 'Forecast'])
+            self.assertEqual(cards[-1]['rows'], [{'text': 'the location cannot be read', 'color': 'warn'}])
 
-    def test_tokens_stand_above_the_forecast_which_a_short_screen_cuts(self):
+    def test_the_forecast_stands_last_in_the_right_column(self):
         cards = self.collected({'location': {'lat': 40, 'lon': -75}})
-        self.assertEqual([c['title'] for c in cards][:3], ['Beach', 'Forecast', 'Waiting on you'])
+        self.assertEqual([c['title'] for c in cards], ['Beach', 'Waiting on you', 'Agents', 'Tokens', 'Forecast'])
+        self.assertEqual({c['title']: c.get('column') for c in cards[-2:]}, {'Tokens': 3, 'Forecast': 3})
 
     def test_the_way_the_beach_faces_is_a_number_or_said_to_be_none(self):
         now = utc(2026, 12, 29, 15)
@@ -743,7 +742,7 @@ class CollectTests(unittest.TestCase):
     def test_only_an_empty_location_leaves_the_weather_out_silently(self):
         for location in ({'lat': 40, 'long': -75}, {'name': 'Town'}, {'lat': 40, 'lon': None}):
             cards = self.collected({'location': location})
-            self.assertEqual(cards[0]['rows'], [{'text': 'the location cannot be read', 'color': 'warn'}], location)
+            self.assertEqual(cards[-1]['rows'], [{'text': 'the location cannot be read', 'color': 'warn'}], location)
         for location in (None, {}):
             self.assertNotIn('Forecast', [c['title'] for c in self.collected({'location': location})])
 
@@ -876,7 +875,7 @@ class LayoutTests(unittest.TestCase):
 
     CHART = {'kind': 'heat', 'start': 0, 'end': 1, 'low': 0, 'high': 1, 'runs': [], 'marks': []}
     LINE = [{'text': f'r{i}'} for i in range(10)]
-    SHORT = [{'title': 'A', 'rows': LINE}, {'title': 'B', 'rows': [{'text': 'curve', 'chart': CHART}, *LINE[:4]]}]  # 252 and 258
+    SHORT = [{'title': 'A', 'rows': LINE}, {'title': 'B', 'rows': [{'text': 'curve', 'chart': CHART}, *LINE[:4]]}]  # 252 and 194
     AGENTS = {'title': 'G', 'column': 3, 'rows': LINE[:3]}  # 112
 
     def test_a_numeric_location_name_decodes_as_beach(self):
@@ -893,9 +892,9 @@ class LayoutTests(unittest.TestCase):
                 + [{'text': 'last', 'name': 'end'}]}
 
     def test_what_waits_has_the_middle_and_the_three_columns_stand_together(self):
-        for width, weather, middle, right in ((1512, 14, 448, 1078), (2560, 321, 755, 1819)):
+        for width, weather, middle, right in ((1512, 14, 448, 1078), (2560, 201, 875, 1939)):
             self.assertEqual(self.placed([*self.SHORT, self.steps(5), self.AGENTS], width, 600),
-                             [f'A|{weather}|252|10|r9', f'B|{weather}|258|5|r3', f'W|{middle}|572|5|last',
+                             [f'A|{weather}|252|10|r9', f'B|{weather}|194|5|r3', f'W|{middle}|572|5|last',
                               f'G|{right}|112|3|r2'])
 
     def test_every_step_shows_while_it_can_fit(self):
@@ -904,8 +903,8 @@ class LayoutTests(unittest.TestCase):
 
     def test_a_card_too_high_for_its_column_is_cut_there_and_never_shows_a_title_alone(self):
         cards = [*self.SHORT, self.AGENTS]
-        self.assertEqual(self.placed(cards, 1512, 500), ['A|14|212|8|and 3 more', 'B|14|238|4|and 2 more', 'G|1078|112|3|r2'])
-        self.assertEqual(self.placed(cards, 1512, 300), ['A|14|112|3|and 8 more', 'G|1078|112|3|r2'])
+        self.assertEqual(self.placed(cards, 1512, 420), ['A|14|172|6|and 5 more', 'B|14|194|5|r3', 'G|1078|112|3|r2'])
+        self.assertEqual(self.placed(cards, 1512, 300), ['A|14|112|3|and 8 more', 'B|14|134|2|and 4 more', 'G|1078|112|3|r2'])
 
     def test_a_short_screen_drops_the_picture_and_keeps_the_warnings(self):
         warned = [{'title': 'Beach', 'rows': [{'text': 'Tsunami Warning', 'color': 'bad'}, *self.LINE[:5]], 'scene': {}}]

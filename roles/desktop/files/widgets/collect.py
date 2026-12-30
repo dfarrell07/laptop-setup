@@ -5,9 +5,9 @@ Usage: collect.py CONFIG.json OUT.json. CONFIG: {"location": {"name", "lat", "lo
 "beach_animals": [{"name", "icon", "chance": [12 percentages, January first], "where"?, "note"?}], "beach_faces":
 degrees, "beach_behind": what lies inland ("sound"), "wave_depth": metres, "bar_height": points (Widgets.swift alone reads it), "calendar": true for the Calendar
 card (calendar.swift reads the events)}; an empty location or station leaves its part out. OUT: {"cards": [{"title", "detail"?, "color"?, "rows":
-[{"text", "detail"?, "color"?, "icon"?, "left"?, "target"?, "range"?, "chart"?, "legend"?, "body"?, "name"?, "lead"?,
-"gap"?, "season"?, "note"?, "spare"?, "times"?}], "column"?, "scene"?}]}; icon is an SF Symbol or one of LIFE, range a
-day's temperatures on the scale of all days,
+[{"text", "detail"?, "color"?, "icon"?, "left"?, "target"?, "days"?, "chart"?, "legend"?, "body"?, "name"?, "lead"?,
+"gap"?, "season"?, "note"?, "spare"?, "times"?}], "column"?, "bare"? (no heading), "scene"?}]}; icon is an SF Symbol or one of LIFE, days the
+coming days side by side,
 chart a curve (see chart()), legend pairs of a swatch and what it means, body the rows of text that wrap under a heading,
 season a chance now within its year (see animals()), note a line under it where there is room, spare a row that a short
 screen leaves out, times when quota is back (see token_row()),
@@ -208,21 +208,18 @@ def hours_row(hours, now):
 
 
 def day_rows(data, now):
-    """The coming days on one scale of temperatures."""
+    """The coming days, side by side in one row."""
     days, found = data['daily'], []
     for i, day in enumerate(days['time']):
         try:
             low, high = (number(days[f'temperature_2m_{end}'][i]) for end in ('min', 'max'))
             # midnight there, as if it were UTC (open-meteo's rule for unixtime days)
             date = dt.datetime.fromtimestamp(day + data['utc_offset_seconds'], dt.timezone.utc)
-            rain = days['precipitation_probability_max'][i]
             if day + 86400 > now:  # else over, in an answer kept through an outage
-                found.append((low, high, f'{date:%a}', f'{rain}%' if rain and rain >= 10 else '', icon(days['weather_code'][i])))
+                found.append({'name': f'{date:%a}', 'icon': icon(days['weather_code'][i]), 'low': low, 'high': high})
         except (TypeError, IndexError, ValueError):
             continue  # a day without its numbers: the others still show
-    return [row(name, detail=rain, icon=sky, range={'low': low, 'high': high, 'min': min(d[0] for d in found),
-                                                    'max': max(d[1] for d in found)})
-            for low, high, name, rain, sky in found]
+    return [row('', days=found)] if found else []
 
 
 def weather_card(data, age, now=None):
@@ -235,7 +232,8 @@ def weather_card(data, age, now=None):
         except (KeyError, TypeError, ValueError):
             pass  # that part alone
     # its age first, as on every card: a short screen cuts the last rows
-    return {'title': 'Forecast', 'rows': stale(age, 3600) + rows if rows else [row('no weather answer', 'warn')]}
+    # bare: it needs no heading. Last in the right column
+    return {'title': 'Forecast', 'bare': True, 'column': 3, 'rows': stale(age, 3600) + rows if rows else [row('no weather answer', 'warn')]}
 
 
 def air_now(data):
@@ -935,7 +933,7 @@ def located(location):
 
 def collect(config, cache, home):
     place, station = config.get('location') or {}, str(config.get('tide_station') or '')
-    cards, weather = [], None
+    cards, weather, forecasts = [], None, []
     place = tried('location', located, place)
     unread = place is None
     if place:
@@ -952,12 +950,13 @@ def collect(config, cache, home):
     local = home / '.local/bin'
     # last of the weather's column: a short screen cuts it
     if place:
-        cards.append(guarded('Forecast', weather_card, *(weather or (None, 0))))
+        forecasts = [guarded('Forecast', weather_card, *(weather or (None, 0)))]
     elif unread:
-        cards.append({'title': 'Forecast', 'rows': [row('the location cannot be read', 'warn')]})
+        forecasts = [{'title': 'Forecast', 'column': 3, 'rows': [row('the location cannot be read', 'warn')]}]
     cards.append(guarded('Waiting on you', todo_card, home / '.cache/laptop-setup'))
     cards.append(guarded('Agents', agents_card, home / '.local/state/agent-handoff', home / '.cache/laptop-setup'))
     cards.append(guarded('Tokens', tokens_card, run_json([str(local / 'delegate'), 'tokens', '--json'])) | {'column': 3})
+    cards += forecasts
     return tidy({'generated': time.time(), 'cards': cards})
 
 
