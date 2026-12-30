@@ -91,7 +91,18 @@
       "Bash(gh ssh-key:*)",
       "Bash(gh gpg-key:*)",
       "Bash(gh cache delete:*)",
-      "Bash(gh project:*)"
+      "Bash(gh project:*)",
+      "Bash(scripts/pr-land.py*)",
+      "Bash(./scripts/pr-land.py*)",
+      "Bash(python3 scripts/pr-land.py*)",
+      "Bash(python3 */pr-land.py*)",
+      "Bash(gh * pr merge)",
+      "Bash(gh * pr merge *)",
+      "Bash(gh pr -* merge)",
+      "Bash(gh pr -* merge *)",
+      "Bash(.venv/bin/python3 scripts/pr-land.py*)",
+      "Bash(python scripts/pr-land.py*)",
+      "Bash(/*/pr-land.py*)"
     ]
   }
 }
