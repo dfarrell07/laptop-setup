@@ -2266,6 +2266,35 @@ class AgentStartSwarm(AgentStartBase):
         helper.write_text(f'#!/bin/sh\n[ "$1" = --dir ] || exit 2\n{body}\n')
         helper.chmod(0o755)
 
+    def test_a_start_cut_off_while_it_makes_the_worktree_does_not_block_the_next_one(self):
+        src = self.repo()
+        self.trust_state()
+        (src / '.gitattributes').write_text('sub/* filter=slow\n')
+        git('add', '.', cwd=src)
+        git('commit', '-qm', 'slow checkout', cwd=src)
+        git('push', '-q', 'origin', 'HEAD:main', cwd=src)
+        git('config', 'filter.slow.smudge', 'sleep 30; cat', cwd=src)
+        args = self.run_args(dir=src, extra=['--via', 'swarm'])
+        cut = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), *args], env=self.env(), cwd=self.work,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        session = 'claude-personal-src-t1'
+        worktree = self.state() / f'worktrees/{session}.swarm0'
+        locked = src / f'.git/worktrees/{worktree.name}/locked'
+        self.assertTrue(wait_for(lambda: locked.exists() and (worktree / '.git').exists()), 'git never began the worktree')
+        os.killpg(cut.pid, signal.SIGKILL)  # a power cut, or ensure's own time limit
+        cut.wait()
+        git('config', 'filter.slow.smudge', 'cat', cwd=src)
+        self.assertEqual((sorted((self.state() / session).iterdir()), locked.exists()), ([], True))  # no record, git's lock left
+        self.assertIn('(no sessions', self.start('list').stdout)
+        self.started(dir=src, extra=['--via', 'swarm'])
+        self.assertEqual((worktree / 'sub/f').read_text(), '1\n')
+        self.assertEqual(self.sessions(), [session])
+        # an empty record, which a power cut can leave, blocks nothing either
+        self.tmux('kill-server')
+        (self.state() / session / 'meta').write_text('')
+        self.started(dir=src, extra=['--via', 'swarm'])
+        self.assertEqual(self.sessions(), [session])
+
     # --- check ---
 
     def test_check_prints_one_line_and_leaves_nothing_behind(self):
