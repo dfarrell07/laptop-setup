@@ -943,6 +943,8 @@ class ActionTests(unittest.TestCase):
                 (dict(down, bad=2), 'active', 'ensure: failed (1 of 2 running)'),
                 (dict(down, bad=2, reasons={'stalled: limit': 1}), 'active', 'ensure: failed (1 of 2 running): 1 stalled: limit'),
                 (dict(down, reasons={'blocked': 1, 'BAD\x1b': 1}), 'active', 'ensure: failed (1 of 2 running): 1 blocked'),
+                (dict(down, running=2, bad=2, reasons={'damaged-ledger': 1, 'stalled: limit': 1}), 'active',
+                 'ensure: failed (2 of 2 running): 1 damaged-ledger, 1 stalled: limit'),
                 (dict(well, at=int(time.time()) + 90000), 'active', 'the record of the last ensure run is dated in the future'),
                 (dict(well, result='unverified'), 'active', 'ensure: unverified'),
                 (None, 'active', 'no readable record'), ('not json', 'active', 'no readable record'),
