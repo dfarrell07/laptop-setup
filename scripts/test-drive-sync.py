@@ -814,14 +814,16 @@ class RoleTests(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn('still running, or could not be checked', ' '.join(result.stdout.split()))
 
-    def run_macos_off(self, name, print_rc, print_text, profile='work', bootout_rc=3):
+    def run_macos_off(self, name, print_rc, print_text, profile='work', bootout_rc=3, loaded_prints=0, check=False):
         """macos_off.yml against a stub launchctl; returns (result, the stub's calls)."""
         import runpy
         d = Path(name)
         home, log = d / 'home', d / 'launchctl.log'
         home.mkdir()
         stub = d / 'launchctl'
-        stub.write_text(f'#!/bin/sh\necho "$*" >> {log}\ncase "$1" in\n'
+        # loaded_prints: that many prints still find the job (launchd tearing it down) before the print_rc answer
+        stub.write_text(f'#!/bin/sh\necho "$*" >> {log}\n'
+                        f'[ "$1" = print ] && [ "$(grep -c ^print {log})" -le {loaded_prints} ] && exit 0\ncase "$1" in\n'
                         f'  bootout) echo "Boot-out failed: 3: No such process" >&2; exit {bootout_rc} ;;\n'
                         f'  print) [ {print_rc} -eq 0 ] && echo "loaded"; [ {print_rc} -eq 0 ] || echo "{print_text}" >&2; exit {print_rc} ;;\n'
                         'esac\nexit 99\n')
@@ -830,7 +832,8 @@ class RoleTests(unittest.TestCase):
         play = [{'hosts': 'localhost', 'gather_facts': False,
                  'vars': {'ansible_facts': {'user_dir': str(home), 'user_uid': '501'}, 'profile': profile}, 'tasks': tasks}]
         (d / 'off.yml').write_text(yaml.safe_dump(play))
-        result = subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(d / 'off.yml')], capture_output=True,
+        result = subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(d / 'off.yml'),
+                                 *(['--check'] if check else [])], capture_output=True,
                                 text=True, timeout=120, cwd=ROOT, env=dict(os.environ, ANSIBLE_NOCOLOR='1'))
         return result, (log.read_text().splitlines() if log.exists() else [])
 
@@ -844,13 +847,22 @@ class RoleTests(unittest.TestCase):
             with self.subTest(case), tempfile.TemporaryDirectory() as name:
                 result, calls = self.run_macos_off(name, rc, text)
                 self.assertEqual(calls[:2], [f'bootout gui/501/{label}', f'bootout user/501/{label}'])
-                self.assertEqual(calls[2:], [f'print gui/501/{label}', f'print user/501/{label}'][:len(calls) - 2])
-                self.assertEqual(len(calls), 4, calls)
+                tries = 5 if rc == 0 else 1  # a job still there is looked at again
+                self.assertEqual(calls[2:], [f'print gui/501/{label}'] * tries + [f'print user/501/{label}'] * tries)
                 if ok:
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 else:
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn('no clear', ' '.join(result.stdout.split()))
+        with tempfile.TemporaryDirectory() as name:  # launchd still tearing the job down at the first look
+            result, calls = self.run_macos_off(name, 113, 'Could not find service', bootout_rc=0, loaded_prints=1)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(calls.count(f'print gui/501/{label}'), 2, calls)
+        with tempfile.TemporaryDirectory() as name:  # a dry run with the job loaded: nothing booted out, no failure
+            result, calls = self.run_macos_off(name, 0, '', check=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(calls, [f'print gui/501/{label}', f'print user/501/{label}'])
+            self.assertIn('would be booted out', result.stdout)
         with tempfile.TemporaryDirectory() as name:  # a personal machine boots it out and asks nothing more
             result, calls = self.run_macos_off(name, 5, 'Operation not permitted', profile='personal')
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
