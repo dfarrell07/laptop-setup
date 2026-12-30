@@ -1001,12 +1001,25 @@ forget_trust() {
 	)
 }
 
-# The harness processes of session $1, a line each: the pid and when it started (a pid may be another process's by the time it is used)
+# The processes under process $1, a pid each, but for this run of agent-start, what it runs and what it runs under (a session
+# may stop itself)
+pids_under() {
+	ps -A -o pid=,ppid= | awk -v top="$1" -v me="$$" '{ up[$1] = $2 } END {
+		for (p = me; (p in up) && n++ < 64; p = up[p]) skip[p] = 1
+		for (p in up) {
+			q = p; for (n = 0; n < 64 && (q in up) && q != top && q != me; n++) q = up[q]
+			if (q == top && p != top && !(p in skip)) print p } }'
+}
+
+# What runs in session $1, a line each: the pid and when it started (a pid may be another process's by the time it is used). The
+# pane is found by its command, not by which one is selected, and all under it is named: a harness may leave on the hang-up and
+# its children not
 harness_of() {
-	local pane k
-	pane=$(t display-message -p -t "=$1:" '#{pane_pid}' 2>/dev/null)
-	case $pane in '' | *[!0-9]*) return 0 ;; esac
-	for k in $(pgrep -P "$pane" 2>/dev/null); do echo "$k $(started "$k" | tr -s ' ' _)"; done
+	local p k
+	for p in $(t list-panes -s -t "=$1" -F '#{pane_pid}' 2>/dev/null); do
+		case $(ps -ww -o command= -p "$p" 2>/dev/null) in *" _launch $STATE/$1") ;; *) continue ;; esac
+		for k in $(pids_under "$p"); do echo "$k $(started "$k" | tr -s ' ' _)"; done
+	done
 }
 
 # Wait until the processes $2 (harness_of) of session $1, whose terminal is gone, have ended. A hung harness may never act on the
@@ -1020,10 +1033,8 @@ end_harness() {
 			case $(ps -o stat= -p "$k" 2>/dev/null) in Z* | '') break ;; esac # a zombie has ended
 			if [ "$i" -ge $((RESUME_WAIT * 5)) ]; then
 				# shellcheck disable=SC2046 # pids, one word each
-				kill -KILL "$k" $(ps -A -o pid=,ppid= | awk -v top="$k" '{ up[$1] = $2 } END { for (p in up) {
-					q = p; for (n = 0; n < 64 && (q in up) && q != top; n++) q = up[q]
-					if (q == top && p != top) print p } }') 2>/dev/null
-				log "killed the harness of $1 (process $k): it outlived its terminal"
+				kill -KILL "$k" $(pids_under "$k") 2>/dev/null
+				log "killed process $k of $1: it outlived its terminal"
 				break
 			fi
 			i=$((i + 1))
@@ -1173,7 +1184,7 @@ sys.exit(0 if ok else 1)' "$1"
 # Whether $1 is the title of a running session or the name of one, ignoring case, runs of spaces and trailing punctuation
 # (the manager addresses a session by its title). Look-alikes such as I/l/1 and O/0 are not caught
 title_taken() {
-	local py s titles=''
+	local py s titles=${2:-}
 	py=$(trust_py) && [ -n "$py" ] || die "python3 is not installed"
 	for s in $LIVE; do titles="$titles$(meta_get "$STATE/$s" title 2>/dev/null)"$'\n'; done
 	"$py" -I -c '
@@ -1819,8 +1830,7 @@ resume_session() {
 	if [ -n "${REVIVE:-}" ] && alive "$s"; then unlock; echo "running: $s"; return 0; fi
 	# nor joins one that took its title since the login revive looked: at boot the lock is held by the swarm's own starts
 	if [ -n "${REVIVE_TITLE:-}" ] && title_taken "$REVIVE_TITLE"; then
-		rm -f "$sdir/revive-try" # the sweep would read an earlier try's mark as this one's failure
-		unlock; echo "not revived: $s (a session started meanwhile has its title)"; return 0
+		unlock; echo "not revived: $s (a session started meanwhile has its title)"; return 6
 	fi
 	if [ -n "${REVIVE_LOGIN:-}" ]; then
 		# the owner may have quit it, or a result may have come, while this waited for the lock
@@ -2099,7 +2109,7 @@ $footer"
 hidden_work() {
 	local gd f left
 	gd=$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null) || { echo 'something git cannot read'; return; }
-	if [ -e "$gd/rebase-merge" ] || [ -e "$gd/rebase-apply" ]; then echo 'a rebase under way'; return; fi
+	if [ -e "$gd/rebase-merge" ] || [ -e "$gd/rebase-apply" ] || [ -e "$gd/sequencer" ]; then echo 'a rebase, cherry-pick or revert under way'; return; fi
 	left=$(git -C "$1" reflog show --format=%gs HEAD 2>/dev/null |
 		awk '$1 == "checkout:" && $4 ~ /^[0-9a-f]+$/ && length($4) >= 40 { print $4 }' | sort -u)
 	# shellcheck disable=SC2086 # hashes, one word each
@@ -2108,7 +2118,7 @@ hidden_work() {
 		return
 	fi
 	while IFS= read -r -d '' f; do # h, s: assume-unchanged; S: skip-worktree (a sparse checkout's own are not there)
-		case $f in 'h '* | 's '* | 'S '*) [ ! -e "$1/${f#??}" ] || { echo 'a file git was told not to look at'; return; } ;; esac
+		case $f in 'h '* | 's '* | 'S '*) [ ! -e "$1/${f#??}" ] && [ ! -L "$1/${f#??}" ] || { echo 'a file git was told not to look at'; return; } ;; esac
 	done < <(git -C "$1" ls-files -v -z 2>/dev/null)
 }
 
@@ -2501,7 +2511,7 @@ cut_off() {
 }
 
 revive() {
-	local s id title='' rc=0 dry='' one='' login pending='' left end start st tried=''
+	local s id title='' rc=0 dry='' one='' login pending='' left end start st tried='' older=''
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--dry-run) dry=1 ;;
@@ -2526,11 +2536,13 @@ revive() {
 			load_live
 			title=$(meta_get "$STATE/$s" title)
 			if [ -n "$title" ] && title_taken "$title"; then
+				[ -n "$dry" ] || older+=" $s"
 				echo "not revived: $s (a running session has its title; agent-start revive $s continues it anyway)"
 				continue
 			fi
 			# one try per title and sweep: a newer one that failed gets the title on the next try, not an older one now
-			if [ -n "$title" ] && printf '%s' "$tried" | grep -Fxiq -- "$title"; then
+			if [ -n "$title" ] && LIVE='' title_taken "$title" "$tried"; then # as run compares titles
+				[ -n "$dry" ] || older+=" $s"
 				echo "not revived: $s (a newer session of its title is tried first)"; continue
 			fi
 		fi
@@ -2541,7 +2553,7 @@ revive() {
 			start=$(meta_get "$STATE/$s" start)
 			if [ ! -d "$start" ] || [ -L "$start" ]; then echo "left: $s (its folder is gone)"
 			elif [ -z "$one" ] && [ "$(revive_tries "$s")" -ge "$REVIVE_TRIES" ]; then echo "left: $s (it has failed every revive try)"
-			else echo "would revive $s"; fi
+			else echo "would revive $s"; tried+="$title"$'\n'; fi
 			continue
 		fi
 		log "revive $s"
@@ -2554,7 +2566,8 @@ revive() {
 			[ -z "$login" ] || [ ! -e "$STATE/$s/revive-try" ] || pending="$pending $s"
 		else
 			st=$?
-			[ "$st" = 4 ] && [ -z "$one" ] || rc=1
+			if [ "$st" = 6 ]; then older+=" $s"
+			else [ "$st" = 4 ] && [ -z "$one" ] || rc=1; fi
 		fi
 		# refused for good (4): an older session of the title may have it
 		[ "$st" = 4 ] || tried+="$title"$'\n'
@@ -2587,6 +2600,15 @@ revive() {
 		if alive "$s"; then rm -f "$STATE/$s/revive-try"
 		else echo "revive $s: its session ended before it had run $RAN_OK seconds" >&2; rc=1; fi
 	done
+	# a session left for its title: parked for good once the holder has lasted as long as a try has to, so that it does not
+	# come back when that one ends. A holder gone by then was no replacement: try again
+	if [ -n "$older" ]; then
+		while [ "$SECONDS" -lt "$end" ]; do sleep 1; done
+		load_live
+		for s in $older; do
+			if title_taken "$(meta_get "$STATE/$s" title)"; then : > "$STATE/$s/parked"; else rc=1; fi
+		done
+	fi
 	return "$rc"
 }
 

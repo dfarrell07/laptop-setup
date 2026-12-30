@@ -2849,7 +2849,20 @@ class AgentStartSwarm(AgentStartBase):
             (wt / 'new').write_text('x\n')
             self.addCleanup(git, 'config', '--unset', 'status.showUntrackedFiles', cwd=src)
 
-        for work in (stash, bisect, left_behind, rebase, hidden_edit, untracked):
+        def hidden_link(wt):
+            git('checkout', '-qb', 'linked', cwd=wt)
+            (wt / 'link').symlink_to('work')
+            git('add', 'link', cwd=wt)
+            git('commit', '-qm', 'link', cwd=wt)
+            git('update-index', '--skip-worktree', 'link', cwd=wt)
+            (wt / 'link').unlink()
+            (wt / 'link').symlink_to('nowhere')
+
+        def sequence(wt):  # a cherry-pick or revert stopped part way, the tree clean
+            gd = subprocess.run(['git', '-C', str(wt), 'rev-parse', '--absolute-git-dir'], capture_output=True, text=True, check=True)
+            (Path(gd.stdout.strip()) / 'sequencer').mkdir()
+
+        for work in (stash, bisect, left_behind, rebase, hidden_edit, hidden_link, sequence, untracked):
             with self.subTest(work=work.__name__):
                 wt = self.standing(src)
                 work(wt)
@@ -3243,6 +3256,21 @@ class AgentStartSwarm(AgentStartBase):
         for pid in pids:
             state = subprocess.run(['ps', '-o', 'stat=', '-p', pid], capture_output=True, text=True).stdout
             self.assertIn(state.strip()[:1], ('', 'Z'))  # gone (a test machine without an init keeps the dead entry)
+
+    def test_stop_ends_what_stays_after_the_hang_up_whichever_pane_is_selected(self):
+        # the harness leaves on the hang-up, what it started does not; the owner has split the window meanwhile
+        (self.bin / 'claude').write_text('#!/bin/bash\nsetsid bash -c \'trap "" HUP; echo $$ > "$HOME/build.pid"; '
+                                         'exec sleep 300\' &\nwhile :; do sleep 1; done\n')
+        self.started(extra=['--no-worktree'])
+        pid_file = self.home / 'build.pid'
+        self.assertTrue(wait_for(lambda: pid_file.exists() and pid_file.read_text().strip()))
+        pid = pid_file.read_text().strip()
+        self.addCleanup(subprocess.run, ['kill', '-KILL', pid], capture_output=True)
+        subprocess.run(['tmux', '-S', str(self.sock()), 'split-window', '-t', f'={S}:', 'sleep 300'], check=True)
+        out = self.start('stop', S)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        state = subprocess.run(['ps', '-o', 'stat=', '-p', pid], capture_output=True, text=True).stdout
+        self.assertIn(state.strip()[:1], ('', 'Z'))
 
     def test_stalled_tells_a_limit_menu_that_waits_for_a_key_from_a_limit_that_passes(self):
         (self.bin / 'claude').write_text('#!/bin/bash\n[ "$1" != agents ] || { cat "$HOME/agents.json"; exit 0; }\n'
@@ -4572,13 +4600,14 @@ class AgentStartResume(AgentStartBase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f'not revived: {S} ', result.stdout)
         self.assertEqual(len(self.sessions()), 1)
+        self.assertTrue((self.state() / S / 'parked').exists())  # nor once the replacement has ended
         # the next reboot ends the replacement too: that one comes back, though the old one's name sorts first
         subprocess.run(['tmux', '-S', str(self.sock()), 'kill-server'], check=True)
         for session in (S, S[:-2] + 'zz'):
             (self.state() / session / 'exited').unlink(missing_ok=True)
         result = self.start('revive')
         self.assertIn(f'resumed: {S[:-2]}zz ', result.stdout, result.stderr)
-        self.assertIn(f'not revived: {S} ', result.stdout)
+        self.assertNotIn(f'resumed: {S} ', result.stdout)
 
     def test_a_replacement_started_while_revive_waits_for_the_lock_is_not_joined_by_the_old_session(self):
         # at boot the swarm's ensure holds the lock while it starts an agent; revive, past its look at the titles, waits for it
@@ -4596,29 +4625,43 @@ class AgentStartResume(AgentStartBase):
         self.assertTrue(wait_for(lambda: f'revive {S}' in log.read_text()))
         meta = self.state() / other / 'meta'  # as if it had started under the title just now
         meta.write_text(meta.read_text().replace('title=Other', 'title=chief'))
-        mark = self.state() / S / 'revive-try'  # left by an earlier failed try: the sweep would read it as this one's
-        mark.write_text('4 1\n')
         fcntl.flock(lock, fcntl.LOCK_UN)
         out, err = waiting.communicate(timeout=60)
         self.assertEqual(waiting.returncode, 0, out + err)
         self.assertIn(f'not revived: {S} ', out)
         self.assertEqual(self.sessions(), [other])
-        self.assertFalse(mark.exists())
+        self.assertTrue((self.state() / S / 'parked').exists())
 
     def test_a_revive_that_fails_does_not_hand_the_title_to_the_older_session_in_the_same_sweep(self):
         self.started(extra=['--keep', '--title', 'Chief'])
         self.assertTrue(wait_for(lambda: len(self.calls()) == 1))
         self.reboot()
         time.sleep(1.1)  # start times are whole seconds
-        self.started(name='zz', extra=['--keep', '--title', 'chief'])
+        self.started(name='zz', extra=['--keep', '--title', 'chief.'])
         subprocess.run(['tmux', '-S', str(self.sock()), 'kill-server'], check=True)
         for session in (S, S[:-2] + 'zz'):
             (self.state() / session / 'exited').unlink(missing_ok=True)
         (self.bin / 'claude').write_text('#!/bin/sh\nexit 1\n')
+        self.assertEqual(self.start('revive', '--dry-run').stdout.count('would revive'), 1)
         result = self.start('revive')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(f'not revived: {S} ', result.stdout)
         self.assertNotIn(f'revive {S}\n', (self.state() / 'agent-start.log').read_text())
+        self.assertFalse((self.state() / S / 'parked').exists())  # the newer one did not last: the older is still wanted
+
+    def test_a_title_holder_that_does_not_last_does_not_park_the_old_session(self):
+        self.started(extra=['--keep', '--title', 'Chief'])
+        self.assertTrue(wait_for(lambda: len(self.calls()) == 1))
+        self.reboot()
+        stub = (self.bin / 'claude').read_text()
+        (self.bin / 'claude').write_text(stub.replace('exec sleep 300', 'sleep 3'))
+        self.started(name='zz', extra=['--title', 'chief'])
+        (self.bin / 'claude').write_text(stub)
+        first = self.start('revive', AGENT_START_RAN='8')
+        self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
+        self.assertFalse((self.state() / S / 'parked').exists())
+        again = self.start('revive')
+        self.assertIn(f'resumed: {S} ', again.stdout, again.stderr)
 
     def test_a_revive_that_could_not_take_the_lock_leaves_the_session_for_the_next_try(self):
         # the boot revive runs beside the swarm's first ensure: when it fails, agent-start-revive.service runs it again
