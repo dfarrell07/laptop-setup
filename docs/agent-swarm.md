@@ -308,7 +308,8 @@ for each standing agent on this machine, looks for a session of the agent's name
   and the run is `failed` until `agentd stop NAME` closes it and the next run starts it anew. A running agent the applied spec
   no longer declares is named on stderr with its `agent-start stop` line, and fails the run too;
 - running but stalled (`agent-start stalled`): the row says so, and the timer's run is `failed` (a plan and a named run are not)
-  for one that is `hung`, signed out (`login`), at a usage limit's menu (`limit-menu`) or at an open question (`waiting`). A `hung`
+  for one that is `hung`, signed out (`login`), at a usage limit's menu (`limit-menu`) or at an open question (`waiting`), and
+  when `agent-start stalled` gives no answer. A `hung`
   session, busy with an unchanged screen, or one at a limit's menu, that lasts 30 minutes more is stopped (`agent-start stop
   --if-no-typing`, so never under someone's hands) and the agent started anew, within the same caps. The others are only reported: a
   plain limit passes by itself (claude goes on at a reset less than a day away), and only the owner answers or signs in. While the
