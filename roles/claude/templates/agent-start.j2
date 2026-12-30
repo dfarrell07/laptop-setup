@@ -1197,6 +1197,7 @@ swarm_folder() {
 		git -C "$main" worktree move "$2" "$aside" >&2 ||
 			die "refused: git cannot move the earlier worktree $2 (locked, or with submodules): git -C $(printf %q "$main") worktree list"
 		echo "moved the earlier worktree $2, with what it holds, to $aside (git -C $(printf %q "$main") worktree remove $(printf %q "$aside") when done)"
+		echo "moved-worktree: $aside" # the plain path, for the swarm
 		log "moved worktree $2 to $aside ($SESSION starts again)"
 	elif git -C "$1" worktree list --porcelain 2>/dev/null | grep -qxF "worktree $2"; then
 		# never add -f: a worktree moved by hand still uses the record, and its staged changes with it

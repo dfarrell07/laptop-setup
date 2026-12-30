@@ -333,7 +333,8 @@ for each standing agent on this machine, looks for a session of the agent's name
 A standing agent with a worktree starts in the same folder every time ([agent-start](agent-start.md#sessions-the-swarm-owns)),
 so under an unchanged name and title it finds the handoff its earlier session left. The worktree itself is fresh:
 uncommitted work the handoff speaks of is in the earlier one, moved aside (`git worktree list`). When agent-start keeps the dead
-session's worktree because its folder changed (its `kept-worktree: PATH` line), `ensure` names the path in that agent's row
+session's worktree because its folder changed, and moves it aside for the fresh one (its `kept-worktree: PATH` and
+`moved-worktree: PATH` lines), `ensure` names the path it has now in that agent's row
 (`why`, and `kept_worktree` in `--json`): that folder holds the work. The text form shows control characters (C0 and C1, so an
 escape sequence) of what agent-start printed (the path, the reason) as `\xNN`, and the bidi marks and the line and paragraph
 separators as `\uNNNN`; `--json` escapes them as JSON does. A line of agent-start's output ends at a newline only.
