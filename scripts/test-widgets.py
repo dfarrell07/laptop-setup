@@ -302,6 +302,59 @@ class CollectTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(collect.guarded('Beach', lambda: [][0])['rows'][0]['color'], 'warn')
 
+    def test_a_bad_alert_hides_no_other_one(self):
+        now = utc(2026, 12, 29, 15)
+        storm = {'properties': {'event': 'Hurricane Warning', 'severity': 'Extreme'}}
+        with contextlib.redirect_stderr(io.StringIO()):
+            rows = self.beach(now, self.sources(now, alerts={'features': [None, storm, {'properties': 'x'}]}))['rows']
+            self.assertEqual([r['text'] for r in rows[:2]], ['Hurricane Warning', 'an alert cannot be read'])
+            alert_rows, collect.alert_rows = collect.alert_rows, lambda data: [][0]
+            try:
+                rows = self.beach(now, self.sources(now), ({'current': self.AIR}, 0))['rows']
+            finally:
+                collect.alert_rows = alert_rows
+        self.assertIn('no answer: alerts', [r['text'] for r in rows])
+
+    def collected(self, config):
+        run_json, collect.run_json = collect.run_json, lambda argv: None
+        try:
+            with tempfile.TemporaryDirectory() as name, contextlib.redirect_stderr(io.StringIO()):
+                return collect.collect(config, Path(name), Path(name))['cards']
+        finally:
+            collect.run_json = run_json
+
+    def test_a_location_that_cannot_be_read_stops_no_other_card(self):
+        for location in ({'lat': '12,3', 'lon': 1}, 'Town', {'lat': 'nan', 'lon': 1}):
+            cards = self.collected({'location': location})
+            self.assertEqual([c['title'] for c in cards], ['Tokens', 'Forecast', 'Waiting on you', 'Agents'])
+            self.assertEqual(cards[1]['rows'], [{'text': 'the location cannot be read', 'color': 'warn'}])
+
+    def test_tokens_stand_above_the_forecast_which_a_short_screen_cuts(self):
+        cards = self.collected({'location': {'lat': 40, 'lon': -75}})
+        self.assertEqual([c['title'] for c in cards][:3], ['Beach', 'Tokens', 'Forecast'])
+
+    def test_the_way_the_beach_faces_is_a_number_or_said_to_be_none(self):
+        now = utc(2026, 12, 29, 15)
+        for faces, across, warned in (('135', 1.0, False), ('', None, False), ('nan', None, True), ('south', None, True)):
+            with contextlib.redirect_stderr(io.StringIO()):
+                card = self.beach(now, self.sources(now), ({'current': self.AIR}, 0), faces=faces)
+            self.assertEqual(card['scene']['wind'].get('across'), across, faces)
+            self.assertEqual('the way the beach faces cannot be read' in [r['text'] for r in card['rows']], warned, faces)
+
+    def test_the_sun_crosses_a_tropical_sky_without_a_jump(self):
+        # the noon sun of late June stands north of 21 N, and that of late December south of 21 S
+        for lat, now in ((21.0, utc(2026, 6, 21, 12)), (-21.0, utc(2026, 12, 21, 12))):
+            xs = [p['x'] for p in collect.sky_now(SKY, {'lat': lat, 'lon': 0.0}, now)['path']]
+            self.assertLess(max(abs(b - a) for a, b in zip(xs, xs[1:])), 0.1, lat)
+            # as seen toward the equator: rising at the left north of it, at the right south of it
+            self.assertEqual((xs[0] < 0.5, xs[-1] > 0.5), (lat > 0, lat > 0), xs)
+
+    def test_inland_and_without_a_station_nothing_is_missing(self):
+        now = utc(2026, 12, 29, 15)
+        dry = {'current': dict.fromkeys(('wave_height', 'wave_period', 'sea_surface_temperature'))}
+        card = self.beach(now, self.sources(now, marine=dry), ({'current': self.AIR}, 0), station='')
+        self.assertEqual([r['text'] for r in card['rows'] if r.get('color') in ('warn', 'dim')], [])
+
     def todo(self, steps, count=None, unknown=0, now=NOW):
         """The card for owner-todo's files: steps as (name, needs, what)."""
         with tempfile.TemporaryDirectory() as name:

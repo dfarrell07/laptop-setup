@@ -2,8 +2,7 @@
 
 
 def reading(account, now):
-    """What tk's account entry says about its quota, or None for nothing. "left", "short" (a shorter window's figure),
-    "shown" (the pool whose figure that is), "long" (the longest one that runs), "behind", "unstarted" and "stale"."""
+    """What tk's account entry says about its quota, or None for nothing. "shown" (the pool whose figure to say), "long" (the longest one that runs), "behind", "unstarted" and "stale"."""
     # a single model's limit says nothing about the account
     pools = [p for p in account.get('pools') or []
              if p.get('model') is None and p.get('left') is not None and p.get('reset')]
@@ -16,7 +15,7 @@ def reading(account, now):
     low = min(live, key=lambda p: p['left'])
     stale = (account.get('age') or 0) > 7200
     if long['reset'] <= now:  # refilled since: only a shorter window's figure still says something, and nothing lapses
-        return {'left': low['left'], 'short': True, 'shown': low, 'long': max(live, key=lambda p: p.get('window') or 0),
+        return {'shown': low, 'long': max(live, key=lambda p: p.get('window') or 0),
                 'behind': False, 'unstarted': False, 'stale': stale}
     short = low is not long and low['left'] < 20
     window = long.get('window') or 0
@@ -28,6 +27,6 @@ def reading(account, now):
     # tk plans weeks only: pace the other long windows here, with its 5 point band
     lag = window >= 7 * 86400 and 1 - (long['reset'] - now) / window - (1 - long['left'] / 100) > 0.05
     shown = low if short else long
-    return {'left': shown['left'], 'short': short, 'shown': shown, 'long': long,
+    return {'shown': shown, 'long': long,
             'behind': open_ and ('behind' in states or lag), 'unstarted': open_ and ('unstarted' in states or untouched),
             'stale': stale}
