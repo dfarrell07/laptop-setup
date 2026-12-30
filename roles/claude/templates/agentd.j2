@@ -1481,6 +1481,10 @@ for a in agents:
         print("    %s" % clean(row["why"], 160))
 if not agents:
     print("(no agents for this machine in the applied spec)")
+dropped = plan.get("dropped") if plan is not None and isinstance(plan.get("dropped"), list) else []
+for d in dropped:
+    if isinstance(d, dict):
+        print("dropped from the spec, still running: %s (agent-start stop %s)" % (clean(d.get("name", "-"), 40), clean(d.get("session", "-"), 80)))
 errors = st.get("errors") if isinstance(st.get("errors"), list) else []
 for e in errors:
     print("error: %s" % clean(e, 300))

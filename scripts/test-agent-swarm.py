@@ -2316,7 +2316,7 @@ class Ensure(Snapshot):
                                           '--prompt-file', prompt, '--mode', 'auto', '--via', 'swarm'])
         # the file a board row reads: counts only, no names, 0600
         info = json.loads((self.state / SWARM.ENSURE_FILE).read_text())
-        self.assertEqual(sorted(info), ['at', 'missing', 'result', 'running', 'serial', 'spec', 'started'])
+        self.assertEqual(sorted(info), ['at', 'awake', 'bad', 'missing', 'reasons', 'result', 'running', 'serial', 'spec', 'started'])
         self.assertNotIn('chief', (self.state / SWARM.ENSURE_FILE).read_text())
         self.assertEqual(stat.S_IMODE((self.state / SWARM.ENSURE_FILE).stat().st_mode), 0o600)
 
