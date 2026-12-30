@@ -244,7 +244,8 @@ session that runs an agent a window, so they can be browsed on the workspaces. I
   client under sshd or mosh does not count). The first run opens all live ones. A window you close stays closed until
   that session ends; `agent-layout show <project>` opens it again. Nothing is opened or placed while the screen is
   locked, since AeroSpace sees no new window then.
-- **The window**: Ghostty, opened with `open -gna` so it does not take the focus, attached with
+- **The window**: Ghostty, opened with `open -gna` and the home folder (without a folder a background Ghostty makes no
+  window); the daemon then gives the focus back to the window that had it. It is attached with
   `tmux attach-session -t =<name>` (agent-start sessions: `agent-start attach <name>`), titled `agent: <name>`.
   Names with other characters than letters, digits and `._@%+,=-` are not opened.
 - **Where**: the project rules above, from the pane's folder (no git is run under `~/Documents`, `~/Desktop`,

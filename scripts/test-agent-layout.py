@@ -732,13 +732,21 @@ elif name in ("osascript", "open"):
                            [app + 2, app + 1, "tmux"]]
         state["servers"][server]["clients"].append([app + 2, session])
     if not state.get("no_window"):
+        window["window-title"] = next((a[8:] for a in args if a.startswith("--title=")), "")
         state["windows"].append(window)
+        if "focused" in state:  # macOS gives a new window the focus, -g or not
+            state["focused"] = window["window-id"]
     with open(state_path, "w") as f:
         json.dump(state, f)
 elif name == "aerospace" and state.get("aerospace_down"):
     sys.exit("cannot connect to AeroSpace")
 elif name == "aerospace" and args[0] == "list-windows":
-    print(json.dumps(state["windows"]))
+    focused = [w for w in state["windows"] if w["window-id"] == state.get("focused")]
+    print(json.dumps(focused if "--focused" in args else state["windows"]))
+elif name == "aerospace" and args[0] == "focus":
+    state["focused"] = int(args[2])
+    with open(state_path, "w") as f:
+        json.dump(state, f)
 elif name == "aerospace" and args[0] == "list-workspaces":
     print(json.dumps([{"workspace": str(n), "monitor-id": 1} for n in range(1, 11)]))
 elif name == "aerospace" and args[0] == "move-node-to-workspace":
@@ -852,7 +860,8 @@ class MacTests(unittest.TestCase):
         d = self.daemon_setup()
         self.add_session("on-l", server=str(self.sockets / "extra"), created=20)
         d.poll()
-        self.assertEqual(self.calls("open")[0][:3], ["-gna", "Ghostty", "--args"])  # -g: the focus stays
+        # a background Ghostty makes no window unless it is also given a folder
+        self.assertEqual(self.calls("open")[0][:4], ["-gna", "Ghostty", str(self.home), "--args"])
         # ls-1 has only an ssh client; EVIL's name is never passed to a terminal; "plain" runs no agent
         self.assertEqual(self.opened(), ["ls-1", "job", "on-l"])
         self.assertEqual(self.calls("open")[0][-5:], ["-e", str(self.bin / "tmux"), "attach-session", "-t", "=ls-1"])
@@ -861,6 +870,69 @@ class MacTests(unittest.TestCase):
         d.poll()
         al.MacDaemon(d.config).poll()  # a restarted daemon
         self.assertEqual(len(self.opened()), 3)
+
+    def test_daemon_hands_the_focus_back_after_opening_a_window(self):
+        d = self.daemon_setup([("mine", "ls", 1)])
+        self.state["windows"] = [{"window-id": 7, "app-name": "Terminal", "workspace": "1"}]
+        self.state["focused"] = 7
+        self.save()
+        d.poll()
+        self.assertEqual(self.opened(), ["mine"])
+        self.assertEqual(json.loads((self.fake / "state.json").read_text())["focused"], 7)
+
+    def focus_setup(self, **state):
+        d = self.daemon_setup([("mine", "ls", 1)])
+        self.state["windows"] = [{"window-id": 7, "app-name": "Terminal", "workspace": "1"},
+                                 {"window-id": 8, "app-name": "Terminal", "workspace": "1"}]
+        self.state.update(state, focused=7)
+        self.save()
+        return d
+
+    def focused(self):
+        return json.loads((self.fake / "state.json").read_text())["focused"]
+
+    def test_daemon_hands_the_focus_back_to_a_window_that_appears_late(self):
+        d = self.focus_setup(no_window=True)
+        d.poll()
+        self.state = json.loads((self.fake / "state.json").read_text())
+        wid = max(w["window-id"] for w in self.state["windows"]) + 1
+        app = next(p for p in self.state["procs"] if p[2].endswith("ghostty"))[0]
+        self.change(windows=self.state["windows"] + [{"window-id": wid, "app-name": "Ghostty", "app-pid": app,
+                                                      "workspace": "1"}], focused=wid)
+        d.poll()
+        self.assertEqual(self.focused(), 7)
+
+    def test_daemon_does_not_reuse_a_window_left_behind(self):
+        d = self.focus_setup(no_window=True)
+        d.poll()  # mine: no window yet, 7 saved
+        self.change(focused=8, no_window=False)
+        self.add_session("second", "other", 2)
+        d.poll()
+        self.assertEqual(self.focused(), 8)
+
+    def test_daemon_keeps_the_saved_window_while_another_new_viewer_has_the_focus(self):
+        d = self.focus_setup()
+        with unittest.mock.patch.object(d, "client_windows", lambda *a: {}):
+            d.poll()  # mine has the focus and is not yet known as the viewer
+            self.add_session("second", "other", 2)
+            d.poll()
+        d.poll()
+        self.assertEqual(json.loads((self.home / ".local/state/agent-layout/macos.json").read_text())["focus"], {})
+
+    def test_daemon_forgets_the_saved_window_at_a_pause(self):
+        d = self.focus_setup(no_window=True)
+        d.poll()
+        with unittest.mock.patch.object(al, "paused", lambda: True):
+            d.poll()
+        self.assertEqual(json.loads((self.home / ".local/state/agent-layout/macos.json").read_text())["focus"], {})
+
+    def test_daemon_leaves_a_focus_moved_meanwhile(self):
+        d = self.focus_setup()
+        with unittest.mock.patch.object(d, "client_windows", lambda *a: {}):
+            d.poll()  # the new window is not yet known as the viewer
+        self.change(focused=8)
+        d.poll()
+        self.assertEqual(self.focused(), 8)
 
     def test_daemon_leaves_a_session_a_terminal_shows_alone(self):
         self.state["servers"]["default"]["clients"].append((501, "ls-1"))

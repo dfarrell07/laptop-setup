@@ -1513,7 +1513,9 @@ def open_window(terminal, title, argv, background=False):
     """A window of the macOS terminal running argv; True when it was asked to open, False when that failed, None when
     the command did not return in time (the window may still appear: do not ask again). Terminal.app gets one shell
     command line, quoted word by word and passed to AppleScript as an argument, never spliced into the script; the
-    others get argv as arguments through open(1), which -g (background) keeps from taking the focus."""
+    others get argv as arguments through open(1) (-g in the background). macOS Ghostty makes its first window only
+    when it becomes active, which -g prevents, so a background one is also given the home folder to open: that makes
+    the window at once (and takes the focus, which the daemon hands back)."""
     if terminal == "terminal":
         # the window's zsh expands a bare leading "=" to a command's path; a SAFE_SESSION target holds no quote
         line = "exec " + " ".join(f"'{a}'" if a.startswith("=") else shlex.quote(a) for a in argv)
@@ -1525,7 +1527,8 @@ def open_window(terminal, title, argv, background=False):
         cmd = ["osascript", *(x for s in script for x in ("-e", s)), line, title]
     elif terminal == "ghostty":
         # -n starts an instance per window, and macOS Ghostty stays running after its last window closes by default
-        cmd = ["open", "-gna" if background else "-na", "Ghostty", "--args", "--title=" + title,
+        app = ["-gna", "Ghostty", str(HOME)] if background else ["-na", "Ghostty"]
+        cmd = ["open", *app, "--args", "--title=" + title,
                "--quit-after-last-window-closed=true", "-e", *argv]
     else:
         cmd = ["open", "-gna" if background else "-na", "Alacritty", "--args", "--title", title, "-e", *argv]
@@ -1629,8 +1632,8 @@ def load_mac_state():
     """seen: keys of the sessions that have had their window. pending: key -> polls that looked for its window, until
     placed. projects: project -> workspace. columns: workspace -> the daemon's columns, left to right, each a list
     of window ids (more than one: a stack). apps: window id in columns -> its application's pid. hop: window id -> the
-    workspace it leaves HOP for."""
-    state = {"seen": [], "pending": {}, "projects": {}, "columns": {}, "apps": {}, "hop": {}}
+    workspace it leaves HOP for. focus: key of a pending window -> the window that had the focus before it."""
+    state = {"seen": [], "pending": {}, "projects": {}, "columns": {}, "apps": {}, "hop": {}, "focus": {}}
     path = STATE_DIR / MAC_STATE
     try:
         data = json.loads(path.read_text())
@@ -1756,6 +1759,9 @@ class MacDaemon:
             return
         state = load_mac_state()
         off = paused() or not self.config["open_started"]
+        if off and state["focus"]:  # after a pause the focus is wherever Daniel put it
+            state["focus"] = {}
+            self.save(state)
         if off and not state["hop"]:
             return
         if self.config["terminal"] == "terminal":  # one process for all windows: none can be told apart or placed
@@ -1782,6 +1788,7 @@ class MacDaemon:
         keep = live | {k for k in state["seen"] if k.rsplit(":", 1)[0] in unknown}
         state["seen"] = [k for k in state["seen"] if k in keep]
         state["pending"] = {k: v for k, v in state["pending"].items() if k in keep}
+        state["focus"] = {k: v for k, v in state["focus"].items() if k in state["pending"]}
         if not unknown:  # a project keeps its workspace while it has an agent, or a window the daemon put there
             alive = {s["project"] or SESSION_PROJECT for s in sessions}
             mine = placed_windows(state, windows)
@@ -1808,6 +1815,14 @@ class MacDaemon:
             return
         argv = attach_argv(s)
         if not s["shown"] and argv:
+            now = self.focused(aero) or {}
+            had = now.get("window-id")
+            # another viewer still opening has the focus only in passing: keep what it took it from
+            title = str(now.get("window-title"))
+            had = next((state["focus"][x["key"]] for x in sessions
+                        if x["key"] in state["focus"] and title == VIEWER + x["name"]), had)
+            if had:
+                state["focus"][s["key"]] = had
             if open_window(self.config["terminal"], VIEWER + s["name"], argv, background=True) is False:
                 tries = self.attempts[s["key"]] = self.attempts.get(s["key"], 0) + 1
                 if tries == 1:
@@ -1825,6 +1840,18 @@ class MacDaemon:
             self.try_place(aero, s, sessions, state)
             if s["key"] not in state["pending"]:
                 break
+    def focused(self, aero):
+        found = aerospace_json(aero, "list-windows", "--focused", "--format", "%{window-id}%{window-title}")
+        return found[0] if found else None
+
+    def give_back(self, aero, key, wid, state):
+        """macOS gave the new window the focus: hand it back, unless the focus has moved since."""
+        now = self.focused(aero) or self.focused(aero)  # placing may end the looks: ask twice
+        if not now:
+            return
+        had = state["focus"].pop(key, None)
+        if had and now["window-id"] == wid:
+            aerospace_run(aero, "focus", "--window-id", str(had))
 
     def windows(self, aero):
         return aerospace_json(aero, "list-windows", "--all", "--format",
@@ -1852,12 +1879,15 @@ class MacDaemon:
             return
         shown = self.client_windows(sessions, windows, ps_procs())
         wid = shown.get(s["key"])
+        if wid is not None:  # before the moves, so that typing stays out of the agent's session
+            self.give_back(aero, s["key"], wid, state)
         if wid is None or not self.place(aero, s, wid, sessions, shown, windows, state):
             state["pending"][s["key"]] += count
             if state["pending"][s["key"]] < self.GIVE_UP:
                 return
             log(f"{printable(s['name'])}: its window did not show up or could not be moved, left where it is")
         del state["pending"][s["key"]]
+        state["focus"].pop(s["key"], None)
         self.save(state)
 
     def place(self, aero, s, wid, sessions, shown, windows, state):
