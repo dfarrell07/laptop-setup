@@ -12,6 +12,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -939,12 +940,9 @@ class ActionTests(unittest.TestCase):
         for record, timer, want in (
                 (dict(down, bad=2), 'active', 'ensure: failed (1 of 2 running)'),
                 (dict(down, bad=2, reasons={'stalled: limit': 1}), 'active', 'ensure: failed (1 of 2 running): 1 stalled: limit'),
-                # of an earlier boot, whose longer awake time must not be taken from this one's
-                (dict(well, at=int(time.time()) - 90000, awake=1, boot=1), 'active', 'the last ensure run was 25 h ago'),
                 (dict(down, reasons={'blocked': 1, 'BAD\x1b': 1}), 'active', 'ensure: failed (1 of 2 running): 1 blocked'),
                 (dict(well, at=int(time.time()) + 90000), 'active', 'the record of the last ensure run is dated in the future'),
                 (dict(well, result='unverified'), 'active', 'ensure: unverified'),
-                (dict(well, at=int(time.time()) - 90000), 'active', 'the last ensure run was 25 h ago'),
                 (None, 'active', 'no readable record'), ('not json', 'active', 'no readable record'),
                 (well, 'inactive', 'the ensure')):
             verdict, line = self.swarm_step(record, timer=timer)
@@ -954,6 +952,25 @@ class ActionTests(unittest.TestCase):
             elsewhere = Path(directory) / 'well.json'
             elsewhere.write_text(json.dumps(well))
             self.assertTrue(self.swarm_step(elsewhere)[1].startswith('no readable record'))
+
+    def test_an_old_agent_swarm_record_is_late_by_the_time_awake_since_it(self):
+        spec = importlib.util.spec_from_file_location('agent_swarm_health', ROOT / 'scripts/agent-swarm-health.py')
+        health = importlib.util.module_from_spec(spec)
+        with mock.patch.object(sys, 'dont_write_bytecode', True):
+            spec.loader.exec_module(health)
+        old = {'at': int(time.time()) - 90000, 'result': 'ok', 'running': 2, 'spec': 2}
+        with tempfile.TemporaryDirectory() as directory:
+            config, record = Path(directory) / 'config.yml', Path(directory) / 'ensure.json'
+            config.write_text('agent_swarm_ensure_enabled: true\n')
+            for extra, uptime, status in (({}, 100000, 1), ({}, 60, 0),  # just booted: the timer has had no time yet
+                                          # of an earlier boot, whose longer awake time must not be taken from this one's
+                                          ({'awake': 99999, 'boot': 1}, 100000, 1)):
+                record.write_text(json.dumps(dict(old, **extra)))
+                clock = SimpleNamespace(awake_seconds=lambda: uptime, boot_time=lambda: 10**6)
+                with mock.patch.object(health, 'load_swarm', return_value=clock), \
+                        mock.patch.object(health, 'timer_problem', return_value=None):
+                    got, line = health.check(config, record)
+                self.assertEqual(got, status, (extra, uptime, line))
 
     def test_the_delegate_cron_health_step_is_done_while_runs_work_or_it_is_off(self):
         verdict, line = self.health_step(self.cron_status())
