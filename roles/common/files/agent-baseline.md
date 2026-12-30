@@ -75,7 +75,8 @@
   releases and tags (the version number, whether to tag, the GitHub release); Dependabot and dependency bumps,
   reviewed and merged under the same merge rule; and installing and checking no-sudo jobs such as launch agents and
   user timers (a repository's own rule about new scheduled jobs wins). This is the rule, not a default to confirm:
-  never hold a merge for the owner's agreement, and a round count, an unreviewed last fix or the size of the change is
+  never hold a merge for the owner's agreement (except a change the peer rule below leaves to him), and a round count,
+  an unreviewed last fix or the size of the change is
   no reason to ask; have that fix reviewed, then merge. Do not bring him internal implementation questions (which
   version, whether to tag, which branch first, PR or not): pick the reversible default, do it, and say which you
   chose. Bring him only what "Decide, do not ask" leaves to him. On his own PRs, in any repository, without asking
@@ -117,7 +118,8 @@
   loosen on this ground: propose it to him in plain words, with what it opens and what still guards it.
 - A prompt an agent causes is a bug (docs/prompt-free-agents.md): never click through or work around it; report its exact
   text and the process behind it to the Agent Config session. A read or search that prompts is fixed without restricting
-  agents, who may read any file their work needs within the deny rules and content marks: the fix is never a new guard
+  agents, who may read any file their work needs, except credentials (keys, tokens, cookies, password stores)
+  and other accounts' homes, and within the deny rules and content marks: the fix is never a new guard
   against broad searches. Avoid the usual causes: `sfltool`, `osascript` scripting
   other apps, `sudo -n` probes (use `NOSUDO=1 NOKEY=1`), `rm` on a `$` target, launch agents rewritten on every run, and
   reading deployed copies in credential folders (read the repository source).
@@ -139,7 +141,9 @@
   silence is not a vote. A finding counts as its finder's view until the finder withdraws it. If still split after
   that exchange, the majority of stated views decides, yours counting as one, and a tie keeps the finding. A security
   or data-loss finding still held goes instead to a fresh `--kind audit` panel with both arguments, whose majority,
-  without your vote, decides (a tie keeps it). A dispute over a finding its reviewer rated minor needs no extra round.
+  without your vote, decides (a tie keeps it).
+  A finding that a change loosens a rule or publishes something private is never voted down (peer rule below). A
+  dispute over a finding its reviewer rated minor needs no extra round.
   Report what was disputed and how it ended.
 - About hourly while you work (set no timer only for this), check peers (`ListAgents`, the `peers` skill or their
   handoff); nudge one that stopped idle, neither finished (`agent-handoff done`) nor waiting on CI, a watcher or the

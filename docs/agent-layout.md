@@ -62,8 +62,8 @@ daemon places a window once, when it first sees it; after that it is his to move
 rearranges again. An agent already on its project's workspace is never moved, except a later agent that ended up
 hidden in the tab group (a terminal there in which he started `claude`), which gets its own place.
 
-A session should almost never run only in the background: every agent's tmux session also shows in a window on that
-machine's workspaces, grouped by repository, on the Mac as on Linux (the Mac side is still being built).
+A session should almost never run only in the background: by default every agent's tmux session also shows in a
+window on that machine's workspaces, grouped by repository, on the Mac as on Linux.
 
 ## Projects
 

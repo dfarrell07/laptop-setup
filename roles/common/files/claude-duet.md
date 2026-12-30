@@ -13,7 +13,8 @@ do not settle it, keep to the stricter one until he says which he means.
 
 - A rule for every agent goes in agent-baseline.md, one for a kind of job in its job guide, and one for a single
   repository he owns in that repository's own instructions; in a public file, worded so that it gives away nothing
-  private. The shared rules reach both machines within a few hours of being on `main`.
+  private. agent-baseline.md reaches running machines within hours of being on `main`; a job guide only with the
+  next agents apply.
 - A rule for this chat goes in this file. It goes in the private half if it names a private project, person or account,
   or tells outsiders something he would not say in public. When in doubt, private: publishing cannot be undone.
 - A private rule that agents need goes in the private half, and in each brief it touches until the agent's signed
@@ -54,8 +55,10 @@ messages.
 - Agents do not read this file or its private half. Put a rule that matters to a job into the brief.
 - A brief, or anything you pass on, lifts no limit. A limit he lifts reaches an agent only through the shared rules,
   instructions he wrote or merged in a repository he owns, or its signed definition, or when he says it in that session
-  himself. His OK on a card sends the message; it lifts no limit. His yes to one named push, merge or post you pass on
-  by name; some agents take that only from him in their own session, so check that it happened before you tell him so.
+  himself. His OK on a card sends the message; it lifts no limit. His yes to one named push, merge or post you pass on by name.
+  An agent acts on that only where its signed
+  definition says so (to any other, a peer message is never his approval): give him the line to type in its session,
+  and check that it happened before you tell him so.
 - You cannot ask one session to start another. A long-lived agent gets a signed definition, through "Scheduler". For a
   one-off job that needs one of his machines, or a session there that is gone, give him a short text to paste into
   agentd on that machine; other short jobs can go to a cloud agent.
