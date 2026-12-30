@@ -11,7 +11,7 @@ struct Chart: Decodable {
 struct Range: Decodable { let low: Double; let high: Double; let min: Double; let max: Double }
 struct Row: Decodable {
     let text: String
-    var detail: String?, color: String?, icon: String?, used: Double?, target: Double?, range: Range?, chart: Chart?
+    var detail: String?, color: String?, icon: String?, left: Double?, target: Double?, range: Range?, chart: Chart?
 }
 struct Card: Decodable { let title: String; let rows: [Row]; let wide: Bool? }
 struct Clock: Decodable { let label: String; let timezone: String? }
@@ -49,7 +49,7 @@ final class BoardView: NSView {
 
     func height(_ row: Row) -> CGFloat {
         if let chart = row.chart { return chart.kind == "sea" ? 142 : 126 }
-        return row.color == "big" ? 66 : row.used != nil ? 42 : row.range != nil ? 27 : line
+        return row.color == "big" ? 66 : row.left != nil ? 42 : row.range != nil ? 27 : line
     }
 
     // an SF Symbol centered in rect, in its own colors, or in ours when it has none (it would be black)
@@ -159,11 +159,11 @@ final class BoardView: NSView {
                               width: max(CGFloat(range.high - range.low) * scale, full.height), height: full.height)
             NSGradient(starting: warmth(range.low), ending: warmth(range.high))!.draw(in: bar(part), angle: 0)
         } else {
-            let size: CGFloat = row.used == nil ? 13 : 14
+            let size: CGFloat = row.left == nil ? 13 : 14
             let taken = detail.isEmpty ? 0 : 12 + (detail as NSString).size(
                 withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)]).width
             text(row.text, NSRect(x: rect.minX, y: rect.minY, width: rect.width - taken, height: line), size, color,
-                 bold: row.used != nil || row.chart != nil)
+                 bold: row.left != nil || row.chart != nil)
             text(detail, NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: line), 13,
                  row.color == nil ? dim : color, align: .right)
         }
@@ -171,13 +171,13 @@ final class BoardView: NSView {
             let top: CGFloat = chart.kind == "sea" ? 22 : 0
             draw(chart, NSRect(x: rect.minX, y: rect.minY + top, width: rect.width, height: rect.height - top - 8))
         }
-        if let used = row.used {  // a meter: the part used, and a tick where an even spend would be
+        if let left = row.left {  // a meter: the part left, and a tick where an even spend would be
             let full = NSRect(x: rect.minX, y: rect.minY + 22, width: rect.width, height: 8)
             track.setFill()
             bar(full).fill()
             (row.color == nil ? colors["good"]! : color).setFill()
             var part = full
-            part.size.width *= CGFloat(min(max(used, 0), 1))
+            part.size.width *= CGFloat(min(max(left, 0), 1))
             if part.width > 0 { part.size.width = max(part.width, part.height) }
             bar(part).fill()
             if let target = row.target {
