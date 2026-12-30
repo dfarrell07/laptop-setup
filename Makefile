@@ -73,14 +73,10 @@ override MAKEFLAGS :=
 # preflight checks, and the SSTI guard with become:true (root) execution. The 'override' directive
 # defeats command-line variable assignments, the same mechanism used to lock MAKEFLAGS above.
 override SHELL := /bin/bash
-
-# Preserve the caller's Python before Homebrew changes recipe command lookup.
-override STATE_CALLER_PYTHON := $(shell command -v python3)
-
-# Bootstrap installs the Homebrew runtime and checksum tools used below.
-# coreutils' gnubin provides the unprefixed sha256sum/timeout the recipes and scripts call.
-ifeq ($(shell uname -s),Darwin)
-export PATH := /opt/homebrew/opt/coreutils/libexec/gnubin:/usr/local/opt/coreutils/libexec/gnubin:/opt/homebrew/bin:/usr/local/bin:$(PATH)
+# Before GNU make 4.4, $(shell ...) inherits the original environment despite unexport.
+# In that case Bash -p ignores startup files even for commands evaluated while parsing.
+ifeq ($(filter shell-export,$(.FEATURES)),)
+override .SHELLFLAGS := -p -c
 endif
 
 # Guard against BASH_ENV/ENV/ZDOTDIR shell-init injection (CWE-454/CWE-426).
@@ -93,6 +89,15 @@ unexport BASH_ENV ZDOTDIR ENV NODE_OPTIONS NODE_PATH NPM_CONFIG_REGISTRY NPM_CON
 unexport KUBECONFIG KUBE_CONFIG_PATH KUBE_CONTEXT KUBE_APISERVER KUBE_TOKEN KUBE_CERT_AUTH KUBE_CLIENT_CERT KUBE_CLIENT_KEY
 unexport EDITOR VISUAL ANSIBLE_EDITOR
 unexport PAGER MANPAGER SYSTEMD_PAGER GIT_PAGER GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+
+# Preserve the caller's Python before Homebrew changes recipe command lookup.
+override STATE_CALLER_PYTHON := $(shell command -v python3)
+
+# Bootstrap installs the Homebrew runtime and checksum tools used below.
+# coreutils' gnubin provides the unprefixed sha256sum/timeout the recipes and scripts call.
+ifeq ($(shell uname -s),Darwin)
+export PATH := /opt/homebrew/opt/coreutils/libexec/gnubin:/usr/local/opt/coreutils/libexec/gnubin:/opt/homebrew/bin:/usr/local/bin:$(PATH)
+endif
 
 export NOKEY
 
@@ -654,30 +659,28 @@ lint: .venv shellcheck markdownlint check-vars-sync
 check-vars-sync: .venv
 	$(VERIFY_AND_RUN) .venv/bin/python3 -I scripts/check-vars-sync.py
 
-# A .venv built on a Python newer than 3.14 (or whose interpreter no longer runs) is rebuilt by the recipe below, but make
-# runs that recipe only when the lock is newer than .venv: a venv made by Homebrew's python3 (3.15) after the last lock change
-# would stay, and ansible-core fails on it (AttributeError: module 'dataclasses' has no attribute '_is_type'). Phony then.
-override VENV_TOO_NEW := $(shell { [ -x .venv/bin/python ] || [ -L .venv/bin/python ]; } && \
-	! .venv/bin/python -I -S -c 'import sys; sys.exit(sys.version_info[:2] > (3, 14))' >/dev/null 2>&1 && echo yes)
-ifeq ($(VENV_TOO_NEW),yes)
+# Check under one checkout-local lock, including after waiting for another make. The shell holds
+# fd 9 across both venv and pip. Directory mtimes cannot distinguish a finished install from an interruption.
 .PHONY: .venv
-endif
-
 .venv: requirements-test.lock
-	@# Prefer python3.14: Homebrew python3 is 3.15, the lock has no cp315 wheels, ansible-core supports up to 3.14.
-	@# A venv already built on a newer Python is rebuilt; ensurepip is checked because Debian splits it out.
-	@if { [ -x .venv/bin/python ] || [ -L .venv/bin/python ]; } && \
+	@set -e; exec 9<requirements-test.lock; \
+	python3 -I -S -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'; \
+	if { [ -x .venv/bin/python ] || [ -L .venv/bin/python ]; } && \
 		! .venv/bin/python -I -S -c 'import sys; sys.exit(sys.version_info[:2] > (3, 14))' >/dev/null 2>&1; then \
-		echo "Rebuilding .venv: its Python is newer than 3.14 or no longer runs"; rm -rf .venv; fi
-	@test -x .venv/bin/python || { py=python3; python3.14 -I -c 'import ensurepip' >/dev/null 2>&1 && py=python3.14; \
+		echo "Rebuilding .venv: its Python is newer than 3.14 or no longer runs"; rm -rf .venv; fi; \
+	if [ ! -x .venv/bin/python ] || [ ! -x .venv/bin/pip ]; then \
+		rm -f .venv/.installed; \
+		py=python3; python3.14 -I -c 'import ensurepip' >/dev/null 2>&1 && py=python3.14; \
 		$$py -I -S -c 'import sys; sys.exit(sys.version_info[:2] > (3, 14))' || { \
 		echo "ERROR: .venv needs Python 3.14 or older (ansible-core and the lock stop at 3.14), but $$py is newer or" \
 			"does not run, and no python3.14 with ensurepip was found. Install it (macOS: brew install python@3.14;" \
 			"Debian: apt install python3.14-venv), then run make again." >&2; exit 1; }; \
-		$$py -m venv .venv || { rm -rf .venv; exit 1; }; }
-	@touch -t 197001010000 .venv  # stale until the final touch: a failed pip step is retried next run
-	.venv/bin/pip install --require-hashes -r requirements-test.lock
-	touch .venv
+		$$py -m venv .venv || { rm -rf .venv; exit 1; }; \
+	fi; \
+	if [ ! -f .venv/.installed ] || [ requirements-test.lock -nt .venv/.installed ]; then \
+		.venv/bin/pip install --require-hashes -r requirements-test.lock; \
+		touch .venv/.installed; \
+	fi
 
 # Regenerate the hash-pinned lockfile (run after editing requirements-test.txt)
 pip-lock: .venv
@@ -707,147 +710,7 @@ commitlint:
 test: shellcheck test-scripts test-poller test-fedora test-rocky test-debian test-container test-container-offline test-container-offline-distrobox test-packages-binaries test-distrobox-role test-ssti-guard
 
 # Run the hook tests and scripts/test-*.py suites.
-TEST_SCRIPTS := \
-	'.venv/bin/python3 -I scripts/test-accept-fleet-sign.py' \
-	'.venv/bin/python3 -I scripts/test-accept-post-sign.py' \
-	'.venv/bin/python3 -I scripts/test-owner-todo.py' \
-	'.venv/bin/python3 -I scripts/test-makefile-dispatch.py' \
-	'.venv/bin/python3 -I scripts/test-agent-host-fda.py' \
-	'.venv/bin/python3 -I scripts/test-agent-unsigned.py' \
-	'.venv/bin/python3 -I scripts/test-widgets.py' \
-	'.venv/bin/python3 -I scripts/test-launchd-launcher.py' \
-	'.venv/bin/python3 -I scripts/test-logins.py' \
-	'.venv/bin/python3 -I scripts/test-gh-keyring-guard.py' \
-	'.venv/bin/python3 -I scripts/test-acli-session-guard.py' \
-	'.venv/bin/python3 -I scripts/test-keyring-ctl.py' \
-	'bash scripts/test-hooks-security.sh' \
-	'.venv/bin/python3 -I scripts/test-config-parser.py' \
-	'.venv/bin/python3 -I scripts/test-checkout-guard.py' \
-	'.venv/bin/python3 -I scripts/test-pre-push.py' \
-	'.venv/bin/python3 -I scripts/test-vault-stub.py' \
-	'.venv/bin/python3 -I scripts/test-workflow-guards.py' \
-	'.venv/bin/python3 -I scripts/test-pinned-git.py' \
-	'.venv/bin/python3 -I scripts/test-auto-updates.py' \
-	'.venv/bin/python3 -I scripts/test-auto-apply.py' \
-	'.venv/bin/python3 -I scripts/test-net-menu.py' \
-	'.venv/bin/python3 -I scripts/test-pw-migrate.py' \
-	'.venv/bin/python3 -I scripts/test-hook-baselines.py' \
-	'.venv/bin/python3 -I scripts/test-commit-message.py' \
-	'.venv/bin/python3 -I scripts/test-codex-trailer-strip.py' \
-	'.venv/bin/python3 -I scripts/test-bootstrap-hooks.py' \
-	'.venv/bin/python3 -I scripts/test-aerospace-terminal.py' \
-	'.venv/bin/python3 -I scripts/test-aerospace-ffm-guard.py' \
-	'.venv/bin/python3 -I scripts/test-macos-wallpaper.py' \
-	'.venv/bin/python3 -I scripts/test-audit-policy.py' \
-	'.venv/bin/python3 -I scripts/test-brew-update.py' \
-	'.venv/bin/python3 -I scripts/test-chrony-template.py' \
-	'.venv/bin/python3 -I scripts/test-kernel-cmdline.py' \
-	'.venv/bin/python3 -I scripts/test-podman-distrobox.py' \
-	'.venv/bin/python3 -I scripts/test-ssh-known-hosts.py' \
-	'.venv/bin/python3 -I scripts/test-sshd-template.py' \
-	'.venv/bin/python3 -I scripts/test-sysctl-template.py' \
-	'.venv/bin/python3 -I scripts/test-rendered-configs.py' \
-	'.venv/bin/python3 -I scripts/test-module-args.py' \
-	'.venv/bin/python3 -I scripts/test-pam-faillock-debian.py' \
-	'.venv/bin/python3 -I scripts/test-critical-assertions.py' \
-	'.venv/bin/python3 -I scripts/test-csb-report.py' \
-	'.venv/bin/python3 -I scripts/test-dnf-package-list.py' \
-	'.venv/bin/python3 -I scripts/test-claude-settings-merge.py' \
-	'.venv/bin/python3 -I scripts/test-agent-config-sync.py' \
-	'.venv/bin/python3 -I scripts/test-agent-handoff.py' \
-	'.venv/bin/python3 -I scripts/test-agent-deferred.py' \
-	'.venv/bin/python3 -I scripts/test-agent-notes.py' \
-	'.venv/bin/python3 -I scripts/test-agent-review.py' \
-	'.venv/bin/python3 -I scripts/test-agentd-recover.py' \
-	'.venv/bin/python3 -I scripts/test-agentd-restart.py' \
-	'.venv/bin/python3 -I scripts/test-todo-here.py' \
-	'.venv/bin/python3 -I scripts/test-agent-cred.py' \
-	'.venv/bin/python3 -I scripts/test-slot-watch.py' \
-	'.venv/bin/python3 -I scripts/test-slot-inspect.py' \
-	'.venv/bin/python3 -I scripts/test-agent-shop-ready.py' \
-	'.venv/bin/python3 -I scripts/test-agent-layout.py' \
-	'.venv/bin/python3 -I scripts/test-claude-file-heredoc-guard.py' \
-	'.venv/bin/python3 -I scripts/test-claude-ask-guard.py' \
-	'.venv/bin/python3 -I scripts/test-claude-background-guard.py' \
-	'.venv/bin/python3 -I scripts/test-agent-wait.py' \
-	'.venv/bin/python3 -I scripts/test-agent-guide.py' \
-	'.venv/bin/python3 -I scripts/test-claude-project-modes.py' \
-	'.venv/bin/python3 -I scripts/test-agent-trust.py' \
-	'.venv/bin/python3 -I scripts/test-data-group.py' \
-	'.venv/bin/python3 -I scripts/test-browser-cli.py' \
-	'.venv/bin/python3 -I scripts/test-agents-chrome-profile.py' \
-	'.venv/bin/python3 -I scripts/test-chrome-agents-setup.py' \
-	'.venv/bin/python3 -I scripts/test-git-repos.py' \
-	'.venv/bin/python3 -I scripts/test-agent-getty.py' \
-	'.venv/bin/python3 -I scripts/test-agent-start.py' \
-	'.venv/bin/python3 -I scripts/test-agentd.py' \
-	'.venv/bin/python3 -I scripts/test-agent-issue.py' \
-	'.venv/bin/python3 -I scripts/test-agentd-startstop.py' \
-	'.venv/bin/python3 -I scripts/test-agent-swarm.py' \
-	'.venv/bin/python3 -I scripts/test-fleet-sign.py' \
-	'.venv/bin/python3 -I scripts/test-fleet-hashes-check.py' \
-	'.venv/bin/python3 -I scripts/test-fleet-agents.py' \
-	'.venv/bin/python3 -I scripts/test-agents-report.py' \
-	'.venv/bin/python3 -I scripts/test-agents-swarm-paths.py' \
-	'.venv/bin/python3 -I scripts/test-rehearse-fleet.py' \
-	'.venv/bin/python3 -I scripts/test-yubikey-check.py' \
-	'.venv/bin/python3 -I scripts/test-schedule-review.py' \
-	'.venv/bin/python3 -I scripts/test-agent-artifacts.py' \
-	'.venv/bin/python3 -I scripts/test-yubikey-sync.py' \
-	'.venv/bin/python3 -I scripts/test-delegate-cron.py' \
-	'.venv/bin/python3 -I scripts/test-delegate-cron-scenarios.py' \
-	'.venv/bin/python3 -I scripts/test-delegate-cron-prefetch.py' \
-	'.venv/bin/python3 -I scripts/test-chrome-bookmarks.py' \
-	'.venv/bin/python3 -I scripts/test-chrome-bookmarks-export.py' \
-	'.venv/bin/python3 -I scripts/test-chrome-bookmarks-install.py' \
-	'.venv/bin/python3 -I scripts/test-chrome-bookmarks-curated.py' \
-	'.venv/bin/python3 -I scripts/test-smoke-test.py' \
-	'.venv/bin/python3 -I scripts/test-workstation-audit.py' \
-	'.venv/bin/python3 -I scripts/test-go-checksum.py' \
-	'.venv/bin/python3 -I scripts/test-drive-sync.py' \
-	'.venv/bin/python3 -I scripts/test-chrome.py' \
-	'.venv/bin/python3 -I scripts/test-pull.py' \
-	'.venv/bin/python3 -I scripts/test-pr-land.py' \
-	'.venv/bin/python3 -I scripts/test-push-checked.py' \
-	'.venv/bin/python3 -I scripts/test-worktree-prep.py' \
-	'.venv/bin/python3 -I scripts/test-vault-path.py' \
-	'.venv/bin/python3 -I scripts/test-vault-lock.py' \
-	'.venv/bin/python3 -I scripts/test-machine-lock.py' \
-	'.venv/bin/python3 -I scripts/test-venv-python.py' \
-	'.venv/bin/python3 -I scripts/test-laptop-migration.py' \
-	'.venv/bin/python3 -I scripts/test-claude-privacy.py' \
-	'.venv/bin/python3 -I scripts/test-agent-tmp.py' \
-	'.venv/bin/python3 -I scripts/test-agent-orphan-reap.py' \
-	'.venv/bin/python3 -I scripts/test-chrome-clone-clean.py' \
-	'.venv/bin/python3 -I scripts/test-delegate-budget-log.py' \
-	'.venv/bin/python3 -I scripts/test-claude-marketplace-refresh.py' \
-	'.venv/bin/python3 -I scripts/test-claude-unit-allowlist.py' \
-	'.venv/bin/python3 -I scripts/test-delegate-lapse-burner.py' \
-	'.venv/bin/python3 -I scripts/test-delegate-cron-watch.py' \
-	'.venv/bin/python3 -I scripts/test-stage-delegate-cron.py' \
-	'.venv/bin/python3 -I scripts/test-ansible-input-guards.py' \
-	'.venv/bin/python3 -I scripts/test-usb-add.py' \
-	'.venv/bin/python3 -I scripts/test-vault-import.py' \
-	'.venv/bin/python3 -I scripts/test-vault-shared.py' \
-	'.venv/bin/python3 -I scripts/test-yubikey-lib.py' \
-	'.venv/bin/python3 -I scripts/test-vault-signing-key.py' \
-	'.venv/bin/python3 -I scripts/test-vault-ssh-auth-keys.py' \
-	'.venv/bin/python3 -I scripts/test-vault-acli-token.py' \
-	'.venv/bin/python3 -I scripts/test-agent-notes-init.py' \
-	'.venv/bin/python3 -I scripts/test-vault-gh-review-token.py' \
-	'.venv/bin/python3 -I scripts/test-swarm-gh.py' \
-	'.venv/bin/python3 -I scripts/test-vault-merge.py' \
-	'.venv/bin/python3 -I scripts/test-repos-dnf.py' \
-	'.venv/bin/python3 -I scripts/test-setuid-scan.py' \
-	'.venv/bin/python3 -I scripts/test-setup-yubikeys.py' \
-	'.venv/bin/python3 -I scripts/test-ssh-keys.py' \
-	'.venv/bin/python3 -I scripts/test-verify-collections-galaxy.py' \
-	'.venv/bin/python3 -I scripts/test-collection-source-verifier.py' \
-	'.venv/bin/python3 -I scripts/test-machine-state.py' \
-	'.venv/bin/python3 -I scripts/test-machine-board.py' \
-	'.venv/bin/python3 -I scripts/test-keyless.py' \
-	'.venv/bin/python3 -I scripts/test-rollout.py' \
-	'bash test-var-override.sh'
+TEST_SCRIPTS := --discover -- 'bash scripts/test-hooks-security.sh' 'bash test-var-override.sh'
 
 # Suites run in parallel (one per CPU; JOBS=1 for serial order); each failure prints its full output. The
 # TEST_SPLIT suites, the slowest, run one process per test method (per class for a class with setUpClass).
@@ -866,7 +729,7 @@ test-scripts: .venv
 	$(if $(filter command line,$(origin TEST_LIST)),,$(HEAVY)) \
 		.venv/bin/python3 -I scripts/run-tests.py $(addprefix --split ,$(TEST_SPLIT)) \
 		$(if $(filter command line,$(origin SHARD)),--shard $(SHARD)) \
-		$(if $(filter command line,$(origin TEST_LIST)),--list) -- $(TEST_SCRIPTS)
+		$(if $(filter command line,$(origin TEST_LIST)),--list) $(TEST_SCRIPTS)
 
 # Local pre-commit gate: lint, syntax-check, check-vars-sync and test-scripts side by side, at the lowest CPU priority
 # so a VM or a desktop on the same machine keeps running smoothly (an idle machine runs it just as fast). Gates from

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pre-push hook: enforce vault encryption, Signed-off-by, configured GPG signing, and gitleaks
 # SECURITY: Blocks push if:
-#   1. Either canonical vault path is not a stub, or another vault.yml has plaintext values
+#   1. Either canonical vault path is not a stub, or another *vault.yml has plaintext values
 #   2. Any commit lacks Signed-off-by trailer (supply-chain validation)
 #   3. Critical supply-chain files modified without a signature when policy enables signing
 #   4. Secrets detected by gitleaks (credentials leakage prevention)
@@ -57,7 +57,8 @@ fi
 
 # The temporary copy of a committed vault blob (ciphertext) is removed even if the hook is interrupted.
 _vault_blob=""
-trap '[ -z "$_vault_blob" ] || rm -f "$_vault_blob"' EXIT
+modified_files=$(mktemp)
+trap 'rm -f "$modified_files"; [ -z "$_vault_blob" ] || rm -f "$_vault_blob"' EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 
@@ -153,11 +154,17 @@ for update in ${updates[@]+"${updates[@]}"}; do
       failed=1
     fi
 
-    modified_files=$(git diff-tree --root --no-commit-id --name-only -r -m "$commit")
-    while IFS= read -r vault_file; do
-      [ -n "$vault_file" ] && check_vault_blob "$commit" "$vault_file"
-    done < <(grep -E '(^|/)vault\.yml$' <<< "$modified_files" | sort -u || true)
-    if [ "$_gpg_policy" = enabled ] && grep -Eq "$critical_pattern" <<< "$modified_files"; then
+    git diff-tree --root --no-commit-id --name-only -r -m -z "$commit" > "$modified_files"
+    critical=false
+    while IFS= read -r -d '' path; do
+      if [[ $path == *vault.yml ]]; then
+        check_vault_blob "$commit" "$path"
+      fi
+      if [[ $path =~ $critical_pattern ]]; then
+        critical=true
+      fi
+    done < "$modified_files"
+    if [ "$_gpg_policy" = enabled ] && [ "$critical" = true ]; then
       if ! git verify-commit "$commit"; then
         echo "ERROR: Commit $commit modifies supply-chain files without a valid signature" >&2
         failed=1

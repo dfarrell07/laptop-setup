@@ -85,6 +85,21 @@ class InputGuardTests(unittest.TestCase):
                 # rc 2 alone also matches fixture errors; the failure must come from the guard itself.
                 self.assertNotRegex(result.stdout + result.stderr, r'(?i)is undefined|templating error|syntax error|error while evaluating')
 
+    def test_user_setup_identity_guard(self):
+        task = guard('site.yml', 'Assert identity vars are not CHANGE_ME')
+        identity = dict(dotfiles_user_name='Example User', dotfiles_github_user='example',
+                        dotfiles_user_email_personal='user@example.invalid')
+        self.check(task, dict(identity, _pf_is_molecule=False), True)
+        for field in identity:
+            for value in (None, '', 'CHANGE_ME'):
+                with self.subTest(field=field, value=value):
+                    variables = dict(identity, _pf_is_molecule=False)
+                    if value is None:
+                        del variables[field]
+                    else:
+                        variables[field] = value
+                    self.check(task, variables, False)
+
     def test_managed_ssh_agent_unit(self):
         task = guard('roles/claude/tasks/main.yml', 'Assert the SSH agent unit matches')
         template = (ROOT / 'roles/dotfiles/templates/ssh-agent.service.j2').read_text()

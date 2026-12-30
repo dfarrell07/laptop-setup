@@ -38,6 +38,14 @@ class MakefileDispatchTests(unittest.TestCase):
         self.assertIn('override RUN_AND_STAMP =', MAKEFILE)
         self.assertRegex(MAKEFILE, r'\$\(VERIFY_AND_RUN\) "\$\$@"', 'RUN_AND_STAMP must call the dispatcher')
 
+    def test_make_never_sources_inherited_bash_env(self):
+        with tempfile.TemporaryDirectory() as directory:
+            init = Path(directory) / 'init'
+            init.write_text('echo sourced >> "$BASH_ENV.marker"\n')
+            subprocess.run(['make', 'help'], cwd=ROOT, env=dict(os.environ, BASH_ENV=str(init)),
+                           check=True, capture_output=True)
+            self.assertFalse(init.with_suffix('.marker').exists())
+
     def test_dry_run_bypass_stays_refused(self):
         self.assertIn("Provisioning with 'make -n' is forbidden", MAKEFILE)
 

@@ -22,6 +22,7 @@ class PrePushTests(unittest.TestCase):
         self.repo = self.root / "repo"
         self.repo.mkdir()
         self.env = dict(os.environ)
+        self.env.pop("AGENT_START_SESSION", None)
         self.env.update({
             "PATH": str(self.tools) + os.pathsep + os.environ["PATH"],
             "TEST_GITLEAKS_LOG": str(self.root / "scans.log"),
@@ -149,6 +150,15 @@ class PrePushTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0 if accepted else 1, result.stderr)
                 if not accepted:
                     self.assertIn("not encrypted", result.stderr)
+
+    def test_all_vault_suffixes_are_checked_even_when_git_would_quote_the_path(self):
+        for path in ('backup-vault.yml', 'café/vault.yml', 'line\nbreak/vault.yml'):
+            with self.subTest(path=path):
+                self.git('reset', '--hard', self.base)
+                result = self.run_hook([self.update(self.commit(filename=path))])
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(path + '@', result.stderr)
+                self.assertIn('not encrypted', result.stderr)
 
     def test_vault_check_reads_pushed_commit_not_working_tree(self):
         template = "---\nvault_placeholder: encrypt-me\nvault_key: []\n"

@@ -3,9 +3,11 @@
 and with only a newer Python available the rule refuses with a fix instead of building a venv ansible-core cannot run on.
 
 The rule is cut out of the Makefile and run by GNU make in a scratch directory against fake interpreters."""
+import fcntl
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 import time
@@ -21,6 +23,7 @@ FAKE = textwrap.dedent('''\
     #!/bin/sh
     VERSION={version}
     case "$*" in
+      *fcntl*) exec "{python}" "$@" ;;
       *version_info*) [ "$VERSION" -le 314 ]; exit $? ;;
       *ensurepip*) exit {ensurepip} ;;
       *"-m venv"*) for last; do :; done; mkdir -p "$last/bin"; cp "$0" "$last/bin/python"
@@ -32,7 +35,7 @@ FAKE = textwrap.dedent('''\
 
 def venv_rule():
     lines = (ROOT / 'Makefile').read_text().split('\n')
-    start = next(i for i, line in enumerate(lines) if line.startswith('override VENV_TOO_NEW'))
+    start = next(i for i, line in enumerate(lines) if line.startswith('.PHONY: .venv'))
     while lines[start - 1].startswith('#'):
         start -= 1
     target = next(i for i in range(start, len(lines)) if lines[i].startswith('.venv:'))
@@ -61,6 +64,9 @@ class VenvPythonTests(unittest.TestCase):
                 (tools / tool).symlink_to(found)
         self.tools = tools
         (self.dir / 'Makefile').write_text(venv_rule())
+        self.env = {'PATH': f'{self.bin}:{self.tools}', 'HOME': str(self.dir), 'LC_ALL': 'C'}
+        self.stamp = self.dir / '.venv/.installed'
+        self.fake(self.bin / 'python3', 314)
         lock = self.dir / 'requirements-test.lock'
         lock.write_text('')
         old = time.time() - 3600
@@ -68,12 +74,11 @@ class VenvPythonTests(unittest.TestCase):
 
     def fake(self, path, version, ensurepip=True):
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(FAKE.format(version=version, ensurepip=0 if ensurepip else 1))
+        path.write_text(FAKE.format(python=sys.executable, version=version, ensurepip=0 if ensurepip else 1))
         path.chmod(0o755)
 
     def make(self):
-        env = {'PATH': f'{self.bin}:{self.tools}', 'HOME': str(self.dir), 'LC_ALL': 'C'}
-        return subprocess.run([MAKE, '.venv'], cwd=self.dir, env=env, capture_output=True, text=True, timeout=60)
+        return subprocess.run([MAKE, '.venv'], cwd=self.dir, env=self.env, capture_output=True, text=True, timeout=60)
 
     def venv_version(self):
         text = (self.dir / '.venv/bin/python').read_text()
@@ -90,11 +95,13 @@ class VenvPythonTests(unittest.TestCase):
 
     def test_a_314_venv_newer_than_the_lock_is_left_alone(self):
         self.fake(self.dir / '.venv/bin/python', 314)
+        self.fake(self.dir / '.venv/bin/pip', 314)
+        self.stamp.touch()
         self.fake(self.bin / 'python3.14', 314)
         result = self.make()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn('Rebuilding', result.stdout)
-        self.assertIn('up to date', result.stdout)
+        self.assertNotIn('install --require-hashes', result.stdout)
 
     def test_a_venv_whose_python_no_longer_runs_is_rebuilt(self):
         (self.dir / '.venv/bin').mkdir(parents=True)
@@ -125,15 +132,38 @@ class VenvPythonTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.venv_version(), '313')
 
-    def test_a_venv_still_being_built_is_not_removed(self):
-        # another make is inside `python -m venv`: .venv exists, bin/python does not yet
+    def test_interrupted_creation_is_retried_even_if_the_directory_is_new(self):
         (self.dir / '.venv/bin').mkdir(parents=True)
-        (self.dir / '.venv/marker').write_text('')
-        self.fake(self.bin / 'python3.14', 314)
         result = self.make()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn('Rebuilding', result.stdout)
-        self.assertTrue((self.dir / '.venv/marker').exists())
+        self.assertTrue(self.stamp.exists())
+        self.assertEqual(self.venv_version(), '314')
+
+    def test_failed_install_is_retried(self):
+        self.fake(self.dir / '.venv/bin/python', 314)
+        pip = self.dir / '.venv/bin/pip'
+        self.fake(pip, 314)  # fake interpreter refuses install
+        self.assertNotEqual(self.make().returncode, 0)
+        self.assertFalse(self.stamp.exists())
+        pip.write_text('#!/bin/sh\nexit 0\n')
+        self.assertEqual(self.make().returncode, 0)
+        self.assertTrue(self.stamp.exists())
+
+    def test_a_second_make_waits_and_reuses_the_finished_build(self):
+        with (self.dir / 'requirements-test.lock').open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            (self.dir / '.venv/bin').mkdir(parents=True)
+            with subprocess.Popen([MAKE, '.venv'], cwd=self.dir, env=self.env) as second:
+                try:
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        second.wait(timeout=0.5)
+                    self.fake(self.dir / '.venv/bin/python', 313)
+                    self.fake(self.dir / '.venv/bin/pip', 313)  # a second install would fail
+                    self.stamp.touch()
+                finally:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+                self.assertEqual(second.wait(timeout=60), 0)
+                self.assertEqual(self.venv_version(), '313')
 
 
 if __name__ == '__main__':
