@@ -2787,12 +2787,14 @@ def cmd_ensure(args, settings):
                 if session is None:
                     row['why'] = shown_refusal(why)
                     out['result'] = 'failed'
-                    refusal = '): agent-start: refused: ' in why  # before it launched anything
+                    # before it launched anything: by run itself, or by the session's own second look at its folder (gh may fail
+                    # between the two), which comes before the harness
+                    refusal = '): agent-start: refused: ' in why or '): agent-start: %s failed: refused at launch: ' % row['session'] in why
                     # a refusal that passes by itself: a hand-started session with the title (closed soon) or agent-start's trust file
                     # kept busy by a running session; they retry at the normal pace. Read on the whole line, and only agent-start's own
                     # words (the whole detail, not a phrase anywhere): the message of a tool it calls may quote them. Not data-group's
                     # "gave no answer": its exit status (2 usage, 6 git unreadable, 1 a crash) does not say it passes
-                    detail = why.partition('): agent-start: refused: ')[2] if refusal else ''
+                    detail = why.partition('): agent-start: refused: ')[2]
                     passes = bool(re.fullmatch(
                         r'--title .+ is already the title or name of a running session \(agent-start list\); use another'
                         r'|.+ could not be trusted in .+: its state file stayed busy, a running session keeps writing it \(try again\)',
