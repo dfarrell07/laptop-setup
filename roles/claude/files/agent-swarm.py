@@ -78,6 +78,7 @@ SERIAL_MAX = 2 ** 63 - 1
 KEEP_OLD = 5  # snapshots kept besides the current one
 ENSURE_FILE = 'ensure.json'  # in the state folder: the last ensure run, counts only (board rows read it)
 ENSURE_STARTS = 'ensure-starts.json'  # in the state folder: when ensure last started each standing agent
+ENSURE_SPECS = 'ensure-specs.json'  # in the state folder: the definition ensure last started each standing agent with
 ENSURE_MAX_STARTS = 3  # starts of one standing agent ensure makes in ENSURE_WINDOW seconds and one boot, then it gives up
 ENSURE_DAY_STARTS = 12  # and in ENSURE_WINDOW over all boots: an agent that takes the machine down is not started for ever
 ENSURE_WINDOW = 86400
@@ -2194,6 +2195,24 @@ def read_ensure_book(settings):
     return {'starts': {}, 'refused': {}, 'dead': {}}
 
 
+def read_ensure_specs(settings):
+    """{agent: {'session': s, 'spec': fingerprint}}: the definition each agent was last started with. Unreadable or damaged
+    says nothing about any agent."""
+    try:
+        data = json.loads(read_file_nofollow(os.path.join(settings['state_dir'], ENSURE_SPECS), MAX_FILE).decode('utf-8'))
+        return dict((k, v) for k, v in data.items()
+                    if isinstance(v, dict) and isinstance(v.get('session'), str) and isinstance(v.get('spec'), str))
+    except (OSError, ValueError, AttributeError, RecursionError, SwarmError):
+        return {}
+
+
+def fingerprint(spec, agent):
+    """What a standing agent is started from: its fields and its prompt."""
+    body = spec.files.get(agent['prompt'], b'')
+    fields = json.dumps([agent.get(k) for k in AGENT_FIELDS], sort_keys=True, default=str).encode('utf-8')
+    return hashlib.sha256(fields + b'\0' + body).hexdigest()
+
+
 def boot_time():
     """The epoch this machine started at, or 0 when it does not say (every start of the day then counts)."""
     try:
@@ -2428,6 +2447,8 @@ def cmd_ensure(args, settings):
                 return False
             return True
         todo = []
+        started_as = read_ensure_specs(settings)
+        outdated = False
         for agent in standing:
             session = session_prefix(agent['pair'], agent['dir']) + agent['name']
             found = sessions.get(session)
@@ -2442,6 +2463,12 @@ def cmd_ensure(args, settings):
                 row['state'] = 'running'
                 book['dead'].pop(agent['name'], None)
                 book['refused'].pop(agent['name'], None)  # started by hand since: the old refusals say nothing about the next start
+                old = started_as.get(agent['name'])
+                if old and old['session'] == session and old['spec'] != fingerprint(spec, agent):
+                    # a live session is never stopped here: say so until someone does
+                    row['why'] = ('runs an older definition than the applied one: close it with `agentd stop %s` and the '
+                                  'next run starts it anew' % agent['name'])
+                    outdated = True
             elif found:
                 # a time after now (the clock was stepped back since) is one of this run: the grace counts from now, never negative
                 since = book['dead'][agent['name']] = min(book['dead'].setdefault(agent['name'], now), now)
@@ -2453,7 +2480,15 @@ def cmd_ensure(args, settings):
                 todo.append((agent, row, False))
             out['agents'].append(row)
         # a blocked agent stays down until the owner looks
-        out['result'] = 'failed' if any(r['state'] == 'blocked' for r in out['agents']) else 'ok'
+        out['result'] = 'failed' if outdated or any(r['state'] == 'blocked' for r in out['agents']) else 'ok'
+        if not name:  # an agent the applied spec no longer declares, still running: nothing else lists it
+            declared = set(a['name'] for a in standing)
+            for dropped, old in sorted(started_as.items()):
+                found = sessions.get(old['session'])
+                if dropped not in declared and found and found[:2] == ('running', True):
+                    out['result'] = 'failed'
+                    say(shown_text('warning: %s is still running, and the applied spec no longer declares it: agent-start '
+                                   'stop %s' % (dropped, old['session'])), sys.stderr)
         # what a caller (fleet-agents after an apply) needs to know before it trusts the timer to start anything
         out['ledger'] = 'damaged' if book.get('damaged') else 'ok'
         for row in out['agents']:
@@ -2670,6 +2705,12 @@ def cmd_ensure(args, settings):
                         out['result'] = 'failed'
                         say('warning: ' + row['why'], sys.stderr)
                     out['started'] += 1
+                    started_as[agent['name']] = {'session': row['session'], 'spec': fingerprint(spec, agent)}
+                    try:
+                        replace_file(state, ENSURE_SPECS, json.dumps(started_as, sort_keys=True) + '\n')
+                    except (OSError, SwarmError) as exc:
+                        say('warning: could not write %s: %s' % (ENSURE_SPECS, exc), sys.stderr)
+                        out['result'] = 'failed'
                     book['dead'].pop(agent['name'], None)
                     book['refused'].pop(agent['name'], None)
             if not save_book() and not book.get('damaged'):
