@@ -1571,7 +1571,8 @@ class Ctx(object):
         except (OSError, ValueError, RecursionError, UnicodeDecodeError) as exc:
             if repair and getattr(exc, 'errno', None) in PASSING_ERRNOS:
                 raise
-            self.damaged = True
+            self.damaged = 'cannot be read just now: the next tick tries again' \
+                if getattr(exc, 'errno', None) in PASSING_ERRNOS else 'is unreadable: the next tick moves it aside'
             if repair:
                 bad = keep_damaged(path)
                 state = {'v': 1, 'seen': int(now() // 60)}  # no catch-up from before the damage
@@ -1931,6 +1932,8 @@ def checkout_copies(ctx, checkouts, content):
             else:
                 info = {}
                 budget = None if ctx.deadline is None else max(0, ctx.deadline - time.monotonic())
+                if budget == 0:
+                    raise Later('checkout %s: the tick deadline passed before its copy was made' % name)
                 folder, head = prefetch_module().checkout_snapshot(ctx.prefetch_env(), real[name], parent,
                                                                    ctx.state_dir, info, budget, ident[name])
                 if not info.get('refreshed'):
@@ -2044,7 +2047,8 @@ def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic,
     a second run. The staged file is a copy of the checked prompt; delegate reads it by name, so what a same-user process
     could do between the check and the read is not prevented (see docs/delegate-cron.md). Every run is confined: it reads
     the system, its artifacts folders and `reads` (folders this script made for it), and writes only its run folder."""
-    if ctx.deadline is not None and os.path.lexists(ctx.pause_path):  # a tick's start (`run ID` is by hand): paused since it began
+    if ctx.deadline is not None and (os.path.lexists(ctx.pause_path)  # a tick's start (`run ID` is by hand): paused since it began
+                                     or elastic and os.path.lexists(ctx.elastic_pause_path)):
         return 'waiting', 'paused by hand'
     refusal = scheduled_refusal(ctx, 'run')
     if refusal:
@@ -2267,8 +2271,8 @@ def try_task(ctx, cat, task, ts, due=None, entry=None):
             body = read_in_dir(fd, task['prompt'], MAX_FILE, task['prompt'])
         finally:
             os.close(fd)
-    except CronError as exc:
-        if getattr(exc.__context__, 'errno', None) in PASSING_ERRNOS:
+    except (CronError, OSError) as exc:
+        if getattr(exc, 'errno', getattr(exc.__context__, 'errno', None)) in PASSING_ERRNOS:
             return 'later', str(exc)
         ctx.log_once('prompt:' + task['id'], 'task %s refused: %s' % (task['id'], exc))
         return 'refused', str(exc)
@@ -2638,6 +2642,10 @@ def _copy_results(ctx, run, outcome, ts, made, last):
         try:
             data, _ = _read_fd(fd, MAX_RESULT_FILE, src)
         except CronError:
+            continue
+        except OSError as exc:
+            if exc.errno in PASSING_ERRNOS and not last:
+                raise
             continue
         finally:
             os.close(fd)
@@ -3136,7 +3144,9 @@ def queued_longer(ctx, cat):
     states = [(task, ctx.task_state(task['id'])) for task in cat.tasks]
     states = [(task, st) for task, st in states if could_start(st, ts)]
     queued = [waiting_since(st, q) for _task, st in states for q in st.get('queue', [])]
-    due = [st['pending'] * 60 for task, st in states if st.get('pending') is not None and not task.get('prefetch')]
+    # `pending` moves to each newer occurrence: the oldest one still waiting is the minute after `due_since`
+    due = [(st['due_since'] + 1 if st.get('due_since') is not None else st['pending']) * 60 for task, st in states
+           if st.get('pending') is not None and not task.get('prefetch')]
     return bool(queued) and bool(due) and min(queued) < min(due)
 
 
@@ -3661,7 +3671,7 @@ def status_data(settings):
            'tasks': {}, 'trust': None,
            'elastic': state['elastic']}
     if ctx.damaged:
-        out['state_error'] = 'state.json is unreadable: the next tick moves it aside'
+        out['state_error'] = 'state.json %s' % ctx.damaged
     cat, why = trust_error(settings, dict(state))  # a copy: looking never records a generation
     out['trust'] = 'ok' if cat else why
     if cat:
@@ -4008,7 +4018,7 @@ def cmd_check(args, settings):
         ctx = Ctx(settings)
         state = ctx.load_state(repair=False)
         if ctx.damaged:
-            line('WARN', 'state.json is unreadable: the next tick moves it aside')
+            line('WARN', 'state.json %s' % ctx.damaged)
         last = state.get('last_tick')
         if last is None:
             line('WARN', 'no tick has run yet')
