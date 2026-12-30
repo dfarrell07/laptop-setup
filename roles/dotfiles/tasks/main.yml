@@ -724,6 +724,14 @@
         src: ssh-auth-sock.plist.j2
         dest: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/{{ dotfiles_ssh_agent_label }}.env.plist"
         mode: "0644"
+      register: _dotfiles_ssh_env_plist
+
+    - name: Load the SSH environment launch agent (macOS)
+      ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-agent.yml"
+      vars:
+        _launchd_agent_label: "{{ dotfiles_ssh_agent_label }}.env"
+        _launchd_agent_plist: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/{{ dotfiles_ssh_agent_label }}.env.plist"
+        _launchd_agent_changed: "{{ _dotfiles_ssh_env_plist is changed }}"
 
     - name: Read launchd SSH_AUTH_SOCK (macOS)  # noqa: command-instead-of-module
       ansible.builtin.command:
