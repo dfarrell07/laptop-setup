@@ -4637,8 +4637,10 @@ class AgentStartResume(AgentStartBase):
         self.assertEqual((second / 'cwd').read_text(), (first / 'cwd').read_text())
         env = dict(line.split('=', 1) for line in (second / 'env').read_text().splitlines() if '=' in line)
         self.assertEqual(env['AGENT_START_SESSION'], S)
+        # who it is, kept through a resume: AGENT_NAME is what --name gave the harness (the title) and AGENT_START_DIR the folder it started in
         self.assertEqual({k: env.get(k) for k in ('AGENT_HARNESS', 'AGENT_ACCOUNT', 'AGENT_NAME')},
-                         {'AGENT_HARNESS': 'claude', 'AGENT_ACCOUNT': 'personal', 'AGENT_NAME': S})  # kept through a resume
+                         {'AGENT_HARNESS': 'claude', 'AGENT_ACCOUNT': 'personal', 'AGENT_NAME': 'Fix CI'})
+        self.assertEqual(env['AGENT_START_DIR'], (second / 'cwd').read_text().strip())
         self.assertEqual(env['CLAUDE_CONFIG_DIR'], str(self.out / 'homes/claude'))
         self.assertEqual(self.sessions(), [S])
         self.assertFalse((self.state() / S / 'resume').exists())  # consumed by the launch

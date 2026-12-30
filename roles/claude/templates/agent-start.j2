@@ -1669,8 +1669,9 @@ EOF4
 		pair_env "$pair"
 		printf '%s\0' AGENT_START_DEPTH=1 "AGENT_START_SESSION=$SESSION" "AGENT_RESULT_FILE=$result" \
 			"GIT_CONFIG_PARAMETERS=$UNSIGNED"
-		# who this is, whichever harness it runs: the harness, its account (the pair is HARNESS/ACCOUNT) and the session's name
-		printf '%s\0' "AGENT_HARNESS=$HARNESS" "AGENT_ACCOUNT=${pair#*/}" "AGENT_NAME=$SESSION"
+		# who this is, whichever harness it runs: the harness, its account (the pair is HARNESS/ACCOUNT), the name it gave the harness
+		# (--name, as Claude's session registry holds it: the title, else the session) and the folder it started in
+		printf '%s\0' "AGENT_HARNESS=$HARNESS" "AGENT_ACCOUNT=${pair#*/}" "AGENT_NAME=${title:-$SESSION}" "AGENT_START_DIR=$start"
 		[ -n "$GUESSED" ] || printf '%s\0' "AGENT_DATA_GROUP=$group"
 		[ -n "$GUESSED" ] || [ -z "$content" ] || printf '%s\0' "AGENT_DATA_CONTENT=$content"
 		[ -z "$report" ] || printf '%s\0' "AGENT_REPORT_TO=$report"
