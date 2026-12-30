@@ -2604,6 +2604,8 @@ def cmd_ensure(args, settings):
                     count('outdated')
                 if stuck is False:
                     stuck = stalled_sessions(settings)
+                    if stuck is None:
+                        say('warning: agent-start stalled gave no answer: a stuck agent is not seen', sys.stderr)
                 kind = None if stuck is None else stuck.get(session)  # no answer keeps the grace as it was
                 if kind:
                     stuck_seen = stuck_seen or kind in STALL_FAILS
@@ -2628,7 +2630,7 @@ def cmd_ensure(args, settings):
             out['agents'].append(row)
         # a blocked agent stays down until the owner looks
         # a plan and a named run do not fail on a warning: agentd stop and fleet ensure act on their exit code
-        warned = (outdated or stuck_seen) and not plan_only and not name
+        warned = (outdated or stuck_seen or stuck is None) and not plan_only and not name
         out['result'] = 'failed' if warned or any(r['state'] == 'blocked' for r in out['agents']) else 'ok'
         if not name:  # an agent the applied spec no longer declares, still running: nothing else lists it
             declared = set(a['name'] for a in standing)

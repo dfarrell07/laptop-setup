@@ -3491,7 +3491,9 @@ class Ensure(Snapshot):
         self.row('running')
         self.book(stalled={'chief': 5})
         with mock.patch.dict(self.env, AF_STALLED_RC='1'):
-            self.ensure(expect=0)
+            _, _, err = self.ensure(expect=1)  # a hung agent would not be seen: three such runs in a row are reported
+            self.assertIn('stalled gave no answer', err)
+            self.ensure('--plan', expect=0)
         self.assertEqual(self.read_book()['stalled'], {'chief': 5})
         with self.stalled('login'):
             self.ensure()
