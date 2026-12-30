@@ -236,8 +236,11 @@ class CollectTests(unittest.TestCase):
 
     def test_events_are_announced_when_they_are_near(self):
         turns = [(NOW + i * 21600, (5 if i != 9 else 7) if i % 2 else 1 - (i == 8), 'LH'[i % 2]) for i in range(1400)]
-        rows = [r['text'] for r in collect.tide_events(turns, NOW)]
-        self.assertEqual([r.split(' ft')[0] for r in rows], ['Unusually high tide, 7.0', 'Unusually low tide, 0.0'])
+        # past the chart's day a row says the height; on the chart it does not, except a low under the boat
+        for now, high, low in ((NOW, ', 7.0 ft', ', 0.0 ft'), (NOW + 5 * 21600, '', ''),
+                               (NOW + 8 * 21600 - 3600, '', ', 0.0 ft')):
+            rows = [r['text'].rsplit(' ', 2)[0] for r in collect.tide_events(turns, now)]
+            self.assertEqual(rows, [f'Unusually high tide{high}', f'Unusually low tide{low}'])
         self.assertEqual(collect.tide_events(turns, NOW + 20 * 21600), [])
         self.assertEqual(collect.tide_events(turns[:100], NOW), [])  # too few to say what is usual
         place = {'lat': 40.0, 'lon': -75.0}
@@ -332,12 +335,12 @@ class CollectTests(unittest.TestCase):
                           ('browser', 'web', None), ('review', 'pr', None), ('in person', 'hands', None)])
         self.assertEqual([r['gap'] for r in card['rows'] if 'gap' in r], [4, 10, 10, 10, 10])
 
-    def test_waiting_on_you_shows_five_of_a_group_and_counts_the_rest(self):
+    def test_waiting_on_you_shows_three_of_a_group_and_counts_the_rest(self):
         steps = [('wait', 'root', 'NOT READY: x'), *((f's{i}', 'root', 'x') for i in range(7))]
         card = self.todo(steps)
-        self.assertEqual([r['name'] for r in card['rows']], ['s0', 's1', 's2', 's3', 's4', '+3 more'])
-        self.assertEqual((card['rows'][-1]['hidden'], card['title']), (3, 'Waiting on you  8'))
-        self.assertEqual(len(self.todo(steps[1:6])['rows']), 5)
+        self.assertEqual([r['name'] for r in card['rows']], ['s0', 's1', 's2', '+5 more'])
+        self.assertEqual((card['rows'][-1]['hidden'], card['title']), (5, 'Waiting on you  8'))
+        self.assertEqual(len(self.todo(steps[1:4])['rows']), 3)
 
     def test_waiting_on_you_shows_a_step_listed_and_queued_once(self):
         listed = ('lamp', 'your click', 'Short reason. The long one follows')
@@ -349,12 +352,37 @@ class CollectTests(unittest.TestCase):
                              [('lamp', 'Replace the bulb in the hall lamp'), ('other', 'x')])
 
     def test_notes_are_shortened_to_their_first_clause(self):
-        self.assertEqual([collect.brief(t) for t in (
+        self.assertEqual([collect.brief(collect.clause(t)) for t in (
             'Water it (once, outside) today. Then more', 'Paint the fence; then wait', 'Read v1.2 (cut off',
             'Buy a long ladder for the gutters at the back, then put it away in the shed',
             'Short, with a comma')],
             ['Water it today', 'Paint the fence', 'Read v1.2',
-             'Buy a long ladder for the gutters at the back', 'Short, with a comma'])
+             'Buy a long ladder for the gutters at the back\u2026', 'Short, with a comma'])
+
+    def test_a_shortened_note_ends_at_a_word_with_nothing_left_open(self):
+        for text, short in (
+                ('Replace every one of the old bulbs in the long upstairs hallway', 'Replace every one of the old bulbs in the long\u2026'),
+                ('Press the button that is labelled "Allow this computer always"', 'Press the button that is labelled\u2026'),
+                ('Say "yes. and no" to it', 'Say yes\u2026'),
+                ('Open the panel [the second one', 'Open the panel the second one\u2026'),
+                ('Wait for the parts,', 'Wait for the parts\u2026'),
+                ("Check the neighbours' gate isn't 'stuck'", "Check the neighbours' gate isn't 'stuck'"),
+                ('x' * 60, 'x' * 47 + '\u2026')):
+            clause = collect.clause(text)
+            self.assertEqual(collect.brief(clause), short)
+            self.assertLessEqual(len(collect.brief(clause)), collect.NOTE)
+
+    def test_a_standing_line_that_wraps_is_joined(self):
+        for lines, whole in (
+                (['- Standing: the "new', '  bar" work', '- Done: x'], 'the "new bar" work'),
+                (['Standing: tidy the', 'shed', '', 'more'], 'tidy the shed'),
+                (['Standing: tidy', 'Next: paint'], 'tidy'), (['Standing: tidy', '## Done'], 'tidy'),
+                (['# h'], None)):
+            self.assertEqual(collect.standing(lines), whole)
+        with tempfile.TemporaryDirectory() as name:
+            Path(name, 'named-A-bb.md').write_text('Standing: answer "why does the meter\n  jump when the'
+                                                   ' laptop wakes from a long sleep" for good\n')
+            self.assertEqual(collect.agents_card(Path(name))['rows'][0]['text'], 'answer why does the meter jump when the laptop\u2026')
 
     def test_agents_card_lists_every_recent_session(self):
         with tempfile.TemporaryDirectory() as name:

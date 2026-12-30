@@ -40,7 +40,7 @@ func rgb(_ hex: UInt32, _ alpha: CGFloat = 1) -> NSColor {
             blue: CGFloat(hex & 0xff) / 255, alpha: alpha)
 }
 let colors = ["dim": rgb(0x9399b2), "good": rgb(0xa6e3a1), "warn": rgb(0xf9e2af), "bad": rgb(0xf38ba8)]
-let plain = rgb(0xcdd6f4), dim = rgb(0x9399b2), track = rgb(0x45475a)
+let plain = rgb(0xcdd6f4), dim = rgb(0x9399b2), faint = rgb(0x7f849c), track = rgb(0x45475a)
 // what a temperature looks like, from 20 °F to 100 °F
 let heat = NSGradient(colors: [0x89b4fa, 0x74c7ec, 0x94e2d5, 0xa6e3a1, 0xf9e2af, 0xfab387, 0xf38ba8].map { rgb($0) })!
 func warmth(_ degrees: Double) -> NSColor {
@@ -178,7 +178,7 @@ final class BoardView: NSView {
             text(row.lead ?? "", NSRect(x: rect.minX + inset, y: y, width: 136 - inset, height: 18), 13,
                  row.icon == nil ? dim : plain)
             text(name, NSRect(x: rect.minX + 144, y: y + 1, width: 208, height: 18), 12, color, mono: true)
-            text(row.text, NSRect(x: rect.minX + 364, y: y, width: rect.width - 364, height: 18), 13, dim)
+            text(row.text, NSRect(x: rect.minX + 364, y: y + 1, width: rect.width - 364, height: 18), 12, faint)
         } else if let range = row.range {  // a day: its icon, chance of rain and temperatures on all days' scale
             text(row.text, rect.offsetBy(dx: 0, dy: 3), 14, color)
             if let name = row.icon { icon(name, NSRect(x: rect.minX + 44, y: rect.minY, width: 28, height: 24), 17) }

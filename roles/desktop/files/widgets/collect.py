@@ -46,7 +46,11 @@ STANDING = re.compile(r'^[ \t]*(?:[-*] )?Standing:[ \t]*(\S.*)')  # as agent-han
 NEEDS = (('root', 'root password', 'lock.fill'), ('touch|yubikey', 'YubiKey', 'key.fill'),
          ('browser|sso|login', 'browser', 'globe'), ('review', 'review', 'arrow.triangle.pull'),
          ('', 'in person', 'hand.raised.fill'))
-EACH = 5  # steps shown per group
+EACH = 3  # steps shown per group
+NOTE = 48  # characters of a note: well inside half the column
+PAIRS = {'(': ')', '[': ']', '{': '}', '"': '"', '`': '`', '“': '”', "'": "'"}
+# a line that starts something else, so the one before it has not wrapped onto it
+BLOCK = re.compile(r'\s*(?:$|#|\||```|[-*+] |\d+[.)] )|[A-Z][\w /-]{0,30}:(?:\s|$)')
 
 
 def row(text, color=None, **extra):
@@ -361,7 +365,11 @@ def tide_events(turns, now):
             continue
         at, feet, _ = max(ahead, key=lambda t: sign * t[1])
         if sign * feet > ranked[int(len(ranked) * 0.97)]:
-            rows.append(row(f'Unusually {name} tide, {number(feet, 1):.1f} ft {dt.datetime.fromtimestamp(at):%a %H:%M}',
+            # tide_row's chart already says the height of a turn it labels: not one at its far edge, and not a low
+            # under the boat
+            charted = now + (5400 if kind == 'L' else 0) < at <= now + 25 * 3600
+            height = '' if charted else f', {number(feet, 1):.1f} ft'
+            rows.append(row(f'Unusually {name} tide{height} {dt.datetime.fromtimestamp(at):%a %H:%M}',
                             icon='arrow.up.to.line' if sign > 0 else 'arrow.down.to.line'))
     return rows
 
@@ -552,12 +560,34 @@ def tokens_card(report, now=None, reading=None):
     return {'title': 'Tokens', 'rows': rows or [row('no subscriptions', 'dim')]}
 
 
-def brief(text):
+def clause(text):
     """The first clause of a note written for a full page: no asides in brackets, nothing after a full stop or semicolon."""
     text = re.sub(r'\s*\([^()]*(?:\)|$)', '', text)
-    text = re.split(r'[;.](?:\s|$)', text.strip(), maxsplit=1)[0]
-    comma = text.rfind(', ', 35, 66) if len(text) > 66 else -1
-    return text[:comma] if comma > 0 else text
+    return re.split(r'[;.](?:\s|$)', text.strip(), maxsplit=1)[0]
+
+
+def unclosed(text):
+    """Where the first bracket or quote that is never closed opens, or None. An apostrophe is no quote."""
+    opened = []
+    for i, c in enumerate(text):
+        inside = text[i - 1:i].isalnum() if c == "'" else False
+        if opened and c == PAIRS[opened[-1][1]] and not (c == "'" and text[i + 1:i + 2].isalnum()):
+            opened.pop()
+        elif c in PAIRS and not inside:
+            opened.append((i, c))
+    return opened[0][0] if opened else None
+
+
+def brief(text, cut=False):
+    """A clause short enough for its column: cut after a comma or a word, never inside brackets or quotes, and then
+    with an ellipsis. cut: the text is known to be only a part."""
+    if len(text) > NOTE:
+        comma, space = text.rfind(', ', NOTE // 2, NOTE), text.rfind(' ', 0, NOTE)
+        text, cut = text[:comma if comma > 0 else space if space > 0 else NOTE - 1], True
+    while (at := unclosed(text)) is not None:  # one that opens early: its words without the mark
+        text, cut = text[:at] + text[at + 1:] if at < NOTE // 2 else text[:at], True
+    whole = text.rstrip(' ,:-\u2013\u2014')
+    return whole + '\u2026' if cut or whole != text.rstrip() else whole
 
 
 def todo_card(cache, now=None):
@@ -575,7 +605,7 @@ def todo_card(cache, now=None):
         lines = []
     found = {}
     for name, needs, _, what in (f for f in (line.split('\t') for line in lines) if len(f) == 4):
-        name, note = re.sub(r' \[.*\]$', '', name), brief(what)  # without who queued it
+        name, note = re.sub(r' \[.*\]$', '', name), clause(what)  # without who queued it
         if name in found:  # listed and queued: once, with the note that says more
             count -= 1
             if len(note) <= len(found[name][1]):
@@ -584,7 +614,7 @@ def todo_card(cache, now=None):
     groups = {label: [] for _, label, _ in NEEDS}
     for name, (needs, note) in found.items():
         label = next(label for words, label, _ in NEEDS if re.search(words, needs, re.I))
-        groups[label].append(row(note, 'dim' if note.startswith('NOT READY') else None, name=name))
+        groups[label].append(row(brief(note), 'dim' if note.startswith('NOT READY') else None, name=name))
     rows = []
     for _, label, symbol in NEEDS:
         steps = sorted(groups[label], key=lambda r: 'color' in r)  # not ready last, else in the order to run them
@@ -602,6 +632,19 @@ def todo_card(cache, now=None):
             **({'detail': f'{unknown} could not be checked'} if unknown else {})}
 
 
+def standing(lines):
+    """What the first Standing: line says, with the lines it wraps onto; None without one."""
+    for i, line in enumerate(lines):
+        if found := STANDING.match(line):
+            parts = [found[1].strip()]
+            for more in lines[i + 1:]:
+                if BLOCK.match(more):
+                    break
+                parts.append(more.strip())
+            return ' '.join(parts)
+    return None
+
+
 def agents_card(handoffs, now=None):
     """Named sessions with a handoff written in the last 12 hours, newest first, with what each says it is doing."""
     now = now or time.time()
@@ -616,8 +659,8 @@ def agents_card(handoffs, now=None):
         except OSError:
             continue
         name = path.stem[len('named-'):].rsplit('-', 1)[0].replace('_s_', "'s ").replace('_', ' ').strip()
-        doing = next((m[1].strip() for m in map(STANDING.match, lines) if m), None)
-        found.append((age, row(brief(doing) if doing else 'nothing standing', None if doing else 'dim', name=name,
+        doing = standing(lines)
+        found.append((age, row(brief(clause(doing)) if doing else 'nothing standing', None if doing else 'dim', name=name,
                                lead=f'{left(age)} ago' if age >= 60 else 'now')))
     rows = [r for _, r in sorted(found, key=lambda pair: pair[0])]
     if not rows:
