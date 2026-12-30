@@ -47,7 +47,9 @@
         - name: Unload changed launchd job {{ _launchd_agent_label }}  # noqa: command-instead-of-module
           ansible.builtin.command:
             argv: ["{{ _launchd_agent_bin }}", bootout, "{{ _launchd_agent_dom }}/{{ _launchd_agent_label }}"]
+          register: _launchd_agent_bootout
           changed_when: true
+          failed_when: _launchd_agent_bootout.rc not in [0, 36]  # 36: still ending the job, which can take its ExitTimeOut
           when: _launchd_agent_job.rc == 0 and _launchd_agent_changed | bool
 
         # bootout returns before launchd finishes tearing the job down, so an immediate bootstrap can fail
@@ -56,7 +58,7 @@
           ansible.builtin.command:
             argv: ["{{ _launchd_agent_bin }}", bootstrap, "{{ _launchd_agent_dom }}", "{{ _launchd_agent_plist }}"]
           register: _launchd_agent_bootstrap
-          retries: 5
+          retries: "{{ 70 if _launchd_agent_bootout.rc | default(0) == 36 else 5 }}"
           delay: 2
           until: _launchd_agent_bootstrap.rc == 0
           changed_when: true

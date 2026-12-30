@@ -268,6 +268,24 @@ class AutoUpdateTests(unittest.TestCase):
             self.assertEqual(log.read_text().splitlines()[-1], f'bootstrap gui/501 {name}/job.plist')
             self.assertRegex(run_play(home, tasks, variables), r'changed=0 ')
 
+    def test_launchd_unload_still_in_progress_is_waited_for(self):
+        tasks = yaml.safe_load((ROOT / 'roles/common/tasks/launchd-agent.yml').read_text())
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name)
+            log = home / 'launchctl.log'
+            # bootout answers 36 (operation in progress) and the job is gone only at the second bootstrap; 5 is another failure
+            stub(home, 'launchctl', f'echo "$*" >> {log}\ncase $1 in\n'
+                 f'  bootout) exit "$(cat {home}/rc)" ;;\n'
+                 f'  bootstrap) [ "$(grep -c ^bootstrap {log})" -ge 2 ] || exit 5 ;;\nesac\n')
+            variables = {'ansible_facts': {'user_uid': '501'}, '_launchd_agent_launchctl': str(home / 'launchctl'),
+                         '_launchd_agent_label': 'job', '_launchd_agent_plist': f'{name}/job.plist', '_launchd_agent_changed': True}
+            (home / 'rc').write_text('36')
+            run_play(home, tasks, variables)
+            self.assertEqual([line.split()[0] for line in log.read_text().splitlines()], ['print', 'print', 'bootout', 'bootstrap', 'bootstrap'])
+            (home / 'rc').write_text('5')
+            with self.assertRaises(AssertionError):
+                run_play(home, tasks, variables)
+
     def run_updater(self, home, npm_rc=0, container_exists=True, podman_broken=False, outdated_fails=False, container='fedora-dev',
                     distrobox_hangs=False, runtime_dir=True):
         bin_dir = home / '.local/bin'
