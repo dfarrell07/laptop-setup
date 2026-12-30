@@ -4394,6 +4394,13 @@ class AgentStartResume(AgentStartBase):
         (self.state() / S / 'exited').write_text('0\n')
         self.assertEqual(self.start('revive').stdout, '')
 
+    def test_a_revive_clears_the_mark_of_a_session_that_runs_after_all(self):
+        # a launch that was slow past the check still started: its failed try's mark must not outlive that
+        self.kept()
+        (self.state() / S / 'revive-try').write_text('')
+        self.assertEqual(self.start('revive').stdout, '')
+        self.assertFalse((self.state() / S / 'revive-try').exists())
+
     def test_another_way_back_ends_a_failed_revive_try(self):
         # a session a resume brought back, whose later end is the owner's, must not be revived by a stale mark
         _, sid = self.kept()
