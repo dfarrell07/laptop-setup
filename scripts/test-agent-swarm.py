@@ -244,7 +244,8 @@ class SwarmBase(unittest.TestCase):
             if module is SWARM:
                 raise
             return ['crashed: %r' % exc], []
-        return report.errors, report.warnings
+        # the base spec's agent is a scheduled one: the warning each of those gets has a test of its own
+        return report.errors, [w for w in report.warnings if 'nothing starts a scheduled agent yet' not in w]
 
     def cli(self, *argv, module=SWARM, env=None):
         return run_cli(module, ['--config', str(self.config), *argv], dict(self.env, **(env or {})))
@@ -466,6 +467,15 @@ class Validator(SwarmBase):
             else:
                 node[path[-1]] = copy.deepcopy(value)
         return data
+
+    def test_a_scheduled_agent_is_said_to_never_start_and_a_standing_one_is_not(self):
+        report, _ = SWARM.validate(self.data, None, self.settings, SWARM.SYNTAX)
+        self.assertEqual((report.errors, report.warnings), ([], [
+            'machines.m1.agents[0] (rev): nothing starts a scheduled agent yet: give its work to a delegate-cron task']))
+        self.agent().pop('schedules')
+        self.agent().update(keepalive=True, title='Chief', prompt='prompts/a.md')
+        report, _ = SWARM.validate(self.data, None, self.settings, SWARM.SYNTAX)
+        self.assertEqual((report.errors, report.warnings), ([], []))
 
     def test_the_base_spec_and_the_shipped_example_are_valid(self):
         self.assertEqual(self.check(), ([], []))

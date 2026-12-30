@@ -6,7 +6,7 @@ folder, which prompts and when. **The spec commands are read-only:** they valida
 copy it into a private snapshot. They start, stop and schedule nothing. The one command that starts a session is `ensure`
 (below): it keeps the *standing* agents (`keepalive: true`) running, from the verified snapshot only, through
 [agent-start](agent-start.md) with `--via swarm`. It is off until `agent_swarm_ensure_enabled` is set. The schedule engine for
-scheduled agents comes in a later phase.
+scheduled agents comes in a later phase: until then nothing starts one, and `validate`, `plan` and `apply` warn about each.
 
 ```text
 agent-swarm validate [--spec DIR] [--syntax-only]   # the spec, its prompt files and this machine's facts
