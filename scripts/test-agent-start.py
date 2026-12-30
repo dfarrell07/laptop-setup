@@ -4547,7 +4547,7 @@ class AgentStartResume(AgentStartBase):
         again = self.start('revive')
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertIn(f'resumed: {S}', again.stdout)
-        self.assertEqual((self.state() / S / 'revive-try').read_text().split(), ['4', '2'])  # it stays while the harness runs
+        self.assertFalse((self.state() / S / 'revive-try').exists())  # the sweep took it away: the harness had stayed up
         self.assertEqual(len(self.calls()), 3)
 
     def test_a_session_that_fails_every_revive_try_is_left_after_a_few_and_by_name_still_works(self):
@@ -4755,6 +4755,47 @@ class AgentStartResume(AgentStartBase):
         self.assertEqual(self.start('revive', S).returncode, 1)
         self.assertEqual(self.resume(session_id=sid).returncode, 1)  # exit 4 is for the login sweep only
         self.assertEqual(len(self.calls()), 1)
+
+    def test_revive_does_not_ask_for_a_retry_of_a_session_no_try_can_change(self):
+        # a meta the resume refuses (a via it does not know) is refused on every try, and a sum that is wrong is left by the sweep
+        _, sid = self.kept()
+        self.reboot()
+        meta = self.state() / S / 'meta'
+        meta.write_text(meta.read_text() + 'via=bogus\n')
+        (self.state() / S / 'meta.sum').write_text(self.digest(self.state() / S))
+        sweep = self.start('revive')
+        self.assertEqual(sweep.returncode, 0, sweep.stdout + sweep.stderr)
+        self.assertIn('via=bogus', sweep.stderr)
+        meta.write_text(meta.read_text() + 'x=1\n')  # and now the sum is wrong too
+        sweep = self.start('revive')
+        self.assertEqual(sweep.returncode, 0, sweep.stdout + sweep.stderr)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_revive_dry_run_does_not_promise_what_the_real_one_refuses_for_good(self):
+        # agent-swarm holds a title for a session `would revive` names: not for one that no try brings back
+        self.kept()
+        self.reboot()
+        mark = self.state() / S / 'revive-try'
+        mark.write_text('4 5\n')
+        self.assertEqual(self.start('revive', '--dry-run', AGENT_START_REVIVE_TRIES='6').stdout, f'would revive {S}\n')
+        spent = self.start('revive', '--dry-run', AGENT_START_REVIVE_TRIES='5')
+        self.assertEqual(spent.stdout, f'left: {S} (it has failed every revive try)\n')
+        self.assertEqual(self.start('revive', S, '--dry-run', AGENT_START_REVIVE_TRIES='5').stdout, f'would revive {S}\n')  # by name
+        shutil.rmtree(self.dir)
+        for args in (['--dry-run'], [S, '--dry-run']):
+            self.assertEqual(self.start('revive', *args).stdout, f'left: {S} (its folder is gone)\n')
+
+    def test_a_revive_whose_session_vanished_before_it_ran_long_enough_fails(self):
+        # its tmux server died: no exit code, no mark taken away
+        self.kept()
+        self.reboot()
+        stub = STUB.format(name='claude').replace(
+            'exec sleep 300', f'sleep 2; {TMUX} -S {self.sock()} kill-server; sleep 30')
+        (self.bin / 'claude').write_text(stub)
+        failed = self.start('revive', AGENT_START_RAN='5')
+        self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
+        self.assertIn('ended before it had run 5 seconds', failed.stderr)
+        self.assertTrue((self.state() / S / 'revive-try').exists())
 
     def test_revive_leaves_a_session_the_owner_quit_and_one_without_keep(self):
         self.kept()

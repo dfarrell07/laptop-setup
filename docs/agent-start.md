@@ -302,10 +302,11 @@ reboot or logout took the tmux server; a session the owner quit stays ended). Wi
 revive count the session as cut off whatever exit code a harness that failed left. The launch takes the mark away when
 its harness has run a minute (`AGENT_START_RAN`) or someone typed in its terminal, so a later quit by the owner stays a
 quit, and the sweep waits for that: a harness that ends sooner fails the sweep (exit 1), and the unit tries again. After
-24 login tries (`AGENT_START_REVIVE_TRIES`; counted afresh when the last was over 6 hours ago) the sweep
+96 login tries (`AGENT_START_REVIVE_TRIES`, 8 hours; counted afresh when the last was over 6 hours ago) the sweep
 leaves the session (exit 0, said on stderr); `agent-start revive S` tries it by name. A `resume`, `restart` or by-name
 revive takes the mark away: it is a start the owner or a manager asked for, and its end is its own. Exit 4 inside the
-sweep is such a refusal (its folder is gone, or the tries are spent); direct callers see 1.
+sweep is such a refusal (its folder is gone, the tries are spent, or its state directory or meta is refused); direct callers see 1.
+`--dry-run` prints `left: S (reason)` for the first two instead of `would revive S`, which agent-swarm counts as a session coming back.
 
 Claude Code deletes transcripts idle for `cleanupPeriodDays` (30 by default), so a caller that keeps a session longer
 must keep its transcript fresh.
