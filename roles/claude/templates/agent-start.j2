@@ -1736,6 +1736,12 @@ resume_session() {
 	if ! valid_sdir "$sdir" || [ ! -d "$start" ]; then unlock; die "refused: $s was stopped meanwhile"; fi
 	# revive never stops a running session: another revive, or the owner, may have started it since it looked
 	if [ -n "${REVIVE:-}" ] && alive "$s"; then unlock; echo "running: $s"; return 0; fi
+	if [ -n "${REVIVE_LOGIN:-}" ]; then
+		# the owner may have quit it, or a result may have come, while this waited for the lock
+		cut_off "$s" || { unlock; echo "not cut off: $s"; return 0; }
+		# a launch that fails leaves exited:N as an owner's own end would: this mark lets the next try tell them apart
+		: > "$sdir/revive-try"
+	fi
 	if alive "$s"; then
 		[ -e "$sdir/launched" ] || { unlock; die "refused: $s is still launching (agent-start attach $s)"; }
 		pane=$(t display-message -p -t "=$s:" '#{pane_pid}' 2>/dev/null)
@@ -2334,8 +2340,20 @@ kept() { [ "$(meta_get "$STATE/$1" keep)" = 1 ] && valid_sdir "$STATE/$1"; }
 # continues it. With S, that one session, whenever asked. Without, at login: the ones cut off with no result yet, their
 # tmux server gone before the harness could end by itself (no exit code, or a signal's). Each runs in a subshell, so one
 # refusal does not stop the next.
+# Whether kept session $1 was cut off, for the login revive: not parked, no result, and its harness left no exit code of its
+# own, or only the kind a reboot or logout gives (a signal's). A try that failed leaves revive-try, and the exit code of
+# that failed launch does not count: the next try is made.
+cut_off() {
+	[ ! -e "$STATE/$1/parked" ] && [ ! -f "$RESULTS/$1.md" ] || return 1
+	[ ! -e "$STATE/$1/revive-try" ] || return 0
+	case $(cat "$STATE/$1/exited" 2>/dev/null) in
+	'' | 129 | 13? | 14?) return 0 ;;
+	esac
+	return 1
+}
+
 revive() {
-	local s id rc=0 dry='' one=''
+	local s id rc=0 dry='' one='' login
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--dry-run) dry=1 ;;
@@ -2354,17 +2372,16 @@ revive() {
 		if [ -z "$one" ]; then
 			kept "$s" || continue
 			! alive "$s" || continue
-			[ ! -e "$STATE/$s/parked" ] && [ ! -f "$RESULTS/$s.md" ] || continue
-			case $(cat "$STATE/$s/exited" 2>/dev/null) in
-			'' | 129 | 13? | 14?) ;;
-			*) continue ;;
-			esac
+			cut_off "$s" || continue
 		fi
 		id=$(head -n 1 "$STATE/$s/conversation" 2>/dev/null)
 		valid_uuid "$id" || { echo "cannot revive $s: no conversation id recorded" >&2; rc=1; continue; }
 		if [ -n "$dry" ]; then echo "would revive $s"; continue; fi
 		log "revive $s"
-		(REVIVE=1 resume_session "$s" "$id") || rc=1
+		# a try that failed leaves revive-try, so the next one is made; one that worked takes it away
+		login=1
+		[ -z "$one" ] || login=''
+		if (REVIVE=1 REVIVE_LOGIN=$login resume_session "$s" "$id"); then rm -f "$STATE/$s/revive-try"; else rc=1; fi
 	done
 	return "$rc"
 }

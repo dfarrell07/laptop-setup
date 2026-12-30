@@ -3123,8 +3123,10 @@ esac
         self.assertIn('WantedBy=default.target\n', service)
         # a failed boot try (late network, the run lock held) is made again; a start limit ends it
         self.assertIn('\nRestart=on-failure\n', service)
-        self.assertIn('\nRestartSec=2min\n', service)
-        self.assertIn('\nStartLimitBurst=4\n', service)
+        self.assertIn('\nRestartSec=5min\n', service)
+        # a locked keyring refuses open and personal sessions until the owner logs in: the tries last hours, not minutes
+        self.assertIn('\nStartLimitIntervalSec=6h\n', service)
+        self.assertIn('\nStartLimitBurst=72\n', service)
         verify = shutil.which('systemd-analyze')
         if verify:
             path = self.work / 'agent-start-revive.service'

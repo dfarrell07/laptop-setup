@@ -3,15 +3,17 @@
 # Run now: systemctl --user reset-failed agent-start-revive; systemctl --user start agent-start-revive
 [Unit]
 Description=Resume kept agent-start sessions
-# a try that failed (no network yet, the swarm's first ensure holding the run lock, no memory) is made again, four in
-# all within the hour; a session a failed try left is still waiting for revive, one that ended is not tried again
-StartLimitIntervalSec=1h
-StartLimitBurst=4
+# a try that failed (no network yet, the swarm's first ensure holding the run lock, no memory, a keyring still locked
+# until the owner logs in) is made again every 5 minutes for 6 hours. A growing delay (RestartSteps) is not used, as in
+# agent-getty@.service: systemd resets it only on a manual start. A session a failed try left is tried again; one the
+# harness ended by itself is not
+StartLimitIntervalSec=6h
+StartLimitBurst=72
 
 [Service]
 Type=oneshot
 Restart=on-failure
-RestartSec=2min
+RestartSec=5min
 # the tmux server it starts outlives the unit
 KillMode=process
 Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin

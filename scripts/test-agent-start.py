@@ -4371,6 +4371,46 @@ class AgentStartResume(AgentStartBase):
         argv = self.argv(self.calls()[1])
         self.assertEqual(argv[argv.index('--resume') + 1], sid)
 
+    def test_a_revive_whose_launch_failed_is_tried_again_by_the_next_one(self):
+        # agent-start-revive.service runs revive again after a failure; the failed launch wrote exited:1, which an owner's
+        # own end would also leave, so revive must tell the two apart or the second try exits 0 and nothing comes back
+        _, sid = self.kept()
+        self.reboot()
+        good = (self.bin / 'claude').read_text()
+        (self.bin / 'claude').write_text('#!/bin/sh\nexit 1\n')
+        failed = self.start('revive', AGENT_START_SETTLE='30')
+        self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
+        self.assertEqual((self.state() / S / 'exited').read_text().strip(), '1')
+        (self.bin / 'claude').write_text(good)
+        again = self.start('revive')
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertIn(f'resumed: {S}', again.stdout)
+        self.assertTrue(wait_for(lambda: len(self.calls()) == 2))
+        argv = self.argv(self.calls()[1])
+        self.assertEqual(argv[argv.index('--resume') + 1], sid)
+        # it came back: a later end by the harness is not a cut-off
+        self.assertFalse((self.state() / S / 'revive-try').exists())
+        subprocess.run(['tmux', '-S', str(self.sock()), 'kill-server'], check=True)
+        (self.state() / S / 'exited').write_text('0\n')
+        self.assertEqual(self.start('revive').stdout, '')
+
+    def test_a_revive_does_not_start_a_session_the_owner_quit_while_it_waited_for_the_lock(self):
+        _, sid = self.kept()
+        self.reboot()
+        lock = open(self.state() / 'lock.flock', 'a')
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        waiting = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'revive'],
+                                   env=self.env(AGENT_START_LOCK_WAIT='30'), stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True, cwd=self.work)
+        time.sleep(1)
+        (self.state() / S / 'exited').write_text('0\n')  # a clean quit, as the owner's
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        out, err = waiting.communicate(timeout=60)
+        self.assertEqual(waiting.returncode, 0, out + err)
+        self.assertEqual(len(self.calls()), 1)
+        self.assertNotIn('resumed', out)
+
     def finish(self):
         (self.state() / 'results').mkdir(exist_ok=True)
         (self.state() / f'results/{S}.md').write_text('ready\n')
