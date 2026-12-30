@@ -1592,7 +1592,7 @@ class RenderedConfigTests(unittest.TestCase):
                      # ucomm whole, comm cut at 16 characters, as macOS prints it before another column
                      'ps': 'case "$*" in *ucomm=*) ;; *) echo "ttys001 /Users/someone/. claude"; exit;; esac; '
                            'printf "ttys001 claude /Users/someone/.local/bin/claude\\n?? codex /opt/bin/codex\\nttys001 claude claude\\nttys002 codex codex\\n'
-                           'ttys003 zsh -zsh\\nttys004 claude /opt/bin/claude remote-control --name x\\n?? agy /opt/bin/agy remote-control serve\\n"',
+                           'ttys003 zsh -zsh\\nttys004 claude /opt/bin/claude remote-control --name x\\n?? agy /opt/bin/agy remote-control serve\\nttys005 2.1.358 claude\\n"',
                      'podman': '[ "$1" = ps ] && printf "a1\\nb2\\n"',
                      'tailscale': 'echo \'"BackendState": "Running"\'',
                      'scutil': 'echo \'* (Connected)   ABC PPP --> L2TP "Work VPN" [PPP:L2TP]\'',
@@ -1625,7 +1625,7 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual((labels['mic'], first['mic']['label.color']), ('MIC on', yellow))
             self.assertEqual(labels['ctr'], 'CTR 2')
             # ttys001 counted once; ?? (no terminal) and zsh not at all, but the remote-control daemons are
-            self.assertEqual(labels['ai'], 'Claude 2 Codex 1 Gemini 1')
+            self.assertEqual(labels['ai'], 'Claude 3 Codex 1 Gemini 1')
             self.assertEqual(labels['vpn.0'], 'Tailscale up')
             self.assertEqual(labels['vpn.2'], 'Mullvad missing')
             self.assertEqual(labels['vpn.nc.0'], 'Work VPN up')

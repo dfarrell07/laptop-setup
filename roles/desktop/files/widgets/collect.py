@@ -32,7 +32,7 @@ def row(text, color=None, **extra):
 
 
 def fetch(url):
-    return run_json(['/usr/bin/curl', '-fsS', '--max-time', '10', '--max-filesize', '2000000', '-A', AGENT,
+    return run_json(['/usr/bin/curl', '-q', '-fsSL', '--max-redirs', '3', '--max-time', '10', '--max-filesize', '2000000', '-A', AGENT,
                      '-H', 'Accept: application/json', url])  # these answers are a few kB
 
 
@@ -194,7 +194,7 @@ def tokens_card(report, now=None, reading=None):
 
 
 def todo_card(cache, now=None):
-    """What the bar's Owner field counts, from the same two files owner-todo writes: owner-count ("N <epoch> U", U: checks
+    """What is waiting on the owner, from the two files owner-todo writes: owner-count ("N <epoch> U", U: checks
     that could not tell) and owner-steps (name, needs, command and what it is, tab-separated)."""
     try:
         count, at, unknown = map(int, (cache / 'owner-count').read_text().split()[:3])
@@ -208,7 +208,9 @@ def todo_card(cache, now=None):
     rows = [row(f'{needs}: {what or name}') for name, needs, _, what in steps]
     if unknown:
         rows.append(row(f'{unknown} could not be checked', 'dim'))
-    rows = (rows or [row('nothing', 'good')]) + stale((now or time.time()) - at, 6 * 3600)
+    if not rows:  # a count with no steps to show is not 'nothing'
+        rows = [row(f'{count} left: make owner-todo', 'warn') if count else row('nothing', 'good')]
+    rows += stale((now or time.time()) - at, 6 * 3600)
     return {'title': f'Waiting on you ({count})', 'wide': True, 'rows': rows}
 
 

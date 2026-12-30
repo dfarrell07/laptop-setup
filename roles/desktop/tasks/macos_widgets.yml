@@ -46,6 +46,7 @@
               'bar_height': (desktop_macos_bar_height | int) if desktop_macos_bar | bool else 0} | to_json }}
         dest: "{{ _desktop_widgets_dir }}/config.json"
         mode: "0600"
+      register: _desktop_widgets_config
 
     - name: Check the widgets' source and program
       ansible.builtin.stat:
@@ -79,8 +80,8 @@
         - "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/widgets/collect.py"
         - "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/widgets/config.json"
         - "{{ ansible_facts['user_dir'] }}/.cache/laptop-setup/widgets/widgets.json"
-      # a rebuilt program needs a restart; the collector and its configuration are read afresh each minute
-      reload: "{{ _desktop_widgets_build is defined and _desktop_widgets_build is changed }}"
+      # a rebuilt program needs a restart, as does a new bar height (read at start); the collector reads afresh
+      reload: "{{ (_desktop_widgets_build is defined and _desktop_widgets_build is changed) or _desktop_widgets_config is changed }}"
       reload_args:
         - "{{ _desktop_launchctl | default('/bin/launchctl') }}"
         - kickstart
