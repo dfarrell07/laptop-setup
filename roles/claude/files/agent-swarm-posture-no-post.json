@@ -91,6 +91,8 @@
       "Bash(.venv/bin/python3 scripts/pr-land.py*)",
       "Bash(python scripts/pr-land.py*)",
       "Bash(/*/pr-land.py*)",
+      "Bash(python */pr-land.py*)",
+      "Bash(.venv/bin/python*/pr-land.py*)",
       "Bash(git push*--no-verify*)",
       "Bash(git -* push*--no-verify*)",
       "Bash(git -*hooksPath=*)",

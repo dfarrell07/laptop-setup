@@ -97,8 +97,8 @@ TITLE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 '_.,&():-]{0,59}\Z")  # agent-star
 # sha256 of the shipped posture files: validate and status show a same-user edit of a deployed copy. no-post is draft-only
 # without the git push rules: the agent pushes branches and posts nothing. It denies the ways round the pre-push hook and
 # the gh credential helper, which keep tokens off others' repos
-POSTURE_SHA256 = {'draft-only': '9114c9734a17c40138acaa7ae058fd89ec8994b2efe88bcaaea82d62d4a1910c',
-                  'no-post': '1b5e556c73ec0e264bb96fd6989389ca05818e7dedf2e0d052ece7388a2fed7d'}
+POSTURE_SHA256 = {'draft-only': '5353d36438298cde3e9ba9827f784c586b4bbaf3627391d8864d7b27d23b22a2',
+                  'no-post': 'b379ee16dcb3db915d41ce840549f871ea39388c827be5a1642a8f0c65527885'}
 LOCK_WAIT = 10  # seconds apply waits for another apply
 NAME_BUDGET = 40  # agent-start's --name cap; the swarm passes <agent>-<sched>-<7 base36 characters>
 
