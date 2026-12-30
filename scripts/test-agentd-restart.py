@@ -345,6 +345,32 @@ class RestartTests(unittest.TestCase):
         self.assertIn('3 restarts in the last hour', self.run_it().stdout)
         self.assertEqual(self.calls(), [])
 
+    def test_a_damaged_ledger_entry_beside_a_good_one_stops_nothing_else(self):
+        ledger = self.home / '.local/state/agentd/restarts.json'
+        ledger.parent.mkdir(parents=True)
+        damaged = {'null': None, 'list': [1], 'empty pending': {'pending': {}}, 'text times': {'times': 'x'},
+                   'pending as text': {'pending': 'x'}, 'no pid': {'pending': {'session': 's', 'id': OLD, 'at': 1}},
+                   'halt as text': {'halt_until': 'later'}, 'bool time': {'times': [True]}}
+        ledger.write_text(json.dumps({**damaged, str(self.handoff): {'pending': {
+            'session': NAME, 'id': OLD, 'pid': self.old, 'started': 'another start', 'at': time.time()}}}))
+        result = self.run_it()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('the old conversation is resumed', result.stdout)
+        self.assertEqual(self.calls(), [f'resume {NAME} --session-id {OLD} --pid {self.old}'])
+        kept = json.loads(ledger.read_text())
+        for key, value in damaged.items():
+            self.assertEqual(kept[key], value, f'the damaged entry {key!r} is kept as it was, not rewritten')
+
+    def test_a_damaged_entry_for_a_handoff_refuses_only_that_handoffs_restart(self):
+        ledger = self.home / '.local/state/agentd/restarts.json'
+        ledger.parent.mkdir(parents=True)
+        ledger.write_text(json.dumps({str(self.handoff): {'times': 'x'}}))
+        self.marker()
+        result = self.run_it()
+        self.assertIn('ledger entry for this handoff is damaged', result.stdout)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(json.loads(ledger.read_text()), {str(self.handoff): {'times': 'x'}})
+
     def test_a_selector_picks_one_session(self):
         self.marker()
         self.assertIn('would restart', self.run_it(OLD[:8], '--dry-run').stdout)
