@@ -30,7 +30,8 @@ show_vm={{ desktop_status_vm | bool | ternary('1', '0') }}
 vpn_names=({% for v in _vpns %}{{ desktop_i3status_vpn_shown.get(v.name | lower, v.name) | quote }} {% endfor %})
 vpn_connected=({% for v in _vpns %}{{ v.connected | quote }} {% endfor %})
 vpn_alert=({% for v in _vpns %}{{ 1 if v.alert_down | default(false) | bool else 0 }} {% endfor %})  # 1: down shows red
-vpn_always=({% for v in _vpns %}{{ 1 if v.show | default('always' if v.name | lower in ['netbird', 'tailscale', 'mullvad'] else 'connected') == 'always' else 0 }} {% endfor %})  # 0: shown only while up
+vpn_always=({% for v in _vpns %}{{ 1 if v.show | default('always' if v.alert_down | default(false) | bool or v.name | lower in ['netbird', 'tailscale', 'mullvad'] else 'connected') == 'always' else 0 }} {% endfor %})  # 0: shown only while up
+vpn_key=({% for v in _vpns %}v{{ [v.name, v.command] | to_json | hash('sha1') }} {% endfor %})  # the cache's: a state follows its entry
 {% for v in _vpns %}
 vpn_cmd_{{ loop.index0 }}=({{ v.command | map('quote') | join(' ') }})
 {% endfor %}
@@ -478,27 +479,28 @@ if [[ -n $slow ]]; then
   # refreshes (the cache line's third word counts them), then "?". A command that prints nothing (a daemon error) is
   # "?" at once, not "down": nobody knows. The cache line is "index state [misses]".
   vpn_probe() {
-    local i out rc prev misses cmd
+    local i k out rc prev misses cmd
     for i in $( ((${#vpn_names[@]})) && echo "${!vpn_names[@]}"); do
       eval 'cmd=("${vpn_cmd_'"$i"'[@]}")'  # no namerefs in bash 3.2; $i is an index of our own array
+      k=${vpn_key[i]}
       if ! command -v "${cmd[0]}" >/dev/null; then
-        echo "$i missing"
+        echo "$k missing"
         continue
       fi
       out=$(limit "${cmd[@]}" </dev/null 2>/dev/null)
       rc=$?
       if ((rc == 124)); then
-        read -r prev misses < <(awk -v i="$i" '$1 == i {s = $2; m = $3 + 0} END {print s, m + 0}' "$cache/vpn" 2>/dev/null)
+        read -r prev misses < <(awk -v i="$k" '$1 == i {s = $2; m = $3 + 0} END {print s, m + 0}' "$cache/vpn" 2>/dev/null)
         case ${prev:-} in
-          up | down) if ((${misses:-0} < 3)); then echo "$i $prev $((${misses:-0} + 1))"; else echo "$i ?"; fi ;;
-          *) echo "$i ?" ;;  # never a stale "missing"
+          up | down) if ((${misses:-0} < 3)); then echo "$k $prev $((${misses:-0} + 1))"; else echo "$k ?"; fi ;;
+          *) echo "$k ?" ;;  # never a stale "missing"
         esac
       elif [[ -z ${out//[[:space:]]/} ]]; then
-        echo "$i ?"
+        echo "$k ?"
       elif grep -Eq -- "${vpn_connected[i]}" <<<"$out"; then  # a VPN that is down may exit non-zero
-        echo "$i up"
+        echo "$k up"
       else
-        echo "$i down"
+        echo "$k down"
       fi
     done
     # connected services: a scutil that times out keeps the cached ones ("nc name" lines)
@@ -512,25 +514,31 @@ if [[ -n $slow ]]; then
   }
   if ((show_vpn)); then
     nc=0 nc_labels=() seen='|'
+    # sets cleaned to $1 without what the Linux bar drops from a name: names are compared as they read there, any case
+    clean() { cleaned=${1//[[:cntrl:]]/ }; cleaned=${cleaned//[\"\\]/}; }
     shopt -s nocasematch
-    while read -r i state; do
-      [[ $i == nc || ( $i =~ ^[0-9]+$ && -n ${vpn_names[i]+set} ) ]] || continue  # a cache from a longer VPN list
-      [[ $i == nc ]] || state=${state%% *}  # "up 2": the miss count is not part of the state
-      if [[ $i != nc && $state != up ]] && ((!${vpn_always[i]:-1})); then hide "vpn.$i"; continue; fi
-      if [[ $i == nc ]]; then
+    while read -r key state; do
+      if [[ $key == nc ]]; then  # the services come after the entries, so those shown are known
         shown_name "$state"
-        [[ $seen == *"|$shown|"* ]] && continue  # never one VPN twice
-        seen+="$shown|"
+        clean "$shown"
+        [[ $seen == *"|$cleaned|"* ]] && continue  # never one VPN twice
+        seen+="$cleaned|"
         if ((nc < 4)); then nc_labels[nc]="$shown up" nc=$((nc + 1)); else nc_labels[3]+=", $shown up"; fi
         continue
       fi
-      seen+="${vpn_names[i]}|"
-      case $i:$state in
-        *:up) set_field "vpn.$i" "${vpn_names[i]} up" "$green" ;;
-        *:missing) set_field "vpn.$i" "${vpn_names[i]} missing" "$yellow" ;;
-        *:down) if ((${vpn_alert[i]:-0})); then set_field "vpn.$i" "${vpn_names[i]} down" "$red"; else set_field "vpn.$i" "${vpn_names[i]} down"; fi ;;
-        *) set_field "vpn.$i" "${vpn_names[i]} ?" ;;
-      esac
+      state=${state%% *}  # "up 2": the miss count is not part of the state
+      for ((i = 0; i < ${#vpn_names[@]}; i++)); do  # every entry of this key; none for a cache from another list
+        [[ ${vpn_key[i]} == "$key" ]] || continue
+        clean "${vpn_names[i]}"
+        if [[ $state != up ]] && ((!vpn_always[i])) || [[ $seen == *"|$cleaned|"* ]]; then hide "vpn.$i"; continue; fi
+        seen+="$cleaned|"
+        case $state in
+          up) set_field "vpn.$i" "${vpn_names[i]} up" "$green" ;;
+          missing) set_field "vpn.$i" "${vpn_names[i]} missing" "$yellow" ;;
+          down) if ((${vpn_alert[i]:-0})); then set_field "vpn.$i" "${vpn_names[i]} down" "$red"; else set_field "vpn.$i" "${vpn_names[i]} down"; fi ;;
+          *) set_field "vpn.$i" "${vpn_names[i]} ?" ;;
+        esac
+      done
     done < <(cached vpn 15 vpn_probe)
     shopt -u nocasematch
     for i in 0 1 2 3; do

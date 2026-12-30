@@ -22,7 +22,7 @@ show_extra_temps={{ desktop_status_extra_temps | bool | ternary('1', '0') }}
 vpn_names=({% for v in _vpns %}{{ desktop_i3status_vpn_shown.get(v.name | lower, v.name) | quote }} {% endfor %})
 vpn_connected=({% for v in _vpns %}{{ v.connected | quote }} {% endfor %})
 vpn_alert=({% for v in _vpns %}{{ 1 if v.alert_down | default(false) | bool else 0 }} {% endfor %})  # 1: down shows red
-vpn_always=({% for v in _vpns %}{{ 1 if v.show | default('always' if v.name | lower in ['netbird', 'tailscale', 'mullvad'] else 'connected') == 'always' else 0 }} {% endfor %})  # 0: shown only while up
+vpn_always=({% for v in _vpns %}{{ 1 if v.show | default('always' if v.alert_down | default(false) | bool or v.name | lower in ['netbird', 'tailscale', 'mullvad'] else 'connected') == 'always' else 0 }} {% endfor %})  # 0: shown only while up
 declare -A vpn_shown=()  # lower-cased NetworkManager connection name -> the name shown
 {% for raw, shown in desktop_i3status_vpn_shown.items() %}
 vpn_shown[{{ raw | quote }}]={{ shown | quote }}
@@ -94,7 +94,7 @@ nm_misses=0
 vpn_fields() {
   if ((SECONDS - vpn_cache_at >= 15)); then
     local i j=0 out rc state fields= t name nm=()
-    local -A seen=()  # lower-cased names that have a field
+    local -A seen=()  # names that have a field, as field() prints them, lower-cased (k: never an empty key)
     for i in "${!vpn_names[@]}"; do
       local -n cmd="vpn_cmd_$i"
       if ! command -v "${cmd[0]}" >/dev/null; then
@@ -120,7 +120,10 @@ vpn_fields() {
       vpn_state[i]=$state
       unset -n cmd
       [[ $state == up ]] || ((vpn_always[i])) || continue
-      seen[${vpn_names[i],,}]=1
+      name=${vpn_names[i]//[[:cntrl:]]/ }
+      name=${name//[\"\\]/}
+      [[ -z ${seen[k${name,,}]-} ]] || continue  # never one VPN twice
+      seen[k${name,,}]=1
       case $state in
         up) fields+="$(field "vpn$i" "${vpn_names[i]} up" "$green")," ;;
         missing) fields+="$(field "vpn$i" "${vpn_names[i]} missing" "$yellow")," ;;
@@ -150,8 +153,10 @@ vpn_fields() {
     for t in ${nm[@]+"${nm[@]}"}; do
       [[ -n $t ]] || continue
       name=${vpn_shown[${t,,}]-$t}
-      [[ -z ${seen[${name,,}]-} ]] || continue  # never one VPN twice
-      seen[${name,,}]=1
+      t=${name//[[:cntrl:]]/ }
+      t=${t//[\"\\]/}
+      [[ -z ${seen[k${t,,}]-} ]] || continue
+      seen[k${t,,}]=1
       fields+="$(field "vpn-nm$j" "$name up" "$green"),"
       j=$((j + 1))
     done

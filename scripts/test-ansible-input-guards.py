@@ -697,6 +697,7 @@ class UserLevelGuardTests(unittest.TestCase):
         for extra, names, accepted in [
                 ({'show': 'connected'}, {}, True), ({'show': 'always'}, {'corp-wg': 'Corp'}, True),
                 ({'show': 'never'}, {}, False), ({'show': True}, {}, False), ({}, ['corp-wg'], False),
+                ({}, {'': 'Corp'}, False),
                 ({}, {'corp-wg': 'a"b'}, False), ({}, {'corp-wg': 1}, False), ({}, {'a\nb': 'Corp'}, False)]:
             with self.subTest(extra=extra, names=names):
                 self.check(task, {'desktop_i3status_vpn': True, 'desktop_environment': 'sway', 'is_macos': False,

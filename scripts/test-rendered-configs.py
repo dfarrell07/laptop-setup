@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Check content of rendered configs and shipped units/hooks (real Ansible engine, no host changes)."""
+import ast
 import atexit
 import contextlib
 import getpass
 import grp
+import importlib.util
 import json
 import os
 import pwd
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -184,6 +187,16 @@ CASES['bar_status_temp105'] = ('roles/desktop/templates/i3status-bar.sh.j2', {
 CASES['sketchybarrc_vpns'] = ('roles/desktop/templates/sketchybarrc.j2', {**CASES['sketchybarrc'][1], **THREE_VPNS})
 CASES['sketchybar_status_vpns'] = ('roles/desktop/templates/sketchybar-status.sh.j2', {
     **CASES['sketchybar_status'][1], **THREE_VPNS})
+# Entries that share a shown name (A"B reads AB in the bar), and alert_down entries without a `show`
+DUP_VPNS = {'desktop_i3status_vpns_extra': [
+    {'name': 'AB', 'command': ['abvpn', 'status'], 'connected': '^Up', 'show': 'always'},
+    {'name': 'A"B', 'command': ['abvpn2', 'status'], 'connected': '^Up', 'show': 'always'},
+    {'name': 'ab', 'command': ['abvpn3', 'status'], 'connected': '^Up'},
+    {'name': 'Alarm', 'command': ['alarmvpn', 'status'], 'connected': '^Up', 'alert_down': True}]}
+CASES['bar_status_dup_vpns'] = ('roles/desktop/templates/i3status-bar.sh.j2', DUP_VPNS)
+CASES['sketchybarrc_dup_vpns'] = ('roles/desktop/templates/sketchybarrc.j2', {**CASES['sketchybarrc'][1], **DUP_VPNS})
+CASES['sketchybar_status_dup_vpns'] = ('roles/desktop/templates/sketchybar-status.sh.j2', {
+    **CASES['sketchybar_status'][1], **DUP_VPNS})
 SSHD_ALGORITHM_VARS = {'KexAlgorithms': 'ssh_kex_algorithms', 'Ciphers': 'ssh_ciphers', 'MACs': 'ssh_macs',
                        'HostKeyAlgorithms': 'ssh_host_key_algorithms', 'PubkeyAcceptedAlgorithms': 'ssh_pubkey_accepted_algorithms'}
 
@@ -1705,8 +1718,9 @@ class RenderedConfigTests(unittest.TestCase):
                              [('NetBird down', red), ('Mullvad up', green)])
             self.assertEqual(items['vpn.1']['label'], 'Tailscale down')
             self.assertNotEqual(items['vpn.1'].get('label.color'), red)  # plain, not red
-            self.assertEqual(sorted(Path(name, '.cache/sketchybar/vpn').read_text().split('\n')[:4]),
-                             ['0 down', '1 down', '2 ?', '3 up'])
+            keys = [self.vpn_key('sketchybar_status_vpns', i) for i in range(4)]
+            self.assertEqual(Path(name, '.cache/sketchybar/vpn').read_text().split('\n')[:4],
+                             [f'{k} {s}' for k, s in zip(keys, ('down', 'down', '?', 'up'))])
             self.assertEqual(items['vpn.2'].get('drawing'), 'off')  # ExpressVPN: no tunnel process, no field
             # the cache (15 s): a changed answer is not read before it expires
             stubs.update({'netbird': 'echo "Management: Connected"', 'mullvad': 'exit 1'})
@@ -1726,7 +1740,8 @@ class RenderedConfigTests(unittest.TestCase):
         # a one-entry list left in a cache from a longer one is not read past the end (the bar was configured shorter)
         with tempfile.TemporaryDirectory() as name:
             Path(name, '.cache/sketchybar').mkdir(parents=True)
-            Path(name, '.cache/sketchybar/vpn').write_text('0 up\n1 up\n2 up\n3 up\n4 up\n')
+            Path(name, '.cache/sketchybar/vpn').write_text(
+                ''.join(f"{self.vpn_key('sketchybar_status_vpns', i)} up\n" for i in range(4)) + 'vfeed up\n')
             items = self.run_sketchybar_script('sketchybar_status_vpns', {'__dir': name, **quiet})
             self.assertNotIn('vpn.4', items)
 
@@ -1815,18 +1830,19 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual([items[f'vpn.{n}']['label'] for n in (0, 1, 3)], ['NetBird ?', 'Tailscale ?', 'Mullvad up'])
             for n in (0, 1):
                 self.assertNotIn(items[f'vpn.{n}'].get('label.color'), colours)
-            self.assertEqual(sorted(Path(name, '.cache/sketchybar/vpn').read_text().split('\n')[:4]),
-                             ['0 ?', '1 ?', '2 ?', '3 up'])
+            keys = [self.vpn_key('sketchybar_status_vpns', i) for i in range(4)]
+            self.assertEqual(Path(name, '.cache/sketchybar/vpn').read_text().split('\n')[:4],
+                             [f'{k} {s}' for k, s in zip(keys, ('?', '?', '?', 'up'))])
             # an expired cache and a timeout: "up" with two misses so far is kept (the third miss), with three it is "?"
             cache = Path(name, '.cache/sketchybar/vpn')
             for line, label, written in (('1 up 2', 'Tailscale up', '1 up 3'), ('1 up 3', 'Tailscale ?', '1 ?'),
                                          ('1 up', 'Tailscale up', '1 up 1')):
                 with self.subTest(line=line):
-                    cache.write_text(line + '\n')
+                    cache.write_text(keys[1] + line[1:] + '\n')
                     os.utime(cache, (time.time() - 60, time.time() - 60))
                     items = self.run_sketchybar_script('sketchybar_status_vpns', {**stubs, 'tailscale': hang})
                     self.assertEqual(items['vpn.1']['label'], label)
-                    self.assertIn(written, cache.read_text().splitlines())
+                    self.assertIn(keys[1] + written[1:], cache.read_text().splitlines())
 
     def test_sketchybar_bounds_the_network_battery_and_update_probes(self):
         """Each of networksetup, ipconfig, route, netstat, pmset, ioreg and defaults is hung on its own while the
@@ -1906,11 +1922,69 @@ class RenderedConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:  # 255 is an answer of "nothing", whatever the last state was
             cache = Path(name, '.cache/sketchybar/vpn')
             cache.parent.mkdir(parents=True)
-            cache.write_text('1 up\n')
+            cache.write_text(self.vpn_key('sketchybar_status_vpns', 1) + ' up\n')
             os.utime(cache, (time.time() - 60, time.time() - 60))
             items = self.run_sketchybar_script('sketchybar_status_vpns', {
                 '__dir': name, **quiet, 'tailscale': 'exit 255', 'scutil': 'exit 1'})
             self.assertEqual(items['vpn.1']['label'], 'Tailscale ?')
+
+    def vpn_key(self, script, index):
+        return re.search(r'^vpn_key=\((.*?) \)', self.read(script), re.M).group(1).split()[index]
+
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
+    def test_bar_shows_one_field_per_shown_name_and_alert_entries_while_down(self):
+        stubs = {'tailscale': 'echo Stopped; exit 1', 'abvpn': 'echo Up', 'abvpn2': 'echo Up', 'abvpn3': 'echo Up',
+                 'alarmvpn': 'echo Off', 'nmcli': 'echo \'vpn:A"B\''}
+        self.assertEqual(self.vpn_texts(stubs, 'bar_status_dup_vpns'), ['Tailscale down', 'AB up', 'Alarm down'])
+
+    def test_sketchybar_shows_one_field_per_shown_name_and_drops_it_from_the_services(self):
+        quiet = {c: 'exit 1' for c in ('iostat', 'sysctl', 'vm_stat', 'df', 'pmset', 'osascript', 'ps', 'podman',
+                                       'route', 'ipconfig', 'networksetup', 'netstat', 'defaults', 'system_profiler',
+                                       'ioreg', 'netbird', 'tailscale')}
+        services = ''.join(f'* (Connected)  X VPN "{n}" [IPSec]\n' for n in ('expressvpn', 'ALARM', 'Other', 'other'))
+        stubs = {**quiet, 'abvpn': 'echo Up', 'abvpn2': 'echo Up', 'abvpn3': 'echo Up', 'alarmvpn': 'echo Off',
+                 'scutil': f"cat <<'EOF'\n{services}EOF"}
+        for pgrep, nc in (('echo "7 /Applications/ExpressVPN.app/Contents/MacOS/lightway"', ['Other up']),
+                          ('exit 1', ['expressvpn up', 'Other up'])):  # hidden: the service is its only field
+            with self.subTest(pgrep=pgrep), tempfile.TemporaryDirectory() as name:
+                items = self.run_sketchybar_script('sketchybar_status_dup_vpns',
+                                                   {'__dir': name, **stubs, 'pgrep': pgrep})
+                shown = [v['label'] for k, v in items.items()
+                         if re.fullmatch(r'vpn\.\d', k) and v.get('drawing') == 'on']
+                express = ['ExpressVPN up'] if 'lightway' in pgrep else []
+                self.assertEqual(sorted(shown), sorted(['AB up', 'Alarm down', 'Tailscale ?'] + express))
+                self.assertEqual([items[f'vpn.nc.{i}']['label'] for i in range(4)
+                                  if items[f'vpn.nc.{i}'].get('drawing') == 'on'], nc)
+
+    def test_sketchybar_cached_vpn_states_follow_their_entry_not_its_place(self):
+        quiet = {c: 'exit 1' for c in ('iostat', 'sysctl', 'vm_stat', 'df', 'pmset', 'osascript', 'ps', 'podman', 'scutil',
+                                       'route', 'ipconfig', 'networksetup', 'netstat', 'defaults', 'system_profiler',
+                                       'ioreg', 'pgrep')}
+        with tempfile.TemporaryDirectory() as name:
+            cache = Path(name, '.cache/sketchybar/vpn')
+            cache.parent.mkdir(parents=True)
+            cache.write_text('2 up\n3 up\n')  # the index-keyed cache of before an upgrade: place 2 is ExpressVPN now
+            items = self.run_sketchybar_script('sketchybar_status_vpns', {'__dir': name, **quiet})
+            self.assertEqual([k for k in items if re.fullmatch(r'vpn\.\d', k)], [])
+        keys = [self.vpn_key('sketchybar_status_vpns', i) for i in range(4)]
+        self.assertEqual(len(set(keys)), 4)
+        # the same entry keeps its key at another place in another list
+        self.assertEqual(self.vpn_key('sketchybar_status_dup_vpns', 1), self.vpn_key('sketchybar_status_vpns', 2))
+
+    def test_express_vpn_pgrep_command_is_the_same_in_defaults_tasks_and_parser(self):
+        line = re.search(r'^vpn_cmd_2=\((.*)\)$', self.read('sketchybar_status_vpns'), re.M).group(1)
+        command = shlex.split(line)
+        spec = importlib.util.spec_from_file_location('parse_config', ROOT / 'scripts/parse-config.py')
+        parser = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(parser)
+        self.assertEqual(command, parser.VPN_EXACT_COMMAND)
+        tasks = (ROOT / 'roles/desktop/tasks/main.yml').read_text()
+        literals = re.findall(r"reject\('eq', (\['pgrep'.*?'\])\)", tasks)
+        self.assertEqual([ast.literal_eval(t) for t in literals], [command, command])
+
+    def test_sketchybarrc_connected_only_vpns_start_hidden(self):
+        hidden = re.findall(r'--set (vpn\.\d+) drawing=off', self.read('sketchybarrc_dup_vpns'))
+        self.assertEqual(sorted(hidden), ['vpn.1', 'vpn.4'])  # ExpressVPN and ab; alert_down ones are always
 
     def test_sketchybar_click_cuts_off_a_hung_osascript(self):
         with tempfile.TemporaryDirectory() as name:
@@ -2010,7 +2084,7 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual(items['disk.0'], {'drawing': 'off'})
             # with an earlier "up" (an expired cache), a timeout keeps it
             cache = Path(name, '.cache/sketchybar/vpn')
-            cache.write_text('0 up\n')
+            cache.write_text(self.vpn_key('sketchybar_status', 0) + ' up\n')
             os.utime(cache, (time.time() - 60, time.time() - 60))
             items = self.run_sketchybar_script('sketchybar_status', {'__dir': name, **quiet, 'tailscale': hang})
             self.assertEqual(items['vpn.0']['label'], 'Tailscale up')
@@ -2052,7 +2126,7 @@ class RenderedConfigTests(unittest.TestCase):
             # Caches from an older config (a longer VPN list) or a torn write: skipped, never an abort of the update
             cache = Path(name, '.cache/sketchybar')
             cache.mkdir(parents=True)
-            (cache / 'vpn').write_text('0 up\n7 up\n-1 up\nx\n\n')
+            (cache / 'vpn').write_text(self.vpn_key('sketchybar_status', 0) + ' up\nv7 up\n-1 up\nx\n\n')
             (cache / 'net').write_text('abc en0 x y\n')
             items = self.run_sketchybar_script('sketchybar_status', {
                 '__dir': name, **quiet, 'route': 'echo "  interface: en0"', 'ipconfig': 'echo 10.0.0.5',

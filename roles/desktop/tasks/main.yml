@@ -314,6 +314,7 @@
       - desktop_i3status_vpn_names is mapping
       - desktop_i3status_vpn_names.values() | reject('string') | list | length == 0
       - desktop_i3status_vpn_names.values() | reject('match', '^[A-Za-z0-9][A-Za-z0-9 ._-]{0,31}\Z') | list | length == 0
+      - desktop_i3status_vpn_names.keys() | map('string') | select('eq', '') | list | length == 0
       - desktop_i3status_vpn_names.keys() | map('string') | select('search', '[\x00-\x1f\x7f]') | list | length == 0
       # control characters (a YAML block scalar's trailing newline) would break the bar's JSON or match every line
       - desktop_i3status_vpns | map(attribute='name') | select('search', '[\x00-\x1f\x7f]') | list | length == 0

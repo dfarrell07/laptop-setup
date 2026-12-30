@@ -426,6 +426,8 @@ def user_level_violations(data, root=ROOT, home=None):
                              "netbird status, wg show, nmcli connection show --active, ...)" % (vpn_key, index))
             if isinstance(vpn, dict) and 'alert_down' in vpn and not isinstance(vpn['alert_down'], bool):
                 found.append("'%s.%d.alert_down': true or false (true shows the VPN's down state in red)" % (vpn_key, index))
+            if isinstance(vpn, dict) and 'show' in vpn and vpn['show'] not in ('connected', 'always'):
+                found.append("'%s.%d.show': connected or always" % (vpn_key, index))
     if CHROME_SEARCH_URLS_KEY in data:
         found.append('%s: a tracked list (roles/desktop/defaults/main.yml); change it by PR' % ascii(CHROME_SEARCH_URLS_KEY))
     if CHROME_EXTENSIONS_ALLOWED_KEY in data:
