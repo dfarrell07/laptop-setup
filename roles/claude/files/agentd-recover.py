@@ -166,7 +166,7 @@ def recover(record, state, agent_start, claude, homes, wait=60, home=None):
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL)
     except OSError as why:
         raise Refused("cannot run agent-start: %s" % clean(why, 200))
-    # resume can wait 300 s for the run lock, then stops the harness and waits 120 s for the new launch's checks
+    # resume waits for the run lock, stops the harness and waits 120 s for the new launch's checks
     limit = wait + 420
     try:
         out, err = proc.communicate(timeout=limit)

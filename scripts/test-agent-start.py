@@ -2325,6 +2325,14 @@ class AgentStartSwarm(AgentStartBase):
         (self.state() / session / 'meta').write_text('')
         self.started(dir=src, extra=['--via', 'swarm'])
         self.assertEqual(self.sessions(), [session])
+        # nor does a locked folder that never got its .git file
+        self.tmux('kill-server')
+        git('worktree', 'lock', '--reason', 'initializing', str(worktree), cwd=src)
+        shutil.rmtree(worktree)
+        worktree.mkdir()
+        (self.state() / session / 'meta').write_text('')
+        self.started(dir=src, extra=['--via', 'swarm'])
+        self.assertEqual((worktree / 'sub/f').read_text(), '1\n')
 
     # --- check ---
 
