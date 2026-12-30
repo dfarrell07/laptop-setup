@@ -1398,6 +1398,36 @@ class SmokeTests(unittest.TestCase):
             self.assertEqual(run('/opt/brew/bin:/usr/bin:/bin:/usr/sbin:/sbin', gnu='false'), 'macos-launchd-path PASS')
             self.assertEqual(run(full, gnu='false'), 'macos-launchd-path FAIL')
 
+    def test_macos_launcher_jobs_names_the_unloaded_ones(self):
+        source = (ROOT / 'scripts/smoke-test.sh').read_text()
+        start = source.index("  # The launcher's failure at login is silent")
+        end = source.index('  unset _dir _unloaded', start)
+        with tempfile.TemporaryDirectory() as directory:
+            d = Path(directory).resolve()
+            jobs, stubs = d / 'jobs', d / 'bin'
+            jobs.mkdir()
+            only_tools(stubs, 'id')
+            # "on" is loaded in gui/, "bg" in user/, "off" is disabled, "lost" is none of these
+            (stubs / 'launchctl').write_text(
+                '#!/bin/sh\ncase "$1 $2" in\n'
+                '  print-disabled*) printf \'\\t"off" => disabled\\n\' ;;\n'
+                '  "print gui/"*/on|"print user/"*/bg) ;;\n'
+                '  *) exit 113 ;;\nesac\n')
+            (stubs / 'launchctl').chmod(0o755)
+
+            def run():
+                result = subprocess.run([BASH, '-euo', 'pipefail', '-c',
+                    f'record() {{ printf "%s %s %s\\n" "$1" "$2" "${{3:-}}"; }}; _dir={jobs};\n' + source[start:end]],
+                    env={'PATH': str(stubs)}, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout.splitlines()
+            self.assertEqual(run(), ['macos-launcher-jobs PASS '])
+            for label in ('on', 'bg', 'off', 'lost'):
+                (jobs / f'{label}.plist').write_text('')
+            lines = run()
+            self.assertEqual(len(lines), 1, lines)
+            self.assertTrue(lines[0].startswith('macos-launcher-jobs WARN lost is not loaded'), lines)
+
     def test_macos_zshenv_path_and_launchd_agent_socket(self):
         """Bare-PATH zsh (ssh remote commands) must get Homebrew and GNU tools first; launchd must name the agent."""
         source = (ROOT / 'scripts/smoke-test.sh').read_text()
