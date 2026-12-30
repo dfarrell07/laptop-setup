@@ -4625,12 +4625,15 @@ class AgentStartResume(AgentStartBase):
         self.assertTrue(wait_for(lambda: f'revive {S}' in log.read_text()))
         meta = self.state() / other / 'meta'  # as if it had started under the title just now
         meta.write_text(meta.read_text().replace('title=Other', 'title=chief'))
+        mark = self.state() / S / 'revive-try'  # an earlier failed try's: kept, so the session is still wanted if the holder dies
+        mark.write_text('4 1\n')
         fcntl.flock(lock, fcntl.LOCK_UN)
         out, err = waiting.communicate(timeout=60)
         self.assertEqual(waiting.returncode, 0, out + err)
         self.assertIn(f'not revived: {S} ', out)
         self.assertEqual(self.sessions(), [other])
         self.assertTrue((self.state() / S / 'parked').exists())
+        self.assertTrue(mark.exists())
 
     def test_a_revive_that_fails_does_not_hand_the_title_to_the_older_session_in_the_same_sweep(self):
         self.started(extra=['--keep', '--title', 'Chief'])
