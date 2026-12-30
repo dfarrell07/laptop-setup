@@ -3,7 +3,8 @@
 <!-- markdownlint-disable MD013 -->
 
 Any agent can file an issue it found. The monitor decides which are real and asks agentd for a developer agent. The developer
-fixes them on a branch, has the fix reviewed, and the pull request reaches the owner's list only when it is ready for him.
+fixes them on a branch, has the fix reviewed, and hands the pull request to an agent that may merge there. It reaches the owner's list
+only when no agent has merged it in a day.
 From that item he talks to the developer in one step. Timed runs stay non-agent jobs: they only report.
 
 ## Flow
@@ -14,7 +15,8 @@ any agent, or a run's answer
    -> monitor: agentd request --repo R ID...   ids only, no text
    -> agentd upkeep (timer)                    starts one developer for that repository
    -> developer: branch fix/issue-CLAIM, draft PR, review panel, CI, marked ready, agent-issue ready
-   -> agentd upkeep: todo-here item fix-pr-CLAIM (needs review)
+   -> another agent reviews and merges it
+   -> agentd upkeep, a day later if it is still open: todo-here item fix-pr-CLAIM (needs review)
    -> owner: agentd talk CLAIM
 ```
 
@@ -53,12 +55,15 @@ session's name: it records one that exists, counts an attempt only when there is
 It checks each issue against current code and open pull requests, fixes what holds on `fix/issue-CLAIM`, opens a draft pull
 request, has a delegate panel review it until nothing blocks, waits for CI, marks it ready and runs
 `agent-issue ready CLAIM --pr N --head SHA`, which checks that SHA is the pull request's head, that it is against GitHub's
-default branch, green and mergeable (a missing required review does not count). It never merges. It writes its result file only when ready or done, so an unfinished one is resumed after a reboot.
+default branch, green and mergeable (a missing required review does not count).
+It never merges. In a repository of the owner's own it sends the pull request to a running agent that looks after that repository, which
+reviews and merges it by its own rules; what that agent may not merge, such as a looser agent limit, stays the owner's. It writes
+its result file only when ready or done, so an unfinished one is resumed after a reboot.
 
 ## The owner's item
 
 While the pull request is open, not a draft, against the default branch, at the commit the developer called ready, with every
-check green and no conflict, upkeep keeps the item `fix-pr-CLAIM` (needs `review`) on that machine's [todo-here](todo-here.md) list: the pull
+check green and no conflict, and a day has passed since it was first called ready, upkeep keeps the item `fix-pr-CLAIM` (needs `review`) on that machine's [todo-here](todo-here.md) list: the pull
 request, branch, developer session, machine and the command `agentd talk CLAIM`. A push, a failed check or a merge takes it
 off. It is written again only when it changed or is missing, so its age means something and a tidied list gets the link back.
 A developer with nothing on the list for three days, from its start or since its item went, reads `stuck` in
