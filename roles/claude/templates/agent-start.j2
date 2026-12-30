@@ -994,14 +994,14 @@ forget_trust() {
 # lock.break naming a gone pid, which the next waiter removes.
 LOCKED=''
 use_flock() { [ "$(uname -s)" = Linux ] && command -v flock >/dev/null; }
-# A lock link names its holder as pid:start, so a pid reused after a reboot or a crash is not taken for the holder (the
-# start time is compared as text: no clock arithmetic)
+# The link lock names its holder's pid, and $LOCK.<pid> the time that process started, so a pid reused after a reboot or a
+# crash is not taken for the holder (compared as text: no clock arithmetic). A pid with no such link (an older version)
+# only has to be alive.
 started() { LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null; }
-# $1: a link's target (a bare pid from an older version only has to be alive)
 holds() {
-	local pid=${1%%:*} since
-	since=$(started "$pid") || return 1
-	[ "$1" = "$pid" ] || [ "${1#*:}" = "$since" ]
+	local since
+	since=$(started "$1") || return 1
+	[ ! -L "$LOCK.$1" ] || [ "$(readlink "$LOCK.$1" 2>/dev/null)" = "$since" ]
 }
 # $1 set (soft): give up after the wait with status 1, not dying, so a cleanup that cannot get the lock leaves the rest to reap
 lock() {
@@ -1016,18 +1016,19 @@ lock() {
 		LOCKED=flock
 		return 0
 	fi
-	local n=0 odd=0 holder stale breaker me
-	me="$$:$(started $$)"
+	local n=0 odd=0 holder stale breaker
+	ln -sfn "$(started $$)" "$LOCK.$$"
 	# (ln -s would make the link inside a directory left at $LOCK, so a directory is never taken as free)
-	until { [ ! -d "$LOCK" ] || [ -L "$LOCK" ]; } && ln -s "$me" "$LOCK" 2>/dev/null; do
+	until { [ ! -d "$LOCK" ] || [ -L "$LOCK" ]; } && ln -s "$$" "$LOCK" 2>/dev/null; do
 		holder=$(readlink "$LOCK" 2>/dev/null) || holder=''
 		stale=''
-		case ${holder%%:*} in
+		case $holder in
 		'' | *[!0-9]*) odd=$((odd + 1)); [ "$odd" -lt 20 ] || stale=1 ;;
-		*) odd=0; holds "$holder" || stale=1 ;;
+		# (a link naming this process while it holds no lock was left by an earlier owner of its pid)
+		*) odd=0; { [ "$holder$LOCKED" != "$$" ] && holds "$holder"; } || stale=1 ;;
 		esac
 		if [ -n "$stale" ]; then
-			if ln -s "$me" "$LOCK.break" 2>/dev/null; then
+			if ln -s "$$" "$LOCK.break" 2>/dev/null; then
 				if [ "$(readlink "$LOCK" 2>/dev/null)" = "$holder" ]; then rm -rf -- "$LOCK"; fi
 				rm -f -- "$LOCK.break"
 				odd=0
@@ -1058,7 +1059,7 @@ lock_for_cleanup() {
 unlock() {
 	case $LOCKED in
 	flock) exec 9>&- ;;
-	symlink) case $(readlink "$LOCK" 2>/dev/null) in "$$:"*) rm -f -- "$LOCK" ;; esac ;;
+	symlink) [ "$(readlink "$LOCK" 2>/dev/null)" != "$$" ] || rm -f -- "$LOCK" "$LOCK.$$" ;;
 	esac
 	LOCKED=''
 }
