@@ -332,19 +332,30 @@ runpy.run_path(real, run_name='__main__')
         for name in names:
             self.started(name=name)
         self.tmux('kill-server')  # all four have ended
+        # events, not sleeps: the first stop waits for the newcomer to ask for the lock, so both are under way
+        order, stopping, wanting = self.bin / 'order', self.bin / 'stopping', self.bin / 'wanting'
+        hold = (f'if [ ! -e "{stopping}" ]; then : >"{stopping}"; n=0; '
+                f'while [ ! -e "{wanting}" ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n+1)); done; fi')
         tmux = (self.bin / 'tmux').read_text()  # each stop is slow
-        order = self.bin / 'order'
-        (self.bin / 'tmux').write_text(tmux.replace(
-            '\n', f'\ncase $* in *kill-session*) sleep 1.5; echo stop >>"{order}" ;; *new-session*) echo new >>"{order}" ;; esac\n', 1))
+        (self.bin / 'tmux').write_text(tmux.replace('\n', f'\ncase $* in *kill-session*) {hold}; sleep 1.5; '
+                                                    f'echo stop >>"{order}" ;; *new-session*) echo new >>"{order}" ;; esac\n', 1))
+        for tool in ('flock', 'ln'):  # how the two kinds of lock are taken
+            real = shutil.which(tool)
+            if real:
+                (self.bin / tool).write_text(f'#!/bin/sh\n[ -z "$NEWCOMER" ] || : >"{wanting}"\nexec "{real}" "$@"\n')
+                (self.bin / tool).chmod(0o755)
+        order.write_text('')
         reaping = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'reap'], env=self.env(), cwd=self.work,
                                    stdout=subprocess.PIPE, text=True)
-        time.sleep(0.7)
-        self.started(name='newcomer')
+        self.assertTrue(wait_for(stopping.exists, 60), 'reap never stopped a session')
+        newcomer = self.start(*self.run_args(name='newcomer'), NEWCOMER='1')
+        self.assertEqual(newcomer.returncode, 0, newcomer.stdout + newcomer.stderr)
         out = reaping.communicate(timeout=60)[0]
         self.assertEqual(out.count('reaping '), 4, out)
         events = order.read_text().split()
         self.assertEqual(events.count('stop'), 4, events)
-        self.assertEqual(events[-1], 'stop', events)  # the newcomer started between two stops, not after all four
+        # the newcomer started between two stops, not after all four
+        self.assertEqual((events[0], events[-1]), ('stop', 'stop'), events)
         # a dry run reads only: it does not wait for a lock someone holds
         if system == 'Linux':
             lock = open(self.state() / 'lock.flock', 'a')
@@ -354,9 +365,7 @@ runpy.run_path(real, run_name='__main__')
             (self.state() / 'lock').symlink_to(str(os.getpid()))
             release = (self.state() / 'lock').unlink
         try:
-            began = time.monotonic()
-            self.assertEqual(self.start('reap', '--dry-run').returncode, 0)
-            self.assertLess(time.monotonic() - began, 3)
+            self.assertEqual(self.start('reap', '--dry-run').returncode, 0)  # one that waited would give up with 5
         finally:
             release()
 
@@ -987,7 +996,7 @@ class AgentStartRefusals(AgentStartBase):
         self.started(name='plain1')
         self.started(name='plain2')
         self.assertLess(time.monotonic() - began, 60)
-        # and a run lets go of the lock before it waits for its harness: two runs, each waiting 4 s, overlap
+        # and a run lets go of the lock before it waits for its harness: two runs, each waiting 10 s, overlap
         self.tmux('kill-server')
         env = self.env(AGENT_START_SETTLE='100')
         starts = self.bin / 'starts'
