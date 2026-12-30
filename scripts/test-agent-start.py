@@ -1310,7 +1310,13 @@ class AgentStartStartedSession(AgentStartBase):
         src = self.repo()  # the first case also has a worktree to give back
         for pair, name, screen, where in (('claude/personal', 'claude', 'Select login method:', src),
                                           ('claude/personal', 'claude', "You've hit your limit - resets 3pm", self.dir),
-                                          # Claude Code 2.1.358's other ones
+                                          # what Claude Code 2.1.358 prints for a 5-hour, weekly or one-model limit
+                                          ('claude/personal', 'claude', "You've hit your 5-hour limit - resets 3pm", self.dir),
+                                          ('claude/personal', 'claude', "You've hit your weekly limit - resets Jan 2", self.dir),
+                                          ('claude/personal', 'claude', "You've hit your Opus limit - resets Jan 2", self.dir),
+                                          ('claude/personal', 'claude', "You've hit your Sonnet limit - resets Jan 2", self.dir),
+                                          ('claude/personal', 'claude', "You've hit your Fable limit - resets Jan 2", self.dir),
+                                          # its other ones
                                           ('claude/personal', 'claude', "You've hit your usage limit", self.dir),
                                           ('claude/personal', 'claude', "You've hit your session limit", self.dir),
                                           ('claude/personal', 'claude', "You've hit your monthly spend limit.", self.dir),
@@ -3041,6 +3047,7 @@ class AgentStartSwarm(AgentStartBase):
         phrases = re.search(r'^STUCK_SCREENS="(.*?)"$', script, re.M | re.S).group(1).splitlines()
         kind = re.search(r'^stuck_kind\(\).*$', script, re.M).group(0)
         limits = {'Claude usage limit reached', "You've hit your limit", "You've hit your usage limit",
+                  *(f"You've hit your {name} limit" for name in ('5-hour', 'weekly', 'Opus', 'Sonnet', 'Fable')),
                   "You've hit your session limit", "You've hit your monthly spend limit", "You've reached your Fable limit",
                   'hit your usage limit', 'RESOURCE_EXHAUSTED', 'exhausted your capacity'}
         for line in phrases:
