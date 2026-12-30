@@ -4347,6 +4347,25 @@ class AgentStartResume(AgentStartBase):
         again = self.start('revive')
         self.assertEqual((again.returncode, again.stdout), (0, ''), again.stderr)  # once
 
+    def test_a_revive_that_could_not_take_the_lock_leaves_the_session_for_the_next_try(self):
+        # the boot revive runs beside the swarm's first ensure: when it fails, agent-start-revive.service runs it again
+        # (Restart=on-failure), and that only helps when the failed try left the session as it found it
+        _, sid = self.kept()
+        self.reboot()
+        lock = open(self.state() / 'lock.flock', 'a')
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        busy = self.start('revive', AGENT_START_LOCK_WAIT='3')
+        self.assertEqual(busy.returncode, 1, busy.stdout + busy.stderr)
+        self.assertEqual(len(self.calls()), 1)
+        self.assertIn(f'would revive {S}', self.start('revive', '--dry-run').stdout)
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        again = self.start('revive')
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertTrue(wait_for(lambda: len(self.calls()) == 2))
+        argv = self.argv(self.calls()[1])
+        self.assertEqual(argv[argv.index('--resume') + 1], sid)
+
     def finish(self):
         (self.state() / 'results').mkdir(exist_ok=True)
         (self.state() / f'results/{S}.md').write_text('ready\n')
