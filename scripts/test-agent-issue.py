@@ -386,7 +386,12 @@ class AgentIssueTests(unittest.TestCase):
         self.started(claim)
         self.ok('tick', agentd=True)
         self.assertEqual(self.writes(), [])
-        self.edit(claim, waiting=1)
+        self.assertIn(' started ', self.ok('list'))
+        self.edit(claim, waiting=int(time.time()) - 4 * 86400)
+        self.ok('tick', agentd=True)
+        self.assertIn(' stuck ', self.ok('list'))  # the monitor's to settle first
+        self.assertEqual(self.listed(), [])
+        self.edit(claim, waiting=int(time.time()) - 8 * 86400)
         self.ok('tick', agentd=True)
         self.assertEqual(self.listed(), [f'stuck-fix-{claim}'])
         self.ok('close', claim)
