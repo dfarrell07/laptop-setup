@@ -8,10 +8,11 @@ updated: 2026-12-30
 
 - A delegate panel (`--diverse 3`) plus one built-in reviewer on the model delegate names. Repeat until clean, with no
   limit on rounds. (When delegate says your own week is nearly spent, no built-in reviewer: the shared rules.)
-- Take as many different model views as you can: the newest Opus, Gemini and Astra first (Astra only for Jira-linked
-  work), then older Opus, Sonnet, older Sonnet and Haiku, added even when the newest can all run. Reviewers never see
-  each other's findings. When a model cannot run, substitute another and say which models really ran and which were
-  missing.
+- Take as many different model views as you can: the newest Opus, Gemini and Astra first, then older Opus, Sonnet,
+  older Sonnet and Haiku, added even when the newest can all run. Reviewers never see each other's findings. When a model
+  cannot run, substitute another and say which models really ran and which were missing.
+- Astra, the 6.3 models and others that think differently from Claude are open for any review on `codex:personal` (a Pro
+  pool), not only Jira-linked work (owner, 2026-12-30).
 - Clean means nothing blocking: fix findings the reviewers rated minor without another round, once the repository's
   checks pass. From round 2, give reviewers the earlier findings and the fixes, not the whole change again; review every
   fix beyond those for minor findings before merging it. Test as much as the repository's rules allow.
