@@ -994,6 +994,16 @@ forget_trust() {
 # lock.break naming a gone pid, which the next waiter removes.
 LOCKED=''
 use_flock() { [ "$(uname -s)" = Linux ] && command -v flock >/dev/null; }
+# Whether pid $1 still holds the link lock $2: alive and no younger than the link (10 s slack). A pid reused after a
+# reboot or a crash started later. What cannot be read counts as held.
+holds() {
+	local up made
+	up=$(ps -o etime= -p "$1" 2>/dev/null) || return 1
+	up=$(awk -F'[-:]' '{ for (i = 1; i <= NF; i++) s = s * (NF == 4 && i == 2 ? 24 : 60) + $i; print s }' <<<"$up")
+	[ -n "$up" ] || return 1
+	made=$(stat -c %Y "$2" 2>/dev/null || stat -f %m "$2" 2>/dev/null) || return 0
+	[ $(($(date +%s) - up)) -le $((made + 10)) ]
+}
 # $1 set (soft): give up after the wait with status 1, not dying, so a cleanup that cannot get the lock leaves the rest to reap
 lock() {
 	local soft=${1:-}
@@ -1014,7 +1024,7 @@ lock() {
 		stale=''
 		case $holder in
 		'' | *[!0-9]*) odd=$((odd + 1)); [ "$odd" -lt 20 ] || stale=1 ;;
-		*) odd=0; ps -p "$holder" >/dev/null 2>&1 || stale=1 ;;
+		*) odd=0; holds "$holder" "$LOCK" || stale=1 ;;
 		esac
 		if [ -n "$stale" ]; then
 			if ln -s "$$" "$LOCK.break" 2>/dev/null; then
@@ -1023,7 +1033,7 @@ lock() {
 				odd=0
 				continue
 			fi
-			breaker=$(readlink "$LOCK.break" 2>/dev/null) && ! ps -p "$breaker" >/dev/null 2>&1 && rm -f -- "$LOCK.break"
+			breaker=$(readlink "$LOCK.break" 2>/dev/null) && ! holds "$breaker" "$LOCK.break" && rm -f -- "$LOCK.break"
 		fi
 		if [ "$n" -ge $((LOCK_WAIT * 10)) ]; then
 			[ -z "$soft" ] || return 1

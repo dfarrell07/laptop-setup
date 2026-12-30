@@ -1986,6 +1986,19 @@ class AgentStartLinkLock(AgentStartBase):
             self.assertGreater(time.monotonic() - began, 1.5)  # not at once: its maker may be about to fill it
             self.assertFalse(lock.is_symlink() or lock.exists())
             self.start('stop', f'claude-personal-my_proj-l{leftover}')
+        # a live process that started after the lock was made reused the holder's pid (after a reboot): stale
+        self.tmux('kill-server')
+        reused = subprocess.Popen(['sleep', '60'])
+        self.addCleanup(reused.kill)
+        lock.symlink_to(str(reused.pid))
+        hour_ago = time.time() - 3600
+        os.utime(lock, (hour_ago, hour_ago), follow_symlinks=False)
+        began = time.monotonic()
+        self.started(name='reused')
+        self.assertLess(time.monotonic() - began, 30 + 10 * os.getloadavg()[0])
+        self.assertIsNone(reused.poll())
+        self.assertFalse(lock.is_symlink() or lock.exists())
+        self.start('stop', 'claude-personal-my_proj-reused')
         # a live holder's lock stands: the run waits for it
         holder = subprocess.Popen(['sleep', '60'])
         self.addCleanup(holder.kill)
