@@ -148,6 +148,22 @@ class SleepAndClock(Scenario):
             self.env.tick(one + minute * MIN)
         self.assertEqual(len(self.run_dirs()), 2)
 
+    def test_a_weekly_fire_is_not_repeated_after_days_asleep_and_a_zone_further_west(self):
+        self.setUp()
+        os.environ['TZ'] = 'CET-1'
+        time.tzset()
+        self.env.write_catalog([task('t1', '30 6 * * 1')], settings={'max_runs': 2})
+        self.env.finish(0)
+        left = local_ts(2027, 1, 4, 5, 0)
+        for minute in (0, 90, 95, 300):  # Monday 06:30 runs; the lid is closed at 10:00
+            self.env.tick(left + minute * MIN)
+        self.assertEqual(len(self.run_dirs()), 1)
+        os.environ['TZ'] = 'EST5'
+        time.tzset()
+        for minute in range(3):
+            self.env.tick(left + 4 * DAY + minute * MIN)
+        self.assertEqual(len(self.run_dirs()), 1)
+
     def test_a_machine_that_sleeps_in_the_middle_of_a_tick_keeps_its_run(self):
         self.one_daily(timeout_min=10)
         self.env.tick(self.at(6, 30))
