@@ -375,7 +375,7 @@ Swarm never starts a session in bypass mode; standing agents run in `auto` mode 
 by hand are outside the spec.
 
 Each non-plan run writes `~/.local/state/agent-swarm/ensure.json` (0600, counts only, no prompts or paths):
-`{"at","result","spec","running","missing","started","serial","reasons","bad","awake"}` (`reasons` counts why a run
+`{"at","result","spec","running","missing","started","serial","reasons","bad","awake","boot"}` (`reasons` counts why a run
 failed, `bad` the failed runs in a row, `awake` the time awake at the run), with `result` one of `ok`, `failed`, `no-snapshot`,
 `unverified`, `disabled`, `machine-not-in-spec`. Board rows read it. `agentd fleet status` shows the applied
 spec and each agent's state,
