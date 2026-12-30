@@ -23,6 +23,14 @@ collect = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(collect)
 
 NOW = 1_800_000_000
+SPECIES = {
+    'bird': 'gannet loon scoter pelican osprey sanderling willet',
+    'whale': 'rightwhale humpback', 'shell': 'shellbed eggcase', 'turtle': 'seaturtle turtletracks',
+    'jellyfish': 'jelly', 'crab': 'ghostcrab molecrab', 'shark': '',
+    'fish': 'smallshark dogfish whiting blackdrum reddrum speckledtrout bluefish spot '
+            'croaker sheepshead flounder spanish kingmackerel pompano',
+    'dolphin': 'dolphin', 'seal': 'seal', 'ray': 'ray',
+}
 
 
 def utc(*when):
@@ -459,7 +467,7 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(shown['Always']['season']['trend'], 0)
         self.assertEqual(shown['Gannet'], {'text': 'Gannet', 'icon': 'bird', 'note': 'Offshore. Steep dives', 'season': {
             'now': 60, 'low': 0, 'high': 60, 'text': '60%', 'least': '0%', 'most': '60%', 'trend': 0}})
-        self.assertEqual([shown[n]['icon'] for n in ('Whale', 'Glow', 'Jelly', 'Drum')], ['whale', 'sparkles', 'jellyfish', 'fish'])
+        self.assertEqual([shown[n]['icon'] for n in ('Whale', 'Glow', 'Jelly', 'Drum')], ['whale', 'sparkles', 'jelly', 'fish'])
         self.assertEqual((shown['Whale']['season']['text'], shown['Whale']['season']['most']), ('0.6%', '0.6%'))
         self.assertEqual([r['text'] for r in rows if r.get('spare')], ['Glow', 'Jelly'])  # what a short screen leaves out
         self.assertTrue(all('estimated' in shown[n]['detail'] for n in ('Wildlife', 'Fish to catch')))
@@ -470,6 +478,19 @@ class CollectTests(unittest.TestCase):
         now = utc(2027, 1, 16, 15)
         card = self.beach(now, self.sources(now), creatures=given)
         self.assertEqual(card['scene']['life'], ['bird', 'bird', 'sparkles', 'fish'])  # not what takes luck
+
+    def test_species_keep_their_icons_and_share_the_scene(self):
+        now = utc(2027, 1, 16, 15)
+        for kind, names in SPECIES.items():
+            for key in {kind, *names.split()}:
+                with self.subTest(key=key):
+                    given = [{'name': key, 'icon': key, 'chance': [10] * 12}]
+                    card = self.beach(now, self.sources(now), creatures=given)
+                    self.assertEqual(card['scene']['life'], [kind])
+                    rows = card['rows']
+                    i = next(i for i, r in enumerate(rows) if 'season' in r)
+                    self.assertEqual(rows[i]['icon'], key)
+                    self.assertEqual(rows[i - 1]['text'], 'Fish to catch' if kind == 'fish' else 'Wildlife')
 
     def test_an_animal_says_the_line_of_the_month(self):
         def note(day, **more):
@@ -487,6 +508,12 @@ class CollectTests(unittest.TestCase):
         split = [r['text'] for r in rows].index('Fish to catch')
         self.assertEqual((split - 1, len(rows) - split - 1), (7, 4))
         self.assertEqual([sum(not r.get('spare') for r in part) for part in (rows[1:split], rows[split + 1:])], [3, 2])
+
+    def test_a_shark_that_is_caught_stands_with_the_fish(self):
+        given = [{'name': icon, 'icon': icon, 'chance': [5] * 12} for icon in ('dogfish', 'smallshark', 'shark')]
+        texts = [r['text'] for r in collect.animals(given, dt.date(2027, 1, 16))[0]]
+        split = texts.index('Fish to catch')
+        self.assertEqual((texts[1:split], sorted(texts[split + 1:])), (['shark'], ['dogfish', 'smallshark']))
 
     def test_animals_are_ordered_by_where_they_stand_in_their_own_year(self):
         def animal(name, january, rest):
@@ -860,6 +887,20 @@ class CollectTests(unittest.TestCase):
 # prints where BoardView.arrange puts each card: title, left edge, height, rows, last row
 LAYOUT = '''
 let view = BoardView()
+if CommandLine.arguments[1] == "icons" {
+    let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 72, pixelsHigh: 56, bitsPerSample: 8,
+        samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 288, bitsPerPixel: 32)!
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: image)
+    var drawings = Set<Data>()
+    for key in CommandLine.arguments.dropFirst(2) {
+        let rect = NSRect(x: 0, y: 0, width: 72, height: 56)
+        rect.fill(using: .clear)
+        precondition(view.species(key, rect), key)
+        let pixels = Data(bytes: image.bitmapData!, count: image.bytesPerPlane)
+        precondition(pixels.contains { $0 != 0 } && drawings.insert(pixels).inserted, key)
+    }
+    exit(0)
+}
 view.board = try! JSONDecoder().decode(Board.self, from: FileManager.default.contents(atPath: CommandLine.arguments[1])!)
 view.frame = NSRect(x: 0, y: 0, width: Double(CommandLine.arguments[2])!, height: Double(CommandLine.arguments[3])!)
 for (card, rect) in view.arrange(view.board.cards) {
@@ -939,9 +980,14 @@ class LayoutTests(unittest.TestCase):
         warned = [{'title': 'Beach', 'rows': [{'text': 'Tsunami Warning', 'color': 'bad'}, *self.LINE[:5]], 'scene': {}}]
         self.assertEqual(self.placed(warned, 1280, 700)[0].split('|')[3:], ['6', 'r4'])
 
+    def test_each_species_has_a_distinct_drawing(self):
+        keys = ' '.join(SPECIES.values()).split()
+        subprocess.run([str(self.folder / 'layout'), 'icons', *keys], check=True, timeout=60)
+
     def test_a_short_screen_leaves_out_spare_animals_and_a_tall_one_says_more_of_them(self):
         season = {'now': 1, 'low': 0, 'high': 2, 'text': '1%', 'least': '0%', 'most': '2%', 'trend': 0}
-        animals = [{'text': f'a{i}', 'icon': 'ray', 'season': season, 'note': 'n', **({'spare': True} if i > 2 else {})} for i in range(6)]
+        animals = [{'text': f'a{i}', 'icon': key, 'season': season, 'note': 'n', **({'spare': True} if i > 2 else {})}
+                   for i, key in enumerate(('ray', 'bird', 'gannet', 'fish', 'reddrum', 'seal'))]
         beach = [{'title': 'Beach', 'rows': animals, 'scene': {}}]
         heights = {height: self.placed(beach, 1512, height)[0].split('|')[2:] for height in (150, 170, 210, 310)}
         self.assertEqual({height: found[1:] for height, found in heights.items()},
