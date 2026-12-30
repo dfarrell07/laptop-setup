@@ -1777,8 +1777,6 @@ resume_session() {
 		unlock; die "refused: process $want is still running and is not $s's harness"
 	fi
 	rm -f "$sdir/launched" "$sdir/exited" "$sdir/screen.log" "$sdir/error"
-	# another way back (resume, restart, revive S) ends any login revive's failed try
-	[ -n "${REVIVE_LOGIN:-}" ] || rm -f "$sdir/revive-try"
 	# the ended harness's failure note and screen would read as the resumed session's, as run moves them aside
 	for k in failed screen; do
 		[ ! -e "$RESULTS/$s.$k" ] || mv "$RESULTS/$s.$k" "$RESULTS/$s-$(date +%s)-$$.$k"
@@ -2375,7 +2373,8 @@ revive() {
 	for s in ${one:-$(sessions)}; do
 		if [ -z "$one" ]; then
 			kept "$s" || continue
-			! alive "$s" || continue
+			# running, so a failed try's mark is stale (a slow launch started after all): a later quit is the owner's
+			if alive "$s"; then rm -f "$STATE/$s/revive-try"; continue; fi
 			cut_off "$s" || continue
 		fi
 		id=$(head -n 1 "$STATE/$s/conversation" 2>/dev/null)
