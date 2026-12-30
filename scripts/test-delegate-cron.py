@@ -2048,6 +2048,23 @@ class TickTests(Base):
                         dc.process_queues(ctx, cat, 1000, time.monotonic() + 60)
                     self.assertEqual(asked, started)
 
+    def test_a_paused_scheduler_starts_no_queued_item_whoever_asks(self):
+        # `delegate-cron run` of a fetching task reaches the queue without the tick's own look at the pause
+        dc = self.env.dc
+        ctx = dc.Ctx(self.env.settings)
+        ctx.prepare()
+        ctx.load_state()
+        cat = types.SimpleNamespace(max_runs=4, tasks=[{'id': 'prs', 'prefetch': {'fetcher': 'x'}}])
+        ctx.task_state('prs')['queue'] = [{'item': 'pr7', 'snap': '/none', 'at': 1000}]
+        asked = []
+        with mock.patch.object(dc, 'try_task', lambda *a, **k: asked.append(1) or ('started', '')):
+            ctx.state['paused'] = True
+            dc.process_queues(ctx, cat, 1000, time.monotonic() + 60)
+            self.assertEqual((asked, len(ctx.task_state('prs')['queue'])), ([], 1))
+            ctx.state['paused'] = False
+            dc.process_queues(ctx, cat, 1000, time.monotonic() + 60)
+        self.assertEqual(asked, [1])
+
     def test_only_a_staged_prompt_of_ours_is_dropped(self):
         (self.env.tmp / 'staged').mkdir()
         (self.env.tmp / 'kept').mkdir()
