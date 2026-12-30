@@ -70,6 +70,10 @@ def check(config_path, record, platform=sys.platform):
     problem = timer_problem(shared, platform)
     if problem:
         return 1, problem
+    # the first run writes its record at its end, minutes after the switch, which is a line of config.yml
+    first = 0 <= time.time() - config_path.stat().st_mtime < STALE_SECONDS
+    if first and not os.path.lexists(record):
+        return 0, 'config.yml just changed and no ensure run is on record yet'
     try:
         # never through a link, never a wait on a pipe, never more than a record's size
         with open(os.open(record, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as handle:
@@ -89,7 +93,7 @@ def check(config_path, record, platform=sys.platform):
         return 1, 'no readable record of an ensure run'
     if age < -300:
         return 1, 'the record of the last ensure run is dated in the future: was the clock set back?'
-    if late > STALE_SECONDS:
+    if late > STALE_SECONDS and not first:
         return 1, 'the last ensure run was %d h ago' % (age // 3600)
     if result not in ('ok', 'failed'):
         return 1, 'ensure: %s (%d of %d standing agents running)' % (result, running, total)

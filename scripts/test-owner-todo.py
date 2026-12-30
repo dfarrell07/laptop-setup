@@ -904,11 +904,12 @@ class ActionTests(unittest.TestCase):
         base.update(over)
         return base
 
-    def swarm_step(self, record, config='agent_swarm_ensure_enabled: true\n', timer='active'):
+    def swarm_step(self, record, config='agent_swarm_ensure_enabled: true\n', timer='active', config_age=90000):
         entry = todo.load_actions((todo.ACTIONS,))['agent-swarm-health']
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             (folder / 'config.yml').write_text(config)
+            os.utime(folder / 'config.yml', (time.time() - config_age,) * 2)
             if isinstance(record, Path):  # the record as a link to it
                 (folder / 'ensure.json').symlink_to(record)
             elif record is not None:
@@ -921,6 +922,12 @@ class ActionTests(unittest.TestCase):
                                                '--record', str(folder / 'ensure.json')])
             with mock.patch.dict(os.environ, {'PATH': f'{folder}{os.pathsep}{os.environ["PATH"]}'}):
                 return todo.run_probe(probe, {})
+
+    def test_the_agent_swarm_health_step_waits_for_the_first_run_after_the_switch(self):
+        """make fleet-ensure-on edits config.yml, and the first run records nothing before it has started every agent."""
+        for config_age, timer, want in ((60, 'active', 'done'), (7300, 'active', 'todo'), (60, 'inactive', 'todo')):
+            self.assertEqual(self.swarm_step(None, config_age=config_age, timer=timer)[0], want, (config_age, timer))
+        self.assertEqual(self.swarm_step('not json', config_age=60)[0], 'todo')
 
     def test_the_agent_swarm_health_step_names_what_keeps_standing_agents_down(self):
         well = {'at': int(time.time()), 'result': 'ok', 'running': 2, 'spec': 2}
@@ -964,6 +971,7 @@ class ActionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             config, record = Path(directory) / 'config.yml', Path(directory) / 'ensure.json'
             config.write_text('agent_swarm_ensure_enabled: true\n')
+            os.utime(config, (time.time() - 90000,) * 2)
             for extra, uptime, status in (({}, 100000, 1), ({}, 60, 0),  # just booted: the timer has had no time yet
                                           # of an earlier boot, whose longer awake time must not be taken from this one's
                                           ({'awake': 99999, 'boot': 1}, 100000, 1)):
@@ -973,6 +981,11 @@ class ActionTests(unittest.TestCase):
                         mock.patch.object(health, 'timer_problem', return_value=None):
                     got, line = health.check(config, record)
                 self.assertEqual(got, status, (extra, uptime, line))
+                os.utime(config)  # switched on again just now: the first run is still starting its agents
+                with mock.patch.object(health, 'load_swarm', return_value=clock), \
+                        mock.patch.object(health, 'timer_problem', return_value=None):
+                    self.assertEqual(health.check(config, record)[0], 0)
+                os.utime(config, (time.time() - 90000,) * 2)
 
     def test_the_delegate_cron_health_step_is_done_while_runs_work_or_it_is_off(self):
         verdict, line = self.health_step(self.cron_status())
