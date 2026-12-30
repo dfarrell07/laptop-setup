@@ -28,13 +28,15 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
           WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
           EVENT: ${{ github.event.workflow_run.event }}
         run: |
           # A newer run of the same event for the branch (a new push) supersedes this one; re-running the old one would
-          # cancel it. A push to main runs no macOS, so it does not supersede the daily run.
-          newest=$(gh api -X GET "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs" -f branch="$BRANCH" -f event="$EVENT" -F per_page=1 \
-                     --jq '.workflow_runs[0].id')
+          # cancel it. A push to main runs no macOS, so it does not supersede the daily run. Forks can share a branch name,
+          # so only runs of the same head repository count.
+          newest=$(gh api -X GET "repos/$REPO/actions/workflows/$WORKFLOW_ID/runs" -f branch="$BRANCH" -f event="$EVENT" -F per_page=100 \
+                     --jq '[.workflow_runs[] | select(.head_repository.full_name == env.HEAD_REPO)][0].id')
           if [ "$newest" != "$RUN_ID" ]; then
             echo "Run $RUN_ID is superseded by run $newest; not re-running"
             exit 0
