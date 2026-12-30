@@ -2628,7 +2628,7 @@ def cmd_ensure(args, settings):
                 book['dead'].pop(agent['name'], None)
                 todo.append((agent, row, ''))
             out['agents'].append(row)
-        # a blocked agent stays down until the owner looks
+        # a blocked agent stays down until the session in its way is ended
         # a plan and a named run do not fail on a warning: agentd stop and fleet ensure act on their exit code
         warned = (outdated or stuck_seen or stuck is None) and not plan_only and not name
         out['result'] = 'failed' if warned or any(r['state'] == 'blocked' for r in out['agents']) else 'ok'

@@ -360,7 +360,9 @@ applied spec that does not name this machine at all (the hostname changed, or `a
 no agents is `ok`. `ensure` also refuses (it prints `wrong-home` and exits 1;
 `ensure.json` is not written, so it stays as it was) when `$HOME` is not the home it keeps its state in: agent-start finds
 the running sessions through `$HOME`, so under another one every agent would read as missing. A same-name session the swarm
-did not start makes the run `failed`: the agent stays down until the owner looks. That holds for `--plan` and with the switch
+did not start makes the run `failed`: the agent stays down until that session ends.
+An agent asks it (`SendMessage`) to commit, save its handoff and say when it is done; the owner's part is only the stop, a word to the
+machine manager (`agentd stop SESSION`). That holds for `--plan` and with the switch
 off too, so a first `--plan` can
 exit 1. The folder of a standing agent has an ASCII name. A start that agent-start refuses before its harness runs (at once,
 or `refused at launch`, when the session looks at its folder again) does not count toward the 3 starts a day, nor does one refused
