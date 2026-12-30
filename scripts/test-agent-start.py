@@ -1707,6 +1707,26 @@ class AgentStartListStopReap(AgentStartBase):
         self.started()  # the name is free again; the earlier result is kept aside
         self.assertEqual(len(list((self.state() / 'results').glob(f'{S}-*.md'))), 1)
 
+    def test_wait_ends_on_the_result_a_gone_session_or_the_deadline(self):
+        for n in ('done', 'gone', 'busy'):
+            self.started(name=n)
+        done, gone, busy = (f'claude-personal-my_proj-{n}' for n in ('done', 'gone', 'busy'))
+        result = self.state() / f'results/{done}.md'
+        result.write_text('ok\n')
+        out = self.start('wait', done)
+        self.assertEqual((out.returncode, out.stdout), (0, f'result: {result}\n'), out.stderr)
+        self.tmux('kill-session', '-t', f'={gone}')
+        out = self.start('wait', gone, '--timeout', '30')
+        self.assertEqual((out.returncode, out.stdout), (1, f'{gone} ended with no result\n'), out.stderr)
+        t0 = time.time()
+        out = self.start('wait', busy, '--timeout', '2')  # still running, nothing written
+        self.assertEqual((out.returncode, out.stdout), (124, f'{busy} wrote no result in 2 s\n'), out.stderr)
+        self.assertLess(time.time() - t0, 10)
+        for bad in (('wait',), ('wait', busy, '--timeout'), ('wait', busy, '--timeout', '0'), ('wait', busy, '--timeout', 'x'),
+                    ('wait', busy, '--timeout', '99999'), ('wait', busy, 'extra')):
+            self.assertEqual(self.start(*bad).returncode, 2, bad)
+        self.assertIn("no session 'nope'", self.start('wait', 'nope').stderr)
+
     def test_reap_stops_exited_ended_and_idle_sessions_but_not_one_that_just_wrote_its_result(self):
         for n in ('done', 'gone', 'busy'):
             self.started(name=n)

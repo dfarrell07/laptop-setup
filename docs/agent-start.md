@@ -15,6 +15,7 @@ agent-start resume S --session-id UUID [--pid P]   # continue a claude session t
 agent-start restart S --handoff FILE [--pid P]     # a fresh conversation for it, from its handoff
 #   [--transcript T --size N]                      # refuse if the transcript is no longer N bytes (needs --pid)
 agent-start revive [S] [--dry-run]                # continue kept session S, or those cut off
+agent-start wait S [--timeout SECONDS]             # block until S wrote its result, or ended without one
 agent-start list | stalled | status S | attach S | stop [--if-no-typing] [--if-dead] [--if-swarm PAIR DIR] S | reap [--older-than 12h | --ended-only]
 [--dry-run]
 ```
@@ -320,6 +321,13 @@ sweep is such a refusal (its folder is gone, the tries are spent, or its state d
 
 Claude Code deletes transcripts idle for `cleanupPeriodDays` (30 by default), so a caller that keeps a session longer
 must keep its transcript fresh.
+
+## `wait`
+
+`wait S [--timeout SECONDS]` blocks until session S wrote its result file (prints `result: PATH`, exit 0), or ended with no
+result (exit 1), or the deadline passed (exit 124; default 2700 s, at most 43200). It only reads, so it takes no lock and a
+nested session may run it. Whichever harness the caller runs on, one background `agent-start wait S` replaces a hand-written
+poll of the result path. A `restart` or `resume` of S in that moment reads as ended: wait again after it.
 
 ## `stalled`
 
