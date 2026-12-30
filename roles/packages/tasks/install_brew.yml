@@ -460,7 +460,7 @@
       loop: [gui, user]
       register: _packages_brew_update_bootout
       changed_when: _packages_brew_update_bootout.rc == 0
-      failed_when: false  # not loaded
+      failed_when: _packages_brew_update_bootout.rc not in [0, 3, 112, 113, 125]  # 3 and up: not loaded, no domain
       when: packages_brew_autoupdate_interval | int == 0
 
     - name: Register the periodic metadata update job

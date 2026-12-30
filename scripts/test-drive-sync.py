@@ -863,6 +863,9 @@ class RoleTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(calls, [f'print gui/501/{label}', f'print user/501/{label}'])
             self.assertIn('would be booted out', result.stdout)
+        with tempfile.TemporaryDirectory() as name:  # check mode still stops on an answer that proves nothing
+            result, _ = self.run_macos_off(name, 5, 'Operation not permitted', check=True)
+            self.assertNotEqual(result.returncode, 0, result.stdout)
         with tempfile.TemporaryDirectory() as name:  # a personal machine boots it out and asks nothing more
             result, calls = self.run_macos_off(name, 5, 'Operation not permitted', profile='personal')
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
