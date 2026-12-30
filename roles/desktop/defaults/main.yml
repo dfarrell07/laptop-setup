@@ -703,7 +703,7 @@ desktop_widgets_tide_station: ''  # a NOAA CO-OPS station number; empty: no tide
 # whale, dolphin, seal, shark, fish, jellyfish, turtle, crab, shell, bird or butterfly. E.g. {months: 11-4, text: Whales
 # pass, icon: whale}
 desktop_widgets_beach_notes: []
-desktop_widgets_beach_faces: ''  # compass degrees looking out to sea (180: south), for the flag; empty: no flag
+desktop_widgets_beach_faces: ''  # compass degrees looking out to sea (180: south), for the windsock; empty: no windsock
 # label and IANA timezone (none: this machine's). The Linux bar's extra clocks are here too: the Mac bar has only its own.
 desktop_widgets_clocks: >-
   {{ [{'label': 'Home'}, {'label': 'UTC', 'timezone': 'UTC'}]

@@ -193,7 +193,7 @@ def day_rows(data, now):
             date = dt.datetime.fromtimestamp(day + data['utc_offset_seconds'], dt.timezone.utc)
             rain = days['precipitation_probability_max'][i]
             if day + 86400 > now:  # else over, in an answer kept through an outage
-                found.append((low, high, f'{date:%a}', f'{rain}%' if rain else '', icon(days['weather_code'][i])))
+                found.append((low, high, f'{date:%a}', f'{rain}%' if rain and rain >= 10 else '', icon(days['weather_code'][i])))
         except (TypeError, IndexError, ValueError):
             continue  # a day without its numbers: the others still show
     return [row(name, detail=rain, icon=sky, range={'low': low, 'high': high, 'min': min(d[0] for d in found),
@@ -252,7 +252,7 @@ def sea_now(data):
     current, scene = data['current'], {}
     try:
         height, period = number(current['wave_height'], 1), number(current['wave_period'])
-        scene['waves'] = {'height': height, 'period': period, 'text': f'waves {height:.1f} ft, {period:.0f} s'}
+        scene['waves'] = {'height': height, 'period': period, 'text': f'waves {height:.1f} ft'}
     except (KeyError, TypeError, ValueError):
         pass
     try:
@@ -317,9 +317,12 @@ def tide_now(turns, curve, now):
     if feet is None or not coming or not last:
         return {}
     heights = [t[1] for t in turns]
+    minutes = int(coming[0] - now) // 60
+    until = f'{minutes // 60}h {minutes % 60:02}m' if minutes >= 60 else f'{minutes}m'
     return {'tide': {'height': number(feet, 2), 'low': min(heights), 'high': max(heights), 'last': last[1],
                      'next': coming[1], 'rising': coming[2] == 'H', 'text': f'{number(feet, 1):.1f} ft',
-                     'turn': f"{'high' if coming[2] == 'H' else 'low'} {clock(coming[0])}"}}
+                     'way': 'Tide coming in' if coming[2] == 'H' else 'Tide going out',
+                     'turn': f"{'high' if coming[2] == 'H' else 'low'} in {until}"}}
 
 
 def tide_row(turns, curve, now, nights):
@@ -330,14 +333,7 @@ def tide_row(turns, curve, now, nights):
              for at, feet, kind in turns if start <= at <= end]
     if not points and not marks:
         return []
-    coming = next((t for t in turns if t[0] > now), None)
-    text = detail = ''
-    if coming:
-        minutes = int(coming[0] - now) // 60
-        text = 'Tide coming in' if coming[2] == 'H' else 'Tide going out'
-        detail = (f"{'high' if coming[2] == 'H' else 'low'} in "
-                  f"{f'{minutes // 60}h {minutes % 60:02}m' if minutes >= 60 else f'{minutes}m'}")
-    return [row(text or 'Tide', detail=detail, chart={
+    return [row('', chart={
         **chart('sea', start, end, [p[1] for p in points] + [m['value'] for m in marks], runs(points, 1800), marks),
         'nights': nights})]
 
@@ -382,10 +378,10 @@ def sky_now(sky, place, now):
     midnight = dt.datetime.combine(dt.date.fromtimestamp(now), dt.time()).timestamp()
     path = [spot(sky.sun, midnight + i * 1200) for i in range(73)]
     ahead = [t for t in sky.crossings(now, now + 86400, lat, lon) if t[0] > now]
-    share, waxing = sky.lit(now), sky.phase(now) < 180
+    share = sky.lit(now)
     scene = {'sun': spot(sky.sun, now), 'path': [p for p in path if p['up'] > -0.8],
              'moon': {**spot(sky.moon, now), 'lit': round(share, 3), 'limb': round(sky.limb(now, lat, lon), 1),
-                      'text': f"moon {share * 100:.0f}%, {'waxing' if waxing else 'waning'}"}}
+                      'text': f'{share * 100:.0f}%'}}
     if ahead:
         scene['turn'] = f"{'sunrise' if ahead[0][1] else 'sunset'} {clock(ahead[0][0])}"
     return scene
