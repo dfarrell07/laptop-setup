@@ -915,6 +915,19 @@ def burner_note(interrupted, remove):
             '`make fleet-post-sign` says whether it is gone)'), interrupted
 
 
+def scheduler_note(home, env):
+    """What the last line says when the scheduler took a catalog before and refuses what a stopped run left installed."""
+    if accepted_state(home)[0] is None:
+        return ''
+    try:
+        result = subprocess.run([str(home / '.local/bin/delegate-cron'), 'verify'], env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                                check=False, timeout=60)
+    except (OSError, subprocess.SubprocessError, KeyboardInterrupt):
+        return ''
+    return ('; the scheduler is stopped: it starts nothing until the catalog that is installed now is signed, which the next '
+            '`make fleet-sign` does') if result.returncode else ''
+
+
 def swarm_floor_refusal(argv, env, cwd, log):
     """Why `agent-swarm apply` would refuse the installed spec (`plan --require-apply` exits nonzero then; an older tool without the flag
     exits 2, so it refuses too), or None only when that plan exits 0. Run before the first
@@ -1165,6 +1178,8 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
         if partial or any(name.startswith('delegate-cron/') for name in kept):  # a catalog signature that stayed is live too
             burner, interrupted = burner_note(interrupted, lambda: remove_burner(make, logpath, env, root, out))
             note += burner
+        if not cron_live or 'delegate-cron' in bad:
+            note += scheduler_note(home, env)
         done = cron_live and swarm_live and not bad
         if done:
             note += ('; both signatures are in place and applied, so no touch is left: after the fix an agent can finish with '
