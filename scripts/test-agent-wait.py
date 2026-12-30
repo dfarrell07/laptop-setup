@@ -283,9 +283,11 @@ class AgentWaitTests(unittest.TestCase):
         self.assertIn('syntax', err)
         self.assertLess(time.monotonic() - start, 5)
 
-    def test_cmd_that_parses_only_with_a_shell_option_set_in_the_test_is_not_refused(self):
-        # bash parses an extglob pattern only once extglob is on, and sh -n never runs the shopt line
-        test = 'shopt -s extglob\ncase ab in @(ab|cd)) exit 0;; esac; exit 1'
+    def test_cmd_that_passes_is_not_refused_for_what_sh_n_cannot_parse(self):
+        # sh -c reads line by line and exits before the last line, sh -n reads them all (as with a bash extglob
+        # pattern after its shopt line, which dash has not)
+        test = 'exit 0\n)'
+        self.assertEqual(subprocess.run(['sh', '-n', '-c', test], capture_output=True).returncode, 2)
         self.assertEqual(subprocess.run(['sh', '-c', test]).returncode, 0, 'the test is valid under sh -c here')
         code, out, err = wait('--timeout', '30s', '--every', '1s', 'cmd', test)
         self.assertEqual(code, 0, err)
