@@ -95,7 +95,8 @@ class Validate(unittest.TestCase):
     def test_names_that_only_look_like_tokens_pass(self):
         for fine in ('sk-ssh-ed25519-cert-v01@openssh.com', 'fix-sk-learn-compatibility-in-the-notebook', 'xapp-config-for-slack',
                      'Bearer roles/claude/files/agent-notes.py',
-                     'Bearer /roles/claude/files/agent-notes-v2.py is next'):
+                     'Bearer /roles/claude/files/agent-notes-v2.py is next',
+                     'forbearer a1a1a1a1a1a1a1a1a1a1', 'Bearer roles/claude/files/agent-notes is next'):
             with self.subTest(fine=fine):
                 self.check(ready_evidence=fine)
     def test_ssh_security_key_type_names_are_not_taken_for_secrets(self):
@@ -106,7 +107,7 @@ class Validate(unittest.TestCase):
     def test_secrets_are_refused(self):
         for bad in ('ghp_' + 'a' * 30, 'AKIA' + 'A' * 16, '-----BEGIN OPENSSH PRIVATE KEY-----', 'password: hunter2hunter2',
                     'sk-proj-' + 'a' * 30, 'sk-ant-api03-' + 'a' * 30, 'github_pat_' + 'a' * 30, 'xapp-1-' + 'A' * 20,
-                    'Bearer ' + 'a1.' * 10, 'Bearer Zm9v/YmFyYmF6cXV4MTIzNDU2Nzg5MA=='):
+                    'Bearer ' + 'a1.' * 10, 'Bearer Zm9v/YmFyYmF6cXV4MTIzNDU2Nzg5MA==', 'Bearer Zm9v/YmFyYmF6cXV4MTIzNDU2Nzg5MA.'):
             with self.subTest(bad=bad), self.assertRaisesRegex(review.ReviewError, 'secret'):
                 self.check(ready_evidence=bad)
 

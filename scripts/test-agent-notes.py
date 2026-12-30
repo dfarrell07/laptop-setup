@@ -418,7 +418,8 @@ class Policy(NotesCase):
         for payload in ({'token': ['y' * 12]}, {'credentials': {'value': 'y' * 12}}, {'a': {'secretKey': [{'b': 'y' * 12}]}}):
             with self.subTest(payload=payload):
                 self.assertIn('secret', self.refused('--area', 'review', '--id', 'i', '--event', 'item', payload=payload))
-        done = self.m1.append('review', 'i', 'item', {'token': ['short'], 'tokenizer': {'v': 'y' * 12}})
+        done = self.m1.append('review', 'i', 'item', {'token': ['short'], 'tokenizer': {'v': 'y' * 12},
+                                               'token_usage': {'cache_read': 12}})
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_a_payload_nested_too_deep_is_refused_for_that_and_not_as_a_secret(self):
