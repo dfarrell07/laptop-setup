@@ -199,7 +199,11 @@ def check(argv, out):
     for name, was, is_now in moved:
         out(f'fleet-hashes-check: MOVED {name}: pinned {was}, {seen} now {is_now}')
     out(f'the todo item must carry: catalog sha256 {now[0]} and swarm digest {now[1]}')
-    out('restage on this machine (python3 scripts/stage-delegate-cron.py, and the swarm spec), then update the todo-here item with these values')
+    if args.here:  # the owner is waiting to sign: what is his and what is not
+        out('nothing was signed or changed: what you would sign is no longer what the item was written for. Ask an agent to review the change '
+            'and update the item with these values, then run make fleet-sign again')
+    else:
+        out('review the change, then update the todo-here item with these values (fleet-sign stages the catalog again itself)')
     return 1
 
 
