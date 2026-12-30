@@ -2262,6 +2262,23 @@ class TickTests(Base):
         self.assertEqual(self.env.log().count('the clock went back'), 1)
 
 
+    def test_a_weekly_fire_a_wrong_clock_replaced_still_runs_once_the_clock_is_right(self):
+        self.env.write_catalog([task(cron='30 6 * * 2')])
+        self.env.cfg({'run_codes': [3]})  # booted without a network: nothing can start
+        self.env.tick(self.at(6, 0))  # a Tuesday; off over 06:30, and back at noon with a clock eight days ahead
+        self.env.tick(self.at(12, 0) + 8 * 86400)
+        self.env.tick(self.at(12, 1) + 8 * 86400)
+        self.assertEqual(self.env.state()['tasks']['t1']['pending'], int(self.at(6, 30) // 60) + 7 * 1440)
+        self.env.tick(self.at(12, 10))
+        self.assertEqual(self.env.state()['tasks']['t1']['pending'], int(self.at(6, 30) // 60))
+        self.env.finish(0)
+        self.env.tick(self.at(13, 15))
+        self.assertEqual(len(self.env.calls('run')), 2)  # the refused one and this
+        self.env.tick(self.at(12, 0) + 3 * 86400)
+        self.env.tick(self.at(12, 0) + 2 * 86400)  # a step back with nothing waiting brings nothing back
+        self.env.tick(self.at(12, 1) + 2 * 86400)
+        self.assertEqual(len(self.env.calls('run')), 2)
+
     def test_a_big_step_back_forgets_a_fire_a_wrong_clock_made_so_the_real_time_runs(self):
         self.env.write_catalog([task(cron='0 12 * * *')])
         self.env.finish(0)
