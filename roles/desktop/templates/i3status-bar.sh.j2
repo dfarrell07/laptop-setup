@@ -493,11 +493,12 @@ shrink_text() { # name text level: sets shrunk, the text at that level
 declare -A held=() held_before=() held_in=()
 hold_s=150
 hold_words() { # field text: sets shrunk, the text with its words at their held widths
-  local LC_ALL=C.UTF-8 word key i=0 w span=$((SECONDS / hold_s)) pad out=
+  local LC_ALL=C.UTF-8 id word key i=0 w span=$((SECONDS / hold_s)) pad out=
   local -a words
   read -ra words <<<"$2"
-  for word in "${words[@]}"; do
-    key=$1/${#words[@]}/$((i++))
+  id=${1//[![:alnum:]\/._-]/_}  # a VPN's name must not be read as code in the arithmetic below (bash < 5.2)
+  for word in ${words[@]+"${words[@]}"}; do  # bash < 4.4: an empty array is unbound under set -u
+    key=$id/${#words[@]}/$((i++))
     if [[ ${held_in[$key]:-} != "$span" ]]; then
       held_before[$key]=0
       [[ ${held_in[$key]:-} != "$((span - 1))" ]] || held_before[$key]=${held[$key]}
@@ -523,6 +524,7 @@ shrink_line() { # level: rewrites $line from its clear forms
       field=${blk#*'"name":"'}
       field=${field%%\"*}
       [[ ! $blk =~ \"instance\":\"([^\"]*)\" ]] || field+=/${BASH_REMATCH[1]}
+      [[ $field != vpn-nm* ]] || field=vpn/$text  # named by position: another VPN must not take its width
       hold_words "$field/$1" "$shrunk"
       [[ $shrunk == "$text" ]] || line=${line/"$blk"/"${blk/"\"full_text\":\"$text\""/"\"full_text\":\"$shrunk\""}"}
       rest=${rest#*"$blk"}

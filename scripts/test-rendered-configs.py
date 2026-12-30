@@ -992,6 +992,18 @@ class RenderedConfigTests(unittest.TestCase):
         # nothing reserved before it was needed; grows at once; holds; shrinks once the room has gone unused for long
         self.assertEqual(out, 'NET 9K|\nNET 999K|\nNET   9K|\nNET 9K|\n')
 
+    def test_bar_holds_each_field_apart_from_the_others(self):
+        script = self.read('bar_status')
+        functions = ''.join(re.search(rf'^{name}\(\) \{{.*?^\}}$\n', script, re.M | re.S).group(0)
+                            for name in ('shrink_text', 'hold_words', 'shrink_line'))
+        block = '{"name":"%s","instance":"%s","full_text":"%s"}'
+        wide = block % ('disk_info', '/', '/ 259G/952G') + block % ('vpn-nm0', '', 'a-long-vpn-name up')
+        narrow = block % ('disk_info', '/tmp', '/tmp 1G/1T') + block % ('vpn-nm0', '', 'lab up')
+        run = functions + ('declare -A held=() held_before=() held_in=(); hold_s=150\n'
+                           f"for line in '{wide}' '{narrow}'; do shrink_line 0; done; printf %s \"$line\"")
+        out = subprocess.run(['bash', '-uc', run], capture_output=True, text=True, check=True, timeout=30).stdout
+        self.assertEqual(out, narrow)
+
     def run_bar(self, script_text, directory, i3status_updates, stubs=None, env=None, timeout=60):
         """Run a rendered Linux bar wrapper against a stub i3status that prints the given update arrays (JSON text;
         a `sleep N` entry moves the script's clock, bash's SECONDS, on by N without waiting); returns the decoded arrays, one
