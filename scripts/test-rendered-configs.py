@@ -3977,26 +3977,17 @@ class MacTaskTests(unittest.TestCase):
             claude_queue_timeout=1800, dotfiles_github_user='u', dotfiles_homebrew_prefix='/opt/homebrew')
         self.assertEqual(plistlib.loads(text.encode())['ProcessType'], 'Standard')
 
-    def test_agentd_restart_job_is_not_throttled_as_background(self):
-        """Restarting the only session starts a new tmux server from this job: launchd's Background type would throttle every agent
-        that server holds from then on."""
+    def test_jobs_whose_children_outlive_them_are_not_throttled_as_background(self):
+        """The tmux server a restart starts holds every later agent, and a tick's runs work under a time limit: both keep the job's
+        class, and launchd's Background would throttle them. delegate-cron's low priority is the systemd unit's own."""
         import plistlib
-        text = jinja2.Environment(undefined=jinja2.StrictUndefined, autoescape=False).from_string(
-            (ROOT / 'roles/claude/templates/agentd-restart.plist.j2').read_text()).render(
-            ansible_facts={'user_dir': '/Users/u'}, ansible_managed='test', dotfiles_github_user='u')
-        plist = plistlib.loads(text.encode())
-        self.assertEqual((plist['AbandonProcessGroup'], plist['ProcessType']), (True, 'Standard'))
-
-    def test_delegate_cron_job_is_not_throttled_as_background(self):
-        """The runs a tick starts are its children and work under a time limit: Background would throttle them. The low priority is
-        the systemd unit's own (Nice=15, idle I/O)."""
-        import plistlib
-        text = jinja2.Environment(undefined=jinja2.StrictUndefined, autoescape=False).from_string(
-            (ROOT / 'roles/claude/templates/delegate-cron.plist.j2').read_text()).render(
-            ansible_facts={'user_dir': '/Users/u'}, ansible_managed='test')
-        plist = plistlib.loads(text.encode())
-        self.assertEqual((plist['AbandonProcessGroup'], plist['ProcessType']), (True, 'Standard'))
-        self.assertEqual((plist['Nice'], plist['LowPriorityIO']), (15, True))
+        for name, low in (('agentd-restart', (None, None)), ('delegate-cron', (15, True))):
+            text = jinja2.Environment(undefined=jinja2.StrictUndefined, autoescape=False).from_string(
+                (ROOT / f'roles/claude/templates/{name}.plist.j2').read_text()).render(
+                ansible_facts={'user_dir': '/Users/u'}, ansible_managed='test', dotfiles_github_user='u')
+            plist = plistlib.loads(text.encode())
+            self.assertEqual((plist['AbandonProcessGroup'], plist['ProcessType']), (True, 'Standard'), name)
+            self.assertEqual((plist.get('Nice'), plist.get('LowPriorityIO')), low, name)
 
     def test_launchd_plist_values_escape_xml_metacharacters(self):
         """Dynamic plist strings remain valid XML when a path or label contains XML metacharacters."""
