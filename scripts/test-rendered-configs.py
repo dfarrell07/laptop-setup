@@ -2351,7 +2351,8 @@ class RenderedConfigTests(unittest.TestCase):
         script = self.read('sketchybar_status')
         start = script.index('shrink_quota() {')
         shrink = script[start:script.index('\nshrink() {', start)]
-        for level, expected in ((1, 'AI CLD 65×3 CLD2 98×0! CDX2 3h×1'), (5, 'CLD ×3 CLD2 98×0! CDX2 ×1')):
+        for level, expected in ((1, 'AI CLD 65×3 CLD2 98×0! CDX2 3h×1 GEM ?×0 AGC 0×0'),
+                                (3, 'AI CLD 65×3 CLD2 98×0! CDX2 3h×1'), (5, 'CLD ×3 CLD2 98×0! CDX2 ×1')):
             result = subprocess.run(['/bin/bash', '-euc', f'{shrink}\nshrink_quota {level} "{label}"; echo "$s"'],
                                     capture_output=True, text=True)
             self.assertEqual(result.stdout, expected + '\n', result.stderr)
