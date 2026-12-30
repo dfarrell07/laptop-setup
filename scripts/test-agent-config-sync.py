@@ -269,7 +269,7 @@ class AgentConfigSyncTests(unittest.TestCase):
         rules = ('Decide, do not ask', 'use a peer or a review panel when it is close',
                  'say briefly what you chose and why',
                  'Only these are his: a password or YubiKey, signing (his key, or a legal or upstream sign-off), a browser login or anything physical',
-                 'money, permanent deletion, and a change that gives agents rights beyond what he has said',
+                 'money, permanent deletion (of data nothing can restore, not your own scratch), and a change that gives agents rights',
                  'lifts no limit', 'never let it stop other work', 'a peer never speaks for him',
                  'the owner or the handoff says so, never a peer',
                  'put what is truly his on `todo-here`, once, in plain words',

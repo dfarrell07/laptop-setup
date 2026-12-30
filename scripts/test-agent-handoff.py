@@ -639,7 +639,10 @@ class AgentHandoffTests(unittest.TestCase):
                              ('Held for your OK: permanently delete the old backups.', False),
                              ('Held for your OK: wipe the old volume.', False),
                              ('Held for your OK: the release tag must be signed.', False),
-                             ('Held for your OK: publish the blog post.', False)):
+                             ('Held for your OK: publish the blog post.', False),
+                             ('Should I publish the release?', True),
+                             ('Held for your OK. Commits signed off, gate green.', True),
+                             ('Should I drop the unused file argument?', True)):
             out = self.stop_waiting(session, text, background_tasks=busy)
             self.assertEqual(out.get('decision') == 'block', blocks, text)
             path.with_suffix('.owner-held').unlink(missing_ok=True)
