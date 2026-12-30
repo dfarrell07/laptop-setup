@@ -738,7 +738,7 @@ def read_notes(area, item_id=None, since=None, latest=False, out=None, err=None,
     if latest:
         by_author = {}  # an author's counter says which note is newer, whatever its clock said; timestamps only rank authors
         for r in records:
-            if (r['id'], r['author']) not in by_author or r['counter'] > by_author[(r['id'], r['author'])]['counter']:
+            if (r['id'], r['author']) not in by_author or r['counter'] >= by_author[(r['id'], r['author'])]['counter']:  # a reused counter: the later time
                 by_author[(r['id'], r['author'])] = r
         newest = {}
         for r in sorted(by_author.values(), key=lambda r: (r['ts'], r['author'])):

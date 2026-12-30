@@ -372,6 +372,13 @@ class Journals(NotesCase):
         time.time = real
         _, latest = self.m1.read('journal', '--id', self.KEY, '--latest')
         self.assertEqual([r['payload']['run'] for r in latest], ['r2'])
+        mod.last_counter = lambda *a: 1     # a machine that lost its counter reuses one: the later note wins
+        for run in ('r3', 'r4'):
+            time.time = lambda shift=int(run[1]) * 1000: real() + shift
+            mod.append('journal', self.KEY, 'update', json.dumps(self.entry(run)).encode())
+        time.time = real
+        _, latest = self.m1.read('journal', '--id', self.KEY, '--latest')
+        self.assertEqual([r['payload']['run'] for r in latest], ['r4'])
 
     def test_a_refused_entry_writes_nothing_and_a_missing_setup_is_exit_4(self):
         done = self.m1.append('journal', self.KEY, 'update', self.entry('r1', summary='token: ghp_' + 'a' * 36))
