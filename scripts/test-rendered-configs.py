@@ -2651,7 +2651,8 @@ class RenderedConfigTests(unittest.TestCase):
             query.write_text('#!/bin/sh\n[ "$1" = --query ] && printf \'"w":2560.0000,\\n "w": 1470.0000,\\n\'\nexit 0\n')  # a paint exits 0, as sketchybar does
             query.chmod(0o755)
             ten = '\\n'.join(map(str, range(1, 11)))
-            stubs = {'__dir': name, 'aerospace': f'case "$*" in *--all) printf "{ten}\\n";; *) echo main;; esac'}
+            stubs = {'__dir': name, 'aerospace': f'case "$*" in *--all) printf "{ten}\\n";; *) echo main;; esac',
+                     'osascript': 'echo'}  # no display has a notch
             env = {'AEROSPACE': str(Path(name, 'aerospace')), 'SKETCHYBAR': str(query)}
             self.run_sketchybar_script('sketchybar_workspaces', stubs, env)
             # 1470 less 16 of padding and gap, less nine one-digit buttons and "10" (7.826 a character, 12 a button)
@@ -2665,6 +2666,34 @@ class RenderedConfigTests(unittest.TestCase):
                              f'{1470000 - 16000 - 11 * 7826 - 10 * 12000 - 6 * 7826 - 16000}\n')
             self.run_sketchybar_script('sketchybar_workspaces', stubs, env)  # the same room: no second refit
             self.assertEqual(refits.read_text(), 'refit\n')
+
+    def test_sketchybar_workspaces_keep_the_fields_right_of_a_camera_notch(self):
+        with tempfile.TemporaryDirectory() as name:
+            query = Path(name, 'bar-query')
+            displays = Path(name, 'displays')
+            query.write_text(f'#!/bin/sh\n[ "$1" = --query ] && cat {displays}\nexit 0\n')
+            query.chmod(0o755)
+            stubs = {'__dir': name, 'aerospace': 'case "$*" in *current) echo main;; *) echo 1;; esac'}
+            env = {'AEROSPACE': str(Path(name, 'aerospace')), 'SKETCHYBAR': str(query)}
+            room, asked = Path(name, '.cache/sketchybar/room'), Path(name, 'asked')
+            unnotched = 1512000 - 16000 - 7826 - 12000
+            # (the displays, osascript: the narrowest area right of a notch in points), the room in thousandths of a
+            # point, and whether AppKit is asked
+            for display, osascript, want, asks in (
+                    (1, 'echo 663', 663000 - 12000, True),  # less the right padding and the gap, not the buttons
+                    (1, 'echo 999', 663000 - 12000, False),  # the same displays: the cached width
+                    (2, 'echo', unnotched, True),  # no notch on any display
+                    (2, 'echo 663', unnotched, False),  # which is cached too
+                    (3, 'exit 1', unnotched, True),  # not answered: the last figure stays
+                    (3, 'echo 1500', unnotched, True),  # nor cached; the narrowest display leaves less than the notch
+                    (4, 'echo 5', 0, True)):
+                with self.subTest(display=display, osascript=osascript):
+                    displays.write_text(f'"id": {display},\n"w": 2560.0000,\n "w": 1512.0000,\n')
+                    asked.write_text('')
+                    self.run_sketchybar_script('sketchybar_workspaces',
+                                               {**stubs, 'osascript': f'echo >> {asked}; {osascript}'}, env)
+                    self.assertEqual(room.read_text(), f'{want}\n')
+                    self.assertEqual(bool(asked.read_text()), asks)
 
     def test_aerospace_keeps_room_for_the_bar_only_once_it_is_built(self):
         import tomllib
