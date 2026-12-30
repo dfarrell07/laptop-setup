@@ -613,6 +613,32 @@ def atomic_write(target, data, mode):
         raise
 
 
+def signed_trees(home):
+    """{name: {rel: bytes}} of each installed tree that has a signature now, the signature and the tool's own files included."""
+    found = {}
+    for name in DIRS:
+        folder = installed_path(home, name)
+        if not (folder / SIGS[name]).is_file():
+            continue
+        files = installed_tree(home, name)
+        for rel in TOOL_FILES.get(name, (SIGS[name],)):
+            if (folder / rel).is_file():
+                files[rel] = read_regular(folder / rel)
+        found[name] = files
+    return found
+
+
+def put_back(home, name, files):
+    """The installed tree as signed_trees saw it; the signature goes first and comes back last, so it never covers other files."""
+    folder = installed_path(home, name)
+    (folder / SIGS[name]).unlink(missing_ok=True)
+    for rel in set(installed_tree(home, name)) - set(files):
+        (folder / rel).unlink(missing_ok=True)
+    for rel in sorted(files, key=lambda rel: rel == SIGS[name]):
+        (folder / rel).parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(folder / rel, files[rel], 0o600)
+
+
 def config_after(text, signer):
     """config.yml as a run leaves it (both switches on, the key trusted); the refusals of a config this cannot edit are made here."""
     return add_signer(set_bool(set_bool(text, 'delegate_cron_enabled'), 'agent_swarm_enabled'), signer)
@@ -1064,6 +1090,7 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
     logpath = logdir / 'fleet-sign-latest.log'
     step = 'start'
     cron_live = swarm_live = False
+    before, verified = {}, set()  # the trees signed before this run, and those whose new signature verified
     try:
         logpath.unlink(missing_ok=True)  # never through a link someone left there: 'x' creates the file or fails
         with open(logpath, 'x') as log:
@@ -1077,6 +1104,7 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
                 out(f'fleet-sign: {step} (no sudo, no touch; can take several minutes on a busy machine) ...')
                 run(step, [make, 'apply', f'CHUNK={chunk}', 'NOKEY=1', 'NOSUDO=1'], log, env, cwd=root, out=out)
             step = 'install'
+            before = signed_trees(home)
             install(home, staged, stale)
             touches = 0
             # a FAIL line (a delegate that ignores DELEGATE_SCHEDULED) stops here too, with nothing signed. Both trees are checked before either touch: a swarm that would be refused (validation, or a serial not above the
@@ -1117,6 +1145,8 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
                 else:
                     out(f'fleet-sign: {step}' + (' (no touch left: you can go) ...' if step.startswith('apply') else ' ...'))
                     run(step, argv, log, env, cwd=root, out=out)
+                if step in ('delegate-cron verify', 'agent-swarm verify'):
+                    verified.add('delegate-cron' if step.startswith('delegate-cron') else 'swarm')
                 cron_live = cron_live or step == 'delegate-cron verify'
                 swarm_live = swarm_live or step == 'agent-swarm apply'
             step = 'final check'
@@ -1129,7 +1159,16 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
         bad = err.names if isinstance(err, TreeChanged) else [n for t, n in (('delegate-cron', 'delegate-cron'), ('agent-swarm', 'swarm'))
                                                               if step.startswith(t) and ('verify' in step
                                                                                          or (not isinstance(err, StepFailed) and 'sign' in step))]
-        for tree in bad:
+        restored = []
+        for tree, files in before.items():  # never a new tree under an old signature: the previous one stays in force
+            if tree in verified:
+                continue
+            try:
+                put_back(home, tree, files)
+                restored.append(tree)
+            except (OSError, StepFailed) as why:
+                kept.append(f'{tree} (could not put back the previous files: {safe(why)})')
+        for tree in (t for t in bad if t not in restored):
             try:
                 os.unlink(installed_path(home, tree) / SIGS[tree])
                 removed.append(f'{tree}/{SIGS[tree]}')
@@ -1138,6 +1177,8 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
             except OSError as why:
                 kept.append(f'{tree}/{SIGS[tree]} ({safe(why.strerror or why)})')
         note = f'; removed {", ".join(removed)}' if removed else ''
+        if restored:
+            note += f'; put back what was signed before: {", ".join(restored)}'
         if kept:
             note += f'; COULD NOT REMOVE {", ".join(kept)}, a signature that is not to be trusted: remove it by hand'
         partial = cron_live and not swarm_live and 'delegate-cron' not in bad

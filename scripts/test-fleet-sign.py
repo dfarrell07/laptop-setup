@@ -1550,6 +1550,44 @@ class FleetSign(Case):
         self.assertEqual(self.calls(), [])
 
 
+class FailedResign(Case):
+    """A run that fails puts back whatever was signed before: new files under an old signature would stop all timed work."""
+
+    def signed_before(self):
+        base = self.home / '.config/laptop-setup'
+        old = {'delegate-cron/catalog.yml': b'tasks: [old]\n', 'delegate-cron/prompts/old.md': b'old\n',
+               'delegate-cron/catalog.yml.sig': b'old cron sig\n', 'swarm/swarm.yml': b'old swarm\n',
+               'swarm/swarm.sig': b'old swarm sig\n', 'swarm/meta.json': b'{"old": 1}\n'}
+        for rel, data in old.items():
+            (base / rel).parent.mkdir(parents=True, exist_ok=True)
+            (base / rel).write_bytes(data)
+        return base, old
+
+    def installed(self, base):
+        return {p.relative_to(base).as_posix(): p.read_bytes() for p in base.rglob('*') if p.is_file()}
+
+    def test_a_failure_before_either_signature_puts_both_previous_trees_back(self):
+        for failing in ('delegate-cron validate', 'agent-swarm validate', 'agent-swarm plan', 'delegate-cron sign',
+                        'delegate-cron verify'):
+            with self.subTest(failing):
+                base, old = self.signed_before()
+                self.out.clear()
+                os.environ['FLEET_FAIL'] = failing
+                self.assertEqual(self.go(), 1, self.text())
+                self.assertEqual(self.installed(base), old, self.text())
+                self.assertIn('put back what was signed before: delegate-cron, swarm', self.text())
+
+    def test_a_failure_of_the_second_signature_keeps_the_new_catalog_and_puts_the_old_swarm_back(self):
+        base, old = self.signed_before()
+        os.environ['FLEET_FAIL'] = 'agent-swarm sign'
+        self.assertEqual(self.go(), 1, self.text())
+        now = self.installed(base)
+        self.assertEqual({k: v for k, v in now.items() if k.startswith('swarm/')},
+                         {k: v for k, v in old.items() if k.startswith('swarm/')}, self.text())
+        self.assertEqual(now['delegate-cron/catalog.yml'], self.stage.joinpath('delegate-cron/catalog.yml').read_bytes())
+        self.assertIn('put back what was signed before: swarm', self.text())
+
+
 class StaleStaging(Case):
     """The staging is older than the checkout (a `make pull` brought new prompts): the real stager in a real git checkout."""
 
