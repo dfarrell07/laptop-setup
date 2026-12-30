@@ -214,7 +214,7 @@ stop     end it and remove its worktree when nothing would be lost (kept, and sa
          "kept-worktree: PATH"). --if-no-typing: refused when a key was pressed in an attached terminal within the hour, a
          control-mode client is attached or tmux does not say. --if-swarm PAIR DIR: refused unless the swarm started S, on PAIR with --dir DIR. --if-dead: refused while S runs
 wait     S [--timeout SECONDS]: block until S wrote its result (prints "result: PATH", exit 0), or ended without one (exit 1), or the
-         deadline passed (default 2700, at most 43200; exit 124). Read-only: run it as a background job
+         deadline passed (exit 124). SECONDS: 1 to 43200, no leading zero, default 2700. Read-only: run it as a background job
 stalled  the running sessions that look stuck, one tab-separated line each: session, pair, kind and detail. Kind
          login, error, unchecked or limit: a sign-in or usage-limit phrase at the bottom of its screen, unchanged for 5
          minutes (login only when the account says it is signed out; limit-menu: claude waits for a key there). Kind
@@ -2784,14 +2784,14 @@ _launch) [ $# = 2 ] || exit 2; launch "$2" ;;
 stalled) [ $# = 1 ] || die "usage: agent-start stalled" 2; stalled ;;
 wait) # one blocking call for any harness: run it as a background job, as agent-wait is
 	{ [ $# = 2 ] || { [ $# = 4 ] && [ "$3" = --timeout ]; }; } || die "usage: agent-start wait S [--timeout SECONDS]" 2
-	secs=${4:-2700}
+	secs=${4-2700}
 	case $secs in '' | *[!0-9]* | 0*) die "--timeout is a whole number of seconds, 1 to 43200" 2 ;; esac
 	[ "$secs" -le 43200 ] || die "--timeout is a whole number of seconds, 1 to 43200" 2
 	known "$2"
 	end=$((SECONDS + secs))
 	while :; do
+		load_live # first: a harness that wrote its result and exited meanwhile is seen as done, not as gone
 		[ ! -f "$RESULTS/$2.md" ] || { echo "result: $RESULTS/$2.md"; exit 0; }
-		load_live
 		alive "$2" || { echo "$2 ended with no result"; exit 1; }
 		[ "$SECONDS" -lt "$end" ] || { echo "$2 wrote no result in $secs s"; exit 124; }
 		sleep 2

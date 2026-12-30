@@ -1716,13 +1716,16 @@ class AgentStartListStopReap(AgentStartBase):
         out = self.start('wait', done)
         self.assertEqual((out.returncode, out.stdout), (0, f'result: {result}\n'), out.stderr)
         self.tmux('kill-session', '-t', f'={gone}')
+        (self.state() / f'results/{gone}.md').write_text('ok\n')  # wrote it, then went: done, not gone
+        self.assertEqual(self.start('wait', gone).returncode, 0)
+        (self.state() / f'results/{gone}.md').unlink()
         out = self.start('wait', gone, '--timeout', '30')
         self.assertEqual((out.returncode, out.stdout), (1, f'{gone} ended with no result\n'), out.stderr)
         t0 = time.time()
         out = self.start('wait', busy, '--timeout', '2')  # still running, nothing written
         self.assertEqual((out.returncode, out.stdout), (124, f'{busy} wrote no result in 2 s\n'), out.stderr)
         self.assertLess(time.time() - t0, 10)
-        for bad in (('wait',), ('wait', busy, '--timeout'), ('wait', busy, '--timeout', '0'), ('wait', busy, '--timeout', 'x'),
+        for bad in (('wait',), ('wait', busy, '--timeout'), ('wait', busy, '--timeout', '0'), ('wait', busy, '--timeout', 'x'), ('wait', busy, '--timeout', ''), ('wait', busy, '--timeout', '007'),
                     ('wait', busy, '--timeout', '99999'), ('wait', busy, 'extra')):
             self.assertEqual(self.start(*bad).returncode, 2, bad)
         self.assertIn("no session 'nope'", self.start('wait', 'nope').stderr)
