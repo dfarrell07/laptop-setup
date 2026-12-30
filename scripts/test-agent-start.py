@@ -2637,6 +2637,7 @@ class AgentStartSwarm(AgentStartBase):
         self.assertNotIn('Then stop:', argv[-1])
         self.assertNotIn('When you are done', argv[-1])
         self.assertIn('When you finish a task, append a short summary to ', argv[-1])
+        self.assertIn('Settle any other question yourself, with a review panel where it is close', argv[-1])
         self.assertIn('Then keep to the `Standing:` line in your handoff; the swarm keeps this session running. Messages from',
                       argv[-1])
 
