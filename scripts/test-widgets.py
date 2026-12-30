@@ -52,14 +52,30 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(collect.tokens_card(None)['rows'][0]['color'], 'warn')
 
     def test_network_totals_come_from_the_bars_samples(self):
+        mib, at = 2**20, NOW * 1000
         with tempfile.TemporaryDirectory() as name:
-            samples = Path(name, 'netsum')
-            at = NOW * 1000
-            samples.write_text(f'{at - 310000} en0 0 0\n{at - 70000} en1 5 5\n{at - 65000} en0 1048576 0\n'
-                               f'{at} en0 3145728 2048\n')
-            rows = [r['text'] for r in collect.net_card(samples, NOW)['rows']]
-            self.assertEqual(rows, ['1 min:  down 2.0M, up 2.0K', '5 min:  down 3.0M, up 2.0K', '15 min:  not yet known'])
-            self.assertIsNone(collect.net_card(samples, NOW + 600))
+            samples = Path(name, '.cache/sketchybar/netsum')
+            samples.parent.mkdir(parents=True)
+
+            def moved(*lines, now=NOW):
+                samples.write_text(''.join(f'{at - ago} {dev} {rx} {tx}\n' for ago, dev, rx, tx in lines))
+                card = collect.net_card(samples, now)
+                return card and [r['text'].partition(':  ')[2] for r in card['rows']]
+
+            last = (0, 'en0', 2000 * mib, 2048)
+            # 1 min: the other interface is passed over; 5 min: too old for its window; 15 min: none
+            self.assertEqual(moved((331000, 'en0', 0, 0), (70000, 'en0', 800 * mib, 0), (65000, 'en1', 5, 5), last),
+                             ['down 1.1G, up 0.0M', 'not yet known', 'not yet known'])
+            # a counter that went back: nothing before counts, though the latest is above the old sample
+            self.assertEqual(moved((300000, 'en0', 1000 * mib, 0), (200000, 'en0', 1, 0), last), ['not yet known'] * 3)
+            self.assertEqual(collect.amount(1023 * mib), '1023M')
+            self.assertEqual(collect.amount(mib - 1), '0.9M')
+            self.assertIsNotNone(moved(last, now=NOW + 119))
+            self.assertIsNone(moved(last, now=NOW + 121))
+            samples.write_text(f'junk\n\n{at} en0 1 1\n')
+            self.assertIsNotNone(collect.net_card(samples, NOW))
+            samples.write_text(f'{int(time.time() * 1000)} en0 1 1\n')
+            self.assertIn('Network', [c['title'] for c in collect.collect({}, Path(name), Path(name))['cards']])
             self.assertIsNone(collect.net_card(Path(name, 'none'), NOW))
 
     def test_network_answers_are_cached_and_a_failure_keeps_the_last_good_one(self):
