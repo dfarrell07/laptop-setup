@@ -117,9 +117,10 @@ def run_json(argv):
         why = (f'exit {error.returncode}' if isinstance(error, subprocess.CalledProcessError)
                else getattr(error, 'strerror', None) or ('timed out' if isinstance(error, subprocess.TimeoutExpired)
                                                          else str(error)))
-        said = (getattr(error, 'stderr', None) or '')
+        # only curl's: another program's stderr may name accounts or tokens
+        said = (getattr(error, 'stderr', None) or '') if Path(argv[0]).name == 'curl' else ''
         said = said.decode(errors='replace') if isinstance(said, bytes) else said
-        said = re.sub(r'https?://\S+|[\w-]{32,}', '...', said).strip()[-300:]  # nor an address or a token it repeats
+        said = re.sub(r'https?://\S+|[\w-]{32,}', '...', said, flags=re.I).strip()[-300:]  # nor an address or a token it repeats
         print(f'{Path(argv[0]).name}: {why}' + (f': {said}' if said else ''), file=sys.stderr)
         return None
 
@@ -740,7 +741,10 @@ def located(location):
     is set; an error for one that cannot be read, a misspelt or missing lat or lon included."""
     if not location:
         return {}
-    return {**location, 'lat': number(location.get('lat'), 2), 'lon': number(location.get('lon'), 2)}
+    try:
+        return {**location, 'lat': number(location.get('lat'), 2), 'lon': number(location.get('lon'), 2)}
+    except (TypeError, ValueError, AttributeError) as error:
+        raise ValueError(f'lat or lon is not a number ({type(error).__name__})') from None  # never the typed value
 
 
 def collect(config, cache, home):
