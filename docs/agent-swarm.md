@@ -373,7 +373,7 @@ ones, a content mark, a folder that is personal only) is asked again at every ru
 others wait) until six have been refused since the agent's last successful
 start; after that ensure asks once an hour, since each is a launch (a worktree made and removed). So the agents start by
 themselves within an hour of the sign-in, the reset or the fix; `agentd start NAME` starts one at once and shows the
-message. Only a start whose screen shows the message within about 2 seconds is refused so. A session that shows it
+message. Only a start whose screen shows the message within about 15 seconds is refused so. A session that shows it
 later, or whose login or usage runs out while it works, counts as running and can stay on that message, after the reset
 too, until it gets another one: `agentd list` marks it stalled, and `agentd stop NAME` has the next run start it again
 from its handoff. Just before each start ensure rechecks that the applied spec is the one it read and leaves the agent to the next run

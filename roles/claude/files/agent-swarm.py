@@ -2297,6 +2297,9 @@ def offline(settings, agent):
     return ''
 
 
+START_SETTLE = '150'  # tenths of a second agent-start watches a start: a spent account shows only after claude's first request
+
+
 def start_standing(settings, agent, prompt_path, row=None):
     """agent-start run for one standing agent, from the verified snapshot's prompt. Returns (session or None, message, exit).
     An earlier worktree the start moved aside (the fresh one takes its path) is put in row['kept_worktree'], started or not."""
@@ -2306,7 +2309,8 @@ def start_standing(settings, agent, prompt_path, row=None):
     argv += session_flags(agent, settings)
     try:
         # bytes, decoded here, and lines end at a newline only: a CR, NEL or U+2028 inside one is part of it
-        run = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=400)
+        run = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=400,
+                             env={'AGENT_START_SETTLE': START_SETTLE, **os.environ})
         stdout, stderr = (b.decode('utf-8', 'replace') for b in (run.stdout, run.stderr))
     except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
         return None, 'agent-start run could not run: %s' % exc, 1
