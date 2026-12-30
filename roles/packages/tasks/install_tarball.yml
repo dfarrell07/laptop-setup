@@ -32,7 +32,7 @@
       when:
         - not ansible_check_mode  # downloads into a temp dir that check mode never creates
         - >-
-          version_string not in (_install_tarball_check.stdout + _install_tarball_check.stderr)
+          _install_tarball_check.rc != 0 or version_string not in (_install_tarball_check.stdout + _install_tarball_check.stderr)
       block:
         - name: "Create atomic temporary directory for {{ binary_name }}"
           ansible.builtin.tempfile:

@@ -44,13 +44,18 @@
 
 - name: Determine whether hardened sshd will accept any key
   vars:
+    # Linux hardens before the key replacement. On macOS desktop runs after it.
+    _pf_mac: "{{ ansible_facts.system | default('Linux') == 'Darwin' }}"
+    _pf_sshd_tags: "{{ ['all', 'tagged', 'become'] + (['desktop'] if _pf_mac else ['system', 'sys_remote_access']) }}"
     _pf_hardening_selected: >-
-      {{ ansible_run_tags | default(['all']) | intersect(['all', 'tagged', 'system', 'sys_remote_access', 'become']) | length > 0
-         and ansible_skip_tags | default([]) | intersect(['all', 'tagged', 'system', 'sys_remote_access', 'become']) | length == 0 }}
+      {{ ansible_run_tags | default(['all']) | intersect(_pf_sshd_tags) | length > 0
+         and ansible_skip_tags | default([]) | intersect(_pf_sshd_tags) | length == 0
+         and (desktop_macos_remote_login | default(true) | bool if _pf_mac else not csb_rhel | default(false)) }}
   ansible.builtin.set_fact:
+    # load_secrets.yml independently validates every exclusive key replacement.
     _pf_ssh_login_ok: >-
-      {{ _pf_decoded_authorized_keys.rc == 0
-         or (not (_pf_hardening_selected | bool) and _secret_authorized_keys_ready | default(false) | bool) }}
+      {{ not _pf_hardening_selected or _pf_decoded_authorized_keys.rc == 0
+         or (_pf_mac and _secret_authorized_keys_ready | default(false) | bool) }}
 
 - name: Notice — no SSH login key yet (console run)
   ansible.builtin.debug:

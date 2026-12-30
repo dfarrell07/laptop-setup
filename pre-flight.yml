@@ -52,11 +52,13 @@
       tags: [always]
 
     - name: Capture real user identity for early checks
+      vars:
+        _account: >-
+          {{ lookup('ansible.builtin.pipe', (ansible_playbook_python | quote) ~
+             ' -I -c "import json,os,pwd; u=pwd.getpwuid(os.getuid()); print(json.dumps([u.pw_name,u.pw_dir]))"') | from_json }}
       ansible.builtin.set_fact:
-        real_user_home: >-
-          {{ lookup('pipe', 'python3 -I -c "import pwd,os; print(pwd.getpwuid(os.getuid()).pw_dir)" 2>/dev/null') | default(lookup('env',
-          'HOME'), true) }}
-        real_user_id: "{{ lookup('env', 'USER') }}"
+        real_user_id: "{{ _account[0] }}"
+        real_user_home: "{{ _account[1] }}"
       tags: [always]
 
     - name: Set OS family facts (is_linux, is_macos) for early validation

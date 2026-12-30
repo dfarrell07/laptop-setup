@@ -2281,10 +2281,10 @@ if [[ ! -f "$_ak" ]]; then
   record "authorized-keys-exists" "WARN" "$_ak missing — vault may have no auth key (ssh_auth_key_pub empty) or ssh role not yet run"
 else
   record "authorized-keys-exists" "PASS"
-  if grep -qE '^[[:space:]]*(([^[:space:]"#]+|"([^"\\]|\\.)*")+[[:space:]]+)?(ssh-ed25519|sk-ssh-ed25519@openssh\.com)[[:space:]]+[^[:space:]]' "$_ak"; then
+  if python3 -I "$SCRIPT_DIR/validate-ssh-keys.py" --any <"$_ak"; then
     record "authorized-keys-ed25519" "PASS"
   else
-    record "authorized-keys-ed25519" "WARN" "no ed25519/FIDO2 key in $_ak: hardened sshd accepts only those, so remote login would stop (RSA is rejected); make apply CHUNK=ssh_authorized_keys writes the vault keys"
+    record "authorized-keys-ed25519" "WARN" "no decodable optionless ed25519/FIDO2 bootstrap key in $_ak; make apply CHUNK=ssh_authorized_keys writes the vault keys"
   fi
   check_perms "authorized-keys-perms" "$_ak" "600"
 fi
@@ -3476,7 +3476,9 @@ if ! $USER_ONLY && [[ -z "$CONTAINER" ]] && $IS_LINUX; then
       fi
       if [[ -n "$_ssh_port" ]]; then
         if ! command -v ss &>/dev/null; then record "sshd-port-bound" "WARN" "ss not installed — cannot verify sshd binding"
-        elif _ss_out=$(ss -tlnp 2>/dev/null || true); grep -qE ":${_ssh_port}([^0-9]|$)" <<<"$_ss_out"; then record "sshd-port-bound" "PASS"
+        elif ss -Htlpn "sport = :$_ssh_port" 2>/dev/null |
+          awk -v port="$_ssh_port" '$4 ~ (":" port "$") && /\("sshd",pid=/ { found=1 } END { exit !found }'; then
+          record "sshd-port-bound" "PASS"
         else record "sshd-port-bound" "FAIL" "sshd not bound on port ${_ssh_port}"; fi
       fi
     fi
@@ -3608,18 +3610,31 @@ if ! $USER_ONLY && [[ -z "$CONTAINER" ]] && $IS_LINUX; then
   else record "tailscaled-enabled" "FAIL" "tailscaled not enabled (won't start on reboot, VPN tunnel lost)"; fi
 
   # USBGuard (verify both installed, active, and enabled)
-  if command -v usbguard &>/dev/null; then
+  if ! $_usbguard_enabled; then
+    _ug_active=$(systemctl is-active usbguard 2>/dev/null || true)
+    _ug_enabled=$(systemctl is-enabled usbguard 2>/dev/null || true)
+    # Some versions print no state for an absent unit. Confirm absence with the manager.
+    if [[ -z "$_ug_enabled" ]] && [[ "$(systemctl show usbguard --property=LoadState --value 2>/dev/null)" == not-found ]]; then
+      _ug_enabled=not-found
+    fi
+    _ug_status=FAIL
+    if [[ "$_ug_active" == inactive && "$_ug_enabled" =~ ^(disabled|masked|not-found)$ ]]; then
+      _ug_status=PASS
+    fi
+    for _ug_check in usbguard usbguard-implicit-policy usbguard-audit-backend usbguard-ipc-groups usbguard-yubikey-rule; do
+      record "$_ug_check" "$_ug_status" "USBGuard requested off, service state: $_ug_active $_ug_enabled"
+    done
+    unset _ug_check _ug_active _ug_enabled _ug_status
+  elif command -v usbguard &>/dev/null; then
     if systemctl is-active usbguard &>/dev/null && systemctl is-enabled usbguard &>/dev/null; then
       record "usbguard" "PASS"
     elif systemctl is-active usbguard &>/dev/null; then
       record "usbguard" "WARN" "usbguard active but not enabled (won't start on reboot)"
     else record "usbguard" "FAIL" "installed but usbguard.service not active"; fi
-  elif ! $_usbguard_enabled; then
-    record "usbguard" "SKIP" "system_install_usbguard: false in config.yml"
   elif grep -qiE '^ID=debian' /etc/os-release 2>/dev/null; then
     record "usbguard" "WARN" "skipped on Debian — Ansible USBGuard block is Fedora/RHEL-only (dnf/dnf5 required)"
   else record "usbguard" "FAIL" "not installed"; fi
-  if command -v usbguard &>/dev/null; then
+  if $_usbguard_enabled && command -v usbguard &>/dev/null; then
     # usbguard-daemon.conf and rules.conf are mode 0600 root: unreadable != missing
     _ug_chk() { # name severity file pattern failmsg
       if [[ ! -r "$3" && "$EUID" -ne 0 ]]; then record "$1" "WARN" "skipped — $3 requires root"

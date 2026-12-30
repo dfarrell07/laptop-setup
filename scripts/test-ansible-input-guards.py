@@ -293,6 +293,22 @@ class InputGuardTests(unittest.TestCase):
                 self.check(task, {'system_is_container': False, 'csb_rhel': False,
                                   'system_sysctl_extra': extra, 'system_sysctl_extra_additional': {}}, accepted)
 
+    def test_prefixed_managed_sysctls(self):
+        path = 'roles/system/tasks/sysctl.yml'
+        task = guard(path, 'Assert no toggle-managed')
+        defaults = yaml.safe_load((ROOT / 'roles/system/defaults/main.yml').read_text())
+        static = defaults['system_sysctl_hardening']
+        toggles = next(t for t in yaml.safe_load((ROOT / path).read_text())[1]['block']
+                       if t['name'].startswith('Resolve toggle'))['ansible.builtin.set_fact']['_sysctl_toggle_values']
+        variables = {'system_sysctl_hardening': static, '_sysctl_toggle_values': dict.fromkeys(toggles, 0),
+                     'system_sysctl_extra': {'-vm.swappiness': 10}, 'system_sysctl_extra_additional': {}}
+        self.check(task, variables, True)
+        # Exercise the real predicate separately for each key in a single play.
+        task['loop'] = [{'name': key, 'dict': {'-' + key: 1}}
+                        for key in sorted((static.keys() | toggles.keys() | {'kernel.modules_disabled'}) - {'vm.swappiness'})]
+        task['ansible.builtin.assert']['that'] = ['not (' + task['ansible.builtin.assert']['that'][0] + ')']
+        self.check(task, variables, True)
+
     def test_sysctl_extra_additional_is_checked_too(self):
         task = guard('roles/system/tasks/main.yml', 'Validate sysctl key and value format')
         self.check(task, {'system_is_container': False, 'csb_rhel': False, 'system_sysctl_extra': {},
@@ -558,6 +574,17 @@ class InputGuardTests(unittest.TestCase):
                 self.check(checks, {'ansible_facts': {'system': system}, '_secret_authorized_keys_ready': ready,
                                    '_pf_decoded_authorized_keys': {'rc': 1}},
                            accepted, SSH_ENV if over_ssh else None)
+
+        for task in checks:
+            task['tags'] = ['always']  # inherited from pre-flight.yml
+        for tags, skip, system, accepted in [
+            ('common,dotfiles', 'become,secret,sys_remote_access,ssh_authorized_keys', 'Linux', True),
+            ('sys_remote_access', '', 'Linux', False), ('desktop', '', 'Darwin', False),
+            ('desktop', 'become', 'Darwin', True),
+        ]:
+            with self.subTest(tags=tags, skip=skip):
+                self.check(checks, {'ansible_facts': {'system': system}, '_pf_decoded_authorized_keys': {'rc': 1}},
+                           accepted, dict(SSH_ENV, ANSIBLE_RUN_TAGS=tags, ANSIBLE_SKIP_TAGS=skip))
 
     def test_ssh_auth_key_types_every_line(self):
         """vault_ssh_auth_key_pub may hold backup keys, one per line: every line must pass the sshd type check."""

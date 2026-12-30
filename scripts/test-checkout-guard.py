@@ -912,6 +912,12 @@ class WrapperTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
                 self.assertIn('rejected by VERIFY_AND_RUN', result.stderr)
 
+    def test_provisioning_identity_cannot_be_overridden(self):
+        result, ran = self.run_wrapper(args=('-e', 'real_user_id=otheruser'))
+        self.assertFalse(ran)
+        self.assertEqual(result.returncode, 125)
+        self.assertIn("protected key 'real_user_id'", result.stderr)
+
     def test_computed_clone_list_cannot_be_set_from_extra_vars(self):
         """-e outranks the git_repos role's set_fact filters (SSH host allowlist, work-host drop): refuse it, in every spelling."""
         for args in (('-e', 'git_repos_filtered=[]'), ('-egit_repos_filtered=[]',), ('--extra-vars=git_repos_filtered=[]',),

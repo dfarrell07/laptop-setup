@@ -26,7 +26,7 @@
   block:
     # Genuine TOFU: for an unpinned host, skip scanning and seeding once known_hosts already has an entry so a
     # subsequent provision never silently overwrites a changed host key. Pinned hosts always verify the pin.
-    - name: Check whether known_hosts already has an entry for unpinned host {{ _ks_host }}
+    - name: Check whether known_hosts already has an entry for {{ _ks_host }}
       ansible.builtin.command:
         argv:
           - ssh-keygen
@@ -37,8 +37,8 @@
       register: _ks_existing
       check_mode: false
       changed_when: false
-      failed_when: false
-      when: _ks_fingerprint | length == 0
+      failed_when: _ks_existing.rc not in [0, 1] or _ks_existing.stderr | length > 0
+      when: not ansible_check_mode or _ssh_known_hosts_before_read.stat.exists
 
     - name: Fetch SSH host keys for {{ _ks_host }}
       ansible.builtin.command:
@@ -96,8 +96,25 @@
         - _ssh_keyscan_result is succeeded
         - (_ks_pinned_lines.stdout_lines | default([])) | length == 0
 
+    # ssh-keygen -F also finds hashed entries. Keep CA/revocation markers intact.
+    # Exclude this host from shared lines even for a matching key: known_hosts
+    # would replace the whole line when hashing the hostname and drop aliases.
+    - name: Remove stale or shared ordinary host keys after verifying the pin for {{ _ks_host }}
+      vars:
+        _ks_shared: "{{ item.split()[0] is search('[,*?]') }}"
+      ansible.builtin.replace:
+        path: "{{ ansible_facts['user_dir'] }}/.ssh/known_hosts"
+        regexp: '^{{ item | regex_escape }}$'
+        replace: "{{ '!' ~ _ks_host ~ ',\\g<0>' if _ks_shared else '' }}"
+      loop: "{{ _ks_existing.stdout_lines | default([]) | reject('match', '^\\s*[#@]') | list }}"
+      when:
+        - _ks_fingerprint | length > 0
+        - _ssh_keyscan_result is succeeded
+        - _ks_shared or item.split()[1:3] != _ks_pinned_lines.stdout_lines[0].split()[1:3]
+
     - name: Seed known_hosts entries for {{ _ks_host }}
       ansible.builtin.known_hosts:
+        path: "{{ ansible_facts['user_dir'] }}/.ssh/known_hosts"
         name: "{{ _ks_host }}"
         key: "{{ item }}"
         state: present

@@ -118,19 +118,6 @@
   when:
     - not csb_rhel
     - not system_is_container
-  register: _system_fwupd_harden
-  failed_when: false
-
-- name: Warn when fwupd hardening failed
-  ansible.builtin.debug:
-    msg: >-
-      WARNING: failed to harden /etc/fwupd/fwupd.conf (OnlyTrusted/UriSchemes):
-      {{ _system_fwupd_harden.results | selectattr('failed', 'defined') | selectattr('failed')
-         | map(attribute='msg') | list }}. fwupd may accept unsigned/non-https firmware sources.
-  when:
-    - not csb_rhel
-    - not system_is_container
-    - _system_fwupd_harden.results | default([]) | selectattr('failed', 'defined') | selectattr('failed') | list | length > 0
 
 - name: Check for firmware updates
   ansible.builtin.command:
