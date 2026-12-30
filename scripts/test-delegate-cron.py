@@ -2295,6 +2295,25 @@ class HarvestTests(Base):
         self.assertIn('stuck', self.env.log())
         self.assertEqual([c['argv'][0] for c in self.env.calls() if c['argv'][0] not in ('run', 'status')], [])
 
+    def test_a_run_whose_delegate_is_gone_for_hours_is_not_stuck_and_its_answer_is_collected(self):
+        self.start_one(timeout_min=10)
+        self.env.finish(0)
+        delegate = self.env.fake / 'delegate'
+        real = delegate.read_text()
+        for broken in (None, '#!/bin/sh\nexit 127\n'):  # no delegate, or a wrapper whose plugin is gone
+            delegate.unlink()
+            if broken:
+                delegate.write_text(broken)
+                delegate.chmod(0o755)
+            for minute in range(31, 60, 4):
+                self.env.tick(self.at(9 if broken else 7, minute))
+            self.assertEqual(len(self.env.state()['running']), 1)
+            if not broken:
+                delegate.touch()
+        delegate.write_text(real)
+        self.env.tick(self.at(10, 0))
+        self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'ok')
+
     def test_a_run_the_machine_slept_through_is_not_stuck_and_its_answer_is_collected(self):
         # delegate's limit counts awake time only, so a suspended run goes on after the wake and finishes then
         self.start_one(timeout_min=10)

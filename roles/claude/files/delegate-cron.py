@@ -2665,15 +2665,15 @@ def harvest(ctx):
         if gap > SLEEP_GAP or gap < 0:  # below 0 the clock was put back: what the jump ahead added is taken off again
             run['asleep'] = max(0, run.get('asleep', 0) + int(gap))
         run['looked'] = int(now())
-        code, _out, _why = delegate_call(ctx.settings, ['status', run['dir']], CALL_TIMEOUT)
+        code, _out, why = delegate_call(ctx.settings, ['status', run['dir']], CALL_TIMEOUT)
         age = now() - run['started'] - run.get('asleep', 0)
         outcome = {0: 'ok', 1: 'failed'}.get(code)
         if outcome is None:
             limit = 60 * (2 * run.get('timeout_min', DEFAULT_TIMEOUT_MIN) + STUCK_EXTRA_MIN)
             if code == 2 and not os.path.isdir(run['dir']):
                 outcome = 'lost'
-            elif age > limit:
-                outcome = 'stuck'
+            elif age > limit and code not in (126, 127) and why not in ('not installed', 'could not run'):
+                outcome = 'stuck'  # a delegate that is missing or cannot run says nothing of the run: asked again until it is back
             else:
                 if code not in (124,):
                     ctx.log_once('status:' + run['dir'], 'delegate status %s gave exit %d'
