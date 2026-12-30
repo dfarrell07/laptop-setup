@@ -4371,6 +4371,10 @@ class AgentStartResume(AgentStartBase):
         argv = self.argv(self.calls()[1])
         self.assertEqual(argv[argv.index('--resume') + 1], sid)
 
+    def quits_by_itself(self, seconds):
+        # a harness the owner ends: it records its call, runs that long and exits 0
+        (self.bin / 'claude').write_text(STUB.format(name='claude').replace('exec sleep 300', f'sleep {seconds}'))
+
     def test_a_revive_whose_launch_failed_is_tried_again_by_the_next_one(self):
         # agent-start-revive.service runs revive again after a failure; the failed launch wrote exited:1, which an owner's
         # own end would also leave, so revive must tell the two apart or the second try exits 0 and nothing comes back
@@ -4388,29 +4392,40 @@ class AgentStartResume(AgentStartBase):
         self.assertTrue(wait_for(lambda: len(self.calls()) == 2))
         argv = self.argv(self.calls()[1])
         self.assertEqual(argv[argv.index('--resume') + 1], sid)
-        # it came back: a later end by the harness is not a cut-off
-        self.assertFalse((self.state() / S / 'revive-try').exists())
-        subprocess.run(['tmux', '-S', str(self.sock()), 'kill-server'], check=True)
-        (self.state() / S / 'exited').write_text('0\n')
-        self.assertEqual(self.start('revive').stdout, '')
 
-    def test_a_revive_clears_the_mark_of_a_session_that_runs_after_all(self):
-        # a launch that was slow past the check still started: its failed try's mark must not outlive that
+    def test_a_revive_harness_that_ran_ends_on_its_own_account(self):
+        # the mark of a try is taken away by the launch when its harness has run long enough: the owner's later quit stays
+        # a quit, however the try was made (a slow launch past the check included), and nothing brings it back
         self.kept()
-        (self.state() / S / 'revive-try').write_text('')
-        self.assertEqual(self.start('revive').stdout, '')
+        self.reboot()
+        self.quits_by_itself(3)
+        started = self.start('revive', AGENT_START_RAN='1')
+        self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
+        self.assertTrue((self.state() / S / 'revive-try').exists())
+        self.assertTrue(wait_for(lambda: (self.state() / S / 'exited').exists(), 15))
+        self.assertEqual((self.state() / S / 'exited').read_text().strip(), '0')
         self.assertFalse((self.state() / S / 'revive-try').exists())
+        self.assertEqual(self.start('revive').stdout, '')
+        self.assertEqual(len(self.calls()), 2)
 
-    def test_another_way_back_ends_a_failed_revive_try(self):
-        # a session a resume brought back, whose later end is the owner's, must not be revived by a stale mark
+    def test_a_harness_that_died_at_once_keeps_the_mark_of_its_try(self):
+        self.kept()
+        self.reboot()
+        (self.bin / 'claude').write_text('#!/bin/sh\nexit 0\n')
+        failed = self.start('revive', AGENT_START_SETTLE='30')
+        self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
+        self.assertTrue((self.state() / S / 'revive-try').exists())
+
+    def test_another_way_back_is_not_revived_after_the_owner_quits(self):
+        # a session a resume brought back, whose mark an earlier failed try left, ends by the owner's own quit
         _, sid = self.kept()
         self.reboot()
-        (self.state() / S / 'revive-try').write_text('')
+        (self.state() / S / 'revive-try').write_text('1\n')
+        self.quits_by_itself(3)
         result = self.resume(session_id=sid)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(wait_for(lambda: (self.state() / S / 'exited').exists(), 15))
         self.assertFalse((self.state() / S / 'revive-try').exists())
-        subprocess.run(['tmux', '-S', str(self.sock()), 'kill-server'], check=True)
-        (self.state() / S / 'exited').write_text('0\n')
         self.assertEqual(self.start('revive').stdout, '')
 
     def test_a_revive_does_not_start_a_session_the_owner_quit_while_it_waited_for_the_lock(self):

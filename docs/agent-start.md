@@ -297,7 +297,9 @@ conversations, is not followed. On a resume the hook tells the session to refres
 Without S it continues each kept session that was cut off: not running, no result yet, and no exit code of its own (a
 reboot or logout took the tmux server; a session the owner quit stays ended). With the machine manager on
 ([agentd](agentd.md)) that runs at login: `agent-start-revive.service`, or `com.<user>.claude-agent-revive` on macOS.
-`--dry-run` only names them.
+`--dry-run` only names them. A try whose harness dies at once leaves a `revive-try` mark that makes the next revive count
+the session as cut off whatever exit code that harness left; the launch takes the mark away when its harness has run a
+minute, so a later quit by the owner stays a quit.
 
 Claude Code deletes transcripts idle for `cleanupPeriodDays` (30 by default), so a caller that keeps a session longer
 must keep its transcript fresh.
