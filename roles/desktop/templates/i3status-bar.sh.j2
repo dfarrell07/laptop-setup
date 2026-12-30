@@ -167,7 +167,7 @@ vpn_fields() {
 
 # NET: rates since the last update on the IPv4 default-route interface, network cards (Wi-Fi, Ethernet, USB) before
 # bridges or bonds, then lowest metric: VPN tunnels have no device and their traffic crosses the card, so it counts
-# once. Fixed width; dimmed under 1K/s down (idle or stalled). Sets net_field: a subshell would lose the sample.
+# once; dimmed under 1K/s down (idle or stalled). Sets net_field: a subshell would lose the sample.
 net_field=
 net_iface=
 net_at=0
@@ -408,9 +408,9 @@ chip_temp_milli() { # chip name
 # The text follows the workspaces open now and the display: swaybar right-aligns it and lets it run over the workspace
 # buttons at the left edge, so each update gets the longest text that fits next to the buttons (a button is its name's
 # length plus 2 characters wide; just the number with strip_workspace_name), in the room bar_room() works out from the active outputs. Little in the way: the clear
-# text; more workspaces or a smaller display: shorter, a level at a time, none of them dropping a field. Each level adds
-# to the ones before:
-#   1 shorter names (CLD 5 CDX 1 AGY 1 for Claude, Codex, Gemini), "off" for "muted", no padding in NET and WIFI
+# text; more workspaces or a smaller display: the network totals go first, then the text is shorter a level at a time, none
+# of them dropping another field. Each level adds to the ones before:
+#   1 shorter names (CLD 5 CDX 1 AGY 1 for Claude, Codex, Gemini), "off" for "muted"
 #   2 no units: %, and °C, and the one unit of the disk, NET (when both rates share it)
 #   3 no label on RAM, BAT, WIFI, NET
 #   4 no label on CPU usage and LOAD
@@ -468,10 +468,8 @@ shrink_text() { # name text level: sets shrunk, the text at that level
       ((l >= 2)) && t=${t/\%/}
       ((l >= 3)) && t=${t#BAT } ;;
     wireless)
-      if [[ $t =~ ^WIFI\ +([0-9]+)%$ ]]; then
-        v=${BASH_REMATCH[1]}
-        if ((l >= 3)); then t=$v; elif ((l >= 2)); then t="WIFI $v"; elif ((l >= 1)); then t="WIFI $v%"; fi
-      fi ;;
+      ((l >= 2)) && t=${t/\%/}
+      ((l >= 3)) && t=${t#WIFI } ;;
     volume | mic)
       ((l >= 1)) && t=${t/ muted/ off}
       ((l >= 2)) && t=${t/\%/}
@@ -479,45 +477,53 @@ shrink_text() { # name text level: sets shrunk, the text at that level
     containers) ((l >= 5)) && t=${t#CTR } ;;
     vms) ((l >= 5)) && t=${t#VM } ;;
     net)
-      if ((l >= 1)) && [[ $t =~ ^NET\ ↓\ *([^\ ]+)\ ↑\ *([^\ ]+)$ ]]; then
+      if ((l >= 2)) && [[ $t =~ ^NET\ ↓([^\ ]+)\ ↑([^\ ]+)$ ]]; then
         d=${BASH_REMATCH[1]}
         u=${BASH_REMATCH[2]}
-        if ((l >= 2)) && [[ ${d: -1} == [KMG] && ${d: -1} == "${u: -1}" ]]; then d=${d%?} u=${u%?}; fi
+        if [[ ${d: -1} == [KMG] && ${d: -1} == "${u: -1}" ]]; then d=${d%?} u=${u%?}; fi
         t="↓$d ↑$u"
         ((l >= 3)) || t="NET $t"
       fi ;;
   esac
   shrunk=$t
 }
-# The bar holds still while values change: each word of a field takes the widest it has needed in the last hold_s
-# seconds, padded on its left. It grows at once, shrinks later, and keeps no room for what it has not shown.
-declare -A held=() held_at=()
-hold_s=300
-hold_words() { # key text: sets shrunk, the text with its words at their held widths
-  local word key i=0 pad out=
+# The bar holds still while values change: each word of a field takes the widest it has been in this and the previous
+# hold_s seconds, padded on its left. It grows at once, shrinks later, and keeps no room for what it has not shown. A field
+# with another number of words is another shape, held apart.
+declare -A held=() held_before=() held_in=()
+hold_s=150
+hold_words() { # field text: sets shrunk, the text with its words at their held widths
+  local LC_ALL=C.UTF-8 word key i=0 w span=$((SECONDS / hold_s)) pad out=
   local -a words
   read -ra words <<<"$2"
   for word in "${words[@]}"; do
-    key=$1/$((i++))
-    if ((${#word} >= ${held[$key]:-0} || SECONDS - ${held_at[$key]:-0} >= hold_s)); then
-      held[$key]=${#word} held_at[$key]=$SECONDS
+    key=$1/${#words[@]}/$((i++))
+    if [[ ${held_in[$key]:-} != "$span" ]]; then
+      held_before[$key]=0
+      [[ ${held_in[$key]:-} != "$((span - 1))" ]] || held_before[$key]=${held[$key]}
+      held[$key]=0 held_in[$key]=$span
     fi
-    printf -v pad '%*s' $((held[$key] - ${#word})) ''
+    ((${#word} <= held[$key])) || held[$key]=${#word}
+    w=$((held[$key] > held_before[$key] ? held[$key] : held_before[$key]))
+    printf -v pad '%*s' $((w - ${#word})) ''
     out+=${out:+ }$pad$word
   done
   shrunk=$out
 }
 shrink_line() { # level: rewrites $line from its clear forms
-  local name rest blk re text nth
+  local name rest blk re text field
   for name in load agents cpu_usage cpu_temperature temp_GPU temp_SSD memory disk_info battery wireless volume mic \
     containers vms 'vpn[-a-z0-9]*' net netsum; do
     re="\\{\"name\":\"$name\"[^}]*\"full_text\":\"([^\"]*)\"[^}]*\\}"
-    rest=$line nth=0
+    rest=$line
     while [[ $rest =~ $re ]]; do
       blk=${BASH_REMATCH[0]}
       text=${BASH_REMATCH[1]}
       shrink_text "$name" "$text" "$1"
-      hold_words "$name/$((nth++))/$1" "$shrunk"
+      field=${blk#*'"name":"'}
+      field=${field%%\"*}
+      [[ ! $blk =~ \"instance\":\"([^\"]*)\" ]] || field+=/${BASH_REMATCH[1]}
+      hold_words "$field/$1" "$shrunk"
       [[ $shrunk == "$text" ]] || line=${line/"$blk"/"${blk/"\"full_text\":\"$text\""/"\"full_text\":\"$shrunk\""}"}
       rest=${rest#*"$blk"}
     done

@@ -255,10 +255,12 @@ processes can use `bpf()` (including package-manager dependencies) once unprivil
   up to 2 s; without sway or `jq` it assumes `desktop_i3status_fallback_chars` and ten buttons. The binding-mode box (resize mode) and tray icons are not
   counted: the text can run over them while they show. The laptop panel alone gets
   short text, a monitor alone long text, both the shorter of the two. With few workspaces open the clear text shows (`Claude 5 Codex 1 Gemini 1`, `LOAD` with three averages); with more it gets
-  shorter a level at a time and drops no field: shorter names (`CLD 5 CDX 1 AGY 1`, `VOL off`); no units (`%`, `°C`, the disk's
+  drops the network totals, then is shorter a level at a time (no other field goes): shorter names (`CLD 5 CDX 1 AGY 1`, `VOL off`); no units (`%`, `°C`, the disk's
   `G`, NET's `K`); no labels on RAM, BAT, WIFI and NET, then CPU and LOAD; then none on the temperatures, VOL, MIC, CTR and VM, with the
   agents as Claude/Codex/Gemini counts (`5/1/1`); last, only the first load average. A narrower panel needs a lower number; 0
   turns the limit off. `desktop_status_extra_temps: false` and `desktop_status_vm: false` drop fields.
+- **A gap before a value:** each word keeps the widest it has been in the last few minutes, so the bar holds still
+  while values change.
 - **No VM or CTR field:** VM and CTR are shown only above zero (checked every 30 s), so no field means no running libvirt guest
   or container, not a fault; `virsh -r -c qemu:///session list`, `qemu:///system` and `podman ps` list them.
 - **VM N:** running virtual machines, shown only above zero and checked every 30 s (`desktop_status_vm: false` drops it).

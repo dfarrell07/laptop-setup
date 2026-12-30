@@ -95,7 +95,7 @@ desktop_i3status_separator_width: 5
 # longest text that fits next to the buttons open now (a button is its number's length plus 2 characters; the bar strips
 # workspace names) on the least wide active output (swaymsg; the laptop panel alone is narrow, a monitor alone is
 # wide): much room, clear text; less, shorter a level at a time (shorter names, no units, no labels, only the first
-# load average), never dropping a field. false leaves the text at full length.
+# load average), dropping only the network totals. false leaves the text at full length.
 desktop_i3status_fit: true
 # Logical pixels one character takes (the bar font at the output's scale; 6.54 for 8 pt DejaVu Sans Mono), and the bar's
 # width in characters to assume when sway or jq cannot say (235: a 1920 px panel at scale 1.25).

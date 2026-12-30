@@ -784,7 +784,7 @@ class RenderedConfigTests(unittest.TestCase):
             script.write_text(self.read('bar_status'))
             result = subprocess.run(['bash', str(script)], capture_output=True, text=True, timeout=30,
                                     env=dict(os.environ, PATH=f'{stubs}:/usr/bin:/bin', HOME=name))
-            update = result.stdout.splitlines()[-1]
+            update = re.sub(' +', ' ', result.stdout.splitlines()[-1])  # without the held padding
             # one unit after the total when both sides share it (as RAM does); both kept when they differ
             self.assertIn('"full_text":"/ 120.5/476.9G"', update)
             self.assertIn('"full_text":"/tmp 3.1G/1.1T"', update)
@@ -934,6 +934,7 @@ class RenderedConfigTests(unittest.TestCase):
         self.assertLessEqual(int(lines[-2]), 3)  # the suspend left only the newest samples
         self.assertEqual(lines[-1], '0.9G')
 
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 5')
     def test_bar_net_history_restarts_on_another_card_or_lower_counters(self):
         script = self.read('bar_status')
         parts = [re.search(r'^%s\(\) \{.*?^\}$' % f, script, re.M | re.S).group(0)
@@ -956,6 +957,7 @@ class RenderedConfigTests(unittest.TestCase):
             result = subprocess.run(['bash', '-c', test], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.stdout.split(), ['1', '2', '1', '2', '1'], result.stderr)
 
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 5')
     def test_bar_shows_default_route_throughput_before_wifi(self):
         routes = Path('/proc/net/route').read_text().splitlines()[1:]
         if not any(f[1] == f[7] == '00000000' for f in map(str.split, routes)):
@@ -983,9 +985,9 @@ class RenderedConfigTests(unittest.TestCase):
     def test_bar_fields_hold_their_width_while_values_change(self):
         script = self.read('bar_status')
         function = re.search(r'^hold_words\(\) \{.*?^\}$\n', script, re.M | re.S).group(0)
-        run = function + ('declare -A held=() held_at=(); hold_s=300\n'
+        run = function + ('declare -A held=() held_before=() held_in=(); hold_s=150\n'
                           'show() { hold_words f "$1"; printf "%s|\\n" "$shrunk"; }\n'
-                          'show "NET 9K"; show "NET 999K"; show "NET 9K"; SECONDS=$((SECONDS + 301)); show "NET 9K"')
+                          'SECONDS=0; show "NET 9K"; show "NET 999K"; SECONDS=150; show "NET 9K"; SECONDS=300; show "NET 9K"')
         out = subprocess.run(['bash', '-uc', run], capture_output=True, text=True, check=True, timeout=30).stdout
         # nothing reserved before it was needed; grows at once; holds; shrinks once the room has gone unused for long
         self.assertEqual(out, 'NET 9K|\nNET 999K|\nNET   9K|\nNET 9K|\n')
@@ -1458,8 +1460,8 @@ class RenderedConfigTests(unittest.TestCase):
         the full text."""
         blocks = ('[{"name":"cpu_usage","full_text":"CPU 09%"},{"name":"load","full_text":"LOAD 0.95 0.40 0.36"},'
                   '{"name":"cpu_temperature","instance":"0","markup":"none","full_text":"44\u00b0C"},'
-                  '{"name":"memory","full_text":"RAM 4.5 GiB/61.4 GiB"},{"name":"disk_info","full_text":"/ 259.2 GiB/952.3 GiB"},'
-                  '{"name":"disk_info","full_text":"/tmp 812.0 MiB/1.1 TiB"},{"name":"battery","full_text":"BAT 96%"},'
+                  '{"name":"memory","full_text":"RAM 4.5 GiB/61.4 GiB"},{"name":"disk_info","instance":"/","full_text":"/ 259.2 GiB/952.3 GiB"},'
+                  '{"name":"disk_info","instance":"/tmp","full_text":"/tmp 812.0 MiB/1.1 TiB"},{"name":"battery","full_text":"BAT 96%"},'
                   '{"name":"volume","full_text":"VOL muted"},'
                   '{"name":"wireless","full_text":"WIFI  63%"},{"name":"time","full_text":"Tue 29 Dec 15:54"}]')
         ps = 'printf "pts/0 claude claude --name a\\npts/1 codex codex\\npts/2 claude claude\\n"'
