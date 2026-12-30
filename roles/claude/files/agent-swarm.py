@@ -2686,6 +2686,13 @@ def cmd_ensure(args, settings):
             refused_accounts = {}  # (pair, model): agents its account refused in this run
             down = {}  # pair: why it cannot be reached, asked until it is down (a dead name server answers slowly)
             for agent, row, dead in todo:
+                # before the host checks: some need the network too, and an outage would read as a fault of this machine
+                down[agent['pair']] = down.get(agent['pair']) or offline(settings, agent)
+                if down[agent['pair']]:
+                    count('offline')
+                    row['why'] = (row['why'] + '; ' if dead == 'stalled' else '') + down[agent['pair']]
+                    out['result'] = 'failed'
+                    continue
                 if host_errors(agent):
                     row['why'] = host_errors(agent)[0]
                     out['result'] = 'failed'
@@ -2708,12 +2715,6 @@ def cmd_ensure(args, settings):
                         row['why'] += '; not restarted while %s has its title' % ', '.join(holders)
                         out['result'] = 'failed'
                         continue
-                down[agent['pair']] = down.get(agent['pair']) or offline(settings, agent)
-                if down[agent['pair']]:
-                    count('offline')
-                    row['why'] = (row['why'] + '; ' if dead == 'stalled' else '') + down[agent['pair']]
-                    out['result'] = 'failed'
-                    continue
                 account = (agent['pair'], agent['model'])
                 if refused_accounts.get(account, 0) >= 2:  # two agents said so: it is the account, and the rest would only ask again
                     row['why'] = '%s is logged out or out of quota: started once it works again' % agent['pair']
