@@ -8,10 +8,10 @@ on:
     branches: [main]
   workflow_dispatch:
   schedule:
-    - cron: "37 5 * * 1"
+    - cron: "37 5 * * *"  # daily: the only run of macOS on main itself
 
 # A newer push to a PR or to main supersedes the run before it: the newer one tests the same tree plus more, and macOS
-# runners are too few to finish both. The event name keeps the weekly schedule and a manual run out of a push's group.
+# runners are too few to finish both. The event name keeps the daily schedule and a manual run out of a push's group.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
@@ -59,8 +59,9 @@ jobs:
         run: |
           # What every scenario reads: the CI setup, the shared molecule files, the vars, and the few scripts they run or
           # load, with what those load in turn. A script that no scenario reads (a test suite, an agent tool) runs none of
-          # them on a PR. A push to main always runs them all, so a path missing here is caught there
-          # (test-workflow-guards.py checks these lists).
+          # them on a PR. A push to main runs every Linux scenario, so a path missing here is caught there, and the daily run
+          # does the same for macOS (test-workflow-guards.py checks these lists). macOS is left out of pushes: every merge
+          # started a run the next merge cancelled, and the pull request had run it.
           SHARED_PATHS='\.github/(actions|scripts)/|\.github/workflows/molecule\.yml$|molecule/shared/'
           SHARED_PATHS+='|common/|group_vars/|inventory/|secrets/|collections-dist/|default\.config\.yml$|ansible\.cfg$'
           SHARED_PATHS+='|\.gpg-enforcement$|requirements\.yml$|requirements-test\.(txt|lock)$'
@@ -74,6 +75,7 @@ jobs:
           MACOS_PATHS+='|roles/system/defaults/|roles/system/templates/chrony-nts\.conf\.j2$)'
           PACKAGES_PATHS="^(${SHARED_PATHS}|molecule/packages-binaries/|roles/packages/)"
           gates='{"ansible": true, "macos": true, "packages": true}'
+          if [ "${EVENT_NAME}" = "push" ]; then gates='{"ansible": true, "macos": false, "packages": true}'; fi
           if [ "${EVENT_NAME}" = "pull_request" ]; then
             # --no-renames: a moved file must also show under the path it left
             changed_paths=$(git -c core.quotePath=off diff --name-only --no-renames "${BASE_SHA}...${HEAD_SHA}")
@@ -188,7 +190,7 @@ jobs:
   notify-failure:
     name: Create Issue on Failure
     needs: [all-molecule-pass]
-    # The weekly schedule and pushes to main: a merge that breaks main gets an issue, not just a red commit. Not for a
+    # The daily schedule and pushes to main: a merge that breaks main gets an issue, not just a red commit. Not for a
     # run a newer push cancelled, where nothing is broken.
     if: '!cancelled() && failure() && (github.event_name == ''schedule'' || github.event_name == ''push'')'
     runs-on: ubuntu-24.04
@@ -206,7 +208,7 @@ jobs:
         run: |
           # GitHub's macOS pool sometimes assigns no runner: that job ends cancelled, with no runner and no steps, and
           # macos-runner-retry.yml may run it again. That breaks nothing on main: a push files no issue unless
-          # something else failed. The weekly run still files, so a macOS runner that never comes back is noticed.
+          # something else failed. The daily run still files, so a macOS runner that never comes back is noticed.
           attempt="repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
           if [ "${EVENT_NAME}" = push ] && jobs=$(gh api "$attempt/jobs?per_page=100" --jq '
               [.jobs[] | select(.name != "Create Issue on Failure" and .name != "All Molecule Checks Pass"

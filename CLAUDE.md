@@ -180,7 +180,7 @@ runs `git_repos` for one `repo_category`. Scenario names are in `molecule/`.
 - Molecule scenarios (Podman, no libvirt): fedora, rocky, debian, container, container-offline, container-offline-distrobox,
   distrobox-role, packages-binaries, ssti-guard; macos needs a macOS runner; vm needs `make bootstrap-test`. A PR runs a scenario only
   when a file it reads changes (`*_PATHS` in molecule.yml, checked by `scripts/test-workflow-guards.py`): docs and scripts no scenario
-  reads start none. A push to main always runs them all, and cancels the run before it.
+  reads start none. A push to main runs all but macOS and cancels the run before it; the daily scheduled run runs them all.
 - Third-party GitHub Actions are SHA-pinned; actionlint, zizmor and gitleaks are SHA256-verified binary downloads. Branch protection on
   main requires only the `All Checks Pass` / `All Molecule Checks Pass` aggregates and `Check Markdown Links` (jobs can be
   renamed or sharded if the aggregates still cover them), and not up-to-date branches: merge once a PR's own CI is green; rebase
