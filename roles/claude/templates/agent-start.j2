@@ -41,6 +41,7 @@ RESULTS=$STATE/results
 LOG=$STATE/agent-start.log
 MAX_PROMPT=100000 # bytes: the prompt becomes one argument, and Linux caps one argument at 128 KiB
 SETTLE=${AGENT_START_SETTLE:-20} # tenths of a second run waits for a harness that exits at once
+RAN_OK=${AGENT_START_RAN:-60} # seconds a revived harness must run for its end to count as its own, not a failed try
 RESULT_IDLE=${AGENT_START_RESULT_IDLE:-600} # seconds reap waits after a session wrote its result
 # seconds a finished --keep session idles before reap parks it: long, the owner may be in it over Remote Control
 KEEP_IDLE=${AGENT_START_KEEP_IDLE:-43200}
@@ -1740,7 +1741,7 @@ resume_session() {
 		# the owner may have quit it, or a result may have come, while this waited for the lock
 		cut_off "$s" || { unlock; echo "not cut off: $s"; return 0; }
 		# a launch that fails leaves exited:N as an owner's own end would: this mark lets the next try tell them apart
-		: > "$sdir/revive-try"
+		printf '%s\n' "$RAN_OK" > "$sdir/revive-try" # the seconds its harness must run for its end to count as its own
 	fi
 	if alive "$s"; then
 		[ -e "$sdir/launched" ] || { unlock; die "refused: $s is still launching (agent-start attach $s)"; }
@@ -1811,8 +1812,6 @@ resume_session() {
 		relaunch_check "$sdir" "$s" ''
 		echo "resumed: $s (conversation $id)"
 	fi
-	# it runs: a later end of it is its own, whatever an earlier try left
-	rm -f "$sdir/revive-try"
 	echo "attach: agent-start attach $s"
 }
 
@@ -1829,7 +1828,7 @@ exec_session() {
 # In the session's clean environment: check the request again from the verified state, read the prompt file, run the
 # harness with it as the first message, and record how the harness ended and its last screen
 launch() {
-	local sdir=$1 pair prompt text footer report session rc chrome model oldmask title
+	local sdir=$1 pair prompt text footer report session rc chrome model oldmask title need
 	valid_sdir "$sdir" || die "refused: $sdir is not a state directory agent-start made"
 	[ ! -e "$sdir/launched" ] || die "refused: $sdir was launched already"
 	LAUNCH_ERR=$sdir/error
@@ -1972,6 +1971,7 @@ $footer"
 	: > "$sdir/launched"
 	rm -f "$sdir/parked"
 	LAUNCH_ERR=''
+	SECONDS=0
 	oldmask=$(umask)
 	agent_umask
 	# shellcheck disable=SC2086 # MODEARGS: fixed words
@@ -1988,6 +1988,10 @@ $footer"
 	rc=$?
 	umask "$oldmask"
 	t capture-pane -p -t "=$session:" 2>/dev/null | tail -n 50 | cut -c 1-300 > "$sdir/screen.log"
+	# a revive try that died at once (a login that failed, a harness that crashed) keeps its mark, so the next revive
+	# tries again: only a harness that ran a minute ended on its own account
+	need=$(cat "$sdir/revive-try" 2>/dev/null) || need=''
+	[ -z "$need" ] || [ "$SECONDS" -lt "$need" ] || rm -f "$sdir/revive-try"
 	echo "$rc" > "$sdir/exited"
 	[ -e "$AGENT_RESULT_FILE" ] || failed_note "$session" "$rc" # nothing arrives for whoever waits on the result
 	exit "$rc"
@@ -2373,18 +2377,17 @@ revive() {
 	for s in ${one:-$(sessions)}; do
 		if [ -z "$one" ]; then
 			kept "$s" || continue
-			# running, so a failed try's mark is stale (a slow launch started after all): a later quit is the owner's
-			if alive "$s"; then [ -n "$dry" ] || rm -f "$STATE/$s/revive-try"; continue; fi
+			if alive "$s"; then continue; fi
 			cut_off "$s" || continue
 		fi
 		id=$(head -n 1 "$STATE/$s/conversation" 2>/dev/null)
 		valid_uuid "$id" || { echo "cannot revive $s: no conversation id recorded" >&2; rc=1; continue; }
 		if [ -n "$dry" ]; then echo "would revive $s"; continue; fi
 		log "revive $s"
-		# a try that failed leaves revive-try, so the next one is made; one that worked takes it away
+		# a try that fails leaves revive-try (written in resume_session, taken away by launch), so the next one is made
 		login=1
 		[ -z "$one" ] || login=''
-		if (REVIVE=1 REVIVE_LOGIN=$login resume_session "$s" "$id"); then rm -f "$STATE/$s/revive-try"; else rc=1; fi
+		(REVIVE=1 REVIVE_LOGIN=$login resume_session "$s" "$id") || rc=1
 	done
 	return "$rc"
 }
