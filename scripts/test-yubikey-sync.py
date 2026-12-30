@@ -761,11 +761,18 @@ class Walk(Base):
         self.assertEqual(self.commands(), ['make vault-add-key'])
         self.assertEqual([p for p in self.prompts if p.startswith('run?')], ['run? [y/N/q] '] * 2)  # the second after the first ran
 
+    def test_github_checks_only_the_pairs_uploaded(self):
+        self.w.gh([BLOB_A], [])
+        self.fixes[('make', 'github-ssh-keys')] = lambda: self.w.gh([BLOB_A, BLOB_B], [BLOB_S])
+        code, text = self.sync_run('--apply', answers=['y'])
+        self.assertEqual((code, self.commands()), (0, ['make github-ssh-keys']), text)
+
     def test_the_hardware_is_checked_after_its_prompt_and_the_busy_card_just_before_the_run(self):
         self.w.age({'111': [REC['111']]})  # key 222 has no age identity
         self.fixes[('make', 'vault-add-key')] = lambda: self.w.age({'111': [REC['111']], '222': [REC['222']]})
         code, text = self.sync_run('--apply', answers=['y'])
         self.assertEqual((code, self.commands()), (0, ['make vault-add-key']), text)
+        self.assertEqual(self.extras[0]['YUBIKEY_SYNC_SERIAL'], '222')
         self.assertEqual(self.events[:3], ['ask:run?', 'busy-check', 'run'])  # no plug prompt: all keys stay plugged in
         self.assertFalse([p for p in self.prompts if 'Unplug' in p or 'only' in p])
 

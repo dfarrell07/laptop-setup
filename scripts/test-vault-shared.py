@@ -86,6 +86,7 @@ class SharedVault(unittest.TestCase):
         shutil.copy(SCRIPT, repo / 'scripts/vault-shared.sh')
         shutil.copy(ROOT / 'scripts/vault-path.sh', repo / 'scripts/vault-path.sh')
         shutil.copy(ROOT / 'scripts/vault-lock.py', repo / 'scripts/vault-lock.py')
+        shutil.copy(ROOT / 'scripts/yubikey-check.py', repo / 'scripts/yubikey-check.py')
         shutil.copy(ROOT / 'scripts/yubikey-lib.sh', repo / 'scripts/yubikey-lib.sh')
         shutil.copy(ROOT / 'scripts/vault-set-signing-key.py', repo / 'scripts/vault-set-signing-key.py')
         shutil.copy(ROOT / 'scripts/vault-set-acli-token.py', repo / 'scripts/vault-set-acli-token.py')
@@ -522,6 +523,10 @@ class SharedVault(unittest.TestCase):
         result = self.shared('b', b, 'pull', check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('non-regular', result.stderr)
+        self.remote.rename(self.tmp / 'offline')
+        result = self.shared('a', a, 'pull', check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('non-regular', result.stderr)
 
     def test_rejoining_keeps_the_machines_own_vault(self):
         a = self.init_a()
@@ -553,6 +558,41 @@ class SharedVault(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('not signed', result.stderr)
         self.assertIn('old-password', (b / 'scripts/vault-pass.sh').read_text())
+
+    def test_local_fallback_refuses_rollback(self):
+        a = self.init_a()
+        self.shared('a', a, 'edit')
+        clone = self.tmp / 'secrets-a'
+        run(['git', 'reset', '--hard', 'HEAD~'], cwd=clone, env=self.env('a', a))
+        run(['git', 'branch', '--unset-upstream'], cwd=clone, env=self.env('a', a))
+        for offline in (False, True):
+            if offline:
+                self.remote.rename(self.tmp / 'offline')
+            with self.subTest(offline=offline):
+                result = self.shared('a', a, 'pull', check=False)
+                self.assertIn('history was rewritten', result.stderr)
+
+    def test_history_read_error(self):
+        a = self.init_a()
+        git = self.tmp / 'software-bin/git'
+        real = git.resolve()
+        git.unlink()
+        git.write_text(f'#!/bin/sh\nif [ "$3" = rev-list ]; then exit 128; fi\nexec "{real}" "$@"\n')
+        git.chmod(0o755)
+        result = self.shared('a', a, 'pull', check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('cannot read history', result.stderr)
+
+    def test_join_preserves_plaintext(self):
+        a = self.init_a()
+        self.shared('a', a, 'add-key', RECIPIENT=self.keys['b'][1])
+        b = self.machine('b', None)
+        helper = b / 'scripts/vault-pass.sh'
+        before = helper.read_bytes()
+        (b / self.VAULT).write_text('local: private')
+        self.assertNotEqual(self.shared('b', b, 'join', check=False).returncode, 0)
+        self.assertEqual((b / self.VAULT).read_text(), 'local: private')
+        self.assertEqual(helper.read_bytes(), before)
 
     def test_a_rollback_to_an_older_signed_commit_is_refused(self):
         a, b = self.joined_pair()
@@ -719,14 +759,15 @@ class SharedVault(unittest.TestCase):
         self.assertEqual((a / 'scripts/vault-pass.sh').read_text(), hmac)
 
     def test_add_key_enrols_the_plugged_in_key_that_is_not_yet_a_recipient(self):
-        # Two YubiKeys plugged in, one already enrolled: add-key picks the other by itself and labels it by serial
+        # The first key is already enrolled under the alias printed by plugin 0.6.
         a = self.init_a()
+        tagged = run(['age-keygen']).stdout.split('public key: ')[1].split()[0]
         plugin = self.tmp / 'fake-plugin'
         plugin.mkdir()
         (plugin / 'age-plugin-yubikey').write_text(
             '#!/bin/sh\ncase "$1" in\n'
-            f'--list) printf "#       Serial: 36202556, Slot: 1\\n%s\\n#       Serial: 36202585, Slot: 1\\n%s\\n" '
-            f'"{self.keys["a"][1]}" "{self.keys["b"][1]}";;\n'
+            f'--list) printf "#       Serial: 36202556, Slot: 1\\n#   Recipient: %s\\n%s\\n#       Serial: 36202585, Slot: 1\\n%s\\n" '
+            f'"{self.keys["a"][1]}" "{tagged}" "{self.keys["b"][1]}";;\n'
             f'--identity) echo {plugin_stub(b"36202585")};;\n*) exit 1;;\nesac\n')
         (plugin / 'age-plugin-yubikey').chmod(0o755)
         path = f'{plugin}:{self.fake_ykman(["36202585", "36202556"])}'
@@ -734,6 +775,10 @@ class SharedVault(unittest.TestCase):
         primary, secondary = pty.openpty()
         self.addCleanup(os.close, primary)
         with os.fdopen(secondary, 'rb') as stdin:
+            refused = subprocess.run(['bash', str(a / 'scripts/vault-shared.sh'), 'add-key'], cwd=a, stdin=stdin,
+                                     env=dict(self.env('a', a), PATH=path, YUBIKEY_SYNC_SERIAL='36202556'),
+                                     capture_output=True, text=True, timeout=120)
+            self.assertIn('approved', refused.stderr)
             result = subprocess.run(['bash', str(a / 'scripts/vault-shared.sh'), 'add-key'], cwd=a, stdin=stdin,
                                     env=dict(self.env('a', a), PATH=path), capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -1180,6 +1225,7 @@ class SharedVault(unittest.TestCase):
     def merge_setup(self):
         """A shared machine whose python3 records the mode of every fragment path it is handed, and a fresh tmpfs stand-in."""
         a = self.init_a()
+        shutil.copy(ROOT / 'scripts/validate-ssh-keys.py', a / 'scripts/validate-ssh-keys.py')
         shutil.copy(ROOT / 'scripts/vault-merge.py', a / 'scripts/vault-merge.py')
         runtime = self.tmp / 'xdg-run'
         runtime.mkdir(mode=0o700)

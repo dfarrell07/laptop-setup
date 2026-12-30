@@ -2035,6 +2035,35 @@ class DriveConnectTests(unittest.TestCase):
     def calls(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
 
+    def test_disabled_oauth(self):
+        self.config.write_text(self.config.read_text() + 'drive_sync_oauth_enabled: false\n')
+        self.client_json()
+        self.assertEqual(self.run_connect().returncode, 1)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(self.conf.exists())
+
+    def test_replaced_download_survives_save(self):
+        path = self.client_json()
+        self.make.write_text(self.make.read_text() + f'if [ "$2" = vault-drive-token ]; then echo replacement > "{path}"; fi\n')
+        self.assertEqual(self.run_connect().returncode, 0)
+        self.assertEqual(path.read_text().strip(), 'replacement')
+
+    def test_new_download_of_same_contents_survives_save(self):
+        path = self.client_json()
+        other = self.home / 'new.json'
+        other.write_bytes(path.read_bytes())
+        self.make.write_text(self.make.read_text() + f'if [ "$2" = vault-drive-token ]; then mv "{other}" "{path}"; fi\n')
+        self.assertEqual(self.run_connect().returncode, 0)
+        self.assertTrue(path.exists())
+
+    def test_rotated_secret_rolls_back(self):
+        self.conf.parent.mkdir(parents=True)
+        old = f'[drive-owner]\ntype = drive\nclient_id = {self.CLIENT}\nclient_secret = old-secret\ntoken = token\n'
+        self.conf.write_text(old)
+        self.make.write_text(self.make.read_text() + 'if [ "$2" = vault-drive-token ]; then exit 2; fi\n')
+        self.assertEqual(self.run_connect('--client-json', str(self.client_json())).returncode, 2)
+        self.assertEqual(self.conf.read_text(), old)
+
     def test_whole_flow_from_the_downloaded_client(self):
         self.conf.parent.mkdir(parents=True)
         self.conf.write_text('[other]\ntype = local\n')

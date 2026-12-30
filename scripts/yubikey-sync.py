@@ -90,6 +90,7 @@ class Step:
     def __init__(self, sid, stage, rows, serials, argv, asks, touches, plug=None, card=False, typed=None,
                  intermediate=False, text='', notes=(), order=0, env=None):
         self.id, self.stage, self.rows, self.serials, self.argv = sid, stage, list(rows), list(serials), argv
+        self.pairs = [(row, serial) for row in self.rows for serial in self.serials]
         self.asks, self.touches, self.plug, self.card = asks, touches, plug, card
         self.typed, self.intermediate, self.text, self.notes, self.order = typed, intermediate, text, list(notes), order
         self.env = dict(env or {})  # variables only this step's child gets
@@ -204,6 +205,7 @@ def build_plan(data, check, home):
         if have is None:
             steps[step.id] = step
             return
+        have.pairs.extend(step.pairs)
         have.rows += [r for r in step.rows if r not in have.rows]
         have.serials += [s for s in step.serials if s not in have.serials]
 
@@ -583,7 +585,7 @@ class Sync:
                 return 1
             # the child learns it runs under make yubikey-sync (no GitHub offer) and which key it was approved for
             extra = {'YUBIKEY_SYNC': '1'}
-            if step.id[0] == 'ssh-keys':
+            if step.id[0] in ('ssh-keys', 'vault-add-key'):
                 extra['YUBIKEY_SYNC_SERIAL'] = step.serials[0]
             extra.update(step.env)
             rc = self.runner(step.argv, extra)
@@ -609,12 +611,11 @@ class Sync:
                 self.out(f'done: {step.command} (its rows are fixed by the next step)')
                 continue
             still, unread = [], []
-            for row in step.rows:
-                for serial in step.serials:
-                    one = data['rows'].get(row, {}).get(serial)
-                    if one is None or one['status'] != OK:
-                        text = f'{row} key {serial}: ' + ('no answer' if one is None else f'{one["status"]} {one["detail"]}'.rstrip())
-                        (unread if one is not None and one['status'] == UNKNOWN else still).append(text)
+            for row, serial in step.pairs:
+                one = data['rows'].get(row, {}).get(serial)
+                if one is None or one['status'] != OK:
+                    text = f'{row} key {serial}: ' + ('no answer' if one is None else f'{one["status"]} {one["detail"]}'.rstrip())
+                    (unread if one is not None and one['status'] == UNKNOWN else still).append(text)
             if unread and not still:
                 # the cell could not be read (GitHub or ykman did not answer): that is not a failed fix, and it confirms nothing
                 self.out(f'could not be confirmed after {step.command}:')

@@ -35,10 +35,8 @@ Rules for the agent tier:
 - **One machine account, read-only**: `agents-read` on project `agents`, with an expiry on the token (rotate at
   each expiry, a `todo-here` item). Two machine accounts and two projects stay free for later risk classes (a
   separate project and token for anything more sensitive, so one token never reads everything).
-- **No stored write token.** Adding a secret is the one human step, through either:
-  1. `make agent-cred-add NAME=gym`: prompts hidden for the owner's write token (kept in the personal vault) and the
-     credential, uses a short-lived `bws` call, stores nothing, or
-  2. the Bitwarden web vault (behind the owner's YubiKey): create the secret named `NAME` with the JSON below.
+- **No stored write token.** In the Bitwarden web vault, open Secrets Manager and choose New secret.
+  Create the secret named `NAME` in the `agents` project with the JSON below.
   The clipboard is not used: clipboard managers and Universal Clipboard would copy it.
 - **Tool `agent-cred`** (Python standard library; deployed by the claude role to `~/.local/bin` in chunk `agents`,
   like `todo-here`), around the `bws` binary:
@@ -109,8 +107,8 @@ Declared and applied by the playbook, idempotently; nothing is set up by hand on
    NOSUDO=1` applies it). `bitwarden-cli` for `pw-migrate` stays in packages.
 2. **claude role, chunk `agents`**: deploy `agent-cred` (files under `roles/claude/**`, already in the chunk's
    `paths` in `rollout.yml`). It writes no token; the owner enters tokens.
-3. **Make targets**: `make agent-cred-setup` (owner: stores the read token from a hidden prompt), `make
-   agent-cred-add NAME=gym`, `make agent-cred-check`. The smoke check in `scripts/smoke-test.sh` reports SKIP until
+3. **Make targets**: `make agent-cred-setup` (owner: stores the read token from a hidden prompt) and
+   `make agent-cred-check`. The smoke check in `scripts/smoke-test.sh` reports SKIP until
    the owner has stored the token.
 4. **Tests**: `scripts/test-agent-cred.py` with a fake `bws` and fake keyring: redaction (secret split across chunks,
    stderr, base64, URL-encoded, JSON-escaped), no secret in argv at any step including setup, locked-keyring path,
@@ -131,8 +129,8 @@ agent-cred run --env SLOT_WATCH_USER=gym.username --env SLOT_WATCH_PASS=gym.pass
 The site address and the page shape live in the private `~/.config/slot-watch/NAME.json` (fields in the script's
 header), never in the repository. `slot-inspect URL` reads the public login page (one GET, no login) and prints each
 form's method, action and field names (hidden fields by name only) plus links that look like a schedule, so the config
-is written from the page, not guessed. Tests run it against a stub site and a stub vault. Once the owner has stored the token:
-`agent-cred add gym` (a JSON value with `username` and `password`), write that config, and run the line above once.
+is written from the page, not guessed. Tests run it against a stub site and a stub vault. Once the owner has stored the token,
+create `gym` in the web vault (a JSON value with `username` and `password`), write that config, and run the line above once.
 
 Sites behind a bot check (Mindbody, for one) are not scripted: see [agent-shopping.md](agent-shopping.md) (a signed-in
 browser, and `slot-watch NAME --text FILE`).

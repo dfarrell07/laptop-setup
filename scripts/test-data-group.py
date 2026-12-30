@@ -91,9 +91,9 @@ class DataGroupTests(unittest.TestCase):
                            text=True, timeout=60)
         return p.returncode, p.stdout.strip()
 
-    def answer_content(self, path):
+    def answer_content(self, path, helper=HELPER):
         """(exit status, stdout without its newline) for --content."""
-        p = subprocess.run([sys.executable, '-I', str(HELPER), '--dir', str(path), '--content'], env=self.env,
+        p = subprocess.run([sys.executable, '-I', str(helper), '--dir', str(path), '--content'], env=self.env,
                            capture_output=True, text=True, timeout=60)
         return p.returncode, p.stdout.strip()
 
@@ -208,6 +208,7 @@ class DataGroupTests(unittest.TestCase):
             self.git(outer, 'config', f'submodule.{name}.url', 'https://github.com/me/lib')  # added from a local path
         (outer / '.gitmodules').write_text(''.join(
             f'[submodule "{n}"]\n\tpath = {n}\n\turl = https://github.com/me/lib\n' for n in ('m', 'n')))
+        self.git(outer, 'add', '.gitmodules')  # replace the local clone paths in the index too
         self.assertEqual(self.answer(outer), (0, 'personal'))
         self.git(outer / 'm', 'remote', 'set-url', 'origin', 'https://github.com/acme/secret')
         self.assertEqual(self.answer(outer), (0, 'work'))
@@ -298,6 +299,7 @@ class DataGroupTests(unittest.TestCase):
         self.git(outer / 'sub lib', 'remote', 'set-url', 'origin', 'https://github.com/me/lib')
         self.git(outer, 'config', 'submodule.sub lib.url', 'https://github.com/me/lib')
         self.git(outer, 'config', '-f', '.gitmodules', 'submodule.sub lib.url', 'https://github.com/me/lib')
+        self.git(outer, 'add', '.gitmodules')
         self.machine('work')
         self.assertEqual(self.answer(outer), (0, 'personal'))
         work = self.repo('my work/x', 'https://github.com/acme/x')
@@ -788,12 +790,30 @@ class DataGroupTests(unittest.TestCase):
         (top / '.lfsconfig').unlink()
         self.assertNotEqual(self.answer_content(top), (0, 'open'))
 
+    def test_incomplete_walk_is_unconfirmed(self):
+        top = self.repo('proj/o', 'https://github.com/me/outer')
+        self.repo('proj/o/n', 'https://github.com/acme/nested')
+        limited = self.home / 'limited.py'
+        limited.write_text(HELPER.read_text().replace('limit=20000', 'limit=1'))
+        self.assertEqual(self.answer_content(top, limited), (6, 'internal'))
+
+    def test_nested_transferred_work_remote(self):
+        self.machine(open_orgs=['github.com/up'], work_orgs=['acme'])
+        top = self.repo('proj/g', 'https://github.com/up/lib')
+        self.repo('proj/g/n', 'https://github.com/acme/tool')
+        (self.home / 'vis/acme_tool').write_text('false\tup/tool\t\t\n')
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
+
     def test_committed_gitmodules_count_though_the_work_tree_copy_is_gone(self):
         self.machine(open_orgs=['github.com/up'], work_orgs=['acme'])
         top = self.repo('proj/g', 'https://github.com/up/lib')
         (top / '.gitmodules').write_text('[submodule "d"]\n\tpath = d\n\turl = https://github.com/acme/private\n')
         self.git(top, 'add', '.gitmodules')
         self.git(top, 'commit', '-qm', 'sub')
+        (top / '.gitmodules').write_text('')
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
+        self.git(top, 'add', '.gitmodules')
+        self.assertEqual(self.answer_content(top), (0, 'internal'))
         (top / '.gitmodules').unlink()
         self.assertEqual(self.answer_content(top), (0, 'internal'))
 

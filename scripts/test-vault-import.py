@@ -105,6 +105,22 @@ class VaultImportTests(unittest.TestCase):
                                           env=self.env, check=True, capture_output=True, text=True).stdout
                     self.assertTrue(flag.startswith('S '))
 
+    def test_failed_backup_keeps_helper(self):
+        helper = self.repo / 'scripts/vault-pass.sh'
+        helper.write_text('ci-dummy-vault-password')
+        baseline = helper.with_name('vault-pass.sh.sha256')
+        baseline.write_text('old checksum')
+        cp = self.repo / 'cp'
+        cp.write_text('#!/bin/sh\n[ "$1" != "$FAIL_COPY" ] || exit 1\nexec /bin/cp "$@"\n')
+        cp.chmod(0o755)
+        for original in (helper, baseline):
+            with self.subTest(original=original):
+                result = self.run_import(self.source, PATH=f'{self.repo}:{os.environ["PATH"]}',
+                                         FAIL_COPY=str(original.relative_to(self.repo)), TEST_DECRYPT_RC='1')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(helper.read_text(), 'ci-dummy-vault-password')
+                self.assertEqual(baseline.read_text(), 'old checksum')
+
     def test_failed_decrypt_restores_previous_helper_and_vault(self):
         helper = self.repo / 'scripts/vault-pass.sh'
         helper.write_text('#!/bin/sh\n# private edited fixture\nexit 99\n')

@@ -16,6 +16,7 @@ the rclone config here, and everything else reads it from there.
 """
 import argparse
 import configparser
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -65,6 +66,8 @@ def read_config(path):
 def pick_account(config, wanted):
     if config.get('profile', 'work') != 'personal':
         die('Drive sync runs only on a personal-profile machine (profile: personal in config.yml); nothing changed')
+    if config.get('drive_sync_oauth_enabled', True) is not True:
+        die('drive_sync_oauth_enabled must be true to connect Drive')
     accounts = config.get('drive_sync_accounts') or []
     if not isinstance(accounts, list) or not accounts or not all(isinstance(a, str) and ACCOUNT_RE.match(a) for a in accounts):
         die('config.yml needs drive_sync_accounts (e.g. [owner]) and a unique drive_sync_host first; docs/drive-sync.md')
@@ -112,9 +115,17 @@ def find_client_json(given, downloads):
     return found[0], True
 
 
+def download(path):
+    with path.open('rb') as f:
+        st = os.fstat(f.fileno())
+        raw = f.read()
+    return raw, (path, st.st_dev, st.st_ino, hashlib.sha256(raw).digest())
+
+
 def read_client(path):
     try:
-        data = json.loads(path.read_text())
+        raw, identity = download(path)
+        data = json.loads(raw)
     except (OSError, UnicodeDecodeError, ValueError):
         die(f'{path} is not a client JSON file downloaded from Google Cloud Console')
     if not isinstance(data, dict) or not isinstance(data.get('installed'), dict):
@@ -124,7 +135,7 @@ def read_client(path):
         die(f'{path} has no valid client_id')
     if not isinstance(secret, str) or not CLIENT_SECRET_RE.match(secret):
         die(f'{path} has no valid client_secret')
-    return client_id, secret
+    return client_id, secret, identity
 
 
 def replace_text(conf, text):
@@ -276,7 +287,7 @@ def main():
         signal.signal(sig, lambda number, _frame: sys.exit(128 + number))
     saved = False
     try:
-        connect(args, account, conf, before, make)
+        downloaded = connect(args, account, conf, before, make)
         saved = True
     finally:
         for sig in (signal.SIGHUP, signal.SIGTERM):  # a second signal does not cut the undo short
@@ -292,9 +303,16 @@ def main():
                     pass
             if applies is not None:
                 before.unlink()
-    if DOWNLOADED[0] is not None:
-        DOWNLOADED[0].unlink(missing_ok=True)
-        print(f'Deleted {DOWNLOADED[0]}: the vault and {conf} hold the client now', file=sys.stderr)
+    if downloaded:
+        path = downloaded[0]
+        try:
+            if not path.is_symlink() and path.is_file() and download(path)[1] == downloaded:
+                path.unlink()
+                print(f'Deleted {path}: the vault and {conf} hold the client now', file=sys.stderr)
+            else:
+                print(f'Skipped deletion of {path}: download changed', file=sys.stderr)
+        except OSError:
+            print(f'Could not check or remove {path}', file=sys.stderr)
 
     step('Turning the push job on (keyless apply: no touch, no sudo)')
     run(keyless_apply, 'make apply CHUNK=drive_sync NOKEY=1 NOSUDO=1')
@@ -304,34 +322,33 @@ def main():
     print(f'\nDONE: Drive sync for {account} is connected; ~/drive/{account} is pushed every 30 minutes.', file=sys.stderr)
 
 
-DOWNLOADED = [None]  # the client JSON to delete once the vault holds it
-
-
 def connect(args, account, conf, before, make):
     """Client into the remote, sign-in, vault save: everything a failure must undo."""
+    downloaded = None
     items = section_items(conf, account)
     if args.client_json or not items.get('client_id', '').strip():
         path, from_downloads = find_client_json(args.client_json, Path.home() / 'Downloads')
-        client_id, secret = read_client(path)
+        client_id, secret, identity = read_client(path)
         held = items.get('client_id', '').strip()
         if held and held != client_id:
             die(f'drive-{account} already has a different OAuth client: only the client that uploaded a file can read it '
                 '(drive.file), so it is kept. Leave CLIENT_JSON out; nothing new was written')
         step(f'Writing the OAuth client into {conf} (values not shown)')
-        if held != client_id and recorded_client(before) != client_id:
+        if recorded_client(before) != client_id:
             replace_text(before, json.dumps({'client_id': client_id,
                                              'section': section_text(conf.read_text() if conf.exists() else '', account)}))
         write_remote(conf, account, client_id, secret, drop_token=held != client_id)
-        DOWNLOADED[0] = path if from_downloads else None
+        downloaded = identity if from_downloads else None
         items = section_items(conf, account)
     else:  # a re-run after a failure: the copy in ~/Downloads still goes once the vault holds it
         found = sorted((Path.home() / 'Downloads').glob('client_secret_*.json'))
         if len(found) == 1 and found[0].is_file():
             try:
-                installed = json.loads(found[0].read_text()).get('installed', {})
+                raw, identity = download(found[0])
+                installed = json.loads(raw).get('installed', {})
                 if (installed.get('client_id') == items['client_id'].strip()
                         and installed.get('client_secret') == items.get('client_secret', '').strip()):
-                    DOWNLOADED[0] = found[0]  # a different (rotated) secret is kept: Google shows it only once
+                    downloaded = identity  # a different (rotated) secret is kept: Google shows it only once
             except (OSError, UnicodeDecodeError, ValueError, AttributeError):
                 pass
 
@@ -346,6 +363,7 @@ def connect(args, account, conf, before, make):
     # A client written by this run stays only once the vault holds it: a keyless apply turns pushes on for any remote with
     # a client and a token, and one the vault refused (it holds another client) would upload files that client cannot see.
     run(make + ['vault-drive-token', f'ACCOUNT={account}', 'WITH_CLIENT=1', f'CONF={conf}'], 'make vault-drive-token')
+    return downloaded
 
 
 if __name__ == '__main__':

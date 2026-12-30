@@ -19,10 +19,9 @@ ROOT = Path(__file__).resolve().parent.parent
 fixture_vault = runpy.run_path(str(ROOT / 'scripts/vault-test-fixture.py'))['fixture_vault']
 VAULT_BIN = ROOT / '.venv/bin/ansible-vault'
 PRIVATE = '-----BEGIN OPENSSH PRIVATE KEY-----\nZmFrZS1wcml2YXRlLWtleQ==\n-----END OPENSSH PRIVATE KEY-----\n'
-PUB_TYPE = 'sk-ssh-ed25519@openssh.com'
-PUB_BLOB = base64.b64encode(b'fake-public-key-material-one').decode()
-PUBLIC = f'{PUB_TYPE} {PUB_BLOB} primary-yubikey'
-PUBLIC2 = 'ssh-ed25519 ' + base64.b64encode(b'fake-public-key-material-two').decode() + ' backup-yubikey'
+PUBLIC = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBCxoUP3b/pRDPvc1RSoV0DvF3gmYBbPjJQIuRwtQu2a primary-yubikey'
+PUB_BLOB = PUBLIC.split()[1]
+PUBLIC2 = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPtmA8LWKRZuqwEICXGN6sUvqBsRE1Lrru9ZIt5d9+aR backup-yubikey'
 SCALARS = {
     'vault_notes_transcrypt_password': 'notes-private: # quote\' " \\ value',
     'vault_drive_oauth_client_id': 'oauth-client-private-id',
@@ -41,7 +40,7 @@ class VaultMerge(unittest.TestCase):
         self.dir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.dir, True)
         (self.dir / 'scripts').mkdir()
-        for name in ('vault-merge.py', 'vault-set-signing-key.py'):
+        for name in ('vault-merge.py', 'vault-set-signing-key.py', 'validate-ssh-keys.py'):
             shutil.copy(ROOT / 'scripts' / name, self.dir / 'scripts' / name)
         self.password_helper = self.dir / 'scripts/vault-pass.sh'
         self.password_helper.write_text('#!/bin/sh\necho touch >> touches\necho test-password\n')
@@ -237,6 +236,11 @@ vault_rh_git_key: ''
         before = self.vault.read_bytes()
         self.assertEqual(self.run_script(SCALARS, '--dry-run').returncode, 3)
         self.assertEqual(self.vault.read_bytes(), before)
+
+    def test_short_blob_is_rejected(self):
+        result = self.run_script({'vault_ssh_auth_key_pub': 'ssh-ed25519 YWJj sample'}, '--add-auth-keys')
+        self.assertEqual(result.returncode, 1)
+        self.assert_touches(0)
 
     def test_rejects_invalid_fragments_before_touching_vault(self):
         cases = [
