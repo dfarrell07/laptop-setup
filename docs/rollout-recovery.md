@@ -469,9 +469,19 @@ open until you are done. To undo:
   catalog removes the burner; nothing takes over its spending on a Mac).
 - **Verify:** `make verify CHUNK=delegate_cron` (`delegate-cron`: deployed and `--help` runs; PASS when off), then
   `delegate-cron verify` (exit 0: signed and current) and `delegate-cron status`.
-- **Undo:** `delegate-cron pause` stops runs at once with no change to the checkout. To remove it, set
+- **Undo:** `delegate-cron pause` stops new starts at once with no change to the checkout (runs already going finish). To remove it, set
   `delegate_cron_enabled: false` and apply the chunk again: the timer and command go; the catalog folder (`delegate_cron_dir`) and the
   per-task logs stay, delete them by hand if wanted.
+
+## Everything scheduled off
+
+No one switch covers both schedulers. In this order:
+
+1. `make fleet-ensure-off`: no standing agent is started or restarted.
+2. `delegate-cron pause`: no timed run starts. Runs already going finish.
+3. `agentd fleet status`, then `agentd stop NAME` for each standing agent that should not go on: the steps above end none.
+
+Undo with `delegate-cron resume` and `make fleet-ensure-on`.
 
 ## redhat
 
