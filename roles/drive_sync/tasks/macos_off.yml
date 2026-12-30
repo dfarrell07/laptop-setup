@@ -51,11 +51,12 @@
     _gone: >-
       {{ _drive_sync_launchd.results | selectattr('rc', 'equalto', 113)
          | rejectattr('stderr', 'search', 'Could not find') | rejectattr('stdout', 'search', 'Could not find') | list }}
-    _other: "{{ _drive_sync_launchd.results | rejectattr('rc', 'equalto', 113) | list }}"
+    _other: >-  # in check mode a loaded job (rc 0) is only reported, above
+      {{ _drive_sync_launchd.results | rejectattr('rc', 'in', [0, 113] if ansible_check_mode else [113]) | list }}
   ansible.builtin.assert:
     that: (_gone | length) + (_other | length) == 0
     fail_msg: >-
       com.laptop-setup.drive-sync-push is still loaded in launchd after launchctl bootout, or launchctl print gave no clear
       "not loaded" answer (rc 113 and "Could not find ..."). Pushing to a personal Drive from a work machine is not
       allowed: run launchctl bootout gui/$(id -u)/com.laptop-setup.drive-sync-push by hand, then make apply CHUNK=drive_sync.
-  when: profile == 'work' and not ansible_check_mode
+  when: profile == 'work'

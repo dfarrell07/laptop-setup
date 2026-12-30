@@ -1914,7 +1914,7 @@ class MacDaemon:
             columns.append([wid])
         elif self.stack(aero, wid, columns, target):
             target.append(wid)
-        else:  # still the daemon's: left out, it would count as a window of Daniel's and end stacking here
+        else:  # still the daemon's (left out, it would count as Daniel's); a half-done stack can leave columns wrong
             columns.append([wid])
         state["columns"][ws] = columns
         state["apps"][str(wid)] = next((w.get("app-pid") for w in windows if w["window-id"] == wid), None)
