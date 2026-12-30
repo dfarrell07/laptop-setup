@@ -41,7 +41,7 @@ if not ANSIBLE.exists():
     ANSIBLE = Path(shutil.which('ansible-playbook'))
 VARS_FILES = ['default.config.yml', 'group_vars/all/vars.yml', 'roles/dotfiles/defaults/main.yml',
               'roles/claude/defaults/main.yml']
-SSH_KEYGEN = shutil.which('ssh-keygen')
+SSH_KEYGEN = shutil.which('ssh-keygen') or (os.environ.get('CI') and 'ssh-keygen')  # in CI a missing tool fails its tests: a skip looks like a pass
 MARKER = 'PROMPT-TEXT-NEVER-PRINTED-5c1e'
 # agent-start's own refusals, as the real check prints them
 REFUSED_PARTNER = 'runs only on a profile: personal machine'
@@ -53,6 +53,8 @@ try:
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 except ImportError:  # the touch-flag tests need it to make a security key signature without a key
+    if os.environ.get('CI'):
+        raise
     Ed25519PrivateKey = None
 
 
