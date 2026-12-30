@@ -2072,6 +2072,8 @@ def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic,
     missing = lacking_flags(ctx, argv) if code == 2 else []
     if missing:  # an older delegate: nothing wrong with the task, so it is tried again and not stopped
         return 'failed', 'delegate lacks %s (update delegate)' % ' '.join(missing)
+    if code == 2 and guard:  # also what delegate says of a guard it cannot read now (its checkout is being updated): tried again
+        return 'failed', 'exit 2 (usage error, or an unusable guard folder)'
     if code == WAIT_CODE:
         return 'waiting', category
     if code in STOP_CODES:

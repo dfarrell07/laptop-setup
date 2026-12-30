@@ -376,13 +376,14 @@ A fetched item is not: the next fetch makes it again.
 | --- | --- | --- |
 | 0 | started; the run folder is on the `next:` line | records the run |
 | 3 | no allowed account has room | waiting, not a failure: asks again every 5 minutes until an account has room |
-| 2 | usage error: a config or scheduler bug | stops that task, logs loudly, never retries (one exception, below) |
+| 2 | usage error: a config or scheduler bug | stops that task, logs loudly, never retries (two exceptions, below) |
 | 4 | content class refused: a catalog bug | stops that task, logs loudly |
 | other | a failure | backs off 5, 10, then 20 minutes |
 
 The exception to exit 2: when `delegate run --help` shows that delegate lacks a flag the call needs (`--confine`, `--web`,
 `--content`, `--guard`), the exit is an older delegate, not a bug: it counts as a failure, backs off, and the run is tried
-again, confined, once delegate is updated. It is never started without the flag.
+again, confined, once delegate is updated. It is never started without the flag. A task with a `guard` is not stopped by exit 2
+either: delegate gives it for a guard folder it cannot read at that moment, which the owner's next pull there may cure.
 
 A stopped task is released by `delegate-cron resume` or by signing a changed catalog. Every call to delegate, including
 `delegate status` and `delegate pick`, runs with `DELEGATE_SCHEDULED=1` set explicitly, which delegate (claude-skills #194 and
