@@ -542,8 +542,8 @@ def cmd_names(spec, check):
     except PermissionError:
         return 'blocked'
     if not plans:
-        if styled and record.get('styled') is not True and not check:
-            write_json(names_file(spec), {'names': ours, 'styled': True}, 0o600)
+        if styled != (record.get('styled') is True) and not check:  # False: forget a deleted Agents profile
+            write_json(names_file(spec), {'names': ours, 'styled': styled}, 0o600)
         return 'unchanged'
     if chrome_running(data_dir):
         return 'running'

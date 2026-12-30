@@ -151,6 +151,21 @@ class ChromeHelperTests(unittest.TestCase):
         self.assertEqual(self.names(), 'unchanged')
         self.assertEqual(self.cache('Default')['name'], 'Chosen')
 
+    def test_a_recreated_agents_profile_is_styled_again(self):
+        def make():
+            self.profile('Agents', {'profile': {'name': 'Your Chrome'}},
+                         {'name': 'Your Chrome', 'is_using_default_name': True, **consumer()})
+        make()
+        self.assertEqual(self.names(), 'changed')
+        shutil.rmtree(self.data / 'Agents')
+        state = json.loads((self.data / 'Local State').read_text())
+        del state['profile']['info_cache']['Agents']
+        (self.data / 'Local State').write_text(json.dumps(state))
+        self.assertEqual(self.names(), 'unchanged')
+        make()
+        self.assertEqual(self.names(), 'changed')
+        self.assertEqual(self.prefs('Agents')['profile']['avatar_index'], 31)
+
     def test_chosen_names_looks_and_work_profiles_are_left_alone(self):
         chosen = {'name': 'Me', 'is_using_default_name': False, **consumer()}
         self.profile('Default', {'profile': {'name': 'Me', 'using_default_name': False}}, chosen)
