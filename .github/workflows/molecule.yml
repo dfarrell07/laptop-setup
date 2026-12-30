@@ -80,8 +80,11 @@ jobs:
             # --no-renames: a moved file must also show under the path it left
             changed_paths=$(git -c core.quotePath=off diff --name-only --no-renames "${BASE_SHA}...${HEAD_SHA}")
             gate() { if grep -Eq "$1" <<< "$changed_paths"; then echo true; else echo false; fi; }
+            # A role's Markdown (agent rules and guides) is only copied: not worth a macOS runner
+            macos=false
+            if grep -Ev '^roles/.*\.md$' <<< "$changed_paths" | grep -E "$MACOS_PATHS" > /dev/null; then macos=true; fi
             gates=$(printf '{"ansible": %s, "macos": %s, "packages": %s}' \
-              "$(gate "$ANSIBLE_PATHS")" "$(gate "$MACOS_PATHS")" "$(gate "$PACKAGES_PATHS")")
+              "$(gate "$ANSIBLE_PATHS")" "$macos" "$(gate "$PACKAGES_PATHS")")
           fi
           legs=$(jq -c --argjson gates "$gates" 'map(select($gates[.gate // "ansible"]))' <<< "$LEGS")
           echo "legs=$legs" | tee -a "$GITHUB_OUTPUT"
@@ -207,10 +210,10 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           # GitHub's macOS pool sometimes assigns no runner: that job ends cancelled, with no runner and no steps, and
-          # macos-runner-retry.yml may run it again. That breaks nothing on main: a push files no issue unless
-          # something else failed. The daily run still files, so a macOS runner that never comes back is noticed.
+          # macos-runner-retry.yml runs it again, up to the fourth attempt. Nothing is broken until that one starves too,
+          # so the daily run files no issue before it unless something else failed.
           attempt="repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
-          if [ "${EVENT_NAME}" = push ] && jobs=$(gh api "$attempt/jobs?per_page=100" --jq '
+          if [ "${EVENT_NAME}" = schedule ] && [ "${GITHUB_RUN_ATTEMPT}" -le 3 ] && jobs=$(gh api "$attempt/jobs?per_page=100" --jq '
               [.jobs[] | select(.name != "Create Issue on Failure" and .name != "All Molecule Checks Pass"
                                 and .conclusion != "success" and .conclusion != "skipped")
                | .name == "Molecule (macOS)" and .conclusion == "cancelled"
