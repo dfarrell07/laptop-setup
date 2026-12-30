@@ -31,11 +31,10 @@ The agent sessions that do the owner's work run on one subscription account (`cl
 quota the sessions stop. Recurring chores (review the day's merges, check release health, look at open PRs) used to run inside
 those sessions, so they stopped too, and worse, they spent the anchor's quota before the owner's own work did.
 
-delegate-cron runs those chores on a timer, on whichever other account has spare quota, so that **the anchor is the last account to
-run out, not the first**. The goals, in priority order:
+delegate-cron runs those chores on a timer. The following goals are in priority order.
 
-1. **Never spend the anchor on scheduled work, and never stall because the anchor is gone.** The scheduler has no account and no
-   LLM of its own and names no account. It asks `delegate` for a run and delegate picks.
+1. **Leave account selection to delegate.** Clock tasks can use the anchor when delegate allows it. Filler runs use
+   [the account delegate picks](delegate-cron.md#elastic-mode).
 2. **Safe when nobody is watching.** The machine may be offline for a week. A scheduled run is read-only, uses
    only prompts the owner approved with a touch key, and cannot be redirected by anything that is not already the owner's account.
 3. **Honest about what it did.** A run that gave no answer is a failure, a skipped run still runs once when the machine is back,
@@ -111,14 +110,10 @@ tick, with no time limit, until it starts or a newer occurrence of the same task
 waking; a time limit would drop the very runs the owner wanted after a long absence. One pending occurrence per task gives "run it
 once when the machine is back, however long it has been, never a backlog".
 
-**Overlap and caps.** A task with a run still going skips its next occurrence (`skipped-overlap`); two copies of one review help
-nobody. `max_runs` is a cap on concurrent runs, not a skip: a due task waits for a slot.
+**Overlap and caps.** A live worker can make a second review redundant. A full queue or a delayed result copy only delays
+the next start. See [scheduling](delegate-cron.md#the-catalog) for the overlap rules.
 
-**Account selection.** Delegate-cron never says which account for a clock task. It calls `delegate run --kind K --content C
---prompt-file F --confine` (plus `--web off`, `--guard` and `--allow-read`/`--allow-write` folders as the task needs) and
-delegate answers by exit code: 0 started, 3 no allowed account has room (wait, not a failure), 2 or 4 a scheduler or catalog bug
-(stop that task), anything else a failure (back off). `content: internal` runs only on work accounts, enforced by delegate, and
-a scenario test proves internal work with only personal accounts never starts anywhere.
+**Account selection.** The scheduler passes the signed content class and confinement options to delegate.
 *Why this shape:* the requirement "the anchor goes last" is delegate's pacing policy, which already knows every account's quota.
 Duplicating it in the scheduler would make two policies to keep in step. The scheduler's job is to be a good client: ask once per
 tick, treat "no room" as normal, and never pin a target for a clock task (a filler run names exactly the account `delegate
@@ -181,30 +176,19 @@ the run; the run's prompt starts with `SNAP: <absolute path>` followed by the pi
   A `CHECKOUT` copy for a task is made only from a fresh fetch of `main` from the GitHub repository the folder's origin names now
   (no token, no credential helper, 20 seconds); the folder's class comes from agent-start's classifier and must fit the task's
   `content` (docs/delegate-cron.md, "What a run can read").
-- **Queue:** fetched items wait for a run slot, at most 20 per task, and are let go after 24 hours with their snapshot. Snapshots are
-  pruned after 7 days.
+- **Queue.** One save consumes the scheduled occurrence and records the fetched items. A second save consumes an item
+  when its launch is confirmed or adopted. This lets a restart resume at either step without repeating a fetch or losing an item.
 
 *Why snapshots instead of letting the agent call GitHub:* the run then needs no token and no network, a failure to fetch is a
 scheduler outcome the owner can see (not a confused agent), and every run reviews exactly the data that is on disk afterwards.
 
 ## 6. Failure handling
 
-| Situation | What happens | Why |
-| --- | --- | --- |
-| delegate exits 3 (no room) | pending until it starts (a newer one replaces it) | normal when quota is short; not a fault |
-| delegate exits 2 or 4 | task `stopped`, logged loudly; `resume` or a changed signed catalog releases it | a retry cannot fix a bug in us |
-| other nonzero exit | back off 5, 10, 20 minutes; `fails` counts up | probably transient |
-| run finishes with no answer | `no-result`, a failed run, same backoff; files kept | the answer may sit in a file |
-| run outlives its timeout plus 10 min | `stuck`, let go, never killed | killing a run we did not start is not ours to do |
-| run folder vanishes | `lost`, same backoff | |
-| tick dies mid-start | reservation adopted next tick | section 4 |
-| start never confirmed, no run folder after 5 min | `lost`, tried again | a start must not vanish without a trace |
-| fetched item waits 24 h for a run | `expired`, snapshot dropped; the next fetch makes it again | status must show work that was let go |
-| catalog untrusted | nothing starts; one log line per 10 minutes | fail closed |
-| prefetch fails | `fetch-failed` with backoff; rate limit is `waiting` | |
+[Delegate outcomes and recovery](delegate-cron.md#what-delegates-answers-mean) distinguish temporary capacity limits,
+start failures and configuration errors. An ambiguous start keeps its reservation because the worker may already exist.
+[Prefetch](delegate-cron.md#prefetch-a-snapshot-of-public-github-data-before-the-run) has its own retry and expiry rules.
 
-**The answer check.** A run is `ok` only if its answer passes the task's `expect`: `verdict` (first line starts `VERDICT:`) or
-`any` (not empty). Without it a run that said "see the file" would count as a review and advance the cursor. The check is
+**The answer check.** An `ok` run must satisfy the task's `expect` and echo any snapshot token. The check is
 deliberately shallow: it proves there is an answer, not that it is true. A model that ignores the `SNAP:` line and answers
 plausibly would still pass (open decision D2).
 
@@ -268,12 +252,11 @@ only the catalog folder) and to refuse a stale catalog put back (the `generation
 ## 9. Observability
 
 - `delegate-cron status [--json]`: trust, runs going, each task's last outcome, `fails`, `pending_since`, stopped, elastic.
-- `delegate-cron results [ID]`: paths of result folders (per item for prefetch tasks), never their text. Results are kept: the
-  newest 20 per task, 60 for elastic.
+- `delegate-cron results [ID]` lists result folders without printing the answers. See
+  [result retention and logging](delegate-cron.md#what-delegates-answers-mean).
 - `delegate-cron check`: PASS/WARN/FAIL lines about this machine (last tick age, token, tools, delegate's flags, the folder class
   of each named checkout); exit 1 only on a FAIL.
-- The log, trimmed under 100 KB, holds events, never prompt text. Repeated conditions log once per period (`log_once`), a long sleep
-  on a wildcard cron logs one summary line, not one per minute.
+- The log holds events without prompt text. Repeated conditions log once per period.
 - **The watcher** (Scheduler QA, separate timer): reads `status --json` and raises `todo-here` entries for: `failing:ID`, `stopped:ID`,
   `failed:ID`, `starved:ID`, `stale-clock` (no tick for 10 minutes), `untrusted`, `unavailable`, `paused`, `elastic-off`, and
   clears each when the cause is gone (there is no `missed`: a late task runs once, D4). It
@@ -315,9 +298,8 @@ exists; a task waiting for an account is quiet for hours and starts the moment o
 `starved` at 24 h and not before (`pending_since`); an edited catalog is `untrusted` (a refusing tick still counts as a tick, so no
 false `stale-clock`); a tick that never comes is `stale-clock` after 10 minutes; pause shows as `paused` and resume clears it.
 
-Adversarial (3): internal work with only personal accounts stays pending and never starts anywhere (it must never run on a personal
-account), with no finding before 24 h; a run that never ends never gets a second copy of its task and is reported as `stuck` while other
-tasks keep running; an empty catalog and empty state do not break the watcher.
+The adversarial scenarios check that internal work stays pending when only personal accounts are available, that a
+stuck worker holds its slot until release and a later occurrence can then start, and that the watcher handles an empty catalog.
 
 ### Findings and status
 

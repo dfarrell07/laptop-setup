@@ -297,7 +297,7 @@ settings:
     prompts: elastic # folder name under prompts/
     content: personal
 tasks:               # at most 60
-  - id: merges-laptop-setup       # a-z 0-9 -, unique, at most 40
+  - id: merges-laptop-setup       # a-z 0-9 -, start with a letter or digit, unique, at most 40, elastic reserved
     cron: "30 6 * * 1-5"          # five fields, or @hourly @daily @weekly
     prompt: prompts/01-laptop-setup-recent-merges.txt
     sha256: <hash of that file>   # the prompt is run only if its bytes match
@@ -341,8 +341,8 @@ elastic_sha256:                   # one entry per prompts/<folder>/*.txt
   an account whose tool cannot do that (agy) is not used. Filler runs are always web off. It does not limit which files a run
   can read.
 - **`guard: DIR`** passes `--guard DIR`: a Claude run also runs that repository's `PreToolUse` and `UserPromptSubmit` hooks and
-  deny rules. Codex and Antigravity cannot, so a guarded task needs an eligible Claude account whatever `web` says. A guard
-  that cannot be applied refuses the run and stops the task. `personal` content with `web: true` needs a guard.
+  deny rules. Codex and Antigravity cannot, so a guarded task needs an eligible Claude account whatever `web` says. An unreadable guard
+  [delays the start](#what-delegates-answers-mean). `personal` content with `web: true` needs a guard.
 - **Cron.** Standard five-field syntax with ranges, lists and steps; names (`mon`, `jan`) and `a/n` without a range are refused.
   When both day-of-month and day-of-week are restricted, either matching fires (as in vixie cron). A cron that never fires within
   eight years (`0 0 30 2 *`) is refused. Times are the machine's local time; in a daylight-saving change a skipped time fires
@@ -354,8 +354,8 @@ elastic_sha256:                   # one entry per prompts/<folder>/*.txt
   same task replaces it. The first trusted tick only sets the starting point, so a freshly signed catalog does not replay history.
   Time spent paused, or with an edited catalog waiting to be signed, counts as time away: after `resume` or the new signature each
   task with a fire in that gap runs once.
-- **Overlap.** A task with a run still going skips its next occurrence (`skipped-overlap`), unless that run is the second try of a
-  failed one: then the occurrence starts after it. `max_runs` is a cap, not a skip: a due task waits and starts when a slot frees.
+- **Overlap.** A task with a run still going skips its next occurrence (`skipped-overlap`), unless the worker is retrying a
+  failed occurrence. A due task waits for that retry, a result copy or a free slot under `max_runs`.
 
 ## A run with no answer
 
@@ -409,18 +409,18 @@ tools). Update delegate with `claude plugin marketplace update claude-skills`. N
 `DELEGATE_*` variable is passed.
 
 A start is written to the state (a reservation) before `delegate run` is called. If the tick dies after delegate started the run,
-or `delegate run` exits 0 with output that names no run folder, or times out, the next tick looks in `~/.cache/delegate/runs` for a
-folder started after the reservation, from the same working folder, whose `prompt.md` begins with the bytes that were staged, and
+or the launcher times out, dies by signal or exits 0 without naming a run folder, the next tick looks in
+`~/.cache/delegate/runs` for a folder started after the reservation, from the same working folder, whose `prompt.md` begins with the bytes that were staged, and
 adopts it, so a run is not started twice. A reservation with no such folder is dropped after five minutes, recorded `lost` and backed off. A
 lost start raises the task's run streak `bad` (the back-off and `failed:ID`), not its start streak `fails`.
 A run counts against `max_runs` from the reservation on. `delegate status DIR` is read once per tick and never waits (0 ok, 1
 failed, 124 running). A run still going after twice its `timeout_min` plus ten minutes is recorded `stuck` and let go; it is never
-killed. While delegate is missing or cannot run (exit 126 or 127) no run is given up: its answer is read once delegate is back. (Twice,
-because delegate starts a run again with a full limit when its account runs out part way. Time the machine slept
-does not count: delegate's own limit stops with it, so a suspended run goes on after the wake.)
+killed. A later occurrence can start even if that worker is still running. If delegate is missing or cannot run (exit 126 or 127),
+the scheduler waits until it can read the status again. Two limits allow for delegate restarting on a second account when
+the first runs out of quota. Time asleep does not count toward the limit.
 
 Results are copied to `results/<id>/<UTC stamp>/` (`N.md`, `N.status`, an `outcome` file and `findings.md` when the run wrote
-one), the newest 40 per task, 400 for elastic: two weeks with nobody looking. The log (`log`, trimmed to stay under 500 KB)
+one). The scheduler keeps the newest 40 per task or prefetch item and 400 for elastic. The log (`log`, trimmed to stay under 500 KB)
 holds events, never prompt text.
 
 `status` and `results` show an answer's verdict (`clean`, `minor` or `blocking`, the only word of it that is read), so
@@ -468,7 +468,8 @@ run stops when the work is done. A timed task's `timeout_min` is that budget plu
 filler runs get the default of 50. The original 12-minute figure was inherited from the lapse burner (delegate cut a lapse run
 to the room the 5-hour window had) and was never measured. Run times are now recorded: each harvested run adds a line to
 `runtimes.tsv` beside `log` (time, id, outcome, seconds, limit, hit limit, findings bytes), the `outcome` file has
-`seconds`, `limit_min` and `hit_limit`, `status` shows the last run's minutes against its limit, and
+`seconds`, `limit_min` and `hit_limit`. If delegate reports zero seconds or no duration, `timing estimated` marks the elapsed time
+with inferred sleep removed. `status` shows the last run's minutes against its limit, and
 `delegate-cron runtimes` prints runs, median and longest time and how often each task hit its limit. Raise a budget (the
 `Budget:` line, which changes the prompt's sha256) when a task keeps hitting it; lower it when runs never get near it.
 
@@ -566,8 +567,9 @@ hash adoption already matches), not on stdin.
 
 How it behaves:
 
-- **When it fetches.** At the task's cron fire (and for `delegate-cron run ID`). Items go into a queue and start as `max_runs`
-  allows, one run per item. A queue entry that waited 24 hours is let go with its snapshot.
+- **When it fetches.** The task fetches when due and its queue is empty. `delegate-cron run ID` uses waiting items first.
+  Items start as slots open. An unconfirmed start keeps its item until adoption or retry. Items expire after 24 hours
+  once any outstanding reservation is settled.
 - **Nothing new** is the outcome `nothing-to-do`: no run, no snapshot. A failed fetch is `fetch-failed` (backs off 5, 10, then 20
   minutes; the log says why, never quoting a response). A GitHub rate limit is `waiting`, tried again after 15 minutes.
 - **What counts as reviewed.** Only a run that ends `ok` records its head
@@ -580,9 +582,10 @@ How it behaves:
   oldest go first, never one last used in the last two hours or since the oldest run still going started (that run may read it, however
   long the machine slept), so it is a soft cap.
 - **The token** is optional and read-only public-data access: `delegate-cron token-set` writes `github-token` (mode 0600) next to
-  the catalog, and `delegate-cron check` warns while a prefetch task has none (unauthenticated calls hit the rate limit fast). It
+  the catalog, and `delegate-cron check` warns while a GitHub task has none (unauthenticated calls hit the rate limit fast). It
   is sent only to `api.github.com` as a header, never put in a child process's argument or environment, never logged or stored in
-  state. A token file that is a link or open to group or others is refused. The fetchers read only; they run nothing from the
+  state. Only GitHub API calls need the token. Links and files accessible to group or others are refused.
+  The fetchers read only and run nothing from the
   fetched data. To make one: GitHub → Settings → Developer settings → Fine-grained personal access tokens → Generate new token,
   resource owner your own account, repository access "Public repositories (read-only)", no other permission, an expiry you can
   keep up with. Run `delegate-cron token-set`, paste it at the prompt, then `delegate-cron token-check`. Without a token the
@@ -675,6 +678,7 @@ counts no time, so then nothing is held back. A catalog that `verify` rejects is
   `--bump`.
 - **`check` warns `the last tick was N min ago`:** the timer is not running. `systemctl --user status delegate-cron.timer`
   (macOS: `launchctl print gui/$(id -u)/com.laptop-setup.delegate-cron`).
+- **State read or quarantine failed.** The tick leaves the state in place and retries next time.
 - **`state.json` unreadable in the log:** it was moved aside as `state.json.bad-<time>` (`-2` and up for more in one second; the
   newest 5 are kept) and the scan restarted from now, so nothing is replayed. The new state is empty: `pause` and
   `pause --elastic` hold (they are the files `state/paused` and `state/paused-elastic`), and a run still going
@@ -686,8 +690,9 @@ counts no time, so then nothing is held back. A catalog that `verify` rejects is
 - **A full disk:** a tick whose state cannot be saved logs `tick failed` (or says it on stderr) and leaves the last saved
   `state.json` whole: it is written to a new file and renamed. The next tick that can save does that tick's work again; a
   finished run whose results were already copied is recorded from that copy, not copied and counted twice (one recorded
-  `stuck` that has since ended gets a folder of its own, with its answer). Work that tick started again, such as a
-  prefetch, is done twice: wasteful, but nothing is lost. While it lasts no tick is recorded, so the watcher reports
+  `stuck` that has since ended gets a folder of its own, with its answer). The scheduler saves a prefetch queue and consumes its
+  scheduled occurrence together. A repeated harvest reads coverage from the result folder even after publication moves the
+  cursor. While the disk is full no tick is recorded, so the watcher reports
   `stale-clock`. An `ok` run whose results cannot be copied stays running and is copied at a later tick (the fire is not run
   a second time); after 3 failing ticks it is recorded `no-result`. A run that did not end `ok` is retried the same way on a
   read or write error that may pass, and at the last try keeps what can be read. A copy that fails leaves no half-written
