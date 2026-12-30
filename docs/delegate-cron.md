@@ -406,7 +406,7 @@ adopts it, so a run is not started twice. A reservation with no such folder is d
 lost start raises the task's run streak `bad` (the back-off and `failed:ID`), not its start streak `fails`.
 A run counts against `max_runs` from the reservation on. `delegate status DIR` is read once per tick and never waits (0 ok, 1
 failed, 124 running). A run still going after twice its `timeout_min` plus ten minutes is recorded `stuck` and let go; it is never
-killed. (Twice, because delegate starts a run again with a full limit when its account runs out part way. Time the machine slept
+killed. While delegate is missing or cannot run (exit 126 or 127) no run is given up: its answer is read once delegate is back. (Twice, because delegate starts a run again with a full limit when its account runs out part way. Time the machine slept
 does not count: delegate's own limit stops with it, so a suspended run goes on after the wake.)
 
 Results are copied to `results/<id>/<UTC stamp>/` (`N.md`, `N.status`, an `outcome` file and `findings.md` when the run wrote
