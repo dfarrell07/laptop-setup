@@ -3,7 +3,7 @@
 
 Usage: delegate tokens --json | bar-tokens.py "Claude 2 Codex 1" RUNS_DIR. Prints COLOR<tab>LABEL (COLOR empty, warn or
 bad). LEFT is the % left of the weekly or longer window, or of a shorter one that is lower and under 20 ("h"). AGENTS
-counts the terminals' agents (on this machine's own accounts) and the delegate runs in RUNS_DIR. "!": behind an even
+counts the terminals' agents (on the machine's own accounts: "work" on a work machine, else "personal") and the delegate runs in RUNS_DIR. "!": behind an even
 spend, quota that will lapse unless more is delegated there. "?": no reading from the last 2 hours. Exit 1, printing
 nothing, when there is no report: the bar keeps its plain counts.
 """
@@ -54,10 +54,12 @@ def name(target):
 def field(report, local, runs, now):
     """(color, label) from the tk report, the terminals' agents by tool name and the delegate runs by target."""
     words, color = [], ''
+    # not the report's "own": that is the account of the session asking, and the bar is in none
+    profile = 'work' if str(report.get('machine', '')).startswith('work') else 'personal'
     for account in report['accounts']:
         target = account['target']
         tool = TOOLS.get(target.partition(':')[0], (None, None))[1]
-        agents = runs.get(target, 0) + (local.get(tool, 0) if account.get('own') else 0)
+        agents = runs.get(target, 0) + (local.get(tool, 0) if target.partition(':')[2] == profile else 0)
         pools = [p for p in account.get('pools') or [] if p.get('left') is not None and p.get('reset')]
         if not pools or (account.get('age') or 0) > 7200 or any(p['reset'] <= now for p in pools):
             words.append(f'{name(target)} ?×{agents}')

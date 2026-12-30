@@ -518,7 +518,7 @@ if [[ -n $slow ]]; then
   if [[ -n $vm && $vm != 0 ]]; then set_field vm "VM $vm"; else hide vm; fi
 
   # With delegate installed, the AI field shows each subscription's quota too (files/bar-tokens.py; tk is cache-only)
-  quota_probe() { limit delegate tokens --json | limit /usr/bin/python3 -I "$HOME/.config/sketchybar/plugins/tokens.py" "$1" "$HOME/.cache/delegate/runs"; }
+  quota_probe() { PATH=$PATH:$HOME/.npm-global/bin limit delegate tokens --json | limit /usr/bin/python3 -I "$HOME/.config/sketchybar/plugins/tokens.py" "$1" "$HOME/.cache/delegate/runs"; }
 
   # AI: running agents by provider, "Claude 2 Codex 1 Gemini 1" (none left out, "AI 0" for none): terminals running a
   # claude, codex or agy process, each terminal once (ps shows no terminal as ??), plus agy's remote-control daemon
