@@ -1405,15 +1405,16 @@ def tmux_sockets():
 
 
 def client_pids(socket, procs):
-    """Session name -> pids of the clients on this screen; None when the server did not answer."""
-    lines = tmux_read(socket, "list-clients", "-F", "#{client_pid}\t#{client_session}")
+    """Session name -> {local client pid: creation time}; None when the server did not answer."""
+    lines = tmux_read(socket, "list-clients", "-F", "#{client_pid}\t#{client_created}\t#{client_session}")
     if lines is None:
         return None
-    found = collections.defaultdict(list)
+    found = collections.defaultdict(dict)
     for line in lines:
-        pid, _, name = line.partition("\t")
+        pid, _, rest = line.partition("\t")
+        created, _, name = rest.partition("\t")
         if pid.isdigit() and not remote_client(int(pid), procs):
-            found[name].append(int(pid))
+            found[name][int(pid)] = int(created) if created.isdigit() else float("inf")
     return found
 
 
@@ -1608,7 +1609,7 @@ def show(config, project):
     for s in sessions:
         name = printable(s["name"])
         with mac_state_lock():
-            state = load_mac_state()
+            state = load_mac_state(expire=paused() or not config["open_started"] or not daemon_running())
             s = session_now(s)
             if not s or s["unsure"]:
                 print(f"{name}: could not confirm the session", file=sys.stderr)
@@ -1641,7 +1642,7 @@ def show(config, project):
         for _ in range(25 if before is not None else 0):  # the window appears a moment after open returns
             time.sleep(0.2)
             with mac_state_lock():
-                state = load_mac_state()
+                state = load_mac_state(expire=paused() or not config["open_started"] or not daemon_running())
                 windows = daemon.windows(aero)
                 if windows is None:
                     where = " (not moved: AeroSpace did not answer)"
@@ -1651,7 +1652,7 @@ def show(config, project):
                            and w.get("window-title") == VIEWER + s["name"]]
                     wid = new[0] if len(new) == 1 else None
                 else:  # the title can appear before tmux attaches: keep it pending until then
-                    wid = daemon.client_windows([s], windows, ps_procs()).get(s["key"])
+                    wid = daemon.client_windows([s], windows, ps_procs(), state["pending"]).get(s["key"])
                 if wid is None or wid in before:
                     where = " (not moved: AeroSpace did not show its window)"
                     continue
@@ -2004,8 +2005,8 @@ class MacDaemon:
         return aerospace_json(aero, "list-windows", "--all", "--format",
                               "%{window-id}%{app-pid}%{app-name}%{workspace}%{window-title}")
 
-    def client_windows(self, sessions, windows, procs):
-        """session key -> the window of the layout's terminal that shows it."""
+    def client_windows(self, sessions, windows, procs, pending=None):
+        """Session key -> the window of the layout's terminal that shows it, or None for a late attach."""
         app = MAC_TERMINALS[self.config["terminal"]]
         mine = [w for w in windows if w.get("app-name") == app]
         clients = {}
@@ -2015,9 +2016,15 @@ class MacDaemon:
                 clients[s["socket"]] = client_pids(s["socket"], procs)
                 if clients[s["socket"]] is None:
                     self.blind, clients[s["socket"]] = True, {}
-            wid = window_of(clients[s["socket"]].get(s["name"], []), procs, mine)
-            if wid is not None:
+            for pid, created in clients[s["socket"]].get(s["name"], {}).items():
+                wid = window_of([pid], procs, mine)
+                if wid is None:
+                    continue
+                if pending and s["key"] in pending and created > pending[s["key"]]["until"]:
+                    found[s["key"]] = None
+                    continue  # another client may be the viewer we opened
                 found[s["key"]] = wid
+                break
         return found
 
     def try_place(self, aero, s, sessions, state, count=False):
@@ -2026,14 +2033,16 @@ class MacDaemon:
         windows = None if screen_locked() else self.windows(aero)
         if windows is None or (not windows and s["shown"]):  # no list, or a viewer exists that AeroSpace sees not yet
             return
-        shown = self.client_windows(sessions, windows, ps_procs())
+        shown = self.client_windows(sessions, windows, ps_procs(), state["pending"])
         wid = shown.get(s["key"])
         pending = state["pending"][s["key"]]
         if wid in pending["before"]:
             wid = None
         if wid is not None:  # before the moves, so that typing stays out of the agent's session
             self.give_back(aero, s["key"], wid, state)
-        if wid is None or not self.place(aero, s, wid, sessions, shown, windows, state):
+        if s["key"] in shown and shown[s["key"]] is None:
+            log(f"{printable(s['name'])}: tmux client attached after the deadline, left where it is")
+        elif wid is None or not self.place(aero, s, wid, sessions, shown, windows, state):
             pending["polls"] += count
             if pending["polls"] < self.GIVE_UP:
                 return

@@ -717,6 +717,8 @@ elif name == "tmux":
         ids.setdefault(row[3], "$%d" % row[0])
     if args[0] == "list-clients":
         rows = state["servers"][server]["clients"]
+        if "#{client_created}" in args[-1]:
+            rows = [(pid, state.get("client_created", 1), session) for pid, session in rows]
     elif args[0] == "list-sessions":
         rows = [(ids[row[3]], row[1], row[3]) for row in panes if row[3] not in state.get("ended", [])]
     else:
@@ -1233,6 +1235,35 @@ class MacTests(unittest.TestCase):
         self.assertEqual(next(iter(self.mac_state()["pending"].values()))["polls"], d.GIVE_UP - 1)
         d.poll()
         self.assertEqual((len(self.opened()), self.mac_state()["pending"]), (1, {}))
+
+    def test_daemon_leaves_a_new_manual_attach_after_an_aerospace_outage_alone(self):
+        now = self.clock()
+        d = self.daemon_setup([("a", "ls", 1)])
+        with unittest.mock.patch.object(al, "open_window", return_value=True):
+            d.poll()  # the viewer never appears
+        self.change(aerospace_down=True)
+        now[0] += 3600
+        d.poll()
+        self.change(aerospace_down=False, client_created=int(now[0]),
+                    windows=[{"window-id": 7, "app-name": "Ghostty", "app-pid": 7000, "workspace": "4"}])
+        self.state["procs"] += [[7000, 1, "ghostty"], [7001, 7000, "tmux"]]
+        self.state["servers"]["default"]["clients"].append([7001, "a"])
+        self.save()
+        d.poll()
+        self.assertEqual((self.moves(), self.mac_state()["pending"], self.mac_state()["apps"]), ([], {}, {}))
+
+    def test_show_keeps_another_projects_viewer_pending_until_the_daemon_polls(self):
+        now = self.clock()
+        d = self.daemon_setup([("a", "ls", 1)], projects=[{"name": "ls", "paths": ["~/src/ls"], "workspace": 3}])
+        d.WAIT = 0
+        self.change(client_created=int(now[0]) + 60)
+        d.poll()
+        now[0] += 300
+        self.add_session("b", "other", 2)
+        with unittest.mock.patch.object(al, "daemon_running", return_value=True):
+            self.run_main("show", "other")
+        d.poll()
+        self.assertEqual(self.windows()[101], "3")
 
     def test_daemon_places_a_viewer_after_more_than_a_minute_locked(self):
         now = self.clock()
