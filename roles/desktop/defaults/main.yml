@@ -700,20 +700,19 @@ desktop_chrome_search_engines:
 desktop_chrome_search_engines_extra: []  # config.yml: more {name, keyword, url} entries (private ones belong here)
 
 # macOS desktop widgets (tasks/macos_widgets.yml): the beach now, the forecast, token quota, owner steps and the
-# agents. The location, tide station, beach notes and fish are personal: set them in config.yml, never here.
+# agents. The location, tide station and beach animals are personal: set them in config.yml, never here.
 desktop_macos_widgets: "{{ desktop_macos_bar | bool }}"
 # a Calendar card: today's and tomorrow's next events. Off by default: it needs calendar access, which only the owner
 # gives (make calendar-access after the apply); until then the card only says so
 desktop_widgets_calendar: false
 desktop_widgets_location: {}  # {name, lat, lon}; empty: no weather or alerts (alerts come from the US weather service)
 desktop_widgets_tide_station: ''  # a NOAA CO-OPS station number; empty: no tides
-# What to look out for, by month (a range may span the new year); two or three of the month's show, others each day. icon, optional:
-# whale, dolphin, seal, shark, fish, jellyfish, turtle, crab, shell, bird or butterfly. E.g. {months: 11-4, text: Whales
-# pass, icon: whale}
-desktop_widgets_beach_notes: []
-# The fish to expect, by month; those whose water_c (degrees Celsius, optional) suits the water now come first, three with
-# where and bait. weak: true (seldom reported) or closed: true (not to be kept now) puts one only in the line of others.
-# E.g. {name: Mackerel, months: 5-9, water_c: [12, 20], where: pier, bait: feathers}
-desktop_widgets_beach_fish: []
-desktop_widgets_beach_faces: ''  # compass degrees looking out to sea (180: south), for the windsock; empty: no windsock
+# The animals and the fish to expect: chance is the estimated percentage of seeing (or catching) one in an hour at the beach,
+# in the middle of each month from January on. The card shows those most worth knowing now, each between its lowest and
+# highest chance of the year. icon: whale, dolphin, seal, shark, turtle, ray, crab, jellyfish, shell, bird, butterfly or
+# other, or fish for a catch, listed apart; where and note are optional. E.g. {name: Gannet, icon: bird, where: offshore,
+# note: Steep dives, chance: [60, 60, 50, 20, 5, 1, 0, 0, 1, 5, 30, 50]}
+desktop_widgets_beach_animals: []
+# compass degrees looking out to sea (180: south): the view, the sun's path, the windsock; empty: to the noon sun, no windsock
+desktop_widgets_beach_faces: ''
 desktop_widgets_wave_depth: 3  # metres of water the waves' length is worked out for (it is far longer in deep water)

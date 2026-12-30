@@ -38,6 +38,11 @@ READING = collect.load('tokens', ROOT / 'roles/desktop/files/bar-tokens.py').rea
 SKY = collect.load('sky')
 
 
+def said(row):
+    """What stands beside an account: what is left, and its times, the one that counts in brackets."""
+    return ' '.join([row['note'], *(f"[{t['text']}]" if t['binds'] else t['text'] for t in row.get('times', []))])
+
+
 class CollectTests(unittest.TestCase):
     def test_tokens_shows_idle_subscriptions_and_flags_quota_about_to_lapse(self):
         week, five = 604800, 18000
@@ -54,37 +59,37 @@ class CollectTests(unittest.TestCase):
             account('none', []),
         ], 'unauthenticated': [{'target': 'gone'}]}, now=NOW, reading=READING)
         rows = {r['text'].split()[0]: r for r in card['rows'] if r['text']}
-        self.assertEqual(rows['on-pace']['detail'], '84% left, resets in 6d')
+        self.assertEqual(said(rows['on-pace']), '84% [1h] 6d')
         self.assertNotIn('color', rows['on-pace'])
         self.assertEqual((rows['lapsing']['color'], rows['behind']['color'], rows['spent']['color']),
                          ('bad', 'warn', 'dim'))
-        # nothing can be spent now: never green, and it says until when
-        self.assertEqual([(rows[n].get('color'), rows[n]['detail']) for n in ('spent', 'stopped', 'both')],
-                         [('dim', 'used up, back in 24h'), ('low', 'blocked 18h  \u00b7  58% left, resets in 5d'),
-                          ('dim', 'used up, back in 3d')])
+        # nothing can be spent now: never green, and what holds it up is the time that counts
+        self.assertEqual([(rows[n].get('color'), said(rows[n])) for n in ('spent', 'stopped', 'both')],
+                         [('dim', '0% [24h]'), ('low', '58% [18h] 5d'), ('dim', '0% 1h [3d]')])
         self.assertEqual([rows[n].get('blocked') for n in ('spent', 'stopped', 'both')], [None, True, None])
-        # a block that outlasts the week loses what is left of it: never a healthy color; a share used up is said
+        # a block that outlasts the week loses what is left of it: never a healthy color
         def pool(window, left, hours):
             return {'window': window * 3600, 'left': left, 'reset': NOW + hours * 3600}
         shown = {r['text']: r for r in collect.tokens_card({'accounts': [
             {'target': 'lost', 'pools': [pool(24, 0, 17), pool(168, 58, 12)]},
             {'target': 'late', 'pools': [pool(24, 0, 100), pool(168, 90, 72)]},
-            {'target': 'shared', 'verdict': 'blocked', 'why': 'shared: 30d 61% used', 'pools': [pool(720, 39, 315)]},
+            {'target': 'shared', 'verdict': 'blocked', 'why': 'shared: 30d 61% used',
+             'pools': [pool(5, 30, 2) | {'name': '5h'}, pool(720, 39, 315) | {'name': '30d'}]},
         ]}, NOW, READING)['rows'] if r['text']}
-        self.assertEqual([(shown[n]['color'], shown[n]['blocked'], shown[n]['detail']) for n in ('lost', 'late')],
-                         [('bad', True, 'blocked 17h  \u00b7  58% left, lost in 12h'),
-                          ('bad', True, 'blocked 4d  \u00b7  90% left, lost in 3d')])
-        self.assertEqual((shown['shared'].get('color'), shown['shared']['blocked'], shown['shared']['detail']),
-                         (None, True, 'at our share  \u00b7  39% left, 13d'))
+        self.assertEqual([(shown[n]['color'], shown[n]['blocked'], said(shown[n])) for n in ('lost', 'late')],
+                         [('bad', True, '58% [17h] 12h'), ('bad', True, '90% [4d] 3d')])
+        # blocked with quota left: the limit delegate names counts, not the lowest
+        self.assertEqual((shown['shared'].get('color'), shown['shared']['blocked'], said(shown['shared'])),
+                         (None, True, '39% 2h [13d]'))
         # what the colors and the tick mean is on the card
         legend = next(r['legend'] for r in card['rows'] if 'legend' in r)
-        self.assertEqual([swatch for swatch, _ in legend], ['good', 'tick', 'low', 'warn', 'bad', 'blocked'])
+        self.assertEqual([swatch for swatch, _ in legend], ['good', 'tick', 'low', 'warn', 'bad', 'blocked', ''])
         self.assertNotIn('detail', collect.tokens_card(None))
-        self.assertEqual(rows['five-hour']['detail'], '5h: 3% left (1h)  ·  80% left, 5d')
+        self.assertEqual(said(rows['five-hour']), '80% [1h] 5d')
         # the meter and its tick are the week's, as the color is
         self.assertEqual((rows['five-hour']['left'], rows['five-hour']['target']), (0.8, 0.714))
-        self.assertEqual([rows[n]['detail'] for n in ('old', 'reset')], ['50% left (old), resets in 24h', '80% left, resets in 24h'])
-        self.assertEqual([rows[n]['text'] for n in ('none', 'gone')], ['none  ?', 'gone  logged out'])
+        self.assertEqual([said(rows[n]) for n in ('old', 'reset')], ['50%, old [24h]', '80% [24h]'])
+        self.assertEqual((said(rows['none']), rows['gone']['text']), ('?', 'gone  logged out'))
         self.assertEqual((rows['lapsing']['left'], rows['lapsing']['target']), (0.98, 0.238))
         self.assertEqual(collect.tokens_card(None)['rows'][0]['color'], 'warn')
 
@@ -104,46 +109,32 @@ class CollectTests(unittest.TestCase):
         other = {'target': 'b', 'pools': [{'window': 604800, 'left': 50, 'reset': NOW + 302400}]}
         rows = collect.tokens_card({'accounts': [spent, other]}, NOW, READING)['rows']
         self.assertEqual((rows[0]['left'], rows[0]['target']), (0.5, 0.5))
-        self.assertEqual(rows[-2], {'text': 'a', 'color': 'dim', 'detail': 'refilled, not read since  \u00b7  24h back in 5h'})
+        self.assertEqual(rows[-2], {'text': 'a', 'color': 'dim', 'note': 'refilled', 'times': [{'text': '5h', 'binds': True}]})
 
     def test_all_subscriptions_together_are_set_against_an_even_spend(self):
-        def card(*left, cache=None, now=NOW):
+        def card(*left):
             accounts = [account(f'a{i}', [(part, 604800, 302400)]) for i, part in enumerate(left)]
-            return collect.tokens_card({'accounts': [*accounts, account('none', [])]}, now, READING, cache)
-        for left, said in (((40, 20), 'spending faster than evenly'), ((50, 48), 'on pace'), ((90, 60), 'room to spend more')):
-            self.assertEqual(card(*left)['detail'], said)
+            return collect.tokens_card({'accounts': [*accounts, account('none', [])]}, NOW, READING)
+        for left, verdict in (((40, 20), 'spending faster than evenly'), ((50, 48), 'on pace'), ((90, 60), 'room to spend more')):
+            self.assertEqual(card(*left)['detail'], verdict)
         total = card(40, 20)['rows'][0]
-        self.assertEqual((total['text'], total['detail'], total['left'], total['target']),
-                         ('All together', '30% left, 50% if spent evenly', 0.3, 0.5))
-        self.assertEqual([r['text'] for r in card()['rows']], ['none  ?'])  # nothing to add up
-
-        def curve(card):
-            return next((r['chart'] for r in card['rows'] if 'chart' in r), None)
-        with tempfile.TemporaryDirectory() as name:
-            cache = Path(name)
-            self.assertIsNone(curve(card(40, cache=cache)))  # a history of one moment is no curve
-            card(39, cache=cache, now=NOW + 60)  # kept four times an hour only
-            burn = curve(card(30, cache=cache, now=NOW + 3600))
-            self.assertEqual(burn['runs'], [[[NOW, 0.4], [NOW + 3600, 0.3]]])
-            self.assertEqual((burn['kind'], burn['low'], burn['high'], burn['guide'][0][0]), ('burn', 0, 1, [NOW, 0.5]))
-            self.assertIsNone(curve(card(30, cache=cache, now=NOW + 9 * 86400)))  # older than a week: gone
-            (cache / 'tokens.json').write_text('[5, "x"')
-            self.assertEqual(card(30, cache=cache)['rows'][0]['text'], 'All together')
+        self.assertEqual((total['text'], total['note'], total['left'], total['target']), ('All together', '30%', 0.3, 0.5))
+        self.assertEqual([r['text'] for r in card()['rows']], ['none'])  # nothing to add up
 
     def test_a_passed_week_beside_a_live_short_window_keeps_the_card(self):
         card = collect.tokens_card({'accounts': [account('a', [(3, 18000, 3600), (80, 604800, -60)])]},
                                    now=NOW, reading=READING)
-        self.assertEqual([(r['text'], r['detail']) for r in card['rows'][-1:]], [('a', 'refilled, not read since  \u00b7  5h: 3% left')])
+        self.assertEqual(said(card['rows'][-1]), 'refilled [1h]')
         month = collect.tokens_card({'accounts': [account('m', [(3, 18000, 3600), (80, 30 * 86400, 20 * 86400)])]},
                                     now=NOW, reading=READING)
-        self.assertEqual(month['rows'][-1]['detail'], '5h: 3% left (1h)  ·  80% left, 20d')
+        self.assertEqual(said(month['rows'][-1]), '80% [1h] 20d')
         self.assertEqual([collect.left(s) for s in (-5, 59, 3599, 7199, 129599, 129600 + 86399)],
                          ['0m', '0m', '59m', '1h', '35h', '2d'])
 
     def test_a_figure_that_is_none_takes_only_its_own_row(self):
         card = collect.tokens_card({'accounts': [account('nan', [(float('nan'), 604800, 3600)]),
                                                  account('good', [(50, 604800, 86400)])]}, now=NOW, reading=READING)
-        self.assertEqual([r['text'] for r in card['rows'][-2:]], ['nan  ?', 'good'])
+        self.assertEqual([r['text'] for r in card['rows'][-2:]], ['nan', 'good'])
         json.dumps(card, allow_nan=False)
 
     def test_network_answers_are_cached_and_a_failure_keeps_the_last_good_one(self):
@@ -251,7 +242,7 @@ class CollectTests(unittest.TestCase):
         self.assertEqual([scene['tide'][k] for k in ('height', 'rising', 'from', 'to', 'level')], [2.0, True, 0.0, 4.0, '2.0 ft'])
         self.assertEqual(scene['air'], {'text': '10°C', 'detail': 'Heavy rain, feels 3°', 'cloud': 0.86, 'kind': 'rain',
                                         'heavy': True})
-        self.assertEqual((scene['wind']['text'], scene['wind']['across']), ('9 mph NW, gusts 25', 1.0))  # out to sea
+        self.assertEqual((scene['wind']['text'], scene['wind']['toward']), ('9 mph NW offshore, gusts 25', 0))
         self.assertEqual({k: scene['waves'][k] for k in ('every', 'text', 'length')},
                          {'every': '6 s', 'text': '3.4 ft', 'length': '101 ft'})
         self.assertEqual(scene['waves']['depth'], '10 ft')
@@ -265,7 +256,20 @@ class CollectTests(unittest.TestCase):
         self.assertEqual([(m['text'].split()[0], m['detail']) for m in chart['marks']],
                          [('High', '4.0 ft'), ('Low', '0.0 ft')] * 2)
         self.assertGreater(scene['sun']['up'], 0)
-        self.assertNotIn('across', self.beach(now, self.sources(now), ({'current': self.AIR}, 0))['scene']['wind'])
+        wind = self.beach(now, self.sources(now), ({'current': self.AIR}, 0))['scene']['wind']  # no way it faces is known
+        self.assertEqual((wind['text'], 'toward' in wind), ('9 mph NW, gusts 25', False))
+
+    def test_the_wind_blows_as_it_is_seen_from_the_beach(self):
+        now = utc(2026, 12, 29, 15)
+        # a beach that faces south: a north wind blows out to sea, a south wind at the viewer, a west wind to the left (east)
+        for source, faces, toward, side in ((0, 180, 0, 'N offshore'), (180, 180, -180, 'S onshore'), (270, 180, -90, 'W along the beach'),
+                                            (90, 180, 90, 'E along the beach'), (225, 180, -135, 'SW onshore'), (270, 350, 100, None),
+                                            (350, 10, 160, 'N onshore')):
+            air = {'current': {**self.AIR, 'wind_direction_10m': source}}
+            wind = self.beach(now, self.sources(now), (air, 0), faces=faces)['scene']['wind']
+            self.assertEqual(wind['toward'], toward, (source, faces))
+            if side:
+                self.assertEqual(wind['text'], f'9 mph {side}, gusts 25')
 
     def test_the_length_of_waves_is_that_of_linear_theory(self):
         # the Shore Protection Manual's example, a 10 s wave from deep water to 3 m; then both limits: gT²/2π and T√(gd)
@@ -354,11 +358,13 @@ class CollectTests(unittest.TestCase):
                 left = sum(int(part[:-1]) * {'h': 60, 'm': 1}[part[-1]] for part in text.split()) * 60
                 # at that time and not before it, it is at the horizon
                 self.assertAlmostEqual(SKY.place(body, now + left, 40, -75)[0], -0.833, delta=0.25)
-                # above it goes to the right and below back to the left, ever nearer to where it is heading
-                self.assertEqual(spot['to'], 0 if spot['below'] else 1)
-                later = collect.sky_now(SKY, place, now + 600)[name]
-                if later['below'] == spot['below']:
-                    self.assertLess(abs(later['x'] - spot['to']), abs(spot['x'] - spot['to']))
+                # what is ahead ends where it sets, and starts here or, from below, where it will rise
+                first, last = spot['ahead'][0][0], spot['ahead'][-1][-1]
+                self.assertEqual(last[0], spot['set'])
+                self.assertEqual(first, [spot['bearing'], round(spot['up'], 2)] if not spot['below'] else [spot['rise'], first[1]])
+                self.assertAlmostEqual(last[1], -0.833, delta=0.05)
+                self.assertEqual(bool(spot['past']), not spot['below'])
+                self.assertTrue(all(alt > -0.9 for run in spot['past'] + spot['ahead'] for _, alt in run))
         self.assertEqual(len(met), 4)
 
     def test_a_day_without_a_moonrise_counts_down_to_the_next_one(self):
@@ -373,36 +379,67 @@ class CollectTests(unittest.TestCase):
     def test_a_sun_that_does_not_set_has_light_and_no_countdown(self):
         for month, up in ((6, True), (12, False)):
             sun = collect.sky_now(SKY, {'lat': 80.0, 'lon': 0.0}, utc(2026, month, 21))['sun']
-            self.assertEqual((sun['up'] > 0, 'text' in sun, 'x' in sun), (up, False, False))
+            self.assertEqual((sun['up'] > 0, 'text' in sun, 'ahead' in sun), (up, False, up))
 
-    def test_fish_are_the_months_with_those_that_like_the_water_first(self):
-        fish = [{'name': 'Cold', 'months': '11-2', 'water_c': [4, 12], 'where': 'pier', 'bait': 'worms'},
-                {'name': 'Mild', 'months': '9-12', 'water_c': [10, 20]}, {'name': 'Any', 'months': 12},
-                {'name': 'Warm', 'months': '1-12', 'water_c': [20, 28]}, {'name': 'Summer', 'months': '6-8', 'water_c': [4, 28]},
-                {'name': 'Rare', 'months': 12, 'water_c': [10, 20], 'weak': True}, {'name': 'Shut', 'months': 12, 'closed': True}]
-        december = dt.date(2026, 12, 1)
-        rows, wrong = collect.fishing([*fish, {'name': 'x'}, 5], december, 15.0)
-        self.assertEqual([(r['text'], r.get('detail')) for r in rows], [
-            ('Fish to expect in December', None), ('Mild', ''), ('Any', ''), ('Cold', 'pier, worms'),
-            ('also Warm, Rare, Shut (closed)', None)])
-        self.assertEqual(wrong, 2)
-        self.assertEqual([r['text'] for r in collect.fishing(fish, december, None)[0]][1:4], ['Cold', 'Mild', 'Any'])
-        self.assertEqual(collect.fishing(fish[:1], dt.date(2026, 6, 1), 15.0), ([], 0))
-        now = utc(2026, 12, 29, 15)
-        notes = [{'months': 12, 'text': f'n{i}'} for i in range(5)]
-        rows = [r['text'] for r in self.beach(now, self.sources(now), notes=notes, fish=fish)['rows']]
-        self.assertEqual((rows[-5:-3], sum(r in {n['text'] for n in notes} for r in rows)), (['Fish to expect in December', 'Mild'], 2))
-        self.assertIn('1 of the fish cannot be read', [r['text'] for r in self.beach(now, self.sources(now), fish=5)['rows']])
+    def test_the_sky_is_where_it_is_from_the_way_the_beach_faces(self):
+        def sun(*when, faces=180.0, lat=40.0, body='sun'):
+            return collect.sky_now(SKY, {'lat': lat, 'lon': -75.0}, utc(*when), faces)[body]
+        # azimuths of the rising and the setting sun at 40 N: 58 and 302 in midsummer, 120.5 and 239.5 in midwinter
+        for month, day, rise, setting, noon in ((6, 21, -122.1, 122.1, 73.4), (12, 21, -59.5, 59.5, 26.6), (3, 20, -90.7, 90.9, 50.0)):
+            high = sun(2026, month, day, 17, 2)
+            self.assertAlmostEqual(high['up'], noon, delta=0.3)
+            self.assertLess(abs(high['bearing']), 4, month)
+            self.assertAlmostEqual(high['rise'], rise, delta=0.6)
+            self.assertAlmostEqual(high['set'], setting, delta=0.6)
+        # a summer morning is behind who looks south, the same sun ahead of who looks east; facing west it is behind
+        for faces, bearing in ((180, -115), (90, -25), (270, 155)):
+            self.assertAlmostEqual(sun(2026, 6, 21, 10, 30, faces=faces)['bearing'], bearing, delta=4)
+        # below, the next rise is told and nothing lies behind it
+        night = sun(2026, 12, 22, 4)
+        self.assertTrue(night['below'])
+        self.assertEqual((round(night['rise']), round(night['set']), night['past']), (-60, 60, []))
+        # a path that crosses what is straight behind is two runs, none of them jumping over the view
+        path = sun(2026, 6, 21, 17, faces=0.0)['ahead'] + sun(2026, 6, 21, 17, faces=0.0)['past']
+        self.assertTrue(all(abs(b[0] - a[0]) < 180 for run in path for a, b in zip(run, run[1:])))
+        # no way it faces is known: toward the noon sun, north of the equator and south of it
+        for lat, faces in ((40.0, 180), (-40.0, 0)):
+            sky = collect.sky_now(SKY, {'lat': lat, 'lon': -75.0}, utc(2026, 3, 20, 17))
+            self.assertEqual(sky['faces'], faces)
+            self.assertLess(abs(sky['sun']['bearing']), 5)
 
-    def test_beach_notes_follow_the_month_and_take_turns(self):
-        self.assertEqual([m for m in range(1, 13) if collect.in_season('11-4', m)], [1, 2, 3, 4, 11, 12])
-        self.assertEqual([m for m in range(1, 13) if collect.in_season(6, m)], [6])
-        notes = [{'months': '1-12', 'text': f'n{i}', 'icon': 'whale' if i else 'virus'} for i in range(5)]
-        shown = [[r['text'] for r in collect.seasonal(notes, dt.date(2026, 12, d))[0]] for d in range(1, 6)]
-        self.assertTrue(all(len(set(day)) == 3 for day in shown))
-        self.assertEqual({text for day in shown for text in day}, {f'n{i}' for i in range(5)})
-        rows, wrong = collect.seasonal([notes[0], {'months': '0-13', 'text': 'x'}, {'text': 'y'}, 5], dt.date(2026, 6, 1))
-        self.assertEqual((rows, wrong), ([{'text': 'n0'}], 3))
+    YEAR = [60, 60, 50, 20, 5, 1, 0, 0, 1, 5, 30, 50]
+
+    def test_a_chance_goes_from_the_middle_of_one_month_to_the_next(self):
+        for day, chance in ((dt.date(2027, 1, 16), 60), (dt.date(2027, 4, 1), 35), (dt.date(2026, 12, 31), 55), (dt.date(2027, 1, 1), 55),
+                            (dt.date(2026, 7, 16), 0)):
+            self.assertAlmostEqual(collect.chance_on(self.YEAR, day), chance, delta=0.6)
+        whole = [collect.chance_on(self.YEAR, dt.date(2028, 1, 1) + dt.timedelta(days=d)) for d in range(366)]
+        self.assertLess(max(abs(b - a) for a, b in zip(whole, whole[1:])), 1.2)
+        self.assertEqual([collect.percent(c) for c in (0, 0.02, 0.4, 1, 56.7, 100)], ['0%', '0.1%', '0.4%', '1%', '57%', '100%'])
+
+    def test_animals_stand_by_what_is_worth_knowing_now(self):
+        def animal(name, *chance, icon='bird', **more):
+            return {'name': name, 'icon': icon, 'chance': list(chance) if len(chance) == 12 else list(chance) * 12, **more}
+        given = [animal('Always', 90), animal('Gannet', *self.YEAR, where='offshore', note='steep dives'),
+                 animal('Whale', *[c / 100 for c in self.YEAR], icon='whale'), animal('Summer', *self.YEAR[6:], *self.YEAR[:6]),
+                 animal('Drum (catch)', *self.YEAR, icon='fish'), animal('Glow', 8, icon='no such'), animal('Jelly', 3, icon='jelly')]
+        rows, wrong = collect.animals(given, dt.date(2027, 1, 16))
+        self.assertEqual([r['text'] for r in rows], ['Wildlife', 'Gannet', 'Whale', 'Always', 'Glow', 'Jelly', 'Fish to catch', 'Drum'])
+        self.assertEqual(wrong, 0)
+        shown = {r['text']: r for r in rows}
+        self.assertEqual(shown['Gannet'], {'text': 'Gannet', 'icon': 'bird', 'note': 'Offshore. Steep dives', 'season': {
+            'now': 60, 'low': 0, 'high': 60, 'text': '60%', 'least': '0%', 'most': '60%', 'trend': 0}})
+        self.assertEqual([shown[n]['icon'] for n in ('Whale', 'Glow', 'Jelly', 'Drum')], ['whale', 'sparkles', 'jellyfish', 'fish'])
+        self.assertEqual((shown['Whale']['season']['text'], shown['Whale']['season']['most']), ('0.6%', '0.6%'))
+        self.assertEqual([r['text'] for r in rows if r.get('spare')], ['Glow', 'Jelly'])  # what a short screen leaves out
+        self.assertTrue(all('estimated' in shown[n]['detail'] for n in ('Wildlife', 'Fish to catch')))
+        trends = [collect.animals(given[1:2], dt.date(2026, month, 20))[0][1]['season']['trend'] for month in (11, 3)]
+        self.assertEqual(trends, [1, -1])
+        for bad in ({'name': 'x'}, 5, animal('x', *[1] * 11, 101), {'name': 'x', 'chance': [1] * 11}, {'name': 'x', 'chance': [None] * 12}):
+            self.assertEqual(collect.animals([bad], dt.date(2027, 1, 16)), ([], 1), bad)
+        now = utc(2027, 1, 16, 15)
+        card = self.beach(now, self.sources(now), creatures=given)
+        self.assertEqual(card['scene']['life'], ['bird', 'bird', 'sparkles', 'fish'])  # not what takes luck
 
     def test_weather_has_a_curve_of_hours_and_a_range_for_each_day(self):
         now = NOW + 900
@@ -480,17 +517,11 @@ class CollectTests(unittest.TestCase):
 
     def test_the_way_the_beach_faces_is_a_number_or_said_to_be_none(self):
         now = utc(2026, 12, 29, 15)
-        for faces, across, warned in (('135', 1.0, False), ('', None, False), ('nan', None, True), ('south', None, True)):
+        for faces, toward, warned in (('135', 0, False), ('', None, False), ('nan', None, True), ('south', None, True)):
             with contextlib.redirect_stderr(io.StringIO()):
                 card = self.beach(now, self.sources(now), ({'current': self.AIR}, 0), faces=faces)
-            self.assertEqual(card['scene']['wind'].get('across'), across, faces)
+            self.assertEqual(card['scene']['wind'].get('toward'), toward, faces)
             self.assertEqual('the way the beach faces cannot be read' in [r['text'] for r in card['rows']], warned, faces)
-
-    def test_the_sun_goes_the_other_way_south_of_the_equator(self):
-        for lat, ways in ((21.0, (1, 0)), (-21.0, (0, 1))):  # by day, by night
-            suns = [collect.sky_now(SKY, {'lat': lat, 'lon': 0.0}, utc(2026, 6, 21, hour))['sun'] for hour in (10, 22)]
-            self.assertEqual(tuple(sun['to'] for sun in suns), ways)
-            self.assertEqual([sun['x'] < 0.5 for sun in suns], [lat > 0, lat < 0])
 
     def test_inland_and_without_a_station_nothing_is_missing(self):
         now = utc(2026, 12, 29, 15)
@@ -639,9 +670,9 @@ class CollectTests(unittest.TestCase):
 
     def test_a_warning_is_never_the_trailing_row_which_a_short_screen_cuts(self):
         now = utc(2026, 12, 29, 15)
-        notes = [{'months': '1-12', 'text': 'n'}, {}]
+        creatures = [{'name': 'n', 'icon': 'bird', 'chance': [50] * 12}, {}]
         with contextlib.redirect_stderr(io.StringIO()):
-            beach = self.beach(now, self.sources(now, marine=None), ({'current': self.AIR}, 7200), notes=notes,
+            beach = self.beach(now, self.sources(now, marine=None), ({'current': self.AIR}, 7200), creatures=creatures,
                                faces='south')['rows']
         hours = {'time': [NOW], 'temperature_2m': [50], 'weather_code': [3], 'is_day': [1]}
         forecast = collect.weather_card({'hourly': hours}, 7200, NOW)['rows']
@@ -649,14 +680,14 @@ class CollectTests(unittest.TestCase):
         tokens = collect.tokens_card({'accounts': [account('a', [(14, 604800, 86400)])],
                                       'unauthenticated': [{'target': 'gone'}]}, now=NOW, reading=READING)['rows']
         for rows, first in ((beach, 4), (forecast, 1), (todo, 1), (tokens, 1)):
-            status = [r.get('color') in ('warn', 'dim') for r in rows]
+            status = [r.get('color') in ('warn', 'dim') and r['text'] != 'Wildlife' for r in rows]
             self.assertEqual(status, [True] * first + [False] * (len(rows) - first), rows)
 
     def test_a_setting_of_the_wrong_type_is_said_and_stops_nothing(self):
         now = utc(2026, 12, 29, 15)
-        for notes in (5, 'whales', {'months': '1-12', 'text': 'x'}):
-            card = self.beach(now, self.sources(now), ({'current': self.AIR}, 0), notes=notes)
-            self.assertIn('1 of the beach notes cannot be read', [r['text'] for r in card['rows']], notes)
+        for creatures in (5, 'whales', {'name': 'x', 'chance': [1] * 12}):
+            card = self.beach(now, self.sources(now), ({'current': self.AIR}, 0), creatures=creatures)
+            self.assertIn('1 of the beach animals cannot be read', [r['text'] for r in card['rows']], creatures)
 
     def test_only_an_empty_location_leaves_the_weather_out_silently(self):
         for location in ({'lat': 40, 'long': -75}, {'name': 'Town'}, {'lat': 40, 'lon': None}):
@@ -813,6 +844,15 @@ class LayoutTests(unittest.TestCase):
     def test_a_short_screen_drops_the_picture_and_keeps_the_warnings(self):
         warned = [{'title': 'Beach', 'rows': [{'text': 'Tsunami Warning', 'color': 'bad'}, *self.LINE[:5]], 'scene': {}}]
         self.assertEqual(self.placed(warned, 1280, 700)[0].split('|')[3:], ['6', 'r4'])
+
+    def test_a_short_screen_leaves_out_spare_animals_and_a_tall_one_says_more_of_them(self):
+        season = {'now': 1, 'low': 0, 'high': 2, 'text': '1%', 'least': '0%', 'most': '2%', 'trend': 0}
+        animals = [{'text': f'a{i}', 'icon': 'ray', 'season': season, 'note': 'n', **({'spare': True} if i > 2 else {})} for i in range(6)]
+        beach = [{'title': 'Beach', 'rows': animals, 'scene': {}}]
+        heights = {height: self.placed(beach, 1512, height)[0].split('|')[2:] for height in (150, 170, 210, 310)}
+        self.assertEqual({height: found[1:] for height, found in heights.items()},
+                         {150: ['3', 'a2'], 170: ['4', 'a3'], 210: ['6', 'a5'], 310: ['6', 'a5']})
+        self.assertEqual(int(heights[310][0]) - int(heights[210][0]), 6 * 16)  # a line of notes under each
 
     def test_a_screen_too_narrow_for_three_columns_has_the_agents_under_what_waits(self):
         self.assertEqual([line.split('|')[:2] for line in self.placed([self.SHORT[0], self.steps(5), self.AGENTS], 1280, 600)],
