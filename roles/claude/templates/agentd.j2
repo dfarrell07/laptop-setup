@@ -1481,6 +1481,11 @@ for a in agents:
         print("    %s" % clean(row["why"], 160))
 if not agents:
     print("(no agents for this machine in the applied spec)")
+reasons = plan.get("reasons") if plan is not None and isinstance(plan.get("reasons"), dict) else {}
+if "damaged-ledger" in reasons:
+    print("ensure-starts.json is damaged: no agent is started until it is removed (~/.local/state/agent-swarm)")
+if "stalled: no-answer" in reasons:
+    print("agent-start stalled gives no answer, so a stuck agent is not seen: run it to see why")
 dropped = plan.get("dropped") if plan is not None and isinstance(plan.get("dropped"), list) else []
 for d in dropped:
     if isinstance(d, dict):
