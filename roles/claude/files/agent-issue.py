@@ -132,6 +132,16 @@ def save(kind, record):
     os.replace(path + '.new', path)
 
 
+def well_formed(kind, ident, record):
+    """Has what every reader of the kind needs."""
+    if not isinstance(record, dict) or record.get('id') != ident:
+        return False
+    wanted = {'created': (int, float)}
+    if kind == 'claims':
+        wanted.update(launched=(int, float), state=str, repo=str, outcome=str, name=str, issues=list)
+    return all(isinstance(record.get(key), types) and not isinstance(record[key], bool) for key, types in wanted.items())
+
+
 def every(kind, unreadable=None):
     """All records of a kind, oldest first. With a list for `unreadable`, a file that cannot be read is named there and
     skipped, instead of stopping the caller."""
@@ -144,9 +154,7 @@ def every(kind, unreadable=None):
             continue
         try:
             record = load(kind, name[:-5])
-            if unreadable is not None and not (
-                    isinstance(record, dict) and record.get('id') == name[:-5]
-                    and isinstance(record.get('created'), (int, float)) and not isinstance(record['created'], bool)):
+            if (unreadable is not None or kind == 'claims') and not well_formed(kind, name[:-5], record):
                 raise ValueError('not a %s record' % kind[:-1])
             records.append(record)
         except (ValueError, OSError, Refused, RecursionError) as exc:
