@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Check content of rendered configs and shipped units/hooks (real Ansible engine, no host changes)."""
-import base64
 import ast
 import atexit
 import contextlib
@@ -4854,22 +4853,8 @@ class SystemSafetyTests(unittest.TestCase):
                 if old:
                     dest.write_text(old)
                 with self.assertRaisesRegex(AssertionError, 'validating 00-hardening'):
-                    run_tasks([deploy], {'ssh_port': 722, 'system_firewalld_running': False})
+                    run_tasks([deploy], {})
                 self.assertEqual(dest.read_text() if dest.exists() else None, old)
-
-    def test_sshd_rollback_reopens_port_22_only_if_sshd_was_there(self):
-        rescue = production_task('roles/system/tasks/sshd.yml', 'Deploy and validate sshd hardening config')['rescue']
-        name = 'Keep port 22 open when the SSH server was there before the change'
-        reopen = dict(next(t for t in rescue if t['name'] == name))
-        reopen.pop('ansible.posix.firewalld')
-        reopen['ansible.builtin.debug'] = {'msg': 'reopened'}
-        values = {'ssh_port': 722, 'system_firewalld_running': True, 'system_firewall_manage_zone': True}
-        for previous, reopened in ((None, True), ('Port 22\nX no\n', True), ('Port 722\nX no\n', False)):
-            state = {'_sshd_before': {'stat': {'exists': previous is not None}}}
-            if previous:
-                state['_sshd_previous'] = {'content': base64.b64encode(previous.encode()).decode()}
-            results = run_tasks([reopen], {**values, **state})
-            self.assertEqual(any(r.get('msg') == 'reopened' for r in results), reopened, previous)
 
     def test_fips_stops_before_firewall(self):
         tasks = yaml.safe_load((ROOT / 'roles/system/tasks/main.yml').read_text())

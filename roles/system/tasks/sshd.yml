@@ -231,23 +231,8 @@
         state: absent
       when: _sshd_before.stat.exists is defined and not _sshd_before.stat.exists
 
-    # The drop zone already allows only ssh_port; without this the sshd still on 22 is unreachable.
-    # No earlier drop-in means sshd is still on 22; a drop-in may also name 22 itself.
-    - name: Keep port 22 open when the SSH server was there before the change
-      ansible.posix.firewalld:
-        zone: drop
-        port: 22/tcp
-        permanent: true
-        immediate: true
-        state: enabled
-      when:
-        - ssh_port | int != 22
-        - system_firewalld_running | default(false) | bool
-        - system_firewall_manage_zone | bool
-        - >-
-          not (_sshd_before.stat.exists | default(false))
-          or (_sshd_previous.content | default('') | b64decode) is search('(?m)^Port 22$')
-
+    # Port 22 is not reopened in the firewall: a failed first move leaves remote SSH closed until a rerun (provision
+    # at the console, docs/first-provision.md), which beats a permanent rule for whatever listens there later.
     - name: Fail after rolling back the sshd drop-in
       ansible.builtin.fail:
         msg: >-
