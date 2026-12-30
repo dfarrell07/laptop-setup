@@ -56,24 +56,50 @@ else
 fi
 # The room left for status.sh: the narrowest display (the bar shows the same text on each, and AeroSpace's workspaces
 # are one set over all of them) less the bar's padding (4 points a side), the buttons and a gap of 8. A query that
-# fails leaves the last figure. A MacBook's camera notch is not subtracted (SketchyBar does not report it).
+# fails leaves the last figure.
 min=
+displays=$(limit "$sketchybar" --query displays 2>/dev/null)
 while IFS= read -r line; do
   [[ $line =~ \"w\":\ *([0-9]+) ]] || continue
   [[ -n $min ]] && ((min <= BASH_REMATCH[1])) || min=${BASH_REMATCH[1]}
-done < <(limit "$sketchybar" --query displays 2>/dev/null)
+done <<<"$displays"
 # Switched while this run was querying: start over, so as not to paint the old focus
 now=$(query list-workspaces --focused) || exit 0
 [[ $now == "$focused" ]] || exec "$BASH" "$0"
 # a paint that timed out or failed leaves the room as it was: the buttons it sized for may not be there
 limit "$sketchybar" "${args[@]}" || exit 0
+# A MacBook's camera notch: SketchyBar lays the right-hand fields under it and does not report it, so AppKit is asked for
+# the narrowest area right of a notch (auxiliaryTopRightArea, in points; nothing without one). The fields fit in that
+# too, less the bar's right padding and the gap; the buttons are left of the notch. Asked after the paint, not to delay it,
+# and only when the displays differ from those of the cached answer (its first line); a failed call is not cached.
+notch_js='ObjC.import("AppKit")
+const screens = $.NSScreen.screens, widths = []
+if (!screens.count) throw new Error("no screens")  // not an answer: never cached
+for (let i = 0; i < screens.count; i++) {
+  const s = screens.objectAtIndex(i)
+  if (s.safeAreaInsets.top > 0) widths.push(s.auxiliaryTopRightArea.size.width)
+}
+widths.length ? Math.floor(Math.min(...widths)) : ""'
+if [[ -n $min ]]; then
+  [[ -d $cache ]] || mkdir -p "$cache"
+  saved=
+  [[ ! -r $cache/notch ]] || saved=$(<"$cache/notch")
+  if [[ ${saved#*$'\n'} == "$displays" ]]; then
+    notch=${saved%%$'\n'*}
+  elif notch=$(limit osascript -l JavaScript -e "$notch_js" 2>/dev/null); then
+    printf '%s\n%s\n' "$notch" "$displays" >"$cache/notch.$$" && mv -f "$cache/notch.$$" "$cache/notch"
+    [[ $(<"$cache/notch") != "$notch"$'\n'"$displays" ]] || exec "$BASH" "$0"  # AppKit was slow: read the buttons again
+  else
+    min=  # not answered: the room stays as it was
+  fi
+fi
 if [[ -n $min ]]; then
   room=$((min * 1000 - 16000 - used))
+  [[ -z $notch ]] || ((room <= notch * 1000 - 12000)) || room=$((notch * 1000 - 12000))
   ((room >= 0)) || room=0
   was=
   read -r was 2>/dev/null <"$cache/room"
   if [[ $room != "$was" ]]; then
-    [[ -d $cache ]] || mkdir -p "$cache"
     echo "$room" >"$cache/room.$$" && mv -f "$cache/room.$$" "$cache/room"
     status=${0%/*}/status.sh
     [[ ! -x $status ]] || SENDER=refit "$status"
