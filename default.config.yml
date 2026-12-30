@@ -468,7 +468,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     traffic); Tailscale and Mullvad do not. An extra entry named like any default one (NetBird, Tailscale, Mullvad or
 #     ExpressVPN, case-insensitive) replaces that default.
 #   desktop_i3status_vpn_names: {}  (roles/desktop/defaults) — rename a VPN in the bar, {raw: Shown}, e.g. {corp-wg: Corp};
-#     one field per shown name
+#     one field per shown name. NetBird and Mullvad connections go by wt0, wg0-mullvad and netbird, mullvad: rename both.
+#     The Linux ExpressVPN check runs `expressvpn status`; an install with only expressvpnctl shows no field.
 #     Mullvad (account, CLI, bar field, macOS cask): docs/mullvad.md
 #   desktop_status_vm: true  (roles/desktop/defaults) — "VM N" in the Linux and macOS bars, beside CTR and AI: running libvirt
 #     guests (virsh, read-only: the user session and, when it answers without a prompt, the system one) on Linux, running

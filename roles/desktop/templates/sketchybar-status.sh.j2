@@ -31,7 +31,7 @@ vpn_names=({% for v in _vpns %}{{ desktop_i3status_vpn_shown.get(v.name | lower,
 vpn_connected=({% for v in _vpns %}{{ v.connected | quote }} {% endfor %})
 vpn_alert=({% for v in _vpns %}{{ 1 if v.alert_down | default(false) | bool else 0 }} {% endfor %})  # 1: down shows red
 vpn_always=({% for v in _vpns %}{{ 1 if v.show | default('always' if v.alert_down | default(false) | bool or v.name | lower in ['netbird', 'tailscale', 'mullvad'] else 'connected') == 'always' else 0 }} {% endfor %})  # 0: shown only while up
-vpn_key=({% for v in _vpns %}v{{ [v.name, v.command] | to_json | hash('sha1') }} {% endfor %})  # the cache's: a state follows its entry
+vpn_key=({% for v in _vpns %}v{{ [v.name, v.command, v.connected | default('')] | to_json | hash('sha1') }} {% endfor %})  # the cache's: a state follows its entry
 {% for v in _vpns %}
 vpn_cmd_{{ loop.index0 }}=({{ v.command | map('quote') | join(' ') }})
 {% endfor %}
@@ -484,7 +484,7 @@ if [[ -n $slow ]]; then
   # one per other connected macOS VPN service (four slots, further ones share the last). One field per shown name.
   # A status command that times out (a busy machine) says nothing about the VPN: the last state stays for three more
   # refreshes (the cache line's third word counts them), then "?". A command that prints nothing (a daemon error) is
-  # "?" at once, not "down": nobody knows. The cache line is "index state [misses]".
+  # "?" at once, not "down": nobody knows. The cache line is "key state [misses]".
   vpn_probe() {
     local i k out rc prev misses cmd
     for i in $( ((${#vpn_names[@]})) && echo "${!vpn_names[@]}"); do
@@ -520,7 +520,7 @@ if [[ -n $slow ]]; then
     fi
   }
   if ((show_vpn)); then
-    nc=0 nc_labels=() seen='|'
+    nc=0 nc_labels=() seen=$'\n' done_keys=' '
     # sets cleaned to $1 without what the Linux bar drops from a name: names are compared as they read there, any case
     clean() { cleaned=${1//[[:cntrl:]]/ }; cleaned=${cleaned//[\"\\]/}; }
     shopt -s nocasematch
@@ -528,17 +528,19 @@ if [[ -n $slow ]]; then
       if [[ $key == nc ]]; then  # the services come after the entries, so those shown are known
         shown_name "$state"
         clean "$shown"
-        [[ $seen == *"|$cleaned|"* ]] && continue  # never one VPN twice
-        seen+="$cleaned|"
+        [[ $seen == *$'\n'"$cleaned"$'\n'* ]] && continue  # never one VPN twice
+        seen+="$cleaned"$'\n'
         if ((nc < 4)); then nc_labels[nc]="$shown up" nc=$((nc + 1)); else nc_labels[3]+=", $shown up"; fi
         continue
       fi
       state=${state%% *}  # "up 2": the miss count is not part of the state
+      [[ $done_keys == *" $key "* ]] && continue  # the same entry listed twice prints its key twice
+      done_keys+="$key "
       for ((i = 0; i < ${#vpn_names[@]}; i++)); do  # every entry of this key; none for a cache from another list
         [[ ${vpn_key[i]} == "$key" ]] || continue
         clean "${vpn_names[i]}"
-        if [[ $state != up ]] && ((!vpn_always[i])) || [[ $seen == *"|$cleaned|"* ]]; then hide "vpn.$i"; continue; fi
-        seen+="$cleaned|"
+        if [[ $state != up ]] && ((!vpn_always[i])) || [[ $seen == *$'\n'"$cleaned"$'\n'* ]]; then hide "vpn.$i"; continue; fi
+        seen+="$cleaned"$'\n'
         case $state in
           up) set_field "vpn.$i" "${vpn_names[i]} up" "$green" ;;
           missing) set_field "vpn.$i" "${vpn_names[i]} missing" "$yellow" ;;
