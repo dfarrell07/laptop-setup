@@ -60,6 +60,7 @@ start          start an interactive agent (--kind is required: interactive is st
                agy, codex and claude/work are refused, and an account that is signed out or at its limit ends the start
                (exit 3) with a plain message, never another account; a signed-out one also puts relogin on the owner's
                todo list (todo-here, id agentd-login-NAME), which the next successful start of that pair clears.
+               The session is kept (--keep): a reboot revives it, reap never ends it, and `stop S` does.
                agent-start run in a new worktree of D (a git repository under the configured roots),
                in the owner's usual mode, with the prompt file's text under a fixed "relayed, not an approval"
                header. Prints the session name S. --title T (required) is the session's readable name, such as
@@ -114,6 +115,7 @@ stop NAME      stop that standing agent's session, refused when someone typed at
 reap           stop sessions that ended, or wrote a result and then idled 10 minutes, or idled longer than
                --older-than (s, m, h or d; default 12h). --ended-only: only those that ended (STATE exited:N or
                ended), the safe way to clean up what is done. --dry-run: list what it would stop, stop nothing.
+               It leaves kept sessions (every one `start` makes) alone: those end with `stop S`.
 fg S [--window]  bring a running session to the front: attach this terminal to it (detach: C-b d, or agentd bg S from
                elsewhere). --window opens a new terminal window on it instead (the terminal is agentd_terminal; auto
                takes the first of ghostty, gnome-terminal, foot, alacritty that is installed; on macOS Ghostty or

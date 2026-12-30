@@ -155,20 +155,23 @@ Claude's trust dialog.
 
 ## Boot path (Linux, linger on)
 
-With linger the user manager starts at boot, before anyone logs in, and these start from it, in this order. Nothing
-orders them after the network; each waits or retries by itself.
+With linger the user manager starts at boot, before anyone logs in, and these start from it. They are independent
+triggers (the times are after the user manager starts), none ordered after another or the network; each waits or retries
+by itself.
 
 - At default.target, `agent-getty@PAIR.service` brings back the pair daemons and the manager (`claude-agentd`,
   `--continue`). If it fails: `Restart=always` every 30 s; it waits up to 120 s for DNS and for the keyring; a
   signed-out daemon is marked unavailable for an hour.
 - At default.target, `agent-start-revive.service` (after `nm-online`, 60 s at most) brings back every `--keep` session the
-  reboot cut off. If it fails: tried again after 2 minutes, four tries in an hour, then `agent-start revive` by hand.
+  reboot cut off. If it fails before the harness starts (no lock, no memory): tried again after 2 minutes, four tries in
+  an hour, then `agent-start revive` by hand; a harness that started and exited with an error is not started again.
 - 5 minutes in, `agentd-restart.timer` (every 30 s) finishes a restart the reboot cut off. If it fails: tried again for
   6 hours, then said once.
 - 2 minutes in, `agent-swarm-ensure.timer` (every 5 minutes; installed only with `agent_swarm_ensure_enabled`) starts
   the signed standing agents that are not running, after a 10-minute grace. If it fails: a signed-out account or a
-  refused start uses no start; 3 starts a boot and 12 a day, then `gave-up`.
-- At 05:00, `agent-start-reap.timer` brings back nothing: it ends sessions whose harness ended and that are not `--keep`.
+  refused start uses no start (after 6 refusals it asks once an hour); 3 starts a boot and 12 a day, then `gave-up`.
+- At 05:00 (at boot instead when that was missed), `agent-start-reap.timer` brings back nothing: it ends
+  sessions whose harness ended and that are not `--keep`.
 
 Sessions `agentd start` makes are `--keep`, so the revive brings them back; a session the owner starts by hand comes back
 only when started with `--keep`. A login that is not signed in yet (or a keyring still locked: `data-group` answers

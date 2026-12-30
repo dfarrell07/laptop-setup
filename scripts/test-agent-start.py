@@ -3075,9 +3075,10 @@ class AgentStartSwarm(AgentStartBase):
             self.assertEqual(ask(pair, '{\n  "loggedIn": false\n}\n', 1), (0, f'auth status|{home}'))
             self.assertEqual(ask(pair, '{\n  "loggedIn": true\n}\n', 1)[0], 1)
             # a login claude still calls loggedIn after its own expiry is signed out for the owner: the screen says /login
-            self.assertEqual(ask(pair, '{"loggedIn": true, "loginExpiresAt": "2020-01-01T00:00:00.000Z"}', 1)[0], 0)
-            self.assertEqual(ask(pair, '{"loggedIn": true, "loginExpiresAt": "2099-01-01T00:00:00.000Z"}', 1)[0], 1)
-            self.assertEqual(ask(pair, '{"loggedIn": true, "loginExpiresAt": "soon"}', 1)[0], 1)  # unreadable: no guess
+            self.assertEqual(ask(pair, '{"loggedIn": true, "authMethod": "claude.ai", "loginExpiresAt": "2020-01-01T00:00:00.000Z"}', 1)[0], 0)
+            self.assertEqual(ask(pair, '{"loggedIn": true, "authMethod": "api_key", "loginExpiresAt": "2020-01-01T00:00:00Z"}', 1)[0], 1)
+            self.assertEqual(ask(pair, '{"loggedIn": true, "authMethod": "claude.ai", "loginExpiresAt": "2099-01-01T00:00:00.000Z"}', 1)[0], 1)
+            self.assertEqual(ask(pair, '{"loggedIn": true, "authMethod": "claude.ai", "loginExpiresAt": "soon"}', 1)[0], 1)  # unreadable: no guess
             self.assertEqual(ask(pair, '', 1)[0], 2)
         for pair, home in (('codex/work', '/x1'), ('codex/personal', '/x2'), ('codex/personal2', '/x3')):
             self.assertEqual(ask(pair, 'Not logged in\n', 2), (0, f'login status|{home}'))
