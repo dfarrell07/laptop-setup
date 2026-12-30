@@ -385,15 +385,19 @@ class Adversarial(Scenario):
     def test_internal_work_with_only_personal_accounts_stays_pending_and_never_starts_anywhere(self):
         self.env.write_catalog([task('int', '30 6 * * *', content='internal')], settings={'max_runs': 2})
         self.env.tick(self.at(6, 0))
-        self.env.cfg({'accounts': {'claude:personal': 'ok', 'agy:personal': 'ok'}, 'run_codes': [3] * 40})
+        self.env.cfg({'accounts': {'claude:personal': 'ok', 'agy:personal': 'ok'}})
         for minute in range(30, 190, 10):
             self.env.tick(self.at(6, 0) + minute * MIN)
+        self.assertTrue(self.env.runs())
+        for call in self.env.runs():
+            argv = call['argv']
+            self.assertEqual(argv[argv.index('--content') + 1], 'internal')
         self.assertEqual(self.run_dirs(), [])  # nothing was started on a personal account
         code, out = self.watch(self.at(9, 10))
         self.assertNotIn('missed', out)
         self.assertEqual(code, 0)  # pending for three hours is not yet a finding; starved:int comes at 24 h
 
-    def test_a_run_that_never_ends_never_gets_a_second_copy_and_is_called_stuck(self):
+    def test_a_stuck_run_holds_its_slot_until_release(self):
         self.env.write_catalog([task('slow', '*/10 * * * *', timeout_min=20), task('other', '5 * * * *')],
                                settings={'max_runs': 3})
         self.env.tick(self.at(5, 55))
@@ -401,8 +405,8 @@ class Adversarial(Scenario):
         seen = []
         for minute in range(0, 120, 5):
             self.env.tick(self.at(6, 0) + minute * MIN)
-            running = self.env.state()['running']
-            self.assertLessEqual(len([r for r in running if r.get('id') == 'slow']), 1, minute)
+            starts = [r for r in self.env.runs() if Path(r['argv'][r['argv'].index('--prompt-file') + 1]).name.startswith('slow-')]
+            self.assertEqual(len(starts), 1 if minute < 60 else 2, minute)  # released at 55, next due at 60
             seen.append(self.watch(self.at(6, 0) + minute * MIN))
         self.assertTrue(any('stuck' in out for _code, out in seen), 'a run past its timeout is reported')
 

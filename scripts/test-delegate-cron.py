@@ -638,11 +638,12 @@ class ArtifactsTests(Base):
         return next((self.env.root / 'results' / 't1').iterdir())
 
     def test_a_cut_run_keeps_the_findings_it_wrote_as_it_went(self):
+        self.env.cfg({'result_files': 0})
         prompt, job = self.start()
         run = self.written(prompt)
         (run / 'findings.md').write_text('minor: a.py:3 swallows an error\n')
         (run / 'cursor.txt').write_text('covered: a.py\nnext: b.py\n')
-        self.env.cfg({'result_files': 0})  # cut: delegate wrote no answer
+        self.assertFalse((Path(self.env.state()['running'][0]['dir']) / '1.md').exists())
         self.env.finish(1)
         self.env.tick(self.at(6, 31))
         folder = self.result_folder()
@@ -1070,11 +1071,14 @@ class ArtifactsTests(Base):
         self.assertTrue((folder / 'outcome').read_text().startswith('ok\n'))
 
     def test_a_run_delegate_stopped_gets_the_clock_time_not_the_zero_it_wrote(self):
-        self.start_one(timeout_min=5)
         self.env.cfg({'status_text': 'stopped\n{"secs": 0}\n'})
+        self.start_one(timeout_min=5)
+        status = Path(self.env.state()['running'][0]['dir']) / '1.status'
+        self.assertEqual(status.read_text(), 'stopped\n{"secs": 0}\n')
+        self.env.tick(self.at(6, 33))
         self.env.finish(1)
         self.env.tick(self.at(6, 36))
-        self.assertIn('seconds 360\nlimit_min 5\nhit_limit yes\n', (self.result_folder() / 'outcome').read_text())
+        self.assertIn('seconds 360\nlimit_min 5\nhit_limit yes\ntiming estimated\n', (self.result_folder() / 'outcome').read_text())
 
     def test_every_run_records_how_long_it_took_and_whether_it_hit_its_limit(self):
         self.start_one(timeout_min=5)
@@ -3037,6 +3041,298 @@ class HarvestTests(Base):
 # ---- failures that pass ------------------------------------------------------------------------------------------------
 
 
+class ReviewTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.dc = self.env.dc
+        self.ctx = self.dc.Ctx(self.env.settings)
+        self.ctx.prepare()
+        self.ctx.load_state()
+        self.fire = self.at(6, 30)
+
+    def fetching(self, others=(), name='subm-open-prs'):
+        spec = {'fetcher': name}
+        if name == 'jira-issues':
+            spec['projects'] = ['ABC']
+        self.env.write_catalog([task(prefetch=spec, content='internal'), *others])
+        self.env.tick(self.at(6, 0))
+        pf = self.dc.prefetch_module()
+
+        def fetch(env, name, spec, state, root, owner, limit):
+            path = os.path.join(root, 'daily')
+            os.makedirs(path)
+            ops = [{'state': 'prefetch/t1/seen.json', 'data': {'cover': ['a/b#1@abc']}}]
+            return pf.Result([pf.Item('daily', path, ops)])
+
+        patch = mock.patch.object(pf, 'run_fetcher', side_effect=fetch)
+        self.addCleanup(patch.stop)
+        return patch.start()
+
+    def test_linked_mirror_root_and_unrelated_repos_survive(self):
+        root = Path(self.ctx.state_dir) / self.dc.MIRRORS_FOLDER
+        outside = self.env.tmp / 'outside'
+        for path in (outside / 'a__b.git', outside / 'mine.git'):
+            path.mkdir(parents=True)
+            (path / 'f').write_text('x')
+            os.utime(path, (1, 1))
+        root.symlink_to(outside)
+        with mock.patch.object(self.dc, 'MIRRORS_MAX', 0):
+            self.dc.prune_caches(self.ctx, self.fire)
+            self.assertTrue((outside / 'a__b.git').exists())
+            root.unlink()
+            outside.rename(root)
+            self.ctx.state['logged'].clear()
+            self.dc.prune_caches(self.ctx, self.fire)
+            self.assertEqual(os.listdir(root), ['mine.git'])
+
+    def test_linked_stamp_neither_granted_nor_deleted(self):
+        self.fetching()
+        with mock.patch.object(self.dc, 'process_queues'):
+            self.env.tick(self.fire)
+        stamp = Path(self.env.state()['tasks']['t1']['queue'][0]['snap']).parent
+        outside = self.env.tmp / 'outside'
+        stamp.rename(outside)
+        stamp.symlink_to(outside)
+        self.env.tick(self.fire + 60)
+        self.dc.drop_cache(self.ctx, str(stamp / 'daily'))
+        self.assertTrue((outside / 'daily').exists())
+        self.assertFalse(self.env.runs())
+
+    def test_snapshot_swapped_during_preparation_is_not_granted(self):
+        self.fetching()
+        outside = self.env.tmp / 'outside'
+
+        def swap(*args):
+            stamp = next((Path(self.ctx.snap_dir) / 't1').iterdir())
+            stamp.rename(outside)
+            stamp.symlink_to(outside)
+
+        with mock.patch.object(self.dc, 'checkout_copies', swap):
+            self.env.tick(self.fire)
+        self.assertFalse(self.env.runs())
+        self.assertTrue((outside / 'daily').exists())
+
+    def test_state_io_and_failed_quarantine_preserve_state(self):
+        self.start_one()
+        path = Path(self.ctx.state_file())
+        original = os.open
+
+        def denied(name, *args, **kwargs):
+            if str(name) == str(path):
+                raise PermissionError(errno.EACCES, 'denied')
+            return original(name, *args, **kwargs)
+
+        with mock.patch.object(os, 'open', denied), self.assertRaises(OSError):
+            self.ctx.load_state()
+        self.assertEqual(len(self.env.state()['running']), 1)
+        path.write_text('{')
+        with mock.patch.object(os, 'replace', side_effect=OSError), self.assertRaises(OSError):
+            self.ctx.load_state()
+        self.assertEqual(path.read_text(), '{')
+
+    def test_bad_metadata_does_not_block_next_task(self):
+        self.env.cfg({'result_text': 'VERDICT: MİNOR', 'status_text': '[' * 2000 + ']' * 2000})
+        self.env.write_catalog([task(), task('other', '31 6 * * *')])
+        self.env.tick(self.fire - 60)
+        self.env.tick(self.fire)
+        self.env.finish()
+        self.env.tick(self.fire + 60)
+        self.assertEqual(self.env.state()['running'][0]['id'], 'other')
+        self.assertIsNone(self.dc.worst_verdict([b'VERDICT: M\xc4\xb0NOR']))
+
+    def test_fetch_consumes_fire_in_same_save(self):
+        fetch = self.fetching()
+        with mock.patch.object(self.dc, 'process_queues', side_effect=SystemExit), self.assertRaises(SystemExit):
+            self.env.tick(self.fire)
+        st = self.env.state()['tasks']['t1']
+        self.assertTrue(st['queue'])
+        self.assertIsNone(st.get('pending'))
+        self.assertEqual(st['last_fired'], self.fire // 60)
+        self.env.tick(self.fire + 60)
+        self.env.finish()
+        self.env.tick(self.fire + 120)
+        self.assertEqual(fetch.call_count, 1)
+
+    def test_manual_reuses_waiting_snapshot(self):
+        fetch = self.fetching()
+        with mock.patch.object(self.dc, 'process_queues'):
+            self.env.tick(self.fire)
+        snap = self.env.state()['tasks']['t1']['queue'][0]['snap']
+        self.assertEqual(self.env.cli('run', 't1')[0], 0)
+        self.assertEqual(self.env.state()['running'][0]['snap'], snap)
+        self.assertEqual(fetch.call_count, 1)
+
+    def test_signalled_launcher_is_adopted(self):
+        call = self.dc.delegate_call
+
+        def signal(settings, argv, *args, **kwargs):
+            result = call(settings, argv, *args, **kwargs)
+            return (-15, '', '') if '--prompt-file' in argv else result
+
+        with mock.patch.object(self.dc, 'delegate_call', signal):
+            self.start_one()
+        self.assertEqual(len(self.env.state()['launching']), 1)
+        self.env.tick(self.fire + 60)
+        self.assertEqual(len(self.env.state()['running']), 1)
+        self.assertEqual(len(self.env.runs()), 1)
+
+    def test_unconfirmed_item_retries_after_grace_and_backoff(self):
+        fetch = self.fetching()
+        with mock.patch.object(self.dc, 'scheduled_refusal', return_value=None), \
+                mock.patch.object(self.dc, 'delegate_call', return_value=(-1, '', 'timed out')):
+            code, out, _ = self.env.cli('run', 't1')
+        self.assertEqual(code, 1)
+        self.assertIn('unconfirmed', out)
+        self.assertTrue(self.env.state()['tasks']['t1']['queue'])
+        self.edit_state(lambda st: st['launching'][0].update(real=1))
+        self.env.tick(self.fire - 60)
+        retry = self.env.state()['tasks']['t1']['start_try']
+        self.assertFalse(self.env.runs())
+        self.env.tick(retry)
+        self.assertEqual(len(self.env.runs()), 1)
+        self.assertEqual(fetch.call_count, 1)
+
+    def test_coverage_survives_harvest_replay(self):
+        self.fetching()
+        self.env.tick(self.fire)
+        run = self.env.state()['running'][0]
+        folder = Path(self.dc.staging_run_dir(self.ctx, run['artifacts']))
+        (folder / 'cursor.txt').write_text('covered: a/b#1@abc\n')
+        self.env.finish()
+        with mock.patch.object(self.dc.Ctx, 'save_state', side_effect=OSError), self.assertRaises(OSError):
+            self.env.tick(self.fire + 60)
+        seen = Path(self.ctx.state_dir) / 'prefetch/t1/seen.json'
+        self.assertEqual(json.loads(seen.read_text())['keys'], ['a/b#1@abc'])
+        self.env.tick(self.fire + 120)
+        self.assertEqual(json.loads(seen.read_text())['keys'], ['a/b#1@abc'])
+
+    def test_broken_snapshot_only_backs_off_its_task(self):
+        self.fetching([task('other')])
+        (Path(self.ctx.snap_dir) / 't1').touch()
+        self.env.tick(self.fire)
+        self.assertEqual(self.env.state()['running'][0]['id'], 'other')
+        self.assertGreater(self.env.state()['tasks']['t1']['next_try'], self.fire)
+
+    def test_copy_retry_keeps_next_fire(self):
+        self.start_one(cron='30,31 6 * * *')
+        self.env.finish()
+        with mock.patch.object(self.dc, 'copy_results', side_effect=OSError):
+            self.env.tick(self.fire + 60)
+        self.env.tick(self.fire + 120)
+        self.assertEqual(len(self.env.runs()), 2)
+
+    def test_deadline_after_preparation(self):
+        with mock.patch.object(self.dc, 'checkout_copies', side_effect=lambda ctx, *a: setattr(ctx, 'deadline', 0)):
+            self.start_one()
+        self.assertFalse(self.env.runs())
+        self.assertTrue(self.env.state()['tasks']['t1']['pending'])
+
+    def test_no_more_checkout_probes_after_deadline(self):
+        self.ctx.deadline = time.monotonic() + 60
+
+        def classify(*args):
+            self.ctx.deadline = 0
+            return 'open'
+
+        with mock.patch.object(self.dc, 'checkout_identity', return_value='a/b') as identity, \
+                mock.patch.object(self.dc, 'checkout_class', classify), self.assertRaises(self.dc.Later):
+            self.dc.checkout_copies(self.ctx, {'first': '/a', 'second': '/b'}, 'open')
+        self.assertEqual(identity.call_count, 1)
+
+    def test_account_wait_from_refusal(self):
+        self.env.cfg({'run_codes': [3]})
+        with mock.patch.object(self.dc, 'checkout_copies', side_effect=lambda *a: self.dc.NOW.__setitem__(0, self.fire + 90)):
+            self.start_one()
+        self.assertEqual(self.env.state()['tasks']['t1']['next_try'], self.fire + 390)
+
+    def test_elastic_promotion_saves_rotation_and_cooldown(self):
+        self.env.write_catalog([], settings={'max_runs': 3, 'elastic': {'enabled': True, 'workers': 2}},
+                               elastic={'a.txt': 'A', 'b.txt': 'B'})
+        self.env.cfg({'pick': GO})
+        with mock.patch.object(self.dc, 'prune_snapshots', side_effect=SystemExit), self.assertRaises(SystemExit):
+            self.env.tick(self.fire)
+        self.env.tick(self.fire + 15)
+        self.assertEqual(len(self.env.runs()), 1)
+        self.env.tick(self.fire + 60)
+        self.assertTrue(self.env.state()['running'][-1]['prompt'].endswith('b.txt'))
+
+    def test_elastic_adoption_rotates_once(self):
+        self.env.write_catalog([], settings={'max_runs': 3, 'elastic': {'enabled': True, 'workers': 2}},
+                               elastic={'a.txt': 'A', 'b.txt': 'B'})
+        self.env.cfg({'pick': GO, 'run_output': 'unconfirmed'})
+        self.env.tick(self.fire)
+        self.env.tick(self.fire + 60)
+        self.assertEqual(len(self.env.runs()), 1)
+        self.assertEqual(self.env.state()['elastic']['index'], 1)
+        self.assertEqual(self.env.state()['elastic']['cooldown_until'], self.fire + 120)
+
+    def test_short_catalog_write(self):
+        self.env.write_catalog(sign=False)
+        cat = self.dc.load_catalog(self.env.settings, signature=False)
+        write = os.write
+        with mock.patch.object(os, 'write', lambda fd, data: write(fd, data[:12])):
+            newer = self.dc.bump_generation(self.env.settings, cat)
+        self.assertEqual(newer.raw, cat.raw.replace(b'generation: 1', b'generation: 2'))
+        with mock.patch.object(os, 'write', lambda fd, data: write(fd, data[:3])), mock.patch.object(sys, 'stdin', io.StringIO('dummy-token')):
+            self.assertEqual(self.env.cli('token-set')[0], 0)
+        self.assertEqual(self.ctx.read_token(), 'dummy-token')
+
+    def test_token_permissions_and_links(self):
+        token = self.env.root / self.dc.TOKEN_FILE
+        token.write_text('abc123456')
+        for mode in (0o644, 0o640):
+            token.chmod(mode)
+            with self.subTest(mode=mode), self.assertRaises(self.dc.CronError):
+                self.ctx.read_token()
+        token.rename(token.with_suffix('.real'))
+        token.symlink_to(token.with_suffix('.real'))
+        with self.assertRaises(self.dc.CronError):
+            self.ctx.read_token()
+
+    @unittest.skipIf(sys.platform == 'darwin', 'Jira is Linux only')
+    def test_jira_ignores_bad_github_token(self):
+        fetch = self.fetching(name='jira-issues')
+        token = self.env.root / self.dc.TOKEN_FILE
+        token.touch()
+        token.chmod(0o666)
+        self.env.tick(self.fire)
+        fetch.assert_called_once()
+        self.assertIsNone(fetch.call_args.args[0].token)
+
+    def test_fixed_minutes_do_not_repeat_three_hours_west(self):
+        self.env.write_catalog([task(cron='0-59 0-23 * * *')], sign=False)
+        cat = self.dc.load_catalog(self.env.settings, signature=False)
+        for hour in range(6, 13):
+            self.dc.scan_clock(self.ctx, cat, self.at(hour, 0))
+        self.ctx.task_state('t1')['pending'] = None
+        self.ctx.save_state()
+        self.ctx.load_state()
+        after = self.at(12, 1)
+        os.environ['TZ'] = 'UTC3'
+        time.tzset()
+        self.dc.scan_clock(self.ctx, cat, after)
+        self.assertIsNone(self.ctx.task_state('t1').get('pending'))
+
+    def test_sleep_excluded_from_estimated_runtime(self):
+        secs, _, hit = self.dc.run_time({'started': 0, 'asleep': 28800}, 'failed', 28800, [0])
+        self.assertEqual(secs, 0)
+        self.assertFalse(hit)
+
+    def test_invalid_elastic_folder_is_not_inspected(self):
+        for folder in ([], '../outside'):
+            self.env.write_catalog(settings={'elastic': {'enabled': True, 'prompts': folder}}, sign=False)
+            with mock.patch.object(self.dc, 'list_in_dir', return_value=[]) as listing:
+                errors = self.dc.validate(self.dc.load_catalog(self.env.settings, signature=False), self.env.settings).errors
+            self.assertTrue(errors)
+            listing.assert_not_called()
+
+    def test_task_ids_fit_artifacts_and_results(self):
+        for name in ('-a', 'elastic'):
+            with self.subTest(name=name):
+                self.env.write_catalog([task(name)], sign=False)
+                self.assertTrue(self.dc.validate(self.dc.load_catalog(self.env.settings, signature=False), self.env.settings).errors)
+
+
 class PassingFailureTests(Base):
     def once(self, name, number, match):
         """Patch dc.os.<name> to fail once with that errno on the first path `match` accepts."""
@@ -3050,7 +3346,8 @@ class PassingFailureTests(Base):
         return mock.patch.object(self.env.dc.os, name, call)
 
     def test_a_run_folder_or_answer_that_cannot_be_read_just_now_is_copied_later_not_run_again(self):
-        for name, match in (('listdir', lambda p: '/delegate/runs/' in p), ('open', lambda p: p.endswith('/1.md'))):
+        for name, match in (('listdir', lambda p: p.startswith(str(self.env.home / '.cache/delegate/runs') + '/')),
+                            ('open', lambda p: p.endswith('/1.md'))):
             with self.subTest(name):
                 env = self.env = Env()
                 self.addCleanup(env.close)
@@ -3637,7 +3934,7 @@ class CheckoutTests(Base):
             ctx.deadline = time.monotonic() + 1
             with self.assertRaises(self.env.dc.CronError):
                 self.env.dc.checkout_class(ctx, 'other', str(self.src), ident)
-            self.assertEqual(calls[1:], [60])
+            self.assertTrue(0 < calls[1] <= 1)
             ctx.deadline = time.monotonic() - 1
             with self.assertRaises(self.env.dc.CronError):
                 self.env.dc.checkout_class(ctx, 'third', str(self.src), ident)
