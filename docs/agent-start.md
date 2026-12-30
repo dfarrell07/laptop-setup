@@ -140,13 +140,15 @@ agent-start list | stalled | status S | attach S | stop [--if-no-typing] [--if-d
   it. Any other folder is trusted until the session is stopped, whatever it holds (`.claude`, `.mcp.json`, `CLAUDE.md`,
   `AGENTS.md`, `.codex`, `.gemini`, ..., there or around it): `run` writes the grant for that exact folder (or the new
   worktree) into the harness's own state file, for Claude, Codex and Antigravity alike, and takes it back at stop. The one
-  guard is another user planting such files or swapping the folder: one that is not yours, or that others or a group
-  other than yours can write (it, or a folder between it and the start), is refused with the reason, unless `run` has a
-  terminal, where the session asks and you attach. The folders above it up to your home folder must be yours or root's
-  and not writable by others (a sticky `/tmp` is fine) and hold no `.claude`, `.mcp.json` or `CLAUDE.md` of someone else's. The helper edits the harness's state file, which a running session of yours rewrites
-  all the time: a busy answer is retried 5 times, 0.3 s apart (`AGENT_START_TRUST_RETRY`, in seconds, which the tests
-  shorten; also when taking trust back), and a grant still busy with no terminal is a refusal, never a session left at
-  the dialog.
+  guard is another user planting such files or swapping the folder: one that is not yours, or that others can write (it,
+  or a folder between it and the start), is refused with the reason, unless `run` has a terminal, where the session asks
+  and you attach. A group counts as others unless it is your private group (Fedora's; on macOS `staff` is shared, so a
+  group-writable folder is refused). The folders above it up to your home folder must be yours or root's and not
+  writable by others (a sticky `/tmp` is fine) and hold no `.claude`, `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md` or
+  `GEMINI.md` of someone else's; under a sticky folder such as `/tmp`, someone may still plant one after the check. The
+  helper edits the harness's state file, which a running session of yours rewrites all the time: a busy answer is
+  retried 5 times, 0.3 s apart (`AGENT_START_TRUST_RETRY`, in seconds, which the tests shorten; also when taking trust
+  back), and a grant still busy with no terminal is a refusal, never a session left at the dialog.
 - **Claude in Chrome:** `--chrome` starts Claude with `--chrome`, so it acts in the agents Chrome profile; open
   Chrome there first with `chrome-agents`. The prompt gets a paragraph of browser rules (confirm sends, payments, terms
   and signatures; which sign-ins the session may complete; reopen Chrome with `chrome-agents`). Only with
