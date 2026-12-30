@@ -56,6 +56,10 @@ case $RESUME_WAIT in '' | *[!0-9]* | ???*) RESUME_WAIT=20 ;; esac # at most 99: 
 [ "$RESUME_WAIT" -le 25 ] || RESUME_WAIT=25 # under the 30 s a stop or reap waits for the lock
 TRUST_RETRY=${AGENT_START_TRUST_RETRY:-0.3} # seconds between the 5 asks of a busy trust file
 case $TRUST_RETRY in '' | *[!0-9.]* | *.*.*) TRUST_RETRY=0.3 ;; esac
+# Seconds a start waits for its session's own checks before the harness (launch_wait); with the checks before it, under the
+# 400 s the swarm gives a start
+LAUNCH_WAIT=${AGENT_START_LAUNCH_WAIT:-120}
+case $LAUNCH_WAIT in '' | 0* | *[!0-9]* | ????*) LAUNCH_WAIT=120 ;; esac
 # Seconds a command waits for the run lock: a run holds it across git worktree add and the trust checks, which take long
 # on a big checkout
 LOCK_WAIT=${AGENT_START_LOCK_WAIT:-300}
@@ -1592,14 +1596,10 @@ EOF4
 
 	# Wait until the session has read the prompt file, so the caller may delete it once this returns, and a moment more
 	# for a harness that exits at once
-	n=0
-	while [ ! -e "$sdir/launched" ] && [ ! -e "$sdir/error" ] && [ "$n" -lt 200 ]; do
-		sleep 0.05
-		n=$((n + 1))
-	done
+	launch_wait "$sdir" "$SESSION"
 	if [ ! -e "$sdir/launched" ]; then
 		local why
-		why=$(cat "$sdir/error" 2>/dev/null) || why='it did not start within 10 s'
+		why=$(cat "$sdir/error" 2>/dev/null) || why="it did not start within $LAUNCH_WAIT s, or ended before it did"
 		! lock_for_cleanup || cleanup "$SESSION" >/dev/null 2>&1
 		log "failed $SESSION: $why"
 		die "$SESSION failed: $why"
@@ -1642,6 +1642,19 @@ EOF4
 	esac
 }
 
+# Wait until session $2 (state directory $1) runs its harness or says why not. Before that it asks data-group, and so gh,
+# about its folder again, which takes long on a slow network or a machine that just booted: a session that is still there gets
+# LAUNCH_WAIT seconds, one that is gone gets no more
+launch_wait() {
+	local end=$((SECONDS + LAUNCH_WAIT)) n=0
+	while [ ! -e "$1/launched" ] && [ ! -e "$1/error" ] && [ "$SECONDS" -lt "$end" ]; do
+		sleep 0.05
+		n=$((n + 1))
+		[ $((n % 20)) = 0 ] || continue
+		t has-session -t "=$2" 2>/dev/null || return 0
+	done
+}
+
 # Start tmux session $SESSION running _exec on state directory $sdir, in $start, its window named $title (run and resume)
 spawn_tmux() {
 	local self wname=()
@@ -1680,9 +1693,9 @@ valid_handoff() {
 # A harness just relaunched must start, stay past a moment, and not sit at a sign-in or usage-limit screen
 relaunch_check() {
 	local sdir=$1 s=$2 exclude=$3 n=0 why screen
-	while [ ! -e "$sdir/launched" ] && [ ! -e "$sdir/error" ] && [ "$n" -lt 200 ]; do sleep 0.05; n=$((n + 1)); done
-	[ -e "$sdir/launched" ] || die "$s failed to start: $(cat "$sdir/error" 2>/dev/null || echo 'it did not start within 10 s')"
-	n=0
+	launch_wait "$sdir" "$s"
+	[ -e "$sdir/launched" ] ||
+		die "$s failed to start: $(cat "$sdir/error" 2>/dev/null || echo "it did not start within $LAUNCH_WAIT s, or ended before it did")"
 	while [ ! -e "$sdir/exited" ] && [ "$n" -lt "$SETTLE" ]; do sleep 0.1; n=$((n + 1)); done
 	[ ! -e "$sdir/exited" ] || die "$s: $HARNESS exited at once (rc $(cat "$sdir/exited")): agent-start status $s"
 	# a resumed conversation shows its old text, which may hold any phrase: no screen check without a file to leave out
