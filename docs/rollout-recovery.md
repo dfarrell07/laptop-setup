@@ -92,12 +92,11 @@ password. A GRUB password (`system_grub_password_enabled`) blocks the edit.
   operator-sdk, cosign, tkn, ec, oras), the acli rpm (`sudo dnf remove acli`), `/var/lib/ansible-packages`, the Go tools it installed in `~/go/bin`, `~/.local/bin/subctl*`,
   `pipx uninstall yamllint ansible-lint`, and `~/.krew` (this also removes krew plugins you added yourself). Stop the updater with
   `systemctl --user disable --now laptop-user-update.timer`, then delete `~/.local/bin/laptop-user-update` and
-  `~/.config/systemd/user/laptop-user-update.{service,timer}` (or set `packages_user_updates_enabled: false`). On macOS:
-  `launchctl bootout gui/$(id -u)/com.laptop-setup.user-update`, then delete `~/.local/bin/laptop-user-update` and
-  `~/Library/LaunchAgents/com.laptop-setup.user-update.plist`. The Homebrew metadata refresh
-  (`com.laptop-setup.homebrew-update`, logs `~/.local/state/log/homebrew-update{,-error}.log`): set
-  `packages_brew_autoupdate_interval: 0` and `make apply CHUNK=packages`, which removes the job. A job loaded without a
-  graphical login is in `user/$(id -u)`, not `gui/$(id -u)`. acli on macOS is `~/.local/bin/acli` (undo: `rm ~/.local/bin/acli`).
+  `~/.config/systemd/user/laptop-user-update.{service,timer}` (or set `packages_user_updates_enabled: false`). On macOS set
+  `packages_user_updates_enabled: false` and `packages_brew_autoupdate_interval: 0`, then `make apply CHUNK=packages`, which
+  removes the updater and the Homebrew metadata refresh (`com.laptop-setup.homebrew-update`, logs
+  `~/.local/state/log/homebrew-update{,-error}.log`). A job loaded without a graphical login is in `user/$(id -u)`, not
+  `gui/$(id -u)`. acli on macOS is `~/.local/bin/acli` (undo: `rm ~/.local/bin/acli`).
 
 ## ssh_client
 
@@ -180,7 +179,7 @@ password. A GRUB password (`system_grub_password_enabled`) blocks the edit.
   `~/.config/environment.d/terminal.conf`; `sudo rm /etc/X11/xorg.conf.d/90-trackpoint.conf` where present.
   Packages: `sudo dnf history list`, `sudo dnf history info <id>` for the one transaction the desktop run installed, then
   `sudo dnf history undo <id>`. Never `dnf remove` dconf or gnome-keyring by name: GDM and gnome-session depend on them.
-- **macOS undo:** first any step here that runs `make apply CHUNK=desktop` (widgets and agent-layout, the bar), since an apply
+- **macOS undo:** first any step here that runs `make apply CHUNK=desktop` (widgets and agent-layout, the bar, a desktop Mac kept unlocked), since an apply
   writes the defaults again. Widgets: set `desktop_macos_widgets: false`; agent-layout: set
   `desktop_agent_layout_enabled: false`; then `make apply CHUNK=desktop NOSUDO=1`, which removes each job (and the widgets'
   files). Then `defaults delete <domain> <key>` for each entry in `desktop_macos_defaults` (macOS defaults return; for the
