@@ -1405,7 +1405,7 @@ def clean_state(state, runs_root, staged_dir, snap_dir):
         if not (isinstance(task_id, str) and ID_RE.match(task_id) and isinstance(raw, dict)):
             dropped[0] += 1
             continue
-        st = _clean_holder(raw, ('pending', 'last_fired', 'fails', 'bad', 'next_try', 'start_try', 'last_started_at', 'retried'), (), future)
+        st = _clean_holder(raw, ('pending', 'due_since', 'last_fired', 'fails', 'bad', 'next_try', 'start_try', 'last_started_at', 'retried'), (), future)
         queue = []
         for entry in (raw.get('queue') if isinstance(raw.get('queue'), list) else [])[:QUEUE_MAX]:
             fields = _clean_item(entry, task_id, snap_dir) if isinstance(entry, dict) else None
@@ -2765,6 +2765,12 @@ def scan_clock(ctx, cat, ts):
                 # it never ran: it is due again when the clock gets there
                 st['pending'] = None
                 st.pop('pending_wall', None)
+            if st.get('pending') is None and st.get('due_since') is not None and cat.crons.get(task['id']) is not None:
+                # a real fire that one from the future replaced before it ran (last_fired is then older) is still due
+                real = previous_at_or_before(cat.crons[task['id']], datetime.datetime.fromtimestamp(now_min * 60))
+                e = int(time.mktime(real.timetuple()) // 60) if real is not None else 0
+                if e > max(st['due_since'], st.get('last_fired', 0)):
+                    st['pending'], st['pending_wall'] = e, wall_key(real)
         ctx.log_once('clock-back', 'the clock went back %d min: the scan restarts from now' % (seen - now_min))
         return
     start = max(seen, now_min - SCAN_CAP_MIN)
@@ -2796,6 +2802,8 @@ def scan_clock(ctx, cat, ts):
             seen_walls = set(tuple(w[0]) for w in recent)
             found = [(e, key) for e, key in found if tuple(key) not in seen_walls]
         superseded = []
+        if found and st.get('pending') is None:
+            st['due_since'] = seen  # nothing before this minute waits: what comes after it has not run while one is pending
         for e, key in found:
             recent.append([key, e])
             if st.get('pending') is not None and st['pending'] != e:
