@@ -206,8 +206,8 @@ class SlotWatchTests(unittest.TestCase):
         # a page label spelling the digest id never collides with the long slot
         both = sw.parse_slots({'slots_regex': r'<b>(?P<t>[^<]+)</b>'}, f'<b>{long}A</b><b>{digest.strip(chr(0))}</b>')
         self.assertEqual(len(both), 2)
-        many = sw.parse_slots({'slots_regex': r'(?P<t>\d+)'}, '1 ' * 5000 + ''.join(f'{n} ' for n in range(5000)))
-        self.assertLessEqual(len(many), sw.MAX_SLOTS)
+        repeats = sw.parse_slots({'slots_regex': r'(?P<t>\d+)'}, '1 ' * 5000)
+        self.assertEqual(len(repeats), 1)
         exactly = ' '.join(str(n) for n in range(sw.MAX_SLOTS))
         self.assertEqual(len(sw.parse_slots({'slots_regex': r'(?P<t>\d+)'}, exactly)), sw.MAX_SLOTS)
         with self.assertRaisesRegex(sw.Fail, '1000 distinct slot limit'):
