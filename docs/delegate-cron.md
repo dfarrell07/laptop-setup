@@ -187,7 +187,8 @@ again after the `yes`, so there is no
 step to remember; in any other checkout it refuses and says why. The stager writes no `@NAME@`
 placeholder, so a staging that holds one is refused; the swarm spec is compared to no rendering but must pass the check
 `agent-swarm sign` makes, validate at the files level (mode bypass, an unknown key, a missing serial, a file over 100000 bytes or too
-long a schedule prompt refuse before the `yes`, in the preview too); a re-run raises the catalog's
+long a schedule prompt refuse before the `yes`, in the preview too), and its serial must be one `agent-swarm apply` takes on this machine
+(raise it with every change); a re-run raises the catalog's
 generation past the one already accepted (also when the bytes are unchanged but the scheduler accepted another catalog at that
 generation; after a run that stopped past the install, the same staging keeps the generation that run installed and showed), and any
 generation conflict still left stops it before the first touch, with nothing signed. Before the `yes` it

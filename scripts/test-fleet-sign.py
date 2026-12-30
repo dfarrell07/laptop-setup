@@ -668,6 +668,26 @@ class FleetSign(Case):
                          ['check', 'validate', 'validate', 'plan'], 'nothing signed, nothing verified')
         self.assertFalse((self.home / '.config/laptop-setup/delegate-cron/catalog.yml.sig').exists())
 
+    def test_a_swarm_serial_below_the_floor_of_this_machine_is_refused_before_the_yes(self):
+        """Refused only after the install, a re-sign with the serial left as it was took the signed catalog away until the next run."""
+        self.assertEqual(self.go(), 0, self.text())
+        installed = {p: p.read_bytes() for p in (self.home / '.config/laptop-setup').rglob('*') if p.is_file()}
+        state = self.home / '.local/state/agent-swarm'
+        state.mkdir()
+        applied = self.real_digest(self.home / '.config/laptop-setup/swarm')
+        for floor, refused in ((f'1 {applied}\n', False), ('1 ' + 'a' * 64 + '\n', True), ('2 ' + 'a' * 64 + '\n', True), ('damaged\n', True)):
+            with self.subTest(floor=floor):
+                (state / 'floor').write_text(floor)
+                (state / 'floor').chmod(0o600)
+                self.out.clear()
+                self.log.write_text('')
+                preview = fs.main(['--preview'], tty=False, out=self.out.append, home=self.home, root=self.root)
+                code = self.go(answer='yes' if refused else 'no')
+                self.assertEqual((preview, code), (2, 2) if refused else (0, 2), self.text())
+                self.assertEqual('agent-swarm apply here would refuse the staged swarm spec' in self.text(), refused, self.text())
+                self.assertEqual(self.calls(), [])
+        self.assertEqual({p: p.read_bytes() for p in (self.home / '.config/laptop-setup').rglob('*') if p.is_file()}, installed)
+
     def test_a_plan_that_exits_nonzero_stops_both_touches_whatever_it_says(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         for exit_code, say in (('1', ''), ('2', ''), ('1', 'something reworded about the serial')):
