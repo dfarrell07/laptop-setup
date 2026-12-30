@@ -3052,6 +3052,20 @@ esac
     def test_the_upkeep_unit_has_a_start_timeout(self):
         self.assertIn('TimeoutStartSec=10min\n', (self.out / 'agentd-upkeep.service').read_text())
 
+    def test_a_hung_upkeep_ends_on_macos_where_launchd_has_no_time_limit(self):
+        executable(self.bin / 'uname', '#!/bin/sh\necho Darwin\n')
+        executable(self.home / '.local/bin/agent-getty', '#!/bin/sh\necho $$ >"$HOME/hung"\nexec sleep 50\n')
+        result = self.manager('upkeep', env={'AGENTD_UPKEEP_SECS': '2'}, timeout=30)  # without a limit: TimeoutExpired
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('upkeep did not end in 2 s', result.stderr)
+        hung = int((self.home / 'hung').read_text())
+        state = lambda: subprocess.run(['ps', '-o', 'stat=', '-p', str(hung)], capture_output=True, text=True).stdout  # noqa: E731
+        self.assertTrue(wait_for(lambda: state()[:1] in ('', 'Z')), 'what it waited on is ended too')
+        executable(self.home / '.local/bin/agent-getty', '#!/bin/sh\nexit 1\n')  # and a run that ends keeps its status and output
+        self.agents_json({'cwd': str(self.mgr_dir), 'status': 'busy', 'kind': 'interactive'})
+        result = self.manager('upkeep')
+        self.assertEqual((result.returncode, 'manager is busy' in result.stdout), (0, True), result.stderr)
+
     def damaged_store(self, plant):
         """PLANT(path) puts something unreadable at login-nudges.json: it is said and replaced, the recovery is listed."""
         self.login_stub()
