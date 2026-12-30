@@ -573,20 +573,48 @@ class EnsureTests(Case):
         with self.assertRaises(fa.Refusal):
             self.ensure('on')
 
-    def test_the_checkout_must_be_clean_pushed_and_have_an_upstream_for_on_and_off(self):
+    def test_off_on_a_dirty_checkout_applies_nothing_and_stops_the_timer(self):
         (self.root / 'new.txt').write_text('x')
-        for state in ('on', 'off'):
+        self.config.write_text('agent_swarm_ensure_enabled: true\n')
+        stubs = self.tmp / 'timer-bin'
+        stubs.mkdir()
+        log = self.tmp / 'timer.log'
+        for tool in ('systemctl', 'launchctl'):  # launchctl print of a job that is gone exits non-zero
+            (stubs / tool).write_text('#!/bin/sh\necho "%s $*" >>"%s"\n[ "$1" != print ] && exit "${TIMER_RC:-0}"\nexit 113\n' % (tool, log))
+            (stubs / tool).chmod(0o755)
+        unit = self.home / '.config/systemd/user/agent-swarm-ensure.timer'
+        plist = self.home / 'Library/LaunchAgents/com.x.claude-agent-swarm-ensure.plist'
+        for path in (unit, plist):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('x')
+        path = {'PATH': '%s:%s' % (stubs, os.environ['PATH'])}
+        with mock.patch.dict(os.environ, path), mock.patch.object(fa.sys, 'platform', 'linux'):
+            self.assertEqual(self.ensure('off'), 0)
+            self.assertIn('systemctl --user disable --now agent-swarm-ensure.timer', log.read_text())
+            with mock.patch.dict(os.environ, TIMER_RC='1'), self.assertRaises(fa.StepFailed) as caught:
+                self.ensure('off')
+            self.assertIn('could not stop', str(caught.exception))
+        with mock.patch.dict(os.environ, path), mock.patch.object(fa.sys, 'platform', 'darwin'):
+            self.assertEqual(self.ensure('off'), 0)
+        self.assertIn('launchctl bootout gui/%d/com.x.claude-agent-swarm-ensure' % os.getuid(), log.read_text())
+        self.assertFalse(plist.exists())
+        self.assertEqual(self.config.read_text(), 'agent_swarm_ensure_enabled: false\n')
+        self.assertFalse([l for l in self.logged() if l.startswith('make')])
+
+    def test_the_checkout_must_be_clean_pushed_and_have_an_upstream_for_on(self):
+        (self.root / 'new.txt').write_text('x')
+        for state in ('on',):
             with self.assertRaises(fa.Refusal, msg=state) as caught:
                 self.ensure(state)
             self.assertIn('uncommitted', str(caught.exception))
         self.git('add', 'new.txt')
         self.git('commit', '-q', '-m', 'second')
-        for state in ('on', 'off'):
+        for state in ('on',):
             with self.assertRaises(fa.Refusal, msg=state) as caught:
                 self.ensure(state)
             self.assertIn('ahead of its upstream', str(caught.exception))
         self.git('branch', '--unset-upstream')
-        for state in ('on', 'off'):
+        for state in ('on',):
             with self.assertRaises(fa.Refusal, msg=state) as caught:
                 self.ensure(state)
             self.assertIn('no upstream', str(caught.exception))

@@ -244,8 +244,9 @@ would keep the agent down for a day), writes one `agent_swarm_ensure_enabled: tr
 (no sudo, no vault secret) and shows the plan it checked (the same JSON plan, pinned to the applied spec read before the change with
 `--expect-applied`), failing unless that plan reads `ok` (not `disabled`) with a standing agent and `enabled` and `start_possible` both
 reported true (an agent-swarm that does not report them fails it); `make fleet-ensure-off` turns it back off. Neither needs a touch. Both
-edit and apply from the checkout you run `make` in, which must be clean and not ahead of its upstream (they refuse otherwise), so run them
-in the checkout you apply from (the one holding your `config.yml`); they print its path. A failed apply takes back the line the run
+edit and apply from the checkout you run `make` in, so run them in the checkout you apply from (the one holding your `config.yml`); they
+print its path. It must be clean and not ahead of its upstream: `on` refuses otherwise, while `off` then applies nothing, stops the ensure
+timer itself and writes the line. A failed apply takes back the line the run
 turned on (unless `config.yml` changed meanwhile), and so does a plan after the apply that does not show ensure working or cannot be
 read at all (a timeout, a missing `agent-swarm`, ctrl-C, SIGTERM or SIGHUP, in either apply or the plan): it applies again, so the timer
 goes back off too. A stopped apply is first ended with everything it started (its whole process group: SIGTERM, then SIGKILL after a

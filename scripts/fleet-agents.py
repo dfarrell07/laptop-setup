@@ -504,12 +504,48 @@ def checkout_state(root):
         raise Refusal(f'{root} is {ahead} commit(s) ahead of its upstream: push or drop them first')
 
 
+def stop_timer(home):
+    """Stops the ensure timer without an apply, as the role's off tasks do. False when it may still be running."""
+    def call(*argv):
+        try:
+            return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, env=clean_env(), timeout=60).returncode
+        except (OSError, subprocess.SubprocessError):
+            return None
+    if sys.platform != 'darwin':
+        if not (home / '.config/systemd/user/agent-swarm-ensure.timer').exists():
+            return True
+        return call('systemctl', '--user', 'disable', '--now', 'agent-swarm-ensure.timer') == 0
+    for plist in sorted((home / 'Library/LaunchAgents').glob('com.*.claude-agent-swarm-ensure.plist')):
+        job = f'gui/{os.getuid()}/{plist.stem}'
+        call('launchctl', 'bootout', job)  # fails for a job not loaded: print says whether one is left
+        if call('launchctl', 'print', job) in (0, None):
+            return False
+        plist.unlink()
+    return True
+
+
+def off_without_apply(home, config, why, out):
+    """The off switch of a checkout that must not be deployed: the timer is stopped, then config.yml says false."""
+    out(f'{why}; nothing is applied from it')
+    if not stop_timer(home):
+        raise StepFailed('could not stop the agent-swarm ensure timer: stop it by hand, then run `make fleet-ensure-off` again')
+    if config.is_file() or config.is_symlink():
+        write_config(config, False)
+    out(f'done: the ensure timer is stopped and {SWITCH} is off; `make apply CHUNK=agents_swarm` on a clean checkout removes its files')
+    return 0
+
+
 def ensure(args, out=print, home=None, root=None, make='make'):
     home = home_dir(home)
     root = Path(root) if root else ROOT
     value = args.state == 'on'
     config = root / 'config.yml'
-    checkout_state(root)
+    try:
+        checkout_state(root)
+    except Refusal as err:
+        if value:
+            raise
+        return off_without_apply(home, config, str(err), out)
     expect = None
     if value:
         clean, why = plan_is_clean(home, need_start=True)
