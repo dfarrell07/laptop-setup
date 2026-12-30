@@ -164,8 +164,13 @@ What the owner does at a machine, in order; an agent can do everything else.
    `make fleet-ensure-on`. On a Mac Claude is the only account a scheduled run can use: delegate refuses a confined Codex there.
 4. `delegate-cron token-set` where the catalog reads GitHub (the Mac's), after step 2, which installs the command. Without it those
    tasks still run, on 60 anonymous calls an hour, and `fleet-post-sign` fails its `check` line.
+5. End the sessions started by hand that do a listed agent's work, once each has committed and saved its handoff: `agent-start stop
+   SESSION` at a terminal (it refuses inside an agent's session), `/exit` for a plain `claude`
+   ([how](agent-swarm.md#owner-workflow)).
 
-An agent then runs the `make fleet-post-sign` line that step 2 printed and `make fleet-ensure-on`.
+An agent runs the `make fleet-post-sign` line that step 2 printed and, after step 5, `make fleet-ensure-on`. That one refuses while a
+session agent-start lists has an agent's title or session name, and names each; a plain `claude` it cannot see, and the agent would
+then do the same work beside it.
 
 Fastest route, once per machine, when agents have staged the catalog and the swarm spec in
 `~/.local/state/fleet-staging/{delegate-cron,swarm}/`: `make fleet-sign`. It reads the staged files once and
