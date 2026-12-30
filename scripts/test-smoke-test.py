@@ -604,6 +604,10 @@ class SmokeTests(unittest.TestCase):
             self.assertIn('loads at next login', result)
             (agents / 'com.laptop-setup.delegate-cron-watch.plist').unlink()
             self.assertTrue(run(LINUX='false').startswith('delegate-cron WARN'))
+            launcher = home / '.local/share/laptop-setup/launchd'  # where the launcher's plists are
+            launcher.mkdir(parents=True)
+            (launcher / 'com.laptop-setup.delegate-cron-watch.plist').write_text('x')
+            self.assertIn('loads at next login', run(LINUX='false'))
 
     def test_swarm_check_wants_the_ensure_job_running_when_ensure_is_on(self):
         """With agent_swarm_ensure_enabled, a working agent-swarm is not enough: the ensure timer (Linux, active) or LaunchAgent
@@ -652,7 +656,7 @@ class SmokeTests(unittest.TestCase):
             gui.unlink()  # no login and no plist either: the job is missing, not waiting for a login
             self.assertTrue(run(linux='false').startswith('agent-swarm WARN'), 'no plist, no login')
             gui.write_text('')
-            agents = home / 'Library/LaunchAgents'
+            agents = home / '.local/share/laptop-setup/launchd'
             agents.mkdir(parents=True)
             (agents / 'com.example.claude-agent-swarm-ensure.plist').write_text('x')
             self.assertTrue(run(linux='false').startswith('agent-swarm WARN'), 'the plist is there but not loaded')
