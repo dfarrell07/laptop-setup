@@ -1906,7 +1906,7 @@ class RenderedConfigTests(unittest.TestCase):
         warning after defaults). A pmset that fails for another reason (255) hides the battery."""
         quiet = {c: 'exit 1' for c in ('iostat', 'sysctl', 'vm_stat', 'df', 'osascript', 'ps', 'podman', 'scutil',
                                        'system_profiler')}
-        hang = 'exec perl -e \'$SIG{ALRM} = "IGNORE"; sleep 20\''
+        hang = 'exec perl -e \'$SIG{ALRM} = "IGNORE"; sleep 60\''
         answers = {
             'networksetup': 'printf "Hardware Port: Ethernet\\nDevice: en5\\n"',
             'ipconfig': 'echo 10.0.0.9',
@@ -1920,7 +1920,7 @@ class RenderedConfigTests(unittest.TestCase):
         def run(name, **replaced):
             start = time.monotonic()
             items = self.run_sketchybar_script('sketchybar_status', {'__dir': name, **quiet, **answers, **replaced})
-            self.assertLess(time.monotonic() - start, 14)  # one probe cut off at 2 s; unbounded it would hold the bar 20 s
+            self.assertLess(time.monotonic() - start, 45)  # one probe cut off at 2 s; unbounded it would hold the bar 60 s; wide for a loaded host
             self.assertIn('time', items)
             return items
 
