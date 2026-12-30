@@ -231,31 +231,39 @@ def guarded(title, card, *args):
 
 
 def amount(count):
-    for unit in ('K', 'M', 'G'):
-        count /= 1024
-        if count < 999.5 or unit == 'G':
-            return f'{count:.1f}{unit}' if count < 9.95 else f'{count:.0f}{unit}'
+    """As the bar's totals write it: tenths under 10, truncated, G from 1024M."""
+    tenths, unit = count * 10 // 2**20, 'M'
+    if tenths >= 10240:
+        tenths, unit = count * 10 // 2**30, 'G'
+    return f'{tenths // 10}.{tenths % 10}{unit}' if tenths < 100 else f'{tenths // 10}{unit}'
 
 
 def net_card(samples, now=None):
-    """What the default interface moved in the last 1, 5 and 15 minutes, from the bar's samples ("ms iface rx tx").
-    The bar has no room to show these beside everything else."""
+    """What the default interface moved in the last 1, 5 and 15 minutes, from the bar's samples ("ms iface rx tx"), by
+    the bar's rules. The bar has no room to show these beside everything else."""
     now = (now or time.time()) * 1000
     try:
-        lines = [(int(at), iface, int(rx), int(tx)) for at, iface, rx, tx in
-                 (line.split() for line in samples.read_text().splitlines())]
-    except (OSError, ValueError):
+        text = samples.read_text(errors='replace')
+    except OSError:
         return None
+    lines = []
+    for words in (line.split() for line in text.splitlines()):
+        if len(words) == 4 and all(word.isascii() and word.isdigit() for word in (words[0], *words[2:])):
+            lines.append((int(words[0]), words[1], int(words[2]), int(words[3])))
     if not lines or now - lines[-1][0] > 120000:  # no bar, or no network: no card
         return None
     at, iface, rx, tx = lines[-1]
+    kept = []
+    for line in (line for line in lines if line[1] == iface):
+        if kept and (line[2] < kept[-1][2] or line[3] < kept[-1][3]):  # the counters restarted: nothing before counts
+            kept = []
+        kept.append(line)
     rows = []
     for minutes in (1, 5, 15):
         start = at - minutes * 60000
-        # the bar's rule: the last sample of this interface from at most 30 s before the window's start
-        old = [line for line in lines if line[1] == iface and start - 30000 <= line[0] <= start]
-        down, up = (rx - old[-1][2], tx - old[-1][3]) if old else (-1, -1)
-        moved = f'down {amount(down)}, up {amount(up)}' if down >= 0 and up >= 0 else 'not yet known'
+        # the last sample from at most 30 s before the window's start
+        old = [line for line in kept if start - 30000 <= line[0] <= start]
+        moved = f'down {amount(rx - old[-1][2])}, up {amount(tx - old[-1][3])}' if old else 'not yet known'
         rows.append(row(f'{minutes} min:  {moved}'))
     return {'title': 'Network', 'rows': rows}
 
