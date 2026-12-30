@@ -2911,7 +2911,8 @@ class Ensure(Snapshot):
         self.assertFalse((self.state / SWARM.ENSURE_FILE).exists())
         # mutant: the switch ignored, a disabled ensure would start the agent
         mutant = self.mutant(("    plan_only = args.plan or not enabled\n", "    plan_only = args.plan\n"),
-                             ("                if switched_off(settings):\n", "                if False:\n"))  # the look just before each start
+                             ("                if switched_off(settings):\n", "                if False:\n"),  # the look before each attempt
+                             ("                if switched_off(settings):  # again", "                if False:  # again"))  # and before the launch
         self.settings['ensure_enabled'] = False
         self.save_settings()
         self.ensure(module=mutant)
@@ -3636,6 +3637,22 @@ class Ensure(Snapshot):
         self.assertIn('switched off', data['agents'][1]['why'])
         self.assertEqual(code, 1, err)
         self.assertFalse(json.loads((self.state / SWARM.ENSURE_STARTS).read_text())['starts'].get('second'))
+
+    def test_the_switch_turned_off_just_before_a_launch_starts_nothing_and_counts_no_attempt(self):
+        self.sign()
+        self.apply()
+        real = SWARM.standing_prompt
+
+        def prompt_then_off(*args):
+            self.settings['ensure_enabled'] = False
+            self.save_settings()
+            return real(*args)
+        with mock.patch.object(SWARM, 'standing_prompt', prompt_then_off), \
+                mock.patch.object(SWARM, 'start_standing', side_effect=AssertionError('started')):
+            code, data, err = self.ensure()
+        self.assertIn('switched off', data['agents'][0]['why'])
+        self.assertEqual(code, 1, err)
+        self.assertFalse(json.loads((self.state / SWARM.ENSURE_STARTS).read_text())['starts'].get('chief'))
 
     def test_an_apply_that_drops_an_agent_while_ensure_runs_keeps_it_from_starting(self):
         # ensure reads serial 1 (chief standing), then serial 2 without chief is applied before the launch

@@ -2792,6 +2792,11 @@ def cmd_ensure(args, settings):
                                 out['result'] = 'failed'
                         cancel(recent, row, now)
                         continue
+                    if switched_off(settings):  # a dead session is left for whoever switched off to look at
+                        row['why'] = 'starts were switched off since this run began: not started'
+                        out['result'] = 'failed'
+                        cancel(recent, row, now)
+                        continue
                     why, kept = stop_dead(settings, agent, row['session'])
                     if kept:  # the fresh session gets a new worktree: say where the old one, with its work, stayed
                         row['kept_worktree'] = kept
@@ -2830,6 +2835,11 @@ def cmd_ensure(args, settings):
                     row['why'] = 'the applied spec changed since it was read: left for the next run'
                     out['result'] = 'failed'
                     refused.append(1)
+                    cancel(recent, row, now)
+                    continue
+                if switched_off(settings):  # again: the listing and stop above take long
+                    row['why'] = 'starts were switched off since this run began: not started'
+                    out['result'] = 'failed'
                     cancel(recent, row, now)
                     continue
                 session, why, code = start_standing(settings, agent, prompt_copy, row)
