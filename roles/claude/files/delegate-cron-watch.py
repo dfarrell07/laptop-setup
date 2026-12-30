@@ -260,13 +260,34 @@ def owner_due(finding, stood):
     return finding == 'untrusted' or stood.get(finding, {}).get('awake', 0) >= OWNER_AFTER_HOURS * 3600
 
 
-def read_state(folder):
+def regular_fd(path, flags):
+    fd = os.open(path, flags | os.O_NONBLOCK | os.O_NOFOLLOW, 0o600)
     try:
-        with open(os.path.join(folder, 'state.json'), 'rb') as handle:
-            raw = json.loads(handle.read(MAX_STATE_BYTES).decode('utf-8', 'replace'), parse_constant=no_constant)
-    except (OSError, ValueError, RecursionError):
-        raw = {}
-    return raw if isinstance(raw, dict) else {}
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError('%s is not a regular file' % path)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def read_state(folder, strict=False):
+    try:
+        fd = regular_fd(os.path.join(folder, 'state.json'), os.O_RDONLY)
+        with os.fdopen(fd, 'rb') as handle:
+            body = handle.read(MAX_STATE_BYTES + 1)
+        if len(body) > MAX_STATE_BYTES:
+            raise ValueError('oversized state')
+        raw = json.loads(body.decode('utf-8'), parse_constant=no_constant)
+        if not isinstance(raw, dict):
+            raise ValueError('expected a mapping')
+        return raw
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError) as exc:
+        if strict:
+            raise RuntimeError('cannot recover reminders from state.json') from exc
+        return {}
 
 
 def load_stood(folder):
@@ -278,8 +299,8 @@ def load_stood(folder):
             if FINDING_RE.match(k) and isinstance(v, dict) and num(v.get('awake')) and num(v.get('seen'))}
 
 
-def load_state(folder):
-    raw = read_state(folder)
+def load_state(folder, strict=False):
+    raw = read_state(folder, strict)
 
     def section(name):
         return raw.get(name) if isinstance(raw.get(name), dict) else {}
@@ -294,20 +315,28 @@ def load_state(folder):
                 tracked[k]['at'] = v['at']
     if 'todos' in raw:
         todos = {k: int(v) for k, v in section('todos').items() if isinstance(k, str) and FINDING_RE.match(k)
-                 and num(v) and v >= 0}
+                 and type(v) is int and v >= -1}
+        if strict and todos != raw['todos']:
+            raise RuntimeError('invalid todos in state.json')
     else:  # an older state file: every owner finding on record but `unavailable` (never a todo then) had its todo added
+        if strict and raw and findings != raw.get('findings'):
+            raise RuntimeError('invalid legacy findings in state.json')
         todos = {k: 0 for k in findings if k.split(':')[0] in OWNER_NEEDS and k != 'unavailable'}
     suspects = {k: int(v) for k, v in section('suspects').items() if k in CONFIRM_KINDS and num(v) and v >= 0}
     return findings, tracked, todos, suspects
 
 
 def save_state(folder, findings, tracked, todos, suspects, stood):
+    atomic_write(folder, 'state.json', json.dumps({'findings': findings, 'pending': tracked, 'todos': todos,
+                                                   'suspects': suspects, 'stood': stood}, sort_keys=True))
+
+
+def atomic_write(folder, name, text):
     fd, tmp = tempfile.mkstemp(dir=folder, prefix='.state.')
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-            json.dump({'findings': findings, 'pending': tracked, 'todos': todos, 'suspects': suspects,
-                       'stood': stood}, handle, sort_keys=True)
-        os.replace(tmp, os.path.join(folder, 'state.json'))
+            handle.write(text)
+        os.replace(tmp, os.path.join(folder, name))
     except BaseException:
         try:
             os.unlink(tmp)
@@ -320,7 +349,7 @@ def trim_in_place(path):
     """Cut a file to its newest half keeping the same file: a process that already holds it open (launchd's stderr, opened
     before this run) goes on writing to the file at the path, not to an unlinked one. That writer must append (launchd opens
     StandardErrorPath with O_APPEND); one with its own offset would leave a hole."""
-    fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    fd = regular_fd(path, os.O_RDWR)
     with os.fdopen(fd, 'r+b') as handle:
         handle.seek(-(LOG_LIMIT // 2), os.SEEK_END)
         tail = handle.read()
@@ -331,7 +360,7 @@ def trim_in_place(path):
 
 
 def trim_log(path):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    fd = regular_fd(path, os.O_RDONLY)
     with os.fdopen(fd, 'rb') as handle:
         handle.seek(-(LOG_LIMIT // 2), os.SEEK_END)
         tail = handle.read()
@@ -361,7 +390,7 @@ def log_line(folder, text):
     except OSError as exc:
         print('delegate-cron-watch: cannot trim %s: %s' % (path, exc), file=sys.stderr)
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        fd = regular_fd(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
         with os.fdopen(fd, 'ab') as handle:
             handle.write(line.encode('utf-8'))
     except OSError as exc:
@@ -457,7 +486,7 @@ def sync_todos(found, todos, stood, persist=None):
         kind = finding.split(':')[0]
         if kind not in OWNER_NEEDS:
             continue
-        if finding in todos:
+        if finding in todos and (todos[finding] != -1 or not owner_due(finding, stood)):
             todos[finding] = 0  # open again after a failed removal
             if not owner_due(finding, stood) and calls < MAX_TODO_CALLS and time.monotonic() < deadline and not STOPPING:
                 calls += 1  # written by an older watcher, whose text asks for what an agent does; it comes back if none has
@@ -473,6 +502,9 @@ def sync_todos(found, todos, stood, persist=None):
             break
         calls += 1
         needs, what, command, why = step
+        todos[finding] = -1  # pending: a kill during add leaves a stable ID to retry or close
+        if persist:
+            persist(todos)
         if todo('add', todo_id(finding), '--needs', needs, '--what', what + ' (' + text + ')', '--command', command,
                 '--why', why, '--by', 'delegate-cron-watch') == 0:
             todos[finding] = 0
@@ -491,7 +523,7 @@ def close_todos(folder):
     if lock is None:
         print('delegate-cron-watch: no lock (another run holds it, or a stop was asked for); try again', file=sys.stderr)
         return 1
-    before, tracked, todos, suspects = load_state(folder)
+    before, tracked, todos, suspects = load_state(folder, strict=True)
     left = {}
     closed = []
     for finding, failures in sorted(todos.items()):
@@ -512,9 +544,7 @@ def close_todos(folder):
         log_line(folder, 'CLOSE %s (the watcher is being removed)' % finding)
     if not left and not STOPPING:
         try:  # the lock is still ours
-            fd = os.open(os.path.join(folder, 'closed'), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-            with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-                handle.write('closed\n')
+            atomic_write(folder, 'closed', 'closed\n')
         except OSError as exc:
             print('delegate-cron-watch: cannot write the closed marker: %s' % exc, file=sys.stderr)
             return 1  # without it a run still waiting for the lock could add a todo: keep the watcher for the next apply

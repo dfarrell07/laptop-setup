@@ -6,13 +6,17 @@ import io
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
+import subprocess
+import sys
 import tempfile
 import types
 import unittest
 import urllib.request  # noqa: F401 (imported before sys.platform is faked: on 'darwin' it wants the macOS-only _scproxy)
 from unittest import mock
 
+import jinja2
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -448,6 +452,113 @@ class CheckoutClassTests(unittest.TestCase):
                 self.assertFalse(refused, '%s, %s: make check would FAIL on the staged catalog:\n%s' % (machine, table, '\n'.join(refused)))
 
 
+class DeploymentTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.lib = self.home / '.local/libexec/delegate-cron'
+        self.lib.mkdir(parents=True)
+        self.tasks = yaml.safe_load((ROOT / 'roles/claude/tasks/delegate_cron.yml').read_text())
+        self.jinja = jinja2.Environment(undefined=jinja2.StrictUndefined)
+        self.jinja.filters.update(quote=shlex.quote, realpath=os.path.realpath, from_yaml=yaml.safe_load)
+        self.vars = {'ansible_facts': {'user_dir': str(self.home), 'python': {'executable': sys.executable}},
+                     '_cron_libexec': str(self.lib), 'role_path': str(ROOT / 'roles/claude')}
+
+    def render(self, text):
+        return self.jinja.from_string(text).render(self.vars)
+
+    def test_protected_directory_alias(self):
+        alias = self.home / 'alias'
+        alias.symlink_to(self.home)
+        self.jinja.tests['match'] = lambda text, pattern: bool(re.match(pattern, text))
+        self.jinja.filters['regex_replace'] = lambda text, pattern, value: re.sub(pattern, value, text)
+        task = self.tasks[1]
+        for path, safe in [(alias, False), (alias / 'catalog', True), (self.home / 'etc-link/config', False)]:
+            if path.name == 'config':
+                path.parent.symlink_to('/etc')
+            self.vars['delegate_cron_dir'] = str(path)
+            for name, value in task['vars'].items():
+                self.vars[name] = self.render(value)
+            self.assertEqual(all(self.jinja.compile_expression(cond)(**self.vars)
+                                 for cond in task['ansible.builtin.assert']['that']), safe)
+
+    def test_install_tree_overlap(self):
+        alias = self.home / 'alias'
+        alias.symlink_to(self.lib)
+        settings = self.lib / 'settings.json'
+        for current, previous, safe in [(self.lib, None, False), (alias / 'data', None, False),
+                                        (self.home / 'dc', alias / 'data', False),
+                                        (self.home / 'dc', self.lib.with_name('delegate-cron-old'), True)]:
+            with self.subTest(current=current, previous=previous):
+                if previous:
+                    settings.write_text('{"catalog_dir": "%s"}' % previous)
+                self.vars['_cron_catalog'] = str(current)
+                guard = next(t for t in self.tasks if t.get('register') == '_cron_tree_check')
+                cmd = [self.render(arg) for arg in guard['ansible.builtin.command']['argv']]
+                result = subprocess.run(cmd, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0 if safe else 1, result.stderr)
+                remove = next(t for t in self.tasks if t['name'] == 'Remove delegate-cron when it is off')
+                self.vars.update(_cron_on=False, item=str(self.lib), _cron_tree_check={'rc': result.returncode})
+                self.assertEqual(self.jinja.compile_expression(remove['when'])(**self.vars), safe)
+
+    def test_deployed_elastic_prompts_validate(self):
+        block = next(t['block'] for t in self.tasks if t['name'] == 'Delegate-cron files')
+        example = self.lib / 'example'
+        elastic = example / 'prompts/elastic'
+        elastic.mkdir(parents=True)
+        (elastic / '99-retired.txt').touch()
+        (example / 'catalog.yml').write_bytes(gen.OUT.read_bytes())
+        self.vars['lookup'] = lambda plugin, path: Path(path).read_text()
+        for task in block:
+            if '_cron_filler' in task.get('ansible.builtin.set_fact', {}):
+                self.vars['_cron_filler'] = yaml.safe_load(self.render(task['ansible.builtin.set_fact']['_cron_filler']))
+            copy = task.get('ansible.builtin.copy', {})
+            if copy.get('src', '').startswith('lapse-prompts/'):
+                loop = task.get('loop', [None])
+                if isinstance(loop, str):
+                    loop = yaml.safe_load(self.render(loop))
+                for item in loop:
+                    self.vars['item'] = self.render(item) if item else None
+                    src = ROOT / 'roles/claude/files' / self.render(copy['src'])
+                    dest = Path(self.render(copy['dest']))
+                    if src.is_dir():
+                        shutil.copytree(src, dest, dirs_exist_ok=True)
+                    else:
+                        shutil.copyfile(src, dest)
+            if 'ansible.builtin.find' in task:
+                find = task['ansible.builtin.find']
+                excluded = yaml.safe_load(self.render(find['excludes']))
+                files = [{'path': str(path), 'isdir': path.is_dir()}
+                         for path in Path(self.render(find['paths'])).glob(find['patterns']) if path.name not in excluded]
+                self.vars[task['register']] = {'files': files}
+            if task.get('loop') == '{{ _cron_retired.files }}':
+                remove = task['ansible.builtin.file']
+                self.assertEqual(remove['state'], 'absent')
+                for item in self.vars['_cron_retired']['files']:
+                    self.vars['item'] = item
+                    if self.jinja.compile_expression(task['when'])(**self.vars):
+                        Path(self.render(remove['path'])).unlink()
+        self.assertEqual(sorted(p.name for p in elastic.iterdir()), gen.filler())
+        self.assertEqual(validate_folder(example, 'linux').errors, [])
+
+    def test_wrapper_dependency_failure_is_not_a_signing_request(self):
+        fake = self.home / 'python'
+        fake.write_text('#!/bin/sh\nexit 1\n')
+        fake.chmod(0o700)
+        self.vars.update(ansible_managed='test')
+        self.vars['ansible_facts']['python']['executable'] = str(fake)
+        wrapper = self.home / 'wrapper'
+        wrapper.write_text(self.render((ROOT / 'roles/claude/templates/delegate-cron.j2').read_text()))
+        wrapper.chmod(0o700)
+        config = self.home / 'config.yml'
+        config.write_text('delegate_cron_enabled: true')
+        probe = subprocess.run([sys.executable, str(ROOT / 'scripts/delegate-cron-setup.py'), '--config', str(config),
+                                '--delegate-cron', str(wrapper)], capture_output=True, text=True)
+        self.assertIn('no PyYAML', probe.stdout)
+        self.assertEqual(probe.returncode, 2)
+
+
 class FolderTests(unittest.TestCase):
     def setUp(self):
         self.folder = Path(tempfile.mkdtemp(prefix='stage-dc-')).resolve()
@@ -455,6 +566,38 @@ class FolderTests(unittest.TestCase):
 
     def check(self):
         return quiet(['--check', '--machine', 'linux', '--dir', str(self.folder)])
+
+    def test_restaging_publishes_catalog_last(self):
+        stage.stage('linux', self.folder)
+        catalog = self.folder / 'catalog.yml'
+        stale = self.folder / 'prompts/obsolete.txt'
+        stale.touch()
+        catalog.write_bytes(b'old')
+        with mock.patch.object(os, 'replace', side_effect=OSError('disk full')), self.assertRaises(OSError):
+            stage.stage('linux', self.folder)
+        self.assertEqual(catalog.read_bytes(), b'old')
+        self.assertTrue(stale.exists())
+        prompt = next((self.folder / 'prompts').glob('*.txt'))
+        prompt.write_bytes(b'old')
+        with mock.patch.object(os, 'replace', wraps=os.replace) as replace:
+            stage.stage('linux', self.folder)
+        self.assertEqual([call.args[1] for call in replace.call_args_list], [prompt, catalog])
+        self.assertFalse(stale.exists())
+        with mock.patch.object(os, 'replace', side_effect=AssertionError):
+            stage.stage('linux', self.folder)
+
+    def test_check_reports_fifo(self):
+        stage.stage('linux', self.folder)
+        os.mkfifo(self.folder / 'prompts/pipe')
+        self.assertEqual(self.check(), (1, ['not in the repository: prompts/pipe']))
+
+    def test_check_names_unreadable_directory(self):
+        stage.stage('linux', self.folder)
+        blocked = self.folder / 'prompts/blocked'
+        blocked.mkdir(mode=0)
+        self.addCleanup(blocked.chmod, 0o700)
+        with self.assertRaisesRegex(SystemExit, 'cannot read .*blocked'):
+            self.check()
 
     def test_a_staged_folder_matches_until_something_changes(self):
         self.assertEqual(quiet(['--machine', 'linux', '--dir', str(self.folder)])[0], 0)

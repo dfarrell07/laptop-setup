@@ -11,7 +11,7 @@ if [ "$(id -u)" = 0 ]; then
 	echo "delegate-cron: run it as yourself, not as root" >&2
 	exit 2
 fi
-[ -x "$PY" ] || PY=$(command -v python3) || { echo "delegate-cron: python3 is not installed" >&2; exit 1; }
-"$PY" -I -c 'import yaml' 2>/dev/null || { echo "delegate-cron: $PY has no PyYAML: run make apply CHUNK=delegate_cron" >&2; exit 1; }
+[ -x "$PY" ] || PY=$(command -v python3) || { echo "delegate-cron: python3 is not installed" >&2; exit 2; }
+"$PY" -I -c 'import yaml' 2>/dev/null || { echo "delegate-cron: $PY has no PyYAML: run make apply CHUNK=delegate_cron" >&2; exit 2; }
 exec "$PY" -I "$LIBEXEC/delegate-cron.py" "$@"
 {% endraw %}

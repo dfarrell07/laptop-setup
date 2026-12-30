@@ -4,11 +4,13 @@ A fetcher is a function fetch_<name>(env, params, state_dir, snap_root, task) ->
 fetched data, never puts the token in a child's argv or environment, and writes only below snap_root (0700/0600) and, for
 the mirror, below state_dir/mirrors. Standard library only; Python 3.9 compatible.
 """
+import contextlib
 import datetime
 import hashlib
 import json
 import os
 import re
+import secrets
 import select
 import shutil
 import stat
@@ -28,7 +30,7 @@ SHA_RE = re.compile(r'[0-9a-f]{40}\Z')
 
 HTTP_TIMEOUT = 30
 GIT_TIMEOUT = 600
-FETCH_TIMEOUT = 20  # the fetch of a checkout's GitHub main into our mirror at a run's start: slow or offline, the copy is of what the checkout has
+FETCH_TIMEOUT = 20  # the fetch of a checkout's GitHub main into our mirror at a run's start: slow or offline, the run waits
 MAX_PAGES = 30
 MAX_JSON = 20 * 1024 * 1024
 MAX_REPO_BYTES = 500 * 1024 * 1024
@@ -61,6 +63,7 @@ class Env(object):
         self.allow_file = allow_file
         self.scratch_home = scratch_home  # an empty private folder used as HOME for git
         self.requests = 0
+        self.public_repos = set()
         self.deadline = None  # the tick's end on the monotonic clock, when there is a tick: a repack stays within it
 
 
@@ -95,6 +98,13 @@ def api_request(env, path, accept, body=None):
     url = path if path.startswith(env.api_base + '/') else env.api_base + path
     if not url.startswith(env.api_base + '/'):
         raise FetchError('refusing a request outside the API host')
+    match = re.match(r'/repos/([^/]+/[^/]+)/', url[len(env.api_base):])
+    if match and match[1] not in env.public_repos:
+        repo = match[1]
+        metadata = get_data(env, '/repos/' + repo)
+        if not isinstance(metadata, dict) or metadata.get('visibility') != 'public' or metadata.get('private', False) is not False:
+            raise FetchError('repository visibility is not confirmed public')
+        env.public_repos.add(repo)
     headers = {'Accept': accept, 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'delegate-cron'}
     if env.token:
         headers['Authorization'] = 'Bearer ' + env.token
@@ -122,12 +132,28 @@ def transport_error(exc):
     return err
 
 
+def github_timeout(env):
+    if env.deadline is None:
+        return HTTP_TIMEOUT
+    left = env.deadline - time.monotonic() - 5  # leave the tick time to save state
+    if left <= 0:
+        raise RateLimited('no time left for GitHub this tick')
+    return min(HTTP_TIMEOUT, left)
+
+
 def api_get(env, path, accept='application/vnd.github+json', want='json', body=None):
     """GET api_base+path (POST of a JSON body when body is given). -> (parsed JSON or bytes, headers)."""
     url, request = api_request(env, path, accept, body)
     try:
-        with _OPENER.open(request, timeout=HTTP_TIMEOUT) as response:
-            body = response.read(MAX_JSON + 1)
+        with _OPENER.open(request, timeout=github_timeout(env)) as response:
+            body = bytearray()
+            while len(body) <= MAX_JSON:
+                github_timeout(env)
+                chunk = response.read1(min(65536, MAX_JSON + 1 - len(body)))
+                if not chunk:
+                    break
+                body.extend(chunk)
+            body = bytes(body)
             head = dict((k.lower(), v) for k, v in response.headers.items())
     except urllib.error.HTTPError as exc:
         raise http_error(exc, url, dict((k.lower(), v) for k, v in exc.headers.items()))
@@ -620,7 +646,6 @@ def checkout_snapshot(env, src, parent, state_dir=None, info=None, budget=None, 
         dest = copy_commit(env, src, head, parent)
     if info is not None:
         info['refreshed'] = source != src
-    os.utime(dest)  # last use: what pruning goes by
     return dest, head
 
 
@@ -656,11 +681,49 @@ def state_file(state_dir, rel):
     return os.path.join(state_dir, rel)
 
 
+@contextlib.contextmanager
+def state_parent(state_dir, rel, create=False):
+    state_file(state_dir, rel)  # validate before opening any component
+    parts = rel.split('/')
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(state_dir, flags)
+    try:
+        for part in parts[:-1]:
+            if create:
+                try:
+                    os.mkdir(part, 0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd, parts[-1]
+    finally:
+        os.close(fd)
+
+
+def write_state(state_dir, rel, data):
+    with state_parent(state_dir, rel, create=True) as (parent, name):
+        tmp = '.state-%s.tmp' % secrets.token_hex(12)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+        try:
+            with os.fdopen(fd, 'w') as handle:
+                json.dump(data, handle, sort_keys=True)
+            os.replace(tmp, name, src_dir_fd=parent, dst_dir_fd=parent)
+        except BaseException:
+            os.unlink(tmp, dir_fd=parent)
+            raise
+
+
 def read_state(state_dir, rel):
     try:
-        with open(state_file(state_dir, rel), 'rb') as handle:
-            data = json.loads(handle.read(100000).decode('utf-8'))
-    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
+        with state_parent(state_dir, rel) as (parent, name):
+            fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=parent)
+            with os.fdopen(fd, 'rb') as handle:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    return {}
+                data = json.loads(handle.read(100000).decode('utf-8'))
+    except (OSError, ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -681,18 +744,13 @@ def key_tokens(key, folder=None):
         number, head = rest.split('@', 2)[:2]
     except ValueError:
         return set()
+    if not head:
+        return set()
     return set(['%s#%s@%s' % (name, number, head) for name in (repo, repo.split('/')[-1], repo.replace('/', '__'), folder) if name])
 
 
 def is_covered(key, folder, tokens):
-    """The cursor lists this pull request at its head. A key without a head (a related pull request comes from a search,
-    which has none) is covered by any token for its repository and number."""
-    if key_tokens(key, folder) & tokens:
-        return True
-    if '@@' in key:
-        prefixes = set(t[:t.index('@') + 1] for t in key_tokens(key.replace('@@', '@x@', 1), folder))
-        return any(t.startswith(p) for t in tokens for p in prefixes)
-    return False
+    return bool(key_tokens(key, folder) & tokens)
 
 
 def apply_commit(env, state_dir, ops, covered=None):
@@ -708,13 +766,7 @@ def apply_commit(env, state_dir, ops, covered=None):
                                                               covered or set())]
                 keep = [k for k in op['data'].get('keys', []) if isinstance(k, str)]
                 op = {'state': op['state'], 'data': {'keys': sorted(set(keep) | set(cover))[:200]}}
-            path = state_file(state_dir, op['state'])
-            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-            tmp = '%s.%d.tmp' % (path, os.getpid())
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-            with os.fdopen(fd, 'w') as handle:
-                handle.write(json.dumps(op['data'], sort_keys=True))
-            os.replace(tmp, path)
+            write_state(state_dir, op['state'], op['data'])
 
 
 def clean_ops(ops):
@@ -997,12 +1049,39 @@ def whole_count(total, kept=0):
     return total if type(total) is int and total >= kept else None
 
 
-def write_pr(snap, repo, dirname, pull, light=False):
+def pr_checks(snap, repo, pull):
+    head = (pull.get('head') or {}).get('sha') or ''
+    what = '%s#%d' % (repo, pull['number'])
+    base = '/repos/%s/commits/%s/' % (repo, head)
+    runs = snap.step(what + ' check runs', get_data, snap.env, base + 'check-runs?per_page=100')
+    status = snap.step(what + ' statuses', get_data, snap.env, base + 'status?per_page=100')
+    runs, status = (x if isinstance(x, dict) else None for x in (runs, status))
+    # Always written, with the totals beside the lists: a failing check past a cut, or one not fetched, must not read as passing.
+    totals = {}
+    for part, key in ((runs, 'check_runs'), (status, 'statuses')):
+        kept = len((part or {}).get(key) or [])
+        total = (part or {}).get('total_count')
+        snap.note_cut('%s %s' % (what, key), kept, total)
+        totals[key + '_total'] = whole_count(total, kept)  # None: not fetched, or no count to trust
+    checks = {
+        **totals,
+        'check_runs': [{'name': r.get('name'), 'status': r.get('status'), 'conclusion': r.get('conclusion'),
+                        'completed_at': r.get('completed_at'), 'id': r.get('id'), 'run_attempt': r.get('run_attempt')}
+                       for r in (runs or {}).get('check_runs') or [] if isinstance(r, dict)],
+        'statuses': [{'context': s.get('context'), 'state': s.get('state'), 'description': cut(s.get('description'), 300),
+                      'updated_at': s.get('updated_at')}
+                     for s in (status or {}).get('statuses') or [] if isinstance(s, dict)]}
+    pull['_checks'] = checks
+    pull['_fingerprint'] = hashlib.sha256(json.dumps(checks, sort_keys=True).encode()).hexdigest()[:16]
+    return checks
+
+
+def write_pr(snap, repo, dirname, pull, light=False, resolved=False):
     """prs/<dirname>/<n>/: meta.json, checks.json and, unless light (or a bot's PR), diff, reviews, threads and commits."""
     env, number = snap.env, pull['number']
     what = '%s#%d' % (repo, number)
     base = 'prs/%s/%d/' % (dirname, number)
-    full = snap.step(what, get_data, env, '/repos/%s/pulls/%d' % (repo, number))
+    full = pull if resolved else snap.step(what, get_data, env, '/repos/%s/pulls/%d' % (repo, number))
     if not isinstance(full, dict):
         return False
     head_sha = (full.get('head') or {}).get('sha') or ''
@@ -1071,24 +1150,10 @@ def write_pr(snap, repo, dirname, pull, light=False):
     if files is not None:
         meta['files'] = files
     snap.put_json(base + 'meta.json', meta)
-    runs = snap.step(what + ' check runs', get_data, env, '/repos/%s/commits/%s/check-runs?per_page=100' % (repo, head_sha))
-    status = snap.step(what + ' statuses', get_data, env, '/repos/%s/commits/%s/status?per_page=100' % (repo, head_sha))
-    runs, status = (x if isinstance(x, dict) else None for x in (runs, status))
-    # Always written, with the totals beside the lists: a failing check past a cut, or one not fetched, must not read as passing.
-    totals = {}
-    for part, key in ((runs, 'check_runs'), (status, 'statuses')):
-        kept = len((part or {}).get(key) or [])
-        total = (part or {}).get('total_count')
-        snap.note_cut('%s %s' % (what, key), kept, total)
-        totals[key + '_total'] = whole_count(total, kept)  # None: not fetched, or no count to trust
-    snap.put_json(base + 'checks.json', {
-        **totals,
-        'check_runs': [{'name': r.get('name'), 'status': r.get('status'), 'conclusion': r.get('conclusion'),
-                        'completed_at': r.get('completed_at')}
-                       for r in (runs or {}).get('check_runs') or [] if isinstance(r, dict)],
-        'statuses': [{'context': s.get('context'), 'state': s.get('state'), 'description': cut(s.get('description'), 300),
-                      'updated_at': s.get('updated_at')}
-                     for s in (status or {}).get('statuses') or [] if isinstance(s, dict)]})
+    if (pull.get('head') or {}).get('sha') != head_sha:
+        pull['head'] = full['head']
+        pull.pop('_checks', None)
+    snap.put_json(base + 'checks.json', pull.get('_checks') or pr_checks(snap, repo, pull))
     if not light:
         got = snap.step(what + ' commits', api_pages, env, '/repos/%s/pulls/%d/commits' % (repo, number))  # oldest first, 250 at most
         if got is not None:
@@ -1113,7 +1178,7 @@ def api_location(env, path):
     """Where the API redirects path to (the token is sent to the API host only, never to the download host)."""
     url, request = api_request(env, path, 'application/vnd.github+json')
     try:
-        with _OPENER.open(request, timeout=HTTP_TIMEOUT):
+        with _OPENER.open(request, timeout=github_timeout(env)):
             raise FetchError('the tarball call gave no redirect')
     except urllib.error.HTTPError as exc:
         head = dict((k.lower(), v) for k, v in exc.headers.items())
@@ -1133,9 +1198,10 @@ def download(env, url, out, limit):
     deadline = time.monotonic() + DOWNLOAD_SECONDS
     total = 0
     try:
-        with _OPENER.open(request, timeout=HTTP_TIMEOUT) as response:
+        with _OPENER.open(request, timeout=github_timeout(env)) as response:
             while True:
-                chunk = response.read(65536)
+                github_timeout(env)
+                chunk = response.read1(65536)
                 if not chunk:
                     return True
                 total += len(chunk)
@@ -1187,8 +1253,9 @@ def extract_tree(snap, tmp, dest_rel, what):
                 try:
                     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
                     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-                except OSError:
-                    continue  # a name that clashes with an earlier one
+                except (FileExistsError, NotADirectoryError):
+                    snap.note(what, 'a file name collided with an earlier entry')
+                    continue
                 with os.fdopen(fd, 'wb') as handle:
                     handle.write(head)
                     while True:
@@ -1233,8 +1300,9 @@ def default_branch(snap, repo):
 # ---- the fetchers ------------------------------------------------------------------------------------------------------------
 
 def pr_key(repo, pull):
-    """OWNER/REPO#N@head@updated: a pull request whose key is unchanged since the last ok run has nothing new to review."""
-    return '%s#%d@%s@%s' % (repo, pull['number'], (pull.get('head') or {}).get('sha') or '', pull.get('updated_at') or '')
+    """OWNER/REPO#N@head@updated~checks. A check rerun need not change updated_at."""
+    key = '%s#%d@%s@%s' % (repo, pull['number'], (pull.get('head') or {}).get('sha') or '', pull.get('updated_at') or '')
+    return key + ('~' + pull['_fingerprint'] if '_fingerprint' in pull else '')
 
 
 def seen_rel(task):
@@ -1247,11 +1315,20 @@ def all_seen(state_dir, task, keys):
     return bool(keys) and isinstance(seen, list) and set(keys) <= set(k for k in seen if isinstance(k, str))
 
 
-def unseen_first(state_dir, task, pulls, repo_of):
+def unseen_first(state_dir, task, pulls, repo_of, snap=None):
     """pulls (ordered by order_prs) with those not seen at the last ok run first, so a cap does not pick the reviewed ones
     again while an older one waits. repo_of(name) -> OWNER/REPO of an entry."""
     seen = read_state(state_dir, seen_rel(task)).get('keys')
     seen = set(k for k in seen if isinstance(k, str)) if isinstance(seen, list) else set()
+    if snap:
+        # Only reviewed heads need a check refresh before the cap. New heads get theirs in write_pr.
+        previous = {key.partition('~')[0] for key in seen}
+        for name, pull in pulls:
+            repo = repo_of(name)
+            pull.pop('_checks', None)
+            pull.pop('_fingerprint', None)
+            if pr_key(repo, pull) in previous:
+                pr_checks(snap, repo, pull)
     return sorted(pulls, key=lambda c: pr_key(repo_of(c[0]), c[1]) in seen)
 
 
@@ -1287,10 +1364,10 @@ def fetch_subm_open_prs(env, params, state_dir, snap_root, task):
         if listed < len(SUBM_OPEN_REPOS):
             raise FetchError('some repositories could not be listed, so "no change" is not known')
         return Result(note='no open pull request changed in the last 24 hours')
+    found = unseen_first(state_dir, task, order_prs(found), lambda n: '%s/%s' % (SUBM_ORG, n), snap)
     listed_keys = [pr_key('%s/%s' % (SUBM_ORG, n), p) for n, p in found]
     if listed == len(SUBM_OPEN_REPOS) and all_seen(state_dir, task, listed_keys):
         return Result(note='no pull request head or update differs from the last reviewed run')
-    found = unseen_first(state_dir, task, order_prs(found), lambda n: '%s/%s' % (SUBM_ORG, n))
     for name, pull in found[25:]:
         snap.note('%s/%s#%d' % (SUBM_ORG, name, pull['number']), 'over the 25-PR cap')
     make_dir(item)
@@ -1379,6 +1456,7 @@ def merged_recently(snap, repo, branch, days=14):
                         'merged_at': pull['merged_at'], 'merge_commit_sha': pull.get('merge_commit_sha'),
                         'labels': [l.get('name') for l in pull.get('labels') or [] if isinstance(l, dict)],
                         'author': pr_author(pull)})
+    snap.note_cut('%s merged %s' % (repo, branch), 100, len(out))
     return out[:100]
 
 
@@ -1409,7 +1487,7 @@ def fetch_subm_release_health(env, params, state_dir, snap_root, task):
             if health is not None:
                 branches[name]['branches'][branch] = health
             merged[name] += merged_recently(snap, repo, branch)
-        snap.put_json('merged/%s.json' % name, merged[name][:100])
+        snap.put_json('merged/%s.json' % name, merged[name])
         opened = snap.step('open PRs ' + repo, api_pages, env, '/repos/%s/pulls?state=open' % repo)
         for pull in opened or []:
             if (isinstance(pull, dict) and type(pull.get('number')) is int and not pull.get('draft')
@@ -1460,7 +1538,7 @@ def fetch_subm_fbc_addon(env, params, state_dir, snap_root, task):
         if pulls is not None:
             listed += 1
         found[alias] = (repo, unseen_first(state_dir, task, order_prs([(alias, p) for p in pulls or []], bots_last=False),
-                                           lambda _n, r=repo: r))
+                                           lambda _n, r=repo: r, snap))
     if not listed:
         raise FetchError('no repository could be listed')
     listed_keys = [pr_key(v[0], p) for v in found.values() for _n, p in v[1]]
@@ -1497,26 +1575,42 @@ EVPN_DEFAULT_ITEMS = 25
 
 def related_prs(snap, repos):
     """Open PRs in other public repositories that name one of repos in their text (one search call each: 10 a minute
-    unauthenticated; a rate limit is the caller's `waiting`, any other failure is recorded). -> [(OWNER/NAME, search item)]."""
+    unauthenticated; a rate limit is the caller's `waiting`, any other failure is recorded). -> [(OWNER/NAME, full PR)]."""
     cutoff = iso(snap.since)
     found, seen = [], set()
     snap.related_failed = False
     for repo in repos:
-        query = '"%s" is:pr is:open %s updated:>=%s' % (repo, ' '.join('-repo:' + r for r in repos), cutoff)
+        query = '"%s" is:pr is:open is:public %s updated:>=%s' % (repo, ' '.join('-repo:' + r for r in repos), cutoff)
         reply = snap.step('search related pull requests', get_data, snap.env,
                           '/search/issues?q=%s&sort=updated&order=desc&per_page=30' % urllib.parse.quote(query, safe=''))
-        if reply is None:
-            snap.related_failed = True  # "nothing new" is not known
-        for item in (reply.get('items') if isinstance(reply, dict) else None) or []:
+        items = reply.get('items') if isinstance(reply, dict) else None
+        if not isinstance(items, list) or reply.get('incomplete_results', False) is not False:
+            snap.related_failed = True
+            if reply is not None:
+                snap.step('search related pull requests', fail, 'incomplete or invalid search response')
+            if not isinstance(items, list):
+                continue
+        for item in items:
             if not (isinstance(item, dict) and type(item.get('number')) is int and 'pull_request' in item
-                    and not item.get('draft') and (item.get('updated_at') or '') >= cutoff):
+                    and isinstance(item.get('updated_at'), str) and isinstance(item.get('repository_url'), str)):
+                snap.step('search related pull requests', fail, 'invalid search item')
+                snap.related_failed = True
+                continue
+            if item.get('draft') or item['updated_at'] < cutoff:
                 continue
             match = re.search(r'/repos/([^/]+/[^/]+)\Z', str(item.get('repository_url') or ''))
             other = match.group(1) if match else ''
             if not REPO_RE.match(other) or other in repos or (other, item['number']) in seen:
                 continue
             seen.add((other, item['number']))
-            found.append((other, item))
+            full = snap.step('related pull request', get_data, snap.env, '/repos/%s/pulls/%d' % (other, item['number']))
+            head = full.get('head') if isinstance(full, dict) else None
+            if not isinstance(head, dict) or full.get('number') != item['number'] or not SHA_RE.match(str(head.get('sha'))):
+                snap.related_failed = True
+                if full is not None:
+                    snap.step('related pull request', fail, 'missing pull request head')
+                continue
+            found.append((other, full))
     return found
 
 
@@ -1543,13 +1637,13 @@ def fetch_evpn_open_prs(env, params, state_dir, snap_root, task):
         if listed < len(repos) or getattr(snap, 'related_failed', False):
             raise FetchError('some repositories or the related search could not be read, so "no change" is not known')
         return Result(note='no open pull request changed in the last 48 hours')
+    found = unseen_first(state_dir, task, order_prs(found), str, snap)
+    related = unseen_first(state_dir, task, order_prs(related), str, snap)
     listed_keys = [pr_key(r, p) for r, p in found + related]
     if listed == len(repos) and not getattr(snap, 'related_failed', False) and all_seen(state_dir, task, listed_keys):
         return Result(note='no pull request head or update differs from the last reviewed run')
-    found = unseen_first(state_dir, task, order_prs(found), str)
     for repo, pull in found[cap:]:
         snap.note('%s#%d' % (repo, pull['number']), 'over the %d-PR cap' % cap)
-    related = unseen_first(state_dir, task, order_prs(related), str)
     for repo, pull in related[EVPN_RELATED_CAP:]:
         snap.note('%s#%d' % (repo, pull['number']), 'over the %d-related-PR cap' % EVPN_RELATED_CAP)
     make_dir(item)
@@ -1563,7 +1657,7 @@ def fetch_evpn_open_prs(env, params, state_dir, snap_root, task):
                 if isinstance(ref, str) and (repo, ref) not in wanted:
                     wanted.append((repo, ref))
     for repo, pull in related[:EVPN_RELATED_CAP]:
-        if write_pr(snap, repo, repo.replace('/', '__'), pull):
+        if write_pr(snap, repo, repo.replace('/', '__'), pull, resolved=True):
             snap.repos.append(repo)
             written.append(pr_key(repo, pull))
     for repo, ref in wanted[EVPN_CHECKOUT_CAP:]:
@@ -1749,7 +1843,6 @@ def jira_search(env, state_dir, task, args):
     in a row: then it is a failure with a fixed text. The count is kept in the state folder (private file)."""
     rel = 'prefetch/jira-search-fails-%s-%s.json' % (re.sub(r'[^A-Za-z0-9._-]', '_', str(task))[:60],
                                                      hashlib.sha256(str(task).encode('utf-8')).hexdigest()[:8])
-    path = state_file(state_dir, rel)
     try:
         found = run_acli(env, args)
     except RateLimited as exc:
@@ -1757,17 +1850,14 @@ def jira_search(env, state_dir, task, args):
             raise
         count = read_state(state_dir, rel).get('fails')
         count = (count if isinstance(count, int) and 0 <= count < 1000 else 0) + 1
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix='.jira-fails-', suffix='.tmp', dir=os.path.dirname(path))  # 0600, a new name
-        with os.fdopen(fd, 'w') as handle:
-            handle.write(json.dumps({'fails': count}))
-        os.replace(tmp, path)
+        write_state(state_dir, rel, {'fails': count})
         if count >= JIRA_SEARCH_FAIL_LIMIT:
             raise FetchError(JIRA_SEARCH_FAILING)
         raise RateLimited(JIRA_UNAVAILABLE)
     try:
-        os.unlink(path)
-    except OSError:
+        with state_parent(state_dir, rel) as (parent, name):
+            os.unlink(name, dir_fd=parent)
+    except FileNotFoundError:
         pass
     return found
 
@@ -1788,26 +1878,30 @@ def fetch_jira_issues(env, params, state_dir, snap_root, task):
     found = jira_search(env, state_dir, task, ['jira', 'workitem', 'search', '--jql', jql, '--json', '--limit', str(limit)])
     found = found.get('issues') if isinstance(found, dict) else found
     keys = []
-    for entry in found if isinstance(found, list) else []:
+    if not isinstance(found, list):
+        raise FetchError('the Jira search has an unexpected shape')
+    for entry in found:
         key = entry.get('key') if isinstance(entry, dict) else None
-        if isinstance(key, str) and JIRA_KEY_RE.match(key) and key.split('-')[0] in projects and key not in keys:
+        if not isinstance(key, str) or not JIRA_KEY_RE.match(key):
+            snap.step('search', fail, 'invalid Jira issue key')
+        elif key.split('-')[0] in projects and key not in keys:
             keys.append(key)
-    capped = (len(found) if isinstance(found, list) else 0) >= limit  # the search stopped at max_issues: older issues may be missing
+    capped = len(found) >= limit  # the search stopped at max_issues: older issues may be missing
     keys = keys[:limit]
+    if not keys and snap.errors:
+        raise FetchError('the Jira search returned invalid issues')
     if not keys:
         return Result(note='no Jira issue changed in the last %d days' % days)
     make_dir(item)
     issues = make_dir(os.path.join(item, 'issues'))
-    tried = viewed = kept = 0
+    kept = 0
     if capped:
         snap.note('search', 'the search stopped at max_issues (%d): older changed issues are not in the snapshot' % limit)
     for key in keys:
-        tried += 1
         view = snap.step('view ' + key, view_issue, env, key, JIRA_VIEW_FIELDS if count else JIRA_BASE_FIELDS)
         if view is None:
             continue
-        viewed += 1
-        fields = view.get('fields') if isinstance(view.get('fields'), dict) else {}
+        fields = view['fields']
         when = jira_updated(fields.get('updated'))
         if when is not None and when < snap.since:
             continue
@@ -1816,7 +1910,7 @@ def fetch_jira_issues(env, params, state_dir, snap_root, task):
         if count:
             snap.put_json('issues/%s/comments.json' % key, jira_comments(fields, count))
         kept += 1
-    if tried and not viewed:
+    if not kept and snap.errors:
         raise RateLimited(JIRA_UNAVAILABLE)
     if not kept:
         shutil.rmtree(item, ignore_errors=True)
@@ -1833,7 +1927,7 @@ def view_issue(env, key, fields):
         if getattr(exc, 'status', None) == 'exit':
             raise FetchError('the Jira command could not view the issue')
         raise
-    if not isinstance(view, dict):
+    if not isinstance(view, dict) or not isinstance(view.get('fields'), dict):
         raise FetchError('the Jira output has an unexpected shape')
     return view
 
@@ -1853,6 +1947,7 @@ def run_fetcher(env, name, params, state_dir, snap_root, task, limit=None):
         if limit <= 0:
             return Result(note='the daily item cap is reached')
         params = dict(params, _limit=limit)
+    env.public_repos.clear()
     make_dir(snap_root)
     try:
         return FETCH_FUNCTIONS[name](env, params, state_dir, snap_root, task)

@@ -5838,7 +5838,7 @@ class RoleTests(unittest.TestCase):
 
     def test_the_wrapper_names_the_chunk_when_its_python_has_no_pyyaml(self):
         result = self.run_wrapper('case "$*" in *"-I -c import yaml"*) exit 1;; esac\necho started "$@"\n')
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn('has no PyYAML: run make apply CHUNK=delegate_cron', result.stderr)
         self.assertNotIn('started', result.stdout)
 

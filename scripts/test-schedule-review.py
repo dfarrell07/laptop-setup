@@ -35,7 +35,7 @@ class ReviewTest(unittest.TestCase):
         (cron / 'catalog.yml').write_text(
             'version: 1\ngeneration: 1\nsettings:\n  max_runs: 2\n  elastic: {enabled: false, prompts: elastic}\ntasks:\n'
             f'  - {{id: good, cron: "30 6 * * 1-5", prompt: prompts/good.txt, sha256: {sha(GOOD)}, kind: review}}\n'
-            f'  - {{id: home, cron: "0 3 * * 1", prompt: prompts/home.txt, sha256: {"0" * 64}, kind: review}}\n'
+            f'  - {{id: home, cron: "0 3 * * 1", prompt: prompts/home.txt, sha256: {"a" * 64}, kind: review}}\n'
             '  - {id: gone, cron: "bad", prompt: ../../x, sha256: aa}\n'
             f'elastic_sha256:\n  e.txt: {sha("list findings" + chr(10))}\n')
         swarm = self.root / 'staged/swarm'
@@ -50,13 +50,44 @@ class ReviewTest(unittest.TestCase):
     def section(self, page, name):
         return page.split(f'<h3>{name} ', 1)[1].split('</section>', 1)[0]
 
+    def test_invalid_prompt_never_displays_token(self):
+        cron = self.root / 'staged/delegate-cron'
+        (cron / 'github-token').write_text('secret-placeholder')
+        cat = cron / 'catalog.yml'
+        cat.write_text(cat.read_text().replace('prompts/good.txt', 'github-token'))
+        self.assertNotIn('secret-placeholder', self.build()[0])
+
+    def test_invalid_elastic_path_is_not_read(self):
+        cron = self.root / 'staged/delegate-cron'
+        cat = cron / 'catalog.yml'
+        cat.write_text(cat.read_text().replace('prompts: elastic', 'prompts: elastic/private'))
+        (cron / 'prompts/elastic/private').mkdir()
+        (cron / 'prompts/elastic/private/e.txt').write_text('secret-placeholder')
+        self.assertNotIn('secret-placeholder', self.build()[0])
+
+    def test_scheduler_prompt_checks(self):
+        cron = self.root / 'staged/delegate-cron'
+        (cron / 'prompts/good.txt').write_text('CHECKOUT missing:')
+        (cron / 'prompts/elastic/e.txt').unlink()
+        cat = cron / 'catalog.yml'
+        cat.write_text(cat.read_text().replace('enabled: false', 'enabled: true'))
+        page, _ = self.build()
+        self.assertIn('CHECKOUT missing, which settings.checkouts', self.section(page, 'good'))
+        self.assertIn('holds no *.txt prompt', page)
+
+    def test_stale_blocker_needs_review(self):
+        page, lines = self.build('- {job: good, sha256: deadbeef, severity: blocking, text: old}')
+        self.assertIn('0 from reviewers', lines[0])
+        self.assertIn('1 stale', lines[0])
+        self.assertIn('review again', self.section(page, 'good'))
+
     def test_checks(self):
         page, lines = self.build()
         self.assertIn('>ok</span>', self.section(page, 'good'))
         self.assertIn('about 5 runs a week', self.section(page, 'good'))
         home = self.section(page, 'home')
-        self.assertIn('names a path under the home', home)
-        self.assertIn('does not match its sha256', home)
+        self.assertIn('a confined run cannot see the home', home)
+        self.assertIn('changed: sha256 is', home)
         gone = self.section(page, 'gone')
         self.assertIn('path leaves the folder', gone)
         self.assertIn('needs 5 fields', gone)
@@ -67,9 +98,10 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(lines[0].split(':')[0], 'staged')
 
     def test_home_paths(self):
-        for text in ('cd ~/x', 'cd /Users/a/x', 'cd $HOME/x', 'cd ${HOME}/x'):
-            self.assertTrue(review.prompt_issues(text, 'any'), text)
-        self.assertEqual(review.prompt_issues('see https://example.com/home/page', 'any'), [])
+        for text in ('cd ~/x', 'cd /Users/a/x', 'cd $HOME/x', 'cd ${HOME}/x', 'see https://example.com/home/page'):
+            (self.root / 'staged/delegate-cron/prompts/good.txt').write_text(text)
+            good = self.section(self.build()[0], 'good')
+            self.assertEqual('a confined run cannot see the home' in good, text.startswith('cd '), text)
 
     def test_prompt_is_escaped(self):
         page, _ = self.build()
@@ -108,7 +140,7 @@ class ReviewTest(unittest.TestCase):
         self.assertIn('settings.elastic: must be a mapping', self.build()[0])
         catalog.unlink()
         catalog.mkdir()
-        self.assertIn('catalog.yml not a regular file', self.build()[0])
+        self.assertIn('catalog.yml is not a regular file', self.build()[0])
 
     def test_linked_prompt_is_not_read(self):
         prompt = self.root / 'staged/delegate-cron/prompts/good.txt'

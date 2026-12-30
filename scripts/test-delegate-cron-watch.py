@@ -96,6 +96,31 @@ class Watch(unittest.TestCase):
         self.state.mkdir(exist_ok=True)
         (self.state / 'state.json').write_text(json.dumps(state))
 
+    def test_interrupted_add_can_be_closed(self):
+        self.set_status(status(trust='unsigned'))
+        with self.todo.open('a') as handle:
+            handle.write('if sys.argv[1] == "add": os.kill(os.getppid(), 9)\n')
+        self.assertEqual(self.run_watch().returncode, -9)
+        self.assertEqual(self.run_watch(NOW, '--close-todos').returncode, 0)
+        self.assertEqual(self.todo_calls()[-1], ['done', 'delegate-cron-untrusted'])
+
+    def test_removal_preserves_invalid_state(self):
+        self.prime(todos='bad')
+        self.assertNotEqual(self.run_watch(NOW, '--close-todos').returncode, 0)
+        self.assertFalse((self.state / 'closed').exists())
+
+    def test_pipes_do_not_block(self):
+        self.state.mkdir()
+        os.mkfifo(self.state / 'state.json')
+        self.assertNotEqual(self.run_watch(NOW, '--close-todos').returncode, 0)
+        (self.state / 'state.json').unlink()
+        os.mkfifo(self.state / 'alerts.log')
+        self.set_status(status(trust='unsigned'))
+        self.assertEqual(self.run_watch().returncode, 1)
+        os.mkfifo(self.state / 'closed')
+        self.assertEqual(self.run_watch(NOW, '--close-todos').returncode, 0)
+        self.assertTrue((self.state / 'closed').is_file())
+
     def test_all_well(self):
         done = self.run_watch()
         self.assertEqual((done.returncode, done.stdout.strip()), (0, 'delegate-cron: all well'))
@@ -381,7 +406,7 @@ class Watch(unittest.TestCase):
         calls = [json.loads(line) for line in log.read_text().splitlines()]
         self.assertEqual([c[0] for c in calls[:5]], ['done'] * 5)  # all five removals first
         self.assertEqual(len(calls), 12)  # the 12-call budget is spent: 5 removals and 7 refused adds
-        self.assertEqual(self.saved()['todos'], {})
+        self.assertEqual(list(self.saved()['todos'].values()), [-1] * 7)
 
     def test_close_todos_closes_what_is_open_and_forgets_it(self):
         self.prime(findings={'untrusted': 'x'}, todos={'untrusted': 0, 'stopped:merges': 0})
@@ -557,7 +582,7 @@ class Watch(unittest.TestCase):
             recorded.update(todos)
         with unittest.mock.patch.object(dcw, 'todo', todo):
             self.assertEqual(dcw.sync_todos(found, {}, {k: {'awake': 6 * 3600, 'seen': 0} for k in found}, persist), {k: 0 for k in found})
-        self.assertEqual([len(r) for r in at_call], [0, 1])
+        self.assertEqual([len(r) for r in at_call], [1, 2])
         self.assertEqual(recorded, {k: 0 for k in found})
 
     def test_the_macos_stderr_log_is_cut_when_it_passes_the_limit(self):
@@ -773,7 +798,7 @@ class Watch(unittest.TestCase):
         done = self.run_watch()
         self.assertEqual(done.returncode, 1)
         self.assertTrue(self.alerts())
-        self.assertEqual(self.saved()['todos'], {})
+        self.assertEqual(self.saved()['todos'], {'untrusted': -1})
 
     # --- hostile text, hostile state, folder and log ---
 

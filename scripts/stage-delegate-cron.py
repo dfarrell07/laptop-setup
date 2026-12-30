@@ -14,7 +14,9 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 PROMPTS = ROOT / 'roles/claude/files/lapse-prompts'
@@ -164,11 +166,24 @@ def present(folder):
     or installed folder."""
     plain_folders(folder)
     found = {}
-    for path in [folder / 'catalog.yml', *sorted(p for p in (folder / 'prompts').rglob('*') if p.is_symlink() or p.is_file())]:
-        if path.is_symlink():
-            found[path.relative_to(folder).as_posix()] = b'<a link, never read>'
-        elif path.is_file():
-            found[path.relative_to(folder).as_posix()] = path.read_bytes()
+
+    def collect(path):
+        mode = path.lstat().st_mode
+        if stat.S_ISDIR(mode) and path != folder / 'catalog.yml':
+            for child in path.iterdir():
+                collect(child)
+        else:
+            found[path.relative_to(folder).as_posix()] = path.read_bytes() if stat.S_ISREG(mode) else b'<not a regular file>'
+
+    for path in (folder / 'catalog.yml', folder / 'prompts'):
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        try:
+            collect(path)
+        except OSError as exc:
+            raise SystemExit('cannot read %s: %s' % (exc.filename, exc.strerror)) from exc
     return found
 
 
@@ -190,18 +205,22 @@ def differences(machine, folder):
 def stage(machine, folder):
     have = present(folder)
     want = render(machine, generation_of(have))
-    for name in sorted(have.keys() - want.keys()):
-        (folder / name).unlink()
-    for name, data in want.items():
+    for name in sorted(want, key=lambda rel: rel == 'catalog.yml'):
         target = folder / name
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         target.parent.chmod(0o700)
         plain_folders(folder)
-        if target.is_symlink() or target.exists():
-            target.unlink()  # a staged file may be read-only; a link is removed, never followed
-        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, 'wb') as handle:
-            handle.write(data)
+        if have.get(name) == want[name] and stat.S_IMODE(target.stat().st_mode) == 0o600:
+            continue
+        fd, tmp = tempfile.mkstemp(dir=target.parent)
+        try:
+            with os.fdopen(fd, 'wb') as handle:
+                handle.write(want[name])
+            os.replace(tmp, target)
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+    for name in sorted(have.keys() - want.keys()):
+        (folder / name).unlink()
     return want
 
 

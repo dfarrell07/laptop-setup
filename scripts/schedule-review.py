@@ -16,7 +16,6 @@ import importlib.util
 import os
 from pathlib import Path
 import re
-import stat
 import sys
 import tempfile
 
@@ -26,8 +25,6 @@ except ImportError:
     sys.exit('schedule-review: needs PyYAML: run `make bootstrap` in this checkout first')
 
 ROOT = Path(__file__).resolve().parent.parent
-MAX_BYTES = 100000  # delegate-cron's MAX_FILE: it refuses anything larger
-HOME_RE = re.compile(r'(?:(?<![\w./-])(?:/Users/|/home/)|\$HOME\b|\$\{HOME\}|(?<![\w./])~/)[^\s,)`\'"]*')
 GH_RE = re.compile(r'`gh |\bgh (?:pr|api|issue|repo|run)\b')
 ACCOUNT_RULE = 'no account is named: delegate picks one at run time from those with room that may see this content'
 SEVERITIES = ('blocking', 'minor', 'note')
@@ -41,25 +38,18 @@ def scheduler():
     return module
 
 
-def read_text(base, rel):
-    """(text, None) for a regular file under base reached through no symbolic link, else (None, why)."""
-    parts = Path(str(rel)).parts
-    if not parts or Path(str(rel)).is_absolute() or '..' in parts:
-        return None, 'path leaves the folder'
-    path = base
-    for part in parts:
-        path = path / part
-        if path.is_symlink():
-            return None, 'is a symbolic link'
+def read_text(sched, base, rel):
+    """Read only fixed catalog names or validated prompt paths, using the scheduler's file checks."""
     try:
-        info = os.stat(path)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES:
-            return None, 'not a regular file of a sensible size'
-        return path.read_bytes().decode('utf-8', 'surrogateescape'), None
-    except FileNotFoundError:
+        fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            return sched.read_in_dir(fd, rel, sched.MAX_FILE, rel).decode('utf-8', 'surrogateescape'), None
+        finally:
+            os.close(fd)
+    except (FileNotFoundError, sched.Missing):
         return None, 'missing'
-    except OSError as err:
-        return None, err.strerror or 'cannot be read'
+    except (OSError, sched.CronError) as err:
+        return None, str(err)
 
 
 def digest(text):
@@ -83,10 +73,6 @@ def schedule(sched, expr, now):
 
 def prompt_issues(text, expect):
     issues = []
-    paths = sorted(set(HOME_RE.findall(text)))
-    if paths:
-        issues.append(('blocking', 'names a path under the home, which a confined run (PR 647) cannot read; '
-                       'an unconfined one still can: ' + ', '.join(paths)))
     if GH_RE.search(text):
         issues.append(('note', 'mentions gh: a confined run has no gh and no network in its shell; check the wording only forbids it'))
     if expect == 'verdict' and 'VERDICT:' not in text:
@@ -94,26 +80,30 @@ def prompt_issues(text, expect):
     return issues
 
 
-def job(sched, folder, name, meta, rel, pinned, now, runs=True):
+def job(sched, folder, name, meta, rel, pinned, runs=True):
     """One row: a catalog task or an elastic prompt."""
-    text, why = read_text(folder, rel)
+    if isinstance(rel, str) and sched.PROMPT_RE.fullmatch(rel):
+        text, why = read_text(sched, folder, rel)
+    else:
+        text, why = None, 'invalid prompt path or path leaves the folder'
     issues, actual = [], None
     if text is None:
         issues.append(('blocking', f'prompt {rel}: {why}'))
     else:
         actual = digest(text)
-        if actual != pinned:
-            issues.append(('blocking' if runs else 'minor',
-                           f'prompt {rel} does not match its sha256 in the catalog: the run is refused'))
+        if runs and not isinstance(pinned, str):
+            issues.append(('blocking', 'missing or invalid sha256 pin'))
+        if not runs and actual != pinned:  # disabled filler is outside the scheduler's prompt checks
+            issues.append(('minor', f'prompt {rel} does not match its sha256 in the catalog'))
         issues += prompt_issues(text, meta.get('expect', 'verdict'))
     return {'id': name, 'prompt': str(rel), 'text': text, 'sha256': actual, 'meta': meta, 'issues': issues}
 
 
 def catalog_jobs(sched, folder, now):
     """(jobs, elastic jobs, settings, problems of the catalog as a whole, its sha256 or None)."""
-    raw, why = read_text(folder, 'catalog.yml')
+    raw, why = read_text(sched, folder, 'catalog.yml')
     if raw is None:
-        return [], [], {}, [] if why == 'missing' else [f'catalog.yml {why}'], None
+        return [], [], {}, [] if why == 'missing' else [why], None
     try:
         data = sched.parse_yaml(raw.encode('utf-8', 'surrogateescape'))
     except sched.CronError as err:
@@ -123,35 +113,51 @@ def catalog_jobs(sched, folder, now):
     pins = data.get('elastic_sha256') or {}
     if not isinstance(settings, dict) or not isinstance(tasks, list) or not isinstance(pins, dict):
         return [], [], {}, ['catalog.yml: settings, tasks or elastic_sha256 has the wrong shape'], digest(raw)
-    problems, jobs = validate(sched, folder, raw, data), []
+    jobs = []
     for task in tasks:
         if not isinstance(task, dict) or 'id' not in task or 'prompt' not in task:
             continue  # validate() has said why
-        row = job(sched, folder, str(task['id']), task, task['prompt'], task.get('sha256'), now)
+        row = job(sched, folder, str(task['id']), task, task['prompt'], task.get('sha256'))
         row['next'], row['per_week'], bad = schedule(sched, task.get('cron'), now)
         if bad:
             row['issues'].append(('blocking', bad))
         jobs.append(row)
     elastic = settings.get('elastic') or {}
-    sub = str(elastic.get('prompts', 'elastic')) if isinstance(elastic, dict) else 'elastic'
+    sub = elastic.get('prompts', 'elastic') if isinstance(elastic, dict) else 'elastic'
     runs = isinstance(elastic, dict) and elastic.get('enabled') is True
-    extra = [job(sched, folder, f'elastic/{name}', {'expect': 'any'}, Path('prompts') / sub / str(name), pinned, now, runs)
+    extra = [job(sched, folder, f'elastic/{name}', {'expect': 'any'}, f'prompts/{sub}/{name}'
+                 if isinstance(sub, str) and sched.FOLDER_RE.fullmatch(sub) and isinstance(name, str)
+                 and sched.ELASTIC_NAME_RE.fullmatch(name) else None, pinned, runs)
              for name, pinned in sorted(pins.items(), key=lambda item: str(item[0]))]
+    problems = validate(sched, folder, raw, data, jobs, extra)
     return jobs, extra, settings, problems, digest(raw)
 
 
-def validate(sched, folder, raw, data):
+def validate(sched, folder, raw, data, jobs, extra):
     """delegate-cron's own reasons to refuse this catalog."""
     report = sched.Report()
     try:
         cat = sched.Catalog(folder, raw.encode('utf-8', 'surrogateescape'), data, None)
         sched.validate_schema(cat, report)
         sub = cat.elastic['prompts']
-        if cat.elastic['enabled'] and isinstance(sub, str) and sched.FOLDER_RE.match(sub) \
-                and not any((folder / part).is_symlink() for part in ('prompts', cat.elastic_dir())):
-            pinned = set(cat.elastic_sha)
-            found = {path.name for path in (folder / cat.elastic_dir()).glob('*.txt')}
-            report.errors += [f'elastic: {name} has no entry in elastic_sha256' for name in sorted(found - pinned)]
+        if not isinstance(sub, str) or not sched.FOLDER_RE.fullmatch(sub):
+            cat.elastic['enabled'] = False  # schema already reports this; never traverse an invalid path
+        prompts = sched.Report()
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            sched.prompt_problems(cat, prompts, fd)
+        finally:
+            os.close(fd)
+        rows = {'task ' + row['id']: row for row in jobs}
+        rows.update({row['id'].replace('/', ' ', 1): row for row in extra})
+        for problem in prompts.errors:
+            where, _, message = problem.partition(': ')
+            if where in rows:
+                row = rows[where]
+                if row['text'] is not None:
+                    row['issues'].append(('blocking', message))
+            else:
+                report.errors.append(problem)
     except (OSError, TypeError, ValueError, AttributeError) as err:
         report.error('catalog', f'cannot be checked: {type(err).__name__}')
     return report.errors
@@ -159,9 +165,9 @@ def validate(sched, folder, raw, data):
 
 def swarm_agents(sched, folder):
     """([(machine, agent mapping)], problems)."""
-    raw, why = read_text(folder, 'swarm.yml')
+    raw, why = read_text(sched, folder, 'swarm.yml')
     if raw is None:
-        return [], [] if why == 'missing' else [f'swarm.yml {why}']
+        return [], [] if why == 'missing' else [why]
     try:
         data = yaml.safe_load(raw)
         agents = [(str(machine), agent) for machine, spec in data['machines'].items() for agent in (spec.get('agents') or [])]
@@ -204,8 +210,9 @@ def reviewed_items(findings, row):
             continue
         seen = str(item.get('sha256') or '').lower()
         old = seen and not (len(seen) >= 8 and str(row['sha256']).startswith(seen))
-        out.append((severity(item),
-                    ('(out of date: the prompt has changed) ' if old else '') + str(item['text'])))
+        out.append(('stale' if old else severity(item),
+                    ('(out of date: the prompt has changed) ' if old else '') + str(item['text'])
+                    + (' — review again' if old else '')))
     return out
 
 
@@ -219,7 +226,7 @@ def render_job(row, findings, scheduled):
         facts += [f'{key.replace("_min", " minutes")}: {esc(meta[key])}'
                   for key in ('kind', 'content', 'timeout_min', 'expect', 'prefetch') if key in meta]
         facts.append(f'account: {ACCOUNT_RULE}')
-    worst = next((level for level in SEVERITIES if any(found[0] == level for found in issues)), 'ok')
+    worst = next((level for level in SEVERITIES + ('stale',) if any(found[0] == level for found in issues)), 'ok')
     body = f"<pre>{esc(row['text'])}</pre>" if row['text'] is not None else ''
     return (f'<section><h3>{esc(row["id"])} <span class="{worst}">{worst}</span></h3>'
             f'<p>{" · ".join(facts)}</p><ul>{finding_items(issues)}</ul>'
@@ -252,12 +259,13 @@ def render_source(sched, label, base, findings, now):
     for machine, agent in agents:
         out.append(f'<section><h4>{esc(machine)}</h4><pre>{esc(yaml.safe_dump(agent, sort_keys=False))}</pre></section>')
     if not agents:
-        read = read_text(swarm_dir, 'swarm.yml')[0] is not None
+        read = read_text(sched, swarm_dir, 'swarm.yml')[0] is not None
         out.append('<p>The swarm spec lists no agent.</p>' if read else '<p>No swarm spec read here.</p>')
     rows = jobs + elastic
     automatic = len(problems) + sum(level == 'blocking' for row in rows for level, _ in row['issues'])
     reviewed = sum(level == 'blocking' for row in rows for level, _ in row['reviewed'])
-    return ''.join(out), len(jobs), len(elastic), (automatic, reviewed), {row['id'] for row in rows}
+    stale = sum(level == 'stale' for row in rows for level, _ in row['reviewed'])
+    return ''.join(out), len(jobs), len(elastic), (automatic, reviewed, stale), {row['id'] for row in rows}
 
 
 STYLE = ('body{font:15px/1.45 system-ui,sans-serif;max-width:60rem;margin:2rem auto;padding:0 1rem}'
@@ -274,7 +282,7 @@ def build(sources, findings_file, now):
         body, tasks, filler, counts, ids = render_source(sched, label, base, findings, now)
         names |= ids
         parts.append(body)
-        lines.append(f'{label}: {tasks} scheduled jobs, {filler} filler prompts, blocking: {counts[0]} from automatic checks, {counts[1]} from reviewers')
+        lines.append(f'{label}: {tasks} scheduled jobs, {filler} filler prompts, blocking: {counts[0]} from automatic checks, {counts[1]} from reviewers, {counts[2]} stale')
     general = [(severity(item), str(item['text'])) for item in findings if not item.get('job')]
     general += [(severity(item), f"{item['job']} (no such job here): {item['text']}")
                 for item in findings if item.get('job') and item['job'] not in names]
