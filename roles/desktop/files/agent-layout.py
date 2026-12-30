@@ -1597,7 +1597,7 @@ def show(config, project):
         print(f"agent-layout: no tmux session runs an agent of {project}", file=sys.stderr)
         return 1
     app = MAC_TERMINALS[config["terminal"]]
-    daemon, owned = MacDaemon(config), load_mac_state()["projects"]
+    daemon = MacDaemon(config)
     aero = aerospace_cli()
     rc = 0
     for s in sessions:
@@ -1618,26 +1618,27 @@ def show(config, project):
             print(f"{name}: {app} did not open a window", file=sys.stderr)
             rc = 1
             continue
-        where = ""
-        if not aero and (owned.get(project) or any(p["name"] == project and p.get("workspace") for p in config["projects"])):
-            where = " (not moved: AeroSpace not found)"
-        elif aero and before is None:
-            where = " (not moved: AeroSpace did not answer)"
-        elif aero:
-            where = " (not moved: AeroSpace saw no new window)"
-        for _ in range(25 if before is not None else 0):  # the window appears a moment after open returns
+        where = " (not moved: AeroSpace not found)"
+        for _ in range(25 if aero else 0):  # the window appears a moment after open returns
             time.sleep(0.2)
-            new = (aerospace_windows(aero, app) or set()) - before
-            if new:
-                windows = daemon.windows(aero)
-                if windows is None:  # every workspace would look empty
-                    where = " (not moved: AeroSpace did not answer)"
-                    break
-                ws = daemon.choose(aero, project, max(new), windows, owned)
-                owned.setdefault(project, []).append(ws)
-                moved = aerospace_run(aero, "move-node-to-workspace", "--window-id", str(max(new)), str(ws))
-                where = f", on workspace {ws}" if moved else f" (AeroSpace did not move it to workspace {ws})"
-                break
+            windows = daemon.windows(aero)
+            if windows is None:
+                where = " (not moved: AeroSpace did not answer)"
+                continue
+            # the window that hosts the session; where that cannot be told, the one new window with its title
+            new = [w["window-id"] for w in windows if before is not None and w["window-id"] not in before
+                   and w.get("window-title") == VIEWER + s["name"]]
+            shown = {} if config["terminal"] == "terminal" else daemon.client_windows([s], windows, ps_procs())  # one process
+            wid = shown.get(s["key"], new[0] if len(new) == 1 else None)
+            if wid is None:
+                where = " (not moved: AeroSpace did not show its window)"
+                continue
+            with state_lock():
+                state = load_mac_state()
+                placed = daemon.place(aero, s, wid, sessions, {s["key"]: wid}, windows, state)
+                daemon.save(state)
+            where = f", on workspace {daemon.last}" if placed else f" (AeroSpace did not move it to workspace {daemon.last})"
+            break
         print(f"{name}: opened in {app}{where}")
     return rc
 
@@ -1647,6 +1648,14 @@ def show(config, project):
 MAC_STATE = "macos.json"
 HOP = "agent-layout"  # a passing AeroSpace workspace: a move there and back puts a window at the end of a row
 MAX_COLUMNS = 3  # more windows side by side are too busy to read, however wide the monitor
+
+
+@contextlib.contextmanager
+def state_lock():
+    STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(STATE_DIR / "macos.lock", "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
 
 
 def load_mac_state():
@@ -1768,6 +1777,10 @@ class MacDaemon:
         write_state(MAC_STATE, state)
 
     def poll(self):
+        with state_lock():
+            self.locked_poll()
+
+    def locked_poll(self):
         if screen_locked():  # AeroSpace would see no new window
             return
         state = load_mac_state()
@@ -1823,8 +1836,10 @@ class MacDaemon:
         self.clear_reserved(aero, sessions, state)
         caps = self.capacities(aero)
         # a monitor came or went, or a workspace changed monitors: until every move is done, the next poll tries again
-        if caps and caps != state["caps"] and self.spread(aero, sessions, state):
-            state["caps"] = caps
+        if caps and caps != state["caps"]:
+            self.tries += 1
+            if self.spread(aero, sessions, state) or self.tries >= self.GIVE_UP:
+                state["caps"], self.tries = caps, 0
         # oldest first, so that the first agent of a project takes the left column
         for s in sorted(sessions, key=lambda s: (s["created"], s["name"])):
             if excluded(s, self.config) or not self.wants_window(s, state):
@@ -1835,6 +1850,7 @@ class MacDaemon:
         self.save(state)
 
     since = None  # key -> when this daemon first saw its viewer
+    tries, blind, last = 0, False, ""  # spread's polls so far; a scan of it that failed; place's last workspace
 
     def wants_window(self, s, state):
         """Whether open() should look at a session: one that has not had a window, or, with reopen_closed, one that no
@@ -1935,7 +1951,9 @@ class MacDaemon:
         found = {}
         for s in sessions:
             if s["socket"] not in clients:
-                clients[s["socket"]] = client_pids(s["socket"], procs) or {}
+                clients[s["socket"]] = client_pids(s["socket"], procs)
+                if clients[s["socket"]] is None:
+                    self.blind, clients[s["socket"]] = True, {}
             wid = window_of(clients[s["socket"]].get(s["name"], []), procs, mine)
             if wid is not None:
                 found[s["key"]] = wid
@@ -1985,7 +2003,7 @@ class MacDaemon:
         here = collections.Counter(str(w.get("workspace")) for w in windows if w["window-id"] != wid)
         pins = {p["workspace"]: p["name"] for p in self.config["projects"] if p.get("workspace")}
         mine = [n for n, p in pins.items() if p == project]
-        mine += [n for n in owned.get(project, []) if n not in mine]  # the pinned first, then as they were taken
+        mine += sorted(n for n in owned.get(project, []) if n not in mine)  # the pinned first
         mine = [n for n in mine if n not in reserved]
         for n in mine:
             if here[str(n)] < self.columns(aero, n):
@@ -2003,12 +2021,15 @@ class MacDaemon:
             log(f"no free workspace for {project}: it shares workspace {number}")
         return number
 
-    def place(self, aero, s, wid, sessions, shown, windows, state):
-        """Move one window to a workspace of its project that has room; False to try again later."""
+    def place(self, aero, s, wid, sessions, shown, windows, state, only_room=False):
+        """Move one window to a workspace of its project that has room; False to try again later. only_room: never to
+        a full one."""
         project = s["project"] or SESSION_PROJECT
         where = {w["window-id"]: str(w.get("workspace")) for w in windows}
         number = self.choose(aero, project, wid, windows, state["projects"])
-        ws = str(number)
+        ws = self.last = str(number)
+        if only_room and sum(str(w.get("workspace")) == ws and w["window-id"] != wid for w in windows) >= self.columns(aero, number):
+            return False
         # an AeroSpace window that is already there sits next to whatever had focus: move it to the end of the row
         if where.get(wid) == ws:
             state["hop"][str(wid)] = ws
@@ -2030,19 +2051,24 @@ class MacDaemon:
         windows = self.windows(aero)
         if not windows:
             return not state["apps"]
-        shown = self.client_windows(sessions, windows, ps_procs())
+        procs, self.blind = ps_procs(), False
+        shown = self.client_windows(sessions, windows, procs)
         mine = placed_windows(state, windows)
-        done, stuck = set(state["apps"]) <= {str(w["window-id"]) for w in windows}, set()
+        done = bool(procs) and not self.blind and set(state["apps"]) <= {str(w["window-id"]) for w in windows}
+        stuck = set()
         for s in sorted(sessions, key=lambda s: (s["created"], s["name"]), reverse=True):
             wid = shown.get(s["key"])
             if wid not in mine:
                 continue
             ws = next((str(w.get("workspace")) for w in windows if w["window-id"] == wid), "")
             if ws.isdigit() and ws not in stuck and sum(str(w.get("workspace")) == ws for w in windows) > self.columns(aero, ws):
-                if not self.place(aero, s, wid, sessions, shown, windows, state):
+                if not self.place(aero, s, wid, sessions, shown, windows, state, only_room=True):
                     done = False
                     stuck.add(ws)  # an older window does not go in its place
-                windows = self.windows(aero) or windows
+                    continue
+                windows = self.windows(aero)
+                if windows is None:  # the next move cannot be judged
+                    return False
         return done
 
     def move(self, aero, wid, ws):
