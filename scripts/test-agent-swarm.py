@@ -17,6 +17,7 @@ import plistlib
 from pathlib import Path
 import pwd
 import re
+import runpy
 import shlex
 import shutil
 import stat
@@ -1101,6 +1102,13 @@ class Host(SwarmBase):
         finally:
             self.env = old
 
+    def test_worktree_fallback_cannot_share_an_ordinary_folder(self):
+        self.data['machines']['m1']['agents'].append(dict(CHIEF, dir='~/src/proj', prompt='prompts/a.md'))
+        self.write_spec()
+        self.assertIn('worktree', ' '.join(self.host(GIT_CEILING_DIRECTORIES=str(self.root))[0]))
+        subprocess.run(['git', 'init', '-q', str(self.root / 'proj')], check=True)
+        self.assertEqual(self.host(), ([], []))
+
     def test_a_valid_spec_passes_and_agent_start_check_gets_the_fire_arguments(self):
         self.agent()['model'] = 'opus'
         self.agent()['worktree'] = False
@@ -1592,6 +1600,22 @@ class Snapshot(Signatures):
             (self.current() / 'prompts/a.md').write_text('tampered\n')
             _, err = self.apply(mutant, expect=expect)
         self.assertIn('exists already', err)
+
+    def test_pruning_links_never_reaches_the_target(self):
+        self.applied().mkdir(parents=True)
+        outside = self.tmp / 'outside'
+        outside.mkdir()
+        marker = outside / 'marker'
+        marker.touch()
+        paths = [self.applied() / ('a' * 64 + '-%d-1' % n) for n in range(SWARM.KEEP_OLD + 3)]
+        paths[0].symlink_to(outside)
+        for folder in paths[1:]:
+            folder.mkdir()
+        (paths[1] / 'inside').symlink_to(outside)
+        SWARM.prune_snapshots(self.settings, paths[-1].name)
+        self.assertTrue(marker.exists())
+        self.assertFalse(paths[1].exists())
+        self.assertEqual(SWARM.snapshot_names(self.settings), [p.name for p in paths[2:]])
 
     def test_old_snapshots_are_pruned_to_five(self):
         self.sign()
@@ -2120,18 +2144,25 @@ class Snapshot(Signatures):
         if sys.platform != 'darwin':  # ... and flock on a FIFO works on Linux; macOS refuses it for another reason
             self.assertEqual(code, 0)
 
+    def test_signature_replacement_handles_short_and_zero_writes(self):
+        target = self.spec / 'swarm.sig'
+        body = b'-----BEGIN SSH SIGNATURE-----\nfixture\n'
+        write = os.write
+        for size in (3, 0):
+            target.write_bytes(b'previous')
+            with mock.patch.object(SWARM, 'trusted_ssh_keygen', return_value='unused'), \
+                    mock.patch.object(subprocess, 'run', return_value=mock.Mock(returncode=0, stdout=body)), \
+                    mock.patch.object(os, 'write', lambda fd, data: write(fd, data[:size])):
+                code, _, _ = self.cli('sign', '--key', str(self.key))
+            self.assertEqual((code, target.read_bytes()), (0, body) if size else (1, b'previous'))
+
     def test_a_failed_signature_write_leaves_no_temporary_file(self):
-        for module in (SWARM, mutate(("        if os.path.lexists(tmp):\n            os.unlink(tmp)\n        raise\n    say('wrote",
-                                      "        raise\n    say('wrote"))):
-            with self.subTest(cleanup=module is SWARM):
-                with mock.patch.object(module, 'ALLOWED_KEY_TYPES', SWARM.ALLOWED_KEY_TYPES), \
-                        mock.patch.object(module.os, 'fsync', side_effect=OSError('disk full')):
-                    code, _, err = self.cli('sign', '--key', str(self.key), module=module)
-                self.assertEqual(code, 1, err)
-                left = [p.name for p in self.spec.iterdir() if p.name.startswith('.swarm.sig.')]
-                self.assertEqual(left == [], module is SWARM, left)
-                for name in left:
-                    (self.spec / name).unlink()
+        with mock.patch.object(SWARM, 'trusted_ssh_keygen', return_value='unused'), \
+                mock.patch.object(subprocess, 'run', return_value=mock.Mock(returncode=0, stdout=b'-----BEGIN SSH SIGNATURE-----')), \
+                mock.patch.object(os, 'fsync', side_effect=OSError('disk full')):
+            code, _, err = self.cli('sign', '--key', str(self.key))
+        self.assertEqual(code, 1, err)
+        self.assertFalse(list(self.spec.glob('.swarm.sig-*')))
         self.assertFalse((self.spec / 'swarm.sig').exists())
 
     def test_plan_shows_changes_against_the_applied_snapshot(self):
@@ -2222,9 +2253,10 @@ class Snapshot(Signatures):
                 self.cli('status', module=mutant)
 
     def test_the_posture_file_is_pinned_by_its_sha256(self):
-        shipped = (ROOT / 'roles/claude/files/agent-swarm-posture-draft-only.json').read_bytes()
-        self.assertEqual(SWARM.POSTURE_SHA256['draft-only'], hashlib.sha256(shipped).hexdigest())
-        self.assertEqual(SWARM.POSTURE_SHA256['no-post'], hashlib.sha256(self.no_post.read_bytes()).hexdigest())
+        generate = runpy.run_path(str(ROOT / 'scripts/generate-swarm-postures.py'))['postures']
+        for name, body in generate():
+            self.assertEqual((ROOT / f'roles/claude/files/agent-swarm-posture-{name}.json').read_bytes(), body)
+            self.assertEqual(SWARM.POSTURE_SHA256[name], hashlib.sha256(body).hexdigest())
         self.assertEqual(json.loads(self.cli('status', '--json')[1])['posture'], 'ok')
         self.posture.write_text(json.dumps({'permissions': {'deny': []}}))
         code, out, _ = self.cli('status')
@@ -2252,13 +2284,18 @@ class Snapshot(Signatures):
                 for name in ('draft-only', 'no-post')}
         kept = [rule for rule in deny['draft-only'] if 'push' not in rule]
         self.assertEqual(deny['no-post'][:len(kept)], kept)
-        for command in ('gh pr merge 1', 'gh -R o/r pr merge 1', 'gh pr -R o/r merge 1', 'scripts/pr-land.py 1',
+        for command in ('gh pr -R o/r review 1 --approve', 'gh -R o/r release create v1', 'gh pr -R o/r comment 1',
+                        'gh --repo o/r issue close 1', 'gh pr new', 'gh discussion comment 1', 'gh pr revert 1',
+                        'gh pr merge 1', 'gh -R o/r pr merge 1', 'gh pr -R o/r merge 1', 'scripts/pr-land.py 1',
                         '/r/scripts/pr-land.py 1', 'python -I scripts/pr-land.py 1', '.venv/bin/python scripts/pr-land.py 1',
                         '.venv/bin/python3 -I scripts/pr-land.py 1', '/r/.venv/bin/python scripts/pr-land.py 1',
                         './.venv/bin/python3 scripts/pr-land.py 1'):
             for name in ('draft-only', 'no-post'):
                 self.assertTrue(denied(deny[name], command), (name, command))
-        self.assertFalse(denied(deny['draft-only'], '.venv/bin/python scripts/test-pr-land.py'))
+        for command in ('gh -R o/r pr list', 'gh pr -R o/r view 1 --json comments', 'gh release list',
+                        'gh secret list', '.venv/bin/python scripts/test-pr-land.py'):
+            for name in deny:
+                self.assertFalse(denied(deny[name], command), (name, command))
         for rule in deny['no-post']:  # such a rule would never match
             self.assertFalse(rule.endswith(':*)') and '*' in rule[:-3], rule)
         for command in ('git push origin topic', 'git push -u origin fix/main-menu', 'git -C wt push fork main-menu',
@@ -2301,6 +2338,7 @@ class Snapshot(Signatures):
         self.no_post.unlink()
         status = self.status_json()
         self.assertEqual(status['posture'], 'changed')
+        self.assertEqual((status['verified'], status['agents']), (False, []))
         self.assertTrue(any('no-post posture file' in e for e in status['errors']), status['errors'])
 
     def test_status_without_anything_applied(self):
@@ -2411,6 +2449,7 @@ class Ensure(Snapshot):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.stub.write_text(STUB_ENSURE)
+        subprocess.run(['git', 'init', '-q', str(self.root / 'other')], check=True)  # shared worktree tests
         self.log = self.tmp / 'calls'
         self.listing = self.tmp / 'list'
         self.listing.write_text(LIST_HEAD)
@@ -2455,6 +2494,13 @@ class Ensure(Snapshot):
         path = self.state / SWARM.ENSURE_STARTS
         path.write_text(json.dumps(dict({'starts': {}, 'dead': {}}, **kw)))
         path.chmod(0o600)
+
+    def test_plan_standing_addition_shows_the_launch_choices(self):
+        agent = dict(CHIEF, model='sonnet', worktree=False, schedules=[])
+        line = SWARM.plan_lines([agent], None, [], None)[0]
+        for detail in ('prompts/chief.md', 'worktree False', 'model sonnet'):
+            self.assertIn(detail, line)
+        self.assertNotIn('Stand by.', line)
 
     def test_a_missing_standing_agent_is_started_from_the_snapshot_with_its_own_arguments(self):
         code, data, _ = self.ensure(expect=0)
@@ -3174,7 +3220,7 @@ class Ensure(Snapshot):
                 self.assertEqual(record['reasons'], {'offline': 1})  # the owner-todo probe waits on this one
                 self.assertEqual((self.calls(), self.read_book()['starts'].get('chief', [])), ([], []))
         with mock.patch.object(SWARM.socket, 'create_connection', side_effect=OSError('no route')), \
-                mock.patch.object(SWARM, 'host_checks', lambda report, *_: report.error('dir', 'gh cannot confirm it')):
+                mock.patch.object(SWARM, 'host_checks', side_effect=AssertionError('host check while offline')):
             self.assertIn('no connection', self.ensure(expect=1)[1]['agents'][0]['why'])  # not a fault of this machine
         with mock.patch.object(SWARM.socket, 'create_connection'):
             self.assertEqual(self.ensure()[1]['started'], 1)  # the first run after it is back
@@ -3262,6 +3308,7 @@ class Ensure(Snapshot):
         with mock.patch.object(SWARM, 'replace_file', refuse_after_first):
             _, data, _ = self.ensure(expect=1)
         self.assertIn('might not have been taken back', data['agents'][0]['why'])
+        self.assertIn('ledger-write-failed', self.recorded_reasons())
 
     def test_a_launch_without_a_session_line_is_a_failed_attempt(self):
         _, data, _ = self.ensure(env={'AF_NOSESSION': '1'}, expect=1)
@@ -3458,6 +3505,22 @@ class Ensure(Snapshot):
             self.ensure()
         self.assertEqual(self.calls(), [])
 
+    def test_stall_recheck_resets_grace_only_on_recovery(self):
+        self.row('running')
+        for second in (None, {}):
+            self.book(stalled={'chief': 1})
+            with mock.patch.object(SWARM, 'stalled_sessions', side_effect=[{CHIEF_SESSION: 'hung'}, second]):
+                self.ensure()
+            self.assertEqual(self.read_book()['stalled'], {'chief': 1} if second is None else {})
+            self.assertEqual(self.calls(), [])
+
+    def test_stalled_restart_reuses_the_prepared_prompt(self):
+        self.row('running')
+        self.book(stalled={'chief': 1})
+        with self.stalled('hung'), mock.patch.object(SWARM, 'standing_prompt', wraps=SWARM.standing_prompt) as prepare:
+            self.assertEqual(self.ensure()[1]['started'], 1)
+        prepare.assert_called_once()
+
     def test_a_refused_stop_of_a_stalled_agent_starts_nothing_and_counts_nothing(self):
         self.row('running')
         self.book(stalled={'chief': 0})
@@ -3588,6 +3651,24 @@ class Ensure(Snapshot):
         code, _, err = self.cli('ensure', '--json')
         self.assertEqual((code, 'chief is still running' in err), (1, True), err)
 
+    def test_damaged_specs_keep_dropped_and_conflicting_sessions_visible(self):
+        specs = self.state / SWARM.ENSURE_SPECS
+        self.row('running', name='claude-personal-elsewhere-chief')
+        for damaged in ('{', '{"chief": null}'):
+            specs.write_text(damaged)
+            _, data, err = self.ensure(expect=1)
+            self.assertIn(SWARM.ENSURE_SPECS, err)
+            self.assertEqual((data['agents'][0]['state'], self.calls()), ('blocked', []))
+        self.row('running')
+        self.assertIn('definition', self.ensure(expect=1)[1]['agents'][0]['why'])
+        self.data['machines']['m1']['agents'][-1] = dict(CHIEF, name='other', title='Other')
+        self.resign(2)
+        self.apply()
+        for _ in range(2):
+            _, data, _ = self.ensure(expect=1)
+            self.assertEqual(data['dropped'], [{'name': 'chief', 'session': CHIEF_SESSION}])
+            self.assertEqual(data['started'], 1)
+
     def test_a_running_agent_the_applied_spec_dropped_is_reported(self):
         self.ensure(expect=0)
         self.row('running')
@@ -3664,18 +3745,24 @@ class Ensure(Snapshot):
         _, data, _ = self.ensure('--plan')
         self.assertTrue(data['agents'][0]['why'].startswith('cannot start: claude-work-proj-byhand'), data)
         self.assertFalse(data['start_possible'])
+        self.ensure(expect=1)
+        self.assertEqual(self.calls(), [])
         self.sessions()
         self.assertTrue(self.ensure('--plan', expect=0)[1]['start_possible'])
 
     def test_no_agent_starts_beside_a_kept_session_of_its_title_that_revive_brings_back(self):
         # after a reboot revive and the first ensure run side by side: the kept session is not running yet when ensure looks
-        self.sessions('claude-personal-proj-byhand ended no 2026-12-16T04:55:29Z 5m - claude/personal+keep Chief of Staff /home/x/p\n')
+        kept = 'claude-personal-proj-byhand ended no 2026-12-16T04:55:29Z 5m - claude/personal+keep %s /home/x/p\n'
+        self.sessions(kept % 'Chief of Staff')
         with mock.patch.dict(self.env, AF_REVIVE='would revive claude-personal-proj-byhand\\n'), \
                 mock.patch.object(SWARM, 'awake_seconds', lambda: 300):
             _, data, _ = self.ensure(expect=1)
             self.assertEqual((data['agents'][0]['state'], self.calls()), ('missing', []))
             self.assertIn('claude-personal-proj-byhand', data['agents'][0]['why'])
             self.assertFalse(self.ensure('--plan')[1]['start_possible'])
+            self.sessions(kept % 'Chief of Staff-personal')
+            self.ensure(expect=1)
+            self.assertEqual(self.calls(), [])
         self.ensure(expect=0)  # one revive leaves alone (the owner quit it) holds no title
         self.assertEqual(len(self.calls()), 1)
 
@@ -4003,6 +4090,43 @@ class Ensure(Snapshot):
         for _ in range(SWARM.ENSURE_ASKS + 2):
             self.ensure(module=mutant, env={'AF_RUN_RC': '1', 'AF_RUN_SAYS': refusal}, expect=1)
         self.assertEqual(len(self.calls()), SWARM.ENSURE_ASKS + 2)  # the real code stops at ENSURE_ASKS for an hour
+
+    def add_peer(self):
+        self.data['machines']['m1']['agents'].append(dict(CHIEF, name='peer', title='Peer', dir='~/src/peer'))
+        (self.root / 'peer').mkdir()
+        self.resign(2)
+        self.apply()
+
+    def test_malformed_starts_block_only_the_damaged_agent(self):
+        self.add_peer()
+        self.book(starts={'chief': 'broken'})
+        _, data, _ = self.ensure(expect=1)
+        self.assertEqual((data['ledger'], data['started']), ('damaged', 1))
+        self.assertIn('chief', data['agents'][0]['why'])
+        self.assertEqual(self.read_book()['starts']['chief'], 'broken')
+
+    def test_non_utf8_host_failure_leaves_the_next_agent_runnable(self):
+        self.add_peer()
+        refuse = r'''check) case " $* " in *" --name chief "*) printf '\377' >&2; exit 1;; esac; echo'''
+        self.stub.write_text(STUB_ENSURE.replace('check) echo', refuse))
+        _, data, _ = self.ensure(expect=1)
+        self.assertEqual(data['started'], 1)
+        self.assertIn('check refused', data['agents'][0]['why'])
+        self.assertTrue((self.state / SWARM.ENSURE_FILE).exists())
+
+    def test_ledger_write_failure_is_visible_during_limit_backoff(self):
+        self.book(refused={'chief': [time.time()] * SWARM.ENSURE_ASKS}, limited={'chief': time.time()})
+        real = SWARM.replace_file
+
+        def fail_book(folder, name, text):
+            if name == SWARM.ENSURE_STARTS:
+                raise OSError('disk full')
+            real(folder, name, text)
+
+        with mock.patch.object(SWARM, 'replace_file', fail_book):
+            for _ in range(2):
+                self.ensure(expect=1)
+        self.assertEqual(self.recorded_reasons(), {'ledger-write-failed': 1, 'start-refused: limit': 1})
 
     def test_a_damaged_book_starts_nothing_and_is_not_overwritten(self):
         for text in ('{"starts": 5, "dead": {}}', 'not json', '[]', '{"starts": {}, "dead": {"chief": 1e999}}',

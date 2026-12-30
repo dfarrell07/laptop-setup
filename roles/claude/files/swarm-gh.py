@@ -377,16 +377,17 @@ def read_token():
     directory = os.path.join(HOME, TOKEN_DIR)
     path = os.path.join(directory, 'gh-review-token')
     try:
-        for part in (os.path.dirname(os.path.dirname(directory)), os.path.dirname(directory), directory, path):
-            if stat.S_ISLNK(os.lstat(part).st_mode):
+        parent = os.path.dirname(directory)
+        for part in (os.path.dirname(parent), parent, directory, path):
+            info = os.lstat(part)
+            if stat.S_ISLNK(info.st_mode):
                 return None, 'a symlink is on the token path'
-        parent = os.lstat(os.path.dirname(directory))
-        if parent.st_uid != os.geteuid() or parent.st_mode & 0o022:
-            return None, 'the laptop-setup config folder is not yours or is writable by others'
-        folder = os.lstat(directory)
-        if not stat.S_ISDIR(folder.st_mode) or folder.st_uid != os.geteuid() or folder.st_mode & 0o077:
-            return None, 'the token folder is not private'
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+            if part == directory:
+                if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                    return None, 'the token folder is not private'
+            elif part != path and (info.st_uid != os.geteuid() or info.st_mode & 0o022):
+                return None, 'a config folder is not yours or is writable by others'
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         return None, 'no token file'
     except OSError:
@@ -509,7 +510,7 @@ def main(argv):
     args = argv[1:]
     check = args == ['--check']
     if check:
-        args = ['api', 'rate_limit', '--jq', '.resources.core.limit']
+        args = ['api', 'user', '--silent']
     else:
         try:
             check_args(args)

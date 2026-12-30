@@ -19,7 +19,8 @@ agent-swarm results NAME                            # paths of an agent's result
 agent-swarm ensure [NAME] [--plan] [--json] [--expect-applied D]  # start the standing agents that no session runs (off until enabled)
 ```
 
-Exit codes: 0 done, 1 refused or invalid (every error on its own line), 2 bad usage.
+Exit codes are 0 for success, 1 for a refusal or invalid input and 2 for bad usage. For `sign`, exit 3 means the
+key produced no signature. Check the key and PIN before retrying the touch.
 
 Terms ([agent-fleet.md](agent-fleet.md#agent-kinds-the-terms-used-everywhere)): the swarm spec defines **long-lived agents**
 (its `keepalive: true` entries, called standing agents below) and a signed entry makes one **GitOps-managed**; scheduled headless work
@@ -101,7 +102,8 @@ has been signed yet; once a spec is signed in use, a further change to the forma
   `posture: draft-only` on a codex or agy pair. The old `group: work|personal` is still read (work means `internal`) but not
   together with `content`;
 - a partner agent whose `dir` is not in or below that machine's `partner_dirs`, and an owner agent whose `dir` overlaps one;
-- two agents sharing or nesting a folder where either has `worktree: false`;
+- two agents sharing or nesting a folder where either has `worktree: false`. Host checks also reject a shared
+  folder where Git cannot find a working tree and the launcher would work directly in the folder.
 - an agent name and schedule id longer than 31 characters together (agent-start's `--name` holds 40, with a 9-character stamp);
 - two schedules whose result files would share a name;
 - a cron expression that is not 5-field syntax with single spaces, or with a value longer than 3 characters (only the
@@ -204,6 +206,9 @@ deny rules are advice (see Honest limits): they stop the named `git` and `gh` wr
 leave read-only `gh release list`, `gh secret list` and `git config` open. Which entries on a machine those are is recorded in
 that machine's `CLAUDE.local.md` and its private spec, not here.
 
+To change the rules, edit and run `python3 scripts/generate-swarm-postures.py`. Copy the two hashes it prints into
+`POSTURE_SHA256` in `roles/claude/files/agent-swarm.py`. The tests compare both shipped files with the generator and the pins.
+
 A restart from the signed spec reproduces the team: the same names, titles, folders, pairs and prompts. Agents that must not
 be restarted unattended (a person's health notes, task sessions) stay hand-started and are not in the spec.
 
@@ -257,10 +262,10 @@ neither is a file mode (every agent runs as the same user).
   the snapshots and (once the engine exists) stop its timer. It cannot make an unsigned spec verify, so tampering shows in
   `status`, but nothing here stops it. Checking that the snapshot was written by the owner's own user, not merely owned
   by it, comes with the engine (P2).
-- **Posture is advice under `auto`.** `draft-only` sessions will get deny rules (agent-start `--settings`) for pushes and posts
+- **Posture is advice under `auto`.** `draft-only` sessions get deny rules (agent-start `--settings`) for pushes and posts
   (`no-post` sessions for posts), matched against the command's text, so
-  Bash deny rules can be bypassed (`curl`, a script), and `delegate run` reaches other accounts. The strong control for a
-  reviewer is a read-only token, an owner decision for a later phase.
+  a script or `curl` can bypass them. Neither posture forces use of `swarm-gh`. For read-only GitHub access,
+  follow the [review token setup](agent-config.md#review-agents-github-token) and run `swarm-gh --check`.
 - **Same-user changes after the check.** The prompt copy a start uses (0600, in a private folder) and the posture file it passes are
   read by `agent-start` by path after swarm verified them; a process of the owner's own user that rewrites one in that window
   reaches the agent. That user can already edit the launcher and the state, so this is detection (`status`), not prevention.
@@ -411,11 +416,17 @@ ensure` directly, not the `agentd fleet ensure` wrapper (which needs a clean `--
 setting on only after `agent-swarm ensure --plan` reads right and the owner has signed. It needs the user manager at
 boot (linger on Linux); the same account's `agent-start-revive` resumes kept sessions at login.
 
-Limits of `ensure`: it hands agent-start the snapshot's copy of the prompt, which agent-start opens again at launch, and it
-stops a dead session by name after reading the list again just before (agent-start has no conditional stop). Both leave a
-short window for a process running as the owner, which can rewrite the snapshot or the session anyway (see Honest limits); a
-tampered prompt shows in `status` and `verify`, not before the next `ensure`. A standing agent's `title` is unique by
-agent-start's own rule (case, spacing and trailing punctuation ignored), and its session name
+`ensure` gives the launcher a private copy of the verified prompt. Before replacing a dead session, it checks the list again
+and requests a conditional stop with `--if-dead`. For a stalled session it rechecks the stall and uses `--if-no-typing`.
+Both stops require `--if-swarm` with the expected pair and folder. A process running as the owner can still change the
+private copy before the launcher reads it (see Honest limits).
+
+If `ensure-specs.json` is damaged, inspect the reported sessions with `agent-start status SESSION`. A running agent with
+an unknown definition needs the same review as one running an old definition. Close an obsolete session with
+`agent-start stop SESSION` after saving its work. A damaged per-agent list in `ensure-starts.json` blocks that agent's
+restarts until you repair its timestamps. Other agents keep their own restart counts.
+
+A standing agent's `title` is unique by agent-start's own rule (case, spacing and trailing punctuation ignored), and its session name
 (`<harness>-<account>-<folder>-<name>`) may not repeat on the machine.
 
 ## Owner workflow

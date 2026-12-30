@@ -3743,7 +3743,7 @@ class ShippedFileTests(unittest.TestCase):
             target = swarm / 'gh-review-token'
 
             def apply(value):
-                variables = {'ansible_facts': {'user_dir': str(home)}}
+                variables = {'ansible_facts': {'user_dir': str(home), 'user_uid': os.geteuid()}}
                 if value is not None:
                     variables['_secrets'] = {'vault_gh_review_token': value}
                 return run_tasks(tasks, variables)
@@ -3773,6 +3773,24 @@ class ShippedFileTests(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 apply(token)
             self.assertEqual(elsewhere.read_text(), 'keep')
+            target.unlink()
+            for parent in (swarm, swarm.parent, home / '.config'):
+                moved = home / 'moved'
+                parent.rename(moved)
+                parent.symlink_to(moved)
+                with self.assertRaises(AssertionError):
+                    apply(token)
+                self.assertFalse(target.exists())
+                parent.unlink()
+                moved.rename(parent)
+                parent.chmod(0o777)
+                with self.assertRaises(AssertionError):
+                    apply(token)
+                parent.chmod(0o700)
+            target.mkdir()
+            with self.assertRaises(AssertionError):
+                apply(token)
+            self.assertEqual(list(target.iterdir()), [])
 
     def test_acli_login_runs_alone_under_its_tag_with_a_default_site(self):
         """make acli-login runs --tags common,acli: the include and every task it pulls in carry the acli tag."""

@@ -958,6 +958,8 @@ class ActionTests(unittest.TestCase):
             self.assertEqual(verdict, 'done', (want, line))
             self.assertTrue(line.startswith(want), (want, line))
         for record, timer, want in (
+                (dict(down, bad=2, reasons={'start-refused: limit': 1, 'ledger-write-failed': 1}), 'active',
+                 'ensure: failed (1 of 2 running): 1 ledger-write-failed, 1 start-refused: limit'),
                 (dict(down, bad=2), 'active', 'ensure: failed (1 of 2 running)'),
                 (dict(down, running=0, bad=2, reasons={'start-refused: limit': 1}), 'active', 'ensure: failed (0 of 2 running)'),
                 (dict(down, bad=2, reasons={'start-refused': 1}), 'active', 'ensure: failed (1 of 2 running): 1 start-refused'),

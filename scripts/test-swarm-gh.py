@@ -59,6 +59,9 @@ if mode == 'leak':
     print('token is ' + token)
     print('err ' + token, file=sys.stderr)
     sys.exit(0)
+if (mode == 'anonymous' or not token) and sys.argv[1:3] == ['api', 'user']:
+    print('HTTP 401: Requires authentication', file=sys.stderr)
+    sys.exit(1)
 if mode == 'bad-credentials':
     print('HTTP 401: Bad credentials', file=sys.stderr)
     sys.exit(1)
@@ -115,6 +118,7 @@ class SwarmGh(unittest.TestCase):
         self.tokdir.mkdir(parents=True, exist_ok=True)
         self.token_file.write_text(token + newline)
         self.token_file.chmod(file_mode)
+        (self.home / '.config').chmod(0o755)
         for folder in (self.tokdir, self.tokdir.parent):
             folder.chmod(dir_mode)
 
@@ -513,6 +517,13 @@ class SwarmGh(unittest.TestCase):
             self.assertIn('no usable token', result.stderr)
             self.assertNotIn(TOKEN, result.stderr)
 
+    def test_fifo_token_is_refused_without_a_writer(self):
+        self.tokdir.mkdir(parents=True, mode=0o700)
+        os.mkfifo(self.token_file, 0o600)
+        result = subprocess.run([sys.executable, '-I', str(self.script), '--check'], capture_output=True, timeout=3)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b'not a regular file', result.stderr)
+
     def test_fails_closed_without_a_private_regular_token_file(self):
         self.assertEqual(self.run_wrapper('pr', 'status', '-R', 'o/r').returncode, 2)  # no file at all
         self.assertIn('make gh-review-token', self.run_wrapper('pr', 'status', '-R', 'o/r').stderr)
@@ -539,12 +550,12 @@ class SwarmGh(unittest.TestCase):
 
     def test_the_config_folders_above_the_token_must_be_yours_and_not_symlinks(self):
         self.put_token()
-        parent = self.tokdir.parent
-        parent.chmod(0o770)
-        result = self.run_wrapper('pr', 'status', '-R', 'o/r')
-        self.assertEqual(result.returncode, 2)
-        self.assertIn('writable by others', result.stderr)
-        parent.chmod(0o700)
+        for parent in (self.home / '.config', self.tokdir.parent):
+            parent.chmod(0o770)
+            result = self.run_wrapper('pr', 'status', '-R', 'o/r')
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('writable by others', result.stderr)
+            parent.chmod(0o700)
         self.assertEqual(self.run_wrapper('pr', 'status', '-R', 'o/r').returncode, 0)
         config = self.home / '.config'
         moved = self.dir / 'moved-config'
@@ -581,7 +592,8 @@ class SwarmGh(unittest.TestCase):
         self.put_token()
         result = self.run_wrapper('--check')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((result.stdout, self.recorded()['argv'][:2]), ('', ['api', 'rate_limit']))  # prints nothing
+        self.assertEqual((result.stdout, self.recorded()['argv']), ('', ['api', 'user', '--silent']))
+        self.assertEqual(self.run_wrapper('--check', FAKE_GH_MODE='anonymous').returncode, 1)
         self.assertEqual(self.run_wrapper('--check', FAKE_GH_MODE='bad-credentials').returncode, 1)
         self.assertEqual(self.run_wrapper('--check', FAKE_GH_MODE='offline').returncode, 75)
         self.put_token(file_mode=0o644)
@@ -627,7 +639,10 @@ class RealGhReadsTheHostsFile(unittest.TestCase):
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 seen.append((self.path, self.headers.get('Authorization')))
-                body = b'{"resources": {"core": {"limit": 5000}}}'
+                if not self.headers.get('Authorization'):
+                    self.send_error(401, 'Requires authentication')
+                    return
+                body = b'{"login":"test"}'
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json')
                 self.send_header('Content-Length', str(len(body)))
@@ -654,16 +669,18 @@ class RealGhReadsTheHostsFile(unittest.TestCase):
         env = module.child_env(gh, config_dir)
         env.update({'GH_HOST': host, 'SSL_CERT_FILE': str(cert), 'HOME': str(temp)})
         self.assertNotIn('GH_TOKEN', env)
-        done = subprocess.run([gh, 'api', 'rate_limit', '--jq', '.resources.core.limit'], env=env, capture_output=True,
+        done = subprocess.run([gh, 'api', 'user', '--silent'], env=env, capture_output=True,
                               text=True, timeout=60, check=False)
-        self.assertEqual((done.returncode, done.stdout.strip()), (0, '5000'), done.stderr)
-        self.assertEqual([path for path, _ in seen], ['/api/v3/rate_limit'])
-        # gh 2.106 sends no Authorization header to a host that is not GitHub, so the header is checked only when sent;
-        # what must hold on every gh is that it reads the token from the file the wrapper wrote
+        self.assertEqual([path for path, _ in seen], ['/api/v3/user'])
+        if seen[0][1] is None:  # some gh versions omit auth on localhost, so the probe must fail
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn('401', done.stderr)
+        else:
+            self.assertTrue(seen[0][1].endswith(TOKEN), seen)
+            self.assertEqual((done.returncode, done.stdout), (0, ''), done.stderr)
         stored = subprocess.run([gh, 'auth', 'token', '--hostname', host], env=env, capture_output=True, text=True,
                                 timeout=60, check=False)
         self.assertEqual(stored.stdout.strip(), TOKEN, stored.stderr)
-        self.assertTrue(seen[0][1] is None or seen[0][1].endswith(TOKEN), seen)
 
     def real_gh(self):
         gh = next((path for path in ('/usr/bin/gh', '/usr/local/bin/gh', '/opt/homebrew/bin/gh', '/home/linuxbrew/.linuxbrew/bin/gh') if os.access(path, os.X_OK)), None)
