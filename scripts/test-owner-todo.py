@@ -903,6 +903,36 @@ class ActionTests(unittest.TestCase):
         base.update(over)
         return base
 
+    def swarm_step(self, record, config='agent_swarm_ensure_enabled: true\n', timer='active'):
+        entry = todo.load_actions((todo.ACTIONS,))['agent-swarm-health']
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / 'config.yml').write_text(config)
+            if record is not None:
+                (folder / 'ensure.json').write_text(record if isinstance(record, str) else json.dumps(record))
+            listed = '1 0 com.x.claude-agent-swarm-ensure' if timer == 'active' else '1 0 com.x.other'
+            for name, body in {'systemctl': f'echo {timer}; [ {timer} = active ]', 'launchctl': f'echo "{listed}"'}.items():
+                (folder / name).write_text(f'#!/bin/sh\n{body}\n')
+                (folder / name).chmod(0o700)
+            probe = dict(entry['probe'], argv=[*entry['probe']['argv'], '--config', str(folder / 'config.yml'),
+                                               '--record', str(folder / 'ensure.json')])
+            with mock.patch.dict(os.environ, {'PATH': f'{folder}{os.pathsep}{os.environ["PATH"]}'}):
+                return todo.run_probe(probe, {})
+
+    def test_the_agent_swarm_health_step_names_what_keeps_standing_agents_down(self):
+        well = {'at': int(time.time()), 'result': 'ok', 'running': 2, 'spec': 2}
+        self.assertEqual(self.swarm_step(well), ('done', 'ok: 2 of 2 standing agents running'))
+        self.assertEqual(self.swarm_step(None, config='')[0], 'done')
+        for record, timer, want in (
+                (dict(well, result='failed', running=1), 'active', 'ensure: failed (1 of 2'),
+                (dict(well, result='unverified'), 'active', 'ensure: unverified'),
+                (dict(well, at=int(time.time()) - 90000), 'active', 'the last ensure run was 25 h ago'),
+                (None, 'active', 'no readable record'), ('not json', 'active', 'no readable record'),
+                (well, 'inactive', 'the ensure')):
+            verdict, line = self.swarm_step(record, timer=timer)
+            self.assertEqual(verdict, 'todo', (want, line))
+            self.assertTrue(line.startswith(want), (want, line))
+
     def test_the_delegate_cron_health_step_is_done_while_runs_work_or_it_is_off(self):
         verdict, line = self.health_step(self.cron_status())
         self.assertEqual((verdict, line), ('done', 'ok: 1 tasks, the latest result or start 2 h ago'))

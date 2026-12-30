@@ -70,6 +70,15 @@ owner_actions:
       ~/.local/state/delegate-cron-watch/alerts.log say more (docs/delegate-cron.md, "Watching it")
     for: delegate_cron
     probe: {argv: [scripts/delegate-cron-health.py], python: true}
+  agent-swarm-health:
+    needs: your look, or an agent asked to fix it
+    command: agentd fleet status
+    why: >-
+      the standing agents are not all kept running: a stopped ensure timer or no recent run, or a run that found an agent
+      blocked, stalled or given up, or a list it does not trust. The line names which; `agentd list` marks a stalled session
+      (docs/agent-swarm.md)
+    for: agents_swarm
+    probe: {argv: [scripts/agent-swarm-health.py], python: true}
   todo-here-spool:
     needs: your root password
     command: sudo install -d -o "$USER" -m 1777 /var/lib/todo-here
