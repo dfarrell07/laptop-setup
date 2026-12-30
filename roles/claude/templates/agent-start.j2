@@ -221,7 +221,7 @@ reap     stop sessions that ended, wrote a result and then idled 10 minutes, or 
          stop and why ("would reap S (...)"), stop nothing. Worktrees whose session is gone are removed or kept too.
          Sessions started with --via swarm are never reaped, nor --keep ones: a finished --keep one idle for 12 hours is parked
 revive   [S] resume parked or ended --keep session S. Without S (the login job): each --keep session with no result
-         that was cut off (a reboot or logout)
+         that was cut off (a reboot or logout), unless a running session has its title
 Exit codes: 0 done, 1 refused or failed, 2 bad usage or a guardrail, 3 the harness is logged out or out of quota,
 5 the run lock stayed taken (AGENT_START_LOCK_WAIT seconds, at least 3, default 300)
 EOF
@@ -2467,7 +2467,7 @@ cut_off() {
 }
 
 revive() {
-	local s id rc=0 dry='' one='' login
+	local s id title rc=0 dry='' one='' login
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--dry-run) dry=1 ;;
@@ -2488,6 +2488,13 @@ revive() {
 			# running, so a failed try's mark is stale (a slow launch started after all): a later quit is the owner's
 			if alive "$s"; then [ -n "$dry" ] || rm -f "$STATE/$s/revive-try"; continue; fi
 			cut_off "$s" || continue
+			# run refuses a title in use, so revive does too: its replacement, started since, does the same work
+			load_live
+			title=$(meta_get "$STATE/$s" title)
+			if [ -n "$title" ] && title_taken "$title"; then
+				echo "not revived: $s (a running session has its title; agent-start revive $s continues it anyway)"
+				continue
+			fi
 		fi
 		id=$(head -n 1 "$STATE/$s/conversation" 2>/dev/null)
 		valid_uuid "$id" || { echo "cannot revive $s: no conversation id recorded" >&2; rc=1; continue; }
