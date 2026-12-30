@@ -49,10 +49,12 @@ def reading(account, now):
     states = {p.get('state') for p in account.get('plan') or []}
     # an empty short window that outlasts the long one leaves no way to spend it
     open_ = long['left'] > 0 and not any(p['left'] <= 0 and p['reset'] >= long['reset'] for p in live if p is not long)
+    # a full window that starts now: nobody has used it (tk's own rule, with its 2 minutes of slack)
+    untouched = window >= 7 * 86400 and long['left'] >= 100 and long['reset'] - now >= window - 120
     # tk plans weeks only: pace the other long windows here, with its 5 point band
     lag = window >= 7 * 86400 and 1 - (long['reset'] - now) / window - (1 - long['left'] / 100) > 0.05
     return {'left': (low if short else long)['left'], 'short': short, 'reset': long['reset'], 'window': window,
-            'behind': open_ and ('behind' in states or lag), 'unstarted': open_ and 'unstarted' in states,
+            'behind': open_ and ('behind' in states or lag), 'unstarted': open_ and ('unstarted' in states or untouched),
             'stale': (account.get('age') or 0) > 7200}
 
 

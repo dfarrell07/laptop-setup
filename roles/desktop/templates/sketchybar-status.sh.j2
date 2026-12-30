@@ -522,9 +522,10 @@ if [[ -n $slow ]]; then
     local out rc
     out=$(PATH=$PATH:$HOME/.npm-global/bin limit delegate tokens --json)
     rc=$?
-    # a slow tk keeps the last field, for ten minutes at most
-    if ((rc == 124)); then find "$cache/quota" -mmin -10 -exec cat {} + 2>/dev/null; return; fi
-    limit /usr/bin/python3 -I "$HOME/.config/sketchybar/plugins/tokens.py" "$1" "$HOME/.cache/delegate/runs" <<<"$out"
+    # a slow tk keeps the last field, for ten minutes at most: cached() rewrites its own file, so keep a second one
+    if ((rc == 124)); then find "$cache/quota.good" -mmin -10 -exec cat {} + 2>/dev/null; return; fi
+    out=$(limit /usr/bin/python3 -I "$HOME/.config/sketchybar/plugins/tokens.py" "$1" "$HOME/.cache/delegate/runs" <<<"$out") || return
+    printf '%s\n' "$out" | tee "$cache/quota.good"
   }
 
   # AI: running agents by provider, "Claude 2 Codex 1 Gemini 1" (none left out, "AI 0" for none): terminals running a
