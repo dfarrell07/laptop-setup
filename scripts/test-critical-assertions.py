@@ -9,9 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CHECK = ROOT / '.github/scripts/verify-critical-assertions.py'
 NAME = 'Assert identity vars are not CHANGE_ME placeholder values'
 MUTATIONS = {
-    'comparison without CHANGE_ME': lambda t: t.replace(
-        "(dotfiles_github_user | default('CHANGE_ME') != 'CHANGE_ME')",
-        "(dotfiles_github_user | default('x') != 'y')", 1),
+    'assertion removed': lambda t: t.replace('ansible.builtin.assert:', 'ansible.builtin.debug:', 1),
     'always tag removed': lambda t: t.replace(
         "      when: not _pf_is_molecule\n      tags: [always]\n",
         "      when: not _pf_is_molecule\n", 1),

@@ -14,6 +14,27 @@ os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
 
 
 class BaselineTests(unittest.TestCase):
+    def test_pre_commit_propagates_scanner_failures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+            (repo / 'scripts').mkdir()
+            shutil.copy2(ROOT / 'scripts/gpg-policy.sh', repo / 'scripts')
+            (repo / 'change.txt').write_text('fixture\n')
+            subprocess.run(['git', 'add', 'change.txt'], cwd=repo, check=True)
+            scanner = repo / 'gitleaks'
+            scanner.write_text('#!/bin/sh\necho "$@" > scan\nexit "$RESULT"\n')
+            scanner.chmod(0o755)
+            for code in (0, 1, 2):
+                with self.subTest(code=code):
+                    log = repo / 'scan'
+                    log.unlink(missing_ok=True)
+                    env = dict(os.environ, PATH=directory + os.pathsep + os.environ['PATH'], RESULT=str(code))
+                    result = subprocess.run(['bash', str(ROOT / '.githooks/pre-commit')], cwd=repo,
+                                            env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, int(code != 0), result.stderr)
+                    self.assertEqual(log.read_text().split()[:4], ['git', '--pre-commit', '--staged', '--redact'])
+
     def test_index_hashes_atomic_updates_and_mode_only_changes(self):
         with tempfile.TemporaryDirectory() as directory:
             repo = Path(directory)

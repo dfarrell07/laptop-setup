@@ -2248,8 +2248,21 @@ class DriveConnectTests(unittest.TestCase):
         self.assertIn('$(if $(filter command line,$(origin CLIENT_JSON)),--client-json "$$CLIENT_JSON")', recipe)
 
 
+class FedoraDriveTests(unittest.TestCase):
+    def test_personal_fixture_is_separate_from_the_work_smoke_test(self):
+        fedora = ROOT / 'molecule/fedora'
+        post = yaml.safe_load((fedora / 'converge.yml').read_text())[-1]['post_tasks']
+        tasks = yaml.safe_load((fedora / 'verify.yml').read_text())[0]['tasks']
+        role = next(t for t in post if t.get('ansible.builtin.include_role', {}).get('name') == 'drive_sync')
+        verify = next(t for t in tasks if t.get('ansible.builtin.import_tasks') == '../shared/verify-drive-sync.yml')
+        home = role['vars']['ansible_facts']['user_dir']
+        self.assertIn('molecule', home)
+        self.assertEqual(verify['vars']['ansible_facts']['user_dir'], home)
+        self.assertFalse(any('drive' in t.get('loop', []) for t in tasks if t.get('ansible.builtin.file', {}).get('state') == 'absent'))
+
+
 class RealToolTests(unittest.TestCase):
-    """The push's rclone filters and its gitleaks rules, with the real tools (skipped where they are missing)."""
+    """The push's rclone filters and its gitleaks rules, with the real tools (optional only outside CI)."""
 
     def render(self, template, dest, root):
         play = [{'hosts': 'localhost', 'gather_facts': False,
@@ -2273,7 +2286,7 @@ class RealToolTests(unittest.TestCase):
             (base / name).parent.mkdir(parents=True, exist_ok=True)
             (base / name).write_text(text)
 
-    @unittest.skipUnless(shutil.which('rclone'), 'rclone required')
+    @unittest.skipUnless(os.environ.get('CI') or shutil.which('rclone'), 'rclone required')
     def test_filters_push_exactly_the_intended_files(self):
         with tempfile.TemporaryDirectory() as name:
             base = Path(name)
@@ -2286,7 +2299,7 @@ class RealToolTests(unittest.TestCase):
             self.assertEqual(sorted(result.stdout.split()),
                              ['proj/id_mapping.csv', 'proj/model.bin', 'proj/sub/.pulled/kept.bin'])
 
-    @unittest.skipUnless(shutil.which('rclone'), 'rclone required')
+    @unittest.skipUnless(os.environ.get('CI') or shutil.which('rclone'), 'rclone required')
     def test_filters_pull_exactly_the_intended_files(self):
         with tempfile.TemporaryDirectory() as name:
             base = Path(name)
@@ -2300,7 +2313,7 @@ class RealToolTests(unittest.TestCase):
             self.assertEqual(sorted(result.stdout.split()),
                              ['.gitleaksignore', '.pulled/mac1/a.bin', 'proj/id_mapping.csv', 'proj/model.bin', 'proj/sub/.pulled/kept.bin'])
 
-    @unittest.skipUnless(shutil.which('gitleaks'), 'gitleaks required')
+    @unittest.skipUnless(os.environ.get('CI') or shutil.which('gitleaks'), 'gitleaks required')
     def test_gitleaks_rules_scan_what_is_pushed_and_skip_the_rest(self):
         token = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8'
         with tempfile.TemporaryDirectory() as name:

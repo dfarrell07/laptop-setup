@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run test commands in parallel and report each one; exit 1 if any failed.
 
-Usage: run-tests.py [--jobs N] [--shard K/N] [--list] -- 'cmd one' 'cmd two' ...
+Usage: run-tests.py [--jobs N] [--shard K/N] [--list] [--discover] -- 'cmd one' 'cmd two' ...
 Each command runs in its own shell with its output captured; a failure prints that command's full output. JOBS
 (or --jobs) sets the parallelism, default the CPU count; JOBS=1 runs them one at a time. The test
 suites use private temporary directories, so they are safe to run side by side.
@@ -12,6 +12,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -87,13 +88,13 @@ def split(command):
     """`python3 scripts/test-x.py` -> one command per test method, so a long suite spreads across CPUs. A class with
     setUpClass runs as one command. unittest's own loader lists the tests, so inherited ones are never dropped; a suite
     it cannot list runs whole."""
-    parts = command.split()
+    parts = shlex.split(command)
     script = next((part for part in parts if part.endswith('.py')), None)
     if script is None:
         return [command]
-    listed = subprocess.run([parts[0], '-B', '-c', LIST_TESTS, script], capture_output=True, text=True, check=False)
+    listed = subprocess.run([*parts[:parts.index(script)], '-B', '-c', LIST_TESTS, script], capture_output=True, text=True, check=False)
     units = listed.stdout.split() if listed.returncode == 0 else []
-    return [f'{command} {unit}' for unit in units] or [command]
+    return [f'{command} {shlex.quote(unit)}' for unit in units] or [command]
 
 
 def run(command):
@@ -114,26 +115,22 @@ def main():
                         help='a test file whose test methods run as separate processes (repeatable)')
     parser.add_argument('--shard', metavar='K/N', help='run only slice K of N (1 <= K <= N)')
     parser.add_argument('--list', action='store_true', help='print the commands instead of running them')
-    parser.add_argument('commands', nargs='+')
+    parser.add_argument('--discover', action='store_true', help='include tracked Python suites in scripts/')
+    parser.add_argument('commands', nargs='*')
     args = parser.parse_args()
+    if args.discover:
+        paths = subprocess.check_output(['git', 'ls-files', '-z', '--', ':(glob)scripts/test-*.py'])
+        # Repository Guards runs the scanner configuration suite separately with its pinned binary.
+        args.commands[:0] = ['.venv/bin/python3 -I ' + shlex.quote(os.fsdecode(path))
+                             for path in sorted(paths.split(b'\0')) if path and path != b'scripts/test-gitleaks-config.py']
+    if not args.commands:
+        parser.error('no test commands')
     selected = args.commands
     if args.shard:
         index, _, count = args.shard.partition('/')
         if not (index.isdigit() and count.isdigit() and 1 <= int(index) <= int(count)):
             parser.error(f'--shard wants K/N with 1 <= K <= N, not {args.shard!r}')
         selected = shard(args.commands, int(index), int(count))
-    commands, estimate = [], {}
-    for command in selected:
-        pieces = split(command) if any(name in command for name in args.split) else [command]
-        commands += pieces
-        estimate.update((piece, weight(command) / len(pieces)) for piece in pieces)
-    # Longest first (a split suite's pieces share its weight), so no long process starts last and holds up the end;
-    # ties keep their Makefile order.
-    commands.sort(key=lambda command: -estimate[command])
-    args.commands = commands
-    if args.list:
-        print('\n'.join(commands))
-        return
     # Under parallel load the Ansible-driven suites run slower; give their internal deadlines room unless set.
     os.environ.setdefault('LAPTOP_SETUP_TEST_TIMEOUT', '300')
     # ansible.cfg's scripts/vault-pass.sh becomes the YubiKey script after make setup-yubikeys: no suite may call it.
@@ -146,6 +143,19 @@ def main():
     # refuse every playbook run. An empty directory stands in for the job's.
     auto_apply_dir = tempfile.TemporaryDirectory(prefix='run-tests-auto-apply.')
     os.environ['LAPTOP_AUTO_APPLY_DIR'] = auto_apply_dir.name
+    commands, estimate = [], {}
+    for command in selected:
+        pieces = split(command) if any(name in command for name in args.split) else [command]
+        commands += pieces
+        estimate.update((piece, weight(command) / len(pieces)) for piece in pieces)
+    # Longest first (a split suite's pieces share its weight), so no long process starts last and holds up the end;
+    # ties keep discovery order.
+    commands.sort(key=lambda command: -estimate[command])
+    args.commands = commands
+    if args.list:
+        print('\n'.join(commands))
+        auto_apply_dir.cleanup()
+        return
     start = time.monotonic()
     failed = []
     total = 0.0

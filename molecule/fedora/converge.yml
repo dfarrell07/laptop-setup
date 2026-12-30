@@ -72,6 +72,9 @@
       ansible.builtin.include_role:
         name: drive_sync
       vars:
+        # Keep this fixture out of the work profile's home paths, including across repeated verifies.
+        ansible_facts:
+          user_dir: "{{ ansible_user_dir }}/.cache/molecule-drive-home"
         profile: personal  # personal Drive sync is refused on work machines (the play's profile)
         drive_sync_accounts: [owner, partner]
         drive_sync_host: molecule-fedora

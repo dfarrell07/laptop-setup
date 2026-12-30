@@ -331,10 +331,13 @@ class WorkflowGuardTests(unittest.TestCase):
 
     def test_repository_scripts_run_after_the_security_checks(self):
         """A step running a large repository script could rewrite $GITHUB_PATH or a downloaded tool for later steps."""
-        names = [step['name'] for step in JOBS['repository-guards']['steps']]
-        late = [i for i, name in enumerate(names) if re.search(r'preflight|smoke-test|queue poller', name)]
-        self.assertEqual(len(late), 3)
-        self.assertEqual(late, list(range(len(names) - 3, len(names))), 'run these after every security check')
+        commands = [step.get('run', '') for step in JOBS['repository-guards']['steps']]
+        checks = ('scripts/verify-vault-history.py', 'gh api "repos/', 'gitleaks" git .', './zizmor .github/')
+        last = max(next(i for i, command in enumerate(commands) if check in command) for check in checks)
+        for invocation in ('make shellcheck', 'make test-poller', 'bash scripts/preflight.sh', 'bash scripts/smoke-test.sh'):
+            self.assertTrue(any(invocation in c for c in commands[last + 1:]), invocation)
+        for command in commands[:last + 1]:
+            self.assertNotRegex(command, r'(?m)^[^#\n]*\b(?:make\s|bash scripts/(?:preflight|smoke-test)\.sh)')
 
     def test_hook_reads_and_documentation_are_allowed_but_writes_fail(self):
         script = step_run('repository-guards', 'Git Config Guards — Validate hook files for git config modifications')
@@ -417,10 +420,13 @@ class GalaxyLiveCheckTests(unittest.TestCase):
         git('update-ref', 'HEAD', head)
         return repo, base, head
 
-    def scope(self, base_files, head_files, event='pull_request', base=None, head=None, mutate=None, path=None):
-        """Run the scope step as written; its `live` output ('' when it wrote none)."""
+    def scope(self, base_files, head_files, **kwargs):
         with tempfile.TemporaryDirectory() as directory:
-            repo, base_sha, head_sha = self.repo(directory, base_files, head_files)
+            return self.run_scope(*self.repo(directory, base_files, head_files), **kwargs)
+
+    def run_scope(self, repo, base_sha, head_sha, event='pull_request', base=None, head=None, path=None):
+        """Run the scope step as written; its live output is empty if it wrote none."""
+        with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / 'output'
             env = dict(os.environ, **self.GIT_ENV, EVENT_NAME=event, BASE_SHA=base_sha if base is None else base,
                        HEAD_SHA=head_sha if head is None else head, GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(Path(directory) / 'sum'))
@@ -431,11 +437,19 @@ class GalaxyLiveCheckTests(unittest.TestCase):
             self.reason = written.get('reason', '')
             return written.get('live', ''), result
 
-    def test_a_change_to_a_file_the_check_reads_runs_it(self):
-        for path in self.READ:
-            with self.subTest(path=path):
-                live, result = self.scope({'docs/a.md': 'a\n', path: 'one\n'}, {'docs/a.md': 'a\n', path: 'two\n'})
-                self.assertEqual(live, 'true', result.stderr)
+    def test_galaxy_read_paths(self):
+        # Run the workflow's matcher on each name in one shell. The Git cases below cover diff handling.
+        step = self.scope_step()['run']
+        assignments = '\n'.join(line for line in step.splitlines() if line.startswith('READ'))
+        match = next(line.split(' ||')[0] for line in step.splitlines() if 'grep -Eiq "$READ"' in line)
+        script = assignments + '\nfor changed; do if ' + match + '; then echo yes; else echo no; fi; done'
+        read = self.READ + ['Collections-Dist/x.tar.gz', 'COLLECTIONS-DIST/SHA256SUMS', 'Requirements.YML',
+                            'Scripts/GPG-Policy.sh', 'collections-dist/dir name/é ü.tar.gz', 'collections-dist/"q"']
+        result = subprocess.run(['bash', '-eu', '-c', script, '_', *read, *self.NOT_READ],
+                                capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout.splitlines(), ['yes'] * len(read) + ['no'] * len(self.NOT_READ))
+
+    def test_adding_or_deleting_a_read_file_runs_it(self):
         for path in self.READ[:1] + self.READ[6:7] + self.READ[-3:]:
             with self.subTest(path=path, change='added or deleted'):
                 self.assertEqual(self.scope({'docs/a.md': 'a\n'}, {'docs/a.md': 'a\n', path: 'new\n'})[0], 'true')
@@ -453,10 +467,6 @@ class GalaxyLiveCheckTests(unittest.TestCase):
         self.assertIn('could not be matched', self.reason)
 
     def test_a_change_to_other_files_skips_it_and_says_why(self):
-        for path in self.NOT_READ:
-            with self.subTest(path=path):
-                live, result = self.scope({'docs/a.md': 'a\n', path: 'one\n'}, {'docs/a.md': 'a\n', path: 'two\n'})
-                self.assertEqual(live, 'false', result.stderr)
         live, result = self.scope({'docs/a.md': 'a\n', 'docs/b.md': 'b\n'}, {'docs/a.md': 'a\n', 'docs/b.md': 'c\n', 'README.md': 'r\n'})
         self.assertEqual(live, 'false')
         self.assertIn('skipped', result.stdout + result.stderr)
@@ -475,8 +485,7 @@ class GalaxyLiveCheckTests(unittest.TestCase):
                 self.assertEqual(self.scope({src: body}, {dst: body})[0], 'true')
 
     def test_path_spelling_does_not_hide_a_read_file(self):
-        for path in ['Collections-Dist/x.tar.gz', 'COLLECTIONS-DIST/SHA256SUMS', 'Requirements.YML', 'Scripts/GPG-Policy.sh',
-                     'collections-dist/dir name/é ü.tar.gz', 'collections-dist/a\nb', 'docs/a\ncollections-dist/b', 'collections-dist/"q"']:
+        for path in ['collections-dist/a\nb', 'docs/a\ncollections-dist/b']:
             with self.subTest(path=path):
                 self.assertEqual(self.scope({'docs/a.md': 'a\n'}, {'docs/a.md': 'a\n', path: 'x\n'})[0], 'true')
 
@@ -497,18 +506,19 @@ class GalaxyLiveCheckTests(unittest.TestCase):
             self.assertIn('live=true', output.read_text())
 
     def test_when_the_changed_files_cannot_be_determined_it_runs(self):
-        same = {'docs/a.md': 'a\n'}
-        other = {'docs/a.md': 'b\n'}
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        fixture = self.repo(directory.name, {'docs/a.md': 'a\n'}, {'docs/a.md': 'b\n'})
         for event in ('schedule', 'workflow_dispatch', 'merge_group', '', 'pull_request_target', 'push'):
             with self.subTest(event=event):
-                self.assertEqual(self.scope(same, other, event=event)[0], 'true')
+                self.assertEqual(self.run_scope(*fixture, event=event)[0], 'true')
         cases = {'no base': dict(base=''), 'zero base': dict(base=self.ZERO), 'unknown base': dict(base='1' * 40),
                  'not a sha': dict(base='main'), 'option as base': dict(base='--output=/dev/null'), 'short base': dict(base='abc123'),
                  'no head': dict(head=''), 'unknown head': dict(head='2' * 40), 'option as head': dict(head='-h'),
                  'an upper case sha': dict(base='A' * 40)}
         for label, kwargs in cases.items():
             with self.subTest(case=label):
-                self.assertEqual(self.scope(same, other, **kwargs)[0], 'true')
+                self.assertEqual(self.run_scope(*fixture, **kwargs)[0], 'true')
 
     def test_an_empty_diff_runs_it(self):
         # nothing to compare is not proof that nothing changed: an empty list from a base that differs is unexpected
@@ -703,10 +713,35 @@ class ScriptTestShardTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout.splitlines()
 
-    def test_every_suite_is_in_the_makefile_list(self):
-        listed = set(re.findall(r'scripts/(test-[\w.-]+)', '\n'.join(self.listed())))
-        elsewhere = {'test-queue-poller.sh', 'test-gitleaks-config.py'}  # steps of Repository Guards, which has their tools
-        self.assertEqual({path.name for path in (ROOT / 'scripts').glob('test-*')} - listed, elsewhere, 'add it to TEST_SCRIPTS')
+    def test_discovery_uses_tracked_suites_and_excludes_the_separate_scanner_suite(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(['git', 'init', '-q'], cwd=root, check=True)
+            (root / 'scripts').mkdir()
+            for name in ('z', 'a', 'gitleaks-config'):
+                (root / f'scripts/test-{name}.py').touch()
+            subprocess.run(['git', 'add', 'scripts'], cwd=root, check=True)
+            (root / 'scripts/test-untracked.py').touch()
+            result = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/run-tests.py'), '--discover', '--list',
+                                     '--', 'bash x.sh'], cwd=root, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), ['.venv/bin/python3 -I scripts/test-a.py',
+                                                          '.venv/bin/python3 -I scripts/test-z.py', 'bash x.sh'])
+
+    def test_split_discovery_uses_the_same_interpreter_flags_and_environment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            suite = Path(directory) / 'test-isolated.py'
+            suite.write_text('import os, sys, unittest\n'
+                             'class Case(unittest.TestCase):\n'
+                             '    def test_ok(self): pass\n'
+                             '    if sys.flags.isolated and os.environ.get("ANSIBLE_VAULT_PASSWORD_FILE", "").endswith("vault-pass-ci.sh"):\n'
+                             '        def test_failure(self): self.fail()\n'
+                             'if __name__ == "__main__": unittest.main()\n')
+            result = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/run-tests.py'), '--split', suite.name,
+                                     '--', f'{sys.executable} -I {suite}'], env=dict(os.environ, ANSIBLE_VAULT_PASSWORD_FILE=''),
+                                    capture_output=True, text=True)
+            self.assertIn('1/2 passed', result.stdout)
+            self.assertEqual(result.returncode, 1)
 
     def test_a_missing_tool_fails_the_agent_suites_in_ci_instead_of_skipping_them(self):
         """run-tests.py counts a suite whose tests were all skipped as passed: without ssh-keygen or tmux on the runner, every

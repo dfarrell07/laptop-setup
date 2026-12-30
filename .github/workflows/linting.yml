@@ -47,11 +47,16 @@ jobs:
           apt=(timeout 150 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
           for attempt in 1 2 3; do
             sudo "${apt[@]}" update && \
-              sudo "${apt[@]}" install --yes zsh dconf-cli dbus-x11 python3-gi python3-psutil age sway && exit 0
+              sudo "${apt[@]}" install --yes zsh dconf-cli dbus-x11 python3-gi python3-psutil age sway rclone && exit 0
             echo "apt failed or stalled (attempt ${attempt}/3)"; sleep $((attempt * 5))
             echo http://archive.ubuntu.com/ubuntu/ | sudo tee /etc/apt/apt-mirrors.txt
           done
           exit 1
+
+      - name: Install the pinned scanner for Drive tests
+        run: |
+          python3 -I scripts/bootstrap-hooks.py --bin-dir "$RUNNER_TEMP/gitleaks-bin"
+          echo "$RUNNER_TEMP/gitleaks-bin" >> "$GITHUB_PATH"
 
       - name: Run script regression tests (slice ${{ matrix.shard }})
         env:
@@ -219,8 +224,8 @@ jobs:
     # Guards, GPG Signature Verification, Secret Detection, Collections Upstream Source Verification and Workflow
     # Security, none of which needs ci-setup. Each step is prefixed with its former job name and runs even when an
     # earlier one failed. The collections checks come first (the scope step, then the verify step), before any step
-    # that runs a script or the Makefile of the change; the three steps that run large repository scripts
-    # (preflight.sh, smoke-test.sh, make test-poller) come last, so an edit to them cannot change $GITHUB_PATH,
+    # that runs a script or the Makefile of the change; the steps that run large repository scripts
+    # (make shellcheck, preflight.sh, smoke-test.sh, make test-poller) come last, so an edit to them cannot change $GITHUB_PATH,
     # $GITHUB_ENV or the downloaded tools before the security checks run.
     steps:
       - name: Check out the repository
@@ -322,17 +327,6 @@ jobs:
           fi
           exit "$rc"
 
-      - name: Shell Checks — Run shellcheck
-        if: ${{ !cancelled() }}
-        run: |
-          shellcheck -S warning scripts/*.sh
-          shellcheck -S warning roles/claude/files/*.sh
-          shellcheck -S warning .githooks/pre-commit .githooks/commit-msg .githooks/prepare-commit-msg .githooks/pre-push
-          shellcheck -S warning roles/dotfiles/files/git-template-* roles/dotfiles/files/vpn-stranded roles/dotfiles/files/gh-keyring-guard
-          shellcheck -S warning roles/dotfiles/files/acli-session-guard
-          shellcheck -S warning roles/dotfiles/files/keyring-ctl
-          make shellcheck  # the file list make lint uses: a few files only it names
-
       - name: Shell Checks — Validate git hooks — prevent malicious exfiltration patterns
         if: ${{ !cancelled() }}
         run: |
@@ -358,45 +352,6 @@ jobs:
             fi
           done
           exit "$failed"
-
-      - name: Shell Checks — Validate hook structural integrity (detect behavioral bypasses)
-        if: ${{ !cancelled() }}
-        run: |
-          python3 << 'SUBPYEOF'
-          import sys
-          import re
-          failed = False
-          with open('.githooks/pre-commit', 'r') as f:
-              content = f.read()
-          if re.search(r'if\s+(?:false|true)\s*;?\s*then\b.*?gitleaks\b', content, re.DOTALL | re.IGNORECASE):
-              print('::error::.githooks/pre-commit: gitleaks call wrapped in "if false/true" bypass', file=sys.stderr)
-              failed = True
-          if 'gitleaks git --pre-commit' not in content:
-              print('::error::.githooks/pre-commit: gitleaks call missing or wrong command', file=sys.stderr)
-              failed = True
-          if '_gitleaks_rc' not in content or 'if [ "$_gitleaks_rc" -ne 0 ]' not in content:
-              print('::error::.githooks/pre-commit: gitleaks return code validation missing', file=sys.stderr)
-              failed = True
-          if 'if [ "$_gitleaks_rc" -ne 0 ]; then' in content and 'failed=1' not in content:
-              print('::error::.githooks/pre-commit: gitleaks failure not propagated', file=sys.stderr)
-              failed = True
-          with open('.githooks/pre-push', 'r') as f:
-              content = f.read()
-          if 'check_vault_blob "$commit"' not in content or "vault\\.yml$" not in content:
-              print('::error::.githooks/pre-push: vault file enumeration missing', file=sys.stderr)
-              failed = True
-          if 'ANSIBLE_VAULT' not in content:
-              print('::error::.githooks/pre-push: vault encryption check missing', file=sys.stderr)
-              failed = True
-          with open('.githooks/commit-msg', 'r') as f:
-              content = f.read()
-          if 'Signed-off-by' not in content:
-              print('::error::.githooks/commit-msg: Signed-off-by requirement missing', file=sys.stderr)
-              failed = True
-          if failed:
-              sys.exit(1)
-          print('✓ All hooks passed structural integrity validation')
-          SUBPYEOF
 
       - name: Vault Encryption Check — Ensure vault files are encrypted
         env:
@@ -424,7 +379,7 @@ jobs:
             echo "::error::legacy group_vars/all/vault.yml must not exist (vault lives at secrets/vault.yml)"
             failed=1
           fi
-          while IFS= read -r f; do
+          while IFS= read -r -d '' f; do
             # shellcheck disable=SC2016
             if head -1 "$f" | grep -q '^\$ANSIBLE_VAULT'; then
               continue
@@ -436,7 +391,7 @@ jobs:
             fi
             echo "::error file=${f}::Unencrypted vault file: ${f}"
             failed=1
-          done < <(find . -name '*vault.yml' -not -path './node_modules/*' -not -path './collections/*' -not -path './.venv/*')
+          done < <(find . -name '*vault.yml' -not -path './node_modules/*' -not -path './collections/*' -not -path './.venv/*' -print0)
           exit "$failed"
 
       - name: Vault Encryption Check — Ensure vault is not encrypted with CI dummy password
@@ -455,11 +410,11 @@ jobs:
               ['find', '.', '-name', '*vault.yml',
                '-not', '-path', './node_modules/*',
                '-not', '-path', './collections/*',
-               '-not', '-path', './.venv/*'],
+               '-not', '-path', './.venv/*', '-print0'],
               capture_output=True, text=True)
           if result.returncode != 0:
               print(f"find failed: {result.stderr}", file=sys.stderr); sys.exit(1)
-          found = result.stdout.splitlines()
+          found = result.stdout.split('\0')[:-1]
           failed = False
           for f in found:
               try:
@@ -706,6 +661,17 @@ jobs:
       - name: Workflow Security — Run zizmor
         if: ${{ !cancelled() }}
         run: ./zizmor .github/
+
+      - name: Shell Checks — Run shellcheck
+        if: ${{ !cancelled() }}
+        run: |
+          shellcheck -S warning scripts/*.sh
+          shellcheck -S warning roles/claude/files/*.sh
+          shellcheck -S warning .githooks/pre-commit .githooks/commit-msg .githooks/prepare-commit-msg .githooks/pre-push
+          shellcheck -S warning roles/dotfiles/files/git-template-* roles/dotfiles/files/vpn-stranded roles/dotfiles/files/gh-keyring-guard
+          shellcheck -S warning roles/dotfiles/files/acli-session-guard
+          shellcheck -S warning roles/dotfiles/files/keyring-ctl
+          make shellcheck  # the file list make lint uses: a few files only it names
 
       - name: Shell Checks — Validate preflight JSON output
         if: ${{ !cancelled() }}

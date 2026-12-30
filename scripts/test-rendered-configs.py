@@ -382,13 +382,13 @@ class RenderedConfigTests(unittest.TestCase):
         import json
         policy = json.loads(self.read('policy'))
         self.assertEqual(policy['default'], [{'type': 'reject'}])
-        docker = policy['transports']['docker']
-        for registry in ('quay.io', 'docker.io', 'ghcr.io', 'registry.k8s.io', 'registry.fedoraproject.org',
-                         'mcr.microsoft.com', 'public.ecr.aws'):
-            self.assertEqual(docker[registry], [{'type': 'insecureAcceptAnything'}], registry)
+        unsigned = ('registry.fedoraproject.org', 'quay.io', 'docker.io', 'ghcr.io', 'registry.k8s.io', 'gcr.io',
+                    'registry.ci.openshift.org', 'mcr.microsoft.com', 'public.ecr.aws')
+        expected = {registry: [{'type': 'insecureAcceptAnything'}] for registry in unsigned}
         for registry in ('registry.redhat.io', 'registry.access.redhat.com'):
-            self.assertEqual(docker[registry][0]['type'], 'signedBy', registry)
-        self.assertNotIn('', docker, 'no catch-all docker entry may weaken the reject default')
+            expected[registry] = [{'type': 'signedBy', 'keyType': 'GPGKeys',
+                                   'keyPath': '/etc/pki/rpm-gpg/RPM-GPG-KEY-redhat-release'}]
+        self.assertEqual(policy['transports']['docker'], expected)
         for transport in ('docker-archive', 'oci-archive', 'dir', 'oci', 'containers-storage'):
             self.assertIn(transport, policy['transports'])
 

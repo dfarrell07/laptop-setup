@@ -346,11 +346,10 @@ class WiringTests(unittest.TestCase):
         self.assertEqual(agent['when'], 'is_macos')
         self.assertTrue((ROOT / 'roles/claude/templates/claude-marketplace-refresh.plist.j2').is_file())  # launchd_load's default name
 
-    def test_script_and_tests_are_in_the_make_lists(self):
+    def test_script_is_shellchecked(self):
         makefile = (ROOT / 'Makefile').read_text()
         shellcheck = re.search(r'^shellcheck:\n\t(.*)$', makefile, re.M).group(1)
         self.assertIn('roles/claude/files/claude-marketplace-refresh', shellcheck.split())
-        self.assertIn("'.venv/bin/python3 -I scripts/test-claude-marketplace-refresh.py'", makefile)
 
     def test_docs_name_the_timer_and_its_logs(self):
         doc = (ROOT / 'docs/auto-updates.md').read_text()

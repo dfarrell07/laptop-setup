@@ -49,6 +49,48 @@ class PushChecked(unittest.TestCase):
         done = self.run_tool('--test', 'scripts/test-ok.py', '--', '-u', 'origin', 'work')
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertTrue(self.pushed())
+        default = self.run_tool()
+        self.assertEqual(default.returncode, 0, default.stderr)
+        self.assertIn(':refs/heads/work', default.stdout)
+
+    def test_hook_cannot_be_disabled(self):
+        hook = self.repo / '.git/hooks/pre-push'
+        hook.write_text('#!/bin/sh\necho rejecting >&2\nexit 1\n')
+        hook.chmod(0o755)
+        for option in ('--no-verify', '--no-ver'):
+            done = self.run_tool('--', option, 'origin', 'work')
+            self.assertEqual(done.returncode, 2, done.stdout)
+            self.assertFalse(self.pushed())
+        done = self.run_tool('--', 'origin', 'work')
+        self.assertEqual(done.returncode, 3)
+        self.assertIn('rejecting', done.stderr)
+        self.assertIn('git push --verify', done.stdout)
+        self.assertFalse(self.pushed())
+
+    def test_only_the_tested_branch_can_be_sent(self):
+        self.git('branch', 'other', cwd=self.repo)
+        for args in [('origin', 'other'), ('origin', 'other:work'), ('origin', 'work', 'other'),
+                     ('--all', 'origin'), ('origin', 'HEAD:refs/tags/release'), ('origin', ':work')]:
+            with self.subTest(args=args):
+                self.assertEqual(self.run_tool('--', *args).returncode, 2)
+        self.assertFalse(self.git('branch', '--list', cwd=self.remote).stdout)
+
+    def test_lint_cannot_change_the_commit_or_tracked_files(self):
+        for action in ('echo changed >> Makefile', 'git -c user.name=t -c user.email=t@t commit --allow-empty -qm changed'):
+            with self.subTest(action=action):
+                (self.repo / 'Makefile').write_text(f'lint:\n\t@{action}\n')
+                self.git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'lint', cwd=self.repo)
+                done = self.run_tool('--', 'origin', 'work')
+                self.assertEqual(done.returncode, 2, done.stdout)
+                self.assertFalse(self.pushed())
+
+    def test_push_pins_the_checked_commit_and_sets_upstream(self):
+        head = self.git('rev-parse', 'HEAD', cwd=self.repo).stdout.strip()
+        done = self.run_tool('--', '-u', 'origin', 'HEAD:topic')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(head + ':refs/heads/topic', done.stdout)
+        self.assertEqual(self.git('rev-parse', 'topic', cwd=self.remote).stdout.strip(), head)
+        self.assertEqual(self.git('rev-parse', '--abbrev-ref', '@{u}', cwd=self.repo).stdout.strip(), 'origin/topic')
 
     def test_a_failing_test_stops_the_push_and_says_so(self):
         done = self.run_tool('--test', 'scripts/test-ok.py', '--test', 'scripts/test-bad.py', '--', '-u', 'origin', 'work')
