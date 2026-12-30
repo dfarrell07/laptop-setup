@@ -1858,7 +1858,7 @@ resume_session() {
 	# its conversation may have changed (a restart, /clear) since revive read it: resume the one recorded now
 	if [ -n "${REVIVE:-}" ]; then
 		id=$(head -n 1 "$sdir/conversation" 2>/dev/null)
-		valid_uuid "$id" || { unlock; die "refused: $s has no conversation id recorded now"; }
+		valid_uuid "$id" || { unlock; die "refused: $s has no conversation id recorded now" "${REVIVE:+4}"; }
 	fi
 	# nor joins one that took its title since the login revive looked: at boot the lock is held by the swarm's own starts
 	if [ -n "${REVIVE_TITLE:-}" ] && title_taken "$REVIVE_TITLE"; then
@@ -1867,7 +1867,8 @@ resume_session() {
 	fi
 	if [ -n "${REVIVE_LOGIN:-}" ]; then
 		# the owner may have quit it, or a result may have come, while this waited for the lock
-		cut_off "$s" || { unlock; echo "not cut off: $s"; return 6; } # no try made: an older session of the title waits
+		# no try made, so the title is deferred and an older session of it waits for the next login (rc stays 0: nothing to retry)
+		cut_off "$s" || { unlock; echo "not cut off: $s"; return 6; }
 		# a launch that fails leaves exited:N as an owner's own end would: this mark lets the next try tell them apart. It
 		# holds the seconds its harness must run for its end to count as its own, and the tries made (counted afresh when
 		# the last was over 6 hours ago, and from an empty mark an older version left)
@@ -2678,8 +2679,6 @@ park() {
 # Whether session $1 was started with --via swarm, from a state directory that is still as run made it
 swarm_owned() { [ "$(meta_get "$STATE/$1" via)" = swarm ] && valid_sdir "$STATE/$1"; }
 
-# Stop what is done: a session that ended (its harness exited) or whose pane is dead, one that wrote its result and then idled 10 minutes
-# (never one still writing or messaging), and one idle longer than the limit. A result file alone proves nothing.
 # Why session $1 is to be reaped, nothing when it is not (reap's limit, ended_only and now): asked before the lock and again
 # once it is held
 reap_reason() {
@@ -2696,6 +2695,8 @@ reap_reason() {
 		elif [ "$idle" -gt "$limit" ]; then echo "idle $idle s"; fi
 	fi
 }
+# Stop what is done: a session that ended (its harness exited) or whose pane is dead, one that wrote its result and then idled 10 minutes
+# (never one still writing or messaging), and one idle longer than the limit. A result file alone proves nothing.
 reap() {
 	local limit=43200 s why now ended_only='' dry='' older=''
 	local usage="usage: agent-start reap [--older-than 12h | --ended-only] [--dry-run]"
