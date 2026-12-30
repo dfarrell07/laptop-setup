@@ -525,9 +525,11 @@ start() {
 	tmp=$(mktemp "$STATE/prompts/prompt.XXXXXX") || die "cannot create a prompt file in $STATE/prompts"
 	{ printf '%s\n\n' "$HEADER"; cat -- "$prompt"; } > "$tmp" || { rm -f -- "$tmp"; die "cannot read $prompt"; }
 	err=$(mktemp "$STATE/prompts/stderr.XXXXXX") || { rm -f -- "$tmp"; die "cannot create a file in $STATE/prompts"; }
-	# Not exec: agent-start checks that its parent is this script before it accepts --mode bypass
+	# Not exec: agent-start checks that its parent is this script before it accepts --mode bypass. --keep (a claude pair, as
+	# every pair start allows): the session records its conversation, so agent-start-revive resumes it after a reboot,
+	# which it does for kept sessions only (2026-12-29: none of these came back)
 	AGENT_START_CALLER=agentd "$AGENT_START" run --pair "$pair" "${mark[@]}" --dir "$dir" --name "$name" \
-		--title "$title" --prompt-file "$tmp" --mode bypass --report-to '' 2>"$err"
+		--title "$title" --prompt-file "$tmp" --mode bypass --keep --report-to '' 2>"$err"
 	rc=$?
 	rm -f -- "$tmp" # agent-start returns once the session has read it
 	# exit 3 prints the harness's screen, which the manager must not read

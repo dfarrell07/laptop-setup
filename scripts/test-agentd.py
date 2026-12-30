@@ -1307,7 +1307,8 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('session: claude-personal-proj-t1', result.stdout)
         argv, env, cwd = self.call('claude')
-        self.assertEqual(argv[:5], ['--permission-mode', 'bypassPermissions', '--no-chrome', '--name', TITLE])
+        self.assertEqual(argv[:4], ['--permission-mode', 'bypassPermissions', '--no-chrome', '--session-id'])  # --keep names it
+        self.assertEqual(argv[5:7], ['--name', TITLE])
         body = argv[-1].split('):\n\n', 1)[1]
         self.assertTrue(body.startswith(HEADER + '\n\nFix the flaky test. ' + MARKER), body)
         for phrase in ('Standing rule from your CLAUDE.md, no asking', 'push, open PRs, force-push your own branch', 'merge once review panels pass',
@@ -1324,6 +1325,17 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         meta = (self.home / '.local/state/agent-start/claude-personal-proj-t1/meta').read_text()
         self.assertIn('mode=bypass\n', meta)
         self.assertIn('via=manager\n', meta)
+
+    def test_a_started_agent_is_kept_so_the_boot_revive_resumes_it_after_a_reboot(self):
+        # 2026-12-29: a reboot ended every manager-started session for good, since only a --keep session records its
+        # conversation and agent-start-revive resumes only those
+        src = self.repo()
+        result = self.manager('start', '--pair', 'claude/personal', '--dir', str(src), '--name', 'k1', '--group',
+                              'work', '--prompt-file', str(self.prompt))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        sdir = self.home / '.local/state/agent-start/claude-personal-proj-k1'
+        self.assertIn('keep=1\n', (sdir / 'meta').read_text())
+        self.assertRegex((sdir / 'conversation').read_text(), r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\n$')
 
     def test_start_needs_a_title_and_refuses_a_bad_one(self):
         src = self.repo()
@@ -1359,7 +1371,7 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         self.assertEqual(self.manager('start', '--pair', 'claude/personal', '--dir', str(src), '--name', 't1', '--group', 'work',
                                       '--prompt-file', str(self.prompt), '--title', "Sam's Health").returncode, 0)
         argv, _, _ = self.call('claude')
-        self.assertEqual(argv[3:5], ['--name', "Sam's Health"])
+        self.assertEqual(argv[5:7], ['--name', "Sam's Health"])  # after --session-id ID, which --keep adds
         self.assertIn("title=Sam's Health\n", self.manager('status', 'claude-personal-proj-t1').stdout)
 
     # --- list: every Claude session on the machine, however it was started ---
@@ -1379,7 +1391,7 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         first, _, second = out.partition('Other agent sessions')
         header, row = first.splitlines()[:2]
         self.assertEqual(header.split()[6:8], ['PAIR', 'TITLE'])
-        self.assertRegex(row, rf"^{s} .* claude/personal +Daniel's Health +/")  # the table maps title <-> session name
+        self.assertRegex(row, rf"^{s} .* claude/personal(\+keep)? +Daniel's Health +/")  # the table maps title <-> session name
         self.assertNotIn("Daniel's Health", second)  # not shown again as another session
         self.assertIn('By Hand', second)
         # the title also finds it by FILTER
