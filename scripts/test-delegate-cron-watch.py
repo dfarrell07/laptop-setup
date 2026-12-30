@@ -498,6 +498,27 @@ class Watch(unittest.TestCase):
         self.assertEqual(len(saved['todos']), 1)  # the add that was going is recorded; the second one never started
         self.assertEqual(len(self.todo_calls()), 1)
 
+    def test_each_todo_that_was_added_is_on_record_before_the_next_call(self):
+        # a run killed outright between two calls: the todo already added must be known, or nobody ever closes it
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('dcw', SCRIPT)
+        dcw = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(dcw)
+        found = {'untrusted': 'catalog is not trusted: x', 'stopped:merges': 'task merges is stopped: y'}
+        recorded, at_call = {}, []
+
+        def todo(*args):
+            at_call.append(dict(recorded))
+            return 0
+
+        def persist(todos):
+            recorded.clear()
+            recorded.update(todos)
+        with unittest.mock.patch.object(dcw, 'todo', todo):
+            self.assertEqual(dcw.sync_todos(found, {}, persist), {k: 0 for k in found})
+        self.assertEqual([len(r) for r in at_call], [0, 1])
+        self.assertEqual(recorded, {k: 0 for k in found})
+
     def test_the_macos_stderr_log_is_cut_when_it_passes_the_limit(self):
         log = self.dir / 'stderr.log'
         log.write_text(''.join('traceback line %06d\n' % i for i in range(20000)))  # about 440 kB
