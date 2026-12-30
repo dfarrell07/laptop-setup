@@ -239,6 +239,8 @@ class WorkflowGuardTests(unittest.TestCase):
         beside = re.compile(r'(?:\$\{?SCRIPT_DIR\}?|\$\(dirname "\$0"\)|\bLIB=scripts|\$\{BASH_SOURCE\[0\]%/\*\}[^/\s]*(?: && pwd -P\))?)'
                             r'/([A-Za-z0-9_.-]+\.(?:sh|py))')
         for path in sources:  # grows: a shared file that a source names is a source too
+            if path.match('roles/claude/files/*posture*.json'):
+                continue  # deny rules name the commands to refuse: no scenario reads what they name
             # Comments may name a test suite or another role; only code and data can make a scenario read a path
             text = '\n'.join(re.sub(r'(^|\s)#.*', '', line)
                              for line in path.read_text(encoding='utf-8', errors='replace').splitlines())
