@@ -631,8 +631,21 @@ class EnsureTests(Case):
             self.assertIn('could not stop', str(caught.exception))
             self.assertEqual(self.config.read_text(), 'agent_swarm_ensure_enabled: false\n', 'a later apply keeps it off')
             unit.unlink()
-            with self.assertRaises(fa.StepFailed):  # the file is gone and the stub still calls the unit active
-                self.ensure('off')
+            for code in ('0', '1'):  # the file is gone: active, or no user manager to ask
+                with mock.patch.dict(os.environ, TIMER_RC=code), self.assertRaises(fa.StepFailed):
+                    self.ensure('off')
+            with mock.patch.dict(os.environ, TIMER_RC='4'):
+                self.assertEqual(self.ensure('off'), 0)
+            unit.write_text('x')
+            for bad, text in ((self.config, 'agent_swarm_ensure_enabled: true\nagent_swarm_ensure_enabled: true\n'),
+                              (deployed, 'not json')):
+                kept = bad.read_text()
+                bad.write_text(text)
+                log.write_text('')
+                with self.assertRaises(fa.StepFailed, msg=text):
+                    self.ensure('off')
+                self.assertIn('disable --now', log.read_text(), text)
+                bad.write_text(kept)
         with mock.patch.dict(os.environ, path), mock.patch.object(fa.sys, 'platform', 'darwin'):
             with mock.patch.dict(os.environ, TIMER_RC='1', PRINT_RC='0'), self.assertRaises(fa.StepFailed):
                 self.ensure('off')

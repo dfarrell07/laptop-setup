@@ -538,7 +538,8 @@ def stop_timer(home):
     """Stops the ensure timer without an apply, as the role's off tasks do. False when it may still be running."""
     if sys.platform != 'darwin':
         if not (home / '.config/systemd/user/agent-swarm-ensure.timer').exists():  # a timer can stay loaded after its file
-            return call('systemctl', '--user', 'is-active', 'agent-swarm-ensure.timer') not in (0, None)
+            # 3 inactive, 4 no such unit: any other failure (no user manager to ask, say) proves nothing
+            return call('systemctl', '--user', 'is-active', 'agent-swarm-ensure.timer') in (3, 4)
         return call('systemctl', '--user', 'disable', '--now', 'agent-swarm-ensure.timer') == 0
     jobs = mac_jobs(home)
     if jobs is None:
@@ -568,11 +569,20 @@ def settings_off(home):
 def off_without_apply(home, config, why, out):
     """The off switch of a checkout that must not be deployed: config.yml says false, then what is deployed is switched off."""
     out(f'{why}; nothing is applied from it')
+    failed = []  # every step is tried: one file that cannot be edited must not leave the timer starting agents
     if config.is_file() or config.is_symlink():  # first: a later apply keeps it off even when a step below fails
-        write_config(config, False)
-    settings_off(home)
+        try:
+            write_config(config, False)
+        except (Refusal, OSError) as err:
+            failed.append(f'config.yml not changed ({err})')
+    try:
+        settings_off(home)
+    except StepFailed as err:
+        failed.append(str(err))
     if not stop_timer(home):
-        raise StepFailed('could not stop the agent-swarm ensure timer: stop it by hand, then run `make fleet-ensure-off` again')
+        failed.append('could not stop the agent-swarm ensure timer: stop it by hand')
+    if failed:
+        raise StepFailed(f'{"; ".join(failed)}; then run `make fleet-ensure-off` again')
     out(f'done: the ensure timer is stopped and {SWITCH} is off; `make apply CHUNK=agents_swarm` on a clean checkout removes its files')
     return 0
 
