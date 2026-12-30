@@ -3507,9 +3507,12 @@ class CheckoutTests(Base):
 
         def snapshot(*args):
             self.fetched_for.append(args[6] if len(args) > 6 else None)
-            result = real(*args)
-            if self.online:
-                args[4]['refreshed'] = True
+            if not self.online:
+                return real(*args)  # the real fetch fails here too: the folder has no GitHub origin to read
+            fetched = (args[1], prefetch.checkout_head(args[0], args[1]))
+            with mock.patch.object(prefetch, 'refresh_main', lambda *a, **k: fetched):
+                result = real(*args)
+            args[4]['refreshed'] = True
             return result
         patch = mock.patch.object(prefetch, 'checkout_snapshot', snapshot)
         patch.start()
