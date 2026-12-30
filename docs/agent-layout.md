@@ -249,7 +249,8 @@ session that runs an agent a window, so they can be browsed on the workspaces. I
   and doubling, then left until a terminal shows the session for a minute (or the session ends). There is no `hide`
   on macOS: to keep one session off the screen, name it in `exclude_sessions` (applied by the next apply) and close
   its window; `pause` stops reopening for all of them. Nothing is opened or placed while the screen is locked, since
-  AeroSpace sees no new window then.
+  AeroSpace sees no new window then. The daemon gives up on placement after 12 unsuccessful polls. Time asleep,
+  locked or waiting for AeroSpace to answer costs no polls.
 - **The window**: Ghostty, opened with `open -gna` and the home folder (without a folder a background Ghostty makes no
   window); the daemon then gives the focus back to the window that had it. Saved window state is off
   (`--window-save-state=never`), or a viewer brings back the windows of one that was killed.
@@ -290,6 +291,8 @@ tabs, `jump` or `hide` on macOS.
   of the project that no terminal shows. The daemon waits for a window opened by `show` while tmux attaches and can
   finish placing it on a later poll. Both check the terminal's window IDs before opening and place only a new window.
   After a minute, `show` can retry if the session still has no viewer, even with the daemon paused or off.
+  If AeroSpace gave no window list before opening, `show` still blocks a second open for that minute. Neither
+  `show` nor the daemon can safely identify and move that window.
   The viewer moves to a workspace of the project, chosen as the daemon does; `show` says so
   when AeroSpace could not place it (not found, not answering, no new window seen, or the move failed). With
   Terminal.app, names are passed to a fixed AppleScript as arguments, never spliced into it.

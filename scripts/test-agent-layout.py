@@ -1234,6 +1234,19 @@ class MacTests(unittest.TestCase):
         d.poll()
         self.assertEqual((len(self.opened()), self.mac_state()["pending"]), (1, {}))
 
+    def test_daemon_places_a_viewer_after_more_than_a_minute_locked(self):
+        now = self.clock()
+        d = self.daemon_setup([("a", "ls", 1)], projects=[{"name": "ls", "paths": ["~/src/ls"], "workspace": 3}])
+        d.WAIT = 0
+        d.poll()
+        self.locked = True
+        d.poll()
+        now[0] += 300
+        self.locked = False
+        d.poll()
+        d.poll()
+        self.assertEqual((self.opened(), self.windows(), self.mac_state()["pending"]), (["a"], {101: "3"}, {}))
+
     def test_daemon_opens_nothing_while_the_screen_is_locked(self):
         d = self.daemon_setup([("a", "ls", 1)])
         self.locked = True
@@ -1693,6 +1706,44 @@ class MacTests(unittest.TestCase):
         self.save()
         d.poll()
         self.assertEqual((self.moves(), self.mac_state()["apps"]), ([], {}))
+
+    def test_show_without_a_window_list_blocks_a_second_open_but_never_claims_a_window(self):
+        now = self.clock()
+        d = self.daemon_setup([("a", "ls", 1)])
+        with unittest.mock.patch.object(al, "aerospace_windows", return_value=None):
+            self.run_main("show", "ls")
+        self.change()
+        clients = self.state["servers"]["default"]["clients"]
+        self.state["servers"]["default"]["clients"] = []
+        self.save()
+        self.run_main("show", "ls")
+        self.assertEqual(self.opened(), ["a"])
+        self.assertEqual(self.mac_state()["seen"], list(self.mac_state()["pending"]))
+        self.state["servers"]["default"]["clients"] = clients
+        self.save()
+        d.poll()
+        now[0] += 61
+        d.poll()
+        self.assertEqual((self.moves(), self.mac_state()["pending"]), ([], {}))
+
+    def test_show_reports_not_moved_when_the_lock_wait_outlasts_the_deadline(self):
+        now = self.clock()
+        self.daemon_setup([("a", "ls", 1)])
+
+        def wait(_):
+            now[0] += 61
+
+        with unittest.mock.patch.object(al.time, "sleep", wait):
+            out = self.run_main("show", "ls")[1]
+        self.assertIn("opened in Ghostty (not moved", out)
+        self.assertEqual(self.moves(), [])
+
+    def test_show_recognizes_a_poll_that_placed_its_window_while_it_waited(self):
+        d = self.daemon_setup([("a", "ls", 1)])
+        with unittest.mock.patch.object(al.time, "sleep", lambda _: d.poll()):
+            out = self.run_main("show", "ls")[1]
+        self.assertIn("a: opened in Ghostty\n", out)
+        self.assertEqual(len(self.mac_state()["apps"]), 1)
 
     def test_show_retries_after_a_pending_open_expires_without_polls(self):
         now = self.clock()
