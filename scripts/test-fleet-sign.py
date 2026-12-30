@@ -244,6 +244,20 @@ class FleetSign(Case):
         self.assertEqual(text.count('nothing for you to apply'), 1)
         self.assertIn('On yes this run does the rest itself, nothing for you to apply: it applies agents, agents_swarm, delegate_cron', text)
 
+    def test_only_the_whole_word_yes_goes_on(self):
+        for answer in ('y', 'Y', 'YES', 'Yes', 'yes please', 'no', ''):
+            with self.subTest(answer=answer):
+                self.assertEqual(self.go(answer=answer), 2)
+                self.assertIn('nothing changed', self.out[-1])
+        self.assertEqual(self.config.read_text(), 'profile: work\ndelegate_cron_enabled: false\n')
+        self.assertFalse((self.home / '.config/laptop-setup/swarm').exists())
+
+    def test_a_linked_folder_under_the_staged_prompts_is_refused_not_passed_over(self):
+        (self.tmp / 'elsewhere').mkdir()
+        (self.stage / 'delegate-cron/prompts/elastic').symlink_to(self.tmp / 'elsewhere')
+        self.assertEqual(self.go(), 2, self.text())
+        self.assertIn('prompts/elastic is a symbolic link', self.text())
+
     def test_happy_path_installs_signs_and_reports_one_line(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         self.assertEqual(self.go(), 0, self.text())
