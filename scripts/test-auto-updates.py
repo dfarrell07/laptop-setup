@@ -74,6 +74,24 @@ class AutoUpdateTests(unittest.TestCase):
         remove = next(task for task in tasks if task.get('name', '').startswith('Remove disabled'))
         self.assertTrue(any(condition.startswith('_launchd_plist_stat.stat.exists') for condition in remove['when']))
 
+    def test_launchd_cleanup_removes_the_plist_only_when_the_job_or_its_domain_is_gone(self):
+        for print_rc, removed in [(113, True), (112, True), (0, False), (5, False)]:
+            with self.subTest(print_rc=print_rc), tempfile.TemporaryDirectory() as name:
+                directory = Path(name)
+                stub(directory, 'launchctl', f'[ "$1" = print ] && exit {print_rc}; exit 5')
+                plist = directory / 'com.example.job.plist'
+                plist.touch()
+                (directory / 'play.yml').write_text(yaml.safe_dump([{
+                    'hosts': 'localhost', 'gather_facts': False,
+                    'vars': {'ansible_facts': {'user_uid': '501'}, '_launchd_label': 'job',
+                             '_launchd_plist_path': str(plist), '_launchd_enabled': False},
+                    'tasks': yaml.safe_load((ROOT / 'roles/claude/tasks/launchd_cleanup.yml').read_text())}]))
+                result = subprocess.run([str(ROOT / '.venv/bin/ansible-playbook'), '-i', 'localhost,', '-c', 'local',
+                                         str(directory / 'play.yml')], cwd=ROOT, capture_output=True, text=True,
+                                        timeout=120, env=dict(os.environ, PATH=f"{directory}:{os.environ['PATH']}"))
+                self.assertEqual(result.returncode == 0, removed, result.stdout + result.stderr)
+                self.assertEqual(plist.exists(), not removed)
+
     def test_disabled_podman_machine_has_launchd_cleanup(self):
         tasks = yaml.safe_load((ROOT / 'roles/containers/tasks/main.yml').read_text())
         task = next(task for task in tasks if task.get('name') == 'Remove disabled Podman machine LaunchAgent (macOS)')
