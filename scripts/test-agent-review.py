@@ -218,6 +218,10 @@ class Commands(unittest.TestCase):
         state = review.fold(self.store.read())['a']
         self.assertEqual(state['fields']['pinned_to'], 'o/r#2')
         self.assertIsNone(state['closed'])
+        self.store.events[-2]['ts'] += 3600  # the other writer's clock runs ahead
+        state = review.fold(self.store.read())['a']
+        self.assertEqual(state['fields']['pinned_to'], 'o/r#2')
+        self.assertIsNone(state['closed'])
 
     def test_resolve_can_close_a_creation_dated_ahead_of_it(self):
         self.add(item('a'))

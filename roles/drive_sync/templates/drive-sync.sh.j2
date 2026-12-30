@@ -219,16 +219,15 @@ pull() {
   fi
   local stat
   stat=$(rc lsjson --stat "$src") || die "nothing to pull at $src"
-  # A subpath restored into an empty account leaves a partial tree. Only a full restore may
-  # unblock pushes then, or after a failed restore. Count only files a push would include.
-  local clear_marker=false local_files
+  # A full restore clears the marker. A subpath restore clears only its own, and only when a push would then delete
+  # nothing: every file of the Drive copy is here.
+  local clear_marker=false check_missing=false
   if [[ -n $restoring ]]; then
     mkdir -p "$ROOT/$account"
     if [[ $path == "$HOST" ]]; then
       clear_marker=true
     elif [[ ! -e $restoring ]]; then
-      local_files=$(rc lsf -R --files-only "${FILTERS[@]}" "$ROOT/$account") || die "cannot list $ROOT/$account"
-      [[ -z $local_files ]] || clear_marker=true
+      check_missing=true
     fi
     touch "$restoring" || die "cannot write $restoring"
   else
@@ -244,6 +243,14 @@ pull() {
   else
     mkdir -p "$dest"
     rc copy "$src" "$dest" "${FILTERS[@]}" "${opts[@]}"
+  fi
+  if $check_missing; then
+    local here there missing
+    here=$(rc lsf -R --files-only "${FILTERS[@]}" "$ROOT/$account") || die "cannot list $ROOT/$account"
+    there=$(rc lsf -R --files-only "${FILTERS[@]}" "$(remote "$account" "$HOST")") || die "cannot list the Drive copy"
+    there=$(grep -vxF .drive-sync-machine <<<"$there" || true)
+    missing=$(LC_ALL=C comm -23 <(LC_ALL=C sort <<<"$there") <(LC_ALL=C sort <<<"$here") | grep -c . || true)
+    ((missing)) || clear_marker=true
   fi
   if $clear_marker; then rm -f -- "$restoring"; fi
 }

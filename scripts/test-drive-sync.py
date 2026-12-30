@@ -372,6 +372,8 @@ class DriveSyncTests(unittest.TestCase):
         self.conf.write_text(f'[drive-owner]\ntype = alias\nremote = {remote}\ntoken = present\n')
         (self.bin / 'rclone').unlink()
         (self.bin / 'rclone').symlink_to(shutil.which('rclone'))
+        (self.root / 'owner').mkdir(exist_ok=True)
+        (self.root / 'owner/new').write_text('written after the loss')  # one local file does not make the tree whole
         result = self.run_sync('pull', 'owner', 'lap1/a')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.root / 'owner/a').read_text(), 'a')
@@ -381,6 +383,10 @@ class DriveSyncTests(unittest.TestCase):
         result = self.run_sync('pull', 'owner', 'lap1')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.root / 'owner/b').read_text(), 'b')
+        self.assertFalse((self.root / 'owner/.drive-sync-restoring').exists())
+        (self.root / 'owner/b').unlink()  # one file restored into an otherwise whole tree: pushes go on
+        result = self.run_sync('pull', 'owner', 'lap1/b')
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.root / 'owner/.drive-sync-restoring').exists())
 
     def test_other_host_pull_refuses_linked_ancestors_and_nested_links(self):

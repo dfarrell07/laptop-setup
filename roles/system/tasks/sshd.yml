@@ -99,23 +99,23 @@
     - not system_is_container
     - ansible_facts['selinux'].status | default('') != 'enabled'
 
-# Label first. A failed label must leave the working drop-in untouched.
-- name: Apply SELinux port label for non-default SSH port
-  community.general.seport:
-    ports: "{{ ssh_port }}"
-    proto: tcp
-    setype: ssh_port_t
-    state: present
-  when:
-    - ssh_port | int != 22
-    - ansible_facts['selinux'].status | default('') == 'enabled'
-    - not csb_rhel
-
 - name: Deploy and validate sshd hardening config
   when:
     - _system_sshd_binary.stat.exists
     - not csb_rhel  # CSB: IT manages sshd via Satellite/SCAP; AllowUsers + non-FIPS algorithms conflict
   block:
+    # Label first: a failed label leaves the working drop-in untouched.
+    - name: Apply SELinux port label for non-default SSH port
+      community.general.seport:
+        ports: "{{ ssh_port }}"
+        proto: tcp
+        setype: ssh_port_t
+        state: present
+      when:
+        - ssh_port | int != 22
+        - ansible_facts['selinux'].status | default('') == 'enabled'
+        - not csb_rhel
+
     - name: Remove unauthorized drop-ins from /etc/ssh/sshd_config.d  # noqa: command-instead-of-module
       ansible.builtin.find:
         paths: /etc/ssh/sshd_config.d
@@ -230,6 +230,20 @@
         path: /etc/ssh/sshd_config.d/00-hardening.conf
         state: absent
       when: _sshd_before.stat.exists is defined and not _sshd_before.stat.exists
+
+    # The drop zone already allows only ssh_port; without this the sshd still on 22 is unreachable.
+    - name: Keep port 22 open after a failed first move to another SSH port
+      ansible.posix.firewalld:
+        zone: drop
+        port: 22/tcp
+        permanent: true
+        immediate: true
+        state: enabled
+      when:
+        - ssh_port | int != 22
+        - system_firewalld_running | default(false) | bool
+        - system_firewall_manage_zone | bool
+        - not (_sshd_before.stat.exists | default(false))
 
     - name: Fail after rolling back the sshd drop-in
       ansible.builtin.fail:

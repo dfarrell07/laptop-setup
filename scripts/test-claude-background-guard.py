@@ -54,6 +54,8 @@ class DetachedBackgroundJobs(unittest.TestCase):
     def test_parallel_parts_that_end_in_wait_pass(self):
         self.assertEqual(decide('make a & make b & wait', True), 'pass')
         self.assertEqual(decide('make a &\nmake b &\nwait $(jobs -p)', True), 'pass')
+        for command in ('make a & wait; echo done', 'make a & wait "$!" 2>&1', 'make a & wait && echo ok'):
+            self.assertEqual(decide(command, True), 'pass', command)
 
     def test_a_foreground_call_may_detach(self):
         # The Stop hook, not this one, covers a turn that ends with nothing to wake it.

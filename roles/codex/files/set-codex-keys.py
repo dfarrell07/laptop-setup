@@ -86,11 +86,14 @@ def main(argv):
         if (now is None) != (before is None) or (now and (now.st_mtime_ns, now.st_size, now.st_ino) !=
                                                   (before.st_mtime_ns, before.st_size, before.st_ino)):
             os.unlink(tmp)
-            print('busy')
-            return
+            return False  # written meanwhile: merge again
         os.replace(tmp, path)
     print('changed' if changed else 'unchanged')
 
 
 if __name__ == '__main__':
-    main(sys.argv)
+    for _ in range(5):
+        if main(sys.argv) is not False:
+            break
+    else:
+        sys.exit('set-codex-keys: the config file keeps changing; nothing was written')

@@ -44,7 +44,8 @@ KILL_REASON = ('`pkill -f` matches every command line that contains the pattern:
                'or kill the one pid you recorded (`kill PID`).')
 SEPARATORS = re.compile(r'[;|(){}\n]|(?<![<>])&(?!>)')  # not the & of 2>&1, >&2 or &>file
 BACKTICK = re.compile(r'`[^`]*`')
-WAIT_WORD = re.compile(r'(?:^|[;&|(){}\n])\s*wait(?:\s|$)')
+WAIT_WORD = re.compile(r'(?:^|[;&|(){}\n])\s*wait(?=[\s;&|(){}<>]|$)')
+REDIRECT = re.compile(r'\d{0,3}[<>]&\d{0,3}-?|&>>?')  # 2>&1 and &> are not command separators
 DETACH_WORD = re.compile(r'(?:^|[;&|(){}\n])\s*(?:nohup|setsid|disown)\b')
 HEREDOC = re.compile(r'(?<!<)<<(?!<)-?\s*(?:\'([^\']+)\'|"([^"]+)"|\\?([A-Za-z_][A-Za-z0-9_]*))')
 
@@ -187,7 +188,7 @@ def shell_scripts(command, shown):
             script = m.group(1)
         else:
             script = re.sub(r'\\(\n|[\\"$`])', lambda e: '' if e.group(1) == '\n' else e.group(1), m.group(2))
-        before = re.sub(r'\d{0,3}[<>]&\d{0,3}-?|&>>?', ' ', shown[:m.start()])  # 2>&1 and &> are not command separators
+        before = REDIRECT.sub(' ', shown[:m.start()])
         words = segment_words(SEPARATORS.split(before)[-1])
         k = command_word(words)
         found.append((masked(script), k is not None and words[k].rsplit('/', 1)[-1] in ('timeout', 'gtimeout')))
@@ -195,6 +196,13 @@ def shell_scripts(command, shown):
 
 
 MAX_JUDGED = 20_000  # characters: a longer command is not judged, so the hook can never stall a tool call
+
+
+def waited(text):
+    """A `wait` comes after the last background `&` (not one of `&&` or of a redirection)."""
+    text = REDIRECT.sub(' ', text)
+    last = max((m.start() for m in re.finditer(r'(?<!&)&(?!&)', text)), default=-1)
+    return any(m.start() + m.group().rfind('wait') > last for m in WAIT_WORD.finditer(text))
 
 
 def decide(command, background):
@@ -205,7 +213,7 @@ def decide(command, background):
     seen = [shown] + [script for script, _ in scripts]
     if any(pkill_full(t) for t in seen):
         return KILL_REASON
-    if background and any(has_detach(t) and not any(m.start() + m.group().rfind('wait') > t.rfind('&') for m in WAIT_WORD.finditer(t)) for t in seen):
+    if background and any(has_detach(t) and not waited(t) for t in seen):
         return DETACH_REASON
     if unbounded_loop(shown) or any(unbounded_loop(script) and not bounded for script, bounded in scripts):
         return LOOP_REASON
