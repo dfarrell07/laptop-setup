@@ -162,9 +162,10 @@ def named(session):
 def started_by_agent_start():
     """(name, folder) of a session `agent-start` started on a harness with no Claude session id (Codex, Antigravity), from the
     environment it sealed: the name it gave the harness and the folder it started in, the two parts a Claude name has in the
-    registry, so one name and folder keep one handoff whichever harness runs it. None when the environment is not complete."""
+    registry, so one name and folder keep one handoff whichever harness runs it. None when the environment is not complete, or in
+    a delegate child, which inherits it and is not the session."""
     name, folder = os.environ.get("AGENT_NAME", "").strip(), os.environ.get("AGENT_START_DIR", "")
-    if not os.environ.get("AGENT_START_SESSION") or not name or not os.path.isabs(folder):
+    if os.environ.get("DELEGATE_DEPTH") or not os.environ.get("AGENT_START_SESSION") or not name or not os.path.isabs(folder):
         return None
     return name, folder
 

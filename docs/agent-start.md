@@ -327,7 +327,9 @@ must keep its transcript fresh.
 `wait S [--timeout SECONDS]` blocks until session S wrote its result file (prints `result: PATH`, exit 0), or ended with no
 result (exit 1), or the deadline passed (exit 124; `SECONDS` is 1 to 43200 with no leading zero, default 2700). It only reads, so it takes no lock and a
 nested session may run it. Whichever harness the caller runs on, one background `agent-start wait S` replaces a hand-written
-poll of the result path. A `restart` or `resume` of S in that moment reads as ended: wait again after it.
+poll of the result path. Exit 1 is also an error (no such session, tmux unreachable: the reason is on stderr); the session
+ending reads `S ended with no result` on stdout, then `failed: PATH` when its failure note exists. A resumed session's earlier
+result counts as done. A `restart` or `resume` of S in that moment reads as ended: wait again after it.
 
 ## `stalled`
 

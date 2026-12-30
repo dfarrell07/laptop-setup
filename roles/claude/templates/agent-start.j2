@@ -135,6 +135,7 @@ usage: agent-start run --pair HARNESS/ACCOUNT (--content open|internal|personal|
        agent-start check (the same arguments as run)
        agent-start resume S --session-id UUID [--pid P]
        agent-start restart S --handoff FILE [--pid P [--transcript T --size N]]
+       agent-start wait S [--timeout SECONDS]
        agent-start list | status S | attach S | stop [--if-no-typing] [--if-dead] [--if-swarm PAIR DIR] S
        agent-start reap [--older-than 12h | --ended-only] [--dry-run]
        agent-start revive [S] [--dry-run]
@@ -214,7 +215,9 @@ stop     end it and remove its worktree when nothing would be lost (kept, and sa
          "kept-worktree: PATH"). --if-no-typing: refused when a key was pressed in an attached terminal within the hour, a
          control-mode client is attached or tmux does not say. --if-swarm PAIR DIR: refused unless the swarm started S, on PAIR with --dir DIR. --if-dead: refused while S runs
 wait     S [--timeout SECONDS]: block until S wrote its result (prints "result: PATH", exit 0), or ended without one (exit 1), or the
-         deadline passed (exit 124). SECONDS: 1 to 43200, no leading zero, default 2700. Read-only: run it as a background job
+         deadline passed (exit 124). SECONDS: 1 to 43200, no leading zero, default 2700. Exit 1 is also an error (no such session, tmux
+         unreachable: the reason is on stderr); "ended with no result" on stdout is the session, then "failed: PATH" when its failure note exists.
+         A resumed session's earlier result counts. Read-only: run it as a background job
 stalled  the running sessions that look stuck, one tab-separated line each: session, pair, kind and detail. Kind
          login, error, unchecked or limit: a sign-in or usage-limit phrase at the bottom of its screen, unchanged for 5
          minutes (login only when the account says it is signed out; limit-menu: claude waits for a key there). Kind
@@ -279,7 +282,7 @@ live_within() {
 	LIVE=''
 	[ -S "$SOCK" ] || return 0
 	out=$(PROBE_SECS=$1 PROBE_ERR=1 probe tmux -S "$SOCK" -f /dev/null list-sessions -F '#{session_name}') || rc=$?
-	case $rc in 0) LIVE=$out ;; 124) return 124 ;; *) live_failed "$out" ;; esac
+	case $rc in 0) LIVE=$out ;; 124) return 124 ;; 125) die "no trusted python3 for the tmux deadline" ;; *) live_failed "$out" ;; esac
 }
 # When a session's screen last changed. window_activity: a detached session's session_activity never moves on output, only
 # on a client's keys, so it would call a working session idle since it started
@@ -2810,7 +2813,7 @@ wait) # one blocking call for any harness: run it as a background job, as agent-
 		live_within "$left" || late=1
 		[ ! -f "$RESULTS/$2.md" ] || { echo "result: $RESULTS/$2.md"; exit 0; }
 		[ -z "$late" ] || { echo "$2 wrote no result in $secs s"; exit 124; }
-		alive "$2" || { echo "$2 ended with no result"; exit 1; }
+		alive "$2" || { echo "$2 ended with no result"; [ ! -f "$RESULTS/$2.failed" ] || echo "failed: $RESULTS/$2.failed"; exit 1; }
 		[ "$SECONDS" -lt "$end" ] || { echo "$2 wrote no result in $secs s"; exit 124; }
 		[ "$left" -ge 2 ] && sleep 2 || sleep 1
 	done ;;

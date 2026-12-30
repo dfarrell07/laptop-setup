@@ -1721,6 +1721,10 @@ class AgentStartListStopReap(AgentStartBase):
         (self.state() / f'results/{gone}.md').unlink()
         out = self.start('wait', gone, '--timeout', '30')
         self.assertEqual((out.returncode, out.stdout), (1, f'{gone} ended with no result\n'), out.stderr)
+        note = self.state() / f'results/{gone}.failed'
+        note.write_text('it ended before it was up\n')
+        out = self.start('wait', gone, '--timeout', '30')
+        self.assertEqual((out.returncode, out.stdout), (1, f'{gone} ended with no result\nfailed: {note}\n'), out.stderr)
         t0 = time.time()
         out = self.start('wait', busy, '--timeout', '2')  # still running, nothing written
         self.assertEqual((out.returncode, out.stdout), (124, f'{busy} wrote no result in 2 s\n'), out.stderr)
