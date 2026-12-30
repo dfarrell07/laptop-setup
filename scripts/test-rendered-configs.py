@@ -911,7 +911,7 @@ class RenderedConfigTests(unittest.TestCase):
     def test_mac_bar_amounts_are_at_most_four_characters(self):
         amount = re.search(r'^amount\(\) \{.*?^\}$', self.read('sketchybar_status'), re.M | re.S).group(0)
         cases = {0: '0.0M', 300 * 2**10: '0.2M', 54 * 2**20: '54M', 999 * 2**20: '999M', 1000 * 2**20: '0.9G',
-                 1023 * 2**20: '0.9G', 2**30: '1.0G', 123 * 2**30: '123G'}
+                 1023 * 2**20: '0.9G', 2**30: '1.0G', 123 * 2**30: '123G', 999 * 2**30: '999G', 1000 * 2**30: '0.9T'}
         script = amount + ''.join(f'\namount x {b}; printf "%s|" "$x"' for b in cases)
         result = subprocess.run([SKETCHYBAR_BASH, '-c', script], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.stdout.split('|')[:-1], list(cases.values()), result.stderr)
@@ -934,13 +934,13 @@ class RenderedConfigTests(unittest.TestCase):
                   '{"name":"volume","full_text":"VOL muted"},{"name":"wireless","full_text":"WIFI  63%"},'
                   '{"name":"time","full_text":"Tue 29 Dec 15:54"}]')
 
-        def run(width, second_fails):
+        def run(width, second_fails, reply='not-json'):
             with tempfile.TemporaryDirectory() as name:
                 script = self.read('bar_status').replace('fallback_chars=235', 'fallback_chars=1000')
                 self.assertIn('fallback_chars=1000', script)
                 Path(name, 'out.json').write_text(f'[{{"name":"eDP-1","active":true,"rect":{{"width":{width}}}}}]')
                 sway = (f'case "$*" in *get_outputs*) n=$(cat "{name}/n" 2>/dev/null || echo 0); echo $((n + 1)) > "{name}/n"; '
-                        f'if [ "$n" -ge 1 ] && [ {int(second_fails)} = 1 ]; then echo not-json; exit 0; fi; cat "{name}/out.json";; *) echo "[]";; esac')
+                        f'if [ "$n" -ge 1 ] && [ {int(second_fails)} = 1 ]; then echo {reply}; exit 0; fi; cat "{name}/out.json";; *) echo "[]";; esac')
                 arrays, result = self.run_bar(script, name, [blocks, 'sleep 20', blocks], {'swaymsg': sway})
                 self.assertEqual(len(arrays), 2, result.stderr)
                 return arrays
@@ -949,6 +949,8 @@ class RenderedConfigTests(unittest.TestCase):
         without_net = lambda arr: [b for b in arr if b['name'] != 'net']
         whole = run(5000, False)[1]
         kept, answered = run(600, True), run(600, False)
+        empty = run(600, True, "''")  # an empty reply is no answer either, where jq would exit 0 and clear the figures
+        self.assertEqual(without_net(empty[1]), without_net(answered[1]))
         self.assertEqual(without_net(kept[1]), without_net(answered[1]))
         self.assertLess(cells(answered[1]), cells(whole))  # it did shorten
         self.assertLess(cells(kept[1]), cells(whole))  # and kept the room the first query gave
@@ -2405,6 +2407,29 @@ class RenderedConfigTests(unittest.TestCase):
             items = self.run_sketchybar_script('sketchybar_workspaces', stubs, {'AEROSPACE': str(Path(name) / 'aerospace')})
             self.assertEqual({items[f'ws.{ws}']['drawing'] for ws in (*range(1, 11), 'S')}, {'off'})
 
+    def test_sketchybar_workspaces_keep_the_room_when_the_paint_hangs(self):
+        with tempfile.TemporaryDirectory() as name:
+            stub = Path(name)
+            for command, body in {'aerospace': 'case "$*" in "list-workspaces --focused") echo 1;; "list-workspaces --all") echo 1;;'
+                                  ' "list-workspaces --monitor all --visible") echo 1;; "list-modes --current") echo main;; esac',
+                                  'sketchybar': 'case "$*" in *--query*) echo \'{"w": 500}\';; *) exec perl -e \'sleep 20\';; esac'}.items():
+                (stub / command).write_text('#!/bin/sh\n' + body + '\n')
+                (stub / command).chmod(0o755)
+            cache = stub / '.cache/sketchybar'
+            cache.mkdir(parents=True)
+            (cache / 'room').write_text('1400000\n')
+            script = stub / 'workspaces.sh'
+            script.write_text(re.sub(r'^(PATH=\$\{PATH:-/usr/bin:/bin\}):.*$', r'\1', self.read('sketchybar_workspaces'), flags=re.M))
+            started = time.monotonic()
+            result = subprocess.run([SKETCHYBAR_BASH, str(script)], capture_output=True, text=True, timeout=30,
+                                    env={**os.environ, 'PATH': f'{stub}:{clean_system_path()}', 'HOME': name,
+                                         'SKETCHYBAR': str(stub / 'sketchybar'), 'AEROSPACE': str(stub / 'aerospace'),
+                                         'limit_seconds': '1'})
+            self.assertLess(time.monotonic() - started, 10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            # the display is narrower than the room kept, so a published figure would differ: it stays
+            self.assertEqual((cache / 'room').read_text(), '1400000\n')
+
     FIT_FIELDS = {  # item: the clear text, then the text at the last level
         'cpu': ('CPU 05%', '05'), 'temp': ('57°C', '57'), 'gpu': ('GPU 7%', '7'), 'pwr': ('PWR 14W', '14W'),
         'fan': ('FAN 20%', '20'), 'load': ('LOAD 1.20 1.10 1.00', '1.20'), 'ram': ('RAM 12.3/16', '12.3/16'),
@@ -2612,7 +2637,7 @@ class RenderedConfigTests(unittest.TestCase):
     def test_sketchybar_workspaces_measure_the_room_left_on_the_narrowest_display(self):
         with tempfile.TemporaryDirectory() as name:
             query = Path(name, 'bar-query')
-            query.write_text('#!/bin/sh\n[ "$1" = --query ] && printf \'"w":2560.0000,\\n "w": 1470.0000,\\n\'\n')
+            query.write_text('#!/bin/sh\n[ "$1" = --query ] && printf \'"w":2560.0000,\\n "w": 1470.0000,\\n\'\nexit 0\n')  # a paint exits 0, as sketchybar does
             query.chmod(0o755)
             ten = '\\n'.join(map(str, range(1, 11)))
             stubs = {'__dir': name, 'aerospace': f'case "$*" in *--all) printf "{ten}\\n";; *) echo main;; esac'}

@@ -65,7 +65,8 @@ done < <(limit "$sketchybar" --query displays 2>/dev/null)
 # Switched while this run was querying: start over, so as not to paint the old focus
 now=$(query list-workspaces --focused) || exit 0
 [[ $now == "$focused" ]] || exec "$BASH" "$0"
-limit "$sketchybar" "${args[@]}"
+# a paint that timed out or failed leaves the room as it was: the buttons it sized for may not be there
+limit "$sketchybar" "${args[@]}" || exit 0
 if [[ -n $min ]]; then
   room=$((min * 1000 - 16000 - used))
   ((room >= 0)) || room=0
