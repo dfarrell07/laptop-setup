@@ -9,7 +9,7 @@ Findings (id: when):
   untrusted     the catalog is not trusted (unsigned, edited since the touch, an old generation): nothing starts
   stale-clock   no tick for STALE_MINUTES (the timer is not running), or none ever (two looks in a row: a machine that has just
                 woken runs its timers in any order)
-  stopped:<id>  the task was stopped by a config or catalog bug and stays stopped until the owner fixes the catalog
+  stopped:<id>  the task was stopped by a config or catalog bug and stays stopped until an agent stages a fix and it is signed
   failed:<id>   the task's last outcome is failed, no-result, stuck or lost
   failing:<id>  `delegate run` (or a prefetch) has failed to start the task FAIL_STREAK times in a row (status --json `fails`)
   starved:<id>  the task has been due, or has had fetched work queued, and not started for STARVED_HOURS of watched time while
@@ -22,8 +22,9 @@ Findings (id: when):
                 start failed that many times in a row (`elastic.fails`: a signed-out or broken delegate); not while the
                 filler is off, paused or not in the catalog (`elastic_enabled` false)
 
-A finding that needs the owner at the machine (untrusted, stopped, stale-clock, unavailable) is also added to `todo-here` and
-removed when it clears; an add or a removal that fails is tried again on the next run. Every finding appearing or clearing is
+An untrusted catalog needs the owner's touch and is added to `todo-here` at once. An agent can repair the others that stop runs
+(stopped, stale-clock, unavailable), so those are added only after OWNER_AFTER_HOURS of watched time: by then no agent works
+here. Each is removed when it clears; an add or a removal that fails is tried again on the next run. Every finding appearing or clearing is
 one line in the alerts log. The summary goes to stdout. Exit 0 when nothing is wrong, 1 when something is, 2 on bad usage, 3
 when the watcher itself broke (a traceback on stderr; the systemd unit counts only 0 and 1 as success).
 
@@ -48,6 +49,7 @@ import traceback
 
 STALE_MINUTES = 10
 STARVED_HOURS = 24
+OWNER_AFTER_HOURS = 6  # what an agent can repair becomes the owner's after this much watched time
 GAP_SECONDS = 25 * 60  # looks further apart than this (a sleeping machine, a stopped timer) add nothing to a wait
 FAIL_STREAK = 3
 CALL_TIMEOUT = 60
@@ -70,20 +72,22 @@ LOG_LIMIT = 200000
 # what is signed and waits for a yes. Never `delegate-cron sign --bump` here: that signs whatever the installed catalog now holds, unseen.
 SIGN_COMMAND = 'cd ~/laptop-setup && make fleet-sign'
 
-# finding kind -> what the owner has to do at the machine, or None when a log line is enough
+# When an agent has not repaired a finding in OWNER_AFTER_HOURS, what the owner can do is get the agents going again
+AGENTS_COMMAND = 'agent-swarm status; logins'
+
+# finding kind -> what the owner has to do at the machine; for any other kind a log line is enough
 OWNER_NEEDS = {
     'untrusted': ('YubiKey touch', 'Sign the delegate-cron catalog again',
                   SIGN_COMMAND,
                   'scheduled runs are off until the catalog is signed and trusted'),
-    'stopped': ('YubiKey touch', 'Sign the catalog again once an agent has staged a fix for the stopped delegate-cron task',
-                SIGN_COMMAND,
-                'a stopped task is never retried (a usage or content-class refusal is a catalog bug); signing it unchanged does not help'),
-    'stale-clock': ('in person', 'Check the delegate-cron timer',
-                    'systemctl --user status delegate-cron.timer (macOS: launchctl list | grep delegate-cron)',
-                    'no tick ran, so no scheduled run starts and nothing else reports it'),
-    'unavailable': ('in person', 'Find out why delegate-cron does not answer',
-                    'delegate-cron status; delegate-cron check',
-                    'its status fails, so the watcher cannot see any scheduled run and none may be starting'),
+    'stopped': ('in person', 'Get an agent going here: none has repaired a stopped delegate-cron task', AGENTS_COMMAND,
+                'a stopped task is never retried; an agent finds the cause and, where the catalog is at fault, stages the fix and '
+                'then lists the signing. Signing it unchanged does not help'),
+    'stale-clock': ('in person', 'Get an agent going here: none has repaired the delegate-cron timer', AGENTS_COMMAND,
+                    'no tick ran, so no scheduled run starts; an agent repairs the timer with no touch and no password'),
+    'unavailable': ('in person', 'Get an agent going here: none has repaired delegate-cron, which does not answer', AGENTS_COMMAND,
+                    'its status fails, so nobody can see any scheduled run and none may be starting; an agent repairs it with no '
+                    'touch and no password'),
 }
 
 
@@ -235,13 +239,47 @@ def confirm(found, before, suspects):
     return found, suspects
 
 
-def load_state(folder):
+def stand(found, before, data):
+    """{finding: {'awake': seconds, 'seen': epoch}}: how long each finding has stood, in watched time as for a waiting task."""
+    now_ts, stood = now(), {}
+    for finding in found:
+        prev = before.get(finding)
+        gap = now_ts - prev['seen'] if prev else 0
+        stood[finding] = {'awake': (prev['awake'] if prev else 0) + (gap if 0 < gap <= GAP_SECONDS else 0), 'seen': now_ts}
+    tasks = data['tasks'] if data else {}
+    for finding, prev in before.items():  # a run in progress is no repair: its failure keeps the time it has stood
+        view = tasks.get(finding[len('failed:'):]) if finding.startswith('failed:') and finding not in found else None
+        last = view.get('last') if isinstance(view, dict) else None
+        if isinstance(last, dict) and last.get('outcome') == 'started':
+            stood[finding] = {'awake': prev['awake'], 'seen': now_ts}
+    return stood
+
+
+def owner_due(finding, stood):
+    """Has an agent had its time to repair this finding? Only an untrusted catalog is the owner's at once."""
+    return finding == 'untrusted' or stood.get(finding, {}).get('awake', 0) >= OWNER_AFTER_HOURS * 3600
+
+
+def read_state(folder):
     try:
         with open(os.path.join(folder, 'state.json'), 'rb') as handle:
             raw = json.loads(handle.read(MAX_STATE_BYTES).decode('utf-8', 'replace'), parse_constant=no_constant)
     except (OSError, ValueError, RecursionError):
         raw = {}
-    raw = raw if isinstance(raw, dict) else {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def load_stood(folder):
+    """What `stand` recorded, or None when the state file is from a watcher that did not record it."""
+    raw = read_state(folder).get('stood')
+    if not isinstance(raw, dict):
+        return None
+    return {k: {'awake': max(0, int(v['awake'])), 'seen': int(v['seen'])} for k, v in raw.items()
+            if FINDING_RE.match(k) and isinstance(v, dict) and num(v.get('awake')) and num(v.get('seen'))}
+
+
+def load_state(folder):
+    raw = read_state(folder)
 
     def section(name):
         return raw.get(name) if isinstance(raw.get(name), dict) else {}
@@ -263,11 +301,12 @@ def load_state(folder):
     return findings, tracked, todos, suspects
 
 
-def save_state(folder, findings, tracked, todos, suspects):
+def save_state(folder, findings, tracked, todos, suspects, stood):
     fd, tmp = tempfile.mkstemp(dir=folder, prefix='.state.')
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-            json.dump({'findings': findings, 'pending': tracked, 'todos': todos, 'suspects': suspects}, handle, sort_keys=True)
+            json.dump({'findings': findings, 'pending': tracked, 'todos': todos, 'suspects': suspects,
+                       'stood': stood}, handle, sort_keys=True)
         os.replace(tmp, os.path.join(folder, 'state.json'))
     except BaseException:
         try:
@@ -393,7 +432,7 @@ def closed_lately(folder):
         return False
 
 
-def sync_todos(found, todos, persist=None):
+def sync_todos(found, todos, stood, persist=None):
     """The ids whose todo is open after this run: a call that fails leaves the id as it was, to be tried on the next run.
     `persist(todos)` writes the record down after each call that changed it."""
     todos = dict(todos)
@@ -420,9 +459,15 @@ def sync_todos(found, todos, persist=None):
             continue
         if finding in todos:
             todos[finding] = 0  # open again after a failed removal
+            if not owner_due(finding, stood) and calls < MAX_TODO_CALLS and time.monotonic() < deadline and not STOPPING:
+                calls += 1  # written by an older watcher, whose text asks for what an agent does; it comes back if none has
+                if todo('done', todo_id(finding)) == 0:
+                    del todos[finding]
+                    if persist:
+                        persist(todos)
             continue
         step = owner_step(kind, text)
-        if step is None:
+        if step is None or not owner_due(finding, stood):
             continue
         if calls >= MAX_TODO_CALLS or time.monotonic() > deadline or STOPPING:
             break
@@ -462,7 +507,7 @@ def close_todos(folder):
         else:
             log_line(folder, 'GIVE-UP %s (todo-here would not close it; the watcher is being removed)' % finding)
     if todos:
-        save_state(folder, before, tracked, left, suspects)
+        save_state(folder, before, tracked, left, suspects, load_stood(folder) or {})
     for finding in closed:
         log_line(folder, 'CLOSE %s (the watcher is being removed)' % finding)
     if not left and not STOPPING:
@@ -513,13 +558,14 @@ def run(argv):
     data, why = read_status()
     found, waits = find_problems(data, why, before, tracked)
     found, suspects = confirm(found, before, suspects)
+    stood = stand(found, load_stood(folder) or {}, data)
     for finding in sorted(set(found) - set(before)):
         log_line(folder, 'NEW   %s: %s' % (finding, found[finding]))
     for finding in sorted(set(before) - set(found)):
         log_line(folder, 'CLEAR %s' % finding)
-    save_state(folder, found, waits, todos, suspects)  # before the todo calls: a kill in the middle repeats no log line
-    todos = sync_todos(found, todos, lambda current: save_state(folder, found, waits, current, suspects))
-    save_state(folder, found, waits, todos, suspects)
+    save_state(folder, found, waits, todos, suspects, stood)  # before the todo calls: a kill in the middle repeats no log line
+    todos = sync_todos(found, todos, stood, lambda current: save_state(folder, found, waits, current, suspects, stood))
+    save_state(folder, found, waits, todos, suspects, stood)
     if not found:
         if not args.quiet:
             print('delegate-cron: all well')

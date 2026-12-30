@@ -611,15 +611,20 @@ by the unit as failed; `--quiet` prints nothing when well).
 
 | Finding | When | Owner step in `todo-here` |
 | --- | --- | --- |
-| `unavailable` | `delegate-cron` is missing, fails or prints no status, on two looks in a row | yes (look at it) |
+| `unavailable` | `delegate-cron` is missing, fails or prints no status, on two looks in a row | after 6 hours |
 | `untrusted` | the catalog is not trusted: nothing starts | yes (`make fleet-sign`); none before the first catalog (`delegate-cron-sign`) |
-| `stale-clock` | no tick for 10 minutes, or never, on two looks in a row (a machine just woken runs its timers in any order) | yes |
-| `stopped:ID` | delegate refused the task (exit 2 or 4) | yes (an agent stages the fix, then `make fleet-sign`) |
+| `stale-clock` | no tick for 10 minutes, or never, on two looks in a row (a machine just woken runs its timers in any order) | after 6 hours |
+| `stopped:ID` | delegate refused the task (exit 2 or 4) | after 6 hours |
 | `failing:ID` | `delegate run` (or a prefetch) failed to start the task 3 times in a row (`fails`) | no |
 | `failed:ID` | last outcome `failed`, `no-result`, `stuck`, `lost` or `expired` (a queued item that waited too long) | no |
 | `starved:ID` | due, or with fetched work queued, for 24 hours of watched time and not started, while ticks are fresh | no |
 | `elastic-failing` | 3+ elastic runs in a row bad (`elastic.bad`), or not started (`elastic.fails`); on, unpaused, in the catalog | no |
 | `paused`, `elastic-off` | someone paused it; the elastic filler stopped itself | no |
+
+Only an untrusted catalog needs the owner at once (a touch). An agent repairs the rest: the timer, the command, the cause of a
+stopped or failed task; where the catalog itself is at fault it stages the fix and then lists the signing. "After 6 hours" is watched
+time with the finding still there (`OWNER_AFTER_HOURS`): by then no agent works here, so the step asks the owner to get one going, not
+to repair anything.
 
 Every finding appearing or clearing is one line in `~/.local/state/delegate-cron-watch/alerts.log`. While `delegate-cron` itself
 is dead, or the catalog untrusted (it then lists no tasks), the earlier findings and waiting times stay, so a dead scheduler never
@@ -644,8 +649,9 @@ its newest half whenever it passes 200 kB. The watcher refuses to run as root an
 (`scripts/delegate-cron-health.py`) reads `delegate-cron status --json` at that moment and judges it with the watcher's rules,
 its two looks before a stale tick or no answer counts included.
 Standing agents have their own step, `agent-swarm-health`, from the record of the last ensure run.
-It adds `waiting:ID` for a task that has been due for 6 awake hours (from the watcher's record) and `watcher` when the service
-manager says the watcher's timer is not running or its last run crashed. A catalog that `verify` rejects is left to the step
+It adds `watcher` when the service manager says the watcher's timer is not running or its last run crashed. It holds a finding back
+while an agent has time to repair it: 6 hours for the kinds with an owner step above, a day for a failed run or a pause. A dead watcher
+counts no time, so then nothing is held back. A catalog that `verify` rejects is left to the step
 `delegate-cron-sign`. Run it by hand for one line and exit 0 (well), 1 (findings) or 2 (cannot tell).
 
 ## Failure modes

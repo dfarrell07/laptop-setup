@@ -992,6 +992,20 @@ class ActionTests(unittest.TestCase):
             self.assertEqual(verdict, 'todo', want)
             self.assertTrue(line.startswith(want), (want, line))
 
+    def test_the_delegate_cron_health_step_leaves_a_repair_to_the_agents_first(self):
+        failed = self.cron_status(tasks={'merges': {'last': {'outcome': 'failed', 'at': 1}}})
+        stopped = self.cron_status(tasks={'merges': {'last': None, 'stopped': 'refused'}})
+        for status, finding, hours, want in ((failed, 'failed:merges', 23, 'done'), (failed, 'failed:merges', 24, 'todo'),
+                                             (stopped, 'stopped:merges', 5, 'done'), (stopped, 'stopped:merges', 6, 'todo'),
+                                             (stopped, 'untrusted', 99, 'done')):  # not recorded yet: it has just begun
+            watcher = {'stood': {finding: {'awake': hours * 3600, 'seen': int(time.time())}}}
+            verdict, line = self.health_step(status, watcher=watcher)
+            self.assertEqual(verdict, want, (finding, hours, line))
+            self.assertIn(':merges', line)
+        verdict, line = self.health_step(failed, watcher={'stood': {}}, **self.WATCHER_STOPPED)
+        self.assertEqual(verdict, 'todo', line)  # a dead watcher counts no time: nothing is held back
+        self.assertIn('failed:merges', line)
+
     def test_the_delegate_cron_health_step_waits_for_a_second_look_as_the_watcher_does(self):
         woken = self.cron_status(last_tick=int(time.time()) - 660)
         self.assertEqual(self.health_step(woken)[0], 'done')
@@ -999,13 +1013,13 @@ class ActionTests(unittest.TestCase):
         confirmed = {'findings': {'stale-clock': 'no tick'}}
         self.assertEqual(self.health_step(woken, watcher=confirmed)[0], 'todo')
 
-    def test_the_delegate_cron_health_step_names_a_task_that_waited_through_the_night(self):
+    def test_the_delegate_cron_health_step_names_a_task_that_waited_a_day(self):
         status = self.cron_status(tasks={'merges': {'last': None, 'pending': True}})
-        for hours, want in ((5, 'done'), (7, 'todo')):
-            watcher = {'pending': {'merges': {'awake': hours * 3600, 'seen': int(time.time()) - 3600}}}
+        for hours, want in ((7, 'done'), (25, 'todo')):  # no account had room for a night: nothing for the owner to do
+            watcher = {'pending': {'merges': {'awake': hours * 3600, 'seen': int(time.time()) - 3600}}, 'stood': {}}
             verdict, line = self.health_step(status, watcher=watcher)
             self.assertEqual(verdict, want, (hours, line))
-        self.assertTrue(line.startswith('waiting:merges'), line)
+        self.assertTrue(line.startswith('starved:merges'), line)
 
     def test_the_delegate_cron_health_step_leaves_an_unsigned_catalog_to_the_sign_step(self):
         unsigned = self.cron_status(trust='unsigned', tasks={})
@@ -1037,7 +1051,7 @@ class ActionTests(unittest.TestCase):
 
     def test_the_delegate_cron_health_step_takes_a_new_start_as_a_moving_queue(self):
         now = int(time.time())
-        watcher = {'pending': {'merges': {'awake': 7 * 3600, 'seen': now - 3600, 'at': now - 7 * 3600}}}
+        watcher = {'pending': {'merges': {'awake': 25 * 3600, 'seen': now - 3600, 'at': now - 7 * 3600}}}
         for started, want in ((now - 600, 'done'), (now - 7 * 3600, 'todo')):
             task = {'last': {'outcome': 'ok', 'at': now - 60}, 'queued': 2, 'last_started_at': started}
             verdict, line = self.health_step(self.cron_status(tasks={'merges': task}), watcher=watcher)
