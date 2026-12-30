@@ -373,7 +373,8 @@ class AgentIssueTests(unittest.TestCase):
         claims = self.home / '.local/state/agent-issue/claims'
         (claims / '0123456789.json').write_text('{')  # a truncated write
         (claims / 'notes.json').write_text('{}')  # not a claim id
-        (self.home / '.local/state/agent-issue/issues/0123456788.json').write_text('{')
+        (claims / 'e\x1b[31m.json').write_text('{}')  # a name that would color the terminal
+        (self.home / '.local/state/agent-issue/issues/0123456788ab.json').write_text('{')
         for verb in ('stale', 'releasable'):
             done = self.run_tool(verb, agentd=True)
             self.assertEqual(done.returncode, 0, (verb, done.stderr))
@@ -381,9 +382,13 @@ class AgentIssueTests(unittest.TestCase):
         listed = self.run_tool('list', '--json', agentd=True)
         self.assertEqual(listed.returncode, 0, listed.stderr)
         self.assertEqual([(r['id'], r['state']) for r in json.loads(listed.stdout)], [(ident, 'queued')])  # the good one shows
-        self.assertIn('0123456788', listed.stderr)
+        self.assertIn('0123456788ab', listed.stderr)
+        self.assertNotIn('\x1b', listed.stderr)
+        self.configure(open_cap=2, daily_cap=2)  # one slot for the hidden claim file; the stray names take none
         self.assertEqual(self.take(), [claim])  # the queued developer is still started
-        self.assertIn('0123456789', self.run_tool('take', agentd=True).stderr)
+        taken = self.run_tool('take', agentd=True).stderr
+        self.assertIn('0123456789', taken)
+        self.assertIn('notes.json', taken)
 
     def test_a_claim_file_that_cannot_be_read_counts_toward_both_caps_at_take(self):
         first = self.request(self.add('One.'))

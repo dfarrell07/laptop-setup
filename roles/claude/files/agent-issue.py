@@ -157,13 +157,13 @@ def every(kind, unreadable=None):
 
 
 def readable(kind):
-    """The records of a kind that can be read, and how many files could not be: each is named on stderr, so one bad file
-    stops no developer."""
+    """The records of a kind that can be read, and how many claim-named files could not be: every bad file is named on
+    stderr, so one stops no developer."""
     unreadable = []
     records = every(kind, unreadable)
     for name, exc in unreadable:
         print('agent-issue: %s file %s: %s' % (kind[:-1], clean(name), exc), file=sys.stderr)
-    return records, len(unreadable)
+    return records, sum(1 for name, _ in unreadable if CLAIM.fullmatch(name[:-5]))
 
 
 def readable_claims():
