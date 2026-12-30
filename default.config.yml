@@ -495,8 +495,9 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   desktop_macos_widgets: (desktop_macos_bar: on with aerospace)  (roles/desktop/defaults) — desktop widgets on macOS, with
 #     desktop_widgets_location: {name: Town, lat: 0.0, lon: 0.0} (weather, waves and US storm alerts),
 #     desktop_widgets_tide_station: '0000000' (NOAA), desktop_widgets_beach_faces: 180 (compass degrees out to sea),
-#     desktop_widgets_beach_notes: [{months: 11-4, text: Whales pass, icon: whale}] (icons: roles/desktop/defaults) and
-#     desktop_widgets_clocks: [{label: Home}, {label: UTC, timezone: UTC}]; by default with desktop_i3status_timezones.
+#     desktop_widgets_wave_depth: 3 (metres of water the length of the waves is worked out for),
+#     desktop_widgets_beach_notes: [{months: 11-4, text: Whales pass, icon: whale}] (icons: roles/desktop/defaults),
+#     desktop_widgets_beach_fish: [{name: Mackerel, months: 5-9, water_c: [12, 20], where: pier, bait: feathers}].
 #     desktop_widgets_calendar: true (default false) adds a Calendar card with today's and tomorrow's next events. After
 #     `make apply CHUNK=desktop NOSUDO=1`, run `make calendar-access` yourself in a terminal and answer the macOS prompt
 #     (again after a change to calendar.swift rebuilds its app). Event titles and times stay on this machine; once
@@ -504,8 +505,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     Undo: set false, apply, then `tccutil reset Calendar local.laptop-setup.desktop-calendar`
 #     The location's lat/lon (2 decimals) is sent to api.open-meteo.com, marine-api.open-meteo.com and api.weather.gov,
 #     the tide station number to NOAA (api.tidesandcurrents.noaa.gov)
-#   desktop_i3status_timezones: []  (roles/desktop/defaults) — extra clocks on the Linux bar and the macOS widgets, as a {label, timezone}
-#     list, e.g. [{label: IN, timezone: Asia/Kolkata}]
+#   desktop_i3status_timezones: []  (roles/desktop/defaults) — extra clocks on the Linux bar, as a {label, timezone} list,
+#     e.g. [{label: IN, timezone: Asia/Kolkata}]
 #   desktop_bar_time_format: '%a %d %b %H:%M'  (roles/desktop/defaults) — local time on the Linux and macOS bars
 #     (strftime), e.g. '%Y-%m-%d %H:%M:%S'
 #   desktop_sway_output: "*"            (roles/desktop/defaults) — output scale and adaptive_sync apply to ("*": all)

@@ -70,10 +70,10 @@ def place(body, at, lat, lon):
     return altitude, azimuth % 360
 
 
-def crossings(start, end, lat, lon):
-    """The sunrises and sunsets between two times, as (time, whether it rises)."""
+def crossings(start, end, lat, lon, body=sun):
+    """When the sun or the moon rises and sets between two times, as (time, whether it rises)."""
     def up(at):
-        return place(sun, at, lat, lon)[0] + 0.833  # the disc's upper edge, lifted by the air
+        return place(body, at, lat, lon)[0] + 0.833  # the disc's upper edge, lifted by the air
     found, step = [], 600
     for i in range(int((end - start) // step) + 1):
         low, high = start + i * step, min(start + (i + 1) * step, end)

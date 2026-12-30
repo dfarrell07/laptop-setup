@@ -1,9 +1,9 @@
 ---
-# roles/desktop/tasks/macos_widgets.yml (macOS): our desktop widgets (desktop_macos_widgets): clocks, the beach now
+# roles/desktop/tasks/macos_widgets.yml (macOS): our desktop widgets (desktop_macos_widgets): the beach now
 # (tide, waves, wind, light, moon, storm alerts, what to look out for), the forecast, token quota, what waits on the
 # owner and what the agents are doing. files/widgets/collect.py gathers them (sky.py: sun and moon),
 # files/widgets/Widgets.swift draws them at the desktop's level, built here with the Command Line Tools' swiftc.
-# The location, tide station, beach notes and clocks are the machine's config.yml, never the repository's.
+# The location, tide station, beach notes and fish are the machine's config.yml, never the repository's.
 # desktop_widgets_calendar (default off) adds a small app, files/widgets/calendar.swift, that reads the calendar. Nothing
 # here starts it: calendar access is asked only by the owner's `make calendar-access`.
 
@@ -43,8 +43,9 @@
       ansible.builtin.copy:
         content: >-
           {{ {'location': desktop_widgets_location, 'tide_station': desktop_widgets_tide_station | string,
-              'clocks': desktop_widgets_clocks, 'beach_notes': desktop_widgets_beach_notes,
-              'beach_faces': desktop_widgets_beach_faces,
+              'beach_notes': desktop_widgets_beach_notes,
+              'beach_fish': desktop_widgets_beach_fish, 'beach_faces': desktop_widgets_beach_faces,
+              'wave_depth': desktop_widgets_wave_depth,
               'calendar': desktop_widgets_calendar | bool,
               'bar_height': (desktop_macos_bar_height | int) if desktop_macos_bar | bool else 0} | to_json }}
         dest: "{{ _desktop_widgets_dir }}/config.json"

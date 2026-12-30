@@ -2,15 +2,19 @@
 """Gather what the macOS desktop widgets show into one JSON file that Widgets.swift draws.
 
 Usage: collect.py CONFIG.json OUT.json. CONFIG: {"location": {"name", "lat", "lon"}, "tide_station": "1234567",
-"clocks": [{"label", "timezone"}], "beach_notes": [{"months": "11-4", "text", "icon"?}], "beach_faces": degrees,
-"bar_height": points (Widgets.swift alone reads it), "calendar": true for the Calendar card (calendar.swift reads the
-events)}; an empty location or station leaves its part out. OUT: {"clocks": [...], "cards": [{"title", "detail"?, "rows": [{"text",
-"detail"?, "color"?, "icon"?, "left"?, "target"?, "range"?, "chart"?, "name"?, "lead"?, "gap"?, "hidden"?}], "wide"?,
-"scene"?}]}; icon is an SF Symbol or one of LIFE, range a day's temperatures on the scale of all days, chart a curve (see
-chart()), scene the picture of the beach (see beach_card()). A row with a name is a list's: lead, name and text in
-columns, gap points below the one above, and hidden says how many a "+N more" row stands for.
-Network answers are cached beside OUT and a source that fails keeps its last answer, marked with its age. "generated" is
-when it was written: the viewer says so when that is old. A card that fails says so and leaves the others.
+"beach_notes": [{"months": "11-4", "text", "icon"?}], "beach_fish": [{"name", "months", "water_c"?: [low, high],
+"where"?, "bait"?, "weak"?, "closed"?}], "beach_faces": degrees, "wave_depth": metres, "bar_height": points (Widgets.swift
+alone reads it), "calendar": true for the Calendar card (calendar.swift reads the
+events)}; an empty location or station leaves its part out. OUT: {"cards": [{"title", "detail"?, "color"?, "rows":
+[{"text", "detail"?, "color"?, "icon"?, "left"?, "target"?, "range"?, "chart"?, "legend"?, "body"?, "name"?, "lead"?,
+"gap"?}], "column"?, "scene"?}]}; icon is an SF Symbol or one of LIFE, range a day's temperatures on the scale of all days,
+chart a curve (see chart()), legend pairs of a swatch and what it means, body the rows of text that wrap under a heading,
+scene the picture of the beach (see beach_card()). A row with a name is a list's: lead, name and text in columns, gap
+points below the one above. column: 2 is the screen's middle, one card from top to bottom, 3 the one beside it, else the
+left. A card's color is that of its detail.
+Temperatures are in degrees Celsius. Network answers are cached beside OUT and a source that fails keeps its last answer,
+marked with its age. "generated" is when it was written: the viewer says so when that is old. A card that fails says so
+and leaves the others.
 """
 import datetime as dt
 import importlib.util
@@ -47,8 +51,7 @@ STANDING = re.compile(r'^[ \t]*(?:[-*] )?Standing:[ \t]*(\S.*)')  # as agent-han
 NEEDS = (('root', 'root password', 'lock.fill'), ('touch|yubikey', 'YubiKey', 'key.fill'),
          ('browser|sso|login', 'browser', 'globe'), ('review', 'review', 'arrow.triangle.pull'),
          ('', 'in person', 'hand.raised.fill'))
-EACH = 3  # steps shown per group
-NOTE = 48  # characters of a note: well inside half the column
+NOTE = 160  # characters of a note: more than its column shows, so the viewer cuts it at the edge
 PAIRS = {'(': ')', '[': ']', '{': '}', '"': '"', '`': '`', '“': '”', "'": "'"}
 # a line that starts something else, so the one before it has not wrapped onto it
 BLOCK = re.compile(r'\s*(?:$|#|\||```|[-*+] |\d+[.)] )|[A-Z][\w /-]{0,30}:(?:\s|$)')
@@ -72,8 +75,8 @@ def icon(code, day=True):
 
 def chart(kind, start, end, values, points, marks):
     """What a curve needs: its time span, the scale (the lowest and highest of values, which may cover more than this
-    curve), its unbroken runs of [time, value] points and the marked ones: {"at", "value", "text", "detail"?, "icon"?,
-    "above"?}."""
+    curve), its unbroken runs of [time, value] points and the marked ones: {"at", "value", "text", "detail"?, "icon"?}.
+    A curve to compare it with is its "guide"."""
     return {'kind': kind, 'start': start, 'end': end, 'low': min(values), 'high': max(values), 'runs': points,
             'marks': marks}
 
@@ -168,6 +171,7 @@ def alert_rows(data):
             except (AttributeError, TypeError, ValueError, OverflowError):
                 pass  # a date that cannot be read: the alert without it
         rows.append(row(f"{info.get('event', 'Alert')}{suffix}", color, icon='exclamationmark.triangle.fill'))
+    rows.sort(key=lambda r: r['color'] != 'bad')  # a short screen cuts the last first
     return rows + ([row('an alert cannot be read', 'warn')] if bad else [])
 
 
@@ -175,7 +179,7 @@ def forecast(cache, place, get=fetch):
     """Open-Meteo's weather here, now and for five days, and its age. Two cards read it."""
     query = urllib.parse.urlencode({
         'latitude': place['lat'], 'longitude': place['lon'], 'timezone': 'auto', 'forecast_days': 5,
-        'temperature_unit': 'fahrenheit', 'wind_speed_unit': 'mph', 'timeformat': 'unixtime',
+        'wind_speed_unit': 'mph', 'timeformat': 'unixtime',
         'current': 'temperature_2m,apparent_temperature,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,'
                    'wind_gusts_10m',
         'hourly': 'temperature_2m,weather_code,is_day',
@@ -240,7 +244,7 @@ def air_now(data):
         code = current['weather_code']
         kind = ('storm' if code >= 95 else 'snow' if code in (71, 73, 75, 77, 85, 86) else 'fog' if code in (45, 48)
                 else 'rain' if code >= 51 else '')
-        scene['air'] = {'text': f"{number(current['temperature_2m']):.0f}°",
+        scene['air'] = {'text': f"{number(current['temperature_2m']):.0f}°C",
                         'detail': f"{WEATHER.get(code, '')}, feels {number(current['apparent_temperature']):.0f}°".lstrip(', '),
                         'cloud': min(max(number(current['cloud_cover']) / 100, 0), 1), 'kind': kind,
                         'heavy': code in (65, 75, 82, 95, 96, 99)}
@@ -262,21 +266,32 @@ def waves(cache, place, get=fetch):
     """The sea near here from Open-Meteo's marine model, and the answer's age."""
     query = urllib.parse.urlencode({
         'latitude': place['lat'], 'longitude': place['lon'], 'timeformat': 'unixtime', 'forecast_days': 1,
-        'length_unit': 'imperial', 'temperature_unit': 'fahrenheit',
+        'length_unit': 'imperial', 'temperature_unit': 'celsius',
         'current': 'wave_height,wave_period,sea_surface_temperature'})
     return cached(cache, 'waves', f'https://marine-api.open-meteo.com/v1/marine?{query}', 900, has('current', dict), get)
 
 
-def sea_now(data):
+def wavelength(period, depth):
+    """Metres from crest to crest in water this deep: linear wave theory, L = gT²/2π tanh(2πd/L)."""
+    deep = length = 9.81 * period ** 2 / (2 * math.pi)
+    for _ in range(60):  # the mean of two steps: they fall on either side of it
+        length = (length + deep * math.tanh(2 * math.pi * depth / length)) / 2
+    return length
+
+
+def sea_now(data, depth=3):
     """The waves and the water of the picture."""
     current, scene = data['current'], {}
     try:
         height, period = number(current['wave_height'], 1), number(current['wave_period'])
-        scene['waves'] = {'height': height, 'period': period, 'text': f'waves {height:.1f} ft'}
+        scene['waves'] = {'height': height, 'period': period, 'text': f'{height:.1f} ft'}
+        if period > 0 and depth > 0:  # the length holds at `depth`: they are much longer out where it is deep
+            scene['waves'] |= {'every': f'{period:.0f} s', 'length': f'{wavelength(period, depth) / 0.3048:.0f} ft',
+                               'depth': f'{depth / 0.3048:.0f} ft'}
     except (KeyError, TypeError, ValueError):
         pass
     try:
-        scene['water'] = f"water {number(current['sea_surface_temperature']):.0f}°"
+        scene['water_c'] = number(current['sea_surface_temperature'], 1)
     except (KeyError, TypeError, ValueError):
         pass
     return scene
@@ -329,6 +344,12 @@ def clock(at):
     return f'{dt.datetime.fromtimestamp(at):%H:%M}'
 
 
+def countdown(seconds):
+    """Time to go, to the minute: what the picture counts down to is hours away."""
+    minutes = int(seconds) // 60
+    return f'{minutes // 60}h {minutes % 60:02}m' if minutes >= 60 else f'{minutes}m'
+
+
 def tide_now(turns, curve, now):
     """The waterline of the picture, and where it is heading: up or down is what the next turn is, not a slope."""
     feet = level(turns, curve, now)
@@ -337,25 +358,26 @@ def tide_now(turns, curve, now):
     if feet is None or not coming or not last:
         return {}
     heights = [t[1] for t in turns]
-    minutes = int(coming[0] - now) // 60
-    until = f'{minutes // 60}h {minutes % 60:02}m' if minutes >= 60 else f'{minutes}m'
+    low, high = sorted((last[1], coming[1]))  # this tide's ends
+    at = min(max(feet, low), high)
     return {'tide': {'height': number(feet, 2), 'low': min(heights), 'high': max(heights), 'last': last[1],
-                     'next': coming[1], 'rising': coming[2] == 'H', 'text': f'{number(feet, 1):.1f} ft',
-                     'way': 'Tide coming in' if coming[2] == 'H' else 'Tide going out',
-                     'turn': f"{'high' if coming[2] == 'H' else 'low'} in {until}"}}
+                     'rising': coming[2] == 'H', 'from': number(low, 2), 'to': number(high, 2),
+                     'top': f'{number(high, 1):.1f} ft', 'bottom': f'{number(low, 1):.1f} ft',
+                     'level': f'{number(at, 1):.1f} ft',
+                     'togo': f"{number(high - at if coming[2] == 'H' else at - low, 1):.1f} of {number(high - low, 1):.1f} ft to go",
+                     'until': f"{'high' if coming[2] == 'H' else 'low'} in {countdown(coming[0] - now)}"}}
 
 
-def tide_row(turns, curve, now, nights):
-    """The sea from just before now to a day ahead, its turns marked and the night shaded."""
+def tide_row(turns, curve, now):
+    """The sea from just before now to a day ahead, its next turns marked."""
     start, end = now - 2 * 3600, now + 26 * 3600
     points = [p for p in curve if start - 1800 <= p[0] <= end + 1800]  # to both edges
-    marks = [{'at': at, 'value': feet, 'text': f'{number(feet, 1):.1f} ft', 'detail': clock(at), 'above': kind == 'L'}
-             for at, feet, kind in turns if start <= at <= end]
+    marks = [{'at': at, 'value': feet, 'text': f"{'High' if kind == 'H' else 'Low'} {clock(at)}",
+              'detail': f'{number(feet, 1):.1f} ft'} for at, feet, kind in turns if now < at <= end]
     if not points and not marks:
         return []
-    return [row('', chart={
-        **chart('sea', start, end, [p[1] for p in points] + [m['value'] for m in marks], runs(points, 1800), marks),
-        'nights': nights})]
+    return [row('', chart=chart('sea', start, end, [p[1] for p in points] + [m['value'] for m in marks],
+                                runs(points, 1800), marks))]
 
 
 def evening(at):
@@ -381,48 +403,31 @@ def tide_events(turns, now):
             continue
         at, feet, _ = max(ahead, key=lambda t: sign * t[1])
         if sign * feet > ranked[int(len(ranked) * 0.97)]:
-            # tide_row's chart already says the height of a turn it labels: not one at its far edge, and not a low
-            # under the boat
-            charted = now + (5400 if kind == 'L' else 0) < at <= now + 25 * 3600
-            height = '' if charted else f', {number(feet, 1):.1f} ft'
-            rows.append(row(f'Unusually {name} tide{height} {dt.datetime.fromtimestamp(at):%a %H:%M}',
+            rows.append(row(f'Unusually {name} tide, {number(feet, 1):.1f} ft {dt.datetime.fromtimestamp(at):%a %H:%M}',
                             icon='arrow.up.to.line' if sign > 0 else 'arrow.down.to.line'))
     return rows
 
 
 def sky_now(sky, place, now):
-    """The light of the picture: the sun, the moon and the sun's way across today, by altitude and by x, from 0 at the
-    left to 1 at the right as seen looking toward the equator (east to west north of it, west to east south of it). x is
-    how far east or west it stands, which never jumps, as an azimuth does for a body passing behind the viewer. All
-    computed."""
+    """The sun and the moon of the picture. Each goes round a loop that the horizon halves, by time and not by altitude,
+    so that the way left to the horizon is the time left: x is where it is between the loop's ends (0 left, 1 right, as
+    seen looking toward the equator) and to the end it is heading for. One that neither rose nor sets within a day or so,
+    as near the poles, has no place on it. up is its altitude, which the light follows."""
     lat, lon = place['lat'], place['lon']
 
-    def spot(body, at):
-        up, azimuth = sky.place(body, at, lat, lon)
-        east = math.cos(math.radians(up)) * math.sin(math.radians(azimuth))
-        return {'x': round(0.5 - (east if lat >= 0 else -east) / 2, 4),
-                'up': round(up, 2)}
-    midnight = dt.datetime.combine(dt.date.fromtimestamp(now), dt.time()).timestamp()
-    path = [spot(sky.sun, midnight + i * 1200) for i in range(73)]
-    ahead = sky.crossings(now, now + 86400, lat, lon)
-    share = sky.lit(now)
-    scene = {'sun': spot(sky.sun, now), 'path': [p for p in path if p['up'] > -0.8],
-             'moon': {**spot(sky.moon, now), 'lit': round(share, 3), 'limb': round(sky.limb(now, lat, lon), 1),
-                      'text': f'{share * 100:.0f}%'}}
-    if ahead:
-        scene['turn'] = f"{'sunrise' if ahead[0][1] else 'sunset'} {clock(ahead[0][0])}"
-    return scene
-
-
-def nights(sky, place, now):
-    """When the sun is down in tide_row's day."""
-    start, end = now - 2 * 3600, now + 26 * 3600
-    found, down = [], start if sky.place(sky.sun, start, place['lat'], place['lon'])[0] <= -0.833 else None
-    for at, rises in sky.crossings(start, end, place['lat'], place['lon']):
-        if rises and down is not None:
-            found.append([down, at])
-        down = None if rises else at
-    return found + ([[down, end]] if down is not None else [])
+    def body(where, name):
+        found = sky.crossings(now - 26 * 3600, now + 26 * 3600, lat, lon, where)  # the moon's can be 25 hours apart
+        last = next((at for at, _ in reversed(found) if at <= now), None)
+        coming = next((c for c in found if c[0] > now), None)
+        spot = {'up': round(sky.place(where, now, lat, lon)[0], 2)}
+        if last is None or not coming:
+            return spot
+        at, rises = coming
+        part, right = (now - last) / (at - last), rises == (lat < 0)  # north of the equator it sets at the right
+        return {**spot, 'x': round(part if right else 1 - part, 4), 'to': int(right), 'below': rises,
+                'text': f"{name}{'rise' if rises else 'set'} {countdown(at - now)}"}
+    return {'sun': body(sky.sun, 'sun'), 'moon': {**body(sky.moon, 'moon'), 'lit': round(sky.lit(now), 3),
+                                                  'limb': round(sky.limb(now, lat, lon), 1)}}
 
 
 def sky_events(sky, place, now):
@@ -449,8 +454,8 @@ def in_season(months, month):
     return (month - first) % 12 <= (last - first) % 12
 
 
-def seasonal(notes, today):
-    """What the machine's own list says to look out for this month, three at a time, others each day."""
+def seasonal(notes, today, most=3):
+    """What the machine's own list says to look out for this month, most at a time, others each day."""
     if not isinstance(notes, (list, tuple)):
         return [], 1
     found, wrong = [], 0
@@ -461,17 +466,46 @@ def seasonal(notes, today):
                 found.append(row(str(note['text']), **({'icon': name} if name in LIFE else {})))
         except (KeyError, TypeError, ValueError, AttributeError):
             wrong += 1
-    first = today.toordinal() * 3 % len(found) if len(found) > 3 else 0
-    return (found + found)[first:first + min(len(found), 3)], wrong
+    first = today.toordinal() * most % len(found) if len(found) > most else 0
+    return (found + found)[first:first + min(len(found), most)], wrong
 
 
-def beach_card(cache, place, station, weather, notes=(), faces=None, now=None, get=fetch):
+def fishing(fish, today, water):
+    """The fish of the machine's own list to expect this month, those that like water this warm best first (None: not
+    known): three with where and on what, then the names of the others; and how many cannot be read. One marked weak
+    (seldom reported) or closed (not to be kept) is only among the others."""
+    if not isinstance(fish, (list, tuple)):
+        return [], 1
+    found, others, wrong = [], [], 0
+    for one in fish:
+        try:
+            low, high = (number(end, 1) for end in one.get('water_c') or (0, 0))
+            off = 0.5 if water is None or low == high else abs(water * 2 - low - high) / abs(high - low)
+            name = str(one['name'])
+            if in_season(one['months'], today.month):
+                if one.get('weak') or one.get('closed'):
+                    others.append(name + (' (closed)' if one.get('closed') else ''))
+                else:
+                    found.append((off, name, ', '.join(str(one[k]) for k in ('where', 'bait') if one.get(k))))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            wrong += 1
+    found.sort(key=lambda f: f[0])
+    others = [name for _, name, _ in found[3:]] + others
+    if not found and not others:
+        return [], wrong
+    rows = [row(f'Fish to expect in {today:%B}', 'dim')]
+    rows += [row(name, detail=how, icon='fish') for _, name, how in found[:3]]
+    return rows + ([row(f"also {', '.join(others)}", 'dim')] if others else []), wrong
+
+
+def beach_card(cache, place, station, weather, notes=(), faces=None, now=None, get=fetch, fish=(),
+               depth=None):
     """The beach now as one picture ("scene"), then where the tide is heading and what is worth looking out for. Each
     source fills its part of the scene, and one that fails leaves that part out and is named."""
     now = now or time.time()
     when = dt.datetime.fromtimestamp(now).astimezone()
     scene, events, missing, old = {}, [], [], []
-    turns, curve, dark = [], [], []
+    turns, curve = [], []
 
     def take(name, answer, use, limit=3600):
         """use(data) of an answer that is no older than limit; an older one says nothing about now."""
@@ -500,11 +534,10 @@ def beach_card(cache, place, station, weather, notes=(), faces=None, now=None, g
         # inland the marine model answers with nulls alone: no sea, which is no failure
         if not (sea and sea[0] and all(sea[0]['current'].get(k, 0) is None
                                        for k in ('wave_height', 'wave_period', 'sea_surface_temperature'))):
-            scene.update(take('waves', sea, sea_now) or {})
+            scene.update(take('waves', sea, lambda data: sea_now(data, tried('wave depth', number, depth or 3) or 3)) or {})
         sky = tried('sky', load, 'sky')
         if sky:
             scene.update(tried('sky', sky_now, sky, place, now) or {})
-            dark = tried('sky', nights, sky, place, now) or []
             events += tried('sky', sky_events, sky, place, now) or []
     facing = None if faces in (None, '') else tried('beach faces', number, faces, 1)
     if 'wind' in scene and facing is not None:  # how much of it blows out to sea (1) or in from it (-1)
@@ -517,7 +550,8 @@ def beach_card(cache, place, station, weather, notes=(), faces=None, now=None, g
         if 'tide' not in scene:
             missing.append('tides')
         events += tried('tides', tide_events, turns, now) or []
-    life, wrong = seasonal(notes, when)
+    catch, unread = fishing(fish, when, scene.get('water_c'))
+    life, wrong = seasonal(notes, when, 2 if catch else 3)
     scene['life'] = [r['icon'] for r in life if 'icon' in r]
     # alerts, then what is wrong with the card, then the rest: a short screen cuts the last rows
     rows = [r for r in events if 'color' in r]
@@ -531,8 +565,10 @@ def beach_card(cache, place, station, weather, notes=(), faces=None, now=None, g
         rows.append(row('the way the beach faces cannot be read', 'warn'))
     if wrong:
         rows.append(row(f'{wrong} of the beach notes cannot be read', 'warn'))
-    rows += tried('tides', tide_row, turns, curve, now, dark) or []
-    rows += [r for r in events if 'color' not in r] + life
+    if unread:
+        rows.append(row(f'{unread} of the fish cannot be read', 'warn'))
+    rows += tried('tides', tide_row, turns, curve, now) or []
+    rows += [r for r in events if 'color' not in r] + life + catch
     return {'title': (place or {}).get('name') or 'Beach', 'scene': scene, 'rows': rows}
 
 
@@ -552,44 +588,117 @@ def load(name, path=None):
     return module
 
 
+def pace(left, even):
+    """Where a bar ends against its tick, the one rule for every color: -1 it runs out early, 1 it has spare, 0 on pace.
+    The 5 points are tk's own band."""
+    return -1 if left < even - 0.05 else 1 if left > even + 0.05 else 0
+
+
 def token_row(account, reading, now):
-    """The meter and its tick are the longest window's, as is what the color says: quota about to lapse. A shorter
-    window that is nearly spent is in the text."""
+    """The meter and its tick are the longest window's, as is what the color says: the meter against the tick, and red
+    for spare that is about to be lost. Stripes say it cannot be used now, whatever the color."""
     name = account.get('target', '?')
     quota = reading(account, now)
     if quota is None:
-        return row(f'{name}  ?', 'dim')
-    pool = quota['long']
+        past = [p for p in account.get('pools') or [] if p.get('model') is None and p.get('reset') and p['reset'] <= now]
+        return row(name, 'dim', detail='refilled, not read since') if past else row(f'{name}  ?', 'dim')
+    pool, shown = quota['long'], quota['shown']
     window, reset, share = pool.get('window') or 0, pool['reset'] - now, number(pool['left'])
-    extra = {'target': number(min(max(reset / window, 0), 1), 3)} if window else {}
-    color = None
-    if quota['behind'] or quota['unstarted']:
-        color = 'bad' if reset < 48 * 3600 else 'warn'
-    elif share <= 0:
-        color = 'dim'
-    shown = quota['shown']
-    limit = (f"{(shown.get('window') or 0) / 3600:.0f}h limit {number(shown['left']):.0f}% ({left(shown['reset'] - now)})"
-             '  ·  ' if shown is not pool else '')
     old = ' (old)' if quota['stale'] else ''
-    return row(name, color, detail=f'{limit}{share:.0f}% left{old}, {left(reset)}',
-               left=number(pool['left'] / 100, 3), **extra)
+    have = f'{share:.0f}% left{old}'
+    hours = f"{(shown.get('window') or 0) / 3600:.0f}h"
+    if quota['refilled']:  # a shorter window's figure says nothing about the week: no meter for it
+        if share <= 0:
+            return row(name, 'dim', detail=f'refilled, not read since  \u00b7  {window / 3600:.0f}h back in {left(reset)}')
+        return row(name, 'dim', detail=f'refilled, not read since  \u00b7  {window / 3600:.0f}h: {have}')
+    extra = {'target': number(min(max(reset / window, 0), 1), 3)} if window else {}
+    # every window that is spent holds it up until the last of them is back
+    empty = [p['reset'] - now for p in account.get('pools') or []
+             if p.get('model') is None and p.get('left') is not None and number(p['left']) <= 0
+             and p.get('reset') and p['reset'] > now]
+    where = pace(share / 100, extra['target']) if 'target' in extra else 0
+    soon = reset < 48 * 3600
+    color = 'low' if where < 0 else ('bad' if soon else 'warn') if where > 0 else None
+    if color is None and quota['unstarted']:  # a week nobody has started: spare, though the bar is on its tick
+        color = 'bad' if soon else 'warn'
+        have = 'not started, ' + have
+    if quota['lapses']:
+        color = 'bad'
+    detail = f'{have}, resets in {left(reset)}'
+    if empty and share <= 0:  # nothing left at all: no state to color
+        color, detail = 'dim', f'used up{old}, back in {left(max(empty))}'
+    elif empty or account.get('verdict') == 'blocked':
+        extra['blocked'] = True
+        if quota['lapses']:
+            detail = f'{have}, lost in {left(reset)}'
+        if empty:
+            detail = f'blocked {left(max(empty))}  \u00b7  {detail}'
+        else:  # delegate stops at our share of someone else's account, or for a reason of its own
+            why = 'at our share' if str(account.get('why')).startswith('shared') else 'blocked'
+            detail = f'{why}  \u00b7  {detail.replace(", resets in", ",")}'
+    elif shown is not pool:
+        detail = f"{hours}: {number(shown['left']):.0f}% left ({left(shown['reset'] - now)})  \u00b7  {have}, {left(reset)}"
+    return row(name, color, detail=detail, left=number(share / 100, 3), **extra)
 
 
-def tokens_card(report, now=None, reading=None):
-    """One meter per subscription, the idle ones too: how much of its quota is left against what an even spend would
-    leave. Past that tick is quota about to lapse."""
+def overall(accounts, reading, now):
+    """What is left of all the subscriptions, and what an even spend would leave: the mean parts of their longest windows,
+    each counting the same, for their sizes are not known. None without one."""
+    found = []
+    for account in accounts:
+        try:
+            quota = reading(account, now) or {}
+            pool = quota.get('long') or {}
+            if pool.get('window') and not quota.get('refilled'):
+                found.append((number(pool['left'] / 100, 4), number(min(max((pool['reset'] - now) / pool['window'], 0), 1), 4)))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue  # its own row says so
+    return tuple(number(sum(part) / len(found), 3) for part in zip(*found)) if found else None
+
+
+def burn_down(path, total, now):
+    """The last week of overall() as a curve, from what this keeps of it, four times an hour. None before there is an hour."""
+    try:
+        saved = [[number(value, 3) for value in point] for point in json.loads(path.read_text())
+                 if len(point) == 3 and now - 7 * 86400 < point[0] < now]
+    except (OSError, ValueError, TypeError):
+        saved = []
+    points = [*saved, [now, *total]]
+    if not saved or now - saved[-1][0] >= 900:
+        path.write_text(json.dumps(points))
+    if now - points[0][0] < 3600:
+        return None
+    # a machine asleep for less than half a day: the line goes on
+    have, even = (runs([[p[0], p[i]] for p in points], 8 * 3600) for i in (1, 2))
+    return row('', chart={**chart('burn', points[0][0], now, (0, 1), have, []), 'guide': even})
+
+
+def tokens_card(report, now=None, reading=None, cache=None):
+    """All subscriptions together, now and over the last week, then one meter for each, the idle ones too: how much of its
+    quota is left against what an even spend would leave. Past that tick is quota about to lapse."""
     if not report:
         return {'title': 'Tokens', 'rows': [row('tk gave no answer', 'warn')]}
     reading = reading or load('tokens').reading
     now = now or time.time()
+    accounts = report.get('accounts', [])
     # logged out first: a short screen cuts the last rows
     rows = [row(f"{entry.get('target', '?')}  logged out", 'warn') for entry in report.get('unauthenticated') or []]
-    for account in report.get('accounts', []):
+    total, said = overall(accounts, reading, now), {}
+    if total:
+        have, even = total
+        rows.append(row('All together', {-1: 'low', 1: 'warn'}.get(pace(have, even)),
+                        detail=f'{have * 100:.0f}% left, {even * 100:.0f}% if spent evenly', left=have, target=even))
+        rows += filter(None, [tried('burn-down', burn_down, cache / 'tokens.json', total, now) if cache else None])
+        rows.append(row('', legend=[['good', 'bar: quota left, on pace'], ['tick', 'left if spent evenly'],
+                                    ['low', 'short of the tick: runs out early'], ['warn', 'past the tick: spare, use it'],
+                                    ['bad', 'spare, soon lost'], ['blocked', 'cannot be used now']]))
+        said = {'detail': ('spending faster than evenly', 'on pace', 'room to spend more')[pace(have, even) + 1]}
+    for account in accounts:
         try:
             rows.append(token_row(account, reading, now))
         except (KeyError, TypeError, ValueError, OverflowError):  # a figure that is none: that account alone
             rows.append(row(f"{account.get('target', '?')}  ?", 'dim'))
-    return {'title': 'Tokens', 'rows': rows or [row('no subscriptions', 'dim')]}
+    return {'title': 'Tokens', 'rows': rows or [row('no subscriptions', 'dim')], **said}
 
 
 def clause(text):
@@ -619,7 +728,8 @@ def brief(text, cut=False):
     while (at := unclosed(text)) is not None:  # one that opens early: its words without the mark
         text, cut = text[:at] + text[at + 1:] if at < NOTE // 2 else text[:at], True
     whole = text.rstrip(' ,:-\u2013\u2014')
-    return whole + '\u2026' if cut or whole != text.rstrip() else whole
+    whole = whole[:1].upper() + whole[1:]
+    return whole + '\u2026' if cut or len(whole) != len(text.rstrip()) else whole
 
 
 def todo_card(cache, now=None):
@@ -630,7 +740,7 @@ def todo_card(cache, now=None):
     try:
         count, at, unknown = map(int, (cache / 'owner-count').read_text().split()[:3])
     except (OSError, ValueError):
-        return {'title': title, 'wide': True, 'rows': [row('no count yet: make owner-todo', 'warn')]}
+        return {'title': title, 'column': 2, 'rows': [row('no count yet: make owner-todo', 'warn')]}
     try:
         lines = (cache / 'owner-steps').read_text(errors='replace').split('\n')
     except OSError:
@@ -652,53 +762,83 @@ def todo_card(cache, now=None):
         steps = sorted(groups[label], key=lambda r: 'color' in r)  # not ready last, else in the order to run them
         if not steps:
             continue
-        steps[0].update(lead=label, icon=symbol, gap=10 if rows else 4)
-        rows += steps[:EACH]
-        if len(steps) > EACH:
-            rows.append(row('', 'dim', name=f'+{len(steps) - EACH} more', hidden=len(steps) - EACH))
+        steps[0].update(lead=f'{label}  {len(steps)}', icon=symbol, gap=10 if rows else 4)
+        rows += steps
     if not rows:  # a count with no steps to show is not 'nothing', and neither is a check that could not tell
         rows = [row(f'{count} left: make owner-todo', 'warn') if count else
                 row('nothing found, but not every check ran', 'dim') if unknown else row('nothing', 'good')]
     rows = stale((now or time.time()) - at, 6 * 3600) + rows
-    return {'title': f'{title}  {count}' if count else title, 'wide': True, 'rows': rows,
-            **({'detail': f'{unknown} could not be checked'} if unknown else {})}
+    return {'title': f'{title}  {count}' if count else title, 'column': 2, 'rows': rows,
+            **({'detail': f'{unknown} could not be checked', 'color': 'warn'} if unknown else {})}
+
+
+def joined(lines, first):
+    """A text that starts a line, with the lines it wraps onto."""
+    parts = [first.strip()]
+    for more in lines:
+        if BLOCK.match(more):
+            break
+        parts.append(more.strip())
+    return ' '.join(parts)
 
 
 def standing(lines):
-    """What the first Standing: line says, with the lines it wraps onto; None without one."""
+    """What the first Standing: line says; None without one."""
+    return next((joined(lines[i + 1:], found[1]) for i, line in enumerate(lines) if (found := STANDING.match(line))), None)
+
+
+def doing(lines):
+    """What a handoff says is being done now: its Now: or Next: line, else the first open point under such a heading, else
+    the last one under an update's; without the time it was written. None when it says none of this."""
+    topic, points = None, {'now': [], 'update': []}
     for i, line in enumerate(lines):
-        if found := STANDING.match(line):
-            parts = [found[1].strip()]
-            for more in lines[i + 1:]:
-                if BLOCK.match(more):
-                    break
-                parts.append(more.strip())
-            return ' '.join(parts)
-    return None
+        if found := re.match(r'(?:[-*] )?(?:Now|Next):[ \t]*(\S.*)', line):
+            return joined(lines[i + 1:], found[1])
+        if found := re.match(r'#+ +(?:(now|next|in flight|current)|(update))?', line, re.I):
+            topic = 'now' if found[1] else 'update' if found[2] else None
+        elif topic and (found := re.match(r'(?:[-*]|\d+[.)]) +(\S.*)', line)):
+            text = joined(lines[i + 1:], re.sub(r'^(?:\d{4}-\d\d-\d\d )?~?\d?\d:\w\w:? ', '', found[1]))
+            if not re.search(r'\b(?:done|merged|closed|finished)\b', clause(text), re.I):
+                points[topic].append(text)
+    return points['now'][0] if points['now'] else points['update'][-1] if points['update'] else None
 
 
-def agents_card(handoffs, now=None):
-    """Named sessions with a handoff written in the last 12 hours, newest first, with what each says it is doing."""
+def session(name):
+    """A session's name as its handoff's file and owner-todo's list both have it."""
+    return re.sub(r'[\W_]+', '', name).lower()
+
+
+def agents_card(handoffs, cache=None, now=None):
+    """Named sessions with a handoff written in the last 12 hours, newest first: what each is doing now, what for, and how
+    many of its steps wait on the owner."""
     now = now or time.time()
-    found = []
+    try:
+        queued = re.findall(r'^[^\t]* \[(.*)\]\t', (cache / 'owner-steps').read_text(errors='replace'), re.M) if cache else []
+    except OSError:
+        queued = []
+    queued, found = [session(name) for name in queued], []
     for path in handoffs.glob('named-*.md'):
         try:
             age = now - path.stat().st_mtime
             done = path.with_suffix('.done')
             if age > 12 * 3600 or (done.exists() and done.stat().st_mtime >= path.stat().st_mtime):
                 continue
-            lines = path.read_text(errors='replace').splitlines()
+            lines = path.read_text(errors='replace').replace('**', '').replace('`', '').splitlines()
         except OSError:
             continue
-        name = path.stem[len('named-'):].rsplit('-', 1)[0].replace('_s_', "'s ").replace('_', ' ').strip()
-        doing = standing(lines)
-        found.append((age, row(brief(clause(doing)) if doing else 'nothing standing', None if doing else 'dim', name=name,
-                               lead=f'{left(age)} ago' if age >= 60 else 'now')))
+        name = path.stem[len('named-'):].rsplit('-', 1)[0]
+        task, goal, steps = doing(lines), standing(lines), queued.count(session(name))
+        body = [row(brief(clause(text)), color) for text, color in ((task, None), (goal, 'dim' if task else None)) if text]
+        if steps:
+            body.append(row(f"{steps} step{'s' if steps > 1 else ''} waiting on you", 'warn'))
+        found.append((age, row(name.replace('_s_', "'s ").replace('_', ' ').strip(),
+                               detail=f'{left(age)} ago' if age >= 60 else 'now',
+                               body=body or [row('Its notes do not say what it is doing', 'dim')])))
     rows = [r for _, r in sorted(found, key=lambda pair: pair[0])]
-    if not rows:
-        return {'title': 'Agents', 'wide': True, 'rows': [row('no handoff in the last 12 h', 'dim')]}
-    rows[0]['gap'] = 4
-    return {'title': 'Agents', 'wide': True, 'rows': rows, 'detail': 'by last handoff'}
+    return {'title': 'Agents', 'column': 3, 'rows': rows or [row('no notes from any in the last 12 h', 'dim')]}
+
+
+EVENTS = 3  # shown per day of the calendar
 
 
 def calendar_events(app, answer):
@@ -740,12 +880,12 @@ def calendar_card(cache, app, now=None, get=None):
     first, second = days.values()
 
     def few(rows):
-        more = len(rows) - EACH
-        return rows if more <= 0 else rows[:EACH] + [row(f'+{more} more', 'dim', hidden=more)]
+        more = len(rows) - EVENTS
+        return rows if more <= 0 else rows[:EVENTS] + [row(f'+{more} more', 'dim')]
 
-    rows = few(first) or [row('nothing more today' if second else 'nothing today or tomorrow', 'dim', hidden=0)]
+    rows = few(first) or [row('nothing more today' if second else 'nothing today or tomorrow', 'dim')]
     if second:
-        rows += [row('Tomorrow', 'dim', hidden=0)] + few(second)
+        rows += [row('Tomorrow', 'dim')] + few(second)
     return {'title': title, 'rows': stale(age, 900) + rows}
 
 
@@ -769,15 +909,8 @@ def clean(value):
     return re.sub(r'\s*[^\S ]\s*', ' ', text).strip()[:200]  # line breaks and tabs; spaces that align stay
 
 
-def readable(board):
-    board['clocks'] = [{k: clean(c.get(k) or '') for k in ('label', 'timezone')}
-                       for c in board['clocks'] if isinstance(c, dict)]
-    board['cards'] = tidy(board['cards'])
-    return board
-
-
 def tidy(value):
-    """The same, its strings cleaned."""
+    """The same, every string in it cleaned."""
     if isinstance(value, dict):
         return {k: tidy(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
@@ -799,32 +932,30 @@ def located(location):
 def collect(config, cache, home):
     place, station = config.get('location') or {}, str(config.get('tide_station') or '')
     cards, weather = [], None
-    clocks = config.get('clocks') or []
-    if not (isinstance(clocks, list) and all(isinstance(c, dict) for c in clocks)):
-        cards.append({'title': 'Clocks', 'rows': [row('the clocks cannot all be read', 'warn')]})
-        clocks = clocks if isinstance(clocks, list) else []
     place = tried('location', located, place)
     unread = place is None
     if place:
         weather = tried('Weather', forecast, cache, place)
     if place or station:
         cards.append(guarded('Beach', beach_card, cache, place, station, weather, config.get('beach_notes') or [],
-                             config.get('beach_faces')))
+                             config.get('beach_faces'), None, fetch, config.get('beach_fish') or [],
+                             config.get('wave_depth')))
         if unread:  # else its weather and alerts would be gone without a word
             cards[-1]['rows'].insert(0, row('the location cannot be read', 'warn'))
     if config.get('calendar') is True:
         app = home / '.local/share/laptop-setup/widgets/DesktopCalendar.app'
         cards.append(guarded('Calendar', calendar_card, cache, app))
     local = home / '.local/bin'
-    cards.append(guarded('Tokens', tokens_card, run_json([str(local / 'delegate'), 'tokens', '--json'])))
-    # last of the left column: a short screen cuts it
+    # last of the weather's column: a short screen cuts it
     if place:
         cards.append(guarded('Forecast', weather_card, *(weather or (None, 0))))
     elif unread:
         cards.append({'title': 'Forecast', 'rows': [row('the location cannot be read', 'warn')]})
     cards.append(guarded('Waiting on you', todo_card, home / '.cache/laptop-setup'))
-    cards.append(guarded('Agents', agents_card, home / '.local/state/agent-handoff'))
-    return readable({'generated': time.time(), 'clocks': clocks, 'cards': cards})
+    cards.append(guarded('Agents', agents_card, home / '.local/state/agent-handoff', home / '.cache/laptop-setup'))
+    cards.append(guarded('Tokens', tokens_card, run_json([str(local / 'delegate'), 'tokens', '--json']),
+                         None, None, cache) | {'column': 3})
+    return tidy({'generated': time.time(), 'cards': cards})
 
 
 def main(argv):

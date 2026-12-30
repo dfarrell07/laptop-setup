@@ -154,8 +154,7 @@ desktop_i3status_vpns: >-
 # Status-bar disk fields, in order ("/ 120/477G": free out of the size, the unit once when both share it); unmounted
 # paths are skipped. / is the whole btrfs volume (/home, containers, VMs); /tmp is RAM-backed tmpfs, so it shows memory that builds can fill
 desktop_i3status_disks: [/, /tmp]
-# Extra clocks after local time on the Linux bar (and on the macOS widgets), e.g. teammates' zones; label before the
-# weekday and time; [] disables.
+# Extra clocks after local time on the Linux bar, e.g. teammates' zones; label before the weekday and time; [] disables.
 # Example (config.yml): desktop_i3status_timezones: [{label: IN, timezone: Asia/Kolkata}]
 desktop_i3status_timezones: []
 # Local time on both bars (strftime; the Linux bar's team clocks keep "%a %H:%M"). ISO with seconds: '%Y-%m-%d %H:%M:%S'
@@ -700,20 +699,21 @@ desktop_chrome_search_engines:
   - {name: Flickr, keyword: flickr, url: "https://www.flickr.com/search/?text={searchTerms}"}
 desktop_chrome_search_engines_extra: []  # config.yml: more {name, keyword, url} entries (private ones belong here)
 
-# macOS desktop widgets (tasks/macos_widgets.yml): clocks, the beach now, the forecast, token quota, owner steps and the
-# agents. The location, tide station and beach notes are personal: set them in config.yml, never here.
+# macOS desktop widgets (tasks/macos_widgets.yml): the beach now, the forecast, token quota, owner steps and the
+# agents. The location, tide station, beach notes and fish are personal: set them in config.yml, never here.
 desktop_macos_widgets: "{{ desktop_macos_bar | bool }}"
 # a Calendar card: today's and tomorrow's next events. Off by default: it needs calendar access, which only the owner
 # gives (make calendar-access after the apply); until then the card only says so
 desktop_widgets_calendar: false
 desktop_widgets_location: {}  # {name, lat, lon}; empty: no weather or alerts (alerts come from the US weather service)
 desktop_widgets_tide_station: ''  # a NOAA CO-OPS station number; empty: no tides
-# What to look out for, by month (a range may span the new year); three of the month's show, others each day. icon, optional:
+# What to look out for, by month (a range may span the new year); two or three of the month's show, others each day. icon, optional:
 # whale, dolphin, seal, shark, fish, jellyfish, turtle, crab, shell, bird or butterfly. E.g. {months: 11-4, text: Whales
 # pass, icon: whale}
 desktop_widgets_beach_notes: []
+# The fish to expect, by month; those whose water_c (degrees Celsius, optional) suits the water now come first, three with
+# where and bait. weak: true (seldom reported) or closed: true (not to be kept now) puts one only in the line of others.
+# E.g. {name: Mackerel, months: 5-9, water_c: [12, 20], where: pier, bait: feathers}
+desktop_widgets_beach_fish: []
 desktop_widgets_beach_faces: ''  # compass degrees looking out to sea (180: south), for the windsock; empty: no windsock
-# label and IANA timezone (none: this machine's). The Linux bar's extra clocks are here too: the Mac bar has only its own.
-desktop_widgets_clocks: >-
-  {{ [{'label': 'Home'}, {'label': 'UTC', 'timezone': 'UTC'}]
-     + (desktop_i3status_timezones | rejectattr('timezone', 'equalto', 'UTC') | list) }}
+desktop_widgets_wave_depth: 3  # metres of water the waves' length is worked out for (it is far longer in deep water)
