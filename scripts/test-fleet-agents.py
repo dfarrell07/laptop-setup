@@ -413,6 +413,18 @@ class EnsureTests(Case):
         waits = {'agents': [{'name': 'mon', 'state': 'missing', 'why': 'logged out: asked again in 9 min'}]}
         self.assertEqual(self.ensure('on', json.dumps({**json.loads(PLAN_ON), **waits})), 0)
 
+    def test_every_session_in_the_way_is_named_at_once(self):
+        """agent-swarm exits 1 for a blocked agent: the refusal said to apply a signed spec, which was applied, and named no session."""
+        plan = json.dumps({'result': 'failed', 'spec': 3, 'start_possible': False, 'agents': [
+            {'name': 'a', 'state': 'blocked', 'session': 's-a', 'why': 'a session of that name that the swarm did not start is there: left alone'},
+            {'name': 'b', 'state': 'missing', 'why': 'cannot start: s-b has the title of B'},
+            {'name': 'c', 'state': 'missing', 'why': 'cannot start: s-c has the title of C'}]})
+        with self.assertRaises(fa.Refusal) as caught:
+            self.ensure('on', plan, 1)
+        for part in ('a is blocked (s-a): ', 'b cannot start: s-b', 'c cannot start: s-c', 'config.yml is not changed'):
+            self.assertIn(part, str(caught.exception))
+        self.assertNotIn('apply a signed spec', str(caught.exception))
+
     def test_a_plan_without_start_possible_is_refused_before_any_edit_and_says_what_it_waits_for(self):
         plan = {**json.loads(PLAN_OK)}
         del plan['start_possible']
