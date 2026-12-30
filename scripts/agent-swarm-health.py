@@ -10,6 +10,7 @@ Exit status: 0 nothing wrong (the ensure switch off here, or the last run was we
 import argparse
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -70,7 +71,9 @@ def check(config_path, record, platform=sys.platform):
     if problem:
         return 1, problem
     try:
-        data = json.loads(record.read_text())
+        # never through a link, never a wait on a pipe, never more than a record's size
+        with open(os.open(record, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as handle:
+            data = json.loads(handle.read(65536))
         result, running, total = str(data['result'])[:30], int(data['running']), int(data['spec'])
         age = int(time.time() - data['at'])
         # asleep or off since is not late: after a boot the clock is small again, so this counts from the boot

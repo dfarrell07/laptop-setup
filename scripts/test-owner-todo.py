@@ -908,7 +908,9 @@ class ActionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             (folder / 'config.yml').write_text(config)
-            if record is not None:
+            if isinstance(record, Path):  # the record as a link to it
+                (folder / 'ensure.json').symlink_to(record)
+            elif record is not None:
                 (folder / 'ensure.json').write_text(record if isinstance(record, str) else json.dumps(record))
             listed = '1 0 com.x.claude-agent-swarm-ensure' if timer == 'active' else '1 0 com.x.other'
             for name, body in {'systemctl': f'echo {timer}; [ {timer} = active ]', 'launchctl': f'echo "{listed}"'}.items():
@@ -948,6 +950,10 @@ class ActionTests(unittest.TestCase):
             verdict, line = self.swarm_step(record, timer=timer)
             self.assertEqual(verdict, 'todo', (want, line))
             self.assertTrue(line.startswith(want), (want, line))
+        with tempfile.TemporaryDirectory() as directory:
+            elsewhere = Path(directory) / 'well.json'
+            elsewhere.write_text(json.dumps(well))
+            self.assertTrue(self.swarm_step(elsewhere)[1].startswith('no readable record'))
 
     def test_the_delegate_cron_health_step_is_done_while_runs_work_or_it_is_off(self):
         verdict, line = self.health_step(self.cron_status())
