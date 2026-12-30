@@ -6,7 +6,7 @@ import AppKit
 struct Row: Decodable { let text: String; let color: String?; let used: Double?; let target: Double? }
 struct Card: Decodable { let title: String; let rows: [Row] }
 struct Clock: Decodable { let label: String; let timezone: String? }
-struct Board: Decodable { let clocks: [Clock]; let cards: [Card] }
+struct Board: Decodable { let generated: Double?; let clocks: [Clock]; let cards: [Card] }
 
 func rgb(_ hex: UInt32, _ alpha: CGFloat = 1) -> NSColor {
     NSColor(srgbRed: CGFloat(hex >> 16 & 0xff) / 255, green: CGFloat(hex >> 8 & 0xff) / 255,
@@ -18,7 +18,7 @@ let plain = rgb(0xcdd6f4)
 
 // Draws the cards top to bottom, filling columns from the right edge of the screen leftward.
 final class BoardView: NSView {
-    var board = Board(clocks: [], cards: [])
+    var board = Board(generated: nil, clocks: [], cards: [])
     let width: CGFloat = 420, gap: CGFloat = 14, pad: CGFloat = 14, line: CGFloat = 20
     override var isFlipped: Bool { true }
 
@@ -57,16 +57,28 @@ final class BoardView: NSView {
             let format = DateFormatter()
             format.locale = Locale(identifier: "en_US_POSIX")
             for (i, clock) in board.clocks.enumerated() {
-                format.timeZone = clock.timezone.flatMap { $0.isEmpty ? nil : TimeZone(identifier: $0) } ?? .current
+                let zone = clock.timezone.flatMap { $0.isEmpty ? nil : $0 }
+                let known = zone.flatMap { TimeZone(identifier: $0) }
+                format.timeZone = known ?? .current
                 let left = rect.minX + pad + slot * CGFloat(i)
                 format.dateFormat = "HH:mm"
-                text(format.string(from: Date()), NSRect(x: left, y: rect.minY + 12, width: slot, height: 40), 32, plain)
+                // a mistyped zone shows no time, not this machine's under its label
+                text(zone != nil && known == nil ? "--:--" : format.string(from: Date()),
+                     NSRect(x: left, y: rect.minY + 12, width: slot, height: 40), 32, plain)
                 format.dateFormat = "EEE d"
                 text("\(clock.label)  \(format.string(from: Date()))",
                      NSRect(x: left, y: rect.minY + 54, width: slot, height: 18), 12, colors["dim"]!)
             }
         }
-        for card in board.cards {
+        var cards = board.cards
+        if let at = board.generated, Date().timeIntervalSince1970 - at > 300 {  // never old cards as current ones
+            let format = DateFormatter()
+            format.dateFormat = "EEE HH:mm"
+            let since = format.string(from: Date(timeIntervalSince1970: at))
+            cards.insert(Card(title: "Not updated", rows: [Row(text: "since \(since): see the log", color: "bad",
+                                                               used: nil, target: nil)]), at: 0)
+        }
+        for card in cards {
             let rect = place(height(card))
             panel(rect)
             text(card.title, NSRect(x: rect.minX + pad, y: rect.minY + pad, width: width - pad * 2, height: 20), 14,
@@ -131,8 +143,13 @@ func reload() {
     view.needsDisplay = true
 }
 var collector: Process?
+var started = Date()
 func collect() {
-    if collector?.isRunning == true { return }  // a slow fetch: not a second one beside it
+    if let running = collector, running.isRunning {  // a slow fetch: not a second one beside it
+        if Date().timeIntervalSince(started) > 90 { running.terminate() }  // hung: the next minute starts anew
+        return
+    }
+    started = Date()
     let process = Process()
     process.executableURL = URL(fileURLWithPath: arguments[0])
     process.arguments = ["-I", arguments[1], arguments[2], arguments[3]]

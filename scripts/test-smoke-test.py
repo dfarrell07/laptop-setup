@@ -1380,15 +1380,15 @@ class SmokeTests(unittest.TestCase):
             (d / 'pgrep').chmod(0o755)
             cfg = d / 'config.yml'
             for wm, config, running, molecule, expected in [
-                    ('aerospace', '', 'sketchybar borders', '', ['PASS', 'PASS']),
-                    ('aerospace', '', 'borders', '', ['FAIL', 'PASS']),
-                    ('aerospace', '', '', '/src', ['WARN', 'WARN']),
-                    ('aerospace', 'desktop_macos_bar: false\ndesktop_macos_borders: "no"  # off\n', '', '', ['PASS', 'PASS']),
-                    ('aerospace', 'packages_install_binaries: false\n', '', '', ['PASS', 'PASS']),
+                    ('aerospace', '', 'sketchybar borders desktop-widgets', '', ['PASS', 'PASS', 'PASS']),
+                    ('aerospace', '', 'borders desktop-widgets', '', ['FAIL', 'PASS', 'PASS']),
+                    ('aerospace', '', '', '/src', ['WARN', 'WARN', 'WARN']),
+                    ('aerospace', 'desktop_macos_bar: false\ndesktop_macos_borders: "no"  # off\n', '', '', ['PASS', 'PASS', 'PASS']),
+                    ('aerospace', 'packages_install_binaries: false\n', '', '', ['PASS', 'PASS', 'FAIL']),
                     # every spelling Ansible's | bool reads as false
-                    ('aerospace', 'desktop_macos_bar: off\ndesktop_macos_borders: FALSE\n', '', '', ['PASS', 'PASS']),
-                    ('aerospace', 'packages_install_binaries: off\n', '', '', ['PASS', 'PASS']),
-                    ('CHANGE_ME', '', '', '', ['PASS', 'PASS'])]:
+                    ('aerospace', 'desktop_macos_bar: off\ndesktop_macos_borders: FALSE\n', '', '', ['PASS', 'PASS', 'PASS']),
+                    ('aerospace', 'packages_install_binaries: off\n', 'desktop-widgets', '', ['PASS', 'PASS', 'PASS']),
+                    ('CHANGE_ME', '', '', '', ['PASS', 'PASS', 'PASS'])]:
                 with self.subTest(wm=wm, config=config, running=running, molecule=molecule):
                     cfg.write_text(config)
                     result = subprocess.run([BASH, '-eu', '-o', 'pipefail', '-c', 'record() { printf "%s %s\\n" "$1" "$2"; };'
@@ -1398,8 +1398,9 @@ class SmokeTests(unittest.TestCase):
                                                      MOLECULE_PROJECT_DIRECTORY=molecule),
                                             capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(result.stdout.split('\n')[:2], [f'macos-sketchybar {expected[0]}',
-                                                                      f'macos-borders {expected[1]}'])
+                    self.assertEqual(result.stdout.split('\n')[:3], [f'macos-sketchybar {expected[0]}',
+                                                                      f'macos-borders {expected[1]}',
+                                                                      f'macos-widgets {expected[2]}'])
 
     def test_agent_layout_check_only_when_the_daemon_is_on(self):
         source = (ROOT / 'scripts/smoke-test.sh').read_text()

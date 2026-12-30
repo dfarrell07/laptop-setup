@@ -4,12 +4,15 @@
 Usage: collect.py CONFIG.json OUT.json. CONFIG: {"location": {"name", "lat", "lon"}, "tide_station": "1234567",
 "clocks": [{"label", "timezone"}]}; an empty location or station leaves its card out. OUT: {"clocks": [...],
 "cards": [{"title", "rows": [{"text", "color"?, "used"?, "target"?}]}]}. Network answers are cached beside OUT and a
-source that fails keeps its last answer, marked with its age.
+source that fails keeps its last answer, marked with its age. "generated" is when it was written: the viewer says so
+when that is old. A card that fails says so and leaves the others.
 """
 import datetime as dt
+import http.client
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -23,6 +26,7 @@ WEATHER = {0: 'Clear', 1: 'Mostly clear', 2: 'Partly cloudy', 3: 'Overcast', 45:
            77: 'Snow', 80: 'Showers', 81: 'Showers', 82: 'Heavy showers', 85: 'Snow showers', 86: 'Snow showers',
            95: 'Thunderstorm', 96: 'Thunderstorm, hail', 99: 'Thunderstorm, hail'}
 STALE_HOURS = 2  # token readings older than this show as unknown
+STANDING = re.compile(r'^[ \t]*(?:[-*] )?Standing:[ \t]*(\S.*)')  # as agent-handoff reads it
 
 
 def row(text, color=None, **extra):
@@ -32,26 +36,33 @@ def row(text, color=None, **extra):
 def fetch(url):
     request = urllib.request.Request(url, headers={'User-Agent': AGENT, 'Accept': 'application/json'})
     with urllib.request.urlopen(request, timeout=10) as answer:
-        return json.load(answer)
+        return json.loads(answer.read(2_000_000))  # these answers are a few kB
 
 
-def cached(cache, name, url, max_age, get=fetch):
-    """The JSON at url, at most max_age seconds old; the last good answer when the fetch fails: (data, age)."""
-    path = cache / f'{name}.json'
+def cached(cache, name, url, max_age, valid, get=fetch, key=None):
+    """The JSON at url, at most max_age seconds old; the last good answer when the fetch fails or answers something else:
+    (data, age). valid(data) says which answers are good; key names what was asked when the url holds more than that."""
+    path, key = cache / f'{name}.json', key or url
     try:
         saved = json.loads(path.read_text())
-        if saved['url'] != url:
+        if saved['key'] != key or not valid(saved['data']):
             saved = None
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, TypeError):
         saved = None
     if saved and time.time() - saved['at'] < max_age:
         return saved['data'], time.time() - saved['at']
     try:
         data = get(url)
-    except (OSError, ValueError):
+        if not valid(data):
+            raise ValueError(f'{name}: not the answer asked for')
+    except (OSError, ValueError, http.client.HTTPException):
         return (saved['data'], time.time() - saved['at']) if saved else (None, 0)
-    path.write_text(json.dumps({'url': url, 'at': time.time(), 'data': data}))
+    path.write_text(json.dumps({'key': key, 'at': time.time(), 'data': data}))
     return data, 0
+
+
+def has(name, kind):
+    return lambda data: isinstance(data, dict) and isinstance(data.get(name), kind)
 
 
 def run_json(argv):
@@ -69,15 +80,20 @@ def stale(age, limit):
 
 def alerts_card(cache, place):
     url = f"https://api.weather.gov/alerts/active?point={place['lat']:.4f},{place['lon']:.4f}"
-    data, age = cached(cache, 'alerts', url, 300)
+    data, age = cached(cache, 'alerts', url, 300, has('features', list))
     if data is None:
         return {'title': 'Alerts', 'rows': [row('no answer from weather.gov', 'warn')]}
     rows = []
-    for feature in data.get('features', []):
-        info = feature.get('properties', {})
+    for feature in data['features']:
+        info = feature.get('properties') or {}
         color = 'bad' if info.get('severity') in ('Extreme', 'Severe') else 'warn'
         until = info.get('ends') or info.get('expires')
-        suffix = f" until {dt.datetime.fromisoformat(until).astimezone():%a %H:%M}" if until else ''
+        suffix = ''
+        if until:
+            end = dt.datetime.fromisoformat(until.replace('Z', '+00:00'))
+            if end.timestamp() <= time.time():  # over, in an answer kept through an outage
+                continue
+            suffix = f' until {end.astimezone():%a %H:%M}'
         rows.append(row(f"{info.get('event', 'Alert')}{suffix}", color))
     rows += stale(age, 900)
     # nothing to say: no card
@@ -90,7 +106,7 @@ def weather_card(cache, place):
         'temperature_unit': 'fahrenheit', 'wind_speed_unit': 'mph',
         'current': 'temperature_2m,apparent_temperature,weather_code,wind_speed_10m',
         'daily': 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max'})
-    data, age = cached(cache, 'weather', f'https://api.open-meteo.com/v1/forecast?{query}', 900)
+    data, age = cached(cache, 'weather', f'https://api.open-meteo.com/v1/forecast?{query}', 900, has('current', dict))
     title = place.get('name') or 'Weather'
     try:
         now, days = data['current'], data['daily']
@@ -106,16 +122,17 @@ def weather_card(cache, place):
     return {'title': title, 'rows': rows + stale(age, 3600)}
 
 
-def tides_card(cache, station, now=None):
-    now = now or dt.datetime.now()
+def tides_card(cache, station, now=None, get=fetch):
+    now = now or dt.datetime.now().astimezone()
     query = urllib.parse.urlencode({
         'station': station, 'product': 'predictions', 'datum': 'MLLW', 'interval': 'hilo', 'units': 'english',
-        'time_zone': 'lst_ldt', 'format': 'json', 'begin_date': f'{now:%Y%m%d}', 'range': 48})
-    data, _ = cached(cache, 'tides', f'https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?{query}', 6 * 3600)
+        'time_zone': 'gmt', 'format': 'json', 'begin_date': f'{now.astimezone(dt.timezone.utc):%Y%m%d}', 'range': 48})
+    data, _ = cached(cache, 'tides', f'https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?{query}', 6 * 3600,
+                     has('predictions', list), get, key=station)  # yesterday's answer still holds today's tides
     rows = []
     try:
         for tide in data['predictions']:
-            when = dt.datetime.strptime(tide['t'], '%Y-%m-%d %H:%M')
+            when = dt.datetime.strptime(tide['t'], '%Y-%m-%d %H:%M').replace(tzinfo=dt.timezone.utc).astimezone()
             if when >= now and len(rows) < 4:
                 kind = 'High' if tide['type'] == 'H' else 'Low '
                 rows.append(row(f"{kind}  {when:%a %H:%M}  {float(tide['v']):.1f} ft"))
@@ -140,7 +157,8 @@ def tokens_card(report, now=None):
     for account in report.get('accounts', []):
         name = account.get('target', '?')
         pools = [p for p in account.get('pools') or [] if p.get('left') is not None and p.get('reset')]
-        if not pools or (account.get('age') or 0) > STALE_HOURS * 3600:
+        # an old reading, or one from before its window reset, says nothing about now
+        if not pools or (account.get('age') or 0) > STALE_HOURS * 3600 or any(p['reset'] <= now for p in pools):
             rows.append(row(f'{name}  ?', 'dim'))
             continue
         # the weekly or longer window, unless a shorter one is nearly empty
@@ -179,16 +197,26 @@ def agents_card(handoffs, now=None, limit=8):
     for path in handoffs.glob('named-*.md'):
         try:
             age = now - path.stat().st_mtime
-            if age > 12 * 3600:
+            done = path.with_suffix('.done')
+            if age > 12 * 3600 or (done.exists() and done.stat().st_mtime >= path.stat().st_mtime):
                 continue
             lines = path.read_text(errors='replace').splitlines()
         except OSError:
             continue
         name = path.stem[len('named-'):].rsplit('-', 1)[0].replace('_', ' ')
-        doing = next((line[len('Standing:'):].strip() for line in lines if line.startswith('Standing:')), None)
+        doing = next((m[1].strip() for m in map(STANDING.match, lines) if m), None)
         found.append((age, row(f"{name} ({left(age)} ago): {doing or 'nothing standing'}", None if doing else 'dim')))
     rows = [r for _, r in sorted(found, key=lambda pair: pair[0])[:limit]]
     return {'title': 'Agents', 'rows': rows or [row('no recent sessions', 'dim')]}
+
+
+def guarded(title, card, *args):
+    """One card's surprise (an answer of an unexpected shape) is that card's alone."""
+    try:
+        return card(*args)
+    except Exception as error:  # whatever it is, the other cards still show
+        print(f'{title}: {error!r}', file=sys.stderr)
+        return {'title': title, 'rows': [row('failed: see the log', 'warn')]}
 
 
 def collect(config, cache, home):
@@ -196,14 +224,14 @@ def collect(config, cache, home):
     cards = []
     if place.get('lat') is not None and place.get('lon') is not None:
         place = {**place, 'lat': float(place['lat']), 'lon': float(place['lon'])}
-        cards += [alerts_card(cache, place), weather_card(cache, place)]
+        cards += [guarded('Alerts', alerts_card, cache, place), guarded('Weather', weather_card, cache, place)]
     if config.get('tide_station'):
-        cards.append(tides_card(cache, str(config['tide_station'])))
+        cards.append(guarded('Tides', tides_card, cache, str(config['tide_station'])))
     local = home / '.local/bin'
-    cards.append(tokens_card(run_json([str(local / 'delegate'), 'tokens', '--json'])))
-    cards.append(todo_card(run_json([str(local / 'todo-here'), 'list', '--json'])))
-    cards.append(agents_card(home / '.local/state/agent-handoff'))
-    return {'clocks': config.get('clocks') or [], 'cards': [c for c in cards if c]}
+    cards.append(guarded('Tokens', tokens_card, run_json([str(local / 'delegate'), 'tokens', '--json'])))
+    cards.append(guarded('Waiting on you', todo_card, run_json([str(local / 'todo-here'), 'list', '--json'])))
+    cards.append(guarded('Agents', agents_card, home / '.local/state/agent-handoff'))
+    return {'generated': time.time(), 'clocks': config.get('clocks') or [], 'cards': [c for c in cards if c]}
 
 
 def main(argv):

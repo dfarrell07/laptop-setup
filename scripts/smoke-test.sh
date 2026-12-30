@@ -1798,9 +1798,10 @@ if ! $IS_LINUX && [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     *) record "macos-borders" "$_state" "JankyBorders is not running — $_fix (log: ~/.local/state/log/borders.log)" ;;
   esac
   # our desktop widgets follow the bar's toggle unless set
-  _state=$(_macos_agent_state desktop-widgets "${_macos_widgets_cfg:-$_macos_bar_cfg}")
+  # built by this role: packages_install_binaries does not matter
+  _state=$(_install_binaries_cfg='' _macos_agent_state desktop-widgets "${_macos_widgets_cfg:-$_macos_bar_cfg}")
   case $_state in
-    off) record "macos-widgets" "PASS" "off (desktop_environment, desktop_macos_widgets or packages_install_binaries)" ;;
+    off) record "macos-widgets" "PASS" "off (desktop_environment or desktop_macos_widgets)" ;;
     PASS) record "macos-widgets" "PASS" ;;
     *) record "macos-widgets" "$_state" "the desktop widgets are not running — run: make apply CHUNK=desktop NOSUDO=1 (log: ~/.local/state/log/desktop-widgets.log)" ;;
   esac
@@ -1815,7 +1816,7 @@ if ! $IS_LINUX && [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     record "macos-agent-layout" "$([[ -n "${MOLECULE_PROJECT_DIRECTORY:-}" ]] && echo WARN || echo FAIL)" \
       "the agent-layout daemon is not running — run: make apply CHUNK=desktop NOSUDO=1 (logs: ~/.local/state/agent-layout/agent-layout.log, ~/.local/state/log/agent-layout.log)"
   fi
-  unset _fix _state _macos_widgets_cfg _macos_bar_cfg _macos_borders_cfg _install_binaries_cfg _macos_layout_cfg _layout_json
+  unset _fix _state _macos_bar_cfg _macos_borders_cfg _macos_widgets_cfg _install_binaries_cfg _macos_layout_cfg _layout_json
 fi
 
 # macOS: containers run in the podman machine VM, which the containers chunk creates and starts at login
