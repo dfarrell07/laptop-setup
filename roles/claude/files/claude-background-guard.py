@@ -44,7 +44,7 @@ KILL_REASON = ('`pkill -f` matches every command line that contains the pattern:
                'or kill the one pid you recorded (`kill PID`).')
 SEPARATORS = re.compile(r'[;|(){}\n]|(?<![<>])&(?!>)')  # not the & of 2>&1, >&2 or &>file
 BACKTICK = re.compile(r'`[^`]*`')
-WAIT_WORD = re.compile(r'(?:^|[;&|(){}\n])\s*wait(?=[\s;&|(){}<>]|$)')
+WAIT_WORD = re.compile(r'(?:^|[;&|){}\n])\s*wait(?=[\s;&|(){}<>]|$)')
 REDIRECT = re.compile(r'\d{0,3}[<>]&\d{0,3}-?|&>>?')  # 2>&1 and &> are not command separators
 DETACH_WORD = re.compile(r'(?:^|[;&|(){}\n])\s*(?:nohup|setsid|disown)\b')
 HEREDOC = re.compile(r'(?<!<)<<(?!<)-?\s*(?:\'([^\']+)\'|"([^"]+)"|\\?([A-Za-z_][A-Za-z0-9_]*))')

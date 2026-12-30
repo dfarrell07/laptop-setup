@@ -48,7 +48,7 @@ class DetachedBackgroundJobs(unittest.TestCase):
             self.assertEqual(decide(command, True), 'pass', command)
 
     def test_wait_must_follow_the_final_detached_launch(self):
-        for command in ('wait; make gate &', 'a & wait; b &', 'make gate & wait-for-it'):
+        for command in ('wait; make gate &', 'a & wait; b &', 'make gate & wait-for-it', 'make gate & (wait)'):
             self.assertEqual(decide(command, True), 'deny', command)
 
     def test_parallel_parts_that_end_in_wait_pass(self):

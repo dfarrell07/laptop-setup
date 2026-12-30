@@ -384,6 +384,13 @@ class DriveSyncTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.root / 'owner/b').read_text(), 'b')
         self.assertFalse((self.root / 'owner/.drive-sync-restoring').exists())
+        (self.bin / 'sort').write_text('#!/bin/sh\nexit 2\n')  # a comparison that fails keeps the marker
+        (self.bin / 'sort').chmod(0o755)
+        (self.root / 'owner/b').unlink()
+        self.assertNotEqual(self.run_sync('pull', 'owner', 'lap1/b').returncode, 0)
+        self.assertTrue((self.root / 'owner/.drive-sync-restoring').exists())
+        (self.bin / 'sort').unlink()
+        self.assertEqual(self.run_sync('pull', 'owner', 'lap1').returncode, 0)
         (self.root / 'owner/b').unlink()  # one file restored into an otherwise whole tree: pushes go on
         result = self.run_sync('pull', 'owner', 'lap1/b')
         self.assertEqual(result.returncode, 0, result.stderr)
