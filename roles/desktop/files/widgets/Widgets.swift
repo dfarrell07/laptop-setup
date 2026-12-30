@@ -1010,7 +1010,7 @@ extension BoardView {
                 taken.append(NSRect(x: x0 + pad, y: y0 + 54, width: 270, height: 56))
             }
             if let toward {
-                let pole = NSPoint(x: x0 + w * 0.19, y: ground), top = NSPoint(x: pole.x, y: ground - 58 * k)
+                let pole = NSPoint(x: x0 + w * 0.2, y: ground - 24 * k), top = NSPoint(x: pole.x, y: pole.y - 48 * k)
                 stroke([pole, NSPoint(x: top.x, y: top.y - 11)], rgb(0xeff1f5, 0.95), 2)
                 NSGraphicsContext.saveGraphicsState()
                 let grow = NSAffineTransform()
@@ -1018,7 +1018,7 @@ extension BoardView {
                 grow.scale(by: k)
                 grow.translateX(by: -top.x, yBy: -top.y)
                 grow.concat()
-                windsock(top, toward, CGFloat(speed))
+                windsock(top, toward, CGFloat(speed), top.y + 48)
                 NSGraphicsContext.restoreGraphicsState()
                 taken.append(NSRect(x: top.x - 24 * k, y: top.y - 30 * k, width: 48 * k, height: 60 * k))
                 beside = pole.x + 16
@@ -1106,24 +1106,39 @@ extension BoardView {
         arrow.fill()
     }
 
-    // A windsock on its pole as seen from the beach: a cone that points where the wind blows, foreshortened when that is out
-    // to sea (toward 0) or at the viewer. It sags in a light air, less than a real one so that its way still
-    // reads, and stands out from 15 mph.
-    func windsock(_ top: NSPoint, _ toward: CGFloat, _ speed: CGFloat) {
-        let droop = (1 - min(speed / 15, 1)) * 0.7, long: CGFloat = 46
-        let right = sin(toward) * cos(droop), away = cos(toward) * cos(droop), down = sin(droop)
-        // seen a little from above: what is farther out stands higher, and all of it smaller
+    // A windsock on its pole as seen from the beach, a little from above: it leaves the pole the way the wind blows, what
+    // is farther out standing higher and smaller (toward 0 is out to sea). Only its tail sags, more in a light air, so
+    // that its way still reads; its shadow lies on the sand below, pointing the same way. It stands out from 15 mph.
+    func windsock(_ top: NSPoint, _ toward: CGFloat, _ speed: CGFloat, _ ground: CGFloat) {
+        let droop = (1 - min(speed / 15, 1)) * 1.1, long: CGFloat = 50, tilt: CGFloat = 0.75
+        let right = sin(toward), away = cos(toward)
+        // how far along the ground and how far down the cloth is, at a part of its length
+        func reach(_ part: CGFloat) -> (CGFloat, CGFloat) {
+            (0..<24).reduce((0, 0)) { sum, i in
+                let at = part * (CGFloat(i) + 0.5) / 24, angle = droop * at * at
+                return (sum.0 + cos(angle) * part / 24, sum.1 + sin(angle) * part / 24)
+            }
+        }
         func ring(_ part: CGFloat) -> NSBezierPath {
-            let size = 1 - 0.3 * away * part, r = (9 - 4.5 * part) * size
-            let center = NSPoint(x: top.x + long * part * right * size, y: top.y + long * part * (down - away * (away > 0 ? 0.85 : 0.7)) * size)
-            // the round opening is turned as the cone is: a circle seen from its end, a line from the side
-            let flat = max(sqrt(max(1 - right * right - down * down, 0)), 0.22), turn = NSAffineTransform()
+            let (far, down) = reach(part), size = 1 - 0.3 * away * far, r = (9 - 4.5 * part) * size
+            let center = NSPoint(x: top.x + long * far * right * size, y: top.y + long * (down - far * away * tilt) * size)
+            // the round opening is turned as the cone is there: a circle seen from its end, a line from the side
+            let angle = droop * part * part, dx = right * cos(angle), dy = sin(angle) - away * tilt * cos(angle)
+            let flat = max(sqrt(max(1 - dx * dx - dy * dy, 0)), 0.22), turn = NSAffineTransform()
             turn.translateX(by: center.x, yBy: center.y)
-            turn.rotate(byRadians: abs(right) + down < 0.05 ? 0 : atan2(down, right))
+            turn.rotate(byRadians: atan2(dy, dx))
             let oval = NSBezierPath(ovalIn: NSRect(x: -r * flat, y: -r, width: r * 2 * flat, height: r * 2))
             oval.transform(using: turn as AffineTransform)
             return oval
         }
+        let flat = reach(1).0 * long, shadow = NSBezierPath()
+        let tip = NSPoint(x: top.x + flat * right, y: ground - flat * away * tilt * 0.6)
+        shadow.move(to: NSPoint(x: top.x - 5 * away, y: ground - 3 * right))
+        shadow.line(to: tip)
+        shadow.line(to: NSPoint(x: top.x + 5 * away, y: ground + 3 * right))
+        shadow.close()
+        rgb(0x3a2a1c, 0.42).setFill()
+        shadow.fill()
         let ends = (0..<5).map { (CGFloat($0) / 5, CGFloat($0 + 1) / 5) }
         for (i, (a, b)) in away >= 0 ? Array(ends.enumerated().reversed()) : Array(ends.enumerated()) {  // the farthest first
             let color = i % 2 == 0 ? rgb(0xf5793a) : rgb(0xf7f3ea)
