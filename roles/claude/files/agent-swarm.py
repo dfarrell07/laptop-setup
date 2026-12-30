@@ -89,6 +89,7 @@ ENSURE_DAY_STARTS = 12  # and in ENSURE_WINDOW over all boots: an agent that tak
 ENSURE_WINDOW = 86400
 ENSURE_ASKS = 6  # refusals of an agent's start (its account, a content mark; each is a launch) since its last start, then once an hour
 ENSURE_ASK_AGAIN = 3600
+REVIVE_TRIES = 12 * 3600  # seconds awake since boot after which the boot job of agent-start revive has made its last try
 API_HOSTS = {'claude/personal': 'api.anthropic.com', 'claude/personal2': 'api.anthropic.com'}  # what a pair's first turn needs
 TITLE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 '_.,&():-]{0,59}\Z")  # agent-start --title, before the word count
 # sha256 of the shipped posture files: validate and status show a same-user edit of a deployed copy. no-post is draft-only
@@ -2163,16 +2164,17 @@ def resumed(settings, agent, session):
     return bool(found) and found[:2] == ('running', True) and session_identity(settings, session) == (agent['pair'], agent['dir'])
 
 
-def add_returning(settings, sessions):
+def add_returning(settings, sessions, back):
     """Count the --keep sessions a reboot cut off, which `agent-start revive` brings back at boot (by itself, so maybe after this
-    run looked), as running: an agent of the same title started meanwhile would run beside its double. No answer counts none.
-    The list is read again after the question: one revive brought back since the first reading is in no answer of its."""
+    run looked), as running: an agent of the same title started meanwhile would run beside its double. No answer counts none,
+    and without `back` it is not asked. The list is read again after the question: one revive brought back since the first
+    reading is in no answer of its."""
     try:
         run = subprocess.run([settings['agent_start'], 'revive', '--dry-run'], stdin=subprocess.DEVNULL, capture_output=True,
-                             text=True, errors='replace', timeout=60)
+                             text=True, errors='replace', timeout=60) if back else None
     except (OSError, subprocess.SubprocessError):
         return
-    back = [line[len('would revive '):] for line in run.stdout.splitlines() if line.startswith('would revive ')]
+    back = [line[len('would revive '):] for line in run.stdout.splitlines() if line.startswith('would revive ')] if run else []
     try:
         again = agent_start_sessions(settings)
     except SwarmError:
@@ -2667,7 +2669,9 @@ def cmd_ensure(args, settings):
         # a plan asks for every agent, a run only for the ones it is to start: a quiet tick pays for no host checks
         host_ok = bool(standing) and not any([host_errors(a) for a in (standing if plan_only else [t[0] for t in todo])])
         if plan_only or todo:
-            add_returning(settings, sessions)
+            # a start waits only while the boot job may still bring one back: later the agent would stay down with it for good. A
+            # plan names it always, for the next boot tries it again
+            add_returning(settings, sessions, plan_only or awake_seconds() < REVIVE_TRIES)
         # a session started by hand with the title an agent that is not running would start under: agent-start refuses that start
         # or a hand-started one with the declared title: agent-start would let the two run side by side, so ensure starts none
         held = dict((a['name'], sorted(set(title_holders(a, sessions) + twins(a, sessions))))
