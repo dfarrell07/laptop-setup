@@ -1509,6 +1509,41 @@ class TickTests(Base):
         self.env.tick(self.at(6, 40, (2026, 12, 16)))  # inside the window: the paused occurrence runs
         self.assertEqual(len(self.env.runs()), 2)
 
+    def test_a_pause_while_a_tick_works_holds_for_the_rest_of_that_tick_and_after_it(self):
+        dc = self.env.dc
+        self.env.write_catalog([task('t1'), task('t2')])
+        self.env.tick(self.at(6, 0))
+        real_stage, real_lock, paused = dc.stage_prompt, dc.Lock, []
+
+        def stage(*args):  # the first start of the tick is being made when the owner types `pause`
+            if not paused:
+                with mock.patch.object(dc, 'Lock', lambda ctx, wait=0: real_lock(ctx)):  # not the 10 s wait for the tick
+                    paused.append(self.env.cli('pause'))
+            return real_stage(*args)
+        with mock.patch.object(dc, 'stage_prompt', stage):
+            self.env.tick(self.at(6, 30))
+        self.assertEqual(paused[0][0], 0, paused)
+        self.assertIn('paused', paused[0][1])
+        self.assertEqual(len(self.env.runs()), 1)  # the start it was making, not the second task's
+        self.env.finish(0)
+        self.env.tick(self.at(6, 31))
+        self.assertEqual(len(self.env.runs()), 1)  # that tick saved its state over the pause
+        self.env.cli('resume')
+        self.env.tick(self.at(6, 32))
+        self.assertEqual(len(self.env.runs()), 2)
+
+    def test_a_damaged_state_does_not_lift_a_pause(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        self.env.cli('pause')
+        (self.env.root / 'state/state.json').write_text('{')
+        self.env.tick(self.at(6, 1))
+        self.env.tick(self.at(6, 30))
+        self.assertEqual(self.env.runs(), [])
+        self.assertTrue(json.loads(self.env.cli('status', '--json')[1])['paused'])
+        self.env.cli('resume')
+        self.assertFalse(json.loads(self.env.cli('status', '--json')[1])['paused'])
+
     def test_a_held_lock_ends_the_tick_quietly(self):
         self.env.write_catalog()
         self.env.tick(self.at(6, 0))

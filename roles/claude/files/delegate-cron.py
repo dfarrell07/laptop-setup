@@ -82,6 +82,7 @@ DEFAULT_MAX_RUNS = 2
 DEFAULT_TIMEOUT_MIN = 50  # a filler run's limit; the prompts' own budgets are 15, 25 or 35 minutes
 STUCK_EXTRA_MIN = 10
 CLASSIFY_TIMEOUT = 180  # seconds for the folder classifier: cold on a busy machine it took over 60
+PAUSE_FILE = 'paused'  # in the state folder while `pause` holds: a file of its own, so that a tick at work sees it too
 SLEEP_GAP = 300  # seconds between two ticks that mean the machine slept: that time is not a run's (its own limit stops too)
 SCAN_CAP_MIN = 48 * 60  # a tick never looks further back than this
 RUN_TIMEOUT = 120  # `delegate run` starts in the background and prints the run directory at once
@@ -1471,6 +1472,7 @@ class Ctx(object):
         self.snap_dir = os.path.join(self.state_dir, 'snap')
         # where `delegate run` makes its folders
         self.runs_root = os.path.normpath(os.path.join(settings['home'], '.cache', 'delegate', 'runs'))
+        self.pause_path = os.path.join(self.state_dir, PAUSE_FILE)
         self.state = None
         self.deadline = None  # monotonic time after which a tick starts nothing new (set by tick)
         self.checkout_class = {}  # (checkout name, folder, its remote) -> the class that folder has now: asked once per command
@@ -1574,6 +1576,8 @@ class Ctx(object):
             state.setdefault(key, {})
         for key in ('running', 'launching'):
             state.setdefault(key, [])
+        if os.path.lexists(self.pause_path):  # also after a damaged state, or when a tick saved its state over the pause
+            state['paused'] = state['paused_elastic'] = True
         self.state = state
         return state
 
@@ -2008,6 +2012,8 @@ def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic,
     a second run. The staged file is a copy of the checked prompt; delegate reads it by name, so what a same-user process
     could do between the check and the read is not prevented (see docs/delegate-cron.md). Every run is confined: it reads
     the system, its artifacts folders and `reads` (folders this script made for it), and writes only its run folder."""
+    if ctx.deadline is not None and os.path.lexists(ctx.pause_path):  # a tick's start (`run ID` is by hand): paused since it began
+        return 'waiting', 'paused by hand'
     refusal = scheduled_refusal(ctx, 'run')
     if refusal:
         return 'failed', refusal
@@ -3716,8 +3722,13 @@ def cmd_token_check(args, settings):
 def cmd_pause(args, settings, value):
     ctx = Ctx(settings)
     ctx.prepare()
+    if value and not args.elastic:  # before the lock: a tick can hold it for minutes, and starts nothing more once this is there
+        os.close(os.open(ctx.pause_path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600))
     with Lock(ctx, wait=10) as lock:
         if lock is None:
+            if value and not args.elastic:
+                say('paused (a tick is working right now: a start it is making may still go through, no other will)')
+                return 0
             raise CronError('a tick is working right now: try again in a minute')
         state = ctx.load_state()
         if args.elastic:
@@ -3726,6 +3737,11 @@ def cmd_pause(args, settings, value):
             state['paused'] = value
             state['paused_elastic'] = value
         if not value:
+            if not args.elastic:
+                try:
+                    os.unlink(ctx.pause_path)
+                except FileNotFoundError:
+                    pass
             for st in ([] if args.elastic else state['tasks'].values()):  # --elastic: the clock tasks keep their state
                 st.pop('stopped', None)
                 st['fails'] = 0
