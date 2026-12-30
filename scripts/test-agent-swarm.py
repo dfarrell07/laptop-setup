@@ -3663,12 +3663,23 @@ class Ensure(Snapshot):
     def test_no_agent_starts_beside_a_kept_session_of_its_title_that_revive_brings_back(self):
         # after a reboot revive and the first ensure run side by side: the kept session is not running yet when ensure looks
         self.sessions('claude-personal-proj-byhand ended no 2026-12-16T04:55:29Z 5m - claude/personal+keep Chief of Staff /home/x/p\n')
-        with mock.patch.dict(self.env, AF_REVIVE='would revive claude-personal-proj-byhand\\n'):
+        with mock.patch.dict(self.env, AF_REVIVE='would revive claude-personal-proj-byhand\\n'), \
+                mock.patch.object(SWARM, 'awake_seconds', lambda: 300):
             _, data, _ = self.ensure(expect=1)
             self.assertEqual((data['agents'][0]['state'], self.calls()), ('missing', []))
             self.assertIn('claude-personal-proj-byhand', data['agents'][0]['why'])
             self.assertFalse(self.ensure('--plan')[1]['start_possible'])
         self.ensure(expect=0)  # one revive leaves alone (the owner quit it) holds no title
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_a_kept_session_that_revive_never_brought_back_keeps_no_agent_down_for_good(self):
+        # its folder is gone, say: `revive --dry-run` names it until someone stops it, long after the boot job's last try
+        self.sessions('claude-personal-proj-byhand ended no 2026-12-16T04:55:29Z 5m - claude/personal+keep Chief of Staff /home/x/p\n')
+        with mock.patch.dict(self.env, AF_REVIVE='would revive claude-personal-proj-byhand\\n'), \
+                mock.patch.object(SWARM, 'awake_seconds', lambda: 12 * 3600 + 1):
+            # the switch is not turned on beside it, for the next boot's revive tries it again
+            self.assertFalse(self.ensure('--plan')[1]['start_possible'])
+            self.ensure(expect=0)
         self.assertEqual(len(self.calls()), 1)
 
     def test_a_kept_session_revived_since_the_list_was_read_is_seen(self):
