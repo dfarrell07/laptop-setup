@@ -656,6 +656,16 @@ def swarm_digest(root, files, home=None):
     if report.errors:
         more = f' (+{len(report.errors) - 3} more)' if len(report.errors) > 3 else ''
         raise Refusal(f'agent-swarm would refuse the staged swarm spec: {safe("; ".join(report.errors[:3]))}{more}')
+    # the serial floor of this machine, before the yes: refused later (plan --require-apply) the new catalog is already installed
+    # unsigned, and the scheduler starts nothing until a run gets through
+    real = os.path.realpath(home or Path.home())
+    try:
+        why = module.floor_error(module.serial_of(spec), spec.digest, module.serial_floor(
+            {'state_dir': f'{real}/.local/state/agent-swarm', 'allowed_signers': f'{real}/.local/libexec/agent-swarm/allowed_signers'}))
+    except (module.SwarmError, OSError) as err:
+        why = err
+    if why:
+        raise Refusal(f'agent-swarm apply here would refuse the staged swarm spec: {safe(why)}')
     return spec.digest
 
 
