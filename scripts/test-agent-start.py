@@ -3213,7 +3213,10 @@ class AgentStartSwarm(AgentStartBase):
         listing(entry)
         out = run()
         self.assertEqual(out.stdout, f'{S}\tclaude/personal\thung\tbusy, but its screen is unchanged for 0m\n', out.stderr)
-        for other in (dict(entry, status='idle'), dict(entry, cwd=str(self.home)), dict(entry, kind='background'),
+        # waiting: a permission prompt or another dialog that nobody answers
+        listing(dict(entry, status='waiting', waitingFor='permission prompt'))
+        self.assertEqual(run().stdout, f'{S}\tclaude/personal\twaiting\ta permission prompt or another question is open for 0m\n')
+        for other in (dict(entry, status='idle'), dict(entry, status='waiting', pid=os.getpid()), dict(entry, cwd=str(self.home)), dict(entry, kind='background'),
                       dict(entry, pid=os.getpid()), {k: v for k, v in entry.items() if k != 'pid'}):
             listing(other)
             self.assertEqual(run().stdout, '', other)
@@ -3225,6 +3228,25 @@ class AgentStartSwarm(AgentStartBase):
         self.assertLess(time.time() - began, 30)
         self.assertEqual(list((self.state()).glob('.stalled.*')), [])
         self.assertEqual(self.start('stalled', 'x').returncode, 2)
+
+    def test_stalled_tells_a_limit_menu_that_waits_for_a_key_from_a_limit_that_passes(self):
+        (self.bin / 'claude').write_text('#!/bin/bash\n[ "$1" != agents ] || { cat "$HOME/agents.json"; exit 0; }\n'
+                                         'echo $$ > "$HOME/harness.pid"; sleep 5\necho "You\'ve hit your weekly limit"\nsleep 7\n'
+                                         'echo "❯ Stop and wait for limit to reset"\nexec sleep 300\n')
+        self.started(extra=['--no-worktree'])
+        time.sleep(7)
+        entry = {'kind': 'interactive', 'cwd': str(self.dir), 'pid': int((self.home / 'harness.pid').read_text())}
+        for status, kind, menu in (('waiting', 'limit', False), ('waiting', 'waiting', False), ('idle', 'limit', True),
+                                   ('waiting', 'limit-menu', True)):
+            if menu:
+                self.assertTrue(wait_for(lambda: 'Stop and wait' in subprocess.run(
+                    ['tmux', '-S', str(self.sock()), 'capture-pane', '-p', '-t', f'={S}:'], capture_output=True, text=True).stdout))
+                time.sleep(2)
+            (self.home / 'agents.json').write_text(json.dumps([dict(entry, status=status)]))
+            # a question under a limit phrase the session only quotes: the owner's to answer, never a menu that ends the session
+            out = self.start('stalled', AGENT_START_STALL_SCREEN='1', AGENT_START_STALL_BUSY='1' if kind == 'waiting' else '1800')
+            detail = 'a permission prompt or another question is open for 0m' if kind == 'waiting' else "You've hit your weekly limit"
+            self.assertEqual(out.stdout, f"{S}\tclaude/personal\t{kind}\t{detail}\n", out.stderr)
 
     def test_stalled_asks_each_harness_whether_its_account_is_signed_out(self):
         script = (self.out / 'agent-start').read_text()

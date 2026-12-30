@@ -95,7 +95,7 @@ list [--ids] [FILTER]  every session agent-start started, one line each, then ev
                then SPEC (swarm when agent-start's record says the swarm started it, - for any other), MACHINE (this machine's swarm id)
                and ATTACHED (yes or no: a terminal is attached to it; - when it is not running; ? when tmux could not be asked).
                A row that ends "stalled: KIND (detail)" looks stuck (agent-start stalled: a sign-in or limit screen, or
-               busy with a frozen screen).
+               busy or waiting for an answer with a frozen screen).
                A session in agent-start's own tmux server is in the first table only.
                A third table lists the runs started in the last 7 days: ID, AGE, STATE (running, ok, failed or gone)
                and RESULT, its folder; one running for 2 hours ends "stalled: no result".

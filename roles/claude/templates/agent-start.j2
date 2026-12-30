@@ -215,8 +215,9 @@ stop     end it and remove its worktree when nothing would be lost (kept, and sa
          control-mode client is attached or tmux does not say. --if-swarm PAIR DIR: refused unless the swarm started S, on PAIR with --dir DIR. --if-dead: refused while S runs
 stalled  the running sessions that look stuck, one tab-separated line each: session, pair, kind and detail. Kind
          login, error, unchecked or limit: a sign-in or usage-limit phrase at the bottom of its screen, unchanged for 5
-         minutes (login only when the account says it is signed out). Kind
-         hung: claude calls it busy but its screen is unchanged for 30 minutes. Nothing printed: none
+         minutes (login only when the account says it is signed out; limit-menu: claude waits for a key there). Kind
+         hung or waiting: claude calls it busy, or waiting for an answer, and its screen is unchanged for 30 minutes.
+         Nothing printed: none
 reap     stop sessions that ended, wrote a result and then idled 10 minutes, or idled longer than --older-than
          (s, m, h or d); --ended-only: only those that ended or whose pane is dead; --dry-run: print which it would
          stop and why ("would reap S (...)"), stop nothing. Worktrees whose session is gone are removed or kept too.
@@ -2257,8 +2258,9 @@ except (ValueError, KeyError, TypeError, AttributeError):
 }
 
 # Whether claude, for the account of pair $1, calls a session in folder $2 busy, one whose process is $3 (the pane's) or
-# runs under it: another session in the same folder is not this one. $4 keeps the account's listing for the next ask
-claude_busy() {
+# runs under it: another session in the same folder is not this one. $4 keeps the account's listing for the next ask; $5 is
+# the status asked for (busy; waiting: a permission prompt or another dialog is open, and its timers do not run meanwhile)
+claude_is() {
 	local home py
 	case $1 in
 	claude/personal) home=$CLAUDE_PERSONAL ;;
@@ -2294,18 +2296,18 @@ def under(pid):
 
 
 sys.exit(0 if isinstance(data, list) and any(
-    isinstance(e, dict) and e.get("kind") == "interactive" and e.get("status") == "busy" and isinstance(e.get("cwd"), str)
+    isinstance(e, dict) and e.get("kind") == "interactive" and e.get("status") == sys.argv[4] and isinstance(e.get("cwd"), str)
     and os.path.realpath(e["cwd"]) == want and isinstance(e.get("pid"), int) and under(e["pid"]) for e in data) else 1)
-' "$4" "$2" "$3"
+' "$4" "$2" "$3" "$5"
 }
 
 # Running sessions that look stuck, one line each: SESSION, PAIR, KIND and a detail, separated by tabs. KIND: login (a
 # sign-in phrase on screen and the harness says the account is signed out), error (such a phrase, but the account is
 # signed in or cannot be asked: an error the session stopped on, or one it only quotes), unchecked (such a phrase, and no
-# answer about the account), limit, or hung. Read-only, and never screen text: the detail is one of this script's own
+# answer about the account), limit, limit-menu, waiting or hung. Read-only, and never screen text: the detail is one of this script's own
 # phrases or a duration.
 stalled() {
-	local s now act idle pair why tmp kind pane seen=' ' rc
+	local s now act idle pair why tmp kind pane seen=' ' rc is asks
 	load_live
 	[ -n "$(sessions)" ] || return 0
 	tmp=$(mktemp -d "$STATE/.stalled.XXXXXX") || die "cannot write in $STATE"
@@ -2320,6 +2322,9 @@ stalled() {
 		t capture-pane -p -t "=$s:" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 15 | cut -c 1-300 > "$tmp/screen"
 		# text that arrived after the idle check above is not an idle screen: judge it at the next scan
 		[ "$(screen_at "$s")" = "$act" ] || continue
+		pane=$(t display-message -p -t "=$s:" '#{pane_pid}' 2>/dev/null)
+		is=("$pair" "$(meta_get "$STATE/$s" start)" "$pane" "$tmp/agents-${pair//\//-}")
+		asks="a permission prompt or another question is open for $((idle / 60))m"
 		if why=$(stuck_screen "${pair%%/*}" "$tmp/screen" "$(meta_get "$STATE/$s" prompt)"); then
 			kind=$(stuck_kind "$why")
 			if [ "$kind" = login ]; then
@@ -2329,12 +2334,19 @@ stalled() {
 				*) signed_out "$pair"; rc=$?; seen="$seen$pair=$rc " ;;
 				esac
 				case $rc in 0) ;; 1) kind=error ;; *) kind=unchecked ;; esac
+			# a reset more than a day away opens a menu that waits for a key, after the reset too. Its own option must be there:
+			# another dialog under a phrase the session only quotes is the owner's to answer, and a limit-menu session is replaced
+			elif claude_is "${is[@]}" waiting; then
+				if grep -qE '^[^[:alnum:]]*([0-9]\. )?Stop and wait for limit to reset' "$tmp/screen"; then kind='limit-menu'
+				elif [ "$idle" -ge "$STALL_BUSY" ]; then kind=waiting why=$asks; fi
 			fi
 			printf '%s\t%s\t%s\t%s\n' "$s" "$pair" "$kind" "$why"
 		elif [ "$idle" -ge "$STALL_BUSY" ]; then
-			pane=$(t display-message -p -t "=$s:" '#{pane_pid}' 2>/dev/null)
-			claude_busy "$pair" "$(meta_get "$STATE/$s" start)" "$pane" "$tmp/agents-${pair//\//-}" &&
+			if claude_is "${is[@]}" busy; then
 				printf '%s\t%s\thung\t%s\n' "$s" "$pair" "busy, but its screen is unchanged for $((idle / 60))m"
+			elif claude_is "${is[@]}" waiting; then
+				printf '%s\t%s\twaiting\t%s\n' "$s" "$pair" "$asks"
+			fi
 		fi
 	done
 	rm -rf -- "$tmp"
