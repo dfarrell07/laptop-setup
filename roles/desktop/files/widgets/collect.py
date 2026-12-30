@@ -3,13 +3,15 @@
 
 Usage: collect.py CONFIG.json OUT.json. CONFIG: {"location": {"name", "lat", "lon"}, "tide_station": "1234567",
 "clocks": [{"label", "timezone"}]}; an empty location or station leaves its card out. OUT: {"clocks": [...],
-"cards": [{"title", "rows": [{"text", "color"?, "used"?, "target"?}], "wide"?}]}. Network answers are cached beside OUT and a
-source that fails keeps its last answer, marked with its age. "generated" is when it was written: the viewer says so
-when that is old. A card that fails says so and leaves the others.
+"cards": [{"title", "rows": [{"text", "detail"?, "color"?, "icon"?, "used"?, "target"?, "range"?, "chart"?}],
+"wide"?}]}; icon is an SF Symbol, range a day's temperatures on the scale of all days, chart a curve (see chart()).
+Network answers are cached beside OUT and a source that fails keeps its last answer, marked with its age. "generated" is
+when it was written: the viewer says so when that is old. A card that fails says so and leaves the others.
 """
 import datetime as dt
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -24,11 +26,39 @@ WEATHER = {0: 'Clear', 1: 'Mostly clear', 2: 'Partly cloudy', 3: 'Overcast', 45:
            65: 'Heavy rain', 66: 'Freezing rain', 67: 'Freezing rain', 71: 'Light snow', 73: 'Snow', 75: 'Heavy snow',
            77: 'Snow', 80: 'Showers', 81: 'Showers', 82: 'Heavy showers', 85: 'Snow showers', 86: 'Snow showers',
            95: 'Thunderstorm', 96: 'Thunderstorm, hail', 99: 'Thunderstorm, hail'}
+# SF Symbols for the codes above, by day and by night
+ICONS = {0: ('sun.max.fill', 'moon.stars.fill'), 1: ('sun.max.fill', 'moon.stars.fill'),
+         2: ('cloud.sun.fill', 'cloud.moon.fill'), 3: ('cloud.fill',) * 2,
+         **dict.fromkeys((45, 48), ('cloud.fog.fill',) * 2), **dict.fromkeys((51, 53, 55), ('cloud.drizzle.fill',) * 2),
+         **dict.fromkeys((56, 57, 66, 67), ('cloud.sleet.fill',) * 2),
+         **dict.fromkeys((61, 63), ('cloud.rain.fill',) * 2), **dict.fromkeys((65, 82), ('cloud.heavyrain.fill',) * 2),
+         **dict.fromkeys((71, 73, 75, 77, 85, 86), ('cloud.snow.fill',) * 2),
+         **dict.fromkeys((80, 81), ('cloud.sun.rain.fill', 'cloud.moon.rain.fill')),
+         **dict.fromkeys((95, 96, 99), ('cloud.bolt.rain.fill',) * 2)}
 STANDING = re.compile(r'^[ \t]*(?:[-*] )?Standing:[ \t]*(\S.*)')  # as agent-handoff reads it
 
 
 def row(text, color=None, **extra):
     return {'text': text, **({'color': color} if color else {}), **extra}
+
+
+def number(value, digits=0):
+    """A finite number: one NaN would make the whole file unreadable to Swift. Never -0."""
+    value = float(value)
+    if not math.isfinite(value):
+        raise ValueError(value)
+    return round(value, digits) + 0.0
+
+
+def icon(code, day=True):
+    return ICONS.get(code, ('cloud.fill',) * 2)[0 if day else 1]
+
+
+def chart(kind, start, end, values, points, marks):
+    """What a curve needs: its time span, the scale (the lowest and highest of values, which may cover more than this
+    curve), its [time, value] points and the marked ones: {"at", "value", "text", "detail"?, "icon"?}."""
+    return {'kind': kind, 'start': start, 'end': end, 'low': min(values), 'high': max(values), 'points': points,
+            'marks': marks}
 
 
 def fetch(url):
@@ -101,47 +131,100 @@ def alerts_card(cache, place):
     return {'title': 'Alerts', 'rows': rows} if rows else None
 
 
-def weather_card(cache, place):
+def hours_row(hours, now):
+    """The temperature over the next 24 hours, marked every three; nothing when the answer lacks them."""
+    try:
+        start = now // 3600 * 3600
+        found = [(at, number(hours['temperature_2m'][i], 1), icon(hours['weather_code'][i], hours['is_day'][i]))
+                 for i, at in enumerate(hours['time']) if start <= at <= start + 86400]
+        marks = [{'at': at, 'value': value, 'text': f'{number(value):.0f}°', 'detail': f'{when:%H}', 'icon': name}
+                 for at, value, name in found for when in [dt.datetime.fromtimestamp(at)] if when.hour % 3 == 0]
+        return [row('', chart=chart('heat', start, start + 86400, [value for _, value, _ in found],
+                                    [[at, value] for at, value, _ in found], marks))]
+    except (KeyError, TypeError, IndexError, ValueError):
+        return []
+
+
+def weather_card(cache, place, now=None, get=fetch):
+    now = now or time.time()
     query = urllib.parse.urlencode({
         'latitude': place['lat'], 'longitude': place['lon'], 'timezone': 'auto', 'forecast_days': 5,
-        'temperature_unit': 'fahrenheit', 'wind_speed_unit': 'mph',
-        'current': 'temperature_2m,apparent_temperature,weather_code,wind_speed_10m',
+        'temperature_unit': 'fahrenheit', 'wind_speed_unit': 'mph', 'timeformat': 'unixtime',
+        'current': 'temperature_2m,apparent_temperature,weather_code,wind_speed_10m,is_day',
+        'hourly': 'temperature_2m,weather_code,is_day',
         'daily': 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max'})
-    data, age = cached(cache, 'weather', f'https://api.open-meteo.com/v1/forecast?{query}', 900, has('current', dict))
+    data, age = cached(cache, 'weather', f'https://api.open-meteo.com/v1/forecast?{query}', 900, has('current', dict),
+                       get)
     title = place.get('name') or 'Weather'
     try:
-        now, days = data['current'], data['daily']
-        rows = [row(f"{now['temperature_2m']:.0f}° {WEATHER.get(now['weather_code'], '')}", 'big'),
-                row(f"feels {now['apparent_temperature']:.0f}°, wind {now['wind_speed_10m']:.0f} mph", 'dim')]
+        current, days = data['current'], data['daily']
+        rows = [row(f"{number(current['temperature_2m']):.0f}° {WEATHER.get(current['weather_code'], '')}", 'big',
+                    detail=f"feels {number(current['apparent_temperature']):.0f}°, "
+                           f"wind {number(current['wind_speed_10m']):.0f} mph",
+                    icon=icon(current['weather_code'], current['is_day']))]
+        rows += hours_row(data.get('hourly'), now)
+        lows, highs = ([number(v) for v in days[f'temperature_2m_{end}']] for end in ('min', 'max'))
         for i, day in enumerate(days['time']):
+            if day + 86400 <= now:  # over, in an answer kept through an outage
+                continue
             rain = days['precipitation_probability_max'][i]
-            rows.append(row(f"{dt.date.fromisoformat(day):%a}  {days['temperature_2m_max'][i]:.0f}° / "
-                            f"{days['temperature_2m_min'][i]:.0f}°  {WEATHER.get(days['weather_code'][i], '')}"
-                            f"{f'  {rain}%' if rain else ''}"))
+            # midnight there, as if it were UTC (open-meteo's rule for unixtime days)
+            date = dt.datetime.fromtimestamp(day + data['utc_offset_seconds'], dt.timezone.utc)
+            rows.append(row(f'{date:%a}', detail=f'{rain}%' if rain else '', icon=icon(days['weather_code'][i]),
+                            range={'low': lows[i], 'high': highs[i], 'min': min(lows), 'max': max(highs)}))
     except (KeyError, TypeError, IndexError, ValueError):
         return {'title': title, 'rows': [row('no weather answer', 'warn')]}
     return {'title': title, 'rows': rows + stale(age, 3600)}
 
 
-def tides_card(cache, station, now=None, get=fetch):
-    now = now or dt.datetime.now().astimezone()
+def tide_heights(cache, station, now, interval, get):
+    """NOAA's predictions from yesterday on, as (time, feet), and their age. Five days, so that an
+    answer kept for hours, or through an outage, still covers today and tomorrow in any time zone."""
+    first = now.astimezone(dt.timezone.utc) - dt.timedelta(days=1)
     query = urllib.parse.urlencode({
-        'station': station, 'product': 'predictions', 'datum': 'MLLW', 'interval': 'hilo', 'units': 'english',
-        'time_zone': 'gmt', 'format': 'json', 'begin_date': f'{now.astimezone(dt.timezone.utc):%Y%m%d}', 'range': 48})
-    data, age = cached(cache, 'tides', f'https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?{query}', 6 * 3600,
-                     has('predictions', list), get, key=station)  # yesterday's answer still holds today's tides
-    rows = []
+        'station': station, 'product': 'predictions', 'datum': 'MLLW', 'interval': interval, 'units': 'english',
+        'time_zone': 'gmt', 'format': 'json', 'begin_date': f'{first:%Y%m%d}', 'range': 120})
+
+    def valid(data):  # a station with only highs and lows says so for the curve: kept, not asked again every minute
+        return has('predictions', list)(data) or interval != 'hilo' and 'No Predictions data' in str(data)
+    data, age = cached(cache, f'tides-{interval}', f'https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?{query}',
+                       6 * 3600, valid, get, key=station)
     try:
-        for tide in data['predictions']:
-            when = dt.datetime.strptime(tide['t'], '%Y-%m-%d %H:%M').replace(tzinfo=dt.timezone.utc).astimezone()
-            if when >= now and len(rows) < 4:
-                kind = 'High' if tide['type'] == 'H' else 'Low '
-                feet = round(float(tide['v']), 1) + 0.0  # never "-0.0"
-                rows.append(row(f"{kind}  {when:%a %H:%M}  {feet:.1f} ft"))
+        return [(dt.datetime.strptime(p['t'], '%Y-%m-%d %H:%M').replace(tzinfo=dt.timezone.utc).timestamp(),
+                 number(p['v'], 2)) for p in data['predictions']], age
     except (KeyError, TypeError, ValueError):
-        rows = []
+        return [], age
+
+
+def tides_card(cache, station, now=None, get=fetch):
+    """The sea today and tomorrow, a day to a curve, on one scale. Without a curve from NOAA only the highs and lows."""
+    now = now or dt.datetime.now().astimezone()
+    extremes, age = tide_heights(cache, station, now, 'hilo', get)
+    curve, curve_age = tide_heights(cache, station, now, '30', get)
+    today = now.astimezone().date()
+    midnights = [dt.datetime.combine(today + dt.timedelta(days=n), dt.time()).timestamp() for n in range(3)]
+    shown = [feet for at, feet in extremes + curve if midnights[0] <= at <= midnights[2]]
+    rows = []
+    for start, end in zip(midnights, midnights[1:]):
+        points = [[at, feet] for at, feet in curve if start <= at <= end]
+        marks = [{'at': at, 'value': feet, 'text': f'{number(feet, 1):.1f} ft',
+                  'detail': f'{dt.datetime.fromtimestamp(at):%H:%M}'} for at, feet in extremes if start <= at < end]
+        if points or marks:
+            rows.append(row(f'{dt.datetime.fromtimestamp(start):%a} {dt.datetime.fromtimestamp(start).day}',
+                            detail=level(points, now.timestamp()),
+                            chart=chart('sea', start, end, shown, points, marks)))
     # a refresh is due every six hours: older than that by an hour is an outage
-    return {'title': 'Tides', 'rows': rows + stale(age, 7 * 3600) if rows else [row('no tide answer', 'warn')]}
+    return {'title': 'Tides', 'rows': rows + stale(max(age, curve_age), 7 * 3600) if rows
+            else [row('no tide answer', 'warn')]}
+
+
+def level(points, now):
+    """How high the sea is now and where it is going, between the two points around now."""
+    for (at, feet), (later, then) in zip(points, points[1:]):
+        if at <= now < later:
+            height = number(feet + (then - feet) * (now - at) / (later - at), 1)
+            return f"now {height:.1f} ft, {'rising' if then > feet else 'falling'}"
+    return ''
 
 
 def left(seconds):
@@ -184,13 +267,13 @@ def tokens_card(report, now=None, reading=None):
             color = 'bad' if quota['reset'] - now < 48 * 3600 else 'warn'
         elif pool['left'] <= 0:
             color = 'dim'
-        longer = (f" · {quota['long_name']} {quota['long_left']:.0f}% {left(quota['reset'] - now)}"
+        longer = (f"{quota['long_name']} {quota['long_left']:.0f}% {left(quota['reset'] - now)}  ·  "
                   if quota['short'] and 'long_left' in quota else '')
         old = ' (old)' if quota['stale'] else ''
-        rows.append(row(f"{name}  {pool['left']:.0f}%{old} {left(reset)}{longer}", color, used=round(used, 3),
-                        **({'target': round(target, 3)} if target is not None else {})))
+        rows.append(row(name, color, detail=f"{longer}{pool['left']:.0f}% left{old}, {left(reset)}",
+                        used=round(used, 3), **({'target': round(target, 3)} if target is not None else {})))
     rows += [row(f"{entry.get('target', '?')}  logged out", 'warn') for entry in report.get('unauthenticated') or []]
-    return {'title': 'Tokens: left, resets in', 'rows': rows or [row('no subscriptions', 'dim')]}
+    return {'title': 'Tokens', 'rows': rows or [row('no subscriptions', 'dim')]}
 
 
 def todo_card(cache, now=None):
@@ -255,7 +338,8 @@ def readable(board):
     for card in board['cards']:
         card['title'] = clean(card['title'])
         for line in card['rows']:
-            line['text'] = clean(line['text'])
+            for part in (line, *line.get('chart', {}).get('marks', [])):
+                part.update({k: clean(part[k]) for k in ('text', 'detail') if k in part})
     return board
 
 
