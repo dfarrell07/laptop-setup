@@ -2747,6 +2747,31 @@ class AgentStartSwarm(AgentStartBase):
         self.started(dir=src, name='p1')
         self.assertNotEqual(self.worktree('claude-personal-src-p1'), other)
 
+    @unittest.skipIf(os.geteuid() == 0, 'root writes anywhere')
+    def test_a_start_that_launched_nothing_reads_as_a_refusal_to_ensure(self):
+        """ensure counts only a launch toward its 3 starts a day, and tells one by the word refused: a full disk or a git error for
+        15 minutes must not keep an agent down for a day."""
+        swarm = load_swarm()
+        src = self.repo()
+        agent = {'name': 's1', 'pair': 'claude/personal', 'content': 'personal', 'dir': str(src), 'title': 'Chief', 'mode': 'auto',
+                 'worktree': True, 'model': None, 'posture': 'normal'}
+        settings = {'agent_start': str(self.out / 'agent-start')}
+        env = mock.patch.dict(os.environ, self.env(), clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+        worktrees = self.state() / 'worktrees'
+        worktrees.mkdir(parents=True)
+        worktrees.chmod(0o500)
+        why = swarm.start_standing(settings, agent, str(self.prompt))[1]
+        worktrees.chmod(0o700)
+        self.assertIn('): agent-start: refused: cannot create ', why)
+        admin = src / '.git/worktrees'
+        admin.write_text('')  # git cannot add one here
+        why = swarm.start_standing(settings, agent, str(self.prompt))[1]
+        self.assertIn('): agent-start: refused: git worktree add failed in ', why)
+        admin.unlink()
+        self.assertEqual(swarm.start_standing(settings, agent, str(self.prompt)), ('claude-personal-src-s1', '', 0))
+
     def test_a_standing_agent_the_swarm_starts_comes_back_the_same_after_a_crash_and_a_reboot(self):
         """agent-swarm's own start, list, status and stop calls against this agent-start: the harness gets the spec's mode,
         posture file, title, folder and account, and after its process dies (and after a reboot) the swarm's stop and start

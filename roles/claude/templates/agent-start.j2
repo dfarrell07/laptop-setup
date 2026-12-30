@@ -1198,7 +1198,7 @@ swarm_folder() {
 	fi
 	if [ -d "$2" ] && [ -n "$(ls -A "$2")" ]; then
 		main=$(linked_main "$2") || die "refused: $2 holds something that is not a git worktree: move it away"
-		aside=$(mktemp -d "$STATE/worktrees/$SESSION.XXXXXX") && rmdir "$aside" || die "cannot create a worktree directory"
+		aside=$(mktemp -d "$STATE/worktrees/$SESSION.XXXXXX") && rmdir "$aside" || die "refused: cannot create a worktree directory"
 		git -C "$main" worktree move "$2" "$aside" >&2 ||
 			die "refused: git cannot move the earlier worktree $2 (locked, or with submodules): git -C $(printf %q "$main") worktree list"
 		echo "moved the earlier worktree $2, with what it holds, to $aside (git -C $(printf %q "$main") worktree remove $(printf %q "$aside") when done)"
@@ -1216,7 +1216,7 @@ swarm_folder() {
 		out=$(forget_trust "$3" "$d" --remove "$SESSION")
 		[ -z "$out" ] || die "refused: an earlier session's settings for $d may still be recorded ($out)"
 	done
-	[ -d "$2" ] || mkdir -m 700 "$2" || die "cannot create $2"
+	[ -d "$2" ] || mkdir -m 700 "$2" || die "refused: cannot create $2"
 }
 
 # The commit a new worktree of repository $1 starts from: sets base (its name) and basec (its commit), or refuses. $2 D, $3 --here
@@ -1492,19 +1492,19 @@ EOF4
 			wtpath=$STATE/worktrees/$SESSION.swarm0 # six letters or digits: stop and reap match .??????
 			swarm_folder "$top" "$wtpath" "$pair" "$sub"
 		else
-			wtpath=$(mktemp -d "$STATE/worktrees/$SESSION.XXXXXX") || die "cannot create a worktree directory"
+			wtpath=$(mktemp -d "$STATE/worktrees/$SESSION.XXXXXX") || die "refused: cannot create a worktree directory"
 		fi
-		mkdir -m 700 "$sdir" || { rmdir "$wtpath"; die "cannot create $sdir"; }
+		mkdir -m 700 "$sdir" || { rmdir "$wtpath"; die "refused: cannot create $sdir"; }
 		pin_settings || { prc=$?; rmdir "$wtpath"; rm -rf -- "$sdir"; exit "$prc"; }
 		git -C "$top" worktree add -q --detach "$wtpath" "$basec" >&2 || {
 			rmdir "$wtpath"
 			rm -rf -- "$sdir"
-			die "git worktree add failed in $top"
+			die "refused: git worktree add failed in $top"
 		}
 		start=$wtpath/$sub
 		start=${start%/} # git's prefix ends in a slash, and is empty at the repository's root
 		TRUSTED=''
-		write_meta || { abort_wt; die "cannot write the session record in $sdir"; } # on record at once: a run killed from here on leaves a session reap cleans up
+		write_meta || { abort_wt; die "refused: cannot write the session record in $sdir"; } # on record at once: a run killed from here on leaves a session reap cleans up
 		if [ -n "$GUESSED" ]; then
 			# The worktree's remotes can differ from D's (submodules not checked out, another commit). The guess holds
 			# only while the worktree also reads as a guess, or as work, which the pairs that take a guess accept
@@ -1562,13 +1562,13 @@ EOF4
 		real=$(cd -P "$dir" && pwd) || die "refused: cannot enter $dir"
 		project=$(git -C "$real" rev-parse --show-toplevel 2>/dev/null) && repo=1 || project=$real
 		# the session's folder and the pinned posture file come before the trust grant: a refusal here leaves no grant behind
-		mkdir -m 700 "$sdir" || die "cannot create $sdir"
+		mkdir -m 700 "$sdir" || die "refused: cannot create $sdir"
 		pin_settings || { prc=$?; rm -rf -- "$sdir"; exit "$prc"; }
 		seed_trust "$project" '' "$real" "$repo" || { rm -rf -- "$sdir"; die "refused: $TRUST_WHY"; }
 		write_meta || { # on record at once: a run killed from here on leaves a session reap takes it back from
 			forget_trust "$pair" "$TRUSTED" --revoke "$SESSION"
 			rm -rf -- "$sdir"
-			die "cannot write the session record in $sdir"
+			die "refused: cannot write the session record in $sdir"
 		}
 		seed_add_trust "$pair" || {
 			[ -z "$TRUSTED" ] || forget_trust "$pair" "$TRUSTED" --revoke "$SESSION"
@@ -1584,8 +1584,8 @@ EOF4
 	for n in failed screen; do
 		[ ! -e "$RESULTS/$SESSION.$n" ] || mv "$RESULTS/$SESSION.$n" "$RESULTS/$SESSION-$(date +%s)-$$.$n"
 	done
-	[ -d "$sdir" ] || mkdir -m 700 "$sdir" || die "cannot create $sdir"
-	write_meta || die "cannot write the session record in $sdir"
+	[ -d "$sdir" ] || mkdir -m 700 "$sdir" || die "refused: cannot create $sdir"
+	write_meta || die "refused: cannot write the session record in $sdir"
 	# The session's environment, NUL-separated, read by _exec
 	{
 		printf '%s\0' "${TENV[@]+"${TENV[@]}"}"
