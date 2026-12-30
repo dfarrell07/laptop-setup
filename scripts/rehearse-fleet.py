@@ -323,6 +323,7 @@ class Sandbox:
         self.write(self.libexec / 'settings.json', json.dumps(self.settings))
         for d in ('proj', 'other'):
             (self.home / 'src' / d).mkdir(exist_ok=True, mode=0o700)
+            self.git('init', '-q', cwd=self.home / 'src' / d)  # agents share these folders, which needs a worktree
         if staging:
             self.copy_staging(Path(staging))
         else:
@@ -379,6 +380,7 @@ class Sandbox:
         self.write(self.libexec / 'settings.json', json.dumps(self.settings))
         for target in dirs:
             target.mkdir(parents=True, exist_ok=True, mode=0o700)
+            self.git('init', '-q', cwd=target)
         for sub in (self.home / 'src').rglob('*'):
             sub.chmod(0o700)
 
