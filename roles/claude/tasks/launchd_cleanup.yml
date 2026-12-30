@@ -38,16 +38,21 @@
   register: _launchd_still_loaded
   when:
     - not (_launchd_enabled | bool)
-    - _launchd_plist_stat.stat.exists
     - _launchd_bootout_result.rc != 0
+    - _launchd_plist_stat.stat.exists or _launchd_bootout_result.rc == 36
+  # 36: launchd is still ending the job, which can take its ExitTimeOut, so wait for it to go
+  until: _launchd_bootout_result.rc != 36 or _launchd_still_loaded.rc in [112, 113]
+  retries: 70
+  delay: 1
+  ignore_errors: true  # running out of retries is reported below, after the plist is put back
   changed_when: false
   failed_when: false
 
 - name: Stop when a disabled launchd agent could not be unloaded (macOS) — {{ _launchd_label }}
   when:
     - not (_launchd_enabled | bool)
-    - _launchd_plist_stat.stat.exists
     - _launchd_bootout_result.rc != 0
+    - _launchd_plist_stat.stat.exists or _launchd_bootout_result.rc == 36
     # launchctl print exits 113 for "no such service" and 112 for "no such domain" (no graphical login: nothing can be
     # loaded in it); any other failure cannot show it is gone
     - _launchd_still_loaded.rc | default(113) not in [112, 113]
@@ -60,8 +65,8 @@
     - name: Report the launchd agent that could not be unloaded (macOS) — {{ _launchd_label }}
       ansible.builtin.fail:
         msg: >-
-          launchctl bootout failed (exit {{ _launchd_bootout_result.rc }}) and {{ _launchd_service }} is still loaded, so its
-          plist was kept. Run: launchctl bootout gui/{{ ansible_facts['user_uid'] }}/{{ _launchd_service }}  then apply again.
+          launchctl bootout failed (exit {{ _launchd_bootout_result.rc }}) and {{ _launchd_service }} is still loaded, so nothing
+          was removed. Run: launchctl bootout gui/{{ ansible_facts['user_uid'] }}/{{ _launchd_service }}  then apply again.
 
 - name: Remove disabled launchd plist (macOS) — {{ _launchd_label }}
   ansible.builtin.file:

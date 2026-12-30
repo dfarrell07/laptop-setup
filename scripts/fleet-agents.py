@@ -545,6 +545,21 @@ def mac_jobs(home):
     return sorted(labels | {p.stem for p in ensure_plists(home)})
 
 
+def unloaded(job):
+    """Boots the job out. False when launchd cannot show that it is gone."""
+    status = call('launchctl', 'bootout', job)
+    if status == 0:
+        return True
+    # 36: launchd is still ending the job, which can take its ExitTimeOut
+    deadline = time.monotonic() + (70 if status == 36 else 0)
+    # launchctl print exits 113 for "no such service" and 112 for "no such domain": any other result cannot show it is gone
+    while call('launchctl', 'print', job) not in (112, 113):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(1)
+    return True
+
+
 def stop_timer(home):
     """Stops the ensure timer without an apply, as the role's off tasks do. False when it may still be running."""
     if sys.platform != 'darwin':
@@ -561,10 +576,14 @@ def stop_timer(home):
         plists = [plist for plist in plists if plist.exists()]
         for plist in plists:  # aside first: the launcher cannot load it again once booted out
             plist.replace(f'{plist}.off')
-        # 113 is launchctl's "no such service": any other failure of print cannot show the job is gone
-        if call('launchctl', 'bootout', job) != 0 and call('launchctl', 'print', job) != 113:
-            for plist in plists:
-                Path(f'{plist}.off').replace(plist)
+        gone = False
+        try:
+            gone = unloaded(job)
+        finally:  # an interrupted wait must not leave the plist aside
+            if not gone:
+                for plist in plists:
+                    Path(f'{plist}.off').replace(plist)
+        if not gone:
             return False
         for plist in plists:
             Path(f'{plist}.off').unlink()
