@@ -942,6 +942,27 @@ class Sync(NotesCase):
         self.assertTrue(log.startswith('note: review'), log)
         self.assertIn('Signed-off-by:', log)
 
+    def test_sync_commits_only_notes_and_leaves_unrelated_staging_local(self):
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        (self.m1.repo / 'staged.txt').write_text('unrelated')
+        self.m1.git('add', 'staged.txt')
+        done = self.sync(self.m1)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        tree = sh(['git', '--git-dir', str(self.bare), 'ls-tree', '-r', '--name-only', 'main']).stdout
+        self.assertNotIn(b'staged.txt', tree)
+        self.assertEqual(self.m1.git('diff', '--cached', '--name-only').stdout, b'staged.txt\n')
+        self.assertIn(b'.note', tree)
+
+    def test_rollback_immediately_after_a_push_is_refused(self):
+        old = self.head(self.bare)
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        self.assertEqual(self.sync(self.m1).returncode, 0)
+        sh(['git', '--git-dir', str(self.bare), 'update-ref', 'refs/heads/main', old])
+        done = self.sync(self.m1)
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn('rollback suspected', done.stderr)
+        self.assertEqual(self.head(self.bare), old)
+
     def test_both_machines_write_and_converge(self):
         self.m1.append('review', 'a', 'item', {'n': 1})
         self.m2.append('review', 'b', 'item', {'n': 2})
@@ -1267,6 +1288,25 @@ class CrashAndJunk(NotesCase):
         _, rows = self.m1.read('review')
         self.assertEqual(sorted(r['counter'] for r in rows), [1, 2, 3, 4, 5, 6])
         self.assertEqual(len(self.notes(self.m1)), 6)
+
+    def test_counter_recovery_refuses_unreadable_directories_and_notes(self):
+        self.assertEqual(self.m1.append('review', 'a', 'item', {'n': 1}).returncode, 0)
+        (note,) = self.notes(self.m1)
+        (self.m1.spool.parent / 'counter-review').unlink()
+        mod = self.module()
+        for function, blocked in (('scandir', note.parent.parent), ('scandir', note.parent), ('read_file', note)):
+            with self.subTest(function=function, blocked=blocked):
+                owner = mod.os if function == 'scandir' else mod
+                original = getattr(owner, function)
+
+                def denied(path, *args, **kwargs):
+                    if path == blocked:
+                        raise PermissionError(13, 'permission denied', str(path))
+                    return original(path, *args, **kwargs)
+
+                with mock.patch.object(owner, function, denied):
+                    with self.assertRaisesRegex(mod.Broken, 'counter recovery.*permission denied'):
+                        mod.last_counter(mod.paths(), self.m1.name, 'review', mod.load_store(mod.paths()))
 
     def test_a_planted_spool_name_does_not_move_the_counter(self):
         self.m1.append('review', 'a', 'item', {'n': 1})
@@ -1637,6 +1677,16 @@ class CrashAndJunk(NotesCase):
         self.assertEqual(list((self.m1.repo / 'review').rglob('*.note')) if (self.m1.repo / 'review').exists() else [], [])
         self.assertEqual(json.loads(self.m1.run('status', '--json').stdout)['remote'], 'stuck')
 
+    def test_a_truncated_spool_note_stays_and_is_reported(self):
+        self.m1.append('review', 'a', 'item', {'n': 1})
+        (note,) = self.notes(self.m1)
+        note.write_bytes(b'AGENT')
+        done = self.m1.run('sync')
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertEqual(note.read_bytes(), b'AGENT')
+        self.assertIn(note.name, (self.m1.spool.parent / 'sync.log').read_text())
+        self.assertEqual(json.loads(self.m1.run('status', '--json').stdout)['remote'], 'stuck')
+
     def test_many_notes_go_into_the_checkout_in_batches_as_one_commit(self):
         for n in range(5):
             self.m1.append('review', f'a{n}', 'item', {'n': n})
@@ -1699,13 +1749,13 @@ class SmokeCheckTests(unittest.TestCase):
                 (tools / name).write_text('#!/bin/sh\n' + body + '\n')
                 (tools / name).chmod(0o755)
 
-            def run(linux=True, uid0=False, container='', system_only='false', **env):
+            def run(linux=True, uid0=False, container='', system_only='false', script=block, **env):
                 values = {'TIMER_RC': '0', 'LAUNCH_RC': '0', 'NOTES_RC': '0', 'REVIEW_RC': '0', **env}
                 prelude = (f'record() {{ printf "%s %s %s\\n" "$1" "$2" "${{3:-}}"; }}; IS_LINUX={str(linux).lower()}; '
                            f'CONTAINER={container}; SYSTEM_ONLY={system_only}; ' + ('FAKE_EUID=0; ' if uid0 else ''))
-                result = subprocess.run([bash, '-eu', '-o', 'pipefail', '-c', prelude + '\n' + block],
+                result = subprocess.run([bash, '-eu', '-o', 'pipefail', '-c', prelude + '\n' + script],
                                         env=dict(os.environ, HOME=directory, PATH=str(tools), **values),
-                                        capture_output=True, text=True)
+                                        capture_output=True, text=True, input='stdin sentinel\n')
                 self.assertEqual(result.returncode, 0, result.stderr)
                 return dict((line.split(' ', 1)[0], line.split(' ', 1)[1]) for line in result.stdout.splitlines())
 
@@ -1718,11 +1768,15 @@ class SmokeCheckTests(unittest.TestCase):
                 verb = 'list' if name == 'agent-review' else 'check'
                 # the wrong subcommand or stdin left open would show here, as exit 99
                 (home / '.local/bin' / name).write_text(
-                    f'#!/bin/sh\n[ "$1" = {verb} ] && [ -z "$(cat)" ] || exit 99\n{trace}exit "${rc}"\n')
+                    f'#!/bin/sh\n[ "$1" = {verb} ] || exit 99\nif IFS= read -r sentinel; then exit 99; fi\n{trace}exit "${rc}"\n')
                 (home / '.local/bin' / name).chmod(0o755)
             self.assertEqual(run(), {'agent-notes': 'PASS ', 'agent-review': 'PASS '})
             self.assertEqual(log.read_text().split(), ['-k', '10', '60'] * 2)  # both commands run under timeout, whatever _timeout_bin is
             self.assertEqual(seen.read_text().split(), [f'{directory}/.local/bin/agent-notes'])  # pinned, not inherited
+            for name, invocation in (('agent-notes', 'check &>/dev/null'), ('agent-review', 'list &>/dev/null')):
+                with self.subTest(missing_redirect=name):
+                    broken = block.replace(invocation + ' </dev/null', invocation, 1)
+                    self.assertIn('FAIL', run(script=broken)[name])
             seen.write_text('')
             self.assertEqual(run(AGENT_NOTES='/elsewhere/agent-notes')['agent-review'], 'PASS ')
             self.assertEqual(seen.read_text().split(), [f'{directory}/.local/bin/agent-notes'])

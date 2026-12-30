@@ -2,6 +2,7 @@
 """agent-issue (docs/agent-issue.md): filing and importing issues, what a developer request refuses, the developer's
 prompt, and when a pull request reaches the owner's list. A real git checkout; stub gh and todo-here; no network."""
 import json
+import runpy
 import os
 from pathlib import Path
 import re
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / 'roles/claude/files/agent-issue.py'
@@ -20,7 +22,9 @@ case "$1 $2" in
 'api repos/'*/issues/*) cat "$FAKE/comments.json" ;;
 'api repos/'*/reviews*) cat "$FAKE/reviews.json" ;;
 api\\ *) cat "$FAKE/inline.json" ;;
-*) cat "$FAKE/prs.json" ;;
+*) if [ -e "$FAKE/no-pr-for" ] && [ "$6" = "$(cat "$FAKE/no-pr-for")" ]; then
+     echo '[]'
+   else cat "$FAKE/prs.json"; fi ;;
 esac
 '''
 # the owner's list: add and done keep the ids in list.txt, list prints them; FAKE/broken makes every call fail
@@ -359,10 +363,14 @@ class AgentIssueTests(unittest.TestCase):
         (claims / 'bbbbbbbbbb.json').write_text('{"id": 5, "created": "x"}')  # wrong types
         (claims / 'cccccccccc.json').write_text('{"id": "cccccccccc", "created": null}')
         (claims / 'dddddddddd.json').write_text('[' * 100000)  # nested too deep
+        (self.work / 'no-pr-for').write_text('fix/issue-eeeeeeeeee')
+        (claims / 'eeeeeeeeee.json').write_text(json.dumps(dict(
+            self.records_ok('claims')[claim], id='eeeeeeeeee', repo='other', waiting='bad')))
         done = self.run_tool('tick', agentd=True)
         self.assertEqual(done.returncode, 1)  # the failure is reported
         self.assertIn('0123456789', done.stderr)
-        for name in ('0123456788', 'notes.json', 'aaaaaaaaaa', 'bbbbbbbbbb', 'cccccccccc', 'dddddddddd'):
+        self.assertNotIn('Traceback', done.stderr)
+        for name in ('0123456788', 'notes.json', 'aaaaaaaaaa', 'bbbbbbbbbb', 'cccccccccc', 'dddddddddd', 'eeeeeeeeee'):
             self.assertIn(name, done.stderr)
         record = self.records_ok('claims')[claim]  # and the good claim was still handled
         self.assertEqual((record['state'], record['outcome']), ('closed', 'merged'))
@@ -379,10 +387,13 @@ class AgentIssueTests(unittest.TestCase):
             done = self.run_tool(verb, agentd=True)
             self.assertEqual(done.returncode, 0, (verb, done.stderr))
             self.assertIn('0123456789', done.stderr)
+        (self.home / '.local/state/agent-issue/issues/0123456789ab.json').write_text(
+            '{"id": "0123456789ab", "created": 1}')
         listed = self.run_tool('list', '--json', agentd=True)
         self.assertEqual(listed.returncode, 0, listed.stderr)
         self.assertEqual([(r['id'], r['state']) for r in json.loads(listed.stdout)], [(ident, 'queued')])  # the good one shows
         self.assertIn('0123456788ab', listed.stderr)
+        self.assertIn('0123456789ab', listed.stderr)
         self.assertNotIn('\x1b', listed.stderr)
         self.configure(open_cap=2, daily_cap=2)  # one slot for the hidden claim file; the stray names take none
         self.assertEqual(self.take(), [claim])  # the queued developer is still started
@@ -493,6 +504,23 @@ class AgentIssueTests(unittest.TestCase):
         self.prs([dict(ours, state='MERGED'), backport])  # merged before it was called ready, with a later backport
         self.ok('tick', agentd=True)
         self.assertEqual(self.records('claims')[other]['outcome'], 'merged')
+
+    def test_a_poll_cannot_close_a_claim_that_became_ready_during_the_poll(self):
+        ident = self.request(self.add())
+        self.started(ident)
+        claim = self.records('claims')[ident]
+        issue = runpy.run_path(str(SCRIPT))
+        namespace = issue['tick_one'].__globals__
+
+        def poll(cfg, record):
+            self.pr(ident, number=7)
+            self.ok('ready', ident, '--pr', '7', '--head', HEAD, session='dev-1')
+            return {'number': 6, 'repo': 'someone/proj', 'state': 'CLOSED', 'baseRefName': 'main', 'default': 'main'}
+
+        with mock.patch.dict(namespace, HOME=str(self.home), pull_request=poll):
+            issue['tick_one'](issue['config'](), claim, set())
+        after = self.records('claims')[ident]
+        self.assertEqual((after['state'], after['ready_pr'], after['pr']), ('started', 7, 0))
 
     def test_a_developer_with_no_pull_request_for_days_is_listed_as_stuck(self):
         claim = self.request(self.add())

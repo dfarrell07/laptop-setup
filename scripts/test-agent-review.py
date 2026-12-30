@@ -196,6 +196,35 @@ class Commands(unittest.TestCase):
             self.add(item('b', title='Send lgtm on PR a', pinned_to='head abc'))
         self.assertEqual(self.add(item('c', title='Send lgtm on PR a', pinned_to='head def'))[0], 'added c')
 
+    def test_update_cannot_repeat_a_declined_title_and_pin(self):
+        self.add(item('a', title='Send it', pinned_to='o/r#1'))
+        review.cmd_resolve(self.store, 'a', 'declined', 'not wanted')
+        self.add(item('b', pinned_to='o/r#2'))
+        with self.assertRaisesRegex(review.ReviewError, 'declined before'):
+            self.add(item('b', title='SEND IT!', pinned_to='o/r#1'))
+        self.assertEqual(self.add(item('b', title='SEND IT!', pinned_to='o/r#3'))[0], 'updated b')
+
+    def test_resolve_does_not_close_an_update_written_during_resolution(self):
+        self.add(item('a', pinned_to='o/r#1'))
+        append = self.store.append
+
+        def concurrent(ident, kind, payload):
+            append(ident, 'update', item('a', pinned_to='o/r#2'))
+            return append(ident, kind, payload)
+
+        self.store.append = concurrent
+        with self.assertRaisesRegex(review.ReviewError, 'changed while'):
+            review.cmd_resolve(self.store, 'a', 'done', 'fixed PR 1')
+        state = review.fold(self.store.read())['a']
+        self.assertEqual(state['fields']['pinned_to'], 'o/r#2')
+        self.assertIsNone(state['closed'])
+
+    def test_resolve_can_close_a_creation_dated_ahead_of_it(self):
+        self.add(item('a'))
+        self.store.events[0]['ts'] += 3600
+        self.assertEqual(review.cmd_resolve(self.store, 'a', 'done', 'fixed'), 'resolved a (done)')
+        self.assertEqual(review.fold(self.store.read())['a']['closed']['outcome'], 'done')
+
     def test_resolve_refuses_decisions_and_unknown_or_closed_items(self):
         self.add(item('d', kind='decision'))
         with self.assertRaisesRegex(review.ReviewError, 'signed owner answer'):
@@ -533,17 +562,25 @@ class Verifier(unittest.TestCase):
         self.assertEqual(review.trust(main, later), 'unverified')
 
     def test_dependencies_resolved_is_not_claimed_where_nothing_was_checked(self):
-        self.add('gone', depends_on=['never-existed'])  # never waited on anything open: stays unverified
-        self.assertIn('gone: nothing to check', self.verify({}))
+        self.add('gone', depends_on=['never-existed'])  # missing evidence: needs information
+        self.assertIn('gone: needs-info (unknown dependencies: never-existed)', self.verify({}))
         self.add('dep')
         self.add('pinned', depends_on=['dep'], pinned_to='o/r#1')
         self.verify({})
         review.cmd_resolve(self.store, 'dep', 'declined', 'not wanted')
         self.assertIn('pinned: nothing to check', self.verify({}))  # gh could not answer: a pin is not vouched for
         items = review.fold(self.store.read())
-        self.assertEqual(review.trust(items['gone'], self.now), 'unverified')
+        self.assertEqual(review.trust(items['gone'], self.now), 'needs-info')
         self.assertEqual(review.trust(items['pinned'], self.now), 'not-ready')
         self.assertIn('pinned: stale (o/r#1 is merged)', self.verify({'o/r#1': ('MERGED', 'a' * 40)}))
+
+    def test_a_missing_dependency_keeps_verification_from_succeeding(self):
+        self.add('dep')
+        self.add('main', depends_on=['dep', 'never-existed'])
+        self.assertIn('main: not-ready (waiting on dep)', self.verify({}))
+        review.cmd_resolve(self.store, 'dep', 'done', 'finished')
+        self.assertIn('main: needs-info (unknown dependencies: never-existed)', self.verify({}))
+        self.assertEqual(review.trust(review.fold(self.store.read())['main'], self.now), 'needs-info')
 
     def test_a_pin_that_cannot_be_read_is_not_vouched_for_once_the_dependency_closes(self):
         self.add('dep')
