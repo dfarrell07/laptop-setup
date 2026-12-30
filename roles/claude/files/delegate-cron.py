@@ -1936,6 +1936,8 @@ def checkout_copies(ctx, checkouts, content):
                     raise Later('checkout %s: the tick deadline passed before its copy was made' % name)
                 folder, head = prefetch_module().checkout_snapshot(ctx.prefetch_env(), real[name], parent,
                                                                    ctx.state_dir, info, budget, ident[name])
+                if info.get('short'):
+                    raise Later('checkout %s: too little of the tick was left for its first fetch' % name)
                 if not info.get('refreshed'):
                     raise CronError('its copy could not be refreshed from the GitHub remote of the folder (every checkout needs the '
                                     'fresh fetch: the folder\'s own origin/main may be from before its remote changed)')

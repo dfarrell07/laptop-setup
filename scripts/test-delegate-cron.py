@@ -1588,6 +1588,20 @@ class TickTests(Base):
         self.env.tick(self.at(6, 32))
         self.assertEqual(len(self.env.runs()), 2)
 
+    def test_a_pause_while_the_checkouts_are_copied_stops_that_start(self):
+        dc = self.env.dc
+        self.env.write_catalog([task('t1')])
+        self.env.tick(self.at(6, 0))
+        real_lock = dc.Lock
+
+        def copies(*_args):  # the copies can take minutes: the owner types `pause` meanwhile
+            with mock.patch.object(dc, 'Lock', lambda ctx, wait=0: real_lock(ctx)):
+                self.env.cli('pause')
+            return []
+        with mock.patch.object(dc, 'checkout_copies', copies):
+            self.env.tick(self.at(6, 30))
+        self.assertEqual(self.env.runs(), [])
+
     def test_a_damaged_state_does_not_lift_a_pause(self):
         self.env.write_catalog()
         self.env.tick(self.at(6, 0))
@@ -3329,6 +3343,20 @@ class CheckoutTests(Base):
         self.start()
         self.assertEqual(self.env.runs(), [])
         self.assertIn('could not be refreshed', self.env.log())
+
+    def test_a_copy_whose_first_fetch_had_no_time_waits_and_counts_no_failure(self):
+        prefetch = self.env.dc.prefetch_module()
+
+        def short(*args):
+            args[4].update(refreshed=False, short=True)
+            return str(self.src), '0' * 40
+        with mock.patch.object(prefetch, 'checkout_snapshot', short):
+            self.start()
+        self.assertEqual(self.env.runs(), [])
+        self.assertIn('too little of the tick', self.env.log())
+        self.assertNotIn('could not be refreshed', self.env.log())
+        self.start()  # the next tick has the time
+        self.assertEqual(len(self.env.runs()), 1)
 
     def test_a_refreshed_copy_names_its_commit_and_says_it_is_from_github(self):
         self.start()
