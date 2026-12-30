@@ -64,10 +64,10 @@ hide() { new_item+=("$1") new_draw+=(off) new_color+=("$fg") new_label+=(""); }
 # The bar's text follows the room left of it: workspaces.sh writes that room (the narrowest display less the workspace
 # buttons), and every label is shortened to the first level, from 0 (the clear forms), at which the shown fields fit.
 # The levels add up and drop no field, in the Linux bar's order (i3status-bar.sh.j2):
-#   1 no network totals, short agent names (with quota: no idle subscription unless it is marked "!"), "off" for muted,
+#   1 no network totals, short agent names, "off" for muted,
 #     no padding in NET and WIFI
 #   2 no %, no disk unit where one is shown, no NET unit where both rates share it
-#   3 no label on RAM, BAT, WIFI, NET
+#   3 no label on RAM, BAT, WIFI, NET (with quota: no idle subscription unless it is marked "!")
 #   4 no label on CPU and LOAD
 #   5 no label on VOL, MIC, CTR, VM; agents as Claude/Codex/Gemini counts (with quota: numbers only where marked "!")
 #   6 the first load average only
@@ -83,7 +83,7 @@ shrink_quota() { # level text
   for ((i = 0; i + 1 < ${#words[@]}; i += 2)); do
     entry=${words[i + 1]}
     if [[ $entry != *'!' ]]; then
-      [[ $entry != *×0 ]] || continue
+      (($1 < 3)) || [[ $entry != *×0 ]] || continue
       (($1 < 5)) || entry=×${entry##*×}
     fi
     s+="${s:+ }${words[i]} $entry"
