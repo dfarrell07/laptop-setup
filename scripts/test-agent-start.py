@@ -4553,12 +4553,20 @@ class AgentStartResume(AgentStartBase):
         self.started(extra=['--keep', '--title', 'Chief'])
         self.assertTrue(wait_for(lambda: len(self.calls()) == 1))
         self.reboot()
-        self.started(name='again', extra=['--keep', '--title', 'chief'])
+        time.sleep(1.1)  # start times are whole seconds
+        self.started(name='zz', extra=['--keep', '--title', 'chief'])
         self.assertNotIn('would revive', self.start('revive', '--dry-run').stdout)
         result = self.start('revive')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f'not revived: {S} ', result.stdout)
         self.assertEqual(len(self.sessions()), 1)
+        # the next reboot ends the replacement too: that one comes back, though the old one's name sorts first
+        subprocess.run(['tmux', '-S', str(self.sock()), 'kill-server'], check=True)
+        for session in (S, S[:-2] + 'zz'):
+            (self.state() / session / 'exited').unlink(missing_ok=True)
+        result = self.start('revive')
+        self.assertIn(f'resumed: {S[:-2]}zz ', result.stdout, result.stderr)
+        self.assertIn(f'not revived: {S} ', result.stdout)
 
     def test_a_revive_that_could_not_take_the_lock_leaves_the_session_for_the_next_try(self):
         # the boot revive runs beside the swarm's first ensure: when it fails, agent-start-revive.service runs it again

@@ -2482,7 +2482,8 @@ revive() {
 		sessions | grep -Fxq -- "$one" && kept "$one" || die "refused: $one is not a session started with --keep"
 		if alive "$one"; then echo "running: $one"; return 0; fi
 	fi
-	for s in ${one:-$(sessions)}; do
+	# the newest first: of two that share a title the later one is the replacement, and only the first gets it
+	for s in ${one:-$(for t in $(sessions); do echo "$(meta_get "$STATE/$t" started) $t"; done | sort -rn | cut -d ' ' -f 2)}; do
 		if [ -z "$one" ]; then
 			kept "$s" || continue
 			# running, so a failed try's mark is stale (a slow launch started after all): a later quit is the owner's
