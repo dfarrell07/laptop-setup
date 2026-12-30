@@ -69,7 +69,8 @@ done
 "$sketchybar" --set todo icon.drawing=off
 # Optional fields start hidden; status.sh shows them
 "$sketchybar" --set todo drawing=off --set upd drawing=off --set bat drawing=off --set mic drawing=off \
-  --set ctr drawing=off --set vm drawing=off --set eth drawing=off --set wifi drawing=off{% if desktop_i3status_vpn | bool %}{% for i in range(4) %} --set vpn.nc.{{ i }} drawing=off{% endfor %}{% endif %}{% for d in _desktop_macos_bar_disks %} --set disk.{{ loop.index0 }} drawing=off{% endfor %}
+  --set ctr drawing=off --set vm drawing=off --set eth drawing=off --set wifi drawing=off{% if desktop_i3status_vpn | bool %}{% for i in range(4) %} --set vpn.nc.{{ i }} drawing=off{% endfor %}{% endif %}{% for d in _desktop_macos_bar_disks %} --set disk.{{ loop.index0 }} drawing=off{% endfor %}{% for v in (desktop_i3status_vpns if desktop_i3status_vpn | bool else []) %}{% if not (v.show | default('always' if v.alert_down | default(false) | bool or v.name | lower in ['netbird', 'tailscale', 'mullvad'] else 'connected') == 'always') %} --set vpn.{{ loop.index0 }} drawing=off{% endif %}{% endfor %}
+
 
 
 # Clicks, as on Linux: VOL mutes (scroll: volume), MIC mutes, CPU/LOAD/RAM open Activity Monitor, a disk opens

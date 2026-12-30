@@ -195,6 +195,17 @@ class ConfigPolicyTests(unittest.TestCase):
                     self.assertRejected(yaml.safe_dump({key: [{'name': 'M', 'command': command, 'connected': '^C'}]}),
                                         'not a read-only VPN status command')
 
+    def test_vpn_show_is_connected_or_always(self):
+        entry = {'name': 'Corp', 'command': ['wg', 'show'], 'connected': '^interface'}
+        for key in ('desktop_i3status_vpns', 'desktop_i3status_vpns_extra'):
+            for value, ok in [('connected', True), ('always', True), ('never', False), (True, False), (None, False)]:
+                with self.subTest(key=key, value=value):
+                    text = yaml.safe_dump({key: [{**entry, 'show': value}]})
+                    if ok:
+                        self.assertEqual(self.violations(text), [])
+                    else:
+                        self.assertRejected(text, 'show')
+
     def test_vpn_alert_down_is_a_boolean(self):
         entry = {'name': 'M', 'command': ['mullvad', 'status'], 'connected': '^C'}
         for key in ['desktop_i3status_vpns', 'desktop_i3status_vpns_extra']:

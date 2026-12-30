@@ -56,9 +56,10 @@ The sway/i3 bar and the macOS SketchyBar show one field per VPN, in this order: 
 Mullvad (only where the setup installs or expects it: a personal, non-CSB Fedora host, not a container, with
 `install_vpn` and `repo_mullvad` on, or a personal Mac with `install_vpn` on; the Mac cask is your step, so an eligible Mac
 shows `Mullvad missing` until you install it), then ExpressVPN, entries from `desktop_i3status_vpns_extra`, then active
-NetworkManager or macOS VPN services. ExpressVPN and extra entries (unless `show: always`) appear only while connected. The
-bar gives each NetworkManager or macOS VPN service its own field (macOS: four, further ones share the last); rename
-with `desktop_i3status_vpn_names`. A Mullvad field reads:
+NetworkManager or macOS VPN services. ExpressVPN and extra entries appear only while connected, unless they have
+`show: always` or `alert_down: true`; the Mac's ExpressVPN check (`pgrep`) prints nothing when the app has no tunnel, so
+with `show: always` it reads `ExpressVPN ?`, not `down`. The bar gives each NetworkManager or macOS VPN service its own
+field (macOS: four, further ones share the last); rename with `desktop_i3status_vpn_names`. A Mullvad field reads:
 
 - `Mullvad up` (green): `mullvad status` prints a line starting with `Connected`.
 - `Mullvad down` (plain): the tool is installed and not connected. Mullvad has no `alert_down`: being off is normal for a

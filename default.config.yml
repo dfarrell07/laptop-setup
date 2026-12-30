@@ -461,7 +461,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     cask), ExpressVPN, then desktop_i3status_vpns_extra, plus one per other active NetworkManager VPN. Add one with
 #     desktop_i3status_vpns_extra: [{name: Corp, command: [wg, show, wg0], connected: '^interface', alert_down: true}]
 #     show: connected|always (optional): connected hides the field unless up; the default is always for
-#     NetBird, Tailscale and Mullvad, connected for the rest.
+#     NetBird, Tailscale, Mullvad and any entry with alert_down, connected for the rest. ExpressVPN on a Mac (pgrep) with
+#     show: always reads "?" rather than "down".
 #     (read-only status commands only: tailscale/mullvad/netbird status, wg show [iface], nmcli connection show --active, ...).
 #     alert_down: true (optional, true or false) shows that VPN's "down" in red: NetBird has it (its loss cuts internal
 #     traffic); Tailscale and Mullvad do not. An extra entry named like any default one (NetBird, Tailscale, Mullvad or
