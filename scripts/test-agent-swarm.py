@@ -2380,6 +2380,7 @@ status) printf 'session: %s\\nstate: running\\npair=%s\\ndir=%s\\nvia=swarm\\n' 
 stop) [ -z "$AF_RESUMED" ] || cp "$AF_RESUMED" "$AF_LIST2"
      [ -z "$AF_KEPT" ] || echo "kept-worktree: $AF_KEPT"
      [ "${AF_STOP_RC:-0}" = 0 ] || { echo "agent-start: cannot stop" >&2; exit "$AF_STOP_RC"; } ;;
+revive) [ "$2" != --dry-run ] || printf '%b' "$AF_REVIVE" ;;
 stalled) [ "${AF_STALLED_RC:-0}" = 0 ] || exit "$AF_STALLED_RC"
      [ -z "$AF_STALLED" ] || printf '%b' "$AF_STALLED" ;;
 esac
@@ -3649,6 +3650,25 @@ class Ensure(Snapshot):
         self.assertFalse(data['start_possible'])
         self.sessions()
         self.assertTrue(self.ensure('--plan', expect=0)[1]['start_possible'])
+
+    def test_no_agent_starts_beside_a_kept_session_of_its_title_that_revive_brings_back(self):
+        # after a reboot revive and the first ensure run side by side: the kept session is not running yet when ensure looks
+        self.sessions('claude-personal-proj-byhand ended no 2026-12-16T04:55:29Z 5m - claude/personal+keep Chief of Staff /home/x/p\n')
+        with mock.patch.dict(self.env, AF_REVIVE='would revive claude-personal-proj-byhand\\n'):
+            _, data, _ = self.ensure(expect=1)
+            self.assertEqual((data['agents'][0]['state'], self.calls()), ('missing', []))
+            self.assertIn('claude-personal-proj-byhand', data['agents'][0]['why'])
+            self.assertFalse(self.ensure('--plan')[1]['start_possible'])
+        self.ensure(expect=0)  # one revive leaves alone (the owner quit it) holds no title
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_a_kept_session_revived_since_the_list_was_read_is_seen(self):
+        row = '%s %s no 2026-12-16T04:55:29Z 5m 1m claude/personal Chief of Staff /x\n'
+        self.sessions(row % ('claude-personal-proj-byhand', 'ended'))
+        (self.tmp / 'list2').write_text(LIST_HEAD + row % ('claude-personal-proj-byhand', 'running'))
+        _, data, _ = self.ensure(expect=1)  # revive has no answer for it any more: it runs
+        self.assertEqual((data['agents'][0]['state'], self.calls()), ('missing', []))
+        self.assertIn('claude-personal-proj-byhand', data['agents'][0]['why'])
 
     def test_the_switch_turned_off_while_ensure_runs_holds_for_the_agents_it_has_not_started(self):
         self.data['machines']['m1']['agents'].append(dict(CHIEF, name='second', title='Second'))

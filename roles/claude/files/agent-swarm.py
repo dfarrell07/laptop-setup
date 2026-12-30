@@ -2163,6 +2163,25 @@ def resumed(settings, agent, session):
     return bool(found) and found[:2] == ('running', True) and session_identity(settings, session) == (agent['pair'], agent['dir'])
 
 
+def add_returning(settings, sessions):
+    """Count the --keep sessions a reboot cut off, which `agent-start revive` brings back at boot (by itself, so maybe after this
+    run looked), as running: an agent of the same title started meanwhile would run beside its double. No answer counts none.
+    The list is read again after the question: one revive brought back since the first reading is in no answer of its."""
+    try:
+        run = subprocess.run([settings['agent_start'], 'revive', '--dry-run'], stdin=subprocess.DEVNULL, capture_output=True,
+                             text=True, errors='replace', timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return
+    back = [line[len('would revive '):] for line in run.stdout.splitlines() if line.startswith('would revive ')]
+    try:
+        again = agent_start_sessions(settings)
+    except SwarmError:
+        again = sessions
+    for name, found in again.items():
+        if not found[1] and (found[0] == 'running' or name in back):
+            sessions[name] = ('running',) + found[1:]
+
+
 def twins(agent, sessions):
     """The running sessions with the agent's declared title that the swarm did not start, when it starts under another one
     (launch_title): agent-start then refuses neither, and both would do the same work."""
@@ -2640,6 +2659,8 @@ def cmd_ensure(args, settings):
             return host_cache[agent['name']]
         # a plan asks for every agent, a run only for the ones it is to start: a quiet tick pays for no host checks
         host_ok = bool(standing) and not any([host_errors(a) for a in (standing if plan_only else [t[0] for t in todo])])
+        if plan_only or todo:
+            add_returning(settings, sessions)
         # a session started by hand with the title an agent that is not running would start under: agent-start refuses that start
         # or a hand-started one with the declared title: agent-start would let the two run side by side, so ensure starts none
         held = dict((a['name'], sorted(set(title_holders(a, sessions) + twins(a, sessions))))
@@ -2667,7 +2688,8 @@ def cmd_ensure(args, settings):
                 if row['state'] != 'blocked' and host_errors(agent):
                     row['why'] = cannot + host_errors(agent)[0]
                 elif held.get(agent['name']):
-                    row['why'] = cannot + ('%s, a running session, has the title of %s: not started until that is closed'
+                    row['why'] = cannot + ('%s, a running session (or one a reboot cut off, which revive brings back), has the title of %s: not started until '
+                                           'agent-start stop ends it'
                                            % (', '.join(held[agent['name']]), row['title']))
                 elif row['state'] != 'blocked' and not row['starts_left'] and not book.get('damaged'):
                     row['why'] = cannot + gave_up(agent['name'])
@@ -2706,7 +2728,7 @@ def cmd_ensure(args, settings):
                     continue
                 beside = ', '.join(twins(agent, sessions))
                 if beside:
-                    row['why'] = ('%s, started by hand, has the title of %s: not started until that is closed'
+                    row['why'] = ('%s, started by hand, has the title of %s: not started until agent-start stop ends it'
                                   % (beside, row['title']))
                     out['result'] = 'failed'
                     continue
