@@ -759,7 +759,8 @@ elif name == "aerospace" and args[0] == "focus":
     with open(state_path, "w") as f:
         json.dump(state, f)
 elif name == "aerospace" and args[0] == "list-workspaces":
-    print(json.dumps([{"workspace": str(n), "monitor-id": 1} for n in range(1, 21)]))
+    monitors = state.get("monitors", {})
+    print(json.dumps([{"workspace": str(n), "monitor-id": monitors.get(str(n), 1)} for n in range(1, 21)]))
 elif name == "aerospace" and args[0] == "move-node-to-workspace":
     fails = state.get("fail_moves", {})
     if state.get("move_fails") or fails.get(args[3]):
@@ -1050,6 +1051,47 @@ class MacTests(unittest.TestCase):
         self.assertEqual(self.windows(), {101: "1", 102: "1", 103: "2"})
         d.poll()
         self.assertEqual(len(self.moves()), moved + 1)
+
+    def three_abreast(self):
+        self.widths = [2560]
+        d = self.daemon_setup([("a", "ls", 1), ("b", "ls", 2), ("c", "ls", 3)])
+        d.poll()
+        d.poll()
+        self.assertEqual(self.windows(), {101: "1", 102: "1", 103: "1"})
+        return d
+
+    def test_daemon_tries_again_when_the_newest_window_would_not_move(self):
+        d = self.three_abreast()
+        self.widths = [1512]
+        self.change(move_fails=True)
+        d.poll()
+        self.assertEqual(self.windows(), {101: "1", 102: "1", 103: "1"})
+        self.change(move_fails=False)
+        d.poll()
+        self.assertEqual(self.windows(), {101: "1", 102: "1", 103: "2"})
+
+    def test_daemon_keeps_its_windows_through_an_empty_list(self):
+        d = self.three_abreast()
+        self.state = json.loads((self.fake / "state.json").read_text())
+        windows = self.state["windows"]
+        self.change(windows=[])
+        self.widths = [1512]
+        d.poll()
+        self.assertEqual(sorted(self.mac_state()["apps"]), ["101", "102", "103"])
+        self.change(windows=windows)
+        d.poll()
+        self.assertEqual(self.windows(), {101: "1", 102: "1", 103: "2"})
+
+    def test_daemon_checks_a_workspace_that_changed_monitors(self):
+        self.widths = [1512, 2560]
+        d = self.daemon_setup([("a", "ls", 1), ("b", "ls", 2), ("c", "ls", 3)])
+        self.change(monitors={"1": 2})
+        d.poll()
+        d.poll()
+        self.assertEqual(self.windows(), {101: "1", 102: "1", 103: "1"})
+        self.change(monitors={"1": 1})
+        d.poll()
+        self.assertEqual(self.windows(), {101: "1", 102: "1", 103: "2"})
 
     def test_daemon_leaves_a_third_window_daniel_moved_there(self):
         self.widths = [1512]
