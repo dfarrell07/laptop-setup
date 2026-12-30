@@ -74,7 +74,8 @@ upload interrupted by sleep starts over on the next run.
   gui/$(id -u)/com.laptop-setup.drive-sync-push`, then `launchctl bootout` of the same name (a bootout alone lasts until
   the next login; an apply leaves a disabled job off). `launchctl enable` of that name and an apply bring it back.
   A failed restore or a partial restore into an empty account leaves `.drive-sync-restoring`. Pushes refuse until
-  a full restore of this host's copy succeeds, so the next push cannot delete files still waiting to be restored. `--contimeout 60s --timeout 5m` end a hung connection;
+  a full restore of this host's copy succeeds, so the next push cannot delete files still waiting to be restored.
+  `--contimeout 60s --timeout 5m` end a hung connection;
   `--transfers 2` bounds memory to about 128 MB.
 - Every refusal (empty source, quota, a gitleaks finding, gitleaks missing, a token Drive refuses, a symlink,
   a folder another machine owns) exits non-zero,
