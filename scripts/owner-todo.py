@@ -36,19 +36,18 @@ ROOT = Path(__file__).resolve().parent.parent
 LOGIN_TODO = ('missing', 'expiring', 'expired', 'failed')
 
 
-def load_machine_state():
-    spec = importlib.util.spec_from_file_location('machine_state', ROOT / 'scripts/machine-state.py')
+def load_rollout():
+    spec = importlib.util.spec_from_file_location('rollout', ROOT / 'scripts/rollout.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-def live_state(fast=False, seconds=900, checkout=None):
+def live_state(fast=False, seconds=900):
     mode = '--quick' if fast else '--owner'  # --quick reads the cached smoke run: instant, possibly stale
     try:
         out = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts/machine-state.py'), 'report', mode, '--json']
-                             + (['--no-save'] if fast else []) + (['--checkout', str(checkout)] if checkout else []),
-                             capture_output=True, text=True, errors='replace', timeout=seconds)
+                             + (['--no-save'] if fast else []), capture_output=True, text=True, errors='replace', timeout=seconds)
     except subprocess.TimeoutExpired:
         raise SystemExit(f'owner-todo: machine-state took over {seconds} s')
     if out.returncode or not out.stdout.strip():
@@ -844,7 +843,6 @@ def main(argv=None):
     parser.add_argument('--watch', action='store_true', help='show the list again whenever an apply or an answer changes it (Ctrl-C ends)')
     parser.add_argument('--cached-logins-only', action='store_true',
                         help='with --count: never run the logins tool; no fresh status file counts as could not check (the scheduled job)')
-    parser.add_argument('--checkout', type=Path, help='with --count: read Git state and configuration from this checkout')
     parser.add_argument('--interval', type=float, default=5.0, help=argparse.SUPPRESS)
     parser.add_argument('--rounds', type=int, default=None, help=argparse.SUPPRESS)
     parser.add_argument('--state')
@@ -863,11 +861,8 @@ def main(argv=None):
     except RegistryError as error:
         print(f'owner-todo: {error}', file=sys.stderr)
         return 2
-    if args.checkout and not args.count:
-        parser.error('--checkout requires --count')
-    machine_state = load_machine_state()
-    rollout = machine_state.rollout
-    catalog, enabled = machine_state.selection(args.checkout) if args.checkout else rollout.resolve()
+    rollout = load_rollout()
+    catalog, enabled = rollout.resolve()
     try:
         check_names(actions, catalog)
     except RegistryError as error:
@@ -881,7 +876,7 @@ def main(argv=None):
         if args.watch:  # an edit to a registry shows up on the next redraw; a bad one is an error line, not a dead watcher
             actions = load_actions(registries)
             check_names(actions, catalog)
-        state = json.loads(Path(args.state).read_text()) if args.state else live_state(fast, 30 if fast else 900, args.checkout)
+        state = json.loads(Path(args.state).read_text()) if args.state else live_state(fast, 30 if fast else 900)
         logins_live = False
         if args.logins:
             logins = json.loads(Path(args.logins).read_text())

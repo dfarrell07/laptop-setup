@@ -71,8 +71,9 @@
   when: is_macos
 
 # The sway bar and the macOS widgets read ~/.cache/laptop-setup/owner-count; without this only make owner-todo and an
-# apply's epilogue wrote it, so it went stale between applies. Read data from the main worktree even when applying
-# from a linked one. That worktree may be on an unreviewed branch, so install the code and registry separately.
+# apply's epilogue wrote it, so it went stale between applies. Every 15 minutes the main checkout recounts from cached checks and the logins
+# job's status file (a few seconds, no root, no network login check). The main worktree, also when this apply runs from a
+# linked one. It runs whatever that worktree has checked out (a feature branch there included).
 - name: Find the main laptop-setup checkout for the owner count
   ansible.builtin.command:
     argv: [git, -C, "{{ playbook_dir }}", rev-parse, --path-format=absolute, --git-common-dir]
@@ -103,70 +104,7 @@
   when: _owner_count_wanted | bool
   vars:
     _owner_count_checkout: "{{ _owner_count_common_dir.stdout | trim | regex_replace('/\\.git/?$', '') }}"
-    _owner_count_dir: "{{ ansible_facts['user_dir'] }}/.local/libexec/owner-count"
   block:
-    # Keep the interpreter and its imports out of the checkout too. Reuse the applied Python and PyYAML offline.
-    - name: Locate the applied Python's YAML package
-      ansible.builtin.command:
-        argv:
-          - "{{ ansible_playbook_python }}"
-          - -I
-          - -c
-          - "import sys, yaml; print(yaml.__path__[0]); print('python%d.%d' % sys.version_info[:2])"
-      register: _owner_count_yaml
-      check_mode: false
-      changed_when: false
-
-    - name: Create the owner count Python environment without downloading packages
-      ansible.builtin.command:
-        argv: ["{{ ansible_playbook_python }}", -I, -m, venv, --without-pip, "{{ _owner_count_dir }}"]
-        creates: "{{ _owner_count_dir }}/lib/{{ _owner_count_yaml.stdout_lines[1] }}/site-packages"
-
-    - name: Install PyYAML for the owner count
-      ansible.builtin.copy:
-        src: "{{ _owner_count_yaml.stdout_lines[0] }}/"
-        dest: "{{ _owner_count_dir }}/lib/{{ _owner_count_yaml.stdout_lines[1] }}/site-packages/yaml/"
-        remote_src: true
-        mode: preserve
-
-    - name: Create owner count script and probe directories
-      ansible.builtin.file:
-        path: "{{ _owner_count_dir }}/{{ item }}"
-        state: directory
-        mode: "0700"
-      loop: [scripts, roles/claude/files, roles/system/defaults]
-
-    - name: Install the owner count with its registry, probes and their imports
-      ansible.builtin.copy:
-        src: "{{ role_path }}/../../{{ item }}"
-        dest: "{{ _owner_count_dir }}/{{ item }}"
-        mode: "0600"
-      loop:
-        - scripts/owner-todo.py
-        - scripts/owner-actions.yml
-        - scripts/machine-state.py
-        - scripts/machine_state_host.py
-        - scripts/parse-config.py
-        - scripts/rollout.py
-        - scripts/usb-add.py
-        - scripts/drive-sync-setup.py
-        - scripts/delegate-cron-setup.py
-        - scripts/delegate-cron-health.py
-        - scripts/agent-swarm-health.py
-        - scripts/agent-notes-init.py
-        - scripts/agent-host-fda.py
-        - roles/claude/files/delegate-cron-watch.py
-        - roles/claude/files/agent-swarm.py
-        - roles/claude/files/agent-notes.py
-        - roles/system/defaults/main.yml
-
-    - name: Let the installed probes read the main checkout's configuration
-      ansible.builtin.file:
-        src: "{{ _owner_count_checkout }}/config.yml"
-        dest: "{{ _owner_count_dir }}/config.yml"
-        state: link
-        force: true
-
     - name: Deploy the owner count service and timer
       ansible.builtin.template:
         src: "{{ item }}.j2"
