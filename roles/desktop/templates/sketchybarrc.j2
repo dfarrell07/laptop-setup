@@ -59,7 +59,7 @@ _status=(
 {% for d in _desktop_macos_bar_disks | reverse %}
   disk.{{ loop.revindex0 }}
 {% endfor %}
-  ram load cpu upd todo
+  ram load fan pwr gpu temp cpu upd todo
 )
 for item in "${_status[@]}"; do
   "$sketchybar" --add item "$item" right --set "$item" icon.drawing=on icon="│" icon.color={{ sb(desktop_bar_separator) }} \
@@ -68,7 +68,7 @@ for item in "${_status[@]}"; do
 done
 "$sketchybar" --set todo icon.drawing=off
 # Optional fields start hidden; status.sh shows them
-"$sketchybar" --set todo drawing=off --set upd drawing=off --set bat drawing=off --set mic drawing=off \
+"$sketchybar" --set todo drawing=off --set temp drawing=off --set gpu drawing=off --set pwr drawing=off --set fan drawing=off --set upd drawing=off --set bat drawing=off --set mic drawing=off \
   --set ctr drawing=off --set vm drawing=off --set eth drawing=off --set wifi drawing=off{% if desktop_i3status_vpn | bool %}{% for i in range(4) %} --set vpn.nc.{{ i }} drawing=off{% endfor %}{% endif %}{% for d in _desktop_macos_bar_disks %} --set disk.{{ loop.index0 }} drawing=off{% endfor %}{% for v in (desktop_i3status_vpns if desktop_i3status_vpn | bool else []) %}{% if not (v.show | default('always' if v.alert_down | default(false) | bool or v.name | lower in ['netbird', 'tailscale', 'mullvad'] else 'connected') == 'always') %} --set vpn.{{ loop.index0 }} drawing=off{% endif %}{% endfor %}
 
 
@@ -76,7 +76,7 @@ done
 # Clicks, as on Linux: VOL mutes (scroll: volume), MIC mutes, CPU/LOAD/RAM open Activity Monitor, a disk opens
 # in Finder, the network fields open their settings, the clocks open Calendar, the update field opens Software Update. Right-click
 # on VOL or MIC opens the Sound settings.
-for item in upd cpu load ram bat vol mic net eth wifi time{% for z in desktop_i3status_timezones %} tz.{{ loop.index0 }}{% endfor %}; do
+for item in upd cpu temp gpu pwr fan load ram bat vol mic net eth wifi time{% for z in desktop_i3status_timezones %} tz.{{ loop.index0 }}{% endfor %}; do
   "$sketchybar" --set "$item" click_script="$plugins/click.sh $item"
 done
 {% for d in _desktop_macos_bar_disks %}

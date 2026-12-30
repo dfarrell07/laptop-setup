@@ -474,6 +474,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   desktop_status_vm: true  (roles/desktop/defaults) — "VM N" in the Linux and macOS bars, beside CTR and AI: running libvirt
 #     guests (virsh, read-only: the user session and, when it answers without a prompt, the system one) on Linux, running
 #     podman machines on macOS; no field at zero, without the tool or when it does not answer; false drops the field
+#   desktop_macos_bar_sensors: true  (roles/desktop/defaults) — CPU temperature, GPU, power and fan fields in the macOS bar
 #   desktop_status_extra_temps: true  (roles/desktop/defaults) — GPU (amdgpu) and SSD (first nvme) temperatures after the CPU one
 #     (needs the CPU field) in the Linux bar, named, with the CPU one named too ("CPU 43.8°C GPU 37.0°C SSD 32.9°C");
 #     a chip the machine lacks adds nothing, and a runtime-suspended GPU is skipped (reading it would wake it); false
