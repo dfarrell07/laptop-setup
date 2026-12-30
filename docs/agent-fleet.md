@@ -68,7 +68,7 @@ agentd or agent-swarm.
 | Name | Set by | Allowed | Unique |
 | --- | --- | --- | --- |
 | pair, such as `claude/personal` | `--pair`, spec `pair` | a known pair; `agentd` and the spec allow fewer | not a name by itself |
-| data class | `--content`, spec `content` | `open`, `internal`, `personal` (legacy spec `group: work` means `internal`) | not part of any name |
+| data class | `--content`, spec `content` | `open`, `internal`, `personal` (old `group: work` = `internal`) | not part of any name |
 | spec agent name | `swarm.yml` `name` | 1-14 of `a-z 0-9 -`, not starting with `-` | per machine in the spec |
 | `--name` | `agent-start run`, `agentd start` | 1-40 of `A-Z a-z 0-9 _ -` | through the session name |
 | session name | agent-start | see below | per machine and user, until stopped or reaped |

@@ -1281,7 +1281,12 @@ def deploy(home, root, key, ask, out, make, scheduler):
             try:
                 current = installed_tree(home, tree)
                 if current != files:
-                    install(home, {tree: files}, {tree: current.keys() - files.keys()})
+                    # only what this run added goes: a file someone else put there meanwhile was never shown, so it stays
+                    added = {rel for rel in current.keys() - files.keys() if staged[tree].get(rel) == current[rel]}
+                    try:
+                        install(home, {tree: files}, {tree: added})
+                    except StepFailed as differs:  # such as that file: the old files are back, so their signature still goes on
+                        out(f'fleet-sign: restored {tree}, with a difference left in place: {safe(differs)}')
                 path = installed_path(home, tree) / SIGS[tree]
                 if not path.exists() or read_regular(path) != signature:
                     atomic_write(path, signature, 0o600)

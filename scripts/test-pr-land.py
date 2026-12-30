@@ -175,6 +175,19 @@ class PrLandTests(unittest.TestCase):
         self.assertEqual(done.stdout.strip(), 'MERGED o/r#7 old9')
         self.assertFalse(self.merged(calls))
 
+    def test_a_merge_of_another_head_than_the_reviewed_one_is_not_reported_as_success(self):
+        done, calls = self.land([pr(state='MERGED', head='h2', sha='new1')], '--reviewed-head', 'h1')
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertNotIn('MERGED o/r', done.stdout)
+
+    def test_an_old_aggregate_failure_waits_while_its_run_is_rerunning(self):
+        stale = run_check('All Checks Pass', conclusion='FAILURE', run='555')
+        running = run_check('Repository Guards', status='IN_PROGRESS', conclusion='', run='555')
+        done, calls = self.land([pr(rollup=[running, stale]), pr(rollup=[run_check('Repository Guards')]),
+                                 pr(state='MERGED', sha='s5')])
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(self.merged(calls))
+
     def test_no_merge_only_waits(self):
         done, calls = self.land([pr(rollup=[run_check('a')])], '--no-merge')
         self.assertEqual(done.returncode, 0)

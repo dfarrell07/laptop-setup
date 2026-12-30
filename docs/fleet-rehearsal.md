@@ -36,7 +36,8 @@ and handoffs as described in [agent fleet](agent-fleet.md). An unchanged roster 
    start is possible, edits one line in `config.yml`, applies `agents_swarm` (no sudo, no vault) and re-reads the plan pinned to the
    applied digest.
 6. Then, with no human step: the user timer runs `agent-swarm ensure` 2 minutes after the user manager starts and 5 minutes after each
-   run ends. The first enabled run can start missing agents immediately. `agent-swarm ensure --plan` and `~/.local/state/agent-swarm/ensure.json` show it.
+   run ends. The first enabled run can start missing agents immediately. `agent-swarm ensure --plan` and
+   `~/.local/state/agent-swarm/ensure.json` show it.
 
 `--staging DIR` rehearses a copy of a real staging (`DIR/swarm`). It must be one machine's spec whose agent folders are `~/` paths;
 anything else exits 2. The copy is not checked against the real `agent-start`: the fake launcher applies only its own rules (pair,
