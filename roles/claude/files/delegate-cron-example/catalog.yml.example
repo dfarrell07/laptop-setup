@@ -57,7 +57,7 @@ tasks:
   - id: macos-branches
     cron: "0 5 * * 1"
     prompt: prompts/22-laptop-setup-macos-branches.txt
-    sha256: b43a1be9cef1728f40e04bf0ca14c18047dcf8c21727db0f1d933e6e4d108932
+    sha256: 6fb22a10f47186e39d822d67dd383d2503dbdbbb695290081b4af0e2490ab7ba
     kind: review
     content: personal
     expect: verdict
@@ -93,7 +93,7 @@ elastic_sha256:
   19-laptop-setup-ci-workflows.txt: bedca0d96537b7def7f39bb57ff47fb3fd2a6d4882e8e0e9a31b35ec0625e99f
   20-laptop-setup-molecule.txt: 6c3bcb011f867733c3ad977a7e45c719cdf3ea408847aeab2c7b84605e214358
   21-laptop-setup-chrome-bookmarks.txt: 5fda26b659079353fdc22bfd70243432754b15d93146b0bb111ddf12009172f5
-  22-laptop-setup-macos-branches.txt: b43a1be9cef1728f40e04bf0ca14c18047dcf8c21727db0f1d933e6e4d108932
+  22-laptop-setup-macos-branches.txt: 6fb22a10f47186e39d822d67dd383d2503dbdbbb695290081b4af0e2490ab7ba
   23-laptop-setup-doc-drift-agents.txt: a3f4d8ee7b3c536438cd28ab95962874cdb41dcf66ae12973c31f6a882b1a523
   24-laptop-setup-doc-drift-ops.txt: 86df750b2847cfdbf887893399e4c0f6d776d321d26447a7ccbc7b2fd14dd728
   25-laptop-setup-agent-start-manager.txt: b03d033d97beb45a2641d59011f5561ccc017ef858ede4e16b2f69c1dffd602e
