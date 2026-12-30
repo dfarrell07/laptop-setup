@@ -12,23 +12,17 @@ facts go in the gitignored `CLAUDE.local.md`. Sessions on several machines at on
 
 ### SECURITY: config.yml template injection (SSTI)
 
-Loaded with `include_vars` (`trusted_as_template=True`), `{{ ... }}` / `{% ... %}` in a `config.yml` value would run with the privilege of
-the play (root in Play 1). Pre-flight sets the values as data from the guard's parsed dict, and `common/tasks/config_ssti_guard.yml` still
-rejects template markers before any task runs. Never put Jinja in `config.yml`; mark values containing braces literal with `!unsafe` (the
-scan still rejects `{{` and `{%` inside tagged values):
-
-```yaml
-dotfiles_goprivate: !unsafe 'git.example.internal,pkgs.example.internal'
-```
-
-The same guard rejects `ansible_*`, underscore-prefixed, protected and vault-mapped keys and control characters (SECURITY.md).
+Play 0 reads `config.yml` as data and `common/tasks/config_ssti_guard.yml` checks that dict before it becomes variables: `{{`, `{%` or
+`#jinja2` anywhere in it fails the run, inside `!unsafe` values too (Jinja there would run with the play's privilege, root in Play 1).
+Never load `config.yml` with `include_vars`. The guard also rejects `ansible_*`, underscore-prefixed, protected and vault-mapped keys and
+control characters (SECURITY.md).
 
 ### SECURITY: never use `--start-at-task`
 
 Nor `--step` (answering `n` skips tasks the same way; the wrapper rejects both). Either skips play-level `pre_tasks` (SSTI guard, URL
 and version validation, identity assertions), so `-e` values such as `claude_install_url` could reach installers unchecked. Roles repeat
 their critical assertions (tagged `always`, or deliberately untagged so `--skip-tags always` cannot bypass them) as defence in depth,
-but do not rely on that: restart with `make all`, or run one role (`make packages`) with full pre-flight. Never call `ansible-playbook`
+but do not rely on that: after an interruption restart the whole chunk (`make apply CHUNK=x`; `make all` is the owner's). Never call `ansible-playbook`
 directly; make targets go through `scripts/verify-ansible-args.sh`. See SECURITY.md § "Ansible Playbook Safety".
 
 ### SECURITY: vault password and shell tracing
@@ -38,24 +32,24 @@ logs and transcripts. The wrapper and the vault scripts disable xtrace, but do n
 
 ### SECURITY: USBGuard first provision
 
-`system_install_usbguard: true` (default) enforces from first start: devices present then are kept, anything plugged in later is blocked
-unless a rule allows it. Before the first `sys_usbguard` run, connect every device you use (drives, docks, keyboards), run `lsusb`, then
-`make usb-add` (or add `"allow id VVVV:PPPP"` entries to `system_usbguard_extra_rules`). ThinkPad P16v Gen 1 AMD: ACPI reports internal USB
-devices as `not used`, not `hardwired`, so the base rule fails and internal devices need explicit VID:PID rules. Blocked
-afterwards: plug in, `make usb-add`, `make apply CHUNK=sys_usbguard`. Details: `references/troubleshooting.md`.
+`system_install_usbguard: true` (default) enforces from first start: devices present then are kept, later ones are blocked unless a rule
+allows them. Before the first `sys_usbguard` run every device in use must be connected and added (`make usb-add`); blocked afterwards:
+`make usb-add`, then `make apply CHUNK=sys_usbguard`. Internal devices on some laptops need explicit VID:PID rules:
+`references/troubleshooting.md`.
 
 ### Internal SSH git hosts
 
-For internal hosts set `ssh_work_keyscan_hosts` in `config.yml` (`{host: ..., fingerprint: "SHA256:..."}`); get fingerprints out of band.
-Without `fingerprint` it is trust-on-first-use. Pin the real fingerprints only after the VPN works, then run `make apply CHUNK=ssh_client`
-and `make apply CHUNK=repos`; until then those hosts and their repos are skipped. See SECURITY.md § "Internal SSH Git Host Setup".
+On the work profile set `ssh_work_keyscan_hosts` in `config.yml` (`{host: ..., fingerprint: "SHA256:..."}`, fingerprint verified out of
+band). Omitting `fingerprint` is trust-on-first-use; a placeholder one defers seeding until the real pin is known (VPN up). Then
+`make apply CHUNK=ssh_client` and `make apply CHUNK=repos`; until then those hosts and their repos are skipped. SECURITY.md § "Internal
+SSH Git Host Setup".
 
 ### First time on a new machine
 
 Steps 0-6 are in [docs/first-provision.md](docs/first-provision.md): the owner does those that need firmware, root or a touch, agents the
-rest. When editing: the committed `secrets/vault.yml` stays the plaintext stub (CI rejects a real one); the system role restarts sshd
-(provision at the console or in tmux, never over SSH), moves it to port 722 and rejects RSA/ECDSA keys, so without an ed25519 or
-`sk-ssh-ed25519` key in the vault or `authorized_keys` the owner is locked out.
+rest. When editing: the committed `secrets/vault.yml` stays the plaintext stub (CI rejects a real one). On Linux except RHEL CSB the system
+role restarts sshd, moves it to port 722 (default) and rejects RSA/ECDSA keys: provision at the console or in tmux, never over SSH, and
+without an ed25519 or `sk-ssh-ed25519` key in the vault or `authorized_keys` the owner is locked out.
 
 ### Make targets
 
@@ -63,13 +57,14 @@ rest. When editing: the committed `secrets/vault.yml` stays the plaintext stub (
 
 ```bash
 make state [QUICK=1] [JSON=1]  # no-root per-chunk applied/pending/dirty/unknown; saved to ~/.local/state/laptop-setup/state.json
-make machines [HAS=commit] [CHUNK=x]  # recorded applies on each machine, over the shared notes store; docs/agent-machines.md
+make state-summary          # the last saved result and its age, no scan
+make machines [HAS=commit] [CHUNK=x]  # applies on each machine; also publishes this one's to the notes store; docs/agent-machines.md
 make owner-todo [JSON=1] [FAST=1] [COUNT=1]  # only what the owner must do (root, touch, SSO), checked live (about 1 min; FAST: cached); docs/owner-todo.md
 make status                 # chunks on/off and needs: none, key, root or both; group_vars/all/rollout.yml
-make plan CHUNK=x           # preview one chunk (--check --diff); whole enabled list: make check
-make apply CHUNK=x [NOKEY=1] [NOSUDO=1]  # apply one enabled chunk (high-risk ones need a typed name and a terminal); NOKEY skips secret tasks with no vault password helper, NOSUDO skips root-only (become) tasks, a later sudo run applies them
+make plan CHUNK=x           # preview one chunk (--check --diff, NOKEY/NOSUDO); all: make check (owner)
+make apply CHUNK=x [NOKEY=1] [NOSUDO=1]  # apply one enabled chunk (high-risk ones need a typed name and a terminal); NOKEY skips secret tasks with no vault password helper, NOSUDO skips root-only (become) tasks, a later sudo run does; refused for sys_*, nosudo:false
 make verify CHUNK=x         # smoke checks for that chunk (all enabled if no CHUNK); fails on WARN/SKIP; sys_* need sudo; exits 1 for chunks with no check (repos redhat repos_dnf; desktop on Linux): use make plan
-make all | offline | minimal  # full / no binary downloads / dotfiles+ssh+repos only, no sudo
+make all | offline | minimal  # owner's: full / no binary downloads (still needs network) / dotfiles+ssh+repos, no sudo
 make pull                   # git pull --ff-only keeping the encrypted vault (skip-worktree) across stub changes
 make collections            # verify and reinstall vendored collections, no sudo (after pulling a collections-dist bump)
 make lint                   # ansible-lint, yamllint, shellcheck, markdownlint, check-vars-sync, script integrity
@@ -94,18 +89,18 @@ runs `git_repos` for one `repo_category`. Scenario names are in `molecule/`.
 
 ## Project Structure
 
-- **site.yml**: 3 plays (system with become, user without, container over podman). **16 roles** in `roles/`; `common/` holds shared task
-  files (CSB detection, failure handler, CSB report, pre-flight checks, config SSTI guard, become probe, git-lfs setup);
-  `scripts/` holds preflight, smoke-test, backup, vault and test scripts; `molecule/shared/` holds task includes reused by scenarios, and
-  `system-container-overrides.yml` there holds the CI-critical variable overrides for fedora/rocky/debian converge.
-- **System role**: `roles/system/tasks/main.yml` mostly orchestrates (inline assertions for sysctl, SELinux, kernel
-  lockdown and SSH AllowUsers, the systemd drop-in and /etc/dbus-1/system.d scans, and login-banner deployment also live there and are
-  edited in main.yml); subsystem logic goes in the per-subsystem sub-file (`sshd.yml`, `sysctl.yml`, `pam.yml`,
-  `usbguard.yml`, ...). `hardening_core.yml` is a sub-orchestrator for mounts, module blacklist, sysctl, firewall, kernel lockdown and
-  coredumps. Each import except `hardening_core.yml` carries its chunk tag (`sys_*`, see `group_vars/all/rollout.yml`);
-  the six `hardening_core.yml` includes carry theirs.
-  Power-stack (TLP) logic lives in `roles/system/tasks/power_management.yml`; native package and service behavior needs
-  validation on the destination.
+- **site.yml**: imports Play 0 (`pre-flight.yml`), then 3 plays (system with become, user without, container over podman). **16
+  roles** in `roles/`; `common/` holds shared task files (CSB detection, failure handler, CSB report, pre-flight checks, config SSTI
+  guard, become probe, git-lfs setup); `scripts/` holds preflight, smoke-test, backup, vault and test scripts; `molecule/shared/`
+  holds task includes reused by scenarios, and `system-container-overrides.yml` there holds the CI-critical variable overrides for
+  fedora/rocky/debian converge.
+- **System role**: `roles/system/tasks/main.yml` mostly orchestrates (inline assertions for sysctl, kernel lockdown and SSH
+  AllowUsers, the systemd drop-in and /etc/dbus-1/system.d scans, and login-banner deployment also live there and are edited in
+  main.yml); subsystem logic goes in the per-subsystem sub-file (`sshd.yml`, `sysctl.yml`, `pam.yml`, `usbguard.yml`, ...).
+  `hardening_core.yml` holds SELinux enforcement and dispatches mounts, module blacklist, sysctl, firewall, kernel lockdown and
+  coredumps. Each import except `hardening_core.yml` carries its chunk tag (`sys_*`, see `group_vars/all/rollout.yml`); the six
+  `hardening_core.yml` includes carry theirs. Power-stack (TLP) logic lives in `roles/system/tasks/power_management.yml`; native
+  package and service behavior needs validation on the destination.
 - **Packages role**: `main.yml` delegates to `install_*.yml` extractors by kind (dnf, binary downloads, tarballs, go tools, oc/opm,
   standalone binaries, brew, krew, pipx, virtualization). Add a new binary to the matching extractor; downloads are SHA256-pinned.
 
@@ -156,15 +151,10 @@ runs `git_repos` for one `repo_category`. Scenario names are in `molecule/`.
 
 ## Testing and CI
 
-- Before committing run the focused `scripts/test-*.py` for the change (`.venv/bin/python3 scripts/test-X.py`) and
-  `make lint` (`make syntax-check` too for Ansible changes). To push only when they pass, use
-  `scripts/push-checked.py --test scripts/test-X.py -- -u origin BRANCH`: a `| tail` in front of a test hides its exit code.
-  Do not queue a `make gate` per branch: the PR's checks (Script Tests 1-3,
-  Ansible Checks, Repository Guards, Node Lint) run the same suites and lint, and gates behind one per-user lock took hours when
-  several sessions shared a machine (2026-12-25).
-  Run `make gate` (`make lint`, `make syntax-check`, `make test-scripts` and `make check-vars-sync` in parallel) once for a batch of
-  branches: cherry-pick their commits onto current main in a throwaway branch, and split them again only if it fails. Never kill a gate that
-  holds the lock. A merge still waits for the required checks of its own PR.
+- Before committing run the focused `scripts/test-*.py` for the change (`.venv/bin/python3 scripts/test-X.py`) and `make lint`
+  (`make syntax-check` too for Ansible changes). Do not queue a `make gate` per branch (gates share one per-user lock): the PR's checks run
+  the same suites and lint. Run it (lint, syntax-check, test-scripts and check-vars-sync in parallel) once for a batch of branches,
+  cherry-picked onto current main in a throwaway branch, and split them again only if it fails. Never kill a gate that holds the lock.
   `make test-scripts` gives the Ansible test deadlines 300 s; `LAPTOP_SETUP_TEST_TIMEOUT=600` raises them on a busy host.
 - Gates in a second worktree (one per session sharing a machine): keep it on disk, not tmpfs, since it gets its own `.venv`
   and `node_modules`. Run `make worktree-prep` there: it copies `scripts/vault-pass-ci.sh` to `scripts/vault-pass.sh` (a
@@ -178,12 +168,17 @@ runs `git_repos` for one `repo_category`. Scenario names are in `molecule/`.
 - Landing a PR: `scripts/pr-land.py N [--repo OWNER/NAME]` waits for the checks, reruns failed jobs that flake (Repository
   Guards, Molecule, Galaxy hash fetches; a failed lint or test is never rerun), merges with `--rebase` and prints
   `MERGED <repo>#N <sha>`, the sha to hand to whoever applies it on another machine. It prints what it waits for, and while a job
-  is queued it cancels the PR's superseded runs. `--no-merge` only waits.
+  is queued it cancels the PR's superseded runs. `--no-merge` neither merges nor cancels but still reruns failed jobs: to only watch,
+  use `agent-wait pr N`.
 - Molecule scenarios (Podman, no libvirt): fedora, rocky, debian, container, container-offline, container-offline-distrobox,
   distrobox-role, packages-binaries, ssti-guard; macos needs a macOS runner; vm needs `make bootstrap-test`. A PR runs a scenario only
   when a file it reads changes (`*_PATHS` in .github/workflows/molecule.yml, checked by `scripts/test-workflow-guards.py`):
   docs and scripts no scenario reads start none. A push to main runs all but macOS and cancels the run before it; the daily
   scheduled run runs them all.
+- A new `scripts/test-*.py` suite runs in CI only once listed in the Makefile's `TEST_SCRIPTS`. A PR changing only `Makefile`,
+  `site.yml` or `pre-flight.yml` runs no Molecule scenario: cover it with a focused test.
+- A task or file added to or moved between chunks goes in that chunk's `paths` (and `user_paths`) in `group_vars/all/rollout.yml`,
+  or drift is missed; `scripts/test-rollout.py` checks the mapping.
 - Third-party GitHub Actions are SHA-pinned; actionlint, zizmor and gitleaks are SHA256-verified binary downloads. Branch protection on
   main requires only the `All Checks Pass` / `All Molecule Checks Pass` aggregates and `Check Markdown Links` (jobs can be
   renamed or sharded if the aggregates still cover them), and not up-to-date branches: merge once a PR's own CI is green; rebase
@@ -192,8 +187,8 @@ runs `git_repos` for one `repo_category`. Scenario names are in `molecule/`.
 - Collections are vendored in `collections-dist/` with SHA256 and Python-manifest checks (`scripts/verify-collections.sh`); changing them
   follows SECURITY.md § "Ansible Collections Supply Chain".
 
-## Moving from the old laptop
+## Machine moves and the Codex pin
 
-See the [transfer checklist](docs/migration-checklist.md) (direct launchers: § 4). Never bump the Codex pin
-(`roles/codex/files/package.json`) without the lock regeneration, review of every archive URL and integrity value, and migration tests
-in [docs/auto-updates.md](docs/auto-updates.md) § "Codex install and pin".
+Moving from the old laptop: [transfer checklist](docs/migration-checklist.md) (direct launchers: § 4). Never bump the Codex pin
+(`roles/codex/files/package.json`) without the lock regeneration, review of every archive URL and integrity value, and migration tests in
+[docs/auto-updates.md](docs/auto-updates.md) § "Codex install and pin".

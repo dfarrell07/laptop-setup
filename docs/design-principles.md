@@ -96,9 +96,9 @@ what pace. `make all` means "every chunk enabled in `config.yml`", never more.
   stay with the owner. Never set `ALLOW_OLDER=1`. Before a machine's first chunk, run `make backup`.
 - Verify every agent finding before applying it; audit agents are often wrong.
 - Audits are read-only: scratch files in the session scratchpad, no deletes unless asked, `git rm` for tracked files.
-- Prefer small, default-preserving, independently mergeable commits, each with the focused tests plus
-  `make lint`, `make syntax-check`, `make test-scripts` and `make check-vars-sync`. Regenerate hash baselines
-  (`scripts/*.sha256`) by hand when their file changes.
+- Prefer small, default-preserving, independently mergeable commits, each with its focused tests and `make lint`
+  (`CLAUDE.md` § "Testing and CI" says when to run the whole gate). Regenerate hash baselines (`scripts/*.sha256`)
+  by hand when their file changes.
 - Capture durable machine changes in this repository, not on the machine.
 
 ## 7. Owner decisions on record
