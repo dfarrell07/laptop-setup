@@ -65,10 +65,15 @@ tmp=$(mktemp "${VAULT}.import.XXXXXX") prev=$(mktemp "${secret_tmp%/}/vault-impo
 prev_sha=$(mktemp "${secret_tmp%/}/vault-import.XXXXXX")
 chmod 600 "$tmp" "$prev" "$prev_sha"
 if [[ -f $PASS_SH ]]; then
-  cp "$PASS_SH" "$prev" && chmod 600 "$prev" && had_prev=true
+  cp "$PASS_SH" "$prev"
+  chmod 600 "$prev"
+  had_prev=true
   grep -qE "^pass=['\"]CHANGE_ME['\"]|ci-dummy-vault-password" "$PASS_SH" || stub=false
 fi
-if [[ -f scripts/vault-pass.sh.sha256 ]]; then cp scripts/vault-pass.sh.sha256 "$prev_sha" && had_sha=true; fi
+if [[ -f scripts/vault-pass.sh.sha256 ]]; then
+  cp scripts/vault-pass.sh.sha256 "$prev_sha"
+  had_sha=true
+fi
 
 # Fetch. A local path wins over HOST:PATH, so a file name with a colon still works.
 FROM=${FROM%/}

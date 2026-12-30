@@ -8,7 +8,6 @@
   agent-cred list         names and URLs only
   agent-cred check        token present, vault reachable; prints no values
   agent-cred setup        owner: store the read token (hidden prompt, never argv) in the OS keyring
-  agent-cred add NAME     owner: create a secret (hidden prompts for the write token and the password)
 
 No command prints a secret. This is hygiene, not a sandbox: see "Threat model" in the design document.
 Exit codes: 0 ok, 1 error, 2 usage, 3 keyring locked (never prompts), 4 not set up.
@@ -19,7 +18,6 @@ import getpass
 import html
 import json
 import os
-import re
 import shutil
 import signal
 import subprocess
@@ -145,7 +143,9 @@ def field_of(name, raw, field):
 def variants(value):
     b = value.encode()
     quoted = urllib.parse.quote(value, safe="")
-    out = {b, base64.b64encode(b), base64.b64encode(b).rstrip(b"="), base64.urlsafe_b64encode(b),
+    form = urllib.parse.quote_plus(value)
+    out = {b, form.encode(), form.lower().encode(),
+           base64.b64encode(b), base64.b64encode(b).rstrip(b"="), base64.urlsafe_b64encode(b),
            base64.urlsafe_b64encode(b).rstrip(b"="), quoted.encode(), quoted.lower().encode(),
            urllib.parse.quote(value, safe="!'()*~").encode(), json.dumps(value)[1:-1].encode(),
            json.dumps(value)[1:-1].replace("/", "\\/").encode(), html.escape(value).encode()}
@@ -288,30 +288,7 @@ def cmd_setup(_args):
     return 0
 
 
-def cmd_add(args):
-    if len(args) != 1 or not args[0] or args[0].startswith("-"):
-        raise Fail("usage: agent-cred add NAME", 2)
-    name = args[0]
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name):  # no dot: run reads NAME.field
-        raise Fail("NAME may use letters, digits, dash and underscore only (at most 64)", 2)
-    if not sys.stdin.isatty():
-        raise Fail("add is for the owner at a terminal", 2)
-    write_token = getpass.getpass("Write access token (hidden, not stored): ").strip()
-    project = input("Project id: ").strip()
-    url = input("Site URL: ").strip()
-    user = input("Username: ").strip()
-    password = getpass.getpass("Password (hidden): ")
-    if len(password) < MIN_SECRET_LEN:
-        raise Fail(f"password shorter than {MIN_SECRET_LEN} characters: it could not be redacted")
-    value = json.dumps({"url": url, "username": user, "password": password})
-    # bws takes the value as an argument, so it is visible in `ps` for the length of this one call; the web vault
-    # (Secrets Manager > New secret) avoids that.
-    bws(["secret", "create", name, value, project], write_token)
-    print(f"created {name}")
-    return 0
-
-
-COMMANDS = {"run": cmd_run, "list": cmd_list, "check": cmd_check, "setup": cmd_setup, "add": cmd_add}
+COMMANDS = {"run": cmd_run, "list": cmd_list, "check": cmd_check, "setup": cmd_setup}
 
 
 def main(argv):

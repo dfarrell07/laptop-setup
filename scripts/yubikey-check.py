@@ -154,7 +154,7 @@ def agents_running():
 
 
 def age_recipients(force=False):
-    """({serial: {recipient, ...}} or None, detail). None when the plugin was not run (scdaemon or yubikey-agent is running and
+    """({serial: [recipient, ...]} or None, detail). None when the plugin was not run (scdaemon or yubikey-agent is running and
     would be signalled by the plugin on a sharing violation; force overrides) or the probe failed (not installed, timed out,
     failed, card busy, output without a serial header). One call, never retried. An empty listing (the card answered, no
     identities) is {}. Old output: a "# Serial: N, Slot: M" header and a bare age1... line; plugin 0.6.0 prints tagged
@@ -177,13 +177,17 @@ def age_recipients(force=False):
         m = re.match(r'#\s*Serial:\s*(\d+)', line)
         if m:
             serial = m.group(1)
-            found.setdefault(serial, set())
+            found.setdefault(serial, [])
             continue
         m = re.match(r'#\s+Recipient:\s*(age1.*?)\s*$', line) or re.match(r'(age1.*?)\s*$', line)
         if serial and m:
             # every recipient the listing gives must be valid bech32 (checksum, whole bytes): one that is not makes the key unknown
             if found[serial] is not None and recipient_ok(m.group(1)):
-                found[serial].add(m.group(1))
+                if m.group(1) not in found[serial]:
+                    if line.startswith('#'):
+                        found[serial].append(m.group(1))
+                    else:
+                        found[serial].insert(0, m.group(1))  # prefer a current recipient when enrolling
             else:
                 found[serial] = None
     return (found, '') if found else (None, BUSY)

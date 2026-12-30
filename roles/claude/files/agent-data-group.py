@@ -251,10 +251,9 @@ def submodule_urls(repo):
     urls = config_values(repo, r"^submodule\..*\.url$")
     if os.path.lexists(os.path.join(repo, ".gitmodules")):
         urls += config_values(repo, r"\.url$", "-f", ".gitmodules")
-    for blob in ((":.gitmodules", "HEAD:.gitmodules") if not os.path.lexists(os.path.join(repo, ".gitmodules")) else ()):
-        # the work tree copy is gone: what the index and HEAD declare still counts
+    for blob in (":.gitmodules", "HEAD:.gitmodules"):
         urls += blob_urls(repo, blob)
-    return urls
+    return list(dict.fromkeys(urls))
 
 
 def blob_urls(repo, blob, opts=()):
@@ -593,10 +592,12 @@ def nested_remotes(cwd, written, limit=20000, places=None):
 
     def fail(err):
         nonlocal ok
+        NESTED_UNREADABLE.append(err.filename or root)
         ok = False
     for here, dirs, files in os.walk(root, followlinks=False, onerror=fail):
         seen += 1
         if seen > limit:
+            NESTED_UNREADABLE.append(here)
             return urls, False
         for d in dirs + files:
             path = os.path.join(here, d)
@@ -786,12 +787,12 @@ def repo_signal(cwd, facts, content=False):
         is_open, why, seen = open_signal(cwd, urls, written, {o.lower() for o in strings("open_orgs")}, work, places)
         if is_open == "work":
             return "work", why
-        if is_open:
-            return "open", why
         for u in seen:  # a work remote found in a nested repository is work, whatever the profile would guess
             p = parse_remote(u)
             if p and is_work(p[0], p[1], work):
                 return "work", f"repository {'/'.join([p[0], *p[1][:1]])} (in a repository around this folder)"
+        if is_open:
+            return "open", why
     roots = folder_roots(cwd)
     hit = under_work_dir([*places, *roots], strings("work_dirs"), scope=[os.path.realpath(x) for x in (*roots, *LINK_TARGETS)])
     if hit:

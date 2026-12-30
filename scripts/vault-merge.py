@@ -6,11 +6,11 @@ Exit 0: written (or would write); 3: no change; 1: error. The fragment is never 
 """
 import argparse
 import base64
-import binascii
 import hashlib
 import importlib.util
 import os
 import re
+import runpy
 import stat
 import sys
 import unicodedata
@@ -39,9 +39,7 @@ TOKEN_RE = re.compile(r'[A-Za-z0-9._~=+/-]{8,16384}')
 PRIVATE_RE = re.compile(r'-----BEGIN (?P<label>(?:[A-Z]+ )*PRIVATE KEY)-----\n'
                         r'(?:[A-Za-z0-9+/=]+\n|[A-Za-z-]+: [^\n]*\n|\n)+'
                         r'-----END (?P=label)-----')
-# Only the key types the hardened sshd accepts (ssh_pubkey_accepted_algorithms in group_vars/all/vars.yml).
-AUTH_TYPES = ('ssh-ed25519', 'ssh-ed25519-cert-v01@openssh.com', 'sk-ssh-ed25519@openssh.com',
-              'sk-ssh-ed25519-cert-v01@openssh.com')
+usable = runpy.run_path(str(Path(__file__).with_name('validate-ssh-keys.py')))['usable']
 KEPT = 'kept existing (use FORCE=1 to replace)'
 
 
@@ -123,15 +121,10 @@ def public_lines(key, value, existing=False):
         line = line.strip() if existing else line
         if not line.strip() or (existing and line.startswith('#')):
             continue  # vars.yml drops blank and # lines from the vault value too
-        if not helpers.PUB_RE.fullmatch(line):
+        if not helpers.PUB_RE.fullmatch(line) or not usable(line):
             die(f'{key}: invalid public key line')
-        if not existing and line.split(' ', 1)[0] not in AUTH_TYPES:
-            die(f'{key}: only {", ".join(AUTH_TYPES)} keys are accepted (the hardened sshd refuses others)')
         kind, blob, *comment = line.split(' ', 2)
-        try:
-            material = base64.b64decode(blob, validate=True)
-        except (binascii.Error, ValueError):
-            die(f'{key}: invalid public key base64')
+        material = base64.b64decode(blob)
         result.append((line, (kind, material), comment[0] if comment else ''))
     if not result:
         die(f'{key}: expected one or more public key lines')

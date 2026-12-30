@@ -18,14 +18,9 @@ fixture_vault = runpy.run_path(str(ROOT / 'scripts/vault-test-fixture.py'))['fix
 SCRIPT = ROOT / 'scripts/vault-set-ssh-auth-keys.py'
 HELPER = ROOT / 'scripts/vault-set-signing-key.py'
 VAULT_BIN = ROOT / '.venv/bin/ansible-vault'
-def fake_key(seed, comment):
-    blob = base64.b64encode(b'\x00\x00\x00\x1ask-ssh-ed25519@openssh.com' + bytes([seed]) * 32).decode()
-    return f'sk-ssh-ed25519@openssh.com {blob} {comment}'
-
-
-THINKPAD = fake_key(1, 'yubikey-111')
-MAC = fake_key(2, 'yubikey-222')
-MAC_BACKUP = fake_key(3, 'yubikey-333')
+THINKPAD = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBCxoUP3b/pRDPvc1RSoV0DvF3gmYBbPjJQIuRwtQu2a yubikey-111'
+MAC = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPtmA8LWKRZuqwEICXGN6sUvqBsRE1Lrru9ZIt5d9+aR yubikey-222'
+MAC_BACKUP = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILP9FOFF0IYdUdelObqwGQzKKQu7J0r79MBG5010KTXT yubikey-333'
 
 
 @unittest.skipUnless(VAULT_BIN.exists(), 'no dev venv (make bootstrap)')
@@ -36,7 +31,7 @@ class VaultSshAuthKeys(unittest.TestCase):
         self.dir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.dir, True)
         (self.dir / 'scripts').mkdir()
-        for f in (SCRIPT, HELPER):
+        for f in (SCRIPT, HELPER, ROOT / 'scripts/validate-ssh-keys.py'):
             shutil.copy(f, self.dir / 'scripts' / f.name)
         (self.dir / 'scripts/vault-pass.sh').write_text('#!/bin/sh\necho test-password\n')
         (self.dir / 'scripts/vault-pass.sh').chmod(0o700)
@@ -107,17 +102,13 @@ class VaultSshAuthKeys(unittest.TestCase):
         self.assertIn('make vault-init', result.stderr)  # its first line must be the key of vault_ssh_auth_key
         self.assertEqual(self.vault.read_bytes(), raw)
 
-    def test_same_key_in_two_files_is_added_once_and_options_are_read_past(self):
-        subprocess.run([str(VAULT_BIN), 'decrypt', str(self.vault)], env=self.env, check=True, capture_output=True)
-        self.vault.write_text(f"vault_ssh_auth_key: 'handle'\nvault_ssh_auth_key_pub: |\n"
-                              f"  from=\"10.0.0.0/8\" {THINKPAD}\n")
-        subprocess.run([str(VAULT_BIN), 'encrypt', str(self.vault)], env=self.env, check=True, capture_output=True)
-        (self.ssh / 'id_ed25519_sk.pub').write_text(THINKPAD + '\n')  # listed already, behind options
+    def test_same_key_in_two_files_is_added_once(self):
+        (self.ssh / 'id_ed25519_sk.pub').write_text(THINKPAD + '\n')  # listed already
         (self.ssh / 'id_ed25519_sk_backup.pub').write_text(MAC + '\n')
         (self.ssh / 'id_ed25519_sk_backup2.pub').write_text(MAC.replace('yubikey-222', 'copy') + '\n')
         self.assertEqual(self.run_script().returncode, 0)
         self.assertEqual(self.decrypted()['vault_ssh_auth_key_pub'].splitlines(),
-                         [f'from="10.0.0.0/8" {THINKPAD}', MAC])
+                         [THINKPAD, MAC])
 
     def vault_with(self, pub_block):
         subprocess.run([str(VAULT_BIN), 'decrypt', str(self.vault)], env=self.env, check=True, capture_output=True)
@@ -133,7 +124,8 @@ class VaultSshAuthKeys(unittest.TestCase):
         self.assertEqual(self.decrypted()['vault_ssh_auth_key_pub'].splitlines(), [restricted])
 
     def test_blob_with_no_key_material_or_a_bad_length_is_refused(self):
-        for raw in (b'\x00\x00\x00\x1ask-ssh-ed25519@openssh.com',  # the type alone
+        for raw in (b'\x00\x00\x00\x1ask-ssh-ed25519@openssh.com' + bytes([2]) * 32,
+                    b'\x00\x00\x00\x1ask-ssh-ed25519@openssh.com',  # the type alone
                     b'\xff\xff\xff\xffsk-ssh-ed25519@openssh.com' + b'\x01' * 32):  # a length past the end
             (self.ssh / 'id_ed25519_sk.pub').write_text(
                 f'sk-ssh-ed25519@openssh.com {base64.b64encode(raw).decode()} yubikey-9\n')
@@ -143,9 +135,12 @@ class VaultSshAuthKeys(unittest.TestCase):
         self.vault_with([f'command="env A=1 B=2" {THINKPAD}', f'# {MAC} (retired)'])
         (self.ssh / 'id_ed25519_sk.pub').write_text(THINKPAD + '\n')
         (self.ssh / 'id_ed25519_sk_backup.pub').write_text(MAC + '\n')
+        before = self.vault.read_bytes()
+        self.assertEqual(self.run_script().returncode, 1)
+        self.assertEqual(self.vault.read_bytes(), before)
+        self.vault_with([THINKPAD, f'# {MAC} (retired)'])
         self.assertEqual(self.run_script().returncode, 0)
-        self.assertEqual(self.decrypted()['vault_ssh_auth_key_pub'].splitlines(),
-                         [f'command="env A=1 B=2" {THINKPAD}', f'# {MAC} (retired)', MAC])
+        self.assertEqual(self.decrypted()['vault_ssh_auth_key_pub'].splitlines(), [THINKPAD, f'# {MAC} (retired)', MAC])
 
     def test_comment_only_list_is_refused(self):
         self.vault_with([f'# {THINKPAD}'])

@@ -2,7 +2,7 @@
        dotfiles packages repos notes \
        ssh desktop system repos_dnf redhat containers claude codex container \
        container-rebuild csb-audit ssh-keys github-ssh-keys vault-init vault-import vault-edit vault-view pull vault-share-init vault-join vault-add-key \
-       vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token drive-connect agent-notes-init calendar-access vault-merge acli-token acli-login gh-review-token fleet-sign fleet-sign-preview fleet-hashes-check fleet-post-sign fleet-agents fleet-ensure-on fleet-ensure-off schedule-review yubikey-check yubikey-sync update hooks pw-migrate agent-cred-setup agent-cred-add agent-cred-check gate worktree-prep agents-report rehearse-fleet \
+       vault-remove-key vault-pull vault-status vault-signing-key vault-ssh-auth-keys vault-drive-token drive-connect agent-notes-init calendar-access vault-merge acli-token acli-login gh-review-token fleet-sign fleet-sign-preview fleet-hashes-check fleet-post-sign fleet-agents fleet-ensure-on fleet-ensure-off schedule-review yubikey-check yubikey-sync update hooks pw-migrate agent-cred-setup agent-cred-check gate worktree-prep agents-report rehearse-fleet \
        smoke-test-container smoke-test-user logins relogin owner-todo owner-ack \
        ci syntax-check shellcheck markdownlint commitlint check-vars-sync \
        test-scripts test-poller test-gitleaks test-% \
@@ -235,7 +235,7 @@ help:
 	@echo "  csb-audit              Check-mode run of the common tasks with the CSB report"
 	@echo "  migration-inventory    Write a private JSON report for a laptop move"
 	@echo "  pw-migrate EXPORT=...  Import a LastPass export kept in memory into Bitwarden, then delete it (docs/password-migration.md)"
-	@echo "  agent-cred-setup | agent-cred-add NAME=x | agent-cred-check  Agent credential vault (docs/agent-vault.md)"
+	@echo "  agent-cred-setup | agent-cred-check  Agent credential vault (docs/agent-vault.md)"
 	@echo "  chrome-bookmarks       Render local_bookmarks.yml as one bookmarks file per Chrome profile"
 	@echo "  chrome-bookmarks-export  Write local_bookmarks.yml from this machine's Chrome profiles (read-only)"
 	@echo "  chrome-bookmarks-backup  Every Chrome profile's bookmarks, complete, encrypted to the YubiKeys (no key needed)"
@@ -449,10 +449,6 @@ pw-migrate: guard-not-root
 # prompt); add NAME=...: create one secret with hidden prompts; check: the token works. Nothing here prints a secret.
 agent-cred-setup: guard-not-root
 	@$(HOME)/.local/bin/agent-cred setup
-
-agent-cred-add: guard-not-root
-	@test -n "$$NAME" || { echo "usage: make agent-cred-add NAME=gym" >&2; exit 2; }
-	@$(HOME)/.local/bin/agent-cred add "$$NAME"
 
 agent-cred-check: guard-not-root
 	@$(HOME)/.local/bin/agent-cred check

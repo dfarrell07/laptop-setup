@@ -11,10 +11,9 @@ SECURITY.md § Replacing SSH keys). A vault with no SSH keys yet is left to make
 Usage: vault-set-ssh-auth-keys.py SSH_DIR VAULT_FILE
 Exit 3: the vault already lists every key.
 """
-import base64
-import binascii
 import importlib.util
 import re
+import runpy
 import sys
 from pathlib import Path
 
@@ -24,9 +23,7 @@ _helper = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_helper)
 die, update_vault, PUB_RE = _helper.die, _helper.update_vault, _helper.PUB_RE
 KEY = 'vault_ssh_auth_key_pub'
-# The key types the hardened sshd accepts (ssh_pubkey_accepted_algorithms in group_vars/all/vars.yml; vault-merge.py)
-AUTH_TYPES = ('ssh-ed25519', 'ssh-ed25519-cert-v01@openssh.com', 'sk-ssh-ed25519@openssh.com',
-              'sk-ssh-ed25519-cert-v01@openssh.com')
+validator = runpy.run_path(str(Path(__file__).with_name('validate-ssh-keys.py')))
 ODD_BREAKS = set(map(chr, (0x0b, 0x0c, 0x1c, 0x1d, 0x1e, 0x85, 0x2028, 0x2029)))
 
 
@@ -45,15 +42,9 @@ def blob(line):
 
 def check_line(line, name):
     parts = line.split(' ')
-    if not PUB_RE.fullmatch(line) or parts[0] not in AUTH_TYPES or not all(c.isprintable() for c in line):
+    if not PUB_RE.fullmatch(line) or parts[0] not in validator['TYPES'] or not all(c.isprintable() for c in line):
         die(f'{name} is not a single ed25519 (or ed25519-sk) public key line')
-    try:
-        raw = base64.b64decode(parts[1], validate=True)
-    except (binascii.Error, ValueError):
-        die(f'{name} does not hold a valid key')
-    # the blob starts with its own type, length-prefixed: it must be the declared one, with key material after it
-    n = int.from_bytes(raw[:4], 'big') if len(raw) >= 4 else -1
-    if n < 0 or len(raw) < 4 + n + 32 or raw[4:4 + n] != parts[0].encode():
+    if not validator['usable'](line):
         die(f'{name} does not hold a valid key')
     if any(m in line for m in ('{{', '{%', '{#')) or set(line) & ODD_BREAKS:
         die(f'{name} contains template markers or unusual line breaks')
@@ -100,6 +91,8 @@ def main():
         added[:] = new
         if not new:  # the value as it is: update_vault sees no change and writes nothing
             return {KEY: current}, {}
+        if any(not validator['usable'](line) for line in lines if not line.startswith('#')):
+            die(f'{KEY} contains an incompatible key: fix it with make vault-edit')
         # a | block reads back with one trailing newline
         return ({KEY: ''.join(f'{l}\n' for l in lines + new)},
                 {KEY: f'{KEY}: |\n' + ''.join(f'  {l}\n' for l in lines + new)})

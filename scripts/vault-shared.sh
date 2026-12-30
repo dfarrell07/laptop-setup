@@ -155,7 +155,7 @@ seal_password() {
 LAST_SEEN=$CONF/vault-last-seen
 VERIFIED=$CONF/vault-verified-commits
 sync_clone() {
-  local target
+  local target='' local_only=false
   # The working files must be HEAD's exactly (a deleted or renamed recipients file would let add-key drop every other
   # key), except a clone whose first join stopped before checkout, which has no tracked files at all yet.
   local present
@@ -163,20 +163,34 @@ sync_clone() {
   [[ -z $present || -z $(git -C "$S" status --porcelain 2>/dev/null | grep -v '^??') ]] ||
     die "$S has uncommitted changes (an interrupted run?): inspect git -C $S status, then git -C $S checkout -- . to drop them"
   # --prune when the newest is required: a renamed or deleted branch must not leave a stale origin ref to read
-  git -C "$S" fetch -q ${FETCH_REQUIRED:+--prune} 2>/dev/null || {
+  if ! git -C "$S" fetch -q ${FETCH_REQUIRED:+--prune} 2>/dev/null; then
     [[ -z ${FETCH_REQUIRED:-} ]] || die "could not fetch $S: this command needs the newest shared vault (offline?)"
-    warn "could not fetch $S (offline?): using the local clone"; verify_all HEAD; return 0; }
-  target=$(git -C "$S" rev-parse -q --verify '@{u}^{commit}' 2>/dev/null) || {
+    warn "could not fetch $S (offline?): using the local clone"
+  elif ! target=$(git -C "$S" rev-parse -q --verify '@{u}^{commit}' 2>/dev/null); then
     [[ -z ${FETCH_REQUIRED:-} ]] || die "$S follows no upstream branch: this command needs the newest shared vault (git -C $S branch -u origin/main)"
-    verify_all HEAD; return 0; }
+  fi
+  if [[ -z $target ]]; then
+    local_only=true
+    if ! target=$(git -C "$S" rev-parse -q --verify 'HEAD^{commit}'); then
+      # Only initial enrolment in a new clone can proceed without a commit.
+      local branch refs
+      branch=$(git -C "$S" symbolic-ref -q HEAD) || die "cannot resolve HEAD in $S"
+      refs=$(git -C "$S" for-each-ref --format='%(refname)') || die "cannot read refs in $S"
+      [[ ${1:-} == allow-empty && $branch == refs/heads/* && -z $refs && ! -e $LAST_SEEN ]] ||
+        die "cannot resolve HEAD in $S"
+      return 0
+    fi
+  fi
   no_rollback "$target"
-  [[ -z $(git -C "$S" rev-list "$target..HEAD") ]] ||
+  git -C "$S" merge-base --is-ancestor HEAD "$target" ||
     die "$S has local commits not on GitHub: push them (git -C $S push) or drop them (git -C $S reset --hard $(cat "$LAST_SEEN" 2>/dev/null || echo '<the last commit you trust>'))"
   verify_all "$target"
   check_tree "$target"
-  git -C "$S" merge -q --ff-only "$target" || die "git merge in $S failed: resolve it there (git -C $S status), then re-run"
+  if ! $local_only; then
+    git -C "$S" merge -q --ff-only "$target" || die "git merge in $S failed: resolve it there (git -C $S status), then re-run"
+  fi
   seen "$target"
-  ! active || install_local
+  $local_only || ! active || install_local
 }
 seen() { mkdir -p "$CONF" && printf '%s\n' "$1" >"$LAST_SEEN" && chmod 600 "$LAST_SEEN"; }
 no_rollback() {
@@ -257,11 +271,12 @@ ensure_signers() {
   SIGNERS_READY=1
 }
 verify_all() {  # every commit reachable from $1 must be signed by an allowed signer
-  local c
-  git -C "$S" rev-parse -q --verify "$1^{commit}" >/dev/null 2>&1 || return 0  # nothing committed yet
+  local c commits
+  commits=$(git -C "$S" rev-list "$1") || die "cannot read history of $1 in $S"
+  [[ -n $commits ]] || die "no commits found for $1 in $S"
   ensure_signers
   mkdir -p "$CONF" && chmod 700 "$CONF" && touch "$VERIFIED" && chmod 600 "$VERIFIED"
-  for c in $(git -C "$S" rev-list "$1"); do
+  for c in $commits; do
     grep -qxF "$c" "$VERIFIED" && continue
     # An SSH signature only: verify-commit would also accept an OpenPGP one from any key gpg trusts.
     [[ $(git -C "$S" cat-file commit "$c" | sed '/^$/q' | grep -c '^gpgsig ') == 1 ]] &&
@@ -479,10 +494,32 @@ identity_stubs() {
   ok "identity stubs for the plugged-in YubiKey(s) in $IDS ($added new)"
 }
 
+# Use the checker's plugin parser. A listed alias enrols the whole key, including its tagged recipient.
+key_recipients() {
+  python3 -I - "$S/recipients" <<'PYTHON'
+import runpy, sys
+from pathlib import Path
+check = runpy.run_path("scripts/yubikey-check.py")
+ages, why = check["age_recipients"](force=True)
+if ages is None:
+    sys.exit(why)
+path = Path(sys.argv[1])
+listed, why = check["recipient_tokens"](path) if path.exists() else (set(), "")
+if listed is None:
+    sys.exit(why)
+for serial in sorted(ages, key=int):
+    keys = ages[serial]
+    if keys is None:
+        sys.exit(f"invalid recipient for YubiKey {serial}")
+    if keys:
+        print(serial, next((key for key in keys if key in listed), keys[0]))
+PYTHON
+}
+
 cmd_add_key() {
   need age age
   [[ -d $S/.git ]] || die "$S is not a clone: gh repo create $user/laptop-secrets --private --clone (in ~/src/$user), or make vault-join"
-  sync_clone
+  sync_clone allow-empty
   # A repository with history but no vault-pass.age here is a clone whose files are missing: add-key would neither
   # re-encrypt nor push. Restore them first.
   if git -C "$S" rev-parse -q --verify HEAD >/dev/null 2>&1 && git -C "$S" cat-file -e HEAD:vault-pass.age 2>/dev/null &&
@@ -492,6 +529,7 @@ cmd_add_key() {
   local rec='' label='' nopin=false
   [[ ${1:-} == --no-pin ]] && nopin=true
   if [[ -n ${RECIPIENT:-} ]]; then
+    [[ -z ${YUBIKEY_SYNC_SERIAL:-} ]] || die "a hand-supplied recipient cannot confirm the approved key"
     [[ $RECIPIENT =~ ^age1[a-z0-9]+$ ]] || die "RECIPIENT must be an age recipient (age1...)"
     rec=$RECIPIENT label="added by hand"
   else
@@ -501,8 +539,7 @@ cmd_add_key() {
     # yet, else the first with no age slot (one is made on it), else the first (already enrolled: its stub is added).
     release_card
     local serial='' have mine s r
-    mine=$(age-plugin-yubikey --list 2>/dev/null |
-      awk '/Serial:/ { s = $3; sub(/,$/, "", s) } /^age1/ { print s, $0 }' | sort -n || true)
+    mine=$(key_recipients) || die "could not list YubiKey recipients"
     have=$(plugged_serials)
     [[ -n $have ]] || have=$(awk '{ print $1 }' <<<"$mine")  # no ykman: the keys with an age slot
     if [[ -z $have ]] && command -v ykman >/dev/null; then
@@ -517,6 +554,8 @@ cmd_add_key() {
     if [[ -z $serial && -n $mine ]]; then
       read -r serial rec <<<"$mine"
     fi
+    [[ -z ${YUBIKEY_SYNC_SERIAL:-} || $serial == "$YUBIKEY_SYNC_SERIAL" ]] ||
+      die "selected YubiKey ${serial:-unknown} differs from the approved key $YUBIKEY_SYNC_SERIAL: run yubikey-sync again"
     [[ $(wc -w <<<"$have") -le 1 ]] || printf 'YubiKeys plugged in: %s; enrolling %s\n' "$(paste -sd' ' - <<<"$have")" "$serial"
     if [[ -z $rec ]]; then
       # Without ykman and with no age slot on any plugged-in key the serial is unknown: the plugin picks the key.
@@ -539,8 +578,7 @@ cmd_add_key() {
         age-plugin-yubikey "${gen[@]}" >/dev/null ||
           die "age-plugin-yubikey --generate failed (a new key's PIN is 123456)"
       fi
-      mine=$(age-plugin-yubikey --list 2>/dev/null |
-        awk '/Serial:/ { s = $3; sub(/,$/, "", s) } /^age1/ { print s, $0 }' | sort -n || true)
+      mine=$(key_recipients) || die "could not list YubiKey recipients"
       while read -r s r; do
         [[ -n $r && ( -z $serial || $s == "$serial" ) ]] && ! recipients_of "$S/recipients" | grep -qxF "$r" &&
           { serial=$s rec=$r; break; }
@@ -675,6 +713,9 @@ init_undo() {
 
 cmd_join() {
   need age age
+  if [[ -s $VAULT ]] && ! is_vault "$VAULT" && ! cmp -s -- "$VAULT" <(git show "HEAD:$VAULT" 2>/dev/null); then
+    die "$VAULT differs from the committed plaintext stub: move it aside before joining"
+  fi
   if [[ ! -d $S/.git ]]; then
     [[ -n $SECRETS_REMOTE ]] || die "set SECRETS_REMOTE"
     mkdir -p "$(dirname "$S")"
