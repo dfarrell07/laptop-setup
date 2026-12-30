@@ -466,8 +466,9 @@ class FleetSign(Case):
         for tool in ('delegate-cron', 'agent-swarm'):
             self.plant_pyc(self.root / f'roles/claude/files/{tool}.py', mark)
         self.stage_spec()
-        self.assertEqual(self.go(), 0, self.text())
+        code = self.go()
         self.assertFalse(mark.exists(), 'byte code from __pycache__ ran in fleet-sign')
+        self.assertEqual(code, 0, self.text())
 
     def test_a_link_planted_as_the_log_is_not_written_through(self):
         victim = self.tmp / 'victim'
