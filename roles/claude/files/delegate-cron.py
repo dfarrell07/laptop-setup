@@ -596,7 +596,8 @@ def occurrences(cron, start_min, end_min, left=None):
                 cand = prev + datetime.timedelta(minutes=k)
                 if cron.matches(cand):
                     out.append((e, wall_key(cand)))
-                    break
+                    if cron.clock:  # a fixed time counts each one: the caller drops those that already fired
+                        break
         if cron.matches(dt):
             key = wall_key(dt)
             if cron.clock or tuple(key) not in done:
