@@ -244,7 +244,7 @@ net_update() {
   net_iface=$iface net_at=$now net_rx=$rx net_tx=$tx
   net_field="$(field net "NET ↓$down ↑$up" ${color:+"$color"}),"
   read -r now _ </proc/uptime  # seconds with two decimals
-  net_sums $((${now/./} * 10000)) "$rx" "$tx"
+  net_sums $((10#${now/./} * 10000)) "$rx" "$tx"
 }
 
 # Agents running, by provider: "Claude 2 Codex 1 Gemini 1" (a provider with none is left out, "0" when there is none).
