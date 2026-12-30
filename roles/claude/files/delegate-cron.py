@@ -21,6 +21,7 @@ Exit codes: 0 done, 1 refused or invalid (verify: unsigned, stale or tampered), 
 import argparse
 import base64
 import datetime
+import faulthandler
 import errno
 import fcntl
 import getpass
@@ -120,7 +121,7 @@ NO_FILLER = 'no account on this machine may take a filler run'
 STOP_CODES = (2, 4)  # delegate run: usage error (a config or scheduler bug), content class refused (a catalog bug)
 WAIT_CODE = 3  # delegate run: no allowed account has room: not a failure
 EXIT_CATEGORIES = {2: 'usage error', 3: 'no account has room', 4: 'content class refused'}  # never delegate's own words
-UNIT_TIMEOUT = 600  # TimeoutStartSec of delegate-cron.service: the longest a tick can take to die
+UNIT_TIMEOUT = 600  # TimeoutStartSec of delegate-cron.service, and the tick's own limit (launchd has none): the longest one can take to die
 LAUNCH_GRACE = 300  # seconds a launch that may have started is searched for before it is let go
 RUNDIR_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')
 RUN_ID_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z')  # a run's id: a task id, or elastic-<prompt name>
@@ -3473,6 +3474,9 @@ def cmd_verify(args, settings):
 
 
 def cmd_tick(args, settings):
+    # launchd has no time limit for a job: a tick that hangs (a stalled read, a dead mount) would hold the lock for ever. It ends
+    # as systemd ends one, with where it hung on stderr (file names and lines, no data); the next tick settles what it left.
+    faulthandler.dump_traceback_later(UNIT_TIMEOUT, exit=True, file=2)
     try:
         return tick(settings)
     except (CronError, OSError, ValueError, KeyError) as exc:
@@ -3489,6 +3493,8 @@ def cmd_tick(args, settings):
         except (OSError, CronError):
             pass
         raise
+    finally:
+        faulthandler.cancel_dump_traceback_later()
 
 
 def cmd_run(args, settings):
