@@ -135,16 +135,17 @@ agent-start list | stalled | status S | attach S | stop [--if-no-typing] [--if-d
   developer's machine); the macOS molecule scenario does not run it.
 - **Model:** `--model M` (Claude pairs) starts the session on that model; without it the home's setting applies.
   Sonnet for execution work, Opus where judgment is the work (`docs/agent-config.md` § "Context").
-- **Folder trust:** nobody answers "trust this folder?" for a started session. A trusted repository passes its trust
-  to the new worktree, and a trusted folder covers the plain folders under it. Otherwise a folder of yours with
-  nothing for trust to switch on (no `.claude`, `.mcp.json`, `CLAUDE.md`, `AGENTS.md`, `.codex`, `.gemini`, ...;
-  `.claude` and `.mcp.json` also not above or below it) is
-  trusted until the session is stopped; any other is refused with the reason, unless `run` has a terminal, where the
-  session asks and you attach. The helper edits the harness's state file, which a running session of yours rewrites
+- **Folder trust:** nobody answers "trust this folder?" for a started session, and no folder needs trusting by hand
+  first. A trusted repository passes its trust to the new worktree, and a trusted folder covers the plain folders under
+  it. Any other folder is trusted until the session is stopped, whatever it holds (`.claude`, `.mcp.json`, `CLAUDE.md`,
+  `AGENTS.md`, `.codex`, `.gemini`, ..., there or around it): `run` writes the grant for that exact folder (or the new
+  worktree) into the harness's own state file, for Claude, Codex and Antigravity alike, and takes it back at stop. The one
+  guard is another user planting such files: a folder that is not yours, or that others can write (it, or a folder
+  between it and the start), is refused with the reason, unless `run` has a terminal, where the session asks and you
+  attach. The helper edits the harness's state file, which a running session of yours rewrites
   all the time: a busy answer is retried 5 times, 0.3 s apart (`AGENT_START_TRUST_RETRY`, in seconds, which the tests
   shorten; also when taking trust back), and a grant still busy with no terminal is a refusal, never a session left at
-  the dialog. The search below the folder uses only options BSD `find` has (no `-quit`), and a search that fails
-  without finding anything is a refusal too (its folders could not all be read), not a clean folder.
+  the dialog.
 - **Claude in Chrome:** `--chrome` starts Claude with `--chrome`, so it acts in the agents Chrome profile; open
   Chrome there first with `chrome-agents`. The prompt gets a paragraph of browser rules (confirm sends, payments, terms
   and signatures; which sign-ins the session may complete; reopen Chrome with `chrome-agents`). Only with
@@ -373,7 +374,7 @@ compaction"). Claude sessions only.
 `agent-start check ARGS` takes the arguments of `run` and goes through the same validation code, so it refuses what `run`
 refuses with the same words and exit code (a bad pair, mode, name, `--via`, prompt file, `--dir`, the personal2 data rule,
 a folder `data-group` answers work for, `--chrome` conditions, a manager session without a repository, a folder that holds
-`agent-start`'s state, a worktree base that does not exist, and the trust refusal for a session without a worktree).
+`agent-start`'s state, a worktree base that does not exist, and the trust refusal for a session without a worktree, a folder that is not yours or that others can write).
 Where `run` would go on to take the lock and make anything, `check` stops: it creates no state directory, lock,
 worktree or tmux server, starts no harness and changes no trust file. Its one side effect is the
 question `--group auto` and `--group personal` ask: `data-group` can
@@ -394,8 +395,8 @@ With `--add-dir` on a claude pair the line also has `add_trust=` after `trust=`.
   `untrusted` when any is (`run` would grant it, or refuse, and `check` refuses with `run`'s words), else `unknown`
   when any is, else `trusted`.
   For a session without a worktree (`--no-worktree`, or a folder that is no repository) `check` also gives `run`'s
-  refusal for an untrusted folder with files that matter when nobody is at a terminal. For a new worktree that refusal
-  shows only in the worktree itself.
+  refusal for an untrusted folder that is not yours or that others can write when nobody is at a terminal. For a new
+  worktree that refusal shows only in the worktree itself.
 - If the caller's `TMPDIR` cannot be written, `check` still asks `data-group` (it only loses its reason on a refusal).
 - `unchecked=` names what `check` cannot predict, because it depends on the moment or on the new worktree: the run lock, a name or title
   in use, and the refusals only

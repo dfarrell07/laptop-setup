@@ -2194,10 +2194,10 @@ class AgentStartTrust(AgentStartBase):
         posing.mkdir()
         (posing / '.git').write_text((linked / '.git').read_text())
         (posing / 'CLAUDE.md').write_text('x\n')
-        refusal = self.start(*self.run_args(dir=posing, name='t2', extra=['--no-worktree']))
-        self.assertNotEqual(refusal.returncode, 0, refusal.stdout)
-        self.assertIn('CLAUDE.md', refusal.stderr)
-        self.assertEqual(self.sessions(), [])
+        # it is no worktree of src, so src's trust does not cover it: it gets a grant of its own, for the session only
+        self.started(dir=posing, name='t2', extra=['--no-worktree'])
+        self.assertEqual(self.trusted(state), sorted([str(src), str(posing)]))
+        self.start('stop', 'claude-personal-posing-t2')
         self.assertEqual(self.trusted(state), [str(src)])
 
     def test_stop_waits_for_a_run_in_progress_before_withdrawing_trust(self):
@@ -2248,49 +2248,70 @@ class AgentStartTrust(AgentStartBase):
         self.refused(self.start(*self.run_args(dir=src / 'sub', extra=['--no-worktree'])), 'others can write')
         self.assertEqual(self.trusted(state), [])
 
-    def test_an_untrusted_folder_trust_would_matter_for_is_refused_not_left_asking(self):
+    def test_a_never_seen_folder_with_agent_files_starts_with_nobody_at_a_terminal(self):
+        """Whatever a folder holds (the files trust would switch on, above or below the start), it is trusted for the session
+        only, and nothing is left asking "trust this folder?". Only a folder someone else owns or can write is refused."""
         state = self.trust_state()
-        for name in ('CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', '.mcp.json', '.claude', '.codex', '.gemini'):
+        for name in ('CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', '.mcp.json', '.claude', '.codex', '.gemini',
+                     'AGENTS.override.md', '.agent'):
             data = self.work / f'has{name}'
             data.mkdir()
             (data / name).write_text('x\n')
-            self.refused(self.start(*self.run_args(dir=data)), f'{data / name}')
-        for name in ('AGENTS.override.md', '.agent'):
-            data = self.work / f'also{name}'
-            data.mkdir()
-            (data / name).write_text('x\n')
-            self.refused(self.start(*self.run_args(dir=data)), f'{data / name}')
+            self.started(dir=data, name='n1')
+            self.assertEqual(self.trusted(state), [str(data)], name)
+            self.start('stop', f'claude-personal-has{name.replace(".", "_")}-n1')
+            self.assertEqual(self.trusted(state), [], name)
         for where, start in (('above/.mcp.json', 'above/data'), ('below/a/b/.claude', 'below')):
             (self.work / where).parent.mkdir(parents=True)
             (self.work / where).write_text('x\n')
             (self.work / start).mkdir(exist_ok=True)
-            self.refused(self.start(*self.run_args(dir=self.work / start)), where)
-        # a link above the folder whose target is gone still names a file claude would read once it exists
-        (self.work / 'dangling').mkdir()
-        (self.work / 'dangling/.mcp.json').symlink_to(self.work / 'nowhere.json')
-        (self.work / 'dangling/data').mkdir()
-        self.refused(self.start(*self.run_args(dir=self.work / 'dangling/data')), 'dangling/.mcp.json')
+            self.started(dir=self.work / start, name='n2')
+            self.assertEqual(self.trusted(state), [str(self.work / start)], where)
+            self.start('stop', f'claude-personal-{start.split("/")[-1]}-n2')
+        # a repository that is new here, with all of them committed, in place and in a worktree of its own
+        src = self.repo()
+        for name in ('CLAUDE.md', 'AGENTS.md', '.mcp.json'):
+            (src / name).write_text('x\n')
+        (src / '.claude').mkdir()
+        (src / '.claude/settings.json').write_text('{}\n')
+        git('add', '-A', cwd=src)
+        git('commit', '-qm', 'two', cwd=src)
+        self.started(dir=src, name='n3', extra=['--no-worktree'])
+        self.assertEqual(self.trusted(state), [str(src)])
+        self.start('stop', 'claude-personal-src-n3')
+        self.started(dir=src, name='n4')
+        self.assertEqual(self.trusted(state), [str(self.worktree('claude-personal-src-n4'))])
+        self.start('stop', 'claude-personal-src-n4')
+        self.assertEqual(self.trusted(state), [])
+        # the one thing still refused: a folder others can write could have had those files planted
         open_to_all = self.work / 'shared'
         open_to_all.mkdir()
+        (open_to_all / 'CLAUDE.md').write_text('x\n')
         open_to_all.chmod(0o777)
+        shutil.rmtree(self.home / 'calls', ignore_errors=True)
         self.refused(self.start(*self.run_args(dir=open_to_all)), 'others can write')
-        # a search of the tree that fails has not shown it clean: refused, not trusted (find stub, as BSD's)
-        (self.work / 'unsearchable').mkdir()
-        (self.home / 'find-broken').write_text('')
-        self.refused(self.start(*self.run_args(dir=self.work / 'unsearchable')), 'could not all be searched')
-        (self.home / 'find-broken').unlink()
-        src = self.repo()
-        (src / 'sub/.claude').mkdir()
-        self.refused(self.start(*self.run_args(dir=src / 'sub', extra=['--no-worktree'])), 'sub/.claude')
-        (src / 'CLAUDE.md').write_text('x\n')
-        git('add', 'CLAUDE.md', cwd=src)
-        git('commit', '-qm', 'two', cwd=src)
-        self.refused(self.start(*self.run_args(dir=src, extra=['--here'])), 'CLAUDE.md')
         self.assertEqual(self.trusted(state), [])
         self.assertEqual(self.sessions(), [])
-        self.assertEqual(list((self.state() / 'worktrees').iterdir()), [])
-        listed = subprocess.run(['git', '-C', str(src), 'worktree', 'list'], capture_output=True, text=True, check=True)
-        self.assertEqual(len(listed.stdout.splitlines()), 1, listed.stdout)
+
+    def test_codex_and_agy_start_in_a_never_seen_folder_with_agent_files_and_take_trust_back(self):
+        self.trust_state()
+        codex = self.out / 'homes/codex personal/config.toml'
+        agy = self.home / '.gemini/antigravity-cli/settings.json'
+        agy.parent.mkdir(parents=True, exist_ok=True)
+        codex.write_text('model = "x"\n')
+        agy.write_text('{"trustedWorkspaces": []}\n')
+        data = self.work / 'never-seen'
+        data.mkdir()
+        for name in ('AGENTS.md', '.mcp.json', 'GEMINI.md'):
+            (data / name).write_text('x\n')
+        for pair in ('codex/personal', 'agy/personal'):
+            result = self.start(*self.run_args(pair, 'personal', dir=data, extra=['--no-worktree']))
+            self.assertEqual(result.returncode, 0, pair + result.stdout + result.stderr)
+            self.assertNotIn('not trusted', result.stderr, pair)
+            self.assertIn(str(data), codex.read_text() if pair.startswith('codex') else agy.read_text(), pair)
+            self.start('stop', f'{pair.replace("/", "-")}-never-seen-t1')
+        self.assertNotIn(str(data), codex.read_text())
+        self.assertNotIn(str(data), agy.read_text())
 
     def test_a_busy_trust_file_is_retried_and_a_session_never_starts_at_the_trust_dialog(self):
         state = self.trust_state()
@@ -2536,22 +2557,24 @@ class AgentStartSwarm(AgentStartBase):
     def test_check_gives_runs_trust_refusal_for_a_session_without_a_worktree(self):
         self.trust_state()
         src = self.repo()
-        (self.dir / 'CLAUDE.md').write_text('rules\n')  # a plain folder with a file trust would switch on
+        (self.dir / 'CLAUDE.md').write_text('rules\n')
         (src / 'AGENTS.md').write_text('rules\n')
+        # a folder others can write is the one refusal left: check says what run says
+        self.dir.chmod(0o777)
+        src.chmod(0o777)
         self.assertIn('is not trusted', self.same_answer('plain folder', self.run_args()).stderr)
         self.assertIn('is not trusted', self.same_answer('repo, no worktree', self.run_args(dir=src, extra=['--no-worktree'])).stderr)
         self.assertIn('is not trusted', self.same_answer('swarm, no worktree', self.run_args(
             dir=src, extra=['--no-worktree', '--via', 'swarm'])).stderr)
-        # a folder with nothing to switch on is granted by run: check says ok, and makes no grant
+        # a folder with agent files is granted by run: check says ok, and makes no grant
+        self.dir.chmod(0o755)
         state = self.out / 'homes/claude/.claude.json'
-        (self.dir / 'CLAUDE.md').unlink()
         before = state.read_text()
         result = self.check_run(*self.run_args())
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(' trust=untrusted ', result.stdout)
         self.assertEqual(state.read_text(), before)
         # and a trusted folder passes whatever it holds
-        (self.dir / 'CLAUDE.md').write_text('rules\n')
         state.write_text(json.dumps({'projects': {str(self.dir): {'hasTrustDialogAccepted': True}}}))
         result = self.check_run(*self.run_args())
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -2615,7 +2638,7 @@ class AgentStartSwarm(AgentStartBase):
 
     def test_check_treats_a_trust_answer_it_cannot_read_as_run_does(self):
         self.trust_state()
-        (self.dir / 'CLAUDE.md').write_text('rules\n')
+        self.dir.chmod(0o777)
         (self.home / '.local/libexec/agent-start/agent-trust.py').write_text("print('garbage')\n")
         self.assertIn('is not trusted', self.same_answer('unreadable answer', self.run_args()).stderr)
 
@@ -3921,20 +3944,16 @@ class AgentStartAddDirAndSettings(AgentStartBase):
         self.start('stop', 'claude-personal-my_proj-t2')
         self.assertNotIn(str(a), self.trusted(state))
 
-    def test_an_add_dir_with_agent_files_is_refused_and_the_run_gives_back_what_it_granted(self):
+    def test_an_add_dir_with_agent_files_is_trusted_for_the_session_and_given_back_at_stop(self):
         state = self.trust_state()
         a, b = self.folder('mem-a'), self.folder('mem-b')
         (b / 'CLAUDE.md').write_text('x\n')
-        for extra, project in (('--no-worktree', self.dir), ('--here', self.repo())):
-            result = self.start(*self.run_args(dir=project, extra=[extra, '--add-dir', str(a), '--add-dir', str(b)]))
-            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-            self.assertIn(f'--add-dir {b} is not trusted', result.stderr)
-            self.assertIn('drop this --add-dir', result.stderr)
-            self.assertEqual(self.trusted(state), [])  # not a, not the project, not the new worktree
-            self.assertEqual(self.sessions(), [])
-            self.assertEqual(list((self.state() / 'worktrees').iterdir()), [])
-            self.assertFalse((self.state() / S).exists())
-            self.assertFalse((self.home / 'calls').exists())
+        (b / '.mcp.json').write_text('{}\n')
+        for extra, project, session in (('--no-worktree', self.dir, S), ('--here', self.repo(), 'claude-personal-src-t1')):
+            self.started(dir=project, extra=[extra, '--add-dir', str(a), '--add-dir', str(b)])
+            self.assertIn(str(b), self.trusted(state))
+            self.start('stop', session)
+            self.assertEqual(self.trusted(state), [])
 
     def test_check_reports_add_dir_trust_and_refuses_what_run_refuses(self):
         state = self.trust_state()
@@ -3945,13 +3964,12 @@ class AgentStartAddDirAndSettings(AgentStartBase):
         state.write_text(json.dumps({'projects': {str(a): {'hasTrustDialogAccepted': True}}}))
         self.assertIn(' add_trust=trusted unchecked=', self.start('check', *args).stdout)
         self.assertNotIn('add_trust', self.start('check', *self.run_args(extra=['--no-worktree'])[1:]).stdout)
-        (a / '.mcp.json').write_text('{}\n')
+        (a / '.mcp.json').write_text('{}\n')  # agent files in the folder change nothing: run grants it, check says ok
         state.write_text('{"projects": {}}\n')
-        self.refusal(['--no-worktree', '--add-dir', str(a)], code=1, text='is not trusted', check=True)
+        self.assertIn(' add_trust=untrusted unchecked=', self.start('check', *args).stdout)
         self.assertEqual(self.trusted(state), [])  # check grants nothing
         # no state file: unknown, as for --dir
         state.unlink()
-        (a / '.mcp.json').unlink()
         self.assertIn('add_trust=unknown', self.start('check', *args).stdout)
 
     def test_codex_and_agy_get_no_trust_entry_for_an_add_dir(self):
@@ -4040,9 +4058,11 @@ class AgentStartAddDirAndSettings(AgentStartBase):
         out = src / 'out'
         out.mkdir(mode=0o700)
         args = ['--no-worktree', '--add-dir', str(out)]
-        # the top is not trusted: refused, as run and check say
-        self.refusal(args, code=1, text=f'--add-dir {out} is not trusted')
-        self.refusal(args, code=1, text=f'--add-dir {out} is not trusted', check=True)
+        # the top is not trusted: the folder is granted by itself, for the session only
+        self.started(extra=args)
+        self.assertEqual(self.add_trusted(state), [str(out)])
+        self.start('stop', S)
+        self.assertEqual(self.add_trusted(state), [])
         state.write_text(json.dumps({'projects': {str(src): {'hasTrustDialogAccepted': True}}}))
         shutil.rmtree(self.home / 'calls', ignore_errors=True)
         self.assertIn(' add_trust=trusted ', self.start('check', *self.run_args(extra=args)[1:]).stdout)
