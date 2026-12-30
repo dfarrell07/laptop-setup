@@ -274,10 +274,14 @@ def session_start(hook):
 
 
 def work_session():
-    """A work (Vertex) session: its handoff stays on this machine, the notes store is in a personal repository."""
-    home = os.environ.get("CLAUDE_CONFIG_DIR") or ""
-    vertex = os.environ.get("CLAUDE_CODE_USE_VERTEX", "").lower() in ("1", "true", "yes", "on")
-    return vertex or "work" in Path(home).name
+    """A work session of any harness: its handoff stays on this machine, the notes store is in a personal repository.
+    Claude work (Vertex, or a work config folder), a work Codex home, or data marked work or internal by the
+    launcher (AGENT_DATA_GROUP, AGENT_DATA_CONTENT), whatever the account."""
+    env = os.environ
+    vertex = env.get("CLAUDE_CODE_USE_VERTEX", "").lower() in ("1", "true", "yes", "on")
+    homes = (env.get(v) or "" for v in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"))
+    return (vertex or any("work" in Path(h).name for h in homes)
+            or env.get("AGENT_DATA_GROUP") == "work" or env.get("AGENT_DATA_CONTENT") == "internal")
 
 
 def note_work(p):
