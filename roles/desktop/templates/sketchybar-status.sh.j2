@@ -67,7 +67,7 @@ hide() { new_item+=("$1") new_draw+=(off) new_color+=("$fg") new_label+=(""); }
 #   2 no % or °C, no disk unit where one is shown, no NET unit where both rates share it
 #   3 no label on RAM, BAT, WIFI, NET
 #   4 no label on CPU and LOAD
-#   5 no label on VOL, MIC, CTR, VM, GPU, PWR, FAN, the temperatures as CPU/GPU/SSD; agents as Claude/Codex/Gemini counts
+#   5 no label on VOL, MIC, CTR, VM, GPU, PWR, FAN, the temperatures as CPU/GPU/SSD/SOC; agents as Claude/Codex/Gemini counts
 #   6 the first load average only
 #   7 no network totals
 agents_count() { # text name: sets count to the number after name, 0 without it
