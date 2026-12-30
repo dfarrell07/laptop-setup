@@ -630,7 +630,16 @@ class AgentHandoffTests(unittest.TestCase):
                              ('Should I merge the VPN fix?', True),
                              ('> Held for your OK (from your earlier note)\nTagged v3 and released it.', False),
                              ('Held for your OK: it needs you on the VPN.', False),
-                             ('Held for your OK: the install needs sudo.', False)):
+                             ('Held for your OK: the install needs sudo.', False),
+                             ('Held for your OK: it is a product choice.', True),
+                             ('Held for your OK: it is costly to reverse.', True),
+                             ('Held for your approval: the function signature change in parser.py.', True),
+                             ('Held for your OK: it widens the sandbox.', False),
+                             ('Held for your approval: it gives agents write access.', False),
+                             ('Held for your OK: permanently delete the old backups.', False),
+                             ('Held for your OK: wipe the old volume.', False),
+                             ('Held for your OK: the release tag must be signed.', False),
+                             ('Held for your OK: publish the blog post.', False)):
             out = self.stop_waiting(session, text, background_tasks=busy)
             self.assertEqual(out.get('decision') == 'block', blocks, text)
             path.with_suffix('.owner-held').unlink(missing_ok=True)
