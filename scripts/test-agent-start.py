@@ -4560,6 +4560,17 @@ class AgentStartResume(AgentStartBase):
         again = self.start('revive')
         self.assertEqual((again.returncode, again.stdout), (0, ''), again.stderr)  # once
 
+    def test_revive_leaves_a_kept_session_whose_title_a_running_one_has(self):
+        self.started(extra=['--keep', '--title', 'Chief'])
+        self.assertTrue(wait_for(lambda: len(self.calls()) == 1))
+        self.reboot()
+        self.started(name='again', extra=['--keep', '--title', 'chief'])
+        self.assertNotIn('would revive', self.start('revive', '--dry-run').stdout)
+        result = self.start('revive')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f'not revived: {S} ', result.stdout)
+        self.assertEqual(len(self.sessions()), 1)
+
     def test_a_revive_that_could_not_take_the_lock_leaves_the_session_for_the_next_try(self):
         # the boot revive runs beside the swarm's first ensure: when it fails, agent-start-revive.service runs it again
         # (Restart=on-failure), and that only helps when the failed try left the session as it found it
