@@ -23,7 +23,8 @@ Owner at the machine, in the checkout that holds `config.yml` (the checkout is c
    the owner must do.
 4. `make fleet-post-sign CATALOG=<sha256> SWARM=<digest>` (the line `fleet-sign` printed). Read-only. Allow up to 4 minutes after the
    signature before the scheduler's own `status` is judged.
-5. `make fleet-ensure-on` (after `CHOICE=none`: `make fleet-ensure-off`). It refuses unless `agent-swarm ensure --plan` is clean and a
+5. End the hand-started sessions that do a listed agent's work ([how](agent-swarm.md#owner-workflow)), then
+   `make fleet-ensure-on` (after `CHOICE=none`: `make fleet-ensure-off`). It refuses unless `agent-swarm ensure --plan` is clean and a
    start is possible, edits one line in `config.yml`, applies `agents_swarm` (no sudo, no vault) and re-reads the plan pinned to the
    applied digest.
 6. Then, with no human step: the user timer runs `agent-swarm ensure` 2 minutes after the user manager starts and 5 minutes after each
@@ -33,8 +34,8 @@ Owner at the machine, in the checkout that holds `config.yml` (the checkout is c
 anything else exits 2. The copy is not checked against the real `agent-start`: the fake launcher applies only its own rules (pair,
 content, mode, folder), so `make fleet-sign-preview` and the real `agent-swarm validate` stay the check for a real staging.
 
-Everything from step 4 on needs no touch, no root and no prompt. A step needs a human only at step 3 and when the first-time setup is
-missing (below).
+Everything from step 4 on needs no touch, no root and no prompt. A step needs a human only at step 3, at step 5 where hand-started
+sessions must end (`agent-start stop` refuses inside an agent's session), and when the first-time setup is missing (below).
 
 ## What the rehearsal checks (and how it is covered)
 
