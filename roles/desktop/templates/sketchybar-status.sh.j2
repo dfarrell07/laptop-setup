@@ -61,14 +61,14 @@ hide() { new_item+=("$1") new_draw+=(off) new_color+=("$fg") new_label+=(""); }
 
 # The bar's text follows the room left of it: workspaces.sh writes that room (the narrowest display less the workspace
 # buttons), and every label is shortened to the first level, from 0 (the clear forms), at which the shown fields fit.
-# The levels add up and drop no field, in the Linux bar's order (i3status-bar.sh.j2) except the totals, which go
-# first here and last there:
-#   1 no network totals, short agent names, "off" for muted
+# The levels add up, in the Linux bar's order (i3status-bar.sh.j2); only the network totals are dropped, last:
+#   1 short agent names, "off" for muted
 #   2 no % or °C, no disk unit where one is shown, no NET unit where both rates share it
 #   3 no label on RAM, BAT, WIFI, NET
 #   4 no label on CPU and LOAD
 #   5 no label on VOL, MIC, CTR, VM, GPU, PWR, FAN; agents as Claude/Codex/Gemini counts
 #   6 the first load average only
+#   7 no network totals
 agents_count() { # text name: sets count to the number after name, 0 without it
   count=0
   [[ $1 =~ (^|\ )$2\ ([0-9]+) ]] && count=${BASH_REMATCH[2]}
@@ -77,7 +77,6 @@ shrink() { # item level text: sets s
   local item=$1 level=$2 down up
   s=$3
   ((level >= 1)) || return 0
-  [[ $item != net ]] || s=${s%% SUM*}
   case $item in
     ai) s=${s/Claude/CLD} s=${s/Codex/CDX} s=${s/Gemini/AGY} ;;
     vol | mic) s=${s/muted/off} ;;
@@ -88,9 +87,11 @@ shrink() { # item level text: sets s
     temp) s=${s%°C} ;;
     disk.*) [[ ${s##* } =~ ^[0-9.]+/[0-9.]+[KMGT]$ ]] && s=${s%[KMGT]} ;;
     net)
-      if [[ $s =~ ↓[0-9.]+([KMG])\ ↑[0-9.]+([KMG])$ && ${BASH_REMATCH[1]} == "${BASH_REMATCH[2]}" ]]; then
-        down=${s% *} up=${s##* }
-        s="${down%?} ${up%?}"
+      local rates=${s%% SUM*}
+      local sums=${s#"$rates"}
+      if [[ $rates =~ ↓[0-9.]+([KMG])\ ↑[0-9.]+([KMG])$ && ${BASH_REMATCH[1]} == "${BASH_REMATCH[2]}" ]]; then
+        down=${rates% *} up=${rates##* }
+        s="${down%?} ${up%?}$sums"
       fi ;;
   esac
   ((level >= 3)) || return 0
@@ -124,6 +125,8 @@ shrink() { # item level text: sets s
   esac
   ((level >= 6)) || return 0
   [[ $item == load ]] && s=${s%% *}
+  ((level >= 7)) || return 0
+  [[ $item == net ]] && s=${s%% SUM*}
   return 0
 }
 # Each value in a field is padded on its left to the widest it was in the last 300 s, as on the Linux bar: it grows at
@@ -224,10 +227,10 @@ fit_emit() {
     [[ $key =~ ^held_[a-zA-Z0-9_]+$ && "$widths " =~ $valid ]] && ((sec - ${widths##*@} < 300)) && printf -v "$key" '%s' "$widths"
   done 2>/dev/null <"$cache/widths"
   read -r was 2>/dev/null <"$cache/level"
-  [[ $was =~ ^[0-6]$ ]] || was=0
+  [[ $was =~ ^[0-7]$ ]] || was=0
   read -r room 2>/dev/null <"$cache/room"
   if [[ $room =~ ^[0-9]+$ ]]; then
-    for level in 0 1 2 3 4 5 6; do
+    for level in 0 1 2 3 4 5 6 7; do
       width "$level"
       ((need <= room)) && break
     done
