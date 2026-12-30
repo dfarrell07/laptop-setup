@@ -47,7 +47,15 @@ ICONS = {0: ('sun.max.fill', 'moon.stars.fill'), 1: ('sun.max.fill', 'moon.stars
          **dict.fromkeys((95, 96, 99), ('cloud.bolt.rain.fill',) * 2)}
 COMPASS = ('N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW')
 # the drawings Widgets.swift has for an animal; any other name gets a plain one
-LIFE = ('whale', 'dolphin', 'seal', 'shark', 'fish', 'jellyfish', 'turtle', 'crab', 'shell', 'bird', 'butterfly', 'ray')
+# Rows keep the field-guide key. The scene and the catch list need only the broad kind.
+LIFE = {key: kind for kind, names in {
+    'bird': 'gannet loon scoter pelican osprey sanderling willet',
+    'whale': 'rightwhale humpback', 'shell': 'shellbed eggcase', 'turtle': 'seaturtle turtletracks',
+    'jellyfish': 'jelly', 'crab': 'ghostcrab molecrab', 'shark': '',
+    'fish': 'smallshark dogfish whiting blackdrum reddrum speckledtrout bluefish spot '
+            'croaker sheepshead flounder spanish kingmackerel pompano',
+    'dolphin': '', 'seal': '', 'ray': '', 'butterfly': '',
+}.items() for key in [kind, *names.split()]}
 STANDING = re.compile(r'^[ \t]*(?:[-*] )?Standing:[ \t]*(\S.*)')  # as agent-handoff reads it
 # what a step needs from the owner, the first match naming its group; anything else is "in person"
 NEEDS = (('root', 'root password', 'lock.fill'), ('touch|yubikey', 'YubiKey', 'key.fill'),
@@ -494,7 +502,7 @@ def line_for(lines, month):
 def animals(given, today):
     """What the machine's own list says can be seen now, and how many of its entries cannot be read. First those
     nearest their own best of the year: what to look out for now. season is the chance now between the year's lowest and highest.
-    Icon "fish" is a catch: those have their own part. A short screen shows three and two of them."""
+    Fish have their own part. A short screen shows three animals and two catches."""
     if not isinstance(given, (list, tuple)):
         return [], 1
     today = dt.date(today.year, today.month, today.day)
@@ -505,7 +513,6 @@ def animals(given, today):
             if len(chances) != 12 or min(chances) < 0 or max(chances) > 100:
                 raise ValueError(chances)
             name, drawing = str(one['name']), str(one.get('icon') or '')
-            drawing = {'jelly': 'jellyfish'}.get(drawing, drawing)
             low, high, now = min(chances), max(chances), chance_on(chances, today)
             if now < 0.05:
                 continue
@@ -514,7 +521,7 @@ def animals(given, today):
             about = line_for(one.get('lines'), today.month) or '. '.join(
                 str(one[k])[:1].upper() + str(one[k])[1:] for k in ('where', 'note') if one.get(k))
             place = (now - low) / (high - low) if high > low else 0  # how far up its own year it stands now
-            groups[drawing == 'fish'].append(((place, now), row(
+            groups[LIFE.get(drawing) == 'fish'].append(((place, now), row(
                 name.removesuffix(' (catch)'), icon=drawing if drawing in LIFE else 'sparkles',
                 season={'now': number(now, 2), 'low': low, 'high': high, 'text': percent(now), 'least': percent(low),
                         'most': percent(high), 'trend': trend}, **({'note': about} if about else {}))))
@@ -594,7 +601,7 @@ def beach_card(cache, place, station, weather, creatures=(), faces=None, now=Non
         events += tried('tides', tide_events, turns, now) or []
     life, wrong = animals(creatures, when)
     # drawn when it is more than a lucky sight
-    scene['life'] = [r['icon'] for r in life if 'season' in r and r['season']['now'] >= 5]
+    scene['life'] = [LIFE.get(r['icon'], r['icon']) for r in life if 'season' in r and r['season']['now'] >= 5]
     # alerts, then what is wrong with the card, then the rest: a short screen cuts the last rows
     rows = [r for r in events if 'color' in r]
     if old:

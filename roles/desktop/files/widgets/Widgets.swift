@@ -315,7 +315,7 @@ final class BoardView: NSView {
                  row.color == nil ? dim : color, align: .right)
         }
         if let columns = row.columns, columns.count == 4 {  // each over its own column, as draw(Season) sets them
-            let end = rect.maxX - 14, from = rect.minX + 212, to = end - 90, y = rect.minY + line - 1
+            let end = rect.maxX - 14, from = rect.minX + 224, to = end - 90, y = rect.minY + line - 1
             text(columns[0], NSRect(x: from - 60, y: y, width: 51, height: 15), .small, dim, align: .right)
             text(columns[1], NSRect(x: from, y: y, width: to - from, height: 15), .small, dim, align: .center)
             text(columns[2], NSRect(x: to + 9, y: y, width: 36, height: 15), .small, dim)
@@ -352,18 +352,25 @@ final class BoardView: NSView {
 
     // An animal: its chance now on a line from the year's lowest to its highest, and in figures
     func draw(_ season: Season, _ row: Row, _ rect: NSRect) {
-        let tint = rgb(0x89dceb), y = rect.minY
+        let tint = rgb(0x89dceb), tall = row.tall == true, y = rect.minY
+        let picture = NSRect(x: rect.minX, y: y, width: 36, height: tall ? 34 : 18)
+        var start = rect.minX + 26
         if let name = row.icon {
-            let spot = NSRect(x: rect.minX, y: y, width: 18, height: 17)
-            if !creature(name, NSPoint(x: spot.midX, y: spot.midY), 14, tint) { icon(name, spot, 12, color: tint) }
+            if species(name, picture) {
+                start = picture.maxX + 6
+            } else {
+                let spot = NSRect(x: rect.minX, y: y, width: 18, height: 17)
+                if !creature(name, NSPoint(x: spot.midX, y: spot.midY), 14, tint) { icon(name, spot, 12, color: tint) }
+            }
         }
-        text(row.text, NSRect(x: rect.minX + 26, y: y, width: 148, height: line), .body, plain)
+        let from = rect.minX + 224
+        text(row.text, NSRect(x: start, y: y, width: from - 48 - start, height: line), .body, plain)
         let end = rect.maxX - 14
         text(season.text, NSRect(x: end - 46, y: y, width: 46, height: line), .body, plain, bold: true, align: .right)
         if season.trend != 0 {
             icon(season.trend > 0 ? "arrow.up" : "arrow.down", NSRect(x: end + 3, y: y + 3, width: 11, height: 12), 8, color: dim)
         }
-        let bar = NSRect(x: rect.minX + 212, y: y + 7, width: end - 90 - rect.minX - 212, height: 3)
+        let bar = NSRect(x: from, y: y + 7, width: end - 90 - from, height: 3)
         text(season.least, NSRect(x: bar.minX - 45, y: y + 2, width: 36, height: 15), .small, dim, align: .right)
         text(season.most, NSRect(x: bar.maxX + 9, y: y + 2, width: 36, height: 15), .small, dim)
         track.setFill()
@@ -372,8 +379,8 @@ final class BoardView: NSView {
         let mark = NSRect(x: bar.minX + bar.width * CGFloat(part) - 4.5, y: bar.midY - 4.5, width: 9, height: 9)
         (part >= 0.8 ? colors["good"]! : tint).setFill()  // near its best of the year
         NSBezierPath(ovalIn: mark).fill()
-        if row.tall == true, let note = row.note {
-            text(note, NSRect(x: rect.minX + 26, y: y + 18, width: rect.width - 26, height: 15), .small, dim)
+        if tall, let note = row.note {
+            text(note, NSRect(x: start, y: y + 18, width: rect.maxX - start, height: 15), .small, dim)
         }
     }
 
@@ -500,6 +507,387 @@ extension BoardView {
         shadow.set()
         text(s, rect, type, rgb(0xeff1f5), bold: bold, align: align, mono: mono)
         NSGraphicsContext.restoreGraphicsState()
+    }
+
+    // Field marks in a 36 by 28 box, with room for the note beside it. The beach itself uses creature below.
+    func species(_ name: String, _ rect: NSRect) -> Bool {
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        let scale = min(rect.width / 36, rect.height / 28), transform = NSAffineTransform()
+        transform.translateX(by: rect.midX - 18 * scale, yBy: rect.midY - 14 * scale)
+        transform.scale(by: scale)
+        transform.concat()
+
+        // Start with vertices. Subsequent groups of six give a cubic (two controls and the end).
+        func paint(_ color: UInt32, _ parts: [CGFloat]..., stroke: CGFloat = 0) {
+            let path = NSBezierPath()
+            for (index, part) in parts.enumerated() {
+                if index > 0 && part.count == 6 {
+                    path.curve(to: NSPoint(x: part[4], y: part[5]), controlPoint1: NSPoint(x: part[0], y: part[1]),
+                               controlPoint2: NSPoint(x: part[2], y: part[3]))
+                } else {
+                    for i in stride(from: 0, to: part.count, by: 2) {
+                        let p = NSPoint(x: part[i], y: part[i + 1])
+                        if index == 0 && i == 0 { path.move(to: p) } else { path.line(to: p) }
+                    }
+                }
+            }
+            rgb(color).set()
+            if stroke == 0 { path.fill() }
+            else {
+                path.lineCapStyle = .round
+                path.lineJoinStyle = .round
+                path.lineWidth = stroke
+                path.stroke()
+            }
+        }
+        func oval(_ color: UInt32, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) {
+            rgb(color).setFill()
+            NSBezierPath(ovalIn: NSRect(x: x - w / 2, y: y - h / 2, width: w, height: h)).fill()
+        }
+        let ink: UInt32 = 0x101523, black: UInt32 = 0x292d3d, white: UInt32 = 0xf7f5ea, gold: UInt32 = 0xffcf66
+        let slate: UInt32 = 0x63778b, ice: UInt32 = 0xcce7ed, sand: UInt32 = 0xeac38b, grey: UInt32 = 0x9cabb6
+        func eye(_ x: CGFloat, _ y: CGFloat, _ rim: UInt32 = white) {
+            oval(rim, x, y, 3.4, 3.4)
+            oval(ink, x, y, 2, 2)
+        }
+        func wake() {
+            paint(0x84c5db, [3,21], [11,19,23,23,33,20], stroke: 1.5)
+            paint(0x5382a6, [12,24,24,24], stroke: 1)
+        }
+        func swimmer(_ back: UInt32, _ head: UInt32) {
+            paint(back, [6,21,8,9], [11,4,14,13,17,13], [23,11,28,16,34,14], [30,21,22,22,6,21])
+            oval(head, 10, 10, 10, 10)
+        }
+        // The back and belly meet at the base of the tail. Move the fork aft for a squarer tail.
+        func fish(_ back: UInt32, _ depth: CGFloat, _ fin: UInt32, fork: CGFloat, belly: UInt32 = ice) {
+            let top = 14 - depth, bottom = 14 + depth
+            paint(fin, [26,13,35,6,fork,14,35,22,26,15])
+            paint(fin, [10,bottom-2,13,bottom+2,14,bottom-2,19,bottom-3,23,bottom,24,16])
+            paint(back, [1,14], [depth >= 9 ? 3 : 8,top-4,17,top,28,12.5], [29,16,15,bottom+5,1,14])
+            paint(belly, [1,14], [10,16,21,14,28,14], [17,bottom+2,8,bottom+2,1,14])
+            paint(fin, [9,14,16,16,11,18])
+            paint(slate, [7,11], [9,13,9,16,7,17], stroke: 0.8)
+            eye(5, 12, gold)
+        }
+        switch name {
+        case "gannet":
+            paint(white, [1,15,9,12,19,12,31,17,35,21,23,19], [17,20,10,18,8,16])
+            paint(white, [13,14,17,5,32,1,22,8,20,16])
+            paint(0x454b5b, [22,4,33,0,26,6,21,9])
+            paint(grey, [22,4,33,0], stroke: 0.8)
+            paint(0xe2ebf0, [14,14,22,16,33,27,19,21])
+            paint(0x454b5b, [25,19,34,27,25,24,22,21])
+            paint(grey, [25,24,34,27], stroke: 0.8)
+            oval(0xf3cc7f, 9, 13.5, 7, 6)
+            paint(grey, [0,15,6,12,7,15])
+            eye(8, 13, 0x9edce9)
+        case "loon":
+            swimmer(0x796e68, 0x978b80)
+            paint(white, [5,11,9,12,12,17,15,19,28,20,28,21,6,21])
+            paint(ice, [0,11,7,9,7,12])
+            paint(0x554f50, [13,16], [19,10,26,15,32,15], [24,18,19,19,13,16])
+            eye(9, 9)
+            wake()
+        case "scoter":
+            swimmer(0x687185, 0x53586c)
+            paint(0x353b4e, [8,20], [13,10,22,15,32,15], [29,21,16,22,8,20])
+            paint(white, [11,5,14,7,15,11,12,10])
+            paint(white, [5,8,7,6,8,8,6,10])
+            paint(0xff842c, [1,14,2,10,5,9,7,10,8,14,5,16,1,16])
+            oval(gold, 4, 11, 4, 4)
+            oval(ink, 6, 13, 2.5, 2.5)
+            eye(10, 10)
+            wake()
+        case "pelican":
+            paint(0xb09c8e, [13,19], [15,15,22,15,17,10], [12,6,22,2,23,10], [23,15,30,15,36,19], [31,24,13,27,13,19])
+            paint(0x756761, [18,18], [23,12,30,16,36,21], [27,20,22,24,18,18])
+            paint(white, [16,10], [12,2,24,1,23,10], [21,15,19,12,17,11])
+            paint(sand, [16,7], [17,3,21,3,23,7])
+            paint(0xd28b57, [1,18,15,9,18,11], [18,24,10,24,1,18])
+            paint(0xffdb91, [0,19,15,8,18,9,2,19])
+            eye(18, 8)
+        case "osprey":
+            for side in [-1, 1] as [CGFloat] {
+                NSGraphicsContext.saveGraphicsState()
+                let mirror = NSAffineTransform()
+                mirror.translateX(by: 18, yBy: 0)
+                mirror.scaleX(by: side, yBy: 1)
+                mirror.concat()
+                paint(white, [1,11], [5,7,8,4,10,4], [13,6,15,10,18,11], [18,17], [15,15,12,11,9,11], [6,12,3,15,0,18])
+                paint(0x6e5b50, [1,11], [0,18], [4,15], [6,9])  // the dark hand
+                paint(0x6e5b50, [6,7.5], [10,3.5], [12,6.5], [9,8.5])  // the wrist patch
+                paint(0x9b8879, [4,13.5,8,10,11,11,17,16], stroke: 1.3)
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            paint(0x9b8879, [16,17], [14,26], [22,26], [20,17])
+            for y in [21.5, 24.5] as [CGFloat] { paint(0x514541, [15.5,y,20.5,y], stroke: 1) }
+            oval(white, 18, 14, 5.4, 12)
+            oval(white, 18, 7.5, 5.6, 5.6)
+            paint(0x3a302d, [15,7.5,21,7.5], stroke: 1.6)  // the eye stripe
+            paint(gold, [17,5], [18,2.5], [19,5])
+        case "sanderling", "willet":
+            let raised = name == "willet", x: CGFloat = raised ? 14 : 10
+            if raised {
+                paint(grey, [18,17,15,26,12,26], stroke: 1.3)
+                paint(grey, [21,17,24,26,21,26], stroke: 1.3)
+            } else {
+                for leg in [[16,17,11,25,7,25], [19,17,24,22,31,20]] as [[CGFloat]] {
+                    paint(grey, leg, stroke: 1.9)
+                    paint(ink, leg, stroke: 1.1)
+                }
+            }
+            paint(raised ? 0xbab6ae : white, [x-5,11], [x-6,4,x+4,4,x+5,10], [x+9,12,23,11,33,11],
+                  [26,20,13,25,x-5,11])
+            paint(grey, [x-5,10], [x-5,4,x+3,4,x+5,10])
+            paint(0x72788c, [0,11,x-4,8,x-4,11])
+            paint(ink, [0,11,x-4,9,x-4,11])
+            eye(x-1, 9)
+            if raised {
+                paint(0xaaa397, [15,15,21,3,34,1,33,10,24,17])
+                paint(black, [19,13,26,2,34,1,33,11,25,17])
+                paint(white, [21,14,28,2,31,2,25,16])
+            } else {
+                paint(0xb3b5b7, [13,13], [18,9,23,13,33,11], [23,19,17,18,13,13])
+                paint(black, [24,13,33,11,25,16])
+                paint(0x646976, [12,11,16,12,15,14,12,14])
+            }
+        case "dolphin":
+            paint(0x83b3c9, [1,13,5,11], [6,5,11,4,16,5], [18,2,21,1,24,1],
+                  [21,4,21,6,23,8], [29,12,27,20,30,21], [34,20,35,23,36,25,30,24,26,27,27,22],
+                  [22,13,16,10,8,15], [2,15,1,14,1,13])
+            paint(ice, [2,14], [10,12,19,5,26,19], [18,11,13,14,8,15])
+            paint(slate, [12,12], [16,13,17,18,22,18], [17,21,12,18,12,12])
+            eye(8, 10)
+        case "rightwhale":
+            paint(0x748499, [1,19], [3,6,16,10,21,13], [27,17,30,14,34,10], [34,15,31,17,35,20],
+                  [31,18,29,17,26,20], [19,25,3,25,1,19])
+            paint(black, [2,19], [4,8,16,11,21,14], [27,18,30,15,32,14], [30,18,25,22,17,22],
+                  [13,27,11,26,10,22], [5,23,2,21,2,19])
+            paint(ice, [2,20], [6,12,8,14,13,20], stroke: 1.3)
+            for (x, y) in [(4,14), (6,12), (8,12), (11,11), (12,12)] {
+                oval(white, CGFloat(x), CGFloat(y), 2.6, 2.4)
+            }
+            eye(15, 17)
+            paint(ice, [13,10], [12,6,8,6,7,2], [11,2,13,5,13,10])
+            paint(ice, [14,10], [14,5,17,2,21,1], [20,6,16,5,14,10])
+        case "humpback":
+            paint(slate, [1,14], [3,8,12,8,16,9], [21,6,21,9,24,5], [22,11,27,16,30,11],
+                  [29,7,32,5,35,4,33,11,35,15,29,14], [17,21,4,21,1,14])
+            paint(grey, [1,14], [10,17,16,14,27,14], [17,21,5,21,1,14])
+            for x in [3,6,9,12] as [CGFloat] { oval(ice, x, x == 3 ? 12 : 10, 2.4, 2.4) }
+            paint(black, [2,14,10,15], stroke: 1)
+            eye(10, 13)
+            paint(white, [11,16], [15,14,21,23,29,25], [22,28,13,22,11,16])
+        case "seal":
+            oval(0xa59382, 18, 14, 19, 19)
+            paint(0xa59382, [9,13,7,21,29,21,27,13])
+            eye(13, 12)
+            eye(23, 12)
+            oval(sand, 15, 17, 9, 7)
+            oval(sand, 21, 17, 9, 7)
+            paint(black, [14,14,22,14], [20,19,16,19,14,14])
+            for i in [0,3] as [CGFloat] {
+                paint(white, [12,16+i,3,14+i*2], stroke: 1)
+                paint(white, [24,16+i,33,14+i*2], stroke: 1)
+            }
+            wake()
+        case "shellbed":
+            paint(0xf19c78, [7,24,8,20], [0,15,-2,8,5,7], [6,3,10,3,12,5], [15,2,18,4,19,6],
+                  [25,7,23,14,16,20], [17,24])
+            for x in [3,7,12,17,21] as [CGFloat] { paint(0xffdfad, [12,22,x,x == 12 ? 6 : 9], stroke: 1.5) }
+            paint(0xb09d91, [19,11], [23,5,25,10,28,8], [35,5,35,10,35,13], [32,11,28,25,22,13])
+            paint(0x494655, [20,12,34,11,28,26])
+            paint(0x88716a, [20,12,24,12,28,26])
+            paint(0xc2a18d, [20,12,28,26,34,11], stroke: 0.7)
+        case "eggcase":
+            for x in [4,15] as [CGFloat] {
+                let d: CGFloat = x == 4 ? -2 : 2
+                paint(grey, [x,9], [x+d*2,1,x-d,0,x-d,4], stroke: 1.5)
+                paint(grey, [x,19], [x+d*2,27,x-d,28,x-d,24], stroke: 1.5)
+            }
+            paint(black, [3,7], [9,10,11,10,16,7], [14,14,14,14,16,21], [10,19,9,19,3,21], [5,14,5,14,3,7])
+            paint(grey, [3,7], [9,10,11,10,16,7], [14,14,14,14,16,21], [10,19,9,19,3,21], [5,14,5,14,3,7], stroke: 1)
+            paint(0x545465, [7,11,7,17], stroke: 1.4)
+            for i in 0..<9 {
+                let x = CGFloat([26,23,24,28,31,30,26,23,24][i]), y = CGFloat(i) * 2.5 + 4
+                oval(0xab7447, x, y+1, 9, 4)
+                oval(sand, x, y, 9, 3)
+            }
+        case "seaturtle":
+            paint(0xc88557, [12,16], [8,20,14,25,16,27], [18,22,16,18,12,16])
+            paint(0xbf7148, [25,15,35,12,32,18,36,23,28,20])
+            paint(sand, [4,14,15,9,32,17], [28,22,10,22,4,14])
+            paint(0xa35338, [8,15], [13,2,26,1,33,17], [23,19,16,18,8,15])
+            paint(0xf2b878, [9,14,17,11,22,12,26,16,32,17], stroke: 1.2)
+            paint(sand, [17,11,19,6,24,8,22,12], stroke: 1)
+            oval(0xe58d58, 7, 12, 13, 11)
+            paint(sand, [1,14,9,15,5,18,1,17])
+            eye(5, 11)
+            paint(0xe3915d, [12,16], [20,13,20,21,29,26], [19,27,14,22,12,16])
+            for x in [14,17,20] as [CGFloat] { oval(0x9c5035, x, x+2, 2, 2) }
+        case "turtletracks":
+            paint(0xa47b55, [18,2], [14,11,21,14,18,26], stroke: 2)
+            for y in [2,9,16] as [CGFloat] {
+                paint(sand, [14,y], [4,y,2,y+4,4,y+9], [6,y+4,11,y+6,14,y])
+                paint(sand, [22,y], [32,y,34,y+4,32,y+9], [30,y+4,25,y+6,22,y])
+            }
+        case "jelly":
+            for x in stride(from: CGFloat(6), through: 30, by: 3) {
+                paint(0xb8adf3, [x,16], [x-3,20,x+2,21,x-1,24], stroke: 1.2)
+            }
+            paint(0x8986d5, [3,17], [3,-2,33,-2,33,17], [27,22,9,22,3,17])
+            paint(ice, [3,17], [10,19,26,19,33,17], stroke: 1.4)
+            for x in [14,22] as [CGFloat] {
+                for y in [8,14] as [CGFloat] {
+                    oval(0xffdef1, x, y, 6.6, 5.8)
+                    oval(0x8986d5, x, y, 3.5, 2.8)
+                }
+            }
+        case "ghostcrab":
+            for side in [-1,1] as [CGFloat] {
+                for i in [0,1,2] as [CGFloat] {
+                    paint(0xe2aa6c, [18+side*7,16+i*2,18+side*(15-i*2),15+i*3,18+side*(17-i*2),20+i*3], stroke: 1.7)
+                }
+                let x = 18 + side*5
+                paint(sand, [x,13,x,6], stroke: 3)
+                oval(gold, x, 5, 5, 6)
+                oval(ink, x, 4, 3.5, 4)
+            }
+            paint(sand, [8,11,28,11,26,21,10,21])
+            paint(0xffebbd, [9,12,27,12,23,16,13,16])
+            paint(0xf4b965, [11,16], [2,18,0,10,2,3], [5,9,6,9,9,5], [11,9,7,12,11,16])
+            paint(gold, [26,15], [30,9,26,10,29,6], [31,11,32,9,34,6], [35,13,31,15,26,15])
+        case "molecrab":
+            for side in [-1,1] as [CGFloat] {
+                paint(sand, [18+side*3,11], [18+side*5,6,18+side*10,5,18+side*14,3], stroke: 1)
+                for i in [0,1,2,3] as [CGFloat] {
+                    let x = 18+side*(6+i*2)
+                    paint(sand, [x,7-i,x+side,3-i], stroke: 1)
+                    paint(sand, [x,7-i,x+side*4,8-i], stroke: 1)
+                }
+                for y in [14,17,20] as [CGFloat] { paint(sand, [18+side*6,y,18+side*10,y+3], stroke: 1.5) }
+            }
+            oval(0xb6a38e, 18, 17, 17, 20)
+            oval(0xd9c8af, 18, 15, 16, 15)
+            for y in [16,20,23] as [CGFloat] { paint(0x867766, [11,y], [14,y+2,22,y+2,25,y], stroke: 1) }
+            eye(14, 9)
+            eye(22, 9)
+        case "ray":
+            paint(sand, [18,14], [22,19,14,22,22,27], stroke: 1.1)
+            paint(0xc09072, [1,10,12,4], [14,0,16,1,18,5], [20,1,22,0,24,4], [35,10],
+                  [28,10,24,16,18,16], [12,16,8,10,1,10])
+            paint(0xe5b289, [1,10,12,4,9,10,14,15])
+            paint(0xe5b289, [35,10,24,4,27,10,22,15])
+            oval(ink, 13, 6, 2, 2)
+            oval(ink, 23, 6, 2, 2)
+        case "shark":
+            paint(grey, [6,20], [10,18,11,6,27,2], [22,9,21,16,29,21])
+            paint(ink, [15,9], [17,6,22,3,27,2], [25,5,24,7,24,10])
+            paint(ice, [13,12], [16,7,22,3,27,2], [24,6,23,10], stroke: 0.9)
+            wake()
+        case "smallshark", "dogfish":
+            let spiny = name == "dogfish"
+            paint(grey, [0,14], [9,5,17,11,28,13], [36,3,33,13,35,19,28,16],
+                  [21,17,7,21,0,14])
+            paint(white, [0,14], [11,17,20,15,28,15], [17,18,7,21,0,14])
+            paint(grey, [11,11,16,3,18,11,23,13,26,8,27,14])
+            paint(slate, [9,15,13,22,14,15])
+            if spiny {
+                paint(gold, [11,10,14,3], stroke: 1.3)
+                paint(gold, [22,12,25,7], stroke: 1.3)
+                for x in [10,14,18,22,25] as [CGFloat] { oval(white, x, x < 19 ? 11 : 13, 2, 2) }
+            } else {
+                paint(grey, [17,17,20,20,20,16,22,16,25,19,25,16])
+                for x in [8,10,12] as [CGFloat] { paint(slate, [x,12,x-1,15], stroke: 1) }
+            }
+            eye(5, 13)
+            paint(ink, [3,16,7,16], stroke: 0.8)
+        case "flounder":
+            paint(0xc99863, [1,14], [7,1,19,1,29,11], [35,9,35,19,29,17], [20,27,7,26,1,14])
+            paint(0x896246, [1,14], [9,4,21,6,30,14], [20,22,8,23,1,14])
+            for x in [13,22] as [CGFloat] {
+                for y in [10,18] as [CGFloat] {
+                    oval(sand, x, y, 5, 5)
+                    oval(black, x, y, 3, 3)
+                }
+            }
+            eye(7, 12)
+            eye(7, 16)
+        case "whiting":
+            paint(slate, [9,11,14,1,16,9,18,5,26,11])
+            fish(0x9baab1, 5, grey, fork: 35)
+            paint(white, [3,16,3,21], stroke: 1.4)
+            paint(ice, [9,10,14,1], stroke: 1.1)
+        case "blackdrum":
+            paint(grey, [7,10,11,2,15,6,18,3,27,12])
+            fish(0xa8b0b0, 9, grey, fork: 34)
+            for (x,h) in [(8,7),(13,8),(18,6),(23,4)] as [(CGFloat, CGFloat)] {
+                paint(black, [x,14-h,x+1,14+h], stroke: 2.7)
+            }
+            for x in [3,5,7] as [CGFloat] { paint(white, [x,18.5,x-0.5,21], stroke: 1) }
+        case "reddrum":
+            paint(0xc67d56, [9,10,14,3,16,8,20,5,27,12])
+            fish(0xd38051, 7, 0xc96844, fork: 34, belly: 0xffd6a1)
+            oval(white, 26, 13, 6, 6)
+            oval(ink, 26, 13, 4.6, 4.6)
+        case "speckledtrout":
+            paint(grey, [10,11,15,4,16,9,19,6,26,11])
+            fish(0x92abae, 5.5, 0x9cb0bd, fork: 34)
+            for (x,y) in [(10,10),(14,8),(18,9),(22,10),(26,12),(12,13),(16,12),(20,13),(23,14),(33,10),(32,14),(34,17)] {
+                oval(ink, CGFloat(x), CGFloat(y), 2, 2)
+            }
+            paint(gold, [1,14,8,16,2,17])
+        case "bluefish":
+            paint(0x6d9ca9, [10,10,15,4,16,9,20,5,26,12])
+            fish(0x3f9396, 6, 0x68a8b8, fork: 30)
+            paint(ink, [0,14,11,16,0,20])
+            paint(white, [1,14,9,15,8,17,6,15,4.5,17.5,3,15,2,17])
+            paint(ice, [1,20,10,16], stroke: 1.5)
+        case "spot", "croaker":
+            let spot = name == "spot"
+            paint(0xb5976a, [8,10,14,3,16,8,19,5,26,12])
+            fish(spot ? 0xc9b277 : 0xb6987b, spot ? 7 : 6, 0xc4a474, fork: spot ? 32 : 35)
+            for x in [12,15,18,21] as [CGFloat] {
+                if spot { paint(0x836d57, [x,9,x+4,16], stroke: 1) }
+                else { paint(0x705244, [x,9], [x+4,11,x,13,x+4,16], stroke: 1.1) }
+            }
+            if spot { oval(ink, 10, 11, 4.6, 4.6) }
+            else {
+                for x in [3,5,7] as [CGFloat] { paint(white, [x,17,x-1,20], stroke: 1) }
+            }
+        case "sheepshead":
+            paint(grey, [7,9,10,2,12,5,14,1,16,5,19,2,20,6,23,4,26,12])
+            fish(0xc6cacc, 10, slate, fork: 33)
+            for (x,h) in [(8,8),(12.5,9),(17,8),(21.5,6),(26,2)] as [(CGFloat, CGFloat)] {
+                paint(black, [x,14-h,x,14+h], stroke: 2.7)
+            }
+            paint(ink, [0,14,7,15,5,19,0,19])
+            paint(white, [1,14,3,14,3,17,1,17])
+            paint(white, [3.7,14,6,15,6,17,3.7,17])
+            paint(ice, [1,19,6,19], stroke: 1.3)
+        case "spanish", "kingmackerel":
+            let king = name == "kingmackerel"
+            paint(king ? slate : 0x41465b, [10,11,14,3,19,10])
+            paint(slate, [19,11,23,6,26,12])
+            fish(king ? 0x5784a8 : 0x61989b, king ? 4 : 5, grey, fork: 30)
+            if king {
+                paint(ink, [7,12,18,11,21,16,29,15], stroke: 1.4)
+            } else {
+                for x in [10,15,20,25] as [CGFloat] {
+                    oval(0xffc524, x, 12, 3.4, 2.6)
+                    if x < 25 { oval(0xffb31c, x+2, 15.5, 3, 2.4) }
+                }
+            }
+        case "pompano":
+            paint(gold, [12,9,22,1,21,6,26,11,24,18,23,26,16,22])
+            fish(0xa3bac4, 9, gold, fork: 30, belly: 0xffde79)
+            paint(white, [1,14], [8,15,17,11,27,14], [13,15,4,20,1,14])
+            paint(gold, [10,15,16,17,11,18])
+        default:
+            return false
+        }
+        return true
     }
 
     // An animal's outline in one color; false for a name that is none of ours
