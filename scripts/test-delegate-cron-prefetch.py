@@ -5,6 +5,7 @@ Nothing here reaches the network, a real delegate or an account."""
 import http.server
 import importlib.util
 import io
+import errno
 import json
 import os
 from pathlib import Path
@@ -1461,10 +1462,55 @@ class PrefetchQueue(TickBase):
             self.env.tick(self.at(6, minute))
         self.assertNotIn('queue', self.env.state()['tasks']['prs'])
 
+    def test_a_prompt_that_cannot_be_read_just_now_keeps_the_queued_item(self):
+        self.two_prs()
+        self.catalog(self.prefetch_task('prs', PRS), max_runs=1)
+        self.fire()
+        self.env.finish(0)
+        real = self.env.dc.read_in_dir
+
+        def flaky(*args):
+            if sys._getframe(1).f_code.co_name != 'try_task':
+                return real(*args)
+            try:
+                raise OSError(errno.EMFILE, 'x')
+            except OSError:
+                raise self.env.dc.CronError('too many open files')
+        with mock.patch.object(self.env.dc, 'read_in_dir', flaky):
+            self.env.tick(self.at(6, 31))
+        st = self.env.state()['tasks']['prs']
+        self.assertEqual((len(st['queue']), st.get('fails', 0), len(self.env.runs())), (1, 0, 1))
+        self.env.tick(self.at(6, 32))
+        self.assertEqual(len(self.env.runs()), 2)
+
+    def test_a_task_waiting_for_a_retry_does_not_hold_back_the_queue(self):
+        self.two_prs()
+        self.catalog(tdc.task('daily', cron='29 6 * * *'), tdc.task('often', cron='* * * * *'),
+                     self.prefetch_task('prs', PRS), max_runs=1)
+        self.env.tick(self.at(6, 27))
+        path = self.state_file('state.json')
+        state = json.loads(path.read_text())
+        state['tasks'].setdefault('daily', {}).update(pending=int(self.at(6, 0) // 60), next_try=int(self.at(9, 0)))
+        path.write_text(json.dumps(state))
+        self.env.finish(0)
+        for minute in range(29, 36):
+            self.env.tick(self.at(6, minute))
+        self.assertNotIn('queue', self.env.state()['tasks']['prs'])
+
+    def test_a_fetched_batch_takes_turns_with_a_due_task(self):
+        self.world.route('/repos/o/r/pulls', [self.add_pr(n, '2999-01-0%dT00:00:00Z' % (4 - n)) for n in (1, 2, 3)])
+        self.catalog(self.prefetch_task('prs', PRS), tdc.task('daily', cron='31 6 * * *'), max_runs=1)
+        self.env.finish(0)
+        for minute in (29, 30, 31, 32):
+            self.env.tick(self.at(6, minute))
+        tasks = self.env.state()['tasks']
+        self.assertEqual(tasks['daily']['last']['outcome'], 'started')
+        self.assertEqual(len(tasks['prs']['queue']), 1)
+
     def test_run_of_a_fetching_task_says_started_only_when_a_run_started(self):
         self.two_prs()
         self.catalog(self.prefetch_task('prs', PRS))
-        self.env.cfg({'run_codes': [4, 4, 4, 4]})
+        self.env.cfg({'run_output': 'no folder here'})  # unconfirmed: the item leaves the queue, and no run is known to have started
         code, out, _err = self.env.cli('run', 'prs')
         self.assertNotIn('started:', out)
         self.assertEqual(code, 1)

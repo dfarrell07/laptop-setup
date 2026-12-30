@@ -161,6 +161,10 @@ class CronError(Exception):
     pass
 
 
+class Later(CronError):
+    """Nothing is wrong: there was no time left to try."""
+
+
 class NoSignature(CronError):
     """`sign` got as far as ssh-keygen and it gave no signature: no touch in time, another key, a PIN. Exit status 3, so that a caller
     can tell what another touch may cure from a refusal."""
@@ -1565,7 +1569,7 @@ class Ctx(object):
         except FileNotFoundError:
             state = None
         except (OSError, ValueError, RecursionError, UnicodeDecodeError) as exc:
-            if getattr(exc, 'errno', None) in PASSING_ERRNOS:
+            if repair and getattr(exc, 'errno', None) in PASSING_ERRNOS:
                 raise
             self.damaged = True
             if repair:
@@ -1847,7 +1851,7 @@ def checkout_class(ctx, name, real, ident, env=None):
     if ctx.deadline is not None:  # a tick: not asked past its deadline, and near it not for longer than the unit allows
         left = ctx.deadline - time.monotonic()
         if left <= 0:
-            raise CronError('checkout %s: the tick deadline passed before its folder class was read' % name)
+            raise Later('checkout %s: the tick deadline passed before its folder class was read' % name)
         limit = min(limit, max(CLASSIFY_FLOOR, left))
     home = ctx.settings['home']
     helper = os.path.join(home, DATA_GROUP_REL)
@@ -2048,6 +2052,8 @@ def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic,
     named = set(CHECKOUT_LINE_RE.findall(body.decode('utf-8', 'replace')))
     try:
         copies = checkout_copies(ctx, {n: p for n, p in (checkouts or {}).items() if n in named}, content)
+    except Later as exc:
+        return 'later', str(exc)
     except CronError as exc:
         return 'failed', str(exc)
     if copies:
@@ -2262,6 +2268,8 @@ def try_task(ctx, cat, task, ts, due=None, entry=None):
         finally:
             os.close(fd)
     except CronError as exc:
+        if getattr(exc.__context__, 'errno', None) in PASSING_ERRNOS:
+            return 'later', str(exc)
         ctx.log_once('prompt:' + task['id'], 'task %s refused: %s' % (task['id'], exc))
         return 'refused', str(exc)
     if sha256_hex(body) != task['sha256']:
@@ -2294,6 +2302,8 @@ def try_task(ctx, cat, task, ts, due=None, entry=None):
     elif outcome == 'waiting':
         st[retry_key] = int(ts + 60 * ROOM_WAIT_MIN)
         ctx.log_once('wait:' + task['id'], 'task %s waiting: no account has room (%s)' % (label, detail))
+    elif outcome == 'later':
+        ctx.log_once('later:' + task['id'], 'task %s: %s: tried again next tick' % (label, detail))
     elif outcome == 'stopped':
         st['stopped'] = detail
         ctx.log('task %s STOPPED, not retried until resume or a new catalog: %s' % (label, detail))
@@ -2322,6 +2332,14 @@ def result_stamp(path_parent, ts, prefix=''):
 
 
 KEEP_DAMAGED = 5
+
+
+def run_folder_gone(path):
+    """Only a certain answer: a passing error says nothing of the folder."""
+    try:
+        return not stat.S_ISDIR(os.stat(path).st_mode)
+    except OSError as exc:
+        return exc.errno in (errno.ENOENT, errno.ENOTDIR)
 
 
 def keep_damaged(path):
@@ -2565,20 +2583,20 @@ def harvested_before(folder, run, outcome):
     return None
 
 
-def copy_results(ctx, run, outcome, ts):
+def copy_results(ctx, run, outcome, ts, last=False):
     """Copy the run's result files to results/<id>/<UTC stamp>/ and keep the newest KEEP_RESULTS of them.
     -> (folder, outcome): an 'ok' run whose answer is empty or not what the task expects comes back 'no-result'.
     A copy that fails leaves no half-written folder (one with no `outcome` file) for the next try to sit beside."""
     made = []
     try:
-        return _copy_results(ctx, run, outcome, ts, made)
+        return _copy_results(ctx, run, outcome, ts, made, last)
     except (OSError, CronError):
         if made and not os.path.lexists(os.path.join(made[0], 'outcome')):
             shutil.rmtree(made[0], ignore_errors=True)
         raise
 
 
-def _copy_results(ctx, run, outcome, ts, made):
+def _copy_results(ctx, run, outcome, ts, made, last):
     group = 'elastic' if run.get('elastic') else run['id']
     if not (group == 'elastic' or ID_RE.match(group)):
         raise CronError('not a task id: %s' % one_line(group, 40))
@@ -2603,7 +2621,7 @@ def _copy_results(ctx, run, outcome, ts, made):
     try:
         names = sorted(os.listdir(run['dir']))
     except OSError as exc:
-        if exc.errno in PASSING_ERRNOS:
+        if exc.errno in PASSING_ERRNOS and not last:
             raise
         names = []
     for name in names:
@@ -2614,7 +2632,7 @@ def _copy_results(ctx, run, outcome, ts, made):
         try:
             fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except OSError as exc:
-            if exc.errno in PASSING_ERRNOS:
+            if exc.errno in PASSING_ERRNOS and not last:
                 raise
             continue
         try:
@@ -2740,7 +2758,7 @@ def harvest(ctx):
         outcome = {0: 'ok', 1: 'failed'}.get(code)
         if outcome is None:
             limit = 60 * (2 * run.get('timeout_min', DEFAULT_TIMEOUT_MIN) + STUCK_EXTRA_MIN)
-            if code == 2 and not os.path.isdir(run['dir']):
+            if code == 2 and run_folder_gone(run['dir']):
                 outcome = 'lost'
             elif age > limit and code not in (126, 127) and why not in ('not installed', 'could not run'):
                 outcome = 'stuck'  # a delegate that is missing or cannot run says nothing of the run: asked again until it is back
@@ -2755,14 +2773,14 @@ def harvest(ctx):
         dest = None
         if outcome in ('ok', 'failed', 'stuck'):
             try:
-                dest, outcome = copy_results(ctx, run, outcome, now())
+                dest, outcome = copy_results(ctx, run, outcome, now(), run.get('copy_tries', 0) + 1 >= COPY_TRIES)
             except (OSError, CronError) as exc:
                 ctx.log('could not copy the results of %s: %s' % (run['id'], exc))
+                run['copy_tries'] = run.get('copy_tries', 0) + 1
+                if run['copy_tries'] < COPY_TRIES:
+                    still.append(run)  # copied at a later tick: the fire is not run a second time
+                    continue
                 if outcome == 'ok':
-                    run['copy_tries'] = run.get('copy_tries', 0) + 1
-                    if run['copy_tries'] < COPY_TRIES:
-                        still.append(run)  # the answer is good: it is copied at a later tick, and the fire is not run a second time
-                        continue
                     outcome = 'no-result'  # an answer that could not be read is not a good one
         if outcome == 'ok' and run.get('commit'):
             record_reviewed(ctx, run)
@@ -2971,7 +2989,8 @@ def process_queues(ctx, cat, ts, deadline, only=None):
     outcomes = []
     if state.get('paused'):
         return outcomes
-    for task in sorted(cat.tasks, key=lambda t: min((q['at'] for q in ctx.task_state(t['id']).get('queue', [])), default=0)):
+    for task in sorted(cat.tasks, key=lambda t: min((waiting_since(ctx.task_state(t['id']), q)
+                                                     for q in ctx.task_state(t['id']).get('queue', [])), default=0)):
         st = ctx.task_state(task['id'])
         if not task.get('prefetch') or st.get('stopped') or ts < st.get('start_try', 0) or only not in (None, task['id']):
             continue
@@ -2993,7 +3012,7 @@ def process_queues(ctx, cat, ts, deadline, only=None):
                     drop_snapshot(entry['snap'])
             if outcome == 'waiting':
                 break  # no account has room for this task's kind: its other items would hear the same, other tasks may not
-            if outcome in ('stopped', 'failed'):
+            if outcome in ('stopped', 'failed', 'later'):
                 break
         if not st.get('queue'):
             st.pop('queue', None)
@@ -3111,12 +3130,18 @@ def prune_caches(ctx, ts):
 
 
 def queued_longer(ctx, cat):
-    """Whether the oldest fetched item was queued before the oldest due run of a task that would start one now fell due."""
+    """Whether a fetched item has waited longer than any due run, of the tasks that would start one now. A batch waits anew from
+    each start of its task, so that it takes turns with the clock tasks."""
+    ts = now()
     states = [(task, ctx.task_state(task['id'])) for task in cat.tasks]
-    queued = [q['at'] for _task, st in states for q in st.get('queue', [])]
-    due = [st['pending'] * 60 for task, st in states
-           if st.get('pending') is not None and not task.get('prefetch') and not st.get('stopped')]
+    states = [(task, st) for task, st in states if could_start(st, ts)]
+    queued = [waiting_since(st, q) for _task, st in states for q in st.get('queue', [])]
+    due = [st['pending'] * 60 for task, st in states if st.get('pending') is not None and not task.get('prefetch')]
     return bool(queued) and bool(due) and min(queued) < min(due)
+
+
+def waiting_since(st, entry):
+    return max(entry['at'], st.get('last_started_at', 0))
 
 
 def process_clock(ctx, cat, ts, deadline):
@@ -3809,8 +3834,9 @@ def cmd_pause(args, settings, value):
         os.close(os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600))
     with Lock(ctx, wait=10) as lock:
         if lock is None:
-            if value and not args.elastic:
-                say('paused (a tick is working right now: a start it is making may still go through, no other will)')
+            if value:
+                say('paused%s (a tick is working right now: a start it is making may still go through, no other will)'
+                    % (' the filler' if args.elastic else ''))
                 return 0
             raise CronError('a tick is working right now: try again in a minute')
         if not value:
@@ -3826,8 +3852,6 @@ def cmd_pause(args, settings, value):
             state['paused'] = value
             state['paused_elastic'] = value
         if not value:
-            if not args.elastic:
-                state['paused'] = state['paused_elastic'] = False  # the markers are gone, whatever load_state saw
             for st in ([] if args.elastic else state['tasks'].values()):  # --elastic: the clock tasks keep their state
                 st.pop('stopped', None)
                 st['fails'] = 0
