@@ -2,6 +2,7 @@
 """scripts/agent-notes-init.py and scripts/vault-set-agent-notes.py (make agent-notes-init): real age, ssh-keygen, git and
 `agent-notes`, a throwaway vault, one HOME per machine, and fakes for what leaves the machine: `ssh` serves bare repositories
 from a directory and lets in only a registered deploy key, `gh` keeps repositories and their keys in a JSON file."""
+import base64
 import copy
 import json
 import os
@@ -68,7 +69,7 @@ if name not in state:
     sys.exit('gh: Not Found (HTTP 404)')
 repo = state[name]
 if len(path) == 3:
-    print(json.dumps({'private': repo['private'], 'fork': False, 'permissions': {'admin': True}}))
+    print(json.dumps({'private': repo['private'], 'fork': repo.get('fork', False), 'permissions': {'admin': True}}))
 elif path[3] == 'branches':
     heads = subprocess.run(['git', f'--git-dir={base}/repos/{name}.git', 'for-each-ref', '--format=%(refname:short)',
                             'refs/heads'], capture_output=True, text=True).stdout.split()   # none without a bare repo
@@ -248,8 +249,9 @@ class AgentNotesInit(unittest.TestCase):
         self.assertNotIn('Traceback', done.stderr)
 
     def test_a_repository_that_is_public_is_refused_and_no_file_is_written(self):
+        entry = self.from_vault('a').stdout
         (self.github / 'state.json').write_text(json.dumps({REPO: {'private': False, 'keys': [], 'rulesets': []}}))
-        done = self.init('a')
+        done = self.apply('a', entry)
         self.assertEqual(done.returncode, 1)
         self.assertIn('is not a private repository', done.stderr)
         self.assertEqual(list(self.conf('a').iterdir()), [])
@@ -271,6 +273,92 @@ class AgentNotesInit(unittest.TestCase):
         self.assertEqual((self.state()[REPO]['keys'], list(self.conf('b').iterdir())), (keys, []))
         done = self.apply('b', self.from_vault('a').stdout, FAKE_GH_DOWN='1')   # without gh the checkout still refuses
         self.assertIn('holds other data than this store', done.stderr)
+
+    def test_initial_checkout_refuses_attributes_and_bad_modes(self):
+        self.setup_machine('a')
+        self.assertEqual(self.notes('a', 'append', '--area', 'review', '--id', 'signed', '--event', 'item',
+                                    stdin='{"title": "x"}').returncode, 0)
+        self.assertEqual(self.notes('a', 'sync').returncode, 0)
+        work = self.checkout('a')
+
+        def git(*args):
+            return subprocess.run(['git', '-C', str(work), '-c', 'user.name=x', '-c', 'user.email=x@invalid',
+                                   '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', *args],
+                                  env=dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1'),
+                                  check=True, capture_output=True, text=True).stdout
+
+        seed = self.remote_git('rev-parse', 'main').strip()
+        for i, (path, mode, content) in enumerate((
+            ('.gitattributes', 0o644, '*.note text eol=crlf\n'),
+            ('review/2026-12/a-00000001-000000000000.note', 0o755, 'invalid mode'),
+            ('store.yml', 0o755, (work / 'store.yml').read_text()),
+        )):
+            with self.subTest(path=path):
+                git('reset', '--hard', seed)
+                target = work / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content)
+                target.chmod(mode)
+                git('add', '--chmod=' + ('+x' if mode & 0o111 else '-x'), '--', path)
+                git('commit', '-qm', 'fixture tree')
+                git('push', '-qf', f'{self.github}/repos/{REPO}.git', 'HEAD:main')
+                machine = f'b{i}'
+                done = self.init(machine)
+                self.assertEqual(done.returncode, 1, done.stderr)
+                self.assertIn(path, done.stderr)
+                self.assertFalse((self.checkout(machine) / path).exists())
+
+    def test_an_empty_public_repository_or_fork_leaves_the_vault_untouched(self):
+        vault = self.vault.read_bytes()
+        subprocess.run(['git', 'init', '-q', '--bare', '-b', 'main', str(self.github / f'repos/{REPO}.git')],
+                       check=True, capture_output=True)
+        for public, fork in ((True, False), (False, True)):
+            with self.subTest(public=public, fork=fork):
+                (self.github / 'state.json').write_text(json.dumps({
+                    REPO: {'private': not public, 'fork': fork, 'keys': [], 'rulesets': []}}))
+                got = self.from_vault('a')
+                self.assertEqual(got.returncode, 1, got.stderr)
+                self.assertEqual((got.stdout, self.vault.read_bytes()), ('', vault))
+
+    def test_missing_machine_id_is_recovered_from_the_spool(self):
+        self.setup_machine('a')
+        path = self.conf('a') / 'machine'
+        old = path.read_text()
+        self.assertEqual(self.notes('a', 'append', '--area', 'review', '--id', 'unsent', '--event', 'item',
+                                    stdin='{"title": "x"}').returncode, 0)
+        path.unlink()
+        self.setup_machine('a')
+        self.assertEqual(path.read_text(), old)
+        status = json.loads(self.notes('a', 'status', '--json').stdout)
+        self.assertEqual((status['notes'], status['spooled']), (1, 0))
+
+    def test_missing_machine_id_with_a_damaged_spool_requires_recovery(self):
+        self.setup_machine('a')
+        path = self.conf('a') / 'machine'
+        self.assertEqual(self.notes('a', 'append', '--area', 'review', '--id', 'unsent', '--event', 'item',
+                                    stdin='{"title": "x"}').returncode, 0)
+        (note,) = (self.home('a') / '.local/state/agent-notes/spool').rglob('*.note')
+        note.write_bytes(b'AGENT')
+        path.unlink()
+        done = self.init('a')
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn('machine id recovery', done.stderr)
+        self.assertFalse(path.exists())
+        self.assertEqual(note.read_bytes(), b'AGENT')
+
+    def test_missing_machine_id_with_two_verified_authors_requires_recovery(self):
+        self.setup_machine('a')
+        path = self.conf('a') / 'machine'
+        for author in (path.read_text().strip(), 'other'):
+            path.write_text(author + '\n')
+            self.assertEqual(self.notes('a', 'append', '--area', 'review', '--id', author, '--event', 'item',
+                                        stdin='{"title": "x"}').returncode, 0)
+        path.unlink()
+        done = self.init('a')
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn('more than one verified author', done.stderr)
+        self.assertFalse(path.exists())
+        self.assertEqual(len(list((self.home('a') / '.local/state/agent-notes/spool').rglob('*.note'))), 2)
 
     def test_a_new_entry_needs_an_empty_repository(self):
         self.setup_machine('a')
@@ -406,6 +494,24 @@ class AgentNotesInit(unittest.TestCase):
         self.assertIn('vault_agent_notes.deploy_key', got.stderr)
         self.assertEqual(self.state()[REPO]['keys'], [])
         self.assertFalse(self.conf('a').exists())
+
+    def test_both_key_pairs_are_checked_before_github_or_config(self):
+        entry = json.loads(self.from_vault('a').stdout)
+        log = self.github / 'gh.log'
+        before = log.read_bytes()
+        encrypted = self.dir / 'encrypted-key'
+        subprocess.run(['ssh-keygen', '-qt', 'ed25519', '-N', 'fixture-passphrase', '-f', str(encrypted)], check=True)
+        encrypted_pub = ' '.join(encrypted.with_suffix('.pub').read_text().split()[:2])
+        malformed = b'-----BEGIN OPENSSH PRIVATE KEY-----\n' + b'A' * 80
+        for private, public, other in (('signer', 'signer_pub', 'deploy_pub'), ('deploy_key', 'deploy_pub', 'signer_pub')):
+            for changes in ({public: entry[other]}, {private: base64.b64encode(malformed).decode()},
+                            {private: base64.b64encode(encrypted.read_bytes()).decode(), public: encrypted_pub}):
+                with self.subTest(key=private, fields=list(changes)):
+                    got = self.apply('a', json.dumps(dict(entry, **changes)))
+                    self.assertEqual(got.returncode, 1, got.stderr)
+                    self.assertIn(f'vault_agent_notes.{private}', got.stderr)
+                    self.assertEqual(log.read_bytes(), before)
+                    self.assertFalse(self.conf('a').exists())
 
     def test_precheck_refuses_before_any_touch(self):
         precheck = self.dir / 'scripts/agent-notes-init.py'

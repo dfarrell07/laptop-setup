@@ -5,6 +5,7 @@ in that drive-sync account's tree, <drive_root>/<account>/agent-artifacts/<kind>
 A run writes into <base>/<name>/staging/<class>/<run>/, which no push reads. finish() marks it done and publish() moves
 every done folder into the kept folder.
 """
+import contextlib
 import errno
 import filecmp
 import os
@@ -144,8 +145,9 @@ def folders(base, kind, name, cls, account=None, drive_root=None):
     elif os.path.islink(link):  # a link left from when this was backed up: the files stay where they are
         os.unlink(link)
     _own_dir(link)
-    _check_local(link, drive_root)
-    return os.path.realpath(link), staging, note
+    kept = os.path.realpath(link)
+    _check_local(kept, drive_root)
+    return kept, staging, note
 
 
 def planned(base, kind, name, cls, account=None, drive_root=None):
@@ -222,18 +224,68 @@ def _clean(run, lines):
     return files, seen
 
 
-def _move(source, dest):
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def _open_kept(path):
+    """Open each component without following links, so the destination stays pinned even during a rename."""
+    fd = os.open('/', DIR_FLAGS)
     try:
-        os.rename(source, dest)
+        for part in os.path.abspath(path).split('/')[1:]:
+            if part:
+                child = os.open(part, DIR_FLAGS, dir_fd=fd)
+                os.close(fd)
+                fd = child
+        if os.fstat(fd).st_uid != os.geteuid():
+            raise ArtifactsError('%s is not a folder of yours' % path)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _copy_tree(source, name, parent):
+    """Copy a cleaned run across file systems, with every destination write relative to an open directory."""
+    os.mkdir(name, 0o700, dir_fd=parent)
+    fd = os.open(name, DIR_FLAGS, dir_fd=parent)
+    try:
+        with os.scandir(source) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    _copy_tree(entry.path, entry.name, fd)
+                    continue
+                in_fd = os.open(entry.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(in_fd, 'rb') as src:
+                    info = os.fstat(src.fileno())
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                        raise ArtifactsError('%s changed while copying' % entry.path)
+                    out_fd = os.open(entry.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, info.st_mode & 0o777, dir_fd=fd)
+                    with os.fdopen(out_fd, 'wb') as dst:
+                        shutil.copyfileobj(src, dst)
+                        dst.flush()
+                        os.utime(dst.fileno(), ns=(info.st_atime_ns, info.st_mtime_ns))
+    finally:
+        os.close(fd)
+
+
+def _move(source, kept, name, fd):
+    try:
+        os.rename(source, name, dst_dir_fd=fd)
     except OSError as exc:
         if exc.errno != errno.EXDEV:
             raise
-        partial = dest + '.partial'  # a push skips it until the whole copy is there
-        shutil.rmtree(partial, ignore_errors=True)
-        shutil.copytree(source, partial, symlinks=True)
-        if not _copied(source, partial):
+        partial = name + '.partial'  # a push skips it until the whole copy is there
+        with contextlib.suppress(FileNotFoundError):
+            for _, dirs, files, folder in os.fwalk(partial, topdown=False, dir_fd=fd):
+                for file in files:
+                    os.unlink(file, dir_fd=folder)
+                for directory in dirs:
+                    os.rmdir(directory, dir_fd=folder)
+            os.rmdir(partial, dir_fd=fd)
+        _copy_tree(source, partial, fd)
+        if not _copied(source, os.path.join(kept, partial)):
             raise ArtifactsError('%s was copied wrong or changed meanwhile' % source)
-        os.rename(partial, dest)
+        os.rename(partial, name, src_dir_fd=fd, dst_dir_fd=fd)
         shutil.rmtree(source)
 
 
@@ -261,27 +313,37 @@ def publish(staging, kept):
         names = sorted(os.listdir(staging))
     except OSError as exc:
         return ['artifacts: cannot read %s: %s' % (staging, exc)]
-    for name in names:
-        run = os.path.join(staging, name)
-        if not (name.endswith(DONE) and RUN_RE.match(name[:-len(DONE)])):
-            continue
-        try:
-            if not stat.S_ISDIR(os.lstat(run).st_mode):
+    try:
+        fd = _open_kept(kept)
+    except (OSError, ArtifactsError) as exc:
+        return ['artifacts: cannot open destination %s (check for symbolic links): %s' % (kept, exc)]
+    try:
+        for name in names:
+            run = os.path.join(staging, name)
+            if not (name.endswith(DONE) and RUN_RE.match(name[:-len(DONE)])):
                 continue
-            files, seen = _clean(run, lines)
-            if not files:
-                for path in reversed(seen):
-                    os.rmdir(path)
-                continue
-            dest = os.path.join(kept, name[:-len(DONE)])
-            if not os.path.lexists(dest):
-                _move(run, dest)
-            elif not os.path.islink(dest) and _copied(run, dest):
-                shutil.rmtree(run)
-            else:
-                raise ArtifactsError('%s is already there' % dest)
-        except (OSError, shutil.Error, ArtifactsError) as exc:
-            lines.append('artifacts: left in %s: %s' % (run, exc))
+            try:
+                if not stat.S_ISDIR(os.lstat(run).st_mode):
+                    continue
+                files, seen = _clean(run, lines)
+                if not files:
+                    for path in reversed(seen):
+                        os.rmdir(path)
+                    continue
+                target = name[:-len(DONE)]
+                dest = os.path.join(kept, target)
+                try:
+                    info = os.stat(target, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    _move(run, kept, target, fd)
+                else:
+                    if not stat.S_ISDIR(info.st_mode) or not _copied(run, dest):
+                        raise ArtifactsError('%s is already there' % dest)
+                    shutil.rmtree(run)
+            except (OSError, shutil.Error, ArtifactsError) as exc:
+                lines.append('artifacts: left in %s: %s' % (run, exc))
+    finally:
+        os.close(fd)
     return lines
 
 

@@ -129,6 +129,8 @@ def load(kind, ident):
             record = json.load(handle)
         if kind == 'claims' and isinstance(record, dict):
             record = {**CLAIM_DEFAULTS, **record}
+        if not well_formed(kind, ident, record):
+            raise Refused('not a %s record: %s' % (kind[:-1], ident))
         return record
     except FileNotFoundError:
         raise Refused('no %s %s' % (kind[:-1], ident)) from None
@@ -145,10 +147,16 @@ def well_formed(kind, ident, record):
     """Has what every reader of the kind needs."""
     if not isinstance(record, dict) or record.get('id') != ident:
         return False
-    wanted = {'created': (int, float)}
-    if kind == 'claims':  # load() has filled in what an older version did not write
-        wanted.update(launched=(int, float), closed=(int, float), state=str, repo=str, issues=list)
-    return all(isinstance(record.get(key), types) and not isinstance(record[key], bool) for key, types in wanted.items())
+    if type(record.get('created')) not in (int, float) or not isinstance(record.get('repo'), str):
+        return False
+    if kind == 'issues':
+        return all(isinstance(record.get(key), str) for key in ('kind', 'text', 'source'))
+    # load() has filled in fields older versions omitted.
+    return (isinstance(record.get('state'), str) and isinstance(record.get('issues'), list)
+            and all(isinstance(issue, str) and ID.fullmatch(issue) for issue in record['issues'])
+            and all(type(record[key]) is type(default) or
+                    (key in ('launched', 'started', 'closed', 'waiting') and type(record[key]) is float)
+                    for key, default in CLAIM_DEFAULTS.items()))
 
 
 def every(kind, unreadable=None):
@@ -162,10 +170,7 @@ def every(kind, unreadable=None):
         if not name.endswith('.json'):
             continue
         try:
-            record = load(kind, name[:-5])
-            if (unreadable is not None or kind == 'claims') and not well_formed(kind, name[:-5], record):
-                raise ValueError('not a %s record' % kind[:-1])
-            records.append(record)
+            records.append(load(kind, name[:-5]))
         except (ValueError, OSError, Refused, RecursionError) as exc:
             if unreadable is None:
                 raise Refused('%s file %s cannot be read: %s' % (kind[:-1], name, exc))
@@ -614,8 +619,8 @@ def tick_one(cfg, claim, present):
         pr = pull_request(cfg, claim)
     with locked():
         now = load('claims', claim['id'])
-        if now['state'] != claim['state']:
-            return  # the next run sees the new state
+        if any(now[key] != claim[key] for key in ('state', 'repo', 'session', 'started', 'ready_pr', 'ready', 'pr')):
+            return  # the next poll uses the current claim
         if pr:
             now.update(pr=pr['number'], url='https://github.com/%s/pull/%d' % (pr['repo'], pr['number']))
         if now['state'] == 'started' and pr and pr['state'] in ('MERGED', 'CLOSED'):

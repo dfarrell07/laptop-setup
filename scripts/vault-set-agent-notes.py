@@ -68,12 +68,19 @@ def require_unused(init, repo):
     if not isinstance(who, dict) or str(who.get('login', '')).lower() != owner.lower():
         init.die(f'gh is not logged in as {owner} (gh auth status, gh auth switch): a new store is only made with the '
                  'repository owner\'s login; nothing changed')
-    result = init.gh('api', f'repos/{repo}/branches?per_page=1')
+    result = init.gh('api', f'repos/{repo}')
     if result.returncode:
         if 'HTTP 404' in result.stderr:
             return
-        init.die(f'gh could not look at {repo} (gh auth status): a new store is only made for a repository seen to be '
-                 'absent or empty; nothing changed')
+        init.die(f'gh could not look at {repo} (gh auth status): a new store needs a repository seen to be absent or empty; nothing changed')
+    try:
+        info = json.loads(result.stdout)
+    except ValueError:
+        init.die(f'gh could not read the visibility of {repo}; nothing changed')
+    init.require_private_repo(repo, info)
+    result = init.gh('api', f'repos/{repo}/branches?per_page=1')
+    if result.returncode:
+        init.die(f'gh could not list the branches of {repo} (gh auth status); nothing changed')
     if result.stdout.strip() != '[]':
         init.die(f'{repo} already holds data, and the vault has no store entry for it: a new store needs a new or empty '
                  'repository (make agent-notes-init REPO=owner/new-name); nothing changed')

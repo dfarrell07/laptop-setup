@@ -369,25 +369,32 @@ def decrypt(p, data):
     return done.stdout if done.returncode == 0 else None
 
 
-def month_dirs(top):
+def month_dirs(top, strict=False):
     """The `YYYY-MM` directories of an area directory, never following links."""
     try:
         with os.scandir(top) as it:
             return sorted(e.name for e in it if MONTH.fullmatch(e.name) and e.is_dir(follow_symlinks=False))
+    except FileNotFoundError:
+        return []
     except OSError:
+        if strict:
+            raise
         return []
 
 
-def entry_files(root, area, newest=None):
+def entry_files(root, area, newest=None, strict=False):
     """`.note` files at exactly root/area/YYYY-MM/NAME.note, never following links (`newest`: only that many latest months)."""
     top = root / area
     if top.is_symlink():
         return
-    for m in (month_dirs(top) if newest is None else month_dirs(top)[-newest:]):
+    months = month_dirs(top, strict=strict)
+    for m in (months if newest is None else months[-newest:]):
         try:
             with os.scandir(top / m) as it:
                 names = sorted(e.name for e in it if NAME.fullmatch(e.name) and e.is_file(follow_symlinks=False))
         except OSError:
+            if strict:
+                raise
             continue
         for name in names:
             yield top / m / name
@@ -397,21 +404,27 @@ RECOVERY_VERIFIES = 500     # ssh-keygen runs one counter recovery may spend; pa
 
 
 def last_counter(p, mid, area, store):
+    try:
+        return recover_counter(p, mid, area, store)
+    except OSError as e:
+        raise Broken(f'counter recovery for {area}: {tidy(str(e))}') from None
+
+
+def recover_counter(p, mid, area, store):
     """The highest counter this machine used in `area`. The counter file counts when it holds a plain number and no note of
-    ours in the newest two months of the spool or the checkout is numbered above it (a file restored from a backup is
-    older than the notes); otherwise it is the highest of this machine's notes whose signature verifies (a planted name
-    must not set the counter, in the spool as in the checkout)."""
+    ours in the spool or checkout is numbered above it. Otherwise use the highest counter in this machine's notes
+    whose signature verifies, so a planted filename cannot set the counter."""
     value = None
     try:
         text = (p['state'] / f'counter-{area}').read_text().strip()
         if re.fullmatch(r'[0-9]{1,8}', text):
             value = int(text)
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):
         pass
     # names only, every month folder: a planted far-future folder must not hide a newer note of ours in an older month
     if value is not None and not any(
             int(NAME.fullmatch(f.name).group(2)) > value
-            for root in (p['spool'], p['repo']) for f in entry_files(root, area)
+            for root in (p['spool'], p['repo']) for f in entry_files(root, area, strict=True)
             if NAME.fullmatch(f.name).group(1) == mid):
         return value
     best = value or 0
@@ -419,14 +432,11 @@ def last_counter(p, mid, area, store):
     runs_at_start = VERIFY_RUNS
     for root in (p['spool'], p['repo']):
         # newest first: once one note verifies, every older name fails the `<= best` test and costs no ssh-keygen run
-        for f in sorted(entry_files(root, area), key=lambda f: int(NAME.fullmatch(f.name).group(2)), reverse=True):
+        for f in sorted(entry_files(root, area, strict=True), key=lambda f: int(NAME.fullmatch(f.name).group(2)), reverse=True):
             m = NAME.fullmatch(f.name)
             if m.group(1) != mid or int(m.group(2)) <= best:
                 continue
-            try:
-                blob = read_file(f, store['max_entry_bytes'])
-            except OSError:
-                continue
+            blob = read_file(f, store['max_entry_bytes'])
             parsed = parse_note(blob) if blob is not None and len(blob) <= store['max_entry_bytes'] else None
             if parsed is None:
                 continue
@@ -918,14 +928,19 @@ def move_spool(p, store, mid):
     for area in sorted(store['areas']):
         for f in entry_files(p['spool'], area):
             name = NAME.fullmatch(f.name)
+            if name.group(1) != mid:
+                continue
+            rel = f.relative_to(p['spool']).as_posix()
             try:
                 blob = read_file(f, store['max_entry_bytes'])
             except OSError:
                 blob = None
             parsed = parse_note(blob) if blob is not None and len(blob) <= store['max_entry_bytes'] else None
-            if parsed is None or name.group(1) != mid or parsed[0]['author'] != mid or parsed[0]['area'] != area:
-                continue        # not ours (or not a note): stays, and is not a sync failure
-            rel = f.relative_to(p['spool']).as_posix()
+            if (parsed is None or parsed[0]['author'] != mid or parsed[0]['area'] != area
+                    or parsed[0]['counter'] != int(name.group(2))):
+                left += 1
+                log_line(p, f'spool note {rel} is unreadable or malformed and stays in the spool')
+                continue
             if not signers_ok:
                 check_signers(p)
                 signers_ok = True
@@ -957,7 +972,11 @@ def move_spool(p, store, mid):
             code, _, _ = git(p, mid, 'diff', '--cached', '--quiet', '--', *batch, ok=(0, 1))
             changed = changed or code == 1
         if changed:
-            git(p, mid, 'commit', '-q', '-s', '-m', 'note: ' + ', '.join(sorted(areas)))
+            with tempfile.NamedTemporaryFile() as paths:
+                paths.write(b'\0'.join(rel.encode() for rel in moved) + b'\0')
+                paths.flush()
+                git(p, mid, 'commit', '-q', '-s', '-m', 'note: ' + ', '.join(sorted(areas)),
+                    '--only', f'--pathspec-from-file={paths.name}', '--pathspec-file-nul')
         for f in sources:       # only now: until the commit exists the spool copy is the only safe one
             os.unlink(f)
     return moved, left
@@ -988,23 +1007,29 @@ def upstream_ok(p, store, mid, sha):
     if code != 0 or not bases.split():
         raise SyncRefused('the remote history shares nothing with this checkout')
     for base in bases.decode().split():     # more than one after criss-cross merges: every one must pass
-        _, diff, _ = git(p, mid, 'diff', '--raw', '--no-abbrev', '-z', '--no-renames', base, sha, limit=DIFF_CAP + 1)
-        if len(diff) > DIFF_CAP:
-            raise SyncRefused('the remote adds too many files at once')
-        parts = diff.decode('utf-8', errors='replace').split('\0')
-        if parts and parts[-1] == '':
-            parts.pop()
-        if len(parts) % 2:
-            raise SyncRefused('the remote diff could not be read')
-        for meta, path in zip(parts[0::2], parts[1::2]):
-            fields = meta.lstrip(':').split()
-            where = path.split('/')
-            name = NAME.fullmatch(where[-1])
-            if not (len(fields) == 5 and fields[4] == 'A' and fields[0] == '000000' and fields[1] == '100644' and len(where) == 3
-                    and where[0] in store['areas'] and MONTH.fullmatch(where[1]) and name):
-                if path.endswith('.note') and len(fields) == 5 and fields[4] != 'A':
-                    raise SyncRefused(f'the remote changed or removed an existing note ({tidy(path, 80)})')
-                raise SyncRefused(f'the remote changed something other than a new note ({tidy(path, 80)})')
+        tree_changes_ok(p, store, mid, base, sha)
+
+
+def tree_changes_ok(p, store, mid, base, sha, initial=False):
+    _, diff, _ = git(p, mid, 'diff', '--raw', '--no-abbrev', '-z', '--no-renames', base, sha, limit=DIFF_CAP + 1)
+    if len(diff) > DIFF_CAP:
+        raise SyncRefused('the remote adds too many files at once')
+    parts = diff.decode('utf-8', errors='replace').split('\0')
+    if parts and parts[-1] == '':
+        parts.pop()
+    if len(parts) % 2:
+        raise SyncRefused('the remote diff could not be read')
+    for meta, path in zip(parts[0::2], parts[1::2]):
+        fields = meta.lstrip(':').split()
+        if initial and path == 'store.yml' and fields[:2] == ['000000', '100644'] and fields[4:] == ['A']:
+            continue
+        where = path.split('/')
+        name = NAME.fullmatch(where[-1])
+        if not (len(fields) == 5 and fields[4] == 'A' and fields[0] == '000000' and fields[1] == '100644' and len(where) == 3
+                and where[0] in store['areas'] and MONTH.fullmatch(where[1]) and name):
+            if path.endswith('.note') and len(fields) == 5 and fields[4] != 'A':
+                raise SyncRefused(f'the remote changed or removed an existing note ({tidy(path, 80)})')
+            raise SyncRefused(f'the remote changed something other than a new note ({tidy(path, 80)})')
 
 
 def pull_and_push(p, store, mid, tries):
@@ -1029,15 +1054,18 @@ def pull_and_push(p, store, mid, tries):
         _, ahead, _ = git(p, mid, 'rev-list', '--count', f'{sha}..HEAD')
         if ahead.decode().strip() == '0':
             return
+        _, head, _ = git(p, mid, 'rev-parse', '--verify', 'HEAD')
         try:
-            git(p, mid, 'push', '-q', 'origin', 'HEAD:refs/heads/main')
-            return
+            git(p, mid, 'push', '-q', 'origin', f'{head.decode().strip()}:refs/heads/main')
         except Broken as e:
             if AUTH_ERRORS.search(str(e)):
                 raise Offline('auth', str(e))
             if not RACE_ERRORS.search(str(e)):
                 raise Offline('offline', str(e))
             time.sleep(0.2 * 2 ** attempt + random.random() * 0.5)
+        else:
+            write_atomic(p['state'] / 'accepted', head)
+            return
     raise Offline('offline', f'the push lost the race {tries} times')
 
 
@@ -1104,7 +1132,7 @@ def sync(quick=False):
         except Offline as e:
             return offline_exit(p, e)
         if left:
-            text = f'{left} note(s) stay in the spool and are not synced (see sync.log): a directory in the checkout is a link or a file, a name clashes, or a note does not verify (check allowed_signers, or remove the bad note from the spool)'
+            text = f'{left} note(s) stay in the spool and are not synced: see sync.log for the affected paths and reasons'
             write_health(p, 'stuck', text)
             raise Broken(text)
         write_health(p, 'ok')

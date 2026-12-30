@@ -123,6 +123,47 @@ class RunTests(Base):
         self.assertIn('symbolic link', self.done(kept, staging)[0])
         self.assertEqual(os.listdir(kept), [])
 
+    def test_a_local_destination_or_ancestor_replaced_by_a_drive_link_is_refused(self):
+        drive = self.path('drive', 'owner')
+        for name, ancestor in (('leaf', False), ('parent', True)):
+            with self.subTest(ancestor=ancestor):
+                kept, staging, _ = self.folders(cls='internal', name=name)
+                run = art.new_run(staging)
+                self.put(run, 'a')
+                art.finish(run)
+                replaced = os.path.dirname(kept) if ancestor else kept
+                os.rename(replaced, replaced + '-original')
+                os.symlink(drive, replaced)
+                if ancestor:
+                    os.mkdir(os.path.join(drive, 'internal'))
+                try:
+                    warnings = self.done(kept, staging)
+                    self.assertTrue(warnings)
+                    self.assertEqual(os.listdir(run + art.DONE), ['a'])
+                    self.assertEqual(os.listdir(os.path.join(drive, 'internal') if ancestor else drive), [])
+                finally:
+                    if ancestor:
+                        shutil.rmtree(os.path.join(drive, 'internal'))
+
+    def test_replacing_the_destination_during_rename_cannot_redirect_the_move(self):
+        kept, staging, _ = self.folders(cls='internal')
+        run = art.new_run(staging)
+        self.put(run, 'a')
+        art.finish(run)
+        drive = self.path('drive', 'owner')
+        original = kept + '-original'
+        rename = os.rename
+
+        def replace_then_rename(source, dest, **kwargs):
+            rename(kept, original)
+            os.symlink(drive, kept)
+            rename(source, dest, **kwargs)
+
+        with mock.patch.object(art.os, 'rename', replace_then_rename):
+            self.assertEqual(self.done(kept, staging), [])
+        self.assertEqual(os.listdir(drive), [])
+        self.assertTrue(os.path.isfile(os.path.join(original, os.path.basename(run), 'a')))
+
     def test_a_folder_of_all_jobs_that_became_a_link_is_not_followed(self):
         base = self.path('jobs')
         kept, staging, _ = art.folders(base, 'jobs', 'job', 'personal')
@@ -182,22 +223,21 @@ class RunTests(Base):
         run = art.new_run(staging)
         self.put(run, 'a')
         art.finish(run)
-        real, copy = os.rename, shutil.copytree
+        real = os.rename
 
-        def rename(source, dest):
+        def rename(source, dest, **kwargs):
             if source.endswith(art.DONE):
                 raise OSError(errno.EXDEV, 'cross-device')
-            real(source, dest)
+            real(source, dest, **kwargs)
 
-        def short(source, dest, **kwargs):
-            copy(source, dest, **kwargs)
-            with open(os.path.join(dest, 'a'), 'w'):
-                pass
-
-        with mock.patch.object(art.os, 'rename', rename), mock.patch.object(art.shutil, 'copytree', short):
+        with mock.patch.object(art.os, 'rename', rename), mock.patch.object(art.shutil, 'copyfileobj'):
             self.assertIn('copied wrong', self.done(kept, staging)[0])
         self.assertTrue(os.path.isfile(os.path.join(run + art.DONE, 'a')))
         self.assertNotIn(os.path.basename(run), os.listdir(kept))
+        with mock.patch.object(art.os, 'rename', rename):
+            self.assertEqual(self.done(kept, staging), [])
+        self.assertEqual(os.listdir(kept), [os.path.basename(run)])
+        self.assertEqual(os.listdir(staging), [])
 
     def test_a_finished_run_is_moved_into_the_kept_folder(self):
         kept, staging, _ = self.folders()
@@ -233,10 +273,10 @@ class RunTests(Base):
         art.finish(run)
         real = os.rename
 
-        def rename(source, dest):
+        def rename(source, dest, **kwargs):
             if source.endswith(art.DONE):
                 raise OSError(errno.EXDEV, 'cross-device')
-            real(source, dest)
+            real(source, dest, **kwargs)
 
         with mock.patch.object(art.os, 'rename', rename):
             self.assertEqual(self.done(kept, staging), [])

@@ -135,8 +135,14 @@ def check_entry(entry):
         die(f'vault_agent_notes in the vault has a field this version does not know: {fix}')
     if recipient_of(entry['identity']) != entry['age_recipient']:
         die(f'vault_agent_notes.age_recipient is not the recipient of vault_agent_notes.identity: {fix}')
-    for field in ('signer', 'deploy_key'):
-        private_key(entry, field)   # before GitHub or the local store is touched
+    need('ssh-keygen')
+    with tempfile.TemporaryDirectory(prefix='agent-notes-keys-') as directory:
+        path = Path(directory) / 'key'
+        for private, public in (('signer', 'signer_pub'), ('deploy_key', 'deploy_pub')):
+            write_private(path, private_key(entry, private))
+            derived = run(['ssh-keygen', '-y', '-P', '', '-f', str(path)])
+            if derived.returncode or derived.stdout.split()[:2] != entry[public].split():
+                die(f'vault_agent_notes.{private} must be an unencrypted Ed25519 key matching vault_agent_notes.{public}: {fix}')
     return entry
 
 
@@ -157,13 +163,42 @@ def store_text(entry):
 
 
 def machine_id(config):
-    """This machine's id from its file, or a new random one; it is only a label on the notes written here."""
+    """This machine's existing id, if present."""
     path = config / 'machine'
     plain(path)
     have = path.read_text(errors='replace').strip() if path.exists() else ''
     if have and not MACHINE_RE.fullmatch(have):
-        die(f'{path} does not hold a machine id (1-16 of a-z0-9): remove it to get a new one')
-    return have or 'm' + secrets.token_hex(4)
+        die(f'{path} does not hold a machine id (1-16 of a-z0-9): restore the id, or remove the file to recover it from the spool')
+    return have
+
+
+def recover_machine_id(notes, p, entry):
+    """The only verified spool author, or a new id when the spool has no notes."""
+    author = None
+    try:
+        with tempfile.TemporaryDirectory(prefix='agent-notes-recovery-') as directory:
+            config = Path(directory)
+            (config / 'allowed_signers').write_text(f'store namespaces="agent-notes" {entry["signer_pub"]}\n')
+            for area in AREAS:
+                for path in notes.entry_files(p['spool'], area, strict=True):
+                    rel = path.relative_to(p['spool']).as_posix()
+                    name = notes.NAME.fullmatch(path.name)
+                    blob = notes.read_file(path, STORE_CAP)
+                    parsed = notes.parse_note(blob) if blob is not None and len(blob) <= STORE_CAP else None
+                    if not parsed:
+                        raise notes.Broken(f'{rel} is unreadable or malformed')
+                    header, raw, sig, ciphertext = parsed
+                    mid = name.group(1)
+                    if (header['author'] != mid or header['area'] != area or header['counter'] != int(name.group(2))
+                            or not notes.verify({'config': config}, sig, notes.signed_bytes(entry['repo_id'], rel, raw, ciphertext),
+                                                cached=False, strict=True)):
+                        raise notes.Broken(f'{rel} does not verify for this store')
+                    if author is not None and author != mid:
+                        raise notes.Broken('the spool has more than one verified author')
+                    author = mid
+    except (notes.Broken, OSError) as e:
+        die(f'machine id recovery required: {e}. Restore the machine file before retrying')
+    return author or 'm' + secrets.token_hex(4)
 
 
 def write_files(entry, mid):
@@ -221,6 +256,12 @@ def gh_json(*args):
         return None
 
 
+def require_private_repo(repo, info):
+    if not isinstance(info, dict) or info.get('private') is not True or info.get('fork') is not False:
+        die(f'{repo} exists and is not a private repository of its own: notes are not sent there. Choose another name with '
+            'make vault-edit (vault_agent_notes.repo)')
+
+
 def reconcile_github(entry):
     """Make the private repository and its deploy key match the entry. A machine whose gh cannot administer the repository
     skips this with a warning (another machine did it, or the clone below says what is missing). A repository that exists
@@ -243,9 +284,7 @@ def reconcile_github(entry):
             warn(f'could not create or read the private repository {repo}: {made.stderr.strip()[:200]} (gh auth status)')
             return
     info = json.loads(result.stdout)
-    if info.get('private') is not True or info.get('fork') is not False:
-        die(f'{repo} exists and is not a private repository of its own: notes are not sent there. Choose another name with '
-            'make vault-edit (vault_agent_notes.repo)')
+    require_private_repo(repo, info)
     if not (info.get('permissions') or {}).get('admin'):
         warn(f'this gh login cannot administer {repo}: its deploy key is not checked')
         return
@@ -334,32 +373,35 @@ def checkout(notes, p, entry, mid):
             die(f'cannot fetch {url} with the deploy key: {e}. Is the key registered (run this on a machine whose gh login '
                 'owns the repository), and can this network reach github.com on port 22?')
         notes.write_health(p, 'ok')     # the key works: an earlier refusal must not delay the sync below
-        code, _, _ = git('rev-parse', '-q', '--verify', 'refs/remotes/origin/main', ok=(0, 1))
+        code, out, _ = git('rev-parse', '-q', '--verify', 'refs/remotes/origin/main', ok=(0, 1))
         if code == 0:
+            sha = out.decode().strip()
             break
         (repo / 'store.yml').write_bytes(wanted)
         git('add', '--', 'store.yml')
-        code, _, _ = git('diff', '--cached', '--quiet', ok=(0, 1))
+        code, _, _ = git('diff', '--cached', '--quiet', '--', 'store.yml', ok=(0, 1))
         if code:
-            git('commit', '-q', '-s', '-m', 'store: agent-notes')
+            git('commit', '-q', '-s', '-m', 'store: agent-notes', '--', 'store.yml')
         try:
             git('push', '-q', 'origin', 'HEAD:refs/heads/main')
         except (notes.Broken, notes.Offline) as e:
             refused = e                                 # perhaps another machine's first commit got there: fetch again
     else:
         die(f'could not push the first commit to {url}: {refused}')
-    code, have, _ = git('show', 'refs/remotes/origin/main:store.yml', ok=(0, 128))
+    code, have, _ = git('show', f'{sha}:store.yml', ok=(0, 128))
     if code or have != wanted:
         die(other_store(entry['repo']))
     code, _, _ = git('rev-parse', '-q', '--verify', 'HEAD', ok=(0, 1))
     if code == 0:
-        code, _, _ = git('merge-base', 'HEAD', 'refs/remotes/origin/main', ok=(0, 1))
+        code, _, _ = git('merge-base', 'HEAD', sha, ok=(0, 1))
         if code == 0:
             return                                      # the sync merges and pushes
         _, held, _ = git('ls-tree', '-r', '--name-only', 'HEAD')
         if held.decode().split() != ['store.yml']:      # not just our own first commit that never got out
             die(f'{repo} shares no history with {url}: move it away and run this again')
-    git('reset', '-q', '--hard', 'refs/remotes/origin/main')
+    _, empty, _ = git('hash-object', '-t', 'tree', '--stdin')
+    notes.tree_changes_ok(p, {'areas': AREAS}, mid, empty.decode().strip(), sha, initial=True)
+    git('reset', '-q', '--hard', sha)
 
 
 def timer_loaded():
@@ -406,6 +448,7 @@ def apply(entry):
     mid = machine_id(p['config'])
     reconcile_github(entry)                             # first: a refused repository leaves the files alone
     archive_other_store(notes, p, entry)
+    mid = mid or recover_machine_id(notes, p, entry)
     written = write_files(entry, mid)
     print(f"OK:    machine {mid}: wrote {', '.join(written) if written else 'no files (all current)'} (values not shown)",
           file=sys.stderr)
@@ -414,7 +457,7 @@ def apply(entry):
         fcntl.flock(lock, fcntl.LOCK_EX)                # no timer sync while the checkout is being made
         try:
             checkout(notes, p, entry, mid)
-        except (notes.Broken, notes.Offline) as e:
+        except (notes.Broken, notes.Offline, notes.SyncRefused) as e:
             die(f"the checkout {p['repo']} could not be prepared: {e}")
     for command in ('sync', 'check'):
         done = run([sys.executable, '-I', '-B', str(tool_path()), command], timeout=600)

@@ -286,10 +286,6 @@ def norm_title(title):
     return re.sub(r'[\W_]+', ' ', title.casefold()).strip() if isinstance(title, str) else ''
 
 
-def fingerprint(item):
-    return hashlib.sha256(norm_title(item.get('title')).encode()).hexdigest()[:16]
-
-
 # ---- store ---------------------------------------------------------------------------------------------------------------------
 
 
@@ -397,6 +393,17 @@ def read_fields(ident, payload):
     return fields if fields['id'] == ident else None
 
 
+def take_resolution(state, event):
+    kind, payload = event['event'], event['payload']
+    if state['closed'] or state['fields']['kind'] in OWNER_CLOSED:
+        return
+    outcome = payload.get('outcome', 'done' if kind == 'resolve' else 'superseded')
+    if isinstance(outcome, str) and outcome in OUTCOMES:
+        state['closed'] = {'event': kind, 'outcome': outcome, 'note': clean(payload.get('note'), 300),
+                           'ts': stamp(event.get('ts')), 'by': clean(event.get('author'), 40)}
+        state['closed_by'] = event.get('event_id')
+
+
 def fold(events, signers=None):
     """State per item id from its events: open (item/update), the last verify of what it says now (a `verify` names the
     revision it checked), closed (resolve/drop/answer). Unsupported or
@@ -404,7 +411,7 @@ def fold(events, signers=None):
     then, or as it ends up (another machine's clock may date the change it answers after it); `intent` is kept in the
     history and never acts. Events are ordered by time, author and counter. The `kind` an item was created with stays; a
     `resolve` or `drop` never closes a kind the owner closes (OWNER_CLOSED)."""
-    items, early = {}, []
+    items, early, early_resolutions = {}, [], []
     for event in sorted((e for e in events if isinstance(e, dict)), key=lambda e: (num(e.get('ts')), str(e.get('author', '')),
                                                                                     num(e.get('counter')), str(e.get('event_id', '')))):
         kind, ident, payload = event.get('event'), event.get('id'), event.get('payload')
@@ -413,6 +420,9 @@ def fold(events, signers=None):
         state = items.get(ident)
         if state is None and kind == 'answer' and signers:
             early.append((ident, None, event))  # dated before its item by another clock
+        if kind in ('resolve', 'drop') and 'revision' in payload and (state is None or payload['revision'] != state['revision']):
+            early_resolutions.append(event)  # the reviewed revision may be dated after its resolution
+            continue
         if kind == 'item':
             fields = read_fields(ident, payload)
             if state is None and fields is not None:
@@ -434,15 +444,17 @@ def fold(events, signers=None):
             take_answer(state, event, signers)
             if not state['closed']:
                 early.append((ident, state['revision'], event))
-        elif kind in ('resolve', 'drop') and not state['closed'] and state['fields']['kind'] not in OWNER_CLOSED:
-            outcome = payload.get('outcome', 'done' if kind == 'resolve' else 'superseded')
-            if outcome in OUTCOMES:
-                state['closed'] = {'event': kind, 'outcome': outcome, 'note': clean(payload.get('note'), 300),
-                                   'ts': stamp(event.get('ts')), 'by': clean(event.get('author'), 40)}
+        elif kind in ('resolve', 'drop'):
+            take_resolution(state, event)
     for ident, tried, event in early:
         state = items.get(ident)
         if state and not state['closed'] and state['revision'] != tried:
             take_answer(state, event, signers)
+    for event in early_resolutions:
+        state = items.get(event['id'])
+        if state and event['payload']['revision'] == state['revision']:
+            state['history'].append(brief(event))
+            take_resolution(state, event)
     return items
 
 
@@ -589,13 +601,17 @@ def pr_state(repo, number):
         return None
 
 
-def check_item(state, open_ids, pr=pr_state):
+def check_item(state, items, pr=pr_state):
     """(status, note) from live state, or None when nothing in the item can be checked. Only structured fields are used:
     item text is never run."""
     fields = state['fields']
-    waiting = [d for d in fields.get('depends_on', []) if d in open_ids]
+    deps = fields.get('depends_on', [])
+    waiting = [d for d in deps if d in items and not items[d]['closed']]
     if waiting:
         return 'not-ready', clean('waiting on ' + ', '.join(waiting), 300)
+    unknown = [d for d in deps if d not in items]
+    if unknown:
+        return 'needs-info', clean('unknown dependencies: ' + ', '.join(unknown), 300)
     match = PIN.fullmatch(fields.get('pinned_to', ''))
     found = pr(match[1], match[2]) if match else None
     if not found:
@@ -665,12 +681,11 @@ def cmd_verify(store, idents, signers, now, pr=pr_state):
     unknown = [i for i in idents if i not in items or items[i]['closed']]
     if unknown:
         raise ReviewError('no open item ' + ', '.join(clean(i, 64) for i in unknown))
-    open_ids = {s['id'] for s in open_items(items)}
     lines = []
     for state, _ in rank(items, now):
         if idents and state['id'] not in idents:
             continue
-        result = check_item(state, open_ids, pr)
+        result = check_item(state, items, pr)
         last = state['verify']
         pin = state['fields'].get('pinned_to', '')
         if not result and last and last['status'] == 'not-ready':
@@ -697,24 +712,22 @@ def cmd_add(store, raw, signers=None):
     item = validate(payload)
     items = fold(store.read(), signers)
     existing = items.get(item['id'])
-    if existing and not existing['closed']:
-        if item['kind'] != existing['fields']['kind']:
-            raise ReviewError(f"{item['id']} is a {existing['fields']['kind']}: its kind cannot change, use a new id")
-        clash = same_title(items, item, item['id'])
-        if clash:
-            raise ReviewError(f'same title as open item {clash}: update that one (use its id)')
-        store.append(item['id'], 'update', item)
-        return f"updated {item['id']}", []
-    if existing:
+    if existing and existing['closed']:
         raise ReviewError(f"{item['id']} is closed ({clean(existing['closed']['outcome'], 20)}): use a new id, with the changed state in pinned_to")
-    clash = same_title(items, item, None)
+    if existing and item['kind'] != existing['fields']['kind']:
+        raise ReviewError(f"{item['id']} is a {existing['fields']['kind']}: its kind cannot change, use a new id")
+    clash = same_title(items, item, item['id'])
     if clash:
         raise ReviewError(f'same title as open item {clash}: update that one (use its id)')
+    title = norm_title(item['title'])
     for state in items.values():
-        closed = state['closed']
-        if closed and closed['outcome'] == 'declined' and norm_title(item['title']) and fingerprint(state['fields']) == fingerprint(item) and \
-                state['fields'].get('pinned_to') == item.get('pinned_to'):
+        closed, fields = state['closed'], state['fields']
+        if (closed and closed['outcome'] == 'declined' and title and norm_title(fields['title']) == title
+                and fields.get('pinned_to') == item.get('pinned_to')):
             raise ReviewError(f"declined before as {state['id']}: change pinned_to if the situation changed")
+    if existing:
+        store.append(item['id'], 'update', item)
+        return f"updated {item['id']}", []
     store.append(item['id'], 'item', item)
     count = len(open_items(items)) + 1
     warnings = []
@@ -734,7 +747,11 @@ def cmd_resolve(store, ident, outcome, note, signers=None):
         raise ReviewError(f'{ident} is already closed')
     if state['fields'].get('kind') in OWNER_CLOSED:
         raise ReviewError(f"{ident} is a {state['fields']['kind']}: only a signed owner answer or a checked state change closes it")
-    store.append(ident, 'resolve', {'outcome': outcome, 'note': text_ok(note, 300, False, 'note')})
+    event_id = store.append(ident, 'resolve', {'outcome': outcome, 'note': text_ok(note, 300, False, 'note'),
+                                                'revision': state['revision']})
+    after = fold(store.read(), signers).get(ident)
+    if not after or not after['closed'] or after.get('closed_by') != event_id:
+        raise ReviewError(f'{ident} changed while resolving or the resolution is not visible: read it and check again')
     return f'resolved {ident} ({outcome})'
 
 
