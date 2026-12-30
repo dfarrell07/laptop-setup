@@ -730,7 +730,7 @@ elif name in ("osascript", "open"):
         sys.exit("cannot open")
     wid = state["next"] = state.get("next", 100) + 1
     window = {"window-id": wid, "app-name": "Terminal" if name == "osascript" else args[1], "workspace": "1",
-              "window-title": next((a.split("=", 1)[1] for a in args if a.startswith("--title=")), "")}
+              "window-title": args[-1] if name == "osascript" else next((a.split("=", 1)[1] for a in args if a.startswith("--title=")), "")}
     if name == "open" and "-e" in args:
         # as Ghostty does it: the app, login(1) below it, and the tmux client below that
         argv = args[args.index("-e") + 1:]
@@ -743,7 +743,8 @@ elif name in ("osascript", "open"):
                            [app + 2, app + 1, "tmux"]]
         state["servers"][server]["clients"].append([app + 2, session])
     if not state.get("no_window"):
-        window["window-title"] = next((a[8:] for a in args if a.startswith("--title=")), "")
+        if name == "open":
+            window["window-title"] = next((a[8:] for a in args if a.startswith("--title=")), "")
         state["windows"].append(window)
         if "focused" in state:  # macOS gives a new window the focus, -g or not
             state["focused"] = window["window-id"]
