@@ -134,6 +134,11 @@ shrink() { # item level text: sets s
 measure() { # item level label: sets s (the padded label at that level) and w (its label.width in points, padding included)
   local item=$1 prefix=held_${1//./_}_$2 name= nth=0 chars=0 word t n width widest keep key LC_ALL=C IFS=' '
   shrink "$1" "$2" "$3"
+  # sent without label.width, so left as written: a pad or collapsed spaces would only move the text
+  if [[ $item == time || $item == vpn.nc.* ]]; then
+    w=$(((${#s} * cw + 999) / 1000 + 13))
+    return
+  fi
   set -f
   set -- $s
   set +f
