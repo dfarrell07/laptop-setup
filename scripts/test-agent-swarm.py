@@ -2912,6 +2912,20 @@ class Ensure(Snapshot):
         _, data, _ = self.ensure(expect=1)
         self.assertEqual(data['agents'][0]['state'], 'gave-up')
 
+    def test_a_session_a_reboot_ended_is_replaced_at_the_first_run(self):
+        self.row('ended')  # started 2026-12-16T04:55:29Z
+        started = 1797396929
+        with mock.patch.object(SWARM, 'boot_time', lambda: started + 60):
+            self.ensure(expect=0)
+        self.assertEqual([c.split(' ')[0] for c in self.calls()], ['stop', 'run'])
+        # one that died since the boot, or on a machine that does not say when it started, waits out the grace
+        for booted in (started - 60, 0):
+            self.log.write_text('')
+            self.book()
+            with mock.patch.object(SWARM, 'boot_time', lambda: booted):
+                self.assertEqual(self.ensure(expect=0)[1]['agents'][0]['state'], 'dead')
+            self.assertEqual(self.calls(), [])
+
     def test_an_agent_that_takes_the_machine_down_is_given_up_on_after_twelve_starts_in_a_day(self):
         clock = [time.time()]
         with mock.patch.object(SWARM.time, 'time', lambda: clock[0]), mock.patch.object(SWARM, 'boot_time', lambda: clock[0] - 120):

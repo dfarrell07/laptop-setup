@@ -314,7 +314,8 @@ for each standing agent on this machine, looks for a session of the agent's name
   start on;
 - missing: started with `agent-start run --via swarm` (`--title`, `--prompt-file` from the snapshot);
 - dead for more than 10 minutes, and swarm-started: its record and window are cleared (`agent-start stop`) and it is started again;
-  sooner, left for an in-place restart. Dead means agent-start reports `exited:N` or `ended`: the harness process is already gone.
+  sooner, left for an in-place restart, unless it was started before the last boot: a reboot ended it, and it is replaced at
+  once. Dead means agent-start reports `exited:N` or `ended`: the harness process is already gone.
   Apart from the stalls above, a live session is never stopped;
 - a session of that name that swarm did not start (running or not): `blocked`, never touched, and not counted as running;
 - a swarm session of that name started on another pair or `--dir` (the name holds only the folder's basename, so an agent of
