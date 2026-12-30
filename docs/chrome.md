@@ -250,7 +250,7 @@ dedicated test or low-value accounts, never the owner's real accounts.
     and hands the package `chrome/<session>/config.json`, a copy of the managed config whose only difference is
     `cdpEndpoint`. `close`, `delete-data`, a failed `open` and the next `open` of the session end that Chrome (only
     processes of the installed Chrome on that directory; SIGTERM, then SIGKILL). Chrome that outlives a killed daemon
-    (`pkill -f cliDaemon.js`) stays until then. The port is loopback TCP: any local process or user can reach it,
+    stays until then. The port is loopback TCP: any local process or user can reach it,
     unauthenticated, while the session is open, which the package's own private Unix sockets do not allow; use test
     accounts only, as above. `attach` stays refused.
     The package's one-hour idle close does not apply to a Chrome it only attached to, so on macOS always `close`
