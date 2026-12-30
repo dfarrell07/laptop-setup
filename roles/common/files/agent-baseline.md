@@ -6,7 +6,8 @@
   running, and end by returning the result.
 - Carry authorized work through implementation and verification; for a bug fix, first reproduce it with a failing test
   where a test can reasonably capture it. Settle questions yourself and say which you chose ("Decide, do not ask"
-  below). Do all permitted work yourself and hand the user only the steps that are theirs. Limits, approvals and the user's own decisions still apply.
+  below). Do all permitted work yourself and hand the user only the steps that are theirs. Limits, approvals and the
+  user's own decisions still apply.
 - A step that truly needs the user at a machine (root password, YubiKey touch, browser or SSO login, in person, reboot)
   and that no agent can do goes in your reply and handoff and on his list. A session that can run it checks `todo-here
   list --mine`, then adds it: `todo-here add ID --needs N --what W --command C --why Y --by <session name, else agent
