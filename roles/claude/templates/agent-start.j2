@@ -2374,7 +2374,7 @@ revive() {
 		if [ -z "$one" ]; then
 			kept "$s" || continue
 			# running, so a failed try's mark is stale (a slow launch started after all): a later quit is the owner's
-			if alive "$s"; then rm -f "$STATE/$s/revive-try"; continue; fi
+			if alive "$s"; then [ -n "$dry" ] || rm -f "$STATE/$s/revive-try"; continue; fi
 			cut_off "$s" || continue
 		fi
 		id=$(head -n 1 "$STATE/$s/conversation" 2>/dev/null)

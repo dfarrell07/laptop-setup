@@ -5,9 +5,10 @@
 Description=Resume kept agent-start sessions
 # a try that failed (no network yet, the swarm's first ensure holding the run lock, no memory, a keyring still locked
 # until the owner logs in) is made again every 5 minutes, at most 50 times in 12 hours. A growing delay (RestartSteps)
-# is not used, as in agent-getty@.service: systemd resets it only on a manual start. The burst stays well inside the
-# interval even for tries of several minutes: its window is fixed, and a try after it would open a new one. A session a failed try left is tried again;
-# one the harness ended by itself is not
+# is not used, as in agent-getty@.service: systemd resets it only on a manual start. The burst stays inside the
+# interval for tries of up to about 9 minutes (about 11 failing sessions): its window is fixed, and a try after it
+# would open a new one, so the retries would not end. A session a failed try left is tried again; one the harness
+# ended by itself is not
 StartLimitIntervalSec=12h
 StartLimitBurst=50
 
