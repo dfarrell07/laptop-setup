@@ -301,7 +301,8 @@ class Sandbox:
         self.libexec.mkdir(parents=True, mode=0o700)
         files = ROOT / 'roles/claude/files'
         for src, dest, mode in (('agent-swarm.py', 'agent-swarm.py', 0o700), ('agent_artifacts.py', 'agent_artifacts.py', 0o600),
-                                ('agent-swarm-posture-draft-only.json', 'posture-draft-only.json', 0o600)):
+                                ('agent-swarm-posture-draft-only.json', 'posture-draft-only.json', 0o600),
+                                ('agent-swarm-posture-no-post.json', 'posture-no-post.json', 0o600)):
             shutil.copy(files / src, self.libexec / dest)
             (self.libexec / dest).chmod(mode)
         self.write(self.home / '.local/bin/agent-swarm',

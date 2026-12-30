@@ -365,6 +365,9 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual(patterns[-1], 'Host *', name)
             self.assertEqual(patterns[0], 'Host gh gist github.com gist.github.com', name)
             self.assertEqual(len([p for p in patterns if p == 'Host *']), 1)
+            # a shared GitHub connection would take later pushes without a touch
+            self.assertIn('ControlMaster no', blocks[0][1], name)
+            self.assertIn('ControlPath none', blocks[0][1], name)
             star = dict(blocks)['Host *']
             self.assertIn('StrictHostKeyChecking accept-new', star)
             self.assertNotIn('StrictHostKeyChecking yes', star)

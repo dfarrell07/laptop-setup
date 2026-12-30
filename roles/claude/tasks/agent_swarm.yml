@@ -127,6 +127,7 @@
         - {src: agent-swarm.py, dest: agent-swarm.py, mode: "0700"}
         - {src: agent_artifacts.py, dest: agent_artifacts.py, mode: "0600"}
         - {src: agent-swarm-posture-draft-only.json, dest: posture-draft-only.json, mode: "0600"}
+        - {src: agent-swarm-posture-no-post.json, dest: posture-no-post.json, mode: "0600"}
         - {src: agent-swarm-example/swarm.yml, dest: example/swarm.yml, mode: "0600"}
         - {src: agent-swarm-example/prompts/review.md, dest: example/prompts/review.md, mode: "0600"}
         - {src: agent-swarm-example/prompts/chief.md, dest: example/prompts/chief.md, mode: "0600"}

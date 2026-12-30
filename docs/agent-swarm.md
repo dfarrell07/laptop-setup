@@ -41,7 +41,8 @@ swarm kind).
 The spec folder lives outside the checkout, so its project paths and prompts never reach the public repository. The
 role checks the paths (absolute or `~/`, no `.` or `..`, never `/` or the home folder, no symbolic link at or on the
 way to them or to the state folder) and that every signer is a touch key. Next to the script it installs `settings.json`
-(the paths above; `--config` is refused while it is there, the option is for tests) and `posture-draft-only.json`, the
+(the paths above; `--config` is refused while it is there, the option is for tests), `posture-no-post.json` (for
+`posture: no-post`) and `posture-draft-only.json`, the
 [agent-start sample posture file](agent-start.md#posture-files---settings) that every `draft-only` agent gets as `--settings`.
 
 ## The spec
@@ -196,7 +197,12 @@ the validator requires `posture: normal` there; that is the owner's decision lik
 push branches and merge its own pull requests needs a one-line change in its entry, `posture: normal`, which is the owner's
 decision because it lets a restarted agent do more than the tool's default. After the owner says which entries get it, it is one
 commit (raise `serial`) and one signature. Developer agents that push branches and merge their own pull requests need it;
-reviewers and note keepers stay `draft-only`. The deny rules are advice (see Honest limits): they stop the named `git` and `gh`
+note keepers stay
+`draft-only`. A reviewer or tester that only needs to push branches gets `posture: no-post`: the same deny list without the
+`git push` rules, so it still posts, approves and merges nothing. It also denies pushes of main or master, of tags and of
+deletions, `git pushsk`, and the flags that skip the pre-push hook or change the credential helper. Apply `agents_swarm`
+on every machine of the spec before signing one that uses it.
+The deny rules are advice (see Honest limits): they stop the named `git` and `gh`
 write forms, not a script or `curl`, and they leave read-only `gh release list`, `gh secret list` and `git config` open. Which
 entries on a machine those are is recorded in that machine's `CLAUDE.local.md` and its private spec, not here.
 
