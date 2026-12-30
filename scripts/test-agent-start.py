@@ -1651,7 +1651,9 @@ class AgentStartListStopReap(AgentStartBase):
         launched.write_text('4102444800\n')
         self.assertEqual(self.start('list').stdout.splitlines()[1].split()[3], '2100-01-01T00:00:00Z')
         launched.write_text('')  # a full disk: the record's own time
-        self.assertEqual(self.start('list').stdout.splitlines()[1].split()[3], row[3])
+        meta = dict(line.split('=', 1) for line in (self.state() / S / 'meta').read_text().splitlines())
+        self.assertEqual(self.start('list').stdout.splitlines()[1].split()[3],
+                         time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(int(meta['started']))))
         result = self.state() / f'results/{S}.md'
         result.write_text('done\n')
         status = self.start('status', S).stdout
