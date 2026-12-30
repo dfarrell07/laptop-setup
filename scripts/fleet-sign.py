@@ -1168,4 +1168,5 @@ def socket_name():
 
 
 if __name__ == '__main__':
+    sys.pycache_prefix = '/dev/null/none'  # nor any cached byte code of a later import (PyYAML in .venv)
     sys.exit(main())
