@@ -744,9 +744,14 @@ trust_failed() {
 	trust_note "$1"
 }
 
-# Whether others can write folder $1: anyone but the user, or a group that is not the user's own
+# Whether others can write folder $1 (a link is followed): anyone but the user, or any group but the user's own, which
+# counts only when it is the user's private group (as on Fedora); a shared one (macOS staff, users) is others.
 others_write() {
-	[ -n "$(find "$1" -maxdepth 0 \( -perm -o=w -o \( -perm -g=w ! -group "$(id -gn)" \) \))" ]
+	if [ "$(id -gn)" = "$(id -un)" ]; then
+		[ -n "$(find -H "$1" -maxdepth 0 \( -perm -o=w -o \( -perm -g=w ! -group "$(id -gn)" \) \))" ]
+	else
+		[ -n "$(find -H "$1" -maxdepth 0 \( -perm -o=w -o -perm -g=w \))" ]
+	fi
 }
 
 # Why trusting folder $1, with the session starting in $2 inside it, would need a person; nothing when it can go ahead.
@@ -754,7 +759,7 @@ others_write() {
 # has never seen, with nobody at a terminal, and the caller chose the folder. The one risk guarded is someone else planting
 # such files, or swapping the folder: $1 and each folder down to the start must be the user's and not writable by others,
 # and each folder above $1 (up to the home folder) the user's or root's, not writable by others unless sticky (/tmp), and
-# holding no .claude, .mcp.json or CLAUDE.md of another user's, which the harness would also read there.
+# holding no .claude, .mcp.json, CLAUDE.md, CLAUDE.local.md or GEMINI.md of another user's, which a harness reads there too.
 trust_needs_owner() {
 	local top=$1 d=${2%/} f
 	[ -O "$top" ] || { echo "it is not yours"; return; }
@@ -769,9 +774,9 @@ trust_needs_owner() {
 	while :; do
 		d=$(dirname "$d")
 		[ "$d" != / ] && [ ! "$d" -ef "$HOME" ] || break
-		[ -O "$d" ] || [ -n "$(find "$d" -maxdepth 0 -user root)" ] || { echo "$d is not yours"; return; }
-		if others_write "$d" && [ -z "$(find "$d" -maxdepth 0 -perm -1000)" ]; then echo "others can write $d"; return; fi
-		for f in .claude .mcp.json CLAUDE.md; do
+		[ -O "$d" ] || [ -n "$(find -H "$d" -maxdepth 0 -user root)" ] || { echo "$d is not yours"; return; }
+		if others_write "$d" && [ -z "$(find -H "$d" -maxdepth 0 -perm -1000)" ]; then echo "others can write $d"; return; fi
+		for f in .claude .mcp.json CLAUDE.md CLAUDE.local.md GEMINI.md; do
 			if { [ -e "$d/$f" ] || [ -L "$d/$f" ]; } && [ -n "$(find "$d/$f" -maxdepth 0 ! -user "$(id -un)" ! -user root)" ]; then
 				echo "$d/$f is not yours"
 				return
@@ -863,9 +868,9 @@ trust_up() {
 # What run says when nobody can answer for untrusted project $1, and trust_needs_owner said $2 ($3 --add-dir: for an extra folder)
 trust_refusal() {
 	if [ "${3:-}" = --add-dir ]; then
-		echo "--add-dir $1 is not trusted in $HOMEDIR and $2, so no session is started with it: make it yours and not writable by others, or drop this --add-dir"
+		echo "--add-dir $1 is not trusted in $HOMEDIR and $2, so no session is started with it: make that folder yours and not writable by others, or drop this --add-dir"
 	else
-		echo "$1 is not trusted in $HOMEDIR and $2: make it yours and not writable by others, or pass another --dir (a session can write elsewhere by absolute path)"
+		echo "$1 is not trusted in $HOMEDIR and $2: make that folder yours and not writable by others, or pass another --dir (a session can write elsewhere by absolute path)"
 	fi
 }
 

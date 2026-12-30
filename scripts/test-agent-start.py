@@ -3558,6 +3558,16 @@ class AgentStartAddDirAndSettings(AgentStartBase):
         d.chmod(mode)
         return d.resolve()
 
+    def under_an_open_parent(self, name):
+        """A private folder whose parent others can write: trust refuses it, as it could be swapped or hold planted files."""
+        parent = self.work / f'open-{name}'
+        parent.mkdir(exist_ok=True)
+        parent.chmod(0o777)
+        d = parent / name
+        d.mkdir(exist_ok=True)
+        d.chmod(0o700)
+        return d.resolve()
+
     def settings_file(self, body=None, name='posture.json', mode=0o600):
         f = self.work / name
         f.write_text(body if body is not None else '{"permissions": {"deny": ["Bash(git push:*)"]}}\n')
@@ -4059,12 +4069,12 @@ class AgentStartAddDirAndSettings(AgentStartBase):
         self.assertEqual(self.add_trusted(state), sorted([str(self.work), str(out)]))
         self.start('stop', S)
         self.assertEqual(self.trusted(state), [str(self.work)])
-        # agent files above the folder that claude reads from there still refuse, naming the folder as passed
+        # the user's own agent files above the folder are no reason to refuse
         state.write_text('{"projects": {}}\n')
         (src / '.mcp.json').write_text('{}\n')
-        shutil.rmtree(self.home / 'calls')  # the refusal below must show that nothing started
-        result = self.refusal([*args[:1], '--add-dir', f'{out}/'], code=1, text=f'--add-dir {out}/ ({out}) is not trusted')
-        self.assertIn('.mcp.json would apply there too', result.stderr)
+        self.started(extra=args)
+        self.assertEqual(self.add_trusted(state), [str(out)])
+        self.start('stop', S)
         self.assertEqual(self.trusted(state), [])
 
     def test_an_add_dir_under_a_trusted_repository_top_is_trusted_even_with_agent_files_at_the_top(self):
@@ -4170,8 +4180,7 @@ class AgentStartAddDirAndSettings(AgentStartBase):
 
     def test_a_refusal_names_the_add_dir_as_it_was_passed(self):
         state = self.trust_state()
-        b = self.folder('mem-b')
-        (b / 'CLAUDE.md').write_text('x\n')
+        b = self.under_an_open_parent('mem-b')  # a parent others can write: the one refusal left for an --add-dir
         result = self.refusal(['--no-worktree', '--add-dir', f'{b}/'], code=1, text=f'--add-dir {b}/ ({b}) is not trusted')
         self.assertIn('drop this --add-dir', result.stderr)
         self.refusal(['--no-worktree', '--add-dir', f'{b}/'], code=1, text=f'--add-dir {b}/ ({b}) is not trusted', check=True)
@@ -4337,8 +4346,7 @@ exec {shutil.which('mv')} "$@"
 
     def test_a_refused_run_leaves_an_add_dir_grant_another_running_session_holds(self):
         state = self.trust_state()
-        a, b = self.folder('mem-a'), self.folder('mem-b')
-        (b / 'CLAUDE.md').write_text('x\n')
+        a, b = self.folder('mem-a'), self.under_an_open_parent('mem-b')
         self.started(name='t1', extra=['--no-worktree', '--add-dir', str(a)])
         for i, (extra, project) in enumerate((('--no-worktree', self.dir), ('--here', self.repo()))):
             result = self.start(*self.run_args(name=f'x{i}', dir=project, extra=[extra, '--add-dir', str(a), '--add-dir', str(b)]))
