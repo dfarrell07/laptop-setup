@@ -175,15 +175,20 @@ def read_staged(home):
     return staged
 
 
+def load_source(name, path):
+    """A module of this repository, compiled from the source file's own bytes: an import would run a __pycache__ .pyc that
+    matches the source's time and size, and those are gitignored, so no check here would show it."""
+    module = importlib.util.module_from_spec(importlib.util.spec_from_file_location(name, path))
+    exec(compile(read_regular(path), str(path), 'exec'), module.__dict__)
+    return module
+
+
 def repo_render(root, staged, machine):
     """{relative path: bytes}: what the repository's own scripts/stage-delegate-cron.py renders for `machine` at the staged generation,
     computed in this process."""
     path = root / 'scripts/stage-delegate-cron.py'
     try:
-        spec = importlib.util.spec_from_file_location('fleet_sign_stage', path)
-        module = importlib.util.module_from_spec(spec)
-        # the source as it is now, never a cached .pyc whose size and time still match an edit
-        exec(compile(read_regular(path), str(path), 'exec'), module.__dict__)
+        module = load_source('fleet_sign_stage', path)
         return module.render(machine, module.generation_of(staged['delegate-cron']))
     except (Exception, SystemExit) as err:  # the stager exits with its own message for a prompt it cannot place
         raise Refusal(f'cannot render what the repository stages for {machine} with {path} ({safe(err)}): fix the repository or run '
@@ -464,9 +469,7 @@ def agent_summary(root, files):
     """One line per agent of the staged spec, parsed (machine, name, pair, content class, mode, posture, how it runs, folder), so the owner reads the
     effect and not only the YAML. [] when the spec cannot be parsed: swarm_digest refuses such a spec before the yes."""
     try:
-        spec = importlib.util.spec_from_file_location('fleet_sign_agent_swarm', root / 'roles/claude/files/agent-swarm.py')
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = load_source('fleet_sign_agent_swarm', root / 'roles/claude/files/agent-swarm.py')
         data = module.parse_yaml(files.get('swarm.yml', b''))
         lines = []
         for machine, body in (data.get('machines') or {}).items():
@@ -627,16 +630,11 @@ def swarm_digest(root, files, home=None):
     spec with another digest, an installed tool that differs from the repository's included. It needs PyYAML (the make target
     prefers .venv/bin/python3); without it, or for a spec the module cannot read, the command refuses before the yes."""
     path = root / 'roles/claude/files/agent-swarm.py'
-    keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # loading the module must not write a __pycache__ into the checkout
     try:
-        spec = importlib.util.spec_from_file_location('fleet_sign_agent_swarm', path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = load_source('fleet_sign_agent_swarm', path)
     except Exception as err:
         raise Refusal(f'cannot load {path} to compute the spec digest ({safe(err)}): run with a Python that has PyYAML, '
                       f'such as .venv/bin/python3 scripts/fleet-sign.py --key ...') from None
-    finally:
-        sys.dont_write_bytecode = keep
     try:
         raw = files['swarm.yml']
         data = module.parse_yaml(raw)
@@ -668,17 +666,12 @@ def signing_keygen(root):
     picked = {}
     for tool in ('delegate-cron', 'agent-swarm'):
         path = root / f'roles/claude/files/{tool}.py'
-        keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # loading the module must not write a __pycache__ into the checkout
         try:
-            spec = importlib.util.spec_from_file_location(f'fleet_sign_{tool.replace("-", "_")}_keygen', path)
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
+            module = load_source(f'fleet_sign_{tool.replace("-", "_")}_keygen', path)
             select = module.trusted_ssh_keygen
         except Exception as err:
             raise Refusal(f'cannot load the trusted ssh-keygen selection of {tool} sign from {path} ({safe(err)}): run with a Python '
                           'that has PyYAML, such as .venv/bin/python3 scripts/fleet-sign.py --key ...') from None
-        finally:
-            sys.dont_write_bytecode = keep
         try:
             picked[tool] = select(sign=True)
         except Exception as err:  # the tool's own CronError or SwarmError
@@ -890,7 +883,7 @@ BURNER_STEP = 'make apply CHUNK=delegate_cron NOKEY=1 NOSUDO=1'
 def remove_burner(make, logpath, env, root, out):
     """The delegate_cron apply that takes the lapse burner away once the catalog is verified, for a run that ends before its own."""
     out('fleet-sign: apply delegate_cron again: the scheduler is live, so the lapse burner has to go (no touch) ...')
-    with open(logpath, 'a') as log:
+    with open(logpath, 'a', opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW, 0o666)) as log:
         run('apply delegate_cron again', [make, *BURNER_STEP.split()[1:]], log, env, cwd=root, out=out)
 
 
@@ -1071,7 +1064,8 @@ def main(argv=None, tty=None, ask=input, out=print, home=None, root=None, make='
     step = 'start'
     cron_live = swarm_live = False
     try:
-        with open(logpath, 'w') as log:
+        logpath.unlink(missing_ok=True)  # never through a link someone left there: 'x' creates the file or fails
+        with open(logpath, 'x') as log:
             if restage:  # fleet-post-sign compares the installed files with staging
                 step = 'stage again'
                 out(f'fleet-sign: {step} (staging differed from this checkout) ...')
