@@ -242,7 +242,8 @@ class CollectTests(unittest.TestCase):
         self.assertEqual([scene['tide'][k] for k in ('height', 'rising', 'from', 'to', 'level')], [2.0, True, 0.0, 4.0, '2.0 ft'])
         self.assertEqual(scene['air'], {'text': '10°C', 'detail': 'Heavy rain, feels 3°', 'cloud': 0.86, 'kind': 'rain',
                                         'heavy': True})
-        self.assertEqual((scene['wind']['text'], scene['wind']['toward']), ('9 mph NW offshore, gusts 25', 0))
+        self.assertEqual([scene['wind'][k] for k in ('text', 'toward', 'side', 'title')],
+                         ['9 mph NW, gusts 25 \u00b7 bugs likely', 0, 'behind', 'Wind off the land'])
         self.assertEqual({k: scene['waves'][k] for k in ('every', 'text', 'length')},
                          {'every': '6 s', 'text': '3.4 ft', 'length': '101 ft'})
         self.assertEqual(scene['waves']['depth'], '10 ft')
@@ -261,15 +262,20 @@ class CollectTests(unittest.TestCase):
 
     def test_the_wind_blows_as_it_is_seen_from_the_beach(self):
         now = utc(2026, 12, 29, 15)
-        # a beach that faces south: a north wind blows out to sea, a south wind at the viewer, a west wind to the left (east)
-        for source, faces, toward, side in ((0, 180, 0, 'N offshore'), (180, 180, -180, 'S onshore'), (270, 180, -90, 'W along the beach'),
-                                            (90, 180, 90, 'E along the beach'), (225, 180, -135, 'SW onshore'), (270, 350, 100, None),
-                                            (350, 10, 160, 'N onshore')):
+        # a beach that faces south: a north wind comes off what lies inland, a south wind off the ocean, a west wind along the shore
+        for source, faces, toward, side in ((0, 180, 0, 'behind'), (180, 180, -180, 'ocean'), (270, 180, -90, 'along'),
+                                            (90, 180, 90, 'along'), (225, 180, -135, 'ocean'), (315, 190, -55, 'behind'),
+                                            (270, 350, 100, 'along'), (350, 10, 160, 'ocean')):
             air = {'current': {**self.AIR, 'wind_direction_10m': source}}
-            wind = self.beach(now, self.sources(now), (air, 0), faces=faces)['scene']['wind']
-            self.assertEqual(wind['toward'], toward, (source, faces))
-            if side:
-                self.assertEqual(wind['text'], f'9 mph {side}, gusts 25')
+            wind = self.beach(now, self.sources(now), (air, 0), faces=faces, behind='sound')['scene']['wind']
+            self.assertEqual((wind['toward'], wind['side']), (toward, side), (source, faces))
+            self.assertEqual(wind['title'], {'behind': 'Wind off the sound', 'ocean': 'Wind off the ocean',
+                                             'along': 'Wind along the shore'}[side])
+            self.assertEqual('bugs' in wind['text'], side == 'behind')
+        # no bugs in the cold, or in a stiff wind
+        for more in ({'temperature_2m': 4}, {'wind_speed_10m': 20}):
+            air = {'current': {**self.AIR, 'wind_direction_10m': 0, **more}}
+            self.assertNotIn('bugs', self.beach(now, self.sources(now), (air, 0), faces=180)['scene']['wind']['text'])
 
     def test_negative_waves_leave_the_water_temperature_and_tide(self):
         for height in (-2, -0.01):
@@ -464,6 +470,14 @@ class CollectTests(unittest.TestCase):
         now = utc(2027, 1, 16, 15)
         card = self.beach(now, self.sources(now), creatures=given)
         self.assertEqual(card['scene']['life'], ['bird', 'bird', 'sparkles', 'fish'])  # not what takes luck
+
+    def test_animals_are_ordered_by_where_they_stand_in_their_own_year(self):
+        def animal(name, january, rest):
+            return {'name': name, 'chance': [january] + [rest] * 11}
+        given = [animal('Common at its low', 90, 99), animal('Rare at its best', 5, 1)]
+        rows = collect.animals(given, dt.date(2027, 1, 16))[0]
+        self.assertEqual([r['text'] for r in rows[1:]], ['Rare at its best', 'Common at its low'])
+        self.assertEqual(rows[0]['columns'], ['low', 'over the year', 'high', 'now'])
 
     def test_weather_has_a_curve_of_hours_and_a_range_for_each_day(self):
         now = NOW + 900
