@@ -15,15 +15,11 @@ reports "conversation resumed" (the same session id is back under a new pid) and
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 import time
 
 MIN_PREFIX = 6
-# the only flags a relaunch copies from the running process (value flags take one word)
-VALUE_FLAGS = {"--model", "--permission-mode", "-n", "--name", "--autocompact"}
-BOOL_FLAGS = {"--remote-control", "--no-chrome"}
 ID_CHARS = re.compile(r"[0-9A-Za-z-]{1,36}")
 
 
@@ -106,82 +102,10 @@ def resolve(selector, records):
     return pick[0]
 
 
-def argv_of(pid):
-    """The exact argument list of a process (never a space-joined ps line): /proc on Linux, KERN_PROCARGS2 on macOS."""
-    try:
-        with open("/proc/%d/cmdline" % pid, "rb") as handle:
-            raw = handle.read()
-        return [os.fsdecode(w) for w in raw.split(b"\0")[:-1]] if raw.endswith(b"\0") else None
-    except OSError:
-        pass
-    if sys.platform != "darwin":
-        return None
-    try:
-        import ctypes
-        libc = ctypes.CDLL(None, use_errno=True)
-        size = ctypes.c_size_t(0)
-        mib = (ctypes.c_int * 3)(1, 49, pid)  # CTL_KERN, KERN_PROCARGS2
-        if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0) != 0:
-            return None
-        buf = ctypes.create_string_buffer(size.value)
-        if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) != 0:
-            return None
-        raw = buf.raw[:size.value]
-        argc = int.from_bytes(raw[:4], sys.byteorder)
-        rest = raw[4:]
-        rest = rest[rest.index(b"\0"):].lstrip(b"\0")  # skip the executable path and its padding
-        words = rest.split(b"\0")
-        return [os.fsdecode(w) for w in words[:argc]] if len(words) >= argc else None
-    except (OSError, ValueError, ImportError, AttributeError):
-        return None
-
-
-def is_claude_argv(argv):
-    """The program is claude (by name, a versions/ binary) or node running a claude script."""
-    if not argv:
-        return False
-    first = os.path.basename(argv[0])
-    if first == "claude" or "/claude/versions/" in argv[0]:
-        return True
-    return first == "node" and len(argv) > 1 and os.path.basename(argv[1]) == "claude"
-
-
-def relaunch_flags(argv):
-    """The allowlisted flags of a running claude argument list, or a refusal: never wider than the process had.
-    Any other flag, a bare word (a prompt) or a value that starts with a dash refuses."""
-    if not is_claude_argv(argv):
-        raise Refused("the process is not a claude program, or its arguments cannot be read")
-    args = argv[2:] if os.path.basename(argv[0]) == "node" else argv[1:]
-    flags, i = [], 0
-    while i < len(args):
-        word, value = args[i], None
-        if word.startswith("--") and "=" in word:
-            word, _, value = word.partition("=")
-        if word in BOOL_FLAGS and value is None:
-            flags.append(word)
-        elif word in VALUE_FLAGS:
-            if value is None:
-                i += 1
-                value = args[i] if i < len(args) else None
-            if not value or value.startswith("-"):
-                raise Refused("flag %s has no usable value in the process arguments" % word)
-            flags += [word, value]
-        elif word in ("--continue", "-c") and value is None:
-            pass  # how it was started; the relaunch always resumes by id
-        elif word in ("--resume", "-r"):
-            # attached (--resume=ID) or the next word, unless that is another flag
-            if value is None and i + 1 < len(args) and not args[i + 1].startswith("-"):
-                i += 1
-        else:
-            raise Refused("the process has %s, which a recovery does not copy: it would start narrower or wider" % clean(word, 30))
-        i += 1
-    return flags
-
-
 NO_REMOTE_CONTROL = {".claude-work"}  # Vertex homes: Claude starts normally there and Remote Control stays off
 
 
-def plan(record, roots, argv=None, caller_accounts=None, flags=True):
+def plan(record, roots, caller_accounts=None):
     """What a recovery would do for RECORD, or Refused (checked before anything is stopped)."""
     if record["status"] != "idle":
         raise Refused("the session is %s: a recovery stops only an idle one" % record["status"])
@@ -194,20 +118,8 @@ def plan(record, roots, argv=None, caller_accounts=None, flags=True):
         raise Refused("the account %s is not allowed for this caller" % record["account"])
     if record["account"] in NO_REMOTE_CONTROL:
         raise Refused("a Vertex work session has no Remote Control: there is nothing to reattach")
-    # --run hands the relaunch to agent-start, which uses its own record of the session's flags, not this process's
-    if flags:
-        words = argv if argv is not None else argv_of(record["pid"])
-        flags = relaunch_flags(words)
-        if "--remote-control" not in flags:
-            flags.append("--remote-control")
-    else:
-        flags = []
-    mode = flags[flags.index("--permission-mode") + 1] if "--permission-mode" in flags else None
     return {"id": record["id"], "account": record["account"], "config_dir": record["config_dir"], "cwd": cwd,
-            "name": record["name"], "pid": record["pid"], "mode": mode, "flags": flags,
-            "bridge_attached": bool(record["bridge"]),
-            "steps": [] if not flags else ["stop pid %d with SIGTERM (up to 20 s, never SIGKILL) after re-matching pid, start time and id" % record["pid"],
-                      "relaunch in place in %s: claude --resume %s %s" % (cwd, record["id"], shlex.join(flags))]}
+            "name": record["name"], "pid": record["pid"], "bridge_attached": bool(record["bridge"])}
 
 
 # the default folder names; a machine that moves a home fails safe here (refused), never onto another account
@@ -308,7 +220,7 @@ def main(argv):
         state = os.environ.get("AGENTD_AGENT_START_STATE", os.path.expanduser("~/.local/state/agent-start"))
         roots = [os.path.expanduser(r) for r in os.environ.get("AGENTD_ROOTS", "~/src:" + os.path.join(state, "worktrees")).split(":") if r]
         accounts = [a for a in os.environ.get("AGENTD_ACCOUNTS", "").split(":") if a] or None
-        planned = plan(record, roots, caller_accounts=accounts, flags=False)
+        planned = plan(record, roots, caller_accounts=accounts)
         if argv[3] == "--dry-run":  # the same checks --run makes, ending before anything is stopped
             planned["session"] = agent_start_session(record, state)
             planned["steps"] = ["agent-start resume %s --session-id %s --pid %d (SIGTERM, up to AGENT_START_RESUME_WAIT s, never SIGKILL)"
