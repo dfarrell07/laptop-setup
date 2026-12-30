@@ -2435,15 +2435,17 @@ class RenderedConfigTests(unittest.TestCase):
                 self.assertEqual(items['upd'], {'drawing': 'off'})
                 width = sum(int(v.get('label.width', len(v['label'].replace('⚡', 'vv')) * 7.826 + 13)) + 1
                             for v in items.values() if v['drawing'] == 'on')
-                if level < 6:
+                if level < 7:
                     self.assertLessEqual(width, room)
                 levels.append(level)
                 totals.append(labels)
-            self.assertEqual(levels, [1, 2, 3, 4, 5, 6])
+            self.assertEqual(levels, [1, 2, 3, 4, 5, 6, 7])
             self.assertEqual(totals[0]['ai'], 'CLD 5 CDX 1')
-            self.assertEqual(totals[0]['net'], 'NET ↓6K ↑3K')
+            self.assertEqual(totals[0]['net'], self.FIT_FIELDS['net'][0])  # the totals stay through the levels
+            self.assertEqual(totals[1]['net'], 'NET ↓6 ↑3 SUM ↓ 54M 310M 1.2G ↑ 2.1M 9.0M 40M')
+            self.assertEqual(totals[5]['net'], '↓6 ↑3 SUM ↓ 54M 310M 1.2G ↑ 2.1M 9.0M 40M')
             self.assertEqual(totals[4]['load'], '1.20 1.10 1.00')  # all three load averages until the last level
-            self.assertEqual(totals[5], {item: last for item, (_, last) in self.FIT_FIELDS.items()})
+            self.assertEqual(totals[6], {item: last for item, (_, last) in self.FIT_FIELDS.items()})  # then they go
             level, items = refit(4000)  # room again: back to the clear forms
             self.assertEqual(level, 0)
             self.assertEqual({item: v['label'] for item, v in items.items() if v['drawing'] == 'on'},
@@ -2501,7 +2503,7 @@ class RenderedConfigTests(unittest.TestCase):
     def test_sketchybar_ticking_values_do_not_move_their_neighbours(self):
         net = ('NET ↓999K ↑9.9M SUM ↓ 1.6M 500M 14M ↑ 3.0M 7.5M 16M', 'NET ↓0K ↑16K SUM ↓ 17M 5.1M 14M ↑ 3.0M 7.6M 16M',
                'NET ↓1.0M ↑2.0M SUM ↓ 1.7M 5.1M 14M ↑ 3.0M 7.6M 16M')
-        for level in range(7):  # the shortened texts drop units: each level keeps widths of its own
+        for level in range(8):  # the shortened texts drop units: each level keeps widths of its own
             texts = self.sketchybar_shown('net', [(1000, label) for label in net], level)
             self.assertEqual({len(t) for t in texts}, {len(texts[0])}, texts)
 
