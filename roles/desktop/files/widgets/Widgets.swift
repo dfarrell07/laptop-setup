@@ -156,7 +156,7 @@ final class BoardView: NSView {
         NSBezierPath(roundedRect: rect, xRadius: rect.height / 2, yRadius: rect.height / 2)
     }
 
-    // The points as a line in plot (the lowest value at its bottom): "heat" colors it by temperature under the marks' icons,
+    // The points as a line in plot (the lowest value at its bottom): "heat" colors it by temperature,
     // "sea" is the tide with a line at now and the next turns marked.
     func draw(_ chart: Chart, _ rect: NSRect) {
         let heat = chart.kind == "heat", sea = chart.kind == "sea"
@@ -647,7 +647,7 @@ extension BoardView {
             draw()
             NSGraphicsContext.restoreGraphicsState()
         }
-        let up = scene.sun?.up ?? 20, cloud = scene.air?.cloud ?? 0
+        let up = scene.sun?.up ?? 20, cloud = min(max(scene.air?.cloud ?? 0, 0), 1)
         let light = ease((up + 10) / 18), dark = ease((-up - 4) / 8)
         let life = scene.life ?? [], kind = scene.air?.kind ?? "", speed = scene.wind?.speed ?? 0
         // where the wind blows, as seen: to the right (1) or the left (-1), and out to sea (1) or in from it (-1)
@@ -761,6 +761,7 @@ extension BoardView {
         let height = CGFloat(min(max(scene.waves?.height ?? 0, 0), 9))
         for i in 0..<(scene.waves == nil ? 0 : min(1 + Int(height), 4)) {  // breakers: more and higher ones in a higher sea
             let y = water - (9 + CGFloat(i) * 10) * k, thick = min(1.2 + height * 0.45, 4.5) * (1 - CGFloat(i) * 0.18) * k
+            if y - thick * 3 < horizon + 16 { continue }  // no surf in the sky where the sea is narrow
             let line = shore(y)
             for part in 0..<3 {  // a dark face under a curling white lip, and its foam breaking up
                 let from = Int(CGFloat(line.count) * (CGFloat(part) + scatter(i * 3 + part, 10) * 0.45) / 3)
