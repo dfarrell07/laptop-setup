@@ -183,6 +183,13 @@ class AgentHandoffTests(unittest.TestCase):
         self.env['CLAUDE_CODE_SESSION_ID'] = 'zzzzzzzz-9'  # unregistered: unnamed, never the parent's handoff
         self.assertRegex(Path(self.run_it('path').stdout.strip()).name, r'^src_proj-[0-9a-f]{10}\.md$')
 
+    def test_a_delegate_child_inside_an_agent_start_session_is_not_that_session(self):
+        self.agent_start_env('Parent Role', self.repo)
+        parent = Path(self.run_it('path').stdout.strip())
+        self.assertRegex(parent.name, r'^named-Parent_Role-')
+        self.env['DELEGATE_DEPTH'] = '1'  # delegate's children inherit AGENT_* and are not the session
+        self.assertRegex(Path(self.run_it('path').stdout.strip()).name, r'^src_proj-[0-9a-f]{10}\.md$')
+
     def test_an_incomplete_agent_start_environment_names_nobody(self):
         for env in ({'AGENT_NAME': 'X'}, {'AGENT_START_SESSION': 's', 'AGENT_NAME': 'X'},
                     {'AGENT_START_SESSION': 's', 'AGENT_NAME': ' ', 'AGENT_START_DIR': str(self.repo)},
