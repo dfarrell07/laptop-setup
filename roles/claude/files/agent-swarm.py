@@ -2919,9 +2919,9 @@ def cmd_ensure(args, settings):
                     out['started'] += 1
                     book['dead'].pop(agent['name'], None)
                     book['refused'].pop(agent['name'], None)
-            if not save_book() and not book.get('damaged'):
+            if not save_book():
                 out['result'] = 'failed'
-        elif not plan_only and not save_book() and not book.get('damaged'):  # nothing to start: keep the dead-since times
+        elif not plan_only and not save_book():  # nothing to start: keep the dead-since times (a damaged book keeps none, so none is ever due)
             out['result'] = 'failed'
         if not enabled and out['result'] == 'ok':
             out['result'] = 'disabled'

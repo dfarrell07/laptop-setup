@@ -3971,6 +3971,14 @@ class Ensure(Snapshot):
             self.assertIn('is damaged', err)
             self.assertEqual((self.state / SWARM.ENSURE_STARTS).read_text(), text)
 
+    def test_a_damaged_book_fails_the_run_while_an_agent_is_dead(self):
+        # its dead-since time cannot be kept, so its 10 minutes never end and it would stay down with the record saying ok
+        self.row('ended')
+        (self.state / SWARM.ENSURE_STARTS).write_text('')
+        for _ in range(3):
+            _, data, _ = self.ensure(expect=1)
+            self.assertEqual((data['result'], data['agents'][0]['state'], self.calls()), ('failed', 'dead', []))
+
     def test_the_book_keeps_numbers_only(self):
         now = time.time()
         self.book(starts={'chief': [True, 'x', None, now - 10, now - 20, now - 30]}, dead={'chief': True, 'x': 'y'})
