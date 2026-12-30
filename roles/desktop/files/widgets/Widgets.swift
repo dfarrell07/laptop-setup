@@ -631,6 +631,84 @@ extension BoardView {
             oval(white, 18, 7.5, 5.6, 5.6)
             paint(0x3a302d, [15,7.5,21,7.5], stroke: 1.6)  // the eye stripe
             paint(gold, [17,5], [18,2.5], [19,5])
+        case "laughinggull", "ringbill":
+            let hood = name == "laughinggull", bill: UInt32 = hood ? 0xee4340 : gold
+            for x in [17,22] as [CGFloat] { paint(hood ? 0xe26055 : gold, [x,18,x,26,x-4,26], stroke: 1.5) }
+            paint(white, [8,10], [7,1,18,0,19,9], [20,12,28,13,35,15], [25,23,8,24,8,10])
+            paint(hood ? slate : grey, [14,14], [18,8,25,13,34,12], [30,17,18,20,14,14])
+            paint(black, [24,13,35,11,32,14,35,15,26,17])
+            if hood {
+                paint(black, [7,9], [7,0,19,0,19,9], [16,13,9,15,7,9])
+                paint(white, [10,5,13,4.5], stroke: 1)
+            } else { oval(white, 13, 8, 11, 11) }
+            paint(bill, [0,11,1,6,11,6,11,11,3,11,1,12.5])
+            if !hood { paint(black, [3,7,5.5,7,5.5,10,3,10]) }
+            eye(11, 7.5, hood ? white : gold)
+        case "cormorant":
+            paint(grey, [1,5,10,9,18,12,26,9,35,5], stroke: 1.6)
+            paint(slate, [15,13,15,5], [14,0,21,1,21,6], [21,13], stroke: 2)
+            paint(black, [0,5,10,9,18,12,26,9,36,5,34,13,32,11,31,16,29,14,27,18,21,16,
+                          22,26,14,26,15,16,9,18,7,14,5,16,4,11,2,13])
+            for side in [-1,1] as [CGFloat] {
+                paint(slate, [18,13,18+side*9,11,18+side*14,8], stroke: 1.6)
+                let x = 18+side*3
+                paint(sand, [x,21,x+side,24,x+side*4,24], stroke: 1.2)
+            }
+            oval(0x394457, 18, 15, 9, 13)
+            paint(black, [15,16,15,5,20,4,21,16])
+            oval(black, 17, 5, 8, 7)
+            paint(sand, [7,6,8,4,14,4,14,6,9,6,8,8])
+            paint(0xff892b, [12,6,17,5,16,10,14,9])
+            eye(16, 4, 0x78dbcf)
+        case "royaltern":
+            paint(white, [11,11], [11,1,24,1,24,10], [23,14,30,15,36,20], [18,27,11,22,11,11])
+            paint(0xb5c5cf, [20,17], [23,11,30,16,36,20], [29,19,25,23,20,17])
+            paint(black, [11,9], [12,2,21,1,29,6], [24,6,30,10,25,9,28,13,20,10])
+            paint(0xff8520, [0,13,10,8,14,9,12,12,2,14])
+            eye(15, 9)
+        case "turnstone":
+            paint(0xff892b, [16,18,13,25,9,25], stroke: 2)
+            paint(0xff892b, [20,18,23,25,19,25], stroke: 2)
+            paint(white, [5,11], [5,4,13,3,16,10], [20,11,24,10,34,13], [27,22,11,25,5,11])
+            paint(black, [5,10,9,9,12,12,16,9,20,12,14,20,8,17])
+            paint(black, [6,8], [7,4,14,4,16,10], [11,7,10,8,6,8])
+            paint(black, [16,14], [21,8,26,11,34,13], [28,16,22,19,16,14])
+            paint(0xc46836, [16,13,21,10,27,12,23,16])
+            paint(white, [25,12,28,12,26,16,23,16])
+            paint(slate, [0,12,6,9,7,12])
+            paint(ink, [0,12,6,10,7,12])
+            eye(9, 9)
+        case "oystercatcher":
+            for x in [21,25] as [CGFloat] { paint(0xf5a7a8, [x,17,x-1,26,x-4,26], stroke: 1.6) }
+            paint(white, [14,13,33,13], [29,23,16,23,14,13])
+            paint(slate, [11,9], [11,2,21,1,22,9], stroke: 1.6)
+            paint(black, [11,9], [11,2,21,1,22,9], [25,11,30,10,36,14], [27,15,20,10,18,19], [12,17,11,12,11,9])
+            paint(0x544d4d, [19,13], [23,8,28,10,35,14], [27,14,24,18,19,13])
+            paint(0xff5024, [0,11,12,7,14,10,0,13])
+            eye(15, 8, 0xff6729)
+            oval(gold, 15, 8, 1.6, 1.6)
+        case "skimmer":
+            paint(white, [10,15], [11,7,17,9,20,11], [25,13,30,10,36,12], [28,16,18,19,10,15])
+            paint(black, [10,13], [11,6,16,9,20,10], [26,10,31,12,36,10], [27,15,20,10,10,13])
+            paint(slate, [17,11,22,2,35,0,26,5,23,12])
+            paint(black, [18,14,24,13,34,20,24,18])
+            paint(0xff5426, [12,11,14,14,7,20,5,16])
+            paint(slate, [2,17,6,15,9,17,1,24,5,18])
+            paint(ink, [2,17,6,15,9,17,2,23,6,17])
+            eye(14, 11)
+            paint(0x84c5db, [1,23], [9,25,20,21,34,23], stroke: 1.5)
+            paint(ice, [2,23,7,21], stroke: 1)
+        case "egret":
+            for x in [23,27] as [CGFloat] {
+                paint(grey, [x,17,x-1,27,x-4,27], stroke: 1.9)
+                paint(ink, [x,17,x-1,27,x-4,27], stroke: 1.1)
+            }
+            paint(white, [17,17], [9,11,24,10,14,5], stroke: 4)
+            oval(white, 12, 4, 8, 6)
+            paint(gold, [0,5,9,3,9,6])
+            eye(11, 4, gold)
+            paint(white, [13,14], [15,12,23,10,34,17], [24,21,14,22,13,14])
+            paint(ice, [19,14], [25,11,29,15,35,18], [28,16,25,20,19,14])
         case "sanderling", "willet":
             let raised = name == "willet", x: CGFloat = raised ? 14 : 10
             if raised {
@@ -705,6 +783,54 @@ extension BoardView {
             paint(0x494655, [20,12,34,11,28,26])
             paint(0x88716a, [20,12,24,12,28,26])
             paint(0xc2a18d, [20,12,28,26,34,11], stroke: 0.7)
+        case "coquina":
+            for side in [-1,1] as [CGFloat] {
+                NSGraphicsContext.saveGraphicsState()
+                let mirror = NSAffineTransform()
+                mirror.translateX(by: 18, yBy: 0)
+                mirror.scaleX(by: side, yBy: 1)
+                mirror.concat()
+                paint(side < 0 ? 0xffc372 : 0xd6a0da, [1,12], [6,2,14,2,17,9], [18,15,9,22,1,23])
+                paint(white, [1,21], [7,20,14,14,17,10], stroke: 1.5)
+                paint(white, [1,18], [6,16,11,11,14,6], stroke: 1.5)
+                paint(white, [1,15,10,5], stroke: 1.5)
+                paint(0x975c6b, [1,13,8,6,1,18])
+                NSGraphicsContext.restoreGraphicsState()
+            }
+        case "sharktooth":
+            paint(0x483f44, [6,8,17,4,30,9], [23,13,22,21,18,27], [15,22,13,13,6,8])
+            paint(ink, [10,9,26,9,18,27])
+            paint(grey, [9,10,18,26,26,10], stroke: 1.2)
+            paint(ice, [12,11,16,12,18,22])
+            paint(sand, [4,12], [3,1,8,0,17,5], [26,0,32,2,32,12], [26,12,21,8,17,9], [11,9,9,13,4,12])
+            paint(0xb68866, [6,10], [11,7,17,9,17,5], [18,8,25,6,30,10], stroke: 1.3)
+        case "whelk":
+            paint(sand, [4,11,2,7,7,7,7,3,11,5,15,0,18,5,24,3,23,8,28,10,25,13],
+                  [24,19,29,23,35,26], [19,24,13,21,6,18])
+            paint(0xb87247, [6,16], [12,18,14,6,23,10], [14,4,11,15,6,12])
+            paint(0xffe1b0, [5,10], [10,12,13,3,22,7], [13,0,11,10,5,10])
+            paint(0x914c39, [10,18], [17,13,22,7,24,15], [23,21,29,23,35,26], [20,21,18,16,10,18])
+            paint(0xffad72, [12,18], [21,13,21,11,22,16], [22,19,18,15,12,18])
+        case "sanddollar":
+            oval(0xc5a886, 18, 14, 27, 27)
+            oval(0xffedca, 18, 13, 26, 25)
+            for i in 0..<5 {
+                NSGraphicsContext.saveGraphicsState()
+                let turn = NSAffineTransform()
+                turn.translateX(by: 18, yBy: 13)
+                turn.rotate(byDegrees: CGFloat(i)*72)
+                turn.concat()
+                paint(0xa67159, [0,0], [-5,-5,-2,-9,0,-10], [2,-9,5,-5,0,0])
+                paint(sand, [0,-2,0,-7], stroke: 1)
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            oval(white, 18, 13, 3, 3)
+        case "seastar":
+            paint(0xf08048, [1,10,13,9,18,0,22,9,35,10,25,17,29,27,18,21,7,27,11,16])
+            for (x,y) in [(18,5),(18,9),(18,13),(7,12),(12,13),(24,13),(29,12),(14,17),(11,22),(22,17),(25,22)] {
+                oval(0xffd49c, CGFloat(x), CGFloat(y), 2.4, 2.4)
+            }
+            oval(0xc25036, 18, 17, 3, 3)
         case "eggcase":
             for x in [4,15] as [CGFloat] {
                 let d: CGFloat = x == 4 ? -2 : 2
@@ -749,6 +875,72 @@ extension BoardView {
                     oval(0x8986d5, x, y, 3.5, 2.8)
                 }
             }
+        case "manowar":
+            for i in [0,1,2,3] as [CGFloat] {
+                let x = 8+i*4
+                paint(i == 1 ? 0xd297ff : 0x778bfc, [x,11], [x-7,20,x+9,14,x+5,21],
+                      [x+2,27,x+9,20,x+12,26-i], stroke: 1.3)
+            }
+            paint(0x8b73f0, [2,12], [6,4,13,7,18,2], [23,5,26,2,33,12], [30,17,7,17,2,12])
+            paint(0x7ed7ff, [2,12], [13,6,25,13,33,12], [29,18,8,18,2,12])
+            paint(0xf4afff, [6,8,13,6,18,2,25,5,29,8], stroke: 1.5)
+            oval(ice, 11, 11, 8, 2)
+        case "combjelly":
+            oval(0x96cada, 18, 14, 21, 26)
+            oval(0x455b78, 18, 14, 19, 24)
+            let colors: [UInt32] = [0xff8ab4, gold, 0x79f5c6, 0x69caff, 0xdba1ff]
+            for side in [-1,1] as [CGFloat] {
+                for (i,offset) in [4,7,8,8,7].enumerated() {
+                    let y = 4+CGFloat(i)*4
+                    let x = 18+side*CGFloat(offset)
+                    paint(colors[i], [x,y,x+side*(2-CGFloat(i)),y+3], stroke: 1.6)
+                    paint(colors[i], [18+side*3,y,18+side*3,y+3], stroke: 1.6)
+                }
+            }
+        case "monarch":
+            for side in [-1,1] as [CGFloat] {
+                NSGraphicsContext.saveGraphicsState()
+                let mirror = NSAffineTransform()
+                mirror.translateX(by: 18, yBy: 0)
+                mirror.scaleX(by: side, yBy: 1)
+                mirror.concat()
+                paint(ink, [0,15], [-8,10,-1,27,-13,25], [-19,23,-15,17,-13,14], [-17,10,-21,-2,-12,1],
+                      [-6,3,-3,9,0,15])
+                paint(0xff8625, [-1,14], [-7,6,-11,4,-14,5], [-13,14,-9,13,-1,14])
+                paint(0xff9a30, [-2,15], [-11,13,-14,18,-12,21], [-8,25,-4,20,-2,15])
+                paint(ink, [-3,14,-10,10,-14,10], stroke: 1.2)
+                paint(ink, [-10,10,-9,6], stroke: 1)
+                paint(ink, [-3,15,-12,19], stroke: 1.2)
+                paint(ink, [-7,17,-7,22], stroke: 1)
+                for (x,y) in [(-14,3),(-16,6),(-15,10),(-14,17),(-14,21),(-11,24),(-7,23)] {
+                    oval(white, CGFloat(x), CGFloat(y), 1.6, 1.6)
+                }
+                paint(grey, [0,10,-3,5], stroke: 1)
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            oval(black, 18, 15, 3.5, 15)
+        case "horseshoe":
+            paint(sand, [20,15,36,26,19,18])
+            paint(0x967451, [11,16,23,7,23,11,27,10,26,14,29,14,25,17,26,20,22,20,21,23,18,21,17,24,14,21])
+            paint(0xb58d61, [10,25], [0,22,0,11,6,6], [11,1,20,2,26,4], [19,9,12,16,10,25])
+            paint(sand, [5,20], [1,10,11,3,20,5], stroke: 1.6)
+            paint(0x77563e, [6,11,16,16,13,9])
+            oval(black, 8, 16, 2, 3)
+            oval(black, 14, 7, 3, 2)
+        case "fiddler":
+            for i in [0,1,2] as [CGFloat] {
+                paint(0xc58363, [21,16+i*2,14-i,17+i*2,11-i,22+i*2], stroke: 1.7)
+                paint(0xc58363, [28,16+i*2,34-i,16+i*2,35-i,21+i*2], stroke: 1.7)
+            }
+            for x in [21,27] as [CGFloat] {
+                paint(sand, [x,15,x,9], stroke: 2)
+                eye(x, 9)
+            }
+            paint(0xa46653, [16,13,32,13,29,21,19,21])
+            paint(sand, [18,14,30,14,27,17,21,17])
+            paint(0xf39851, [19,18], [5,24,-3,11,3,2], [6,10,9,10,15,4], [16,9,10,14,6,12], [8,17,15,15,19,18])
+            paint(0xffe4b7, [3,2], [6,10,10,9,15,4], [14,12,1,16,3,2])
+            paint(sand, [29,15,31,9,33,12,35,9,35,14])
         case "ghostcrab":
             for side in [-1,1] as [CGFloat] {
                 for i in [0,1,2] as [CGFloat] {
@@ -824,6 +1016,47 @@ extension BoardView {
             fish(0x9baab1, 5, grey, fork: 35)
             paint(white, [3,16,3,21], stroke: 1.4)
             paint(ice, [9,10,14,1], stroke: 1.1)
+        case "weakfish":
+            paint(slate, [9,10,14,2,16,9,19,6,26,12])
+            paint(gold, [17,17,21,23,25,16])
+            fish(0xa899b7, 7, gold, fork: 33)
+            for x in [9,13,17,21] as [CGFloat] {
+                oval(ink, x, 9, 2.3, 1.6)
+                oval(ink, x+2, 12, 2.3, 1.6)
+                oval(ink, x+4, 15, 2.3, 1.6)
+            }
+            paint(gold, [8,14,15,17,10,19])
+        case "stingray":
+            paint(sand, [17,15], [21,23,32,16,35,27], stroke: 1.4)
+            paint(0x9e907e, [1,16,11,2,26,6,18,19])
+            paint(sand, [1,16,11,2,10,11,18,19])
+            paint(0x73685d, [11,2,10,11,22,18,17,9])
+            paint(sand, [10,8,19,16], stroke: 1.4)
+            eye(9, 7, sand)
+            eye(15, 5, sand)
+        case "mullet":
+            paint(grey, [10,6,16,0,15,7])
+            paint(grey, [20,10,26,6,24,13])
+            paint(grey, [24,16,35,14,29,20,29,27,22,19])
+            paint(0xa7bcc7, [2,8], [1,0,17,1,26,17], [25,23,1,15,2,8])
+            paint(white, [2,8], [4,12,19,11,26,19], [18,18,3,16,2,8])
+            for y in [6,8.5] as [CGFloat] { paint(slate, [10,y], [17,y+1,20,y+6,24,y+8], stroke: 1) }
+            paint(slate, [9,10,13,16,14,11])
+            eye(6, 7)
+            paint(ice, [20,23,16,20], stroke: 1.4)
+            paint(0x84c5db, [7,25], [12,23,18,27,26,25], stroke: 1.5)
+        case "puffer":
+            paint(gold, [23,14,35,8,33,14,35,20,23,16])
+            paint(0xb99656, [16,6,22,1,23,9])
+            oval(0xd1b26d, 16, 14, 25, 23)
+            paint(white, [4,14], [12,18,21,13,28,16], [25,28,7,30,4,14])
+            paint(white, [6,12,1,11,3,14,1,16,6,16])
+            paint(ink, [2,14,5,14], stroke: 1)
+            for (x,y) in [(14,6),(19,9),(24,12),(13,13),(17,21),(22,19),(10,18)] {
+                oval(0x624837, CGFloat(x), CGFloat(y), 3, 3)
+            }
+            paint(gold, [16,14,22,12,21,17])
+            eye(8, 10)
         case "blackdrum":
             paint(grey, [7,10,11,2,15,6,18,3,27,12])
             fish(0xa8b0b0, 9, grey, fork: 34)

@@ -49,12 +49,15 @@ COMPASS = ('N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW')
 # the drawings Widgets.swift has for an animal; any other name gets a plain one
 # Rows keep the field-guide key. The scene and the catch list need only the broad kind.
 LIFE = {key: kind for kind, names in {
-    'bird': 'gannet loon scoter pelican osprey sanderling willet',
-    'whale': 'rightwhale humpback', 'shell': 'shellbed eggcase', 'turtle': 'seaturtle turtletracks',
-    'jellyfish': 'jelly', 'crab': 'ghostcrab molecrab', 'shark': '',
+    'bird': 'gannet loon scoter pelican osprey sanderling willet '
+            'laughinggull ringbill cormorant royaltern turnstone oystercatcher skimmer egret',
+    'whale': 'rightwhale humpback', 'shell': 'shellbed eggcase coquina sharktooth whelk sanddollar seastar',
+    'turtle': 'seaturtle turtletracks',
+    'jellyfish': 'jelly manowar combjelly', 'crab': 'ghostcrab molecrab horseshoe fiddler', 'shark': '',
     'fish': 'smallshark dogfish whiting blackdrum reddrum speckledtrout bluefish spot '
-            'croaker sheepshead flounder spanish kingmackerel pompano',
-    'dolphin': '', 'seal': '', 'ray': '', 'butterfly': '',
+            'croaker sheepshead flounder spanish kingmackerel pompano weakfish stingray puffer',
+    'leaper': 'mullet',
+    'dolphin': '', 'seal': '', 'ray': '', 'butterfly': 'monarch',
 }.items() for key in [kind, *names.split()]}
 STANDING = re.compile(r'^[ \t]*(?:[-*] )?Standing:[ \t]*(\S.*)')  # as agent-handoff reads it
 # what a step needs from the owner, the first match naming its group; anything else is "in person"
@@ -501,7 +504,7 @@ def line_for(lines, month):
 
 def animals(given, today):
     """What the machine's own list says can be seen now, and how many of its entries cannot be read. First those
-    nearest their own best of the year: what to look out for now. season is the chance now between the year's lowest and highest.
+    both likely and near their own best of the year: what to look out for now. A rare one at its peak stays below. season is the chance now between the year's lowest and highest.
     Fish have their own part. A short screen shows three animals and two catches."""
     if not isinstance(given, (list, tuple)):
         return [], 1
@@ -521,7 +524,7 @@ def animals(given, today):
             about = line_for(one.get('lines'), today.month) or '. '.join(
                 str(one[k])[:1].upper() + str(one[k])[1:] for k in ('where', 'note') if one.get(k))
             place = (now - low) / (high - low) if high > low else 0  # how far up its own year it stands now
-            groups[LIFE.get(drawing) == 'fish'].append(((place, now), row(
+            groups[LIFE.get(drawing) == 'fish'].append(((place * math.sqrt(now), now), row(
                 name.removesuffix(' (catch)'), icon=drawing if drawing in LIFE else 'sparkles',
                 season={'now': number(now, 2), 'low': low, 'high': high, 'text': percent(now), 'least': percent(low),
                         'most': percent(high), 'trend': trend}, **({'note': about} if about else {}))))
@@ -532,7 +535,8 @@ def animals(given, today):
         found = [r for _, r in sorted(groups[fish], key=lambda g: g[0], reverse=True)[:most]]
         if found:
             rows.append(row(title, 'dim', columns=['low', 'over the year', 'high', 'now'],
-                            detail=f"estimated chance you {'catch' if fish else 'see'} one in an hour outside"))
+                            detail="rough chance in an hour; check current rules before keeping" if fish
+                            else "rough chance of seeing one in an hour on the beach"))
             rows += found[:few] + [r | {'spare': True} for r in found[few:]]
     return rows, wrong
 
