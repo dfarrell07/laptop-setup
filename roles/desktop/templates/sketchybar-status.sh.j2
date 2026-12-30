@@ -64,21 +64,38 @@ hide() { new_item+=("$1") new_draw+=(off) new_color+=("$fg") new_label+=(""); }
 # The bar's text follows the room left of it: workspaces.sh writes that room (the narrowest display less the workspace
 # buttons), and every label is shortened to the first level, from 0 (the clear forms), at which the shown fields fit.
 # The levels add up and drop no field, in the Linux bar's order (i3status-bar.sh.j2):
-#   1 no network totals, short agent names, "off" for muted, no padding in NET and WIFI
+#   1 no network totals, short agent names (with quota: no idle subscription unless it is marked "!"), "off" for muted,
+#     no padding in NET and WIFI
 #   2 no %, no disk unit where one is shown, no NET unit where both rates share it
 #   3 no label on RAM, BAT, WIFI, NET
 #   4 no label on CPU and LOAD
-#   5 no label on VOL, MIC, CTR, VM; agents as Claude/Codex/Gemini counts
+#   5 no label on VOL, MIC, CTR, VM; agents as Claude/Codex/Gemini counts (with quota: numbers only where marked "!")
 #   6 the first load average only
 agents_count() { # text name: sets count to the number after name, 0 without it
   count=0
   [[ $1 =~ (^|\ )$2\ ([0-9]+) ]] && count=${BASH_REMATCH[2]}
+}
+# The quota field's "NAME LEFT×AGENTS" pairs at a level, never dropping one marked "!": sets s
+shrink_quota() { # level text
+  local words i entry
+  read -ra words <<<"${2#AI }"
+  s=
+  for ((i = 0; i + 1 < ${#words[@]}; i += 2)); do
+    entry=${words[i + 1]}
+    if [[ $entry != *'!' ]]; then
+      [[ $entry != *×0 ]] || continue
+      (($1 < 5)) || entry=×${entry##*×}
+    fi
+    s+="${s:+ }${words[i]} $entry"
+  done
+  (($1 >= 5)) || s="AI${s:+ $s}"
 }
 shrink() { # item level text: sets s
   local item=$1 level=$2 down up
   s=$3
   ((level >= 1)) || return 0
   [[ $item != net ]] || s=${s%% SUM*}
+  if [[ $item == ai && $s == *×* ]]; then shrink_quota "$level" "$s"; return 0; fi
   case $item in
     ai) s=${s/Claude/CLD} s=${s/Codex/CDX} s=${s/Gemini/AGY} ;;
     vol | mic) s=${s/muted/off} ;;
@@ -500,6 +517,9 @@ if [[ -n $slow ]]; then
   ((show_vm)) && vm=$(cached vm 30 vm_probe)
   if [[ -n $vm && $vm != 0 ]]; then set_field vm "VM $vm"; else hide vm; fi
 
+  # With delegate installed, the AI field shows each subscription's quota too (files/bar-tokens.py; tk is cache-only)
+  quota_probe() { limit delegate tokens --json | limit /usr/bin/python3 -I "$HOME/.config/sketchybar/plugins/tokens.py" "$1" "$HOME/.cache/delegate/runs"; }
+
   # AI: running agents by provider, "Claude 2 Codex 1 Gemini 1" (none left out, "AI 0" for none): terminals running a
   # claude, codex or agy process, each terminal once (ps shows no terminal as ??), plus agy's remote-control daemon
   # A ps that times out leaves the field as it was.
@@ -517,7 +537,14 @@ if [[ -n $slow ]]; then
         if (k["agy"]) s = s " Gemini " k["agy"]
         print (s == "" ? "AI 0" : substr(s, 2))
       }' <<<"$ps_out")
-    set_field ai "$ai"
+    quota=
+    if command -v delegate >/dev/null; then quota=$(cached quota 30 quota_probe "$ai"); fi
+    if [[ $quota == *$'\t'AI\ * ]]; then
+      case ${quota%%$'\t'*} in warn) color=$yellow ;; bad) color=$red ;; *) color= ;; esac
+      set_field ai "${quota#*$'\t'}" "$color"
+    else
+      set_field ai "$ai"
+    fi
   fi
 
   # VPNs: one field per configured VPN (up in green, down in red when its entry has alert_down, or missing in yellow), then
