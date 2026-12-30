@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Tests for roles/desktop/files/widgets/collect.py, what the macOS desktop widgets show. No network."""
+import contextlib
 import datetime as dt
 import importlib.util
+import io
 import json
+import math
 import os
 from pathlib import Path
 import tempfile
@@ -17,12 +20,17 @@ SPEC.loader.exec_module(collect)
 NOW = 1_800_000_000
 
 
+def utc(*when):
+    return dt.datetime(*when, tzinfo=dt.timezone.utc).timestamp()
+
+
 def account(target, pools, state='ahead', age=5):
     return {'target': target, 'age': age, 'plan': [{'state': state}],
             'pools': [{'left': left, 'window': window, 'reset': NOW + reset} for left, window, reset in pools]}
 
 
-READING = collect.load_reading(ROOT / 'roles/desktop/files/bar-tokens.py')
+READING = collect.load('tokens', ROOT / 'roles/desktop/files/bar-tokens.py').reading
+SKY = collect.load('sky')
 
 
 class CollectTests(unittest.TestCase):
@@ -43,7 +51,9 @@ class CollectTests(unittest.TestCase):
         self.assertNotIn('color', rows['on-pace'])
         self.assertEqual((rows['lapsing']['color'], rows['behind']['color'], rows['spent']['color']),
                          ('bad', 'warn', 'dim'))
-        self.assertEqual(rows['five-hour']['detail'], 'week 80% 5d  ·  3% left, 1h')
+        self.assertEqual(rows['five-hour']['detail'], '5h limit 3% (1h)  ·  80% left, 5d')
+        # the meter and its tick are the week's, as the color is
+        self.assertEqual((rows['five-hour']['left'], rows['five-hour']['target']), (0.8, 0.714))
         self.assertEqual([rows[n]['detail'] for n in ('old', 'reset')], ['50% left (old), 24h', '80% left, 24h'])
         self.assertEqual([rows[n]['text'] for n in ('none', 'gone')], ['none  ?', 'gone  logged out'])
         self.assertEqual((rows['lapsing']['left'], rows['lapsing']['target']), (0.98, 0.238))
@@ -55,9 +65,15 @@ class CollectTests(unittest.TestCase):
         self.assertEqual([(r['text'], r['detail']) for r in card['rows']], [('a', '3% left, 1h')])
         month = collect.tokens_card({'accounts': [account('m', [(3, 18000, 3600), (80, 30 * 86400, 20 * 86400)])]},
                                     now=NOW, reading=READING)
-        self.assertEqual(month['rows'][0]['detail'], 'month 80% 20d  ·  3% left, 1h')
+        self.assertEqual(month['rows'][0]['detail'], '5h limit 3% (1h)  ·  80% left, 20d')
         self.assertEqual([collect.left(s) for s in (-5, 59, 3599, 7199, 129599, 129600 + 86399)],
                          ['0m', '0m', '59m', '1h', '35h', '2d'])
+
+    def test_a_figure_that_is_none_takes_only_its_own_row(self):
+        card = collect.tokens_card({'accounts': [account('nan', [(float('nan'), 604800, 3600)]),
+                                                 account('good', [(50, 604800, 86400)])]}, now=NOW, reading=READING)
+        self.assertEqual([r['text'] for r in card['rows']], ['nan  ?', 'good'])
+        json.dumps(card, allow_nan=False)
 
     def test_network_answers_are_cached_and_a_failure_keeps_the_last_good_one(self):
         with tempfile.TemporaryDirectory() as name:
@@ -84,6 +100,9 @@ class CollectTests(unittest.TestCase):
             self.assertIsNone(ask('other', 60, fail))
             self.assertEqual(ask('today', 0, get, 'station'), {'n': 3})
             self.assertEqual(ask('tomorrow', 0, fail, 'station'), {'n': 3})
+            # a weak answer (1, 2) is kept when there is no better one, and never replaces one
+            self.assertEqual([collect.cached(cache, 'y', 'u', 0, good, lambda url: {'n': n}, weak=lambda data: data['n'] < 3)
+                              [0]['n'] for n in (1, 4, 2)], [1, 4, 4])
             # the clock was set back: an answer from the future is asked again, and one kept says its age is unknown
             saved = json.loads((cache / 'x.json').read_text())
             (cache / 'x.json').write_text(json.dumps({**saved, 'at': time.time() + 3600}))
@@ -100,54 +119,148 @@ class CollectTests(unittest.TestCase):
         finally:
             collect.run_json = run_json
         curls = [argv for argv in asked if argv[0] == '/usr/bin/curl']
-        self.assertEqual(len(curls), 2)
+        self.assertEqual(len(curls), 3)
         for argv in curls:
             self.assertEqual(argv[1:12], ['-q', '-fsSL', '--max-redirs', '3', '--proto-redir', '=https', '--max-time', '10',
                                           '--max-filesize', '2000000', '-A'])  # -q first: no ~/.curlrc
             self.assertEqual(argv[12], collect.AGENT)
-        self.assertTrue(curls[0][-1].endswith('point=12.35,-7.65'), curls[0][-1])
-        self.assertIn('latitude=12.35&longitude=-7.65&', curls[1][-1])
+        self.assertTrue(curls[1][-1].endswith('point=12.35,-7.65'), curls[1][-1])
+        for i in (0, 2):
+            self.assertIn('latitude=12.35&longitude=-7.65&', curls[i][-1])
 
-    def tides(self, now, curve, extremes):
-        """The card for NOAA's answers: predictions as (hours after the UTC midnight before now, feet)."""
-        midnight = dt.datetime(2026, 12, 29, tzinfo=dt.timezone.utc)
+    def test_the_sun_and_the_moon_are_where_the_almanac_has_them(self):
+        # US Naval Observatory: phases, and the sun at 40 N 75 W on 2026-06-21
+        for phase, *when in ((180, 2026, 1, 3, 10, 3), (180, 2026, 12, 24, 1, 28), (0, 2026, 8, 12, 17, 37),
+                             (0, 2026, 12, 9, 0, 52), (270, 2026, 12, 30, 18, 59)):
+            at = utc(*when)
+            self.assertLess(abs(SKY.nearest_phase(phase, at + 5 * 86400) - at), 15 * 60, when)
+            self.assertAlmostEqual(SKY.lit(at), {0: 0, 180: 1, 270: 0.5}[phase], delta=0.02)
+        crossings = SKY.crossings(utc(2026, 6, 21), utc(2026, 6, 22), 40, -75)
+        for (at, rises), (expected, up) in zip(crossings, ((utc(2026, 6, 21, 0, 32), False), (utc(2026, 6, 21, 9, 31), True))):
+            self.assertLess(abs(at - expected), 120)
+            self.assertEqual(rises, up)
+        altitude, azimuth = SKY.place(SKY.sun, utc(2026, 6, 21, 17, 2), 40, -75)
+        self.assertAlmostEqual(altitude, 73.4, delta=0.2)
+        self.assertAlmostEqual(azimuth, 180, delta=1)
+        for at, name in ((utc(2026, 12, 14), 'Geminid'), (utc(2026, 8, 13), 'Perseid'), (utc(2027, 1, 4), 'Quadrantid')):
+            peaks = {n: t for n, t in SKY.showers(at, 40)}
+            peak = next(t for n, t in peaks.items() if n.startswith(name))
+            self.assertLess(abs(peak - at), 1.5 * 86400, name)
+
+    def beach(self, now, get, weather=None, station='1234567', **more):
+        with tempfile.TemporaryDirectory() as name:
+            return collect.beach_card(Path(name), {'lat': 40.0, 'lon': -75.0}, station, weather, now=now, get=get, **more)
+
+    def sources(self, now, **answers):
+        """A get() that answers as each source does: tides that turn every 6 hours from 0 to 4 ft, low at UTC midnight."""
+        start = (now // 86400 - 1) * 86400
+
+        def tide(url):
+            hilo = 'interval=hilo' in url
+            return {'predictions': [
+                {'t': f'{dt.datetime.fromtimestamp(start + i * (21600 if hilo else 1800), dt.timezone.utc):%Y-%m-%d %H:%M}',
+                 'v': str(4 * (i % 2) if hilo else 2 - 2 * math.cos(math.pi * i / 12)), 'type': 'LH'[i % 2]}
+                for i in range(1500 if hilo else 240)]}
+        answers = {'alerts': {'features': []}, 'tides': tide, 'marine': {'current': {
+            'wave_height': 3.44, 'wave_period': 6.2, 'sea_surface_temperature': 54.6}}, **answers}
 
         def get(url):
-            found = extremes if 'interval=hilo' in url else curve
-            return found if isinstance(found, dict) else {'predictions': [
-                {'t': f'{midnight + dt.timedelta(hours=h):%Y-%m-%d %H:%M}', 'v': str(v)} for h, v in found]}
-        with tempfile.TemporaryDirectory() as name:
-            return collect.tides_card(Path(name), '1234567', now, get)['rows']
+            found = answers['tides' if 'tidesandcurrents' in url else 'marine' if 'marine' in url else 'alerts']
+            return found(url) if callable(found) else found
+        return get
 
-    def test_tides_draw_today_and_tomorrow_on_one_scale(self):
-        now = dt.datetime(2026, 12, 29, 12, 15, tzinfo=dt.timezone.utc)
-        curve = [(h / 2, 2 + h % 24 / 10) for h in range(-48, 192)]
-        rows = self.tides(now, curve, [(h, -0.04 if h % 12 else 4.25) for h in range(-24, 96, 6)])
-        self.assertEqual(len(rows), 2)
-        today, tomorrow = (r['chart'] for r in rows)
-        self.assertTrue(today['start'] <= now.timestamp() < today['end'] == tomorrow['start'])
-        self.assertEqual({(c['low'], c['high']) for c in (today, tomorrow)}, {(-0.04, 4.3)})
-        self.assertEqual([(len(c['points']), len(c['marks'])) for c in (today, tomorrow)], [(49, 4), (49, 4)])
-        self.assertEqual({m['text'] for m in today['marks']}, {'0.0 ft', '4.2 ft'})  # never "-0.0"
-        self.assertEqual([r['detail'] for r in rows], ['now 2.0 ft, rising', ''])
+    AIR = {'temperature_2m': 40.4, 'apparent_temperature': 33, 'weather_code': 65, 'cloud_cover': 86, 'wind_speed_10m': 9,
+           'wind_direction_10m': 315, 'wind_gusts_10m': 25}
+
+    def test_the_beach_is_drawn_from_every_source(self):
+        now = utc(2026, 12, 29, 15)  # halfway from the low at 12 to the high at 18
+        card = self.beach(now, self.sources(now), ({'current': self.AIR}, 0), faces=135)
+        scene = card['scene']
+        self.assertEqual((scene['tide']['height'], scene['tide']['rising'], scene['tide']['last'], scene['tide']['next']),
+                         (2.0, True, 0.0, 4.0))
+        self.assertEqual(scene['air'], {'text': '40°', 'detail': 'Heavy rain, feels 33°', 'cloud': 0.86, 'kind': 'rain',
+                                        'heavy': True})
+        self.assertEqual((scene['wind']['text'], scene['wind']['across']), ('9 mph NW, gusts 25', 1.0))  # out to sea
+        self.assertEqual((scene['waves']['text'], scene['water']), ('waves 3.4 ft, 6 s', 'water 55°'))
+        self.assertEqual(card['rows'][0]['text'], 'Tide coming in')
+        self.assertEqual(card['rows'][0]['detail'], 'high in 3h 00m')
+        chart = card['rows'][0]['chart']
+        self.assertEqual((len(chart['runs']), len(chart['marks']), len(chart['nights'])), (1, 4, 1))
+        self.assertEqual({(m['text'], m['above']) for m in chart['marks']}, {('0.0 ft', True), ('4.0 ft', False)})
+        self.assertGreater(scene['sun']['up'], 0)
+        self.assertNotIn('across', self.beach(now, self.sources(now), ({'current': self.AIR}, 0))['scene']['wind'])
+
+    def test_a_missing_source_leaves_out_only_its_part(self):
+        now = utc(2026, 12, 29, 15)
+        parts = {'air', 'wind', 'waves', 'water', 'tide'}
+
+        def left(card):
+            return parts & set(card['scene']), [r['text'] for r in card['rows'] if r.get('color') == 'warn']
+        good = ({'current': self.AIR}, 0)
+        self.assertEqual(left(self.beach(now, self.sources(now), None)), (parts - {'air', 'wind'}, ['no answer: weather']))
+        self.assertEqual(left(self.beach(now, self.sources(now), (good[0], 7200))),
+                         (parts - {'air', 'wind'}, ['out of date: weather 2 h ago']))
+        self.assertEqual(left(self.beach(now, self.sources(now, marine=None), good)),
+                         (parts - {'waves', 'water'}, ['no answer: waves']))
+        half = {'current': {'wave_height': None, 'wave_period': 5, 'sea_surface_temperature': 60}}
+        self.assertEqual(left(self.beach(now, self.sources(now, marine=half), good)), (parts - {'waves'}, []))
+        card = self.beach(now, self.sources(now, tides=None), good)
+        self.assertEqual(left(card), (parts - {'tide'}, ['no answer: tides']))
+        self.assertIn('the waterline is not known, only drawn', [r['text'] for r in card['rows']])
+
+        def broken(url):
+            raise OSError('no curl')
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(left(self.beach(now, broken)), (set(), ['no answer: alerts, weather, waves, tides']))
 
     def test_tides_draw_only_what_noaa_gave(self):
-        now = dt.datetime(2026, 12, 29, 12, 15, tzinfo=dt.timezone.utc)
-        none = {'error': {'message': 'No Predictions data was found.'}}  # a station with only highs and lows
-        extremes = [(h, h % 12) for h in range(-24, 96, 6)]
-        rows = self.tides(now, none, extremes)
-        self.assertEqual([(r['chart']['points'], len(r['chart']['marks']), r['detail']) for r in rows],
-                         [([], 4, '')] * 2)
-        self.assertEqual(self.tides(now, [(0, 1), (1, 'nan')], extremes)[0]['chart']['points'], [])
-        self.assertEqual([r['text'] for r in self.tides(now, none, none)], ['no tide answer'])
-        self.assertEqual(collect.level([[0, 4.0], [10, 2.0]], 5), 'now 3.0 ft, falling')
+        now = utc(2026, 12, 29, 15)
+        full = self.sources(now)
+
+        def tide(url, change):
+            data = full(url)
+            return change(data['predictions'], 'interval=hilo' in url) or data
+
+        def drop(points, hilo):  # one height that is none and an outage of three hours
+            if not hilo:
+                points[80]['v'] = 'nan'
+                del points[90:96]
+        rows = self.beach(now, self.sources(now, tides=lambda url: tide(url, drop)))['rows']
+        self.assertEqual([len(run) > 1 for run in rows[0]['chart']['runs']], [True] * 3)
+        # a station with only highs and lows: no curve, and the height between two turns
+        none = {'error': {'message': 'No Predictions data was found.'}}
+        card = self.beach(now, self.sources(now, tides=lambda url: tide(url, lambda points, hilo: None if hilo else none)))
+        self.assertEqual((card['rows'][0]['chart']['runs'], card['scene']['tide']['height']), ([], 2.0))
+        # just before a turn the direction is still that of the turn to come
+        self.assertTrue(self.beach(now + 3 * 3600 - 60, full)['scene']['tide']['rising'])
+        self.assertFalse(self.beach(now + 3 * 3600 + 60, full)['scene']['tide']['rising'])
+
+    def test_events_are_announced_when_they_are_near(self):
+        turns = [(NOW + i * 21600, (5 if i != 9 else 7) if i % 2 else 1 - (i == 8), 'LH'[i % 2]) for i in range(1400)]
+        rows = [r['text'] for r in collect.tide_events(turns, NOW)]
+        self.assertEqual([r.split(' ft')[0] for r in rows], ['Unusually high tide, 7.0', 'Unusually low tide, 0.0'])
+        self.assertEqual(collect.tide_events(turns, NOW + 20 * 21600), [])
+        self.assertEqual(collect.tide_events(turns[:100], NOW), [])  # too few to say what is usual
+        place = {'lat': 40.0, 'lon': -75.0}
+        names = [r['text'].split(' ')[0] for r in collect.sky_events(SKY, place, utc(2026, 12, 13, 20))]
+        self.assertEqual(names, ['Geminid'])
+        self.assertIn('Full moon', collect.sky_events(SKY, place, utc(2026, 12, 23, 20))[0]['text'])
+        self.assertEqual(collect.sky_events(SKY, place, utc(2026, 12, 18, 20)), [])
+
+    def test_beach_notes_follow_the_month_and_take_turns(self):
+        self.assertEqual([m for m in range(1, 13) if collect.in_season('11-4', m)], [1, 2, 3, 4, 11, 12])
+        self.assertEqual([m for m in range(1, 13) if collect.in_season(6, m)], [6])
+        notes = [{'months': '1-12', 'text': f'n{i}', 'icon': 'whale' if i else 'virus'} for i in range(5)]
+        shown = [[r['text'] for r in collect.seasonal(notes, dt.date(2026, 12, d))[0]] for d in range(1, 6)]
+        self.assertTrue(all(len(set(day)) == 3 for day in shown))
+        self.assertEqual({text for day in shown for text in day}, {f'n{i}' for i in range(5)})
+        rows, wrong = collect.seasonal([notes[0], {'months': '0-13', 'text': 'x'}, {'text': 'y'}, 5], dt.date(2026, 6, 1))
+        self.assertEqual((rows, wrong), ([{'text': 'n0'}], 3))
 
     def test_weather_has_a_curve_of_hours_and_a_range_for_each_day(self):
         now = NOW + 900
         midnight = NOW - 40000
         data = {'utc_offset_seconds': -midnight % 86400,
-                'current': {'temperature_2m': -0.3, 'apparent_temperature': 34.5, 'weather_code': 0, 'is_day': 0,
-                            'wind_speed_10m': 9},
                 'hourly': {'time': [midnight + h * 3600 for h in range(72)], 'weather_code': [61] * 72,
                            'temperature_2m': [40 + h % 24 for h in range(72)], 'is_day': [1] * 72},
                 'daily': {'time': [midnight + d * 86400 for d in (-1, 0, 1)], 'weather_code': [3, 80, 12345],
@@ -155,37 +268,37 @@ class CollectTests(unittest.TestCase):
                           'precipitation_probability_max': [0, 20, None]}}
 
         def card(data):
-            with tempfile.TemporaryDirectory() as name:
-                return collect.weather_card(Path(name), {'lat': 1.0, 'lon': 2.0}, now, lambda url: data)['rows']
-        big, hours, *days = card(data)
-        self.assertEqual((big['text'], big['icon']), ('0° Clear', 'moon.stars.fill'))
+            return collect.weather_card(data, 0, now)['rows']
+        hours, *days = card(data)
         chart = hours['chart']
-        self.assertTrue(all(chart['start'] <= at <= chart['end'] for at, _ in chart['points']))
-        self.assertEqual((len(chart['points']), len(chart['marks'])), (24, 8))
+        self.assertTrue(all(chart['start'] <= at <= chart['end'] for at, _ in chart['runs'][0]))
+        self.assertEqual((len(chart['runs'][0]), len(chart['marks'])), (24, 8))
         self.assertEqual({m['icon'] for m in chart['marks']}, {'cloud.rain.fill'})
         # yesterday, in an answer kept through an outage, is gone; a code nobody knows still has an icon
         self.assertEqual([(d['detail'], d['icon'], d['range']['low'], d['range']['high']) for d in days],
                          [('20%', 'cloud.sun.rain.fill', 35, 60), ('', 'cloud.fill', 40, 70)])
-        self.assertEqual({(d['range']['min'], d['range']['max']) for d in days}, {(30, 70)})
+        self.assertEqual({(d['range']['min'], d['range']['max']) for d in days}, {(35, 70)})
         # hours that cannot be read leave out the curve alone; a number that is none never reaches the file
         for bad in (None, {}, {**data['hourly'], 'temperature_2m': [float('nan')] * 72}):
-            self.assertEqual([('chart' in r) for r in card({**data, 'hourly': bad})], [False] * 3)
-        data['current']['temperature_2m'] = float('inf')
-        self.assertEqual([r['text'] for r in card(data)], ['no weather answer'])
+            self.assertEqual([('chart' in r) for r in card({**data, 'hourly': bad})], [False] * 2)
+        # one hour or one day without a number is that one alone, and the curve does not cross the gap
+        temperatures = [None if h == 20 else 50 for h in range(72)]
+        days = {**data['daily'], 'temperature_2m_max': [50, None, 70]}
+        hours, *days = card({**data, 'hourly': {**data['hourly'], 'temperature_2m': temperatures}, 'daily': days})
+        self.assertEqual((len(hours['chart']['runs']), len(days)), (2, 1))
+        self.assertEqual([r['text'] for r in collect.weather_card(None, 0)['rows']], ['no weather answer'])
         self.assertEqual(set(collect.ICONS), set(collect.WEATHER))
 
     def test_alerts_drop_what_is_over_and_a_failed_card_is_alone(self):
         features = [{'properties': {'event': 'Over', 'ends': '2000-01-01T00:00:00Z'}},
                     {'properties': {'event': 'Surge', 'severity': 'Severe'}}, {'properties': None},
                     {'properties': {'event': 'Odd', 'ends': 'soon'}}, {'properties': {'event': 'Odder', 'ends': 5}}]
-        with tempfile.TemporaryDirectory() as name:
-            collect.cached.__defaults__ = (lambda url: {'features': features}, None)
-            try:
-                card = collect.alerts_card(Path(name), {'lat': 0.0, 'lon': 0.0})
-            finally:
-                collect.cached.__defaults__ = (collect.fetch, None)
-        self.assertEqual([(r['text'], r['color']) for r in card['rows']], [('Surge', 'bad'), ('Alert', 'warn'), ('Odd', 'warn'), ('Odder', 'warn')])
-        self.assertEqual(collect.guarded('Tides', lambda: [][0])['rows'][0]['color'], 'warn')
+        now = utc(2026, 12, 29, 15)
+        rows = self.beach(now, self.sources(now, alerts={'features': features}))['rows']
+        self.assertEqual([(r['text'], r['color']) for r in rows[:4]],
+                         [('Surge', 'bad'), ('Alert', 'warn'), ('Odd', 'warn'), ('Odder', 'warn')])
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(collect.guarded('Beach', lambda: [][0])['rows'][0]['color'], 'warn')
 
     def todo(self, steps, count=None, unknown=0, now=NOW):
         """The card for owner-todo's files: steps as (name, needs, what)."""
@@ -275,12 +388,13 @@ class CollectTests(unittest.TestCase):
         marks = [{'text': 'a\nb', 'detail': 'c\ud800'}]
         board = collect.readable({'clocks': [], 'cards': [{'title': '', 'rows': [
             {'text': '', 'detail': 'd\ud800', 'chart': {'marks': marks}}]}]})
-        self.assertEqual((board['cards'][0]['rows'][0]['detail'], marks), ('d?', [{'text': 'a b', 'detail': 'c?'}]))
+        row = board['cards'][0]['rows'][0]
+        self.assertEqual((row['detail'], row['chart']['marks']), ('d?', [{'text': 'a b', 'detail': 'c?'}]))
 
     def test_without_a_location_there_are_no_weather_cards_and_no_request(self):
         with tempfile.TemporaryDirectory() as name:
             result = collect.collect({'location': {}, 'clocks': [{'label': 'UTC'}]}, Path(name), Path(name))
-        self.assertFalse({'Alerts', 'Tides', 'Weather'} & {c['title'] for c in result['cards']})
+        self.assertFalse({'Beach', 'Forecast'} & {c['title'] for c in result['cards']})
         json.dumps(result)
 
 
