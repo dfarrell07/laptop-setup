@@ -136,6 +136,18 @@ class SleepAndClock(Scenario):
             self.env.tick(left + 4 * DAY + minute * MIN)
         self.assertEqual(len(self.run_dirs()), 1)
 
+    def test_a_fire_after_one_that_already_ran_is_kept_when_the_zone_goes_west_and_back(self):
+        # 13:00 ran in Warsaw; New York until 12:25 there, and back: 13:00 and 17:00 are skipped, and only the first already ran
+        self.setUp()
+        self.env.write_catalog([task('t1', '0 13,17 * * *')], settings={'max_runs': 2})
+        self.env.finish(0)
+        one = local_ts(2027, 1, 4, 12, 0)  # 13:00 in Warsaw
+        for zone, minute in (('CET-1', -5), ('CET-1', 0), ('CET-1', 5), ('EST5', 10), ('EST5', 325), ('CET-1', 330), ('CET-1', 331)):
+            os.environ['TZ'] = zone
+            time.tzset()
+            self.env.tick(one + minute * MIN)
+        self.assertEqual(len(self.run_dirs()), 2)
+
     def test_a_machine_that_sleeps_in_the_middle_of_a_tick_keeps_its_run(self):
         self.one_daily(timeout_min=10)
         self.env.tick(self.at(6, 30))
