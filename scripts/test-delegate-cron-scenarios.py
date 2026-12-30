@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -97,6 +98,43 @@ class SleepAndClock(Scenario):
     def one_daily(self, **extra):
         self.env.write_catalog([task('t1', '30 6 * * *', **extra)], settings={'max_runs': 2})
         self.env.tick(self.at(6, 0))  # the first trusted tick only sets the starting point
+
+    def carried(self, cron, zones, change, step):
+        """The run count after ticks every `step` seconds from 4 h before `change` (the zone moves then) to 12 h after it."""
+        self.setUp()
+        self.env.write_catalog([task('t1', cron)], settings={'max_runs': 2})
+        self.env.finish(0)
+        t = change - 4 * HOUR
+        while t < change + 12 * HOUR:
+            os.environ['TZ'] = zones[t >= change]
+            time.tzset()
+            self.env.tick(t)
+            t += step
+        return len(self.run_dirs())
+
+    def test_a_machine_carried_to_another_time_zone_neither_loses_nor_repeats_a_fire(self):
+        east, west = ('EST5', 'CET-1'), ('CET-1', 'EST5')
+        change = local_ts(2027, 1, 4, 19, 0)  # a Monday, 14:00 EST and 20:00 CET
+        for cron in ('0 17 * * 1', '2 17 * * 1'):
+            for step in (5 * MIN, 50 * MIN):
+                self.assertEqual(self.carried(cron, east, change, step), 1, ('east', cron, step))  # 17:00 was never shown
+                self.assertEqual(self.carried(cron, west, change, step), 1, ('west', cron, step))  # 17:00 is shown twice
+        self.assertEqual(self.carried('0 13 * * 1', east, change, 5 * MIN), 1)  # ran before the change: not again
+        self.assertEqual(self.carried('0 23 * * 1', east, change, 5 * MIN), 1)  # after it: by the new clock
+
+    def test_a_weekly_fire_skipped_by_a_zone_change_during_days_asleep_still_runs(self):
+        self.setUp()
+        os.environ['TZ'] = 'EST5'
+        time.tzset()
+        self.env.write_catalog([task('t1', '0 17 * * 1')], settings={'max_runs': 2})
+        self.env.finish(0)
+        left = local_ts(2027, 1, 4, 14, 0)  # the lid is closed on Monday at 14:00 EST
+        self.env.tick(left)
+        os.environ['TZ'] = 'CET-1'
+        time.tzset()
+        for minute in range(3):
+            self.env.tick(left + 4 * DAY + minute * MIN)
+        self.assertEqual(len(self.run_dirs()), 1)
 
     def test_a_machine_asleep_over_a_fire_starts_it_once_when_inside_the_window(self):
         self.one_daily()
