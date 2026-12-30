@@ -43,7 +43,7 @@ Each agent's status is one of: GitOps-managed today (signed, and applied by agen
    the owner has not signed. The reconciler is `agent-swarm ensure`; the callers are its timer, `agentd fleet ensure` and, for one
    agent, `agentd start NAME`. It acts only on entries marked `keepalive: true` (spec version stays 1). It stops only a swarm session
    that has been dead past a grace period (and clears its record), or that hangs or waits at a limit menu. It is off until
-   `agent_swarm_ensure_enabled` is set; its first run is `--plan` only.
+   `agent_swarm_ensure_enabled` is set. Its first enabled run can start agents immediately.
 4. **Restart, not compaction.** A long-lived agent restarts clean from its handoff (local file authoritative, mirrored to the notes
    store); agentd is the executor, using the restart marker contract.
 5. **One signing command per machine.** Catalog and swarm spec are two files with two signatures; the owner signs both in one
@@ -68,7 +68,7 @@ agentd or agent-swarm.
 | Name | Set by | Allowed | Unique |
 | --- | --- | --- | --- |
 | pair, such as `claude/personal` | `--pair`, spec `pair` | a known pair; `agentd` and the spec allow fewer | not a name by itself |
-| group (the data class) | `--group`, spec `group` | `work`, `personal`; the launchers also `auto` | not part of any name |
+| data class | `--content`, spec `content` | `open`, `internal`, `personal` (legacy spec `group: work` means `internal`) | not part of any name |
 | spec agent name | `swarm.yml` `name` | 1-14 of `a-z 0-9 -`, not starting with `-` | per machine in the spec |
 | `--name` | `agent-start run`, `agentd start` | 1-40 of `A-Z a-z 0-9 _ -` | through the session name |
 | session name | agent-start | see below | per machine and user, until stopped or reaped |
@@ -117,11 +117,9 @@ So keep `/rename` for sessions started by hand. To rename an agent-start session
 3. Start a new one with the new `--name` or `--title`, and give it the handoff path, the branch and any kept worktree. It
    has none of the old conversation, and normally a fresh worktree without that work.
 
-**A changed standing agent in the spec.** `ensure` finds an agent by session name only. A change that keeps that name (a
-new `title`, a `dir` whose last part reads the same once other characters become `_`, or any other field) leaves the
-running session as it is, and restarts keep its recorded title, folder and flags. A change that gives a new name (`name`,
-`pair`, or the last part of `dir`) makes `ensure` try to start a second session: it never stops the old one, which keeps
-its title. Either way:
+**A changed standing agent in the spec.** A known running session from an earlier folder or pair blocks a new start.
+A running session with an older definition stays up until stopped. Renaming an agent can leave the old session
+running alongside its replacement. For a handover, follow these steps.
 
 1. `make fleet-ensure-off` (with the switch off a run by hand starts nothing either).
 2. Check that the new start can succeed. `ensure` starts an agent at most three times in 24 hours (since the last boot,

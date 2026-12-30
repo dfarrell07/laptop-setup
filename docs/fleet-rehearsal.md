@@ -16,20 +16,27 @@ units; the tasks themselves are in `scripts/test-agent-swarm.py`) and `systemctl
 Owner at the machine, in the checkout that holds `config.yml` (the checkout is clean, has an upstream and is not ahead of it:
 `make pull` first):
 
+For a first installation, install the swarm tool and its machine settings with
+`make apply CHUNK=agents_swarm NOSUDO=1 NOKEY=1` before choosing agents. Leave ensure off through verification.
+When replacing a running roster, run `make fleet-ensure-off` **before signing** and save the old sessions' work
+and handoffs as described in [agent fleet](agent-fleet.md). An unchanged roster can stay enabled.
+
 1. `make fleet-agents CHOICE=monitor MACHINE=<agent_swarm_machine>` only to change which agents are staged. It needs
    `~/.local/state/fleet-staging/swarm-choices/CHOICE/`; without that folder skip the step (staging is signed as it is).
 2. `make fleet-sign-preview`: prints the two values the next screen shows and the `fleet-post-sign` line. No touch.
 3. `make fleet-sign`: pulls, checks the todo hashes, shows the values, a typed `yes`, then two YubiKey touches (catalog, swarm). The one step
    the owner must do.
 4. `make fleet-post-sign CATALOG=<sha256> SWARM=<digest>` (the line `fleet-sign` printed). Read-only. Allow up to 4 minutes after the
-   signature before the scheduler's own `status` is judged. Exit 0 passes (it names the `todo-here done` command to run), 1 fails
-   and 3 means a check was skipped. A FAIL for a `blocked` agent alone clears at step 5: end that session, then run this again.
+   signature before judging scheduler status. Read the printed PASS, FAIL and SKIP summary. The Python checker exits 0
+   on success, 1 on failure or 3 for skipped checks without failures. GNU Make returns 2 for a failed recipe.
+   If the plan reports blocked, outdated or dropped sessions, complete their handovers, follow the printed stop
+   instructions and repeat this check before enabling starts.
 5. End the hand-started sessions that do a listed agent's work ([how](agent-swarm.md#owner-workflow)), then
    `make fleet-ensure-on` (after `CHOICE=none`: `make fleet-ensure-off`). It refuses unless `agent-swarm ensure --plan` is clean and a
    start is possible, edits one line in `config.yml`, applies `agents_swarm` (no sudo, no vault) and re-reads the plan pinned to the
    applied digest.
 6. Then, with no human step: the user timer runs `agent-swarm ensure` 2 minutes after the user manager starts and 5 minutes after each
-   run ends. The first run starts every standing agent; `agent-swarm ensure --plan` and `~/.local/state/agent-swarm/ensure.json` show it.
+   run ends. The first enabled run can start missing agents immediately. `agent-swarm ensure --plan` and `~/.local/state/agent-swarm/ensure.json` show it.
 
 `--staging DIR` rehearses a copy of a real staging (`DIR/swarm`). It must be one machine's spec whose agent folders are `~/` paths;
 anything else exits 2. The copy is not checked against the real `agent-start`: the fake launcher applies only its own rules (pair,
@@ -87,7 +94,9 @@ touch) and reports what differs:
    the Scheduler handoff notes `agent-swarm validate` needing `env -u AGENT_START_DEPTH` too (the launcher check it runs).
 4. `fleet-ensure-on` and `fleet-ensure-off` run in the checkout you are in: in a checkout with another `config.yml` (a clone with its
    own) they act on that one, not the one the machine is applied from (the ThinkPad's is `~/laptop-setup`, not the `~/src` clone). A
-   dirty or ahead checkout is refused, with nothing changed.
+   dirty or ahead checkout prevents enabling starts. For emergency shutdown, `make fleet-ensure-off` still attempts
+   the config edit, disables the deployed setting and stops the timer independently without applying that checkout.
+   Check for failures and retry from a clean checkout so a later apply keeps ensure off.
 5. The timer's `PATH` is `~/.local/bin:~/.npm-global/bin:/usr/local/bin:/usr/bin:/bin`: `agent-start`, `tmux`, `git` and `claude` are
    found there on the ThinkPad; a tool installed elsewhere is not found by a tick, only by a terminal.
 6. One tick starts the missing agents one after the other (600 seconds each at most); a slow launcher delays the rest and the next

@@ -30,6 +30,11 @@ VALID_SWARM = ('version: 1\nserial: 1\nmachines:\n  m:\n    agents:\n'  # a spec
 FAKE_TOOL = '#!/bin/sh\necho "$(basename "$0") $*" >> "$FLEET_LOG"\n[ "$(basename "$0") $1" = "${FLEET_FAIL:-none}" ] && exit 3\nexit 0\n'
 
 
+FAKE_CRON = FAKE_TOOL.replace('exit 0', '''if [ "$1" = sign ]; then echo "$5" > "$FLEET_LOG.digest"; fi
+if [ "$1" = verify ]; then echo "ok signed catalog sha256 $(cat "$FLEET_LOG.digest")"; fi
+exit 0''')
+
+
 class Case(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix='fleet-sign-test.')).resolve()  # macOS: /var is a link to /private/var
@@ -42,7 +47,7 @@ class Case(unittest.TestCase):
         bin_dir = self.home / '.local/bin'
         bin_dir.mkdir(parents=True)
         for name in ('delegate-cron', 'make'):
-            (bin_dir / name).write_text(FAKE_TOOL)
+            (bin_dir / name).write_text(FAKE_CRON if name == "delegate-cron" else FAKE_TOOL)
             (bin_dir / name).chmod(0o755)
         self.swarm_tool()
         (bin_dir / 'ssh-keygen').write_text('#!/bin/sh\n[ -n "$FLEET_NOKEYGEN" ] && exit 1\necho "256 SHA256:FAKEFINGERPRINT test-key (ED25519-SK)"\n')
@@ -84,6 +89,9 @@ class Case(unittest.TestCase):
         for tool in ('delegate-cron', 'agent-swarm'):
             self.override_keygen(tool, f"return {str(self.keygen)!r} if sign else '/x'")
         self.fake_stager()
+        self.todo = bin_dir / 'todo-here'
+        self.todo.write_text('#!/bin/sh\necho \'{"items":[]}\'\n')
+        self.todo.chmod(0o755)
 
     def override_keygen(self, tool, body):
         """Replace trusted_ssh_keygen in the fake repository's copy of `tool` (agent-swarm or delegate-cron) with `body`."""
@@ -111,7 +119,10 @@ class Case(unittest.TestCase):
                   f'echo "ok machine=m digest=$({real})"\nfi\n'
                   f'if [ "$1" = sign ]; then\n  while [ $# -gt 0 ]; do [ "$1" = --expect-sha256 ] && expect=$2; shift; done\n'
                   f'  if [ -n "$expect" ] && [ "$expect" != "$({real})" ]; then exit 3; fi\n'
+                  f'  echo "$expect" > {self.tmp}/signed\n'
                   f'  echo sig > {base}/swarm/swarm.sig\n  {on_sign}\nfi\n'
+                  f'if [ "$1" = status ]; then echo "{{\\"verified\\":true,\\"applied\\":\\"$(cat {self.tmp}/signed)\\"}}"; fi\n'
+                  f'if [ "$1" = verify ]; then echo "ok signature digest=$(cat {self.tmp}/signed)"; fi\n'
                   f'if [ "$1" = plan ]; then\n  case "$*" in *--require-apply*) ;; *) exit 2;; esac\n'
                   f'  [ -n "$FLEET_PLAN_REFUSE" ] && echo "warning: apply will refuse this spec: $FLEET_PLAN_REFUSE" >&2\n'
                   f'  [ -n "$FLEET_PLAN_EXIT" ] && exit "$FLEET_PLAN_EXIT"\nfi\n'
@@ -236,6 +247,125 @@ class Preview(Case):
 
 
 class FleetSign(Case):
+    def test_config_review_race(self):
+        def edit(_):
+            self.config.write_text('profile: personal\n')
+            return 'yes'
+        self.assertEqual(self.go(ask=edit), 2)
+        self.assertEqual(self.config.read_text(), 'profile: personal\n')
+        self.assertFalse(self.calls())
+
+    def test_pins_match_this_review(self):
+        self.todo.write_text('#!/bin/sh\necho \'{"items":[{"id":"fleet-sign-thinkpad","why":"catalog sha256 ' +
+                             'a'*64 + ' and swarm digest ' + 'b'*64 + '"}]}\'\n')
+        with mock.patch.object(sys, 'platform', 'linux'):
+            self.assertEqual(self.go(ask=lambda _: self.fail('asked despite mismatch')), 2)
+        self.assertIn('MOVED', self.text())
+
+    def test_linked_home(self):
+        link = self.tmp / 'link'
+        link.symlink_to(self.home)
+        self.home = link
+        self.assertEqual(self.go('--preview'), 0, self.text())
+
+    def test_changed_roster_requires_off(self):
+        self.config.write_text('agent_swarm_ensure_enabled: true\n')
+        self.assertEqual(self.go(ask=lambda _: self.fail('asked while enabled')), 2)
+        self.assertIn('fleet-ensure-off', self.text())
+
+    def test_serial_only_update_keeps_ensure(self):
+        self.config.write_text('agent_swarm_ensure_enabled: true\n')
+        shutil.copytree(self.stage / 'swarm', fs.installed_path(self.home, 'swarm'))
+        digest = fs.swarm_digest(self.root, fs.read_staged(self.home)['swarm'])
+        (self.stage / 'swarm/swarm.yml').write_text(VALID_SWARM.replace('serial: 1', 'serial: 2'))
+        with mock.patch.object(fs.agents_tool, 'applied_digest', return_value=digest):
+            self.go(answer='no')
+        self.assertIn('ensure is on, standing roster unchanged', self.text())
+
+    def test_new_keygen_selection(self):
+        selected = self.tmp / 'other'
+        shutil.copy(self.keygen, selected)
+        with mock.patch.object(fs, 'signing_keygen', side_effect=[str(self.keygen), str(selected)]):
+            self.assertEqual(self.go(), 1)
+        self.assertFalse(any(' sign ' in c for c in self.calls()))
+
+    def test_failed_validation_preserves_old_catalog(self):
+        folder = fs.installed_path(self.home, 'delegate-cron')
+        (folder / 'prompts').mkdir(parents=True)
+        for name in ('catalog.yml', 'catalog.yml.sig', 'prompts/review.md'):
+            (folder / name).write_text('old')
+        original = fs.run
+
+        def refuse(step, *args, **kwargs):
+            if step == 'agent-swarm validate':
+                self.assertEqual((folder / 'catalog.yml').read_text(), 'old')
+                raise fs.StepFailed('bad swarm')
+            return original(step, *args, **kwargs)
+
+        with mock.patch.object(fs, 'run', refuse):
+            self.assertEqual(self.go(), 1)
+        for name in ('catalog.yml', 'catalog.yml.sig', 'prompts/review.md'):
+            self.assertEqual((folder / name).read_text(), 'old')
+
+    def test_failed_cron_verify_restores_catalog(self):
+        folder = fs.installed_path(self.home, 'delegate-cron')
+        (folder / 'prompts').mkdir(parents=True)
+        for name in ('catalog.yml', 'catalog.yml.sig', 'prompts/old.md'):
+            (folder / name).write_text('old')
+        os.environ['FLEET_FAIL'] = 'delegate-cron verify'
+        self.assertEqual(self.go(), 1)
+        for name in ('catalog.yml', 'catalog.yml.sig', 'prompts/old.md'):
+            self.assertEqual((folder / name).read_text(), 'old')
+        self.assertFalse((folder / 'prompts/review.md').exists())
+
+    def test_busy_scheduler_keeps_catalog(self):
+        import fcntl
+        folder = fs.installed_path(self.home, 'delegate-cron')
+        (folder / 'state').mkdir(parents=True)
+        (folder / 'catalog.yml').write_text('old')
+        (folder / 'catalog.yml.sig').write_text('old')
+        with (folder / 'state/lock').open('w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertEqual(self.go(), 1)
+        self.assertEqual((folder / 'catalog.yml').read_text(), 'old')
+        self.assertIn('scheduler is busy', self.text())
+
+    def test_cancel_keeps_previous_signature(self):
+        folder = fs.installed_path(self.home, 'delegate-cron')
+        shutil.copytree(self.stage / 'delegate-cron', folder)
+        sig = folder / 'catalog.yml.sig'
+        sig.write_text('old')
+        with mock.patch.object(fs, 'sign_step', side_effect=KeyboardInterrupt):
+            self.assertEqual(self.go(), 130)
+        self.assertEqual(sig.read_text(), 'old')
+
+    def test_final_digests_and_snapshot_must_match(self):
+        original = fs.run
+        for target in ('delegate-cron', 'agent-swarm', 'status'):
+            def changed(step, argv, *args, **kwargs):
+                lines = original(step, argv, *args, **kwargs)
+                if step == 'final verification' and Path(argv[0]).name == target:
+                    return [re.sub('[0-9a-f]{64}', '0'*64, line) for line in lines]
+                return lines
+
+            with self.subTest(target=target), mock.patch.object(fs, 'run', changed), \
+                    mock.patch.object(fs.agents_tool, 'applied_digest', return_value='0'*64):
+                self.assertEqual(self.go(), 1)
+                self.assertIn('snapshot is not current' if target == 'status' else target + ' did not verify', self.out[-1])
+
+    def test_final_verification_required(self):
+        original = fs.run
+
+        def changed(step, *args, **kwargs):
+            lines = original(step, *args, **kwargs)
+            if step == 'delegate-cron check':
+                (self.home / '.local/bin/delegate-cron').write_text('#!/bin/sh\nexit 1\n')
+            return lines
+        with mock.patch.object(fs, 'run', changed):
+            self.assertEqual(self.go(), 1)
+        self.assertNotIn('both signatures are in place', self.text())
+
+
     def test_the_plain_sign_screen_has_no_bypass_section_and_one_line_that_the_run_applies_its_own_chunks(self):
         self.go(answer='no')
         text = self.text()
@@ -268,9 +398,10 @@ class FleetSign(Case):
         self.assertEqual(stat.S_IMODE((base / 'swarm').stat().st_mode), 0o700)
         key = str(self.home / '.ssh/id_ed25519_sk')
         self.assertEqual([c.split(' ', 1)[0] + ' ' + c.split(' ')[1] for c in self.calls()],
-                         ['make apply', 'make apply', 'make apply', 'delegate-cron check', 'delegate-cron validate',
-                          'agent-swarm validate', 'agent-swarm plan', 'delegate-cron sign', 'delegate-cron verify',
-                          'agent-swarm sign', 'agent-swarm verify', 'agent-swarm apply', 'make apply', 'delegate-cron check'],
+                         ['make apply', 'make apply', 'make apply', 'agent-swarm validate', 'agent-swarm plan',
+                          'delegate-cron check', 'delegate-cron validate', 'delegate-cron sign', 'delegate-cron verify',
+                          'agent-swarm sign', 'agent-swarm verify', 'agent-swarm apply', 'make apply', 'delegate-cron check',
+                          'delegate-cron verify', 'agent-swarm verify', 'agent-swarm status'],
                          'no slow apply between the two touches')
         catalog = hashlib.sha256((base / 'delegate-cron/catalog.yml').read_bytes()).hexdigest()
         self.assertIn(f'delegate-cron sign --key {key} --expect-sha256 {catalog}', self.calls())
@@ -366,7 +497,8 @@ class FleetSign(Case):
         text = self.text()
         self.assertIn('agents in the staged spec (2; the YAML below is what is signed):', text)
         self.assertIn('  m/chief: claude/personal, content personal, mode auto, posture draft-only, kept running, dir ~/src/p', text)
-        self.assertIn('  m/scan: codex/work, content work, mode auto, posture normal, schedule daily 30 7 * * 1-5, dir ~/src/w', text)
+        self.assertIn('  m/scan: codex/work, content work, mode auto, posture normal, inactive schedule daily 30 7 * * 1-5, dir ~/src/w', text)
+        self.assertIn('nothing starts a scheduled agent yet', text)
         self.assertLess(text.index('m/chief'), text.index('--- swarm/swarm.yml ---'))
 
     def test_a_staged_value_with_a_newline_cannot_pass_for_an_agent_line(self):
@@ -679,7 +811,7 @@ class FleetSign(Case):
         self.assertIn('serial 3 is not above serial 5', self.text())
         self.assertNotIn('PARTIAL', self.text())
         self.assertEqual([c.split(' ')[1] for c in self.calls() if c.startswith(('delegate-cron', 'agent-swarm'))],
-                         ['check', 'validate', 'validate', 'plan'], 'nothing signed, nothing verified')
+                         ['validate', 'plan'], 'nothing signed, nothing verified')
         self.assertFalse((self.home / '.config/laptop-setup/delegate-cron/catalog.yml.sig').exists())
 
     def test_a_swarm_serial_below_the_floor_of_this_machine_is_refused_before_the_yes(self):
@@ -789,7 +921,7 @@ class FleetSign(Case):
 
     def test_the_tools_are_run_by_absolute_path(self):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
-        (self.home / '.local/bin/delegate-cron').write_text('#!/bin/sh\necho "argv0=$0" >> "$FLEET_LOG"\n')
+        (self.home / '.local/bin/delegate-cron').write_text('#!/bin/sh\necho "argv0=$0" >> "$FLEET_LOG"\n' + FAKE_CRON)
         self.assertEqual(self.go(), 0, self.text())
         self.assertIn(f'argv0={self.home}/.local/bin/delegate-cron', self.calls())
 
@@ -1854,6 +1986,14 @@ class RealStager(unittest.TestCase):
 
 
 class ConfigEdits(unittest.TestCase):
+    def test_yaml_edit_preserves_values(self):
+        text = 'agent_swarm_allowed_signers:\n    - "first"\n'
+        self.assertIn('    - "' + PUB, fs.config_after(text, PUB))
+        for text in ('{profile: work}', 'delegate_cron_enabled:\n  false\n'):
+            with self.assertRaises(fs.Refusal):
+                fs.config_after(text, PUB)
+
+
     def test_add_signer_to_an_empty_list_a_missing_key_and_an_existing_list(self):
         sk = PUB
         self.assertIn(f'agent_swarm_allowed_signers:\n  - "{sk}"\n', fs.add_signer('profile: work\n', sk))

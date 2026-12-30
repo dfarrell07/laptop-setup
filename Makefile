@@ -1073,11 +1073,10 @@ yubikey-sync: guard-not-root
 # Owner, once per machine: shows the staged delegate-cron catalog and agent-swarm spec with sha256, then (after a typed yes)
 # enables both, trusts KEY, applies their chunks without sudo and signs each with one touch.
 # The one command: pull, check that what is about to be signed is what the todo item pins, sign. Recipe lines rather than
-# prerequisites: they keep this order under -j, and each sub-make reads the Makefile that the pull brought. KEY defaults to
+# prerequisites: they keep this order under -j, and the signer checks the exact prepared bytes before confirmation. KEY defaults to
 # ~/.ssh/id_ed25519_sk.pub and is taken from the command line only, never from the environment.
 fleet-sign: guard-not-root
 	@$(MAKE) --no-print-directory pull
-	@$(MAKE) --no-print-directory fleet-hashes-check FLEET_CHECK_ARGS="--here --unpinned-ok"
 	@$(if $(filter command line,$(origin KEY)),,KEY="$$HOME/.ssh/id_ed25519_sk.pub"; )py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; "$$py" -I scripts/fleet-sign.py --key "$$KEY"
 
 # Read-only: prints the catalog sha256 and swarm digest fleet-sign would show for the staging as it is now (same code path), and the fleet-post-sign line.
@@ -1085,7 +1084,7 @@ fleet-sign-preview: guard-not-root
 	@py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; "$$py" -I scripts/fleet-sign.py --preview
 
 # No key, no touch. Checks out origin/main in a temporary worktree and compares its preview with the hashes in this machine's
-# fleet-sign todo item. FLEET_CHECK_ARGS is fleet-sign's, and is taken from the command line only.
+# fleet-sign todo item. FLEET_CHECK_ARGS is taken from the command line only.
 fleet-hashes-check: guard-not-root
 	@py=python3; [ -x .venv/bin/python3 ] && py=.venv/bin/python3; "$$py" -I scripts/fleet-hashes-check.py --python "$$py" $(if $(filter command line,$(origin FLEET_CHECK_ARGS)),$(FLEET_CHECK_ARGS))
 

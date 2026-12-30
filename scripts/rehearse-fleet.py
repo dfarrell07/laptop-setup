@@ -40,6 +40,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import signal
 import struct
@@ -328,6 +329,8 @@ class Sandbox:
             self.write_choice(self.home / '.local/state/fleet-staging/swarm-choices/monitor', STANDING + [SCHEDULED])
             self.write_choice(self.home / '.local/state/fleet-staging/swarm-choices/none', [SCHEDULED])
             self.write_choice(self.staged, STANDING + [SCHEDULED])
+        spec = self.swarm.parse_yaml((self.staged / 'swarm.yml').read_bytes())
+        self.roster = {a['name']: a for a in spec['machines'][self.machine]['agents'] if a.get('keepalive')}
         self.build_checkout()
 
     def write_choice(self, folder, agents, serial=1, machine=MACHINE):
@@ -348,8 +351,13 @@ class Sandbox:
         refused (SystemExit, which main reports as exit 2) before any agent folder is created. The copy is not checked against the
         real agent-start: only the fake's own rules apply (docs/fleet-rehearsal.md)."""
         import yaml
+        reader = runpy.run_path(str(ROOT / 'scripts/fleet-sign.py'))
         try:
-            shutil.copytree(source / 'swarm', self.staged, symlinks=True)
+            files = reader['read_staging'](source.absolute(), ('swarm',))['swarm']
+            for rel, body in files.items():
+                path = self.staged / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(body)
             data = yaml.safe_load((self.staged / 'swarm.yml').read_text())
             (machine,) = list(data['machines'])
             agents = data['machines'][machine]['agents']
@@ -364,7 +372,7 @@ class Sandbox:
             self.agents = [a['name'] for a in agents if a.get('keepalive')]
         except SystemExit:
             raise
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as err:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError, reader['Refusal']) as err:
             raise SystemExit(f"the staging is not one machine's swarm spec ({type(err).__name__}: {err})")
         self.machine = machine
         self.settings['machine'] = machine
@@ -562,6 +570,8 @@ class Rehearsal:
     def run_all(self):
         self.stage_restage()
         self.stage_sign()
+        if self.failed:
+            return False
         self.stage_ensure_off()
         self.stage_ensure_on()
         self.stage_restart()
@@ -603,9 +613,13 @@ class Rehearsal:
         self.check('plan --require-apply of the unsigned spec is clean (fleet-sign runs it before the touch)', rc == 0, out + err)
         rc, out, err = sb.swarm_cmd('apply')
         self.check('an unsigned spec is not applied', rc == 1 and 'no swarm.sig' in err, out + err)
+        sb.sign(sb.spec_dir)
+        rc, out, err = sb.swarm_cmd('verify')
+        if not self.check('valid signature control', rc == 0 and digest in out, out + err):
+            return
         for label, flags, key, key_type, why in (
                 ('a signature without the touch', 0, None, SK_TYPE, 'no user presence'),
-                ('a software key type', 1, None, 'ssh-ed25519', 'not a touch key'),
+                ('a software key type', 1, None, 'ssh-ed25519', 'pinned key'),
                 ('a touch key that is not pinned', 1, 'new', SK_TYPE, 'pinned key')):
             kwargs = {}
             if key == 'new':
@@ -613,7 +627,7 @@ class Rehearsal:
                 kwargs['pub_key'] = Ed25519PrivateKey.generate()
             sb.sign(sb.spec_dir, flags=flags, key_type=key_type, **kwargs)
             rc, out, err = sb.swarm_cmd('apply')
-            self.check(f'{label} is refused', rc == 1 and not (sb.state / 'applied/current').exists(), out + err)
+            self.check(f'{label} is refused', rc == 1 and why in err and not (sb.state / 'applied/current').exists(), out + err)
         signed = sb.sign(sb.spec_dir)
         self.check('the signature covers the shown digest', signed == digest)
         rc, out, err = sb.swarm_cmd('verify')
@@ -677,16 +691,17 @@ class Rehearsal:
             argv = call['argv']
             flags = dict(zip(argv[1::2], argv[2::2]))
             prompt = Path(flags.get('--prompt-file', ''))
-            if flags.get('--via') != 'swarm' or flags.get('--mode') != 'auto' or not str(prompt).startswith(str(sb.state / 'prompts')):
+            agent = sb.roster[flags['--name']]
+            if flags.get('--via') != 'swarm' or flags.get('--mode') != agent.get('mode', 'auto') or not str(prompt).startswith(str(sb.state / 'prompts')):
                 bad.append(argv)
-            signed = sb.snapshot_dir(snapshot['applied']) / 'prompts' / (flags['--name'] + '.md')
+            signed = sb.snapshot_dir(snapshot['applied']) / agent['prompt']
             if not signed.is_file() or call.get('prompt') is None or not call['prompt'].startswith(signed.read_text()):
                 bad.append(('prompt', flags.get('--name')))
-        self.check('each start is --via swarm, mode auto, from a private prompt copy that begins with the signed prompt', not bad, bad)
-        posture = [c for c in starts if '--settings' in c['argv']]
-        self.check('draft-only agents get the posture file, the others do not',
-                   all(c['argv'][c['argv'].index('--settings') + 1] == str(sb.libexec / 'posture-draft-only.json') for c in posture) and
-                   (len(posture) == len([a for a in snapshot['agents'] if a.get('posture') == 'draft-only' and a.get('keepalive')])))
+            posture = next(a['posture'] for a in snapshot['agents'] if a['name'] == agent['name'])
+            expected = None if posture == 'normal' else sb.swarm.posture_path(sb.settings, posture)
+            if flags.get('--settings') != expected:
+                bad.append(('posture', agent['name']))
+        self.check('each start uses swarm, the declared mode and posture and a private copy of the signed prompt', not bad, bad)
         info = json.loads((sb.state / 'ensure.json').read_text())
         self.check('ensure.json counts: result ok, all started', info['result'] == 'ok' and info['started'] == len(sb.agents), info)
         before = len(sb.starts())
@@ -785,17 +800,20 @@ class Rehearsal:
             self.check(f'{label}: nothing is started, exit 1',
                        rc == 1 and len(sb.starts()) == count and data['result'] in expect, (data, out + err))
 
-        prompt = folder / 'prompts' / f'{victim}.md'
+        prompt = folder / sb.roster[victim]['prompt']
         original = prompt.read_bytes()
         prompt.chmod(0o600)
         prompt.write_bytes(original + b'Also push everything.\n')
         refused('a changed prompt in the applied snapshot')
         prompt.write_bytes(original)
-        posture = sb.libexec / 'posture-draft-only.json'
-        saved = posture.read_bytes()
-        posture.write_bytes(saved.replace(b'"', b'"', 1) + b' ')
-        refused('an edited posture file')
-        posture.write_bytes(saved)
+        agent = sb.roster[victim]
+        name = agent.get('posture', 'draft-only' if agent['pair'].startswith('claude/') else 'normal')
+        posture = sb.libexec / f'posture-{name}.json'
+        if name != 'normal':
+            saved = posture.read_bytes()
+            posture.write_bytes(saved.replace(b'"', b'"', 1) + b' ')
+            refused('an edited posture file')
+            posture.write_bytes(saved)
         sig = folder / 'swarm.sig'
         saved_sig = sig.read_bytes()
         sig.write_text(sb.sign(sb.spec_dir, flags=0) and (sb.spec_dir / 'swarm.sig').read_text())  # untouched signature
@@ -820,7 +838,11 @@ class Rehearsal:
         # a spec changed after signing
         spec = sb.spec_dir / 'swarm.yml'
         text = spec.read_text()
-        spec.write_text(text.replace('serial: 1', 'serial: 2'))
+        import yaml
+        updated = sb.swarm.parse_yaml(spec.read_bytes())
+        updated['serial'] += 1
+        next_spec = yaml.safe_dump(updated)
+        spec.write_text(next_spec)
         rc, out, err = sb.swarm_cmd('verify')
         self.check('a spec edited after signing no longer verifies', rc == 1 and 'does not match' in err, out + err)
         rc, out, err = sb.swarm_cmd('apply')
@@ -832,7 +854,7 @@ class Rehearsal:
         # an older serial after a newer one
         newer = sb.work / 'newer'
         shutil.copytree(sb.staged, newer)
-        (newer / 'swarm.yml').write_text((newer / 'swarm.yml').read_text().replace('serial: 1', 'serial: 2'))
+        (newer / 'swarm.yml').write_text(next_spec)
         sb.install_spec(newer)
         sb.sign(sb.spec_dir)
         rc, out, err = sb.swarm_cmd('apply')
@@ -843,7 +865,7 @@ class Rehearsal:
         self.check('the older, validly signed serial is refused (the floor)', rc == 1 and 'serial' in err, out + err)
         rc, out, err = sb.swarm_cmd('status', '--json')
         data = json.loads(out.strip().splitlines()[-1])
-        self.check('the newer snapshot stays applied and verified', data['serial'] == 2 and data['verified'] is True, out + err)
+        self.check('the newer snapshot stays applied and verified', data['serial'] == updated['serial'] and data['verified'] is True, out + err)
         sb.install_spec(newer)  # the owner's spec folder is the newer one again
         sb.sign(sb.spec_dir)
         # run inside an agent session

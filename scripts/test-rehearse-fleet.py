@@ -113,6 +113,13 @@ class Plumbing(unittest.TestCase):
         self.assertEqual(len(rehearsal.failed), 1)
         self.assertIn('FAIL x: broken', lines[-1])
 
+    def test_failed_control_stops_rehearsal(self):
+        replay = rf.Rehearsal(object(), out=lambda line: None)
+        replay.stage_restage = lambda: None
+        replay.stage_sign = lambda: replay.check('valid signature control', False)
+        replay.stage_ensure_off = lambda: self.fail('continued without a working signature')
+        self.assertFalse(replay.run_all())
+
     def test_a_sandbox_around_the_real_home_is_refused(self):
         with self.assertRaises(SystemExit):
             rf.Sandbox(Path.home())
@@ -180,22 +187,28 @@ class Signature(unittest.TestCase):
     def verify(self):
         return self.sb.swarm_cmd('verify')
 
-    def test_00_a_valid_touch_signature_verifies(self):
+    def setUp(self):
         self.sb.sign(self.sb.spec_dir)
         rc, out, err = self.verify()
         self.assertEqual(rc, 0, out + err)
 
+    def refused(self, reason='pinned key'):
+        rc, out, err = self.verify()
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn(reason, err)
+        self.assertFalse((self.sb.state / 'applied/current').exists())
+
     def test_a_signature_over_other_bytes_fails(self):
         self.put(rf.sk_signature(b'some other spec', key=self.sb.key)[1])
-        self.assertNotEqual(self.verify()[0], 0)
+        self.refused()
 
     def test_the_wrong_namespace_fails(self):
         self.put(rf.sk_signature(self.msg, namespace=b'git', key=self.sb.key)[1])
-        self.assertNotEqual(self.verify()[0], 0)
+        self.refused()
 
     def test_an_empty_signature_fails(self):
         self.put('')
-        self.assertNotEqual(self.verify()[0], 0)
+        self.refused()
 
     def test_a_tampered_signature_fails(self):
         lines = rf.sk_signature(self.msg, key=self.sb.key)[1].strip().splitlines()
@@ -204,32 +217,30 @@ class Signature(unittest.TestCase):
         text = base64.b64encode(bytes(blob)).decode()
         self.put('-----BEGIN SSH SIGNATURE-----\n' + '\n'.join(text[i:i + 70] for i in range(0, len(text), 70)) +
                  '\n-----END SSH SIGNATURE-----\n')
-        self.assertNotEqual(self.verify()[0], 0)
+        self.refused()
 
     def test_user_verified_without_presence_fails(self):
         self.put(rf.sk_signature(self.msg, flags=0x04, key=self.sb.key)[1])
-        self.assertNotEqual(self.verify()[0], 0)
+        self.refused('no user presence')
 
     def test_another_key_fails(self):
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         self.put(rf.sk_signature(self.msg, key=Ed25519PrivateKey.generate())[1])
-        self.assertNotEqual(self.verify()[0], 0)
+        self.refused()
 
     def test_a_no_touch_required_option_in_allowed_signers_fails_closed(self):
         path = self.sb.libexec / 'allowed_signers'
         saved = path.read_text()
         self.addCleanup(path.write_text, saved)
         path.write_text(saved.replace('namespaces="agent-swarm"', 'namespaces="agent-swarm",no-touch-required'))
-        self.sb.sign(self.sb.spec_dir)
-        self.assertNotEqual(self.verify()[0], 0)
+        self.refused('not a pinned agent-swarm signer line')
 
     def test_a_spec_file_changed_after_signing_fails(self):
-        self.sb.sign(self.sb.spec_dir)
         path = self.sb.spec_dir / 'prompts/chief.md'
         saved = path.read_bytes()
         self.addCleanup(path.write_bytes, saved)
         path.write_bytes(saved + b'x')
-        self.assertNotEqual(self.verify()[0], 0)
+        self.refused()
 
     def test_validate_and_plan_pass_on_the_unsigned_installed_spec(self):
         """fleet-sign runs both before the touch."""
@@ -310,6 +321,21 @@ class StagingRuns(unittest.TestCase):
     """--staging rehearses a copy of the owner's staging: a spec it cannot rehearse exits 2 and creates nothing outside the
     sandbox; a skipped part is not counted as a pass."""
 
+    def test_unreferenced_link_is_refused(self):
+        work = temp(self, 'test-link-')
+        stage = staging(work / 'staging', [rf.STANDING[0]])
+        (stage / 'swarm/prompts/link').symlink_to(work / 'outside')
+        with self.assertRaises(SystemExit):
+            rf.Sandbox(work / 'sb', stage)
+
+    def test_real_prompt_posture_and_serial(self):
+        work = temp(self, 'test-real-')
+        stage = staging(work / 'staging', [dict(rf.STANDING[0], prompt='prompts/custom.md', posture='no-post')])
+        spec = stage / 'swarm/swarm.yml'
+        spec.write_text(spec.read_text().replace('serial: 1', 'serial: 7'))
+        lines = []
+        self.assertTrue(rf.Rehearsal(rf.Sandbox(work / 'sb', stage), out=lines.append).run_all(), '\n'.join(lines))
+
     def test_a_folder_outside_the_sandbox_is_refused_and_not_created(self):
         work = temp(self, 'test-rehearse-fleet-out-')
         for raw in (str(work / 'outside' / 'victim'), '~/../../' + str(work).lstrip('/') + '/escape'):
@@ -365,6 +391,15 @@ class StagingRuns(unittest.TestCase):
 class Doc(unittest.TestCase):
     DOC = (ROOT / 'docs/fleet-rehearsal.md').read_text()
     MAKEFILE = (ROOT / 'Makefile').read_text()
+
+    def test_replacement_and_emergency_instructions(self):
+        fleet = (ROOT / 'docs/agent-fleet.md').read_text()
+        self.assertIn('spec `content`', fleet)
+        self.assertIn('blocks', fleet)
+        self.assertNotIn('its first run is `--plan', fleet)
+        self.assertLess(self.DOC.index('make fleet-ensure-off'), self.DOC.index('make fleet-sign`', self.DOC.index('1. ')))
+        self.assertIn('GNU Make', self.DOC)
+        self.assertIn('emergency', self.DOC)
 
     def test_every_make_target_the_doc_names_exists(self):
         names = set(re.findall(r'`make ([a-z][a-z0-9-]*)', self.DOC))
