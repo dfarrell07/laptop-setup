@@ -61,7 +61,8 @@ hide() { new_item+=("$1") new_draw+=(off) new_color+=("$fg") new_label+=(""); }
 
 # The bar's text follows the room left of it: workspaces.sh writes that room (the narrowest display less the workspace
 # buttons), and every label is shortened to the first level, from 0 (the clear forms), at which the shown fields fit.
-# The levels add up and drop no field, in the Linux bar's order (i3status-bar.sh.j2):
+# The levels add up and drop no field, in the Linux bar's order (i3status-bar.sh.j2) except the totals, which go
+# first here and last there:
 #   1 no network totals, short agent names, "off" for muted
 #   2 no % or °C, no disk unit where one is shown, no NET unit where both rates share it
 #   3 no label on RAM, BAT, WIFI, NET
