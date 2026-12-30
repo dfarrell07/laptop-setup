@@ -968,7 +968,8 @@ def chunk_rows(root, directory, catalog, enabled, repo_head, digest, now, quick,
             notes = []
             if cache:
                 for n in active[name]:
-                    missing = 'N/A' if not linux and n in cache['selected'] else 'UNKNOWN'
+                    ran = not cache['smoke'].get('failed')  # a run that failed returned nothing for any check
+                    missing = 'N/A' if not linux and ran and n in cache['selected'] else 'UNKNOWN'
                     checks[n] = results.get(n, dict(status=missing, detail='not returned by smoke check'))
                 if active[name]:
                     checked_at = cache['time']

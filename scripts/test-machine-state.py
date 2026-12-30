@@ -656,10 +656,12 @@ class StateFileTests(unittest.TestCase):
             self.assertEqual(smoke.call_count, 2)
 
     def test_owner_report_reads_a_failed_check_run_as_unknown(self):
-        with mock.patch.object(state, 'smoke_results', side_effect=state.StateError('smoke-test.sh exited 2')), \
-                mock.patch.object(host, 'host_notes', return_value=[]):
-            row = state.report(self.root, self.directory, True, owner=True)['chunks'][0]
-        self.assertEqual(row['checks']['one']['status'], 'UNKNOWN')
+        for linux in (True, False):  # macOS reads a check a good run did not return as N/A, not one of a failed run
+            with self.subTest(linux=linux), mock.patch.object(state.rollout, 'host_is_linux', return_value=linux), \
+                    mock.patch.object(state, 'smoke_results', side_effect=state.StateError('smoke-test.sh exited 2')), \
+                    mock.patch.object(host, 'host_notes', return_value=[]):
+                row = state.report(self.root, self.directory, True, owner=True)['chunks'][0]
+                self.assertEqual(row['checks']['one']['status'], 'UNKNOWN')
 
     def test_empty_toolbox_lock_is_not_dirty(self):
         """The checkout guard allows Fedora's toolbox/migrate.lock, so it must not mark an apply dirty."""
