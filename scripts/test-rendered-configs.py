@@ -1669,11 +1669,13 @@ class RenderedConfigTests(unittest.TestCase):
             log = f"echo \"${{0##*/}}\" >>'{name}/order'; "
             stubs = {'__dir': name, **{c: log + 'exit 1' for c in slow + ('iostat', 'vm_stat')},
                      'sysctl': log + 'printf "{ 1.00 1.00 1.00 }\\n17179869184\\n1\\n"',
-                     'route': 'echo "  interface: en0"', 'ipconfig': 'exit 1', 'networksetup': 'exit 1',
+                     'route': 'echo "  interface: en0"', 'ipconfig': 'echo 10.0.0.2',
+                     'networksetup': 'printf "Hardware Port: Ethernet\\nDevice: en0\\n"',
                      'system_profiler': 'exit 1', 'ioreg': 'exit 1', 'osascript': 'exit 1'}  # sound: read at the send
             self.run_sketchybar_script('sketchybar_status', stubs)
             order = Path(name, 'order').read_text().split()
             late = ('iostat', 'sysctl', 'vm_stat')
+            self.assertIn('netstat', order)
             self.assertEqual(sorted(set(order[-3:])), sorted(late), order)
 
     def test_sketchybar_update_field_at_each_stage_of_a_macos_update(self):
