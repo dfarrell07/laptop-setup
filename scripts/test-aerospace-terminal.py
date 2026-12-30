@@ -76,6 +76,15 @@ class AeroSpaceTests(unittest.TestCase):
                 # locks by itself: no other application scripted, so no Automation prompt
                 self.assertIn('SACLockScreenImmediate()', bindings['alt-ctrl-l'])
                 self.assertNotRegex(bindings['alt-ctrl-l'], r'System Events|tell application')
+                stubs = home / 'lock-stubs'  # what osascript receives: never the real call, it locks the screen
+                stubs.mkdir(exist_ok=True)
+                (stubs / 'osascript').write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+                (stubs / 'osascript').chmod(0o755)
+                sent = subprocess.run(['bash', '-c', bindings['alt-ctrl-l'].removeprefix('exec-and-forget ')],
+                                      env={'PATH': f'{stubs}:/usr/bin:/bin'}, capture_output=True, text=True, timeout=30)
+                self.assertEqual(sent.stdout.splitlines(), ['-l', 'JavaScript', '-e',
+                                 '$.NSBundle.bundleWithPath("/System/Library/PrivateFrameworks/login.framework").load; '
+                                 'ObjC.bindFunction("SACLockScreenImmediate", ["void", []]); $.SACLockScreenImmediate()'])
                 self.assertEqual(re.findall(r'changed=(\d+)', run())[-1], '0')
                 # Managed like the Ghostty config: a re-run replaces hand edits and an old seeded copy (template
                 # updates land), keeping the replaced file beside it

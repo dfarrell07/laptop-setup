@@ -71,7 +71,7 @@ alt-shift-d = 'exec-and-forget open "x-apple.systempreferences:com.apple.Display
 alt-d = 'exec-and-forget ls /Applications /Applications/Utilities /System/Applications /System/Applications/Utilities "$HOME/Applications" 2>/dev/null | sed -n "s/\\.app$//p" | sort -u | {{ dotfiles_homebrew_prefix }}/bin/choose | { IFS= read -r app; [ -n "$app" ] && open -a "$app"; }'
 # sway $mod+Ctrl+l (swaylock): lock the screen at once. The system's own lock call (login.framework), so no
 # keystroke is sent through System Events and macOS asks for no Automation grant.
-alt-ctrl-l = 'exec-and-forget osascript -l JavaScript -e "$.NSBundle.bundleWithPath(\"/System/Library/PrivateFrameworks/login.framework\").load; ObjC.bindFunction(\"SACLockScreenImmediate\", [\"int\", []]); $.SACLockScreenImmediate()"'
+alt-ctrl-l = 'exec-and-forget osascript -l JavaScript -e "$.NSBundle.bundleWithPath(\"/System/Library/PrivateFrameworks/login.framework\").load; ObjC.bindFunction(\"SACLockScreenImmediate\", [\"void\", []]); $.SACLockScreenImmediate()"'
 
 # Focus wraps at the workspace edge, as in sway
 alt-h = 'focus --boundaries-action wrap-around-the-workspace left'

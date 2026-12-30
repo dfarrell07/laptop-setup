@@ -1771,6 +1771,13 @@ if ! $IS_LINUX && [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   else record "aerospace-running" "$([[ -n "${MOLECULE_PROJECT_DIRECTORY:-}" ]] && echo WARN || echo FAIL)" "AeroSpace is not running — run: make apply CHUNK=desktop NOSUDO=1 (or open -a AeroSpace)"; fi
 fi
 
+# macOS: Alt-Ctrl-L calls a private lock function and would fail silently if a release dropped it: bind it, never call it
+if ! $IS_LINUX && [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY && [[ "$_desktop_env" == aerospace ]]; then
+  if osascript -l JavaScript -e '$.NSBundle.bundleWithPath("/System/Library/PrivateFrameworks/login.framework").load; ObjC.bindFunction("SACLockScreenImmediate", ["void", []])' &>/dev/null </dev/null; then
+    record "macos-lock-key" "PASS"
+  else record "macos-lock-key" "FAIL" "the screen lock call behind Alt-Ctrl-L is gone: lock from the Apple menu and fix aerospace.toml.j2"; fi
+fi
+
 # macOS: the bar (SketchyBar) and the focus border (JankyBorders) run from their LaunchAgents when AeroSpace is the window
 # manager, unless config.yml turns them off (desktop_macos_bar / desktop_macos_borders: false)
 if ! $IS_LINUX && [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
