@@ -103,9 +103,9 @@ class CollectTests(unittest.TestCase):
         curls = [argv for argv in asked if argv[0] == '/usr/bin/curl']
         self.assertEqual(len(curls), 2)
         for argv in curls:
-            self.assertEqual(argv[1:10], ['-q', '-fsSL', '--max-redirs', '3', '--max-time', '10',
+            self.assertEqual(argv[1:12], ['-q', '-fsSL', '--max-redirs', '3', '--proto-redir', '=https', '--max-time', '10',
                                           '--max-filesize', '2000000', '-A'])  # -q first: no ~/.curlrc
-            self.assertEqual(argv[10], collect.AGENT)
+            self.assertEqual(argv[12], collect.AGENT)
         self.assertTrue(curls[0][-1].endswith('point=12.35,-7.65'), curls[0][-1])
         self.assertIn('latitude=12.35&longitude=-7.65&', curls[1][-1])
 
@@ -148,6 +148,8 @@ class CollectTests(unittest.TestCase):
             (cache / 'owner-count').write_text(f'0 {NOW} 0\n')
             (cache / 'owner-steps').write_text('')
             self.assertEqual([r['text'] for r in collect.todo_card(cache, NOW)['rows']], ['nothing'])
+            (cache / 'owner-count').write_text(f'3 {NOW} 0\n')  # a count with no steps is not 'nothing'
+            self.assertEqual([r['text'] for r in collect.todo_card(cache, NOW)['rows']], ['3 left: make owner-todo'])
 
     def test_agents_card_lists_every_recent_session(self):
         with tempfile.TemporaryDirectory() as name:
