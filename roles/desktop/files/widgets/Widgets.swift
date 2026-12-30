@@ -104,7 +104,7 @@ final class BoardView: NSView {
         }
         if let body = row.body { return body.reduce(30) { $0 + wrapped($1.text, .body, width) + 2 } }
         if row.days != nil { return 56 }
-        if let chart = row.chart { return chart.kind == "sea" ? 108 : 62 }
+        if let chart = row.chart { return chart.kind == "sea" ? 68 : 62 }
         if let legend = row.legend { return CGFloat(places(legend, width).last!.y) + 28 }
         if row.season != nil { return row.tall == true ? 37 : 21 }
         if row.columns != nil { return line + 15 }
@@ -164,7 +164,7 @@ final class BoardView: NSView {
         guard chart.end > chart.start else { return }
         let runs = chart.runs.map { $0.filter { $0.count > 1 } }.filter { !$0.isEmpty }
         let plot = heat ? NSRect(x: rect.minX + 10, y: rect.minY + 16, width: rect.width - 20, height: rect.height - 16 - 14)
-            : NSRect(x: rect.minX, y: rect.minY + 18, width: rect.width, height: rect.height - 18 - 38)
+            : NSRect(x: rect.minX, y: rect.minY + 4, width: rect.width, height: rect.height - 6)
         func at(_ time: Double, _ value: Double) -> NSPoint {
             let up = chart.high > chart.low ? (value - chart.low) / (chart.high - chart.low) : 0.5
             return NSPoint(x: plot.minX + plot.width * CGFloat((time - chart.start) / (chart.end - chart.start)),
@@ -201,28 +201,34 @@ final class BoardView: NSView {
         let here = at(now, 0).x
         if sea && now < chart.end {
             plain.withAlphaComponent(0.55).setFill()
-            NSRect(x: here - 0.5, y: rect.minY + 16, width: 1, height: plot.maxY - rect.minY - 16).fill()
-            text("now", NSRect(x: here - 20, y: rect.minY, width: 40, height: 15), .small, plain, align: .center)
+            NSRect(x: here - 0.5, y: plot.minY, width: 1, height: plot.height).fill()
             for run in runs {
                 for (a, b) in zip(run, run.dropFirst()) where a[0] <= now && now < b[0] {
                     let spot = at(now, a[1] + (b[1] - a[1]) * (now - a[0]) / (b[0] - a[0]))
                     plain.setFill()
                     NSBezierPath(ovalIn: NSRect(x: spot.x - 3.5, y: spot.y - 3.5, width: 7, height: 7)).fill()
+                    // beside the line, at the end of it the water is not
+                    let y = spot.y < plot.midY ? plot.maxY - 15 : plot.minY
+                    text("now", NSRect(x: here - 32, y: y, width: 28, height: 15), .small, plain, align: .right)
                 }
             }
         }
         var taken = NSRect.zero  // where the text before stands
         for mark in chart.marks {
             let point = at(mark.at, mark.value)
-            if !heat {  // under the chart, all in one row
+            if !heat {  // inside the wave: under a high, over a low
                 if mark.at < now { continue }
                 ink.setFill()
                 NSBezierPath(ovalIn: NSRect(x: point.x - 2.5, y: point.y - 2.5, width: 5, height: 5)).fill()
-                let slot = NSRect(x: min(max(point.x - 38, rect.minX - 4), rect.maxX - 72), y: rect.maxY - 30, width: 76, height: 15)
+                let figure = mark.detail ?? "", gap: CGFloat = 6
+                let first = ceil(size(mark.text, .small).width * 1.06), second = ceil(size(figure, .small).width) + 2
+                let wide = first + gap + second
+                let slot = NSRect(x: min(max(point.x - wide / 2, rect.minX), rect.maxX - wide),
+                                  y: point.y < plot.midY ? point.y + 13 : point.y - 28, width: wide, height: 15)
                 if slot.intersects(taken) { continue }
                 taken = slot
-                text(mark.text, slot, .small, plain, bold: true, align: .center)
-                text(mark.detail ?? "", slot.offsetBy(dx: 0, dy: 15), .small, dim, align: .center)
+                text(mark.text, NSRect(x: slot.minX, y: slot.minY, width: first, height: 15), .small, plain, bold: true)
+                text(figure, NSRect(x: slot.minX + first + gap, y: slot.minY, width: second, height: 15), .small, dim)
                 continue
             }
             // the hour every six, and the temperature where the curve turns: the warmest and the coldest
@@ -317,7 +323,7 @@ final class BoardView: NSView {
         if let columns = row.columns, columns.count == 4 {  // each over its own column, as draw(Season) sets them
             let end = rect.maxX - 14, from = rect.minX + 224, to = end - 90, y = rect.minY + line - 1
             text(columns[0], NSRect(x: from - 60, y: y, width: 51, height: 15), .small, dim, align: .right)
-            text(columns[1], NSRect(x: from, y: y, width: to - from, height: 15), .small, dim, align: .center)
+            text(columns[1], NSRect(x: from - 7, y: y, width: to - from + 14, height: 15), .small, dim, align: .center)
             text(columns[2], NSRect(x: to + 9, y: y, width: 36, height: 15), .small, dim)
             text(columns[3], NSRect(x: end - 46, y: y, width: 46, height: 15), .small, plain, bold: true, align: .right)
         }
@@ -386,7 +392,7 @@ final class BoardView: NSView {
 
     // of what stands over the rows: the title, or the picture that holds it
     func head(_ card: Card) -> CGFloat {
-        if card.scene != nil { return min(max(bounds.height * 0.55, 424), 780) }
+        if card.scene != nil { return min(max(bounds.height * 0.35, 424), 600) }
         return card.bare == true ? pad - 6 : pad + 24
     }
 
@@ -424,11 +430,10 @@ final class BoardView: NSView {
         // the animals: as many as there is room for, and then what there is to say about them, from the top
         func over(_ cards: [Card]) -> Bool { cards.reduce(gap) { $0 + height($1, first) + gap } > bounds.height }
         for i in weather.indices {
+            let noted = weather[i].rows.indices.filter { weather[i].rows[$0].season != nil && weather[i].rows[$0].note != nil }
+            for j in noted { weather[i].rows[j].tall = true }
             while over(weather), let last = weather[i].rows.lastIndex(where: { $0.spare == true }) { weather[i].rows.remove(at: last) }
-            for j in weather[i].rows.indices where weather[i].rows[j].season != nil && weather[i].rows[j].note != nil {
-                weather[i].rows[j].tall = true
-                if over(weather) { weather[i].rows[j].tall = nil; break }
-            }
+            for j in weather[i].rows.indices.reversed() where over(weather) { weather[i].rows[j].tall = nil }
         }
         var y = gap
         func stack(_ cards: [Card], _ x: CGFloat, _ width: CGFloat) {  // each may take what the later ones leave of an even share
@@ -1398,17 +1403,17 @@ extension BoardView {
                 taken.append(NSRect(x: x0 + pad, y: y0 + 54, width: 270, height: 56))
             }
             if let toward {
-                let pole = NSPoint(x: x0 + w * 0.2, y: ground - 24 * k), top = NSPoint(x: pole.x, y: pole.y - 48 * k)
+                let pole = NSPoint(x: x0 + w * 0.2, y: cut - 6), top = NSPoint(x: pole.x, y: pole.y - 38.4 * k)
                 stroke([pole, NSPoint(x: top.x, y: top.y - 11)], rgb(0xeff1f5, 0.95), 2)
                 NSGraphicsContext.saveGraphicsState()
                 let grow = NSAffineTransform()
                 grow.translateX(by: top.x, yBy: top.y)
-                grow.scale(by: k)
+                grow.scale(by: 0.8 * k)
                 grow.translateX(by: -top.x, yBy: -top.y)
                 grow.concat()
                 windsock(top, toward, CGFloat(speed), top.y + 48)
                 NSGraphicsContext.restoreGraphicsState()
-                taken.append(NSRect(x: top.x - 24 * k, y: top.y - 30 * k, width: 48 * k, height: 60 * k))
+                taken.append(NSRect(x: top.x - 20 * k, y: top.y - 24 * k, width: 40 * k, height: 48 * k))
                 beside = pole.x + 16
             }
             if wind.title == nil { note(wind.text, NSPoint(x: beside, y: ground - 10)) }

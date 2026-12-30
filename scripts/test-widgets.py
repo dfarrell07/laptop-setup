@@ -503,10 +503,10 @@ class CollectTests(unittest.TestCase):
             self.assertEqual(collect.animals([{'name': 'x', 'chance': [5] * 12, 'lines': bad}], dt.date(2027, 1, 9)), ([], 1))
 
     def test_each_part_of_the_list_keeps_only_its_first_rows(self):
-        given = [{'name': f'{icon}{i}', 'icon': icon, 'chance': [5] * 12} for icon in ('bird', 'fish') for i in range(12)]
+        given = [{'name': f'{icon}{i}', 'icon': icon, 'chance': [5] * 12} for icon in ('bird', 'fish') for i in range(14)]
         rows = collect.animals(given, dt.date(2027, 1, 16))[0]
         split = [r['text'] for r in rows].index('Fish to catch')
-        self.assertEqual((split - 1, len(rows) - split - 1), (7, 4))
+        self.assertEqual((split - 1, len(rows) - split - 1), (12, 7))
         self.assertEqual([sum(not r.get('spare') for r in part) for part in (rows[1:split], rows[split + 1:])], [3, 2])
 
     def test_a_shark_that_is_caught_stands_with_the_fish(self):
@@ -989,10 +989,12 @@ class LayoutTests(unittest.TestCase):
         animals = [{'text': f'a{i}', 'icon': key, 'season': season, 'note': 'n', **({'spare': True} if i > 2 else {})}
                    for i, key in enumerate(('ray', 'bird', 'gannet', 'fish', 'reddrum', 'seal'))]
         beach = [{'title': 'Beach', 'rows': animals, 'scene': {}}]
-        heights = {height: self.placed(beach, 1512, height)[0].split('|')[2:] for height in (150, 170, 210, 310)}
+        heights = {height: self.placed(beach, 1512, height)[0].split('|')[2:] for height in (150, 210, 310)}
+        # spare animals go before the notes of the others do
         self.assertEqual({height: found[1:] for height, found in heights.items()},
-                         {150: ['3', 'a2'], 170: ['4', 'a3'], 210: ['6', 'a5'], 310: ['6', 'a5']})
-        self.assertEqual(int(heights[310][0]) - int(heights[210][0]), 6 * 16)  # a line of notes under each
+                         {150: ['3', 'a2'], 210: ['3', 'a2'], 310: ['6', 'a5']})
+        self.assertEqual(int(heights[310][0]) - int(heights[210][0]), 3 * (21 + 16))  # three more, each with its note
+        self.assertLess(int(heights[150][0]), int(heights[210][0]))  # and where even three do not fit, notes go
 
     def test_a_screen_too_narrow_for_three_columns_has_the_agents_under_what_waits(self):
         self.assertEqual([line.split('|')[:2] for line in self.placed([self.SHORT[0], self.steps(5), self.AGENTS], 1280, 600)],
