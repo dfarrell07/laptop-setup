@@ -66,14 +66,18 @@ ID_RE = re.compile(r'\A[a-z0-9-]{1,40}\Z')
 FINDING_RE = re.compile(r'\A(?:untrusted|unavailable|stale-clock|paused|elastic-off|elastic-failing|(?:stopped|failed|failing|starved):[a-z0-9-]{1,40})\Z')
 LOG_LIMIT = 200000
 
+# The owner step delegate-cron-sign of scripts/owner-actions.yml, runnable from any folder, so owner-todo shows the two as one. It shows
+# what is signed and waits for a yes. Never `delegate-cron sign --bump` here: that signs whatever the installed catalog now holds, unseen.
+SIGN_COMMAND = 'cd ~/laptop-setup && make fleet-sign'
+
 # finding kind -> what the owner has to do at the machine, or None when a log line is enough
 OWNER_NEEDS = {
     'untrusted': ('YubiKey touch', 'Sign the delegate-cron catalog again',
-                  'delegate-cron verify; delegate-cron sign --key ~/.ssh/id_ed25519_sk --bump',
+                  SIGN_COMMAND,
                   'scheduled runs are off until the catalog is signed and trusted'),
-    'stopped': ('YubiKey touch', 'Fix the stopped delegate-cron task in the catalog and sign it',
-                'delegate-cron status; delegate-cron sign --key ~/.ssh/id_ed25519_sk --bump',
-                'a stopped task is never retried (a usage or content-class refusal is a catalog bug)'),
+    'stopped': ('YubiKey touch', 'Sign the catalog again once an agent has staged a fix for the stopped delegate-cron task',
+                SIGN_COMMAND,
+                'a stopped task is never retried (a usage or content-class refusal is a catalog bug); signing it unchanged does not help'),
     'stale-clock': ('in person', 'Check the delegate-cron timer',
                     'systemctl --user status delegate-cron.timer (macOS: launchctl list | grep delegate-cron)',
                     'no tick ran, so no scheduled run starts and nothing else reports it'),
@@ -85,8 +89,8 @@ OWNER_NEEDS = {
 
 def owner_step(kind, text):
     """(needs, what, command, why) for a finding of an owner kind, or None when no todo is wanted. A catalog that was never
-    installed (the catalog file's own missing-file error) is None: `sign --bump` cannot work there, and the first signing
-    is the owner-todo step `delegate-cron-sign`, so a second todo would only repeat it with a wrong command."""
+    installed (the catalog file's own missing-file error) is None: the first signing is the owner-todo step
+    `delegate-cron-sign`, so a second todo would only repeat it."""
     if kind == 'untrusted' and 'trusted: catalog.yml: No such file' in text:
         return None
     return OWNER_NEEDS[kind]

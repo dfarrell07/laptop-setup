@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / 'roles/claude/files/delegate-cron-watch.py'
 NOW = 1_800_000_000
 DAY = 86400
+SIGN = 'cd ~/laptop-setup && make fleet-sign'
 
 
 def status(**over):
@@ -102,7 +103,7 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.todo_calls(), [[
             'add', 'delegate-cron-untrusted', '--needs', 'YubiKey touch', '--what',
             'Sign the delegate-cron catalog again (catalog is not trusted: signature does not match)', '--command',
-            'delegate-cron verify; delegate-cron sign --key ~/.ssh/id_ed25519_sk --bump', '--why',
+            SIGN, '--why',
             'scheduled runs are off until the catalog is signed and trusted', '--by', 'delegate-cron-watch']])
         self.run_watch()  # still wrong: no second log line or todo
         self.assertEqual((len(self.alerts()), len(self.todo_calls())), (1, 1))
@@ -111,6 +112,22 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.todo_calls()[-1], ['done', 'delegate-cron-untrusted'])
         self.assertTrue(self.alerts()[-1].endswith('CLEAR untrusted'))
 
+    def test_the_sign_step_is_the_owner_action_and_never_signs_an_unseen_catalog(self):
+        # `delegate-cron sign --bump` signs whatever the installed catalog now holds: an edit nobody approved would get the touch
+        actions = (ROOT / 'scripts/owner-actions.yml').read_text()
+        step = actions[actions.index('  delegate-cron-sign:'):]
+        listed = step[step.index('command: ') + len('command: '):].split('\n')[0]
+        self.assertEqual(SIGN, 'cd ~/laptop-setup && ' + listed)  # the same command, so owner-todo shows one step
+        data = status(trust='signature does not match')
+        self.set_status(data)
+        self.run_watch()
+        data = status()
+        data['tasks']['merges']['stopped'] = 'delegate refused: usage error'
+        self.set_status(data)
+        self.run_watch()
+        commands = [c[c.index('--command') + 1] for c in self.todo_calls() if c[0] == 'add']
+        self.assertEqual(commands, [SIGN, SIGN])
+
     def test_untrusted_for_a_catalog_never_installed_adds_no_todo(self):
         self.set_status(status(trust='catalog.yml: No such file or directory'))
         done = self.run_watch()
@@ -118,7 +135,7 @@ class Watch(unittest.TestCase):
         self.assertIn('untrusted: catalog is not trusted: catalog.yml: No such file or directory', done.stdout)
         self.assertEqual((len(self.alerts()), self.todo_calls()), (1, []))  # the delegate-cron-sign owner step covers it
 
-    def test_catalog_that_appears_but_is_still_untrusted_then_gets_the_bump_step(self):
+    def test_catalog_that_appears_but_is_still_untrusted_then_gets_the_sign_step(self):
         self.set_status(status(trust='catalog.yml: No such file or directory'))
         self.run_watch(NOW)
         self.assertEqual(self.todo_calls(), [])
@@ -126,16 +143,16 @@ class Watch(unittest.TestCase):
         self.run_watch(NOW + 600)
         calls = self.todo_calls()
         self.assertEqual(len(calls), 1)
-        self.assertIn('--bump', calls[0][calls[0].index('--command') + 1])
+        self.assertEqual(calls[0][calls[0].index('--command') + 1], SIGN)
 
-    def test_untrusted_for_another_missing_file_keeps_the_bump_step(self):
+    def test_untrusted_for_another_missing_file_keeps_the_sign_step(self):
         for trust in ('/home/u/.config/allowed_signers: No such file or directory', '01-a.txt: No such file or directory'):
             self.calls.unlink(missing_ok=True)
             self.set_status(status(trust=trust))
             self.run_watch(NOW)
             calls = self.todo_calls()
             self.assertEqual(len(calls), 1, trust)
-            self.assertIn('--bump', calls[0][calls[0].index('--command') + 1], trust)
+            self.assertEqual(calls[0][calls[0].index('--command') + 1], SIGN, trust)
             self.set_status(status())
             self.run_watch(NOW)
 

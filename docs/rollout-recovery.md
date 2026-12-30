@@ -463,7 +463,7 @@ open until you are done. To undo:
 - **Why:** `delegate-cron` (`docs/delegate-cron.md`, written with the script): a user timer (systemd on Linux, a LaunchAgent on macOS)
   that runs `delegate run` for the tasks in the owner's signed catalog, with no LLM session of its own. Off by default
   (`delegate_cron_enabled: false`). Needs no sudo and no touch to apply; the one owner step is signing the catalog
-  (`delegate-cron sign --key ~/.ssh/id_ed25519_sk`, listed by `make owner-todo`).
+  (`make fleet-sign`, listed by `make owner-todo`).
 - **Breaks if wrong:** it spends other accounts' quota on schedule. Runs are read-only and capped by the signed catalog; an unsigned
   or changed catalog runs nothing. Never run it together with the macOS lapse burner (a verified
   catalog removes the burner; nothing takes over its spending on a Mac).
