@@ -3429,6 +3429,19 @@ class CheckoutTests(Base):
         self.assertEqual(self.env.dc.checkout_class(ctx, 'repo', real, 'o/b'), 'personal')  # re-pointed in place: asked again
         self.assertEqual((home / 'classified').read_text().split(), [real, real])
 
+    def test_a_deadline_passing_while_the_folder_is_classified_is_tried_later_not_a_failure(self):
+        dc = self.env.dc
+        ctx = dc.Ctx(self.env.settings)
+        ctx.prepare()
+
+        def classify(ctx, *_args):
+            ctx.deadline = time.monotonic() - 1
+            return 'open'
+        with mock.patch.object(dc, 'checkout_class', classify), \
+                mock.patch.object(dc, 'checkout_identity', lambda *_a: 'o/a'), self.assertRaises(dc.Later):
+            dc.checkout_copies(ctx, {'repo': str(self.src)}, 'open')
+        self.assertEqual(ctx.checkout_cache, {})
+
     def test_a_remote_that_changes_while_the_copy_is_made_is_not_given(self):
         self.identity = lambda n: 'o/a' if n <= 2 else 'o/b'  # read before the class, after it, then at the grant
         self.start()

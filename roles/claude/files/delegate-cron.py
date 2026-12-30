@@ -1944,6 +1944,8 @@ def checkout_copies(ctx, checkouts, content):
             if checkout_identity(ctx, real[name]) != ident[name]:  # asked again at the grant: the remote moved while it was fetched
                 raise CronError('the remote of the folder changed while it was copied')
             ctx.checkout_cache[key] = (folder, head)
+        except Later:  # no time left: not a failure of the folder, so neither cached nor counted
+            raise
         except Exception as exc:  # FetchError and CronError carry our own text; anything else is named by its type only
             if exc is ctx.checkout_cache.get(key):
                 raise
@@ -2039,6 +2041,12 @@ def prune_checkout_total(ctx, ts, root):
         ctx.log('removed the checkout copy %s (all copies were over %d MB)' % (os.path.relpath(path, root), CHECKOUT_TOTAL_MAX >> 20))
 
 
+def paused_since(ctx, elastic):
+    """A tick's start (`run ID` is by hand): paused since the tick began."""
+    return ctx.deadline is not None and (os.path.lexists(ctx.pause_path)
+                                         or elastic and os.path.lexists(ctx.elastic_pause_path))
+
+
 def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic, expect='verdict', due=None, item=None,
               web=False, guard=None, target=None, reads=(), checkouts=None):
     """Stage the checked prompt and call `delegate run`. -> (outcome, detail): 'started', 'waiting', 'stopped', 'failed'
@@ -2047,8 +2055,7 @@ def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic,
     a second run. The staged file is a copy of the checked prompt; delegate reads it by name, so what a same-user process
     could do between the check and the read is not prevented (see docs/delegate-cron.md). Every run is confined: it reads
     the system, its artifacts folders and `reads` (folders this script made for it), and writes only its run folder."""
-    if ctx.deadline is not None and (os.path.lexists(ctx.pause_path)  # a tick's start (`run ID` is by hand): paused since it began
-                                     or elastic and os.path.lexists(ctx.elastic_pause_path)):
+    if paused_since(ctx, elastic):
         return 'waiting', 'paused by hand'
     refusal = scheduled_refusal(ctx, 'run')
     if refusal:
@@ -2060,6 +2067,8 @@ def start_run(ctx, name, kind, content, prompt_path, body, timeout_min, elastic,
         return 'later', str(exc)
     except CronError as exc:
         return 'failed', str(exc)
+    if paused_since(ctx, elastic):  # the copies can take minutes
+        return 'waiting', 'paused by hand'
     if copies:
         head = ''.join('CHECKOUT %s: %s (origin/main %s)\n' % (n, os.path.realpath(p), sha[:12]) for n, p, sha in copies)
         body = (head + CHECKOUT_NOTE).encode('utf-8', 'surrogateescape') + body
