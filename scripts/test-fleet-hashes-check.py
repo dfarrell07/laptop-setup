@@ -283,6 +283,10 @@ class Unpinned(unittest.TestCase):
             argv = ['--here', '--repo', tmp, '--catalog', CAT, '--swarm', SWARM]
             self.assertEqual(fhc.main(argv, out=out.append), 0, out)
             self.assertIn('this checkout', out[0])
+            argv[4] = OTHER  # the owner waits to sign: he is told that nothing happened and whose turn it is
+            self.assertEqual(fhc.main(argv, out=out.append), 1, out)
+            self.assertIn('nothing was signed or changed', out[-1])
+            self.assertIn('Ask an agent', out[-1])
 
     def test_the_default_item_is_this_machines(self):
         listed = f'dfarrell: fleet-sign-mac  [x]  Sign\n    why: catalog sha256 {OTHER} and swarm digest {OTHER}\n'
