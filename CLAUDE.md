@@ -34,8 +34,9 @@ logs and transcripts. The wrapper and the vault scripts disable xtrace, but do n
 
 `system_install_usbguard: true` (default) enforces from first start: devices present then are kept, later ones are blocked unless a rule
 allows them. Before the first `sys_usbguard` run every device in use must be connected and added (`make usb-add`); blocked afterwards:
-`make usb-add`, then `make apply CHUNK=sys_usbguard`. Internal devices on some laptops need explicit VID:PID rules:
-`references/troubleshooting.md`.
+`make usb-add`, then `make apply CHUNK=sys_usbguard`. Internal devices on AMD laptops such as the ThinkPad P16v Gen 1 report `not used`,
+not `hardwired`, so the base rule misses them and each needs a VID:PID rule (`system_usbguard_whitelist` in
+`roles/system/defaults/main.yml`). More: `references/troubleshooting.md`.
 
 ### Internal SSH git hosts
 
@@ -62,7 +63,7 @@ make machines [HAS=commit] [CHUNK=x]  # applies on each machine; also publishes 
 make owner-todo [JSON=1] [FAST=1] [COUNT=1]  # only what the owner must do (root, touch, SSO), checked live (about 1 min; FAST: cached); docs/owner-todo.md
 make status                 # chunks on/off and needs: none, key, root or both; group_vars/all/rollout.yml
 make plan CHUNK=x           # preview one chunk (--check --diff, NOKEY/NOSUDO); all: make check (owner)
-make apply CHUNK=x [NOKEY=1] [NOSUDO=1]  # apply one enabled chunk (high-risk ones need a typed name and a terminal); NOKEY skips secret tasks with no vault password helper, NOSUDO skips root-only (become) tasks, a later sudo run does; refused for sys_*, nosudo:false
+make apply CHUNK=x [NOKEY=1] [NOSUDO=1]  # apply one enabled chunk (high-risk ones need a typed name and a terminal); NOKEY skips secret tasks with no vault password helper, NOSUDO skips root-only (become) tasks (a later sudo run applies them; refused for sys_*, nosudo:false)
 make verify CHUNK=x         # smoke checks for that chunk (all enabled if no CHUNK); fails on WARN/SKIP; sys_* need sudo; exits 1 for chunks with no check (repos redhat repos_dnf; desktop on Linux): use make plan
 make all | offline | minimal  # owner's: full / no binary downloads (still needs network) / dotfiles+ssh+repos, no sudo
 make pull                   # git pull --ff-only keeping the encrypted vault (skip-worktree) across stub changes
@@ -151,10 +152,12 @@ runs `git_repos` for one `repo_category`. Scenario names are in `molecule/`.
 
 ## Testing and CI
 
-- Before committing run the focused `scripts/test-*.py` for the change (`.venv/bin/python3 scripts/test-X.py`) and `make lint`
-  (`make syntax-check` too for Ansible changes). Do not queue a `make gate` per branch (gates share one per-user lock): the PR's checks run
-  the same suites and lint. Run it (lint, syntax-check, test-scripts and check-vars-sync in parallel) once for a batch of branches,
-  cherry-picked onto current main in a throwaway branch, and split them again only if it fails. Never kill a gate that holds the lock.
+- Before committing run the focused `scripts/test-*.py` for the change (`.venv/bin/python3 scripts/test-X.py`) and `make lint` (`make
+  syntax-check` too for Ansible changes). `scripts/push-checked.py --test scripts/test-X.py -- -u origin BRANCH` pushes only when they
+  pass (a `| tail` after a test hides its exit code). Do not queue a `make gate` per branch (gates share one per-user lock): the PR's
+  checks run the same suites and lint. Run it (lint, syntax-check, test-scripts and check-vars-sync in parallel) once for a batch of
+  branches, cherry-picked onto current main in a throwaway branch, and split them again only if it fails. Never kill a gate that holds
+  the lock.
   `make test-scripts` gives the Ansible test deadlines 300 s; `LAPTOP_SETUP_TEST_TIMEOUT=600` raises them on a busy host.
 - Gates in a second worktree (one per session sharing a machine): keep it on disk, not tmpfs, since it gets its own `.venv`
   and `node_modules`. Run `make worktree-prep` there: it copies `scripts/vault-pass-ci.sh` to `scripts/vault-pass.sh` (a
@@ -177,8 +180,9 @@ runs `git_repos` for one `repo_category`. Scenario names are in `molecule/`.
   scheduled run runs them all.
 - A new `scripts/test-*.py` suite runs in CI only once listed in the Makefile's `TEST_SCRIPTS`. A PR changing only `Makefile`,
   `site.yml` or `pre-flight.yml` runs no Molecule scenario: cover it with a focused test.
-- A task or file added to or moved between chunks goes in that chunk's `paths` (and `user_paths`) in `group_vars/all/rollout.yml`,
-  or drift is missed; `scripts/test-rollout.py` checks the mapping.
+- A task file or asset added to or moved between chunks goes in the `paths` of every chunk that uses it (`group_vars/all/rollout.yml`), or
+  drift is missed; in `user_paths` too only if no root task reads it. `scripts/test-machine-state.py` checks that each role file has some
+  chunk, not the right one; `scripts/test-rollout.py` checks tags and `user_paths`.
 - Third-party GitHub Actions are SHA-pinned; actionlint, zizmor and gitleaks are SHA256-verified binary downloads. Branch protection on
   main requires only the `All Checks Pass` / `All Molecule Checks Pass` aggregates and `Check Markdown Links` (jobs can be
   renamed or sharded if the aggregates still cover them), and not up-to-date branches: merge once a PR's own CI is green; rebase
