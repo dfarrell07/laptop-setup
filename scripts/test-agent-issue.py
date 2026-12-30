@@ -413,6 +413,20 @@ class AgentIssueTests(unittest.TestCase):
         self.assertNotIn('Traceback', done.stderr)
         self.assertIn('0123456789', done.stderr)
 
+    def test_a_half_formed_claim_is_named_and_stops_no_other_developer(self):
+        first, second = self.add(), self.add()
+        self.assertEqual(self.run_tool('request', '--repo', 'proj', first, agentd=True).returncode, 0)
+        (self.home / '.local/state/agent-issue/claims/0123456789.json').write_text(
+            '{"id": "0123456789", "created": 1}')
+        for command in (['list'], ['stale'], ['releasable'], ['take']):
+            done = self.run_tool(*command, agentd=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('proj', done.stdout)  # the good claim was taken
+        done = self.run_tool('request', '--repo', 'proj', second, agentd=True)
+        self.assertEqual(done.returncode, 1)
+        self.assertNotIn('Traceback', done.stderr)
+        self.assertIn('0123456789', done.stderr)
+
     def test_add_reads_stdin_only_not_a_file_of_the_callers_choosing(self):
         secret = self.home / 'not-an-issue.txt'
         secret.write_text('pretend this is a credential file')
