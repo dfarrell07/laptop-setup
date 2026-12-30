@@ -75,6 +75,13 @@ class Watch(unittest.TestCase):
         self.run_watch(now)
         return self.run_watch(now + 600)
 
+    def after_the_agents(self, now=NOW):
+        """Every finding on record has stood just under the time agents have to repair it; the look that passes it."""
+        state = self.saved()
+        state['stood'] = {k: {'awake': 6 * 3600 - 600, 'seen': now - 600} for k in state['findings']}
+        (self.state / 'state.json').write_text(json.dumps(state))
+        return self.run_watch(now)
+
     def alerts(self):
         path = self.state / 'alerts.log'
         return path.read_text().splitlines() if path.exists() else []
@@ -125,8 +132,31 @@ class Watch(unittest.TestCase):
         data['tasks']['merges']['stopped'] = 'delegate refused: usage error'
         self.set_status(data)
         self.run_watch()
+        self.after_the_agents()
         commands = [c[c.index('--command') + 1] for c in self.todo_calls() if c[0] == 'add']
-        self.assertEqual(commands, [SIGN, SIGN])
+        self.assertEqual(commands, [SIGN, 'agent-swarm status; logins'])  # an unfixed catalog is never offered for signing
+
+    def test_a_task_that_fails_every_run_keeps_the_time_it_has_stood(self):
+        failed, running = status(), status()
+        failed['tasks']['merges']['last'] = {'outcome': 'failed'}
+        running['tasks']['merges']['last'] = {'outcome': 'started'}
+        for look, data in enumerate((failed, failed, running, running, failed, failed)):
+            self.set_status(data)
+            self.run_watch(NOW + 600 * look)
+        self.assertEqual(self.saved()['stood']['failed:merges']['awake'], 1800)
+        self.set_status(status())  # a good run ends it
+        self.run_watch(NOW + 3600)
+        self.assertNotIn('failed:merges', self.saved()['stood'])
+
+    def test_an_item_of_an_older_watcher_is_taken_back_until_agents_had_their_time(self):
+        data = status()
+        data['tasks']['merges']['stopped'] = 'refused'
+        self.set_status(data)
+        self.prime(findings={'stopped:merges': 'x'}, todos={'stopped:merges': 0})
+        self.run_watch()
+        self.assertEqual(self.todo_calls(), [['done', 'delegate-cron-stopped-merges']])
+        self.after_the_agents(NOW + 600)
+        self.assertEqual(self.todo_calls()[-1][:2], ['add', 'delegate-cron-stopped-merges'])
 
     def test_untrusted_for_a_catalog_never_installed_adds_no_todo(self):
         self.set_status(status(trust='catalog.yml: No such file or directory'))
@@ -168,6 +198,8 @@ class Watch(unittest.TestCase):
         done = self.run_watch(NOW + 600)  # now two looks in a row with no new tick
         self.assertEqual(done.returncode, 1)
         self.assertIn('stale-clock: the last tick was 21 min ago', done.stdout)
+        self.assertEqual(self.todo_calls(), [])  # an agent repairs a timer: not the owner's yet
+        self.after_the_agents(NOW + 600)
         self.assertEqual(self.todo_calls()[0][:5], ['add', 'delegate-cron-stale-clock', '--needs', 'in person', '--what'])
         self.set_status(status(last_tick=NOW + 1170))
         self.assertEqual(self.run_watch(NOW + 1200).returncode, 0)
@@ -188,13 +220,18 @@ class Watch(unittest.TestCase):
         self.set_status(status(last_tick=NOW + 3600))
         self.assertIn('min in the future', self.twice().stdout)
 
-    def test_stopped_task_needs_the_owner_and_clears_with_a_done(self):
+    def test_a_stopped_task_is_an_agents_for_six_watched_hours_and_clears_with_a_done(self):
         data = status()
         data['tasks']['merges']['stopped'] = 'delegate refused: usage error'
         self.set_status(data)
         done = self.run_watch()
         self.assertIn('stopped:merges: task merges is stopped: delegate refused: usage error', done.stdout)
-        self.assertEqual(self.todo_calls()[0][:5], ['add', 'delegate-cron-stopped-merges', '--needs', 'YubiKey touch', '--what'])
+        for look in range(1, 36):  # 5 h 50 min
+            self.run_watch(NOW + 600 * look)
+        self.run_watch(NOW + 21000 + 86400)  # a day asleep is no time for an agent
+        self.assertEqual(self.todo_calls(), [])
+        self.run_watch(NOW + 21000 + 86400 + 600)
+        self.assertEqual(self.todo_calls()[0][:5], ['add', 'delegate-cron-stopped-merges', '--needs', 'in person', '--what'])
         self.set_status(status())
         self.assertEqual(self.run_watch().returncode, 0)
         self.assertEqual(self.todo_calls()[-1], ['done', 'delegate-cron-stopped-merges'])
@@ -298,7 +335,8 @@ class Watch(unittest.TestCase):
         b = 'a' * 39 + 'b'
         self.set_status(status(tasks={a: dict(waiting(pending=False), stopped='by the owner'),
                                       b: dict(waiting(pending=False), stopped='by the owner')}))
-        self.twice()
+        self.run_watch()
+        self.after_the_agents()
         added = [c[1] for c in self.todo_calls() if c[0] == 'add']
         self.assertEqual(len(added), 2)
         for todo_id in added:
@@ -319,7 +357,8 @@ class Watch(unittest.TestCase):
         self.todo = wrapper
         long_id = 'x' * 40
         self.set_status(status(tasks={long_id: dict(waiting(pending=False), stopped='by the owner')}))
-        self.twice()
+        self.run_watch()
+        self.after_the_agents()
         self.assertEqual(self.saved()['todos'], {'stopped:' + long_id: 0})  # the real add took it
         listing = subprocess.run([str(wrapper), 'list'], capture_output=True, text=True, timeout=30).stdout
         self.assertIn('delegate-cron-stopped-', listing)
@@ -335,7 +374,8 @@ class Watch(unittest.TestCase):
         self.todo.write_text('#!%s\nimport json, sys\nopen(%r, "a").write(json.dumps(sys.argv[1:]) + "\\n")\n'
                              'sys.exit(1 if sys.argv[1] == "add" else 0)\n' % (sys.executable, str(log)))
         old = {'stopped:old%d' % i: 0 for i in range(5)}
-        self.prime(findings={k: 'x' for k in old}, todos=old)
+        self.prime(findings={k: 'x' for k in old}, todos=old,
+                   stood={'stopped:new%d' % i: {'awake': 6 * 3600, 'seen': NOW - 600} for i in range(12)})
         self.set_status(status(tasks={'new%d' % i: dict(waiting(pending=False), stopped='by the owner') for i in range(12)}))
         self.run_watch()
         calls = [json.loads(line) for line in log.read_text().splitlines()]
@@ -484,6 +524,7 @@ class Watch(unittest.TestCase):
         slow.chmod(0o755)
         self.todo = slow
         self.set_status(status(tasks={'a': dict(waiting(pending=False), stopped='x'), 'b': dict(waiting(pending=False), stopped='x')}))
+        self.prime(stood={'stopped:' + task: {'awake': 6 * 3600, 'seen': NOW} for task in 'ab'})
         env = dict(os.environ, DCW_CRON=str(self.cron), DCW_TODO=str(slow), DCW_STATE=str(self.state), DCW_NOW=str(NOW))
         proc = subprocess.Popen([sys.executable, '-I', str(SCRIPT)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True)
@@ -515,7 +556,7 @@ class Watch(unittest.TestCase):
             recorded.clear()
             recorded.update(todos)
         with unittest.mock.patch.object(dcw, 'todo', todo):
-            self.assertEqual(dcw.sync_todos(found, {}, persist), {k: 0 for k in found})
+            self.assertEqual(dcw.sync_todos(found, {}, {k: {'awake': 6 * 3600, 'seen': 0} for k in found}, persist), {k: 0 for k in found})
         self.assertEqual([len(r) for r in at_call], [0, 1])
         self.assertEqual(recorded, {k: 0 for k in found})
 
@@ -534,6 +575,7 @@ class Watch(unittest.TestCase):
         self.prime(findings={'unavailable': 'x', 'untrusted': 'y'})
         self.set_status(None, code=1)
         self.run_watch()
+        self.after_the_agents()
         self.assertEqual(self.saved()['todos'], {'untrusted': 0, 'unavailable': 0})
         self.assertEqual([c[1] for c in self.todo_calls()], ['delegate-cron-unavailable'])  # added now; untrusted had its todo
 
@@ -606,6 +648,7 @@ class Watch(unittest.TestCase):
         data['tasks']['merges']['stopped'] = 'refused'
         self.set_status(data)
         self.run_watch()
+        self.after_the_agents()
         state = self.saved()
         state['pending'] = {'other': {'awake': 5000, 'seen': NOW}}
         self.prime(**state)
@@ -639,6 +682,7 @@ class Watch(unittest.TestCase):
             self.assertEqual(done.returncode, 1)
             self.assertIn('unavailable:', done.stdout)
             self.assertIn('untrusted:', done.stdout)  # not forgotten, not cleared, no todo "done"
+        self.after_the_agents(NOW + 2)
         self.assertEqual({c[1] for c in self.todo_calls() if c[0] == 'add'},
                          {'delegate-cron-untrusted', 'delegate-cron-unavailable'})
         self.assertEqual([line for line in self.alerts() if 'CLEAR' in line], [])
@@ -662,6 +706,8 @@ class Watch(unittest.TestCase):
         done = self.run_watch(NOW + 1200)
         self.assertEqual(done.returncode, 1)
         self.assertIn('unavailable: delegate-cron status exited 1', done.stdout)
+        self.assertEqual(self.todo_calls(), [])
+        self.after_the_agents(NOW + 1200)
         self.assertEqual(self.todo_calls()[0][:5], ['add', 'delegate-cron-unavailable', '--needs', 'in person', '--what'])
 
     def test_missing_delegate_cron(self):
