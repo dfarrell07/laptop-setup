@@ -32,7 +32,7 @@
         mode: "0600"
       loop: [collect.py, Widgets.swift]
 
-    - name: Deploy the reading of token quota the widgets share with the bar
+    - name: Deploy the widgets' reading of token quota
       ansible.builtin.copy:
         src: bar-tokens.py
         dest: "{{ _desktop_widgets_dir }}/tokens.py"
@@ -42,7 +42,8 @@
       ansible.builtin.copy:
         content: >-
           {{ {'location': desktop_widgets_location, 'tide_station': desktop_widgets_tide_station | string,
-              'clocks': desktop_widgets_clocks} | to_json }}
+              'clocks': desktop_widgets_clocks,
+              'bar_height': (desktop_macos_bar_height | int) if desktop_macos_bar | bool else 0} | to_json }}
         dest: "{{ _desktop_widgets_dir }}/config.json"
         mode: "0600"
 

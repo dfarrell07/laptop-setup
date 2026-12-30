@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Tests for roles/desktop/files/widgets/collect.py, what the macOS desktop widgets show. No network."""
 import datetime as dt
-import http.client
 import importlib.util
 import json
 import os
@@ -40,45 +39,26 @@ class CollectTests(unittest.TestCase):
             account('none', []),
         ], 'unauthenticated': [{'target': 'gone'}]}, now=NOW, reading=READING)
         rows = {r['text'].split()[0]: r for r in card['rows']}
-        self.assertEqual(rows['on-pace']['text'], 'on-pace  64% left, resets 6d')
+        self.assertEqual(rows['on-pace']['text'], 'on-pace  64% 6d')
         self.assertNotIn('color', rows['on-pace'])
         self.assertEqual((rows['lapsing']['color'], rows['behind']['color'], rows['spent']['color']),
                          ('bad', 'warn', 'dim'))
-        self.assertEqual(rows['five-hour']['text'], 'five-hour  3% left, resets 1h, week or more 80%, resets 5d')
+        self.assertEqual(rows['five-hour']['text'], 'five-hour  3% 1h · week 80% 5d')
         self.assertEqual([rows[n]['text'] for n in ('old', 'none', 'reset', 'gone')],
-                         ['old  50% left, resets 24h (old reading)', 'none  ?', 'reset  80% left, resets 24h',
+                         ['old  50% (old) 24h', 'none  ?', 'reset  80% 24h',
                           'gone  logged out'])
         self.assertEqual((rows['lapsing']['used'], rows['lapsing']['target']), (0.02, 0.762))
         self.assertEqual(collect.tokens_card(None)['rows'][0]['color'], 'warn')
 
-    def test_network_totals_come_from_the_bars_samples(self):
-        mib, at = 2**20, NOW * 1000
-        with tempfile.TemporaryDirectory() as name:
-            samples = Path(name, '.cache/sketchybar/netsum')
-            samples.parent.mkdir(parents=True)
-
-            def moved(*lines, now=NOW):
-                samples.write_text(''.join(f'{at - ago} {dev} {rx} {tx}\n' for ago, dev, rx, tx in lines))
-                card = collect.net_card(samples, now)
-                return card and [r['text'].partition(':  ')[2] for r in card['rows']]
-
-            last = (0, 'en0', 2000 * mib, 2048)
-            # 1 min: the other interface is passed over; 5 min: too old for its window; 15 min: none
-            self.assertEqual(moved((331000, 'en0', 0, 0), (70000, 'en0', 800 * mib, 0), (65000, 'en1', 5, 5), last),
-                             ['down 1.1G, up 0.0M', 'not yet known', 'not yet known'])
-            # a counter that went back: nothing before counts, though the latest is above the old sample
-            self.assertEqual(moved((300000, 'en0', 1000 * mib, 0), (200000, 'en0', 1, 0), last), ['not yet known'] * 3)
-            self.assertEqual(moved((300000, 'en0', 0, 4096), (200000, 'en0', 1, 0), last), ['not yet known'] * 3)  # tx only
-            self.assertEqual(moved((65000, 'en0', 0, 0), last, (-1000, 'en0', 9999 * mib, 4096))[0], 'down 1.9G, up 0.0M')
-            self.assertEqual(collect.amount(1023 * mib), '1023M')
-            self.assertEqual(collect.amount(mib - 1), '0.9M')
-            self.assertIsNotNone(moved(last, now=NOW + 119))
-            self.assertIsNone(moved(last, now=NOW + 121))
-            samples.write_text(f'junk\n\n{at} en0 1 1\n')
-            self.assertIsNotNone(collect.net_card(samples, NOW))
-            samples.write_text(f'{int(time.time() * 1000)} en0 1 1\n')
-            self.assertIn('Network', [c['title'] for c in collect.collect({}, Path(name), Path(name))['cards']])
-            self.assertIsNone(collect.net_card(Path(name, 'none'), NOW))
+    def test_a_passed_week_beside_a_live_short_window_keeps_the_card(self):
+        card = collect.tokens_card({'accounts': [account('a', [(3, 18000, 3600), (80, 604800, -60)])]},
+                                   now=NOW, reading=READING)
+        self.assertEqual([r['text'] for r in card['rows']], ['a  3% 1h'])
+        month = collect.tokens_card({'accounts': [account('m', [(3, 18000, 3600), (80, 30 * 86400, 20 * 86400)])]},
+                                    now=NOW, reading=READING)
+        self.assertEqual(month['rows'][0]['text'], 'm  3% 1h · month 80% 20d')
+        self.assertEqual([collect.left(s) for s in (-5, 59, 3599, 7199, 129599, 129600 + 86399)],
+                         ['0m', '0m', '59m', '1h', '35h', '2d'])
 
     def test_network_answers_are_cached_and_a_failure_keeps_the_last_good_one(self):
         with tempfile.TemporaryDirectory() as name:
@@ -93,7 +73,7 @@ class CollectTests(unittest.TestCase):
                 return collect.cached(cache, 'x', url, max_age, good, get, key)[0]
 
             def fail(url):
-                raise http.client.IncompleteRead(b'')
+                return None  # curl failed
 
             self.assertEqual(ask('u', 60, get), {'n': 1})
             self.assertEqual(ask('u', 60, get), {'n': 1})
@@ -105,44 +85,90 @@ class CollectTests(unittest.TestCase):
             self.assertIsNone(ask('other', 60, fail))
             self.assertEqual(ask('today', 0, get, 'station'), {'n': 3})
             self.assertEqual(ask('tomorrow', 0, fail, 'station'), {'n': 3})
+            # the clock was set back: an answer from the future is asked again, and one kept says its age is unknown
+            saved = json.loads((cache / 'x.json').read_text())
+            (cache / 'x.json').write_text(json.dumps({**saved, 'at': time.time() + 3600}))
+            self.assertLess(collect.cached(cache, 'x', 'u', 60, good, fail, 'station')[1], 0)
+            self.assertEqual(collect.stale(-1, 900)[0]['text'], 'last update at an unknown time')
+            self.assertEqual(ask('u', 60, get, 'station'), {'n': 4})
+
+    def test_requests_go_through_curl_with_a_rounded_place(self):
+        asked, run_json = [], collect.run_json
+        collect.run_json = asked.append
+        try:
+            with tempfile.TemporaryDirectory() as name:
+                collect.collect({'location': {'lat': 12.3456789, 'lon': '-7.654321'}}, Path(name), Path(name))
+        finally:
+            collect.run_json = run_json
+        curls = [argv for argv in asked if argv[0] == '/usr/bin/curl']
+        self.assertEqual(len(curls), 2)
+        for argv in curls:
+            self.assertEqual(argv[1:7], ['-fsS', '--max-time', '10', '--max-filesize', '2000000', '-A'])
+            self.assertEqual(argv[7], collect.AGENT)
+        self.assertTrue(curls[0][-1].endswith('point=12.35,-7.65'), curls[0][-1])
+        self.assertIn('latitude=12.35&longitude=-7.65&', curls[1][-1])
 
     def test_tides_lists_the_next_four(self):
         now = dt.datetime(2026, 12, 29, 12, 0, tzinfo=dt.timezone.utc)
-        predictions = [{'t': f'2026-12-{day} {hour:02d}:00', 'v': '4.25', 'type': kind}
+        predictions = [{'t': f'2026-12-{day} {hour:02d}:00', 'v': '-0.04' if hour == 19 else '4.25', 'type': kind}
                        for day in (29, 30) for hour, kind in ((6, 'H'), (13, 'L'), (19, 'H'))]
         with tempfile.TemporaryDirectory() as name:
             rows = collect.tides_card(Path(name), '1234567', now, lambda url: {'predictions': predictions})['rows']
         first = dt.datetime(2026, 12, 29, 13, 0, tzinfo=dt.timezone.utc).astimezone()
         self.assertEqual(rows[0]['text'], f'Low   {first:%a %H:%M}  4.2 ft')
         self.assertEqual(len(rows), 4)
+        self.assertTrue(rows[1]['text'].endswith('  0.0 ft'), rows[1]['text'])
         self.assertNotIn('last update', rows[-1]['text'])
 
     def test_alerts_drop_what_is_over_and_a_failed_card_is_alone(self):
         features = [{'properties': {'event': 'Over', 'ends': '2000-01-01T00:00:00Z'}},
-                    {'properties': {'event': 'Surge', 'severity': 'Severe'}}, {'properties': None}]
+                    {'properties': {'event': 'Surge', 'severity': 'Severe'}}, {'properties': None},
+                    {'properties': {'event': 'Odd', 'ends': 'soon'}}, {'properties': {'event': 'Odder', 'ends': 5}}]
         with tempfile.TemporaryDirectory() as name:
             collect.cached.__defaults__ = (lambda url: {'features': features}, None)
             try:
                 card = collect.alerts_card(Path(name), {'lat': 0.0, 'lon': 0.0})
             finally:
                 collect.cached.__defaults__ = (collect.fetch, None)
-        self.assertEqual([(r['text'], r['color']) for r in card['rows']], [('Surge', 'bad'), ('Alert', 'warn')])
+        self.assertEqual([(r['text'], r['color']) for r in card['rows']], [('Surge', 'bad'), ('Alert', 'warn'), ('Odd', 'warn'), ('Odder', 'warn')])
         self.assertEqual(collect.guarded('Tides', lambda: [][0])['rows'][0]['color'], 'warn')
 
-    def test_todo_and_agents_cards(self):
-        card = collect.todo_card({'items': [{'needs': ['YubiKey touch'], 'what': f'step {i}'} for i in range(8)]})
-        self.assertEqual((card['title'], len(card['rows']), card['rows'][-1]['text']),
-                         ('Waiting on you (8)', 7, 'and 2 more'))
+    def test_waiting_on_you_is_what_the_bar_counts(self):
+        with tempfile.TemporaryDirectory() as name:
+            cache = Path(name)
+            self.assertEqual(collect.todo_card(cache)['rows'][0]['color'], 'warn')  # no count yet
+            (cache / 'owner-count').write_text(f'9 {NOW} 1\n')
+            (cache / 'owner-steps').write_text(''.join(f'step{i}\troot\tmake x\tdo {i}\n' for i in range(9))
+                                               + 'short\tline\n')
+            card = collect.todo_card(cache, NOW + 60)
+            self.assertEqual((card['title'], card['wide'], len(card['rows'])), ('Waiting on you (9)', True, 10))
+            self.assertEqual([card['rows'][i]['text'] for i in (0, -1)], ['root: do 0', '1 could not be checked'])
+            self.assertEqual(collect.todo_card(cache, NOW + 7 * 3600)['rows'][-1]['text'], 'last update 7 h ago')
+            (cache / 'owner-count').write_text(f'0 {NOW} 0\n')
+            (cache / 'owner-steps').write_text('')
+            self.assertEqual([r['text'] for r in collect.todo_card(cache, NOW)['rows']], ['nothing'])
+
+    def test_agents_card_lists_every_recent_session(self):
         with tempfile.TemporaryDirectory() as name:
             now = time.time()
             for file, age, body in (('named-Mac_Setup-aa.md', 60, '# h\n- Standing: bar work\n'),
                                     ('named-Idle-bb.md', 120, '# h\n'), ('named-Old-cc.md', 13 * 3600, 'Standing: x\n'),
-                                    ('named-Done-dd.md', 90, 'Standing: x\n'), ('named-Done-dd.done', 30, '{}')):
+                                    ('named-Done-dd.md', 90, 'Standing: x\n'), ('named-Done-dd.done', 30, '{}'),
+                                    *((f'named-N{i}-ee.md', 200 + i, '') for i in range(20))):
                 path = Path(name, file)
                 path.write_text(body)
                 os.utime(path, (now - age, now - age))
             rows = collect.agents_card(Path(name), now)['rows']
-        self.assertEqual([r['text'] for r in rows], ['Mac Setup (1m ago): bar work', 'Idle (2m ago): nothing standing'])
+        self.assertEqual([r['text'] for r in rows[:2]], ['Mac Setup (1m ago): bar work', 'Idle (2m ago): nothing standing'])
+        self.assertEqual(len(rows), 22)
+
+    def test_no_string_swift_cannot_read_reaches_the_file(self):
+        board = collect.readable({'clocks': [{'label': 5}, {'label': 'a\ud800b', 'timezone': 'UTC'}, 'junk'],
+                                  'cards': [{'title': 't\ud800', 'rows': [{'text': 'two\n lines  ' + 'x' * 300}]}]})
+        self.assertEqual(board['clocks'], [{'label': '5', 'timezone': ''}, {'label': 'a?b', 'timezone': 'UTC'}])
+        self.assertEqual(board['cards'][0]['title'], 't?')
+        self.assertEqual(board['cards'][0]['rows'][0]['text'], ('two lines  ' + 'x' * 300)[:200])
+        json.dumps(board, ensure_ascii=False).encode()
 
     def test_without_a_location_there_are_no_weather_cards_and_no_request(self):
         with tempfile.TemporaryDirectory() as name:
