@@ -1,5 +1,16 @@
 ---
 # Remove the periodic Podman machine LaunchAgent when the feature is disabled.
+# The plist goes before the bootout, so the launcher cannot load it again between the two.
+- name: Prepare the launchd directory to remove the Podman machine LaunchAgent (macOS)
+  ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-setup.yml"
+  vars:
+    _launchd_setup_labels: ["{{ containers_macos_machine_label }}"]
+
+- name: Remove disabled Podman machine LaunchAgent plist (macOS)
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/{{ containers_macos_machine_label }}.plist"
+    state: absent
+
 - name: Unload disabled Podman machine LaunchAgent (macOS)
   ansible.builtin.command:
     argv:
@@ -10,13 +21,3 @@
   register: _containers_machine_bootout
   changed_when: _containers_machine_bootout.rc == 0
   failed_when: false
-
-- name: Prepare the launchd directory to remove the Podman machine LaunchAgent (macOS)
-  ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-setup.yml"
-  vars:
-    _launchd_setup_labels: ["{{ containers_macos_machine_label }}"]
-
-- name: Remove disabled Podman machine LaunchAgent plist (macOS)
-  ansible.builtin.file:
-    path: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/launchd/{{ containers_macos_machine_label }}.plist"
-    state: absent

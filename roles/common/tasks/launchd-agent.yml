@@ -36,38 +36,80 @@
 
     - name: Load into the login domain - {{ _launchd_agent_label }}
       when: _launchd_agent_domain is defined or _launchd_agent_gui.rc == 0
+      vars:
+        # older macOS prints "true" where newer prints "disabled"
+        _launchd_agent_off: >-
+          {{ _launchd_agent_disabled.stdout | default('')
+             is search('"' ~ (_launchd_agent_label | regex_escape) ~ '" => (disabled|true)') }}
       block:
-        - name: Check launchd job {{ _launchd_agent_label }}  # noqa: command-instead-of-module
+        - name: Read the disabled launchd jobs - {{ _launchd_agent_label }}  # noqa: command-instead-of-module
           ansible.builtin.command:
-            argv: ["{{ _launchd_agent_bin }}", print, "{{ _launchd_agent_dom }}/{{ _launchd_agent_label }}"]
-          register: _launchd_agent_job
+            argv: ["{{ _launchd_agent_bin }}", print-disabled, "{{ _launchd_agent_dom }}"]
+          register: _launchd_agent_disabled
           changed_when: false
           failed_when: false
           check_mode: false  # read-only probe
 
-        - name: Unload changed launchd job {{ _launchd_agent_label }}  # noqa: command-instead-of-module
-          ansible.builtin.command:
-            argv: ["{{ _launchd_agent_bin }}", bootout, "{{ _launchd_agent_dom }}/{{ _launchd_agent_label }}"]
-          register: _launchd_agent_bootout
-          changed_when: true
-          failed_when: _launchd_agent_bootout.rc not in [0, 36]  # 36: still ending the job, which can take its ExitTimeOut
-          when: _launchd_agent_job.rc == 0 and _launchd_agent_changed | bool
-
-        # bootout returns before launchd finishes tearing the job down, so an immediate bootstrap can fail
-        # ("Bootstrap failed: 5: Input/output error"): retry until it loads.
-        - name: Bootstrap launchd job {{ _launchd_agent_label }}  # noqa: command-instead-of-module
-          ansible.builtin.command:
-            argv: ["{{ _launchd_agent_bin }}", bootstrap, "{{ _launchd_agent_dom }}", "{{ _launchd_agent_plist }}"]
-          register: _launchd_agent_bootstrap
-          retries: "{{ 70 if _launchd_agent_bootout.rc | default(0) == 36 else 5 }}"
-          delay: 2
-          until: _launchd_agent_bootstrap.rc == 0
-          changed_when: true
-          when: _launchd_agent_job.rc != 0 or _launchd_agent_changed | bool
-
-        # Check mode skips the commands above, so a job that is not loaded would otherwise plan as changed=0
-        - name: Report a launchd job would load - {{ _launchd_agent_label }}
+        # launchctl disable is how a job is kept off; bootstrap would fail on it
+        - name: Report a disabled launchd job stays off - {{ _launchd_agent_label }}
           ansible.builtin.debug:
-            msg: "CHECK MODE: {{ _launchd_agent_label }} would be bootstrapped"
-          changed_when: true
-          when: ansible_check_mode and (_launchd_agent_job.rc != 0 or _launchd_agent_changed | bool)
+            msg: >-
+              {{ _launchd_agent_label }} is disabled, so it is left as it is. To run it again:
+              launchctl enable {{ _launchd_agent_dom }}/{{ _launchd_agent_label }}, then apply.
+          when: _launchd_agent_off | bool
+
+        - name: Load the enabled job - {{ _launchd_agent_label }}
+          when: not (_launchd_agent_off | bool)
+          block:
+            - name: Check launchd job {{ _launchd_agent_label }}  # noqa: command-instead-of-module
+              ansible.builtin.command:
+                argv: ["{{ _launchd_agent_bin }}", print, "{{ _launchd_agent_dom }}/{{ _launchd_agent_label }}"]
+              register: _launchd_agent_job
+              changed_when: false
+              failed_when: false
+              check_mode: false  # read-only probe
+
+            - name: Unload changed launchd job {{ _launchd_agent_label }}  # noqa: command-instead-of-module
+              ansible.builtin.command:
+                argv: ["{{ _launchd_agent_bin }}", bootout, "{{ _launchd_agent_dom }}/{{ _launchd_agent_label }}"]
+              register: _launchd_agent_bootout
+              changed_when: true
+              failed_when: _launchd_agent_bootout.rc not in [0, 36]  # 36: still ending the job, which can take its ExitTimeOut
+              when: _launchd_agent_job.rc == 0 and _launchd_agent_changed | bool
+
+            # bootout returns before launchd finishes tearing the job down, so an immediate bootstrap can fail
+            # ("Bootstrap failed: 5: Input/output error"): retry until it loads.
+            # The launcher or another run can load it first: accept a job that is loaded once the retries are over
+            - name: Bootstrap launchd job, or find it loaded - {{ _launchd_agent_label }}
+              when: _launchd_agent_job.rc != 0 or _launchd_agent_changed | bool
+              block:
+                - name: Bootstrap launchd job {{ _launchd_agent_label }}  # noqa: command-instead-of-module
+                  ansible.builtin.command:
+                    argv: ["{{ _launchd_agent_bin }}", bootstrap, "{{ _launchd_agent_dom }}", "{{ _launchd_agent_plist }}"]
+                  register: _launchd_agent_bootstrap
+                  retries: "{{ 70 if _launchd_agent_bootout.rc | default(0) == 36 else 5 }}"
+                  delay: 2
+                  until: _launchd_agent_bootstrap.rc == 0
+                  changed_when: true
+              rescue:
+                - name: Check whether the job loaded anyway - {{ _launchd_agent_label }}  # noqa: command-instead-of-module
+                  ansible.builtin.command:
+                    argv: ["{{ _launchd_agent_bin }}", print, "{{ _launchd_agent_dom }}/{{ _launchd_agent_label }}"]
+                  register: _launchd_agent_loaded_anyway
+                  changed_when: false
+                  failed_when: false
+
+                - name: Report the failed bootstrap - {{ _launchd_agent_label }}
+                  ansible.builtin.fail:
+                    msg: >-
+                      launchctl bootstrap of {{ _launchd_agent_label }} failed (rc {{ _launchd_agent_bootstrap.rc }}):
+                      {{ _launchd_agent_bootstrap.stderr | default('') }}
+                  # after a 36 the job found can be the old one, still going away
+                  when: _launchd_agent_loaded_anyway.rc != 0 or _launchd_agent_bootout.rc | default(0) == 36
+
+            # Check mode skips the commands above, so a job that is not loaded would otherwise plan as changed=0
+            - name: Report a launchd job would load - {{ _launchd_agent_label }}
+              ansible.builtin.debug:
+                msg: "CHECK MODE: {{ _launchd_agent_label }} would be bootstrapped"
+              changed_when: true
+              when: ansible_check_mode and (_launchd_agent_job.rc != 0 or _launchd_agent_changed | bool)

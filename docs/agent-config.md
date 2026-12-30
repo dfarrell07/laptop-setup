@@ -449,8 +449,9 @@ the process runs, so the interval only restarts workers that died.
   per 10 minutes for the same reason; a run still being waited for when launchd stops the job (SIGTERM) or a worker dies
   of an error gets one line naming its run directory. Each is trimmed past about 100 KB. The script always exits 0 so
   launchd does not respawn-loop.
-- Stop it: `launchctl bootout gui/$(id -u)/com.laptop-setup.delegate-lapse-burner` (the next `make apply CHUNK=agents`
-  loads it again only while the toggle is true; the default is false, so a re-apply keeps it off).
+- Stop it: `launchctl bootout gui/$(id -u)/com.laptop-setup.delegate-lapse-burner`. That lasts until the next login or
+  apply. To keep it off, set the toggle to false and apply (the default; this removes the job), or run
+  `launchctl disable` of the same name too (an apply leaves a disabled job off; `launchctl enable` undoes it).
 - A prompt file removed from the repository is deleted from `~/.local/share/delegate-lapse-prompts/` by the next apply.
 - Tests: `scripts/test-delegate-lapse-burner.py` (a fake delegate through `LAPSE_BURNER_DELEGATE`, a temporary state
   directory through `LAPSE_BURNER_STATE`, and `LAPSE_BURNER_SLEEP_SCALE`, `LAPSE_BURNER_MAX_SECONDS`,

@@ -156,20 +156,6 @@
       failed_when: false
       when: is_linux and _auto_apply_installed.stat.exists and _auto_apply_user_manager.stat.exists
 
-    - name: Unload the unattended apply LaunchAgent  # noqa: command-instead-of-module
-      ansible.builtin.command:
-        argv:
-          - "{{ _launchd_agent_launchctl | default('/bin/launchctl') }}"
-          - bootout
-          - "gui/{{ ansible_facts['user_uid'] }}/com.laptop-setup.auto-apply"
-      register: _auto_apply_bootout
-      changed_when: _auto_apply_bootout.rc == 0
-      failed_when: false
-      # Not from its own run, which the bootout would end: with the plist and script gone it stops at the next login
-      when:
-        - is_macos and _auto_apply_installed.stat.exists
-        - lookup('ansible.builtin.env', 'LAPTOP_AUTO_APPLY_RUNNING') != '1'
-
     - name: Prepare the launchd directory to remove the unattended apply (macOS)
       ansible.builtin.include_tasks: "{{ role_path }}/../common/tasks/launchd-setup.yml"
       vars:
@@ -188,6 +174,20 @@
         - .local/share/laptop-setup/launchd/com.laptop-setup.auto-apply.plist
         - .local/bin/laptop-auto-apply
         - .config/laptop-setup/auto-apply/auto-apply.conf
+
+    - name: Unload the unattended apply LaunchAgent  # noqa: command-instead-of-module
+      ansible.builtin.command:
+        argv:
+          - "{{ _launchd_agent_launchctl | default('/bin/launchctl') }}"
+          - bootout
+          - "gui/{{ ansible_facts['user_uid'] }}/com.laptop-setup.auto-apply"
+      register: _auto_apply_bootout
+      changed_when: _auto_apply_bootout.rc == 0
+      failed_when: false
+      # Not from its own run, which the bootout would end: with the plist and script gone it stops at the next login
+      when:
+        - is_macos and _auto_apply_installed.stat.exists
+        - lookup('ansible.builtin.env', 'LAPTOP_AUTO_APPLY_RUNNING') != '1'
 
     - name: Reload the systemd user manager after removing the unattended apply units
       ansible.builtin.systemd_service:

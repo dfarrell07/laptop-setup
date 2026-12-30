@@ -13,6 +13,13 @@
   register: _launchd_plist_stat
   when: not (_launchd_enabled | bool)
 
+# Out of the launcher's sight before the bootout, so it cannot load the job again between the two
+- name: Move the disabled launchd plist aside (macOS) — {{ _launchd_label }}
+  ansible.builtin.command:
+    argv: [/bin/mv, -f, "{{ _launchd_plist_path }}", "{{ _launchd_plist_path }}.off"]
+    removes: "{{ _launchd_plist_path }}"
+  when: not (_launchd_enabled | bool)
+
 - name: Unload disabled launchd agent (macOS) — {{ _launchd_label }}
   ansible.builtin.command:
     # Target the service, not the plist: path-form bootout reads the plist and cannot unload a job whose plist is gone.
@@ -37,10 +44,6 @@
   failed_when: false
 
 - name: Stop when a disabled launchd agent could not be unloaded (macOS) — {{ _launchd_label }}
-  ansible.builtin.fail:
-    msg: >-
-      launchctl bootout failed (exit {{ _launchd_bootout_result.rc }}) and {{ _launchd_service }} is still loaded, so its
-      plist was kept. Run: launchctl bootout gui/{{ ansible_facts['user_uid'] }}/{{ _launchd_service }}  then apply again.
   when:
     - not (_launchd_enabled | bool)
     - _launchd_plist_stat.stat.exists
@@ -48,11 +51,23 @@
     # launchctl print exits 113 for "no such service" and 112 for "no such domain" (no graphical login: nothing can be
     # loaded in it); any other failure cannot show it is gone
     - _launchd_still_loaded.rc | default(113) not in [112, 113]
+  block:
+    - name: Put the plist of a job still loaded back (macOS) — {{ _launchd_label }}
+      ansible.builtin.command:
+        argv: [/bin/mv, -f, "{{ _launchd_plist_path }}.off", "{{ _launchd_plist_path }}"]
+        removes: "{{ _launchd_plist_path }}.off"
+
+    - name: Report the launchd agent that could not be unloaded (macOS) — {{ _launchd_label }}
+      ansible.builtin.fail:
+        msg: >-
+          launchctl bootout failed (exit {{ _launchd_bootout_result.rc }}) and {{ _launchd_service }} is still loaded, so its
+          plist was kept. Run: launchctl bootout gui/{{ ansible_facts['user_uid'] }}/{{ _launchd_service }}  then apply again.
 
 - name: Remove disabled launchd plist (macOS) — {{ _launchd_label }}
   ansible.builtin.file:
-    path: "{{ _launchd_plist_path }}"
+    path: "{{ item }}"
     state: absent
+  loop: ["{{ _launchd_plist_path }}", "{{ _launchd_plist_path }}.off"]
   when:
     - not (_launchd_enabled | bool)
     - _launchd_plist_stat.stat.exists | default(false)

@@ -170,14 +170,6 @@
       failed_when: false
       when: is_linux and _owner_count_installed.stat.exists and _logins_user_manager.stat.exists
 
-    - name: Unload the owner count LaunchAgent  # noqa: command-instead-of-module
-      ansible.builtin.command:
-        argv: [/bin/launchctl, bootout, "gui/{{ ansible_facts['user_uid'] }}/com.laptop-setup.owner-count"]
-      register: _owner_count_bootout
-      changed_when: _owner_count_bootout.rc == 0
-      failed_when: false  # not loaded: nothing to unload
-      when: is_macos and _owner_count_installed.stat.exists
-
     - name: Remove the owner count files
       ansible.builtin.file:
         path: "{{ ansible_facts['user_dir'] }}/{{ item }}"
@@ -187,6 +179,14 @@
         - .config/systemd/user/owner-count.timer
         - .config/systemd/user/timers.target.wants/owner-count.timer
         - .local/share/laptop-setup/launchd/com.laptop-setup.owner-count.plist
+
+    - name: Unload the owner count LaunchAgent  # noqa: command-instead-of-module
+      ansible.builtin.command:
+        argv: [/bin/launchctl, bootout, "gui/{{ ansible_facts['user_uid'] }}/com.laptop-setup.owner-count"]
+      register: _owner_count_bootout
+      changed_when: _owner_count_bootout.rc == 0
+      failed_when: false  # not loaded: nothing to unload
+      when: is_macos and _owner_count_installed.stat.exists
 
     - name: Reload the systemd user manager after removing the owner count units
       ansible.builtin.systemd_service:
