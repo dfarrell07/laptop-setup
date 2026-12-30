@@ -3165,6 +3165,9 @@ class Ensure(Snapshot):
                 record = json.loads(Path(self.settings['state_dir'], 'ensure.json').read_text())
                 self.assertEqual(record['reasons'], {'offline': 1})  # the owner-todo probe waits on this one
                 self.assertEqual((self.calls(), self.read_book()['starts'].get('chief', [])), ([], []))
+        with mock.patch.object(SWARM.socket, 'create_connection', side_effect=OSError('no route')), \
+                mock.patch.object(SWARM, 'host_checks', lambda report, *_: report.error('dir', 'gh cannot confirm it')):
+            self.assertIn('no connection', self.ensure(expect=1)[1]['agents'][0]['why'])  # not a fault of this machine
         with mock.patch.object(SWARM.socket, 'create_connection'):
             self.assertEqual(self.ensure()[1]['started'], 1)  # the first run after it is back
 
