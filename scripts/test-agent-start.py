@@ -1738,6 +1738,16 @@ class AgentStartListStopReap(AgentStartBase):
         out = self.start('wait', S, '--timeout', '1')
         self.assertEqual((out.returncode, out.stdout), (124, f'{S} wrote no result in 1 s\n'), out.stderr)
         self.assertLess(time.time() - t0, 8)
+        result = self.state() / f'results/{S}.md'
+        result.write_text('ok\n')  # written, tmux still silent: done
+        out = self.start('wait', S, '--timeout', '1')
+        self.assertEqual((out.returncode, out.stdout), (0, f'result: {result}\n'), out.stderr)
+        result.unlink()
+        # a server that cannot be reached is an error, not "ended"
+        (self.bin / 'tmux').write_text(tmux.replace('\n', f'\ncase $* in *list-sessions*) echo "error connecting to x (Permission denied)" >&2; exit 1 ;; esac\n', 1))
+        out = self.start('wait', S, '--timeout', '1')
+        self.assertEqual(out.returncode, 1)
+        self.assertIn('cannot be reached: error connecting to x (Permission denied)', out.stderr)
 
     def test_reap_stops_exited_ended_and_idle_sessions_but_not_one_that_just_wrote_its_result(self):
         for n in ('done', 'gone', 'busy'):

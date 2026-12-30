@@ -263,18 +263,23 @@ load_live() {
 	LIVE=''
 	[ -S "$SOCK" ] || return 0 # no server yet, or none since the last session ended
 	if out=$(t list-sessions -F '#{session_name}' 2>&1); then LIVE=$out; return 0; fi
-	case $out in
+	live_failed "$out"
+}
+# What a failed list-sessions said: no server or no sessions is none running, anything else is an error
+live_failed() {
+	case $1 in
 	*'no server running'* | *'no sessions'* | *'(Connection refused)'* | *'server exited unexpectedly'* | *'lost server'*) ;; # its socket outlived it
-	*) die "the tmux server at $SOCK cannot be reached: $out" ;;
+	*) die "the tmux server at $SOCK cannot be reached: $1" ;;
 	esac
 }
 alive() { printf '%s\n' "$LIVE" | grep -qxF -- "$1"; }
-# load_live, but 124 when tmux has not answered in $1 seconds; any other failure is load_live's own (it asks again, and it fails fast)
+# load_live, but 124 when tmux has not answered in $1 seconds
 live_within() {
 	local out rc=0
-	[ -S "$SOCK" ] || { LIVE=''; return 0; }
-	out=$(PROBE_SECS=$1 probe tmux -S "$SOCK" -f /dev/null list-sessions -F '#{session_name}') || rc=$?
-	case $rc in 0) LIVE=$out ;; 124) return 124 ;; *) load_live ;; esac
+	LIVE=''
+	[ -S "$SOCK" ] || return 0
+	out=$(PROBE_SECS=$1 PROBE_ERR=1 probe tmux -S "$SOCK" -f /dev/null list-sessions -F '#{session_name}') || rc=$?
+	case $rc in 0) LIVE=$out ;; 124) return 124 ;; *) live_failed "$out" ;; esac
 }
 # When a session's screen last changed. window_activity: a detached session's session_activity never moves on output, only
 # on a client's keys, so it would call a working session idle since it started
@@ -2306,7 +2311,8 @@ stuck_kind() { case $1 in *limit* | *xhausted* | *EXHAUSTED*) echo limit ;; *) e
 # Runs a harness's own status command for an account with a deadline: $@ is VAR=VALUE for the account's home, then the
 # command, in a session's environment. Prints its output; its status, 124 past the deadline
 PROBE='import os, signal, subprocess, sys
-p = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+p = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                     stderr=subprocess.STDOUT if os.environ.get("PROBE_ERR") else subprocess.DEVNULL,
                      start_new_session=True)
 try:
     out = p.communicate(timeout=float(sys.argv[1]))[0]
@@ -2800,8 +2806,10 @@ wait) # one blocking call for any harness: run it as a background job, as agent-
 		left=$((end - SECONDS)); [ "$left" -ge 1 ] || left=1
 		# first: a harness that wrote its result and exited meanwhile is seen as done, not as gone; a tmux that does not answer
 		# in time is the deadline passing
-		live_within "$left" || { echo "$2 wrote no result in $secs s"; exit 124; }
+		late=''
+		live_within "$left" || late=1
 		[ ! -f "$RESULTS/$2.md" ] || { echo "result: $RESULTS/$2.md"; exit 0; }
+		[ -z "$late" ] || { echo "$2 wrote no result in $secs s"; exit 124; }
 		alive "$2" || { echo "$2 ended with no result"; exit 1; }
 		[ "$SECONDS" -lt "$end" ] || { echo "$2 wrote no result in $secs s"; exit 124; }
 		[ "$left" -ge 2 ] && sleep 2 || sleep 1
