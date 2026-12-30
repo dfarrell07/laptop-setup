@@ -410,7 +410,8 @@ tools). Update delegate with `claude plugin marketplace update claude-skills`. N
 
 A start is written to the state (a reservation) before `delegate run` is called. If the tick dies after delegate started the run,
 or the launcher times out, dies by signal or exits 0 without naming a run folder, the next tick looks in
-`~/.cache/delegate/runs` for a folder started after the reservation, from the same working folder, whose `prompt.md` begins with the bytes that were staged, and
+`~/.cache/delegate/runs` for a folder started after the reservation, from the same working folder, whose `prompt.md`
+begins with the bytes that were staged, and
 adopts it, so a run is not started twice. A reservation with no such folder is dropped after five minutes, recorded `lost` and backed off. A
 lost start raises the task's run streak `bad` (the back-off and `failed:ID`), not its start streak `fails`.
 A run counts against `max_runs` from the reservation on. `delegate status DIR` is read once per tick and never waits (0 ok, 1

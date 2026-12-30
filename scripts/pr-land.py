@@ -146,14 +146,14 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
     shown, cancelled = None, set()
     while True:
         data = view(number, repo)
-        if data['state'] == 'MERGED':
-            return finish(data, repo, number, say)
         if data['state'] == 'CLOSED':
             say(f'#{number} was closed without a merge')
             return 4
-        if args.reviewed_head and data['headRefOid'] != args.reviewed_head:
+        if args.reviewed_head and data['headRefOid'] != args.reviewed_head:  # merged by someone else or not
             say(f'#{number} changed since review: review {data["headRefOid"]} before merging')
             return 1
+        if data['state'] == 'MERGED':
+            return finish(data, repo, number, say)
         if data.get('mergeable') == 'CONFLICTING':
             say(f'#{number} conflicts with its base: rebase it first')
             return 2
@@ -178,7 +178,8 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
             awaiting_reset = False  # a rerun shows up as pending: the stale failure is gone
         bad = [(name, run) for name, _, failed, run in rolled if failed]
         # A failed aggregate is rerun with its failing jobs, never treated as green on its own.
-        jobs = {run for name, run in bad if not AGGREGATE.search(name)}
+        # nor is it judged while jobs of its run are still going (a rerun shows the old aggregate failure meanwhile)
+        jobs = {run for name, run in bad if not AGGREGATE.search(name)} | {run for _, wait, _, run in rolled if wait and run}
         bad = [(name, run) for name, run in bad if not AGGREGATE.search(name) or run not in jobs]
         flaky = all(re.search(args.rerun_re, name) and run for name, run in bad)
         if bad and not flaky:  # a hard failure does not wait for the rest

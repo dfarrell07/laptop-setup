@@ -318,6 +318,26 @@ class FleetSign(Case):
             self.assertEqual((folder / name).read_text(), 'old')
         self.assertFalse((folder / 'prompts/review.md').exists())
 
+    def test_a_restore_keeps_a_file_someone_else_added(self):
+        folder = fs.installed_path(self.home, 'delegate-cron')
+        (folder / 'prompts').mkdir(parents=True)
+        for name in ('catalog.yml', 'catalog.yml.sig', 'prompts/old.md'):
+            (folder / name).write_text('old')
+        os.environ['FLEET_FAIL'] = 'delegate-cron verify'
+        original = fs.run
+
+        def intrude(step, *args, **kwargs):
+            if step == 'delegate-cron verify':
+                (folder / 'prompts/mine.md').write_text('mine')
+            return original(step, *args, **kwargs)
+
+        with mock.patch.object(fs, 'run', intrude):
+            self.assertEqual(self.go(), 1)
+        self.assertEqual((folder / 'prompts/mine.md').read_text(), 'mine')
+        for name in ('catalog.yml', 'catalog.yml.sig', 'prompts/old.md'):
+            self.assertEqual((folder / name).read_text(), 'old')
+        self.assertFalse((folder / 'prompts/review.md').exists())
+
     def test_busy_scheduler_keeps_catalog(self):
         import fcntl
         folder = fs.installed_path(self.home, 'delegate-cron')
