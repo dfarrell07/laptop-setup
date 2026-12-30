@@ -759,7 +759,7 @@ class FleetSign(Case):
         def changing(home, staged):
             real(home, staged)
             seen.append(1)
-            if len(seen) == 4:  # install, then each tool's before and after check: this is the check just before the swarm signer
+            if len(seen) == 5:  # both installs, then the catalog signer's before and after: the check just before the swarm signer
                 (home / '.config/laptop-setup/swarm/prompts/a.md').write_text('a prompt changed after the check\n')
         marker = self.tmp / 'signed'
         self.swarm_tool(on_sign=f'echo x > {marker}')
@@ -784,7 +784,7 @@ class FleetSign(Case):
         def changing(home, staged):
             real(home, staged)
             seen.append(1)
-            if len(seen) == 2:  # install is the first check, this the one just before the catalog signer
+            if len(seen) == 3:  # both installs check first, this is the check just before the catalog signer
                 (base / 'catalog.yml').write_text('tasks: [changed]\n')
         with mock.patch.object(fs, 'verify_installed', changing):
             self.assertEqual(self.go(), 1, self.text())
@@ -1433,8 +1433,8 @@ class FleetSign(Case):
         self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
         os.environ['FLEET_FAIL'] = 'delegate-cron validate'
         self.assertEqual(self.go(), 1)
-        self.assertIn('FAILED at delegate-cron validate', self.text())
-        self.assertFalse(any(c.startswith('agent-swarm') for c in self.calls()))
+        self.assertIn('FAILED at delegate-cron validate', self.text())  # nothing runs after it; the swarm is checked before
+        self.assertEqual(self.calls()[-1], 'delegate-cron validate')
         self.assertFalse(any('sign' in c for c in self.calls()))
 
     def test_a_quiet_failure_shows_its_cause_on_the_screen(self):
