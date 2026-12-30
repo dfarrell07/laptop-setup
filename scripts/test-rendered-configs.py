@@ -2371,6 +2371,7 @@ class RenderedConfigTests(unittest.TestCase):
         # a refilled short window leaves the week's figure; a model's own limit and a passed week do not count
         self.assertEqual(one([(3, five, -60), (80, week, 500000)]), ('', 'AI CDX 80×0'))
         self.assertEqual(one([(80, week, -60)]), ('', 'AI CDX ?×0'))
+        self.assertEqual(one([(40, five, 60), (80, week, -60)], 'behind'), ('', 'AI CDX 40h×0'))
         opus = account('claude:personal', [(80, week, 500000)])
         opus['pools'].append({'left': 0, 'window': week, 'reset': now + 500000, 'model': 'opus'})
         self.assertEqual(tokens.field({'accounts': [opus]}, {}, {}, now)[1], 'AI CLD 80×0')
