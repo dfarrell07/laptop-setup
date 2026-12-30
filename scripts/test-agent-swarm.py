@@ -3279,7 +3279,7 @@ class Ensure(Snapshot):
             self.book(dead={'chief': time.time() - SWARM.DEAD_GRACE - 5})
             _, data, _ = self.ensure(expect=code)
             self.assertEqual((data['agents'][0]['state'], self.calls()), (state, []))
-            self.assertEqual(self.read_book(), {'starts': {'chief': []}, 'refused': {}, 'dead': {}, 'stalled': {}})
+            self.assertEqual(self.read_book(), {'starts': {'chief': []}, 'refused': {}, 'dead': {}, 'stalled': {}, 'limited': {}})
         # a failed second listing says nothing: the attempt is taken back and the dead-since time stays
         (self.tmp / 'list2').unlink()
         self.log.write_text('')
@@ -3287,12 +3287,12 @@ class Ensure(Snapshot):
         self.book(dead={'chief': since})
         _, data, _ = self.ensure(env={'AF_LIST_FAIL2': '1'}, expect=1)
         self.assertEqual((data['result'], self.calls()), ('failed', []))
-        self.assertEqual(self.read_book(), {'starts': {'chief': []}, 'refused': {}, 'dead': {'chief': since}, 'stalled': {}})
+        self.assertEqual(self.read_book(), {'starts': {'chief': []}, 'refused': {}, 'dead': {'chief': since}, 'stalled': {}, 'limited': {}})
         # output that is not text is the same: a failed listing, the attempt taken back
         self.log.write_text('')
         _, data, _ = self.ensure(env={'AF_LIST_BAD2': '1'}, expect=1)
         self.assertEqual((data['result'], self.calls()), ('failed', []))
-        self.assertEqual(self.read_book(), {'starts': {'chief': []}, 'refused': {}, 'dead': {'chief': since}, 'stalled': {}})
+        self.assertEqual(self.read_book(), {'starts': {'chief': []}, 'refused': {}, 'dead': {'chief': since}, 'stalled': {}, 'limited': {}})
         # mutant: no second look
         mutant = self.mutant(("                    if again is False or again is None or again[0] == 'running' or not again[1]:\n",
                               "                    if False:\n"))
@@ -4012,6 +4012,18 @@ class Ensure(Snapshot):
     def test_a_start_the_account_refuses_is_counted_in_the_record(self):
         self.ensure(env={'AF_RUN_RC': '3'}, expect=1)
         self.assertEqual(self.recorded_reasons(), {'start-refused': 1})
+
+    def test_a_start_refused_for_a_usage_limit_is_counted_as_one_until_another_answer(self):
+        limit = {'AF_RUN_RC': '3', 'AF_RUN_SAYS': "chief: claude/personal is logged out or out of quota (its screen shows 'x') [limit]"}
+        for _ in range(SWARM.ENSURE_ASKS + 2):  # also in the runs that do not ask
+            self.ensure(env=limit, expect=1)
+            self.assertEqual(self.recorded_reasons(), {'start-refused: limit': 1})
+        self.book(refused={}, limited={'chief': time.time()})
+        self.ensure(env={'AF_RUN_RC': '3', 'AF_RUN_SAYS': limit['AF_RUN_SAYS'].replace('[limit]', '[login]')}, expect=1)
+        self.assertEqual(self.recorded_reasons(), {'start-refused': 1})
+        self.ensure(env=limit, expect=1)
+        self.ensure(expect=0)
+        self.assertEqual((self.recorded_reasons(), self.read_book()['limited']), ({}, {}))
 
     def recorded_reasons(self):
         return json.loads((self.state / SWARM.ENSURE_FILE).read_text())['reasons']
