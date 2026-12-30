@@ -20,13 +20,15 @@
   ansible.builtin.assert:
     that:
       - _cron_dir_abs not in ['', _cron_home_abs, ansible_facts['user_dir'] | regex_replace('/+$', '')]
-      - _cron_dir_abs is not match('^/(etc|usr|bin|sbin|lib|lib64|boot|dev|proc|sys|var/lib)(/|\Z)') and _cron_dir_abs != '/root'
+      - _cron_dir_abs | realpath != _cron_home_abs
+      - _cron_dir_abs is not match(_cron_protected) and _cron_dir_abs | realpath is not match(_cron_protected)
     fail_msg: >-
       delegate_cron_dir ({{ delegate_cron_dir }}) must be a folder below the home folder or another folder of its own,
       not /, the home folder itself or a system folder (/etc, /usr, /bin, /sbin, /lib, /lib64, /boot, /dev, /proc, /sys,
       /var/lib, or /root itself; a folder below /root is fine when root is the user): config.yml
     quiet: true
   vars:
+    _cron_protected: '^/(etc|usr|bin|sbin|lib|lib64|boot|dev|proc|sys|var/lib|private/etc|private/var/lib)(/|\Z)|^/root$|^/$'
     _cron_home_abs: "{{ ansible_facts['user_dir'] | realpath | regex_replace('/+$', '') }}"
     _cron_dir_abs: "{{ delegate_cron_dir | regex_replace('^~', _cron_home_abs) | regex_replace('/+$', '') }}"
 
@@ -52,6 +54,43 @@
     # ~ by the home folder's real path: a linked home (Silverblue, macOS) is not a linked parent
     _cron_home: "{{ ansible_facts['user_dir'] | realpath }}"
     _cron_catalog: "{{ delegate_cron_dir | regex_replace('^~', ansible_facts['user_dir'] | realpath) | regex_replace('/+$', '') }}"
+
+# Check before changing the installation too: overwriting settings.json could lose the only record of an old catalog.
+- name: Check whether delegate-cron can safely replace or remove its installation
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_facts['python']['executable'] }}"
+      - -I
+      - -c
+      - |
+        import json, os, stat, sys
+        from pathlib import Path
+        tree, catalog = map(Path, sys.argv[1:])
+        paths = [catalog]
+        settings = tree / 'settings.json'
+        try:
+            fd = os.open(settings, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            pass
+        else:
+            with os.fdopen(fd, 'rb') as source:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    sys.exit('cannot read installed settings safely')
+                paths.append(Path(json.loads(source.read(100000))['catalog_dir']))
+        for path in paths:
+            if not path.is_absolute() or path.is_relative_to(tree) or path.resolve().is_relative_to(tree.resolve()):
+                sys.exit('catalog overlaps installation: ' + str(path))
+      - "{{ _cron_libexec }}"
+      - "{{ _cron_catalog }}"
+  register: _cron_tree_check
+  changed_when: false
+  failed_when: _cron_on and (_cron_tree_check.rc | default(1)) != 0
+  check_mode: false
+
+- name: Warn when removing delegate-cron could delete a catalog
+  ansible.builtin.debug:
+    msg: "Keeping {{ _cron_libexec }} to protect the catalog. {{ _cron_tree_check.stderr | default('Check settings.json.') }}"
+  when: not _cron_on and (_cron_tree_check.rc | default(1)) != 0
 
 # A link would let whoever controls its target decide where the catalog is read from
 - name: Check delegate-cron's catalog folder for a symbolic link
@@ -100,12 +139,37 @@
     - name: Deploy the example prompts
       ansible.builtin.copy:
         src: lapse-prompts/
-        dest: "{{ item }}/"
+        dest: "{{ _cron_libexec }}/example/prompts/"
         mode: "0600"
         directory_mode: "0700"
-      loop:
-        - "{{ _cron_libexec }}/example/prompts"
-        - "{{ _cron_libexec }}/example/prompts/elastic"
+
+    - name: Read the elastic prompt list from the example catalog
+      ansible.builtin.set_fact:
+        _cron_filler: >-
+          {{ (lookup('file', role_path ~ '/files/delegate-cron-example/catalog.yml.example') | from_yaml).elastic_sha256.keys() | list }}
+
+    - name: Deploy only the pinned example elastic prompts
+      ansible.builtin.copy:
+        src: "lapse-prompts/{{ item }}"
+        dest: "{{ _cron_libexec }}/example/prompts/elastic/{{ item }}"
+        mode: "0600"
+      loop: "{{ _cron_filler }}"
+
+    - name: Find retired example elastic prompts
+      ansible.builtin.find:
+        paths: "{{ _cron_libexec }}/example/prompts/elastic"
+        patterns: "*.txt"
+        excludes: "{{ _cron_filler }}"
+        file_type: any
+        hidden: true
+      register: _cron_retired
+
+    - name: Remove retired example elastic prompts
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ _cron_retired.files }}"
+      when: not item.isdir
 
     # Only the touch keys pinned here can sign a catalog tick accepts; the namespace keeps an ssh login or an agent-swarm
     # signature out
@@ -386,7 +450,7 @@
   loop:
     - "{{ ansible_facts['user_dir'] }}/.local/bin/delegate-cron"
     - "{{ _cron_libexec }}"
-  when: not _cron_on
+  when: not _cron_on and (item != _cron_libexec or (_cron_tree_check.rc | default(1)) == 0)
 
 - name: Remove the delegate-cron watcher when it is off and has no open owner step
   ansible.builtin.file:

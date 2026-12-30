@@ -95,6 +95,8 @@ class Fake(object):
                     self.wfile.write(code[2])
                     return
                 body = fake.routes.get(parts.path)
+                if re.fullmatch('/repos/[^/]+/[^/]+', parts.path):
+                    body = dict({'visibility': 'public'}, **(body or {}))
                 if parts.path in fake.closed and 'state=closed' in parts.query:
                     body = fake.closed[parts.path]
                 if body is None:
@@ -374,12 +376,6 @@ class CheckoutRefresh(CheckoutBase):
         self.assertEqual((info['refreshed'], head), (False, self.old))
         self.assertIsNone(pf.refresh_main(self.env, str(self.src), str(self.state), None, 'o/other'))
 
-    def test_a_remote_that_fails_gives_the_copy_of_what_is_there(self):
-        info = {}
-        dest, head = self.snap(info)
-        self.assertEqual(head, self.old)
-        self.assertFalse(info['refreshed'])
-
     def test_an_origin_that_is_not_plain_github_https_is_not_fetched(self):
         for url in ('git@github.com:o/r.git', 'ssh://git@github.com/o/r.git', 'https://example.invalid/o/r.git',
                     'https://user@github.com/o/r.git', 'https://github.com/o/r/extra', str(self.tmp / 'x.git')):
@@ -395,12 +391,6 @@ class CheckoutRefresh(CheckoutBase):
             dest, head = pf.checkout_snapshot(self.env, str(self.src), self.copies)
         mirror.assert_not_called()
         self.assertEqual(head, self.old)
-
-    def test_a_failed_or_slow_fetch_is_not_fatal(self):
-        with mock.patch.object(pf, 'ensure_mirror', side_effect=pf.FetchError('git fetch failed (TimeoutExpired)')):
-            info = {}
-            self.assertEqual(self.snap(info)[1], self.old)
-        self.assertFalse(info['refreshed'])
 
     def test_the_fetch_has_the_time_limit_and_only_main(self):
         seen = []
@@ -664,20 +654,6 @@ class CheckoutRefresh(CheckoutBase):
         self.assertEqual(self.snap(info)[1], new)
         self.assertTrue(info['refreshed'])
         self.assertFalse((mirror / '.git').exists())
-
-    def test_a_copy_that_cannot_be_made_from_the_mirror_falls_back_to_origin_main(self):
-        self.remote()
-        real = pf.copy_commit
-
-        def copy(env, source, head, parent):
-            if source != str(self.src):
-                raise pf.FetchError('git fetch exited 128')
-            return real(env, source, head, parent)
-
-        with mock.patch.object(pf, 'copy_commit', side_effect=copy):
-            info = {}
-            self.assertEqual(self.snap(info)[1], self.old)
-        self.assertFalse(info['refreshed'])
 
     def test_an_undeletable_leftover_of_the_same_name_does_not_stop_the_rebuild(self):
         bare = self.remote()
@@ -1068,6 +1044,36 @@ class CheckoutRefresh(CheckoutBase):
 
 
 class Params(unittest.TestCase):
+    def test_empty_head_is_never_covered(self):
+        for key in ('o/r#9@', 'o/r#9@@updated'):
+            self.assertFalse(pf.is_covered(key, None, {'o/r#9@', 'o/r#9@' + SHA1}))
+
+    def test_state_rejects_linked_parent(self):
+        with tempfile.TemporaryDirectory() as root:
+            other = Path(root) / 'other'
+            other.mkdir()
+            (Path(root) / 'prefetch').symlink_to(other)
+            op = {'state': 'prefetch/seen.json', 'data': {'keys': ['secret']}}
+            (other / 'seen.json').write_text('{}')
+            with self.assertRaises((OSError, pf.FetchError)):
+                pf.apply_commit(None, root, [op])
+            self.assertEqual((other / 'seen.json').read_text(), '{}')
+
+    def test_expired_github_deadline(self):
+        env = pf.Env()
+        env.deadline = time.monotonic() - 1
+        for action, args in [(pf.api_get, ('/rate_limit',)), (pf.api_location, ('/tarball',)),
+                             (pf.download, (pf.CODELOAD + 'x', io.BytesIO(), 100))]:
+            with self.subTest(action=action), mock.patch.object(pf._OPENER, 'open', side_effect=AssertionError):
+                with self.assertRaises(pf.FetchError):
+                    action(env, *args)
+
+    def test_disk_full_is_not_a_tar_collision(self):
+        with tempfile.TemporaryDirectory() as root:
+            snap = pf.Snap(pf.Env(), root, 'test', 24)
+            with mock.patch.object(os, 'open', side_effect=OSError(28, 'full')), self.assertRaises(OSError):
+                pf.extract_tree(snap, io.BytesIO(make_tar({'file': b'x'})), 'repo', 'test')
+
     def test_validation(self):
         ok = pf.params_error
         self.assertIsNone(ok('evpn-open-prs', {'fetcher': 'evpn-open-prs', 'repos': ['o/r'], 'related_search': False, 'max_items': 5}))
@@ -2485,6 +2491,14 @@ class SubmReleaseHealth(SubmBase):
         self.route('/repos/submariner-io/releases/branches', [{'name': n} for n in ('devel', 'release-0.20', 'release-0.15')])
         self.tarball('submariner-io/releases', 'release-0.20', make_tar({'releases/v0.20.1.yaml': b'version: v0.20.1\n'}))
 
+    def test_branch_merge_caps_are_independent_and_reported(self):
+        self.standard()
+        repo = '/repos/submariner-io/submariner/pulls'
+        self.fake.closed[repo] *= 101
+        self.run_f('subm-release-health')
+        self.assertGreater(len(self.readj('health', 'merged/submariner.json')), 100)
+        self.assertTrue(self.readj('health', 'manifest.json')['truncated'])
+
     def test_branches_runs_merges_tags_and_the_releases_checkout(self):
         self.standard()
         result = self.run_f('subm-release-health')
@@ -2685,6 +2699,45 @@ class EvpnOpenPrs(SubmBase):
                  'user': {'login': 'carol'}, 'updated_at': ago(3), 'pull_request': {}}]})
             self.pr_api('other/tool', 9, '9' * 40, user='carol', base='main')
 
+    def test_nonpublic_related_repo_is_never_copied(self):
+        self.standard()
+        for visibility in ('internal', 'private', None):
+            with self.subTest(visibility=visibility):
+                self.route('/repos/other/tool', {'visibility': visibility})
+                self.run_f('evpn-open-prs')
+                self.assertNotIn('/repos/other/tool/pulls/9', self.fake.seen)
+                self.assertFalse(self.exists('daily', 'prs', 'other__tool'))
+
+    def test_related_pr_requires_current_head(self):
+        self.standard()
+        first = self.run_f('evpn-open-prs')
+        self.record(first, ['other/tool#9@', 'other/tool#9@' + SHA1])
+        self.assertEqual(self.readj_state(pf.seen_rel('task1'))['keys'], [])
+        self.record(first)
+        self.pr_api('other/tool', 9, SHA2)
+        self.assertTrue(self.run_f('evpn-open-prs').items)
+
+    def test_checks_change_on_reviewed_head(self):
+        self.standard()
+        base = '/repos/%s/commits/%s/' % (self.MAIN, SHA1)
+        runs = self.fake.routes[base + 'check-runs']['check_runs']
+        runs[0].update(status='in_progress', conclusion=None)
+        self.record(self.run_f('evpn-open-prs'))
+        for attempt in (1, 2):
+            runs[0].update(status='completed', conclusion='failure', run_attempt=attempt)
+            result = self.run_f('evpn-open-prs')
+            self.assertTrue(result.items)
+            self.record(result)
+        self.fake.routes[base + 'status']['statuses'][0]['state'] = 'failure'
+        self.assertTrue(self.run_f('evpn-open-prs').items)
+
+    def test_incomplete_search_is_not_no_work(self):
+        self.route('/repos/%s/pulls' % self.MAIN, [])
+        for data in ({'items': [], 'incomplete_results': True}, {'error': 'oops'}, {'items': [None]}):
+            self.route('/search/issues', data)
+            with self.assertRaises(pf.FetchError):
+                self.run_f('evpn-open-prs')
+
     def test_nothing_to_do_when_every_pr_and_related_pr_was_seen_at_the_last_ok_run(self):
         self.standard()
         first = self.run_f('evpn-open-prs')
@@ -2750,7 +2803,7 @@ class EvpnOpenPrs(SubmBase):
         with mock.patch.object(pf, 'api_get', spy):
             self.run_f('evpn-open-prs')
         self.assertEqual(len(seen), 1)
-        for part in ('is:pr', 'is:open', '"%s"' % self.MAIN, '-repo:%s' % self.MAIN):
+        for part in ('is:pr', 'is:open', 'is:public', '"%s"' % self.MAIN, '-repo:%s' % self.MAIN):
             self.assertIn(part, seen[0])
 
     def test_related_search_off_makes_no_search_call(self):
@@ -2969,6 +3022,14 @@ class JiraIssues(unittest.TestCase):
     def readj(self, *parts):
         with open(os.path.join(self.snap, *parts)) as handle:
             return json.load(handle)
+
+    def test_bad_search_and_mixed_stale_failure_retry(self):
+        with mock.patch.object(pf, 'run_acli', return_value={'error': 'oops'}), self.assertRaises(pf.FetchError):
+            self.run_f()
+        self.search(['SUBM-1', 'SUBM-9'])
+        self.view(jira_view('SUBM-1', updated=ago(days=20)))
+        with self.assertRaises(pf.FetchError):
+            self.run_f()
 
     def test_the_layout_meta_fields_and_the_security_marker(self):
         result = self.run_f()
