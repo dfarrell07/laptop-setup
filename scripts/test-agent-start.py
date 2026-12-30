@@ -1990,9 +1990,7 @@ class AgentStartLinkLock(AgentStartBase):
         self.tmux('kill-server')
         reused = subprocess.Popen(['sleep', '60'])
         self.addCleanup(reused.kill)
-        lock.symlink_to(str(reused.pid))
-        hour_ago = time.time() - 3600
-        os.utime(lock, (hour_ago, hour_ago), follow_symlinks=False)
+        lock.symlink_to(f'{reused.pid}:Mon Jan  1 00:00:00 2001')
         began = time.monotonic()
         self.started(name='reused')
         self.assertLess(time.monotonic() - began, 30 + 10 * os.getloadavg()[0])
