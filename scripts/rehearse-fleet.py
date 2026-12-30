@@ -71,7 +71,7 @@ PROMPTS = {'chief': 'Stand by as chief.\n', 'watch': 'Watch the queue.\n', 'revi
            'nightly': 'Nightly pass.\n'}
 
 FAKE_AGENT_START = '''#!@PY@
-import json, os, re, sys
+import json, os, re, sys, time
 BASE = '@AS@'
 argv = sys.argv[1:]
 def load(name, default):
@@ -116,9 +116,10 @@ if cmd == 'check':
     else:
         print('ok pair=%s content=%s mode=%s trust=trusted' % (f.get('pair'), f.get('content'), f.get('mode')))
 elif cmd == 'list':
+    now = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())  # this boot's: ensure replaces one an earlier boot left at once
     print('SESSION STATE RESULT STARTED AGE IDLE PAIR TITLE DIR')
     for name, s in sorted(sessions.items()):
-        print('%s %s none 2026-12-25T00:00:00Z 5m 1m %s%s T %s' % (name, s['state'], s['pair'], '+swarm' if s['swarm'] else '', s['dir']))
+        print('%s %s none %s 5m 1m %s%s T %s' % (name, s['state'], now, s['pair'], '+swarm' if s['swarm'] else '', s['dir']))
 elif cmd == 'status':
     s = sessions.get(argv[1])
     if not s:
