@@ -4778,6 +4778,78 @@ class AgentStartResume(AgentStartBase):
         argv = self.argv(self.calls()[1])
         self.assertEqual(argv[argv.index('--resume') + 1], sid)
 
+    def hold_the_run_lock(self):
+        lock = open(self.state() / 'lock.flock', 'a')
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return lock
+
+    def test_a_revive_that_could_not_take_the_lock_parks_no_older_session_of_the_title(self):
+        self.started(extra=['--keep', '--title', 'Chief'])
+        self.assertTrue(wait_for(lambda: len(self.calls()) == 1))
+        self.reboot()
+        time.sleep(1.1)  # start times are whole seconds
+        self.started(name='zz', extra=['--keep', '--title', 'chief.'])
+        subprocess.run(['tmux', '-S', str(self.sock()), 'kill-server'], check=True)
+        for session in (S, S[:-2] + 'zz'):
+            (self.state() / session / 'exited').unlink(missing_ok=True)
+        self.hold_the_run_lock()
+        busy = self.start('revive', AGENT_START_LOCK_WAIT='3')
+        self.assertEqual(busy.returncode, 1, busy.stdout + busy.stderr)  # the retry is asked for
+        self.assertIn(f'not revived: {S} ', busy.stdout)
+        self.assertFalse((self.state() / S / 'parked').exists())  # no try was made for the title, so the older one waits
+
+    def test_a_revive_waiting_for_the_lock_resumes_the_conversation_recorded_when_it_gets_it(self):
+        self.kept()
+        self.reboot()
+        lock = self.hold_the_run_lock()
+        waiting = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'revive', S], env=self.env(),
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.work)
+        log = self.state() / 'agent-start.log'
+        self.assertTrue(wait_for(lambda: f'revive {S}' in log.read_text()))
+        new = '22222222-2222-4222-8222-222222222222'  # a restart or /clear changed it while the lock was awaited
+        (self.state() / S / 'conversation').write_text(new + '\n')
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        out, err = waiting.communicate(timeout=60)
+        self.assertEqual(waiting.returncode, 0, out + err)
+        self.assertTrue(wait_for(lambda: len(self.calls()) == 2))
+        argv = self.argv(self.calls()[1])
+        self.assertEqual(argv[argv.index('--resume') + 1], new)
+
+    def test_revive_with_an_empty_session_name_is_a_usage_error_and_not_every_session(self):
+        self.kept()
+        self.reboot()
+        for args in (('',), ('', '--dry-run')):
+            result = self.start('revive', *args)
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertNotIn('would revive', result.stdout)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_reap_leaves_a_kept_session_whose_record_is_damaged(self):
+        _, sid = self.kept()
+        self.reboot()
+        (self.state() / S / 'meta.sum').write_text('')  # what a crash can leave
+        result = self.start('reap', '--ended-only')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f'skip {S} (keep, but its record is damaged', result.stdout)
+        self.assertEqual((self.state() / S / 'conversation').read_text().strip(), sid)
+        self.assertEqual(self.start('revive').returncode, 0)  # and nothing is launched from it
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_reap_does_not_stop_a_session_that_is_running_again_when_it_gets_the_lock(self):
+        self.started()
+        self.reboot()  # ended: reap decides to stop it ...
+        lock = self.hold_the_run_lock()
+        waiting = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'reap', '--ended-only'], env=self.env(),
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.work)
+        time.sleep(2)  # past its look at the sessions, at the lock
+        subprocess.run(['tmux', '-S', str(self.sock()), 'new-session', '-d', '-s', S, 'sleep 300'], check=True)  # ... then it runs
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        out, err = waiting.communicate(timeout=60)
+        self.assertEqual(waiting.returncode, 0, out + err)
+        self.assertNotIn('reaping', out)
+        self.assertTrue((self.state() / S / 'meta').exists())
+
     def quits_by_itself(self, seconds):
         # a harness the owner ends: it records its call, runs that long and exits 0
         (self.bin / 'claude').write_text(STUB.format(name='claude').replace('exec sleep 300', f'sleep {seconds}'))

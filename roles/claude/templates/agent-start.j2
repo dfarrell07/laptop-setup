@@ -1855,6 +1855,11 @@ resume_session() {
 	if ! valid_sdir "$sdir" || [ ! -d "$start" ]; then unlock; die "refused: $s was stopped meanwhile"; fi
 	# revive never stops a running session: another revive, or the owner, may have started it since it looked
 	if [ -n "${REVIVE:-}" ] && alive "$s"; then unlock; echo "running: $s"; return 0; fi
+	# its conversation may have changed (a restart, /clear) since revive read it: resume the one recorded now
+	if [ -n "${REVIVE:-}" ]; then
+		id=$(head -n 1 "$sdir/conversation" 2>/dev/null)
+		valid_uuid "$id" || { unlock; die "refused: $s has no conversation id recorded now"; }
+	fi
 	# nor joins one that took its title since the login revive looked: at boot the lock is held by the swarm's own starts
 	if [ -n "${REVIVE_TITLE:-}" ] && title_taken "$REVIVE_TITLE"; then
 		supersede_by_running "$s" "$REVIVE_TITLE" # as at the sweep's own look
@@ -1862,7 +1867,7 @@ resume_session() {
 	fi
 	if [ -n "${REVIVE_LOGIN:-}" ]; then
 		# the owner may have quit it, or a result may have come, while this waited for the lock
-		cut_off "$s" || { unlock; echo "not cut off: $s"; return 0; }
+		cut_off "$s" || { unlock; echo "not cut off: $s"; return 6; } # no try made: an older session of the title waits
 		# a launch that fails leaves exited:N as an owner's own end would: this mark lets the next try tell them apart. It
 		# holds the seconds its harness must run for its end to count as its own, and the tries made (counted afresh when
 		# the last was over 6 hours ago, and from an empty mark an older version left)
@@ -2545,7 +2550,7 @@ revive() {
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--dry-run) dry=1 ;;
-		-*) die "usage: agent-start revive [S] [--dry-run]" 2 ;;
+		-* | '') die "usage: agent-start revive [S] [--dry-run]" 2 ;; # an empty S (an unset variable) is not "every session"
 		*) [ -z "$one" ] || die "usage: agent-start revive [S] [--dry-run]" 2; one=$1 ;;
 		esac
 		shift
@@ -2565,6 +2570,7 @@ revive() {
 			# run refuses a title in use, so revive does too: its replacement, started since, does the same work. The older one is
 			# parked when the replacement is a --keep one, so that it does not come back once that has ended
 			load_live
+			if alive "$s"; then continue; fi # revived by hand while the listing was taken: never parked
 			title=$(meta_get "$STATE/$s" title)
 			if [ -n "$title" ] && title_taken "$title"; then
 				[ -n "$dry" ] || supersede_by_running "$s" "$title"
@@ -2602,8 +2608,9 @@ revive() {
 			st=$?
 			[ "$st" = 6 ] || { [ "$st" = 4 ] && [ -z "$one" ]; } || rc=1
 		fi
-		# refused for good (4): an older session of the title may have it. No try made (6): no older one is tried or parked
-		if [ "$st" = 6 ]; then deferred+="$title"$'\n'; elif [ "$st" != 4 ]; then tried+="$title"$'\n'; fi
+		# refused for good (4): an older session of the title may have it. No try made (6, or 5: the lock stayed taken): no older
+		# one is tried or parked, and a lock that stayed taken asks for the retry (rc stays 1)
+		if [ "$st" = 6 ] || [ "$st" = 5 ]; then deferred+="$title"$'\n'; elif [ "$st" != 4 ]; then tried+="$title"$'\n'; fi
 	done
 	# a try is made once its harness has stayed up RAN_OK seconds (or its end was the owner's: the launch took the mark
 	# away). One that ends first, after the settle, fails as one that ends at once would, and the unit that runs this
@@ -2673,8 +2680,24 @@ swarm_owned() { [ "$(meta_get "$STATE/$1" via)" = swarm ] && valid_sdir "$STATE/
 
 # Stop what is done: a session that ended (its harness exited) or whose pane is dead, one that wrote its result and then idled 10 minutes
 # (never one still writing or messaging), and one idle longer than the limit. A result file alone proves nothing.
+# Why session $1 is to be reaped, nothing when it is not (reap's limit, ended_only and now): asked before the lock and again
+# once it is held
+reap_reason() {
+	local s=$1 rc act idle
+	# the exited marker only names the exit code of a session that is gone: anyone can write the file
+	if ! alive "$s"; then
+		rc=$(cat "$STATE/$s/exited" 2>/dev/null)
+		case $rc in '' | *[!0-9]*) echo ended ;; *) echo "harness exited, rc $rc" ;; esac
+	elif [ "$(t display-message -p -t "=$s:" '#{pane_dead}' 2>/dev/null)" = 1 ]; then echo 'its pane is dead'
+	elif [ -z "$ended_only" ]; then
+		act=$(screen_at "$s") || act=$now
+		idle=$((now - act))
+		if [ -f "$RESULTS/$s.md" ] && [ "$idle" -ge "$RESULT_IDLE" ]; then echo "wrote its result, idle $idle s"
+		elif [ "$idle" -gt "$limit" ]; then echo "idle $idle s"; fi
+	fi
+}
 reap() {
-	local limit=43200 s why act now idle rc gone ended_only='' dry='' older=''
+	local limit=43200 s why now ended_only='' dry='' older=''
 	local usage="usage: agent-start reap [--older-than 12h | --ended-only] [--dry-run]"
 	while [ $# -gt 0 ]; do
 		case $1 in
@@ -2701,26 +2724,21 @@ reap() {
 			park "$s" "$dry" || [ -z "$dry" ] || echo "skip $s (keep)"
 			continue
 		fi
-		# the exited marker only names the exit code of a session that is gone: anyone can write the file
-		if ! alive "$s"; then
-			why=ended rc=$(cat "$STATE/$s/exited" 2>/dev/null)
-			case $rc in '' | *[!0-9]*) ;; *) why="harness exited, rc $rc" ;; esac
-		elif [ "$(t display-message -p -t "=$s:" '#{pane_dead}' 2>/dev/null)" = 1 ]; then why='its pane is dead'
-		elif [ -z "$ended_only" ]; then
-			act=$(screen_at "$s") || act=$now
-			idle=$((now - act))
-			if [ -f "$RESULTS/$s.md" ] && [ "$idle" -ge "$RESULT_IDLE" ]; then why="wrote its result, idle $idle s"
-			elif [ "$idle" -gt "$limit" ]; then why="idle $idle s"; fi
-		fi
+		# a kept session whose record no longer checks out (a crash left meta.sum wrong) holds the only copy of its conversation id:
+		# never reaped, so the owner can repair or stop it
+		if [ "$(meta_get "$STATE/$s" keep)" = 1 ]; then echo "skip $s (keep, but its record is damaged: agent-start stop $s ends it)"; continue; fi
+		why=$(reap_reason "$s")
 		[ -n "$why" ] || continue
 		if [ -n "$dry" ]; then echo "would reap $s ($why)"; continue; fi
 		# one session at a time under the lock, as run does: a run that is starting has made its state directory but not
-		# yet its tmux session, which the list above cannot show. Look again once the lock is ours.
-		gone=''
-		alive "$s" || gone=1
+		# yet its tmux session, which the list above cannot show. Decide again once the lock is ours: a replacement may have
+		# been started, or the session resumed work, while this waited.
 		lock
 		load_live
-		if [ ! -f "$STATE/$s/meta" ] || { [ -n "$gone" ] && alive "$s"; }; then unlock; lock_yield; continue; fi
+		now=$(date +%s)
+		why=''
+		if [ -f "$STATE/$s/meta" ] && ! kept "$s"; then why=$(reap_reason "$s"); fi
+		if [ -z "$why" ]; then unlock; lock_yield; continue; fi
 		echo "reaping $s ($why)"
 		cleanup "$s"
 		log "reap $s ($why)"
