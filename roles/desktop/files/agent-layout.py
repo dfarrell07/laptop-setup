@@ -1629,7 +1629,11 @@ def show(config, project):
             time.sleep(0.2)
             new = (aerospace_windows(aero, app) or set()) - before
             if new:
-                ws = daemon.choose(aero, project, max(new), daemon.windows(aero) or [], owned)
+                windows = daemon.windows(aero)
+                if windows is None:  # every workspace would look empty
+                    where = " (not moved: AeroSpace did not answer)"
+                    break
+                ws = daemon.choose(aero, project, max(new), windows, owned)
                 owned.setdefault(project, []).append(ws)
                 moved = aerospace_run(aero, "move-node-to-workspace", "--window-id", str(max(new)), str(ws))
                 where = f", on workspace {ws}" if moved else f" (AeroSpace did not move it to workspace {ws})"
@@ -1649,10 +1653,10 @@ def load_mac_state():
     """seen: keys of the sessions that have had their window. pending: key -> polls that looked for its window, until
     placed. projects: project -> its workspaces. apps: id of a window the daemon placed -> its application's pid.
     hop: window id -> the workspace it leaves HOP for. focus: key of a pending window -> the window that had the focus
-    before it. opened: key -> [windows opened without one staying, when the last was]. widths: the monitors' widths
-    when the workspaces were last checked for more windows than fit."""
+    before it. opened: key -> [windows opened without one staying, when the last was]. caps: how many windows each
+    workspace took when they were last all checked for more than fit."""
     state = {"seen": [], "pending": {}, "projects": {}, "apps": {}, "hop": {}, "focus": {}, "opened": {},
-             "widths": []}
+             "caps": []}
     path = STATE_DIR / MAC_STATE
     try:
         data = json.loads(path.read_text())
@@ -1805,7 +1809,11 @@ class MacDaemon:
             there = {str(w.get("workspace")) for w in windows if w["window-id"] in mine}
             state["projects"] = {p: kept for p, ns in state["projects"].items()
                                  if (kept := [n for n in ns if p in alive or str(n) in there])}
-            state["apps"] = {str(w): state["apps"][str(w)] for w in mine}
+            # a window AeroSpace leaves out of one list is still ours while its application runs
+            listed = {str(w["window-id"]) for w in windows}
+            procs = ps_procs() if set(state["apps"]) - listed else {}
+            state["apps"] = {wid: pid for wid, pid in state["apps"].items()
+                             if (int(wid) in mine if wid in listed else pid in procs)}
         by_key = {s["key"]: s for s in sessions}
         # a session that left the screen, or has no agent for now, starts its STABLE wait again
         self.since = {k: t for k, t in (self.since or {}).items() if k in by_key and by_key[k]["shown"]}
@@ -1813,10 +1821,10 @@ class MacDaemon:
             if key in by_key:
                 self.try_place(aero, by_key[key], sessions, state, count=True)
         self.clear_reserved(aero, sessions, state)
-        widths = display_widths()
-        if widths and widths != state["widths"]:  # a monitor came or went, or nothing was checked yet
-            self.spread(aero, sessions, state)
-            state["widths"] = widths
+        caps = self.capacities(aero)
+        # a monitor came or went, or a workspace changed monitors: until every move is done, the next poll tries again
+        if caps and caps != state["caps"] and self.spread(aero, sessions, state):
+            state["caps"] = caps
         # oldest first, so that the first agent of a project takes the left column
         for s in sorted(sessions, key=lambda s: (s["created"], s["name"])):
             if excluded(s, self.config) or not self.wants_window(s, state):
@@ -1956,14 +1964,28 @@ class MacDaemon:
         """How many windows a workspace takes side by side on its monitor."""
         return max(1, min(MAX_COLUMNS, self.width(aero, str(number)) // self.config["min_column_width"]))
 
+    def capacities(self, aero):
+        """columns() of every workspace in turn; empty when the monitors are unknown."""
+        spaces = aerospace_json(aero, "list-workspaces", "--all", "--format", "%{workspace}%{monitor-id}")
+        widths = display_widths()
+        if not spaces or not widths:
+            return []
+        monitor = {str(w.get("workspace")): w.get("monitor-id") for w in spaces}
+        found = []
+        for n in range(1, last_workspace() + 1):
+            at = monitor.get(str(n), 1)
+            width = widths[at - 1] if isinstance(at, int) and 1 <= at <= len(widths) else 2 * self.config["min_column_width"]
+            found.append(max(1, min(MAX_COLUMNS, width // self.config["min_column_width"])))
+        return found
+
     def choose(self, aero, project, wid, windows, owned):
         """The workspace for one more window of a project: one of its own with room, else an empty one, else the one
         with the fewest windows. Windows are never stacked."""
         reserved, last = set(self.config["reserved_workspaces"]), last_workspace()
         here = collections.Counter(str(w.get("workspace")) for w in windows if w["window-id"] != wid)
         pins = {p["workspace"]: p["name"] for p in self.config["projects"] if p.get("workspace")}
-        mine = sorted({n for n, p in pins.items() if p == project} | set(owned.get(project, [])),
-                      key=lambda n: pins.get(n) != project)
+        mine = [n for n, p in pins.items() if p == project]
+        mine += [n for n in owned.get(project, []) if n not in mine]  # the pinned first, then as they were taken
         mine = [n for n in mine if n not in reserved]
         for n in mine:
             if here[str(n)] < self.columns(aero, n):
@@ -1976,7 +1998,8 @@ class MacDaemon:
             order = [*range(after + 1, last + 1), *range(1, after + 1)]
         number = next((n for n in order if n not in taken and not here[str(n)]), None)
         if number is None:
-            number = min((n for n in range(1, last + 1) if n not in reserved), key=lambda n: (here[str(n)], n not in mine, n))
+            number = min((n for n in range(1, last + 1) if n not in reserved),
+                         key=lambda n: (here[str(n)] >= self.columns(aero, n), here[str(n)], n not in mine, n))
             log(f"no free workspace for {project}: it shares workspace {number}")
         return number
 
@@ -2002,18 +2025,25 @@ class MacDaemon:
         return True
 
     def spread(self, aero, sessions, state):
-        """Move the daemon's newest windows off workspaces that hold more than fit, as after unplugging a monitor."""
-        windows = self.windows(aero) or []
+        """Move the daemon's newest windows off workspaces that hold more than fit, as after unplugging a monitor.
+        False when that could not be seen to the end."""
+        windows = self.windows(aero)
+        if not windows:
+            return not state["apps"]
         shown = self.client_windows(sessions, windows, ps_procs())
         mine = placed_windows(state, windows)
+        done, stuck = set(state["apps"]) <= {str(w["window-id"]) for w in windows}, set()
         for s in sorted(sessions, key=lambda s: (s["created"], s["name"]), reverse=True):
             wid = shown.get(s["key"])
             if wid not in mine:
                 continue
             ws = next((str(w.get("workspace")) for w in windows if w["window-id"] == wid), "")
-            if ws.isdigit() and sum(str(w.get("workspace")) == ws for w in windows) > self.columns(aero, ws):
-                self.place(aero, s, wid, sessions, shown, windows, state)
+            if ws.isdigit() and ws not in stuck and sum(str(w.get("workspace")) == ws for w in windows) > self.columns(aero, ws):
+                if not self.place(aero, s, wid, sessions, shown, windows, state):
+                    done = False
+                    stuck.add(ws)  # an older window does not go in its place
                 windows = self.windows(aero) or windows
+        return done
 
     def move(self, aero, wid, ws):
         return aerospace_run(aero, "move-node-to-workspace", "--window-id", str(wid), str(ws))

@@ -269,7 +269,8 @@ session that runs an agent a window, so they can be browsed on the workspaces. I
   terminal titled `agent: ...`) is moved to its project's workspace; other windows are never touched.
 - **Side by side, never stacked**: a workspace takes as many windows as its monitor holds columns of
   `min_column_width` (700), and at most three: two on a laptop, three on a desktop monitor. Other windows there count
-  too. When a monitor is plugged in or out, the newest viewers over that number move to a workspace with room.
+  too. When a monitor is plugged in or out, or a workspace changes monitors, the newest viewers over that number move
+  to a workspace with room.
   Otherwise a window is placed once and moved again only off a reserved workspace.
 - **State**: `~/.local/state/agent-layout/macos.json`; log `agent-layout.log` there, and
   `~/.local/state/log/agent-layout.log` for launchd's. Deleting the state file makes the next poll count every session
