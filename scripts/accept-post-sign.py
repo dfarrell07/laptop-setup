@@ -312,7 +312,8 @@ def check_watcher(ready):
 
 
 def check_swarm(expect, stage_root):
-    """-> True when the ensure switch is on (the plan's result is ok), False when off, None when the plan could not be read."""
+    """-> (True when the ensure switch is on (the plan's result is ok), False when off, None when the plan could not be read; the number
+    of standing agents that plan has)."""
     code, out = run(['env', '-u', 'AGENT_START_DEPTH', 'agent-swarm', 'verify'])  # agent-start refuses a dry run inside a session
     found = re.search(r'digest=([0-9a-f]{64})', out)
     digest = found.group(1) if found else None
@@ -344,19 +345,19 @@ def check_swarm(expect, stage_root):
                if bad else '%d staged file(s) equal their installed copies' % len(want))
     if not digest:  # nothing signed: a plan without --expect-applied would pass on `no-snapshot`
         report('FAIL', 'swarm ensure --plan', 'not run: there is no signed digest to expect applied')
-        return None
+        return None, 0
     code, out = run(['env', '-u', 'AGENT_START_DEPTH', 'agent-swarm', 'ensure', '--plan', '--expect-applied', digest])
     first = (out.splitlines() or [''])[0]
-    found = re.fullmatch(r'ensure \S+: (\S+) \(\d+ standing, \d+ running, \d+ missing, (\d+) started(?:; plan only)?\)', first)
+    found = re.fullmatch(r'ensure \S+: (\S+) \((\d+) standing, \d+ running, \d+ missing, (\d+) started(?:; plan only)?\)', first)
     result = found.group(1) if found else None
-    if found and int(found.group(2)) != 0:  # a plan starts nothing: a count here means this was not a plan
-        result = 'started-%s' % found.group(2)
+    if found and int(found.group(3)) != 0:  # a plan starts nothing: a count here means this was not a plan
+        result = 'started-%s' % found.group(3)
     if code == 0 and result in ('ok', 'disabled'):
         report('PASS', 'swarm ensure --plan', first[:150] + ' (nothing started)')
     else:
         report('FAIL', 'swarm ensure --plan', 'exit %d, result %s (needs ok, or disabled while the switch is off): %s' % (
             code, result, (first or 'no output')[:120]))
-    return result == 'ok'
+    return result == 'ok', int(found.group(2)) if found else 0
 
 
 def check_burner(ready):
@@ -448,7 +449,7 @@ def main():
     ready = check_trust(cat_dir, have, ids)
     check_delegate_cron(ready)
     check_plan(ids, ready, have)
-    ensure_on = check_swarm(args.expect_swarm, stage_root)
+    ensure_on, standing = check_swarm(args.expect_swarm, stage_root)
     check_timers(bool(ensure_on))
     check_watcher(ready)
     check_burner(ready)
@@ -475,6 +476,9 @@ def main():
     elif code == 0:
         print('next: close the owner\'s to-do once you have checked it (`todo-here done fleet-sign-<machine>`); this script clears nothing%s'
               % ('' if args.run else '. Add `--run TASK` for one real run (spends quota)'))
+        if ensure_on is False and standing:  # nothing else says so: the plan above passes with the switch off, and then no standing agent ever starts
+            print('then: the standing agents are not switched on yet: `make fleet-ensure-on`, once the hand-started sessions that do their '
+                  'work have ended (docs/delegate-cron.md, "Setting it up")')
     return code
 
 
