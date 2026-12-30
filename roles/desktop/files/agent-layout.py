@@ -1585,7 +1585,11 @@ def aerospace_run(aero, *args):
 def aerospace_windows(aero, app):
     """AeroSpace's window ids of one application, or None when AeroSpace does not answer."""
     found = aerospace_json(aero, "list-windows", "--all")
-    return None if found is None else {w.get("window-id") for w in found if w.get("app-name") == app}
+    return None if found is None else [w["window-id"] for w in found if w.get("app-name") == app]
+
+
+def pending_open(before):
+    return {"before": before, "until": time.time() + 60, "polls": 0}
 
 
 def show(config, project):
@@ -1622,13 +1626,13 @@ def show(config, project):
                 print(f"{name}: not opened, the name has characters agent-layout does not pass to a terminal")
                 rc = 1
                 continue
-            before = aerospace_windows(aero, app) if aero and terminal_app else None
+            before = aerospace_windows(aero, app) if aero else None
             if open_window(config["terminal"], VIEWER + s["name"], argv) is False:
                 print(f"{name}: {app} did not open a window", file=sys.stderr)
                 rc = 1
                 continue
-            if not terminal_app:
-                state["pending"][s["key"]] = 0
+            if not terminal_app and before is not None:
+                state["pending"][s["key"]] = pending_open(before)
                 state["seen"].append(s["key"])
                 daemon.save(state)
         where = " (not moved: AeroSpace not found)"
@@ -1636,7 +1640,7 @@ def show(config, project):
             time.sleep(0.2)
             with mac_state_lock():
                 state = load_mac_state()
-                if not terminal_app and s["key"] not in state["pending"]:  # a poll placed it while show slept
+                if not terminal_app and before is not None and s["key"] not in state["pending"]:
                     where = ""
                     break
                 windows = daemon.windows(aero)
@@ -1649,7 +1653,7 @@ def show(config, project):
                     wid = new[0] if len(new) == 1 else None
                 else:  # the title can appear before tmux attaches: keep it pending until then
                     wid = daemon.client_windows([s], windows, ps_procs()).get(s["key"])
-                if wid is None:
+                if wid is None or before is None or wid in before:
                     where = " (not moved: AeroSpace did not show its window)"
                     continue
                 placed = daemon.place(aero, s, wid, sessions, {s["key"]: wid}, windows, state)
@@ -1678,13 +1682,13 @@ def mac_state_lock():
 
 
 def load_mac_state():
-    """seen: keys of the sessions that have had their window. pending: key -> polls that looked for its window, until
+    """seen: keys of the sessions that have had their window. pending: key -> prior window ids, deadline and polls until
     placed. projects: project -> its workspaces. apps: id of a window the daemon placed -> its application's pid.
     hop: window id -> the workspace it leaves HOP for. focus: key of a pending window -> the window that had the focus
     before it. opened: key -> [windows opened without one staying, when the last was]. caps: columns per listed
-    workspace at the last check. widths: display widths in monitor order."""
+    workspace at the last check."""
     state = {"seen": [], "pending": {}, "projects": {}, "apps": {}, "hop": {}, "focus": {}, "opened": {},
-             "caps": {}, "widths": []}
+             "caps": {}}
     path = STATE_DIR / MAC_STATE
     try:
         data = json.loads(path.read_text())
@@ -1693,6 +1697,9 @@ def load_mac_state():
         if not all(isinstance(data.get(k, v), type(v)) for k, v in state.items()):
             raise ValueError("wrong types")
         state.update((k, data[k]) for k in state if k in data)
+        # Older poll counts alone cannot tell a new window from a manual attach in an existing one.
+        now = time.time()
+        state["pending"] = {k: v for k, v in state["pending"].items() if isinstance(v, dict) and v["until"] > now}
         state["projects"] = {p: n if isinstance(n, list) else [n] for p, n in state["projects"].items()}
     except OSError:
         pass
@@ -1787,7 +1794,7 @@ class MacDaemon:
         self.projects = Projects(config, home=HOME)
         self.attempts = {}
         self.reserved_failures = {}
-        self.target = None
+        self.tries = {}
         self.said = set()
 
     def say_once(self, message):
@@ -1857,18 +1864,17 @@ class MacDaemon:
             if key in by_key:
                 self.try_place(aero, by_key[key], sessions, state, count=True)
         self.clear_reserved(aero, sessions, state)
-        widths = display_widths()
-        caps = self.capacities(aero, widths)
+        caps = self.capacities(aero, display_widths())
         if caps:
-            if self.target != (widths, caps):
-                self.target, self.tries = (widths, caps), 0
-            # Empty, invisible workspaces come and go in the list without changing monitors.
-            check = {ws for ws, n in caps.items() if n < state["caps"].get(ws, n)}
-            if state["widths"] and widths != state["widths"]:
-                check = set(caps)
-            self.tries += 1
-            if not check or self.spread(aero, sessions, state, check) or self.tries >= self.GIVE_UP:
-                state["caps"], state["widths"], self.tries = caps, widths, 0
+            retry = {}
+            for ws, n in caps.items():
+                old = state["caps"].get(ws, n)
+                if n < old:
+                    tries = self.tries.get((ws, n), 0) + 1
+                    if not self.spread(aero, sessions, state, {ws}) and tries < self.GIVE_UP:
+                        retry[ws, n] = tries
+                        caps[ws] = old  # still due on the next poll
+            state["caps"], self.tries = caps, retry
         # oldest first, so that the first agent of a project takes the left column
         for s in sorted(sessions, key=lambda s: (s["created"], s["name"])):
             if excluded(s, self.config) or not self.wants_window(s, state):
@@ -1879,7 +1885,7 @@ class MacDaemon:
         self.save(state)
 
     since = None  # key -> when this daemon first saw its viewer
-    tries, blind, last = 0, False, ""  # spread's polls so far; a scan of it that failed; place's last workspace
+    blind, last = False, ""  # a scan that failed; place's last workspace
 
     def wants_window(self, s, state):
         """Whether open() should look at a session: one that has not had a window, or, with reopen_closed, one that no
@@ -1936,6 +1942,9 @@ class MacDaemon:
             return
         argv = attach_argv(s)
         if not s["shown"] and argv:
+            before = aerospace_windows(aero, MAC_TERMINALS[self.config["terminal"]])
+            if before is None:
+                return
             now = self.focused(aero) or {}
             had = now.get("window-id")
             # another viewer still opening has the focus only in passing: keep what it took it from
@@ -1956,7 +1965,7 @@ class MacDaemon:
                 if tries < self.MAX_TRIES:
                     return
             else:
-                state["pending"][s["key"]] = 0
+                state["pending"][s["key"]] = pending_open(before)
         elif not s["shown"]:
             log(f"{printable(s['name'])}: no window, its name has characters not passed to a terminal")
         state["seen"].append(s["key"])
@@ -2007,11 +2016,14 @@ class MacDaemon:
             return
         shown = self.client_windows(sessions, windows, ps_procs())
         wid = shown.get(s["key"])
+        pending = state["pending"][s["key"]]
+        if wid in pending["before"]:
+            wid = None
         if wid is not None:  # before the moves, so that typing stays out of the agent's session
             self.give_back(aero, s["key"], wid, state)
         if wid is None or not self.place(aero, s, wid, sessions, shown, windows, state):
-            state["pending"][s["key"]] += count
-            if state["pending"][s["key"]] < self.GIVE_UP:
+            pending["polls"] += count
+            if pending["polls"] < self.GIVE_UP:
                 return
             log(f"{printable(s['name'])}: its window did not show up or could not be moved, left where it is")
         del state["pending"][s["key"]]

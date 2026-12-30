@@ -1176,9 +1176,21 @@ class MacTests(unittest.TestCase):
             self.change(monitors=monitors)
             d.poll()
             self.assertEqual(self.moves(), moved)
-        self.widths = [1500, 2560]  # same column counts, but the displays changed
+        self.widths = [1512, 1512]  # only the other display lost a column
         d.poll()
-        self.assertEqual(self.windows()[103], "2")
+        self.assertEqual(self.moves(), moved)
+
+    def test_spread_gives_up_despite_an_unrelated_workspace_coming_and_going(self):
+        d = self.three_abreast()
+        d.GIVE_UP = 2
+        self.widths = [1512]
+        self.change(move_fails=True, monitors={"4": 1})
+        d.poll()
+        self.change(monitors={})
+        d.poll()
+        self.change(move_fails=False)
+        d.poll()
+        self.assertEqual(self.windows()[103], "1")
 
     def test_spread_starts_over_for_a_different_monitor_change(self):
         d = self.three_abreast()
@@ -1208,7 +1220,7 @@ class MacTests(unittest.TestCase):
         self.assertEqual((len(self.opened()), len(self.mac_state()["pending"]), self.moves()), (1, 1, []))
         for _ in range(d.GIVE_UP + 1):  # nor does a list with no window at all
             d.poll()
-        self.assertEqual(list(self.mac_state()["pending"].values()), [0])
+        self.assertEqual(next(iter(self.mac_state()["pending"].values()))["polls"], 0)
         self.change(windows=[{"window-id": 9, "app-name": "Safari", "app-pid": 9, "workspace": "2"}])
         for _ in range(d.GIVE_UP - 1):
             d.poll()
@@ -1218,7 +1230,7 @@ class MacTests(unittest.TestCase):
         self.change(aerospace_down=True)
         d.poll()
         self.change(aerospace_down=False)
-        self.assertEqual(list(self.mac_state()["pending"].values()), [d.GIVE_UP - 1])
+        self.assertEqual(next(iter(self.mac_state()["pending"].values()))["polls"], d.GIVE_UP - 1)
         d.poll()
         self.assertEqual((len(self.opened()), self.mac_state()["pending"]), (1, {}))
 
@@ -1669,6 +1681,29 @@ class MacTests(unittest.TestCase):
             self.assertTrue((al.STATE_DIR / "state.lock").exists())
         with al.mac_state_lock():
             self.assertTrue((al.STATE_DIR / "macos.lock").exists())
+
+    def test_pending_show_leaves_a_later_attach_in_an_existing_window_alone(self):
+        d = self.daemon_setup([("a", "ls", 1)])
+        self.change(windows=[{"window-id": 7, "app-name": "Ghostty", "app-pid": 7000, "workspace": "4"}])
+        self.state["procs"] += [[7000, 1, "ghostty"], [7001, 7000, "tmux"]]
+        self.save()
+        with unittest.mock.patch.object(al, "open_window", return_value=True):
+            self.run_main("show", "ls")
+        self.state["servers"]["default"]["clients"].append([7001, "a"])
+        self.save()
+        d.poll()
+        self.assertEqual((self.moves(), self.mac_state()["apps"]), ([], {}))
+
+    def test_show_retries_after_a_pending_open_expires_without_polls(self):
+        now = self.clock()
+        self.daemon_setup([("a", "ls", 1)], open_started=False)
+        with unittest.mock.patch.object(al, "open_window", return_value=True) as opened:
+            self.run_main("show", "ls")
+            self.run_main("show", "ls")
+            self.assertEqual(opened.call_count, 1)
+            now[0] += 120
+            self.run_main("show", "ls")
+            self.assertEqual(opened.call_count, 2)
 
     def test_show_keeps_the_daemon_from_opening_again_before_attach(self):
         d = self.daemon_setup([("a", "ls", 1)], reopen_closed=True)
