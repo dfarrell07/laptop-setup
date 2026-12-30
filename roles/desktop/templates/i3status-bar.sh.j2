@@ -554,9 +554,9 @@ bar_room() {
   # the outputs change rarely: asked every 15 s, not every update
   if ((SECONDS - outputs_at >= 15)); then
     outputs_at=$SECONDS
-    outputs_cache=
+    # a query that fails or times out leaves the last figures
     if bounded outputs 1 swaymsg -t get_outputs -r; then
-      outputs_cache=$(jq -r '.[] | select(.active and .power != false) | "\(.name) \(.rect.width)"' <<<"$bounded_out" 2>/dev/null)
+      out=$(jq -r '.[] | select(.active and .power != false) | "\(.name) \(.rect.width)"' <<<"$bounded_out" 2>/dev/null) && outputs_cache=$out
     fi
   fi
   r=
@@ -678,6 +678,8 @@ i3status --config "$HOME/.config/i3status/config" </dev/null | {
       elif ((rc == 0)); then containers=$(grep -c . <<<"$out")
       else containers=; fi
       containers_at=$SECONDS
+    elif ! command -v podman >/dev/null; then
+      containers=  # podman is gone: no stale count
     fi
     if ((show_vm)) && ((SECONDS - vms_at >= 30)) && command -v virsh >/dev/null; then
       out=$(vm_count) && vms=$out
@@ -771,6 +773,7 @@ i3status --config "$HOME/.config/i3status/config" </dev/null | {
       new=${new// TiB/T}
       new=${new// GiB/G}
       new=${new// MiB/M}
+      new=${new// KiB/K}
       line=${line/"$blk"/"$new"}
       rest=${rest#*"$blk"}
     done
