@@ -153,10 +153,11 @@ desktop_i3status_vpns: >-
 # Status-bar disk fields, in order ("/ 120/477G": free out of the size, the unit once when both share it); unmounted
 # paths are skipped. / is the whole btrfs volume (/home, containers, VMs); /tmp is RAM-backed tmpfs, so it shows memory that builds can fill
 desktop_i3status_disks: [/, /tmp]
-# Extra clocks after local time, e.g. teammates' zones; label is shown before the weekday and time; [] disables.
+# Extra clocks after local time on the Linux bar (and on the macOS widgets), e.g. teammates' zones; label before the
+# weekday and time; [] disables.
 # Example (config.yml): desktop_i3status_timezones: [{label: IN, timezone: Asia/Kolkata}]
 desktop_i3status_timezones: []
-# Local time on both bars (strftime; the team clocks keep "%a %H:%M"). ISO with seconds: '%Y-%m-%d %H:%M:%S'
+# Local time on both bars (strftime; the Linux bar's team clocks keep "%a %H:%M"). ISO with seconds: '%Y-%m-%d %H:%M:%S'
 desktop_bar_time_format: '%a %d %b %H:%M'
 # '*' = all displays (safe default); set specific name in config.yml for per-output scale/adaptive_sync
 desktop_sway_output: "*"  # find output names with: swaymsg -t get_outputs
@@ -698,6 +699,7 @@ desktop_chrome_search_engines_extra: []  # config.yml: more {name, keyword, url}
 desktop_macos_widgets: "{{ desktop_macos_bar | bool }}"
 desktop_widgets_location: {}  # {name, lat, lon}; empty: no weather or alerts (alerts come from the US weather service)
 desktop_widgets_tide_station: ''  # a NOAA CO-OPS station number; empty: no tides
-desktop_widgets_clocks:  # label and IANA timezone (none: this machine's)
-  - {label: Home}
-  - {label: UTC, timezone: UTC}
+# label and IANA timezone (none: this machine's). The Linux bar's extra clocks are here too: the Mac bar has only its own.
+desktop_widgets_clocks: >-
+  {{ [{'label': 'Home'}, {'label': 'UTC', 'timezone': 'UTC'}]
+     + (desktop_i3status_timezones | rejectattr('timezone', 'equalto', 'UTC') | list) }}

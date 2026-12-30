@@ -99,11 +99,9 @@ CASES = {
     # macOS SketchyBar (desktop_macos_bar): a second VPN that is not installed, and / as the one disk
     'sketchybarrc': ('roles/desktop/templates/sketchybarrc.j2', {
         'is_macos': True, '_desktop_macos_bar_disks': MACOS_BAR_DISKS, 'desktop_i3status_disks': ['/', '/tmp', '/Volumes/My Disk/'],
-        'desktop_i3status_timezones': TEAM_CLOCKS,
         'desktop_i3status_vpns_extra': [{'name': 'Mullvad', 'command': ['mullvad-missing', 'status'], 'connected': '^Connected'}]}),
     'sketchybar_status': ('roles/desktop/templates/sketchybar-status.sh.j2', {
         'is_macos': True, '_desktop_macos_bar_disks': MACOS_BAR_DISKS, 'desktop_i3status_disks': ['/', '/tmp', '/Volumes/My Disk/'],
-        'desktop_i3status_timezones': TEAM_CLOCKS,
         'desktop_i3status_vpns_extra': [{'name': 'Mullvad', 'command': ['mullvad-missing', 'status'], 'connected': '^Connected'}]}),
     'sketchybar_status_vm_off': ('roles/desktop/templates/sketchybar-status.sh.j2', {
         '_desktop_macos_bar_disks': MACOS_BAR_DISKS, 'desktop_status_vm': False}),
@@ -115,7 +113,6 @@ CASES = {
     'sketchybar_workspaces': ('roles/desktop/templates/sketchybar-workspaces.sh.j2', {}),
     'sketchybar_click': ('roles/desktop/templates/sketchybar-click.sh.j2', {}),
     'sketchybar_memory': ('roles/desktop/templates/sketchybar-memory.sh.j2', {}),
-    'sketchybar_owner': ('roles/desktop/templates/sketchybar-owner.sh.j2', {}),
     # AeroSpace with the bar on, before and after the packages chunk built SketchyBar
     'aerospace_bar': ('roles/desktop/templates/aerospace.toml.j2', {
         'desktop_environment': 'aerospace', '_desktop_sketchybar_bin': {'stat': {'executable': True}}}),
@@ -1592,8 +1589,10 @@ class RenderedConfigTests(unittest.TestCase):
                                  '        "Display Version" = "27.2.1";\\n        MobileSoftwareUpdate = 1;\\n    }\\n)\\n\'',
                      'system_profiler': 'printf "Wi-Fi:\\n  Current Network Information:\\n    Home:\\n'
                                         '      Signal / Noise: -52 dBm / -93 dBm\\n"',
-                     'ps': 'printf "ttys001 /opt/bin/claude claude\\n?? /opt/bin/codex codex\\nttys001 claude claude\\nttys002 codex codex\\n'
-                           'ttys003 zsh -zsh\\nttys004 /opt/bin/claude claude remote-control --name x\\n?? /opt/bin/agy agy remote-control serve\\n"',
+                     # ucomm whole, comm cut at 16 characters, as macOS prints it before another column
+                     'ps': 'case "$*" in *ucomm=*) ;; *) echo "ttys001 /Users/someone/. claude"; exit;; esac; '
+                           'printf "ttys001 claude /Users/someone/.local/bin/claude\\n?? codex /opt/bin/codex\\nttys001 claude claude\\nttys002 codex codex\\n'
+                           'ttys003 zsh -zsh\\nttys004 claude /opt/bin/claude remote-control --name x\\n?? agy /opt/bin/agy remote-control serve\\n"',
                      'podman': '[ "$1" = ps ] && printf "a1\\nb2\\n"',
                      'tailscale': 'echo \'"BackendState": "Running"\'',
                      'scutil': 'echo \'* (Connected)   ABC PPP --> L2TP "Work VPN" [PPP:L2TP]\'',
@@ -1614,7 +1613,7 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual(first['cpu']['label.color'], red)  # above 80%
             self.assertEqual(labels['load'], 'LOAD 9.50 2.00 3.00')
             self.assertEqual(first['load']['label.color'], red)  # 1 min load above the CPU count
-            self.assertEqual(labels['ram'], 'RAM 7.6/16.0')  # (300000 + 100000 + 100000) pages of 16 KiB
+            self.assertEqual(labels['ram'], 'RAM 7.6/16')  # (300000 + 100000 + 100000) pages of 16 KiB
             # its color is macOS's memory pressure level (critical here), not the fraction; no field of its own
             self.assertEqual(first['ram']['label.color'], red)
             self.assertNotIn('pressure', first)
@@ -1634,7 +1633,7 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual(first['eth'], {'drawing': 'off'})
             self.assertIn(labels['wifi'], ('WIFI   -', 'WIFI  82%'))  # the signal is read in the background
             self.assertRegex(labels['time'], r'^\w{3} \d\d \w{3} \d\d:\d\d$')
-            self.assertRegex(labels['tz.0'], r'^IN \w{3} \d\d:\d\d$')
+            self.assertFalse({'todo', 'tz.0'} & set(first))  # the widgets' matters, not the machine's
             time.sleep(1.1)
             second = self.run_sketchybar_script('sketchybar_status', stubs, {'RX': str(1000 + 3 * 2**20)})
             # 3 MiB over the time between the runs: 1.1 s or more on a loaded machine
@@ -1644,7 +1643,7 @@ class RenderedConfigTests(unittest.TestCase):
             # The 2 s timer within 10 s of a full run: only the fast fields, the rest keep their labels
             routine = self.run_sketchybar_script('sketchybar_status', stubs, {'RX': str(1000 + 3 * 2**20),
                                                                              'SENDER': 'routine'})
-            self.assertEqual(set(routine), {'cpu', 'load', 'ram', 'net', 'time', 'tz.0', 'tz.1'})
+            self.assertEqual(set(routine), {'cpu', 'load', 'ram', 'net', 'time'})
             self.assertEqual(routine['net']['label.color'], idle)  # under 1K/s down
             # No battery, no podman machine, no network: those fields hide
             stubs.update({'pmset': 'echo "Now drawing from \'AC Power\'"', 'podman': 'exit 125', 'route': 'exit 1',
@@ -1658,9 +1657,9 @@ class RenderedConfigTests(unittest.TestCase):
             for cache in Path(name, '.cache/sketchybar').iterdir():
                 cache.unlink()
             third = self.run_sketchybar_script('sketchybar_status', stubs, {'RX': '0'})
-            for item in ('bat', 'ctr', 'net', 'wifi', 'mic', 'todo'):
+            for item in ('bat', 'ctr', 'net', 'wifi', 'mic'):
                 self.assertEqual(third[item], {'drawing': 'off'}, item)
-            self.assertEqual(third['upd'], {'icon.drawing': 'off', 'drawing': 'off'})  # no Owner: no separator
+            self.assertEqual(third['upd'], {'drawing': 'off'})
             self.assertEqual(third['vol']['label'], 'VOL 40%')
             self.assertEqual(third['cpu']['icon.drawing'], 'off')  # CPU is first: no separator
 
@@ -1781,42 +1780,6 @@ class RenderedConfigTests(unittest.TestCase):
             right = re.findall(r'--add item (\S+) right', log.read_text())[::-1]
             self.assertEqual(right[right.index('ai') + 1:right.index('net')], ['vpn.0', 'vpn.1', 'vpn.2', 'vpn.3', 'vpn.nc.0', 'vpn.nc.1', 'vpn.nc.2', 'vpn.nc.3'])
             self.assertIn('--set vpn.nc.0 drawing=off', log.read_text())  # service fields hide until one connects
-
-    def test_sketchybar_owner_field_reads_the_owner_todo_count_file(self):
-        """Owner N in yellow from ~/.cache/laptop-setup/owner-count ("N <epoch> U"), Owner ? at 0 with U unchecked,
-        dimmed after 6 h, hidden at 0, absent or garbled;
-        CPU and UPD get their separators only when a field left of them shows."""
-        quiet = {c: 'exit 1' for c in ('iostat', 'sysctl', 'vm_stat', 'pmset', 'osascript', 'ps', 'podman', 'scutil',
-                                       'route', 'ipconfig', 'networksetup', 'netstat', 'defaults', 'df',
-                                       'system_profiler', 'ioreg')}
-        defaults = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
-        yellow, idle = ('0xff' + defaults[k].lstrip('#').lower() for k in (
-            'desktop_alacritty_color_normal_yellow', 'desktop_bar_inactive_ws_text'))
-        with tempfile.TemporaryDirectory() as name:
-            count = Path(name) / '.cache/laptop-setup/owner-count'
-            count.parent.mkdir(parents=True)
-
-            def run(text):
-                if text is None:
-                    count.unlink(missing_ok=True)
-                else:
-                    count.write_text(text)
-                items = self.run_sketchybar_script('sketchybar_status', {'__dir': name, **quiet})
-                return items['todo'], items['upd']['icon.drawing'], items['cpu']['icon.drawing']
-            now = int(time.time())
-            todo, upd_sep, cpu_sep = run(f'4 {now - 60} 1\n')
-            self.assertEqual((todo['label'], todo['label.color'], todo['drawing']), ('Owner 4', yellow, 'on'))
-            self.assertEqual((upd_sep, cpu_sep), ('on', 'on'))
-            todo, _, _ = run(f'2 {now - 7 * 3600} 0\n')  # no refresh for 7 h: still shown, dimmed
-            self.assertEqual((todo['label'], todo['label.color']), ('Owner 2', idle))
-            self.assertEqual(run(f'3 {now}\n')[0]['label.color'], yellow)  # the older two-field form
-            todo, upd_sep, _ = run(f'0 {now} 2\n')  # nothing listed, but two checks could not tell
-            self.assertEqual((todo['label'], todo['label.color'], upd_sep), ('Owner ?', yellow, 'on'))
-            for text in ('1 junk\n', f'1 0{now}\n'):  # an unreadable time counts as old
-                self.assertEqual(run(text)[0]['label.color'], idle)
-            for text in (f'0 {now}\n', f'0 {now} 0\n', f'0 {now} x\n', f'08 {now}\n', f'007 {now}\n', f'1234567 {now}\n', None, 'x y\n', ''):
-                with self.subTest(text=text):
-                    self.assertEqual(run(text), ({'drawing': 'off'}, 'off', 'off'))
 
     def test_sketchybar_vpn_that_answers_nothing_is_unknown_and_a_stale_state_expires(self):
         """A status command that prints nothing (a stopped daemon) is "?" at once, not "down" and not red (NetBird has
@@ -2009,30 +1972,6 @@ class RenderedConfigTests(unittest.TestCase):
                     self.assertLess(time.monotonic() - start, 12)  # one osascript is cut off at 2 s (the MIC click's read; it then sets nothing)
                     self.assertEqual(result.stderr, '')
 
-    def test_sketchybar_reads_the_owner_count_under_xdg_cache_home(self):
-        """The status script and the popup read what owner-todo.py wrote: under an absolute XDG_CACHE_HOME, else
-        ~/.cache (a relative one is ignored, as there)."""
-        quiet = {c: 'exit 1' for c in ('iostat', 'sysctl', 'vm_stat', 'pmset', 'osascript', 'ps', 'podman', 'scutil',
-                                       'route', 'ipconfig', 'networksetup', 'netstat', 'defaults', 'df',
-                                       'system_profiler', 'ioreg')}
-        now = int(time.time())
-        with tempfile.TemporaryDirectory() as name:
-            xdg = Path(name, 'xdg/laptop-setup')
-            xdg.mkdir(parents=True)
-            (xdg / 'owner-count').write_text(f'6 {now} 0\n')
-            (xdg / 'owner-steps').write_text('desktop\troot password\tmake apply CHUNK=desktop\tGNOME\n')
-            env = {'XDG_CACHE_HOME': str(Path(name, 'xdg'))}
-            items = self.run_sketchybar_script('sketchybar_status', {'__dir': name, **quiet}, env)
-            self.assertEqual(items['todo']['label'], 'Owner 6')
-            items = self.run_sketchybar_script('sketchybar_owner', {'__dir': name}, {**env, 'SENDER': 'mouse.entered'})
-            self.assertIn('desktop', items['todo.2']['label'] + items['todo.3']['label'])
-            # relative: ~/.cache holds a different count
-            home = Path(name, '.cache/laptop-setup')
-            home.mkdir(parents=True)
-            (home / 'owner-count').write_text(f'2 {now} 0\n')
-            items = self.run_sketchybar_script('sketchybar_status', {'__dir': name, **quiet}, {'XDG_CACHE_HOME': 'xdg'})
-            self.assertEqual(items['todo']['label'], 'Owner 2')
-
     def test_sketchybar_status_shows_accented_volumes(self):
         """/Volumes/Données shows though config.yml has it in NFC and df prints the volume's NFD name; a control
         character is dropped from a name; an ASCII name that is not a mount point still hides."""
@@ -2068,6 +2007,7 @@ class RenderedConfigTests(unittest.TestCase):
                                                                      'osascript': 'echo "55|false|0"',
                                                                      'iostat': 'sleep 5'}, {'SENDER': 'volume_change'})
             fg = items['vol']['label.color']
+            self.assertEqual([items[i].pop('label.width') for i in ('vol', 'mic')], ['84', '84'])
             self.assertEqual(items, {'vol': {'label': 'VOL 55%', 'label.color': fg, 'drawing': 'on'},
                                      'mic': {'label': 'MIC muted', 'label.color': fg, 'drawing': 'on'}})
         with tempfile.TemporaryDirectory() as name:
@@ -2308,99 +2248,13 @@ class RenderedConfigTests(unittest.TestCase):
 
     FIT_FIELDS = {  # item: the clear text, then the text at the last level
         'cpu': ('CPU 05%', '05'), 'temp': ('57°C', '57'), 'gpu': ('GPU 7%', '7'), 'pwr': ('PWR 14W', '14W'),
-        'fan': ('FAN 1000', '1000'), 'load': ('LOAD 1.20 1.10 1.00', '1.20'), 'ram': ('RAM 12.3/16.0', '12.3/16.0'),
+        'fan': ('FAN 20%', '20'), 'load': ('LOAD 1.20 1.10 1.00', '1.20'), 'ram': ('RAM 12.3/16', '12.3/16'),
         'disk.0': ('/ 488.3/931.5G', '/ 488.3/931.5'), 'disk.1': ('/data 812.0M/1.8T', '/data 812.0M/1.8T'),
         'bat': ('BAT ⚡85% 1:30', '⚡85 1:30'), 'vol': ('VOL muted', 'off'), 'mic': ('MIC on', 'on'), 'ctr': ('CTR 3', '3'),
         'vm': ('VM 1', '1'), 'ai': ('Claude 5 Codex 1', '5/1/0'), 'vpn.0': ('CORP down', 'CORP down'),
         'net': ('NET ↓  6K ↑  3K SUM ↓ 54M 310M 1.2G ↑ 2.1M 9.0M 40M', '↓6 ↑3'), 'wifi': ('WIFI  85%', '85'), 'eth': ('ETH 10.0.0.2', 'ETH 10.0.0.2'),
         'time': ('Tue 29 Dec 16:42', 'Tue 29 Dec 16:42'),
     }
-
-    def test_sketchybar_quota_field_names_every_subscription_and_what_will_lapse(self):
-        spec = importlib.util.spec_from_file_location('bar_tokens', ROOT / 'roles/desktop/files/bar-tokens.py')
-        tokens = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(tokens)
-        now, week, five = 1_800_000_000, 604800, 18000
-
-        def account(target, pools, state='ahead', age=5):
-            return {'target': target, 'age': age, 'plan': [{'state': state}],
-                    'pools': [{'left': left, 'window': window, 'reset': now + reset} for left, window, reset in pools]}
-
-        report = {'accounts': [account('claude:personal', [(65, week, 500000)]),
-                               account('claude:personal2', [(98, week, 40 * 3600), (85, five, 60)], 'behind'),
-                               account('codex:personal2', [(3, five, 60), (80, week, 500000)]),
-                               account('agy:personal', [(50, week, 500000)], age=8000),
-                               account('agy-claude:personal', [(0, week, 500000)], 'behind')]}
-        with tempfile.TemporaryDirectory() as name:
-            runs = Path(name)
-            for run, done, pid in (('live', False, os.getpid()), ('over', True, os.getpid()), ('dead', False, 2 ** 30)):
-                (runs / run).mkdir()
-                (runs / run / 'plan.json').write_text(json.dumps({'targets': ['codex:personal2', 'agy:personal'], 'pid': pid}))
-                (runs / run / '2.status').write_text('{}')
-                if done:
-                    (runs / run / 'done').write_text('')
-            counts = tokens.delegated(runs)
-        self.assertEqual(counts, {'codex:personal2': 1})
-        color, label = tokens.field(report, {'Claude': 3, 'Codex': 2}, counts, now)
-        self.assertEqual((color, label), ('bad', 'AI CLD 65×3 CLD2 98×0! CDX2 3h×1 GEM 50?×0 AGC 0×0'))
-        # one agent on it: still marked, no longer red; on a work machine the terminals are the work accounts'
-        self.assertEqual(tokens.field(report, {}, {'claude:personal2': 1}, now)[0], 'warn')
-        report['machine'] = 'work machine'
-        self.assertIn('CLD 65×0', tokens.field(report, {'Claude': 3}, {}, now)[1])
-
-        script = self.read('sketchybar_status')
-        start = script.index('shrink_quota() {')
-        shrink = script[start:script.index('\nshrink() {', start)]
-        for level, expected in ((1, 'AI CLD 65×3 CLD2 98×0! CDX2 3h×1 GEM 50?×0 AGC 0×0'),
-                                (3, 'AI CLD 65×3 CLD2 98×0! CDX2 3h×1 GEM 50?×0'),
-                                (5, 'CLD ×3 CLD2 98×0! CDX2 ×1 GEM 50?×0')):
-            result = subprocess.run(['/bin/bash', '-euc', f'{shrink}\nshrink_quota {level} "{label}"; echo "$s"'],
-                                    capture_output=True, text=True)
-            self.assertEqual(result.stdout, expected + '\n', result.stderr)
-        idle = subprocess.run(['/bin/bash', '-euc', f'{shrink}\nshrink_quota 3 "AI CLD 65×0"; echo "$s"'],
-                              capture_output=True, text=True)
-        self.assertEqual(idle.stdout, 'AI 0\n', idle.stderr)
-
-        def one(pools, state='ahead', **extra):
-            report = {'accounts': [dict(account('codex:personal', pools, state), **extra)]}
-            return tokens.field(report, {}, {}, now)
-
-        day = 86400
-        # an empty day window leaves the week to lapse, unless it outlasts the week
-        self.assertEqual(one([(0, day, 3600), (67, week, 25 * 3600)], 'behind'), ('bad', 'AI CDX 0h×0!'))
-        self.assertEqual(one([(0, day, 30 * 3600), (67, week, 25 * 3600)], 'behind'), ('', 'AI CDX 0h×0'))
-        self.assertEqual(one([(100, week, week)], 'unstarted'), ('warn', 'AI CDX 100×0!'))
-        self.assertEqual(one([(100, 30 * day, 30 * day)], None), ('warn', 'AI CDX 100×0!'))
-        self.assertEqual(one([(95, 30 * day, day)], None), ('bad', 'AI CDX 95×0!'))  # a month tk does not plan
-        # a refilled short window leaves the week's figure; a model's own limit and a passed week do not count
-        self.assertEqual(one([(3, five, -60), (80, week, 500000)]), ('', 'AI CDX 80×0'))
-        self.assertEqual(one([(80, week, -60)]), ('', 'AI CDX ?×0'))
-        self.assertEqual(one([(40, five, 60), (80, week, -60)], 'behind'), ('', 'AI CDX 40h×0'))
-        opus = account('claude:personal', [(80, week, 500000)])
-        opus['pools'].append({'left': 0, 'window': week, 'reset': now + 500000, 'model': 'opus'})
-        self.assertEqual(tokens.field({'accounts': [opus]}, {}, {}, now)[1], 'AI CLD 80×0')
-        out = {'accounts': [], 'unauthenticated': [{'target': 'codex:personal'}]}
-        self.assertEqual(tokens.field(out, {}, {}, now), ('warn', 'AI CDX ?×0!'))
-        with tempfile.TemporaryDirectory() as name:
-            run = Path(name, 'chain')
-            run.mkdir()
-            (run / 'plan.json').write_text(json.dumps({'targets': ['a', 'b'], 'chain': True, 'pid': os.getpid()}))
-            self.assertEqual(tokens.delegated(Path(name)), {'a': 1})
-
-    def test_sketchybar_quota_probe_keeps_the_last_field_when_tk_is_slow(self):
-        script = self.read('sketchybar_status')
-        start = script.index('quota_probe() {')
-        probe = script[start:script.index('\n  }\n', start) + 5]
-        with tempfile.TemporaryDirectory() as name:
-            Path(name, 'quota.good').write_text('warn\tAI CLD 1×0!\n')
-            for rc, expected in ((124, 'warn\tAI CLD 1×0!\n'), (1, '')):
-                stub = f'cache={name}; limit() {{ [[ $1 == delegate ]] && return {rc}; return 1; }}\n{probe}\nquota_probe x'
-                result = subprocess.run(['/bin/bash', '-uc', stub], capture_output=True, text=True)
-                self.assertEqual(result.stdout, expected, result.stderr)
-            old = time.time() - 660
-            os.utime(Path(name, 'quota.good'), (old, old))
-            stub = f'cache={name}; limit() {{ return 124; }}\n{probe}\nquota_probe x'
-            self.assertEqual(subprocess.run(['/bin/bash', '-uc', stub], capture_output=True, text=True).stdout, '')
 
     def test_sketchybar_net_totals_count_back_one_five_and_fifteen_minutes(self):
         mib = 2**20
@@ -2429,7 +2283,7 @@ class RenderedConfigTests(unittest.TestCase):
             stubs = {'__dir': name, 'macmon': f"echo '{sample}'"}
             items = self.run_sketchybar_script('sketchybar_status', stubs)
             self.assertEqual([items[i]['label'] for i in ('temp', 'gpu', 'pwr', 'fan')],
-                             ['101°C', 'GPU 7%', 'PWR 14W', 'FAN 1003'])
+                             ['101°C', 'GPU 7%', 'PWR 14W', 'FAN 20%'])
             defaults = yaml.safe_load((ROOT / 'roles/desktop/defaults/main.yml').read_text())
             red = '0xff' + defaults['desktop_alacritty_color_normal_red'].lstrip('#').lower()
             self.assertEqual(items['temp']['label.color'], red)
@@ -2438,6 +2292,9 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual((items['temp']['label'], items['gpu']['label']), ('40°C', 'GPU 100%'))
             self.assertNotEqual(items['temp']['label.color'], red)
             self.assertEqual([items['pwr'], items['fan']], [{'drawing': 'off'}] * 2)
+            for fan in ('{"rpm":1003}', '{"max_rpm":0,"rpm":1003}'):  # no top speed to take a share of
+                stubs['macmon'] = f"""echo '{{"fans":[{fan}],"sys_power":1.0}}'"""
+                self.assertEqual(self.run_sketchybar_script('sketchybar_status', stubs)['fan'], {'drawing': 'off'}, fan)
             stubs['macmon'] = 'exit 1'
             items = self.run_sketchybar_script('sketchybar_status', stubs)
             self.assertEqual([items[i] for i in ('temp', 'gpu', 'pwr', 'fan')], [{'drawing': 'off'}] * 4)
@@ -2458,14 +2315,15 @@ class RenderedConfigTests(unittest.TestCase):
 
             self.assertEqual(refit(4000), (0, None))  # all fits as it is: nothing to send again
             levels, totals = [], []
-            for room in range(1900, 500, -10):
+            for room in range(2700, 500, -10):
                 level, items = refit(room)
                 if items is None:
                     continue
                 labels = {item: v['label'] for item, v in items.items() if v['drawing'] == 'on'}
                 self.assertEqual(set(labels), set(self.FIT_FIELDS))  # no field is ever dropped
                 self.assertEqual(items['upd'], {'drawing': 'off'})
-                width = sum(len(label.replace('⚡', 'vv')) * 7.826 + 14 for label in labels.values())
+                width = sum(int(v.get('label.width', len(v['label'].replace('⚡', 'vv')) * 7.826 + 13)) + 1
+                            for v in items.values() if v['drawing'] == 'on')
                 if level < 6:
                     self.assertLessEqual(width, room)
                 levels.append(level)
@@ -2480,16 +2338,41 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual({item: v['label'] for item, v in items.items() if v['drawing'] == 'on'},
                              {item: clear for item, (clear, _) in self.FIT_FIELDS.items()})
 
+    def test_sketchybar_no_field_changes_width_with_its_value(self):
+        script = self.read('sketchybar_status')
+        functions = ''.join(script[script.index(f'{f}() {{'):script.index('\n}\n', script.index(f'{f}() {{')) + 3]
+                            for f in ('agents_count', 'shrink', 'widest', 'measure'))
+        sums = 'SUM ↓    -    -    - ↑    -    -    -', 'SUM ↓ 999G 999G 999G ↑ 1.2G 9.0M  40M'
+        values = {
+            'cpu': ('CPU 05%', 'CPU 100%'), 'temp': ('9°C', '100°C'),
+            'gpu': ('GPU 0%', 'GPU 100%'), 'pwr': ('PWR 4W', 'PWR 140W'), 'fan': ('FAN 0%', 'FAN 20%', 'FAN 100%'),
+            'load': ('LOAD 0.01 0.10 1.00', 'LOAD 99.99 42.00 10.00'), 'ram': ('RAM 0.9/16', 'RAM 15.9/16'),
+            'disk.0': ('/ 9.5/931.5G', '/ 488.3/931.5G', '/ 812.0M/931.5G'),
+            'bat': ('BAT 5%', 'BAT ⚡100% 1:30', 'BAT 100% 12:00 18W'), 'vol': ('VOL 5%', 'VOL 100%', 'VOL muted'),
+            'mic': ('MIC on', 'MIC muted'), 'ctr': ('CTR 1', 'CTR 12'), 'vm': ('VM 1', 'VM 10'), 'ai': ('AI 0', 'Claude 2 Codex 1', 'Claude 12 Codex 3', 'Claude 2 Codex 1 Gemini 1'),
+            'net': (f'NET ↓  0K ↑  0K {sums[0]}', f'NET ↓   - ↑   - {sums[0]}', f'NET ↓999K ↑9.9G {sums[1]}',
+                    f'NET ↓1.0M ↑2.0M {sums[1]}'),
+            'eth': ('ETH 10.0.0.2', 'ETH 192.168.100.200'), 'wifi': ('WIFI   -', 'WIFI   5%', 'WIFI 100%'),
+            'vpn.0': ('CORP ?', 'CORP up', 'CORP down'),
+        }
+        run = 'cw=7826\n' + functions + 'for level in 0 1 2 3 4 5 6; do measure "$1" $level "$2"; echo "$w"; done\n'
+        for item, labels in values.items():
+            widths = {label: subprocess.run(['/bin/bash', '-uc', run, 'bash', item, label], capture_output=True,
+                                            text=True, check=True).stdout.split() for label in labels}
+            self.assertEqual(len({tuple(v) for v in widths.values()}), 1, f'{item}: {widths}')
+            self.assertEqual(len(widths[labels[0]]), 7, item)
+
     def test_sketchybar_fit_keeps_the_level_without_a_room_and_ignores_stale_fields(self):
         with tempfile.TemporaryDirectory() as name:
             cache = Path(name, '.cache/sketchybar')
             cache.mkdir(parents=True)
             fields = 'ai\ton\t0xffcdd6f4\tAI 0\ntz.7\ton\t0xffcdd6f4\t' + 'x' * 200 + '\n'
             (cache / 'fields').write_text(fields)
-            (cache / 'room').write_text('100000\n')  # AI 0 fits as it is; the stale tz.7 would not
+            (cache / 'room').write_text('300000\n')  # AI 0 fits as it is; the stale tz.7 would not
             (cache / 'level').write_text('6\n')
             items = self.run_sketchybar_script('sketchybar_status', {'__dir': name}, {'SENDER': 'refit'})
-            self.assertEqual(items, {'ai': {'label': 'AI 0', 'label.color': '0xffcdd6f4', 'drawing': 'on'}})
+            self.assertEqual(items, {'ai': {'label': 'AI 0', 'label.color': '0xffcdd6f4', 'drawing': 'on',
+                                            'label.width': '225'}})  # as wide as the widest counts
             self.assertEqual((cache / 'fields').read_text(), fields)  # nothing new: not rewritten
             (cache / 'room').write_text('')  # caught mid-write, or not measured yet
             self.assertIsNone(self.run_sketchybar_script('sketchybar_status', {'__dir': name}, {'SENDER': 'refit'}))
@@ -2580,16 +2463,11 @@ class RenderedConfigTests(unittest.TestCase):
             result = subprocess.run(['bash', str(Path(name) / 'rc')], capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             right = re.findall(r'--add item (\S+) right', log.read_text())
-            # the Owner popup: as many rows as its plugin fills, and hover events
-            rows = int(re.search(r'^rows=(\d+)', self.read('sketchybar_owner'), re.M).group(1))
-            self.assertEqual(re.findall(r'--add item (todo\.\d+) popup\.todo', log.read_text()),
-                             [f'todo.{n}' for n in range(1, rows + 1)])
-            self.assertIn('--subscribe todo mouse.entered mouse.exited mouse.exited.global', log.read_text())
             # added right to left, so reversed they read left to right as on Linux
-            self.assertEqual(right[::-1], ['status', 'todo', 'upd', 'cpu', 'temp', 'gpu', 'pwr', 'fan', 'load', 'ram', 'disk.0', 'disk.1', 'disk.2',
+            self.assertEqual(right[::-1], ['status', 'upd', 'cpu', 'temp', 'gpu', 'pwr', 'fan', 'load', 'ram', 'disk.0', 'disk.1', 'disk.2',
                                            'bat', 'vol', 'mic', 'ctr', 'vm', 'ai', 'vpn.0', 'vpn.1', 'vpn.2',
                                            'vpn.nc.0', 'vpn.nc.1', 'vpn.nc.2', 'vpn.nc.3', 'net', 'eth',
-                                           'wifi', 'time', 'tz.0', 'tz.1'])
+                                           'wifi', 'time'])
             self.assertEqual(re.findall(r'--add item (ws\.\S+) left', log.read_text()),
                              [f'ws.{w}' for w in [*range(1, 11), 'S']])
 
@@ -2857,59 +2735,6 @@ class RenderedConfigTests(unittest.TestCase):
                 self.assertEqual(self.run_sketchybar_script('sketchybar_memory', {'__dir': name, 'ps': 'exit 99'},
                                                             {'SENDER': sender}), {'ram': {'popup.drawing': 'off'}})
 
-    def test_sketchybar_owner_popup_lists_the_steps_and_their_commands(self):
-        """Hovering on Owner lists owner-todo's steps from ~/.cache/laptop-setup/owner-steps: a heading with the count's
-        age, two rows a step (what it is, then the command), at most six steps, a closing line; unused rows hidden."""
-        now = int(time.time())
-        with tempfile.TemporaryDirectory() as name:
-            cache = Path(name, '.cache/laptop-setup')
-            cache.mkdir(parents=True)
-            (cache / 'owner-count').write_text(f'4 {now - 600} 1\n')
-            (cache / 'owner-steps').write_text(
-                'desktop\troot password\tmake apply CHUNK=desktop\tGNOME, sway, i3 or AeroSpace configuration\n'
-                'codex-personal2\tbrowser/SSO login\t\tCodex personal2: expired\n'  # an empty middle field stays in place
-                'short\tline\n'  # fewer than four fields: skipped, never shifted
-                'agents\tYubiKey touch\tmake apply CHUNK=agents\t\n'
-                f"registry\tbrowser/SSO login\tread -r {'x' * 120}\tRed Hat registry\n")
-            items = self.run_sketchybar_script('sketchybar_owner', {'__dir': name}, {'SENDER': 'mouse.entered'})
-            self.assertEqual(items['todo'], {'popup.drawing': 'on'})
-            self.assertEqual(items['todo.1']['label'],
-                             'Steps only you can do here (password, key touch, sign-in, reboot or a decision), counted 10 min ago:')
-            self.assertEqual(items['todo.2']['label'], 'desktop (root password): GNOME, sway, i3 or AeroSpace configuration')
-            self.assertEqual((items['todo.3']['label'], items['todo.3']['label.padding_left']), ('make apply CHUNK=desktop', '28'))
-            self.assertEqual(items['todo.4']['label'], 'codex-personal2 (browser/SSO login): Codex personal2: expired')
-            self.assertEqual(items['todo.5']['label'], '(make owner-todo shows how)')
-            self.assertEqual((items['todo.6']['label'], items['todo.7']['label']), ('agents (YubiKey touch)', 'make apply CHUNK=agents'))
-            self.assertEqual(items['todo.9']['label'], 'read -r ' + 'x' * 82 + '… (in full: make owner-todo)')
-            self.assertEqual(items['todo.10']['label'], '1 could not be checked. make owner-todo checks again and shows the details')
-            for row in range(11, 15):
-                self.assertEqual(items[f'todo.{row}'], {'drawing': 'off'})
-            self.assertNotIn('todo.15', items)
-            # under launchd's empty locale a cut still ends on a whole character
-            (cache / 'owner-steps').write_text('caf\u00e9\t\tx\t' + '\u00e9' * 100 + '\n')
-            items = self.run_sketchybar_script('sketchybar_owner', {'__dir': name}, {'SENDER': 'mouse.entered', 'LANG': '',
-                                                                                    'LC_ALL': '', 'LC_CTYPE': ''})
-            self.assertEqual(items['todo.2']['label'], 'caf\u00e9: ' + '\u00e9' * 80)  # no needs: no empty brackets
-            # eight steps: six shown, the rest counted; an old count says so
-            (cache / 'owner-count').write_text(f'8 {now - 8 * 3600} 0\n')
-            (cache / 'owner-steps').write_text(''.join(f's{i}\troot password\tmake apply CHUNK=s{i}\tx\n' for i in range(8)))
-            items = self.run_sketchybar_script('sketchybar_owner', {'__dir': name}, {'SENDER': 'mouse.entered'})
-            self.assertIn('counted 8 h ago', items['todo.1']['label'])
-            self.assertEqual(items['todo.13']['label'], 'make apply CHUNK=s5')
-            self.assertEqual(items['todo.14']['label'],
-                             '2 more. This count may be stale. make owner-todo checks again and shows the details')
-            # a count from before owner-steps existed, or no files at all: still a popup that points at make owner-todo
-            (cache / 'owner-steps').unlink()
-            items = self.run_sketchybar_script('sketchybar_owner', {'__dir': name}, {'SENDER': 'mouse.entered'})
-            self.assertTrue(items['todo.2']['label'].startswith('8 left. '), items['todo.2'])
-            (cache / 'owner-count').unlink()
-            items = self.run_sketchybar_script('sketchybar_owner', {'__dir': name}, {'SENDER': 'mouse.entered'})
-            self.assertIn('at an unknown time', items['todo.1']['label'])
-            # the pointer leaving, or the bar's start-up run, closes it without reading anything
-            for sender in ('mouse.exited', 'mouse.exited.global', 'forced'):
-                self.assertEqual(self.run_sketchybar_script('sketchybar_owner', {'__dir': name}, {'SENDER': sender}),
-                                 {'todo': {'popup.drawing': 'off'}})
-
     def test_sketchybar_clicks_match_the_linux_bar(self):
         with tempfile.TemporaryDirectory() as name:
             stubs = Path(name)
@@ -2945,7 +2770,7 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual(click('mic', BUTTON='left', LEVEL='60')[1:], ['osascript set volume input volume 0', 'status volume_change'])
             self.assertEqual(click('mic', BUTTON='left', LEVEL='0')[1:], ['osascript set volume input volume 60', 'status volume_change'])
             self.assertEqual(click('cpu', BUTTON='left'), ['open -a Activity Monitor'])
-            self.assertEqual(click('tz.1', BUTTON='left'), ['open -a Calendar'])
+            self.assertEqual(click('time', BUTTON='left'), ['open -a Calendar'])
             self.assertEqual(click('wifi', BUTTON='left'), ['open x-apple.systempreferences:com.apple.wifi-settings-extension'])
             self.assertEqual(click('ai', BUTTON='left'), [])
             # The bar runs VOL's script once at start (forced, no button): no mute toggle

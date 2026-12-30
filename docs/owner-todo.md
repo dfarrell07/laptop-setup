@@ -166,7 +166,8 @@ figure includes it. A plain `make owner-todo` runs the checks, but reuses its ow
   It reads cached results and stamps, prints nothing when it cannot read the state, and never changes the apply's exit code.
   It waits at most 4 s for the logins tool (a locked keyring must not stall the end of an apply); a timeout is reported as
   "Can't tell", never as clean. Each registry probe has its own 5 s limit.
-- `owner-todo --count` prints the number of `todo` steps for status bars (sketchybar on macOS, the sway bar on Linux). It and
+- `owner-todo --count` prints the number of `todo` steps for status displays (the desktop widgets on macOS, the sway bar on
+  Linux). It and
   the apply epilogue read the cached smoke results and the stamps (the `--fast` path); neither starts a smoke run, but `--count`
   still runs the step probes and, without a fresh logins status file, the logins tool (a few seconds).
 - Every run that reads the live state (`make owner-todo` in any form, `--brief`, `--watch`, so the apply epilogue too) leaves
@@ -180,13 +181,12 @@ figure includes it. A plain `make owner-todo` runs the checks, but reuses its ow
   from the hourly logins job's status file (`~/.cache/laptop-setup/logins-status.json`) while it is under 2 hours old, so the
   scheduled count checks no login over the network; it passes `--cached-logins-only`, so with no fresh file the logins count
   as could not check instead of being checked live.
-  Both bars show it as the first field: `Owner N` in yellow (`Owner ?` when nothing is listed but U checks could not tell),
-  dimmed once the time written in the file is 6 hours old, absent at 0 or with no file. The sway bar gets it from `i3status-bar.sh.j2` in the
-  desktop role; GNOME has no item for it (no extension is built), so there use `make owner-todo COUNT=1`.
+  The sway bar shows it as its first field: `Owner N` in yellow (`Owner ?` when nothing is listed but U checks could not
+  tell), dimmed once the time written in the file is 6 hours old, absent at 0 or with no file (`i3status-bar.sh.j2` in the
+  desktop role). GNOME has no item for it (no extension is built), so there use `make owner-todo COUNT=1`.
   The same runs leave `~/.cache/laptop-setup/owner-steps` beside it, one line per step (`name`, `needs`, `command`, what it
-  is; tab-separated, cleaned of control characters). On macOS, hovering on `Owner` opens a popup that lists the first six
-  of those steps, each with what it is and the command to run (`sketchybar-owner.sh.j2`); i3bar has no hover, so on sway
-  `make owner-todo` lists them.
+  is; tab-separated, cleaned of control characters). On macOS the "Waiting on you" desktop widget lists them
+  (`roles/desktop/files/widgets/collect.py`); i3bar has no hover, so on sway `make owner-todo` lists them.
   The fast forms never replace the saved `state.json` (see Freshness and cost); `COUNT=1` also prints the U figure on stderr.
 - `make owner-todo WATCH=1` (`--watch`) shows the list again whenever a stamp, a smoke run or an answer changes, checking every 5 s, for a
   second terminal.

@@ -22,8 +22,6 @@ yellow={{ sb(desktop_alacritty_color_normal_yellow) }}
 ncpu={{ ansible_facts['processor_vcpus'] | default(4) | int }}
 time_format={{ desktop_bar_time_format | regex_replace('[\\x00-\\x1f\\x7f]', '') | quote }}
 disks=({% for d in _desktop_macos_bar_disks %}{{ d | quote }} {% endfor %})
-tz_labels=({% for z in desktop_i3status_timezones %}{{ z.label | regex_replace('[^A-Za-z0-9]', '') | quote }} {% endfor %})
-tz_zones=({% for z in desktop_i3status_timezones %}{{ z.timezone | regex_replace('[^A-Za-z0-9/_+-]', '') | quote }} {% endfor %})
 {% set _vpns = desktop_i3status_vpns if desktop_i3status_vpn | bool else [] %}
 show_vpn={{ desktop_i3status_vpn | bool | ternary('1', '0') }}
 show_vm={{ desktop_status_vm | bool | ternary('1', '0') }}
@@ -51,7 +49,7 @@ shown_name() {
 # one character of the monospace bar font, in thousandths of a point (DejaVu Sans Mono advances 0.602 em)
 cw={{ (desktop_macos_bar_font_size | float * 602) | int }}
 # the fields of this config: anything else in cache/fields (an older config's) is neither counted nor sent
-items=' todo upd cpu temp gpu pwr fan load ram bat vol mic ctr vm ai vpn.nc.0 vpn.nc.1 vpn.nc.2 vpn.nc.3 net eth wifi time{% for d in _desktop_macos_bar_disks %} disk.{{ loop.index0 }}{% endfor %}{% for v in _vpns %} vpn.{{ loop.index0 }}{% endfor %}{% for z in desktop_i3status_timezones %} tz.{{ loop.index0 }}{% endfor %} '
+items=' upd cpu temp gpu pwr fan load ram bat vol mic ctr vm ai vpn.nc.0 vpn.nc.1 vpn.nc.2 vpn.nc.3 net eth wifi time{% for d in _desktop_macos_bar_disks %} disk.{{ loop.index0 }}{% endfor %}{% for v in _vpns %} vpn.{{ loop.index0 }}{% endfor %} '
 {% raw %}
 args=()
 new_item=() new_draw=() new_color=() new_label=()
@@ -64,38 +62,21 @@ hide() { new_item+=("$1") new_draw+=(off) new_color+=("$fg") new_label+=(""); }
 # The bar's text follows the room left of it: workspaces.sh writes that room (the narrowest display less the workspace
 # buttons), and every label is shortened to the first level, from 0 (the clear forms), at which the shown fields fit.
 # The levels add up and drop no field, in the Linux bar's order (i3status-bar.sh.j2):
-#   1 no network totals, short agent names, "off" for muted,
-#     no padding in NET and WIFI
+#   1 no network totals, short agent names, "off" for muted, no padding in NET and WIFI
 #   2 no %, no disk unit where one is shown, no NET unit where both rates share it
-#   3 no label on RAM, BAT, WIFI, NET (with quota: no idle subscription unless it is marked "!")
+#   3 no label on RAM, BAT, WIFI, NET
 #   4 no label on CPU and LOAD
-#   5 no label on VOL, MIC, CTR, VM; agents as Claude/Codex/Gemini counts (with quota: numbers only where marked "!")
+#   5 no label on VOL, MIC, CTR, VM; agents as Claude/Codex/Gemini counts
 #   6 the first load average only
 agents_count() { # text name: sets count to the number after name, 0 without it
   count=0
   [[ $1 =~ (^|\ )$2\ ([0-9]+) ]] && count=${BASH_REMATCH[2]}
-}
-# The quota field's "NAME LEFT×AGENTS" pairs at a level, never dropping one with "!" or "?": sets s
-shrink_quota() { # level text
-  local words i entry
-  read -ra words <<<"${2#AI }"
-  s=
-  for ((i = 0; i + 1 < ${#words[@]}; i += 2)); do
-    entry=${words[i + 1]}
-    if [[ $entry != *'!' && $entry != *'?'* ]]; then
-      (($1 < 3)) || [[ $entry != *×0 ]] || continue
-      (($1 < 5)) || entry=×${entry##*×}
-    fi
-    s+="${s:+ }${words[i]} $entry"
-  done
-  if (($1 >= 5)); then s=${s:-0}; else s="AI ${s:-0}"; fi
 }
 shrink() { # item level text: sets s
   local item=$1 level=$2 down up
   s=$3
   ((level >= 1)) || return 0
   [[ $item != net ]] || s=${s%% SUM*}
-  if [[ $item == ai && $s == *×* ]]; then shrink_quota "$level" "$s"; return 0; fi
   case $item in
     ai) s=${s/Claude/CLD} s=${s/Codex/CDX} s=${s/Gemini/AGY} ;;
     vol | mic) s=${s/muted/off} ;;
@@ -104,7 +85,7 @@ shrink() { # item level text: sets s
   esac
   ((level >= 2)) || return 0
   case $item in
-    cpu | gpu | bat | wifi | vol) s=${s//%/} ;;
+    cpu | gpu | fan | bat | wifi | vol) s=${s//%/} ;;
     temp) s=${s%°C} ;;
     disk.*) [[ ${s##* } =~ ^[0-9.]+/[0-9.]+[KMGT]$ ]] && s=${s%[KMGT]} ;;
     net)
@@ -146,15 +127,52 @@ shrink() { # item level text: sets s
   [[ $item == load ]] && s=${s%% *}
   return 0
 }
+# No field changes width with its value: each is as wide as the widest value here (bash shrinks it like the label, so
+# this holds at every level). Trailing spaces would not do: SketchyBar measures a label by its glyphs, so it gets a fixed
+# label.width. A longer value than these still gets its room. No entry: the text is as wide whatever it reads.
+widest() { # item label: sets forms
+  local of=${2##*/}
+  forms=()
+  case $1 in
+    cpu) forms=('CPU 100%') ;;
+    temp) forms=('100°C') ;;
+    gpu) forms=('GPU 100%') ;;
+    pwr) forms=('PWR 999W') ;;
+    fan) forms=('FAN 100%') ;;
+    load) forms=('LOAD 99.99 99.99 99.99') ;;
+    ram) forms=("RAM $of.0/$of") ;;
+    disk.*) forms=("${2% *} 999.9M/$of") ;;
+    bat) forms=('BAT ⚡100% 99:59' 'BAT 100% 99:59 99W') ;;
+    vol) forms=('VOL 100%' 'VOL muted') ;;
+    mic) forms=('MIC muted') ;;
+    ctr) forms=('CTR 99') ;;
+    vm) forms=('VM 99') ;;
+    ai) forms=('Claude 99 Codex 99 Gemini 9') ;;
+    net) forms=('NET ↓999K ↑999M SUM ↓ 999M 999M 999M ↑ 999M 999M 999M') ;;  # two units: neither is dropped
+    eth) forms=('ETH 255.255.255.255') ;;
+    wifi) forms=('WIFI 100%') ;;
+    vpn.nc.*) ;;
+    vpn.*) forms=("${2% *} down") ;;
+  esac
+}
 # Counted in bytes, so a non-ASCII name (a disk, a VPN), wide ones included, never counts as less than it takes.
-width() { # level: sets need, the shown fields' width in thousandths of a point (12 points of padding and 2 of separator each)
-  local i t s LC_ALL=C
+measure() { # item level label: sets s (the label at that level) and w (the field's label width in points, padding included)
+  local form t n=0 LC_ALL=C
+  widest "$1" "$3"
+  for form in ${forms[@]+"${forms[@]}"} "$3"; do  # the label last: s is its
+    shrink "$1" "$2" "$form"
+    t=${s//↓/v} t=${t//↑/v} t=${t//⚡/vv} t=${t//°/v}
+    ((${#t} <= n)) || n=${#t}
+  done
+  w=$(((n * cw + 999) / 1000 + 13))
+}
+width() { # level: sets need, the shown fields' width in thousandths of a point (and a point of separator each)
+  local i s w forms
   need=0
   for ((i = 0; i < ${#st_item[@]}; i++)); do
     [[ ${st_draw[i]} == on ]] || continue
-    shrink "${st_item[i]}" "$1" "${st_label[i]}"
-    t=${s//↓/v} t=${t//↑/v} t=${t//⚡/vv} t=${t//°/v} t=${t//×/v}
-    need=$((need + ${#t} * cw + 14000))
+    measure "${st_item[i]}" "$1" "${st_label[i]}"
+    need=$((need + (w + 1) * 1000))
   done
 }
 # One run at a time merges and sends: the timer, volume, power and refit runs overlap, and one holding an older read
@@ -180,7 +198,7 @@ lock() { # sets held when this run took it
 # Merges this run's fields into the ones shown (cache/fields), picks the level and sends this run's fields, or all of
 # them when the level changes
 fit_emit() {
-  local i j item draw color label level was= room= need s all=
+  local i j item draw color label level was= room= need s w forms all=
   st_item=() st_draw=() st_color=() st_label=()
   lock
   while IFS=$'\t' read -r item draw color label; do
@@ -216,8 +234,9 @@ fit_emit() {
   fi
   for ((i = 0; i < ${#new_item[@]}; i++)); do
     if [[ ${new_draw[i]} == on ]]; then
-      shrink "${new_item[i]}" "$level" "${new_label[i]}"
+      measure "${new_item[i]}" "$level" "${new_label[i]}"
       args+=(--set "${new_item[i]}" label="$s" label.color="${new_color[i]}" drawing=on)
+      ((${#forms[@]} == 0)) || args+=(label.width="$w")
     else
       args+=(--set "${new_item[i]}" drawing=off)
     fi
@@ -267,7 +286,9 @@ fi
 age() {
   local t
   t=$(date -r "$cache/$1" +%s 2>/dev/null) || t=0
-  echo $(($(date +%s) - t))
+  t=$(($(date +%s) - t))
+  ((t >= 0)) || t=999999999  # written before the clock was set back: old, not fresh
+  echo "$t"
 }
 # Cached probe: prints the cache file's content when younger than $2 seconds, else runs $3.. and stores its output
 cached() {
@@ -303,7 +324,7 @@ slow_at=0
 read -r now slow_at < <(perl -MTime::HiRes=time -e 'printf "%d %d\n", time * 1000, (stat shift)[9] // 0' "$cache/slow")
 # The slower fields: every 10 s on the timer, and on every other event (power, wake, the bar starting)
 slow=
-if [[ ${SENDER:-} != routine ]] || ((now / 1000 - slow_at >= 10)); then
+if [[ ${SENDER:-} != routine ]] || ((now / 1000 - slow_at >= 10 || now / 1000 < slow_at)); then
   slow=1
   touch "$cache/slow" 2>/dev/null
   find "$cache" -name '*.[0-9]*' -mmin +1 -delete 2>/dev/null  # temp files of runs killed mid-probe
@@ -311,7 +332,7 @@ fi
 
 # Sensors, with the slow fields: one sample from macmon (no root; about 0.7 s): CPU temperature (yellow from
 # desktop_i3status_cpu_temp_max, red from the higher of that and 101 °C, as on Linux), GPU use, the machine's power draw and the first fan's
-# speed. A reading it does not give hides that field; a call that hangs leaves them as they were.
+# speed as a share of its maximum. A reading it does not give hides that field; a call that hangs leaves them as they were.
 sensor_fields() {
   local out pct color= red_at=$((temp_max > 101 ? temp_max : 101))
   out=$(limit macmon pipe -s 1 -i 200 2>/dev/null)
@@ -336,7 +357,17 @@ sensor_fields() {
     hide gpu
   fi
   if [[ $out =~ \"sys_power\":([0-9]+) ]] && ((BASH_REMATCH[1])); then set_field pwr "PWR ${BASH_REMATCH[1]}W"; else hide pwr; fi
-  if [[ $out =~ \"rpm\":([0-9]+) ]]; then set_field fan "FAN ${BASH_REMATCH[1]}"; else hide fan; fi
+  local fans='"fans":\[\{([^}]*)\}' fan= rpm= top=0
+  [[ $out =~ $fans ]] && fan=${BASH_REMATCH[1]}
+  [[ $fan =~ \"rpm\":([0-9]+) ]] && rpm=${BASH_REMATCH[1]}
+  [[ $fan =~ \"max_rpm\":([0-9]+) ]] && top=${BASH_REMATCH[1]}
+  if [[ -n $rpm ]] && ((top > 0)); then
+    pct=$(((rpm * 200 + top) / (top * 2)))
+    ((pct <= 100)) || pct=100
+    set_field fan "FAN ${pct}%"
+  else
+    hide fan
+  fi
 }
 if [[ -n $slow ]]; then
   if ((show_sensors)) && command -v macmon >/dev/null; then sensor_fields; else hide temp; hide gpu; hide pwr; hide fan; fi
@@ -353,7 +384,7 @@ if [[ ${l1:-} =~ ^([0-9]+)\.([0-9]+)$ && -n ${l15:-} ]]; then
   set_field load "LOAD $l1 $l5 $l15" "$color"
 fi
 
-# RAM used/total in GiB to one decimal, used as Activity Monitor counts it: app memory, wired and compressed. Its color is
+# RAM used (GiB to one decimal) of the total (whole), used as Activity Monitor counts it: app memory, wired and compressed. Its color is
 # macOS's own memory pressure level (Activity Monitor's Memory Pressure graph), not the fraction: plain while normal
 # (1), yellow at warn (2), red at critical (4), as the other fields use yellow and red. Hovering explains it
 # (plugins/memory.sh).
@@ -373,9 +404,8 @@ if [[ $total =~ ^[0-9]+$ ]]; then
   done < <(limit vm_stat 2>/dev/null)
   if [[ $ps$anon$purg$wired$comp =~ ^[0-9]+$ ]] && ((ps > 0)); then
     tenths used $(((anon - purg + wired + comp) * ps + 53687091))  # rounded to the nearest tenth of a GiB
-    tenths size $((total + 53687091))
     case ${level:-} in 2) color=$yellow ;; 4) color=$red ;; *) color= ;; esac
-    set_field ram "RAM $used/$size" "$color"
+    set_field ram "RAM $used/$(((total + 536870912) / 1073741824))" "$color"
   fi
 fi
 
@@ -400,37 +430,11 @@ if [[ -n $slow ]]; then
       /^ *\}/ && n {n = 0; if (!installed) print (os ? "macos " v : "other")}' <<<"$out"
   }
   upd=$(cached upd 60 upd_probe)
-  # Steps only the owner can do (root password, YubiKey touch, sign-in, reboot, a decision): every make owner-todo run writes
-  # owner-count ("N <epoch> U", U: checks that could not tell), the apply epilogue and the owner-count LaunchAgent
-  # (every 15 minutes) too. The bar only reads that file, so it runs no probe of its own from launchd. Owner N in
-  # yellow; Owner ? when nothing is listed but a check could not tell; dimmed after 6 h without a refresh (the job
-  # stopped); hidden when N and U are 0 or with no file.
-  todo_n='' todo_at='' todo_u=''
-  # the file is owner-todo.py's: under XDG_CACHE_HOME when that is an absolute path (as there), else ~/.cache; a FIFO or a
-  # device there would block the whole bar in read
-  todo_root=${XDG_CACHE_HOME:-}
-  [[ $todo_root == /* ]] || todo_root=$HOME/.cache
-  if [[ -f $todo_root/laptop-setup/owner-count ]]; then
-    { read -r todo_n todo_at todo_u _ <"$todo_root/laptop-setup/owner-count"; } 2>/dev/null || true
-  fi
-  left=  # a field left of CPU is shown: CPU gets its separator
-  todo=
-  if [[ $todo_n =~ ^[1-9][0-9]{0,5}$ ]]; then todo="Owner $todo_n"
-  elif [[ $todo_n == 0 && $todo_u =~ ^[1-9][0-9]{0,5}$ ]]; then todo="Owner ?"; fi
-  if [[ -n $todo ]]; then
-    [[ $todo_at =~ ^[1-9][0-9]{0,11}$ ]] || todo_at=0
-    if ((now / 1000 - todo_at > 21600)); then set_field todo "$todo" "$idle"
-    else set_field todo "$todo" "$yellow"; fi
-    left=1
-  else hide todo; fi
-  sep=off; [[ -z $left ]] || sep=on
-  args+=(--set upd icon.drawing=$sep)  # the separator after Owner
   if [[ $upd =~ macos\ ([0-9.]*) ]]; then
-    set_field upd "Install macOS${BASH_REMATCH[1]:+ ${BASH_REMATCH[1]}}" "$yellow"; left=1
-  elif [[ $upd == *other* ]]; then set_field upd "Update available" "$yellow"; left=1
-  else hide upd; fi
-  sep=off; [[ -z $left ]] || sep=on
-  args+=(--set cpu icon.drawing=$sep)
+    set_field upd "Install macOS${BASH_REMATCH[1]:+ ${BASH_REMATCH[1]}}" "$yellow"; sep=on
+  elif [[ $upd == *other* ]]; then set_field upd "Update available" "$yellow"; sep=on
+  else hide upd; sep=off; fi
+  args+=(--set cpu icon.drawing=$sep)  # the first field shown has no separator
 
   # Free space per disk, red below 10% free (i3status low_threshold). A path shows only while it is a mount point, as
   # i3status shows only mounted paths (on macOS /tmp is a directory of the data volume). df runs under limit: a hung
@@ -517,24 +521,14 @@ if [[ -n $slow ]]; then
   ((show_vm)) && vm=$(cached vm 30 vm_probe)
   if [[ -n $vm && $vm != 0 ]]; then set_field vm "VM $vm"; else hide vm; fi
 
-  # With delegate installed, the AI field shows each subscription's quota too (files/bar-tokens.py; tk is cache-only)
-  quota_probe() {
-    local out rc
-    out=$(PATH=$PATH:$HOME/.npm-global/bin limit delegate tokens --json)
-    rc=$?
-    # a slow tk keeps the last field, for ten minutes at most: cached() rewrites its own file, so keep a second one
-    if ((rc == 124)); then find "$cache/quota.good" -mmin -10 -exec cat {} + 2>/dev/null; return; fi
-    out=$(limit /usr/bin/python3 -I "$HOME/.config/sketchybar/plugins/tokens.py" "$1" "$HOME/.cache/delegate/runs" <<<"$out") || return
-    printf '%s\n' "$out" | tee "$cache/quota.good"
-  }
-
   # AI: running agents by provider, "Claude 2 Codex 1 Gemini 1" (none left out, "AI 0" for none): terminals running a
   # claude, codex or agy process, each terminal once (ps shows no terminal as ??), plus agy's remote-control daemon
-  # A ps that times out leaves the field as it was.
-  ps_out=$(limit ps -eo tty=,comm=,args= 2>/dev/null)
+  # A ps that times out leaves the field as it was. ucomm: comm is cut at 16 characters when it is not the last column,
+  # which loses an agent started by its full path.
+  ps_out=$(limit ps -eo tty=,ucomm=,args= 2>/dev/null)
   ps_rc=$?
   if ((ps_rc != 124)); then
-    ai=$(awk '{n = split($2, p, "/"); c = p[n]}
+    ai=$(awk '{c = $2}
       c ~ /^(claude|codex|agy)$/ {
         if ($1 == "??") { if (c != "agy" || $4 != "remote-control") next; key = "??agy" } else key = $1
         if (!seen[key]++) k[c]++
@@ -545,14 +539,7 @@ if [[ -n $slow ]]; then
         if (k["agy"]) s = s " Gemini " k["agy"]
         print (s == "" ? "AI 0" : substr(s, 2))
       }' <<<"$ps_out")
-    quota=
-    if command -v delegate >/dev/null; then quota=$(cached quota 30 quota_probe "$ai"); fi
-    if [[ $quota == *$'\t'AI\ * ]]; then
-      case ${quota%%$'\t'*} in warn) color=$yellow ;; bad) color=$red ;; *) color= ;; esac
-      set_field ai "${quota#*$'\t'}" "$color"
-    else
-      set_field ai "$ai"
-    fi
+    set_field ai "$ai"
   fi
 
   # VPNs: one field per configured VPN (up in green, down in red when its entry has alert_down, or missing in yellow), then
@@ -773,11 +760,8 @@ else
   hide net
 fi
 
-# Local time, then the team clocks, at the right edge
+# Local time, at the right edge
 set_field time "$(date "+$time_format")"
-for i in $( ((${#tz_labels[@]})) && echo "${!tz_labels[@]}"); do  # bash 3.2 under set -u: an empty array is unbound
-  set_field "tz.$i" "${tz_labels[i]} $(TZ=${tz_zones[i]} date '+%a %H:%M')"
-done
 
 # last: a volume key pressed during the probes above must not be undone
 [[ -z ${audio:-} ]] || audio_fields

@@ -53,6 +53,6 @@ case $item in
   net | eth) settings com.apple.Network-Settings.extension ;;
   wifi) settings com.apple.wifi-settings-extension ;;
   upd) settings com.apple.Software-Update-Settings.extension ;;
-  time | tz.*) limit open -a Calendar ;;
+  time) limit open -a Calendar ;;
 esac
 {% endraw %}
