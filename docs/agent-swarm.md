@@ -441,7 +441,8 @@ that is the declared title, and `ensure --plan` says `cannot start:` in the agen
 so `fleet-ensure-on` refuses). An `open` or `personal` agent starts as `<title>-open` or `<title>-personal`, so a session
 with the declared title could run beside it: `ensure` starts no agent while one does (`cannot start:` in the plan) and only
 warns where the agent already runs. A `--keep` session that a reboot cut off counts too, since `agent-start revive` brings it back:
-`agent-start stop` ends it for good. `plan` and `ensure --plan` show the
+`agent-start stop` ends it for good. One that revive has not brought back after 12 hours awake no longer holds up a start (the
+plan still names it, for the next boot tries it again). `plan` and `ensure --plan` show the
 launch title and the session name a standing agent starts with, since they decide which handoff it picks up.
 Titles are compared whole, as agent-start does: `agent-start list` cuts one of over 28 characters, so ensure reads the whole title
 from `agent-start status`, and a session whose whole title it cannot read is never reported as holding one.
