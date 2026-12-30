@@ -27,19 +27,28 @@ tz_zones=({% for z in desktop_i3status_timezones %}{{ z.timezone | regex_replace
 {% set _vpns = desktop_i3status_vpns if desktop_i3status_vpn | bool else [] %}
 show_vpn={{ desktop_i3status_vpn | bool | ternary('1', '0') }}
 show_vm={{ desktop_status_vm | bool | ternary('1', '0') }}
-vpn_names=({% for v in _vpns %}{{ v.name | quote }} {% endfor %})
+vpn_names=({% for v in _vpns %}{{ desktop_i3status_vpn_shown.get(v.name | lower, v.name) | quote }} {% endfor %})
 vpn_connected=({% for v in _vpns %}{{ v.connected | quote }} {% endfor %})
 vpn_alert=({% for v in _vpns %}{{ 1 if v.alert_down | default(false) | bool else 0 }} {% endfor %})  # 1: down shows red
 vpn_always=({% for v in _vpns %}{{ 1 if v.show | default('always' if v.name | lower in ['netbird', 'tailscale', 'mullvad'] else 'connected') == 'always' else 0 }} {% endfor %})  # 0: shown only while up
 {% for v in _vpns %}
 vpn_cmd_{{ loop.index0 }}=({{ v.command | map('quote') | join(' ') }})
 {% endfor %}
+# sets shown to the name the bar shows for a macOS VPN service (desktop_i3status_vpn_names, any case under nocasematch)
+shown_name() {
+  case $1 in
+{% for raw, shown in desktop_i3status_vpn_shown.items() %}
+    {{ raw | quote }}) shown={{ shown | quote }} ;;
+{% endfor %}
+    *) shown=$1 ;;
+  esac
+}
 {% raw %}
 {% endraw %}
 # one character of the monospace bar font, in thousandths of a point (DejaVu Sans Mono advances 0.602 em)
 cw={{ (desktop_macos_bar_font_size | float * 602) | int }}
 # the fields of this config: anything else in cache/fields (an older config's) is neither counted nor sent
-items=' todo upd cpu load ram bat vol mic ctr vm ai vpn.nc net eth wifi time{% for d in _desktop_macos_bar_disks %} disk.{{ loop.index0 }}{% endfor %}{% for v in _vpns %} vpn.{{ loop.index0 }}{% endfor %}{% for z in desktop_i3status_timezones %} tz.{{ loop.index0 }}{% endfor %} '
+items=' todo upd cpu load ram bat vol mic ctr vm ai vpn.nc.0 vpn.nc.1 vpn.nc.2 vpn.nc.3 net eth wifi time{% for d in _desktop_macos_bar_disks %} disk.{{ loop.index0 }}{% endfor %}{% for v in _vpns %} vpn.{{ loop.index0 }}{% endfor %}{% for z in desktop_i3status_timezones %} tz.{{ loop.index0 }}{% endfor %} '
 {% raw %}
 args=()
 new_item=() new_draw=() new_color=() new_label=()
@@ -471,7 +480,7 @@ if [[ -n $slow ]]; then
   fi
 
   # VPNs: one field per configured VPN (up in green, down in red when its entry has alert_down, or missing in yellow), then
-  # connected macOS VPN services.
+  # one per other connected macOS VPN service (four slots, further ones share the last). One field per shown name.
   # A status command that times out (a busy machine) says nothing about the VPN: the last state stays for three more
   # refreshes (the cache line's third word counts them), then "?". A command that prints nothing (a daemon error) is
   # "?" at once, not "down": nobody knows. The cache line is "index state [misses]".
@@ -509,20 +518,31 @@ if [[ -n $slow ]]; then
     fi
   }
   if ((show_vpn)); then
-    nc=
+    nc=0 nc_labels=() seen='|'
+    shopt -s nocasematch
     while read -r i state; do
       [[ $i == nc || ( $i =~ ^[0-9]+$ && -n ${vpn_names[i]+set} ) ]] || continue  # a cache from a longer VPN list
       [[ $i == nc ]] || state=${state%% *}  # "up 2": the miss count is not part of the state
       if [[ $i != nc && $state != up ]] && ((!${vpn_always[i]:-1})); then hide "vpn.$i"; continue; fi
+      if [[ $i == nc ]]; then
+        shown_name "$state"
+        [[ $seen == *"|$shown|"* ]] && continue  # never one VPN twice
+        seen+="$shown|"
+        if ((nc < 4)); then nc_labels[nc]="$shown up" nc=$((nc + 1)); else nc_labels[3]+=", $shown up"; fi
+        continue
+      fi
+      seen+="${vpn_names[i]}|"
       case $i:$state in
-        nc:*) nc+="${nc:+,}$state" ;;
         *:up) set_field "vpn.$i" "${vpn_names[i]} up" "$green" ;;
         *:missing) set_field "vpn.$i" "${vpn_names[i]} missing" "$yellow" ;;
         *:down) if ((${vpn_alert[i]:-0})); then set_field "vpn.$i" "${vpn_names[i]} down" "$red"; else set_field "vpn.$i" "${vpn_names[i]} down"; fi ;;
         *) set_field "vpn.$i" "${vpn_names[i]} ?" ;;
       esac
     done < <(cached vpn 15 vpn_probe)
-    if [[ -n $nc ]]; then set_field vpn.nc "VPN $nc" "$green"; else hide vpn.nc; fi
+    shopt -u nocasematch
+    for i in 0 1 2 3; do
+      if ((i < nc)); then set_field "vpn.nc.$i" "${nc_labels[i]}" "$green"; else hide "vpn.nc.$i"; fi
+    done
   fi
 
   # Links, as Linux's ETH (address) and WIFI (signal quality) fields: each hardware port with an IPv4 address. The
