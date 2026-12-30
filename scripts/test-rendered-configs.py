@@ -2370,6 +2370,7 @@ class RenderedConfigTests(unittest.TestCase):
         self.assertEqual(one([(0, day, 3600), (67, week, 25 * 3600)], 'behind'), ('bad', 'AI CDX 0h×0!'))
         self.assertEqual(one([(0, day, 30 * 3600), (67, week, 25 * 3600)], 'behind'), ('', 'AI CDX 0h×0'))
         self.assertEqual(one([(100, week, week)], 'unstarted'), ('warn', 'AI CDX 100×0!'))
+        self.assertEqual(one([(100, 30 * day, 30 * day)], None), ('warn', 'AI CDX 100×0!'))
         self.assertEqual(one([(95, 30 * day, day)], None), ('bad', 'AI CDX 95×0!'))  # a month tk does not plan
         # a refilled short window leaves the week's figure; a model's own limit and a passed week do not count
         self.assertEqual(one([(3, five, -60), (80, week, 500000)]), ('', 'AI CDX 80×0'))
@@ -2391,11 +2392,15 @@ class RenderedConfigTests(unittest.TestCase):
         start = script.index('quota_probe() {')
         probe = script[start:script.index('\n  }\n', start) + 5]
         with tempfile.TemporaryDirectory() as name:
-            Path(name, 'quota').write_text('warn\tAI CLD 1×0!\n')
+            Path(name, 'quota.good').write_text('warn\tAI CLD 1×0!\n')
             for rc, expected in ((124, 'warn\tAI CLD 1×0!\n'), (1, '')):
                 stub = f'cache={name}; limit() {{ [[ $1 == delegate ]] && return {rc}; return 1; }}\n{probe}\nquota_probe x'
                 result = subprocess.run(['/bin/bash', '-uc', stub], capture_output=True, text=True)
                 self.assertEqual(result.stdout, expected, result.stderr)
+            old = time.time() - 660
+            os.utime(Path(name, 'quota.good'), (old, old))
+            stub = f'cache={name}; limit() {{ return 124; }}\n{probe}\nquota_probe x'
+            self.assertEqual(subprocess.run(['/bin/bash', '-uc', stub], capture_output=True, text=True).stdout, '')
 
     def test_sketchybar_net_totals_count_back_one_five_and_fifteen_minutes(self):
         mib = 2**20
