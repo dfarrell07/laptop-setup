@@ -2677,7 +2677,7 @@ class AgentStartSwarm(AgentStartBase):
     def standing(self, src, name='s1', dir=None):
         """Start a --via swarm session and return the folder its harness started in."""
         shutil.rmtree(self.home / 'calls', ignore_errors=True)
-        self.started(dir=dir or src, extra=['--via', 'swarm'], name=name)
+        self.last = self.started(dir=dir or src, extra=['--via', 'swarm'], name=name)
         return Path(self.call('claude')[2])
 
     def refused_start(self, dir, text):
@@ -2722,6 +2722,7 @@ class AgentStartSwarm(AgentStartBase):
         self.assertNotIn('"x"', state.read_text())  # nothing the earlier session had recorded for the folder
         (kept,) = [p for p in wt.parent.glob(f'{session}.*') if p != wt]
         self.assertEqual((kept / 'sub/f').read_text(), 'unfinished\n')
+        self.assertIn(f'moved-worktree: {kept}\n', self.last.stdout)
         self.assertEqual((kept / 'CLAUDE.local.md').read_text(), 'mine\n')
         staged = subprocess.run(['git', '-C', str(kept), 'diff', '--cached', '--name-only'], capture_output=True, text=True)
         self.assertEqual(staged.stdout, 'sub/f\n')
