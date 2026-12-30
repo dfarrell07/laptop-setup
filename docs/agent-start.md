@@ -322,7 +322,13 @@ does. It changes nothing and prints no screen text. A session counts only once i
   seconds): `login` when it says it is signed out; `error` when it is signed in or cannot be asked (agy, `claude/work`);
   `unchecked` when it gives no answer. The status is what the harness holds locally, so a token revoked at the service but
   still stored reads as signed in: `error`, listed only.
+- `limit-menu`: a limit phrase over that menu's own option, and claude says the session waits for a key. Claude Code (seen
+  with 2.1.358) goes on by itself
+  after a limit that resets within a day (`limit`). For a later reset, a weekly limit say, it opens a menu and waits, after
+  the reset too; the session's own timers do not run while the menu is open.
 - `hung`: claude calls the session's own process busy, yet its screen has not changed for 30 minutes. Claude only.
+- `waiting`: claude says the session waits for an answer (a permission prompt, a question) and its screen has not changed for
+  30 minutes. Claude only.
 
 `agentd list` and the manager's upkeep read it ([agentd](agentd.md)).
 
