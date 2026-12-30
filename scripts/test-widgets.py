@@ -81,6 +81,7 @@ class CollectTests(unittest.TestCase):
         first = dt.datetime(2026, 12, 29, 13, 0, tzinfo=dt.timezone.utc).astimezone()
         self.assertEqual(rows[0]['text'], f'Low   {first:%a %H:%M}  4.2 ft')
         self.assertEqual(len(rows), 4)
+        self.assertNotIn('last update', rows[-1]['text'])
 
     def test_alerts_drop_what_is_over_and_a_failed_card_is_alone(self):
         features = [{'properties': {'event': 'Over', 'ends': '2000-01-01T00:00:00Z'}},
