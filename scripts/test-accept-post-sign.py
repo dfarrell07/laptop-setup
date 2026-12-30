@@ -205,6 +205,13 @@ class Linux(Case):
         self.assertEqual(code, 1)
         self.assertIn('FAIL  catalog prompts', text)
 
+    def test_a_pass_with_the_switch_off_names_the_step_that_starts_the_standing_agents(self):
+        for state, standing, named in (('disabled', 2, True), ('disabled', 0, False), ('ok', 2, False)):
+            self.put('agent-swarm.ensure', f'ensure host: {state} ({standing} standing, 0 running, {standing} missing, 0 started; plan only)\n')
+            text = self.run_check()[1]
+            self.assertIn('next: close the owner', text)
+            self.assertEqual('make fleet-ensure-on' in text, named, text)
+
     def test_nothing_staged_fails_instead_of_passing_on_nothing(self):
         shutil.rmtree(self.stage / 'prompts')
         shutil.rmtree(self.stage_swarm)
