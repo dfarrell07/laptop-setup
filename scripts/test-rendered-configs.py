@@ -2313,6 +2313,44 @@ class RenderedConfigTests(unittest.TestCase):
         'time': ('Tue 29 Dec 16:42', 'Tue 29 Dec 16:42'),
     }
 
+    def test_sketchybar_quota_field_names_every_subscription_and_what_will_lapse(self):
+        spec = importlib.util.spec_from_file_location('bar_tokens', ROOT / 'roles/desktop/files/bar-tokens.py')
+        tokens = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tokens)
+        now, week, five = 1_800_000_000, 604800, 18000
+
+        def account(target, pools, state='ahead', age=5, own=False):
+            return {'target': target, 'age': age, 'own': own, 'plan': [{'state': state}],
+                    'pools': [{'left': left, 'window': window, 'reset': now + reset} for left, window, reset in pools]}
+
+        report = {'accounts': [account('claude:personal', [(65, week, 500000)], own=True),
+                               account('claude:personal2', [(98, week, 40 * 3600), (85, five, 60)], 'behind'),
+                               account('codex:personal2', [(3, five, 60), (80, week, 500000)]),
+                               account('agy:personal', [(50, week, 500000)], age=8000),
+                               account('agy-claude:personal', [(0, week, 500000)], 'behind')]}
+        with tempfile.TemporaryDirectory() as name:
+            runs = Path(name)
+            for run, done, pid in (('live', False, os.getpid()), ('over', True, os.getpid()), ('dead', False, 2 ** 30)):
+                (runs / run).mkdir()
+                (runs / run / 'plan.json').write_text(json.dumps({'targets': ['codex:personal2', 'agy:personal'], 'pid': pid}))
+                (runs / run / '2.status').write_text('{}')
+                if done:
+                    (runs / run / 'done').write_text('')
+            counts = tokens.delegated(runs)
+        self.assertEqual(counts, {'codex:personal2': 1})
+        color, label = tokens.field(report, {'Claude': 3, 'Codex': 2}, counts, now)
+        self.assertEqual((color, label), ('bad', 'AI CLD 65×3 CLD2 98×0! CDX2 3h×1 GEM ?×0 AGC 0×0'))
+        report['accounts'][1]['own'] = True  # one agent on it: still marked, no longer red
+        self.assertEqual(tokens.field(report, {'Claude': 1}, {}, now)[0], 'warn')
+
+        script = self.read('sketchybar_status')
+        start = script.index('shrink_quota() {')
+        shrink = script[start:script.index('\nshrink() {', start)]
+        for level, expected in ((1, 'AI CLD 65×3 CLD2 98×0! CDX2 3h×1'), (5, 'CLD ×3 CLD2 98×0! CDX2 ×1')):
+            result = subprocess.run(['/bin/bash', '-euc', f'{shrink}\nshrink_quota {level} "{label}"; echo "$s"'],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.stdout, expected + '\n', result.stderr)
+
     def test_sketchybar_net_totals_count_back_one_five_and_fifteen_minutes(self):
         mib = 2**20
         with tempfile.TemporaryDirectory() as name:

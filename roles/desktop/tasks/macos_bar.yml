@@ -37,6 +37,12 @@
         state: directory
         mode: "0755"
 
+    - name: Deploy the bar's quota helper (macOS)
+      ansible.builtin.copy:
+        src: bar-tokens.py
+        dest: "{{ ansible_facts['user_dir'] }}/.config/sketchybar/plugins/tokens.py"
+        mode: "0755"
+
     - name: Deploy the SketchyBar config and plugins (macOS)
       ansible.builtin.template:
         src: "{{ item.src }}"
