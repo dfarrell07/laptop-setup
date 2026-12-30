@@ -1179,6 +1179,12 @@ swarm_folder() {
 	local main aside d out
 	[ ! -L "$2" ] || die "refused: $2 is a symlink: remove it"
 	[ ! -e "$2" ] || [ -d "$2" ] || die "refused: $2 is not a folder: move it away"
+	# git worktree add killed midway leaves the lock it holds while it works: no session ever ran in that folder
+	if [ -d "$2" ] && git -C "$1" worktree list --porcelain 2>/dev/null |
+		awk -v w="worktree $2" '$0 == w { on = 1 } $0 == "" { on = 0 } on && $0 == "locked initializing" { f = 1 } END { exit !f }'; then
+		git -C "$1" worktree remove --force --force "$2" >&2 || die "refused: git cannot remove the unfinished worktree $2"
+		log "removed the unfinished worktree $2 (its run was killed)"
+	fi
 	if [ -d "$2" ] && [ -n "$(ls -A "$2")" ]; then
 		main=$(linked_main "$2") || die "refused: $2 holds something that is not a git worktree: move it away"
 		aside=$(mktemp -d "$STATE/worktrees/$SESSION.XXXXXX") && rmdir "$aside" || die "cannot create a worktree directory"
@@ -1454,6 +1460,12 @@ EOF4
 	lock
 	load_live
 	alive "$SESSION" && die "refused: session $SESSION is running (agent-start stop $SESSION, or another --name)"
+	# a run killed before it wrote the record (a power cut during git worktree add): under the lock no other run is making it, and
+	# list, stop and reap do not see it, so nothing else would ever clear the name. An empty record (its name reached the disk, its bytes did not) is the same
+	if [ -d "$sdir" ] && [ ! -L "$sdir" ] && [ ! -s "$sdir/meta" ]; then
+		rm -rf -- "$sdir"
+		log "removed the unfinished record of $SESSION (its run was killed)"
+	fi
 	[ ! -e "$sdir" ] || die "refused: $SESSION was started before and not stopped (agent-start stop $SESSION)"
 	[ -z "$have_title" ] || ! title_taken "$title" || die "refused: --title $title is already the title or name of a running session (agent-start list); use another"
 	# No session count and no load check, for the swarm as for every other session
