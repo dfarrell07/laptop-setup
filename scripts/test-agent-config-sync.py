@@ -325,7 +325,7 @@ class AgentConfigSyncTests(unittest.TestCase):
         # the owner was asked whether to tag a release and who merges a Dependabot PR: on his own repos those are the agents' calls
         rules = ('releases and tags (the version number, whether to tag, the GitHub release); Dependabot and dependency bumps',
                  'hand a step this bullet grants on his own repo to a peer session that has its own authority', 'never to the owner',
-                 'Bring him only what needs his YubiKey touch, root, money, a message sent as him',
+                 'Bring him only what "Decide, do not ask" leaves to him',
                  "a repository's own rule about new scheduled jobs wins", 'A deny rule, sandbox or hook refusal is still a',
                  'loosening agent limits (peer rule below), and a restriction he set for one repository or task')
         source = (ROOT / 'roles/common/files/agent-baseline.md').read_text()

@@ -68,7 +68,7 @@ Do not run `make all` in one shot: one chunk per invocation gives a clear pass/f
 1. `make status`: report each chunk's state (`rollout_enable`, shown as ON/off), risk and sudo need. `make status` does not print
    `requires` (chunks that must also be on); read it from `group_vars/all/rollout.yml`. Disabled chunks are skipped by every make
    target; do not work around that.
-2. Pick chunks with the owner in `make status` order (low risk first).
+2. Take chunks in `make status` order (low risk first): run those that are yours yourself, ask him only about the rest.
 3. Per chunk: `make plan CHUNK=x` (read the diff), `make apply CHUNK=x`, then `make verify CHUNK=x`. You run what needs neither sudo nor
    the key (§ 6); the owner runs the rest. Say what a sudo chunk will change and get a go-ahead before each; do not chain them.
 4. High-risk chunks (`sys_mounts`, `sys_lockdown`, `sys_auditd`, `sys_usbguard`, `sys_signin`, `ssh_authorized_keys`, `sys_remote_access`):
@@ -85,11 +85,11 @@ Read the error, find the failing task in `roles/<role>/tasks/`, then check `refe
 
 - **CSB restriction** (permission denied, fapolicyd, blocked repo): record it for Phase 6, do not retry, continue.
 - **Missing auth** (registry login, `gh`): queue it for Phase 4, continue.
-- **Transient** (network, download): suggest one retry of the single target.
-- **Role bug** (wrong path, template, variable): show the task, fix it on a branch and land it under the standing rules, then the owner re-runs.
+- **Transient** (network, download): retry the single target once, yourself if it needs no root or touch.
+- **Role bug** (wrong path, template, variable): show the task, fix it on a branch and land it under the standing rules (a local commit until `gh` is logged in), update the checkout he applies from, then re-run: you for a no-root chunk, the owner for the rest.
 - **Missing prerequisite**: name the earlier chunk that should have provided it and re-run that first.
 
-Never retry automatically. Finish with a list of passed, failed and skipped chunks.
+Never retry more than once. Finish with a list of passed, failed and skipped chunks.
 
 ## Phase 4: Authentication
 

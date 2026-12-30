@@ -69,9 +69,16 @@ OWNER_TRIGGER = re.compile(
     r"vpn (?:login|connection|access|token)|(?:connect\w*|log ?in) to the vpn|on the vpn|"
     r"(?:api|access|auth|gh|github|new|expired) tokens?|tokens? (?:expired|scopes?)|token scopes?|rotat\w*|"
     r"money|payments?|purchase|billing|invoice|spend|irreversible|cannot be undone|"
-    r"delet(?:e|es|ed|ing)\b[^.\n]{0,30}\b(?:branch(?:es)?|repo\w*|data|files?|accounts?|database)|"
+    r"(?:delet(?:e|es|ed|ing)|wip(?:e|es|ing)|drop(?:s|ping)?)\b[^.\n]{0,30}\b"
+    r"(?:branch(?:es)?|repo\w*|data|files?|accounts?|database|backups?|snapshots?|volumes?)|"
+    r"permanent(?:ly)? (?:delet\w*|remov\w*|eras\w*)|public (?:post|comment|reply)|publish(?:es|ing)?|"
+    r"(?:gpg|ssh)[- ](?:sign\w*|signatures?)|signing (?:key|with)|sign(?:s|ed|ing)?[- ]off|"
+    r"sign(?:ed|ing)? (?:the |a |this )?(?:\w+ )?(?:tag|release|commit|cla)|(?:tag|release|commit) (?:must|needs? to) be signed|"
+    r"(?:relax|widen|broaden)\w*\b[^.\n]{0,30}\b(?:permissions?|sandbox|guards?|hooks?|limits?|rights?)|"
+    r"(?:more|new) (?:agent )?(?:rights?|permissions?)|allow (?:entry|entries|list)|(?:write|push|merge) access|"
+    r"agents?(?:'s?)? (?:rights|permissions)|"
     r"force-push\w*|email|slack|comment on|post (?:a |the )?comments?|lgtm|on your behalf|(?:sent|posted) as (?:you|him|daniel)|"
-    r"in your name|sign(?:ing|ature)|upstream (?:pr|pull request|repo\w*|maintainers?)|someone else's|others(?=')|"
+    r"in your name|upstream (?:pr|pull request|repo\w*|maintainers?)|someone else's|others(?=')|"
     r"their (?:pr|thread|repo)|reboot|in person|physically|at the console|loosen\w*|allow rule|deny rule|"
     r"repo(?:sitory)? settings|owner-only|only (?:you|daniel|the owner) can)\b|(?-i:\bPIN\b)|/approve\b"
     r"|\bpush\w*\b[^.\n]{0,40}\bopen (?:pr|pull request)\b"
@@ -752,9 +759,9 @@ def owner_hold(hook, p):
         os.close(os.open(held, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     except FileExistsError:
         return None  # another stop asked a moment ago
-    return ("A hold needs a named owner-only trigger (touch, root, login, signing, money, permanent deletion, a message sent as him, "
-            "a push to a branch with an open PR, a repository rule that keeps it with him). If you cannot name one, act on "
-            "your standing authority, say which you chose, and keep working.")
+    return ("A hold needs a named owner-only trigger (touch, root, login, signing, money, permanent deletion, a public post or "
+            "message sent as him, more rights for agents, repository settings, a restriction he set, a push to a branch with an "
+            "open PR). If you cannot name one, act on your standing authority, say which you chose, and keep working.")
 
 
 def unbounded_watchers(tasks):

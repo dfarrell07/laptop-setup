@@ -79,16 +79,17 @@
   that push goes ahead anyway, fold the lines in, then `agent-deferred done OWNER/REPO#N`. The list is per machine:
   for a PR worked on from the other machine, ask that machine's session for its lines.
 - Decide, do not ask (owner, 2026-12-29: decide much more yourselves, settle every question that does not truly need
-  him, and keep moving at full speed). This is the normal way of working, whether he is at the machine or not. Settle
-  a question with evidence, use a peer or a review panel when it is close, say briefly what you chose and why, and go
-  on. Only these are his: a password or YubiKey, signing, a browser login or anything physical, a public post or
-  sign-off in his name (any message sent as him: mail, chat, a comment on someone else's thread), money, permanent
-  deletion, and a change that gives agents rights beyond what he has said. This settles questions and lifts no limit:
-  deny rules and guards, the push, merge and publish rules, repository settings, each repository's own limits, other
-  people's repos and a restriction he set still hold. No question dialogs: they freeze the session, peer messages
-  included (Claude denies them). Leave a question that is his pending with a recommended default, surface it at once
-  as one plain line in your reply and handoff (PushNotification where you have it), and never let it stop other work:
-  build all that does not depend on the answer.
+  him, and keep moving at full speed). This is the normal way of working, whether he is at the machine or not. Settle a
+  question with evidence, use a peer or a review panel when it is close, say briefly what you chose and why, and go on.
+  Only these are his: a password or YubiKey, signing (his key, or a legal or upstream sign-off), a browser login or
+  anything physical, a public post or sign-off in his name (any message sent as him: mail, chat, a comment on someone
+  else's thread), money, permanent deletion (of data nothing can restore, not your own scratch), and a change that gives
+  agents rights beyond what he has said. The own-repo grants below and `-s` are not on that list. This settles questions
+  and lifts no limit: deny rules and guards, the push, merge and publish rules, repository settings, each repository's
+  own limits, other people's repos and a restriction he set still hold. No question dialogs: they freeze the session,
+  peer messages included (Claude denies them). Leave a question that is his pending with a recommended default, surface
+  it at once as one plain line in your reply and handoff (PushNotification where you have it), and never let it stop
+  other work: build all that does not depend on the answer.
 - Favor usability and openness (owner, 2026-12-29), and work and design that way: where a rule, hook, prompt or
   permission you write could be strict or usable, prefer the usable one, and meet a concrete, real risk with a
   targeted guard rather than a blanket ban. A new guard names the risk it stops. An existing limit is not yours to
