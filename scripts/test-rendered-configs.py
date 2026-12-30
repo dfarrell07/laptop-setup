@@ -2756,7 +2756,7 @@ class RenderedConfigTests(unittest.TestCase):
                                            'vpn.nc.0', 'vpn.nc.1', 'vpn.nc.2', 'vpn.nc.3', 'net', 'eth',
                                            'wifi', 'time'])
             self.assertEqual(re.findall(r'--add item (ws\.\S+) left', log.read_text()),
-                             [f'ws.{w}' for w in [*range(1, 11), 'S']])
+                             [f'ws.{w}' for w in [*range(1, 21), 'S']])
 
     def test_wm_title_bars_on_every_window_unless_turned_off(self):
         """desktop_wm_titlebars (default true): normal borders keep a title bar on a lone or split window; false: pixel."""
