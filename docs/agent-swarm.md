@@ -187,7 +187,8 @@ A long-lived agent is one `keepalive` entry in `swarm.yml` and one prompt file. 
    `agent-swarm plan` at a terminal, and commit the spec with `-s`.
 3. After review the owner signs (`agent-swarm sign`, one key touch) and applies; `agent-swarm ensure --plan` shows the agent as
    missing and the timer (`make fleet-ensure-on`) starts it. Removing an entry and signing again stops nothing that is running:
-   stop it with `agentd stop NAME`.
+   `agentd fleet status` names each one still running with its `agent-start stop SESSION` command (`agentd stop NAME` no
+   longer knows the name).
 
 Every claude entry ships `posture: draft-only` (the default): a restarted agent cannot `git push`, create or edit a pull request
 or issue, `gh pr merge`, `comment`, `review` or `close`, or write through `gh api`. A codex or agy entry has no such deny list, so
