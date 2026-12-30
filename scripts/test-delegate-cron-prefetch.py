@@ -1605,6 +1605,7 @@ class PrefetchState(TickBase):
         good = os.path.join(ctx.snap_dir, 'prs', '20261215T063000Z', 'pr7')
         ok = {'item': 'pr7', 'snap': good, 'commit': [], 'at': 5}
         bad = [dict(ok, snap='/etc'), dict(ok, snap=good + '/../../../x'), dict(ok, item='../x'),
+               dict(ok, snap='/' + 'x' * (len(ctx.snap_dir) - 1) + good[len(ctx.snap_dir):]),  # the right shape under another folder
                dict(ok, snap=os.path.join(ctx.snap_dir, 'other', '20261215T063000Z', 'pr7')),
                dict(ok, snap=os.path.join(ctx.snap_dir, 'prs', 'nope', 'pr7')),
                dict(ok, item='pr8'),

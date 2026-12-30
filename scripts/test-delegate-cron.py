@@ -2031,6 +2031,33 @@ class TickTests(Base):
             self.env.tick(self.at(6, 32))
         self.assertEqual([os.path.basename(r['dir']) for r in self.env.state()['running']], [cases[1][0]])
 
+    def test_a_queued_item_waits_while_a_run_of_the_same_item_is_going(self):
+        dc = self.env.dc
+        ctx = dc.Ctx(self.env.settings)
+        ctx.prepare()
+        ctx.load_state()
+        cat = types.SimpleNamespace(max_runs=4, tasks=[{'id': 'prs', 'prefetch': {'fetcher': 'x'}}])
+        for key in ('running', 'launching'):
+            for busy, started in (('pr7', ['pr8']), ('pr9', ['pr7', 'pr8'])):
+                with self.subTest(key=key, busy=busy):
+                    ctx.state.update(running=[], launching=[])
+                    ctx.state[key] = [{'id': 'prs', 'item': busy, 'elastic': False}]
+                    ctx.task_state('prs')['queue'] = [{'item': i, 'snap': '/none', 'at': 1000} for i in ('pr7', 'pr8')]
+                    asked = []
+                    with mock.patch.object(dc, 'try_task', lambda c, k, t, ts, due, entry: asked.append(entry['item']) or ('started', '')):
+                        dc.process_queues(ctx, cat, 1000, time.monotonic() + 60)
+                    self.assertEqual(asked, started)
+
+    def test_only_a_staged_prompt_of_ours_is_dropped(self):
+        (self.env.tmp / 'staged').mkdir()
+        (self.env.tmp / 'kept').mkdir()
+        name = 't1-1765780200-0123456789ab.txt'
+        self.assertRegex(name, self.env.dc.STAGED_RE)
+        for path in (self.env.tmp / 'kept' / name, self.env.tmp / 'staged' / 'notes.md', self.env.tmp / 'staged' / name):
+            path.write_text('x')
+            self.env.dc.drop_staged(str(path))
+        self.assertEqual(sorted(p.name for d in ('kept', 'staged') for p in (self.env.tmp / d).iterdir()), ['notes.md', name])
+
     def test_an_unconfirmed_start_holds_its_slot(self):
         self.env.write_catalog([task('a'), task('b')], settings={'max_runs': 1})
         self.env.tick(self.at(6, 0))
@@ -2317,6 +2344,14 @@ class TickTests(Base):
 # ---- harvest -------------------------------------------------------------------------------------------------------------
 
 class HarvestTests(Base):
+    def test_a_run_folder_with_no_answer_file_at_all_is_no_result(self):
+        self.start_one()
+        for path in Path(self.env.state()['running'][0]['dir']).glob('1.*'):
+            path.unlink()
+        self.env.finish(0)
+        self.env.tick(self.at(6, 31))
+        self.assertEqual(self.env.state()['tasks']['t1']['last']['outcome'], 'no-result')
+
     def test_a_finished_run_is_copied_and_recorded(self):
         self.start_one()
         rundir = self.env.state()['running'][0]['dir']
@@ -3109,6 +3144,20 @@ class CheckoutTests(Base):
         self.env.tick(self.at(6, 30) + 86400 * 40)
         self.assertEqual(len(self.env.runs()), 2)
         self.assertNotIn('checkout_class', self.env.state())  # no record of the folder is kept
+
+    def test_a_copy_cached_for_one_remote_is_not_given_once_the_folder_names_another(self):
+        # two tasks of one tick: the folder is re-pointed between them, so the first task's internal copy must not reach the open one
+        dc = self.env.dc
+        ctx = dc.Ctx(self.env.settings)
+        ctx.prepare()
+        ctx.load_state()
+        dc.checkout_copies(ctx, {'repo': '~/repo'}, 'internal')
+        dc.checkout_copies(ctx, {'repo': '~/repo'}, 'internal')
+        self.assertEqual(self.fetched_for, ['o/a'])  # the same remote: fetched once
+        self.identity = 'o/b'
+        self.classify('open')
+        dc.checkout_copies(ctx, {'repo': '~/repo'}, 'open')
+        self.assertEqual(self.fetched_for, ['o/a', 'o/b'])
 
     def test_the_class_and_the_copy_are_bound_to_the_remote_the_folder_names(self):
         home = self.env.home
