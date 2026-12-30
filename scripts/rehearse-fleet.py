@@ -146,6 +146,8 @@ elif cmd == 'stop':
     if s and s['state'] != 'running':
         del sessions[session]
         save('sessions.json', sessions)
+elif cmd in ('stalled', 'revive'):
+    pass  # none stuck, none to bring back
 else:
     rc = 2
 log = open(os.path.join(BASE, 'calls.jsonl'), 'a')
