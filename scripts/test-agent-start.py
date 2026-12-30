@@ -34,7 +34,7 @@ if not ANSIBLE.exists():
     ANSIBLE = Path(shutil.which('ansible-playbook'))
 VARS_FILES = ['default.config.yml', 'group_vars/all/vars.yml', 'roles/dotfiles/defaults/main.yml',
               'roles/claude/defaults/main.yml']
-TMUX = shutil.which('tmux')
+TMUX = shutil.which('tmux') or (os.environ.get('CI') and 'tmux')  # in CI a missing tool fails its tests: a skip looks like a pass
 MARKER = 'SECRET-PROMPT-TEXT-7f3a'
 S = 'claude-personal-my_proj-t1'
 # the system tools: a login or harness PATH can put a wrapper first (Claude Code's rm guard waits for an answer)

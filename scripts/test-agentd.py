@@ -32,7 +32,7 @@ if not ANSIBLE.exists():
 VARS_FILES = ['default.config.yml', 'group_vars/all/vars.yml', 'roles/dotfiles/defaults/main.yml',
               'roles/claude/defaults/main.yml']
 TEMPLATES = ROOT / 'roles/claude/templates'
-TMUX = shutil.which('tmux')
+TMUX = shutil.which('tmux') or (os.environ.get('CI') and 'tmux')  # in CI a missing tool fails its tests: a skip looks like a pass
 # tmux's own directory (Homebrew's /opt/homebrew/bin on a Mac) on the scripts' PATH
 TMUX_DIR = os.path.dirname(TMUX) if TMUX else '/usr/bin'
 HEADER = (

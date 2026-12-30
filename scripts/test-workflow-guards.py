@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -705,6 +706,19 @@ class ScriptTestShardTests(unittest.TestCase):
         listed = set(re.findall(r'scripts/(test-[\w.-]+)', '\n'.join(self.listed())))
         elsewhere = {'test-queue-poller.sh', 'test-gitleaks-config.py'}  # steps of Repository Guards, which has their tools
         self.assertEqual({path.name for path in (ROOT / 'scripts').glob('test-*')} - listed, elsewhere, 'add it to TEST_SCRIPTS')
+
+    def test_a_missing_tool_fails_the_agent_suites_in_ci_instead_of_skipping_them(self):
+        """run-tests.py counts a suite whose tests were all skipped as passed: without ssh-keygen or tmux on the runner, every
+        signature, snapshot and start test would drop out of a green CI run."""
+        for name, gate in (('test-agent-swarm.py', 'SSH_KEYGEN'), ('test-agentd.py', 'TMUX'), ('test-agent-start.py', 'TMUX')):
+            line = re.search(rf'^{gate} = .*$', (ROOT / 'scripts' / name).read_text(), re.M).group()
+            for ci in ('true', ''):
+                scope = {'shutil': mock.Mock(which=lambda _tool: None), 'os': mock.Mock(environ={'CI': ci})}
+                exec(line, scope)  # noqa: S102 (one assignment of a suite of ours)
+                self.assertEqual(bool(scope[gate]), bool(ci), f'{name}: {line}')
+        for name in ('test-agent-swarm.py', 'test-delegate-cron.py'):  # the touch flag tests sign with the cryptography package
+            source = (ROOT / 'scripts' / name).read_text()
+            self.assertRegex(source, r"except ImportError:.*\n    if os.environ.get\('CI'\):\n        raise\n    Ed25519PrivateKey = None", name)
 
     def test_shard_and_listing_come_only_from_the_command_line(self):
         """A SHARD or TEST_LIST left in the environment must not turn make gate into one slice or a mere listing."""

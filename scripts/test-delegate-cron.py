@@ -40,15 +40,17 @@ TASKS = ROOT / 'roles/claude/tasks/delegate_cron.yml'
 ANSIBLE = ROOT / '.venv/bin/ansible-playbook'
 if not ANSIBLE.exists():
     ANSIBLE = Path(shutil.which('ansible-playbook') or 'ansible-playbook')
-SSH_KEYGEN = shutil.which('ssh-keygen')
+SSH_KEYGEN = shutil.which('ssh-keygen') or (os.environ.get('CI') and 'ssh-keygen')  # in CI a missing tool fails its tests: a skip looks like a pass
 MARKER = 'PROMPT-TEXT-NEVER-LOGGED-7d3a'
 SENTINEL = 'DIAG-SENTINEL-5e81'
 SK = 'sk-ssh-ed25519@openssh.com'
-HAVE_NY = os.path.exists('/usr/share/zoneinfo/America/New_York')
+HAVE_NY = os.path.exists('/usr/share/zoneinfo/America/New_York') or bool(os.environ.get('CI'))
 try:
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 except ImportError:
+    if os.environ.get('CI'):
+        raise
     Ed25519PrivateKey = None
 
 FAKE = '''#!%(python)s
