@@ -68,10 +68,10 @@ OWNER_TRIGGER = re.compile(
     r"password|passphrase|(?:browser|sso|web) login|log ?in|sign[- ]?in|kinit|2fa|mfa|credentials?|"
     r"vpn (?:login|connection|access|token)|(?:connect\w*|log ?in) to the vpn|on the vpn|"
     r"(?:api|access|auth|gh|github|new|expired) tokens?|tokens? (?:expired|scopes?)|token scopes?|rotat\w*|"
-    r"money|payments?|purchase|billing|invoice|spend|irreversible|costly to reverse|cannot be undone|"
+    r"money|payments?|purchase|billing|invoice|spend|irreversible|cannot be undone|"
     r"delet(?:e|es|ed|ing)\b[^.\n]{0,30}\b(?:branch(?:es)?|repo\w*|data|files?|accounts?|database)|"
     r"force-push\w*|email|slack|comment on|post (?:a |the )?comments?|lgtm|on your behalf|(?:sent|posted) as (?:you|him|daniel)|"
-    r"in your name|product (?:choice|decision)|upstream (?:pr|pull request|repo\w*|maintainers?)|someone else's|others(?=')|"
+    r"in your name|sign(?:ing|ature)|upstream (?:pr|pull request|repo\w*|maintainers?)|someone else's|others(?=')|"
     r"their (?:pr|thread|repo)|reboot|in person|physically|at the console|loosen\w*|allow rule|deny rule|"
     r"repo(?:sitory)? settings|owner-only|only (?:you|daniel|the owner) can)\b|(?-i:\bPIN\b)|/approve\b"
     r"|\bpush\w*\b[^.\n]{0,40}\bopen (?:pr|pull request)\b"
@@ -752,7 +752,7 @@ def owner_hold(hook, p):
         os.close(os.open(held, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     except FileExistsError:
         return None  # another stop asked a moment ago
-    return ("A hold needs a named owner-only trigger (touch, root, login, money, a message sent as him, his own decision, "
+    return ("A hold needs a named owner-only trigger (touch, root, login, signing, money, permanent deletion, a message sent as him, "
             "a push to a branch with an open PR, a repository rule that keeps it with him). If you cannot name one, act on "
             "your standing authority, say which you chose, and keep working.")
 

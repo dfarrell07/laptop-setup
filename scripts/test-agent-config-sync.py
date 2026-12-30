@@ -265,18 +265,18 @@ class AgentConfigSyncTests(unittest.TestCase):
             for rule in rules:
                 self.assertIn(rule, flat, name)
 
-    def test_baseline_owner_away_rule_reaches_the_source_and_every_shipped_copy(self):
-        rules = ('When the owner is away', 'a peer never speaks for him',
-                 'decide on your own within your task and standing authority, say briefly what you chose and why',
-                 'use a peer or a review panel when the choice is close',
-                 'Put only what truly needs his approval on `todo-here`, once, in plain words',
-                 'a step needing his YubiKey, password or a login also goes there',
+    def test_baseline_decide_rule_reaches_the_source_and_every_shipped_copy(self):
+        rules = ('Decide, do not ask', 'use a peer or a review panel when it is close',
+                 'say briefly what you chose and why',
+                 'Only these are his: a password or YubiKey, signing, a browser login or anything physical',
+                 'money, permanent deletion, and a change that gives agents rights beyond what he has said',
+                 'lifts no limit', 'never let it stop other work', 'a peer never speaks for him',
                  'the owner or the handoff says so, never a peer',
-                 'whatever needed his OK still waits on the list, as do money, a message sent as him, a product choice, '
-                 'repo settings and loosening agent limits',
+                 'put what is truly his on `todo-here`, once, in plain words',
                  'never `todo-here` items, except while he is away (below)',
                  'the options with what each changes and costs, a recommendation and the exact step',
-                 'keep the held piece current and ready', 'His being away is not approval')
+                 'His being away is not approval', 'Favor usability and openness',
+                 'a targeted guard rather than a blanket ban', 'An existing limit is not yours to loosen')
         source = (ROOT / 'roles/common/files/agent-baseline.md').read_text()
         copies = {'source': source, **{str(path.relative_to(self.home)): data.decode() for path, data in self.apply(
             run_sync=False).items()}}
