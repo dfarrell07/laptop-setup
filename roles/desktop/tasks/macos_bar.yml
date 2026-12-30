@@ -58,6 +58,17 @@
         state: absent
       loop: [owner.sh, tokens.py]
 
+# Shown again when our bar's job was installed but the bar is now off or its binary is gone, and before the job is
+# removed: a later step that fails must not leave the menu bar hidden with no bar, which no later run would see.
+# Otherwise the user's own setting (System Settings > Menu Bar) is left alone.
+- name: Show the menu bar again (macOS)
+  ansible.builtin.include_tasks: macos_menu_bar.yml
+  vars:
+    _desktop_menu_bar_hide: false
+  when:
+    - not _desktop_macos_bar_on | bool
+    - _desktop_bar_plist_before.stat.exists | default(false)
+
 - name: Run the bar and border LaunchAgents (macOS)
   ansible.builtin.include_tasks: macos_agent.yml
   loop:
@@ -74,40 +85,17 @@
         - style=square
         - width={{ desktop_macos_border_width | float }}
         - hidpi=on
-        - active_color=0xff{{ (desktop_bar_focused_ws_bg | regex_replace('[^0-9a-fA-F]', ''))[-6:] | lower }}
-        - inactive_color=0xff{{ (desktop_bar_active_ws_bg | regex_replace('[^0-9a-fA-F]', ''))[-6:] | lower }}
+        - active_color=0xff{{ (desktop_bar_focused_ws_bg | regex_replace('[^0-9a-fA-F]', ''))[:6] | lower }}
+        - inactive_color=0xff{{ (desktop_bar_active_ws_bg | regex_replace('[^0-9a-fA-F]', ''))[:6] | lower }}
       reload: false
       reload_args: []
   loop_control:
     loop_var: _desktop_agent_item
     label: "{{ _desktop_agent_item.name }}"
 
-# Last, once the bar runs: the menu bar auto-hides behind a built bar (_desktop_macos_bar_on), and shows again when our
-# bar's job was installed but the bar is now off or its binary is gone. Otherwise the user's own setting (System
-# Settings > Menu Bar) is left alone.
-- name: Hide the menu bar behind the bar, or show it again (macOS)
-  community.general.osx_defaults:
-    domain: NSGlobalDomain
-    key: _HIHideMenuBar
-    type: bool
-    value: "{{ _desktop_macos_bar_on | bool }}"
-    check_type: false  # a value stored as an int (defaults write -int 1) is compared, not a failure
-    path: "{{ _desktop_defaults_path | default(omit) }}"  # tests: a stub defaults(1)
-  register: _desktop_menu_bar
-  when: _desktop_macos_bar_on | bool or _desktop_bar_plist_before.stat.exists | default(false)
-
-# What System Settings posts after the menu bar setting changes: running apps hide or show the menu bar at once
-- name: Tell running apps the menu bar setting changed (macOS)
-  ansible.builtin.command:
-    argv:
-      - "{{ _desktop_osascript | default('/usr/bin/osascript') }}"  # tests: a stub
-      - -l
-      - JavaScript
-      - -e
-      - >-
-        ObjC.import('Foundation');
-        $.NSDistributedNotificationCenter.defaultCenter.postNotificationNameObjectUserInfoDeliverImmediately(
-        'AppleInterfaceMenuBarHidingChangedNotification', $(), $(), true)
-  changed_when: true
-  failed_when: false  # without a login session the change applies at the next login
-  when: not ansible_check_mode and _desktop_menu_bar is changed
+# Last, once the bar runs: the menu bar auto-hides behind a built bar (_desktop_macos_bar_on)
+- name: Hide the menu bar behind the bar (macOS)
+  ansible.builtin.include_tasks: macos_menu_bar.yml
+  vars:
+    _desktop_menu_bar_hide: true
+  when: _desktop_macos_bar_on | bool

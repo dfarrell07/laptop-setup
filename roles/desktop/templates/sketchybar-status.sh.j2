@@ -7,7 +7,7 @@
 # /bin/bash is 3.2 here: no namerefs, associative arrays or GNU timeout (limit, below, bounds every external call that
 # may hang), and an empty array is unbound under set -u. Slow probes are cached in
 # ~/.cache/sketchybar: containers and VMs 30 s, VPNs 15 s, updates 60 s, Wi-Fi signal 60 s (read in the background).
-{% macro sb(hex) %}0xff{{ (hex | regex_replace('[^0-9a-fA-F]', ''))[-6:] | lower }}{% endmacro %}
+{% macro sb(hex) %}0xff{{ (hex | regex_replace('[^0-9a-fA-F]', ''))[:6] | lower }}{% endmacro %}
 set -u
 # podman, tailscale (Homebrew); VPN CLIs that apps install in /usr/local/bin (Mullvad); route, networksetup (sbin)
 PATH=${PATH:-/usr/bin:/bin}:{{ ansible_facts['user_dir'] }}/.local/bin:{{ dotfiles_homebrew_prefix }}/bin:/usr/local/bin:/usr/sbin:/sbin

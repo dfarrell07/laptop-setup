@@ -1610,8 +1610,7 @@ def show(config, project):
             time.sleep(0.2)
             new = (aerospace_windows(aero, app) or set()) - before
             if new:
-                moved = subprocess.run([aero, "move-node-to-workspace", "--window-id", str(max(new)), str(ws)],
-                                       capture_output=True, timeout=5).returncode == 0
+                moved = aerospace_run(aero, "move-node-to-workspace", "--window-id", str(max(new)), str(ws))
                 where = f", on workspace {ws}" if moved else f" (AeroSpace did not move it to workspace {ws})"
                 break
         print(f"{name}: opened in {app}{where}")
@@ -1915,6 +1914,8 @@ class MacDaemon:
             columns.append([wid])
         elif self.stack(aero, wid, columns, target):
             target.append(wid)
+        else:  # still the daemon's: left out, it would count as a window of Daniel's and end stacking here
+            columns.append([wid])
         state["columns"][ws] = columns
         state["apps"][str(wid)] = next((w.get("app-pid") for w in windows if w["window-id"] == wid), None)
         kept = {str(w) for every in state["columns"].values() for c in every for w in c}

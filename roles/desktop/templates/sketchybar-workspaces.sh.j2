@@ -3,7 +3,7 @@
 # SketchyBar workspace buttons and binding mode (sketchybarrc.j2), like i3bar: a workspace shows while it exists in
 # AeroSpace (it has windows or is on a monitor), focused / visible elsewhere / other in the desktop_bar_*_ws colors.
 # AeroSpace triggers aerospace_workspace_change and aerospace_mode_change.
-{% macro sb(hex) %}0xff{{ (hex | regex_replace('[^0-9a-fA-F]', ''))[-6:] | lower }}{% endmacro %}
+{% macro sb(hex) %}0xff{{ (hex | regex_replace('[^0-9a-fA-F]', ''))[:6] | lower }}{% endmacro %}
 set -u
 aerospace=${AEROSPACE:-{{ ansible_facts['user_dir'] }}/.local/bin/aerospace}
 sketchybar=${SKETCHYBAR:-{{ ansible_facts['user_dir'] }}/.local/bin/sketchybar}
@@ -18,8 +18,8 @@ cw={{ (desktop_macos_bar_font_size | float * 602) | int }}
 cache=$HOME/.cache/sketchybar
 {% include 'sketchybar-limit.sh.j2' %}
 {% raw %}
-# Always the live state, never an event's FOCUSED_WORKSPACE: runs from quick switches overlap, and the last to finish
-# must not paint an older workspace as focused. An AeroSpace query that hangs (timed out or killed) fails, and the run
+# Always the live state, never an event's FOCUSED_WORKSPACE. Runs from quick switches overlap, and a slow one must not
+# paint an older focus over a newer run's: the focus is read again just before painting. An AeroSpace query that hangs (timed out or killed) fails, and the run
 # then exits leaving the buttons as they are; one that just errors (AeroSpace not running) reads as empty.
 query() {
   local out rc
@@ -62,6 +62,9 @@ while IFS= read -r line; do
   [[ $line =~ \"w\":\ *([0-9]+) ]] || continue
   [[ -n $min ]] && ((min <= BASH_REMATCH[1])) || min=${BASH_REMATCH[1]}
 done < <(limit "$sketchybar" --query displays 2>/dev/null)
+# Switched while this run was querying: start over, so as not to paint the old focus
+now=$(query list-workspaces --focused) || exit 0
+[[ $now == "$focused" ]] || exec "$BASH" "$0"
 "$sketchybar" "${args[@]}"
 if [[ -n $min ]]; then
   room=$((min * 1000 - 16000 - used))

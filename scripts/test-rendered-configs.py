@@ -2248,6 +2248,13 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertEqual(items['ws.2']['background.color'], color['focused_ws_bg'])
             self.assertEqual(items['ws.S']['background.color'], color['inactive_ws_bg'])
             self.assertEqual(items['mode'], {'drawing': 'off'})
+            # The focus moving while a run queries: it starts over and paints the new one
+            seen = Path(name, 'seen')
+            stubs['aerospace'] = (f'[ "$*" = "list-workspaces --focused" ] || exit 0\n'
+                                  f'[ -f {seen} ] && echo 3 && exit 0\ntouch {seen}; echo 2')
+            items = self.run_sketchybar_script('sketchybar_workspaces', stubs, {'AEROSPACE': str(Path(name) / 'aerospace')})
+            self.assertEqual(items['ws.3']['background.color'], color['focused_ws_bg'])
+            self.assertEqual(items['ws.2'], {'drawing': 'off'})
             # A hung AeroSpace query, the first or a later one, is cut off after 2 s and leaves the buttons as they are
             hang = 'exec perl -e \'$SIG{ALRM} = "IGNORE"; sleep 20\''
             for hung in ('list-workspaces --focused', 'list-workspaces --all', 'list-modes --current'):
@@ -2734,7 +2741,7 @@ class RenderedConfigTests(unittest.TestCase):
         stubs = {'sysctl': 'case "$2" in kern.memorystatus_vm_pressure_level) printf "2\\n44\\n'
                            'total = 3072.00M  used = 1730.12M  free = 1341.88M  (encrypted)\\n";; hw.pagesize) echo 16384;; esac',
                  'vm_stat': 'printf "Pages occupied by compressor:                 453822.\\n"',
-                 'ps': 'printf "3600000 /opt/homebrew/bin/krunkit\\n300000 claude\\n250000 claude\\n'
+                 'ps': 'printf "3600000 /opt/homebrew/bin/krunkit\\n300000 claude\\n250000 /Users/d/.local/share/claude/versions/2.1.3\\n'
                        '150000 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome\\n"'}
         with tempfile.TemporaryDirectory() as name:
             items = self.run_sketchybar_script('sketchybar_memory', {'__dir': name, **stubs}, {'SENDER': 'mouse.entered'})
