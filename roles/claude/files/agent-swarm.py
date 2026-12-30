@@ -81,6 +81,7 @@ KEEP_OLD = 5  # snapshots kept besides the current one
 ENSURE_FILE = 'ensure.json'  # in the state folder: the last ensure run, counts only (board rows read it)
 ENSURE_STARTS = 'ensure-starts.json'  # in the state folder: when ensure last started each standing agent
 STALL_GRACE = 1800  # seconds a session stays stalled before ensure replaces it
+STALL_FAILS = ('hung', 'login', 'limit-menu', 'waiting')  # these fail the timer's run: a limit passes, the rest may only quote a phrase
 STALL_RESTARTS = ('hung', 'limit-menu')  # the stalls a new session clears: on plain limit claude goes on by itself at the reset
 ENSURE_SPECS = 'ensure-specs.json'  # in the state folder: the definition ensure last started each standing agent with
 ENSURE_MAX_STARTS = 3  # starts of one standing agent ensure makes in ENSURE_WINDOW seconds and one boot, then it gives up
@@ -2582,7 +2583,7 @@ def cmd_ensure(args, settings):
                     stuck = stalled_sessions(settings)
                 kind = None if stuck is None else stuck.get(session)  # no answer keeps the grace as it was
                 if kind:
-                    stuck_seen = True
+                    stuck_seen = stuck_seen or kind in STALL_FAILS
                     count('stalled: %s' % kind)
                     row['why'] = (row['why'] + '; ' if row['why'] else '') + 'stalled: %s' % kind
                 if kind in STALL_RESTARTS:
