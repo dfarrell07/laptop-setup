@@ -3121,6 +3121,17 @@ esac
         self.assertIn('ExecStart=/bin/bash %h/.local/bin/agent-start revive\n', service)
         self.assertIn('\nKillMode=process\n', service)
         self.assertIn('WantedBy=default.target\n', service)
+        # a failed boot try (late network, the run lock held) is made again; a start limit ends it
+        self.assertIn('\nRestart=on-failure\n', service)
+        self.assertIn('\nRestartSec=2min\n', service)
+        self.assertIn('\nStartLimitBurst=4\n', service)
+        verify = shutil.which('systemd-analyze')
+        if verify:
+            path = self.work / 'agent-start-revive.service'
+            path.write_text(service)
+            result = subprocess.run([verify, '--user', 'verify', str(path)], capture_output=True, text=True)
+            self.assertNotIn('Unknown key', result.stderr)
+            self.assertNotIn('Failed to parse', result.stderr)
         plist = plistlib.loads((self.out / 'agent-start-revive.plist').read_bytes())
         self.assertEqual(plist['Label'], 'com.someone.claude-agent-revive')
         self.assertEqual(plist['ProgramArguments'][1:], [f'{Path.home()}/.local/bin/agent-start', 'revive'])
