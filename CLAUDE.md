@@ -80,7 +80,7 @@ make smoke-test | smoke-test-user | smoke-test-container   # host | no sudo | di
 
 Targets that need root, a YubiKey touch or a login are the owner's, including `check`, `update`, `system`, `usb-add`,
 `aide-rebaseline`, `ssh-keys`, `github-ssh-keys`, `vault-*`, `yubikey-sync`, `fleet-sign`, `relogin`, `acli-token`,
-`acli-login`, `agent-notes-init` and `owner-ack` (only he answers; an answer expires after 90 days unless the entry sets
+`acli-login`, `agent-notes-init`, `calendar-access` (macOS permission prompt) and `owner-ack` (only he answers; an answer expires after 90 days unless the entry sets
 more). `make yubikey-check` and `make logins` are read-only. `make help` lists every target (preflight, bootstrap, hooks,
 backup, container, test-poller, pip-lock, chrome-bookmarks, agents-report, schedule-review and the rest).
 
