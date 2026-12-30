@@ -2859,7 +2859,8 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
   _swarm_ensure_loaded() { # the ensure timer (Linux) or LaunchAgent (macOS: com.<github user>.claude-agent-swarm-ensure) runs
     local plist label found=no
     if $IS_LINUX; then systemctl --user is-active --quiet agent-swarm-ensure.timer 2>/dev/null; return; fi
-    for plist in "$HOME"/Library/LaunchAgents/com.*.claude-agent-swarm-ensure.plist; do # any user name's: a renamed one may leave a stale plist
+    # any user name's: a renamed one may leave a stale plist. ~/Library/LaunchAgents holds those of an earlier apply.
+    for plist in "$HOME"/{.local/share/laptop-setup/launchd,Library/LaunchAgents}/com.*.claude-agent-swarm-ensure.plist; do
       [[ -f "$plist" ]] || continue
       found=yes; label=${plist##*/}; label=${label%.plist}
       if launchctl print "gui/$(id -u)/$label" &>/dev/null || launchctl print "user/$(id -u)/$label" &>/dev/null; then return 0; fi
@@ -2910,7 +2911,8 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
       for _cron_label in com.laptop-setup.delegate-cron com.laptop-setup.delegate-cron-watch; do
         launchctl print "gui/$(id -u)/$_cron_label" &>/dev/null && continue
         launchctl print "user/$(id -u)/$_cron_label" &>/dev/null && continue
-        if [[ -f "$HOME/Library/LaunchAgents/$_cron_label.plist" ]] && ! launchctl print "gui/$(id -u)" &>/dev/null; then
+        if [[ -f "$HOME/.local/share/laptop-setup/launchd/$_cron_label.plist" || -f "$HOME/Library/LaunchAgents/$_cron_label.plist" ]] &&
+          ! launchctl print "gui/$(id -u)" &>/dev/null; then
           _cron_wait="LaunchAgent $_cron_label loads at next login"
         else
           _cron_msg="LaunchAgent $_cron_label is not loaded"
