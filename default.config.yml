@@ -885,6 +885,9 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     desktop_chrome_extensions_allowed (roles/desktop/defaults, add one by PR), desktop_chrome_color_scheme: dark, and the private
 #     desktop_chrome_site_settings / desktop_chrome_default_site_settings (set those here only); personal profiles are
 #     those signed in with a consumer account of desktop_chrome_personal_domains: [gmail.com, googlemail.com]
+#   desktop_chrome_main_profile_name: Personal   (roles/desktop/defaults) — the profile picker's name for the main
+#     personal profile (desktop_chrome_main_profile_directory: Default); only a default name ("Person 1", "Your
+#     Chrome") or one set here is replaced; '' leaves it alone. The agents' one gets agents_chrome_profile_name.
 #     Search engines (address-bar keywords) in personal profiles: desktop_chrome_search_engines (generic, tracked) plus
 #     desktop_chrome_search_engines_extra here ([{name, keyword, url}], https, {searchTerms} in the URL)
 #   desktop_gnome_dynamic_workspaces: false     (roles/desktop/defaults)

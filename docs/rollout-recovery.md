@@ -440,6 +440,9 @@ open until you are done. To undo:
   the role added; turning management off first leaves them (no profile counts as personal then). By hand: Settings > Search
   engine > Manage search engines. Last resort: `Web Data.laptop-setup-bak` holds the file as it was before the latest change
   only, and copying it over `Web Data` (Chrome closed) also reverts everything else in it (autofill entries, addresses).
+  Profile names ([chrome.md](chrome.md#names-in-the-profile-picker)): `Local State` and the two profiles' `Preferences`
+  (previous files kept as `.laptop-setup-bak`), and the record `~/.config/laptop-setup/chrome-profile-names.json`. Undo:
+  rename, or change the avatar and theme, in Chrome: a name you choose stays.
 - **Claude extension:** it is now allowed but not installed (`install: false`), so the first apply after that change
   removes its external-extension file and Chrome uninstalls Claude, with its local data, from every profile it had put
   it in (the apply warns once). Apply, restart Chrome, then install it by hand in the Agents profile

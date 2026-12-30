@@ -1439,10 +1439,16 @@ if [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY && [[ "$EUID" -ne 0 ]]; then
         *) _chrome_status=search-unknown ;;
       esac
     fi
+    if [[ $_chrome_status == unchanged ]]; then
+      case $("${_chrome_py[@]}" names "$_chrome_spec" --check 2>/dev/null | head -1) in
+        changed|running) _chrome_status=names-changed ;;
+      esac
+    fi
     case $_chrome_status in
       personal-unknown) record "chrome-profiles" "WARN" "cannot read Chrome's Local State, so no profile counts as personal: start and quit Chrome once, then make apply CHUNK=chrome" ;;
       unchanged) record "chrome-profiles" "PASS" ;;
       search-changed) record "chrome-profiles" "WARN" "search engines differ: make apply CHUNK=chrome" ;;
+      names-changed) record "chrome-profiles" "WARN" "profile names differ: quit Chrome, then make apply CHUNK=chrome" ;;
       search-running) record "chrome-profiles" "WARN" "search engines differ: quit Chrome, then make apply CHUNK=chrome" ;;
       search-blocked) record "chrome-profiles" "SKIP" "cannot read Chrome's search engines$_chrome_tcc" ;;
       search-unknown) record "chrome-profiles" "WARN" "cannot check Chrome's search engines: make apply CHUNK=chrome shows why" ;;
