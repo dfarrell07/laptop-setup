@@ -3398,6 +3398,17 @@ class Ensure(Snapshot):
             self.ensure(module=mutant, env={'AF_RUN_RC': '3'}, expect=1)
         self.assertEqual(len(self.calls()), 8)
 
+    def test_a_start_is_watched_long_enough_for_a_spent_account_to_show(self):
+        seen, real = [], subprocess.run
+
+        def spy(argv, **kw):
+            if argv[1:2] == ['run']:
+                seen.append((kw.get('env') or {}).get('AGENT_START_SETTLE'))
+            return real(argv, **kw)
+        with mock.patch.object(SWARM.subprocess, 'run', spy):
+            self.ensure(expect=0)
+        self.assertEqual(seen, ['150'])
+
     def stalled(self, kind):
         return mock.patch.dict(self.env, AF_STALLED='%s\\tclaude/personal+swarm\\t%s\\tsome screen\\n' % (CHIEF_SESSION, kind))
 
