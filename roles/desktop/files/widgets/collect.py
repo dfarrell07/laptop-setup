@@ -67,7 +67,9 @@ def has(name, kind):
 
 def run_json(argv):
     try:
-        done = subprocess.run(argv, capture_output=True, text=True, timeout=20, check=True)
+        # codex is npm's: without it on PATH, tk leaves its accounts out
+        env = {**os.environ, 'PATH': f"{os.environ.get('PATH', '')}:{Path.home()}/.npm-global/bin"}
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=20, check=True, env=env)
         return json.loads(done.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
