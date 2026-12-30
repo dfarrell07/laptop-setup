@@ -307,6 +307,7 @@ _desktop_env=$(awk -F': ' '/^desktop_environment:/{gsub(/[[:space:]"'"'"']/, "",
 _macos_cfg() { awk -F': ' -v k="$1" '$1 == k {gsub(/[[:space:]"'"'"']/, "", $2); sub(/#.*$/, "", $2); print $2}' "$_cfg" 2>/dev/null || true; }
 _macos_bar_cfg=$(_macos_cfg desktop_macos_bar)
 _macos_borders_cfg=$(_macos_cfg desktop_macos_borders)
+_macos_widgets_cfg=$(_macos_cfg desktop_macos_widgets)
 _install_binaries_cfg=$(_macos_cfg packages_install_binaries)
 _macos_layout_cfg=$(_macos_cfg desktop_agent_layout_enabled)
 unset -f _macos_cfg
@@ -1796,6 +1797,13 @@ if ! $IS_LINUX && [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     PASS) record "macos-borders" "PASS" ;;
     *) record "macos-borders" "$_state" "JankyBorders is not running — $_fix (log: ~/.local/state/log/borders.log)" ;;
   esac
+  # our desktop widgets follow the bar's toggle unless set
+  _state=$(_macos_agent_state desktop-widgets "${_macos_widgets_cfg:-$_macos_bar_cfg}")
+  case $_state in
+    off) record "macos-widgets" "PASS" "off (desktop_environment, desktop_macos_widgets or packages_install_binaries)" ;;
+    PASS) record "macos-widgets" "PASS" ;;
+    *) record "macos-widgets" "$_state" "the desktop widgets are not running — run: make apply CHUNK=desktop NOSUDO=1 (log: ~/.local/state/log/desktop-widgets.log)" ;;
+  esac
   unset -f _macos_agent_state
   # The agent-layout daemon: off by config.yml, or by the deployed agent-layout config (open_started, Terminal.app)
   _layout_json="$HOME/.config/agent-layout/config.json"
@@ -1807,7 +1815,7 @@ if ! $IS_LINUX && [[ -z "$CONTAINER" ]] && ! $SYSTEM_ONLY; then
     record "macos-agent-layout" "$([[ -n "${MOLECULE_PROJECT_DIRECTORY:-}" ]] && echo WARN || echo FAIL)" \
       "the agent-layout daemon is not running — run: make apply CHUNK=desktop NOSUDO=1 (logs: ~/.local/state/agent-layout/agent-layout.log, ~/.local/state/log/agent-layout.log)"
   fi
-  unset _fix _state _macos_bar_cfg _macos_borders_cfg _install_binaries_cfg _macos_layout_cfg _layout_json
+  unset _fix _state _macos_widgets_cfg _macos_bar_cfg _macos_borders_cfg _install_binaries_cfg _macos_layout_cfg _layout_json
 fi
 
 # macOS: containers run in the podman machine VM, which the containers chunk creates and starts at login
@@ -4822,7 +4830,7 @@ if [[ -n "$ONLY" ]]; then
       continue
     fi
     # macOS-only checks have nothing to verify on Linux
-    if $IS_LINUX && [[ " podman-machine docker-shim macos-dev-tools macos-zshenv-path macos-launchd-ssh-auth-sock macos-launchd-path aerospace-running aerospace-config macos-sketchybar macos-borders macos-agent-layout macos-git-difftool macos-remote-access macos-firewall macos-always-on macos-auto-updates macos-hostname macos-screen macos-screen-lock tailscaled-daemon usr-local-bin macos-aerospace-app podman-machine-registry-login " == *" $_only_name "* ]]; then
+    if $IS_LINUX && [[ " podman-machine docker-shim macos-dev-tools macos-zshenv-path macos-launchd-ssh-auth-sock macos-launchd-path aerospace-running aerospace-config macos-sketchybar macos-borders macos-widgets macos-agent-layout macos-git-difftool macos-remote-access macos-firewall macos-always-on macos-auto-updates macos-hostname macos-screen macos-screen-lock tailscaled-daemon usr-local-bin macos-aerospace-app podman-machine-registry-login " == *" $_only_name "* ]]; then
       $JSON || printf 'N/A   %s (macOS-only check; nothing to verify on Linux)\n' "$_only_name"
       continue
     fi

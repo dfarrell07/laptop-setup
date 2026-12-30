@@ -488,6 +488,10 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     (8 pt font) and the width in characters assumed when sway or jq cannot say (a 1920 px panel at scale 1.25)
 #   desktop_i3status_disks: [/, /tmp]  (roles/desktop/defaults) — status-bar fields (mounted paths only), each "path free/total"
 #     ("120/477G": the unit once when both share it)
+#   desktop_macos_widgets: true  (roles/desktop/defaults) — desktop widgets on macOS, with
+#     desktop_widgets_location: {name: Town, lat: 0.0, lon: 0.0} (weather and US storm alerts),
+#     desktop_widgets_tide_station: '0000000' (NOAA) and
+#     desktop_widgets_clocks: [{label: Home}, {label: UTC, timezone: UTC}]
 #   desktop_i3status_timezones: []  (roles/desktop/defaults) — extra clocks after local time, as a {label, timezone}
 #     list, e.g. [{label: IN, timezone: Asia/Kolkata}]
 #   desktop_bar_time_format: '%a %d %b %H:%M'  (roles/desktop/defaults) — local time on the Linux and macOS bars
