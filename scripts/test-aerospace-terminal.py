@@ -251,14 +251,17 @@ case "$1" in
 esac
 """)
             (stub_dir / 'osascript').write_text(f'#!/bin/sh\necho "osascript notify" >> {log}\n')  # the change notification
-            for stub in [launchctl, bin_dir / 'sketchybar', bin_dir / 'borders', stub_dir / 'defaults', stub_dir / 'osascript']:
+            swiftc = stub_dir / 'swiftc'  # "builds" its -o file; fails while the flag file is there
+            swiftc.write_text(f'#!/bin/sh\n[ -e {home}/no-swiftc ] && exit 1\necho swiftc >> {log}\ntouch "$3"\n')
+            for stub in [launchctl, bin_dir / 'sketchybar', bin_dir / 'borders', stub_dir / 'defaults', stub_dir / 'osascript',
+                         swiftc]:
                 stub.chmod(0o755)
             play = home / 'test.yml'
             play.write_text(yaml.safe_dump([{'hosts': 'localhost', 'gather_facts': False,
                 'vars': {'ansible_facts': {'user_dir': str(home), 'user_uid': '501', 'system': 'Darwin',
                                            'processor_vcpus': 8},
                          '_desktop_launchctl': str(launchctl), '_desktop_defaults_path': str(stub_dir),
-                         '_desktop_osascript': str(stub_dir / 'osascript'),
+                         '_desktop_osascript': str(stub_dir / 'osascript'), '_desktop_swiftc': str(swiftc),
                          # what main.yml's stat registers once the packages chunk built SketchyBar
                          '_desktop_sketchybar_bin': {'stat': {'executable': True}}},
                 'tasks': [{'ansible.builtin.include_role': {'name': str(ROOT / 'roles/desktop'),
@@ -274,7 +277,17 @@ esac
                 self.assertEqual(result.returncode != 0, failed, result.stdout + result.stderr)
                 return (log.read_text() if log.exists() else ''), int(re.findall(r'changed=(\d+)', result.stdout)[-1])
 
+            (home / 'no-swiftc').touch()
+            calls, _ = run()  # a failed build does not stop the bar
+            self.assertNotIn('swiftc', calls)
+            self.assertIn('bootstrap', calls)
+            (home / 'no-swiftc').unlink()
+            for plist in agents.glob('*.plist'):
+                (state / plist.stem).unlink(missing_ok=True)
+                plist.unlink()
+            menu_bar.unlink(missing_ok=True)
             calls, _ = run()
+            self.assertIn('swiftc', calls)  # built on the next run
             for name in ('sketchybar', 'borders'):
                 plist = agents / f'com.laptop-setup.{name}.plist'
                 self.assertIn(f'<string>{bin_dir / name}</string>', plist.read_text())

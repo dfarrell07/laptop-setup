@@ -26,6 +26,7 @@ disks=({% for d in _desktop_macos_bar_disks %}{{ d | quote }} {% endfor %})
 show_vpn={{ desktop_i3status_vpn | bool | ternary('1', '0') }}
 show_vm={{ desktop_status_vm | bool | ternary('1', '0') }}
 show_sensors={{ desktop_macos_bar_sensors | bool | ternary('1', '0') }}
+show_extra_temps={{ desktop_status_extra_temps | bool | ternary('1', '0') }}
 temp_max={{ desktop_i3status_cpu_temp_max | int }}
 vpn_names=({% for v in _vpns %}{{ desktop_i3status_vpn_shown.get(v.name | lower, v.name) | quote }} {% endfor %})
 vpn_connected=({% for v in _vpns %}{{ v.connected | quote }} {% endfor %})
@@ -66,7 +67,7 @@ hide() { new_item+=("$1") new_draw+=(off) new_color+=("$fg") new_label+=(""); }
 #   2 no % or °C, no disk unit where one is shown, no NET unit where both rates share it
 #   3 no label on RAM, BAT, WIFI, NET
 #   4 no label on CPU and LOAD
-#   5 no label on VOL, MIC, CTR, VM, GPU, PWR, FAN; agents as Claude/Codex/Gemini counts
+#   5 no label on VOL, MIC, CTR, VM, GPU, PWR, FAN, the temperatures as CPU/GPU/SSD; agents as Claude/Codex/Gemini counts
 #   6 the first load average only
 #   7 no network totals
 agents_count() { # text name: sets count to the number after name, 0 without it
@@ -84,7 +85,7 @@ shrink() { # item level text: sets s
   ((level >= 2)) || return 0
   case $item in
     cpu | gpu | fan | bat | wifi | vol) s=${s//%/} ;;
-    temp) s=${s%°C} ;;
+    temp) s=${s//°C/} ;;
     disk.*) [[ ${s##* } =~ ^[0-9.]+/[0-9.]+[KMGT]$ ]] && s=${s%[KMGT]} ;;
     net)
       local rates=${s%% SUM*}
@@ -109,6 +110,7 @@ shrink() { # item level text: sets s
   ((level >= 5)) || return 0
   case $item in
     gpu) s=${s#GPU } ;;
+    temp) [[ $s != *GPU*SSD* ]] || { s=${s#CPU } s=${s/ GPU //} s=${s/ SSD //}; } ;;
     pwr) s=${s#PWR } ;;
     fan) s=${s#FAN } ;;
     vol) s=${s#VOL } ;;
@@ -346,7 +348,18 @@ sensor_fields() {
   if [[ $out =~ \"cpu_temp_avg\":([0-9]+) ]]; then
     ((BASH_REMATCH[1] >= temp_max)) && color=$yellow
     ((BASH_REMATCH[1] >= red_at)) && color=$red
-    set_field temp "${BASH_REMATCH[1]}°C" "$color"
+    local text="${BASH_REMATCH[1]}°C" extra= name deg
+    # GPU and SSD after the CPU one, each named as in the Linux bar, from mac-temps (files/mac-temps.swift)
+    if ((show_extra_temps)) && command -v mac-temps >/dev/null; then
+      local temps
+      temps=$(limit mac-temps 2>/dev/null)
+      (($? == 124)) && text=  # hung: the field stays as it was
+      while read -r name deg; do
+        case $name in gpu) extra+=" GPU ${deg}°C" ;; ssd) extra+=" SSD ${deg}°C" ;; esac
+      done <<<"$temps"
+    fi
+    [[ -z $extra ]] || text="CPU $text$extra"
+    [[ -z $text ]] || set_field temp "$text" "$color"
   else
     hide temp
   fi
