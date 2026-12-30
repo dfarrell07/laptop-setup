@@ -52,6 +52,12 @@
         label: "{{ item.dest }}"
       register: _desktop_sketchybar_config
 
+    - name: Remove retired SketchyBar plugins (macOS)
+      ansible.builtin.file:
+        path: "{{ ansible_facts['user_dir'] }}/.config/sketchybar/plugins/{{ item }}"
+        state: absent
+      loop: [owner.sh, tokens.py]
+
 - name: Run the bar and border LaunchAgents (macOS)
   ansible.builtin.include_tasks: macos_agent.yml
   loop:
