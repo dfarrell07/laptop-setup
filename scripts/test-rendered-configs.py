@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Check content of rendered configs and shipped units/hooks (real Ansible engine, no host changes)."""
+import base64
 import ast
 import atexit
 import contextlib
@@ -4837,7 +4838,8 @@ class SystemSafetyTests(unittest.TestCase):
             # Isolate the drop-in transaction, including the production rescue.
             keys = next(i for i, t in enumerate(deploy['block']) if 'Generate missing SSH host keys' in t['name'])
             before = next(t for t in deploy['block'] if t['name'] == 'Check for an existing SSH hardening drop-in')
-            deploy['block'] = [before] + deploy['block'][keys + 1:]
+            keep = next(t for t in deploy['block'] if t['name'].startswith('Preserve the previous SSH hardening'))
+            deploy['block'] = [before, keep] + deploy['block'][keys + 1:]
             deploy.pop('when')
             deploy = json.loads(json.dumps(deploy).replace('/etc/ssh/sshd_config.d', directory)
                                 .replace('sshd-hardening.conf.j2', str(candidate)))
@@ -4855,18 +4857,19 @@ class SystemSafetyTests(unittest.TestCase):
                     run_tasks([deploy], {'ssh_port': 722, 'system_firewalld_running': False})
                 self.assertEqual(dest.read_text() if dest.exists() else None, old)
 
-    def test_sshd_rollback_reopens_port_22_only_while_it_has_a_listener(self):
+    def test_sshd_rollback_reopens_port_22_only_if_sshd_was_there(self):
         rescue = production_task('roles/system/tasks/sshd.yml', 'Deploy and validate sshd hardening config')['rescue']
-        check = next(t for t in rescue if t['name'] == 'Check whether SSH still listens on port 22')
-        reopen = dict(next(t for t in rescue if t['name'] == 'Keep port 22 open while SSH still listens there'))
+        name = 'Keep port 22 open when the SSH server was there before the change'
+        reopen = dict(next(t for t in rescue if t['name'] == name))
         reopen.pop('ansible.posix.firewalld')
         reopen['ansible.builtin.debug'] = {'msg': 'reopened'}
         values = {'ssh_port': 722, 'system_firewalld_running': True, 'system_firewall_manage_zone': True}
-        line = 'LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("%s",pid=1,fd=3))'
-        for listener, reopened in ((line % 'sshd', True), (line % 'systemd', True), (line % 'nginx', False), ('', False)):
-            fake = dict(check, **{'ansible.builtin.command': {'argv': ['printf', '%s', listener]}})
-            results = run_tasks([fake, reopen], values)
-            self.assertEqual(any(r.get('msg') == 'reopened' for r in results), reopened, listener)
+        for previous, reopened in ((None, True), ('Port 22\nX no\n', True), ('Port 722\nX no\n', False)):
+            state = {'_sshd_before': {'stat': {'exists': previous is not None}}}
+            if previous:
+                state['_sshd_previous'] = {'content': base64.b64encode(previous.encode()).decode()}
+            results = run_tasks([reopen], {**values, **state})
+            self.assertEqual(any(r.get('msg') == 'reopened' for r in results), reopened, previous)
 
     def test_fips_stops_before_firewall(self):
         tasks = yaml.safe_load((ROOT / 'roles/system/tasks/main.yml').read_text())

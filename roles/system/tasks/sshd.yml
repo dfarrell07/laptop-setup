@@ -109,6 +109,12 @@
         path: /etc/ssh/sshd_config.d/00-hardening.conf
       register: _sshd_before
 
+    - name: Preserve the previous SSH hardening drop-in during validation
+      ansible.builtin.slurp:
+        src: /etc/ssh/sshd_config.d/00-hardening.conf
+      register: _sshd_previous
+      when: _sshd_before.stat.exists
+
     # Label first: a failed label leaves the working drop-in untouched.
     - name: Apply SELinux port label for non-default SSH port
       community.general.seport:
@@ -194,12 +200,6 @@
       check_mode: false  # idempotent; must run in check mode so sshd -t below succeeds
       when: system_is_container  # containers skip sshd.service start, so sshd-keygen.service never runs
 
-    - name: Preserve the previous SSH hardening drop-in during validation
-      ansible.builtin.slurp:
-        src: /etc/ssh/sshd_config.d/00-hardening.conf
-      register: _sshd_previous
-      when: _sshd_before.stat.exists
-
     - name: Deploy sshd hardening drop-in atomically
       ansible.builtin.template:
         src: sshd-hardening.conf.j2
@@ -232,14 +232,8 @@
       when: _sshd_before.stat.exists is defined and not _sshd_before.stat.exists
 
     # The drop zone already allows only ssh_port; without this the sshd still on 22 is unreachable.
-    - name: Check whether SSH still listens on port 22
-      ansible.builtin.command:
-        argv: [ss, -Htlpn, "sport = :22"]
-      register: _sshd_on_22
-      changed_when: false
-      check_mode: false
-
-    - name: Keep port 22 open while SSH still listens there
+    # No earlier drop-in means sshd is still on 22; a drop-in may also name 22 itself.
+    - name: Keep port 22 open when the SSH server was there before the change
       ansible.posix.firewalld:
         zone: drop
         port: 22/tcp
@@ -250,8 +244,9 @@
         - ssh_port | int != 22
         - system_firewalld_running | default(false) | bool
         - system_firewall_manage_zone | bool
-        # sshd itself, or systemd holding the port for a socket unit; never open 22 for another service.
-        - _sshd_on_22.stdout is search('"(sshd|systemd)",pid=')
+        - >-
+          not (_sshd_before.stat.exists | default(false))
+          or (_sshd_previous.content | default('') | b64decode) is search('(?m)^Port 22$')
 
     - name: Fail after rolling back the sshd drop-in
       ansible.builtin.fail:
