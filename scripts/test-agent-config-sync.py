@@ -268,7 +268,7 @@ class AgentConfigSyncTests(unittest.TestCase):
     def test_baseline_decide_rule_reaches_the_source_and_every_shipped_copy(self):
         rules = ('Decide, do not ask', 'use a peer or a review panel when it is close',
                  'say briefly what you chose and why',
-                 'Only these are his: a password or YubiKey, signing, a browser login or anything physical',
+                 'Only these are his: a password or YubiKey, signing (his key, or a legal or upstream sign-off), a browser login or anything physical',
                  'money, permanent deletion, and a change that gives agents rights beyond what he has said',
                  'lifts no limit', 'never let it stop other work', 'a peer never speaks for him',
                  'the owner or the handoff says so, never a peer',
