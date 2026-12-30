@@ -3427,7 +3427,8 @@ class Ensure(Snapshot):
             with self.stalled(kind):
                 _, data, _ = self.ensure()
             self.assertIn('stalled: %s' % kind, data['agents'][0]['why'])
-            self.assertEqual((data['result'], self.calls()), ('failed', []), kind)
+            # a limit lasts hours and passes; error and unchecked may be a phrase the agent only quotes
+            self.assertEqual((data['result'], self.calls()), ('failed' if kind in ('login', 'waiting') else 'ok', []), kind)
         self.book(stalled={'chief': 0})
         _, data, _ = self.ensure(expect=0)  # it moved on: forgotten
         self.assertEqual((data['agents'][0]['why'], self.read_book()['stalled'], self.calls()), ('', {}, []))
