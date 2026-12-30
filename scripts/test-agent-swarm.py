@@ -2278,6 +2278,7 @@ list) if [ -n "$AF_LIST_BAD2" ] && [ "$(grep -c '^list' "$AF_LOG")" -ge 2 ]; the
      if [ -f "$AF_LIST2" ] && [ "$(grep -c '^list' "$AF_LOG")" -ge 2 ]; then cat "$AF_LIST2"; else cat "$AF_LIST"; fi ;;
 run) [ -z "$AF_BOOK" ] || cp "$AF_BOOK" "$AF_LOG.book" 2>/dev/null
      [ -z "$AF_NOSESSION" ] || exit 0
+     [ -z "$AF_MOVED" ] || echo "moved-worktree: $AF_MOVED"
      if [ "${AF_RUN_RC:-0}" != 0 ]; then echo "agent-start: ${AF_RUN_SAYS:-x exited at once}" >&2; exit "$AF_RUN_RC"; fi
      echo "dir: /x"; echo "session: claude-personal-other-chief"; echo "log: /y" ;;
 status) printf 'session: %s\\nstate: running\\npair=%s\\ndir=%s\\nvia=swarm\\n' "$2" "${AF_PAIR:-claude/personal}" "$AF_DIR"
@@ -3478,7 +3479,7 @@ class Ensure(Snapshot):
         real = SWARM.start_standing
         applied = []
 
-        def apply_then_start(settings, agent, prompt):
+        def apply_then_start(settings, agent, prompt, *more):
             self.data['machines']['m1']['agents'] = [a for a in self.data['machines']['m1']['agents'] if a['name'] != 'chief']
             self.data['serial'] = 2
             self.write_spec()
@@ -3486,7 +3487,7 @@ class Ensure(Snapshot):
             t0 = time.monotonic()
             self.apply()  # fails (exit 1 after the lock wait) when ensure holds the lock
             applied.append(time.monotonic() - t0)
-            return real(settings, agent, prompt)
+            return real(settings, agent, prompt, *more)
         with mock.patch.object(SWARM, 'start_standing', apply_then_start):
             code, data, err = self.ensure()
         self.assertEqual(len(applied), 1)
@@ -3500,12 +3501,12 @@ class Ensure(Snapshot):
     def test_an_apply_during_a_start_that_still_declares_the_agent_is_no_warning(self):
         real = SWARM.start_standing
 
-        def bump_then_start(settings, agent, prompt):
+        def bump_then_start(settings, agent, prompt, *more):
             self.data['serial'] = 2
             self.write_spec()
             self.sign()
             self.apply()
-            return real(settings, agent, prompt)
+            return real(settings, agent, prompt, *more)
         with mock.patch.object(SWARM, 'start_standing', bump_then_start):
             code, data, err = self.ensure()
         self.assertEqual((code, data['started'], data['result']), (0, 1, 'ok'), data)
@@ -3514,7 +3515,7 @@ class Ensure(Snapshot):
     def test_an_apply_during_a_start_that_keeps_the_name_as_a_scheduled_agent_is_reported(self):
         real = SWARM.start_standing
 
-        def schedule_then_start(settings, agent, prompt):
+        def schedule_then_start(settings, agent, prompt, *more):
             for a in self.data['machines']['m1']['agents']:
                 if a['name'] == 'chief':
                     a.pop('keepalive', None)
@@ -3525,7 +3526,7 @@ class Ensure(Snapshot):
             self.write_spec()
             self.sign()
             self.apply()
-            return real(settings, agent, prompt)
+            return real(settings, agent, prompt, *more)
         with mock.patch.object(SWARM, 'start_standing', schedule_then_start):
             code, data, err = self.ensure()
         self.assertEqual((code, data['result']), (1, 'failed'), data)
@@ -3535,13 +3536,13 @@ class Ensure(Snapshot):
         real, calls = SWARM.start_standing, []
         real_validate = SWARM.validate
 
-        def bump_then_start(settings, agent, prompt):
+        def bump_then_start(settings, agent, prompt, *more):
             self.data['serial'] = 2
             self.write_spec()
             self.sign()
             self.apply()
             calls.append('applied')  # validate calls after this one are ensure's recheck
-            return real(settings, agent, prompt)
+            return real(settings, agent, prompt, *more)
 
         def second_call_errors(*args, **kwargs):
             report, result = real_validate(*args, **kwargs)
@@ -3823,6 +3824,16 @@ class Ensure(Snapshot):
         row = data['agents'][0]
         self.assertEqual((row['state'], row['kept_worktree']), ('started', kept))
         self.assertIn('worktree is kept at ' + kept, row['why'])
+        # the start moves that worktree aside, as the fresh one takes its path: the row names where the work is now
+        self.log.write_text('')
+        self.row('exited:1')
+        self.book(dead={'chief': time.time() - SWARM.DEAD_GRACE - 5})
+        for rc in ('0', '1'):
+            _, data, _ = self.ensure(env={'AF_KEPT': kept, 'AF_MOVED': kept + '2', 'AF_RUN_RC': rc}, expect=int(rc))
+            self.assertEqual(data['agents'][0]['kept_worktree'], kept + '2')
+            self.log.write_text('')
+            self.row('exited:1')
+            self.book(dead={'chief': time.time() - SWARM.DEAD_GRACE - 5})
         # the text form says it too, and a refused start after it keeps the path beside the reason
         self.log.write_text('')
         self.row('exited:1')

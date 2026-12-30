@@ -2268,8 +2268,9 @@ def write_ensure_file(settings, data):
     replace_file(settings['state_dir'], ENSURE_FILE, json.dumps(data, sort_keys=True) + '\n')
 
 
-def start_standing(settings, agent, prompt_path):
-    """agent-start run for one standing agent, from the verified snapshot's prompt. Returns (session or None, message, exit)."""
+def start_standing(settings, agent, prompt_path, row=None):
+    """agent-start run for one standing agent, from the verified snapshot's prompt. Returns (session or None, message, exit).
+    An earlier worktree the start moved aside (the fresh one takes its path) is put in row['kept_worktree'], started or not."""
     argv = [settings['agent_start'], 'run', '--pair', agent['pair'], '--content', agent['content'], '--dir', agent['dir'],
             '--name', agent['name'], '--title', launch_title(agent), '--prompt-file', prompt_path, '--mode', agent['mode'],
             '--via', 'swarm']
@@ -2280,6 +2281,9 @@ def start_standing(settings, agent, prompt_path):
         stdout, stderr = (b.decode('utf-8', 'replace') for b in (run.stdout, run.stderr))
     except (OSError, UnicodeError, subprocess.SubprocessError) as exc:
         return None, 'agent-start run could not run: %s' % exc, 1
+    moved = [line[len('moved-worktree: '):].strip() for line in stdout.split('\n') if line.startswith('moved-worktree: ')]
+    if row is not None and moved and os.path.isabs(moved[-1]):
+        row['kept_worktree'] = moved[-1]
     if run.returncode != 0:
         # the whole line: cmd_ensure sorts refusals by their phrases, and cuts what it shows (shown_refusal)
         why = (stderr.strip().split('\n') if stderr.strip() else stdout.strip().split('\n') if stdout.strip() else ['no message'])[-1][:4000]
@@ -2783,7 +2787,7 @@ def cmd_ensure(args, settings):
                     refused.append(1)
                     cancel(recent, row, now)
                     continue
-                session, why, code = start_standing(settings, agent, prompt_copy)
+                session, why, code = start_standing(settings, agent, prompt_copy, row)
                 if session is None:
                     row['why'] = shown_refusal(why)
                     out['result'] = 'failed'
