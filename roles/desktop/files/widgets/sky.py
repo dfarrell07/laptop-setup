@@ -52,8 +52,8 @@ def moon(at):
     return longitude % 360, latitude
 
 
-def place(body, at, lat, lon):
-    """(altitude, azimuth from north by east) of the sun or the moon."""
+def equatorial(body, at, lon):
+    """Hour angle and declination in degrees."""
     longitude, latitude = body(at)
     d = days(at)
     tilt = 23.439 - 0.00000036 * d
@@ -61,7 +61,19 @@ def place(body, at, lat, lon):
     y = cos(tilt) * cos(latitude) * sin(longitude) - sin(tilt) * sin(latitude)
     z = sin(tilt) * cos(latitude) * sin(longitude) + cos(tilt) * sin(latitude)
     ascension, declination = math.degrees(math.atan2(y, x)), math.degrees(math.asin(z))
-    hour = 280.46062 + 360.98564737 * d + lon - ascension
+    return 280.46062 + 360.98564737 * d + lon - ascension, declination
+
+
+def noon_declination(at, lon):
+    """The sun's declination when it crosses the meridian on this local solar day."""
+    noon = (math.floor(at / DAY + lon / 360) + 0.5 - lon / 360) * DAY
+    hour, _ = equatorial(sun, noon, lon)
+    return equatorial(sun, noon - turn(hour) * DAY / 360, lon)[1]
+
+
+def place(body, at, lat, lon):
+    """(altitude, azimuth from north by east) of the sun or the moon."""
+    hour, declination = equatorial(body, at, lon)
     altitude = math.degrees(math.asin(sin(lat) * sin(declination) + cos(lat) * cos(declination) * cos(hour)))
     azimuth = math.degrees(math.atan2(-cos(declination) * sin(hour),
                                       sin(declination) * cos(lat) - cos(declination) * sin(lat) * cos(hour)))
@@ -75,14 +87,27 @@ def crossings(start, end, lat, lon, body=sun):
     def up(at):
         return place(body, at, lat, lon)[0] + 0.833  # the disc's upper edge, lifted by the air
     found, step = [], 600
-    for i in range(int((end - start) // step) + 1):
-        low, high = start + i * step, min(start + (i + 1) * step, end)
-        rises = up(high) > 0
-        if (up(low) > 0) != rises:
-            while high - low > 5:
-                middle = (low + high) / 2
-                low, high = (low, middle) if (up(middle) > 0) == rises else (middle, high)
-            found.append((high, rises))
+
+    def search(low, high, left, right):
+        # A short rise and set can share a step. Near the horizon the arc bends away from
+        # its chord by less than 0.02 degrees in ten minutes, scaling with time squared.
+        if (left > 0) == (right > 0) and min(abs(left), abs(right)) > 0.02 * ((high - low) / step) ** 2:
+            return
+        if high - low <= 5:
+            if (left > 0) != (right > 0):
+                found.append((high, right > 0))
+            return
+        middle = (low + high) / 2
+        height = up(middle)
+        search(low, middle, left, height)
+        search(middle, high, height, right)
+
+    low, left = start, up(start)
+    while low < end:
+        high = min(low + step, end)
+        right = up(high)
+        search(low, high, left, right)
+        low, left = high, right
     return found
 
 

@@ -717,7 +717,7 @@ extension BoardView {
                 stroke([NSPoint(x: x - long / 2, y: y), NSPoint(x: x + long / 2, y: y)], white ? foam : rgb(0xeff1f5, 0.2), white ? 1.6 : 1)
             }
         }
-        let height = CGFloat(min(scene.waves?.height ?? 0, 9))
+        let height = CGFloat(min(max(scene.waves?.height ?? 0, 0), 9))
         for i in 0..<(scene.waves == nil ? 0 : min(1 + Int(height), 4)) {  // breakers: more and higher ones in a higher sea
             let y = water - 8 - CGFloat(i) * 7, thick = min(1.2 + height * 0.45, 4.5) * (1 - CGFloat(i) * 0.18)
             let line = shore(y)
@@ -964,7 +964,7 @@ extension BoardView {
         func height(_ feet: Double) -> CGFloat { min(max(foot - CGFloat(feet - (scene.tide?.low ?? 0)) * foot1, top), foot) }
         func reach(_ y: CGFloat) -> CGFloat { shore + (deep - shore) * (y - top) / (foot - top) }
         let sea = scene.tide.map { height($0.height) } ?? (top + foot) / 2, edge = reach(sea)
-        let tall = CGFloat(scene.waves?.height ?? 0) * foot1, length = CGFloat(min(max((scene.waves?.period ?? 7) * 12, 80), 112))
+        let tall = CGFloat(max(scene.waves?.height ?? 0, 0)) * foot1, length = CGFloat(min(max((scene.waves?.period ?? 7) * 12, 80), 112))
         let middle = x0 + w * 0.76  // a trough, with a crest on either side
 
         // waves of the real height on the scale of the tide, that break where the water is too shallow

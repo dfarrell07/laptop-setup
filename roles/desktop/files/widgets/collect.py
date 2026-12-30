@@ -284,7 +284,10 @@ def sea_now(data, depth=3):
     """The waves and the water of the picture."""
     current, scene = data['current'], {}
     try:
-        height, period = number(current['wave_height'], 1), number(current['wave_period'])
+        height = float(current['wave_height'])
+        if height < 0:
+            raise ValueError(height)
+        height, period = number(height, 1), number(current['wave_period'])
         scene['waves'] = {'height': height, 'period': period, 'text': f'{height:.1f} ft'}
         if period > 0 and depth > 0:  # the length holds at `depth`: they are much longer out where it is deep
             scene['waves'] |= {'every': f'{period:.0f} s', 'length': f'{wavelength(period, depth) / 0.3048:.0f} ft',
@@ -415,7 +418,8 @@ def sky_now(sky, place, now, facing=None):
     are the path over the sky as runs of [bearing, altitude], of this pass or, below the horizon, of the next one; rise and
     set are where that one meets the horizon. One that neither rises nor sets within a day or so has no countdown."""
     lat, lon = place['lat'], place['lon']
-    facing = (180 if lat >= 0 else 0) if facing is None else facing  # not known: where the sun is at noon
+    if facing is None:
+        facing = 180 if lat >= sky.noon_declination(now, lon) else 0
 
     def body(where, name):
         def spot(at):
@@ -494,7 +498,7 @@ def animals(given, today):
             if now < 0.05:
                 continue
             change = chance_on(chances, today + dt.timedelta(days=15)) - now
-            trend = 0 if abs(change) < (high - low) * 0.05 else 1 if change > 0 else -1
+            trend = 0 if high == low or abs(change) < (high - low) * 0.05 else 1 if change > 0 else -1
             about = '. '.join(str(one[k])[:1].upper() + str(one[k])[1:] for k in ('where', 'note') if one.get(k))
             groups[drawing == 'fish'].append(((now - low) / high + now / 100, row(
                 name.removesuffix(' (catch)'), icon=drawing if drawing in LIFE else 'sparkles',
@@ -585,7 +589,8 @@ def beach_card(cache, place, station, weather, creatures=(), faces=None, now=Non
         rows.append(row(f'{wrong} of the beach animals cannot be read', 'warn'))
     rows += tried('tides', tide_row, turns, curve, now) or []
     rows += [r for r in events if 'color' not in r] + life
-    return {'title': (place or {}).get('name') or 'Beach', 'scene': scene, 'rows': rows}
+    name = (place or {}).get('name')
+    return {'title': name if isinstance(name, str) and name.strip() else 'Beach', 'scene': scene, 'rows': rows}
 
 
 def left(seconds):
@@ -948,11 +953,17 @@ def collect(config, cache, home):
 
 def main(argv):
     os.umask(0o077)  # what it writes can name events and agents
-    config = json.loads(Path(argv[1]).read_text())
+    try:
+        config = json.loads(Path(argv[1]).read_text())
+    except (OSError, ValueError):
+        config = None
     out = Path(argv[2])
     cache = out.parent / 'cache'
     cache.mkdir(parents=True, exist_ok=True)
-    result = collect(config, cache, Path.home())
+    valid = isinstance(config, dict)
+    result = collect(config if valid else {}, cache, Path.home())
+    if not valid:
+        result['cards'].insert(0, {'title': 'Widgets', 'rows': [row('the config cannot be read', 'warn')]})
     temp = out.with_name(f'{out.name}.{os.getpid()}')
     temp.write_text(json.dumps(result))
     temp.replace(out)

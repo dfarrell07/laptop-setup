@@ -271,6 +271,14 @@ class CollectTests(unittest.TestCase):
             if side:
                 self.assertEqual(wind['text'], f'9 mph {side}, gusts 25')
 
+    def test_negative_waves_leave_the_water_temperature_and_tide(self):
+        for height in (-2, -0.01):
+            sea = {'current': {'wave_height': height, 'wave_period': 6, 'sea_surface_temperature': 12}}
+            scene = self.beach(NOW, self.sources(NOW, marine=sea))['scene']
+            self.assertNotIn('waves', scene)
+            self.assertEqual(scene['water_c'], 12)
+            self.assertIn('tide', scene)
+
     def test_the_length_of_waves_is_that_of_linear_theory(self):
         # the Shore Protection Manual's example, a 10 s wave from deep water to 3 m; then both limits: gT²/2π and T√(gd)
         for period, depth, metres in ((10, 200, 156.1), (10, 3, 53.2), (5, 100, 39.03), (20, 1, 20 * math.sqrt(9.81))):
@@ -367,6 +375,14 @@ class CollectTests(unittest.TestCase):
                 self.assertTrue(all(alt > -0.9 for run in spot['past'] + spot['ahead'] for _, alt in run))
         self.assertEqual(len(met), 4)
 
+    def test_a_brief_moonrise_survives_a_refresh(self):
+        start = utc(2026, 12, 5)
+        for offset in (0, 300):
+            events = SKY.crossings(start + offset, start + 86400, 73.21, 0, SKY.moon)
+            self.assertEqual([rise for _, rise in events], [True, False])
+            for (at, _), expected in zip(events, (utc(2026, 12, 5, 8, 40, 52), utc(2026, 12, 5, 8, 49, 41))):
+                self.assertAlmostEqual(at, expected, delta=5)
+
     def test_a_day_without_a_moonrise_counts_down_to_the_next_one(self):
         days = [utc(2026, 12, d, 5) for d in range(1, 31)]  # from midnight to midnight there
         bare = [d for d in days if not any(rises for _, rises in SKY.crossings(d, d + 86400, 40, -75, SKY.moon))]
@@ -407,6 +423,13 @@ class CollectTests(unittest.TestCase):
             self.assertEqual(sky['faces'], faces)
             self.assertLess(abs(sky['sun']['bearing']), 5)
 
+    def test_the_default_view_faces_the_noon_sun_in_the_tropics(self):
+        for lat in (10, -10):
+            for month, faces in ((6, 0), (12, 180)):
+                sky = collect.sky_now(SKY, {'lat': lat, 'lon': 0}, utc(2026, month, 21, 12))
+                self.assertEqual(sky['faces'], faces, (lat, month))
+                self.assertLess(abs(sky['sun']['bearing']), 5)
+
     YEAR = [60, 60, 50, 20, 5, 1, 0, 0, 1, 5, 30, 50]
 
     def test_a_chance_goes_from_the_middle_of_one_month_to_the_next(self):
@@ -427,6 +450,7 @@ class CollectTests(unittest.TestCase):
         self.assertEqual([r['text'] for r in rows], ['Wildlife', 'Gannet', 'Whale', 'Always', 'Glow', 'Jelly', 'Fish to catch', 'Drum'])
         self.assertEqual(wrong, 0)
         shown = {r['text']: r for r in rows}
+        self.assertEqual(shown['Always']['season']['trend'], 0)
         self.assertEqual(shown['Gannet'], {'text': 'Gannet', 'icon': 'bird', 'note': 'Offshore. Steep dives', 'season': {
             'now': 60, 'low': 0, 'high': 60, 'text': '60%', 'least': '0%', 'most': '60%', 'trend': 0}})
         self.assertEqual([shown[n]['icon'] for n in ('Whale', 'Glow', 'Jelly', 'Drum')], ['whale', 'sparkles', 'jellyfish', 'fish'])
@@ -504,6 +528,19 @@ class CollectTests(unittest.TestCase):
                 return collect.collect(config, Path(name), Path(name))['cards']
         finally:
             collect.run_json = run_json
+
+    def test_a_bad_config_warns_and_keeps_the_local_cards(self):
+        for data in (None, b'{', b'null', b'\xff'):
+            with self.subTest(data=data), tempfile.TemporaryDirectory() as name:
+                config, out = Path(name) / 'config', Path(name) / 'board'
+                if data is not None:
+                    config.write_bytes(data)
+                with mock.patch.object(Path, 'home', return_value=Path(name)), mock.patch.object(os, 'umask'):
+                    with mock.patch.object(collect, 'run_json', return_value=None):
+                        collect.main(['collect', config, out])
+                cards = json.loads(out.read_text())['cards']
+                self.assertEqual([card['title'] for card in cards], ['Widgets', 'Waiting on you', 'Agents', 'Tokens'])
+                self.assertEqual(cards[0]['rows'][0], {'text': 'the config cannot be read', 'color': 'warn'})
 
     def test_a_location_that_cannot_be_read_stops_no_other_card(self):
         for location in ({'lat': '12,3', 'lon': 1}, 'Town', {'lat': 'nan', 'lon': 1}):
@@ -796,6 +833,12 @@ let view = BoardView()
 view.board = try! JSONDecoder().decode(Board.self, from: FileManager.default.contents(atPath: CommandLine.arguments[1])!)
 view.frame = NSRect(x: 0, y: 0, width: Double(CommandLine.arguments[2])!, height: Double(CommandLine.arguments[3])!)
 for (card, rect) in view.arrange(view.board.cards) {
+    if let scene = card.scene {
+        let image = NSImage(size: rect.size)
+        image.lockFocus()
+        view.draw(scene, NSRect(origin: .zero, size: rect.size))
+        image.unlockFocus()
+    }
     print(card.title, Int(rect.minX), Int(rect.height), card.rows.count, card.rows.last!.text, separator: "|")
 }
 '''
@@ -821,6 +864,15 @@ class LayoutTests(unittest.TestCase):
     LINE = [{'text': f'r{i}'} for i in range(10)]
     SHORT = [{'title': 'A', 'rows': LINE}, {'title': 'B', 'rows': [{'text': 'curve', 'chart': CHART}, *LINE[:4]]}]  # 252 and 258
     AGENTS = {'title': 'G', 'column': 3, 'rows': LINE[:3]}  # 112
+
+    def test_a_numeric_location_name_decodes_as_beach(self):
+        with mock.patch.object(collect, 'run_json', return_value=None), contextlib.redirect_stderr(io.StringIO()):
+            board = collect.collect({'location': {'lat': 0, 'lon': 0, 'name': 42}}, self.folder, self.folder)
+        self.assertTrue(self.placed(board['cards'], 1512, 1200)[0].startswith('Beach|'))
+
+    def test_an_old_board_with_negative_waves_draws(self):
+        scene = {'waves': {'height': -2, 'period': 6, 'text': '-2 ft'}, 'water_c': 12}
+        self.assertTrue(self.placed([{'title': 'Beach', 'scene': scene, 'rows': self.LINE[:1]}], 1512, 1200))
 
     def steps(self, count):
         return {'title': 'W', 'column': 2, 'rows': [{'text': 'x ' * 150, 'name': f's{i}'} for i in range(count - 1)]
