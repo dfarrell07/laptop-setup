@@ -491,8 +491,9 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   desktop_i3status_disks: [/, /tmp]  (roles/desktop/defaults) — status-bar fields (mounted paths only), each "path free/total"
 #     ("120/477G": the unit once when both share it)
 #   desktop_macos_widgets: true  (roles/desktop/defaults) — desktop widgets on macOS, with
-#     desktop_widgets_location: {name: Town, lat: 0.0, lon: 0.0} (weather and US storm alerts),
-#     desktop_widgets_tide_station: '0000000' (NOAA) and
+#     desktop_widgets_location: {name: Town, lat: 0.0, lon: 0.0} (weather, waves and US storm alerts),
+#     desktop_widgets_tide_station: '0000000' (NOAA), desktop_widgets_beach_faces: 180 (compass degrees out to sea),
+#     desktop_widgets_beach_notes: [{months: 11-4, text: Whales pass, icon: whale}] (icons: roles/desktop/defaults) and
 #     desktop_widgets_clocks: [{label: Home}, {label: UTC, timezone: UTC}]; by default with desktop_i3status_timezones
 #   desktop_i3status_timezones: []  (roles/desktop/defaults) — extra clocks on the Linux bar and the macOS widgets, as a {label, timezone}
 #     list, e.g. [{label: IN, timezone: Asia/Kolkata}]
