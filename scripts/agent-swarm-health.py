@@ -22,6 +22,14 @@ STALE_SECONDS = 7200  # of time awake: the timer runs every 5 minutes, and a sta
 TIMER = 'agent-swarm-ensure.timer'
 
 
+def load_swarm():
+    """agent-swarm.py of this checkout: the clocks its record was made with."""
+    spec = importlib.util.spec_from_file_location('agent_swarm', ROOT / 'roles/claude/files/agent-swarm.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def load_cron_health():
     """delegate-cron-health.py: the same config reader and time-limited command."""
     sys.dont_write_bytecode = True  # a __pycache__ in the checkout makes the playbook wrapper refuse it
@@ -38,11 +46,6 @@ def timer_problem(shared, platform):
         return 'the ensure job is not loaded' if code == 0 and '.claude-agent-swarm-ensure' not in out else None
     code, out = shared.ask(['systemctl', '--user', 'is-active', TIMER])
     return 'the ensure timer is %s' % out.strip() if code not in (None, 0) and out.strip() in ('inactive', 'failed') else None
-
-
-def awake_seconds():
-    """The same clock as agent-swarm.py awake_seconds: it stands still while the machine sleeps."""
-    return int(time.clock_gettime(getattr(time, 'CLOCK_UPTIME_RAW', time.CLOCK_MONOTONIC)))
 
 
 def reasons_of(data):
@@ -71,9 +74,12 @@ def check(config_path, record, platform=sys.platform):
         result, running, total = str(data['result'])[:30], int(data['running']), int(data['spec'])
         age = int(time.time() - data['at'])
         # asleep or off since is not late: after a boot the clock is small again, so this counts from the boot
-        now = awake_seconds()
+        swarm = load_swarm()
+        now = swarm.awake_seconds()
         since = now - int(data.get('awake', 0))
-        late = min(age, since if since >= 0 else now)
+        # a record of an earlier boot (its boot time moves a little with clock corrections): the whole of this one counts
+        earlier = 'boot' in data and abs(int(data['boot']) - swarm.boot_time()) > 600
+        late = min(age, now if earlier or since < 0 else since)
         bad = int(data.get('bad', 2))
         reasons = reasons_of(data)
     except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
@@ -86,7 +92,7 @@ def check(config_path, record, platform=sys.platform):
         return 1, 'ensure: %s (%d of %d standing agents running)' % (result, running, total)
     if result == 'failed':
         named = ', '.join('%d %s' % (n, reason) for reason, n in sorted(reasons.items()))
-        if set(reasons) == {'stalled: limit'}:
+        if set(reasons) == {'stalled: limit'} and (running >= total or bad < 2):  # else another agent stays down
             return 0, 'waiting on a usage limit (%s)' % named
         lasting = {'blocked', 'gave-up', 'outdated', 'dropped', 'stalled: login'} & set(reasons)
         if not lasting and bad < 2:

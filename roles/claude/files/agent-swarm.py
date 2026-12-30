@@ -2238,9 +2238,9 @@ def awake_seconds():
 def failed_runs(settings):
     """How many runs in a row had failed at the last one recorded."""
     try:
-        with open(os.path.join(settings['state_dir'], ENSURE_FILE), 'rb') as handle:
-            return max(0, int(json.loads(handle.read(65536))['bad']))
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        data = read_file_nofollow(os.path.join(settings['state_dir'], ENSURE_FILE), 65536)
+        return max(0, int(json.loads(data)['bad']))
+    except (OSError, SwarmError, ValueError, KeyError, TypeError, RecursionError):
         return 0
 
 
@@ -2366,7 +2366,7 @@ def cmd_ensure(args, settings):
         if not args.plan and not name and not refused:  # a plan changes nothing, the file included; nor does a refused digest
             try:
                 record = dict((k, out[k]) for k in ('at', 'result', 'spec', 'running', 'missing', 'started', 'serial'))
-                record.update(reasons=reasons, awake=awake_seconds(),
+                record.update(reasons=reasons, awake=awake_seconds(), boot=boot_time(),
                               bad=failed_runs(settings) + 1 if out['result'] == 'failed' else 0)
                 write_ensure_file(settings, record)
             except (OSError, SwarmError) as exc:
