@@ -1199,7 +1199,7 @@ swarm_folder() {
 		main=$(linked_main "$2") || die "refused: $2 holds something that is not a git worktree: move it away"
 		aside=$(mktemp -d "$STATE/worktrees/$SESSION.XXXXXX") && rmdir "$aside" || die "refused: cannot create a worktree directory"
 		git -C "$main" worktree move "$2" "$aside" >&2 ||
-			die "refused: git cannot move the earlier worktree $2 (locked, or with submodules): git -C $(printf %q "$main") worktree list"
+			die "refused: git cannot move the earlier worktree $2 (locked, or with submodules): copy out the work it holds, then git -C $(printf %q "$main") worktree remove -f -f $(printf %q "$2")"
 		echo "moved the earlier worktree $2, with what it holds, to $aside (git -C $(printf %q "$main") worktree remove $(printf %q "$aside") when done)"
 		echo "moved-worktree: $aside" # the plain path, for the swarm
 		log "moved worktree $2 to $aside ($SESSION starts again)"

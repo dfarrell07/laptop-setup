@@ -3540,6 +3540,13 @@ class Ensure(Snapshot):
         self.row('running')
         self.assertEqual(self.ensure(expect=0)[1]['agents'][0]['why'], '')
 
+    def test_a_refusals_curing_command_at_its_end_is_not_cut_off(self):
+        wt = '/home/some-user/.local/state/agent-start/worktrees/claude-personal-example-project-with-a-name-long-standing.swarm0'
+        cure = 'git -C /home/some-user/src/some-owner/example-project-with-a-name worktree remove -f -f ' + wt
+        why = 'agent-start run refused (exit 1): agent-start: refused: git cannot move the earlier worktree %s (locked, or with submodules): ' \
+            'copy out the work it holds, then %s' % (wt, cure)
+        self.assertTrue(SWARM.shown_refusal(why).endswith(cure))
+
     def test_an_agent_whose_start_outlived_a_stopped_run_is_still_reported_when_the_spec_drops_it(self):
         with mock.patch.object(SWARM, 'start_standing', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             self.ensure()  # the run is ended while agent-start works; the session it was making comes up
@@ -3991,16 +3998,16 @@ class Ensure(Snapshot):
         self.assertEqual(self.read_book()['starts']['chief'], [])  # the attempt was taken back
 
     def test_a_long_refusal_is_cut_for_the_row_but_read_whole(self):
-        # the phrase past the cut still classes it; the row shows the head and 300 characters of the detail
-        long = 'refused: /%s could not be trusted: its state file stayed busy, a running session keeps writing it' % ('d' * 400)
+        # the phrase past the cut still classes it; the row shows the head and 800 characters of the detail
+        long = 'refused: /%s could not be trusted: its state file stayed busy, a running session keeps writing it' % ('d' * 900)
         _, data, _ = self.ensure(env={'AF_RUN_RC': '1', 'AF_RUN_SAYS': long}, expect=1)
         why = data['agents'][0]['why']
         self.assertTrue(why.startswith('agent-start run refused (exit 1): '), why)
-        self.assertEqual(len(why), len('agent-start run refused (exit 1): ') + 300, why)
+        self.assertEqual(len(why), len('agent-start run refused (exit 1): ') + 800, why)
         # mutant: the row shows the whole line
-        mutant = self.mutant(("    return head + sep + tail[:300] if sep else why[:300]", "    return why"))
+        mutant = self.mutant(("    return head + sep + tail[:800] if sep else why[:800]", "    return why"))
         _, data, _ = self.ensure(module=mutant, env={'AF_RUN_RC': '1', 'AF_RUN_SAYS': long}, expect=1)
-        self.assertGreater(len(data['agents'][0]['why']), 400)
+        self.assertGreater(len(data['agents'][0]['why']), 900)
 
     def test_a_start_its_session_refused_before_the_harness_ran_uses_none_of_the_day(self):
         # the session asks data-group about its folder again: gh failing just then is a refusal like run's own

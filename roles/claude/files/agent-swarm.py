@@ -2330,9 +2330,10 @@ def shown_text(text):
 
 
 def shown_refusal(why):
-    """A start's failure for the row: the detail of agent-start's last line cut at 300 characters."""
+    """A start's failure for the row: the detail of agent-start's last line cut at 800 characters (its longest message ends in the
+    command that cures it, after the worktree's and the repository's paths)."""
     head, sep, tail = why.partition('): ')
-    return head + sep + tail[:300] if sep else why[:300]
+    return head + sep + tail[:800] if sep else why[:800]
 
 
 def stalled_sessions(settings):
