@@ -75,7 +75,8 @@ It refuses, writes nothing and exits 3 for: an area that `store.yml` does not li
 a payload that is not UTF-8 JSON (NaN, Infinity and lone surrogates are not), is not one object, holds a NUL or is over
 64 KB, and a payload that looks like it holds a secret: private keys, age secret keys, GitHub, AWS, Slack and GitLab tokens,
 `password:`/`token:`/`secret:` values, and a string of 8 or more characters under a key named like `token`, `password`,
-`secret`, `api_key` or `credentials` (checked on the decoded JSON, so escapes do not hide it). There is no override: a caller
+`secret`, `api_key` or `credentials`, at any depth below it, camelCase and acronym spellings such as `AWSSecretKey` included (checked on the
+decoded JSON, so escapes do not hide it). A payload nested more than 20 levels is refused too. There is no override: a caller
 that has such text must not send it. The message names the reason and never repeats the content. Missing setup, or a full spool
 (500 MB), exits 4. A refusal publishes no note. A setup that is there but wrong (pins, keys, tools, a write error) exits 2.
 

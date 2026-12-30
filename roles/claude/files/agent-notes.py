@@ -64,9 +64,11 @@ RECIPIENT = re.compile(r'age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}')
 MONTH = re.compile(r'\d{4}-(0[1-9]|1[0-2])')
 SENSITIVE_KEY = re.compile(
     r'(?i)(^|[_-])(pass(word|wd)?|token|secret|api[_-]?key|private[_-]?key|credentials?)($|[_-])')
+CAMEL = re.compile(r'(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])')  # accessToken -> access_Token, AWSSecretKey -> AWS_Secret_Key
 NAME = re.compile(r'([a-z0-9]{1,16})-(\d{8})-([0-9a-f]{12})\.note')
 SECRET = re.compile(r'(-----BEGIN [A-Z ]*PRIVATE KEY-----|AGE-SECRET-KEY-|\bgh[pousr]_[A-Za-z0-9]{20,}|\bAKIA[0-9A-Z]{16}\b'
-                    r'|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bsk-[A-Za-z0-9]{20,}|\bglpat-[A-Za-z0-9_-]{20,}'
+                    r'|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bxapp-\d-[A-Za-z0-9-]{10,}|\bsk-(?:ant|proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|\bsk-[A-Za-z0-9]{20,}|\bglpat-[A-Za-z0-9_-]{20,}'
+                    r'|\bgithub_pat_[A-Za-z0-9_]{20,}|\b(?i:bearer)\s+(?:(?=[A-Za-z0-9._~+=-]*\d)[A-Za-z0-9._~+=-]{20,}|(?=[A-Za-z0-9+/=_-]*\d)[A-Za-z0-9+/=_-]{20,}(?![A-Za-z0-9._~+/=-]))'
                     r'|(?i:password|token|secret)\s*[:=]\s*\S{8,})')
 
 
@@ -450,6 +452,32 @@ def spool_bytes(spool):
     return total
 
 
+def strings_in(value, depth=0):
+    """Every string in a decoded JSON value, at any depth (keys too)."""
+    if depth > 20:
+        return
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, list):
+        for v in value:
+            yield from strings_in(v, depth + 1)
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            yield k
+            yield from strings_in(v, depth + 1)
+
+
+def too_deep(value, depth=0):
+    """A decoded JSON value nested more than 20 levels (the limit secret_in and controls_in stop at)."""
+    if depth > 20:
+        return True
+    if isinstance(value, list):
+        return any(too_deep(v, depth + 1) for v in value)
+    if isinstance(value, dict):
+        return any(too_deep(v, depth + 1) for v in value.values())
+    return False
+
+
 def secret_in(value, depth=0):
     """A decoded JSON value that holds something secret-looking, or a string under a secret-sounding key."""
     if depth > 20:
@@ -462,7 +490,7 @@ def secret_in(value, depth=0):
         for k, v in value.items():
             if SECRET.search(k) or secret_in(k, depth + 1):
                 return True
-            if SENSITIVE_KEY.search(k) and isinstance(v, str) and len(v) >= 8:
+            if SENSITIVE_KEY.search(CAMEL.sub('_', k)) and any(len(t) >= 8 for t in strings_in(v)):
                 return True
             if secret_in(v, depth + 1):
                 return True
@@ -515,6 +543,8 @@ def check_payload(area, item_id, event, raw, store):
         raise Refused('the payload must be one JSON object')
     if '\0' in text or '\\u0000' in text.lower():
         raise Refused('the payload holds a NUL character')
+    if too_deep(payload):
+        raise Refused('the payload is nested more than 20 levels')
     if SECRET.search(text) or SECRET.search(item_id) or secret_in(payload):
         raise Refused('the payload looks like it holds a secret')
     if controls_in(payload):
