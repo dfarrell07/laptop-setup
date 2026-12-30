@@ -822,7 +822,11 @@ def collect_memory(p, mid):
         return
     if not isinstance(projects, list) or not projects or not all(isinstance(x, str) and PROJECT.fullmatch(x) for x in projects):
         return
-    previous = {r['id']: r['payload'] for r in latest_memory() if r['author'] == mid}
+    try:
+        previous = {r['id']: r['payload'] for r in latest_memory() if r['author'] == mid}
+    except Broken as e:  # an unreadable note must not stop the other areas from syncing
+        print(f'agent-notes: memory not collected: {e}', file=sys.stderr)
+        return
     for project in sorted(set(projects)):
         prefix = f'claude:{mid}:{project}:'
         with memory_directory(project) as (folder, names):

@@ -962,6 +962,13 @@ class Memory(NotesCase):
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertEqual(list(Path(again.stdout.strip()).iterdir()), [])
 
+    def test_an_unreadable_memory_note_skips_collection_not_the_sync(self):
+        self.collect()
+        note = next(f for f in self.m1.repo.rglob('*') if 'memory' in f.parts and '.git' not in f.parts and f.is_file())
+        note.write_text('junk')
+        self.file.write_text('second')
+        self.assertIn('memory not collected', self.collect())
+
     def test_opt_in_only_no_links_or_profile_overrides(self):
         self.allow.unlink()
         self.collect()
