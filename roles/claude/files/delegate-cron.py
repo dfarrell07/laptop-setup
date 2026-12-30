@@ -83,7 +83,11 @@ DEFAULT_TIMEOUT_MIN = 50  # a filler run's limit; the prompts' own budgets are 1
 STUCK_EXTRA_MIN = 10
 COPY_TRIES = 3  # an ok run whose results cannot be copied (a full disk) is looked at again this many ticks before it counts as no-result
 CLASSIFY_TIMEOUT = 180  # seconds for the folder classifier: cold on a busy machine it took over 60
+CLASSIFY_FLOOR = 60  # and no less than this for one a tick asks shortly before its deadline
 PAUSE_FILE = 'paused'  # in the state folder while `pause` holds: a file of its own, so that a tick at work sees it too
+ELASTIC_PAUSE_FILE = 'paused-elastic'  # the same for `pause --elastic`: a damaged state.json does not lift it
+# failures that say nothing about the file: it is read again at a later tick, never counted as missing or damaged
+PASSING_ERRNOS = (errno.EAGAIN, errno.EINTR, errno.EIO, errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.ESTALE)
 SLEEP_GAP = 300  # seconds between two ticks that mean the machine slept: that time is not a run's (its own limit stops too)
 SCAN_CAP_MIN = 48 * 60  # a tick never looks further back than this
 RUN_TIMEOUT = 120  # `delegate run` starts in the background and prints the run directory at once
@@ -1304,8 +1308,9 @@ def _clean_item(raw, owner, snap_dir):
     item, snap = raw.get('item'), raw.get('snap')
     if not (isinstance(item, str) and ITEM_RE.match(item) and snap_ok(snap, snap_dir, owner, item)):
         return None
+    module = prefetch_module()  # outside the try: a module that will not load fails the command, it does not drop entries
     try:
-        ops = prefetch_module().clean_ops(raw.get('commit', []))
+        ops = module.clean_ops(raw.get('commit', []))
     except CronError:
         return None
     if ops is None:
@@ -1362,8 +1367,8 @@ def _clean_run(raw, runs_root, staged_dir, launching, snap_dir):
                 and isinstance(raw.get('sha'), str) and HEX_RE.match(raw['sha']) and _num(raw.get('size')) is not None
                 and isinstance(raw.get('real'), (int, float)) and not isinstance(raw['real'], bool)):
             return None
-        real = float(raw['real'])
-        if not (math.isfinite(real) and real <= time.time() + 3600):
+        real = raw['real']
+        if not 0 <= real <= time.time() + 3600:
             real = time.time()  # NaN, infinity or a time far ahead would never pass the grace test: the grace starts now
         out.update(at=started, nonce=raw['nonce'], sha=raw['sha'], size=raw['size'], real=real, due=_num(raw.get('due')))
         return out
@@ -1475,6 +1480,7 @@ class Ctx(object):
         # where `delegate run` makes its folders
         self.runs_root = os.path.normpath(os.path.join(settings['home'], '.cache', 'delegate', 'runs'))
         self.pause_path = os.path.join(self.state_dir, PAUSE_FILE)
+        self.elastic_pause_path = os.path.join(self.state_dir, ELASTIC_PAUSE_FILE)
         self.state = None
         self.deadline = None  # monotonic time after which a tick starts nothing new (set by tick)
         self.checkout_class = {}  # (checkout name, folder, its remote) -> the class that folder has now: asked once per command
@@ -1558,7 +1564,9 @@ class Ctx(object):
                 raise ValueError('not a state object')
         except FileNotFoundError:
             state = None
-        except (OSError, ValueError, RecursionError, UnicodeDecodeError):
+        except (OSError, ValueError, RecursionError, UnicodeDecodeError) as exc:
+            if getattr(exc, 'errno', None) in PASSING_ERRNOS:
+                raise
             self.damaged = True
             if repair:
                 bad = keep_damaged(path)
@@ -1580,6 +1588,8 @@ class Ctx(object):
             state.setdefault(key, [])
         if os.path.lexists(self.pause_path):  # also after a damaged state, or when a tick saved its state over the pause
             state['paused'] = state['paused_elastic'] = True
+        if os.path.lexists(self.elastic_pause_path):
+            state['paused_elastic'] = True
         self.state = state
         return state
 
@@ -1828,8 +1838,17 @@ def checkout_class(ctx, name, real, ident, env=None):
     than the task may see. `real` is the resolved folder: the one classified is the one copied. Raises CronError for
     anything else (no classifier, one that is not ours or others can write, an old one,
     a guess from the profile alone: --strict makes the helper refuse those, and an older one exits 2 on the flag)."""
-    if (name, real, ident) in ctx.checkout_class:
-        return ctx.checkout_class[(name, real, ident)]
+    key = (name, real, ident)
+    if key in ctx.checkout_class:
+        if isinstance(ctx.checkout_class[key], CronError):
+            raise ctx.checkout_class[key]
+        return ctx.checkout_class[key]
+    limit = CLASSIFY_TIMEOUT
+    if ctx.deadline is not None:  # a tick: not asked past its deadline, and near it not for longer than the unit allows
+        left = ctx.deadline - time.monotonic()
+        if left <= 0:
+            raise CronError('checkout %s: the tick deadline passed before its folder class was read' % name)
+        limit = min(limit, max(CLASSIFY_FLOOR, left))
     home = ctx.settings['home']
     helper = os.path.join(home, DATA_GROUP_REL)
     try:
@@ -1844,14 +1863,15 @@ def checkout_class(ctx, name, real, ident, env=None):
         # (core.fsmonitor, a hooks folder): command-line config outranks that file, so these hold whatever the folder says
         run_env.update({'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_COUNT': '2', 'GIT_CONFIG_KEY_0': 'core.fsmonitor',
                         'GIT_CONFIG_VALUE_0': 'false', 'GIT_CONFIG_KEY_1': 'core.hooksPath', 'GIT_CONFIG_VALUE_1': os.devnull})
-        for key in ('DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR'):  # that guard reaches the user's session bus through these
-            if os.environ.get(key):
-                run_env[key] = os.environ[key]
+        for var in ('DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR'):  # that guard reaches the user's session bus through these
+            if os.environ.get(var):
+                run_env[var] = os.environ[var]
         run = subprocess.run([helper, '--dir', real, '--content', '--strict'], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                             timeout=CLASSIFY_TIMEOUT, env=run_env, cwd=home)
+                             timeout=limit, env=run_env, cwd=home)
     except (OSError, UnicodeError, subprocess.SubprocessError):
-        raise CronError('checkout %s: the folder class could not be read (%s is missing, not ours or did not run)'
-                        % (name, DATA_GROUP_REL))
+        ctx.checkout_class[key] = CronError('checkout %s: the folder class could not be read (%s is missing, not ours or did not run)'
+                                            % (name, DATA_GROUP_REL))
+        raise ctx.checkout_class[key]
     if checkout_identity(ctx, real, env) != ident:  # the answer is of the folder as it was read: a remote moved meanwhile is another folder
         raise CronError('checkout %s: the remote of the folder changed while its class was read' % name)
     found = run.stdout.strip()
@@ -1859,7 +1879,7 @@ def checkout_class(ctx, name, real, ident, env=None):
         why = {4: ': only the machine profile supplied a class', 5: ': internal only because a GitHub fork check failed'}
         raise CronError('checkout %s: its folder class is not confirmed (the classifier exited %d%s)'
                         % (name, run.returncode, why.get(run.returncode, '')))
-    ctx.checkout_class[(name, real, ident)] = found
+    ctx.checkout_class[key] = found
     return found
 
 
@@ -2173,7 +2193,8 @@ def find_launched(ctx, reservation, known):
             continue
         plan = read_plan(path)
         started = plan.get('started') if plan else None
-        if not isinstance(started, (int, float)) or isinstance(started, bool) or started < reservation['real'] - 2:
+        if not isinstance(started, (int, float)) or isinstance(started, bool) \
+                or not reservation['real'] - 2 <= started <= time.time() + 3600:
             continue
         if plan.get('from') not in (home, os.path.realpath(home)):
             continue
@@ -2581,7 +2602,9 @@ def _copy_results(ctx, run, outcome, ts, made):
     ran = []  # the seconds delegate timed each answer at (its N.status files)
     try:
         names = sorted(os.listdir(run['dir']))
-    except OSError:
+    except OSError as exc:
+        if exc.errno in PASSING_ERRNOS:
+            raise
         names = []
     for name in names:
         if not RESULT_FILE_RE.match(name):
@@ -2590,7 +2613,9 @@ def _copy_results(ctx, run, outcome, ts, made):
         wanted.add(name[:name.index('.')])
         try:
             fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        except OSError:
+        except OSError as exc:
+            if exc.errno in PASSING_ERRNOS:
+                raise
             continue
         try:
             data, _ = _read_fd(fd, MAX_RESULT_FILE, src)
@@ -2943,23 +2968,25 @@ def process_queues(ctx, cat, ts, deadline, only=None):
             st['queue'] = keep
         else:
             st.pop('queue', None)
+    outcomes = []
     if state.get('paused'):
-        return
-    for task in cat.tasks:
+        return outcomes
+    for task in sorted(cat.tasks, key=lambda t: min((q['at'] for q in ctx.task_state(t['id']).get('queue', [])), default=0)):
         st = ctx.task_state(task['id'])
         if not task.get('prefetch') or st.get('stopped') or ts < st.get('start_try', 0) or only not in (None, task['id']):
             continue
         for entry in list(st.get('queue', [])):
             if running_count(state) >= cat.max_runs:
                 ctx.log_once('cap', 'waiting: %d runs going (max_runs %d)' % (running_count(state), cat.max_runs))
-                return
+                return outcomes
             if time.monotonic() > deadline:
                 ctx.log_once('deadline', 'tick deadline reached: the rest starts next tick')
-                return
+                return outcomes
             if any(r['id'] == task['id'] and r.get('item') == entry['item'] for key in ('running', 'launching')
                    for r in state[key]):
                 continue  # the same item is being reviewed (a fetch made it again): this one waits for that run
             outcome, _detail = try_task(ctx, cat, task, ts, None, entry)
+            outcomes.append(outcome)
             if outcome in ('started', 'unconfirmed', 'refused'):
                 st['queue'] = [q for q in st.get('queue', []) if q is not entry]
                 if outcome == 'refused':
@@ -2970,6 +2997,7 @@ def process_queues(ctx, cat, ts, deadline, only=None):
                 break
         if not st.get('queue'):
             st.pop('queue', None)
+    return outcomes
 
 
 def prune_snapshots(ctx, ts):
@@ -3082,9 +3110,19 @@ def prune_caches(ctx, ts):
         ctx.log('removed the mirror %s (all mirrors were over %d MB)' % (os.path.basename(path), MIRRORS_MAX >> 20))
 
 
+def queued_longer(ctx, cat):
+    """Whether the oldest fetched item was queued before the oldest due run of a task that would start one now fell due."""
+    states = [(task, ctx.task_state(task['id'])) for task in cat.tasks]
+    queued = [q['at'] for _task, st in states for q in st.get('queue', [])]
+    due = [st['pending'] * 60 for task, st in states
+           if st.get('pending') is not None and not task.get('prefetch') and not st.get('stopped')]
+    return bool(queued) and bool(due) and min(queued) < min(due)
+
+
 def process_clock(ctx, cat, ts, deadline):
     state = ctx.state
-    for task in cat.tasks:
+    # the longest without a start first: a task due every minute cannot keep another from the slot it frees
+    for task in sorted(cat.tasks, key=lambda t: ctx.task_state(t['id']).get('last_fired', 0)):
         st = ctx.task_state(task['id'])
         pending = st.get('pending')
         if pending is None:
@@ -3293,8 +3331,11 @@ def tick(settings):
             state['logged'].pop('untrusted', None)
             if not state.get('paused'):
                 scan_clock(ctx, cat, ts)
-                process_clock(ctx, cat, ts, deadline)
-                process_queues(ctx, cat, ts, deadline)
+                order = [process_clock, process_queues]
+                if queued_longer(ctx, cat):  # a fetched item that has waited longer than any due task goes first
+                    order.reverse()
+                for process in order:
+                    process(ctx, cat, ts, deadline)
                 process_elastic(ctx, cat, ts, deadline)
             prune_snapshots(ctx, ts)
             prune_checkouts(ctx, ts)
@@ -3565,8 +3606,11 @@ def cmd_run(args, settings):
         if task.get('prefetch'):
             outcome, detail = fetch_task(ctx, task, now())
             if outcome == 'fetched':
-                process_queues(ctx, cat, now(), time.monotonic() + TICK_DEADLINE, only=task['id'])
-                outcome = 'started' if not ctx.task_state(task['id']).get('queue') else 'fetched'
+                tried = process_queues(ctx, cat, now(), time.monotonic() + TICK_DEADLINE, only=task['id'])
+                if 'started' in tried:
+                    outcome = 'started'
+                elif tried:
+                    outcome = tried[-1]
             ctx.save_state()
             say('%s: %s' % (outcome, detail))
             return 0 if outcome in ('started', 'nothing-to-do') else 1
@@ -3760,14 +3804,21 @@ def cmd_token_check(args, settings):
 def cmd_pause(args, settings, value):
     ctx = Ctx(settings)
     ctx.prepare()
-    if value and not args.elastic:  # before the lock: a tick can hold it for minutes, and starts nothing more once this is there
-        os.close(os.open(ctx.pause_path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600))
+    if value:  # before the lock: a tick can hold it for minutes, and starts nothing more once the full pause is there
+        marker = ctx.elastic_pause_path if args.elastic else ctx.pause_path
+        os.close(os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600))
     with Lock(ctx, wait=10) as lock:
         if lock is None:
             if value and not args.elastic:
                 say('paused (a tick is working right now: a start it is making may still go through, no other will)')
                 return 0
             raise CronError('a tick is working right now: try again in a minute')
+        if not value:
+            for marker in [ctx.elastic_pause_path] + ([] if args.elastic else [ctx.pause_path]):
+                try:
+                    os.unlink(marker)
+                except FileNotFoundError:
+                    pass
         state = ctx.load_state()
         if args.elastic:
             state['paused_elastic'] = value
@@ -3776,10 +3827,7 @@ def cmd_pause(args, settings, value):
             state['paused_elastic'] = value
         if not value:
             if not args.elastic:
-                try:
-                    os.unlink(ctx.pause_path)
-                except FileNotFoundError:
-                    pass
+                state['paused'] = state['paused_elastic'] = False  # the markers are gone, whatever load_state saw
             for st in ([] if args.elastic else state['tasks'].values()):  # --elastic: the clock tasks keep their state
                 st.pop('stopped', None)
                 st['fails'] = 0

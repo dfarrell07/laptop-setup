@@ -676,8 +676,8 @@ counts no time, so then nothing is held back. A catalog that `verify` rejects is
 - **`check` warns `the last tick was N min ago`:** the timer is not running. `systemctl --user status delegate-cron.timer`
   (macOS: `launchctl print gui/$(id -u)/com.laptop-setup.delegate-cron`).
 - **`state.json` unreadable in the log:** it was moved aside as `state.json.bad-<time>` (`-2` and up for more in one second; the
-  newest 5 are kept) and the scan restarted from now, so nothing is replayed. The new state is empty: a full `pause` holds (it is
-  the file `state/paused`), a `pause --elastic` is lifted (run it again), and a run still going
+  newest 5 are kept) and the scan restarted from now, so nothing is replayed. The new state is empty: `pause` and
+  `pause --elastic` hold (they are the files `state/paused` and `state/paused-elastic`), and a run still going
   is no longer tracked (its result is not copied, and it no longer counts against
   `max_runs`). Look at `runs/` for it.
 - **`fetch-failed` outcome:** the log line names the cause (a rate limit shows as `waiting`). Run `delegate-cron token-check`; set a

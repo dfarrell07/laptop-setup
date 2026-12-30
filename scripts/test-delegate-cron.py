@@ -3020,6 +3020,86 @@ class HarvestTests(Base):
 
 # ---- checkouts -----------------------------------------------------------------------------------------------------------
 
+# ---- failures that pass ------------------------------------------------------------------------------------------------
+
+
+class PassingFailureTests(Base):
+    def once(self, name, number, match):
+        """Patch dc.os.<name> to fail once with that errno on the first path `match` accepts."""
+        real, left = getattr(self.env.dc.os, name), [1]
+
+        def call(path, *args, **kwargs):
+            if left and match(str(path)):
+                left.pop()
+                raise OSError(number, os.strerror(number), str(path))
+            return real(path, *args, **kwargs)
+        return mock.patch.object(self.env.dc.os, name, call)
+
+    def test_a_run_folder_or_answer_that_cannot_be_read_just_now_is_copied_later_not_run_again(self):
+        for name, match in (('listdir', lambda p: '/delegate/runs/' in p), ('open', lambda p: p.endswith('/1.md'))):
+            with self.subTest(name):
+                env = self.env = Env()
+                self.addCleanup(env.close)
+                self.start_one()
+                env.finish(0)
+                with self.once(name, errno.EIO, match):
+                    env.tick(self.at(6, 31))
+                self.assertEqual(len(env.state()['running']), 1)
+                env.tick(self.at(6, 32))
+                self.assertEqual(env.state()['running'], [])
+                self.assertEqual(env.state()['tasks']['t1']['last']['outcome'], 'ok')
+                self.assertEqual(len(env.runs()), 1)
+
+    def test_a_state_file_that_cannot_be_read_just_now_is_kept_for_the_next_tick(self):
+        self.start_one()
+        path = self.env.root / 'state' / 'state.json'
+        before = path.read_bytes()
+        with self.once('open', errno.EMFILE, lambda p: p.endswith('/state.json')), self.assertRaises(OSError):
+            self.env.tick(self.at(6, 31))  # `tick` in the unit logs it and tries again
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(list(path.parent.glob('state.json.bad-*')), [])
+
+    def test_a_huge_time_in_a_reservation_does_not_stop_the_tick(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        self.edit_state(lambda s: s['launching'].append(
+            {'nonce': 'a' * 12, 'id': 't1', 'at': int(self.at(6, 0)), 'real': 10 ** 350, 'sha': 'a' * 64, 'size': 1,
+             'timeout_min': 30, 'elastic': False, 'prompt': 'p', 'expect': 'verdict'}))
+        self.assertEqual(self.env.tick(self.at(6, 1)), 0)
+
+    def test_a_run_plan_whose_start_is_not_a_time_is_not_adopted(self):
+        self.start_one()
+        run = Path(self.env.state()['running'][0]['dir'])
+        ctx = self.env.dc.Ctx(self.env.settings)
+        body = (run / 'prompt.md').read_bytes()
+        reservation = {'real': 0, 'size': len(body), 'sha': hashlib.sha256(body).hexdigest()}
+        self.assertIsNotNone(self.env.dc.find_launched(ctx, reservation, set()))
+        plan = json.loads((run / 'plan.json').read_text())
+        for bad in (float('nan'), float('inf'), 10 ** 350):
+            (run / 'plan.json').write_text(json.dumps(dict(plan, started=bad)))
+            self.assertIsNone(self.env.dc.find_launched(ctx, reservation, set()), bad)
+
+    def test_an_elastic_pause_outlives_a_damaged_state(self):
+        self.env.write_catalog()
+        self.env.tick(self.at(6, 0))
+        self.env.cli('pause', '--elastic')
+        (self.env.root / 'state' / 'state.json').write_text('{')
+        self.env.tick(self.at(6, 1))
+        status = json.loads(self.env.cli('status', '--json')[1])
+        self.assertEqual((status['paused'], status['paused_elastic']), (False, True))
+        for resume in (('resume', '--elastic'), ('resume',)):
+            self.env.cli('pause', '--elastic')
+            self.env.cli(*resume)
+            self.assertFalse(json.loads(self.env.cli('status', '--json')[1])['paused_elastic'], resume)
+
+    def test_a_task_due_every_minute_does_not_keep_an_hourly_one_from_the_only_slot(self):
+        self.env.write_catalog([task('often', cron='* * * * *'), task('hourly', cron='0 7 * * *')], settings={'max_runs': 1})
+        self.env.finish(0)
+        for minute in range(58, 64):
+            self.env.tick(self.at(6 + minute // 60, minute % 60))
+        self.assertIsNotNone(self.env.state()['tasks']['hourly'].get('last_fired'))
+
+
 class FlagTests(Base):
     def test_a_flag_is_listed_only_when_the_whole_word_is(self):
         lists = self.env.dc.lists_flag
@@ -3292,7 +3372,7 @@ class CheckoutTests(Base):
 
     def test_the_class_and_the_copy_are_bound_to_the_remote_the_folder_names(self):
         home = self.env.home
-        ctx = types.SimpleNamespace(settings={'home': str(home)}, checkout_class={}, prefetch_env=lambda: {})
+        ctx = types.SimpleNamespace(settings={'home': str(home)}, checkout_class={}, deadline=None, prefetch_env=lambda: {})
         real = os.path.realpath(self.src)
         self.assertEqual(self.env.dc.checkout_class(ctx, 'repo', real, 'o/a'), 'internal')
         self.env.dc.checkout_class(ctx, 'repo', real, 'o/a')
@@ -3342,15 +3422,15 @@ class CheckoutTests(Base):
         self.git('remote', 'add', 'origin', 'https://github.com/o/a')
         prefetch = self.env.dc.prefetch_module()
         real = os.path.realpath(self.src)
-        ctx = types.SimpleNamespace(settings={'home': str(self.env.home)}, checkout_class={}, prefetch_env=lambda: {})
+        ctx = types.SimpleNamespace(settings={'home': str(self.env.home)}, checkout_class={}, deadline=None, prefetch_env=lambda: {})
         env = prefetch.Env()
         self.assertEqual(self.real_identity(ctx, real, env), 'o/a')
         with mock.patch.object(self.env.dc, 'checkout_identity', self.real_identity):
             self.assertEqual(self.env.dc.checkout_class(ctx, 'repo', real, 'o/a', env), 'internal')  # not "changed": same reader, same env
-            self.assertEqual(self.env.dc.checkout_class(types.SimpleNamespace(settings={'home': str(self.env.home)}, checkout_class={},
+            self.assertEqual(self.env.dc.checkout_class(types.SimpleNamespace(settings={'home': str(self.env.home)}, checkout_class={}, deadline=None,
                                                                               prefetch_env=lambda: {}), 'repo', real, 'o/a', env), 'internal')
             with self.assertRaises(self.env.dc.CronError):
-                self.env.dc.checkout_class(types.SimpleNamespace(settings={'home': str(self.env.home)}, checkout_class={},
+                self.env.dc.checkout_class(types.SimpleNamespace(settings={'home': str(self.env.home)}, checkout_class={}, deadline=None,
                                                                  prefetch_env=lambda: {}), 'repo', real, 'o/b', env)
 
     def test_no_folder_is_fetched_when_another_checkout_of_the_task_has_no_github_remote(self):
@@ -3451,6 +3531,30 @@ class CheckoutTests(Base):
         code, out, err = self.env.cli('check')
         self.assertIn('checkout repo is at origin/main', out)
         self.assertEqual(sorted(str(p.relative_to(root)) for p in root.rglob('*') if p.name != 'log'), before)
+
+    def test_a_classifier_that_fails_is_asked_once_a_tick_and_not_after_the_tick_deadline(self):
+        ctx = self.env.dc.Ctx(self.env.settings)
+        ident = 'o/r'
+        calls = []
+
+        def run(argv, **kwargs):
+            calls.append(kwargs['timeout'])
+            raise subprocess.TimeoutExpired(argv, kwargs['timeout'])
+        helper = self.env.home / self.env.dc.DATA_GROUP_REL
+        with mock.patch.object(self.env.dc.subprocess, 'run', run):
+            for _ in range(2):
+                with self.assertRaises(self.env.dc.CronError):
+                    self.env.dc.checkout_class(ctx, 'repo', str(self.src), ident)
+            self.assertEqual(calls, [180])
+            ctx.deadline = time.monotonic() + 1
+            with self.assertRaises(self.env.dc.CronError):
+                self.env.dc.checkout_class(ctx, 'other', str(self.src), ident)
+            self.assertEqual(calls[1:], [60])
+            ctx.deadline = time.monotonic() - 1
+            with self.assertRaises(self.env.dc.CronError):
+                self.env.dc.checkout_class(ctx, 'third', str(self.src), ident)
+            self.assertEqual(len(calls), 2)
+        self.assertTrue(helper.exists())
 
     def test_the_folder_classified_is_the_folder_copied_and_the_helper_runs_in_a_clean_setting(self):
         link = self.env.home / 'link'

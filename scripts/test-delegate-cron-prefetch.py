@@ -1443,6 +1443,32 @@ class PrefetchQueue(TickBase):
     def two_prs(self):
         self.world.route('/repos/o/r/pulls', [self.add_pr(1, '2999-01-02T00:00:00Z'), self.add_pr(2, '2999-01-01T00:00:00Z')])
 
+    def test_a_fetcher_module_that_will_not_load_leaves_the_queue_as_it_was(self):
+        self.two_prs()
+        self.catalog(self.prefetch_task('prs', PRS), max_runs=1)
+        self.fire()
+        before = self.env.state()
+        with mock.patch.object(self.env.dc, 'prefetch_module', side_effect=self.env.dc.CronError('not loaded')), \
+                self.assertRaises(self.env.dc.CronError):
+            self.env.tick(self.at(6, 31))
+        self.assertEqual(self.env.state(), before)
+
+    def test_a_queued_item_gets_a_slot_a_task_due_every_minute_would_take(self):
+        self.two_prs()
+        self.catalog(tdc.task('often', cron='* * * * *'), self.prefetch_task('prs', PRS), max_runs=1)
+        self.env.finish(0)
+        for minute in range(29, 36):
+            self.env.tick(self.at(6, minute))
+        self.assertNotIn('queue', self.env.state()['tasks']['prs'])
+
+    def test_run_of_a_fetching_task_says_started_only_when_a_run_started(self):
+        self.two_prs()
+        self.catalog(self.prefetch_task('prs', PRS))
+        self.env.cfg({'run_codes': [4, 4, 4, 4]})
+        code, out, _err = self.env.cli('run', 'prs')
+        self.assertNotIn('started:', out)
+        self.assertEqual(code, 1)
+
     def test_one_run_per_item_as_slots_free_and_the_daily_count(self):
         self.two_prs()
         self.catalog(self.prefetch_task('prs', PRS), max_runs=1)
