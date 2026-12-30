@@ -736,6 +736,7 @@ TEST_SCRIPTS := \
 	'.venv/bin/python3 -I scripts/test-aerospace-ffm-guard.py' \
 	'.venv/bin/python3 -I scripts/test-macos-wallpaper.py' \
 	'.venv/bin/python3 -I scripts/test-audit-policy.py' \
+	'.venv/bin/python3 -I scripts/test-bar-agent-tokens.py' \
 	'.venv/bin/python3 -I scripts/test-brew-update.py' \
 	'.venv/bin/python3 -I scripts/test-chrony-template.py' \
 	'.venv/bin/python3 -I scripts/test-kernel-cmdline.py' \

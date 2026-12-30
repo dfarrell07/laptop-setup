@@ -35,11 +35,14 @@ def delegate_runs(root):
         try:
             with open(plan, encoding='utf-8') as handle:
                 data = json.load(handle)
-            if not os.path.exists('/proc/%d' % int(data['pid'])):
-                continue
-            for number, target in enumerate(data['targets'], 1):
-                if not os.path.exists(os.path.join(run, '%d.status' % number)):
-                    running[target] += 1
+            # the pid may have been reused since the run died: its command line names the run folder
+            with open('/proc/%d/cmdline' % int(data['pid']), 'rb') as handle:
+                if os.fsencode(os.path.basename(run)) not in handle.read():
+                    continue
+            left = [target for number, target in enumerate(data['targets'], 1)
+                    if not os.path.exists(os.path.join(run, '%d.status' % number))]
+            # a chained run takes its targets one after another
+            running.update(left[:1] if data.get('chain') else left)
         except (OSError, ValueError, KeyError, TypeError):
             continue
     return running

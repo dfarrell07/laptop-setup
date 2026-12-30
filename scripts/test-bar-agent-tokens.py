@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """The sway bar's token-stats helper (roles/desktop/files/i3status-agent-tokens)."""
 import json
+import os
 import runpy
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-HELPER = runpy.run_path(str(Path(__file__).resolve().parent.parent / 'roles/desktop/files/i3status-agent-tokens'))
+PATH = Path(__file__).resolve().parent.parent / 'roles/desktop/files/i3status-agent-tokens'
+HELPER = runpy.run_path(str(PATH))
 NOW = 1_000_000
 
 
@@ -43,19 +47,42 @@ class AgentTokensTests(unittest.TestCase):
 
     def test_delegate_runs_count_only_unfinished_targets_of_a_live_supervisor(self):
         with tempfile.TemporaryDirectory() as root:
-            def run(name, pid, targets, *files):
+            def run(name, pid, targets, *files, **plan):
                 folder = Path(root) / name
                 folder.mkdir()
-                (folder / 'plan.json').write_text(json.dumps({'pid': pid, 'targets': targets}))
+                (folder / 'plan.json').write_text(json.dumps({'pid': pid, 'targets': targets, **plan}))
                 for file in files:
                     (folder / file).write_text('')
-            import os
-            run('live', os.getpid(), ['agy:personal', 'codex:work'], '1.status')
-            run('done', os.getpid(), ['agy:personal'], 'done')
+            def supervisor(name):
+                child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', str(Path(root) / name)])
+                self.addCleanup(child.wait)
+                self.addCleanup(child.kill)
+                return child.pid
+            run('live', supervisor('live'), ['agy:personal', 'codex:work'], '1.status')
+            run('chain', supervisor('chain'), ['claude:work', 'agy:personal'], chain=True)
+            run('done', supervisor('done'), ['agy:personal'], 'done')
             run('dead', 2 ** 30, ['agy:personal'])
+            run('reused', os.getpid(), ['agy:personal'])
             (Path(root) / 'broken').mkdir()
             (Path(root) / 'broken' / 'plan.json').write_text('{')
-            self.assertEqual(dict(HELPER['delegate_runs'](root)), {'codex:work': 1})
+            self.assertEqual(dict(HELPER['delegate_runs'](root)), {'codex:work': 1, 'claude:work': 1})
+
+    def test_the_command_reads_tk_and_exits_1_without_an_answer(self):
+        with tempfile.TemporaryDirectory() as home:
+            def helper():
+                return subprocess.run([sys.executable, str(PATH), 'claude=2', 'codex=0', 'agy=0'], capture_output=True,
+                                      text=True, timeout=30, env=dict(os.environ, HOME=home))
+            self.assertEqual((helper().returncode, helper().stdout), (1, ''))
+            tk = Path(home) / '.local/bin/tk'
+            tk.parent.mkdir(parents=True)
+            answer = json.dumps({'accounts': [account('claude:personal', 40)]})
+            for body, expected in (("echo '%s'" % answer, (0, '\tAI CLD 40\u00d72\n')), ('echo no', (1, '')),
+                                   ('exit 3', (1, ''))):
+                with self.subTest(body=body):
+                    tk.write_text('#!/bin/sh\n' + body + '\n')
+                    tk.chmod(0o755)
+                    result = helper()
+                    self.assertEqual((result.returncode, result.stdout), expected)
 
 
 if __name__ == '__main__':
