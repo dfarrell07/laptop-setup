@@ -232,6 +232,26 @@ agent_sessions() { # prints the text after "AI "; returns 2 when ps hangs (the c
        }' <<<"$out"
 }
 
+# Token stats: the helper beside this script turns tk's cached quota and the running agents into "COLOR<TAB>AI CLD 65x5 ..."
+# (roles/desktop/files/i3status-agent-tokens). Without it, tk or an answer, the plain counts stay.
+tokens_helper=${BASH_SOURCE[0]%/*}/agent-tokens
+tokens_at=-15
+tokens_out=
+agent_tokens() { # counts: the text agent_sessions printed; asked every 15 s
+  local c=0 x=0 g=0
+  [[ -x $tokens_helper ]] || return 0
+  ((SECONDS - tokens_at >= 15)) || return 0
+  tokens_at=$SECONDS
+  [[ $1 =~ Claude\ ([0-9]+) ]] && c=${BASH_REMATCH[1]}
+  [[ $1 =~ Codex\ ([0-9]+) ]] && x=${BASH_REMATCH[1]}
+  [[ $1 =~ Gemini\ ([0-9]+) ]] && g=${BASH_REMATCH[1]}
+  if bounded tokens 5 "$tokens_helper" "claude=$c" "codex=$x" "agy=$g" && [[ $bounded_out == *$'\t'* ]]; then
+    tokens_out=$bounded_out
+  else
+    tokens_out=
+  fi
+}
+
 # Automatic update jobs; "Update failed" shows while any of them is in the failed state (journalctl -u / --user -u <unit>).
 update_units=(dnf5-automatic.service dnf-automatic.service flatpak-update.service fwupd-refresh.service
   aide-rebaseline.service)
@@ -399,7 +419,21 @@ shrink_text() { # name text level: sets shrunk, the text at that level
         ((l >= 4)) && t=$v
       fi ;;
     agents)
-      if [[ $t != AI* ]]; then
+      # token stats: ×0 goes first, then the accounts on pace (never one marked "!"), then the "AI"
+      if [[ $t == "AI "*×* ]]; then
+        if ((l >= 1)); then
+          set -- ${t#AI }
+          t=
+          while (($# >= 2)); do
+            v=${2/%×0/}
+            [[ $2 == *×0! ]] && v=$2
+            ((l >= 2)) && [[ $2 != *! ]] || t+="${t:+ }$1 $v"
+            shift 2
+          done
+          t=${t:-ok}
+          ((l >= 5)) || t="AI $t"
+        fi
+      elif [[ $t != AI* ]]; then
         set -- $t
         while (($# >= 2)); do
           case $1 in Claude) c=$2 ;; Codex) x=$2 ;; Gemini) g=$2 ;; esac
@@ -741,7 +775,14 @@ i3status --config "$HOME/.config/i3status/config" </dev/null | {
       if (($? == 2)); then agents_skip_at=$SECONDS; else agents=$out; fi
     fi
     # The provider names say what the field is, so "AI" only stands in front of the bare zero
-    if [[ $agents == *[A-Za-z]* ]]; then tail_fields+="$(field agents "$agents"),"; else tail_fields+="$(field agents "AI $agents"),"; fi
+    agent_tokens "$agents"
+    if [[ -n $tokens_out ]]; then
+      case ${tokens_out%%$'\t'*} in
+        red) tail_fields+="$(field agents "${tokens_out#*$'\t'}" "$red")," ;;
+        yellow) tail_fields+="$(field agents "${tokens_out#*$'\t'}" "$yellow")," ;;
+        *) tail_fields+="$(field agents "${tokens_out#*$'\t'}")," ;;
+      esac
+    elif [[ $agents == *[A-Za-z]* ]]; then tail_fields+="$(field agents "$agents"),"; else tail_fields+="$(field agents "AI $agents"),"; fi
     if ((show_vpn)); then vpn_fields; tail_fields+=$vpn_cache; fi
     net_update
     tail_fields+=$net_field

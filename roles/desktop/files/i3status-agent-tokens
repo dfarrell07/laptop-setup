@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+# Managed by Ansible (laptop-setup desktop role).
+"""The sway bar's agent field: every subscription tk knows, its share left and the agents running on it.
+
+usage: i3status-agent-tokens claude=N codex=N agy=N   (terminals running each CLI, counted by the bar)
+prints: COLOR<TAB>AI CLD 65x5 CLD2 98x0! ...   COLOR is empty, yellow (will lapse) or red (will lapse within 48 h with
+nothing running on it). Exits 1 when tk gives nothing, and the bar shows its plain counts.
+
+"!" behind pace, so part of the window will go unused; "h" the figure is a shorter window's, under 20 and the lower;
+"?" no reading, or one older than 2 h. Reads tk's cache only (never --fresh, which makes real requests) and delegate's run
+folders; no process environment.
+"""
+import collections
+import glob
+import json
+import os
+import subprocess
+import sys
+import time
+
+LABELS = {'claude:personal': 'CLD', 'claude:personal2': 'CLD2', 'claude:work': 'CLDW', 'codex:personal': 'CDX',
+          'codex:personal2': 'CDX2', 'codex:work': 'CDXW', 'agy:personal': 'GEM', 'agy:personal2': 'GEM2',
+          'agy-claude:personal': 'AGC'}
+WEEK = 7 * 86400
+STALE = 2 * 3600
+
+
+def delegate_runs(root):
+    """Running delegate runs per target: a run folder with a plan, no "done" file and a live supervisor."""
+    running = collections.Counter()
+    for plan in glob.glob(os.path.join(glob.escape(root), '*', 'plan.json')):
+        run = os.path.dirname(plan)
+        if os.path.exists(os.path.join(run, 'done')):
+            continue
+        try:
+            with open(plan, encoding='utf-8') as handle:
+                data = json.load(handle)
+            if not os.path.exists('/proc/%d' % int(data['pid'])):
+                continue
+            for number, target in enumerate(data['targets'], 1):
+                if not os.path.exists(os.path.join(run, '%d.status' % number)):
+                    running[target] += 1
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return running
+
+
+def entry(account, running, now):
+    """(text, color) for one account, or None for one with no quota window and nothing running on it."""
+    target = account.get('target', '')
+    label = LABELS.get(target) or target.replace(':', '-')
+    pools = [p for p in account.get('pools') or [] if isinstance(p.get('left'), (int, float))]
+    count = running.get(target, 0)
+    age = account.get('age')
+    if not pools:
+        return ('%s ?\u00d7%d' % (label, count), '') if count else None
+    if age is None or age > STALE:
+        return '%s ?\u00d7%d' % (label, count), ''
+    long = [p for p in pools if (p.get('window') or 0) >= WEEK] or pools
+    main = min(long, key=lambda p: p['left'])
+    left, unit = main['left'], ''
+    short = [p['left'] for p in pools if p not in long]
+    if short and min(short) < 20 and min(short) < left:
+        left, unit = min(short), 'h'
+    text = '%s %d%s\u00d7%d' % (label, left, unit, count)
+    if not any(p.get('state') == 'behind' for p in account.get('plan') or []):
+        return text, ''
+    reset = main.get('reset')
+    urgent = not count and isinstance(reset, (int, float)) and 0 <= reset - now < 48 * 3600
+    return text + '!', 'red' if urgent else 'yellow'
+
+
+def line(data, terminals, runs, now):
+    running = collections.Counter(runs)
+    for tool, target in (('claude', 'claude:personal'), ('codex', 'codex:personal'), ('agy', 'agy:personal')):
+        running[target] += terminals.get(tool, 0)
+    entries = [e for e in (entry(a, running, now) for a in data['accounts']) if e]
+    if not entries:
+        return None
+    order = list(LABELS.values())
+    entries.sort(key=lambda e: order.index(e[0].split()[0]) if e[0].split()[0] in order else len(order))
+    colors = {color for _, color in entries}
+    color = 'red' if 'red' in colors else 'yellow' if 'yellow' in colors else ''
+    return color, 'AI ' + ' '.join(text for text, _ in entries)
+
+
+def main(argv):
+    terminals = {}
+    for arg in argv:
+        tool, _, count = arg.partition('=')
+        terminals[tool] = int(count or 0)
+    home = os.path.expanduser('~')
+    try:
+        out = subprocess.run([os.path.join(home, '.local/bin/tk'), '--json'], stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, timeout=4, check=True).stdout
+        result = line(json.loads(out), terminals, delegate_runs(os.path.join(home, '.cache/delegate/runs')), time.time())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+        return 1
+    if not result:
+        return 1
+    print('%s\t%s' % result)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

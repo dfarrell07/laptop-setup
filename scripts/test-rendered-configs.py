@@ -724,6 +724,26 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertRegex(line, r'^order \+= "[^"]+"$')
 
     @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3')
+    def test_bar_shows_the_token_helpers_line_and_shrinks_it_without_losing_a_marked_account(self):
+        line = 'AI CLD 61\u00d73 CLD2 98\u00d70! CDX 33\u00d71! GEM 16\u00d70'
+        ps = 'printf "pts/0 claude claude\\n"'
+        with tempfile.TemporaryDirectory() as name:
+            helper = Path(name) / 'agent-tokens'
+            helper.write_text('#!/bin/sh\n[ "$1" = claude=1 ] && printf "red\\t%s\\n" "' + line + '"\n')
+            helper.chmod(0o755)
+            arrays, _ = self.run_bar(self.read('bar_status'), name, ['[{"name":"wireless","full_text":"WIFI"}]'],
+                                     stubs={'ps': ps})
+        field = next(f for f in arrays[0] if f['name'] == 'agents')
+        self.assertEqual((field['full_text'], 'color' in field), (line, True))
+        shrink = re.search(r'^shrink_text\(\).*?^}', self.read('bar_status'), re.M | re.S).group(0)
+        for level, expected in ((1, 'AI CLD 61\u00d73 CLD2 98\u00d70! CDX 33\u00d71! GEM 16'),
+                                (2, 'AI CLD2 98\u00d70! CDX 33\u00d71!'), (5, 'CLD2 98\u00d70! CDX 33\u00d71!')):
+            with self.subTest(level=level):
+                out = subprocess.run(['bash', '-c', shrink + '\nshrink_text agents "$1" "$2"; printf %s "$shrunk"', 'bash',
+                                      line, str(level)], capture_output=True, text=True, check=True,
+                                     env=dict(os.environ, LC_ALL='C.UTF-8')).stdout
+                self.assertEqual(out, expected)
+
     def test_bar_counts_rootless_containers_and_agents_by_provider(self):
         daemons = ('pts/6    claude claude remote-control --name h-claude-personal\\n'
                    'pts/7    codex /opt/bin/codex remote-control --no-daemon\\n'

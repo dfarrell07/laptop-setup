@@ -74,6 +74,7 @@ rollout_catalog:
     desc: GNOME, sway, i3 or AeroSpace configuration
     paths: [roles/desktop/tasks/main.yml, roles/desktop/tasks/macos_*.yml, roles/desktop/defaults/main.yml,
             roles/desktop/files/agent-layout.py, roles/desktop/files/aerospace-ffm-guard.py,
+            roles/desktop/files/i3status-agent-tokens,
             roles/desktop/files/terminal_profiles.py, roles/desktop/files/macos_wallpaper.py,
             roles/desktop/templates/**,
             roles/common/tasks/launchd-agent.yml, common/tasks/become_probe.yml,
@@ -81,7 +82,8 @@ rollout_catalog:
             common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
             common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
             common/tasks/csb-report.yml]
-    user_paths: [roles/desktop/tasks/macos_bar.yml, roles/desktop/templates/sketchybar*, roles/desktop/templates/i3status*]
+    user_paths: [roles/desktop/tasks/macos_bar.yml, roles/desktop/templates/sketchybar*, roles/desktop/templates/i3status*,
+                 roles/desktop/files/i3status-agent-tokens]
     risk: low
     # scroll-direction is macOS-only here: a sway-only Linux host has no GNOME to check, and --only treats SKIP as failed
     verify_macos: [macos-firewall, macos-always-on, macos-auto-updates, macos-hostname, macos-screen, macos-remote-access,
