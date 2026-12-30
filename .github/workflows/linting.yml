@@ -237,9 +237,11 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          # The live comparison asks Galaxy about every vendored archive, so a Galaxy outage blocked every pull request
-          # (2026-12-29). It runs when a change touches what it reads (the archives and their sums, requirements, the
-          # check scripts, the CI setup and workflows) and daily on main (galaxy-live.yml). Only the literal output
+          # The live comparison asks Galaxy about every vendored archive, so a Galaxy outage blocked every pull
+          # request (2026-12-29). It runs when a change touches what it reads (the archives and their sums,
+          # requirements, the check scripts) and daily on main (galaxy-live.yml). The Makefile and .github/ are not
+          # inputs to it. A change to this workflow runs its own version of the check, so review is the control there
+          # (test-workflow-guards.py catches accidental weakening). Only the literal output
           # `false` skips it: a doubt of any kind, an unknown event, a base that cannot be found, an empty list, a
           # crash of this step, leaves it on. A push to main always runs it (pending runs of rapid pushes are cancelled,
           # so a push's own diff is not the whole story). The local SHA256SUMS and runtime checks never depend on this
@@ -247,7 +249,7 @@ jobs:
           set -uo pipefail
           live=true
           reason='the changed files could not be determined'
-          READ='^(collections-dist(/|$)|requirements\.yml$|(GNU)?makefile$|\.gpg-enforcement$|(.*/)?\.git(attributes|modules)$|\.github/|molecule/[^/]+/(collections|requirements)\.yml$'
+          READ='^(collections-dist(/|$)|requirements\.yml$|\.gpg-enforcement$|(.*/)?\.git(attributes|modules)$|molecule/[^/]+/(collections|requirements)\.yml$'
           READ+='|scripts/(verify-collections|verify-vendor-tarball)[^/]*$|scripts/(gen-collection-manifest\.py|gpg-policy\.sh)$)'
           sha='^([0-9a-f]{40}|[0-9a-f]{64})$'
           names() { git -c core.quotePath=off diff --name-only --no-renames --ignore-submodules=none -z "$1" "$2" | tr '\0' '\n'; }
@@ -267,7 +269,7 @@ jobs:
                 reason='the list of changed files could not be matched'
               elif grep -q . <<< "$changed"; then
                 live=false
-                reason='no vendored collection, requirements file, check script, CI setup or workflow changed'
+                reason='no vendored collection, requirements file or check script changed'
               else
                 reason='the list of changed files is empty'
               fi

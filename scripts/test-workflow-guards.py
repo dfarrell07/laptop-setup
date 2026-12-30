@@ -368,16 +368,15 @@ class GalaxyLiveCheckTests(unittest.TestCase):
     ZERO = '0' * 40
     GIT_ENV = dict(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1', GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@example.invalid',
                    GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@example.invalid')
-    # Everything the Collections Integrity step runs or reads, and what installs the collections the other jobs use
+    # What the live comparison reads, and what changes how those files check out
     READ = ['collections-dist/community-general-13.5.0.tar.gz', 'collections-dist/SHA256SUMS', 'collections-dist/SHA256SUMS.asc',
             'collections-dist/PYTHON_MANIFEST.json', 'collections-dist/signing-key.asc', 'collections-dist/new-1.0.0.tar.gz',
             'requirements.yml', 'scripts/verify-collections-galaxy.sh', 'scripts/verify-collections-galaxy.sh.sha256',
             'scripts/verify-collections.sh', 'scripts/verify-collections.sh.sha256', 'scripts/verify-vendor-tarball.sh',
             'scripts/gen-collection-manifest.py', 'scripts/gpg-policy.sh', '.gpg-enforcement',
-            '.github/workflows/linting.yml', '.github/workflows/galaxy-live.yml', '.github/workflows/molecule.yml',
-            '.github/actions/ci-setup/action.yml', '.github/scripts/x.sh', 'molecule/fedora/collections.yml',
-            'molecule/x/requirements.yml', 'Makefile', 'GNUmakefile', 'makefile', '.gitattributes', 'roles/x/.gitattributes', '.gitmodules']
-    NOT_READ = ['docs/x.md', 'README.md', 'SECURITY.md', 'Makefile.bak', 'roles/Makefile', 'roles/system/tasks/main.yml', 'scripts/pr-land.py',
+            'molecule/fedora/collections.yml', 'molecule/x/requirements.yml', '.gitattributes', 'roles/x/.gitattributes', '.gitmodules']
+    NOT_READ = ['docs/x.md', 'README.md', 'SECURITY.md', 'Makefile', 'GNUmakefile', '.github/workflows/linting.yml',
+                '.github/workflows/galaxy-live.yml', '.github/actions/ci-setup/action.yml', 'roles/system/tasks/main.yml', 'scripts/pr-land.py',
                 'scripts/test-verify-collections-galaxy.py', 'scripts/verify-collection.txt', 'scripts/not-gpg-policy.sh',
                 'molecule/fedora/converge.yml', 'molecule/fedora/deep/collections.yml', 'my-collections-dist/x', 'requirements.yml.bak', 'collections-dist-old/x']
 
@@ -465,12 +464,12 @@ class GalaxyLiveCheckTests(unittest.TestCase):
         body = 'the same content on both sides\n' * 8
         for src, dst in [('collections-dist/x.tar.gz', 'docs/x.tar.gz'), ('docs/x.tar.gz', 'collections-dist/x.tar.gz'),
                          ('scripts/verify-collections-galaxy.sh', 'scripts/old/verify.sh'), ('requirements.yml', 'docs/r.yml'),
-                         ('.github/workflows/linting.yml', 'docs/linting.yml')]:
+                         ('scripts/gpg-policy.sh', 'docs/gpg-policy.sh')]:
             with self.subTest(src=src, dst=dst):
                 self.assertEqual(self.scope({src: body}, {dst: body})[0], 'true')
 
     def test_path_spelling_does_not_hide_a_read_file(self):
-        for path in ['Collections-Dist/x.tar.gz', 'COLLECTIONS-DIST/SHA256SUMS', 'Requirements.YML', '.GitHub/workflows/linting.yml',
+        for path in ['Collections-Dist/x.tar.gz', 'COLLECTIONS-DIST/SHA256SUMS', 'Requirements.YML', 'Scripts/GPG-Policy.sh',
                      'collections-dist/dir name/é ü.tar.gz', 'collections-dist/a\nb', 'docs/a\ncollections-dist/b', 'collections-dist/"q"']:
             with self.subTest(path=path):
                 self.assertEqual(self.scope({'docs/a.md': 'a\n'}, {'docs/a.md': 'a\n', path: 'x\n'})[0], 'true')
