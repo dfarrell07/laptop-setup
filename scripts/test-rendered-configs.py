@@ -1757,7 +1757,8 @@ class RenderedConfigTests(unittest.TestCase):
 
         for names, expected in (
                 (('TAILSCALE', 'WT0', 'One', 'one'), ['NetBird up', 'One up']),
-                (('A', 'B', 'C', 'D', 'E', 'F'), ['A up', 'B up', 'C up', 'D up, E up, F up'])):
+                (('A', 'B', 'C', 'D', 'E', 'F'), ['A up', 'B up', 'C up', 'D up, E up, F up']),
+                (('A|B', 'A', 'C*', 'Cx'), ['A|B up', 'A up', 'C* up', 'Cx up'])):
             with self.subTest(names=names), tempfile.TemporaryDirectory() as name:
                 items = self.run_sketchybar_script('sketchybar_status', {
                     '__dir': name, **quiet, 'netbird': 'exit 1', 'tailscale': 'echo \'"BackendState": "Running"\'',
