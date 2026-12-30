@@ -2,7 +2,8 @@
 
 What updates itself on a provisioned Linux machine or Mac, how, and where to look when it fails. The rule on both:
 automation installs updates, and restarting to apply one is the owner's only step. Every update job logs to the
-journal, and the sway/i3 status bar shows **Update failed** in red while any of them is in the failed state. None of them
+journal (macOS: to log files, mostly in `~/.local/state/log/`).
+The sway/i3 status bar shows **Update failed** in red while any of them is in the failed state. None of them
 reboots: when a kernel or core library update lands, the bar shows **Restart to update** in yellow and you restart when it
 suits you. On macOS the bar shows **Install macOS `<version>`** while Software Update has a macOS update waiting (click it
 and use Software Update's button: a plain restart installs nothing), or **Update available** for anything else it has
