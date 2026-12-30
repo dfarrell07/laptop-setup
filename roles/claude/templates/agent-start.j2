@@ -42,7 +42,7 @@ LOG=$STATE/agent-start.log
 MAX_PROMPT=100000 # bytes: the prompt becomes one argument, and Linux caps one argument at 128 KiB
 SETTLE=${AGENT_START_SETTLE:-20} # tenths of a second run waits for a harness that exits at once
 RAN_OK=${AGENT_START_RAN:-60} # seconds a revived harness must run for its end to count as its own, not a failed try
-REVIVE_TRIES=${AGENT_START_REVIVE_TRIES:-24} # login revive tries a session gets (5 minutes apart) before it is left for a manual one
+REVIVE_TRIES=${AGENT_START_REVIVE_TRIES:-96} # login revive tries a session gets (5 minutes apart: 8 hours, a night with the keyring still locked) before it is left for a manual one
 RESULT_IDLE=${AGENT_START_RESULT_IDLE:-600} # seconds reap waits after a session wrote its result
 # seconds a finished --keep session idles before reap parks it: long, the owner may be in it over Remote Control
 KEEP_IDLE=${AGENT_START_KEEP_IDLE:-43200}
@@ -1703,6 +1703,17 @@ typed_lately() {
 	case $rc in 0) return 0 ;; 3) return 1 ;; *) return 2 ;; esac
 }
 
+# The login revive tries session $1 has had: its mark's count, 0 when the last was over 6 hours ago, or the mark is empty
+# (an older version's) or malformed
+revive_tries() {
+	local tries=0
+	if [ -e "$STATE/$1/revive-try" ] && [ -z "$(find "$STATE/$1/revive-try" -mmin +360 2>/dev/null)" ]; then
+		read -r _ tries < "$STATE/$1/revive-try" || :
+	fi
+	case $tries in '' | *[!0-9]*) tries=0 ;; esac
+	echo "$tries"
+}
+
 # restart S FILE runs the same stop and start as resume, but the new harness is a fresh conversation told to continue
 # from the handoff FILE (docs/agent-config.md "Restart before compaction").
 # resume S ID: continue conversation ID (claude --resume) of session S, which this script started, in S's own folder,
@@ -1720,16 +1731,16 @@ resume_session() {
 		valid_handoff "$id" || die "refused: $id is not a session's handoff file (agent-handoff path)"
 	fi
 	case $want in *[!0-9]*) die "usage: agent-start resume S --session-id UUID [--pid P]" 2 ;; esac
-	valid_sdir "$sdir" || die "refused: $sdir is not a state directory agent-start made"
+	valid_sdir "$sdir" || die "refused: $sdir is not a state directory agent-start made" "${REVIVE:+4}"
 	meta_load "$sdir"
-	case $M_pair in claude/*) ;; *) die "refused: only a claude session resumes ($s runs on ${M_pair:-?})" ;; esac
-	case $M_via in '' | manager | swarm) ;; *) die "refused: via=$M_via in $sdir/meta" ;; esac
+	case $M_pair in claude/*) ;; *) die "refused: only a claude session resumes ($s runs on ${M_pair:-?})" "${REVIVE:+4}" ;; esac
+	case $M_via in '' | manager | swarm) ;; *) die "refused: via=$M_via in $sdir/meta" "${REVIVE:+4}" ;; esac
 	# a session that wrote its result is done: reap would stop its successor, told to work on, 10 idle minutes later
 	[ "$kind" = resume ] || [ "$M_via" = swarm ] || [ -n "$M_keep" ] || [ ! -e "$RESULTS/$s.md" ] || die "refused: $s wrote its result, so it is done"
 	start=$(meta_get "$sdir" start)
 	[ -d "$start" ] && [ ! -L "$start" ] || die "refused: its folder $start is gone, so the conversation has nowhere to continue" "${REVIVE:+4}"
 	title=$M_title
-	[ -z "$title" ] || valid_title "$title" || die "refused: title in $sdir/meta"
+	[ -z "$title" ] || valid_title "$title" || die "refused: title in $sdir/meta" "${REVIVE:+4}"
 	SESSION=$s
 	short_lock_wait
 	lock
@@ -1744,11 +1755,7 @@ resume_session() {
 		# a launch that fails leaves exited:N as an owner's own end would: this mark lets the next try tell them apart. It
 		# holds the seconds its harness must run for its end to count as its own, and the tries made (counted afresh when
 		# the last was over 6 hours ago, and from an empty mark an older version left)
-		tries=0
-		if [ -e "$sdir/revive-try" ] && [ -z "$(find "$sdir/revive-try" -mmin +360 2>/dev/null)" ]; then
-			read -r _ tries < "$sdir/revive-try" || :
-		fi
-		case $tries in '' | *[!0-9]*) tries=0 ;; esac
+		tries=$(revive_tries "$s")
 		# a session that cannot start (its harness dies at once on every try) must not be tried, and leave a failure note, forever
 		[ "$tries" -lt "$REVIVE_TRIES" ] || { unlock; die "refused: $s failed $tries revive tries in a row, so the login revive leaves it (agent-start revive $s tries it again)" "${REVIVE:+4}"; }
 		printf '%s %s\n' "$RAN_OK" $((tries + 1)) > "$sdir/revive-try"
@@ -2375,7 +2382,7 @@ cut_off() {
 }
 
 revive() {
-	local s id rc=0 dry='' one='' login pending='' left end
+	local s id rc=0 dry='' one='' login pending='' left end start
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--dry-run) dry=1 ;;
@@ -2398,7 +2405,14 @@ revive() {
 		fi
 		id=$(head -n 1 "$STATE/$s/conversation" 2>/dev/null)
 		valid_uuid "$id" || { echo "cannot revive $s: no conversation id recorded" >&2; [ -z "$one" ] || rc=1; continue; }
-		if [ -n "$dry" ]; then echo "would revive $s"; continue; fi
+		if [ -n "$dry" ]; then
+			# what the real run refuses for good (exit 4 below) is not "would revive": a caller counting those would wait for a session no try brings back
+			start=$(meta_get "$STATE/$s" start)
+			if [ ! -d "$start" ] || [ -L "$start" ]; then echo "left: $s (its folder is gone)"
+			elif [ -z "$one" ] && [ "$(revive_tries "$s")" -ge "$REVIVE_TRIES" ]; then echo "left: $s (it has failed every revive try)"
+			else echo "would revive $s"; fi
+			continue
+		fi
 		log "revive $s"
 		# a try that fails leaves revive-try (written in resume_session, taken away by launch), so the next one is made
 		login=1
@@ -2429,6 +2443,14 @@ revive() {
 		done
 		pending=$left
 		[ -z "$pending" ] || sleep 1
+	done
+	# at the deadline: a harness still there has stayed up, and its tries are over (a reboot that cuts it off starts the
+	# count afresh); one that is gone with no exit code (its tmux server died) has not
+	[ -z "$pending" ] || load_live
+	for s in $pending; do
+		[ -e "$STATE/$s/revive-try" ] || continue # its harness ran long enough and ended meanwhile: the launch took the mark away
+		if alive "$s"; then rm -f "$STATE/$s/revive-try"
+		else echo "revive $s: its session ended before it had run $RAN_OK seconds" >&2; rc=1; fi
 	done
 	return "$rc"
 }

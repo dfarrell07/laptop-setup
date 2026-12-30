@@ -3124,7 +3124,7 @@ esac
         # a failed boot try (late network, the run lock held) is made again
         self.assertIn('\nRestart=on-failure\n', service)
         self.assertIn('\nRestartSec=5min\n', service)
-        # a locked keyring refuses open and personal sessions until the owner logs in, however many hours that is: no start
+        # a locked keyring refuses open and personal sessions until the owner logs in (the sweep keeps trying for 8 hours): no start
         # limit (its window is fixed, so a long try would reopen it), and exit 0 once nothing is left to bring back ends it
         self.assertIn('\nStartLimitIntervalSec=0\n', service)
         self.assertNotIn('StartLimitBurst', service)

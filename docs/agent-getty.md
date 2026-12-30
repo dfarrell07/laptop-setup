@@ -165,7 +165,7 @@ by itself.
 - At default.target, `agent-start-revive.service` (after `nm-online`, 60 s at most) brings back every `--keep` session the
   reboot cut off. If it fails (no lock, no memory, a keyring still locked until you log in, a harness that exits within
   a minute): tried again at most every 5 minutes until nothing it can bring back is left (a session whose folder is gone,
-  or that has had 24 tries, is said once per try and asks for no retry; `agent-start revive S` tries it by name); a
+  or that has had 96 tries, is said once per try and asks for no retry; `agent-start revive S` tries it by name); a
   session whose harness ended by itself (an exit code that is not a signal's) is not started again. The sweep takes a
   minute: it waits for each harness to stay up that long.
 - 5 minutes in, `agentd-restart.timer` (every 30 s) finishes a restart the reboot cut off. If it fails: tried again for
