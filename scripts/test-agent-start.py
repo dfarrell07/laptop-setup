@@ -4678,19 +4678,36 @@ class AgentStartResume(AgentStartBase):
     def test_a_one_shot_started_while_revive_waits_for_the_lock_holds_the_old_session_back(self):
         self.title_taken_at_the_lock([])
 
-    def title_taken_at_the_lock(self, keep):
+    def test_a_sweep_that_made_no_try_for_a_title_parks_no_older_session_of_it(self):
+        self.title_taken_at_the_lock([], older=True)
+
+    def title_taken_at_the_lock(self, keep, older=False):
         # at boot the swarm's ensure holds the lock while it starts an agent; revive, past its look at the titles, waits for it
         self.started(extra=['--keep', '--title', 'Chief'])
         self.assertTrue(wait_for(lambda: len(self.calls()) == 1))
         self.reboot()
         other = S[:-2] + 'zz'
+        third = S[:-2] + 'aa'  # older than S, of the same title: the sweep reaches it after S
+        if older:
+            self.started(name='aa', extra=['--keep', '--title', 'Third'])
+            self.reboot()
+            meta = self.state() / third / 'meta'
+            meta.write_text(meta.read_text().replace('title=Third', 'title=Chief'))
+            meta.write_text(re.sub(r'(?m)^started=\d+', 'started=1', meta.read_text()))
+            (meta.parent / 'meta.sum').write_text(self.digest(meta.parent))
         self.started(name='zz', extra=[*keep, '--title', 'Other'])
         mark = self.state() / S / 'revive-try'  # of an earlier failed try
         mark.write_text('4 1\n')
         lock = open(self.state() / 'lock.flock', 'a')
         self.addCleanup(lock.close)
         fcntl.flock(lock, fcntl.LOCK_EX)
-        waiting = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'revive'], env=self.env(),
+        script = 'agent-start'
+        if older:  # the one-shot is gone by the time the sweep reaches the older session
+            said = 'echo "not revived: $s (a session started meanwhile has its title)"; '
+            script, text = 'agent-start-mut', (self.out / 'agent-start').read_text()
+            self.assertEqual(text.count(said), 1)
+            (self.out / script).write_text(text.replace(said, said + f': >"$STATE/{other}/meta"; '))
+        waiting = subprocess.Popen(['/bin/bash', str(self.out / script), 'revive'], env=self.env(),
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.work)
         log = self.state() / 'agent-start.log'
         self.assertTrue(wait_for(lambda: f'revive {S}' in log.read_text()))
@@ -4701,6 +4718,10 @@ class AgentStartResume(AgentStartBase):
         out, err = waiting.communicate(timeout=60)
         self.assertEqual(waiting.returncode, 0, out + err)
         self.assertIn(f'not revived: {S} ', out)
+        if older:
+            self.assertIn(f'not revived: {third} ', out)
+            self.assertFalse((self.state() / third / 'parked').exists(), out)
+            return
         self.assertEqual(self.sessions(), [other])
         self.assertEqual((self.state() / S / 'parked').exists(), bool(keep))  # a one-shot only holds it back
         self.assertEqual(mark.exists(), not keep)  # no try was made, so an earlier one's mark still says to make one

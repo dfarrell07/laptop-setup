@@ -2533,7 +2533,7 @@ cut_off() {
 }
 
 revive() {
-	local s id title='' rc=0 dry='' one='' login pending='' left end start st tried=''
+	local s id title='' rc=0 dry='' one='' login pending='' left end start st tried='' deferred=''
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--dry-run) dry=1 ;;
@@ -2563,6 +2563,9 @@ revive() {
 				echo "not revived: $s (a running session has its title; agent-start revive $s continues it anyway)"
 				continue
 			fi
+			if [ -n "$title" ] && LIVE='' title_taken "$title" "$deferred"; then
+				echo "not revived: $s (a newer session of its title waits for the next sweep)"; continue
+			fi
 			# one try per title and sweep: a newer one that failed gets the title on the next try, not an older one now
 			if [ -n "$title" ] && LIVE='' title_taken "$title" "$tried"; then # as run compares titles
 				[ -n "$dry" ] || supersede "$s"
@@ -2584,15 +2587,15 @@ revive() {
 		login=1
 		[ -z "$one" ] || login=''
 		# exit 4 is a refusal no later try can change (its folder is gone, or it has failed every try): it asks for no retry
+		st=0
 		if (REVIVE=1 REVIVE_LOGIN=$login REVIVE_TITLE=$title resume_session "$s" "$id"); then
-			st=0
 			[ -z "$login" ] || [ ! -e "$STATE/$s/revive-try" ] || pending="$pending $s"
 		else
 			st=$?
 			[ "$st" = 6 ] || { [ "$st" = 4 ] && [ -z "$one" ]; } || rc=1
 		fi
-		# refused for good (4): an older session of the title may have it
-		[ "$st" = 4 ] || tried+="$title"$'\n'
+		# refused for good (4): an older session of the title may have it. No try made (6): none is, but none is parked either
+		if [ "$st" = 6 ]; then deferred+="$title"$'\n'; elif [ "$st" != 4 ]; then tried+="$title"$'\n'; fi
 	done
 	# a try is made once its harness has stayed up RAN_OK seconds (or its end was the owner's: the launch took the mark
 	# away). One that ends first, after the settle, fails as one that ends at once would, and the unit that runs this
