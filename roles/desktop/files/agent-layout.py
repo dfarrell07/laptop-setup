@@ -1631,31 +1631,34 @@ def show(config, project):
                 print(f"{name}: {app} did not open a window", file=sys.stderr)
                 rc = 1
                 continue
-            if not terminal_app and before is not None:
+            if not terminal_app:
                 state["pending"][s["key"]] = pending_open(before)
                 state["seen"].append(s["key"])
                 daemon.save(state)
         where = " (not moved: AeroSpace not found)"
-        for _ in range(25 if aero else 0):  # the window appears a moment after open returns
+        if aero and before is None:
+            where = " (not moved: AeroSpace did not answer)"
+        for _ in range(25 if before is not None else 0):  # the window appears a moment after open returns
             time.sleep(0.2)
             with mac_state_lock():
                 state = load_mac_state()
-                if not terminal_app and before is not None and s["key"] not in state["pending"]:
-                    where = ""
-                    break
                 windows = daemon.windows(aero)
                 if windows is None:
                     where = " (not moved: AeroSpace did not answer)"
                     continue
                 if terminal_app:
-                    new = [w["window-id"] for w in windows if before is not None and w["window-id"] not in before
+                    new = [w["window-id"] for w in windows if w["window-id"] not in before
                            and w.get("window-title") == VIEWER + s["name"]]
                     wid = new[0] if len(new) == 1 else None
                 else:  # the title can appear before tmux attaches: keep it pending until then
                     wid = daemon.client_windows([s], windows, ps_procs()).get(s["key"])
-                if wid is None or before is None or wid in before:
+                if wid is None or wid in before:
                     where = " (not moved: AeroSpace did not show its window)"
                     continue
+                if not terminal_app and s["key"] not in state["pending"]:
+                    # A poll may have placed it, or the deadline passed while we waited for the lock.
+                    where = "" if wid in placed_windows(state, windows) else " (not moved: no placement recorded)"
+                    break
                 placed = daemon.place(aero, s, wid, sessions, {s["key"]: wid}, windows, state)
                 if placed:
                     state["pending"].pop(s["key"], None)
@@ -1681,7 +1684,7 @@ def mac_state_lock():
         yield
 
 
-def load_mac_state():
+def load_mac_state(expire=True):
     """seen: keys of the sessions that have had their window. pending: key -> prior window ids, deadline and polls until
     placed. projects: project -> its workspaces. apps: id of a window the daemon placed -> its application's pid.
     hop: window id -> the workspace it leaves HOP for. focus: key of a pending window -> the window that had the focus
@@ -1699,7 +1702,9 @@ def load_mac_state():
         state.update((k, data[k]) for k in state if k in data)
         # Older poll counts alone cannot tell a new window from a manual attach in an existing one.
         now = time.time()
-        state["pending"] = {k: v for k, v in state["pending"].items() if isinstance(v, dict) and v["until"] > now}
+        # Without a prior list, show can block duplicates but no poll can safely claim the window.
+        dropped = [k for k, v in state["pending"].items()
+                   if not isinstance(v, dict) or ((expire or v["before"] is None) and v["until"] <= now)]
         state["projects"] = {p: n if isinstance(n, list) else [n] for p, n in state["projects"].items()}
     except OSError:
         pass
@@ -1707,6 +1712,13 @@ def load_mac_state():
         log(f"{path} does not parse; moved to {path.name}.corrupt")
         with contextlib.suppress(OSError):
             path.replace(path.with_name(MAC_STATE + ".corrupt"))
+    else:
+        for key in dropped:
+            log(f"{printable(key)}: gave up waiting for its window")
+            del state["pending"][key]
+            state["focus"].pop(key, None)
+        if dropped:
+            write_state(MAC_STATE, state)
     return state
 
 
@@ -1813,8 +1825,8 @@ class MacDaemon:
     def locked_poll(self):
         if screen_locked():  # AeroSpace would see no new window
             return
-        state = load_mac_state()
         off = paused() or not self.config["open_started"]
+        state = load_mac_state(expire=off)
         if off and state["focus"]:  # after a pause the focus is wherever Daniel put it
             state["focus"] = {}
             self.save(state)
@@ -1861,7 +1873,7 @@ class MacDaemon:
         # a session that left the screen, or has no agent for now, starts its STABLE wait again
         self.since = {k: t for k, t in (self.since or {}).items() if k in by_key and by_key[k]["shown"]}
         for key in list(state["pending"]):
-            if key in by_key:
+            if key in by_key and state["pending"][key]["before"] is not None:
                 self.try_place(aero, by_key[key], sessions, state, count=True)
         self.clear_reserved(aero, sessions, state)
         caps = self.capacities(aero, display_widths())
