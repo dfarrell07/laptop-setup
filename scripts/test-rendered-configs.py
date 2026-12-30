@@ -1665,14 +1665,16 @@ class RenderedConfigTests(unittest.TestCase):
 
     def test_sketchybar_reads_cpu_load_and_ram_after_the_slow_probes(self):
         with tempfile.TemporaryDirectory() as name:
-            quiet = ('pmset', 'osascript', 'ps', 'podman', 'scutil', 'route', 'ipconfig', 'networksetup', 'netstat',
-                     'defaults', 'system_profiler', 'ioreg', 'tailscale')
-            stubs = {'__dir': name, **{c: 'exit 1' for c in quiet},
-                     **{c: f"echo {c} >>'{name}/order'; exit 1" for c in ('df', 'iostat', 'sysctl', 'vm_stat')}}
+            slow = ('df', 'pmset', 'ps', 'podman', 'scutil', 'defaults', 'tailscale', 'netstat')
+            log = f"echo \"${{0##*/}}\" >>'{name}/order'; "
+            stubs = {'__dir': name, **{c: log + 'exit 1' for c in slow + ('iostat', 'vm_stat')},
+                     'sysctl': log + 'printf "{ 1.00 1.00 1.00 }\\n17179869184\\n1\\n"',
+                     'route': 'echo "  interface: en0"', 'ipconfig': 'exit 1', 'networksetup': 'exit 1',
+                     'system_profiler': 'exit 1', 'ioreg': 'exit 1', 'osascript': 'exit 1'}  # sound: read at the send
             self.run_sketchybar_script('sketchybar_status', stubs)
             order = Path(name, 'order').read_text().split()
-            self.assertLess(max(i for i, c in enumerate(order) if c == 'df'), order.index('iostat'), order)
-            self.assertLess(order.index('iostat'), order.index('sysctl'), order)
+            late = ('iostat', 'sysctl', 'vm_stat')
+            self.assertEqual(sorted(set(order[-3:])), sorted(late), order)
 
     def test_sketchybar_update_field_at_each_stage_of_a_macos_update(self):
         def entry(name, version, build=None, macos=True):

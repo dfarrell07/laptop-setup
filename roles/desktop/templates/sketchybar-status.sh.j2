@@ -637,57 +637,6 @@ if [[ -n $slow ]]; then
   audio=1 # read just before the send
 fi
 
-# CPU, load and RAM are read here, after the slow probes: those take seconds, and a slow run that read these
-# first would paint old values over a later run's.
-
-# CPU: busy share over 1 s (i3status cpu_usage, two digits; red above 80%). iostat's second report is that second
-# ("us sy id" then the load averages); top -l would walk every process's memory map each time (~0.35 s of CPU). Bounded
-# (the two reports take 1 s): a call that hangs leaves the field as it was.
-cpu=
-while read -r _ _ id _; do [[ $id =~ ^[0-9]+$ ]] && cpu=$((100 - id)); done < <(limit_seconds=4 limit iostat -n0 -c 2 -w 1 2>/dev/null)
-if [[ -n $cpu ]]; then
-  color=
-  ((cpu > 80)) && color=$red
-  printf -v cpu 'CPU %02d%%' "$cpu"
-  set_field cpu "$cpu" "$color"
-fi
-
-# LOAD: 1/5/15 min, red when the 1 min load exceeds one task per CPU. One sysctl call for load, memory and pressure.
-total=
-level=
-{ read -r _ l1 l5 l15 _; read -r total; read -r level; } < <(limit sysctl -n vm.loadavg hw.memsize kern.memorystatus_vm_pressure_level 2>/dev/null)
-if [[ ${l1:-} =~ ^([0-9]+)\.([0-9]+)$ && -n ${l15:-} ]]; then
-  color=
-  int=$((10#${BASH_REMATCH[1]}))
-  ((int > ncpu || (int == ncpu && 10#${BASH_REMATCH[2]} > 0))) && color=$red
-  set_field load "LOAD $l1 $l5 $l15" "$color"
-fi
-
-# RAM used (GiB to one decimal) of the total (whole), used as Activity Monitor counts it: app memory, wired and compressed. Its color is
-# macOS's own memory pressure level (Activity Monitor's Memory Pressure graph), not the fraction: plain while normal
-# (1), yellow at warn (2), red at critical (4), as the other fields use yellow and red. Hovering explains it
-# (plugins/memory.sh).
-tenths() { printf -v "$1" '%d.%d' $(($2 * 10 / 1073741824 / 10)) $(($2 * 10 / 1073741824 % 10)); }  # variable bytes
-if [[ $total =~ ^[0-9]+$ ]]; then
-  ps=0 anon=0 purg=0 wired=0 comp=0
-  while IFS= read -r line; do
-    n=${line##*:}
-    n=${n//[ .]/}
-    case $line in
-      *'page size of '*) n=${line##*page size of }; ps=${n%% *} ;;
-      'Anonymous pages:'*) anon=$n ;;
-      'Pages purgeable:'*) purg=$n ;;
-      'Pages wired down:'*) wired=$n ;;
-      'Pages occupied by compressor:'*) comp=$n ;;
-    esac
-  done < <(limit vm_stat 2>/dev/null)
-  if [[ $ps$anon$purg$wired$comp =~ ^[0-9]+$ ]] && ((ps > 0)); then
-    tenths used $(((anon - purg + wired + comp) * ps + 53687091))  # rounded to the nearest tenth of a GiB
-    case ${level:-} in 2) color=$yellow ;; 4) color=$red ;; *) color= ;; esac
-    set_field ram "RAM $used/$(((total + 536870912) / 1073741824))" "$color"
-  fi
-fi
-
 # NET: download and upload rate since the last run on the default-route interface, or, when a VPN tunnel (utun)
 # carries it, the first link above (its traffic crosses that card), as on Linux: up to four characters each (999K, 9.9M,
 # 99M, the Linux bar's rate()), dimmed under 1K/s down, "-" until a second sample. No field without a link.
@@ -776,6 +725,58 @@ elif [[ -n $iface ]]; then
   set_field net "NET ↓$down ↑$up${sum:+ $sum}" "$color"
 else
   hide net
+fi
+
+# CPU, load and RAM are read here, after the slow probes and NET: the probes take seconds, and a slow run that read these
+# first would paint old values over a later run's, and
+# ahead of netstat these reads would shift the time NET's rate is measured from.
+
+# CPU: busy share over 1 s (i3status cpu_usage, two digits; red above 80%). iostat's second report is that second
+# ("us sy id" then the load averages); top -l would walk every process's memory map each time (~0.35 s of CPU). Bounded
+# (the two reports take 1 s): a call that hangs leaves the field as it was.
+cpu=
+while read -r _ _ id _; do [[ $id =~ ^[0-9]+$ ]] && cpu=$((100 - id)); done < <(limit_seconds=4 limit iostat -n0 -c 2 -w 1 2>/dev/null)
+if [[ -n $cpu ]]; then
+  color=
+  ((cpu > 80)) && color=$red
+  printf -v cpu 'CPU %02d%%' "$cpu"
+  set_field cpu "$cpu" "$color"
+fi
+
+# LOAD: 1/5/15 min, red when the 1 min load exceeds one task per CPU. One sysctl call for load, memory and pressure.
+total=
+level=
+{ read -r _ l1 l5 l15 _; read -r total; read -r level; } < <(limit sysctl -n vm.loadavg hw.memsize kern.memorystatus_vm_pressure_level 2>/dev/null)
+if [[ ${l1:-} =~ ^([0-9]+)\.([0-9]+)$ && -n ${l15:-} ]]; then
+  color=
+  int=$((10#${BASH_REMATCH[1]}))
+  ((int > ncpu || (int == ncpu && 10#${BASH_REMATCH[2]} > 0))) && color=$red
+  set_field load "LOAD $l1 $l5 $l15" "$color"
+fi
+
+# RAM used (GiB to one decimal) of the total (whole), used as Activity Monitor counts it: app memory, wired and compressed. Its color is
+# macOS's own memory pressure level (Activity Monitor's Memory Pressure graph), not the fraction: plain while normal
+# (1), yellow at warn (2), red at critical (4), as the other fields use yellow and red. Hovering explains it
+# (plugins/memory.sh).
+tenths() { printf -v "$1" '%d.%d' $(($2 * 10 / 1073741824 / 10)) $(($2 * 10 / 1073741824 % 10)); }  # variable bytes
+if [[ $total =~ ^[0-9]+$ ]]; then
+  ps=0 anon=0 purg=0 wired=0 comp=0
+  while IFS= read -r line; do
+    n=${line##*:}
+    n=${n//[ .]/}
+    case $line in
+      *'page size of '*) n=${line##*page size of }; ps=${n%% *} ;;
+      'Anonymous pages:'*) anon=$n ;;
+      'Pages purgeable:'*) purg=$n ;;
+      'Pages wired down:'*) wired=$n ;;
+      'Pages occupied by compressor:'*) comp=$n ;;
+    esac
+  done < <(limit vm_stat 2>/dev/null)
+  if [[ $ps$anon$purg$wired$comp =~ ^[0-9]+$ ]] && ((ps > 0)); then
+    tenths used $(((anon - purg + wired + comp) * ps + 53687091))  # rounded to the nearest tenth of a GiB
+    case ${level:-} in 2) color=$yellow ;; 4) color=$red ;; *) color= ;; esac
+    set_field ram "RAM $used/$(((total + 536870912) / 1073741824))" "$color"
+  fi
 fi
 
 # Local time, at the right edge
