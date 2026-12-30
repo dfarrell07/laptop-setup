@@ -3143,7 +3143,16 @@ esac
             self.assertNotIn('Failed to parse', result.stderr)
         plist = plistlib.loads((self.out / 'agent-start-revive.plist').read_bytes())
         self.assertEqual(plist['Label'], 'com.someone.claude-agent-revive')
-        self.assertEqual(plist['ProgramArguments'][1:], [f'{Path.home()}/.local/bin/agent-start', 'revive'])
+        self.assertEqual(plist['ProgramArguments'][-1], f'{Path.home()}/.local/bin/agent-start')
+        # launchd runs a login job once: the job itself makes a failed try again, as often as the unit above
+        script, log = self.work / 'agent-start', self.work / 'tries'
+        executable(self.bin / 'sleep', f'#!/bin/sh\necho "sleep $*" >> {log}\n')
+        for works_at, tries, code in ((1, 1, 0), (3, 3, 0), (99, burst, 1)):
+            log.write_text('')
+            script.write_text(f'echo "$*" >> {log}\n[ "$(grep -c revive {log})" -ge {works_at} ]\n')
+            ran = subprocess.run([*plist['ProgramArguments'][:-1], str(script)], env={'PATH': f'{self.bin}:/usr/bin:/bin'},
+                                 capture_output=True, text=True, timeout=60)
+            self.assertEqual((ran.returncode, log.read_text()), (code, '\n'.join([f'revive\nsleep {wait * 60}'] * tries)[:-len(f'sleep {wait * 60}')]))
         self.assertTrue(plist['RunAtLoad'])
         self.assertTrue(plist['AbandonProcessGroup'])
         self.assertEqual(plist['ProcessType'], 'Standard')  # Background would throttle every session in its tmux server

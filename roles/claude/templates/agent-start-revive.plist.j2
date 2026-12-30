@@ -2,7 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- {{ ansible_managed }} -->
 <!-- At login, resume the kept sessions that were cut off (docs/agent-start.md), the macOS counterpart of
-     agent-start-revive.service. -->
+     agent-start-revive.service: a try that failed (no network yet, the run lock held) is made again every 5 minutes,
+     50 in all. A loop, for launchd has no start limit: KeepAlive would try for ever. -->
 <plist version="1.0">
 <dict>
   <key>Label</key>
@@ -10,8 +11,9 @@
   <key>ProgramArguments</key>
   <array>
     <string>/bin/bash</string>
+    <string>-c</string>
+    <string>n=1; until /bin/bash "$0" revive; do [ "$n" -lt 50 ] || exit 1; n=$((n + 1)); sleep 300; done</string>
     <string>{{ ansible_facts['user_dir'] | e }}/.local/bin/agent-start</string>
-    <string>revive</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
