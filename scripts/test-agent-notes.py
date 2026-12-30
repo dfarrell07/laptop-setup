@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import yaml
@@ -138,6 +139,10 @@ class NotesCase(unittest.TestCase):
     def module(self):
         """The tool imported in-process with HOME set to m1's."""
         import importlib.util
+        # as in Machine's env: an append must not start a detached sync, which writes into HOME while tearDown deletes it
+        autosync = mock.patch.dict(os.environ, AGENT_NOTES_NO_AUTOSYNC='1')
+        autosync.start()
+        self.addCleanup(autosync.stop)
         spec = importlib.util.spec_from_file_location('agent_notes_inproc', SCRIPT)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
