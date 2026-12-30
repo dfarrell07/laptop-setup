@@ -250,6 +250,7 @@ def net_card(samples, now=None):
     for words in (line.split() for line in text.splitlines()):
         if len(words) == 4 and all(word.isascii() and word.isdigit() for word in (words[0], *words[2:])):
             lines.append((int(words[0]), words[1], int(words[2]), int(words[3])))
+    lines = [line for line in lines if line[0] <= now]  # the clock was set back: as the bar, none from the future
     if not lines or now - lines[-1][0] > 120000:  # no bar, or no network: no card
         return None
     at, iface, rx, tx = lines[-1]
