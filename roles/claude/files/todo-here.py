@@ -258,7 +258,7 @@ def validate_item(data, uid, ident):
 
 def read_json(dfd, name, uid):
     """Open one entry of the account directory dfd without following symlinks and parse it; None when it is not a regular
-    file of at most 8 KiB owned by uid, or not JSON. A hardlink is fine: it gives its creator no control over the content,
+    file of at most 8 KiB owned by uid, writable only by that user, or not JSON. A hardlink is fine: it gives its creator no control over the content,
     and the content must still validate and carry the id in the name."""
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
@@ -266,7 +266,7 @@ def read_json(dfd, name, uid):
         return None
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE or st.st_uid != uid:
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE or st.st_uid != uid or st.st_mode & 0o022:
             return None
         raw = os.read(fd, MAX_FILE + 1)
     except OSError:
@@ -603,7 +603,7 @@ def cmd_list(args):
         print("%s: %s  [%s]  %s  (%s%s ago)" % (show(item["account"]), item["id"], ", ".join(item["needs"]), show(item["what"]),
                                                 by, item["age"]))
         if item["command"]:
-            print("    run: " + show(item["command"]))
+            print("    run: " + item["command"])
         if item["why"]:  # a long reason (what it is, the options, the advice, the exact step) wraps under its label
             print(textwrap.fill(show(item["why"]), width=110, initial_indent="    why: ", subsequent_indent="         ",
                                 break_long_words=False, break_on_hyphens=False))

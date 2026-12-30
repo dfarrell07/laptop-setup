@@ -577,6 +577,18 @@ def check(entry):
             return 'unknown', None, 'VPN status unrecognized'
         if kind == 'agy':
             return check_agy(args, run)
+        if kind == 'rclone' and entry['name'].startswith('drive-pull-'):
+            # Local status checks scope and enrollment. Its exit code covers the whole listing, not this account.
+            prefix = entry['name'][len('drive-pull-'):] + ': '
+            rc, output, _ = run(['drive-pull', 'status', '--local'])
+            lines = [line[len(prefix):] for line in output.splitlines() if line.startswith(prefix)]
+            if not rc and len(lines) == 1:
+                if lines[0] == 'token present (not checked with Drive)':
+                    return 'ok', None, 'local grant only'
+                if lines[0].startswith(('not set up (', 'not exactly one drive.readonly section:', 'not authorized (',
+                                        'holds a token that drive-pull auth did not enrol here')):
+                    return 'missing', None, 'no usable local read-only grant'
+            return 'unknown', None, 'drive-pull local status unavailable or unrecognized'
         if kind == 'rclone':
             # Match drive-sync-auth: inspect grant presence only; never output the config or token.
             config = configparser.RawConfigParser()
@@ -621,7 +633,8 @@ def read_entries(path):
     names = set()
     unique = []
     for entry in entries:
-        if not isinstance(entry, dict) or not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', entry.get('name', '')):
+        if not isinstance(entry, dict) or not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*|drive-(?:pull|sync)-[a-z][a-z0-9-]{0,15}',
+                                                      entry.get('name', '')):
             raise ValueError
         if entry['name'] in names:
             print(f"logins: skipping duplicate login name: {entry['name']}", file=sys.stderr)

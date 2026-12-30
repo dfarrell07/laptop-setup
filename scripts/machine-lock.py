@@ -224,25 +224,44 @@ def start(cmd, name):
 
 
 def run(cmd):
-    pending, holder = [], {}
+    child, pending, deadline = None, [], None
 
-    def forward(number, _frame):  # a kill of the holder stops the command too
-        if 'child' in holder:
-            holder['child'].send_signal(number)
-        else:
+    def forward(number, _frame=None):
+        nonlocal deadline
+        if child is None:
             pending.append(number)
-
-    for sig in (signal.SIGTERM, signal.SIGHUP):  # before the child starts: no window to orphan it
-        signal.signal(sig, forward)
-    child = holder['child'] = subprocess.Popen(cmd)  # close_fds: the lock stays with this process only
-    for number in pending:
-        child.send_signal(number)
-    while True:
+            return
+        if deadline is None:
+            deadline = time.monotonic() + 1
         try:
-            code = child.wait()
+            os.killpg(child.pid, number)
+        except ProcessLookupError:
+            pass
+
+    # The separate group needs Ctrl-C forwarded too. Install handlers before starting the job.
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, forward)
+    child = subprocess.Popen(cmd, start_new_session=True)
+    for number in pending:
+        forward(number)
+    while deadline is None:
+        try:
+            code = child.wait(timeout=1)
             break
-        except KeyboardInterrupt:  # the child got the same Ctrl-C; wait for it to finish
-            continue
+        except subprocess.TimeoutExpired:
+            pass
+    if deadline is not None:
+        # The leader may exit first, leaving a descendant that ignored the signal.
+        while time.monotonic() < deadline:
+            child.poll()
+            try:
+                os.killpg(child.pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            forward(signal.SIGKILL)
+        code = child.wait(timeout=2)
     return 128 - code if code < 0 else code
 
 

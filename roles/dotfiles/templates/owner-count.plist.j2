@@ -10,13 +10,15 @@
   <!-- An Apple program first: a job that starts our script directly alerts "Background Items Added" after each edit -->
   <array>
     <string>/usr/bin/env</string>
-    <string>{{ _owner_count_checkout | e }}/.venv/bin/python3</string>
+    <string>{{ _owner_count_dir | e }}/bin/python3</string>
     <string>-I</string>
-    <string>{{ _owner_count_checkout | e }}/scripts/owner-todo.py</string>
+    <string>{{ _owner_count_dir | e }}/scripts/owner-todo.py</string>
     <string>--count</string>
     <string>--cached-logins-only</string>
+    <string>--checkout</string>
+    <string>{{ _owner_count_checkout | e }}</string>
   </array>
-  <key>WorkingDirectory</key><string>{{ _owner_count_checkout | e }}</string>
+  <key>WorkingDirectory</key><string>{{ _owner_count_dir | e }}</string>
   <key>RunAtLoad</key><true/>
   <key>StartInterval</key><integer>900</integer>
   <key>EnvironmentVariables</key>

@@ -121,12 +121,12 @@ def read_stamp(path):
     return data if isinstance(data, dict) else None
 
 
-def git(root, *args, check=True):
+def git(root, *args, check=True, raw=False):
     # A missing object in a partial clone is unknown here. Never fetch it or
     # invoke the transport's credential helper while reporting local state.
     env = dict(os.environ, GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='', GIT_TERMINAL_PROMPT='0')
     return subprocess.run(['git', '--no-optional-locks', '-c', 'core.fsmonitor=false', *args],
-                          cwd=root, capture_output=True, text=True, errors='backslashreplace',
+                          cwd=root, capture_output=True, text=not raw, errors=None if raw else 'backslashreplace',
                           stdin=subprocess.DEVNULL, check=check, env=env)
 
 
@@ -365,16 +365,34 @@ def commits(root, revisions):
             in (line.split('\0') for line in output.split('\n') if line)]
 
 
+def patch_ids(root, revisions):
+    """Whitespace-sensitive patch ids by commit. Older Git without --verbatim falls back to the content check."""
+    patches = git(root, 'log', '--format=%H', '-p', '--no-merges', '--no-renames', '--no-ext-diff', '--no-textconv',
+                  revisions, raw=True).stdout
+    result = subprocess.run(['git', 'patch-id', '--verbatim'], cwd=root, input=patches, capture_output=True)
+    if result.returncode:
+        return {}
+    return {commit: patch for patch, commit in (line.split() for line in result.stdout.decode().splitlines())}
+
+
 def missing_changes(root, sha, paths):
     """Files under paths where commit sha has changes that HEAD does not."""
-    # A commit counts as here if HEAD has an equivalent patch (rebase merge, even if later commits changed
-    # the same lines) or a later revision of it: amend and rebase keep author, author time and subject.
+    # git cherry ignores meaningful indentation in YAML and Python. Confirm its matches before accepting a rebase.
+    candidates, absent = set(), set()
+    for line in git(root, 'cherry', 'HEAD', sha).stdout.splitlines():
+        sign, commit = line.split()
+        (candidates if sign == '-' else absent).add(commit)
+    confirmed = True
+    if candidates:
+        present = set(patch_ids(root, sha + '..HEAD').values())
+        applied = patch_ids(root, 'HEAD..' + sha)
+        confirmed = all(applied.get(commit) in present for commit in candidates)
+    # A genuinely different patch may be a later revision: amend and rebase keep author, author time and subject.
     revised = {}
     for _, key, committed in commits(root, sha + '..HEAD'):
         revised[key] = max(committed, revised.get(key, committed))
-    absent = {line.split()[1] for line in git(root, 'cherry', 'HEAD', sha).stdout.splitlines() if line.startswith('+')}
-    if all(key in revised and revised[key] >= committed
-           for commit, key, committed in commits(root, 'HEAD..' + sha) if commit in absent):
+    if confirmed and all(key in revised and revised[key] >= committed
+                         for commit, key, committed in commits(root, 'HEAD..' + sha) if commit in absent):
         return []
     # Otherwise compare content: merging sha into HEAD must add nothing here.
     merge = git(root, 'merge-tree', '--write-tree', 'HEAD', sha, check=False)
@@ -1118,6 +1136,7 @@ def main(argv=None):
     cmd = commands.add_parser('report')
     cmd.add_argument('--json', action='store_true')
     cmd.add_argument('--quick', action='store_true')
+    cmd.add_argument('--checkout', type=Path, help='read data for a quick report from this checkout')
     cmd.add_argument('--owner', action='store_true', help='fresh checks for the chunks that need root or the key (owner-todo)')
     cmd.add_argument('--no-save', action='store_true', help='do not replace the saved state (a quick read for a prompt or a bar)')
     commands.add_parser('summary')
@@ -1142,7 +1161,9 @@ def main(argv=None):
         elif args.command == 'stamp':
             write_stamps(ROOT, directory, args.target, args.exit_code, args.chunks, args.wrapper_args)
         else:
-            result = report(ROOT, directory, args.quick, args.owner, not args.no_save)
+            if args.checkout and (not args.quick or args.owner):
+                parser.error('--checkout requires --quick without --owner')
+            result = report(args.checkout or ROOT, directory, args.quick, args.owner, not args.no_save)
             if args.json:
                 print(json.dumps(result, indent=2))
             else:

@@ -145,6 +145,33 @@ class PrLandTests(unittest.TestCase):
             self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
             self.assertFalse(self.merged(calls))
 
+    def test_replacement_requires_an_unambiguous_match_on_this_pr(self):
+        rollup = [run_check('Lint', conclusion='FAILURE', run='100'), run_check('Lint', run='200')]
+        old = workflow_run(100, 'h1', status='completed')
+        new = workflow_run(200, 'h1', status='completed')
+        for prs in ([], workflow_run(200, 'h1', pr_number=8)['pull_requests'],
+                    workflow_run(200, 'h1', base_repo=2)['pull_requests'], [{'number': 7}],
+                    new['pull_requests'] + workflow_run(200, 'h1', pr_number=8)['pull_requests']):
+            for runs in ([old, dict(new, pull_requests=prs)], [dict(old, pull_requests=prs), new]):
+                with self.subTest(runs=runs):
+                    done, _ = self.land([pr(rollup=rollup)], '--no-merge', runs=runs)
+                    self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                    self.assertIn('failed: Lint', done.stdout)
+
+    def test_unexplained_aggregate_failure_stops_the_merge(self):
+        rollup = [run_check('script-tests', conclusion='SKIPPED'), run_check('All Checks Pass', conclusion='FAILURE')]
+        done, _ = self.land([pr(rollup=rollup)], '--no-merge', required=['All Checks Pass'])
+        self.assertEqual(done.returncode, 1, done.stdout)
+        self.assertIn('failed: All Checks Pass', done.stdout)
+
+    def test_merge_needs_confirmation(self):
+        for state, rc in [('OPEN', 3), ('CLOSED', 4)]:
+            with self.subTest(state=state):
+                done, calls = self.land([pr(rollup=[run_check('Lint')]), pr(state=state)])
+                self.assertTrue(self.merged(calls))
+                self.assertEqual(done.returncode, rc, done.stdout)
+                self.assertNotIn('MERGED', done.stdout)
+
     def test_a_deterministic_failure_is_not_rerun_nor_merged(self):
         done, calls = self.land([pr(rollup=[run_check('Node Lint', conclusion='FAILURE')])])
         self.assertEqual(done.returncode, 1)

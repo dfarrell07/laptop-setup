@@ -321,6 +321,18 @@ class TodoHereTests(unittest.TestCase):
             text = out.buffer.getvalue().decode('utf-8')
             self.assertIn('ud800', text)
 
+    def test_writable_item_is_ignored(self):
+        path = self.write_item(f'{UID}/sp.json', id='sp')
+        for mode in (0o664, 0o666, 0o644):
+            with self.subTest(mode=oct(mode)):
+                path.chmod(mode)
+                self.assertEqual(len(self.listed()['items']), int(mode == 0o644))
+
+    def test_listing_preserves_command_spaces(self):
+        command = "printf '%s' 'a  b'"
+        self.assertEqual(self.add('spaces', '--command', command).returncode, 0)
+        self.assertIn('    run: ' + command, self.run_it('list').stdout.splitlines())
+
     def test_listing_puts_the_account_first_and_collapses_spaces(self):
         self.write_item(f'{UID}/sp.json', id='sp', what='a          b' + ' ' * 20 + 'c', by='bot')
         line = self.run_it('list').stdout.splitlines()[0]

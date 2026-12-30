@@ -88,7 +88,11 @@ def run(cmd, timeout=TOOL_TIMEOUT):
             os.killpg(proc.pid, 9)
         except OSError:
             proc.kill()
-        proc.communicate()
+        proc.stdout.close()  # a detached descendant may still hold the write end
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
         return None, f'{cmd[0]} did not run: it took longer than {int(timeout)}s'
     try:
         text = raw.decode('utf-8')
@@ -551,13 +555,9 @@ def collect_swarm(label, hours, report, sessions):
             where.setdefault(name, []).append(tag)
     unsigned = status.get('signature') in (None, 'none') or not status.get('verified')
     known = status_ok and report.get('sessions_ok', True)
-    rows, merged = [], set()
+    # Reserve named sessions before any earlier declaration can claim them by a stale title.
+    rows, merged, named = [], set(), {}
     for name, entry in declared.items():
-        title = entry['title'] if isinstance(entry.get('title'), str) and entry['title'] else name
-        # ensure starts an open or personal agent as `<title>-<content>`, an internal one under its title (agent-swarm launch_title), and
-        # agent-start compares titles by title_key: a session with only the declared title of an open agent is another session
-        content = entry.get('content')
-        launch = title if content in (None, 'internal') else '%s-%s' % (title.rstrip(TITLE_PUNCT), content)
         # the swarm names its session <harness>-<account>-<folder>-<name> (agent-swarm session_prefix), whatever title an earlier spec
         # gave it: that is the agent's own session; any other session counts only by the exact launch title
         pair = entry.get('pair') if isinstance(entry.get('pair'), str) and '/' in entry['pair'] else None
@@ -568,9 +568,19 @@ def collect_swarm(label, hours, report, sessions):
         longer = ['-' + re.sub(r'[^A-Za-z0-9_-]', '_', str(o)) for o in declared if len(str(o)) > len(str(name))]
         own = (lambda n: n == prefix + tail) if folder else (
             lambda n: n.startswith(prefix) and n.endswith('-' + tail) and not any(n.endswith(x) for x in longer))
-        free = [s for s in sessions if s['kind'] != 'machine job' and id(s) not in merged]
-        live = next((s for s in free if prefix and s['kind'] == 'swarm long-lived agent' and own(str(s.get('session', '')))), None) or \
-            next((s for s in free if title_key(s['title']) == title_key(launch)), None)
+        live = next((s for s in sessions if prefix and s['kind'] == 'swarm long-lived agent'
+                     and id(s) not in merged and own(str(s.get('session', '')))), None)
+        if live is not None:
+            named[name] = live
+            merged.add(id(live))
+    for name, entry in declared.items():
+        title = entry['title'] if isinstance(entry.get('title'), str) and entry['title'] else name
+        # ensure starts an open or personal agent as `<title>-<content>`, an internal one under its title (agent-swarm launch_title), and
+        # agent-start compares titles by title_key: a session with only the declared title of an open agent is another session
+        content = entry.get('content')
+        launch = title if content in (None, 'internal') else '%s-%s' % (title.rstrip(TITLE_PUNCT), content)
+        live = named.get(name) or next((s for s in sessions if s['kind'] != 'machine job'
+                                        and id(s) not in merged and title_key(s['title']) == title_key(launch)), None)
         r = live or row(label, title, 'swarm long-lived agent', source='swarm spec')
         by_swarm = live is not None and live['kind'] == 'swarm long-lived agent'
         if live is not None:
