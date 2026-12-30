@@ -1507,6 +1507,15 @@ class PrefetchQueue(TickBase):
         self.assertEqual(tasks['daily']['last']['outcome'], 'started')
         self.assertEqual(len(tasks['prs']['queue']), 1)
 
+    def test_a_batch_takes_turns_with_a_task_due_every_minute(self):
+        self.world.route('/repos/o/r/pulls', [self.add_pr(n, '2999-01-0%dT00:00:00Z' % (6 - n)) for n in (1, 2, 3, 4, 5)])
+        self.catalog(self.prefetch_task('prs', PRS), tdc.task('often', cron='* * * * *'), max_runs=1)
+        self.env.finish(0)
+        for minute in range(29, 37):
+            self.env.tick(self.at(6, minute))
+        self.assertGreaterEqual(len(self.env.state()['tasks']['prs']['queue']), 1)
+        self.assertIn(self.env.state()['tasks']['often']['last']['outcome'], ('started', 'ok'))
+
     def test_run_of_a_fetching_task_says_started_only_when_a_run_started(self):
         self.two_prs()
         self.catalog(self.prefetch_task('prs', PRS))

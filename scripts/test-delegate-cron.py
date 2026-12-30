@@ -3072,6 +3072,24 @@ class PassingFailureTests(Base):
                 self.assertEqual(last['outcome'], 'failed')
                 self.assertTrue(last['results'])
 
+    def test_an_answer_whose_read_fails_at_the_last_try_leaves_the_others_kept(self):
+        self.start_one()
+        run = Path(self.env.state()['running'][0]['dir'])
+        (run / '2.md').write_text('VERDICT: ok, the second\n')
+        self.env.finish(1)
+        real = self.env.dc._read_fd
+
+        def flaky(fd, cap, label):
+            if str(label).endswith('/1.md'):
+                raise OSError(errno.EIO, 'x')
+            return real(fd, cap, label)
+        with mock.patch.object(self.env.dc, '_read_fd', flaky):
+            for minute in (31, 32, 33):
+                self.env.tick(self.at(6, minute))
+        last = self.env.state()['tasks']['t1']['last']
+        self.assertEqual(last['outcome'], 'failed')
+        self.assertTrue((Path(last['results']) / '2.md').exists())
+
     def test_a_run_folder_is_lost_only_when_surely_gone(self):
         gone = self.env.dc.run_folder_gone
         self.assertTrue(gone(str(self.env.root / 'nowhere')))
