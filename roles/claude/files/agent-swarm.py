@@ -2810,7 +2810,7 @@ def cmd_ensure(args, settings):
                         cancel(recent, row, now)
                         continue
                     book['stalled'].pop(agent['name'], None)
-                    row.update(state='missing', why='its hung session was stopped')
+                    row['state'] = 'missing'
                 elif dead:
                     try:  # the list is read again just before the stop: a session resumed meanwhile is left alone
                         again = agent_start_sessions(settings).get(row['session'])
