@@ -86,7 +86,7 @@ Read the error, find the failing task in `roles/<role>/tasks/`, then check `refe
 - **CSB restriction** (permission denied, fapolicyd, blocked repo): record it for Phase 6, do not retry, continue.
 - **Missing auth** (registry login, `gh`): queue it for Phase 4, continue.
 - **Transient** (network, download): suggest one retry of the single target.
-- **Role bug** (wrong path, template, variable): show the task and a proposed fix; apply it only with approval, then the owner re-runs.
+- **Role bug** (wrong path, template, variable): show the task, fix it on a branch and land it under the standing rules, then the owner re-runs.
 - **Missing prerequisite**: name the earlier chunk that should have provided it and re-run that first.
 
 Never retry automatically. Finish with a list of passed, failed and skipped chunks.
