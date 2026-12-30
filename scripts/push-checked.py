@@ -9,7 +9,9 @@ Each test runs with the repository's .venv python (or this python when there is 
 as `| tail` hides that code, which is how a failing commit once got pushed. Output goes straight to the terminal. The lint is
 `make lint` unless --no-lint. With no --test and no lint there is nothing to check and nothing is pushed.
 
-Exit codes: 0 pushed, 1 a check failed (nothing pushed), 2 bad arguments, otherwise the exit code of `git push`.
+The checks run on the working tree, but the push sends commits: a change to a tracked file that is not committed is refused (exit 2).
+
+Exit codes: 0 pushed, 1 a check failed (nothing pushed), 2 bad arguments or uncommitted changes, 3 `git push` itself failed.
 Never uses --no-verify: the pre-push hook still runs."""
 import argparse
 import subprocess
@@ -45,6 +47,11 @@ def main(argv):
         if not path.is_file() or not path.is_relative_to(ROOT):
             print(f'push-checked: no such test in this repository: {name}', file=sys.stderr)
             return 2
+    dirty = subprocess.run(['git', 'status', '--porcelain', '--untracked-files=no'], cwd=ROOT, capture_output=True, text=True)
+    if dirty.returncode == 0 and dirty.stdout.strip():
+        print('push-checked: uncommitted changes to tracked files: the checks would run on them, but the push sends only the commits;\n'
+              'commit or set them aside first\n' + dirty.stdout.rstrip(), file=sys.stderr)
+        return 2
     for name in args.test:
         code = run([python(), '-I', name])
         if code:
@@ -55,7 +62,11 @@ def main(argv):
         if code:
             print(f'push-checked: NOT PUSHED: make lint exited {code}', file=sys.stderr)
             return 1
-    return run(['git', 'push', *push_args])
+    code = run(['git', 'push', *push_args])
+    if code:
+        print(f'push-checked: git push failed (git exited {code}); the checks passed', file=sys.stderr)
+        return 3
+    return 0
 
 
 if __name__ == '__main__':
