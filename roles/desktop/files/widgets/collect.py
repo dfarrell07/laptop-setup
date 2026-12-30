@@ -3,7 +3,7 @@
 
 Usage: collect.py CONFIG.json OUT.json. CONFIG: {"location": {"name", "lat", "lon"}, "tide_station": "1234567",
 "beach_animals": [{"name", "icon", "chance": [12 percentages, January first], "where"?, "note"?}], "beach_faces":
-degrees, "wave_depth": metres, "bar_height": points (Widgets.swift alone reads it), "calendar": true for the Calendar
+degrees, "beach_behind": what lies inland ("sound"), "wave_depth": metres, "bar_height": points (Widgets.swift alone reads it), "calendar": true for the Calendar
 card (calendar.swift reads the events)}; an empty location or station leaves its part out. OUT: {"cards": [{"title", "detail"?, "color"?, "rows":
 [{"text", "detail"?, "color"?, "icon"?, "left"?, "target"?, "range"?, "chart"?, "legend"?, "body"?, "name"?, "lead"?,
 "gap"?, "season"?, "note"?, "spare"?, "times"?}], "column"?, "scene"?}]}; icon is an SF Symbol or one of LIFE, range a
@@ -255,6 +255,8 @@ def air_now(data):
         speed, source = number(current['wind_speed_10m']), number(current['wind_direction_10m'])
         scene['wind'] = {'speed': speed, 'from': source,
                          'text': f"{speed:.0f} mph {COMPASS[int((source + 22.5) % 360 // 45)]}", 'gusts': ''}
+        # biting insects stay down in the cold and in a stiff wind
+        scene['wind']['buggy'] = speed < 15 and current.get('temperature_2m') is not None and number(current['temperature_2m']) >= 10
         gust = number(current['wind_gusts_10m'])
         if gust >= speed + 10:
             scene['wind']['gusts'] = f'gusts {gust:.0f}'
@@ -480,8 +482,8 @@ def chance_on(chances, day):
 
 
 def animals(given, today):
-    """What the machine's own list says can be seen now, and how many of its entries cannot be read. First those most
-    worth knowing: likely, or far above their yearly low. season is the chance now between the year's lowest and highest.
+    """What the machine's own list says can be seen now, and how many of its entries cannot be read. First those
+    nearest their own best of the year: what to look out for now. season is the chance now between the year's lowest and highest.
     Icon "fish" is a catch: those have their own part. A short screen shows three and two of them."""
     if not isinstance(given, (list, tuple)):
         return [], 1
@@ -500,7 +502,8 @@ def animals(given, today):
             change = chance_on(chances, today + dt.timedelta(days=15)) - now
             trend = 0 if high == low or abs(change) < (high - low) * 0.05 else 1 if change > 0 else -1
             about = '. '.join(str(one[k])[:1].upper() + str(one[k])[1:] for k in ('where', 'note') if one.get(k))
-            groups[drawing == 'fish'].append(((now - low) / high + now / 100, row(
+            place = (now - low) / (high - low) if high > low else 0  # how far up its own year it stands now
+            groups[drawing == 'fish'].append(((place, now), row(
                 name.removesuffix(' (catch)'), icon=drawing if drawing in LIFE else 'sparkles',
                 season={'now': number(now, 2), 'low': low, 'high': high, 'text': percent(now), 'least': percent(low),
                         'most': percent(high), 'trend': trend}, **({'note': about} if about else {}))))
@@ -508,14 +511,16 @@ def animals(given, today):
             wrong += 1
     rows = []
     for fish, title, few, most in ((False, 'Wildlife', 3, 9), (True, 'Fish to catch', 2, 6)):
-        found = [r for _, r in sorted(groups[fish], key=lambda g: -g[0])[:most]]
+        found = [r for _, r in sorted(groups[fish], key=lambda g: g[0], reverse=True)[:most]]
         if found:
-            rows.append(row(title, 'dim', detail='estimated chance in an hour' + ('' if fish and rows else ': year\u2019s low, high, now')))
+            rows.append(row(title, 'dim', columns=['low', 'over the year', 'high', 'now'],
+                            detail=f"estimated chance you {'catch' if fish else 'see'} one in an hour outside"))
             rows += found[:few] + [r | {'spare': True} for r in found[few:]]
     return rows, wrong
 
 
-def beach_card(cache, place, station, weather, creatures=(), faces=None, now=None, get=fetch, depth=None):
+def beach_card(cache, place, station, weather, creatures=(), faces=None, now=None, get=fetch, depth=None,
+               behind=None):
     """The beach now as one picture ("scene"), then where the tide is heading and what is worth looking out for. Each
     source fills its part of the scene, and one that fails leaves that part out and is named."""
     now = now or time.time()
@@ -556,14 +561,18 @@ def beach_card(cache, place, station, weather, creatures=(), faces=None, now=Non
         if sky:
             scene.update(tried('sky', sky_now, sky, place, now, facing) or {})
             events += tried('sky', sky_events, sky, place, now) or []
-    if 'wind' in scene and facing is not None:
-        wind = scene['wind']
-        toward = (wind['from'] - facing) % 360 - 180  # where it blows, as a bearing: 0 straight out to sea
-        out = math.cos(math.radians(toward))
-        side = 'offshore' if out > 0.38 else 'onshore' if out < -0.38 else 'along the beach'
-        wind |= {'toward': toward, 'text': ', '.join(filter(None, [f"{wind['text']} {side}", wind['gusts']]))}
-    elif 'wind' in scene:
-        scene['wind']['text'] = ', '.join(filter(None, [scene['wind']['text'], scene['wind']['gusts']]))
+    if wind := scene.get('wind'):
+        buggy = wind.pop('buggy', False)
+        wind['text'] = ', '.join(filter(None, [wind['text'], wind.pop('gusts')]))
+        if facing is not None:
+            toward = (wind['from'] - facing) % 360 - 180  # where it blows, as a bearing: 0 straight out to sea
+            out = math.cos(math.radians(toward))  # out to sea: it comes from behind the beach
+            side = 'behind' if out > 0.26 else 'ocean' if out < -0.26 else 'along'
+            title = {'behind': f'Wind off the {behind or "land"}', 'ocean': 'Wind off the ocean',
+                     'along': 'Wind along the shore'}[side]
+            wind |= {'toward': toward, 'side': side, 'title': title, 'behind': str(behind or 'land')}
+            if side == 'behind' and buggy:
+                wind['text'] += ' \u00b7 bugs likely'
     if station:
         turns, curve, late = tried('tides', tides, cache, station, when, get) or ([], [], 0)
         if late > 3600 or late < 0:
@@ -933,7 +942,8 @@ def collect(config, cache, home):
         weather = tried('Weather', forecast, cache, place)
     if place or station:
         cards.append(guarded('Beach', beach_card, cache, place, station, weather, config.get('beach_animals') or [],
-                             config.get('beach_faces'), None, fetch, config.get('wave_depth')))
+                             config.get('beach_faces'), None, fetch, config.get('wave_depth'),
+                             config.get('beach_behind')))
         if unread:  # else its weather and alerts would be gone without a word
             cards[-1]['rows'].insert(0, row('the location cannot be read', 'warn'))
     if config.get('calendar') is True:
