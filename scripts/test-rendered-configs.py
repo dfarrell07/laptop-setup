@@ -934,6 +934,28 @@ class RenderedConfigTests(unittest.TestCase):
         self.assertLessEqual(int(lines[-2]), 3)  # the suspend left only the newest samples
         self.assertEqual(lines[-1], '0.9G')
 
+    def test_bar_net_history_restarts_on_another_card_or_lower_counters(self):
+        script = self.read('bar_status')
+        parts = [re.search(r'^%s\(\) \{.*?^\}$' % f, script, re.M | re.S).group(0)
+                 for f in ('rate', 'amount', 'net_sums', 'net_update')]
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            def card(iface, rx):
+                (root / iface / 'statistics').mkdir(parents=True, exist_ok=True)
+                (root / iface / 'statistics/rx_bytes').write_text(f'{rx}\n')
+                (root / iface / 'statistics/tx_bytes').write_text('0\n')
+            def route(iface):
+                return f"printf 'head\\n{iface} 00000000 0 3 0 0 1 00000000\\n' >{name}/route"
+            card('a', 10)
+            card('b', 10)
+            net_update = parts[-1].replace('/proc/net/route', f'{name}/route').replace('/sys/class/net', name)
+            step = 'net_update; echo ${#sum_at[@]}'
+            test = '\n'.join(['field() { :; }', 'net_iface= net_at=0 net_rx=0 net_tx=0 sum_at=() sum_rx=() sum_tx=()',
+                              *parts[:-1], net_update, route('a'), step, step,
+                              f'echo 5 >{name}/a/statistics/rx_bytes', step, step, route('b'), step])
+            result = subprocess.run(['bash', '-c', test], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.stdout.split(), ['1', '2', '1', '2', '1'], result.stderr)
+
     def test_bar_shows_default_route_throughput_before_wifi(self):
         routes = Path('/proc/net/route').read_text().splitlines()[1:]
         if not any(f[1] == f[7] == '00000000' for f in map(str.split, routes)):
@@ -1488,8 +1510,12 @@ class RenderedConfigTests(unittest.TestCase):
         self.assertEqual(disks(full), ['/ 259.2/952.3G', '/tmp 812.0M/1.1T'])
         # the width is the text plus the one button of the one workspace (1 + 2); a cell less and it shortens
         self.assertEqual(run(cells(full) + 3), full)
+        # the totals go alone, before anything is shortened
+        without = [b for b in full if b['name'] != 'netsum']
+        if without != full:
+            self.assertEqual(run(cells(full) + 2), without)
         # one run per level, each told to fit in one cell less than the last one took
-        levels, width = [], cells(full) + 2
+        levels, width = [], cells(without) + 2
         while len(levels) < 8:
             arr = run(width)
             if levels and cells(arr) == cells(levels[-1]):
@@ -1536,7 +1562,7 @@ class RenderedConfigTests(unittest.TestCase):
         self.assertLessEqual(cells(ten_default), 235 - 30)
         # the display: its width in logical pixels over 6.54 per character, less the buttons
         px = lambda room: -(-room * 654 // 100)  # least pixel width giving that many characters
-        small = [('eDP-1', px(cells(full) + 2), True, True)]
+        small = [('eDP-1', px(cells(without) + 2), True, True)]
         big = [('DP-1', 2560, True, True)]
         self.assertEqual(run(1, displays=small), levels[0])  # the laptop panel alone: shorter
         self.assertEqual(run(1, displays=[('eDP-1', px(cells(full) + 3), True, True)]), full)
@@ -1547,7 +1573,7 @@ class RenderedConfigTests(unittest.TestCase):
         self.assertEqual(run(1, displays=[('eDP-1', px(cells(full) - 50), True, False)] + big, outputs=['DP-1']), full)
         self.assertEqual(run(1, displays=[('eDP-1', px(cells(full) - 50), False, True)] + big, outputs=['DP-1']), full)
         # workspaces on an output sway does not list are ignored
-        self.assertEqual(run(1, outputs=['HDMI-A-1'], displays=small), full)
+        self.assertEqual(run(1, outputs=['HDMI-A-1'], displays=[('eDP-1', px(cells(full) + 2), True, True)]), full)
         # ten workspaces on the laptop panel alone still keep every field
         panel = run(1, names=ten, displays=[('eDP-1', 1536, True, True)])
         self.assertEqual(names_of(panel), names_of(full))
