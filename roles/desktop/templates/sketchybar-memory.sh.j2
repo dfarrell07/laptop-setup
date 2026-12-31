@@ -7,9 +7,13 @@ set -u
 PATH=${PATH:-/usr/bin:/bin}:/usr/sbin:/sbin
 sketchybar=${SKETCHYBAR:-{{ ansible_facts['user_dir'] }}/.local/bin/sketchybar}
 {% raw %}
+hover=$HOME/.cache/sketchybar/ram-hover
 case ${SENDER:-} in
-  mouse.entered) ;;
-  *) exec "$sketchybar" --set ram popup.drawing=off ;;  # left, or the bar's start-up run
+  mouse.entered)
+    [[ -d ${hover%/*} ]] || mkdir -p "${hover%/*}"
+    echo "$$" >"$hover" ;;
+  *) rm -f "$hover"
+     exec "$sketchybar" --set ram popup.drawing=off ;;  # left, or the bar's start-up run
 esac
 
 gib() { awk -v b="$1" 'BEGIN {printf "%.1f GiB", b / 2^30}'; }
@@ -39,6 +43,8 @@ top=$(ps -axo rss=,comm= 2>/dev/null | awk '
   END {for (n in kb) printf "%d\t%s\t%d\n", kb[n], n, count[n]}' | sort -rn | head -3 |
   awk -F'\t' '{printf "%s%s%s %.1f GiB", (NR > 1 ? " · " : ""), $2, ($3 > 1 ? " ×" $3 : ""), $1 / 2^20}')
 
+# An exit or another enter may have arrived while ps was running.
+read -r latest 2>/dev/null <"$hover" && [[ $latest == "$$" ]] || exit 0
 "$sketchybar" \
   --set ram.1 label="RAM is used/total GiB. Its color is macOS's memory pressure level, not the fraction:" \
   --set ram.2 label="now $what" \
