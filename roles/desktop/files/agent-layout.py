@@ -1947,11 +1947,10 @@ class MacDaemon:
                                   if pids.get(wid) == pid or (wid not in listed and pid in procs)}
         if not there:
             return
-        wrong = self.client_windows(sessions, there, procs)
-        shown = dict(self.client_windows(sessions, windows, procs), **wrong)
+        shown = self.client_windows(sessions, windows, procs)
         for s in sessions:
-            if s["key"] in wrong and s["key"] not in state["pending"] and not excluded(s, self.config):
-                wid = wrong[s["key"]]
+            wid = shown.get(s["key"])
+            if wid in pids and s["key"] not in state["pending"] and not excluded(s, self.config):
                 window = wid, pids[wid]
                 failures = self.reserved_failures.get(window, 0)
                 if failures >= self.GIVE_UP:

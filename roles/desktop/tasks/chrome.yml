@@ -357,7 +357,9 @@
     - name: Find Chrome external extension files present or a package's
       ansible.builtin.command:
         argv: >-
-          {{ ['sh', '-c', 'expected=$1; shift; for f; do [ -e "$f" ] || [ -L "$f" ] || continue; owner=no;
+          {{ ['sh', '-c', 'expected=$1; shift; for f; do
+               if err=$(/bin/ls -d "$f" 2>&1); then owner=no;
+               else case $err in *": No such file or directory") continue;; *) echo "$err" >&2; exit 1;; esac; fi;
                if command -v rpm >/dev/null; then
                if out=$(rpm -qf "$f" 2>&1); then owner=yes;
                else case $out in *"not owned by any package"*) ;; *) owner=unknown;; esac; fi; fi;
@@ -372,6 +374,8 @@
       environment:
         LC_ALL: C  # the "not owned" messages above are matched in English
       register: _chrome_ext_owned
+      become: true
+      tags: [become]
       changed_when: false
       check_mode: false
 

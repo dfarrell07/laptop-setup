@@ -268,8 +268,9 @@ esac
                          '_desktop_osascript': str(stub_dir / 'osascript'), '_desktop_swiftc': str(swiftc),
                          # what main.yml's stat registers once the packages chunk built SketchyBar
                          '_desktop_sketchybar_bin': {'stat': {'executable': True}}},
-                'tasks': [probe, {'ansible.builtin.include_role': {'name': str(ROOT / 'roles/desktop'),
-                                                            'tasks_from': 'macos_bar'}}]}]))
+                # A public static import exposes the role defaults to the preceding probe, as in main.yml.
+                'tasks': [probe, {'ansible.builtin.import_role': {'name': str(ROOT / 'roles/desktop'),
+                                                                  'public': True, 'tasks_from': 'macos_bar'}}]}]))
             agents = home / '.local/share/laptop-setup/launchd'
 
             def run(*extra, failed=False):
@@ -312,6 +313,7 @@ esac
 
             (home / 'disabled').touch()
             calls, _ = run()
+            self.assertIn('launchctl print-disabled gui/501', calls)
             self.assertEqual(menu_bar.read_text().strip(), '0')
             self.assertNotIn('bootstrap', calls)
             (home / 'disabled').unlink()

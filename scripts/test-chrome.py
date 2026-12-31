@@ -460,6 +460,18 @@ class ChromeHelperTests(unittest.TestCase):
         self.assertEqual(self.engines('Default'), {})
         self.assertFalse(list((self.data / 'Default').glob('.Web Data.*')))
 
+    def test_backup_without_sqlite_result_constants(self):
+        import runpy
+        import sqlite3
+        from contextlib import closing
+        from types import SimpleNamespace
+        backup = runpy.run_path(str(HELPER))['backup_sqlite']
+        # Python 3.9 exposes backup progress codes but not their symbolic names.
+        legacy = SimpleNamespace(connect=sqlite3.connect, OperationalError=sqlite3.OperationalError)
+        with patch.dict(sys.modules, sqlite3=legacy), closing(sqlite3.connect(':memory:')) as src:
+            backup(src, self.root / 'copy')
+            self.assertTrue((self.root / 'copy').is_file())
+
     def test_a_profile_signed_out_for_a_while_keeps_its_record(self):
         self.profile('Profile 1', {}, consumer())
         self.assertEqual(self.out('prefs', site_settings={'popups': {'https://a.example': 'allow'}}), 'changed')
@@ -1213,6 +1225,8 @@ class ShippedTaskTests(unittest.TestCase):
         import re as _re
         probe = self.task('Find Chrome external extension files present or a package\'s')
         self.assertNotIn('when', probe)  # macOS too
+        self.assertTrue(probe['become'])
+        self.assertEqual(probe['tags'], ['become'])
         self.assertEqual(probe['environment'], {'LC_ALL': 'C'})
         argv = probe['ansible.builtin.command']['argv']
         script = _re.search(r"\['sh', '-c', '(.*?)', 'sh', _chrome_ext_content\]", argv, _re.S).group(1)
@@ -1224,6 +1238,11 @@ class ShippedTaskTests(unittest.TestCase):
             for name in ('mine', 'pkg', 'deb', 'broken', 'debbroken'):
                 (tmp / f'{name}.json').write_text('{}')
             (tmp / 'link.json').symlink_to(tmp / 'nowhere')
+            # A failed lookup (ELOOP even as root) must stop the probe before it authorizes a write.
+            (tmp / 'loop').symlink_to(tmp / 'loop')
+            failed = subprocess.run(['/bin/sh', '-c', script, 'sh', 'expected', str(tmp / 'loop/mine.json')],
+                                    capture_output=True, timeout=5, env=dict(os.environ, LC_ALL='C'))
+            self.assertNotEqual(failed.returncode, 0)
             (tmp / 'bin/rpm').write_text('#!/bin/sh\ncase "$2" in\n'
                                          '  *pkg*) echo pkg-1.0; exit 0;;\n'
                                          '  *broken*) echo "error: rpmdb open failed"; exit 1;;\n'
@@ -1239,7 +1258,8 @@ class ShippedTaskTests(unittest.TestCase):
 
             def probe_with(path):
                 out = subprocess.run(['/bin/sh', '-c', script, 'sh', 'expected', *(str(tmp / f'{n}.json') for n in names)],
-                                     capture_output=True, text=True, env=dict(os.environ, PATH=path)).stdout
+                                     capture_output=True, text=True, check=True, timeout=5,
+                                     env=dict(os.environ, PATH=path, LC_ALL='C')).stdout
                 return [line.split(' ')[0] + ' ' + Path(line.split(' ', 1)[1]).name for line in out.split('\n') if line]
             self.assertEqual(probe_with(f"{tmp / 'bin'}:/usr/bin:/bin"),
                              ['exists mine.json', 'owned pkg.json', 'owned deb.json', 'owned broken.json',
