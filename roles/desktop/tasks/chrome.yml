@@ -379,9 +379,11 @@
             done
           - sh
           - "{{ _chrome_ext_content }}"
-        stdin: >-
-          {{ (_chrome_ext_declared + _chrome_ext_before_ids) | unique
-             | map('regex_replace', '^', _chrome_ext_dir ~ '/') | map('regex_replace', '$', '.json') | join('\n') }}
+        # one path to a line; a loop, since a '\n' inside an expression stays two characters
+        stdin: |
+          {% for id in (_chrome_ext_declared + _chrome_ext_before_ids) | unique %}
+          {{ _chrome_ext_dir }}/{{ id }}.json
+          {% endfor %}
       environment:
         LC_ALL: C  # the "not owned" messages above are matched in English
         PATH: /usr/bin:/bin:/usr/sbin:/sbin  # root: never a user-writable rpm or dpkg (Homebrew's on a Mac)

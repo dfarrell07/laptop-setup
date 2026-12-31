@@ -1269,6 +1269,15 @@ class ShippedTaskTests(unittest.TestCase):
                              ['exists mine.json', 'exists pkg.json', 'exists deb.json', 'exists broken.json',
                               'exists link.json', 'exists matching.json', 'exists same.json'])
 
+    def test_the_probe_is_given_one_path_to_a_line(self):
+        from ansible.parsing.dataloader import DataLoader
+        from ansible.template import Templar, trust_as_template
+        stdin = self.task("Find Chrome external extension files present or a package's")['ansible.builtin.command']['stdin']
+        variables = {'_chrome_ext_dir': '/x', '_chrome_ext_declared': ['a', 'b'], '_chrome_ext_before_ids': ['b', 'c']}
+        rendered = Templar(loader=DataLoader(), variables=variables).template(trust_as_template(stdin))
+        self.assertEqual([line for line in rendered.split('\n') if line], ['/x/a.json', '/x/b.json', '/x/c.json'])
+        self.assertNotIn('\\', rendered)
+
     def test_every_write_under_etc_or_library_needs_our_policy(self):
         self.assertIn("profile | default('work') == 'personal'",
                       self.task("Decide whether this machine's Chrome policy is ours")['ansible.builtin.set_fact']
