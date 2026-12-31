@@ -3,7 +3,8 @@
 Ansible workstation provisioning playbook for Fedora, RHEL CSB, and macOS (Debian secondary). Human front door: [README.md](README.md).
 
 **Agents run no provisioning that needs a root password or a YubiKey touch** (`make all`, `check`, `update`, `system`, any sudo target);
-the owner does, at the console. A chunk apply that needs neither is agent work, never an owner step, within design principles § 6.
+the owner does, at the console. A chunk apply that needs neither is agent work, never an owner step, within design principles § 6
+with `NOKEY=1 NOSUDO=1`.
 Read [docs/design-principles.md](docs/design-principles.md) before changing roles, Make targets or hardening. Rollout design:
 [docs/rollout-plan.md](docs/rollout-plan.md); undo steps: [docs/rollout-recovery.md](docs/rollout-recovery.md). The remote is public: host
 facts go in the gitignored `CLAUDE.local.md`. Sessions on several machines at once: [docs/multi-machine.md](docs/multi-machine.md).
@@ -135,7 +136,7 @@ runs `git_repos` for one `repo_category`. Scenario names are in `molecule/`.
 
 ## Commit Conventions
 
-- `Scope: noun-phrase summary`: capitalized scope, no trailing period, at most 72 characters, always `--signoff` (`-s`).
+- `Scope: noun-phrase summary`: capitalized scope, no trailing period, at most 72 characters, body lines at most 200, always `--signoff` (`-s`).
 - Scope is the primary role or file group (`Packages`, `System`, `Docs`, `Ci`, `Molecule`, `Smoke`, `Chore`, `Security`, ...); several
   roles join with `/` (`Notes/Smoke:`); `Multi:` for unrelated cross-cutting changes. The scope list is not enumerated by a hook.
 - The commit-msg hook rejects past-tense and gerund first words after the colon (Added, Fixed, Adding...); use a noun phrase.
