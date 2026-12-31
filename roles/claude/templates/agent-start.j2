@@ -2250,7 +2250,15 @@ cleanup() {
 	[ -e "$sdir/screen.log" ] || [ ! -d "$sdir" ] ||
 		t capture-pane -p -t "=$s:" 2>/dev/null | tail -n 50 | cut -c 1-300 > "$sdir/screen.log"
 	harness=$(harness_of "$s")
-	t kill-session -t "=$s" 2>/dev/null
+	if ! t kill-session -t "=$s" 2>/dev/null; then
+		# a kill that failed is no proof the session is gone: its record, trust and worktree stay while tmux still has it
+		# (load_live dies when tmux cannot be asked)
+		load_live
+		if alive "$s"; then
+			echo "kept $s: tmux did not end it" >&2
+			return 1
+		fi
+	fi
 	end_harness "$s" "$harness"
 	meta_load "$sdir"
 	wt=$M_worktree top=$M_repo pair=$M_pair trusted=$M_trusted added=$(own_adds)
@@ -2777,7 +2785,7 @@ reap() {
 		if [ -f "$STATE/$s/meta" ] && ! kept "$s"; then why=$(reap_reason "$s"); fi
 		if [ -z "$why" ]; then unlock; lock_yield; continue; fi
 		echo "reaping $s ($why)"
-		cleanup "$s"
+		cleanup "$s" || { unlock; lock_yield; continue; }
 		log "reap $s ($why)"
 		unlock
 		lock_yield
@@ -2904,7 +2912,7 @@ stop)
 		fi
 		! alive "$2" || kill_confirmed "$2"
 	fi
-	cleanup "$2"
+	cleanup "$2" || { unlock; die "refused: tmux did not end $2 (it is still running; its state is kept)"; }
 	log "stop $2" ;;
 reap) shift; refuse_nested ''; short_lock_wait
 	case " $* " in *" --dry-run "*) ;; *) prune_results ;; esac

@@ -5482,6 +5482,20 @@ class AgentStartResume(AgentStartBase):
         self.assertEqual(self.tmux('has-session', '-t', f'={S}').returncode, 0)
         self.assertTrue((self.state() / S / 'meta').exists())
 
+    def test_stop_keeps_the_state_of_a_session_tmux_did_not_end(self):
+        for also in ('', 'case "$*" in *list-sessions*) echo "error connecting to x (Permission denied)" >&2; exit 1 ;; esac\n'):
+            with self.subTest(also=also):
+                self.started()
+                tmux = (self.bin / 'tmux').read_text()
+                self.addCleanup((self.bin / 'tmux').write_text, tmux)
+                self.shim_tmux(also + 'case "$*" in *kill-session*) exit 1 ;; esac\n')
+                result = self.start('stop', S)
+                self.assertEqual(result.returncode, 1, result.stdout)  # not "stopped" while the session runs
+                (self.bin / 'tmux').write_text(tmux)
+                self.assertEqual(self.tmux('has-session', '-t', f'={S}').returncode, 0)
+                self.assertTrue((self.state() / S / 'meta').exists())  # its launcher record, trust and worktree stay
+                self.assertEqual(self.start('stop', S).returncode, 0)
+
     def test_stop_if_no_typing_cleans_up_a_session_that_ends_as_it_is_asked(self):
         self.started()
         self.shim_tmux(f'case "$*" in *list-clients*) {TMUX} -S {shlex.quote(str(self.sock()))} kill-session -t ={S}; exit 1 ;; esac\n')
