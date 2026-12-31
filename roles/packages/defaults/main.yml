@@ -447,6 +447,15 @@ packages_brew_cask: "{{ ['font-dejavu'] + (['ghostty'] if desktop_terminal | def
 # itself (Sparkle); an older install is upgraded through its cask. Raise it with each new advisory's fixed release.
 packages_ghostty_min_version: "1.4.0"
 
+# 3D modeling, scan cleanup and reconstruction (macOS), opt-in: several GB. colmap here is sparse only (no CUDA).
+packages_install_3d_tools: false
+packages_brew_3d:
+  - colmap
+packages_brew_cask_3d:
+  - blender
+  - meshlab
+  - cloudcompare
+
 packages_brew_cask_work:
   - google-chrome
   - gcloud-cli  # Vertex authentication and GCP workflows; SDK components remain vendor-managed
