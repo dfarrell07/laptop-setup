@@ -215,25 +215,36 @@ final class BoardView: NSView {
                 }
             }
         }
+        // Highs and lows have separate rows. Push neighbors apart, then back up from the right edge.
+        if sea {
+            let gap: CGFloat = 6
+            for high in [true, false] {
+                let y = high ? rect.minY : rect.maxY - 15
+                var left = y == nowLabel.minY && !nowLabel.isEmpty ? nowLabel.maxX + 4 : rect.minX
+                var labels: [(mark: Mark, first: CGFloat, slot: NSRect)] = []
+                for mark in chart.marks where mark.at >= now && mark.text.hasPrefix("High") == high {
+                    let point = at(mark.at, mark.value)
+                    ink.setFill()
+                    NSBezierPath(ovalIn: NSRect(x: point.x - 2.5, y: point.y - 2.5, width: 5, height: 5)).fill()
+                    let first = ceil(size(mark.text, .small).width * 1.06)
+                    let wide = first + gap + ceil(size(mark.detail ?? "", .small).width) + 2
+                    let slot = NSRect(x: max(point.x - wide / 2, left), y: y, width: wide, height: 15)
+                    labels.append((mark, first, slot))
+                    left = slot.maxX + gap
+                }
+                var right = rect.maxX
+                for (mark, first, slot) in labels.reversed() {
+                    let x = min(slot.minX, right - slot.width)
+                    text(mark.text, NSRect(x: x, y: y, width: first, height: 15), .small, plain, bold: true)
+                    text(mark.detail ?? "", NSRect(x: x + first + gap, y: y, width: slot.width - first - gap, height: 15), .small, dim)
+                    right = x - gap
+                }
+            }
+            return
+        }
         var taken = NSRect.zero  // where the text before stands
         for mark in chart.marks {
             let point = at(mark.at, mark.value)
-            if !heat {  // above a high, below a low
-                if mark.at < now { continue }
-                ink.setFill()
-                NSBezierPath(ovalIn: NSRect(x: point.x - 2.5, y: point.y - 2.5, width: 5, height: 5)).fill()
-                let figure = mark.detail ?? "", gap: CGFloat = 6
-                let first = ceil(size(mark.text, .small).width * 1.06), second = ceil(size(figure, .small).width) + 2
-                let wide = first + gap + second
-                let y = mark.text.hasPrefix("High") ? rect.minY : rect.maxY - 15
-                let left = y == nowLabel.minY && !nowLabel.isEmpty ? nowLabel.maxX + 4 : rect.minX
-                let slot = NSRect(x: min(max(point.x - wide / 2, left), rect.maxX - wide), y: y, width: wide, height: 15)
-                if slot.intersects(taken) { continue }
-                taken = slot
-                text(mark.text, NSRect(x: slot.minX, y: slot.minY, width: first, height: 15), .small, plain, bold: true)
-                text(figure, NSRect(x: slot.minX + first + gap, y: slot.minY, width: second, height: 15), .small, dim)
-                continue
-            }
             // the hour every six, and the temperature where the curve turns: the warmest and the coldest
             let slot = NSRect(x: min(max(point.x - 18, rect.minX), rect.maxX - 36), y: 0, width: 36, height: 14)
             if let hour = mark.detail.flatMap({ Int($0) }), hour % 6 == 0 {
@@ -324,7 +335,7 @@ final class BoardView: NSView {
                  row.color == nil ? dim : color, align: .right)
         }
         if let columns = row.columns, columns.count == 4 {  // each over its own column, as draw(Season) sets them
-            let end = rect.maxX - 14, from = rect.minX + 224, to = end - 90, y = rect.minY + line - 1
+            let end = rect.maxX - 14, from = seasonStart(rect), to = end - 90, y = rect.minY + line - 1
             text(columns[0], NSRect(x: from - 60, y: y, width: 51, height: 15), .small, dim, align: .right)
             text(columns[1], NSRect(x: from - 7, y: y, width: to - from + 14, height: 15), .small, dim, align: .center)
             text(columns[2], NSRect(x: to + 9, y: y, width: 36, height: 15), .small, dim)
@@ -359,6 +370,9 @@ final class BoardView: NSView {
         }
     }
 
+    // Leave room for the high, the current chance and at least 36 points of track.
+    func seasonStart(_ rect: NSRect) -> CGFloat { min(rect.minX + 280, rect.maxX - 140) }
+
     // An animal: its chance now on a line from the year's lowest to its highest, and in figures
     func draw(_ season: Season, _ row: Row, _ rect: NSRect) {
         let tint = rgb(0x89dceb), tall = row.tall == true, y = rect.minY
@@ -372,7 +386,7 @@ final class BoardView: NSView {
                 if !creature(name, NSPoint(x: spot.midX, y: spot.midY), 14, tint) { icon(name, spot, 12, color: tint) }
             }
         }
-        let from = rect.minX + 224
+        let from = seasonStart(rect)
         text(row.text, NSRect(x: start, y: y, width: from - 48 - start, height: line), .body, plain)
         let end = rect.maxX - 14
         text(season.text, NSRect(x: end - 46, y: y, width: 46, height: line), .body, plain, bold: true, align: .right)
@@ -430,7 +444,7 @@ final class BoardView: NSView {
         var weather = cards.filter { $0.column == nil }
         let waiting = cards.filter { $0.column == 2 }
         let agents = cards.filter { $0.column == 3 }
-        // the animals: as many as there is room for, and then what there is to say about them, from the top
+        // Drop spare animals from the bottom before dropping any notes.
         func over(_ cards: [Card]) -> Bool { cards.reduce(gap) { $0 + height($1, first) + gap } > bounds.height }
         for i in weather.indices {
             let noted = weather[i].rows.indices.filter { weather[i].rows[$0].season != nil && weather[i].rows[$0].note != nil }
@@ -1158,7 +1172,7 @@ extension BoardView {
             tail.stroke()
             return true
         }
-        guard let glyph = glyphs[name] as NSString? else { return false }
+        guard let glyph = glyphs[name == "leaper" ? "fish" : name] as NSString? else { return false }
         let font: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: size)]
         let extent = glyph.size(withAttributes: font)
         let image = NSImage(size: extent, flipped: false) { rect in
