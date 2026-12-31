@@ -1094,9 +1094,9 @@ class LayoutTests(unittest.TestCase):
                 + [{'text': 'last', 'name': 'end'}]}
 
     def test_what_waits_has_the_middle_and_the_three_columns_stand_together(self):
-        for width, weather, middle, right in ((1512, 14, 448, 1078), (2560, 201, 875, 1939)):
+        for width, weather, middle, right in ((1512, 0, 434, 1092), (2560, 0, 1076, 2140)):
             self.assertEqual(self.placed([*self.SHORT, self.steps(5), self.AGENTS], width, 600),
-                             [f'A|{weather}|252|10|r9', f'B|{weather}|194|5|r3', f'W|{middle}|572|5|last',
+                             [f'A|{weather}|252|10|r9', f'B|{weather}|194|5|r3', f'W|{middle}|600|5|last',
                               f'G|{right}|112|3|r2'])
 
     def test_truncated_step_names_show_the_account(self):
@@ -1108,13 +1108,13 @@ class LayoutTests(unittest.TestCase):
             self.assertTrue(all(name not in label for label in labels), width)
 
     def test_every_step_shows_while_it_can_fit(self):
-        self.assertEqual(self.placed([self.steps(38)], 1512, 920), ['W|448|892|38|last'])  # on one line each
-        self.assertEqual(self.placed([self.steps(50)], 1512, 920)[0].split('|')[4], 'and 13 more')
+        self.assertEqual(self.placed([self.steps(38)], 1512, 920), ['W|434|920|38|last'])  # on one line each
+        self.assertEqual(self.placed([self.steps(50)], 1512, 920)[0].split('|')[4], 'and 12 more')
 
     def test_a_card_too_high_for_its_column_is_cut_there_and_never_shows_a_title_alone(self):
         cards = [*self.SHORT, self.AGENTS]
-        self.assertEqual(self.placed(cards, 1512, 420), ['A|14|172|6|and 5 more', 'B|14|194|5|r3', 'G|1078|112|3|r2'])
-        self.assertEqual(self.placed(cards, 1512, 300), ['A|14|112|3|and 8 more', 'B|14|134|2|and 4 more', 'G|1078|112|3|r2'])
+        self.assertEqual(self.placed(cards, 1512, 420), ['A|0|212|8|and 3 more', 'B|0|194|5|r3', 'G|1092|112|3|r2'])
+        self.assertEqual(self.placed(cards, 1512, 300), ['A|0|132|4|and 7 more', 'B|0|154|3|and 3 more', 'G|1092|112|3|r2'])
 
     def test_a_short_screen_drops_the_picture_and_keeps_the_warnings(self):
         warned = [{'title': 'Beach', 'rows': [{'text': 'Tsunami Warning', 'color': 'bad'}, *self.LINE[:5]], 'scene': {}}]
@@ -1170,13 +1170,13 @@ class LayoutTests(unittest.TestCase):
         heights = {height: self.placed(beach, 1512, height)[0].split('|')[2:] for height in (150, 210, 310)}
         # spare animals go before the notes of the others do
         self.assertEqual({height: found[1:] for height, found in heights.items()},
-                         {150: ['3', 'a2'], 210: ['3', 'a2'], 310: ['6', 'a5']})
-        self.assertEqual(int(heights[310][0]) - int(heights[210][0]), 3 * (21 + 16))  # three more, each with its note
+                         {150: ['3', 'a2'], 210: ['4', 'a3'], 310: ['6', 'a5']})
+        self.assertEqual(int(heights[310][0]) - int(heights[210][0]), 2 * (21 + 16))  # two more, each with its note
         self.assertLess(int(heights[150][0]), int(heights[210][0]))  # and where even three do not fit, notes go
 
     def test_a_screen_too_narrow_for_three_columns_has_the_agents_under_what_waits(self):
         self.assertEqual([line.split('|')[:2] for line in self.placed([self.SHORT[0], self.steps(5), self.AGENTS], 1280, 600)],
-                         [['A', '14'], ['W', '448'], ['G', '448']])
+                         [['A', '0'], ['W', '434'], ['G', '434']])
 
 
 if __name__ == '__main__':
