@@ -1586,6 +1586,21 @@ class MacTests(unittest.TestCase):
         d.poll()
         self.assertEqual((self.windows(), self.mac_state()["projects"]), ({101: "2"}, {"ls": [2]}))
 
+    def test_reserved_viewer_requires_a_unique_window_across_workspaces(self):
+        d = self.daemon_setup([("a", "ls", 1)], reserved_workspaces=[1])
+        d.poll()
+        self.change()
+        viewer = self.state["windows"][0]
+        viewer["workspace"] = "1"
+        self.state["windows"].append({**viewer, "window-id": 102, "workspace": "3", "window-title": "shell"})
+        self.save()
+        moves = len(self.moves())
+        d.poll()
+        self.assertEqual(len(self.moves()), moves)
+        self.change(windows=[viewer])
+        d.poll()
+        self.assertEqual((len(self.moves()), self.windows()), (moves + 1, {101: "2"}))
+
     def test_daemon_gives_up_per_window_on_a_reserved_workspace(self):
         d = self.daemon_setup([("a", "ls", 1), ("b", "ls", 2)], reserved_workspaces=[1])
         d.GIVE_UP = 2

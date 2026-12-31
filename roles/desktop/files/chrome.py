@@ -649,10 +649,11 @@ def backup_sqlite(src_con, path):
         dst = sqlite3.connect(tmp)
         try:
             deadline = time.monotonic() + 1
+            busy = (getattr(sqlite3, 'SQLITE_BUSY', 5), getattr(sqlite3, 'SQLITE_LOCKED', 6))  # Python 3.9
 
             def progress(status, remaining, total):
                 # Connection timeout does not bound sqlite3_backup_step's internal retries.
-                if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and time.monotonic() >= deadline:
+                if status in busy and time.monotonic() >= deadline:
                     raise sqlite3.OperationalError('backup busy')
 
             src_con.backup(dst, progress=progress, sleep=0.05)
