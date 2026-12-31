@@ -324,6 +324,43 @@ class CollectTests(unittest.TestCase):
         calm = {'current': {'wave_height': 0, 'wave_period': 0, 'sea_surface_temperature': 12}}
         self.assertNotIn('every', self.beach(now, self.sources(now, marine=calm))['scene']['waves'])
 
+    def test_waves_say_how_long_they_get_offshore_and_where_they_break(self):
+        waves = collect.sea_now({'current': {'wave_height': 1.6, 'wave_period': 8}})['waves']
+        self.assertEqual((waves['length'], waves['far'], waves['breaks']), ('138 ft', '328 ft', 2.1))
+        self.assertAlmostEqual(waves['offshore'], 328 / 138, delta=0.02)
+
+    def test_the_tide_and_the_weather_share_one_band(self):
+        at = [NOW + 3600 * i for i in range(30)]
+        hours = {'time': at, 'temperature_2m': [10] * 30, 'weather_code': [61] * 30, 'is_day': [1] * 30,
+                 'precipitation_probability': [20, 80, 130] * 10, 'wind_speed_10m': [7] * 30,
+                 'wind_direction_10m': [180] * 30}
+        beach = {'scene': {'faces': 180}, 'rows': [{'chart': {'kind': 'sea', 'start': at[0], 'end': at[-1]}}]}
+        ahead = {'rows': [{'chart': {'kind': 'heat'}}, {'days': []}]}
+        collect.unite(beach, ahead, hours, {'lat': 33.9, 'lon': -78.1})
+        tide = beach['rows'][0]['chart']
+        self.assertTrue(tide['hours'])
+        for mark in tide['hours']:
+            self.assertEqual(dt.datetime.fromtimestamp(mark['at']).hour % 3, 0)
+            self.assertEqual((mark['mph'], mark['shore']), ('7', 'on'))
+            self.assertTrue(0 <= mark['rain'] <= 1)
+        self.assertEqual({rises for _, rises, _ in tide['sun']}, {0, 1})
+        self.assertEqual(ahead['rows'], [{'days': []}])
+        # with no tide to share it, the forecast keeps its temperatures
+        ahead = {'rows': [{'chart': {'kind': 'heat'}}]}
+        collect.unite({'rows': []}, ahead, hours, {'lat': 33.9, 'lon': -78.1})
+        self.assertEqual(len(ahead['rows']), 1)
+
+    def test_the_water_is_set_among_a_year_of_its_own_and_not_an_old_one(self):
+        times = [f'2026-{month:02}-{day:02}T00:00' for month in range(1, 13) for day in range(1, 28)]
+        data = {'hourly': {'time': times, 'sea_surface_temperature': [20] * (len(times) - 1) + [-0.4]}}
+        with tempfile.TemporaryDirectory() as folder:
+            cache, place = Path(folder), {'lat': 1, 'lon': 2}
+            year = collect.water_year(cache, place, NOW, -0.2, lambda url: data)
+            self.assertEqual((year['text'], year['least'], year['most']), ('0\u00b0C', '0\u00b0', '20\u00b0'))
+            saved = json.loads((cache / 'water-year.json').read_text())
+            (cache / 'water-year.json').write_text(json.dumps(saved | {'at': saved['at'] - 15 * 86400}))
+            self.assertIsNone(collect.water_year(cache, place, NOW, 5, lambda url: None))
+
     def test_a_missing_source_leaves_out_only_its_part(self):
         now = utc(2026, 12, 29, 15)
         parts = {'air', 'wind', 'waves', 'water_c', 'tide'}
@@ -1137,7 +1174,7 @@ class LayoutTests(unittest.TestCase):
                           'top': '4 ft', 'bottom': '0 ft', 'level': '2 ft', 'togo': '2 ft', 'until': 'high in 3h'}}
         beach = {'title': 'Beach', 'scene': scene, 'rows': [{'text': '', 'chart': self.CHART | {'kind': 'sea'}}]}
         for height in (700, 799):
-            self.assertEqual(self.placed([beach], 1280, height)[0].split('|')[2:], ['92', '2', 'high in 3h'])
+            self.assertEqual(self.placed([beach], 1280, height, rows=True), ['10°C · 9 mph NW|Clear', 'high in 3h|2 ft', '|'])
         del scene['tide']
         self.assertEqual(self.placed([beach], 1280, 700)[0].split('|')[3:], ['1', '10°C · 9 mph NW'])
 

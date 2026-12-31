@@ -9,7 +9,19 @@ struct Mark: Decodable {
 struct Chart: Decodable {
     let kind: String; let start: Double; let end: Double; let low: Double; let high: Double
     let runs: [[[Double]]]; let marks: [Mark]
-    var air: [Chart]?, sky: [[Double]]?  // over a tide: the temperature, and [time, day, cloud, rain] hour by hour
+    var hours: [Hour]?, sun: [Crossing]?  // over a tide, with the weather: every third hour and the sun's crossings
+}
+struct Hour: Decodable {
+    let at: Double; let temp: String; let icon: String; let mph: String?; let from: Double?; let shore: String?; let rain: Double?
+}
+struct Crossing: Decodable {  // [time, 1 when it rises, what to write]
+    let at: Double; let rises: Bool; let text: String
+    init(from decoder: Decoder) throws {
+        var parts = try decoder.unkeyedContainer()
+        at = try parts.decode(Double.self)
+        rises = try parts.decode(Int.self) == 1
+        text = try parts.decode(String.self)
+    }
 }
 // a coming day of the forecast
 struct Day: Decodable { let name: String; let icon: String; let low: Double; let high: Double }
@@ -36,7 +48,7 @@ struct Air: Decodable { let text: String; let detail: String; let cloud: Double;
 // toward: the way it blows, 0 straight out to sea; bugs: it brings biting insects
 struct Wind: Decodable { let speed: Double; let text: String; let toward: Double?; let bugs: Bool? }
 struct Sighting: Decodable { let icon: String; let chance: Double }
-struct Waves: Decodable { let height: Double; let period: Double; let text: String; let every: String?, length: String?, depth: String? }
+struct Waves: Decodable { let height: Double; let period: Double; let text: String; let every: String?, length: String?, depth: String?; let offshore: Double?, far: String?, breaks: Double? }
 struct Tide: Decodable {
     let height: Double, low: Double, high: Double, from: Double, to: Double; let rising: Bool
     let top: String, bottom: String, level: String, togo: String, until: String
@@ -108,7 +120,7 @@ final class BoardView: NSView {
         }
         if let body = row.body { return body.reduce(30) { $0 + wrapped($1.text, .body, width) + 2 } }
         if row.days != nil { return 56 }
-        if let chart = row.chart { return chart.air != nil ? 210 : chart.kind == "sea" ? 68 : 62 }
+        if let chart = row.chart { return chart.hours != nil ? 110 : chart.kind == "sea" ? 68 : 62 }
         if let legend = row.legend { return CGFloat(places(legend, width).last!.y) + 28 }
         if row.season != nil {  // its note takes the lines it needs
                 return row.tall == true ? 22 + wrapped(row.note ?? "", .small, width - 46) : 21
@@ -164,65 +176,106 @@ final class BoardView: NSView {
 
     // The points as a line in plot (the lowest value at its bottom): "heat" colors it by temperature,
     // "sea" is the tide with a line at now and the next turns marked.
-    // The beach to come in one look: the sky hour by hour, the temperature in it, and below the sea over its sand.
-    func beachDay(_ chart: Chart, _ air: Chart, _ rect: NSRect) {
+    // The beach to come in one slim, quiet band, time running left to right: the weather every third hour, the wind (the
+    // arrow points where it blows, north up), the sea's rise and fall with its turns, and the clock. Nights are shaded.
+    func beachDay(_ chart: Chart, _ hours: [Hour], _ rect: NSRect) {
         guard chart.end > chart.start else { return }
         func x(_ time: Double) -> CGFloat { rect.minX + rect.width * CGFloat((time - chart.start) / (chart.end - chart.start)) }
-        let split = rect.minY + (rect.height * 0.5).rounded(), whole = rect.insetBy(dx: -8, dy: -4)
-        let sky = (chart.sky ?? []).filter { $0.count > 3 }
+        let plot = NSRect(x: rect.minX, y: rect.minY + 47, width: rect.width, height: 28), foot = rect.minY + 90
+        let sun = chart.sun ?? [], water = rgb(0x8fc7d8), now = Date().timeIntervalSince1970
+        var dark = sun.first?.rises == true ? chart.start : nil  // a night from a setting to the next rising
+        var nights: [(Double, Double)] = []
+        for crossing in sun {
+            if crossing.rises, let from = dark { nights.append((from, crossing.at)) }
+            dark = crossing.rises ? nil : crossing.at
+        }
+        if let from = dark { nights.append((from, chart.end)) }
+        rgb(0x000000, 0.22).setFill()
+        for (from, to) in nights {
+            NSBezierPath(roundedRect: NSRect(x: x(from), y: rect.minY + 31, width: x(to) - x(from), height: foot - rect.minY - 31),
+                         xRadius: 5, yRadius: 5).fill()
+        }
+        var last = ""  // the wind's side is named where it changes
+        for hour in hours {
+            if let rain = hour.rain, rain >= 0.3 {  // the likelier, the taller
+                water.withAlphaComponent(0.3).setFill()
+                NSRect(x: max(x(hour.at) - 2, rect.minX), y: foot - CGFloat(rain) * 16, width: 4, height: CGFloat(rain) * 16).fill()
+            }
+            let at = x(hour.at)
+            guard at - 20 >= rect.minX - 8, at + 20 <= rect.maxX + 8 else { continue }
+            icon(hour.icon, NSRect(x: at - 18, y: rect.minY, width: 15, height: 15), 9)
+            text(hour.temp, NSRect(x: at - 1, y: rect.minY, width: 26, height: 15), .small, plain)
+            guard let mph = hour.mph, let from = hour.from else { continue }
+            let color = hour.shore == "on" ? water : hour.shore == "off" ? rgb(0xcbb08e) : dim
+            let turn = CGFloat((from + 180) * .pi / 180), middle = NSPoint(x: at - 11, y: rect.minY + 22.5)
+            func point(_ ahead: CGFloat, _ side: CGFloat) -> NSPoint {
+                NSPoint(x: middle.x + ahead * sin(turn) + side * cos(turn), y: middle.y - ahead * cos(turn) + side * sin(turn))
+            }
+            let arrow = NSBezierPath()
+            arrow.move(to: point(5, 0))
+            for corner in [point(-4, 3), point(-2, 0), point(-4, -3)] { arrow.line(to: corner) }
+            color.setFill()
+            arrow.fill()
+            let side = hour.shore ?? ""
+            text(side == last ? mph : "\(mph) \(side)", NSRect(x: at - 3, y: rect.minY + 15, width: 36, height: 15), .small, color)
+            last = side
+        }
+        func at(_ time: Double, _ value: Double) -> NSPoint {
+            let up = chart.high > chart.low ? (value - chart.low) / (chart.high - chart.low) : 0.5
+            return NSPoint(x: x(time), y: plot.maxY - plot.height * CGFloat(up))
+        }
         NSGraphicsContext.saveGraphicsState()
-        NSBezierPath(roundedRect: whole, xRadius: 9, yRadius: 9).addClip()
-        // night to day through dawn and dusk; cloud greys it
-        var colors: [NSColor] = [], stops: [CGFloat] = []
-        for (i, hour) in sky.enumerated() {
-            let part = (x(hour[0]) - whole.minX) / whole.width
-            guard part >= 0, part <= 1 else { continue }
-            let day = hour[1] > 0.5, turn = i > 0 && (sky[i - 1][1] > 0.5) != day
-            let clear: UInt32 = turn ? 0xc9777a : day ? 0x3f78c2 : 0x141a38
-            colors.append(rgb(clear).blended(withFraction: CGFloat(min(max(hour[2], 0), 1)) * 0.75, of: rgb(day ? 0x7c8298 : 0x2a2c40))!)
-            stops.append(part)
-        }
-        if colors.count > 1 {
-            NSGradient(colors: colors, atLocations: stops, colorSpace: .sRGB)?.draw(in: whole, angle: 0)
-            NSGradient(starting: rgb(0x11111b, 0), ending: rgb(0x11111b, 0.35))?.draw(in: whole, angle: 90)
-        }
-        for (i, hour) in sky.enumerated() {
-            let left = x(hour[0])
-            if hour[1] < 0.5 && hour[2] < 0.6 {  // stars where the night is clear
-                rgb(0xffffff, 0.55).setFill()
-                for k in 0..<3 {
-                    let seed = sin(Double(i * 37 + k * 91)) * 43758.5453, other = sin(Double(i * 53 + k * 17)) * 24634.6345
-                    NSBezierPath(ovalIn: NSRect(x: left + 14 * CGFloat(seed - seed.rounded(.down)),
-                                                y: rect.minY + 34 * CGFloat(other - other.rounded(.down)), width: 1.4, height: 1.4)).fill()
-                }
-            }
-            if hour[3] >= 0.3 {  // rain: the likelier, the thicker
-                rgb(0xb4d8ff, 0.55).setStroke()
-                for k in 0..<Int(hour[3] * 7) {
-                    let drop = NSBezierPath(), at = NSPoint(x: left + CGFloat(k * 5 % 14), y: rect.minY + 4 + CGFloat(k * 17 % 46))
-                    drop.move(to: at)
-                    drop.line(to: NSPoint(x: at.x - 2, y: at.y + 6))
-                    drop.stroke()
-                }
+        NSBezierPath(rect: rect).addClip()
+        for run in chart.runs.map({ $0.filter { $0.count > 1 } }) where run.count > 1 {
+            let line = NSBezierPath()
+            line.move(to: at(run[0][0], run[0][1]))
+            run.dropFirst().forEach { line.line(to: at($0[0], $0[1])) }
+            let under = line.copy() as! NSBezierPath
+            under.line(to: NSPoint(x: x(run.last![0]), y: plot.maxY + 4))
+            under.line(to: NSPoint(x: x(run[0][0]), y: plot.maxY + 4))
+            NSGradient(starting: water.withAlphaComponent(0.2), ending: water.withAlphaComponent(0.02))!.draw(in: under, angle: 90)
+            line.lineWidth = 1.4
+            line.lineJoinStyle = .round
+            water.setStroke()
+            line.stroke()
+            for (a, b) in zip(run, run.dropFirst()) where a[0] <= now && now < b[0] {
+                let spot = at(now, a[1] + (b[1] - a[1]) * (now - a[0]) / (b[0] - a[0]))
+                plain.setFill()
+                NSBezierPath(ovalIn: NSRect(x: spot.x - 3, y: spot.y - 3, width: 6, height: 6)).fill()
             }
         }
-        // the beach under the water: dry sand above the high tide's line, darker where the tide has wet it
-        let low = NSRect(x: whole.minX, y: split + 18, width: whole.width, height: whole.maxY - split - 18)
-        NSGradient(starting: rgb(0xd9b98a, 0.55), ending: rgb(0x8a6c50, 0.8))?.draw(in: low, angle: 90)
         NSGraphicsContext.restoreGraphicsState()
-        draw(air, NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: split - rect.minY))
-        var sea = chart
-        sea.air = nil
-        draw(sea, NSRect(x: rect.minX, y: split, width: rect.width, height: rect.maxY - split))
-        let now = Date().timeIntervalSince1970
-        if now > chart.start && now < chart.end {  // one moment through sky and sea
-            plain.withAlphaComponent(0.3).setFill()
-            NSRect(x: x(now) - 0.5, y: rect.minY, width: 1, height: split - rect.minY + 18).fill()
+        // each turn: its time and height, over a high and under a low
+        for mark in chart.marks where mark.at >= now {
+            let point = at(mark.at, mark.value), high = mark.text.hasPrefix("High")
+            water.setFill()
+            NSBezierPath(ovalIn: NSRect(x: point.x - 2, y: point.y - 2, width: 4, height: 4)).fill()
+            let when = String(mark.text.split(separator: " ").last ?? ""), feet = mark.detail ?? ""
+            let first = ceil(size(when, .small).width * 1.06), wide = first + 4 + ceil(size(feet, .small).width) + 2
+            let left = min(max(point.x - wide / 2, rect.minX), rect.maxX - wide), y = high ? point.y - 16 : point.y + 3
+            text(when, NSRect(x: left, y: y, width: first, height: 13), .small, plain, bold: true)
+            text(feet, NSRect(x: left + first + 4, y: y, width: wide - first - 4, height: 13), .small, dim)
+        }
+        // the clock: the sun's rising and setting first, then each sixth hour where there is room, midnight by its day
+        var taken: [NSRect] = []
+        func clock(_ written: String, _ time: Double, _ color: NSColor) {
+            let wide = ceil(size(written, .small).width) + 2
+            let slot = NSRect(x: min(max(x(time) - wide / 2, rect.minX), rect.maxX - wide), y: foot + 1, width: wide, height: 13)
+            if taken.contains(where: { $0.insetBy(dx: -4, dy: 0).intersects(slot) }) { return }
+            taken.append(slot)
+            text(written, slot, .small, color, align: .center)
+        }
+        for crossing in sun { clock(crossing.text, crossing.at, rgb(0xcbbd8e)) }
+        let day = DateFormatter()
+        day.dateFormat = "EEE"
+        for hour in hours {
+            let date = Date(timeIntervalSince1970: hour.at), part = Calendar.current.component(.hour, from: date)
+            if part % 6 == 0 { clock(part == 0 ? day.string(from: date) : "\(part)h", hour.at, dim) }
         }
     }
 
     func draw(_ chart: Chart, _ rect: NSRect) {
-        if let air = chart.air?.first { return beachDay(chart, air, rect) }
+        if let hours = chart.hours { return beachDay(chart, hours, rect) }
         let heat = chart.kind == "heat", sea = chart.kind == "sea"
         // a board that is wrong draws less, never stops the viewer
         guard chart.end > chart.start else { return }
@@ -250,9 +303,7 @@ final class BoardView: NSView {
             under.line(to: NSPoint(x: at(run.last![0], 0).x, y: foot))
             under.line(to: NSPoint(x: at(run[0][0], 0).x, y: foot))
             if sea {
-                // over sand the water has body
-                let body = chart.sky != nil ? (rgb(0x2f9fc4, 0.92), rgb(0x0f4a6e, 0.92)) : (ink.withAlphaComponent(0.22), ink.withAlphaComponent(0))
-                NSGradient(starting: body.0, ending: body.1)!.draw(in: under, angle: 90)
+                NSGradient(starting: ink.withAlphaComponent(0.22), ending: ink.withAlphaComponent(0))!.draw(in: under, angle: 90)
                 ink.setStroke()
                 line.stroke()
             }
@@ -531,9 +582,6 @@ final class BoardView: NSView {
         var placed: [(Card, NSRect)] = []
         var cards = cards
         stretch = 0
-        if bounds.height < 1000 {
-            for i in cards.indices where cards[i].scene != nil { cards[i].rows.removeAll { $0.chart != nil } }
-        }
         if bounds.height < 800 { cards = cards.map { compact($0, scenic) } }
         // edge to edge: no margin around the columns, only a gap between them
         let beside = bounds.width - scenic - narrow - gap * 2, three = beside >= 600  // else too narrow to read a list in
@@ -1404,7 +1452,7 @@ extension BoardView {
 
         // from top to bottom: the sky, the horizon, the sea, the sand, and the cut through them
         let more = max(rect.height - 424, 0)
-        let horizon = y0 + 162 + more * 0.32, cut = horizon + 102 + more * 0.36
+        let horizon = y0 + 134 + more * 0.32, cut = horizon + 102 + more * 0.36
         let paper = NSRect(x: x0, y: cut, width: w, height: rect.maxY - cut)
 
         NSGraphicsContext.saveGraphicsState()
@@ -1761,7 +1809,7 @@ extension BoardView {
             .sand: NSRect(x: x0 + 8, y: water + 12, width: w - 16, height: cut - water - 13),
             .finds: NSRect(x: x0 + w * 0.27, y: water + 9, width: w * 0.68, height: cut - water - 10),
             .water: wet.water,
-        ], taken + wet.taken, wet.bed)
+        ], taken + wet.taken, NSRect(x: x0, y: y0, width: w, height: cut - y0), wet.bed)
         NSGraphicsContext.restoreGraphicsState()
     }
 
@@ -1877,6 +1925,16 @@ extension BoardView {
         .finds: "shell shellbed eggcase coquina sharktooth whelk sanddollar seastar",  // lying on the sand
     ]  // every other one is under water: the fish, the rays and the jellies
 
+    // Where a surf or pier angler meets each one, over the cross-section: how far out (of the picture's width: the wash at
+    // .55, the trough .63, the bar .71, past it .8, the pier's pilings .93) and how deep (0 the surface, 1 the bottom).
+    static let lies: [String: (CGFloat, CGFloat)] = [
+        "pompano": (0.55, 0.9), "whiting": (0.59, 1), "stingray": (0.57, 1), "ray": (0.6, 1), "flounder": (0.66, 1),
+        "reddrum": (0.63, 1), "blackdrum": (0.9, 1), "spot": (0.64, 0.85), "croaker": (0.76, 1), "puffer": (0.62, 0.6),
+        "speckledtrout": (0.64, 0.45), "weakfish": (0.8, 0.7), "bluefish": (0.71, 0.3), "spanish": (0.82, 0.15),
+        "kingmackerel": (0.95, 0.15), "sheepshead": (0.93, 0.55), "smallshark": (0.8, 0.85), "dogfish": (0.78, 0.95),
+        "jelly": (0.76, 0.1), "combjelly": (0.68, 0.15),
+    ]
+
     // In the scene, the way a walker sees it, which for some is nothing like the portrait beside its name.
     // false: the portrait already has the right pose for where it is put.
     func posed(_ name: String, _ rect: NSRect) -> Bool {
@@ -1901,40 +1959,61 @@ extension BoardView {
             NSBezierPath(ovalIn: NSRect(x: at(x - w / 2, y - h / 2).x, y: at(x - w / 2, y - h / 2).y, width: w * k, height: h * k)).fill()
         }
         let foam = rgb(0xeaf6ff, 0.85), back = rgb(0x8c96a8), shade = rgb(0x565e72)
+        let ink = rgb(0x1b1d28), white = rgb(0xf7f5ea)
         switch name {
-        case "pelican":  // three in a line, gliding just over the swell
-            for (dx, dy, s) in [(-15, 5, 0.8), (0, 0, 1.0), (16, -5, 0.8)] as [(CGFloat, CGFloat, CGFloat)] {
-                func p(_ x: CGFloat, _ y: CGFloat) -> [CGFloat] { [18 + dx + x * s, 14 + dy + y * s] }
+        case "pelican":  // three in a line: head drawn back on the shoulders, the long bill down the breast, wings up
+            for (dx, dy) in [(-11.5, 6), (1, 0), (13.5, -6)] as [(CGFloat, CGFloat)] {
+                func p(_ x: CGFloat, _ y: CGFloat) -> [CGFloat] { [18 + dx + x * 0.62, 14 + dy + y * 0.62] }
                 func c(_ a: CGFloat, _ b: CGFloat, _ c: CGFloat, _ d: CGFloat, _ e: CGFloat, _ f: CGFloat) -> [CGFloat] {
                     p(a, b) + p(c, d) + p(e, f)
                 }
-                fill(rgb(0x8a7a70), p(-2, 0), c(2, -8, 8, -10, 15, -8), c(9, -6, 6, -2, 4, 2))  // far wing, raised
-                fill(rgb(0xb3a294), p(-9, 1), c(-4, -3, 4, -3, 9, 1), p(13, 0), p(10, 3), c(3, 5, -5, 4, -9, 1))
-                dot(rgb(0xf3ead2), 18 + dx - 8 * s, 14 + dy - 1.5 * s, 5 * s, 4.5 * s)  // head drawn back
-                fill(rgb(0xd8a860), p(-9, -2), p(-18, 3), p(-16, 4.5), c(-12, 3, -9, 2, -7, 0))  // the long bill and pouch
-                fill(rgb(0x6f625c), p(-3, 0), c(0, -5, 6, -6, 13, -3), c(8, -2, 5, 0, 3, 3))  // near wing
+                fill(rgb(0x7a6a60), p(-4, 0), c(-4, -5, -2, -9, 2, -12), c(1, -8, 1, -4, 2, 0))  // the far wing
+                fill(rgb(0xa8978a), p(-6, -1), c(-2, -2, 4, -2, 8, 0), p(11, 0), p(9, 2), c(4, 4, -3, 4, -6, 1))
+                fill(rgb(0xa8978a), p(-8, -3), p(-4, -1.5), p(-6, 1))  // neck
+                fill(rgb(0x8f7d70), p(-2, -0.5), c(-2.5, -5, -0.5, -8.5, 1.5, -9.5), c(5, -10, 9, -12, 13, -14), c(9, -9, 6, -4, 5, 0.5))  // the near wing
+                fill(rgb(0x3d3330), p(6, -11), p(13, -14), p(9.5, -9.5))  // its dark tip
+                dot(rgb(0xf3ead2), 18 + dx - 4.6, 14 + dy - 1.9, 2.8, 2.6)
+                fill(rgb(0xd9a65c), p(-8.5, -4.6), p(-15, 1.6), p(-14.4, 2.4), c(-11, 0.5, -8, 0, -6.5, -1.6))  // bill, pouch
+                dot(ink, 18 + dx - 5, 14 + dy - 2.3, 0.7, 0.7)
             }
-        case "scoter":  // a ragged string of dark ducks, low and fast
-            for (i, (dx, dy)) in ([(-16, 2), (-8, -1), (0, 1), (8, -2), (16, 0)] as [(CGFloat, CGFloat)]).enumerated() {
-                let up: CGFloat = i % 2 == 0 ? -5 : 3, x = 18 + dx, y = 14 + dy
-                fill(rgb(0x1b1d28), [x - 1, y], [x + 1, y + up], [x + 3, y + up], [x + 2, y])
-                dot(rgb(0x252836), x, y + 0.5, 7, 3.2)
-                dot(rgb(0x252836), x - 4, y - 0.3, 2.8, 2.6)
-                dot(rgb(0xf09a4a), x - 5.6, y + 0.1, 1.6, 1)
+        case "scoter":  // dark ducks in a string, necks out, low and fast
+            for (dx, dy, up) in [(-11.5, 4, -1), (1, 0, 1), (13.5, -3, -1)] as [(CGFloat, CGFloat, CGFloat)] {
+                func p(_ x: CGFloat, _ y: CGFloat) -> [CGFloat] { [18 + dx + x * 0.72, 14 + dy + y * 0.72] }
+                func c(_ a: CGFloat, _ b: CGFloat, _ c: CGFloat, _ d: CGFloat, _ e: CGFloat, _ f: CGFloat) -> [CGFloat] {
+                    p(a, b) + p(c, d) + p(e, f)
+                }
+                let black = rgb(0x0f1018)
+                fill(black, p(-6, -1.2), c(-3, -1, -2, -2.6, 2, -2.4), p(8, -0.5), c(6, 0, 4, 2.6, 0, 2.4), c(-3, 2.2, -4, 1, -6, 1))
+                fill(black, p(-2, -1), c(-1, 3 * up - 2, 1, 6 * up - 1, 4, 8 * up), c(4, 4 * up, 3.5, 2 * up, 3, 0))  // wing
+                dot(black, 18 + dx - 4.6, 14 + dy - 0.2, 3.2, 2.7)
+                fill(rgb(0xf09a4a), p(-8, -1), p(-11, 0.6), p(-8, 1.2))
+                dot(white, 18 + dx - 3.6, 14 + dy - 0.7, 1.1, 0.9)  // the surf scoter's white nape
             }
-        case "gannet":  // the plunge: wings folded back into an arrow, over its splash
-            fill(rgb(0xf7f5ea), [14, 21], [13, 14, 15, 9, 19, 4], [23, 2], [22, 8], [28, 4], [23, 12, 19, 17, 14, 21])
-            fill(rgb(0x292d3d), [28, 4], [23, 8], [25, 9])
-            fill(rgb(0x292d3d), [23, 2], [20, 4], [21.5, 6])
-            fill(rgb(0xffcf66), [15, 17], [14, 21], [18, 18])
-            for (x, y) in [(8, 22), (11, 19), (19, 22), (22, 20), (6, 25), (24, 25)] as [(CGFloat, CGFloat)] { dot(foam, x, y, 1.8, 2.6) }
-            dot(foam, 14, 24.5, 18, 2.4)
-        case "dolphin":  // backs and curved fins rolling through the surface, one behind another
-            for (x, y, s) in [(7, 17, 0.75), (19, 19, 1.0), (31, 17, 0.7)] as [(CGFloat, CGFloat, CGFloat)] {
-                fill(back, [x - 8 * s, y + 3 * s], [x - 5 * s, y - 2 * s, x - s, y - 3 * s, x, y - 3 * s],
-                     [x + s, y - 6 * s, x + 2 * s, y - 8 * s, x + 4.5 * s, y - 9 * s], [x + 3 * s, y - 6 * s, x + 3.5 * s, y - 4 * s, x + 4 * s, y - 2 * s],
-                     [x + 6 * s, y - s, x + 7 * s, y + s, x + 8 * s, y + 3 * s])
-                dot(foam, x, y + 3 * s, 19 * s, 1.8)
+        case "gannet":  // the plunge: an arrow, wings swept back, just above the water
+            let turn = NSAffineTransform()
+            turn.translateX(by: rect.midX, yBy: rect.midY)
+            turn.rotate(byDegrees: 22)
+            turn.translateX(by: -rect.midX, yBy: -rect.midY)
+            NSGraphicsContext.saveGraphicsState()
+            turn.concat()
+            for side in [-1, 1] as [CGFloat] {  // the wings, black at the tips
+                fill(rgb(0xf7f5ea), [18 + side * 1.5, 13], [18 + side * 9, 6, 18 + side * 9, 4, 18 + side * 8, 0],
+                     [18 + side * 5, 5, 18 + side * 2, 7, 18 + side, 8])
+                fill(rgb(0x20232f), [18 + side * 8, 0], [18 + side * 9, 5.5], [18 + side * 6, 4.5])
+            }
+            fill(rgb(0xf7f5ea), [18, 20], [14.5, 16, 15.5, 9, 18, 2], [20.5, 9, 21.5, 16, 18, 20])
+            dot(rgb(0xf2d58a), 18, 16.5, 3.4, 4)
+            fill(rgb(0x9fb0c0), [16.9, 18], [18, 23], [19.1, 18])
+            dot(ink, 17.2, 17, 0.8, 0.8)
+            NSGraphicsContext.restoreGraphicsState()
+            for (x, y) in [(9, 26), (14, 25), (10.5, 23)] as [(CGFloat, CGFloat)] { dot(foam, x, y, 1.2, 1.6) }
+            dot(foam, 13, 27, 11, 1.4)
+        case "dolphin":  // backs arched as they roll, the fin swept back, one behind another
+            for (x, y, s) in [(6, 17, 0.7), (19, 20, 1.0), (31, 16, 0.65)] as [(CGFloat, CGFloat, CGFloat)] {
+                fill(back, [x - 9 * s, y + 3 * s], [x - 5 * s, y - 3 * s, x + 4 * s, y - 3 * s, x + 9 * s, y + 3 * s])
+                fill(back, [x - 3 * s, y - s], [x - s, y - 6 * s, x + s, y - 7 * s, x + 4.5 * s, y - 7 * s],
+                     [x + 3.5 * s, y - 5.5 * s, x + 3.5 * s, y - 3.5 * s, x + 4.5 * s, y - s])
+                dot(foam, x, y + 3 * s, 20 * s, 1.6)
             }
         case "humpback":  // the flukes going under
             fill(shade, [16, 23], [17, 17, 17, 14, 17, 12], [14, 9, 8, 9, 3, 3], [10, 5, 15, 5, 18, 9], [21, 5, 26, 5, 33, 3],
@@ -1943,7 +2022,7 @@ extension BoardView {
             for (x, y) in [(10, 20), (26, 21), (7, 23), (29, 23)] as [(CGFloat, CGFloat)] { dot(foam, x, y, 1.6, 2.2) }
         case "whale", "rightwhale":  // a blow and a low back; the right whale's blow is a V and it has no back fin
             fill(shade, [6, 23], [11, 16, 25, 15, 33, 23])
-            if name == "whale" { fill(shade, [24, 18], [27, 14], [29, 19]) }
+            if name == "whale" { fill(shade, [23, 19], [28, 16.5], [28.5, 21]) }
             for side in (name == "rightwhale" ? [-1, 1] : [0]) as [CGFloat] {
                 for i in 0..<5 {
                     let f = CGFloat(i)
@@ -1967,7 +2046,8 @@ extension BoardView {
 
     // Draws each animal once where it lives, the likeliest first and largest, clear of what is written and of the others.
     // One with no room in its own place is left to the list.
-    func inhabit(_ life: [Sighting], _ k: CGFloat, _ rooms: [Habitat: NSRect], _ taken: [NSRect], _ bed: (CGFloat) -> CGFloat) {
+    func inhabit(_ life: [Sighting], _ k: CGFloat, _ rooms: [Habitat: NSRect], _ taken: [NSRect], _ card: NSRect,
+                 _ bed: (CGFloat) -> CGFloat) {
         var held = taken
         if let sky = rooms[.sky] {  // the corner under the place's name stays clear
             held.append(NSRect(x: sky.minX, y: sky.minY, width: 180, height: 60))
@@ -1978,11 +2058,22 @@ extension BoardView {
             let low = home == .edge || home == .sand, found = home == .finds
             let width = (found ? 17 : low ? 24 : 33) * k * (0.82 + 0.36 * CGFloat(min(max(one.chance, 0) / 40, 1))), high = width * 28 / 36
             guard room.width > width, room.height > high * 0.7 else { continue }
-            // spots across the room in a fixed scattered order, so that the picture holds still
-            for i in 0..<240 {
-                let x = (CGFloat(n) * 0.618 + CGFloat(i) * 0.3819).truncatingRemainder(dividingBy: 1)
-                let y = (CGFloat(n) * 0.417 + CGFloat(i) * 0.7549).truncatingRemainder(dividingBy: 1)
-                let box = NSRect(x: room.minX + x * (room.width - width), y: room.minY + y * max(room.height - high, 0), width: width, height: high)
+            // spots across the room in a fixed scattered order, so that the picture holds still; a fish takes the free spot
+            // nearest to where it is caught
+            var spots: [NSPoint] = (0..<240).map { i in
+                NSPoint(x: room.minX + (CGFloat(n) * 0.618 + CGFloat(i) * 0.3819).truncatingRemainder(dividingBy: 1) * (room.width - width),
+                        y: room.minY + (CGFloat(n) * 0.417 + CGFloat(i) * 0.7549).truncatingRemainder(dividingBy: 1) * max(room.height - high, 0))
+            }
+            if home == .water, let (across, down) = Self.lies[one.icon] {
+                let x = min(max(card.minX + card.width * across - width / 2, room.minX), room.maxX - width)
+                let lowest = bed(x + width / 2) - high - 3
+                let goal = NSPoint(x: x, y: room.minY + down * max(lowest - room.minY, 0))
+                // depth matters more than the distance out: a bottom fish stays on the bottom
+                spots = ([goal] + (spots + (0..<60).map { NSPoint(x: room.minX + CGFloat($0) / 59 * (room.width - width), y: goal.y) }))
+                    .sorted { hypot($0.x - goal.x, ($0.y - goal.y) * 2) < hypot($1.x - goal.x, ($1.y - goal.y) * 2) }
+            }
+            for spot in spots {
+                let box = NSRect(origin: spot, size: NSSize(width: width, height: high))
                 if held.contains(where: { $0.intersects(box.insetBy(dx: width * 0.06, dy: high * 0.08)) }) { continue }
                 if home == .water && box.maxY > min(bed(box.minX), bed(box.maxX)) - 2 { continue }
                 NSGraphicsContext.saveGraphicsState()
@@ -2014,15 +2105,16 @@ extension BoardView {
         // the year's highest tide reaches the beach's top, the lowest its foot
         let scale = scene.tide.map { CGFloat($0.high - $0.low) } ?? 7
         let asked = scene.waves?.depth.flatMap { Double($0.prefix { $0 != " " }) }.flatMap { $0 > 0 ? CGFloat(min($0, 40)) : nil } ?? 10
-        let top = rect.minY + 40 + max(rect.height - 158, 0) * 0.08, foot1 = (rect.maxY - 9 - top) / (max(scale, 1) + asked)
+        let top = rect.minY + 58 + max(rect.height - 176, 0) * 0.08, foot1 = (rect.maxY - 9 - top) / (max(scale, 1) + asked)
         let foot = top + max(scale, 1) * foot1, floor = foot + asked * foot1
-        let shore = x0 + w * 0.42, deep = x0 + w * 0.57
-        let ground: [(CGFloat, CGFloat)] = [(x0, top - 15), (x0 + w * 0.35, top - 12), (shore, top), (deep, foot), (x0 + w * 0.7, floor),
-                                            (x0 + w, floor + 2)]
+        let shore = x0 + w * 0.42, deep = x0 + w * 0.56, fall = floor - foot
+        let ground: [(CGFloat, CGFloat)] = [(x0, top - 15), (x0 + w * 0.35, top - 12), (shore, top), (deep, foot),
+                                            (x0 + w * 0.63, foot + fall * 0.5), (x0 + w * 0.71, foot + fall * 0.22),
+                                            (x0 + w * 0.86, floor), (x0 + w, floor + 2)]
         func sand(_ x: CGFloat) -> CGFloat {
             guard let i = ground.indices.dropLast().first(where: { x <= ground[$0 + 1].0 }) else { return ground.last!.1 }
             let (a, b) = (ground[i], ground[i + 1]), t = (x - a.0) / (b.0 - a.0)
-            return a.1 + (b.1 - a.1) * (i == 3 ? t * t * (3 - 2 * t) : t)
+            return a.1 + (b.1 - a.1) * (i >= 3 ? t * t * (3 - 2 * t) : t)
         }
         // kept on the beach: a height far outside the year's would take seconds to draw
         func height(_ feet: Double) -> CGFloat { min(max(foot - CGFloat(feet - (scene.tide?.low ?? 0)) * foot1, top), foot) }
@@ -2115,6 +2207,12 @@ extension BoardView {
             }
         }
 
+        for part in [0.93, 0.975] as [CGFloat] {  // the pier's pilings, where the sheepshead graze
+            let x = x0 + w * part
+            stroke([NSPoint(x: x, y: sea - 12), NSPoint(x: x, y: sand(x))], rgb(0x7d6752), 4, [])
+        }
+        stroke([NSPoint(x: x0 + w * 0.915, y: sea - 12), NSPoint(x: x0 + w, y: sea - 12)], rgb(0x7d6752), 3, [])
+
         func dimension(_ a: NSPoint, _ b: NSPoint) {  // a line with a tick at each end, as on a drawing
             let tick = a.y == b.y ? NSPoint(x: 0, y: 4) : NSPoint(x: 4, y: 0)
             stroke([a, b], ink, 1, [])
@@ -2157,6 +2255,25 @@ extension BoardView {
                 dimension(NSPoint(x: first, y: over), NSPoint(x: second, y: over))
                 note(apart, NSPoint(x: middle - CGFloat(apart.count) * 3.4, y: over - 17), false)
             }
+            if let far = waves.far, let longer = waves.offshore, longer > 1.1, waves.length != nil {
+                // the same swell out in deep water, to the same scale as the one above: it runs off the picture
+                let up = over - 26, end = first + length * CGFloat(longer), shown = min(end, x0 + w - 4)
+                stroke([NSPoint(x: first, y: up), NSPoint(x: shown, y: up)], tint.withAlphaComponent(0.8), 1, end > shown ? [4, 3] : [])
+                stroke([NSPoint(x: first, y: up - 4), NSPoint(x: first, y: up + 4)], tint, 1, [])
+                stroke(end > shown ? [NSPoint(x: shown - 6, y: up - 4), NSPoint(x: shown, y: up), NSPoint(x: shown - 6, y: up + 4)]
+                                   : [NSPoint(x: shown, y: up - 4), NSPoint(x: shown, y: up + 4)], tint, 1, [])
+                let words = "\(far) offshore"
+                note(words, NSPoint(x: min(middle, x0 + w - 8 - self.size(words, .small).width * 1.15), y: up - 15), false)
+                figures.append(NSRect(x: first - 6, y: up - 18, width: shown - first + 12, height: 24))
+            }
+            if let breaks = waves.breaks, tall > 1 {  // the water they trip on
+                let deepest = sea + CGFloat(breaks) * foot1
+                if let x = stride(from: edge, to: x0 + w * 0.62, by: 1).first(where: { sand($0) >= deepest }), sand(x) - sea > 8 {
+                    stroke([NSPoint(x: x, y: sea), NSPoint(x: x, y: sand(x))], ink.withAlphaComponent(0.6), 1, [2, 2])
+                    note("breaks", NSPoint(x: x + 4, y: sand(x) - 13), false)
+                    figures.append(NSRect(x: x - 4, y: sea, width: 52, height: sand(x) - sea + 2))
+                }
+            }
             figures.append(NSRect(x: middle - 45, y: over - 18, width: 90, height: trough - over + 36))
             stroke([NSPoint(x: first, y: crest), NSPoint(x: middle, y: crest)], ink.withAlphaComponent(0.5), 1, [2, 3])
             dimension(NSPoint(x: middle, y: crest), NSPoint(x: middle, y: trough))
@@ -2173,10 +2290,10 @@ extension BoardView {
             }
         }
         if let year = scene.water {  // among the year's lowest and highest, as the animals' chances are
-            let plate = NSRect(x: x0 + w - 286, y: floor - 27, width: 278, height: 21)
+            let plate = NSRect(x: x0 + 8, y: rect.maxY - 27, width: min(w * 0.56, 278), height: 21)  // in the sand, clear of the fish
             rgb(0x11111b, 0.8).setFill()
             NSBezierPath(roundedRect: plate, xRadius: 6, yRadius: 6).fill()
-            draw(year, Row(text: "water", icon: "thermometer.medium"), plate.insetBy(dx: 3, dy: 2))
+            draw(year, Row(text: "", icon: "thermometer.medium"), plate.insetBy(dx: 3, dy: 2))
             figures.append(plate)
         } else if let water = scene.water_c {  // on a thermometer standing on the bottom
             let x = x0 + w - 58, bulb = floor - 8, top = bulb - 21
