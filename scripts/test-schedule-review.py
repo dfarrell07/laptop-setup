@@ -73,7 +73,7 @@ class ReviewTest(unittest.TestCase):
         cat.write_text(cat.read_text().replace('enabled: false', 'enabled: true'))
         page, _ = self.build()
         self.assertIn('CHECKOUT missing, which settings.checkouts', self.section(page, 'good'))
-        self.assertIn('holds no *.txt prompt', page)
+        self.assertIn('holds no *.txt or *.md prompt', page)
 
     def test_stale_blocker_needs_review(self):
         page, lines = self.build('- {job: good, sha256: deadbeef, severity: blocking, text: old}')
