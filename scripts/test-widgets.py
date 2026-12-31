@@ -705,6 +705,7 @@ class CollectTests(unittest.TestCase):
         old = {'id': 'one', 'event': 'Gale Warning'}
         new = {'id': 'two', 'event': 'Storm Warning', 'references': [{'identifier': 'one'}]}
         self.assertEqual(alerts(old, new), ['Storm Warning'])
+        self.assertEqual(alerts({'event': 'Winter Storm Watch', 'urgency': 'Past'}), [])
         new = {'id': 'two', 'event': 'Storm Warning',
                'parameters': {'expiredReferences': ['w@noaa.gov,one,2026-01-01T00:00:00-05:00']}}
         self.assertEqual(alerts(old, new), ['Storm Warning'])
