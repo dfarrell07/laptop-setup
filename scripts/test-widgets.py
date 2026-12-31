@@ -982,6 +982,14 @@ if CommandLine.arguments[1] == "animals" {
     image.unlockFocus()
     exit(0)
 }
+if CommandLine.arguments[1] == "hours" {
+    let chart = try! JSONDecoder().decode(Chart.self, from: FileHandle.standardInput.readDataToEndOfFile())
+    let image = NSImage(size: NSSize(width: Double(CommandLine.arguments[2])!, height: 160))
+    image.lockFocus()
+    view.draw(chart, NSRect(origin: .zero, size: image.size))
+    image.unlockFocus()
+    exit(0)
+}
 if CommandLine.arguments[1] == "tide" {
     let chart = try! JSONDecoder().decode(Chart.self, from: FileHandle.standardInput.readDataToEndOfFile())
     let image = NSImage(size: NSSize(width: Double(CommandLine.arguments[2])!, height: 60))
@@ -1043,7 +1051,7 @@ class LayoutTests(unittest.TestCase):
                                ('path.move(to: at(run', 'for p in run { let q = at(p[0], p[1]); print("point", q.x, q.y) }')]:
             source = source.replace(before, 'if CommandLine.arguments[1] == "tide" { ' + record + ' }\n' + before)
         source = source.replace('let style = NSMutableParagraphStyle()', """
-            if CommandLine.arguments[1] == "animals" {
+            if CommandLine.arguments[1] == "animals" || CommandLine.arguments[1] == "hours" {
                 print(s, ceil(self.size(s, type).width), rect.width, separator: "|")
             }
             let style = NSMutableParagraphStyle()""")
@@ -1089,6 +1097,22 @@ class LayoutTests(unittest.TestCase):
             self.assertTrue(done.stdout)
             for line in done.stdout.splitlines():
                 label, needed, available = line.split('|')
+                with self.subTest(width=width, label=label):
+                    self.assertLessEqual(float(needed), float(available))
+
+    def test_two_digit_winds_fit_the_band(self):
+        start = time.time()
+        chart = collect.tide_row([(start - 3600, 5, 'H'), (start + 18000, 0, 'L'), (start + 40000, 5, 'H')],
+                                 [[start + i * 1800, 2] for i in range(48)], start)[0]['chart']
+        shores = ('on', 'off', 'side')
+        chart['hours'] = [{'at': chart['start'] + i * 10800 + 3600, 'icon': 'sun', 'temp': '-12°', 'mph': '25',
+                           'from': 180, 'shore': shores[i % 3], 'rain': 0.5} for i in range(8)]
+        for width in (392, 632):
+            done = subprocess.run([str(self.folder / 'layout'), 'hours', str(width)], input=json.dumps(chart),
+                                  capture_output=True, text=True, check=True, timeout=60)
+            labels = [line.split('|') for line in done.stdout.splitlines() if line.startswith(('25', '-12'))]
+            self.assertTrue(labels)
+            for label, needed, available in labels:
                 with self.subTest(width=width, label=label):
                     self.assertLessEqual(float(needed), float(available))
 

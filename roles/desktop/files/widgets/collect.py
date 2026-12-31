@@ -679,7 +679,6 @@ def beach_card(cache, place, station, weather, creatures=(), faces=None, now=Non
             missing.append('tides')
         events += tried('tides', tide_events, turns, now) or []
     life, wrong = animals(creatures, when)
-    # drawn when it is more than a lucky sight
     # the picture has each that is more than a lucky sight, the likeliest first
     scene['life'] = sorted(({'icon': r['icon'], 'chance': r['season']['now']} for r in life
                             if 'season' in r and r['season']['now'] >= 5),
@@ -1039,7 +1038,8 @@ def collect(config, cache, home):
         forecasts = [guarded('Forecast', weather_card, *(weather or (None, 0))) | {'column': 3}]
     elif unread:
         forecasts = [{'title': 'Forecast', 'column': 3, 'rows': [row('the location cannot be read', 'warn')]}]
-    if weather and weather[0] and forecasts and cards and cards[0].get('scene') is not None:
+    fresh = weather and weather[0] and 0 <= weather[1] <= 6 * 3600  # older hours would be read as today's
+    if fresh and forecasts and cards and cards[0].get('scene') is not None:
         tried('tide and weather', unite, cards[0], forecasts[0], weather[0].get('hourly') or {}, place)
     cards.append(guarded('Waiting on you', todo_card, home / '.cache/laptop-setup'))
     cards.append(guarded('Agents', agents_card, home / '.local/state/agent-handoff', home / '.cache/laptop-setup'))
