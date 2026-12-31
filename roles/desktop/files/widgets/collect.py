@@ -36,7 +36,7 @@ WEATHER = {0: 'Clear', 1: 'Mostly clear', 2: 'Partly cloudy', 3: 'Overcast', 45:
            53: 'Drizzle', 55: 'Drizzle', 56: 'Freezing drizzle', 57: 'Freezing drizzle', 61: 'Light rain', 63: 'Rain',
            65: 'Heavy rain', 66: 'Freezing rain', 67: 'Freezing rain', 71: 'Light snow', 73: 'Snow', 75: 'Heavy snow',
            77: 'Snow', 80: 'Showers', 81: 'Showers', 82: 'Heavy showers', 85: 'Snow showers', 86: 'Snow showers',
-           95: 'Thunderstorm', 96: 'Thunderstorm, hail', 99: 'Thunderstorm, hail'}
+           95: 'Thunderstorm', 96: 'Thunderstorm, hail', 97: 'Heavy thunderstorm', 99: 'Thunderstorm, hail'}
 # SF Symbols for the codes above, by day and by night
 ICONS = {0: ('sun.max.fill', 'moon.stars.fill'), 1: ('sun.max.fill', 'moon.stars.fill'),
          2: ('cloud.sun.fill', 'cloud.moon.fill'), 3: ('cloud.fill',) * 2,
@@ -45,7 +45,7 @@ ICONS = {0: ('sun.max.fill', 'moon.stars.fill'), 1: ('sun.max.fill', 'moon.stars
          **dict.fromkeys((61, 63), ('cloud.rain.fill',) * 2), **dict.fromkeys((65, 82), ('cloud.heavyrain.fill',) * 2),
          **dict.fromkeys((71, 73, 75, 77, 85, 86), ('cloud.snow.fill',) * 2),
          **dict.fromkeys((80, 81), ('cloud.sun.rain.fill', 'cloud.moon.rain.fill')),
-         **dict.fromkeys((95, 96, 99), ('cloud.bolt.rain.fill',) * 2)}
+         **dict.fromkeys((95, 96, 97, 99), ('cloud.bolt.rain.fill',) * 2)}
 COMPASS = ('N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW')
 # the drawings Widgets.swift has for an animal; any other name gets a plain one
 # Rows keep the field-guide key. The scene and the catch list need only the broad kind.
@@ -184,6 +184,8 @@ def alert_rows(data):
                 if key in seen:
                     continue
                 seen.add(key)
+            if info.get('urgency') == 'Past':  # the notice that a watch or warning has given way
+                continue
         except (AttributeError, TypeError, ValueError) as error:
             print(f'alerts: {error!r}', file=sys.stderr)
             bad += 1
@@ -220,7 +222,7 @@ def forecast(cache, place, get=fetch):
 
 
 # mildest first: clear, cloud, rain by strength, fog, snow and freezing rain, thunder
-SKY = (0, 1, 2, 3, 51, 53, 55, 61, 63, 65, 45, 48, 77, 71, 73, 56, 66, 75, 57, 67, 95, 96, 99)
+SKY = (0, 1, 2, 3, 51, 53, 55, 61, 63, 65, 45, 48, 77, 71, 73, 56, 66, 75, 57, 67, 95, 97, 96, 99)
 SHOWERS = {80: 61, 81: 63, 82: 65, 85: 71, 86: 75}  # each as strong as the steady fall it stands for
 
 
@@ -337,7 +339,7 @@ def air_now(data):
         scene['air'] = {'text': f"{number(current['temperature_2m']):.0f}°C",
                         'detail': f"{WEATHER.get(code, '')}, feels {number(current['apparent_temperature']):.0f}°".lstrip(', '),
                         'cloud': min(max(number(current['cloud_cover']) / 100, 0), 1), 'kind': kind,
-                        'heavy': code in (65, 75, 82, 95, 96, 99)}
+                        'heavy': code in (65, 75, 82, 95, 96, 97, 99)}
     except (KeyError, TypeError, ValueError):
         pass
     try:
