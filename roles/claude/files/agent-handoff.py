@@ -27,6 +27,7 @@
 Files live outside the repository, in ~/.local/state/agent-handoff/: a worktree per task gives a file per task.
 Agents write them with their normal file tools.
 """
+import fcntl
 import hashlib
 import json
 import os
@@ -100,6 +101,7 @@ RESTART_FRACTION = 0.70  # of the window: 140k of 200k, 70k of the manager's 100
 RESTART_AGE = 6 * 3600  # seconds a session may live before a fresh start pays, when it is also big
 RESTART_AGE_MIN_TOKENS = 60_000  # below this a restart gains nothing: a fresh session starts near 38k
 RESTART_GRACE = 900  # seconds a session with a restart-ready marker waits for its executor before it works again
+LOCK_WAIT = 2.0  # seconds a stop waits for another one that is deciding whether to ask
 MARKER_SKEW = 60  # seconds a marker may be dated ahead (a clock stepped back) and still count as live
 
 
@@ -773,23 +775,28 @@ def owner_hold(hook, p):
         return None  # no hold, or it names a trigger ("no sudo was needed" names none)
     # stop_hook_active above is its only loop guard within a turn; this marker spaces the asks across turns
     held = p.with_suffix(".owner-held")  # its own marker: standing_hold still asks on its own schedule
+    lock = os.open(p.parent, os.O_RDONLY)  # one lock for the read, the expiry decision and the write: two stops never both ask
     try:
-        age = time.time() - held.stat().st_mtime
-    except FileNotFoundError:
-        age = None
-    if age is not None:
-        if -MARKER_SKEW <= age < HOLD_EVERY:  # a marker dated far in the future is stale, not a reason to stay quiet
-            return None  # asked a moment ago: never trap a session
-        stale = held.with_name(f"{held.name}.{os.getpid()}")
+        for _ in range(int(LOCK_WAIT / 0.05)):
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(0.05)
+        else:
+            return None  # another stop is deciding right now: it asks, or has just asked
         try:
-            os.rename(held, stale)  # only one concurrent stop can move the old marker away
+            age = time.time() - held.stat().st_mtime
         except FileNotFoundError:
-            return None
-        stale.unlink(missing_ok=True)
-    try:
-        os.close(os.open(held, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-    except FileExistsError:
-        return None  # another stop asked a moment ago
+            age = None
+        if age is not None and -MARKER_SKEW <= age < HOLD_EVERY:  # a marker dated far in the future is stale, not a reason to stay quiet
+            return None  # asked a moment ago: never trap a session
+        fresh = held.with_name("%s.%d" % (held.name, os.getpid()))
+        fresh.unlink(missing_ok=True)
+        os.close(os.open(fresh, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600))
+        os.replace(fresh, held)  # the old marker, a link included, is replaced and never written through
+    finally:
+        os.close(lock)
     return ("A hold needs a named owner-only trigger (touch, root, login, signing, money, permanent deletion, a public post or "
             "message sent as him, more rights for agents, repository settings, a restriction he set, a push to a branch with an "
             "open PR). If you cannot name one, act on your standing authority, say which you chose, and keep working.")
