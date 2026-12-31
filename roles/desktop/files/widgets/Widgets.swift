@@ -369,8 +369,14 @@ final class BoardView: NSView {
             let point = at(mark.at, mark.value)
             // the hour every six, and the temperature where the curve turns: the warmest and the coldest
             let slot = NSRect(x: min(max(point.x - 18, rect.minX), rect.maxX - 36), y: 0, width: 36, height: 14)
-            if let hour = mark.detail.flatMap({ Int($0) }), hour % 6 == 0 {
-                text(mark.detail ?? "", slot.offsetBy(dx: 0, dy: rect.maxY - 11), .small, dim, align: .center)
+            // under each mark the sky of its three hours, beside the hour where one is written
+            let labelled = mark.detail.flatMap({ Int($0) }).map { $0 % 6 == 0 } ?? false
+            if labelled {
+                text(mark.detail ?? "", slot.offsetBy(dx: mark.icon == nil ? 0 : 7, dy: rect.maxY - 11), .small, dim, align: .center)
+            }
+            if let symbol = mark.icon {
+                let left = min(max(point.x - (labelled ? 14 : 6), rect.minX), rect.maxX - 12)
+                icon(symbol, NSRect(x: left, y: rect.maxY - 10, width: 12, height: 12), 9, color: dim)
             }
             if mark.value == chart.marks.map(\.value).max() || mark.value == chart.marks.map(\.value).min() {
                 let spot = slot.offsetBy(dx: 0, dy: point.y - 17)
@@ -561,7 +567,7 @@ final class BoardView: NSView {
         } else if !now.isEmpty {
             summary.append(Row(text: now, detail: scene.air?.detail))
         }
-        if let tide = scene.tide { summary.append(Row(text: tide.until, detail: tide.level)) }
+        if let tide = scene.tide { summary.append(Row(text: tide.until, detail: [tide.level, tide.station].compactMap { $0 }.joined(separator: " · "))) }
         let sea = [scene.waves.map { $0.period > 0 ? "\($0.text) \u{b7} \(String(format: "%.0f", $0.period)) s" : $0.text },
                    scene.water_c.map { String(format: "water %.0f\u{b0}C", $0) }].compactMap { $0 }
         if !sea.isEmpty { summary.append(Row(text: "Sea " + sea.joined(separator: " \u{b7} "))) }
