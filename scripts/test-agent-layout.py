@@ -2446,14 +2446,22 @@ class HeadlessSwayTests(unittest.TestCase):
         self.layout.tidy()  # nothing reserved yet: the project takes 1
         self.assertIn("1:alpha", self.shape())
         self.window("plain")
-        self.window(al.SHELL_TITLE + "alpha")  # one the daemon opened: a fresh tidy knows it by its title
-        self.config["reserved_workspaces"] = [1]
+        # one the daemon opened, retitled by its shell since: a fresh tidy knows it by how it was started
+        self.procs.append(subprocess.Popen(
+            ["foot", "--title", al.SHELL_TITLE + "alpha", "sh", "-c", "printf '\\033]0;renamed\\007'; sleep 3600"],
+            env=self.env, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        self.assertTrue(self._until(lambda: self.find("renamed")))
+        self.config.update(reserved_workspaces=[1], open_shells=True)
+        opened = []
+        patcher = unittest.mock.patch.object(self.layout, "open_shell", lambda *a: opened.append(a))
+        patcher.start()
+        self.addCleanup(patcher.stop)
         flattened = []
         real = self.layout.ipc.run
         self.layout.ipc.run = lambda *c: flattened.extend(x for x in c if x.endswith("move right")) or real(*c)
         self.layout.tidy()
-        self.assertEqual(self.shape(), {"1": ["plain"], "2:alpha": [("tabbed", ["A1", "agent: shell alpha"])]})
-        self.assertEqual(flattened, [])
+        self.assertEqual(self.shape(), {"1": ["plain"], "2:alpha": [("tabbed", ["A1", "renamed"])]})
+        self.assertEqual((flattened, opened), ([], []))
 
     def test_tidy_leaves_nested_windows_on_a_reserved_workspace(self):
         self.msg("workspace number 1")
