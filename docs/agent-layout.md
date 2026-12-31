@@ -273,8 +273,12 @@ session that runs an agent a window, so they can be browsed on the workspaces. I
   Sessions of no project (such as agent-getty's) are one more project, `agents`, placed like the others. Pin the
   projects (`workspace:`, which needs no `paths` for `agents`) to keep the row in an order you like. With none
   empty a window goes to the one with the fewest windows. The focused workspace does not change.
-- **Workspaces**: 1 to 20, so projects rarely share one. `alt-1` to `alt-0` go to 1 to 10 and `ctrl-alt-1` to
-  `ctrl-alt-0` to 11 to 20 (add `shift` to move the focused window there). VoiceOver takes `ctrl-alt` while it is on.
+- **Workspaces**: 1 to 9 and 0, then the letters A C G I M N O P T U X Y Z, 23 in all. `alt` with the digit or letter
+  goes there (add `shift` to move the focused window there; reload is therefore `alt-shift-r`). A bound letter's Option
+  character is lost to every app. sway and i3 have 1 to 10.
+- **Work and personal** (`side: work` or `side: personal` on a project, instead of `workspace`): work projects take 2
+  onward in the order listed, personal ones the far end backwards (0, then 9), and with more than nine projects the row
+  runs on into the letters.
   The bar shows a workspace only while it has windows or is on a monitor. There is no next/previous workspace key.
 - **Reserved workspaces** (`reserved_workspaces`, default `[1]`, so the desktop widgets stay visible there): no viewer
   is placed on one, and a pin to one is ignored. A viewer found there (one the daemon placed, or a window of its

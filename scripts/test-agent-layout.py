@@ -121,6 +121,22 @@ class ConfigTests(unittest.TestCase):
             self.assertIn("skipped", (Path(d) / "agent-layout.log").read_text())
 
 
+class SideTests(unittest.TestCase):
+    def numbers(self, work, personal):
+        projects = [{"name": f"w{i}", "side": "work"} for i in range(work)] \
+            + [{"name": f"p{i}", "side": "personal"} for i in range(personal)]
+        al.order_sides(projects, [1])
+        return [p.get("workspace") for p in projects]
+
+    def test_work_fills_from_the_front_and_personal_from_the_back(self):
+        self.assertEqual(self.numbers(2, 2), [2, 3, 10, 9])
+
+    def test_the_row_gets_longer_into_the_letters(self):
+        with unittest.mock.patch.object(al, "MACOS", True):
+            self.assertEqual(self.numbers(8, 3), [2, 3, 4, 5, 6, 7, 8, 9, 12, 11, 10])
+            self.assertEqual([al.label(n) for n in (10, 11, 12)], ["10", "A", "C"])
+
+
 class CheckConfigTests(unittest.TestCase):
     """`agent-layout check-config FILE`, which the apply runs on the rendered config before installing it."""
 
@@ -1615,8 +1631,8 @@ class MacTests(unittest.TestCase):
         config = al.load_config(self.home / ".config/agent-layout/config.json")
         self.assertEqual((config["reserved_workspaces"], config["reopen_closed"]), ([1], True))
         self.assertNotIn("workspace", config["projects"][0])  # the reservation wins over the pin
-        for bad in ({"reserved_workspaces": list(range(1, 21))}, {"reserved_workspaces": [0]},
-                    {"reserved_workspaces": [21]}, {"projects": [{"name": "a", "workspace": 21}]},
+        for bad in ({"reserved_workspaces": list(range(1, 24))}, {"reserved_workspaces": [0]},
+                    {"reserved_workspaces": [24]}, {"projects": [{"name": "a", "workspace": 24}]},
                     {"reserved_workspaces": 1}, {"reopen_closed": "yes"}):
             self.config(bad)
             self.assertEqual(self.run_main("check-config")[0], 2, bad)
@@ -1753,7 +1769,7 @@ class MacTests(unittest.TestCase):
 
     def test_daemon_shares_the_workspace_with_the_fewest_agents(self):
         d = self.daemon_setup([("a", "ls", 1), ("b", "ls", 2), ("c", "other", 3), ("e", "..", 4)],
-                              reserved_workspaces=[1, *range(4, 21)])
+                              reserved_workspaces=[1, *range(4, al.last_workspace() + 1)])
         d.poll()
         # ls takes 2 and other 3; the agent-start project has none left and shares 3, which holds fewer agents
         self.assertEqual(self.windows(), {101: "2", 102: "2", 103: "3", 104: "3"})
@@ -1766,7 +1782,7 @@ class MacTests(unittest.TestCase):
         d = self.daemon_setup([("a", "ls", 1), ("b", "other", 2)], reserved_workspaces=[1, *range(2, 11)],
                               projects=[{"name": "ls", "paths": ["~/src/ls"], "workspace": 20}])
         d.poll()
-        self.assertEqual(self.windows(), {101: "20", 102: "11"})
+        self.assertEqual(self.windows(), {101: "U", 102: "A"})  # 20 and 11
 
     def test_daemon_reopens_a_closed_viewer_and_leaves_the_others_where_they_are(self):
         now = self.clock()

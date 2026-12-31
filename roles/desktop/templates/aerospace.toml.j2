@@ -64,7 +64,7 @@ outer.right = {{ desktop_sway_gaps_outer | int }}
 [mode.main.binding]
 alt-enter = 'exec-and-forget open -na {{ desktop_macos_terminal_app }}'
 alt-shift-q = 'close'
-alt-shift-c = 'reload-config'
+alt-shift-r = 'reload-config'  # not Shift+c: it moves to workspace C
 # sway $mod+Shift+d (wdisplays): the Displays settings
 alt-shift-d = 'exec-and-forget open "x-apple.systempreferences:com.apple.Displays-Settings.extension"'
 # sway $mod+d (wofi drun): pick an app with choose (brew choose-gui) and open it
@@ -113,10 +113,11 @@ alt-shift-8 = 'move-node-to-workspace 8'
 alt-shift-9 = 'move-node-to-workspace 9'
 alt-shift-0 = 'move-node-to-workspace 10'
 
-# Workspaces 11-20, on the same digits with ctrl (sway has no such row). VoiceOver takes ctrl-alt while it is on
-{% for n in range(1, 11) %}
-ctrl-alt-{{ n % 10 }} = 'workspace {{ n + 10 }}'
-ctrl-alt-shift-{{ n % 10 }} = 'move-node-to-workspace {{ n + 10 }}'
+# Workspaces after 10, on letters no binding here needs, in order (agent-layout.py LETTERS). Each takes its
+# Option character from every app (Option+n and Option+u no longer type the ~ and umlaut accents).
+{% for key in 'ACGIMNOPTUXYZ' %}
+alt-{{ key | lower }} = 'workspace {{ key }}'
+alt-shift-{{ key | lower }} = 'move-node-to-workspace {{ key }}'
 {% endfor %}
 
 # Scratchpad stand-in: a workspace named S (AeroSpace has no floating scratchpad)

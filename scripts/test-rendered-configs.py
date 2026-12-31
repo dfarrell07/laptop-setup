@@ -2421,16 +2421,16 @@ clicks
                  for k in ('focused_ws_bg', 'active_ws_bg', 'inactive_ws_bg')}
         with tempfile.TemporaryDirectory() as name:
             stubs = {'__dir': name, 'aerospace': 'case "$*" in "list-workspaces --focused") echo 2;;'
-                     ' "list-workspaces --all") printf "1\\n2\\n3\\n12\\nS\\n";;'
+                     ' "list-workspaces --all") printf "1\\n2\\n3\\nC\\nS\\n";;'
                      ' "list-workspaces --monitor all --visible") printf "2\\n3\\n";;'
                      ' "list-modes --current") echo "$MODE";; esac'}
             items = self.run_sketchybar_script('sketchybar_workspaces', stubs,
                                                {'AEROSPACE': str(Path(name) / 'aerospace'), 'MODE': 'resize'})
             self.assertEqual(items['ws.2']['background.color'], color['focused_ws_bg'])
             self.assertEqual(items['ws.3']['background.color'], color['active_ws_bg'])  # shown on another monitor
-            for ws in ('ws.1', 'ws.12', 'ws.S'):
+            for ws in ('ws.1', 'ws.C', 'ws.S'):
                 self.assertEqual(items[ws]['background.color'], color['inactive_ws_bg'])
-            self.assertEqual([items[f'ws.{ws}'] for ws in (11, 20)], [{'drawing': 'off'}] * 2)
+            self.assertEqual([items[f'ws.{ws}'] for ws in ('A', 'U')], [{'drawing': 'off'}] * 2)
             self.assertEqual(items['ws.4'], {'drawing': 'off'})  # no windows, not shown: gone, as in i3
             self.assertEqual(items['mode'], {'drawing': 'on', 'label': 'resize'})
             # A stale FOCUSED_WORKSPACE from an older event never wins over the live query; main mode hides
@@ -2457,7 +2457,7 @@ clicks
             # No AeroSpace at all (not running, or not installed): every button hides, as before
             stubs['aerospace'] = 'exit 1'
             items = self.run_sketchybar_script('sketchybar_workspaces', stubs, {'AEROSPACE': str(Path(name) / 'aerospace')})
-            self.assertEqual({items[f'ws.{ws}']['drawing'] for ws in (*range(1, 21), 'S')}, {'off'})
+            self.assertEqual({items[f'ws.{ws}']['drawing'] for ws in (*range(1, 11), *'ACGIMNOPTUXYZ', 'S')}, {'off'})
 
     def test_sketchybar_workspaces_keep_the_room_when_the_paint_hangs(self):
         with tempfile.TemporaryDirectory() as name:
@@ -2797,15 +2797,16 @@ clicks
         self.assertEqual(unbuilt['gaps']['outer']['top'], 0)  # no empty strip while the menu bar still shows
         self.assertNotIn('exec-on-workspace-change', unbuilt)
 
-    def test_aerospace_binds_workspaces_1_to_20_and_the_bar_lists_them_in_order(self):
+    def test_aerospace_binds_digits_then_letters_and_the_bar_lists_them_in_order(self):
         import tomllib
         bindings = tomllib.loads(self.read('aerospace_bar'))['mode']['main']['binding']
-        for n in range(1, 21):
-            prefix, digit = 'alt' if n <= 10 else 'ctrl-alt', n % 10
-            self.assertEqual(bindings[f'{prefix}-{digit}'], f'workspace {n}')
-            self.assertEqual(bindings[f'{prefix}-shift-{digit}'], f'move-node-to-workspace {n}')
+        source = (ROOT / 'roles/desktop/files/agent-layout.py').read_text()
+        letters = re.search(r'^LETTERS = "([A-Z]+)"', source, re.M).group(1)
+        for key, ws in [(str(n % 10), str(n)) for n in range(1, 11)] + [(c.lower(), c) for c in letters]:
+            self.assertEqual(bindings[f'alt-{key}'], f'workspace {ws}')
+            self.assertEqual(bindings[f'alt-shift-{key}'], f'move-node-to-workspace {ws}')
         items = re.findall(r'--add item ws\.(\S+) left', self.read('sketchybarrc'))
-        self.assertEqual(items, [*map(str, range(1, 21)), 'S'])
+        self.assertEqual(items, [*map(str, range(1, 11)), *letters, 'S'])
 
     def test_aerospace_focus_follows_the_mouse_like_sway_unless_turned_off(self):
         import tomllib
@@ -2838,7 +2839,7 @@ clicks
                                        'wifi', 'time', 'more'])
         self.assertIn('--add item more.cpu popup.more', calls)
         self.assertEqual(re.findall(r'--add item (ws\.\S+) left', calls),
-                         [f'ws.{w}' for w in [*range(1, 21), 'S']])
+                         [f'ws.{w}' for w in [*range(1, 11), *'ACGIMNOPTUXYZ', 'S']])
 
     def test_wm_title_bars_on_every_window_unless_turned_off(self):
         """desktop_wm_titlebars (default true): normal borders keep a title bar on a lone or split window; false: pixel."""
