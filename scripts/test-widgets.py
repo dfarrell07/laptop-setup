@@ -464,7 +464,7 @@ class CollectTests(unittest.TestCase):
                  animal('Whale', *[c / 100 for c in self.YEAR], icon='whale'), animal('Summer', *self.YEAR[6:], *self.YEAR[:6]),
                  animal('Drum (catch)', *self.YEAR, icon='fish'), animal('Glow', 8, icon='no such'), animal('Jelly', 3, icon='jelly')]
         rows, wrong = collect.animals(given, dt.date(2027, 1, 16))
-        self.assertEqual([r['text'] for r in rows], ['Wildlife', 'Gannet', 'Whale', 'Always', 'Glow', 'Jelly', 'Fish to catch', 'Drum'])
+        self.assertEqual([r['text'] for r in rows], ['Wildlife', 'Gannet', 'Always', 'Whale', 'Glow', 'Jelly', 'Fish to catch', 'Drum'])
         self.assertEqual(wrong, 0)
         shown = {r['text']: r for r in rows}
         self.assertEqual(shown['Always']['season']['trend'], 0)
@@ -478,8 +478,11 @@ class CollectTests(unittest.TestCase):
         self.assertEqual([r['text'] for r in collect.animals([rare, common], dt.date(2027, 1, 16))[0][1:]], ['Common', 'Rare'])
         trends = [collect.animals(given[1:2], dt.date(2026, month, 20))[0][1]['season']['trend'] for month in (11, 3)]
         self.assertEqual(trends, [1, -1])
-        for bad in ({'name': 'x'}, 5, animal('x', *[1] * 11, 101), {'name': 'x', 'chance': [1] * 11}, {'name': 'x', 'chance': [None] * 12}):
+        for bad in ({'name': 'x'}, 5, animal('x', *[1] * 11, 101), animal('x', 10**400),
+                    {'name': 'x', 'chance': [1] * 11}, {'name': 'x', 'chance': [None] * 12}):
             self.assertEqual(collect.animals([bad], dt.date(2027, 1, 16)), ([], 1), bad)
+        rows, _ = collect.animals([rare] * 12 + [given[0], common], dt.date(2027, 1, 16))
+        self.assertEqual([r['text'] for r in rows[1:3]], ['Common', 'Always'])
         now = utc(2027, 1, 16, 15)
         card = self.beach(now, self.sources(now), creatures=given)
         self.assertEqual(card['scene']['life'], ['bird', 'bird', 'sparkles', 'fish'])  # not what takes luck
@@ -892,6 +895,14 @@ class CollectTests(unittest.TestCase):
 # prints where BoardView.arrange puts each card: title, left edge, height, rows, last row
 LAYOUT = '''
 let view = BoardView()
+if CommandLine.arguments[1] == "tide" {
+    let chart = try! JSONDecoder().decode(Chart.self, from: FileHandle.standardInput.readDataToEndOfFile())
+    let image = NSImage(size: NSSize(width: Double(CommandLine.arguments[2])!, height: 60))
+    image.lockFocus()
+    view.draw(chart, NSRect(origin: .zero, size: image.size))
+    image.unlockFocus()
+    exit(0)
+}
 if CommandLine.arguments[1] == "icons" {
     let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 72, pixelsHigh: 56, bitsPerSample: 8,
         samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 288, bitsPerPixel: 32)!
@@ -928,6 +939,10 @@ class LayoutTests(unittest.TestCase):
         cls.addClassCleanup(folder.cleanup)
         cls.folder = Path(folder.name)
         source = (ROOT / 'roles/desktop/files/widgets/Widgets.swift').read_text()
+        # Record the actual text boxes and curve points in the test viewer.
+        for before, record in [('let style = NSMutableParagraphStyle()', 'print("box", rect.minX, rect.minY, rect.width, rect.height)'),
+                               ('path.move(to: at(run', 'for p in run { let q = at(p[0], p[1]); print("point", q.x, q.y) }')]:
+            source = source.replace(before, 'if CommandLine.arguments[1] == "tide" { ' + record + ' }\n' + before)
         (cls.folder / 'main.swift').write_text(source.split('let arguments = Array(CommandLine.arguments.dropFirst())')[0] + LAYOUT)
         subprocess.run(['swiftc', str(cls.folder / 'main.swift'), '-o', str(cls.folder / 'layout')], check=True, timeout=300)
 
@@ -940,6 +955,28 @@ class LayoutTests(unittest.TestCase):
     LINE = [{'text': f'r{i}'} for i in range(10)]
     SHORT = [{'title': 'A', 'rows': LINE}, {'title': 'B', 'rows': [{'text': 'curve', 'chart': CHART}, *LINE[:4]]}]  # 252 and 194
     AGENTS = {'title': 'G', 'column': 3, 'rows': LINE[:3]}  # 112
+
+    def test_tide_labels_clear_the_curve(self):
+        now = time.time()
+        for width in (392, 632):
+            for levels in ((5, 0, 5, 0), (5, -0.5, 4, 0.4)):
+                with self.subTest(width=width, levels=levels):
+                    turns = [(now + (3 + i * 6.2) * 3600, levels[i % 4], 'L' if i % 2 else 'H') for i in range(-1, 5)]
+                    curve = [[now + i * 1800, collect.level(turns, [], now + i * 1800)] for i in range(-4, 53)]
+                    chart = collect.tide_row(turns, curve, now)[0]['chart']
+                    done = subprocess.run([str(self.folder / 'layout'), 'tide', str(width)], input=json.dumps(chart),
+                                          capture_output=True, text=True, check=True, timeout=60)
+                    boxes, points = [], []
+                    for line in done.stdout.splitlines():
+                        kind, *coords = line.split()
+                        (boxes if kind == 'box' else points).append(list(map(float, coords)))
+                    self.assertTrue(points)
+                    self.assertEqual(len(boxes), 9)  # now, then time and height for each turn
+                    for i, (x, y, w, h) in enumerate(boxes):
+                        self.assertTrue(0 <= x < x + w <= width and 0 <= y < y + h <= 60)
+                        for a, b, u, v in boxes[:i]:
+                            self.assertTrue(x + w <= a or a + u <= x or y + h <= b or b + v <= y)
+                        self.assertTrue(all(b < y - 1 or b > y + h + 1 for _, b in points))
 
     def test_a_numeric_location_name_decodes_as_beach(self):
         with mock.patch.object(collect, 'run_json', return_value=None), contextlib.redirect_stderr(io.StringIO()):

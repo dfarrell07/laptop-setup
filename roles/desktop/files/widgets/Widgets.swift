@@ -164,7 +164,7 @@ final class BoardView: NSView {
         guard chart.end > chart.start else { return }
         let runs = chart.runs.map { $0.filter { $0.count > 1 } }.filter { !$0.isEmpty }
         let plot = heat ? NSRect(x: rect.minX + 10, y: rect.minY + 16, width: rect.width - 20, height: rect.height - 16 - 14)
-            : NSRect(x: rect.minX, y: rect.minY + 4, width: rect.width, height: rect.height - 6)
+            : rect.insetBy(dx: 0, dy: 18)  // a line above and below the tide, clear of the turn dots
         func at(_ time: Double, _ value: Double) -> NSPoint {
             let up = chart.high > chart.low ? (value - chart.low) / (chart.high - chart.low) : 0.5
             return NSPoint(x: plot.minX + plot.width * CGFloat((time - chart.start) / (chart.end - chart.start)),
@@ -199,6 +199,7 @@ final class BoardView: NSView {
         }
         NSGraphicsContext.restoreGraphicsState()
         let here = at(now, 0).x
+        var nowLabel = NSRect.zero
         if sea && now < chart.end {
             plain.withAlphaComponent(0.55).setFill()
             NSRect(x: here - 0.5, y: plot.minY, width: 1, height: plot.height).fill()
@@ -208,23 +209,25 @@ final class BoardView: NSView {
                     plain.setFill()
                     NSBezierPath(ovalIn: NSRect(x: spot.x - 3.5, y: spot.y - 3.5, width: 7, height: 7)).fill()
                     // beside the line, at the end of it the water is not
-                    let y = spot.y < plot.midY ? plot.maxY - 15 : plot.minY
-                    text("now", NSRect(x: here - 32, y: y, width: 28, height: 15), .small, plain, align: .right)
+                    let y = spot.y < plot.midY ? rect.maxY - 15 : rect.minY
+                    nowLabel = NSRect(x: here - 28, y: y, width: 24, height: 15)
+                    text("now", nowLabel, .small, plain, align: .right)
                 }
             }
         }
         var taken = NSRect.zero  // where the text before stands
         for mark in chart.marks {
             let point = at(mark.at, mark.value)
-            if !heat {  // inside the wave: under a high, over a low
+            if !heat {  // above a high, below a low
                 if mark.at < now { continue }
                 ink.setFill()
                 NSBezierPath(ovalIn: NSRect(x: point.x - 2.5, y: point.y - 2.5, width: 5, height: 5)).fill()
                 let figure = mark.detail ?? "", gap: CGFloat = 6
                 let first = ceil(size(mark.text, .small).width * 1.06), second = ceil(size(figure, .small).width) + 2
                 let wide = first + gap + second
-                let slot = NSRect(x: min(max(point.x - wide / 2, rect.minX), rect.maxX - wide),
-                                  y: point.y < plot.midY ? point.y + 13 : point.y - 28, width: wide, height: 15)
+                let y = mark.text.hasPrefix("High") ? rect.minY : rect.maxY - 15
+                let left = y == nowLabel.minY && !nowLabel.isEmpty ? nowLabel.maxX + 4 : rect.minX
+                let slot = NSRect(x: min(max(point.x - wide / 2, left), rect.maxX - wide), y: y, width: wide, height: 15)
                 if slot.intersects(taken) { continue }
                 taken = slot
                 text(mark.text, NSRect(x: slot.minX, y: slot.minY, width: first, height: 15), .small, plain, bold: true)

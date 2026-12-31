@@ -524,11 +524,13 @@ def animals(given, today):
             about = line_for(one.get('lines'), today.month) or '. '.join(
                 str(one[k])[:1].upper() + str(one[k])[1:] for k in ('where', 'note') if one.get(k))
             place = (now - low) / (high - low) if high > low else 0  # how far up its own year it stands now
-            groups[LIFE.get(drawing) == 'fish'].append(((place * math.sqrt(now), now), row(
+            # Give the chance itself some weight even at the year's low or with no season.
+            score = (place + 0.1) * math.sqrt(now)
+            groups[LIFE.get(drawing) == 'fish'].append(((score, now), row(
                 name.removesuffix(' (catch)'), icon=drawing if drawing in LIFE else 'sparkles',
                 season={'now': number(now, 2), 'low': low, 'high': high, 'text': percent(now), 'least': percent(low),
                         'most': percent(high), 'trend': trend}, **({'note': about} if about else {}))))
-        except (KeyError, TypeError, ValueError, AttributeError):
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
             wrong += 1
     rows = []
     for fish, title, few, most in ((False, 'Wildlife', 3, 12), (True, 'Fish to catch', 2, 7)):
