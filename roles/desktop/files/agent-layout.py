@@ -77,7 +77,7 @@ def last_workspace():
 
 def label(n):
     """The window manager's name for workspace number n."""
-    return str(n) if n <= 10 else LETTERS[n - 11]
+    return str(n) if n <= 10 or not MACOS else LETTERS[n - 11]
 
 
 def number(name):
@@ -91,7 +91,7 @@ def number(name):
 
 def workspace_name(n, project):
     """The name a project's workspace gets. Letters stay bare: swaybar would show the whole of "A:project"."""
-    return f"{n}:{project}" if n <= 10 else label(n)
+    return f"{n}:{project}" if n <= 10 or not MACOS else label(n)
 
 
 def order_sides(projects, reserved):
