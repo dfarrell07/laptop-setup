@@ -188,11 +188,12 @@ Allowed, not installed (`install: false`):
 - **Claude** (Claude in Chrome) `fcoeoabgfenejglbffodgkkbkcdhcgfn`: agentic browser use from Claude Code
   (`cper --chrome`). Install it by hand only in the Agents profile ([Agents and the browser](#agents-and-the-browser));
   an external-extension file would add it to every profile on the machine. Earlier versions of this role installed it
-  that way, so the first `make apply CHUNK=chrome` after the change removes that file, Chrome then uninstalls Claude,
-  with its local data (site approvals, sign-in), from every profile it had put it in, and the apply prints a warning
-  saying so. Order: apply, restart Chrome, then install Claude by hand in the Agents profile. To keep it in every profile
-  instead, set `desktop_chrome_extensions_extra: [{id: fcoeoabgfenejglbffodgkkbkcdhcgfn, name: Claude}]` in
-  `config.yml` (an `_extra` entry replaces the default with the same ID) and re-apply.
+  that way and recorded that only in a user-writable file, which does not authorize removal. On such a machine, check
+  that `fcoeoabgfenejglbffodgkkbkcdhcgfn.json` in Chrome's External Extensions directory is the one this role wrote,
+  remove it by hand (needs sudo) and restart Chrome (it then uninstalls Claude, with its local data, from every profile
+  it had put it in), then install Claude by hand in the Agents profile. To keep it in every profile instead, set
+  `desktop_chrome_extensions_extra: [{id: fcoeoabgfenejglbffodgkkbkcdhcgfn, name: Claude}]` in `config.yml` (an `_extra`
+  entry replaces the default with the same ID) and re-apply.
 
 Not declared:
 
