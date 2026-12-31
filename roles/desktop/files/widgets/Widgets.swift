@@ -1820,6 +1820,9 @@ extension BoardView {
     // One with no room in its own place is left to the list.
     func inhabit(_ life: [Sighting], _ k: CGFloat, _ rooms: [Habitat: NSRect], _ taken: [NSRect], _ bed: (CGFloat) -> CGFloat) {
         var held = taken
+        if let sky = rooms[.sky] {  // the corner under the place's name stays clear
+            held.append(NSRect(x: sky.minX, y: sky.minY, width: 180, height: 60))
+        }
         for (n, one) in life.enumerated() {
             let home = Habitat.allCases.first { Self.habitats[$0]?.split(separator: " ").contains(Substring(one.icon)) == true } ?? .water
             guard let room = rooms[home] else { continue }
