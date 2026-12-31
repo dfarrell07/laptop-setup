@@ -1893,6 +1893,14 @@ class AgentManagerAttachTests(AgentManagerFixture, unittest.TestCase):
         self.assertEqual(self.swarm_calls(), ['status --json', 'ensure --plan --json'])  # never a run
         self.assertFalse(self.marker.exists())
 
+    def test_fleet_status_shows_the_state_of_dropped_sessions(self):
+        self.swarm_stub(plan={'dropped': [{'name': 'old', 'session': 's-old', 'state': 'dead'},
+                                          {'name': 'live', 'session': 's-live', 'state': 'running'}]})
+        result = self.manager('fleet', 'status')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('dropped from the spec, dead: old (agent-start stop s-old)', result.stdout)
+        self.assertIn('dropped from the spec, still running: live (agent-start stop s-live)', result.stdout)
+
     def test_fleet_status_exits_1_on_an_error_and_says_what_a_standing_agent_is_blocked_by(self):
         self.swarm_stub(status={'machine': None, 'applied': None, 'errors': ['spec: unreadable\x1b[31m'], 'agents': []},
                         plan={'result': 'failed', 'enabled': True, 'agents': 'not a list'})

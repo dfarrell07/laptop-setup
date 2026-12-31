@@ -2263,7 +2263,7 @@ def read_ensure_specs(settings, sessions):
             return records, None
     except (FileNotFoundError, Missing):
         return {}, None
-    except (OSError, ValueError, AttributeError, RecursionError, SwarmError):
+    except (ValueError, AttributeError, RecursionError):
         records, known, damaged = {}, set(), True
     # Never assign today's fingerprint to a live agent we cannot account for.
     reason = 'is damaged' if damaged else 'has unrecorded swarm sessions'
@@ -2597,7 +2597,13 @@ def cmd_ensure(args, settings):
                 return False
             return True
         todo = []
-        started_as, rebuilt = read_ensure_specs(settings, sessions)
+        try:
+            started_as, rebuilt = read_ensure_specs(settings, sessions)
+        except (OSError, SwarmError) as exc:
+            say('warning: could not read %s: %s: nothing started' % (ENSURE_SPECS, exc), sys.stderr)
+            out.update(result='failed', start_possible=False)
+            refused.append(1)
+            return finish(1)
 
         def save_specs():
             replace_file(state, ENSURE_SPECS, json.dumps(started_as, sort_keys=True) + '\n')
@@ -2611,13 +2617,14 @@ def cmd_ensure(args, settings):
                     say('warning: could not repair %s: %s' % (ENSURE_SPECS, exc), sys.stderr)
         outdated = stuck_seen = False
         stuck = False  # not asked yet
-        # A rebuilt record with no usable identity must still block possible twins on later runs.
+        # Recheck identities once per unknown session in case agent-start can now identify an earlier twin.
         unknown = {k: v for k, v in started_as.items() if k == v['session'] and sessions.get(k, ())[:2] == ('running', True)}
+        unknown_names = {k: swarm_name(settings, k) for k in unknown}
         for agent in standing:
             session = session_prefix(agent['pair'], agent['dir']) + agent['name']
             found = sessions.get(session)
             old = started_as.get(agent['name']) or unknown.get(session)
-            old = next((v for k, v in unknown.items() if k != session and k.endswith('-' + agent['name'])), old)
+            old = next((v for k, v in unknown.items() if k != session and unknown_names[k] == agent['name']), old)
             earlier = old and old['session'] != session and sessions.get(old['session'])
             if not found or found[0] != 'running':
                 book['stalled'].pop(agent['name'], None)
@@ -2690,7 +2697,7 @@ def cmd_ensure(args, settings):
                 if not plan_only:
                     out['result'] = 'failed'
                 count('dropped')
-                out['dropped'].append({'name': dropped, 'session': session})
+                out['dropped'].append({'name': dropped, 'session': session, 'state': 'running' if running else 'dead'})
                 status = 'still running' if running else 'dead'
                 say(shown_text('warning: %s is %s, and the applied spec no longer declares its session: agent-start '
                                'stop %s' % (dropped, status, session)), sys.stderr)
@@ -2716,12 +2723,16 @@ def cmd_ensure(args, settings):
         if plan_only or todo:
             # a start waits only while the boot job may still bring one back: later the agent would stay down with it for good. A
             # plan names it always, for the next boot tries it again
+            returning = None
             try:
                 returning = returning_sessions(settings) if plan_only or awake_seconds() < REVIVE_TRIES else set()
                 if plan_only:
                     sessions = title_sessions(settings, returning)
             except SwarmError as exc:
                 say('warning: %s: nothing started' % exc, sys.stderr)
+                if plan_only and returning is None:  # the revive probe failed, not the session listing
+                    out['start_possible'] = False
+                    return finish(0)
                 out.update(result='failed', start_possible=False)
                 return finish(1)
         # a session started by hand with the title an agent that is not running would start under: agent-start refuses that start

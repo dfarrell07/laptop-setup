@@ -3647,6 +3647,40 @@ class Ensure(Snapshot):
         code, _, err = self.cli('ensure', '--json')
         self.assertEqual((code, 'chief is still running' in err), (1, True), err)
 
+    def test_unreadable_specs_prevent_starts_and_preserve_records(self):
+        specs = self.state / SWARM.ENSURE_SPECS
+        original = json.dumps({'chief': {'session': CHIEF_SESSION, 'spec': 'a' * 64}})
+        specs.write_text(original)
+        self.row('running')
+        self.data['machines']['m1']['agents'].append(dict(CHIEF, name='second', title='Second'))
+        self.resign(2)
+        self.apply()
+        read = SWARM.read_file_nofollow
+
+        def unreadable(path, cap):
+            if path == str(specs):
+                raise OSError('read failed')
+            return read(path, cap)
+
+        with mock.patch.object(SWARM, 'read_file_nofollow', unreadable):
+            _, data, err = self.ensure(expect=1)
+        self.assertEqual(specs.read_text(), original)
+        self.assertFalse((self.state / SWARM.ENSURE_STARTS).exists())
+        self.assertFalse((self.state / SWARM.ENSURE_FILE).exists())
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(data['start_possible'])
+        self.assertIn('read failed', err)
+
+    def test_persisted_unknown_matches_the_whole_agent_name(self):
+        session = 'claude-personal-other-deputy-chief'
+        self.row('running', name=session)
+        specs = self.state / SWARM.ENSURE_SPECS
+        specs.write_text(json.dumps({session: {'session': session, 'spec': ''}}))
+        _, data, _ = self.ensure('--plan', expect=0)
+        self.assertEqual(data['agents'][0]['state'], 'missing')
+        _, data, _ = self.ensure('--plan', env={'AF_DIR': str(self.root / 'other-deputy')}, expect=1)
+        self.assertEqual(data['agents'][0]['state'], 'blocked')
+
     def test_repair_specs_without_a_start(self):
         specs = self.state / SWARM.ENSURE_SPECS
         specs.write_text('{')
@@ -3676,7 +3710,7 @@ class Ensure(Snapshot):
         session = 'claude-personal-other-gone'
         self.row('exited:1', name=session)
         _, data, err = self.ensure('--plan', expect=0)
-        self.assertEqual(data['dropped'], [{'name': 'gone', 'session': session}])
+        self.assertEqual(data['dropped'], [{'name': 'gone', 'session': session, 'state': 'dead'}])
         self.assertNotIn('still running', err)
         self.assertIn(session, err)
         self.row('exited:1', pair='claude/personal', name=session)
@@ -3687,10 +3721,10 @@ class Ensure(Snapshot):
         self.row('running', name='claude-personal-elsewhere-chief')
         for damaged in ('{', '{"chief": null}'):
             specs.write_text(damaged)
-            _, data, err = self.ensure(expect=1)
+            _, data, err = self.ensure(expect=1, env={'AF_DIR': str(self.root / 'elsewhere')})
             self.assertIn(SWARM.ENSURE_SPECS, err)
             self.assertEqual((data['agents'][0]['state'], self.calls()), ('blocked', []))
-            _, data, err = self.ensure(expect=1)
+            _, data, err = self.ensure(expect=1, env={'AF_DIR': str(self.root / 'elsewhere')})
             self.assertNotIn('damaged', err)
             self.assertEqual((data['agents'][0]['state'], self.calls()), ('blocked', []))
         self.row('running')
@@ -3700,7 +3734,7 @@ class Ensure(Snapshot):
         self.apply()
         for _ in range(2):
             _, data, _ = self.ensure(expect=1)
-            self.assertEqual(data['dropped'], [{'name': 'chief', 'session': CHIEF_SESSION}])
+            self.assertEqual(data['dropped'], [{'name': 'chief', 'session': CHIEF_SESSION, 'state': 'running'}])
             self.assertEqual(data['started'], 1)
 
     def test_a_running_agent_the_applied_spec_dropped_is_reported(self):
@@ -3798,6 +3832,10 @@ class Ensure(Snapshot):
             with self.subTest(failure=failure), mock.patch.object(SWARM, 'awake_seconds', lambda: 300), \
                     mock.patch.object(subprocess, 'run', probe):
                 _, data, err = self.ensure(expect=1)
+                self.assertIn('warning: agent-start revive --dry-run', err)
+                self.assertFalse(data['start_possible'])
+                self.assertEqual(self.calls(), [])
+                _, data, err = self.ensure('--plan', expect=0)
                 self.assertIn('warning: agent-start revive --dry-run', err)
                 self.assertFalse(data['start_possible'])
                 self.assertEqual(self.calls(), [])
