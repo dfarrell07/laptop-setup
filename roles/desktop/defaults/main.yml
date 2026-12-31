@@ -208,6 +208,9 @@ desktop_sway_packages:
   - swayidle
   - swaylock
   - swaybg
+  - python3-gobject  # these three draw the desktop widgets (tasks/linux_widgets.yml)
+  - python3-cairo
+  - librsvg2
   - wofi
   - grim
   - slurp
@@ -705,6 +708,8 @@ desktop_chrome_search_engines_extra: []  # config.yml: more {name, keyword, url}
 # macOS desktop widgets (tasks/macos_widgets.yml): the beach now, the forecast, token quota, owner steps and the
 # agents. The location, tide station and beach animals are personal: set them in config.yml, never here.
 desktop_macos_widgets: "{{ desktop_macos_bar | bool }}"
+# the same on sway (tasks/linux_widgets.yml): the background shows them
+desktop_linux_widgets: true
 # a Calendar card: today's and tomorrow's next events. Off by default: it needs calendar access, which only the owner
 # gives (make calendar-access after the apply); until then the card only says so
 desktop_widgets_calendar: false

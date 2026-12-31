@@ -1,0 +1,49 @@
+---
+# roles/desktop/tasks/linux_widgets.yml (sway): the Mac's desktop widgets (tasks/macos_widgets.yml) on the ThinkPad.
+# files/widgets/collect.py gathers them and scene.py draws them, as on the Mac; files/widgets/linux_widgets.py makes
+# the picture each output's background. The location, tide station and beach animals are the machine's config.yml.
+
+- name: Deploy the desktop widgets (sway)
+  when: desktop_linux_widgets | bool
+  vars:
+    _desktop_widgets_dir: "{{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/widgets"
+  block:
+    - name: Ensure the widgets and their state directories exist
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0700"
+      loop:
+        - "{{ _desktop_widgets_dir }}"
+        - "{{ ansible_facts['user_dir'] }}/.cache/laptop-setup/widgets"
+
+    - name: Copy the widgets' sources
+      ansible.builtin.copy:
+        src: "widgets/{{ item }}"
+        dest: "{{ _desktop_widgets_dir }}/{{ item }}"
+        mode: "0600"
+      loop: [collect.py, sky.py, scene.py, linux_widgets.py]
+
+    - name: Deploy the widgets' reading of token quota
+      ansible.builtin.copy:
+        src: bar-tokens.py
+        dest: "{{ _desktop_widgets_dir }}/tokens.py"
+        mode: "0600"
+
+    - name: Write the widgets' configuration
+      ansible.builtin.copy:
+        content: >-
+          {{ {'location': desktop_widgets_location, 'tide_station': desktop_widgets_tide_station | string,
+              'beach_animals': desktop_widgets_beach_animals, 'beach_faces': desktop_widgets_beach_faces,
+              'beach_behind': desktop_widgets_beach_behind, 'wave_depth': desktop_widgets_wave_depth,
+              'background': desktop_bar_bg} | to_json }}
+        dest: "{{ _desktop_widgets_dir }}/config.json"
+        mode: "0600"
+
+# Off: nothing stays behind (the configuration holds the location); the next sway reload ends the drawing
+- name: Remove the widgets' files (sway)
+  ansible.builtin.file:
+    path: "{{ ansible_facts['user_dir'] }}/{{ item }}"
+    state: absent
+  loop: [.local/share/laptop-setup/widgets, .cache/laptop-setup/widgets]
+  when: not desktop_linux_widgets | bool

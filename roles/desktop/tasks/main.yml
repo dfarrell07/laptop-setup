@@ -60,6 +60,10 @@
   ansible.builtin.include_tasks: macos_widgets.yml
   when: is_macos
 
+- name: Deploy or remove the desktop widgets (sway)
+  ansible.builtin.include_tasks: linux_widgets.yml
+  when: is_linux and desktop_environment == 'sway'
+
 # desktop_wm_browser and desktop_terminal go into the sway/i3 exec lines and environment.d (TERMINAL=): a known name only
 # (no paths, so no shells, sudo or env), as on macOS (scripts/parse-config.py --policy checks the same).
 - name: Assert the browser and terminal are known commands (Linux)
