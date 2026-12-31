@@ -107,7 +107,9 @@ final class BoardView: NSView {
         if row.days != nil { return 56 }
         if let chart = row.chart { return chart.kind == "sea" ? 68 : 62 }
         if let legend = row.legend { return CGFloat(places(legend, width).last!.y) + 28 }
-        if row.season != nil { return row.tall == true ? 37 : 21 }
+        if row.season != nil {  // its note takes the lines it needs
+                return row.tall == true ? 22 + wrapped(row.note ?? "", .small, width - 46) : 21
+            }
         if row.columns != nil { return line + 15 }
         return row.left != nil ? 36 : line
     }
@@ -407,7 +409,7 @@ final class BoardView: NSView {
         (part >= 0.8 ? colors["good"]! : tint).setFill()  // near its best of the year
         NSBezierPath(ovalIn: mark).fill()
         if tall, let note = row.note {
-            text(note, NSRect(x: start, y: y + 18, width: rect.maxX - start, height: 15), .small, dim)
+            text(note, NSRect(x: start, y: y + 18, width: rect.maxX - start, height: rect.maxY - y - 18), .small, dim, wrap: true)
         }
     }
 
