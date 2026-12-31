@@ -101,6 +101,11 @@ class CollectTests(unittest.TestCase):
         # what the colors and the tick mean is on the card
         key = next(r['legend'] for r in card['rows'] if 'legend' in r)
         self.assertEqual(key[:-1], [['tick', legend['marker']], *legend['levels']])
+        lost = account('gone', [(98, week, 86400)], 'bad', 22)
+        lost['pacing'] = {'level': 'bad', 'detail': '9% can no longer be used'}
+        self.assertEqual(collect.tokens_card({'accounts': [lost]}, NOW, READING)['detail'],
+                         'gone: 9% can no longer be used')
+        self.assertNotIn('detail', card)
         self.assertNotIn('detail', collect.tokens_card(None))
         self.assertEqual(said(rows['five-hour']), '80% [1h] 5d')
         # the meter and its tick are the week's, even if a short limit blocks the account
