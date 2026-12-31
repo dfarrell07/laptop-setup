@@ -1933,7 +1933,8 @@ extension BoardView {
         .finds: "shell shellbed eggcase sharktooth whelk sanddollar seastar",  // lying on the sand
     ]  // every other one is under water: the fish, the rays and the jellies
 
-    static let inland = ["fiddler", "egret"]  // marsh animals: listed, not drawn on the ocean beach
+    // listed, not drawn: marsh animals, and the sparkle that stands for anything without a drawing of its own
+    static let undrawn = ["fiddler", "egret", "sparkles"]
 
     // Where a surf or pier angler meets each one, over the cross-section: how far out (of the picture's width: the wash at
     // .55, the trough .63, the bar .71, past it .8, the pier's pilings .93) and how deep (0 the surface, 1 the bottom).
@@ -2103,7 +2104,7 @@ extension BoardView {
         if let sky = rooms[.sky] {  // the corner under the place's name stays clear
             held.append(NSRect(x: sky.minX, y: sky.minY, width: 180, height: 60))
         }
-        for (n, one) in life.enumerated() where !Self.inland.contains(one.icon) {
+        for (n, one) in life.enumerated() where !Self.undrawn.contains(one.icon) {
             let home = Habitat.allCases.first { Self.habitats[$0]?.split(separator: " ").contains(Substring(one.icon)) == true } ?? .water
             guard let room = rooms[home] else { continue }
             let low = home == .edge || home == .sand, found = home == .finds

@@ -1067,6 +1067,17 @@ class LayoutTests(unittest.TestCase):
     SHORT = [{'title': 'A', 'rows': LINE}, {'title': 'B', 'rows': [{'text': 'curve', 'chart': CHART}, *LINE[:4]]}]  # 252 and 194
     AGENTS = {'title': 'G', 'column': 3, 'rows': LINE[:3]}  # 112
 
+    def test_fit_reports_a_line_too_long_for_one_row(self):
+        viewer = str(self.folder / 'viewer')
+        subprocess.run(['swiftc', str(ROOT / 'roles/desktop/files/widgets/Widgets.swift'), '-o', viewer], check=True,
+                       timeout=300)
+        for lines, code, verdict in [('short\n', 0, '0 too long'), ('short\n' + 'much too long ' * 40 + '\n', 1, '1 too long')]:
+            done = subprocess.run([viewer, 'fit'], input=lines, capture_output=True, text=True, timeout=60)
+            if done.returncode == 2:
+                self.skipTest('no screen to measure for')
+            self.assertEqual(done.returncode, code, done.stdout)
+            self.assertIn(verdict, done.stdout)
+
     def test_animal_headings_and_names_fit(self):
         given = [{'name': name, 'icon': icon, 'chance': [90] * 12} for name, icon in (
             ('American oystercatcher', 'oystercatcher'), ('Atlantic sharpnose shark', 'smallshark'),
