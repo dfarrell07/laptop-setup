@@ -199,7 +199,7 @@ def forecast(cache, place, get=fetch):
         'wind_speed_unit': 'mph', 'timeformat': 'unixtime',
         'current': 'temperature_2m,apparent_temperature,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,'
                    'wind_gusts_10m',
-        'hourly': 'temperature_2m,weather_code,is_day',
+        'hourly': 'temperature_2m,weather_code,is_day,cloud_cover,precipitation_probability',
         'daily': 'weather_code,temperature_2m_max,temperature_2m_min'})
     return cached(cache, 'weather', f'https://api.open-meteo.com/v1/forecast?{query}', 900, has('current', dict), get)
 
@@ -221,6 +221,47 @@ def hours_row(hours, now):
             continue  # an hour without a number is a gap, not the end of the curve
     return [row('', chart=chart('heat', start, start + 86400, [value for _, value in points], runs(points, 3600),
                                 marks))] if points else []
+
+
+def hour_skies(hours, now):
+    """[time, day, cloud 0..1, rain 0..1] hour by hour around the next day: the sky behind the curves."""
+    found = []
+    for i, at in enumerate(hours['time']):
+        try:
+            if now - 3 * 3600 <= at <= now + 27 * 3600:
+                rain = (hours.get('precipitation_probability') or [])[i:i + 1]
+                found.append([at, finite(hours['is_day'][i]), number(finite(hours['cloud_cover'][i]) / 100, 2),
+                              number(finite(rain[0] if rain and rain[0] is not None else 0) / 100, 2)])
+        except (TypeError, IndexError, KeyError, ValueError):
+            continue
+    return found
+
+
+def unite(beach, ahead, hours, now):
+    """The tide and the weather as one picture, over the coming days: how the beach will be, read together."""
+    tides = [r for r in beach['rows'] if (r.get('chart') or {}).get('kind') == 'sea']
+    heat = [r for r in ahead['rows'] if (r.get('chart') or {}).get('kind') == 'heat']
+    if not tides or not heat:
+        return
+    tide, air = tides[0]['chart'], heat[0]['chart']
+    points, marks = [], []
+    for i, at in enumerate(hours['time']):
+        try:
+            if tide['start'] - 3600 <= at <= tide['end'] + 3600:
+                value = number(hours['temperature_2m'][i], 1)
+                points.append([at, value])
+                when = dt.datetime.fromtimestamp(at)
+                if tide['start'] <= at <= tide['end'] and when.hour % 3 == 0:
+                    marks.append({'at': at, 'value': value, 'text': f'{number(value):.0f}°', 'detail': f'{when:%H}',
+                                  'icon': icon(hours['weather_code'][i], hours['is_day'][i])})
+        except (TypeError, IndexError, ValueError):
+            continue
+    if points:
+        air = chart('heat', tide['start'], tide['end'], [v for _, v in points], runs(points, 3600), marks)
+    tide['air'] = [air]
+    tide['sky'] = hour_skies(hours, now)
+    ahead['rows'][ahead['rows'].index(heat[0])] = tides[0]
+    beach['rows'].remove(tides[0])
 
 
 def day_rows(data, now):
@@ -294,6 +335,27 @@ def wavelength(period, depth):
     for _ in range(60):  # the mean of two steps: they fall on either side of it
         length = (length + deep * math.tanh(2 * math.pi * depth / length)) / 2
     return length
+
+
+def water_year(cache, place, now, water, get=fetch):
+    """This water among the last year's daily means here, as the animals' chances are shown; None when not known."""
+    day, today = dt.timedelta(days=1), dt.date.fromtimestamp(now)
+    query = urllib.parse.urlencode({
+        'latitude': place['lat'], 'longitude': place['lon'], 'hourly': 'sea_surface_temperature',
+        'temperature_unit': 'celsius', 'start_date': today - 366 * day, 'end_date': today - 2 * day})
+    data, _age = cached(cache, 'water-year', f'https://marine-api.open-meteo.com/v1/marine?{query}', 7 * 86400,
+                        has('hourly', dict), get, key=f"{place['lat']},{place['lon']}")
+    days = {}
+    for at, value in zip(data['hourly']['time'], data['hourly']['sea_surface_temperature']) if data else ():
+        if value is not None:
+            days.setdefault(at[:10], []).append(finite(value))
+    means = [sum(v) / len(v) for _, v in sorted(days.items())]
+    if len(means) < 300:  # not a year's range
+        return None
+    low, high = min(*means, water), max(*means, water)
+    change = water - sum(means[-14:]) / 14
+    return {'now': water, 'low': low, 'high': high, 'text': f'{water:.0f}\u00b0C', 'least': f'{low:.0f}\u00b0',
+            'most': f'{high:.0f}\u00b0', 'trend': (change > 0.7) - (change < -0.7)}
 
 
 def sea_now(data, depth=3):
@@ -585,6 +647,8 @@ def beach_card(cache, place, station, weather, creatures=(), faces=None, now=Non
         if not (sea and sea[0] and all(sea[0]['current'].get(k, 0) is None
                                        for k in ('wave_height', 'wave_period', 'sea_surface_temperature'))):
             scene.update(take('waves', sea, lambda data: sea_now(data, tried('wave depth', finite, depth or 3) or 3)) or {})
+        if 'water_c' in scene and (year := tried('water year', water_year, cache, place, now, scene['water_c'], get)):
+            scene['water'] = year
         sky = tried('sky', load, 'sky')
         if sky:
             scene.update(tried('sky', sky_now, sky, place, now, facing) or {})
@@ -968,6 +1032,8 @@ def collect(config, cache, home):
         forecasts = [guarded('Forecast', weather_card, *(weather or (None, 0))) | {'column': 3}]
     elif unread:
         forecasts = [{'title': 'Forecast', 'column': 3, 'rows': [row('the location cannot be read', 'warn')]}]
+    if weather and weather[0] and forecasts and cards and cards[0].get('scene') is not None:
+        tried('tide and weather', unite, cards[0], forecasts[0], weather[0].get('hourly') or {}, time.time())
     cards.append(guarded('Waiting on you', todo_card, home / '.cache/laptop-setup'))
     cards.append(guarded('Agents', agents_card, home / '.local/state/agent-handoff', home / '.cache/laptop-setup'))
     cards.append(guarded('Tokens', tokens_card, run_json([str(local / 'delegate'), 'tokens', '--json'])) | {'column': 3})
