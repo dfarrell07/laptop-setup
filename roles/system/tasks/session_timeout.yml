@@ -4,7 +4,7 @@
   ansible.builtin.find:
     paths: /etc/profile.d
     patterns: "*.sh"
-    file_type: file
+    file_type: any  # a link counts: login shells source /etc/profile.d/*.sh through links too
   register: _profiled_files
   when:
     - is_apt  # only the Debian fallback below reads this; dnf hosts use the rpm ownership scan
@@ -16,8 +16,9 @@
     cmd: |
       set -o pipefail
       rpm -q rpm &>/dev/null || { echo 'rpm database query failed' >&2; exit 3; }
-      find /etc/profile.d -maxdepth 1 -type f | while IFS= read -r f; do
-        rpm -qf "$f" &>/dev/null || printf '%s\n' "$f"
+      find /etc/profile.d -maxdepth 1 \( -type f -o -type l \) -print0 | while IFS= read -r -d '' f; do
+        # NUL ends each name: no name can hold one, and the command module strips only a trailing CR or LF from the output
+        rpm -qf "$f" &>/dev/null || printf '%s\0' "$f"
       done
     executable: /bin/bash
   register: _profiled_unowned
@@ -48,9 +49,11 @@
       and by 'su -' to root during provisioning. Add the basename to
       system_profiled_whitelist in config.yml to suppress this warning.
   vars:
+    # the NUL each name ends with, made by Jinja: a literal one (a YAML "\0") puts a raw NUL in the template, which ansible-lint's
+    # Jinja rule cannot parse, and \x00 in a plain scalar is not unescaped
     _unexpected: >-
-      {{ (_profiled_unowned.stdout_lines | default([]) | map('basename') | list)
-         | difference(system_profiled_whitelist + system_csb_profiled_whitelist) }}
+      {{ _profiled_unowned.stdout | default('') | split('%c' | format(0)) | select | map('basename') | list
+      | difference(system_profiled_whitelist + system_csb_profiled_whitelist) }}
   when:
     - is_dnf
     - not system_is_container
@@ -69,8 +72,8 @@
       re-running provisioning.
   vars:
     _unexpected: >-
-      {{ (_profiled_unowned.stdout_lines | default([]) | map('basename') | list)
-         | difference(system_profiled_whitelist) }}
+      {{ _profiled_unowned.stdout | default('') | split('%c' | format(0)) | select | map('basename') | list
+      | difference(system_profiled_whitelist) }}
   when:
     - is_dnf
     - not system_is_container
@@ -89,6 +92,7 @@
   when:
     - is_apt
     - not system_is_container
+    - item.isreg or item.islnk  # a directory, socket or pipe is not sourced
     - item.path | basename not in system_profiled_whitelist
 
 # --- Session timeout (TMOUT via profile.d — Fedora /etc/bashrc sources profile.d, covering non-login interactive shells too) ---
