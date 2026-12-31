@@ -224,6 +224,13 @@ class BurnerTests(unittest.TestCase):
     def setUp(self):
         self.env = Env(self)
 
+    def test_markdown_prompt_keeps_its_name_and_journal_subject(self):
+        (self.env.prompt_dir / '01-name1.txt').rename(self.env.prompt_dir / '01-name1.md')
+        result = self.env.run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('/01-name1.md', self.env.calls_made()[0])
+        self.assertIn(' | 01-name1 | ', self.env.read('lapse-burner-results.log'))
+
     def test_success_runs_audit_on_the_shared_account_read_only_and_logs_the_result(self):
         result = self.env.run()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -320,7 +327,7 @@ class BurnerTests(unittest.TestCase):
         burner.JOURNAL_DIR = str(self.env.home)
         for name, ident in (('03-laptop-setup-role-system', 'laptop-setup-security'),
                             ('12-claude-skills-recent-merges.txt', 'recent-merges'),
-                            ('41-laptop-setup-run-vault-tests', 'test-runs'), ('07-new-subject', 'new-subject')):
+                            ('41-laptop-setup-run-vault-tests', 'test-runs'), ('07-new-subject.md', 'new-subject')):
             self.assertEqual(burner.journal_folder(name), str(self.env.home / ident), name)
         ids = [area for areas in burner.JOURNAL_IDS.values() for area in areas.split()]
         self.assertEqual(len(ids), len(set(ids)))
@@ -1635,6 +1642,35 @@ class VerifiedTests(unittest.TestCase):
 
 
 class WiringTests(unittest.TestCase):
+    def test_install_private_prompts_and_prune_both_extensions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            source = home / 'delegate-prompts'
+            source.mkdir()
+            (source / 'README.md').write_text('ignore')
+            (source / '01-one.md').write_text('one')
+            (source / '02-two.txt').write_text('two')
+            dest = home / '.local/share/delegate-lapse-prompts'
+            dest.mkdir(parents=True)
+            for old in ('03-old.md', '04-old.txt'):
+                (dest / old).touch()
+            tasks = task_named('Deploy the delegate lapse burner when personal2 and the toggle are enabled (macOS)')['block']
+            # Only the prompt tasks in a temporary home. No LaunchAgent or executable.
+            tasks = [task for task in tasks if 'prompt' in task['name']]
+            play = home / 'play.yml'
+            play.write_text(json.dumps([{'hosts': 'localhost', 'gather_facts': False, 'tasks': tasks}])
+                            .replace('{{ role_path }}', str(ROOT / 'roles/claude')))
+            variables = {'ansible_facts': {'user_dir': str(home)}, 'delegate_prompts_dir': str(source),
+                         'claude_lapse_burner_prompts_below': SNAP_FIRST}
+            result = subprocess.run(
+                [str(ANSIBLE.with_name('ansible-playbook')), '-i', 'localhost,', '-c', 'local', '-e', json.dumps(variables),
+                 str(play)], capture_output=True, text=True, timeout=120, cwd=home,
+                env={**os.environ, 'ANSIBLE_LOCAL_TEMP': tmp, 'ANSIBLE_REMOTE_TEMP': tmp, 'HOME': tmp,
+                     'ANSIBLE_LOG_PATH': str(home / 'ansible.log'),
+                     'ANSIBLE_VAULT_PASSWORD_FILE': str(ROOT / 'scripts/vault-pass-ci.sh')})
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual({p.name: p.read_text() for p in dest.iterdir()}, {'01-one.md': 'one', '02-two.txt': 'two'})
+
     def test_role_includes_the_tasks_after_the_delegate_command(self):
         main = yaml.safe_load((ROOT / 'roles/claude/tasks/main.yml').read_text())
         names = [t.get('name') for t in main]
@@ -1656,7 +1692,7 @@ class WiringTests(unittest.TestCase):
         self.assertEqual(cleanup['vars']['_launchd_enabled'], False)
         self.assertNotIn('tags', block)
         deploy_block, cleanup_block = block['block']
-        self.assertEqual(len(deploy_block['block']), 7)
+        self.assertEqual(len(deploy_block['block']), 8)
         self.assertEqual(len(cleanup_block['block']), 2)
         self.assertEqual(task_named('Deploy delegate-lapse-burner (macOS)')['ansible.builtin.copy'],
                          {'src': 'delegate-lapse-burner.py', 'mode': '0755',
@@ -1674,10 +1710,14 @@ class WiringTests(unittest.TestCase):
         deploy = task_named('Deploy the lapse burner prompts (macOS)')
         self.assertEqual(deploy['ansible.builtin.copy']['src'], '{{ item }}')  # file by file, not the whole folder
         self.assertIn('/.local/share/delegate-lapse-prompts/', deploy['ansible.builtin.copy']['dest'])
-        self.assertIn('claude_lapse_burner_prompts_below', deploy['when'])
-        self.assertIn('claude_lapse_burner_prompts_below', json.dumps(deploy))
-        remove = task_named('Remove lapse burner prompts no longer in the role (macOS)')
-        self.assertIn('claude_lapse_burner_prompts_below', json.dumps(remove))
+        select = task_named('List the lapse burner prompts before changing the installation (macOS)')
+        argv = select['ansible.builtin.command']['argv']
+        self.assertEqual(argv[-4:], ['--burner-prompts', '{{ claude_lapse_burner_prompts_below }}',
+                                     '--prompts-dir', '{{ delegate_prompts_dir }}'])
+        self.assertIn(select['register'], deploy['loop'])
+        self.assertEqual(deploy['ansible.builtin.copy']['mode'], '0600')
+        self.assertTrue(deploy['no_log'])
+        self.assertFalse(deploy['diff'])
         names = [p.name for p in PROMPTS.glob('*.txt')]
         kept = [n for n in names if int(n[:2]) < defaults['claude_lapse_burner_prompts_below']]
         self.assertGreaterEqual(len(kept), 30)
@@ -1700,7 +1740,7 @@ class WiringTests(unittest.TestCase):
         walk(text)
         order = [t['name'] for t in found]
         make = task_named('Create the lapse burner prompts folder (macOS)')['ansible.builtin.file']
-        self.assertEqual((make['state'], make['mode']), ('directory', '0755'))
+        self.assertEqual((make['state'], make['mode']), ('directory', '0700'))
         self.assertTrue(make['path'].endswith('/.local/share/delegate-lapse-prompts'))
         self.assertLess(order.index('Create the lapse burner prompts folder (macOS)'),
                         order.index('Deploy the lapse burner prompts (macOS)'))
@@ -1708,10 +1748,10 @@ class WiringTests(unittest.TestCase):
     def test_prompts_removed_from_the_role_are_removed_from_the_mac(self):
         find = task_named('Find deployed lapse burner prompts (macOS)')['ansible.builtin.find']
         self.assertTrue(find['paths'].endswith('/.local/share/delegate-lapse-prompts'))
-        self.assertEqual(find['patterns'], '*.txt')
+        self.assertEqual(find['patterns'], ['*.txt', '*.md'])
         drop = task_named('Remove lapse burner prompts no longer in the role (macOS)')
         self.assertEqual(drop['ansible.builtin.file']['state'], 'absent')
-        self.assertIn("fileglob', role_path ~ '/files/lapse-prompts/*.txt'", ' '.join(drop['when'].split()))
+        self.assertIn("_claude_burner_sources.stdout | from_json | map('basename')", drop['when'])
 
     def test_interval_default_and_guard(self):
         self.assertEqual(DEFAULTS['_claude_lapse_burner_minutes'], 15)

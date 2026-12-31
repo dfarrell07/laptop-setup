@@ -442,8 +442,8 @@ the process runs, so the interval only restarts workers that died.
   `delegate wait` (up to 35 minutes). `--lapse-only` needs delegate 0.38.3 or later: it starts the run only when a fresh
   reading of the account says `shared lapse`, otherwise exits 1 with `not started: not in a lapse (...)`. The script
   never runs without it; an older delegate fails with a usage error, which is logged and backs off an hour. The run directory
-  is the first line `delegate run` prints. F is the next of the `*.txt` files in `~/.local/share/delegate-lapse-prompts/`
-  (`roles/claude/files/lapse-prompts/`: self-contained read-only audits of laptop-setup and claude-skills, each with its own
+  is the first line `delegate run` prints. F is the next of the `*.txt` or `*.md` files in `~/.local/share/delegate-lapse-prompts/`
+  (by default from `roles/claude/files/lapse-prompts/`, self-contained read-only audits of laptop-setup and claude-skills, each with its own
   budget of 15, 25 or 35 minutes and written to save its findings and a coverage cursor as it goes; the burner gives a run no
   artifacts folder, so a run that delegate 0.39.0 cuts to the room the 5-hour window has loses that work: docs/delegate-cron.md
   § "Partial work, coverage and run times"); it wraps, and a refusal does not advance it.
@@ -458,7 +458,11 @@ the process runs, so the interval only restarts workers that died.
 - Stop it: `launchctl bootout gui/$(id -u)/com.laptop-setup.delegate-lapse-burner`. That lasts until the next login or
   apply. To keep it off, set the toggle to false and apply (the default; this removes the job), or run
   `launchctl disable` of the same name too (an apply leaves a disabled job off; `launchctl enable` undoes it).
-- A prompt file removed from the repository is deleted from `~/.local/share/delegate-lapse-prompts/` by the next apply.
+- To replace the public rotation, set `delegate_prompts_dir: ~/PLACEHOLDER/delegate-prompts` in local `config.yml`.
+  The [shared prompt rules](delegate-cron.md#private-filler-and-burner-prompts) also apply to elastic filler.
+  A missing directory restores the public rotation. An empty or unsafe directory stops deployment before copying or pruning.
+  An enabled apply copies the files under their original names into the owner-only folder and removes stale prompts of
+  both extensions. Journal selection uses the same subject across extensions. This option leaves the burner off by default.
 - Tests: `scripts/test-delegate-lapse-burner.py` (a fake delegate through `LAPSE_BURNER_DELEGATE`, a temporary state
   directory through `LAPSE_BURNER_STATE`, and `LAPSE_BURNER_SLEEP_SCALE`, `LAPSE_BURNER_MAX_SECONDS`,
   `LAPSE_BURNER_MAX_RUNS` to shorten sleeps, lifetime and run count).

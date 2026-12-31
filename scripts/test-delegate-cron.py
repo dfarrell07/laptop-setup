@@ -4192,7 +4192,7 @@ class ElasticTests(Base):
         self.assertEqual(self.env.state()['elastic']['last']['outcome'], 'ok')
 
     def test_it_rotates_through_the_prompts_and_wraps(self):
-        self.catalog()
+        self.catalog(elastic={"a.md": "First", "b.txt": "Second"})
         self.env.cfg({'pick': GO})
         t = self.at(10, 0)
         self.env.tick(t)

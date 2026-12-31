@@ -12,7 +12,7 @@ interval only restarts workers that died.
    gets no slot exits quietly. The slot stays held while the process lives. With the default of one worker, slot 1 is the
    one burner lock for this machine; with more, a manual loop on slot 1 does not stop the workers on slots 2 and 3.
 2. <state>/lapse-burner.next holds an epoch time (a backoff); earlier than that: exit 0, quiet.
-3. A worker loops: claim the next prompt file of ~/.local/share/delegate-lapse-prompts/*.txt (the rotation index in
+3. A worker loops: claim the next prompt file of ~/.local/share/delegate-lapse-prompts/ (*.txt or *.md) (the rotation index in
    lapse-burner.index is shared and claimed under its own flock, so two workers never take the same prompt in a round),
    run `delegate run --content personal --kind audit --target claude:personal2 --lapse-only --prompt-file F` (no --write:
    read-only), then `delegate wait DIR`, log the result and start the next run at once. (`--content personal` is always
@@ -110,7 +110,7 @@ REFRESH_SECONDS = 60 * 60
 FETCH_TIMEOUT = 120
 STOP, LAPSE, BUSY, RETRY, OK = 'stop', 'lapse', 'busy', 'retry', 'ok'
 # Journals: one private directory per journal id, <id>/summary.md and <id>/YYYY-MM-DD.md. Off until the directory
-# exists; the owner creates it. A subject (the prompt file name without number, .txt and laptop-setup-) listed under
+# exists; the owner creates it. A subject (the prompt file name without number, extension and laptop-setup-) listed under
 # an id shares its journal; any other subject has its own
 JOURNAL_DIR = '~/.local/state/fleet-staging/journals'
 JOURNAL_SUMMARY_BYTES, JOURNAL_DAYS_BYTES = 45_000, 15_000  # given to a run; delegate refuses a prompt of 100,000 bytes
@@ -314,14 +314,14 @@ def read_number(path, default=0.0):
 def prompts():
     directory = prompt_dir()
     try:
-        names = sorted(n for n in os.listdir(directory) if n.endswith('.txt'))
+        names = sorted(n for n in os.listdir(directory) if n.endswith(('.txt', '.md')))
     except OSError:
         return []
     return [os.path.join(directory, n) for n in names if os.path.isfile(os.path.join(directory, n))]
 
 
 def journal_subject(name):
-    return re.sub(r'^\d+-|\.txt$', '', name).removeprefix('laptop-setup-')
+    return re.sub(r'^\d+-|\.(?:txt|md)$', '', name).removeprefix('laptop-setup-')
 
 
 def journal_folder(name):

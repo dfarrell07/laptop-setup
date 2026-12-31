@@ -36,6 +36,22 @@
         - claude_personal2_instance_enabled | bool
         - claude_lapse_burner_enabled | bool
       block:
+        - name: List the lapse burner prompts before changing the installation (macOS)
+          ansible.builtin.command:
+            argv:
+              - "{{ ansible_playbook_python }}"
+              - -I
+              - "{{ role_path }}/../../scripts/stage-delegate-cron.py"
+              - --burner-prompts
+              - "{{ claude_lapse_burner_prompts_below }}"
+              - --prompts-dir
+              - "{{ delegate_prompts_dir }}"
+            expand_argument_vars: false
+          register: _claude_burner_sources
+          changed_when: false
+          check_mode: false
+          no_log: true
+
         - name: Deploy delegate-lapse-burner (macOS)
           ansible.builtin.copy:
             src: delegate-lapse-burner.py
@@ -46,37 +62,31 @@
           ansible.builtin.file:
             path: "{{ ansible_facts['user_dir'] }}/.local/share/delegate-lapse-prompts"
             state: directory
-            mode: "0755"
+            mode: "0700"
 
-        # Prompts numbered claude_lapse_burner_prompts_below and up read a tick's SNAP: folder, which the burner never
-        # makes (the number is stage-delegate-cron.py SNAP_FIRST, tied by a test): they are neither copied nor kept.
         - name: Deploy the lapse burner prompts (macOS)
           ansible.builtin.copy:
             src: "{{ item }}"
             dest: "{{ ansible_facts['user_dir'] }}/.local/share/delegate-lapse-prompts/{{ item | basename }}"
-            mode: "0644"
-          loop: "{{ query('ansible.builtin.fileglob', role_path ~ '/files/lapse-prompts/*.txt') | sort }}"
-          loop_control:
-            label: "{{ item | basename }}"
-          when: (item | basename | regex_search('^[0-9]+') | int) < (claude_lapse_burner_prompts_below | int)
+            mode: "0600"
+          loop: "{{ _claude_burner_sources.stdout | from_json }}"
+          no_log: true
+          diff: false
 
         - name: Find deployed lapse burner prompts (macOS)
           ansible.builtin.find:
             paths: "{{ ansible_facts['user_dir'] }}/.local/share/delegate-lapse-prompts"
-            patterns: "*.txt"
+            patterns: ["*.txt", "*.md"]
           register: _claude_lapse_burner_deployed
+          no_log: true
 
         - name: Remove lapse burner prompts no longer in the role (macOS)
           ansible.builtin.file:
             path: "{{ item.path }}"
             state: absent
           loop: "{{ _claude_lapse_burner_deployed.files }}"
-          loop_control:
-            label: "{{ item.path | basename }}"
-          when: >-
-            (item.path | basename | regex_search('^[0-9]+') | int) >= (claude_lapse_burner_prompts_below | int) or
-            item.path | basename not in
-            (query('ansible.builtin.fileglob', role_path ~ '/files/lapse-prompts/*.txt') | map('basename') | list)
+          when: item.path | basename not in (_claude_burner_sources.stdout | from_json | map('basename') | list)
+          no_log: true
 
         - name: Deploy the delegate lapse burner LaunchAgent (macOS)
           ansible.builtin.template:
