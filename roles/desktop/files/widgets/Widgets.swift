@@ -217,7 +217,7 @@ final class BoardView: NSView {
             color.setFill()
             arrow.fill()
             let side = hour.shore ?? ""
-            text(side == last ? mph : "\(mph) \(side)", NSRect(x: at - 3, y: rect.minY + 15, width: 36, height: 15), .small, color)
+            text(side == last || side == "side" ? mph : "\(mph) \(side)", NSRect(x: at - 3, y: rect.minY + 15, width: 36, height: 15), .small, color)
             last = side
         }
         func at(_ time: Double, _ value: Double) -> NSPoint {
@@ -567,8 +567,9 @@ final class BoardView: NSView {
         let minimum = head(card) + pad + line
         var used = minimum
         let rows = Array(card.rows.prefix { used += height($0, width - pad * 2); return used <= h })
-        // The calendar can leave less room than the screen height suggests. Keep alerts ahead of the picture.
-        if card.scene != nil && (minimum > h || rows.count < alerts(card)) {
+        // The calendar can leave less room than the screen height suggests. Keep alerts and the tide ahead of the picture.
+        let tide = card.rows.dropFirst(rows.count).contains { $0.chart?.kind == "sea" }
+        if card.scene != nil && (minimum > h || rows.count < alerts(card) || tide) {
             return cut(compact(card, width), width, to: h)
         }
         if rows.isEmpty && card.scene == nil { return nil }  // a picture says something by itself
@@ -1753,14 +1754,13 @@ extension BoardView {
                 }
             }
         }
-        var post: NSRect?  // where the windsock stands: the animals keep clear of it
         if let wind = scene.wind {
             if let toward {
                 let foot = NSPoint(x: x0 + w * 0.2, y: cut - 14), top = NSPoint(x: foot.x, y: foot.y - 62 * k)
                 windsock(top, foot, toward, CGFloat(speed), k)
                 if wind.bugs == true { midges(NSPoint(x: foot.x + 30 * k, y: top.y + 30 * k), k, mix(0xd9d4e8, 0x2b2620, light)) }
-                post = NSRect(x: foot.x - 50 * k, y: top.y - 40 * k, width: 100 * k, height: foot.y - top.y + 54 * k)
-                taken.append(post!)
+                // the animals keep clear of where it stands
+                taken.append(NSRect(x: foot.x - 50 * k, y: top.y - 40 * k, width: 100 * k, height: foot.y - top.y + 54 * k))
             } else {  // which way it blows on this beach is not known
                 note(wind.text, NSPoint(x: x0 + 50, y: ground - 10))
             }
@@ -1791,6 +1791,10 @@ extension BoardView {
             label(air.detail, NSRect(x: x0 + pad, y: y0 + 34, width: w * 0.6, height: 16), .small)
             taken.append(NSRect(x: x0 + pad, y: y0 + 34, width: self.size(air.detail, .small).width, height: 16))
             taken.append(NSRect(x: x0 + w - pad - 82, y: y0 + 8, width: 82, height: 42))
+        }
+        if let wind = scene.wind, toward != nil {  // with no direction it is written by the sand instead
+            label(wind.text, NSRect(x: x0 + pad, y: y0 + 51, width: w * 0.7, height: 16), .small)
+            taken.append(NSRect(x: x0 + pad, y: y0 + 51, width: self.size(wind.text, .small).width, height: 16))
         }
         taken.append(NSRect(x: x0 + pad, y: y0 + 12, width: 170, height: 20))  // the card's title
         let wet = measure(scene, paper, { note($0, $1, right: $2) }, bold, { stroke($0, $1, $2, dash: $3) })
