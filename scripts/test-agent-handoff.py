@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """agent-handoff: one handoff file per checkout, reinjected by the SessionStart hook after a compaction or /clear."""
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -9,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import unittest.mock
@@ -646,6 +648,23 @@ class AgentHandoffTests(unittest.TestCase):
         self.assertEqual(self.run_it('done').returncode, 0)
         os.utime(path.with_suffix('.owner-held'), (0, 0))
         self.assertEqual(self.stop_waiting(session, text, background_tasks=busy), {})  # a finished handoff
+
+    def test_an_expired_owner_hold_marker_is_replaced_not_written_through(self):
+        text = 'Fix committed; push held for your OK.'
+        busy = [{'id': 'b1', 'type': 'shell', 'status': 'running', 'command': 'make gate'}]
+        session, path = self.standing_session()
+        marker = path.with_suffix('.owner-held')
+        target = self.home / 'elsewhere.txt'
+        target.write_text('keep\n')
+        os.utime(target, (0, 0))
+        marker.symlink_to(target)  # a stale marker that is a link: the ask must not truncate what it names
+        self.assertEqual(self.stop_waiting(session, text, background_tasks=busy)['decision'], 'block')
+        self.assertEqual(target.read_text(), 'keep\n')
+        self.assertFalse(marker.is_symlink())
+        marker.chmod(0o400)  # read-only and expired: replaced all the same
+        os.utime(marker, (0, 0))
+        self.assertEqual(self.stop_waiting(session, text, background_tasks=busy)['decision'], 'block')
+        self.assertGreater(marker.stat().st_mtime, time.time() - 60)
 
     def test_the_owner_hold_marker_dated_a_little_ahead_is_live_and_one_far_ahead_is_stale(self):
         # the same clock-skew rule as the other markers: a step back of seconds is "asked a moment ago", an hour is not
@@ -1364,20 +1383,42 @@ class OwnerHoldClaimTests(unittest.TestCase):
         self.marker.touch()
         os.utime(self.marker, (when, when))
 
-    def test_a_marker_moved_away_by_another_stop_gives_no_reason(self):
+    def test_a_stop_that_cannot_take_the_lock_gives_no_reason_and_marks_nothing(self):
         self.old_marker()
-        with unittest.mock.patch.object(self.mod.os, 'rename', side_effect=FileNotFoundError):
-            self.assertIsNone(self.mod.owner_hold(self.hook, self.handoff))
+        self.mod.LOCK_WAIT = 0.2
+        other = os.open(self.handoff.parent, os.O_RDONLY)
+        self.addCleanup(os.close, other)
+        fcntl.flock(other, fcntl.LOCK_EX)  # another stop is deciding
+        self.assertIsNone(self.mod.owner_hold(self.hook, self.handoff))
+        self.assertEqual(self.marker.stat().st_mtime, 0)
+        fcntl.flock(other, fcntl.LOCK_UN)
+        self.assertIn('owner-only trigger', self.mod.owner_hold(self.hook, self.handoff))
 
-    def test_a_marker_recreated_before_the_claim_gives_no_reason(self):
+    def test_two_stops_that_both_read_an_expired_marker_ask_once(self):
+        """The first stop is held right after it reads the stale timestamp; the second runs through meanwhile."""
         self.old_marker()
-        real_open = os.open
+        self.mod.LOCK_WAIT = 0.3
+        paused, release, real_stat = threading.Event(), threading.Event(), Path.stat
+        first = []
 
-        def racing_open(path, *args):
-            os.close(real_open(path, os.O_CREAT | os.O_WRONLY))  # another stop claimed it between the stat and the create
-            return real_open(path, *args)
-        with unittest.mock.patch.object(self.mod.os, 'open', side_effect=racing_open):
-            self.assertIsNone(self.mod.owner_hold(self.hook, self.handoff))
+        def stat(path, *args, **kwargs):
+            seen = real_stat(path, *args, **kwargs)
+            if path == self.marker and not first:
+                first.append(path)
+                paused.set()
+                release.wait(10)
+            return seen
+        asks = []
+        stops = [threading.Thread(target=lambda: asks.append(self.mod.owner_hold(self.hook, self.handoff) is not None))
+                 for _ in range(2)]
+        with unittest.mock.patch.object(Path, 'stat', stat):
+            stops[0].start()
+            self.assertTrue(paused.wait(10))
+            stops[1].start()
+            stops[1].join(10)  # without the lock it asks here and replaces the marker; with it, it gives up after LOCK_WAIT
+            release.set()
+            stops[0].join(10)
+        self.assertEqual(asks.count(True), 1, asks)
 
     def test_a_marker_dated_in_the_future_is_stale(self):
         self.old_marker(time.time() + 3600)
