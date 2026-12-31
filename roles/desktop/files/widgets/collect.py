@@ -643,16 +643,8 @@ def load(name, path=None):
     return module
 
 
-def pace(left, even):
-    """Where a bar ends against its tick, the one rule for every color: -1 it runs out early, 1 it has spare, 0 on pace.
-    The 5 points are tk's own band."""
-    return -1 if left < even - 0.05 else 1 if left > even + 0.05 else 0
-
-
 def token_row(account, reading, now):
-    """The meter and its tick are the longest window's, as is what the color says: the meter against the tick, and red
-    for spare that is about to be lost. Stripes say it cannot be used now, whatever the color. times is how long until
-    each window is back, the shortest and the longest, the one that holds the account up (or will first) marked."""
+    """The longest window supplies the meter and tick. Account pacing colors it. Highlight the binding reset."""
     name = account.get('target', '?')
     quota = reading(account, now)
     live = sorted((p for p in account.get('pools') or [] if p.get('model') is None and p.get('left') is not None
@@ -661,7 +653,7 @@ def token_row(account, reading, now):
         past = [p for p in account.get('pools') or [] if p.get('model') is None and p.get('reset') and p['reset'] <= now]
         return row(name, 'dim', note='refilled') if past else row(name, 'dim', note='?')
     pool = quota['long']
-    window, reset, share = pool.get('window') or 0, pool['reset'] - now, number(pool['left'])
+    share = number(pool['left'])
     empty = [p for p in live if number(p['left']) <= 0]
     # every window that is spent holds it up until the last of them is back; else the one delegate names, or the lowest
     why = str(account.get('why')) if account.get('verdict') == 'blocked' else ''
@@ -673,39 +665,30 @@ def token_row(account, reading, now):
     old = ', old' if quota['stale'] else ''
     if quota['refilled']:  # a shorter window's figure says nothing about the week: no meter for it
         return row(name, 'dim', note='refilled', times=times)
-    extra = {'target': number(min(max(reset / window, 0), 1), 3)} if window else {}
-    where = pace(share / 100, extra['target']) if 'target' in extra else 0
-    soon = reset < 48 * 3600
-    color = 'low' if where < 0 else ('bad' if soon else 'warn') if where > 0 else None
-    if color is None and quota['unstarted']:  # a week nobody has started: spare, though the bar is on its tick
-        color = 'bad' if soon else 'warn'
-    if quota['lapses']:
-        color = 'bad'
-    if empty and share <= 0:  # nothing left at all: no state to color
-        color = 'dim'
-    elif empty or account.get('verdict') == 'blocked':
+    pace = pool.get('pacing') or {}
+    marker = pace.get('marker_left')
+    extra = {'target': number(marker / 100, 3)} if marker is not None else {}
+    level = (account.get('pacing') or pace).get('level')
+    color = level if level in ('good', 'warn', 'low', 'bad') else 'dim'
+    if share > 0 and (level == 'blocked' or empty or account.get('verdict') == 'blocked'):
         extra['blocked'] = True
     return row(name, color, note=f'{share:.0f}%{old}', times=times, left=number(share / 100, 3), **extra)
 
 
-def overall(accounts, reading, now):
-    """What is left of all the subscriptions, and what an even spend would leave: the mean parts of their longest windows,
-    each counting the same, for their sizes are not known. None without one."""
-    found = []
-    for account in accounts:
-        try:
-            quota = reading(account, now) or {}
-            pool = quota.get('long') or {}
-            if pool.get('window') and not quota.get('refilled'):
-                found.append((number(pool['left'] / 100, 4), number(min(max((pool['reset'] - now) / pool['window'], 0), 1), 4)))
-        except (KeyError, TypeError, ValueError, OverflowError):
-            continue  # its own row says so
-    return tuple(number(sum(part) / len(found), 3) for part in zip(*found)) if found else None
+def overall(rows):
+    """Mean of the meters, with a tick only when every meter has one. Delegate gives no overall level."""
+    meters = [r for r in rows if 'left' in r]
+    if not meters:
+        return None
+    have = number(sum(r['left'] for r in meters) / len(meters), 3)
+    total = row('All together', note=f'{have * 100:.0f}%', left=have)
+    if all('target' in r for r in meters):
+        total['target'] = number(sum(r['target'] for r in meters) / len(meters), 3)
+    return total
 
 
 def tokens_card(report, now=None, reading=None):
-    """All subscriptions together, then one meter for each, the idle ones too: how much of its
-    quota is left against what an even spend would leave. Past that tick is quota about to lapse."""
+    """Show delegate's pacing and reset times for each subscription."""
     if not report:
         return {'title': 'Tokens', 'rows': [row('tk gave no answer', 'warn')]}
     reading = reading or load('tokens').reading
@@ -713,21 +696,21 @@ def tokens_card(report, now=None, reading=None):
     accounts = report.get('accounts', [])
     # logged out first: a short screen cuts the last rows
     rows = [row(f"{entry.get('target', '?')}  logged out", 'warn') for entry in report.get('unauthenticated') or []]
-    total, said = overall(accounts, reading, now), {}
-    if total:
-        have, even = total
-        rows.append(row('All together', {-1: 'low', 1: 'warn'}.get(pace(have, even)), note=f'{have * 100:.0f}%',
-                        left=have, target=even))
-        rows.append(row('', legend=[['good', 'left'], ['tick', 'even pace'], ['low', 'too fast'], ['warn', 'spare'],
-                                    ['bad', 'spare, lapses soon'], ['blocked', 'blocked'],
-                                    ['', 'times: to each reset; bright is the limit that counts']]))
-        said = {'detail': ('spending faster than evenly', 'on pace', 'room to spend more')[pace(have, even) + 1]}
+    subscriptions = []
     for account in accounts:
         try:
-            rows.append(token_row(account, reading, now))
+            subscriptions.append(token_row(account, reading, now))
         except (KeyError, TypeError, ValueError, OverflowError):  # a figure that is none: that account alone
-            rows.append(row(account.get('target', '?'), 'dim', note='?'))
-    return {'title': 'Tokens', 'rows': rows or [row('no subscriptions', 'dim')], **said}
+            subscriptions.append(row(account.get('target', '?'), 'dim', note='?'))
+    total = overall(subscriptions)
+    if total:
+        rows.append(total)
+        legend = report.get('legend') or {}
+        if legend.get('marker') and legend.get('levels'):
+            rows.append(row('', legend=[['tick', legend['marker']], *legend['levels'],
+                                        ['', 'times: to each reset; bright is the limit that counts']]))
+    rows.extend(subscriptions)
+    return {'title': 'Tokens', 'rows': rows or [row('no subscriptions', 'dim')]}
 
 
 def clause(text):
