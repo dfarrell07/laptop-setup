@@ -199,7 +199,8 @@ def forecast(cache, place, get=fetch):
         'wind_speed_unit': 'mph', 'timeformat': 'unixtime',
         'current': 'temperature_2m,apparent_temperature,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,'
                    'wind_gusts_10m',
-        'hourly': 'temperature_2m,weather_code,is_day,cloud_cover,precipitation_probability',
+        'hourly': 'temperature_2m,weather_code,is_day,precipitation_probability,'
+                  'wind_speed_10m,wind_direction_10m',
         'daily': 'weather_code,temperature_2m_max,temperature_2m_min'})
     return cached(cache, 'weather', f'https://api.open-meteo.com/v1/forecast?{query}', 900, has('current', dict), get)
 
@@ -223,45 +224,48 @@ def hours_row(hours, now):
                                 marks))] if points else []
 
 
-def hour_skies(hours, now):
-    """[time, day, cloud 0..1, rain 0..1] hour by hour around the next day: the sky behind the curves."""
+def hour_marks(hours, start, end, faces):
+    """Every third hour between start and end: the temperature, the sky and the wind, and whether that blows onto the
+    beach that looks toward the bearing faces ('on'), off it ('off') or along it."""
     found = []
     for i, at in enumerate(hours['time']):
         try:
-            if now - 3 * 3600 <= at <= now + 27 * 3600:
-                rain = (hours.get('precipitation_probability') or [])[i:i + 1]
-                found.append([at, finite(hours['is_day'][i]), number(finite(hours['cloud_cover'][i]) / 100, 2),
-                              number(finite(rain[0] if rain and rain[0] is not None else 0) / 100, 2)])
+            if not start <= at <= end or dt.datetime.fromtimestamp(at).hour % 3:
+                continue
+            mark = {'at': at, 'temp': f"{number(hours['temperature_2m'][i]):.0f}°",
+                    'icon': icon(hours['weather_code'][i], hours['is_day'][i])}
         except (TypeError, IndexError, KeyError, ValueError):
             continue
+        try:  # the likeliest of the three hours it stands for
+            chances = hours['precipitation_probability'][i:i + 3]
+            mark['rain'] = number(min(max(finite(p) for p in chances if p is not None), 100) / 100, 2)
+        except (TypeError, IndexError, KeyError, ValueError):
+            pass
+        try:
+            mph, source = number(hours['wind_speed_10m'][i]), number(hours['wind_direction_10m'][i])
+            mark |= {'mph': f'{mph:.0f}', 'from': source}
+            if faces is not None:
+                onto = math.cos(math.radians(source - faces))
+                mark['shore'] = 'on' if onto > 0.5 else 'off' if onto < -0.5 else 'side'
+        except (TypeError, IndexError, KeyError, ValueError):
+            pass  # no wind known: the rest still shows
+        found.append(mark)
     return found
 
 
-def unite(beach, ahead, hours, now):
-    """The tide and the weather as one picture, over the coming days: how the beach will be, read together."""
-    tides = [r for r in beach['rows'] if (r.get('chart') or {}).get('kind') == 'sea']
-    heat = [r for r in ahead['rows'] if (r.get('chart') or {}).get('kind') == 'heat']
-    if not tides or not heat:
+def unite(beach, ahead, hours, place):
+    """The tide and the weather as one band on the beach card, over the coming day: how the beach will be, read
+    together. The forecast card then keeps only the days."""
+    tide = next((r['chart'] for r in beach['rows'] if (r.get('chart') or {}).get('kind') == 'sea'), None)
+    if not tide:
         return
-    tide, air = tides[0]['chart'], heat[0]['chart']
-    points, marks = [], []
-    for i, at in enumerate(hours['time']):
-        try:
-            if tide['start'] - 3600 <= at <= tide['end'] + 3600:
-                value = number(hours['temperature_2m'][i], 1)
-                points.append([at, value])
-                when = dt.datetime.fromtimestamp(at)
-                if tide['start'] <= at <= tide['end'] and when.hour % 3 == 0:
-                    marks.append({'at': at, 'value': value, 'text': f'{number(value):.0f}°', 'detail': f'{when:%H}',
-                                  'icon': icon(hours['weather_code'][i], hours['is_day'][i])})
-        except (TypeError, IndexError, ValueError):
-            continue
-    if points:
-        air = chart('heat', tide['start'], tide['end'], [v for _, v in points], runs(points, 3600), marks)
-    tide['air'] = [air]
-    tide['sky'] = hour_skies(hours, now)
-    ahead['rows'][ahead['rows'].index(heat[0])] = tides[0]
-    beach['rows'].remove(tides[0])
+    marks = hour_marks(hours, tide['start'], tide['end'], (beach.get('scene') or {}).get('faces'))
+    if not marks:
+        return
+    sun = load('sky').crossings(tide['start'], tide['end'], place['lat'], place['lon'])
+    tide |= {'hours': marks,
+             'sun': [[at, int(rises), ('↑' if rises else '↓') + clock(at)] for at, rises in sun]}
+    ahead['rows'] = [r for r in ahead['rows'] if (r.get('chart') or {}).get('kind') != 'heat']
 
 
 def day_rows(data, now):
@@ -343,19 +347,19 @@ def water_year(cache, place, now, water, get=fetch):
     query = urllib.parse.urlencode({
         'latitude': place['lat'], 'longitude': place['lon'], 'hourly': 'sea_surface_temperature',
         'temperature_unit': 'celsius', 'start_date': today - 366 * day, 'end_date': today - 2 * day})
-    data, _age = cached(cache, 'water-year', f'https://marine-api.open-meteo.com/v1/marine?{query}', 7 * 86400,
+    data, age = cached(cache, 'water-year', f'https://marine-api.open-meteo.com/v1/marine?{query}', 7 * 86400,
                         has('hourly', dict), get, key=f"{place['lat']},{place['lon']}")
     days = {}
     for at, value in zip(data['hourly']['time'], data['hourly']['sea_surface_temperature']) if data else ():
         if value is not None:
             days.setdefault(at[:10], []).append(finite(value))
     means = [sum(v) / len(v) for _, v in sorted(days.items())]
-    if len(means) < 300:  # not a year's range
+    if len(means) < 300 or age > 14 * 86400:  # not a year's range, or one kept too long through an outage
         return None
     low, high = min(*means, water), max(*means, water)
     change = water - sum(means[-14:]) / 14
-    return {'now': water, 'low': low, 'high': high, 'text': f'{water:.0f}\u00b0C', 'least': f'{low:.0f}\u00b0',
-            'most': f'{high:.0f}\u00b0', 'trend': (change > 0.7) - (change < -0.7)}
+    return {'now': water, 'low': low, 'high': high, 'text': f'{number(water):.0f}\u00b0C', 'least': f'{number(low):.0f}\u00b0',
+            'most': f'{number(high):.0f}\u00b0', 'trend': (change > 0.7) - (change < -0.7)}
 
 
 def sea_now(data, depth=3):
@@ -369,7 +373,10 @@ def sea_now(data, depth=3):
         scene['waves'] = {'height': height, 'period': period, 'text': f'{height:.1f} ft'}
         if period > 0 and depth > 0:  # the length holds at `depth`: they are much longer out where it is deep
             scene['waves'] |= {'every': f'{period:.0f} s', 'length': f'{wavelength(period, depth) / 0.3048:.0f} ft',
-                               'depth': f'{depth / 0.3048:.0f} ft'}
+                               'depth': f'{depth / 0.3048:.0f} ft',
+                               # as long as they get, where the water is deep; and they break in about H / 0.78 of water
+                               'offshore': number(wavelength(period, 2000) / wavelength(period, depth), 2),
+                               'far': f'{wavelength(period, 2000) / 0.3048:.0f} ft', 'breaks': number(height / 0.78, 1)}
     except (KeyError, TypeError, ValueError):
         pass
     try:
@@ -1033,7 +1040,7 @@ def collect(config, cache, home):
     elif unread:
         forecasts = [{'title': 'Forecast', 'column': 3, 'rows': [row('the location cannot be read', 'warn')]}]
     if weather and weather[0] and forecasts and cards and cards[0].get('scene') is not None:
-        tried('tide and weather', unite, cards[0], forecasts[0], weather[0].get('hourly') or {}, time.time())
+        tried('tide and weather', unite, cards[0], forecasts[0], weather[0].get('hourly') or {}, place)
     cards.append(guarded('Waiting on you', todo_card, home / '.cache/laptop-setup'))
     cards.append(guarded('Agents', agents_card, home / '.local/state/agent-handoff', home / '.cache/laptop-setup'))
     cards.append(guarded('Tokens', tokens_card, run_json([str(local / 'delegate'), 'tokens', '--json'])) | {'column': 3})
