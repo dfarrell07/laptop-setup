@@ -1052,9 +1052,9 @@ class MacTests(unittest.TestCase):
         d = self.daemon_setup([("a", "ls", 1), ("b", "other", 2), ("c", "ls", 3), ("x", "..", 4)])  # ".." is the home folder: no project
         self.change(windows=[{"window-id": 7, "app-name": "Safari", "app-pid": 7, "workspace": "1"}])
         d.poll()
-        # workspace 1 is taken by a window of Daniel's; sessions of no project take workspaces from 10 down
-        self.assertEqual(self.windows(), {7: "1", 101: "2", 102: "3", 103: "2", 104: "10"})
-        self.assertEqual(self.mac_state()["projects"], {"ls": [2], "other": [3], "agent-start": [10]})
+        # workspace 1 is taken by a window of Daniel's; sessions of no project are one more project
+        self.assertEqual(self.windows(), {7: "1", 101: "2", 102: "3", 103: "2", 104: "4"})
+        self.assertEqual(self.mac_state()["projects"], {"ls": [2], "other": [3], "agents": [4]})
         self.assertFalse(any("--focus-follows-window" in c for c in self.moves()))
         self.assertFalse(any(c[0] == "workspace" for c in self.calls("aerospace")))
         moved = len(self.moves())
@@ -1757,7 +1757,7 @@ class MacTests(unittest.TestCase):
         d.poll()
         # ls takes 2 and other 3; the agent-start project has none left and shares 3, which holds fewer agents
         self.assertEqual(self.windows(), {101: "2", 102: "2", 103: "3", 104: "3"})
-        self.assertEqual(self.mac_state()["projects"], {"ls": [2], "other": [3], "agent-start": [3]})
+        self.assertEqual(self.mac_state()["projects"], {"ls": [2], "other": [3], "agents": [3]})
         self.add_session("f", "other", created=5)
         d.poll()  # the shared projects keep their numbers, and nothing placed moves again
         self.assertEqual(self.windows(), {101: "2", 102: "2", 103: "3", 104: "3", 105: "3"})
@@ -2842,7 +2842,7 @@ class HeadlessSwayTests(unittest.TestCase):
         self.msg("workspace number 4")
         self.window("agent: s1")
         self.layout.tidy()
-        self.assertEqual(self.shape().get("4:agent-start"), ["agent: s1"], self.shape())  # adopted in place
+        self.assertEqual(self.shape().get("4:agents"), ["agent: s1"], self.shape())  # adopted in place
 
 
     def _until(self, check, timeout=8):

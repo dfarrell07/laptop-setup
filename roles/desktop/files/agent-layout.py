@@ -59,7 +59,7 @@ SHELL_TITLE = VIEWER + "shell "
 MISSING = "No matching node"  # sway/i3's reply to a command on a window that has closed
 GROUP_MARK = "_al_group_"  # on the tab groups agent-layout formed
 MAX_DEPTH = 2  # a window sits in a workspace, or in one column container (tab group or stack) of it
-SESSION_PROJECT = "agent-start"  # the project of a viewer whose session runs outside every project
+SESSION_PROJECT = "agents"  # the project of a viewer whose session runs outside every project
 BACKGROUND = "background.json"   # sessions hidden on purpose (`hide`): tidy leaves them without a window
 HOME = Path.home()
 STATE_DIR = HOME / ".local/state/agent-layout"
@@ -2148,11 +2148,8 @@ class MacDaemon:
             if here[str(n)] < self.columns(aero, n):
                 return n
         taken = {n for ns in owned.values() for n in ns} | set(pins) | reserved
-        if project == SESSION_PROJECT:  # background agents: from 10 down, out of the way of the projects
-            order = [*range(10, 0, -1), *range(11, last + 1)]
-        else:  # next to the project's others
-            after = max(mine, default=0)
-            order = [*range(after + 1, last + 1), *range(1, after + 1)]
+        after = max(mine, default=0)  # next to the project's others
+        order = [*range(after + 1, last + 1), *range(1, after + 1)]
         number = next((n for n in order if n not in taken and not here[str(n)]), None)
         if number is None:
             number = min((n for n in range(1, last + 1) if n not in reserved),
