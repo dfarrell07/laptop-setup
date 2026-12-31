@@ -1618,6 +1618,33 @@ class MacTests(unittest.TestCase):
             d.clear_reserved("aero", [s], {"pending": {}})
         place.assert_not_called()
 
+    def test_reserved_viewer_the_user_moved_is_left_alone(self):
+        d = self.daemon_setup()
+        s = {"key": "k", "socket": None, "name": "a", "project": None, "shown": True}
+        viewer = {"window-id": 101, "app-pid": 800, "app-name": "Ghostty", "window-title": "agent: a", "workspace": "1"}
+        with (unittest.mock.patch.object(d, "windows", side_effect=[[viewer], [dict(viewer, workspace="8")]]),
+              unittest.mock.patch.object(al, "ps_procs", return_value={801: {"ppid": 800}, 800: {"ppid": 1}}),
+              unittest.mock.patch.object(al, "client_pids", return_value={"a": {801: 0}}),
+              unittest.mock.patch.object(al, "placed_windows", return_value=set()),
+              unittest.mock.patch.object(al, "excluded", return_value=False),
+              unittest.mock.patch.object(d, "place") as place):
+            d.config["reserved_workspaces"] = [1]
+            d.clear_reserved("aero", [s], {"pending": {}})
+        place.assert_not_called()
+
+    def test_spread_identifies_viewers_again_after_each_move(self):
+        d = self.daemon_setup()
+        sessions = [{"key": k, "name": k, "created": n} for n, k in enumerate(("old", "new"))]
+        windows = [{"window-id": wid, "app-pid": wid, "workspace": "3"} for wid in (101, 102, 103)]
+        with (unittest.mock.patch.object(d, "windows", return_value=windows),
+              unittest.mock.patch.object(al, "ps_procs", return_value={1: {"ppid": 0}}),
+              unittest.mock.patch.object(d, "client_windows", side_effect=[{"new": 102, "old": 101}, {}]),
+              unittest.mock.patch.object(al, "placed_windows", return_value={101, 102}),
+              unittest.mock.patch.object(d, "columns", return_value=1),
+              unittest.mock.patch.object(d, "place", return_value=True) as place):
+            d.spread("aero", sessions, {"apps": {}})
+        self.assertEqual([c.args[2] for c in place.call_args_list], [102])
+
     def test_daemon_gives_up_per_window_on_a_reserved_workspace(self):
         d = self.daemon_setup([("a", "ls", 1), ("b", "ls", 2)], reserved_workspaces=[1])
         d.GIVE_UP = 2

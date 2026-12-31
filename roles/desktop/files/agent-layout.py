@@ -1959,7 +1959,9 @@ class MacDaemon:
                 if fresh is None:
                     continue
                 now_shown = self.client_windows(sessions, fresh, ps_procs())
-                if now_shown.get(s["key"]) != wid:
+                still = any(w["window-id"] == wid and w.get("app-pid") == pids[wid]
+                            and str(w.get("workspace")) in reserved for w in fresh)  # the user may have moved it
+                if not still or now_shown.get(s["key"]) != wid:
                     continue
                 if self.place(aero, s, wid, sessions, now_shown, fresh, state):
                     self.reserved_failures.pop(window, None)
@@ -2170,6 +2172,9 @@ class MacDaemon:
                 windows = self.windows(aero)
                 if windows is None:  # the next move cannot be judged
                     return False
+                # a window may have joined a viewer's process: identify them again on this list
+                shown = self.client_windows(sessions, windows, ps_procs())
+                mine = placed_windows(state, windows)
         return done
 
     def move(self, aero, wid, ws):
