@@ -40,6 +40,7 @@
         mode: "0600"
 
     - name: Write the widgets' configuration
+      diff: false  # the location is private, including in a preview
       ansible.builtin.copy:
         content: >-
           {{ {'location': desktop_widgets_location, 'tide_station': desktop_widgets_tide_station | string,

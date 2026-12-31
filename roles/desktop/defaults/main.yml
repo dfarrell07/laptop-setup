@@ -524,7 +524,7 @@ desktop_macos_defaults:
   - {domain: com.apple.WindowManager, key: EnableTilingByEdgeDrag, type: bool, value: false, manage: "{{ desktop_macos_tiling_wm }}"}
   - {domain: com.apple.WindowManager, key: EnableTopTilingByEdgeDrag, type: bool, value: false, manage: "{{ desktop_macos_tiling_wm }}"}
   - {domain: com.apple.WindowManager, key: EnableTilingOptionAccelerator, type: bool, value: false, manage: "{{ desktop_macos_tiling_wm }}"}
-  # our widgets replace Apple's hand-placed ones, which stay where they were for the day this is set back
+  # Disabling stops managing this key. Restore Apple's widgets in Desktop & Dock > Show Widgets > On Desktop.
   - {domain: com.apple.WindowManager, key: StandardHideWidgets, type: bool, value: true, manage: "{{ desktop_macos_widgets }}"}
   # Finder like a Linux file manager: list view, path and status bars, folders first, hidden files, home in new
   # windows, search in the current folder, no extension-change prompt, no desktop icons
