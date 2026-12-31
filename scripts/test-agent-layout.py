@@ -141,6 +141,8 @@ class SideTests(unittest.TestCase):
     def test_a_letter_is_a_workspace_only_on_macos(self):
         with unittest.mock.patch.object(al, "MACOS", False):
             self.assertEqual((al.number("C"), al.number("11")), (None, 11))
+            self.assertEqual([al.workspace_name(n, "ls") for n in (11, 24)], ["11:ls", "24:ls"])
+            self.assertEqual(al.label(24), "24")
         with unittest.mock.patch.object(al, "MACOS", True):
             self.assertEqual((al.number("C"), al.number("11")), (12, None))
 
