@@ -59,11 +59,17 @@ def draw(svg, path, area, background):
     temp.replace(path)
 
 
-def redraw(screens, out):
+def colour(config_path):
+    value = str(json.loads(config_path.read_text()).get('background') or '')
+    return value if re.match(r'^#[0-9A-Fa-f]{6}$', value) else '#000000'
+
+
+def redraw(screens, config_path, out):
     """False when sway is gone; anything else that fails is left for the next minute."""
     try:
         found = areas(sway('get_outputs'), sway('get_workspaces'))
         if out.exists():
+            screens.background = colour(config_path)
             screens.render = renderer()  # an apply's new drawing shows without a reload
             screens.show(json.loads(out.read_text()), found)
     except subprocess.CalledProcessError:
@@ -85,7 +91,7 @@ class Screens:
 
     def __init__(self, directory, background, render):
         self.directory, self.background, self.render = directory, background, render
-        self.shown = {}  # output -> (svg, area, swaybg)
+        self.shown = {}  # output -> ((svg, area, background), swaybg)
 
     def show(self, board, found):
         replaced = []
@@ -101,20 +107,21 @@ class Screens:
             name = area[0]
             svg = self.render(board, area[6], area[7], area[3])
             old = self.shown.get(name)
-            if old and old[:2] == (svg, area) and old[2].poll() is None:
+            picture = (svg, area, self.background)
+            if old and old[0] == picture and old[1].poll() is None:
                 continue
             path = self.directory / f'{name.replace("/", "_")}.png'
             draw(svg, path, area, self.background)
             bg = subprocess.Popen(['swaybg', '-o', name, '-i', str(path), '-m', 'fill'],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self.shown[name] = (svg, area, bg)
+            self.shown[name] = (picture, bg)
             if old:
-                replaced.append(old[2])
+                replaced.append(old[1])
         lit = {area[0] for area in found}
-        replaced += [self.shown.pop(name)[2] for name in list(self.shown) if name not in lit]
+        replaced += [self.shown.pop(name)[1] for name in list(self.shown) if name not in lit]
 
     def close(self):
-        stop([bg for _, _, bg in self.shown.values()])
+        stop([bg for _, bg in self.shown.values()])
         self.shown = {}
 
 
@@ -146,21 +153,19 @@ def main(argv):
     os.umask(0o077)  # what it writes can name events and agents
     config_path, out = Path(argv[1]), Path(argv[2])
     out.parent.mkdir(parents=True, exist_ok=True)
-    background = str(json.loads(config_path.read_text()).get('background') or '#000000')
-    if not re.match(r'^#[0-9A-Fa-f]{6}$', background):
-        background = '#000000'
-    lock = only_one(out.parent / 'lock')
+    # not beside the board: turning the widgets off removes that directory while this may still be running
+    lock = only_one(Path(os.environ.get('XDG_RUNTIME_DIR') or out.parent) / 'laptop-setup-widgets.lock')
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    screens = Screens(out.parent, background, None)
+    screens = Screens(out.parent, '#000000', None)
     try:
-        redraw(screens, out)  # the last reading, while the first one is gathered
+        redraw(screens, config_path, out)  # the last reading, while the first one is gathered
         while config_path.exists():  # an apply that turns the widgets off removes it
             try:
                 subprocess.run([sys.executable, '-I', str(HERE / 'collect.py'), str(config_path), str(out)],
                                timeout=90, check=False)
             except subprocess.TimeoutExpired:
                 print('collect.py hung: the next minute starts anew', file=sys.stderr)
-            if not redraw(screens, out):
+            if not redraw(screens, config_path, out):
                 break
             time.sleep(EVERY)
     finally:

@@ -296,6 +296,10 @@ desktop_sway_apt_packages:
   - swayidle
   - swaylock
   - swaybg
+  - python3-gi  # these four draw the desktop widgets (tasks/linux_widgets.yml)
+  - python3-cairo
+  - python3-gi-cairo
+  - gir1.2-rsvg-2.0
   - wofi
   - grim
   - slurp

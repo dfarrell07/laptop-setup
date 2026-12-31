@@ -26,8 +26,8 @@ def label(x, y, text, width, size=13, color=PLAIN, end=False, bold=False):
     shown = fit(text, size, width)
     if not shown:
         return ''
-    # XML allows no control characters, and an event's or an agent's name may carry one
-    shown = escape(''.join(c for c in shown if c >= ' '))
+    # XML allows no control characters, surrogates or U+FFFE/F, and an event's or an agent's name may carry one
+    shown = escape(''.join(c for c in shown if ' ' <= c < '\ud800' or '\udfff' < c < '\ufffe' or c > '\uffff'))
     extra = (' text-anchor="end"' if end else '') + (' font-weight="bold"' if bold else '')
     return f'<text x="{x:.1f}" y="{y:.1f}" font-size="{size}" fill="{color}"{extra}>{shown}</text>'
 
@@ -209,19 +209,22 @@ def card(data, x, y, width, bottom, now=None):
 
 def render(board, width, height, scale=1.0):
     cards = board.get('cards') or []
-    side = min(max(width * 0.27, 320), 660)
+    side = min(max(width * 0.27, 320), 660, (width - 200) / 2 - GAP)
     middle = max(width - 2 * side - 2 * GAP, 200)
     columns = {1: (0, side), 2: (side + GAP, middle), 3: (side + middle + 2 * GAP, side)}
     ends = {1: 0, 2: 0, 3: 0}
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
            f'viewBox="0 0 {width} {height}" font-family="{FONT}">']
-    for data in cards:
-        number = data.get('column') if data.get('column') in (2, 3) else 1
+    numbers = [c.get('column') if c.get('column') in (2, 3) else 1 for c in cards]
+    for index, (data, number) in enumerate(zip(cards, numbers)):
         x, across = columns[number]
         y = ends[number]
         if height - y < 4 * LINE:
             continue  # no room for its title and a row
-        drawn, used = card(data, x, y, across, height, board.get('generated'))
+        below = sum(card(later, x, 0, across, height, board.get('generated'))[1] + GAP
+                    for later, column in zip(cards[index + 1:], numbers[index + 1:]) if column == number)
+        bottom = max(height - below, y + (height - y) // 3)  # never less than a third of what is left
+        drawn, used = card(data, x, y, across, bottom, board.get('generated'))
         out.append(drawn)
         ends[number] = y + used + GAP
     out.append('</svg>')

@@ -55,6 +55,12 @@ class ScreensTests(unittest.TestCase):
         self.started[0].terminate.assert_called_once()
         self.started[1].terminate.assert_not_called()
 
+    def test_a_new_background_colour_alone_is_shown(self):
+        self.screens.show({"svg": "a"}, [AREA])
+        self.screens.background = "#ffffff"
+        self.screens.show({"svg": "a"}, [AREA])
+        self.assertEqual(len(self.started), 2)
+
     def test_a_failing_second_output_leaves_no_old_picture_running(self):
         other = ("HDMI-A-1",) + AREA[1:]
         self.screens.show({"svg": "a"}, [AREA, other])
@@ -77,7 +83,7 @@ class RedrawTests(unittest.TestCase):
     def redraw(self, sway):
         screens = unittest.mock.Mock()
         with unittest.mock.patch.object(lw, "sway", sway):
-            return lw.redraw(screens, Path("/nonexistent/widgets.json"))
+            return lw.redraw(screens, Path("/nonexistent/config.json"), Path("/nonexistent/widgets.json"))
 
     def test_only_a_sway_that_is_gone_ends_the_drawing(self):
         gone = unittest.mock.Mock(side_effect=lw.subprocess.CalledProcessError(1, "swaymsg"))
