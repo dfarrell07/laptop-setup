@@ -78,9 +78,14 @@ def chart(data, x, y, width, height, now=None):
     return ''.join(out)
 
 
+def headed(row):
+    """Whether a row has a line of words; a chart or the list of days alone has none."""
+    return any(row.get(key) for key in ('name', 'text', 'detail', 'lead'))
+
+
 def height_of(row):
     """How much of a column a row takes."""
-    total = LINE
+    total = LINE if headed(row) else 0
     if row.get('chart'):
         total += 90
     if row.get('left') is not None:
@@ -107,7 +112,7 @@ def draw_row(row, x, y, width, now=None, leads=False):
     base = y + 14
     out = [label(x, base, lead, 52, 10, DIM), label(start, base, name, x + width - start - right - 8, 13, color),
            label(x + width, base, detail, right, 11, DIM, end=True)]
-    y += LINE
+    y += LINE if headed(row) else 0
     if row.get('left') is not None:
         share = min(max(row['left'], 0), 1)
         out += [box(x, y, width, 4, TRACK, 2), box(x, y, width * share, 4, COLORS.get(row.get('color'), SEA), 2)]
