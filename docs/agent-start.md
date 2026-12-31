@@ -318,6 +318,7 @@ leaves the session (exit 0, said on stderr); `agent-start revive S` tries it by 
 revive takes the mark away: it is a start the owner or a manager asked for, and its end is its own. Exit 4 inside the
 sweep is such a refusal (its folder is gone, the tries are spent, or its state directory or meta is refused); direct callers see 1.
 `--dry-run` prints `left: S (reason)` for the first two instead of `would revive S`, which agent-swarm counts as a session coming back.
+A dry run starts nothing, so a session may ask it (agent-swarm's plan does); the real revive refuses nested callers like `run`.
 
 Claude Code deletes transcripts idle for `cleanupPeriodDays` (30 by default), so a caller that keeps a session longer
 must keep its transcript fresh.
