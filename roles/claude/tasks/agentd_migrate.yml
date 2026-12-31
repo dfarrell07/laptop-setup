@@ -57,6 +57,17 @@
   ansible.builtin.set_fact:
     _am: "{{ dict(_am_found.results | map(attribute='item') | zip(_am_found.results | map(attribute='stat'))) }}"
 
+# A move is only safe once the old session is known to be stopped. After an earlier migration the old paths are links and the
+# units are gone.
+- name: Note whether any legacy agent-manager state is still to be moved
+  ansible.builtin.set_fact:
+    _am_legacy_present: >-
+      {{ (_am[_am_old_state].exists and _am[_am_old_state].isdir and not _am[_am_old_state].islnk)
+         or (_am[_am_old_dir].exists and _am[_am_old_dir].isdir and not _am[_am_old_dir].islnk)
+         or (_am[agentd_home ~ '/projects/' ~ (_am_old_dir | regex_replace('[^A-Za-z0-9]', '-'))].exists
+             and not _am[agentd_home ~ '/projects/' ~ (_am_new_dir | regex_replace('[^A-Za-z0-9]', '-'))].exists)
+         or _am[_am_units_dir ~ '/agent-manager-upkeep.timer'].exists or _am[_am_units_dir ~ '/agent-manager-upkeep.service'].exists }}
+
 - name: Refuse a conflict between the old and the new folders
   ansible.builtin.assert:
     that:
@@ -88,8 +99,17 @@
         argv: [systemctl, --user, is-active, agent-getty@claude-manager.service]
       register: _am_still_on
       changed_when: false
-      # inactive, failed, unknown or no user manager all mean it is not running
-      failed_when: _am_still_on.stdout | trim in ['active', 'activating', 'deactivating', 'reloading']
+      # only a known stopped state lets the move go on (the others, refreshing and maintenance too, count as running); an empty
+      # answer (no user manager) is refused by the next task
+      failed_when: _am_still_on.stdout | trim not in ['', 'inactive', 'failed', 'unknown']
+
+    - name: Refuse to move legacy state when the user manager cannot be asked
+      ansible.builtin.assert:
+        that: not (_am_legacy_present | bool and _am_still_on.stdout | trim == '')
+        fail_msg: >-
+          systemctl --user could not report whether the legacy agent-manager session is stopped (rc={{ _am_still_on.rc }}: no user bus in
+          this shell?). Nothing has been moved: run the apply from a login session of this user (a shell with a working user bus).
+      when: _am_still_on is not skipped  # a check-mode run asks nothing
 
     - name: Remove the legacy agent-manager unit files
       ansible.builtin.file:

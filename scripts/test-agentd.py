@@ -3565,18 +3565,67 @@ class RoleAndSmokeTests(unittest.TestCase):
             self.assertEqual((home / '.local/share/agentd/old.txt').read_text(), 'old\n')
             self.assertTrue((home / '.local/share/agent-manager').is_symlink())
 
-    def test_linux_waits_for_an_old_session_that_is_still_stopping(self):
-        with tempfile.TemporaryDirectory() as name:
-            home = Path(name) / 'home'
-            self.old_machine(home)
-            stubs = self.stub_service_managers(name, '[ "$2" = is-active ] && echo deactivating; exit 0', 'exit 1')
-            result = self.run_role(home, stubs=stubs, system_is_container=False, is_linux=True, is_macos=False)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertFalse((home / '.local/share/agent-manager').is_symlink())
+    def test_linux_moves_nothing_while_the_old_session_is_in_any_state_but_a_stopped_one(self):
+        for state in ('deactivating', 'reloading', 'refreshing', 'maintenance'):
+            with self.subTest(state), tempfile.TemporaryDirectory() as name:
+                home = Path(name) / 'home'
+                self.old_machine(home)
+                stubs = self.stub_service_managers(name, f'[ "$2" = is-active ] && echo {state}; exit 0', 'exit 1')
+                result = self.run_role(home, stubs=stubs, system_is_container=False, is_linux=True, is_macos=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertTrue((home / '.local/share/agent-manager/old.txt').exists())
+                self.assertFalse((home / '.local/share/agentd').exists())
 
     def test_the_label_check_applies_only_where_the_agentd_pair_is_enabled(self):
         text = (ROOT / 'roles/claude/tasks/agent_getty.yml').read_text()
         self.assertIn("'claude/agentd' not in agent_getty_pairs or agent_getty_label", text)
+
+    def test_linux_moves_nothing_when_the_user_manager_cannot_be_asked(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            self.old_machine(home)
+            stubs = self.stub_service_managers(name, 'exit 1', 'exit 1')  # no bus: no answer, nothing on stdout
+            result = self.run_role(home, stubs=stubs, system_is_container=False, is_linux=True, is_macos=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('could not report whether the legacy agent-manager session is stopped', result.stdout)
+            self.assertTrue((home / '.local/share/agent-manager/old.txt').exists())
+            self.assertFalse((home / '.local/share/agent-manager').is_symlink())
+            self.assertFalse((home / '.local/share/agentd').exists())
+
+    def test_linux_moves_nothing_for_an_old_conversation_when_the_user_manager_cannot_be_asked(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            (home / '.config/systemd/user').mkdir(parents=True)
+            old_dir = home / '.local/share/agent-manager'
+            conversation = home / '.claude-manager/projects' / re.sub('[^A-Za-z0-9]', '-', str(old_dir))
+            conversation.mkdir(parents=True)
+            stubs = self.stub_service_managers(name, '[ "$2" = is-active ] && exit 1; exit 0', 'exit 1')
+            result = self.run_role(home, stubs=stubs, system_is_container=False, is_linux=True, is_macos=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue(conversation.exists())
+
+    def test_a_check_mode_run_with_legacy_state_asks_the_user_manager_nothing(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            self.old_machine(home)
+            stubs = self.stub_service_managers(name, 'exit 1', 'exit 1')
+            result = self.run_role(home, check=True, stubs=stubs, system_is_container=False, is_linux=True, is_macos=False)
+            self.assertEqual(result.returncode, 0, result.stdout[-3000:])
+            self.assertTrue((home / '.local/share/agent-manager/old.txt').exists())
+            self.assertFalse((Path(name) / 'systemctl.log').exists())  # a stop in check mode would have been logged
+
+    def test_linux_without_legacy_state_needs_no_user_manager(self):
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            (home / '.local/bin').mkdir(parents=True)
+            (home / '.config/systemd/user').mkdir(parents=True)
+            (home / '.local/bin/agent-manager').write_text('#!/bin/sh\n')  # the shim an earlier migration left stays
+            for old in ('.local/state/agent-manager', '.local/share/agent-manager'):
+                (home / old).parent.mkdir(parents=True, exist_ok=True)
+                (home / old).write_text('not a folder\n')  # nothing the move would take
+            stubs = self.stub_service_managers(name, '[ "$2" = is-active ] && exit 1; exit 0', 'exit 1')  # asked, no answer
+            result = self.run_role(home, stubs=stubs, system_is_container=False, is_linux=True, is_macos=False)
+            self.assertEqual(result.returncode, 0, result.stdout[-3000:])
 
     def test_linux_leaves_everything_in_place_while_the_old_session_still_runs(self):
         with tempfile.TemporaryDirectory() as name:
