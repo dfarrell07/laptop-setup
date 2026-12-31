@@ -4770,6 +4770,12 @@ class AgentStartResume(AgentStartBase):
         self.assertEqual(self.start('revive', '--dry-run').stdout, '')  # running
         self.reboot()
         self.assertIn(f'would revive {S}', self.start('revive', '--dry-run').stdout)
+        # a dry run starts nothing, so a session may ask it (agent-swarm ensure --plan does); the real one stays refused
+        for depth in ('DELEGATE_DEPTH', 'AGENT_START_DEPTH'):
+            nested = self.start('revive', '--dry-run', **{depth: '1'})
+            self.assertEqual((nested.returncode, f'would revive {S}' in nested.stdout), (0, True), nested.stderr)
+            real = self.start('revive', **{depth: '1'})
+            self.assertEqual((real.returncode, f'{depth} is set' in real.stderr), (1, True), real.stderr)
         result = self.start('revive')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(wait_for(lambda: len(self.calls()) == 2))

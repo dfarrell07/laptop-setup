@@ -2586,7 +2586,7 @@ revive() {
 		esac
 		shift
 	done
-	refuse_nested ''
+	[ -n "$dry" ] || refuse_nested '' # a dry run starts nothing: agent-swarm asks it from inside sessions too
 	load_live
 	if [ -n "$one" ]; then
 		sessions | grep -Fxq -- "$one" && kept "$one" || die "refused: $one is not a session started with --keep"
