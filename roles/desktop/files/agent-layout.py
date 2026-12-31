@@ -81,10 +81,12 @@ def label(n):
 
 
 def number(name):
-    """The workspace number of a bare name; None for any other workspace."""
+    """The workspace number of a bare name; None for any other workspace. A letter is one only where the letters are
+    bound (macOS): sway and i3 leave a workspace named "C" to whoever made it."""
     if name.isdigit():
-        return int(name) if len(name) <= 2 and int(name) <= 10 else None
-    return 11 + LETTERS.index(name) if len(name) == 1 and name in LETTERS else None
+        return int(name) if len(name) <= 2 and (int(name) <= 10 or not MACOS) else None
+    n = 11 + LETTERS.index(name) if len(name) == 1 and name in LETTERS else None
+    return n if n is not None and n <= last_workspace() else None
 
 
 def workspace_name(n, project):
@@ -97,8 +99,9 @@ def order_sides(projects, reserved):
     (workspace 10, the 0 key; further into the letters when there are more projects than that)."""
     taken = set(reserved) | {p["workspace"] for p in projects if p.get("workspace")}
     sided = {side: [p for p in projects if p.get("side") == side] for side in ("work", "personal")}
-    end = max(10, len(taken) + len(sided["work"]) + len(sided["personal"]))
-    free = [n for n in range(1, min(end, last_workspace()) + 1) if n not in taken]
+    free = [n for n in range(1, last_workspace() + 1) if n not in taken]
+    # the row ends at 10, or as far into the letters as the sided projects need
+    free = free[:max(sum(n <= 10 for n in free), len(sided["work"]) + len(sided["personal"]))]
     for p in sided["work"]:
         if free:
             p["workspace"] = free.pop(0)
@@ -1787,7 +1790,8 @@ def load_mac_state(expire=True):
         # Without a prior list, show can block duplicates but no poll can safely claim the window.
         dropped = [k for k, v in state["pending"].items()
                    if not isinstance(v, dict) or ((expire or v["before"] is None) and v["until"] <= now)]
-        state["projects"] = {p: n if isinstance(n, list) else [n] for p, n in state["projects"].items()}
+        state["projects"] = {SESSION_PROJECT if p == "agent-start" else p: n if isinstance(n, list) else [n]
+                             for p, n in state["projects"].items()}  # "agent-start": the earlier SESSION_PROJECT
     except OSError:
         pass
     except (ValueError, TypeError, AttributeError):
@@ -1935,6 +1939,8 @@ class MacDaemon:
         self.said.discard(self.NO_AEROSPACE)
         if state["hop"] and windows:
             self.unhop(aero, windows, state)
+            windows = self.windows(aero) or windows
+        if self.unstrand(aero, windows):
             windows = self.windows(aero) or windows
         if off:
             return
@@ -2255,6 +2261,12 @@ class MacDaemon:
 
     def move(self, aero, wid, ws):
         return aerospace_run(aero, "move-node-to-workspace", "--window-id", str(wid), str(ws))
+
+    def unstrand(self, aero, windows):
+        """Windows on workspaces 11-20 of the earlier bindings, which no key reaches, move to the letters."""
+        earlier = {str(n): label(n) for n in range(11, 21)}
+        return [self.move(aero, w["window-id"], earlier[ws]) for w in windows
+                if (ws := str(w.get("workspace"))) in earlier]
 
     def unhop(self, aero, windows, state):
         """A window a failed move left on HOP goes back to the workspace it was on."""
