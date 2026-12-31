@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Gather what the macOS desktop widgets show into one JSON file that Widgets.swift draws.
 
-Usage: collect.py CONFIG.json OUT.json. CONFIG: {"location": {"name", "lat", "lon"}, "tide_station": "1234567",
+Usage: collect.py CONFIG.json OUT.json. CONFIG: {"location": {"name", "lat", "lon"}, "marine_zone": "ANZ335", "tide_station": "1234567",
 "beach_animals": [{"name", "icon", "chance": [12 percentages, January first], "where"?, "note"?, "lines"?: {"11-2": the detail line in those months, ...}}], "beach_faces":
 degrees, "wave_depth": metres, "bar_height": points (Widgets.swift alone reads it), "calendar": true for the Calendar
 card (calendar.swift reads the events)}; an empty location or station leaves its part out. OUT: {"cards": [{"title", "detail"?, "color"?, "rows":
@@ -168,10 +168,15 @@ def runs(points, step):
 
 def alert_rows(data):
     """What the US weather service warns of here."""
-    rows, bad = [], 0
+    rows, bad, seen = [], 0, set()
     for feature in data['features']:
         try:
             info = dict(feature.get('properties') or {})
+            key = info.get('id') or feature.get('id')
+            if isinstance(key, str) and key:
+                if key in seen:
+                    continue
+                seen.add(key)
         except (AttributeError, TypeError, ValueError) as error:
             print(f'alerts: {error!r}', file=sys.stderr)
             bad += 1
@@ -184,7 +189,8 @@ def alert_rows(data):
                 end = dt.datetime.fromisoformat(until.replace('Z', '+00:00'))
                 if end.timestamp() <= time.time():  # over, in an answer kept through an outage
                     continue
-                suffix = f' until {end.astimezone():%a %H:%M}'
+                due = 'until' if info.get('ends') else 'update due'
+                suffix = f' {due} {end.astimezone():%a %H:%M}'
             except (AttributeError, TypeError, ValueError, OverflowError):
                 pass  # a date that cannot be read: the alert without it
         rows.append(row(f"{info.get('event', 'Alert')}{suffix}", color, icon='exclamationmark.triangle.fill'))
@@ -205,6 +211,22 @@ def forecast(cache, place, get=fetch):
     return cached(cache, 'weather', f'https://api.open-meteo.com/v1/forecast?{query}', 900, has('current', dict), get)
 
 
+def hour_icon(hours, i):
+    """The worst sky in the three hours starting here. A tie keeps the first hour."""
+    def hazard(code):
+        if code in (95, 96, 99):
+            return 5
+        if code in (56, 57, 66, 67, 71, 73, 75, 77, 85, 86):
+            return 4
+        if code in (45, 48):
+            return 3
+        if code in (51, 53, 55, 61, 63, 65, 80, 81, 82):
+            return 2
+        return int(code in (2, 3))
+    code = max(hours['weather_code'][i:i + 3], key=hazard)
+    return icon(code, hours['is_day'][i])
+
+
 def hours_row(hours, now):
     """The temperature over the next 24 hours, marked every three; nothing when the answer lacks them."""
     start = now // 3600 * 3600
@@ -212,12 +234,12 @@ def hours_row(hours, now):
     for i, at in enumerate(hours['time']):
         try:
             if start <= at <= start + 86400:
-                value, name = number(hours['temperature_2m'][i], 1), icon(hours['weather_code'][i], hours['is_day'][i])
+                value = number(hours['temperature_2m'][i], 1)
                 points.append([at, value])
                 when = dt.datetime.fromtimestamp(at)
                 if when.hour % 3 == 0:
                     marks.append({'at': at, 'value': value, 'text': f'{number(value):.0f}°', 'detail': f'{when:%H}',
-                                  'icon': name})
+                                  'icon': hour_icon(hours, i)})
         except (TypeError, IndexError, ValueError):
             continue  # an hour without a number is a gap, not the end of the curve
     return [row('', chart=chart('heat', start, start + 86400, [value for _, value in points], runs(points, 3600),
@@ -233,7 +255,7 @@ def hour_marks(hours, start, end, faces):
             if not start <= at <= end or dt.datetime.fromtimestamp(at).hour % 3:
                 continue
             mark = {'at': at, 'temp': f"{number(hours['temperature_2m'][i]):.0f}°",
-                    'icon': icon(hours['weather_code'][i], hours['is_day'][i])}
+                    'icon': hour_icon(hours, i)}
         except (TypeError, IndexError, KeyError, ValueError):
             continue
         try:  # the likeliest of the three hours it stands for
@@ -317,7 +339,7 @@ def air_now(data):
         # biting insects stay down in the cold and in a stiff wind
         scene['wind']['buggy'] = speed < 15 and current.get('temperature_2m') is not None and number(current['temperature_2m']) >= 10
         gust = number(current['wind_gusts_10m'])
-        if gust >= speed + 10:
+        if gust > speed:
             scene['wind']['gusts'] = f'gusts {gust:.0f}'
     except (KeyError, TypeError, ValueError):
         pass
@@ -369,8 +391,11 @@ def sea_now(data, depth=3):
         height = float(current['wave_height'])
         if height < 0:
             raise ValueError(height)
-        height, period = number(height, 1), finite(current['wave_period'])
-        scene['waves'] = {'height': height, 'period': period, 'text': f'{height:.1f} ft'}
+        height = number(height, 1)
+        # Swift needs a number even when there is no period to show, as for calm water.
+        scene['waves'] = {'height': height, 'period': 0, 'text': f'{height:.1f} ft'}
+        period = finite(current['wave_period'])
+        scene['waves']['period'] = period
         if period > 0 and depth > 0:  # the length holds at `depth`: they are much longer out where it is deep
             scene['waves'] |= {'every': f'{period:.0f} s', 'length': f'{wavelength(period, depth) / 0.3048:.0f} ft',
                                'depth': f'{depth / 0.3048:.0f} ft',
@@ -417,6 +442,13 @@ def tides(cache, station, now, get=fetch):
             max(age - 7 * 86400, curve_age - 6 * 3600, 0) if min(age, curve_age) >= 0 else -1)
 
 
+def station_name(cache, station, get=fetch):
+    """What NOAA calls the tide station, so the picture can say whose water it is."""
+    url = f'https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations/{urllib.parse.quote(station)}.json'
+    data, _ = cached(cache, 'tide-station', url, 30 * 86400, has('stations', list), get, key=station)
+    return str(data['stations'][0]['name'])[:40] if data and data['stations'] else None
+
+
 def level(turns, curve, now):
     """How high the sea is: on NOAA's curve, or without one on the half cosine between two turns, their usual shape."""
     for run in runs(curve, 1800):
@@ -424,7 +456,8 @@ def level(turns, curve, now):
             if at <= now < later:
                 return feet + (then - feet) * (now - at) / (later - at)
     for (at, feet, kind), (later, then, other) in zip(turns, turns[1:]):
-        if at <= now < later and kind != other:
+        # Even a diurnal tide has about 12 hours per rise or fall. Allow six more for unequal halves.
+        if at <= now < later and kind != other and later - at <= 18 * 3600:
             return feet + (then - feet) * (1 - math.cos(math.pi * (now - at) / (later - at))) / 2
     return None
 
@@ -454,7 +487,7 @@ def tide_now(turns, curve, now):
                      'top': f'{number(high, 1):.1f} ft', 'bottom': f'{number(low, 1):.1f} ft',
                      'level': f'{number(at, 1):.1f} ft',
                      'togo': f"{number(high - at if coming[2] == 'H' else at - low, 1):.1f} of {number(high - low, 1):.1f} ft to go",
-                     'until': f"{'high' if coming[2] == 'H' else 'low'} in {countdown(coming[0] - now)}"}}
+                     'until': f"{'high' if coming[2] == 'H' else 'low'} water in {countdown(coming[0] - now)}"}}
 
 
 def tide_row(turns, curve, now):
@@ -479,7 +512,7 @@ def night(at, now):
 
 
 def soon(at, now, ahead):
-    return 0 <= (evening(at) - evening(now)).days <= ahead
+    return at >= now and (evening(at) - evening(now)).days <= ahead
 
 
 def tide_events(turns, now):
@@ -538,7 +571,7 @@ def sky_now(sky, place, now, facing=None):
 
 
 def sky_events(sky, place, now):
-    """A full or new moon from the evening before, and the peak of a meteor shower from two evenings before."""
+    """Upcoming moon phases and meteor peaks over the next one and two nights respectively."""
     rows = []
     for angle, text, name in ((180, 'Full moon', 'moonphase.full.moon'), (0, 'New moon, dark sky', 'moonphase.new.moon')):
         at = sky.nearest_phase(angle, now)
@@ -617,7 +650,7 @@ def animals(given, today):
     return rows, wrong
 
 
-def beach_card(cache, place, station, weather, creatures=(), faces=None, now=None, get=fetch, depth=None):
+def beach_card(cache, place, station, weather, creatures=(), faces=None, now=None, get=fetch, depth=None, marine_zone=None):
     """The beach now as one picture ("scene"), then where the tide is heading and what is worth looking out for. Each
     source fills its part of the scene, and one that fails leaves that part out and is named."""
     now = now or time.time()
@@ -631,29 +664,46 @@ def beach_card(cache, place, station, weather, creatures=(), faces=None, now=Non
         data, age = answer or (None, 0)
         if data is None:
             missing.append(name)
+            return None
+        at = data['current'].get('time') if name in ('weather', 'waves') and has('current', dict)(data) else None
+        if isinstance(at, (int, float)) and 0 <= at < now - 7200:
+            old.append(f'{name} as of {clock(at)}')
         elif not 0 <= age <= limit:
             old.append(f'{name} {ago(age)}' if age > 0 else name)
-        else:
+        if 0 <= age <= limit:
             found = tried(name, use, data)
-            if found in (None, {}):  # [] is what the alerts give
+            if found is None or found == {} and name != 'waves':  # waves have their own notice below
                 missing.append(name)
             return found
         return None
     if place:
-        url = f"https://api.weather.gov/alerts/active?point={place['lat']},{place['lon']}"
-        answer = tried('alerts', cached, cache, 'alerts', url, 300, has('features', list), get)
-        if answer and answer[0]:  # an old one still warns
-            warnings = tried('alerts', alert_rows, answer[0])
-            if warnings is None:
-                missing.append('alerts')
-            events += warnings or []
-        take('alerts', answer, lambda data: [], 900)
+        queries = {'alerts': f"point={place['lat']},{place['lon']}"}
+        if marine_zone:
+            if isinstance(marine_zone, str) and re.fullmatch('[A-Z]{3}[0-9]{3}', marine_zone):
+                queries['marine alerts'] = f'zone={marine_zone}'
+            else:
+                events.append(row('the marine zone cannot be read', 'warn'))
+        alerts = {'features': []}
+        for name, query in queries.items():
+            url = f'https://api.weather.gov/alerts/active?{query}'
+            answer = tried(name, cached, cache, name, url, 300, has('features', list), get)
+            if answer and answer[0]:  # an old one still warns
+                alerts['features'].extend(answer[0]['features'])
+            take(name, answer, lambda data: [], 900)
+        warnings = tried('alerts', alert_rows, alerts)
+        if warnings is None:
+            missing.append('alerts')
+        events += warnings or []
         scene.update(take('weather', weather, air_now) or {})
         sea = tried('waves', waves, cache, place, get)
         # inland the marine model answers with nulls alone: no sea, which is no failure
-        if not (sea and sea[0] and all(sea[0]['current'].get(k, 0) is None
-                                       for k in ('wave_height', 'wave_period', 'sea_surface_temperature'))):
-            scene.update(take('waves', sea, lambda data: sea_now(data, tried('wave depth', finite, depth or 3) or 3)) or {})
+        fields = ('wave_height', 'wave_period', 'sea_surface_temperature')
+        inland = sea and sea[0] and all(sea[0]['current'].get(k) is None for k in fields)
+        if not inland or station or 'marine alerts' in queries:
+            water = take('waves', sea, lambda data: sea_now(data, tried('wave depth', finite, depth or 3) or 3))
+            scene.update(water or {})
+            if water is not None and 'waves' not in water:
+                events.append(row('Waves unavailable', 'warn'))
         if 'water_c' in scene and (year := tried('water year', water_year, cache, place, now, scene['water_c'], get)):
             scene['water'] = year
         sky = tried('sky', load, 'sky')
@@ -677,6 +727,8 @@ def beach_card(cache, place, station, weather, creatures=(), faces=None, now=Non
         scene.update(tried('tides', tide_now, turns, curve, now) or {})
         if 'tide' not in scene:
             missing.append('tides')
+        elif name := tried('tide station', station_name, cache, station, get):
+            scene['tide']['station'] = name
         events += tried('tides', tide_events, turns, now) or []
     life, wrong = animals(creatures, when)
     # the picture has each that is more than a lucky sight, the likeliest first
@@ -1027,7 +1079,7 @@ def collect(config, cache, home):
         weather = tried('Weather', forecast, cache, place)
     if place or station:
         cards.append(guarded('Beach', beach_card, cache, place, station, weather, config.get('beach_animals') or [],
-                             config.get('beach_faces'), None, fetch, config.get('wave_depth')))
+                             config.get('beach_faces'), None, fetch, config.get('wave_depth'), config.get('marine_zone')))
         if unread:  # else its weather and alerts would be gone without a word
             cards[-1]['rows'].insert(0, row('the location cannot be read', 'warn'))
     if config.get('calendar') is True:
