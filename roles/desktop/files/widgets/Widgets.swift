@@ -798,18 +798,28 @@ extension BoardView {
             oval(white, 18, 7.5, 5.6, 5.6)
             paint(0x3a302d, [15,7.5,21,7.5], stroke: 1.6)  // the eye stripe
             paint(gold, [17,5], [18,2.5], [19,5])
+            paint(0x8fb4c8, [18,15], [21.5,18,21.5,23,18,26], [14.5,23,14.5,18,18,15])  // its catch, carried head first
+            paint(0x8fb4c8, [18,25], [21.5,29], [14.5,29])
+            paint(0x1b1d28, [17.2,17.5,17.3,17.6], stroke: 1.5)
+            for x in [15,21] as [CGFloat] { paint(0x6e5b50, [x,19,x+(18-x)*0.5,20], stroke: 1.4) }
         case "laughinggull", "ringbill":
-            let hood = name == "laughinggull", bill: UInt32 = hood ? 0xee4340 : gold
-            for x in [17,22] as [CGFloat] { paint(hood ? 0xe26055 : gold, [x,18,x,26,x-4,26], stroke: 1.5) }
+            let laughing = name == "laughinggull"
+            let summer = (4...9).contains(Calendar.current.component(.month, from: Date()))
+            let hood = laughing && summer  // in winter the black hood is a gray smudge and the bill blackish
+            let bill: UInt32 = !laughing ? gold : hood ? 0xee4340 : 0x4a3a40
+            for x in [17,22] as [CGFloat] { paint(laughing ? 0x6a4a4a : gold, [x,18,x,26,x-4,26], stroke: 1.5) }
             paint(white, [8,10], [7,1,18,0,19,9], [20,12,28,13,35,15], [25,23,8,24,8,10])
-            paint(hood ? slate : grey, [14,14], [18,8,25,13,34,12], [30,17,18,20,14,14])
+            paint(laughing ? slate : grey, [14,14], [18,8,25,13,34,12], [30,17,18,20,14,14])
             paint(black, [24,13,35,11,32,14,35,15,26,17])
             if hood {
                 paint(black, [7,9], [7,0,19,0,19,9], [16,13,9,15,7,9])
                 paint(white, [10,5,13,4.5], stroke: 1)
-            } else { oval(white, 13, 8, 11, 11) }
-            paint(bill, [0,11,1,6,11,6,11,11,3,11,1,12.5])
-            if !hood { paint(black, [3,7,5.5,7,5.5,10,3,10]) }
+            } else {
+                oval(white, 13, 8, 11, 11)
+                if laughing { oval(grey, 15.5, 6.5, 5, 4) }
+            }
+            paint(bill, [9,6.5], [5,7,1.5,7.5,1,10], [1.2,11.2,2.4,11,2.6,10], [5,9.8,7,10.3,9,10.8])
+            if !laughing { paint(black, [3.6,7.6,5.2,7.2,5.4,9.9,3.8,10]) }
             eye(11, 7.5, hood ? white : gold)
         case "cormorant":
             paint(grey, [1,5,10,9,18,12,26,9,35,5], stroke: 1.6)
@@ -988,7 +998,7 @@ extension BoardView {
                 turn.rotate(byDegrees: CGFloat(i)*72)
                 turn.concat()
                 paint(0xa67159, [0,0], [-5,-5,-2,-9,0,-10], [2,-9,5,-5,0,0])
-                paint(sand, [0,-2,0,-7], stroke: 1)
+                paint(0x5d4334, [-0.8,-5], [-0.8,-10.5,0.8,-10.5,0.8,-5])  // the keyhole sand dollar's slots
                 NSGraphicsContext.restoreGraphicsState()
             }
             oval(white, 18, 13, 3, 3)
@@ -1024,11 +1034,11 @@ extension BoardView {
             eye(5, 11)
             paint(0xe3915d, [12,16], [20,13,20,21,29,26], [19,27,14,22,12,16])
             for x in [14,17,20] as [CGFloat] { oval(0x9c5035, x, x+2, 2, 2) }
-        case "turtletracks":
-            paint(0xa47b55, [18,2], [14,11,21,14,18,26], stroke: 2)
-            for y in [2,9,16] as [CGFloat] {
-                paint(sand, [14,y], [4,y,2,y+4,4,y+9], [6,y+4,11,y+6,14,y])
-                paint(sand, [22,y], [32,y,34,y+4,32,y+9], [30,y+4,25,y+6,22,y])
+        case "turtletracks":  // a loggerhead's flippers alternate, left then right, with no tail line between them
+            for (i, y) in ([1, 6, 11, 16, 21] as [CGFloat]).enumerated() {
+                let x: CGFloat = i % 2 == 0 ? 11 : 25, side: CGFloat = i % 2 == 0 ? -1 : 1
+                paint(sand, [x-side*3,y+1], [x+side*4,y-1,x+side*9,y+1,x+side*8,y+6], [x+side*4,y+3,x,y+4,x-side*3,y+4])
+                paint(0xa47b55, [x-side*5,y+3,x-side*4,y+6], stroke: 1.2)
             }
         case "jelly":
             for x in stride(from: CGFloat(6), through: 30, by: 3) {
@@ -1139,10 +1149,10 @@ extension BoardView {
             eye(22, 9)
         case "ray":
             paint(sand, [18,14], [22,19,14,22,22,27], stroke: 1.1)
-            paint(0xc09072, [1,10,12,4], [14,0,16,1,18,5], [20,1,22,0,24,4], [35,10],
+            paint(0x87603f, [1,10,12,4], [14,0,16,1,18,5], [20,1,22,0,24,4], [35,10],
                   [28,10,24,16,18,16], [12,16,8,10,1,10])
-            paint(0xe5b289, [1,10,12,4,9,10,14,15])
-            paint(0xe5b289, [35,10,24,4,27,10,22,15])
+            paint(0xa87c56, [1,10,12,4,9,10,14,15])
+            paint(0xa87c56, [35,10,24,4,27,10,22,15])
             oval(ink, 13, 6, 2, 2)
             oval(ink, 23, 6, 2, 2)
         case "shark":
@@ -1170,11 +1180,9 @@ extension BoardView {
         case "flounder":
             paint(0xc99863, [1,14], [7,1,19,1,29,11], [35,9,35,19,29,17], [20,27,7,26,1,14])
             paint(0x896246, [1,14], [9,4,21,6,30,14], [20,22,8,23,1,14])
-            for x in [13,22] as [CGFloat] {
-                for y in [10,18] as [CGFloat] {
-                    oval(sand, x, y, 5, 5)
-                    oval(black, x, y, 3, 3)
-                }
+            for i in 0..<34 {  // fine mottling, as the summer and southern flounders here have
+                let x = 9 + CGFloat((i * 13) % 19), y = 8 + CGFloat((i * 7) % 13)
+                oval(i % 3 == 0 ? sand : 0x5d4334, x, y, 1.6, 1.4)
             }
             eye(7, 12)
             eye(7, 16)
@@ -1920,18 +1928,20 @@ extension BoardView {
     static let habitats: [Habitat: String] = [
         .sky: "bird osprey royaltern butterfly monarch",
         .sea: "gannet skimmer loon scoter pelican whale rightwhale humpback dolphin shark turtle seaturtle mullet leaper",
-        .edge: "sanderling willet oystercatcher turnstone egret",
-        .sand: "seal laughinggull ringbill cormorant crab ghostcrab molecrab horseshoe fiddler turtletracks manowar",
-        .finds: "shell shellbed eggcase coquina sharktooth whelk sanddollar seastar",  // lying on the sand
+        .edge: "sanderling willet oystercatcher turnstone molecrab coquina",
+        .sand: "seal laughinggull ringbill cormorant crab ghostcrab horseshoe turtletracks manowar",
+        .finds: "shell shellbed eggcase sharktooth whelk sanddollar seastar",  // lying on the sand
     ]  // every other one is under water: the fish, the rays and the jellies
+
+    static let inland = ["fiddler", "egret"]  // marsh animals: listed, not drawn on the ocean beach
 
     // Where a surf or pier angler meets each one, over the cross-section: how far out (of the picture's width: the wash at
     // .55, the trough .63, the bar .71, past it .8, the pier's pilings .93) and how deep (0 the surface, 1 the bottom).
     static let lies: [String: (CGFloat, CGFloat)] = [
-        "pompano": (0.55, 0.9), "whiting": (0.59, 1), "stingray": (0.57, 1), "ray": (0.6, 1), "flounder": (0.66, 1),
-        "reddrum": (0.63, 1), "blackdrum": (0.9, 1), "spot": (0.64, 0.85), "croaker": (0.76, 1), "puffer": (0.62, 0.6),
-        "speckledtrout": (0.64, 0.45), "weakfish": (0.8, 0.7), "bluefish": (0.71, 0.3), "spanish": (0.82, 0.15),
-        "kingmackerel": (0.95, 0.15), "sheepshead": (0.93, 0.55), "smallshark": (0.8, 0.85), "dogfish": (0.78, 0.95),
+        "pompano": (0.55, 0.9), "whiting": (0.59, 1), "stingray": (0.57, 1), "ray": (0.6, 1), "reddrum": (0.63, 1),
+        "spot": (0.64, 0.85), "croaker": (0.66, 1), "flounder": (0.91, 1), "blackdrum": (0.93, 1), "puffer": (0.95, 1),
+        "speckledtrout": (0.9, 0.5), "sheepshead": (0.93, 0.55), "bluefish": (0.82, 0.15), "spanish": (0.86, 0.15),
+        "kingmackerel": (0.95, 0.15), "weakfish": (0.8, 0.9), "smallshark": (0.8, 0.85), "dogfish": (0.77, 0.95),
         "jelly": (0.76, 0.1), "combjelly": (0.68, 0.15),
     ]
 
@@ -2038,6 +2048,47 @@ extension BoardView {
             dot(rgb(0x2a2430), 6, 14.8, 1.4, 1)
             dot(rgb(0x2a2430), 3.6, 16.6, 2, 1.6)
             for (x, y) in [(15, 21), (20, 22), (24, 20)] as [(CGFloat, CGFloat)] { dot(rgb(0x756b68), x, y, 2.4, 1.6) }
+        case "royaltern":  // hovering over the water: long pointed wings, forked tail, the orange bill aimed down
+            for side in [-1, 1] as [CGFloat] {
+                fill(rgb(side < 0 ? 0xd5dee4 : 0xf0f3f5), [18, 11], [18 + side * 3, 3, 18 + side * 9, 0, 18 + side * 17, 1],
+                     [18 + side * 10, 4, 18 + side * 7, 9, 18 + side, 15])
+                fill(rgb(0x59616e), [18 + side * 17, 1], [18 + side * 12, 1.4], [18 + side * 10, 3.6])
+            }
+            fill(white, [18, 9], [22, 11, 22, 16, 20, 19], [23, 26], [19.5, 22], [18, 27], [17, 21], [14, 17, 14, 12, 18, 9])
+            dot(white, 15.6, 14.6, 5.4, 5)
+            fill(ink, [14, 12.4], [16, 11, 19, 12, 19.6, 14], [17, 13.4, 15, 13.4, 14, 12.4])
+            fill(rgb(0xff8520), [13.2, 15], [15.4, 16.8], [9.5, 22.5])
+            dot(ink, 15, 14.3, 0.9, 0.9)
+        case "turtle", "seaturtle":  // a blunt head up for a breath and the crown of the shell, awash
+            fill(rgb(0x8a5a3c), [14, 22], [17, 14, 29, 14, 33, 22])
+            fill(rgb(0xb57b4f), [18, 22], [21, 17, 27, 17, 29, 22])
+            fill(rgb(0xc99362), [7, 22], [6, 17, 7, 14, 10, 14], [13.5, 14, 13, 18, 12.5, 22])
+            dot(ink, 9, 16.2, 1.2, 1.2)
+            dot(foam, 20, 23, 30, 2)
+            dot(foam, 10, 25, 9, 1.2)
+        case "molecrab":  // dug in backwards in the swash: the feathery antennae leave V-shaped ripples
+            for (x, y) in [(7, 21), (19, 16), (28, 23)] as [(CGFloat, CGFloat)] {
+                for side in [-1, 1] as [CGFloat] {
+                    for (gap, long) in [(1.6, 5.5), (4, 4)] as [(CGFloat, CGFloat)] {  // one behind another
+                        fill(foam.withAlphaComponent(gap > 2 ? 0.45 : 0.8), [x, y + gap], [x + side * long, y + gap + long * 0.6],
+                             [x + side * (long - 0.6), y + gap + long * 0.6 + 0.4], [x, y + gap + 0.9])
+                    }
+                }
+                dot(rgb(0xd9c8af), x, y - 0.5, 3.4, 4)
+                dot(ink, x - 0.8, y - 1.6, 0.8, 0.8)
+                dot(ink, x + 0.8, y - 1.6, 0.8, 0.8)
+            }
+        case "coquina":  // thumbnail wedges, long and lopsided, standing as the wave leaves them
+            let colors: [UInt32] = [0xffc372, 0xd6a0da, 0xf2e3c6, 0xf0907e, 0x9fb8e0, 0xf3d36a]
+            for (i, spot) in ([(6, 18, 20), (13, 23, -35), (18, 16, 55), (23, 21, 10), (29, 17, -20), (31, 24, 40)] as
+                              [(CGFloat, CGFloat, CGFloat)]).enumerated() {
+                let turn = spot.2 * .pi / 180
+                func r(_ x: CGFloat, _ y: CGFloat) -> [CGFloat] {
+                    [spot.0 + x * cos(turn) - y * sin(turn), spot.1 + x * sin(turn) + y * cos(turn)]
+                }
+                fill(rgb(colors[i]), r(-4.5, 0.5), r(-1, -3) + r(3, -2.5) + r(3.5, 0), r(2, 2) + r(-2, 1.8) + r(-4.5, 0.5))
+                fill(white.withAlphaComponent(0.6), r(-3.5, 0.4), r(2.6, -1.2), r(2.8, -0.4))
+            }
         default:
             return false
         }
@@ -2052,7 +2103,7 @@ extension BoardView {
         if let sky = rooms[.sky] {  // the corner under the place's name stays clear
             held.append(NSRect(x: sky.minX, y: sky.minY, width: 180, height: 60))
         }
-        for (n, one) in life.enumerated() {
+        for (n, one) in life.enumerated() where !Self.inland.contains(one.icon) {
             let home = Habitat.allCases.first { Self.habitats[$0]?.split(separator: " ").contains(Substring(one.icon)) == true } ?? .water
             guard let room = rooms[home] else { continue }
             let low = home == .edge || home == .sand, found = home == .finds
