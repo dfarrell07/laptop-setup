@@ -1293,7 +1293,7 @@ class MacTests(unittest.TestCase):
     def test_concurrent_viewers_require_one_new_window_of_the_attached_app(self):
         d = self.daemon_setup()
         s = {"key": "k", "socket": None, "name": "a"}
-        pending = {"k": al.pending_open([7])}
+        pending = {"k": al.pending_open([7], "agent: a")}
         procs = {801: {"ppid": 800}, 800: {"ppid": 1}, 901: {"ppid": 900}, 900: {"ppid": 1}}
         windows = [{"app-name": "Ghostty", "app-pid": pid, "window-id": wid, "window-title": "agent: a"}
                    for pid, wid in [(800, 7), (800, 8), (900, 9)]]
@@ -1302,6 +1302,8 @@ class MacTests(unittest.TestCase):
             self.assertEqual(d.client_windows([s], windows, procs, pending), {})
             self.assertEqual(d.client_windows([s], windows[:2], procs, pending), {})
             self.assertEqual(d.client_windows([s], windows[1:2], procs, pending), {"k": 8})
+            with unittest.mock.patch.object(al, "client_pids", return_value={"new": {801: created}}):  # renamed since
+                self.assertEqual(d.client_windows([dict(s, name="new")], windows[1:2], procs, pending), {"k": 8})
             pending["k"]["since"] += 1
             self.assertEqual(d.client_windows([s], windows[1:2], procs, pending), {})
 
@@ -1309,7 +1311,7 @@ class MacTests(unittest.TestCase):
         d = self.daemon_setup()
         s = {"key": "k", "socket": None, "name": "a", "shown": False}
         other = dict(s, key="b", socket="other")
-        state = {"pending": {"k": al.pending_open([])}, "focus": {}}
+        state = {"pending": {"k": al.pending_open([], "agent: a")}, "focus": {}}
         viewer = {"window-id": 8, "app-pid": 800, "app-name": "Ghostty", "window-title": "agent: a"}
         with (unittest.mock.patch.object(d, "windows", return_value=[viewer]),
               unittest.mock.patch.object(al, "ps_procs", return_value={800: {"ppid": 1}}),
@@ -1600,6 +1602,21 @@ class MacTests(unittest.TestCase):
         self.change(windows=[viewer])
         d.poll()
         self.assertEqual((len(self.moves()), self.windows()), (moves + 1, {101: "2"}))
+
+    def test_reserved_viewer_is_rechecked_on_the_list_it_is_moved_from(self):
+        d = self.daemon_setup()
+        s = {"key": "k", "socket": None, "name": "a", "project": None, "shown": True}
+        viewer = {"window-id": 101, "app-pid": 800, "app-name": "Ghostty", "window-title": "agent: a", "workspace": "1"}
+        joined = dict(viewer, **{"window-id": 102, "window-title": "shell", "workspace": "3"})
+        with (unittest.mock.patch.object(d, "windows", side_effect=[[viewer], [viewer, joined]]),
+              unittest.mock.patch.object(al, "ps_procs", return_value={801: {"ppid": 800}, 800: {"ppid": 1}}),
+              unittest.mock.patch.object(al, "client_pids", return_value={"a": {801: 0}}),
+              unittest.mock.patch.object(al, "placed_windows", return_value=set()),
+              unittest.mock.patch.object(al, "excluded", return_value=False),
+              unittest.mock.patch.object(d, "place") as place):
+            d.config["reserved_workspaces"] = [1]
+            d.clear_reserved("aero", [s], {"pending": {}})
+        place.assert_not_called()
 
     def test_daemon_gives_up_per_window_on_a_reserved_workspace(self):
         d = self.daemon_setup([("a", "ls", 1), ("b", "ls", 2)], reserved_workspaces=[1])

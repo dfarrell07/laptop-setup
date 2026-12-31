@@ -1589,9 +1589,9 @@ def aerospace_windows(aero, app):
     return None if found is None else [w["window-id"] for w in found if w.get("app-name") == app]
 
 
-def pending_open(before):
+def pending_open(before, title):
     now = time.time()
-    return {"before": before, "since": int(now), "until": now + 60, "polls": 0}
+    return {"before": before, "title": title, "since": int(now), "until": now + 60, "polls": 0}
 
 
 def show(config, project):
@@ -1629,7 +1629,7 @@ def show(config, project):
                 rc = 1
                 continue
             before = aerospace_windows(aero, app) if aero else None
-            opening = pending_open(before)
+            opening = pending_open(before, VIEWER + s["name"])
             if open_window(config["terminal"], VIEWER + s["name"], argv) is False:
                 print(f"{name}: {app} did not open a window", file=sys.stderr)
                 rc = 1
@@ -1955,7 +1955,13 @@ class MacDaemon:
                 failures = self.reserved_failures.get(window, 0)
                 if failures >= self.GIVE_UP:
                     continue
-                if self.place(aero, s, wid, sessions, shown, self.windows(aero) or windows, state):
+                fresh = self.windows(aero)  # a window may have joined this one's process since the first list
+                if fresh is None:
+                    continue
+                now_shown = self.client_windows(sessions, fresh, ps_procs())
+                if now_shown.get(s["key"]) != wid:
+                    continue
+                if self.place(aero, s, wid, sessions, now_shown, fresh, state):
                     self.reserved_failures.pop(window, None)
                 else:
                     self.reserved_failures[window] = failures + 1
@@ -1985,7 +1991,7 @@ class MacDaemon:
                 state["opened"][s["key"]] = [count, time.time()]
                 if count == self.MAX_OPENS:
                     log(f"{printable(s['name'])}: window {count} in a row, the last until a terminal shows it for a while")
-            opening = pending_open(before)
+            opening = pending_open(before, VIEWER + s["name"])
             if open_window(self.config["terminal"], VIEWER + s["name"], argv, background=True) is False:
                 tries = self.attempts[s["key"]] = self.attempts.get(s["key"], 0) + 1
                 if tries == 1:
@@ -2043,7 +2049,7 @@ class MacDaemon:
                     found[s["key"]] = None
                     continue
             if opening:
-                wid = window_of(attached, procs, mine, VIEWER + s["name"], opening["before"])
+                wid = window_of(attached, procs, mine, opening.get("title", VIEWER + s["name"]), opening["before"])
             else:
                 wid = window_of(attached, procs, mine)
             if wid is not None:
