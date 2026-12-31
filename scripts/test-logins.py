@@ -2444,7 +2444,8 @@ class RenderingTests(unittest.TestCase):
             for profile, enabled, expected in [('work', False, True), ('personal', True, True), ('personal', False, False)]:
                 self.run_play(home, variables=dict(self.variables, profile=profile, dotfiles_ci_registry_enabled=enabled,
                     packages_brew=[], packages_extra_brew=[], packages_brew_yubikey=[], packages_brew_work=[],
-                    packages_brew_personal=[], packages_yubikey_enabled=False), tasks=[{
+                    packages_brew_personal=[], packages_yubikey_enabled=False,
+                    packages_install_3d_tools=False, packages_brew_3d=[]), tasks=[{
                         'name': 'Check brew formula gate', 'ansible.builtin.assert': {
                             'that': "('openshift-cli' in (" + expression[3:-3] + ')) == ' + str(expected).lower()}}])
 
