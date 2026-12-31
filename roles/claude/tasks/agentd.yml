@@ -8,7 +8,7 @@
   ansible.builtin.assert:
     that:
       - agentd_dir is string and agentd_dir is match('^/[A-Za-z0-9._/-]+\Z')
-      - "'/../' not in (agentd_dir ~ '/') and '/./' not in (agentd_dir ~ '/')"
+      - "'/../' not in (agentd_dir ~ '/') and '/./' not in (agentd_dir ~ '/') and '//' not in agentd_dir"
       - agentd_dir | regex_replace('/+$', '') != ansible_facts['user_dir'] | regex_replace('/+$', '')
       - agentd_home is match('^' ~ (ansible_facts['user_dir'] | regex_escape) ~ '/\.claude-[a-z0-9][a-z0-9-]*\Z')
       - agentd_home not in _claude_instances | default([]) + [claude_personal2_config_dir]
@@ -24,6 +24,26 @@
       {{ ansible_facts['user_dir'] }}/.claude-<name> home of its own (not one of the Claude instances), and
       agentd_roots a non-empty list of plain absolute or ~/ paths below / and ~ (got {{ agentd_roots }}), and agentd_terminal
       auto, ghostty, gnome-terminal, foot or alacritty (got {{ agentd_terminal }}).
+
+# Neither path may be a link itself (the role writes into both, and a link aims the writes elsewhere), and neither may name the owner's
+# home (the folder) or a signed-in Claude instance (the home) by any route: a linked parent, a trailing slash or, on a case-insensitive
+# volume, another spelling. files/agentd-paths.py compares by file identity and runs on the target, like the settings merge below.
+- name: Check the machine manager's folder and home
+  ansible.builtin.command:
+    argv: >-
+      {{ [ansible_facts.get('python', {}).get('executable', 'python3'), '-I', '-c',
+          lookup('ansible.builtin.file', role_path ~ '/files/agentd-paths.py'),
+          agentd_dir, agentd_home, ansible_facts['user_dir']] + (_claude_instances | default([])) + [claude_personal2_config_dir] }}
+  register: _agentd_paths
+  changed_when: false
+  check_mode: false
+
+- name: Assert the machine manager's folder and home are their own
+  ansible.builtin.assert:
+    that: _agentd_paths.stdout == ''
+    fail_msg: >-
+      The machine manager's folder and home must be their own: {{ _agentd_paths.stdout }} (agentd_dir {{ agentd_dir }},
+      agentd_home {{ agentd_home }}).
 
 # Before anything below creates the renamed paths: it moves the old ones and stops the old pair
 - name: Migrate from agent-manager (docs/agentd.md)

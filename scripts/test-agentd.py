@@ -3375,14 +3375,73 @@ class RoleAndSmokeTests(unittest.TestCase):
                         {'agentd_roots': '~/src'}, {'agentd_roots': ['~/src/../..']},
                         {'agentd_roots': ['src']}, {'agentd_dir': 'rel'},
                         {'agentd_dir': str(home)}, {'agentd_home': f'{home}/.claude'},
-                        {'agentd_home': f'{home}/manager'}):
+                        {'agentd_home': f'{home}/manager'}, {'agentd_dir': f'{home.parent}//{home.name}'}):
                 result = self.run_role(home, **bad)
                 self.assertNotEqual(result.returncode, 0, bad)
                 self.assertIn('agentd_dir must be a plain absolute path', result.stdout, bad)
+            # a link at either path, a linked parent or a trailing slash would aim the writes at the owner's home or a signed-in instance
+            (home / '.claude').mkdir(exist_ok=True)
+            (home / '.claude-alias').symlink_to(home / '.claude')
+            (home / 'manager-link').symlink_to(home)
+            (home / 'parent-link').symlink_to(home)
+            (home / '.claude-home').symlink_to(home)
+            (home / 'elsewhere').mkdir()
+            (home / '.claude-elsewhere').symlink_to(home / 'elsewhere')
+            before = sorted(p.name for p in (home / '.claude').iterdir())
+            for bad, why in (({'agentd_home': f'{home}/.claude-alias'}, 'agentd_home is a symbolic link'),
+                             ({'agentd_home': f'{home}/.claude-home'}, 'agentd_home is a symbolic link'),
+                             ({'agentd_home': f'{home}/.claude-elsewhere'}, 'agentd_home is a symbolic link'),
+                             ({'agentd_dir': f'{home}/manager-link'}, 'agentd_dir is a symbolic link'),
+                             ({'agentd_dir': f'{home}/manager-link/'}, 'agentd_dir is a symbolic link'),
+                             ({'agentd_dir': f'{home}/parent-link/manager-link'}, 'agentd_dir is a symbolic link')):
+                result = self.run_role(home, **bad)
+                self.assertNotEqual(result.returncode, 0, bad)
+                self.assertIn(why, result.stdout, bad)
+            self.assertEqual(sorted(p.name for p in (home / '.claude').iterdir()), before)
             # the pair removed: the wrapper and the checksums go, the signed-in home stays
             self.assertEqual(self.run_role(home, agent_getty_pairs=[]).returncode, 0)
             self.assertFalse((home / '.local/bin/agentd').exists())
             self.assertTrue((home / '.claude-manager/settings.json').exists())
+
+    def test_the_path_guard_runs_on_the_targets_interpreter(self):
+        """The controller's python (ansible_playbook_python) may not exist on the target (a container, a remote host)."""
+        with tempfile.TemporaryDirectory() as name:
+            home = Path(name) / 'home'
+            (home / '.local/bin').mkdir(parents=True)
+            log = Path(name) / 'calls.log'
+            wrapper = Path(name) / 'target-python'
+            wrapper.write_text(f'#!/bin/sh\nprintf \'%s\\n\' "$3" | head -1 >> "{log}"\nexec {shutil.which("python3")} "$@"\n')
+            wrapper.chmod(0o755)
+            facts = {'user_dir': str(home), 'user_uid': 4242, 'hostname': 'testhost', 'python': {'executable': str(wrapper)}}
+            result = self.run_role(home, ansible_facts=facts)
+            self.assertEqual(result.returncode, 0, result.stdout[-2500:])
+            self.assertIn('Check the machine manager', log.read_text())
+
+    def test_the_path_guard_compares_existing_paths_by_file_identity(self):
+        """On a case-insensitive volume two spellings are one directory, and realpath keeps them apart."""
+        spec = importlib.util.spec_from_file_location('agentd_paths', ROOT / 'roles/claude/files/agentd-paths.py')
+        paths = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(paths)
+        with tempfile.TemporaryDirectory() as name:
+            base = Path(name)
+            (base / 'alice').mkdir()
+            (base / 'instance').mkdir()
+            real = os.stat
+
+            def folded(path, *args, **kwargs):  # the last component is matched without case
+                path = Path(path)
+                return real(path.parent / path.name.lower(), *args, **kwargs)
+
+            with mock.patch.object(paths.os, 'stat', folded):
+                found = paths.problems(str(base / 'Alice'), str(base / 'INSTANCE'), str(base / 'ALICE'), [str(base / 'Instance')])
+            self.assertEqual(found, ["agentd_dir is the owner's home directory", "agentd_home is a Claude instance's home"])
+            # different directories are different paths, and a missing path is compared by its resolved name
+            (base / 'other').mkdir()
+            self.assertEqual(paths.problems(str(base / 'other'), str(base / 'new'), str(base / 'alice'), [str(base / 'instance')]), [])
+            self.assertEqual(paths.problems(str(base / 'new'), str(base / 'alice/'), str(base / 'alice'), []),
+                             ["agentd_home is the owner's home directory"])
+            self.assertEqual(paths.problems(str(base / 'alice/../new'), str(base / 'new2'), str(base / 'new'), []),
+                             ["agentd_dir is the owner's home directory"])
 
     def test_an_existing_agent_manager_machine_is_migrated_in_place(self):
         """Old state dir, folder, wrapper and conversation move to the agentd names; a running session's old paths keep working."""
