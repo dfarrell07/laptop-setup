@@ -40,15 +40,13 @@ def utc(*when):
     return dt.datetime(*when, tzinfo=dt.timezone.utc).timestamp()
 
 
-def account(target, pools, level=None, marker=65, age=5):
-    entry = {'target': target, 'age': age,
-             'pools': [{'left': left, 'window': window, 'reset': NOW + reset} for left, window, reset in pools]}
-    if level:
-        entry['pacing'] = entry['pools'][-1]['pacing'] = {'level': level, 'marker_left': marker}
-    return entry
+def account(name, left=None, level=None, target=None, resets=(), **more):
+    """An account as `delegate tokens --json` summarizes it; resets are (seconds from now, binds)."""
+    told = {'state': 'unknown' if left is None else 'ok', 'left': left, 'target': target, 'level': level,
+            'blocked': False, 'stale': False, 'resets': [{'at': NOW + at, 'binds': binds} for at, binds in resets]}
+    return {'target': name, 'summary': told | more}
 
 
-READING = collect.load('tokens', ROOT / 'roles/desktop/files/bar-tokens.py').reading
 SKY = collect.load('sky')
 
 
@@ -58,106 +56,40 @@ def said(row):
 
 
 class CollectTests(unittest.TestCase):
-    def test_tokens_shows_idle_subscriptions_and_flags_quota_about_to_lapse(self):
-        week, five = 604800, 18000
-        legend = {'marker': 'target pace', 'levels': [['good', 'on pace'], ['warn', 'behind'], ['low', 'ahead'],
-                                                      ['bad', 'will lapse'], ['blocked', 'blocked']]}
-        card = collect.tokens_card({'legend': legend, 'accounts': [
-            account('on-pace', [(60, five, 3600), (84, week, 6 * 86400)], 'good'),
-            account('lapsing', [(98, week, 4 * 86400)], 'bad', 22),
-            account('behind', [(90, week, 3600)], 'warn'),
-            account('five-hour', [(3, five, 3600), (80, week, 5 * 86400)], 'low'),
-            account('spent', [(0, week, 86400)], 'blocked'),
-            account('stopped', [(0, five, 18 * 3600), (58, week, 5 * 86400)], 'low')
-            | {'pacing': {'level': 'blocked', 'marker_left': None}},
-            account('both', [(0, five, 3600), (0, week, 3 * 86400)], 'blocked'),
-            account('old', [(50, week, 86400)], age=3 * 3600),
-            account('reset', [(3, five, -60), (80, week, 86400)]),
-            account('none', []),
-        ], 'unauthenticated': [{'target': 'gone'}]}, now=NOW, reading=READING)
-        rows = {r['text'].split()[0]: r for r in card['rows'] if r['text']}
-        self.assertEqual(said(rows['on-pace']), '84% [1h] 6d')
-        self.assertEqual(rows['on-pace']['color'], 'good')
-        self.assertEqual((rows['lapsing']['color'], rows['behind']['color'], rows['spent']['color']),
-                         ('bad', 'warn', 'dim'))
-        # nothing can be spent now: never green, and what holds it up is the time that counts
-        self.assertEqual([(rows[n].get('color'), said(rows[n])) for n in ('spent', 'stopped', 'both')],
-                         [('dim', '0% [24h]'), ('dim', '58% [18h] 5d'), ('dim', '0% 1h [3d]')])
-        self.assertEqual([rows[n].get('blocked') for n in ('spent', 'stopped', 'both')], [None, True, None])
-        self.assertEqual(rows['stopped']['target'], 0.65)  # the long pool still has its own tick
-        def pool(window, left, hours):
-            return {'window': window * 3600, 'left': left, 'reset': NOW + hours * 3600}
-        shown = {r['text']: r for r in collect.tokens_card({'accounts': [
-            {'target': 'lost', 'pacing': {'level': 'bad'}, 'pools': [pool(24, 0, 17), pool(168, 58, 12)]},
-            {'target': 'late', 'pacing': {'level': 'warn'}, 'pools': [pool(24, 0, 100), pool(168, 90, 72)]},
-            {'target': 'shared', 'verdict': 'blocked', 'why': 'shared: 30d 61% used',
-             'pools': [pool(5, 30, 2) | {'name': '5h'}, pool(720, 39, 315) | {'name': '30d'}]},
-        ]}, NOW, READING)['rows'] if r['text']}
-        self.assertEqual([(shown[n]['color'], shown[n]['blocked'], said(shown[n])) for n in ('lost', 'late')],
-                         [('bad', True, '58% [17h] 12h'), ('warn', True, '90% [4d] 3d')])
-        # blocked with quota left: the limit delegate names counts, not the lowest
-        self.assertEqual((shown['shared'].get('color'), shown['shared']['blocked'], said(shown['shared'])),
-                         ('dim', True, '39% 2h [13d]'))
-        # what the colors and the tick mean is on the card
+    def test_tokens_card_reports_the_summary_as_it_is_told(self):
+        legend = {'marker': 'target pace', 'levels': [['good', 'on pace'], ['warn', 'underused']]}
+        card = collect.tokens_card({'legend': legend, 'total': {'left': 0.3, 'target': 0.41}, 'accounts': [
+            account('on-pace', 0.84, 'good', 0.65, [(3600, True), (6 * 86400, False)]),
+            account('waiting', 0.58, 'low', resets=[(18 * 3600, True)], blocked=True),
+            account('spent', 0.0, 'blocked', resets=[(86400, True), (-60, False)]),
+            account('old', 0.5, stale=True),
+            account('unread'),
+            account('nan', float('nan'), 'good'),
+        ], 'unauthenticated': [{'target': 'gone'}]}, now=NOW)
+        rows = {r['text']: r for r in card['rows'] if r['text']}
+        self.assertEqual((said(rows['on-pace']), rows['on-pace']['color'], rows['on-pace']['left'],
+                          rows['on-pace']['target']), ('84% [1h] 6d', 'good', 0.84, 0.65))
+        self.assertEqual((said(rows['waiting']), rows['waiting']['blocked']), ('58% [18h]', True))
+        # nothing left is no "blocked" mark, and a reset already past is not shown
+        self.assertEqual((said(rows['spent']), rows['spent']['color'], rows['spent'].get('blocked')),
+                         ('0% [24h]', 'dim', None))
+        self.assertEqual([said(rows[n]) for n in ('old', 'unread', 'nan')], ['50%, old', '?', '?'])
+        total = rows['All together']
+        self.assertEqual((total['note'], total['left'], total['target']), ('30%', 0.3, 0.41))
         key = next(r['legend'] for r in card['rows'] if 'legend' in r)
         self.assertEqual(key[:-1], [['tick', legend['marker']], *legend['levels']])
-        lost = account('gone', [(98, week, 86400)], 'bad', 22)
-        lost['pacing'] = {'level': 'bad', 'detail': '9% can no longer be used'}
-        self.assertEqual(collect.tokens_card({'accounts': [lost]}, NOW, READING)['detail'],
-                         'gone: 9% can no longer be used')
+        self.assertEqual(card['rows'][0]['text'], 'gone  logged out')
         self.assertNotIn('detail', card)
-        self.assertNotIn('detail', collect.tokens_card(None))
-        self.assertEqual(said(rows['five-hour']), '80% [1h] 5d')
-        # the meter and its tick are the week's, even if a short limit blocks the account
-        self.assertEqual((rows['five-hour']['left'], rows['five-hour']['target']), (0.8, 0.65))
-        self.assertEqual([said(rows[n]) for n in ('old', 'reset')], ['50%, old [24h]', '80% [24h]'])
-        self.assertEqual((said(rows['none']), rows['gone']['text']), ('?', 'gone  logged out'))
-        self.assertEqual((rows['lapsing']['left'], rows['lapsing']['target']), (0.98, 0.22))
-        self.assertEqual(collect.tokens_card(None)['rows'][0]['color'], 'warn')
-
-    def test_older_delegate_and_short_limits_have_no_pace(self):
-        old = account('old', [(99, 604800, 3600)]) | {'plan': [{'state': 'behind'}]}
-        short = account('short', [(10, 18000, 3600)]) | {'pacing': None}
-        card = collect.tokens_card({'accounts': [old, short]}, NOW, READING)
-        self.assertEqual(said(card['rows'][-1]), '10% [1h]')
-        for item in card['rows']:
-            self.assertNotIn('legend', item)
-            self.assertNotIn('target', item)
-            self.assertIn(item.get('color'), (None, 'dim'))
-
-    def test_a_refilled_week_not_read_since_is_no_meter_and_no_part_of_the_total(self):
-        spent = {'target': 'a', 'pools': [{'window': 86400, 'left': 0, 'reset': NOW + 5 * 3600},
-                                          {'window': 604800, 'left': 58, 'reset': NOW - 60}]}
-        other = {'target': 'b', 'pools': [{'window': 604800, 'left': 50, 'reset': NOW + 302400}]}
-        rows = collect.tokens_card({'accounts': [spent, other]}, NOW, READING)['rows']
-        self.assertEqual(rows[0]['left'], 0.5)
-        self.assertNotIn('target', rows[0])
-        self.assertEqual(rows[-2], {'text': 'a', 'color': 'dim', 'note': 'refilled', 'times': [{'text': '5h', 'binds': True}]})
-
-    def test_total_averages_supplied_markers_without_inventing_a_verdict(self):
-        accounts = [account('a', [(40, 604800, 302400)], 'bad', 21),
-                    account('b', [(20, 604800, 302400)], 'good', 61), account('none', [])]
-        card = collect.tokens_card({'accounts': accounts}, NOW, READING)
-        total = card['rows'][0]
-        self.assertEqual((total['text'], total['note'], total['left'], total['target']), ('All together', '30%', 0.3, 0.41))
-        self.assertNotIn('color', total)
-        self.assertNotIn('detail', card)
-
-    def test_a_passed_week_beside_a_live_short_window_keeps_the_card(self):
-        card = collect.tokens_card({'accounts': [account('a', [(3, 18000, 3600), (80, 604800, -60)])]},
-                                   now=NOW, reading=READING)
-        self.assertEqual(said(card['rows'][-1]), 'refilled [1h]')
-        month = collect.tokens_card({'accounts': [account('m', [(3, 18000, 3600), (80, 30 * 86400, 20 * 86400)])]},
-                                    now=NOW, reading=READING)
-        self.assertEqual(said(month['rows'][-1]), '80% [1h] 20d')
-        self.assertEqual([collect.left(s) for s in (-5, 59, 3599, 7199, 129599, 129600 + 86399)],
-                         ['0m', '0m', '59m', '1h', '35h', '2d'])
-
-    def test_a_figure_that_is_none_takes_only_its_own_row(self):
-        card = collect.tokens_card({'accounts': [account('nan', [(float('nan'), 604800, 3600)]),
-                                                 account('good', [(50, 604800, 86400)])]}, now=NOW, reading=READING)
-        self.assertEqual([r['text'] for r in card['rows'][-2:]], ['nan', 'good'])
         json.dumps(card, allow_nan=False)
+
+    def test_tokens_card_without_a_total_an_answer_or_a_loss(self):
+        card = collect.tokens_card({'total': None, 'accounts': [account('a', 0.1)]}, NOW)
+        self.assertEqual([r['text'] for r in card['rows']], ['a'])
+        lost = account('gone', 0.98, 'bad') | {'pacing': {'level': 'bad', 'detail': '9% can no longer be used'}}
+        self.assertEqual(collect.tokens_card({'accounts': [lost]}, NOW)['detail'], 'gone: 9% can no longer be used')
+        self.assertEqual(collect.tokens_card(None)['rows'][0]['color'], 'warn')
+        self.assertEqual([collect.left(n) for n in (-5, 59, 3599, 7199, 129599, 129600 + 86399)],
+                         ['0m', '0m', '59m', '1h', '35h', '2d'])
 
     def test_network_answers_are_cached_and_a_failure_keeps_the_last_good_one(self):
         with tempfile.TemporaryDirectory() as name:
@@ -946,8 +878,8 @@ class CollectTests(unittest.TestCase):
         hours = {'time': [NOW], 'temperature_2m': [50], 'weather_code': [3], 'is_day': [1]}
         forecast = collect.weather_card({'hourly': hours}, 7200, NOW)['rows']
         todo = self.todo([('a', 'you', 'x')], now=NOW + 7 * 3600)['rows']
-        tokens = collect.tokens_card({'accounts': [account('a', [(14, 604800, 86400)], 'low')],
-                                      'unauthenticated': [{'target': 'gone'}]}, now=NOW, reading=READING)['rows']
+        tokens = collect.tokens_card({'accounts': [account('a', 0.14, 'low')],
+                                      'unauthenticated': [{'target': 'gone'}]}, now=NOW)['rows']
         for rows, first in ((beach, 4), (forecast, 1), (todo, 1), (tokens, 1)):
             status = [r.get('color') in ('warn', 'dim') and r['text'] != 'Wildlife' for r in rows]
             self.assertEqual(status, [True] * first + [False] * (len(rows) - first), rows)
