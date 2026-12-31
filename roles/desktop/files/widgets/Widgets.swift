@@ -196,6 +196,8 @@ final class BoardView: NSView {
                          xRadius: 5, yRadius: 5).fill()
         }
         var last = ""  // the wind's side is named where it changes
+        let room = hours.count > 1 ? x(hours[1].at) - x(hours[0].at) - 14 : rect.width  // up to the next arrow
+        text("N\u{2191}", NSRect(x: rect.minX - 2, y: rect.minY + 15, width: 26, height: 15), .small, dim)
         for hour in hours {
             if let rain = hour.rain, rain >= 0.3 {  // the likelier, the taller
                 water.withAlphaComponent(0.3).setFill()
@@ -217,7 +219,9 @@ final class BoardView: NSView {
             color.setFill()
             arrow.fill()
             let side = hour.shore ?? ""
-            text(side == last || side == "side" ? mph : "\(mph) \(side)", NSRect(x: at - 3, y: rect.minY + 15, width: 36, height: 15), .small, color)
+            let named = "\(mph) \(side)", fits = size(named, .small).width * 1.06 <= room
+            text(side == last || side == "side" || !fits ? mph : named,
+                 NSRect(x: at - 3, y: rect.minY + 15, width: 36, height: 15), .small, color)
             last = side
         }
         func at(_ time: Double, _ value: Double) -> NSPoint {
@@ -557,6 +561,9 @@ final class BoardView: NSView {
             summary.append(Row(text: now, detail: scene.air?.detail))
         }
         if let tide = scene.tide { summary.append(Row(text: tide.until, detail: tide.level)) }
+        let sea = [scene.waves.map { "\($0.text) \u{b7} \(String(format: "%.0f", $0.period)) s" },
+                   scene.water_c.map { String(format: "water %.0f\u{b0}C", $0) }].compactMap { $0 }
+        if !sea.isEmpty { summary.append(Row(text: "Sea " + sea.joined(separator: " \u{b7} "))) }
         small.rows.insert(contentsOf: summary, at: alerts(card))
         return small
     }
@@ -2315,6 +2322,9 @@ extension BoardView {
             figures.append(NSRect(x: x0, y: min(up, center - 17) - 12, width: max(150, self.size(tide.until, .body).width * 1.1 + 76),
                                   height: max(down, center + 17) - min(up, center - 17) + 24))
             figures.append(NSRect(x: edge - 2, y: sea - 20, width: self.size(tide.level, .small).width + 8, height: 18))
+            let under = NSPoint(x: x0 + 8, y: max(down, center + 17) + 13)  // under the swing it measures
+            note("predicted, above MLLW", under, false)
+            figures.append(NSRect(x: x0 + 4, y: under.y - 2, width: self.size("predicted, above MLLW", .small).width * 1.15 + 8, height: 18))
         }
         if let waves = scene.waves {  // measured where they are drawn
             let (first, second) = (middle - length / 2, middle + length / 2), crest = surface(second), trough = surface(middle)
@@ -2333,14 +2343,6 @@ extension BoardView {
                 let words = "\(far) offshore"
                 note(words, NSPoint(x: min(middle, x0 + w - 8 - self.size(words, .small).width * 1.15), y: up - 15), false)
                 figures.append(NSRect(x: first - 6, y: up - 18, width: shown - first + 12, height: 24))
-            }
-            if let breaks = waves.breaks, tall > 1 {  // the water they trip on
-                let deepest = sea + CGFloat(breaks) * foot1
-                if let x = stride(from: edge, to: x0 + w * 0.62, by: 1).first(where: { sand($0) >= deepest }), sand(x) - sea > 8 {
-                    stroke([NSPoint(x: x, y: sea), NSPoint(x: x, y: sand(x))], ink.withAlphaComponent(0.6), 1, [2, 2])
-                    note("breaks", NSPoint(x: x + 4, y: sand(x) - 13), false)
-                    figures.append(NSRect(x: x - 4, y: sea, width: 52, height: sand(x) - sea + 2))
-                }
             }
             figures.append(NSRect(x: middle - 45, y: over - 18, width: 90, height: trough - over + 36))
             stroke([NSPoint(x: first, y: crest), NSPoint(x: middle, y: crest)], ink.withAlphaComponent(0.5), 1, [2, 3])
@@ -2361,7 +2363,7 @@ extension BoardView {
             let plate = NSRect(x: x0 + 8, y: rect.maxY - 27, width: min(w * 0.56, 278), height: 21)  // in the sand, clear of the fish
             rgb(0x11111b, 0.8).setFill()
             NSBezierPath(roundedRect: plate, xRadius: 6, yRadius: 6).fill()
-            draw(year, Row(text: "", icon: "thermometer.medium"), plate.insetBy(dx: 3, dy: 2))
+            draw(year, Row(text: "", icon: "water.waves"), plate.insetBy(dx: 3, dy: 2))
             figures.append(plate)
         } else if let water = scene.water_c {  // on a thermometer standing on the bottom
             let x = x0 + w - 58, bulb = floor - 8, top = bulb - 21
@@ -2373,7 +2375,7 @@ extension BoardView {
             warmth(water).setFill()
             NSBezierPath(ovalIn: NSRect(x: x - 3.5, y: bulb - 3.5, width: 7, height: 7)).fill()
             NSRect(x: x - 1.5, y: bulb - (bulb - top - 3) * part, width: 3, height: (bulb - top - 3) * part).fill()
-            note(String(format: "%.0f\u{b0}C", water), NSPoint(x: x + 9, y: bulb - 11), false)
+            note(String(format: "%.0f\u{b0}C top", water), NSPoint(x: x + 9, y: bulb - 11), false)
             figures.append(NSRect(x: x - 8, y: top - 3, width: 48, height: bulb - top + 10))
         }
         return (NSRect(x: edge + 8, y: sea + 14, width: max(x0 + w - edge - 14, 0), height: max(floor - sea - 14, 0)), figures, sand)
