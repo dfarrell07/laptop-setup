@@ -148,7 +148,9 @@ FULL_FLAG = re.compile(r'^-(?:[a-zA-Z]*f[a-zA-Z]*|-full)$')
 KILL_REASON = ('`pkill -f` matches every command line that contains the pattern: your own watchers and other sessions\' jobs '
                'too (a `pkill -f \'gmake gate\'` killed Gym Swim\'s waiter). Stop a background job you started with TaskStop, '
                'or kill the one pid you recorded (`kill PID`).')
-WAIT_WORD = re.compile(r'(?:^|[;&|(){}\n])[^\S\n]*(?:(?:do|then|else|elif|if)[^\S\n]+)?(?:![^\S\n]+)?wait\b')  # a command, not `echo if wait`
+# a command, not `echo if wait` or wait-for-it; `(wait)` waits in a subshell, which has no jobs
+WAIT_WORD = re.compile(r'(?:^|[;&|){}\n])[^\S\n]*(?:(?:do|then|else|elif|if)[^\S\n]+)?(?:![^\S\n]+)?wait(?=[\s;&|(){}<>]|$)')
+FD_REDIRECT = re.compile(r'\d{0,3}[<>]&\d{0,3}-?|&>>?')  # 2>&1 and &> are not command separators
 DETACH_WORD = re.compile(r'(?:^|[;&|(){}\n])[^\S\n]*(?:(?:do|then|else|elif|if)[^\S\n]+)?(?:nohup|setsid|disown)\b')
 DISOWN_WORD = re.compile(r'\bdisown\b')  # takes the job out of the table `wait` reads
 PROMPT, KILL, DETACH, LOOP = range(4)  # what to say when several checks deny: the order of these
@@ -818,6 +820,13 @@ def blank_below(shown, level):
     return ''.join(out)
 
 
+def waited(shown):
+    """A `wait` comes after the last background `&` (not one of `&&` or of a redirection)."""
+    shown = FD_REDIRECT.sub(' ', shown)
+    last = max((m.start() for m in re.finditer(r'(?<!&)&(?!&)', shown)), default=-1)
+    return any(m.start() + m.group().rfind('wait') > last for m in WAIT_WORD.finditer(shown))
+
+
 def has_detach(shown):
     """A single & that sends a command to the background (not &&, &>, >&, <&, |&), or nohup, setsid or disown."""
     shown = blank_substitutions(shown, '$`')  # not a process substitution: `cat <(make &)` leaves make running
@@ -986,7 +995,7 @@ def judge(command, background, watch, bounded=False, depth=0, inside=False, whol
             if found:
                 yield PROMPT, RM_REASON
     if watch and not inside:
-        if background and has_detach(shown) and (DISOWN_WORD.search(shown) or not WAIT_WORD.search(shown)):
+        if background and has_detach(shown) and (DISOWN_WORD.search(shown) or not waited(shown)):
             yield DETACH, DETACH_REASON
         if not bounded and unbounded_loop(shown):
             yield LOOP, LOOP_REASON

@@ -457,6 +457,12 @@ class DetachedBackgroundJobs(unittest.TestCase):
         self.assertEqual(decide_bg('make a & make b & wait', True), 'pass')
         self.assertEqual(decide_bg('make a &\nmake b &\nwait $(jobs -p)', True), 'pass')
 
+    def test_wait_must_follow_the_final_detached_launch(self):
+        for command in ('make a & wait; echo done', 'make a & wait "$!" 2>&1', 'make a & wait && echo ok'):
+            self.assertEqual(decide_bg(command, True), 'pass', command)
+        for command in ('wait; make gate &', 'a & wait; b &', 'make gate & wait-for-it', 'make gate & (wait)'):
+            self.assertEqual(decide_bg(command, True), 'deny', command)
+
     def test_a_foreground_call_may_detach(self):
         # The Stop hook, not this one, covers a turn that ends with nothing to wake it.
         for command in ('tmux new -d make gate &', 'chrome-agents &', DETACHED_GATE):
