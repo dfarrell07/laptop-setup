@@ -65,8 +65,10 @@ class CollectTests(unittest.TestCase):
             account('old', 0.5, stale=True),
             account('unread'),
             account('nan', float('nan'), 'good'),
-        ], 'unauthenticated': [{'target': 'gone'}]}, now=NOW)
+        ], 'unauthenticated': [{'target': 'gone'}, {'target': 'bare', 'why': 'not set up (no claude on PATH)'}]}, now=NOW)
         rows = {r['text']: r for r in card['rows'] if r['text']}
+        self.assertIn('bare  not set up', rows)
+        self.assertIn('gone  logged out', rows)
         self.assertEqual((said(rows['on-pace']), rows['on-pace']['color'], rows['on-pace']['left'],
                           rows['on-pace']['target']), ('84% [1h] 6d', 'good', 0.84, 0.65))
         self.assertEqual((said(rows['waiting']), rows['waiting']['blocked']), ('58% [18h]', True))
