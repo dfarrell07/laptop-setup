@@ -359,6 +359,8 @@ class CollectTests(unittest.TestCase):
         hours = {'time': times, 'temperature_2m': [10] * len(codes), 'weather_code': codes, 'is_day': [0] * len(codes)}
         for marks in (collect.hours_row(hours, start)[0]['chart']['marks'], collect.hour_marks(hours, start, times[-1], None)):
             self.assertEqual([m['icon'] for m in marks], [collect.icon(c, False) for c in (95, 86, 45, 61, 3, 80)])
+        hours |= {'weather_code': [51, 82, 3] + codes[3:], 'is_day': [0, 1] + [0] * (len(codes) - 2)}
+        self.assertEqual(collect.hour_icon(hours, 0), collect.icon(82, True))
 
     def test_the_tide_and_the_weather_share_one_band(self):
         at = [NOW + 3600 * i for i in range(30)]
@@ -421,6 +423,8 @@ class CollectTests(unittest.TestCase):
         turns[1] = (NOW + 19 * 3600, 4, 'H')
         self.assertEqual(collect.tide_now(turns, [], NOW + 900), {})
         self.assertEqual(collect.level(turns, [[NOW, 0], [NOW + 1800, 1]], NOW + 900), 0.5)
+        turns[1] = (NOW + 6 * 3600, 4, 'H')
+        self.assertIsNone(collect.level(turns, [[NOW, 0], [NOW + 1800, 1], [NOW + 7200, 2]], NOW + 3600))
 
     def test_tides_draw_only_what_noaa_gave(self):
         now = utc(2026, 12, 29, 15)
@@ -690,6 +694,25 @@ class CollectTests(unittest.TestCase):
         rows = collect.alert_rows({'features': [{'properties': {'expires': date, **extra}} for extra in ({}, {'ends': date})]})
         self.assertTrue(rows[0]['text'].startswith('Alert update due '))
         self.assertTrue(rows[1]['text'].startswith('Alert until '))
+
+    def test_a_replaced_or_overdue_alert(self):
+        def alerts(*properties):
+            return [r['text'] for r in collect.alert_rows({'features': [{'properties': p} for p in properties]})]
+        old = {'id': 'one', 'event': 'Gale Warning'}
+        new = {'id': 'two', 'event': 'Storm Warning', 'references': [{'identifier': 'one'}]}
+        self.assertEqual(alerts(old, new), ['Storm Warning'])
+
+        def ago(hours):
+            return (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=hours)).isoformat()
+        self.assertIn('update overdue since', alerts({'expires': ago(1)})[0])
+        self.assertEqual(alerts({'expires': ago(13)}, {'ends': ago(1)}), [])
+
+    def test_the_marine_zone_warns_without_a_location(self):
+        storm = {'features': [{'properties': {'event': 'Storm'}}]}
+        with tempfile.TemporaryDirectory() as name:
+            card = collect.beach_card(Path(name), {}, '1234567', None, now=NOW,
+                                      get=self.sources(NOW, alerts=storm), marine_zone='ANZ335')
+        self.assertIn('Storm', [r['text'] for r in card['rows']])
 
     def test_alerts_drop_what_is_over_and_a_failed_card_is_alone(self):
         features = [{'properties': {'event': 'Over', 'ends': '2000-01-01T00:00:00Z'}},
