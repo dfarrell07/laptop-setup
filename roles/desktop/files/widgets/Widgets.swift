@@ -32,8 +32,9 @@ struct Body: Decodable {
     let text: String?, lit: Double?, limb: Double?, rise: Double?, past: [[[Double]]]?, ahead: [[[Double]]]?
 }
 struct Air: Decodable { let text: String; let detail: String; let cloud: Double; let kind: String; let heavy: Bool }
-// toward: 0 out to sea; side: from the ocean, from behind the beach or along it
-struct Wind: Decodable { let speed: Double; let text: String; let toward: Double?; let side: String?, title: String?, behind: String? }
+// toward: the way it blows, 0 straight out to sea; bugs: it brings biting insects
+struct Wind: Decodable { let speed: Double; let text: String; let toward: Double?; let bugs: Bool? }
+struct Sighting: Decodable { let icon: String; let chance: Double }
 struct Waves: Decodable { let height: Double; let period: Double; let text: String; let every: String?, length: String?, depth: String? }
 struct Tide: Decodable {
     let height: Double, low: Double, high: Double, from: Double, to: Double; let rising: Bool
@@ -41,7 +42,7 @@ struct Tide: Decodable {
 }
 struct Scene: Decodable {
     var sun: Body?, moon: Body?, air: Air?, wind: Wind?, waves: Waves?, water_c: Double?
-    var tide: Tide?, life: [String]?, faces: Double?
+    var tide: Tide?, life: [Sighting]?, faces: Double?
 }
 // color: that of the detail
 struct Card: Decodable { let title: String; var rows: [Row]; let column: Int?; var detail: String?, color: String?; var scene: Scene?; var bare: Bool? }
@@ -394,9 +395,8 @@ final class BoardView: NSView {
         text(row.text, NSRect(x: start, y: y, width: from - 48 - start, height: line), .body, plain)
         let end = rect.maxX - 14
         text(season.text, NSRect(x: end - 46, y: y, width: 46, height: line), .body, plain, bold: true, align: .right)
-        if season.trend != 0 {
-            icon(season.trend > 0 ? "arrow.up" : "arrow.down", NSRect(x: end + 3, y: y + 3, width: 11, height: 12), 8, color: dim)
-        }
+        let way = season.trend > 0 ? "arrow.up" : season.trend < 0 ? "arrow.down" : "minus"  // minus: about steady
+        icon(way, NSRect(x: end + 3, y: y + 3, width: 11, height: 12), 8, color: dim)
         let bar = NSRect(x: from, y: y + 7, width: end - 90 - from, height: 3)
         text(season.least, NSRect(x: bar.minX - 45, y: y + 2, width: 36, height: 15), .small, dim, align: .right)
         text(season.most, NSRect(x: bar.maxX + 9, y: y + 2, width: 36, height: 15), .small, dim)
@@ -1541,49 +1541,6 @@ extension BoardView {
             }
         }
 
-        for (i, name) in life.filter({ ["whale", "dolphin", "seal", "shark", "ray", "turtle"].contains($0) }).prefix(2).enumerated() {
-            // breaking the surface: what is under it is cut away
-            let at = NSPoint(x: x0 + w * (i == 0 ? 0.64 : 0.85), y: horizon + (water - horizon) * (i == 0 ? 0.55 : 0.34))
-            let size = (i == 0 ? 24 : 17) * k
-            for n in 0..<(name == "dolphin" && i == 0 ? 3 : 1) {  // dolphins come in company
-                let p = NSPoint(x: at.x + CGFloat(n) * size * 0.95, y: at.y + CGFloat(n % 2) * 5 * k), s = size * (1 - CGFloat(n) * 0.18)
-                NSGraphicsContext.saveGraphicsState()
-                NSBezierPath(rect: NSRect(x: p.x - s, y: p.y - s * 1.3, width: s * 2, height: s * 1.5)).addClip()
-                creature(name, p, s, mix(0x8494b8, 0x1f3a56, light))
-                NSGraphicsContext.restoreGraphicsState()
-                stroke([NSPoint(x: p.x - s * 0.6, y: p.y + s * 0.2), NSPoint(x: p.x + s * 0.6, y: p.y + s * 0.2)], foam, 1.4)
-                stroke([NSPoint(x: p.x - s * 0.9, y: p.y + s * 0.36), NSPoint(x: p.x - s * 0.3, y: p.y + s * 0.36)], rgb(0xffffff, 0.25), 1)
-                for d in 0..<7 {
-                    foam.setFill()
-                    NSBezierPath(ovalIn: NSRect(x: p.x + (scatter(d + n * 9, 28) - 0.5) * s * 1.4, y: p.y + s * 0.2 - scatter(d + n * 9, 29) * s * 0.3,
-                                                width: 1.6, height: 1.6)).fill()
-                }
-            }
-        }
-        if life.contains("bird") {  // a line of pelicans gliding low over the swell
-            let ink = mix(0x171a28, 0x3a3f52, light).withAlphaComponent(0.85)
-            for n in 0..<5 {
-                let p = NSPoint(x: x0 + w * 0.36 + CGFloat(n) * 25 * k, y: horizon - (17 - CGFloat(n) * 3.2) * k)
-                let span = (11 - CGFloat(n) * 0.9) * k, lift = span * (0.2 + 0.35 * scatter(n, 30))
-                let bird = NSBezierPath()
-                bird.move(to: NSPoint(x: p.x - span, y: p.y - lift * 0.2))
-                bird.curve(to: p, controlPoint1: NSPoint(x: p.x - span * 0.6, y: p.y - lift), controlPoint2: NSPoint(x: p.x - span * 0.25, y: p.y - lift * 0.8))
-                bird.curve(to: NSPoint(x: p.x + span, y: p.y - lift * 0.2), controlPoint1: NSPoint(x: p.x + span * 0.25, y: p.y - lift * 0.8),
-                           controlPoint2: NSPoint(x: p.x + span * 0.6, y: p.y - lift))
-                bird.lineWidth = 1.5 * k
-                bird.lineCapStyle = .round
-                ink.setStroke()
-                bird.stroke()
-                ink.setFill()
-                NSBezierPath(ovalIn: NSRect(x: p.x - span * 0.3, y: p.y - span * 0.18, width: span * 0.6, height: span * 0.36)).fill()
-                let bill = NSBezierPath()
-                bill.move(to: NSPoint(x: p.x - span * 0.2, y: p.y - span * 0.22))
-                bill.line(to: NSPoint(x: p.x - span * 0.78, y: p.y + span * 0.16))
-                bill.line(to: NSPoint(x: p.x - span * 0.2, y: p.y + span * 0.12))
-                bill.close()
-                bill.fill()
-            }
-        }
 
         // the sand, dark as far as the last high tide came while the water goes out; dashed how far it has yet to come
         let dry = mix(0x5d5566, 0xdcc49c, light).blended(withFraction: CGFloat(cloud * 0.2), of: mix(0x4a4658, 0xa89f94, light))!
@@ -1663,46 +1620,18 @@ extension BoardView {
                 }
             }
         }
-        if life.contains("bird"), beach > 8 {  // sanderlings running the water's edge
-            for n in 0..<4 {
-                let feet = NSPoint(x: x0 + w * 0.47 + CGFloat(n) * 19 * k + scatter(n, 45) * 8, y: water + 9 * k + scatter(n, 46) * 6)
-                gull(feet, (8 + scatter(n, 47) * 2) * k, light: light)
-            }
-        }
+        var post: NSRect?  // where the windsock stands: the animals keep clear of it
         if let wind = scene.wind {
-            var beside = x0 + 50
-            if let toward, let title = wind.title {
-                windFrom(NSPoint(x: x0 + pad, y: y0 + 56), toward, wind.side ?? "", wind.behind ?? "")
-                label(title, NSRect(x: x0 + pad + 54, y: y0 + 63, width: 200, height: line), .body, bold: true)
-                label(wind.text, NSRect(x: x0 + pad + 54, y: y0 + 83, width: 220, height: 16), .small)
-                if wind.side == "behind" {  // what brings the bugs, marked in its color
-                    colors["warn"]!.setFill()
-                    let wide = size(title, .body).width * 1.06
-                    NSRect(x: x0 + pad + 54, y: y0 + 81, width: min(wide, 200), height: 2).fill()
-                }
-                taken.append(NSRect(x: x0 + pad, y: y0 + 54, width: 270, height: 56))
-            }
             if let toward {
-                let pole = NSPoint(x: x0 + w * 0.2, y: cut - 6), top = NSPoint(x: pole.x, y: pole.y - 38.4 * k)
-                stroke([pole, NSPoint(x: top.x, y: top.y - 11)], rgb(0xeff1f5, 0.95), 2)
-                NSGraphicsContext.saveGraphicsState()
-                let grow = NSAffineTransform()
-                grow.translateX(by: top.x, yBy: top.y)
-                grow.scale(by: 0.8 * k)
-                grow.translateX(by: -top.x, yBy: -top.y)
-                grow.concat()
-                windsock(top, toward, CGFloat(speed), top.y + 48)
-                NSGraphicsContext.restoreGraphicsState()
-                taken.append(NSRect(x: top.x - 20 * k, y: top.y - 24 * k, width: 40 * k, height: 48 * k))
-                beside = pole.x + 16
+                let foot = NSPoint(x: x0 + w * 0.2, y: cut - 14), top = NSPoint(x: foot.x, y: foot.y - 62 * k)
+                windsock(top, foot, toward, CGFloat(speed), k)
+                if wind.bugs == true { midges(NSPoint(x: foot.x + 30 * k, y: top.y + 30 * k), k, mix(0xd9d4e8, 0x2b2620, light)) }
+                post = NSRect(x: foot.x - 50 * k, y: top.y - 40 * k, width: 100 * k, height: foot.y - top.y + 54 * k)
+                taken.append(post!)
+            } else {  // which way it blows on this beach is not known
+                note(wind.text, NSPoint(x: x0 + 50, y: ground - 10))
             }
-            if wind.title == nil { note(wind.text, NSPoint(x: beside, y: ground - 10)) }
         }
-        for (i, name) in life.filter({ ["crab", "shell"].contains($0) }).prefix(2).enumerated() {
-            creature(name, NSPoint(x: x0 + w * (i == 0 ? 0.72 : 0.8), y: ground - 1), 14 * k, mix(0xb4a6b0, 0x5f4c42, light))
-        }
-        if life.contains("butterfly") { creature("butterfly", NSPoint(x: x0 + 26, y: cut - 40), 13, mix(0x8a6a5a, 0xfab387, light)) }
-        gull(NSPoint(x: x0 + w * 0.92, y: ground + 3), 27 * k, light: light)
 
         if kind == "rain" || kind == "storm" || kind == "snow" {
             for i in 0..<(scene.air?.heavy == true ? 120 : 55) {
@@ -1731,7 +1660,7 @@ extension BoardView {
             taken.append(NSRect(x: x0 + w - pad - 82, y: y0 + 8, width: 82, height: 42))
         }
         taken.append(NSRect(x: x0 + pad, y: y0 + 12, width: 170, height: 20))  // the card's title
-        measure(scene, paper, { note($0, $1, right: $2) }, bold, { stroke($0, $1, $2, dash: $3) })
+        let wet = measure(scene, paper, { note($0, $1, right: $2) }, bold, { stroke($0, $1, $2, dash: $3) })
 
         // last, where there is room left: how long until the sun and the moon rise or set
         taken += marks.map { NSRect(x: $0.1.x - $0.2, y: $0.1.y - $0.2, width: $0.2 * 2, height: $0.2 * 2) }
@@ -1744,48 +1673,73 @@ extension BoardView {
                 let box = NSRect(x: at.x, y: at.y, width: wide, height: 15)
                 return rect.insetBy(dx: 6, dy: 4).contains(box) && box.maxY < water && !taken.contains { $0.intersects(box.insetBy(dx: -4, dy: 0)) }
             }
-            note(text, places.first(where: free) ?? places[0])
+            let at = places.first(where: free) ?? places[0]
+            note(text, at)
+            taken.append(NSRect(x: at.x, y: at.y, width: wide, height: 15))
         }
+        inhabit(life, k, [
+            .sky: NSRect(x: x0 + 8, y: y0 + 56, width: w - 16, height: horizon - y0 - 62),
+            .sea: NSRect(x: x0 + 8, y: horizon + 17, width: w - 16, height: water - horizon - 19),
+            .edge: NSRect(x: x0 + w * 0.3, y: water - 6, width: w * 0.7 - 8, height: 26),
+            .sand: NSRect(x: x0 + 8, y: water + 12, width: w - 16, height: cut - water - 13),
+            .buried: NSRect(x: x0 + 8, y: cut + 46, width: w * 0.4, height: rect.maxY - cut - 54),
+            .water: wet.water,
+        ], taken + wet.taken, wet.bed)
         NSGraphicsContext.restoreGraphicsState()
     }
 
-    // A small plan of the land as it lies from the beach: the ocean ahead at the top, what is behind at the bottom, and an
-    // arrow across it the way the wind blows. The water it comes from is lit.
-    func windFrom(_ at: NSPoint, _ toward: CGFloat, _ side: String, _ behind: String) {
-        let box = NSRect(x: at.x, y: at.y, width: 46, height: 52)
-        NSGraphicsContext.saveGraphicsState()
-        NSBezierPath(roundedRect: box, xRadius: 7, yRadius: 7).addClip()
-        (side == "ocean" ? rgb(0x2f86c9) : rgb(0x27455e)).setFill()
-        NSRect(x: box.minX, y: box.minY, width: box.width, height: 20).fill()
-        rgb(0xc9b28a).setFill()
-        NSRect(x: box.minX, y: box.minY + 20, width: box.width, height: 12).fill()
-        (side == "behind" ? rgb(0xd98e32) : rgb(0x3d5650)).setFill()
-        NSRect(x: box.minX, y: box.minY + 32, width: box.width, height: 20).fill()
-        NSGraphicsContext.restoreGraphicsState()
-        let way = NSPoint(x: sin(toward), y: -cos(toward)), across = NSPoint(x: -way.y, y: way.x)
-        func point(_ along: CGFloat, _ off: CGFloat = 0) -> NSPoint {
-            NSPoint(x: box.midX + way.x * along + across.x * off, y: box.midY + way.y * along + across.y * off)
+    // A windsock over a ring on the sand, seen from the beach and a little from above: it leaves the pole the way the
+    // wind blows, and the mark on the ring is that way exactly (toward 0 is out to sea). The streaks ahead of its mouth
+    // are where it comes from, more of them the harder it blows: under 8, 19, 32 mph and over. None in a calm.
+    func windsock(_ top: NSPoint, _ foot: NSPoint, _ toward: CGFloat, _ speed: CGFloat, _ k: CGFloat) {
+        let right = sin(toward), away = cos(toward), tilt: CGFloat = 0.72, long = 50 * k
+        let calm = speed < 1, droop: CGFloat = calm ? 1.5 : (1 - min(speed / 15, 1)) * 0.45
+        let around = NSRect(x: foot.x - 30 * k, y: foot.y - 30 * k * tilt * 0.7, width: 60 * k, height: 60 * k * tilt * 0.7)
+        rgb(0x3a2a1c, 0.22).setFill()
+        NSBezierPath(ovalIn: around).fill()
+        let ring = NSBezierPath(ovalIn: around)
+        ring.lineWidth = 1.2
+        rgb(0xfff3dc, 0.75).setStroke()
+        ring.stroke()
+        if !calm {
+            let mark = NSPoint(x: foot.x + right * around.width / 2, y: foot.y - away * around.height / 2)
+            let shade = NSBezierPath(), half = NSPoint(x: away * 5 * k, y: right * 5 * k * tilt * 0.7)  // the sock's shadow
+            shade.move(to: NSPoint(x: foot.x - half.x, y: foot.y - half.y))
+            shade.line(to: mark)
+            shade.line(to: NSPoint(x: foot.x + half.x, y: foot.y + half.y))
+            shade.close()
+            rgb(0x11111b, 0.5).setFill()
+            shade.fill()
+            rgb(0x11111b, 0.8).setFill()
+            NSBezierPath(ovalIn: NSRect(x: mark.x - 4.5 * k, y: mark.y - 4.5 * k, width: 9 * k, height: 9 * k)).fill()
+            rgb(0xf5793a).setFill()
+            NSBezierPath(ovalIn: NSRect(x: mark.x - 3 * k, y: mark.y - 3 * k, width: 6 * k, height: 6 * k)).fill()
         }
-        let arrow = NSBezierPath()
-        arrow.move(to: point(21))
-        for (along, off) in [(7, 9), (7, 3), (-20, 3), (-20, -3), (7, -3), (7, -9)] as [(CGFloat, CGFloat)] {
-            arrow.line(to: point(along, off))
+        func stroke(_ path: NSBezierPath, _ color: NSColor, _ width: CGFloat) {
+            path.lineWidth = width
+            path.lineCapStyle = .round
+            color.setStroke()
+            path.stroke()
         }
-        arrow.close()
-        arrow.lineWidth = 2.5
-        rgb(0x11111b, 0.9).setStroke()
-        arrow.stroke()
-        rgb(0xffffff).setFill()
-        arrow.fill()
-    }
-
-    // A windsock on its pole as seen from the beach, a little from above: it leaves the pole the way the wind blows, what
-    // is farther out standing higher and smaller (toward 0 is out to sea). Only its tail sags, more in a light air, so
-    // that its way still reads; its shadow lies on the sand below, pointing the same way. It stands out from 15 mph.
-    func windsock(_ top: NSPoint, _ toward: CGFloat, _ speed: CGFloat, _ ground: CGFloat) {
-        let droop = (1 - min(speed / 15, 1)) * 1.1, long: CGFloat = 50
-        let right = sin(toward), away = cos(toward)
-        let tilt: CGFloat = away >= 0 ? 0.75 : 0.3  // toward the eye it dips less, to stay clear of the pole's foot
+        let pole = NSBezierPath()
+        pole.move(to: foot)
+        pole.line(to: top)
+        stroke(pole, rgb(0x11111b, 0.55), 4 * k)
+        stroke(pole, rgb(0xeff1f5), 2 * k)
+        // the air coming in: level lines on the ground's plan, drawn at the sock's height
+        func streaks() {
+            let count = calm ? 0 : speed < 8 ? 1 : speed < 19 ? 2 : speed < 32 ? 3 : 4
+            for (off, up) in [(-14, 4), (14, 4), (-24, -6), (24, -6)].prefix(count).map({ (CGFloat($0.0) * k, CGFloat($0.1) * k) }) {
+                func point(_ ahead: CGFloat) -> NSPoint {
+                    NSPoint(x: top.x - right * ahead + away * off, y: top.y + away * tilt * ahead + right * tilt * off - up)
+                }
+                let line = NSBezierPath()
+                line.move(to: point(38 * k))
+                line.line(to: point(15 * k))
+                stroke(line, rgb(0x11111b, 0.45), 4 * k)
+                stroke(line, rgb(0xf7f3ea, 0.95), 2 * k)
+            }
+        }
         // how far along the ground and how far down the cloth is, at a part of its length
         func reach(_ part: CGFloat) -> (CGFloat, CGFloat) {
             (0..<24).reduce((0, 0)) { sum, i in
@@ -1793,8 +1747,8 @@ extension BoardView {
                 return (sum.0 + cos(angle) * part / 24, sum.1 + sin(angle) * part / 24)
             }
         }
-        func ring(_ part: CGFloat) -> NSBezierPath {
-            let (far, down) = reach(part), size = 1 - 0.3 * away * far, r = (9 - 4.5 * part) * size
+        func band(_ part: CGFloat, _ grow: CGFloat) -> NSBezierPath {
+            let (far, down) = reach(part), size = 1 - 0.3 * away * far, r = (11 - 6.5 * part) * size * k + grow
             let center = NSPoint(x: top.x + long * far * right * size, y: top.y + long * (down - far * away * tilt) * size)
             // the round opening is turned as the cone is there: a circle seen from its end, a line from the side
             let angle = droop * part * part, dx = right * cos(angle), dy = sin(angle) - away * tilt * cos(angle)
@@ -1805,31 +1759,76 @@ extension BoardView {
             oval.transform(using: turn as AffineTransform)
             return oval
         }
-        let flat = reach(1).0 * long, shadow = NSBezierPath()
-        let tip = NSPoint(x: top.x + flat * right, y: ground - flat * away * tilt * 0.6)
-        shadow.move(to: NSPoint(x: top.x - 5 * away, y: ground - 3 * right))
-        shadow.line(to: tip)
-        shadow.line(to: NSPoint(x: top.x + 5 * away, y: ground + 3 * right))
-        shadow.close()
-        rgb(0x3a2a1c, 0.42).setFill()
-        shadow.fill()
+        if away < 0 { streaks() }  // from out at sea: they are behind the sock
+        rgb(0x11111b, 0.55).setFill()
+        for step in 0...40 { band(CGFloat(step) / 40, 1.4).fill() }
         let ends = (0..<5).map { (CGFloat($0) / 5, CGFloat($0 + 1) / 5) }
         for (i, (a, b)) in away >= 0 ? Array(ends.enumerated().reversed()) : Array(ends.enumerated()) {  // the farthest first
-            let color = i % 2 == 0 ? rgb(0xf5793a) : rgb(0xf7f3ea)
-            color.setFill()
-            for step in 0...12 { ring(a + (b - a) * CGFloat(step) / 12).fill() }
+            (i % 2 == 0 ? rgb(0xf5793a) : rgb(0xf7f3ea)).setFill()
+            for step in 0...12 { band(a + (b - a) * CGFloat(step) / 12, 0).fill() }
         }
-        let end = ring(away >= 0 ? 0 : 1)  // the end that is seen into
+        let end = band(away >= 0 ? 0 : 1, 0)  // the end that is seen into
         rgb(0x5a2413).setFill()
         end.fill()
-        rgb(0xf7f3ea).setStroke()
-        end.lineWidth = 1.2
-        end.stroke()
+        stroke(end, rgb(0xf7f3ea), 1.2)
+        if away >= 0 { streaks() }
+    }
+
+    // A few biting midges.
+    func midges(_ center: NSPoint, _ k: CGFloat, _ color: NSColor) {
+        color.setFill()
+        color.setStroke()
+        for (x, y) in [(0, 0), (11, -7), (15, 6)] as [(CGFloat, CGFloat)] {
+            let at = NSPoint(x: center.x + x * k, y: center.y + y * k)
+            NSBezierPath(ovalIn: NSRect(x: at.x - 1.8 * k, y: at.y - 1.2 * k, width: 3.6 * k, height: 2.4 * k)).fill()
+            let wings = NSBezierPath()
+            wings.move(to: NSPoint(x: at.x - 3.5 * k, y: at.y - 3.5 * k))
+            wings.line(to: at)
+            wings.line(to: NSPoint(x: at.x + 3.5 * k, y: at.y - 3.5 * k))
+            wings.lineWidth = 0.9
+            wings.stroke()
+        }
+    }
+
+    // Where in the picture each animal is met.
+    enum Habitat: CaseIterable { case sky, sea, edge, sand, buried, water }
+    static let habitats: [Habitat: String] = [
+        .sky: "bird gannet pelican osprey laughinggull ringbill royaltern skimmer butterfly monarch",
+        .sea: "loon scoter cormorant whale rightwhale humpback dolphin seal shark turtle seaturtle mullet leaper",
+        .edge: "sanderling willet oystercatcher turnstone egret",
+        .sand: "crab ghostcrab molecrab horseshoe fiddler turtletracks manowar",
+        .buried: "shell shellbed eggcase coquina sharktooth whelk sanddollar seastar",
+    ]  // every other one is under water: the fish, the rays and the jellies
+
+    // Draws each animal once where it lives, the likeliest first and largest, clear of what is written and of the others.
+    // One with no room in its own place is left to the list.
+    func inhabit(_ life: [Sighting], _ k: CGFloat, _ rooms: [Habitat: NSRect], _ taken: [NSRect], _ bed: (CGFloat) -> CGFloat) {
+        var held = taken
+        for (n, one) in life.enumerated() {
+            let home = Habitat.allCases.first { Self.habitats[$0]?.split(separator: " ").contains(Substring(one.icon)) == true } ?? .water
+            guard let room = rooms[home] else { continue }
+            let low = home == .edge || home == .sand
+            let width = (low ? 24 : 33) * k * (0.82 + 0.36 * CGFloat(min(max(one.chance, 0) / 40, 1))), high = width * 28 / 36
+            guard room.width > width, room.height > high * 0.7 else { continue }
+            // spots across the room in a fixed scattered order, so that the picture holds still
+            for i in 0..<240 {
+                let x = (CGFloat(n) * 0.618 + CGFloat(i) * 0.3819).truncatingRemainder(dividingBy: 1)
+                let y = (CGFloat(n) * 0.417 + CGFloat(i) * 0.7549).truncatingRemainder(dividingBy: 1)
+                let box = NSRect(x: room.minX + x * (room.width - width), y: room.minY + y * max(room.height - high, 0), width: width, height: high)
+                if held.contains(where: { $0.intersects(box.insetBy(dx: width * 0.06, dy: high * 0.08)) }) { continue }
+                if home == .water && box.maxY > min(bed(box.minX), bed(box.maxX)) - 2 { continue }
+                let tint = rgb(0xcfeaf5, 0.8), middle = NSPoint(x: box.midX, y: box.midY)
+                if !species(one.icon, box) && !creature(one.icon, middle, width * 0.8, tint) { icon(one.icon, box, width * 0.5, color: tint) }
+                held.append(box)
+                break
+            }
+        }
     }
 
     // The same water cut open from the side, the beach on the left: the tide, the waves and the depth in figures, on one scale
     func measure(_ scene: Scene, _ rect: NSRect, _ note: (String, NSPoint, Bool) -> Void, _ bold: (String, NSPoint, Type) -> Void,
-                 _ stroke: ([NSPoint], NSColor, CGFloat, [CGFloat]) -> Void) {
+                 _ stroke: ([NSPoint], NSColor, CGFloat, [CGFloat]) -> Void)
+        -> (water: NSRect, taken: [NSRect], bed: (CGFloat) -> CGFloat) {
         let w = rect.width, x0 = rect.minX
         let ink = rgb(0xeff1f5, 0.85), tint = rgb(0x89dceb)
         NSGradient(starting: rgb(0x223052), ending: rgb(0x11162a))!.draw(in: rect, angle: 90)
@@ -1911,15 +1910,6 @@ extension BoardView {
                 NSBezierPath(ovalIn: NSRect(x: x, y: surface(x) - 1 - CGFloat((i * 7) % 5), width: r * 2, height: r * 2)).fill()
             }
         }
-        if scene.life?.contains("fish") == true {  // a school, over the slope
-            for i in 0..<7 {
-                let at = NSPoint(x: x0 + w * 0.585 + CGFloat((i * 37) % 62) * grow, y: sea + (floor - sea) * (0.68 + 0.04 * CGFloat((i * 5) % 6)))
-                if at.y < sand(at.x) - 8 { creature("fish", at, (9 + CGFloat(i % 3) * 2) * grow, rgb(0xcfeaf5, 0.42)) }
-            }
-        }
-        if scene.life?.contains("jellyfish") == true {
-            creature("jellyfish", NSPoint(x: x0 + w - 20, y: min(sea + tall * 0.4 + 24, floor - 40)), 15 * grow, rgb(0xcfeaf5, 0.45))
-        }
         let bed = stride(from: x0, through: x0 + w + 2, by: 3).map { NSPoint(x: $0, y: sand($0)) }
         rgb(0x2b2733).setFill()
         under(bed).fill()
@@ -1943,8 +1933,6 @@ extension BoardView {
                     rgb(0x5f8f6a, 0.65).setStroke()
                     weed.stroke()
                 }
-            } else {
-                creature("shell", NSPoint(x: x, y: sand(x) - 4), 9 * grow, rgb(0xd9bd94, 0.6))
             }
         }
 
@@ -1955,6 +1943,7 @@ extension BoardView {
                 stroke([NSPoint(x: end.x - tick.x, y: end.y - tick.y), NSPoint(x: end.x + tick.x, y: end.y + tick.y)], ink, 1, [])
             }
         }
+        var figures: [NSRect] = []  // where something is written or measured
         if let tide = scene.tide {
             // this tide's whole swing as an upright dimension line in the sand; what is left of it is an arrow from the
             // water to the end it is going to, and there stands when it gets there
@@ -1978,6 +1967,9 @@ extension BoardView {
             bold(tide.until, NSPoint(x: x + 12, y: (tide.rising ? high : low) - 9), .body)
             note(tide.togo, NSPoint(x: x + 12, y: center - 7), false)
             bold(tide.level, NSPoint(x: edge + 1, y: sea - 18), .small)
+            figures.append(NSRect(x: x0, y: min(up, center - 17) - 12, width: max(150, self.size(tide.until, .body).width * 1.1 + 76),
+                                  height: max(down, center + 17) - min(up, center - 17) + 24))
+            figures.append(NSRect(x: edge - 2, y: sea - 20, width: self.size(tide.level, .small).width + 8, height: 18))
         }
         if let waves = scene.waves {  // measured where they are drawn
             let (first, second) = (middle - length / 2, middle + length / 2), crest = surface(second), trough = surface(middle)
@@ -1986,6 +1978,7 @@ extension BoardView {
                 dimension(NSPoint(x: first, y: over), NSPoint(x: second, y: over))
                 note(apart, NSPoint(x: middle - CGFloat(apart.count) * 3.4, y: over - 17), false)
             }
+            figures.append(NSRect(x: middle - 45, y: over - 18, width: 90, height: trough - over + 36))
             stroke([NSPoint(x: first, y: crest), NSPoint(x: middle, y: crest)], ink.withAlphaComponent(0.5), 1, [2, 3])
             dimension(NSPoint(x: middle, y: crest), NSPoint(x: middle, y: trough))
             note(waves.text, NSPoint(x: middle - CGFloat(waves.text.count) * 3.4, y: trough + 3), false)
@@ -1993,6 +1986,9 @@ extension BoardView {
                 let x = stride(from: edge, to: x0 + w * 0.7, by: 1).first { sand($0) >= sea + asked * foot1 } ?? x0 + w * 0.7
                 dimension(NSPoint(x: x, y: sea), NSPoint(x: x, y: sand(x)))
                 note(depth, NSPoint(x: x - 7, y: sand(x) - 3), true)
+                figures.append(NSRect(x: x - 56, y: sand(x) - 14, width: 62, height: 28))
+                figures.append(NSRect(x: x - 5, y: sea, width: 10, height: max(sand(x) - sea, 0)))
+                figures.append(NSRect(x: middle - 26, y: trough + 18, width: 68, height: 30))
                 dial(NSPoint(x: middle - 9, y: trough + 33), 9, waves.period / 20, tint)
                 bold(every, NSPoint(x: middle + 5, y: trough + 24), .title)
             }
@@ -2008,7 +2004,9 @@ extension BoardView {
             NSBezierPath(ovalIn: NSRect(x: x - 3.5, y: bulb - 3.5, width: 7, height: 7)).fill()
             NSRect(x: x - 1.5, y: bulb - (bulb - top - 3) * part, width: 3, height: (bulb - top - 3) * part).fill()
             note(String(format: "%.0f\u{b0}C", water), NSPoint(x: x + 9, y: bulb - 11), false)
+            figures.append(NSRect(x: x - 8, y: top - 3, width: 48, height: bulb - top + 10))
         }
+        return (NSRect(x: edge + 8, y: sea + 14, width: max(x0 + w - edge - 14, 0), height: max(floor - sea - 14, 0)), figures, sand)
     }
 
     // a time is a dial: a stopwatch's face, filled as far as the time goes round it

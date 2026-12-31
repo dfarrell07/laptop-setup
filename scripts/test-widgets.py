@@ -264,8 +264,8 @@ class CollectTests(unittest.TestCase):
         self.assertEqual([scene['tide'][k] for k in ('height', 'rising', 'from', 'to', 'level')], [2.0, True, 0.0, 4.0, '2.0 ft'])
         self.assertEqual(scene['air'], {'text': '10°C', 'detail': 'Heavy rain, feels 3°', 'cloud': 0.86, 'kind': 'rain',
                                         'heavy': True})
-        self.assertEqual([scene['wind'][k] for k in ('text', 'toward', 'side', 'title')],
-                         ['9 mph NW, gusts 25 \u00b7 bugs likely', 0, 'behind', 'Wind off the land'])
+        self.assertEqual([scene['wind'][k] for k in ('text', 'toward', 'bugs')],
+                         ['9 mph NW, gusts 25 \u00b7 bugs likely', 0, True])
         self.assertEqual({k: scene['waves'][k] for k in ('every', 'text', 'length')},
                          {'every': '6 s', 'text': '3.4 ft', 'length': '105 ft'})
         self.assertEqual(scene['waves']['depth'], '10 ft')
@@ -285,15 +285,13 @@ class CollectTests(unittest.TestCase):
     def test_the_wind_blows_as_it_is_seen_from_the_beach(self):
         now = utc(2026, 12, 29, 15)
         # a beach that faces south: a north wind comes off what lies inland, a south wind off the ocean, a west wind along the shore
-        for source, faces, toward, side in ((0, 180, 0, 'behind'), (180, 180, -180, 'ocean'), (270, 180, -90, 'along'),
-                                            (90, 180, 90, 'along'), (225, 180, -135, 'ocean'), (315, 190, -55, 'behind'),
-                                            (270, 350, 100, 'along'), (350, 10, 160, 'ocean')):
+        for source, faces, toward, buggy in ((0, 180, 0, True), (180, 180, -180, False), (270, 180, -90, False),
+                                             (90, 180, 90, False), (225, 180, -135, False), (315, 190, -55, True),
+                                             (270, 350, 100, False), (350, 10, 160, False)):
             air = {'current': {**self.AIR, 'wind_direction_10m': source}}
-            wind = self.beach(now, self.sources(now), (air, 0), faces=faces, behind='sound')['scene']['wind']
-            self.assertEqual((wind['toward'], wind['side']), (toward, side), (source, faces))
-            self.assertEqual(wind['title'], {'behind': 'Wind off the sound', 'ocean': 'Wind off the ocean',
-                                             'along': 'Wind along the shore'}[side])
-            self.assertEqual('bugs' in wind['text'], side == 'behind')
+            wind = self.beach(now, self.sources(now), (air, 0), faces=faces)['scene']['wind']
+            self.assertEqual((wind['toward'], wind.get('bugs', False)), (toward, buggy), (source, faces))
+            self.assertEqual('bugs' in wind['text'], buggy)
         # no bugs in the cold, or in a stiff wind
         for more in ({'temperature_2m': 4}, {'wind_speed_10m': 20}):
             air = {'current': {**self.AIR, 'wind_direction_10m': 0, **more}}
@@ -503,7 +501,7 @@ class CollectTests(unittest.TestCase):
         self.assertEqual([r['text'] for r in rows[1:3]], ['Always', 'Common'])
         now = utc(2027, 1, 16, 15)
         card = self.beach(now, self.sources(now), creatures=given)
-        self.assertEqual(card['scene']['life'], ['bird', 'bird', 'sparkles', 'fish'])  # not what takes luck
+        self.assertEqual([one['icon'] for one in card['scene']['life']], ['bird', 'bird', 'fish', 'sparkles'])  # not what takes luck
 
     def test_species_keep_their_icons_and_share_the_scene(self):
         now = utc(2027, 1, 16, 15)
@@ -512,7 +510,7 @@ class CollectTests(unittest.TestCase):
                 with self.subTest(key=key):
                     given = [{'name': key, 'icon': key, 'chance': [10] * 12}]
                     card = self.beach(now, self.sources(now), creatures=given)
-                    self.assertEqual(card['scene']['life'], ['fish' if kind == 'leaper' else kind])
+                    self.assertEqual(card['scene']['life'], [{'icon': key, 'chance': 10}])
                     rows = card['rows']
                     i = next(i for i, r in enumerate(rows) if 'season' in r)
                     self.assertEqual(rows[i]['icon'], key)

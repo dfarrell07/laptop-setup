@@ -45,7 +45,6 @@
         content: >-
           {{ {'location': desktop_widgets_location, 'tide_station': desktop_widgets_tide_station | string,
               'beach_animals': desktop_widgets_beach_animals, 'beach_faces': desktop_widgets_beach_faces,
-              'beach_behind': desktop_widgets_beach_behind,
               'wave_depth': desktop_widgets_wave_depth,
               'calendar': desktop_widgets_calendar | bool,
               'bar_height': (desktop_macos_bar_height | int) if desktop_macos_bar | bool else 0} | to_json }}
