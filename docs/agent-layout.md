@@ -31,7 +31,7 @@ One workspace per project, named `N:<project>`: `$mod+N` still reaches it. The b
 (`strip_workspace_name`); title bars and `agent-layout status` say which project is where.
 
 ```text
- workspace 3:laptop-setup (wide monitor)        workspace 1:evpn (laptop, three agents)
+ workspace 3:laptop-setup (wide monitor)        workspace 2:evpn (laptop, three agents)
 +-------------+-------------+-------------+    +----------------+----------------+
 | agent A     | agent B     | browser     |    | agent A        | agent B        |
 | [tabs:      |             | (named for  |    | [tabs: shell,  +----------------+
@@ -92,6 +92,10 @@ machine, so the agent is not in this machine's process table), and agent-getty's
 
 ## Workspace numbers
 
+Workspace 1 is home: generally useful things, never a project (`reserved_workspaces`). Projects take 2 to 10
+(`$mod+0` is 10). To keep them in an order that is pleasant to step through, pin each to a number; a `projects` entry
+with several `paths` puts one effort spread over repositories on one workspace.
+
 The workspace names are the state: a live `N:project` is that project's number. A project without one gets, in order:
 
 1. its pinned number from the config, unless another project's `N:name` workspace holds it (a bare workspace with that
@@ -101,7 +105,10 @@ The workspace names are the state: a live `N:project` is that project's number. 
    spread over several workspaces gather on the lowest;
 3. the lowest number from 1 to 10 with no window at all, skipping numbers pinned to other projects.
 
-All ten taken: the windows stay where they are and the log says so. Renaming keeps the number, so `workspace number N`
+A reserved number is skipped by all three, and a pin to one is ignored. `agent-layout tidy` moves a project that is
+on a reserved workspace (from before it was reserved) to its own number.
+
+All free numbers taken: the windows stay where they are and the log says so. Renaming keeps the number, so `workspace number N`
 bindings work.
 
 A `workspace N output X` rule (`desktop_sway_workspace_outputs`) names the bare number and does not follow the rename,
@@ -205,7 +212,7 @@ the rendered file before installing it, and every start checks it again.
 ```yaml
 desktop_agent_layout:
   projects:                       # optional: grouping and pinning
-    - {name: evpn, paths: [~/src/evpn], workspace: 1}
+    - {name: evpn, paths: [~/src/evpn], workspace: 2}
     - {name: laptop-setup, paths: [~/laptop-setup], workspace: 3}
   min_column_width: 700           # logical px per agent column
   follow: true                    # focus follows a moved agent that had focus
@@ -213,7 +220,7 @@ desktop_agent_layout:
   open_started: true              # a viewer per new agent-start session
   terminal: alacritty             # alacritty or foot; macOS: ghostty (default), terminal or alacritty
   exclude_sessions: [private-notes]  # macOS: tmux sessions or -L servers never opened (default none)
-  reserved_workspaces: [1]        # macOS: no viewer on these (default [1]; [] reserves none)
+  reserved_workspaces: [1]        # no project on these (default [1]; [] reserves none)
   reopen_closed: true             # macOS: a closed viewer is opened again while its session lives
   outputs: {3: HDMI-A-1}          # workspace number -> output; filled from desktop_sway_workspace_outputs
 ```

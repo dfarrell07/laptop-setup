@@ -25,7 +25,8 @@ SCRIPT = ROOT / "roles/desktop/files/agent-layout.py"
 _spec = importlib.util.spec_from_file_location("agent_layout", SCRIPT)
 al = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(al)
-CONFIG = dict(al.DEFAULTS)
+# most tests are about placement and numbering, not the reservation, and count from 1
+CONFIG = dict(al.DEFAULTS, reserved_workspaces=[])
 
 
 # ---------------------------------------------------------------------------------------------- synthetic trees
@@ -93,7 +94,13 @@ class ConfigTests(unittest.TestCase):
 
     def test_defaults_and_validation(self):
         self.assertEqual(self.load({})["min_column_width"], 700)
-        self.assertEqual(self.load({"projects": [{"name": "evpn", "paths": ["~/src/evpn"], "workspace": 1}]})
+        self.assertEqual(self.load({"projects": [{"name": "evpn", "paths": ["~/src/evpn"], "workspace": 2}]})
+                         ["projects"][0]["workspace"], 2)
+        # workspace 1 is reserved by default: a pin to it is ignored, unless nothing is reserved
+        self.assertEqual(self.load({})["reserved_workspaces"], [1])
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(al, "STATE_DIR", Path(d)):
+            self.assertNotIn("workspace", self.load({"projects": [{"name": "a", "workspace": 1}]})["projects"][0])
+        self.assertEqual(self.load({"reserved_workspaces": [], "projects": [{"name": "a", "workspace": 1}]})
                          ["projects"][0]["workspace"], 1)
         for bad in ({"terminal": "sh -c x"}, {"follow": "yes"}, {"min_column_width": 10},
                     {"projects": [{"name": "a b"}]}, {"projects": [{"name": "a", "workspace": 11}]},
@@ -220,6 +227,12 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(al.target_workspace(m, "beta", config), ("3:beta", None))
         m = model(Tree().workspace("100", (5, 1)), {5: ("agent", "x")})
         self.assertEqual(al.target_workspace(m, "x", CONFIG), ("1:x", None))
+
+    def test_a_reserved_workspace_is_never_a_projects(self):
+        config = dict(CONFIG, reserved_workspaces=[1])
+        for start in (Tree().workspace("1", (5, 1)), Tree().workspace("1:x", (5, 1)), Tree().workspace("1")):
+            m = model(start, {5: ("agent", "x")})
+            self.assertEqual(al.target_workspace(m, "x", config), ("2:x", None))
 
     def test_ten_taken(self):
         t = Tree()
@@ -1579,7 +1592,7 @@ class MacTests(unittest.TestCase):
             self.config(bad)
             self.assertEqual(self.run_main("check-config")[0], 2, bad)
         with unittest.mock.patch.object(al, "MACOS", False):
-            self.assertEqual(al.load_config(self.home / "absent.json")["reserved_workspaces"], [])
+            self.assertEqual(al.load_config(self.home / "absent.json")["reserved_workspaces"], [1])
 
     def test_daemon_never_uses_a_reserved_workspace(self):
         d = self.daemon_setup([("a", "ls", 1)], reserved_workspaces=[1],
@@ -2109,7 +2122,7 @@ class HeadlessSwayTests(unittest.TestCase):
             repo = self.home / "src" / name
             repo.mkdir(parents=True)
             subprocess.run(["git", "init", "-q", str(repo)], check=True)
-        self.config = dict(al.DEFAULTS, terminal="foot", open_shells=False, open_started=False)
+        self.config = dict(al.DEFAULTS, terminal="foot", open_shells=False, open_started=False, reserved_workspaces=[])
         self.saved_paths = (al.HOME, al.STATE_DIR, al.START_SOCKET)
         al.HOME, al.STATE_DIR = self.home, self.home / ".local/state/agent-layout"
         al.START_SOCKET = self.home / "no-agent-start.sock"
@@ -2426,6 +2439,16 @@ class HeadlessSwayTests(unittest.TestCase):
         self.msg(f"[con_id={self.window('X', 'beta')}] kill")
         time.sleep(1.5)
         self.assertEqual(self.shape()["1:alpha"], manual)
+
+    def test_tidy_moves_a_project_off_a_reserved_workspace(self):
+        self.msg("workspace number 1")
+        self.window("A1", "alpha")
+        self.layout.tidy()  # nothing reserved yet: the project takes 1
+        self.assertIn("1:alpha", self.shape())
+        self.window("plain")
+        self.config["reserved_workspaces"] = [1]
+        self.layout.tidy()
+        self.assertEqual(self.shape(), {"1": ["plain"], "2:alpha": ["A1"]})
 
     def test_tidy_opens_one_shell_per_project(self):
         self.config["open_shells"] = True

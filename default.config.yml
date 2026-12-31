@@ -552,7 +552,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #                                        macOS with AeroSpace, a LaunchAgent opens a window for each tmux agent session)
 #   desktop_agent_layout: {}             (roles/desktop/defaults) — projects, pinned workspaces and layout options;
 #     open_started: false turns the macOS daemon off; exclude_sessions (default []) lists the tmux sessions it never
-#     opens; macOS: reserved_workspaces (default [1]) get no viewer, reopen_closed (default true) reopens a closed one;
+#     opens; reserved_workspaces (default [1], the home workspace) get no project, or viewer on macOS; macOS:
+#     reopen_closed (default true) reopens a closed one;
 #     see [docs/agent-layout.md](docs/agent-layout.md)
 #   desktop_gtk_theme: Adwaita-dark    (roles/desktop/defaults) — GTK theme for Sway (written to gtk-3.0/4.0 settings.ini)
 #   desktop_gtk_icon_theme: Adwaita    (roles/desktop/defaults) — GTK icon theme
