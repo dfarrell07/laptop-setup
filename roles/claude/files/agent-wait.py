@@ -128,6 +128,8 @@ class FileWatch:
         lines = data.decode(errors='replace').split('\n')
         if start and before != b'\n':
             lines = lines[1:]  # the window began inside a line: its tail is not a line of its own
+        if lines and not lines[-1]:
+            lines.pop()  # the text after the last newline (or all of an empty file) is not a line
         found = False
         before_handler = signal.signal(signal.SIGALRM, overrun)
         try:
@@ -274,7 +276,7 @@ def main(argv):
             return usage('file takes PATH REGEX [--pid P]')
         try:
             watch = FileWatch(args[0], args[1])
-        except re.error as e:
+        except (re.error, OverflowError, ValueError) as e:  # a repeat count too big for the engine, or for int() (4300 digits)
             return usage(f'bad regex: {e}')
         label = 'a line of ' + ' '.join(args[0].split())
 
