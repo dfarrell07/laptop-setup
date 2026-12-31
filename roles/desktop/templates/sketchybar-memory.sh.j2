@@ -53,4 +53,6 @@ read -r latest 2>/dev/null <"$hover" && [[ $latest == "$$" ]] || exit 0
   --set ram.5 label="Yellow or red: quit sessions and apps you don't need, or give the podman VM less memory" \
   --set ram.6 label="(containers_macos_machine_memory_mb, then recreate the machine). Click: Activity Monitor" \
   --set ram popup.drawing=on
+# An exit may have hidden the popup just before the line above showed it again.
+[[ -e $hover ]] || "$sketchybar" --set ram popup.drawing=off
 {% endraw %}
