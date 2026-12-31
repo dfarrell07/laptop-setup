@@ -383,6 +383,20 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(self.calls(), [])
         self.assertEqual(json.loads(ledger.read_text()), {str(self.handoff): {'times': 'x'}})
 
+    def test_a_selector_for_one_account_leaves_another_accounts_entry_alone(self):
+        (self.home / '.claude-per2/sessions').mkdir(parents=True)
+        gone = self.ended()
+        self.listed(self.session())
+        self.listed(self.session(pid=gone + 100000, name='Other'), home='.claude-per2')  # the same conversation id
+        ledger = self.home / '.local/state/agentd/restarts.json'
+        ledger.parent.mkdir(parents=True)
+        ledger.write_text(json.dumps({str(self.handoff.with_name('other.md')): {'pending': {
+            'session': 'Other', 'id': OLD, 'pid': gone, 'started': '', 'at': time.time()}}}))
+        result = self.run_it(f'{OLD[:8]}@.claude')
+        self.assertNotIn('Other', result.stdout)
+        self.assertNotIn('resume Other', ' '.join(self.calls()))
+        self.assertEqual(json.loads(ledger.read_text())[str(self.handoff.with_name('other.md'))]['pending']['session'], 'Other')
+
     def test_a_selector_picks_one_session(self):
         self.marker()
         self.assertIn('would restart', self.run_it(OLD[:8], '--dry-run').stdout)
