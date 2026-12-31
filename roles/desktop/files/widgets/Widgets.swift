@@ -417,11 +417,29 @@ final class BoardView: NSView {
         card.rows.reduce(head(card) + pad) { $0 + height($1, width - pad * 2) }
     }
 
+    // Without the picture, put current conditions after the alerts and before the other beach notes.
+    func compact(_ card: Card) -> Card {
+        guard let scene = card.scene else { return card }
+        var small = card
+        small.scene = nil
+        var summary: [Row] = []
+        let now = [scene.air?.text, scene.wind?.text].compactMap { $0 }.joined(separator: " · ")
+        if !now.isEmpty { summary.append(Row(text: now, detail: scene.air?.detail)) }
+        if let tide = scene.tide { summary.append(Row(text: tide.until, detail: tide.level)) }
+        let at = small.rows.firstIndex { $0.color == nil } ?? small.rows.count
+        small.rows.insert(contentsOf: summary, at: at)
+        return small
+    }
+
     // the card with the rows that fit in h, the last line counting the others; none when no row would be under its title
     func cut(_ card: Card, _ width: CGFloat, to h: CGFloat) -> Card? {
         if height(card, width) <= h { return card }
         var used = head(card) + pad + line
         let rows = Array(card.rows.prefix { used += height($0, width - pad * 2); return used <= h })
+        // The calendar can leave less room than the screen height suggests. Keep alerts ahead of the picture.
+        if card.scene != nil && (rows.isEmpty || card.rows.dropFirst(rows.count).contains(where: { $0.color != nil })) {
+            return cut(compact(card), width, to: h)
+        }
         if rows.isEmpty && card.scene == nil { return nil }  // a picture says something by itself
         var part = card
         part.rows = rows + [Row(text: "and \(card.rows.count - rows.count) more", color: "dim")]
@@ -435,9 +453,7 @@ final class BoardView: NSView {
         if bounds.height < 1000 {
             for i in cards.indices where cards[i].scene != nil { cards[i].rows.removeAll { $0.chart != nil } }
         }
-        if bounds.height < 800 {  // the picture would push the warnings under it off the screen
-            for i in cards.indices { cards[i].scene = nil }
-        }
+        if bounds.height < 800 { cards = cards.map(compact) }
         let beside = bounds.width - scenic - narrow - gap * 4, three = beside >= 600  // else too narrow to read a list in
         let middle = min(wide, three ? beside : beside + narrow + gap)
         let start = three ? gap + (beside - middle) / 2 : gap, first = scenic

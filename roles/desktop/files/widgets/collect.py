@@ -18,6 +18,7 @@ Temperatures are in degrees Celsius. Network answers are cached beside OUT and a
 marked with its age. "generated" is when it was written: the viewer says so when that is old. A card that fails says so
 and leaves the others.
 """
+from collections import Counter
 import datetime as dt
 import importlib.util
 import json
@@ -74,12 +75,16 @@ def row(text, color=None, **extra):
     return {'text': text, **({'color': color} if color else {}), **extra}
 
 
-def number(value, digits=0):
-    """A finite number: one NaN would make the whole file unreadable to Swift. Never -0."""
+def finite(value):
+    """A finite number: one NaN would make the whole file unreadable to Swift."""
     value = float(value)
     if not math.isfinite(value):
         raise ValueError(value)
-    return round(value, digits) + 0.0
+    return value
+
+
+def number(value, digits=0):
+    return round(finite(value), digits) + 0.0  # never -0
 
 
 def icon(code, day=True):
@@ -298,7 +303,7 @@ def sea_now(data, depth=3):
         height = float(current['wave_height'])
         if height < 0:
             raise ValueError(height)
-        height, period = number(height, 1), number(current['wave_period'])
+        height, period = number(height, 1), finite(current['wave_period'])
         scene['waves'] = {'height': height, 'period': period, 'text': f'{height:.1f} ft'}
         if period > 0 and depth > 0:  # the length holds at `depth`: they are much longer out where it is deep
             scene['waves'] |= {'every': f'{period:.0f} s', 'length': f'{wavelength(period, depth) / 0.3048:.0f} ft',
@@ -580,7 +585,7 @@ def beach_card(cache, place, station, weather, creatures=(), faces=None, now=Non
         # inland the marine model answers with nulls alone: no sea, which is no failure
         if not (sea and sea[0] and all(sea[0]['current'].get(k, 0) is None
                                        for k in ('wave_height', 'wave_period', 'sea_surface_temperature'))):
-            scene.update(take('waves', sea, lambda data: sea_now(data, tried('wave depth', number, depth or 3) or 3)) or {})
+            scene.update(take('waves', sea, lambda data: sea_now(data, tried('wave depth', finite, depth or 3) or 3)) or {})
         sky = tried('sky', load, 'sky')
         if sky:
             scene.update(tried('sky', sky_now, sky, place, now, facing) or {})
@@ -761,18 +766,16 @@ def todo_card(cache, now=None):
         lines = (cache / 'owner-steps').read_text(errors='replace').split('\n')
     except OSError:
         lines = []
-    found = {}
-    for name, needs, _, what in (f for f in (line.split('\t') for line in lines) if len(f) == 4):
-        name, note = re.sub(r' \[.*\]$', '', name), clause(what)  # without who queued it
-        if name in found:  # listed and queued: once, with the note that says more
-            count -= 1
-            if len(note) <= len(found[name][1]):
-                continue
-        found[name] = needs, note
+    fields = (line.split('\t') for line in lines)
+    steps = [step for step in fields if len(step) == 4]
+    names = Counter(name.partition(' [')[0] for name, *_ in steps)
     groups = {label: [] for _, label, _ in NEEDS}
-    for name, (needs, note) in found.items():
+    for name, needs, _, what in steps:
+        short = name.partition(' [')[0]
+        note = clause(what)
         label = next(label for words, label, _ in NEEDS if re.search(words, needs, re.I))
-        groups[label].append(row(brief(note), 'dim' if note.startswith('NOT READY') else None, name=name))
+        groups[label].append(row(brief(note), 'dim' if note.startswith('NOT READY') else None,
+                                 name=name if names[short] > 1 else short))
     rows = []
     for _, label, symbol in NEEDS:
         steps = sorted(groups[label], key=lambda r: 'color' in r)  # not ready last, else in the order to run them

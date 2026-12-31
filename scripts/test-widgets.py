@@ -267,7 +267,7 @@ class CollectTests(unittest.TestCase):
         self.assertEqual([scene['wind'][k] for k in ('text', 'toward', 'side', 'title')],
                          ['9 mph NW, gusts 25 \u00b7 bugs likely', 0, 'behind', 'Wind off the land'])
         self.assertEqual({k: scene['waves'][k] for k in ('every', 'text', 'length')},
-                         {'every': '6 s', 'text': '3.4 ft', 'length': '101 ft'})
+                         {'every': '6 s', 'text': '3.4 ft', 'length': '105 ft'})
         self.assertEqual(scene['waves']['depth'], '10 ft')
         self.assertEqual([scene['tide'][k] for k in ('until', 'togo')], ['high in 3h 00m', '2.0 of 4.0 ft to go'])
         falling = self.beach(now + 8.5 * 3600, self.sources(now))['scene']['tide']
@@ -307,12 +307,19 @@ class CollectTests(unittest.TestCase):
             self.assertEqual(scene['water_c'], 12)
             self.assertIn('tide', scene)
 
+    def test_wave_length_uses_fractional_depth_and_period_before_rounding(self):
+        now = utc(2026, 12, 29, 15)
+        for period, depth, length in ((6, 0.5, '43 ft'), (6.45, 3, '109 ft')):
+            marine = {'current': {'wave_height': 2, 'wave_period': period}}
+            waves = self.beach(now, self.sources(now, marine=marine), depth=depth)['scene']['waves']
+            self.assertEqual((waves['length'], waves['period']), (length, period))
+
     def test_the_length_of_waves_is_that_of_linear_theory(self):
         # the Shore Protection Manual's example, a 10 s wave from deep water to 3 m; then both limits: gT²/2π and T√(gd)
         for period, depth, metres in ((10, 200, 156.1), (10, 3, 53.2), (5, 100, 39.03), (20, 1, 20 * math.sqrt(9.81))):
             self.assertAlmostEqual(collect.wavelength(period, depth), metres, delta=metres * 0.005)
         now = utc(2026, 12, 29, 15)
-        for depth, said in ((2, ('84 ft', '7 ft')), (None, ('101 ft', '10 ft')), ('deep', ('101 ft', '10 ft'))):
+        for depth, said in ((2, ('87 ft', '7 ft')), (None, ('105 ft', '10 ft')), ('deep', ('105 ft', '10 ft'))):
             with contextlib.redirect_stderr(io.StringIO()):
                 waves = self.beach(now, self.sources(now), depth=depth)['scene']['waves']
             self.assertEqual((waves['length'], waves['depth']), said)
@@ -687,14 +694,20 @@ class CollectTests(unittest.TestCase):
         self.assertEqual([r['name'] for r in card['rows']], [*(f's{i}' for i in range(30)), 'wait'])
         self.assertEqual((card['rows'][0]['lead'], card['title']), ('root password  31', 'Waiting on you  31'))
 
-    def test_waiting_on_you_shows_a_step_listed_and_queued_once(self):
-        listed = ('lamp', 'your click', 'Short reason. The long one follows')
-        queued = ('lamp [Some Session]', 'in person', 'Replace the bulb in the hall lamp')
-        for steps in ([listed, queued], [queued, listed]):
-            card = self.todo(steps + [('other', 'you', 'x')])
-            self.assertEqual(card['title'], 'Waiting on you  2')
-            self.assertEqual([(r['name'], r['text']) for r in card['rows']],
-                             [('lamp', 'Replace the bulb in the hall lamp'), ('other', 'X')])
+    def test_waiting_on_you_keeps_both_accounts_from_owner_todo(self):
+        owner = collect.load('owner_todo', ROOT / 'scripts/owner-todo.py')
+        queue = {'items': [{'id': 'renew', 'by': 'Session', 'account': account, 'uid': os.geteuid() + i,
+                            'command': 'make renew', 'what': f'Renew {account}', 'needs': 'SSO'}
+                           for i, account in enumerate(('work', 'home'), 1)]}
+        items, notes = owner.todo_items(queue, [])
+        self.assertEqual(notes, [])
+        with tempfile.TemporaryDirectory() as name:
+            cache = Path(name)
+            owner.write_count({'items': items}, cache / 'owner-count')
+            card = collect.todo_card(cache)
+        self.assertEqual(card['title'], 'Waiting on you  2')
+        self.assertEqual([(r['name'], r['text']) for r in card['rows']],
+                         [('renew [work, Session]', 'Renew work'), ('renew [home, Session]', 'Renew home')])
 
     def test_a_note_that_fits_its_column_is_not_cut(self):
         note = 'Replace every one of the old bulbs in the long upstairs hallway, then the two by the back door'
@@ -878,6 +891,20 @@ class CollectTests(unittest.TestCase):
         defaults = (ROOT / 'roles/desktop/defaults/main.yml').read_text()
         self.assertIn('\ndesktop_widgets_calendar: false\n', defaults)
 
+    def test_the_toggle_explains_how_to_restore_desktop_widgets(self):
+        config = (ROOT / 'default.config.yml').read_text().split('desktop_macos_widgets:', 1)[1]
+        self.assertIn('Show Widgets > On Desktop', config.split('desktop_widgets_location:', 1)[0])
+
+    def test_widget_config_changes_are_reported_without_a_location_diff(self):
+        import yaml
+        tasks = yaml.safe_load((ROOT / 'roles/desktop/tasks/macos_widgets.yml').read_text())
+        copies = [task for block in tasks for task in block.get('block', [])
+                  if 'desktop_widgets_location' in task.get('ansible.builtin.copy', {}).get('content', '')]
+        self.assertEqual(len(copies), 1)
+        self.assertIs(copies[0].get('diff'), False)
+        self.assertEqual(copies[0]['register'], '_desktop_widgets_config')
+        self.assertNotIn('changed_when', copies[0])
+
     def test_the_calendar_app_is_signed_hardened_with_only_the_calendar_entitlement(self):
         tasks = (ROOT / 'roles/desktop/tasks/macos_widgets.yml').read_text()
         self.assertRegex(tasks, r'- --options\n +- runtime\n +- --entitlements\n')
@@ -952,7 +979,7 @@ for (card, rect) in view.arrange(view.board.cards) {
         view.draw(scene, NSRect(origin: .zero, size: rect.size))
         image.unlockFocus()
     }
-    print(card.title, Int(rect.minX), Int(rect.height), card.rows.count, card.rows.last!.text, separator: "|")
+    print(card.title, Int(rect.minX), Int(rect.height), card.rows.count, card.rows.last?.text ?? "", separator: "|")
 }
 '''
 
@@ -1068,6 +1095,27 @@ class LayoutTests(unittest.TestCase):
     def test_a_short_screen_drops_the_picture_and_keeps_the_warnings(self):
         warned = [{'title': 'Beach', 'rows': [{'text': 'Tsunami Warning', 'color': 'bad'}, *self.LINE[:5]], 'scene': {}}]
         self.assertEqual(self.placed(warned, 1280, 700)[0].split('|')[3:], ['6', 'r4'])
+
+    def test_the_picture_never_crowds_out_alerts_above_a_full_calendar(self):
+        alerts = [{'text': 'Tsunami Warning', 'color': 'bad'}] * 4
+        beach = {'title': 'Beach', 'scene': {}, 'rows': [*alerts, {'text': 'note'}]}
+        calendar = {'title': 'Calendar', 'rows': self.LINE[:9]}
+        forecast = {'title': 'Forecast', 'column': 3, 'rows': [{'text': '', 'chart': self.CHART}, *self.LINE[:5]]}
+        for height in range(799, 834):
+            cards = self.placed([beach, calendar, self.steps(2), self.AGENTS, forecast], 1512, height)
+            self.assertEqual(cards[0].split('|')[3:], ['5', 'note'], height)
+            self.assertEqual(cards[1].split('|')[3:], ['9', 'r8'], height)
+
+    def test_a_short_screen_shows_conditions_and_the_next_tide_without_the_picture(self):
+        scene = {'air': {'text': '10°C', 'detail': 'Clear', 'cloud': 0, 'kind': '', 'heavy': False},
+                 'wind': {'speed': 9, 'text': '9 mph NW'},
+                 'tide': {'height': 2, 'low': 0, 'high': 4, 'from': 0, 'to': 4, 'rising': True,
+                          'top': '4 ft', 'bottom': '0 ft', 'level': '2 ft', 'togo': '2 ft', 'until': 'high in 3h'}}
+        beach = {'title': 'Beach', 'scene': scene, 'rows': [{'text': '', 'chart': self.CHART | {'kind': 'sea'}}]}
+        for height in (700, 799):
+            self.assertEqual(self.placed([beach], 1280, height)[0].split('|')[2:], ['92', '2', 'high in 3h'])
+        del scene['tide']
+        self.assertEqual(self.placed([beach], 1280, 700)[0].split('|')[3:], ['1', '10°C · 9 mph NW'])
 
     def test_each_species_has_a_distinct_drawing(self):
         keys = ' '.join(SPECIES.values()).split()
