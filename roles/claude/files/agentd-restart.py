@@ -339,9 +339,9 @@ def restart(session, marker, record, size, opts):
 def reconcile(ledger, opts, only=None):
     """Restarts with no known outcome (a slow stop, a failed resume, a run that died): once the old harness is gone and
     nothing runs in its place, resume it; a resume that fails is tried again by the next run. A run for one session
-    (ONLY, its id) leaves the others' entries to the timer's run."""
+    (ONLY, its id and pid: the same conversation id can be listed on two accounts) leaves the others' entries to the timer's run."""
     for key, was in sorted(ledger.unfinished().items()):
-        if only is not None and was["id"] != only:
+        if only is not None and (was["id"], was["pid"]) != only:
             continue
         said = None
         if time.time() - was["at"] >= PENDING_FOR:
@@ -369,7 +369,7 @@ def process(path, opts, ledger, only):
         marker = read_marker(path)
     except Refused as why:
         return True, "%s: %s" % (path.name, why)
-    if only is not None and marker["session_id"] != only:
+    if only is not None and (marker["session_id"], marker["pid"]) != only:
         return True, None
     label = recover.clean(marker["session_name"]) or marker["session_id"]
     try:
@@ -446,7 +446,8 @@ def main(argv):
             return 0 if opts.selector is None else 1
         try:
             ledger = Ledger(own / "restarts.json")
-            only = None if opts.selector is None else recover.resolve(opts.selector, opts.records())["id"]
+            picked = None if opts.selector is None else recover.resolve(opts.selector, opts.records())
+            only = None if picked is None else (picked["id"], picked["pid"])
         except (Refused, ValueError, AssertionError, OSError) as why:
             print("agentd-restart: %s" % (why or "the restart ledger is unreadable"), file=sys.stderr)
             return 1
