@@ -175,9 +175,8 @@ def sky(scene, x, y, width):
     tide, waves = scene.get('tide') or {}, scene.get('waves') or {}
     read = []
     if tide:
-        station = f'predicted at {tide["station"]}' if tide.get('station') else None
         read.append(f'Tide {tide["level"]}, {tide["until"]}')
-        read.append(' · '.join(v for v in (tide['togo'], station) if v))
+        read.append(' · '.join(v for v in (tide.get('station'), tide['togo']) if v))  # the end is what gets cut
     if waves:
         length = f'wavelength {waves["length"]}' if waves.get('length') else None
         read.append('Waves ' + ', '.join(str(v) for v in (waves.get('text'), waves.get('every'), length) if v))
