@@ -637,6 +637,11 @@ class FolderTests(unittest.TestCase):
             refused()
         self.assertFalse((self.folder / 'out').exists())
 
+    def test_generation_is_at_most_nine_digits(self):
+        self.assertEqual(stage.generation_of({'catalog.yml': b'generation: 999999999'}), 999999999)
+        with self.assertRaisesRegex(SystemExit, 'generation'):
+            stage.generation_of({'catalog.yml': b'generation: 1000000000'})
+
     def test_restaging_publishes_catalog_last(self):
         stage.stage('linux', self.folder)
         catalog = self.folder / 'catalog.yml'

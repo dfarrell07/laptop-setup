@@ -68,7 +68,7 @@ UNSAFE_COMMENT = re.compile(r'''["'\\{}%#]''')
 NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*\Z')  # \Z, not $: a name must not end in a newline
 PLACEHOLDER_RE = re.compile(rb'@[A-Za-z][A-Za-z0-9_]+@')
 DIR_OVERRIDES = ('delegate_cron_dir', 'agent_swarm_dir', 'agent_fleet_dir')
-GENERATION_RE = re.compile(rb'^generation:[ \t]*(\d+)', re.M)
+GENERATION_RE = re.compile(rb'^generation:[ \t]*(\d{1,9})(?!\d)', re.M)
 SIGS = {'delegate-cron': 'catalog.yml.sig', 'swarm': 'swarm.sig'}
 TOOL_FILES = {'swarm': ('swarm.sig', 'meta.json')}
 MAX_FILES = 500
@@ -323,17 +323,24 @@ def installed_main(home, name):
         return None
 
 
+def generation_match(catalog):
+    # A longer number must never disappear from the installed floor or be rewritten by prefix.
+    if re.search(rb'^generation:[ \t]*\d{10}', catalog, re.M):
+        raise Refusal('catalog generation exceeds nine digits')
+    return GENERATION_RE.search(catalog)
+
+
 def bump_generation(home, staged):
     """A catalog with other bytes at a generation the scheduler already took is refused by it: raise the
     staged generation past the installed one, in memory, so what is shown and signed carries it. Returns a note or None."""
     old = installed_main(home, 'delegate-cron')
     catalog = staged['delegate-cron']['catalog.yml']
-    now_ = GENERATION_RE.search(catalog)
+    now_ = generation_match(catalog)
     if not now_:
         return None  # `delegate-cron validate` reports a catalog without a generation
     floor, why = accepted_floor(home, old)
     generation = int(now_.group(1))
-    found = GENERATION_RE.search(old) if old else None
+    found = generation_match(old) if old else None
     if found and int(found.group(1)) > generation:
         # an earlier run installed these bytes at a raised generation and stopped before the scheduler took them (a failed
         # step after the install): take that generation back, not one more, so a re-run shows what the preview showed
@@ -375,7 +382,7 @@ def accepted_state(home):
 def accepted_floor(home, old):
     """The highest generation the scheduler would already hold: the installed catalog's and the one in its state file."""
     floors = []
-    found = GENERATION_RE.search(old) if old else None
+    found = generation_match(old) if old else None
     if found:
         floors.append((int(found.group(1)), f'the installed catalog is generation {found.group(1).decode()}'))
     value, _digest = accepted_state(home)
@@ -387,7 +394,10 @@ def accepted_floor(home, old):
 def generation_conflict(home, catalog):
     """None, or why the scheduler's verify would refuse `catalog` (the bytes to be signed) for its generation, judged as
     delegate-cron.py check_generation does: older than the generation it accepted, or that generation with another digest."""
-    found = GENERATION_RE.search(catalog)
+    try:
+        found = generation_match(catalog)
+    except Refusal as err:
+        return str(err)
     held, held_digest = accepted_state(home)
     if not found or held is None:
         return None

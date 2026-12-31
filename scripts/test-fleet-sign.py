@@ -1281,6 +1281,13 @@ class FleetSign(Case):
         self.assertIn('agent-swarm sign', self.text())
         self.assertEqual(self.calls(), [])
 
+    def test_long_generation_is_neither_truncated_nor_ignored(self):
+        self.assertEqual(fs.accepted_floor(self.home, b'generation: 999999999')[0], 999999999)
+        catalog = b'generation: 1000000000'
+        with self.assertRaisesRegex(fs.Refusal, 'generation'):
+            fs.accepted_floor(self.home, catalog)
+        self.assertIn('generation', fs.generation_conflict(self.home, catalog))
+
     def test_the_generation_conflict_check_names_each_conflict(self):
         home = self.home
         folder = home / '.config/laptop-setup/delegate-cron/state'

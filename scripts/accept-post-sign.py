@@ -95,7 +95,7 @@ def same_but_generation(staged, installed):
     """Only fleet-sign raising the generation may change the staged bytes."""
     if staged == installed:
         return True
-    gen = re.compile(rb'(?m)^generation:[ \t]*(\d+)')
+    gen = re.compile(rb'(?m)^generation:[ \t]*(\d{1,9})(?!\d)')
     old, new = gen.search(staged), gen.search(installed)
     return (old is not None and new is not None and int(old[1]) < int(new[1])
             and gen.sub(b'generation: ' + new[1], staged, count=1) == installed)
@@ -367,14 +367,17 @@ def check_swarm(expect, stage_root):
     except (KeyError, ValueError, TypeError, AttributeError):
         report('FAIL', 'swarm ensure --plan', 'invalid plan: ' + out[:120])
         return None, 0
+    capped = ', '.join(str(row.get('name')) for row in plan['agents']
+                       if row.get('starts_left') == 0 and row['state'] != 'blocked')
+    detail = f'; starts_left=0: {capped}' if capped else ''
     if issues:
-        report('FAIL', 'swarm ensure --plan', 'handover needed: ' + ', '.join(issues))
+        report('FAIL', 'swarm ensure --plan', 'handover needed: ' + ', '.join(issues) + detail)
     elif result == 'ok' and standing and plan.get('start_possible') is False:
-        report('FAIL', 'swarm ensure --plan', 'start_possible is false: check agent-swarm ensure --plan for the reason')
+        report('FAIL', 'swarm ensure --plan', 'start_possible is false: check agent-swarm ensure --plan for the reason' + detail)
     elif code == 0 and result in ('ok', 'disabled'):
         report('PASS', 'swarm ensure --plan', f'{result}, {standing} standing (nothing started)')
     else:
-        report('FAIL', 'swarm ensure --plan', f'exit {code}, result {result} (needs ok, or disabled while the switch is off)')
+        report('FAIL', 'swarm ensure --plan', f'exit {code}, result {result} (needs ok, or disabled while the switch is off){detail}')
     return result == 'ok', standing
 
 

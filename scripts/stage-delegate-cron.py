@@ -265,7 +265,10 @@ def present(folder):
 
 
 def generation_of(files):
-    match = re.search(rb'(?m)^generation: (\d+)', files.get('catalog.yml', b''))
+    catalog = files.get('catalog.yml', b'')
+    if re.search(rb'(?m)^generation:[ \t]*\d{10}', catalog):
+        raise SystemExit('catalog generation exceeds nine digits')
+    match = re.search(rb'(?m)^generation: (\d{1,9})(?!\d)', catalog)
     return int(match.group(1)) if match else 1
 
 
