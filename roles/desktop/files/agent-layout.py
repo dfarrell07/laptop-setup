@@ -48,7 +48,7 @@ MAC_TERMINALS = {"terminal": "Terminal", "ghostty": "Ghostty", "alacritty": "Ala
 SAFE_SESSION = re.compile(r"^[A-Za-z0-9._@%+,=-]{1,64}$")
 REMOTE_CLIENTS = {"sshd", "sshd-session", "mosh-server"}  # a tmux client below one of these is not on this screen
 DEFAULTS = {"projects": [], "min_column_width": 700, "follow": True, "open_shells": True, "open_started": True,
-            "terminal": "alacritty", "outputs": {}, "exclude_sessions": [], "reserved_workspaces": [],  # macOS: [1]
+            "terminal": "alacritty", "outputs": {}, "exclude_sessions": [], "reserved_workspaces": [1],
             "reopen_closed": True}  # macOS
 OUTPUT_NAME = re.compile(r"^[A-Za-z0-9_/-]{1,64}$")  # what the sway template lets through into a workspace rule
 # a browser window belongs to a project when its whole title is the project's name (Chrome: Name window), with at
@@ -80,7 +80,7 @@ def load_config(path=None):
     if not isinstance(data, dict):
         raise ValueError("config must be a JSON object")
     # every Mac has Terminal.app; Alacritty may not be installed there
-    config = dict(DEFAULTS, **({"terminal": "terminal", "reserved_workspaces": [1]} if MACOS else {}))
+    config = dict(DEFAULTS, **({"terminal": "terminal"} if MACOS else {}))
     config.update(data)
     width = config["min_column_width"]
     if not isinstance(width, int) or isinstance(width, bool) or width < 100:
@@ -127,7 +127,7 @@ def load_config(path=None):
         paths = p.get("paths", [])
         if not isinstance(paths, list) or not all(isinstance(x, str) and x.startswith(("/", "~/")) for x in paths):
             raise ValueError("project paths must be absolute or start with ~/: " + p["name"])
-        if MACOS and ws in reserved:  # the reservation wins over a pin
+        if ws in reserved:  # the reservation wins over a pin
             log(f"config: {p['name']} is pinned to reserved workspace {ws}: the pin is ignored")
             del p["workspace"]
     return config
@@ -389,20 +389,28 @@ def agent_columns(model, ws, skip=None):
             if any(model.windows.get(x, {}).get("kind") == "agent" for x in model.leaves(c) if x != skip)]
 
 
+def project_workspace(model, project, config):
+    """The workspace named N:project that is this project's, or None."""
+    return next((n for n in model.workspaces if model.ws_project(n) == project
+                 and model.ws_number(n) not in config["reserved_workspaces"]), None)
+
+
 def target_workspace(model, project, config):
-    """(workspace name, bare workspace to rename or None) for a project; (None, None) when all ten are taken.
+    """(workspace name, bare workspace to rename or None) for a project; (None, None) when none is free.
 
     A workspace named N:project wins; then a pinned number; then the lowest bare-numbered workspace that holds this
-    project's agents and no other project's (adopt in place); then the lowest number with no window at all."""
-    for name in model.workspaces:
-        if model.ws_project(name) == project:
-            return name, None
+    project's agents and no other project's (adopt in place); then the lowest number with no window at all.
+    A reserved workspace is never a project's, whatever it is named."""
+    reserved = set(config["reserved_workspaces"])
+    name = project_workspace(model, project, config)
+    if name:
+        return name, None
     claimed = {model.ws_number(n) for n in model.workspaces if model.ws_project(n)}
     pins = {p["workspace"]: p["name"] for p in config["projects"] if p.get("workspace")}
 
     def adoptable(name):
         n = model.ws_number(name)
-        return name.isdigit() and n is not None and n not in claimed and pins.get(n, project) == project \
+        return name.isdigit() and n is not None and n not in claimed | reserved and pins.get(n, project) == project \
             and all(w["project"] == project for w in model.agents(ws=name))
 
     def empty(name):
@@ -419,7 +427,7 @@ def target_workspace(model, project, config):
     if held:
         return f"{held[0]}:{project}", held[0]
     for n in range(1, last_workspace() + 1):
-        if n in claimed or pins.get(n, project) != project:
+        if n in claimed | reserved or pins.get(n, project) != project:
             continue
         here = [name for name in model.workspaces if model.ws_number(name) == n]
         if not here:
@@ -874,7 +882,7 @@ class Layout:
         if not w or w["floating"] or w["kind"] not in ("shell", "browser"):
             return False
         project = w.get("project")
-        ws = next((n for n in m.workspaces if m.ws_project(n) == project), None) if project else None
+        ws = project_workspace(m, project, self.config) if project else None
         if not ws or not m.agents(project, ws):
             return False
         self.shell_wanted.pop(project, None) if w["kind"] == "shell" else None
@@ -1004,13 +1012,20 @@ class Layout:
             if ws is None or w["workspace"] == ws or w["project"] == project:
                 self.place_agent(w["id"], follow=False, reuse_procs=True)
         m = self.model(reuse_procs=True)
+        reserved = self.config["reserved_workspaces"]
         for w in list(m.windows.values()):
-            if w["kind"] == "browser" and (ws is None or w["project"] == project):
+            if (w["kind"] == "browser" or w["kind"] == "shell" and m.ws_number(w["workspace"]) in reserved) \
+                    and (ws is None or w["project"] == project):
                 self.place_aux(w["id"], reuse_procs=True)
         m = self.model(reuse_procs=True)
         for name in list(m.workspaces):
             p = m.ws_project(name)
             if not p or (ws and name != ws and p != project):
+                continue
+            number = m.ws_number(name)
+            if number in reserved:  # a project's name left from before the number was reserved
+                if not m.agents(p, name) and str(number) not in m.workspaces and SAFE_WS.match(name):
+                    self.ipc.run(f'rename workspace "{name}" to "{number}"')
                 continue
             self.arrange(name, p)
             agents = m.agents(p, name)
