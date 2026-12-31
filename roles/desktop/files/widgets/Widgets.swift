@@ -2086,7 +2086,7 @@ extension BoardView {
         }
         if let year = scene.water {  // among the year's lowest and highest, as the animals' chances are
             let plate = NSRect(x: x0 + w - 286, y: floor - 27, width: 278, height: 21)
-            ink.setFill()
+            rgb(0x11111b, 0.8).setFill()
             NSBezierPath(roundedRect: plate, xRadius: 6, yRadius: 6).fill()
             draw(year, Row(text: "water", icon: "thermometer.medium"), plate.insetBy(dx: 3, dy: 2))
             figures.append(plate)
