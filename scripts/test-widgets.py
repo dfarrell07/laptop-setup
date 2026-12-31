@@ -482,7 +482,7 @@ class CollectTests(unittest.TestCase):
                     {'name': 'x', 'chance': [1] * 11}, {'name': 'x', 'chance': [None] * 12}):
             self.assertEqual(collect.animals([bad], dt.date(2027, 1, 16)), ([], 1), bad)
         rows, _ = collect.animals([rare] * 12 + [given[0], common], dt.date(2027, 1, 16))
-        self.assertEqual([r['text'] for r in rows[1:3]], ['Common', 'Always'])
+        self.assertEqual([r['text'] for r in rows[1:3]], ['Always', 'Common'])
         now = utc(2027, 1, 16, 15)
         card = self.beach(now, self.sources(now), creatures=given)
         self.assertEqual(card['scene']['life'], ['bird', 'bird', 'sparkles', 'fish'])  # not what takes luck
