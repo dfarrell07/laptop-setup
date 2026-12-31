@@ -2116,17 +2116,29 @@ extension BoardView {
             guard room.width > width, room.height > high * 0.7 else { continue }
             // spots across the room in a fixed scattered order, so that the picture holds still; a fish takes the free spot
             // nearest to where it is caught
-            var spots: [NSPoint] = (0..<240).map { i in
-                NSPoint(x: room.minX + (CGFloat(n) * 0.618 + CGFloat(i) * 0.3819).truncatingRemainder(dividingBy: 1) * (room.width - width),
-                        y: room.minY + (CGFloat(n) * 0.417 + CGFloat(i) * 0.7549).truncatingRemainder(dividingBy: 1) * max(room.height - high, 0))
+            let span: CGFloat = room.width - width, rise: CGFloat = max(room.height - high, 0)
+            let seed = CGFloat(n)
+            var spots: [NSPoint] = (0..<240).map { (i: Int) -> NSPoint in
+                let step = CGFloat(i)
+                let along: CGFloat = seed * 0.618 + step * 0.3819
+                let up: CGFloat = seed * 0.417 + step * 0.7549
+                let x: CGFloat = room.minX + along.truncatingRemainder(dividingBy: 1) * span
+                let y: CGFloat = room.minY + up.truncatingRemainder(dividingBy: 1) * rise
+                return NSPoint(x: x, y: y)
             }
             if home == .water, let (across, down) = Self.lies[one.icon] {
                 let x = min(max(card.minX + card.width * across - width / 2, room.minX), room.maxX - width)
                 let lowest = bed(x + width / 2) - high - 3
                 let goal = NSPoint(x: x, y: room.minY + down * max(lowest - room.minY, 0))
                 // depth matters more than the distance out: a bottom fish stays on the bottom
-                spots = ([goal] + (spots + (0..<60).map { NSPoint(x: room.minX + CGFloat($0) / 59 * (room.width - width), y: goal.y) }))
-                    .sorted { hypot($0.x - goal.x, ($0.y - goal.y) * 2) < hypot($1.x - goal.x, ($1.y - goal.y) * 2) }
+                let level: [NSPoint] = (0..<60).map { (i: Int) -> NSPoint in
+                    let x: CGFloat = room.minX + CGFloat(i) / 59 * span
+                    return NSPoint(x: x, y: goal.y)
+                }
+                let far = { (spot: NSPoint) -> CGFloat in hypot(spot.x - goal.x, (spot.y - goal.y) * 2) }
+                let others: [NSPoint] = spots + level
+                spots = [goal] + others
+                spots.sort { far($0) < far($1) }
             }
             for spot in spots {
                 let box = NSRect(origin: spot, size: NSSize(width: width, height: high))
