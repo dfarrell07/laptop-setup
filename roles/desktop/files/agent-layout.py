@@ -169,8 +169,10 @@ def shell_project(pid, root="/proc"):
         argv = Path(root, str(pid), "cmdline").read_bytes().decode(errors="replace").split("\0")
     except OSError:
         return None
-    return next((title[len(SHELL_TITLE):] for flag, title in zip(argv, argv[1:])
-                 if flag == "--title" and title.startswith(SHELL_TITLE)), None)
+    # the launcher's own option, first: not one of a program the terminal runs
+    if argv[1:2] == ["--title"] and argv[2:] and argv[2].startswith(SHELL_TITLE):
+        return argv[2][len(SHELL_TITLE):]
+    return None
 
 
 def proc_cwd(pid, root="/proc"):
@@ -886,7 +888,7 @@ class Layout:
             self.shell_pids[pid] = project
             self.shell_wanted[project] = time.monotonic()
 
-    def place_aux(self, wid, reuse_procs=False):
+    def place_aux(self, wid, reuse_procs=False, off_reserved=False):
         """A shell agent-layout opened, or a browser named for a project, goes to the project's workspace. A terminal
         Daniel opens himself stays where the window manager put it."""
         m = self.model(reuse_procs)
@@ -895,7 +897,12 @@ class Layout:
             return False
         project = w.get("project")
         ws = project_workspace(m, project, self.config) if project else None
-        if not ws or not m.agents(project, ws):
+        # `tidy` takes one off a reserved workspace even when its project has no agent left
+        stranded = off_reserved and m.ws_number(w["workspace"]) in self.config["reserved_workspaces"]
+        if stranded and project and not ws:
+            ws, _ = self.ensure_workspace(m, project)
+            m = self.model(reuse_procs=True)
+        if not ws or not (stranded or m.agents(project, ws)):
             return False
         self.shell_wanted.pop(project, None) if w["kind"] == "shell" else None
         if w["workspace"] != ws:
@@ -1020,20 +1027,23 @@ class Layout:
         self.flatten(ws)
         m = self.model()
         project = m.ws_project(ws) if ws else None
+        # the projects in hand: that workspace's, and those of the agents on it (a bare one names none)
+        scope = {project} | {w["project"] for w in m.windows.values() if ws and w["workspace"] == ws}
+        scope.discard(None)
         for w in m.agents():
-            if ws is None or w["workspace"] == ws or w["project"] == project:
+            if ws is None or w["workspace"] == ws or w["project"] in scope:
                 # shells are opened last, once those there are have moved too
                 self.place_agent(w["id"], follow=False, reuse_procs=True, open_shell=False)
         m = self.model(reuse_procs=True)
         reserved = self.config["reserved_workspaces"]
         for w in list(m.windows.values()):
             if (w["kind"] == "browser" or w["kind"] == "shell" and m.ws_number(w["workspace"]) in reserved) \
-                    and (ws is None or w["project"] == project):
-                self.place_aux(w["id"], reuse_procs=True)
+                    and (ws is None or w["project"] in scope):
+                self.place_aux(w["id"], reuse_procs=True, off_reserved=True)
         m = self.model(reuse_procs=True)
         for name in list(m.workspaces):
             p = m.ws_project(name)
-            if not p or (ws and name != ws and p != project):
+            if not p or (ws and name != ws and p not in scope):
                 continue
             number = m.ws_number(name)
             if number in reserved:  # a project's name left from before the number was reserved
@@ -1043,7 +1053,7 @@ class Layout:
             self.arrange(name, p)
             agents = m.agents(p, name)
             if agents and self.config["open_shells"] and not any(
-                    x["kind"] == "shell" and x["workspace"] == name for x in m.windows.values()):
+                    x["kind"] == "shell" and (x["workspace"] == name or x["project"] == p) for x in m.windows.values()):
                 self.open_shell(p, agents[0].get("root"))
         if self.config["open_started"] and ws is None:
             shown = self.shown_sessions(self.model())

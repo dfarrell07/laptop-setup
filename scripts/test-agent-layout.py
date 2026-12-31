@@ -663,6 +663,17 @@ class PlacementTests(unittest.TestCase):
 
 class NoCompositorTests(unittest.TestCase):
     @unittest.skipIf(sys.platform == "darwin", "sway/i3 only: macOS has no compositor to reach")
+    def test_a_shell_is_known_by_the_terminals_own_title_only(self):
+        with tempfile.TemporaryDirectory() as root:
+            def project(*argv):
+                Path(root, "1").mkdir(exist_ok=True)
+                Path(root, "1", "cmdline").write_bytes("\0".join(argv).encode() + b"\0")
+                return al.shell_project(1, root)
+
+            for launch in al.TERMINALS.values():
+                self.assertEqual(project(*launch["shell"](al.SHELL_TITLE + "alpha", "/tmp")), "alpha")
+            self.assertIsNone(project("foot", "tool", "--title", al.SHELL_TITLE + "alpha"))
+
     def test_status_without_a_compositor_is_one_line_not_a_traceback(self):
         """Only the connection is caught: the commands themselves still fail loudly on a bug."""
         with tempfile.TemporaryDirectory() as home:
@@ -2462,6 +2473,42 @@ class HeadlessSwayTests(unittest.TestCase):
         self.layout.tidy()
         self.assertEqual(self.shape(), {"1": ["plain"], "2:alpha": [("tabbed", ["A1", "renamed"])]})
         self.assertEqual((flattened, opened), ([], []))
+
+    def shell(self, project):
+        title = al.SHELL_TITLE + project
+        self.procs = getattr(self, "procs", []) + [subprocess.Popen(
+            ["foot", "--title", title, "sleep", "3600"], env=self.env, start_new_session=True,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)]
+        self.assertTrue(self._until(lambda: self.find(title)))
+
+    def test_tidy_of_a_bare_reserved_workspace_takes_the_whole_project(self):
+        self.msg("workspace number 1")
+        self.window("A1", "alpha")
+        self.shell("alpha")
+        self.config["reserved_workspaces"] = [1]
+        self.layout.tidy("1")
+        self.assertEqual(self.shape(), {"1": [], "2:alpha": [("tabbed", ["A1", "agent: shell alpha"])]})
+
+    def test_tidy_takes_a_shell_off_a_reserved_workspace_after_its_agent_closed(self):
+        self.msg("workspace number 1")
+        self.window("plain")
+        self.shell("alpha")
+        self.config["reserved_workspaces"] = [1]
+        self.layout.tidy()
+        self.assertEqual(self.shape(), {"1": ["plain"], "2:alpha": ["agent: shell alpha"]})
+
+    def test_tidy_opens_no_shell_for_a_project_whose_shell_is_elsewhere(self):
+        self.msg("workspace number 3")
+        self.shell("alpha")
+        self.msg("workspace number 2")
+        self.window("A1", "alpha")
+        self.config["open_shells"] = True
+        opened = []
+        patcher = unittest.mock.patch.object(self.layout, "open_shell", lambda *a: opened.append(a))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.layout.tidy()
+        self.assertEqual(opened, [])
 
     def test_tidy_leaves_nested_windows_on_a_reserved_workspace(self):
         self.msg("workspace number 1")
