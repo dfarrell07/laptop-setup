@@ -1590,7 +1590,8 @@ def aerospace_windows(aero, app):
 
 
 def pending_open(before):
-    return {"before": before, "until": time.time() + 60, "polls": 0}
+    now = time.time()
+    return {"before": before, "since": int(now), "until": now + 60, "polls": 0}
 
 
 def show(config, project):
@@ -1628,12 +1629,13 @@ def show(config, project):
                 rc = 1
                 continue
             before = aerospace_windows(aero, app) if aero else None
+            opening = pending_open(before)
             if open_window(config["terminal"], VIEWER + s["name"], argv) is False:
                 print(f"{name}: {app} did not open a window", file=sys.stderr)
                 rc = 1
                 continue
             if not terminal_app:
-                state["pending"][s["key"]] = pending_open(before)
+                state["pending"][s["key"]] = opening
                 state["seen"].append(s["key"])
                 daemon.save(state)
         where = " (not moved: AeroSpace not found)"
@@ -1774,18 +1776,28 @@ def placed_windows(state, windows):
             and state["apps"][str(w["window-id"])] == w.get("app-pid")}
 
 
-def window_of(pids, procs, windows):
+def window_of(pids, procs, windows, title=None, before=()):
     """The window id whose application runs one of these processes, at any depth (Ghostty starts a command under
     login(1), so the tmux client's parent is not the application itself)."""
+    candidates = []
     for pid in pids:
         seen = set()
         while pid in procs and pid not in seen:
             seen.add(pid)
-            mine = [w["window-id"] for w in windows if w.get("app-pid") == pid]
+            mine = [w for w in windows if w.get("app-pid") == pid]
             if mine:
-                return max(mine)
+                # A process identifies no particular tab or window in a multi-window terminal.
+                if len(mine) != 1:
+                    return None
+                candidates.append(mine[0])
+                break
             pid = procs[pid]["ppid"]
-    return None
+    if len(candidates) != 1:
+        return None
+    window = candidates[0]
+    if title is not None and (before is None or window["window-id"] in before or window.get("window-title") != title):
+        return None
+    return window["window-id"]
 
 
 class MacDaemon:
@@ -1842,7 +1854,7 @@ class MacDaemon:
             self.say_once(self.NO_AEROSPACE)
             return
         self.said.discard(self.NO_AEROSPACE)
-        if state["hop"]:
+        if state["hop"] and windows:
             self.unhop(aero, windows, state)
             windows = self.windows(aero) or windows
         if off:
@@ -1974,6 +1986,7 @@ class MacDaemon:
                 state["opened"][s["key"]] = [count, time.time()]
                 if count == self.MAX_OPENS:
                     log(f"{printable(s['name'])}: window {count} in a row, the last until a terminal shows it for a while")
+            opening = pending_open(before)
             if open_window(self.config["terminal"], VIEWER + s["name"], argv, background=True) is False:
                 tries = self.attempts[s["key"]] = self.attempts.get(s["key"], 0) + 1
                 if tries == 1:
@@ -1981,7 +1994,7 @@ class MacDaemon:
                 if tries < self.MAX_TRIES:
                     return
             else:
-                state["pending"][s["key"]] = pending_open(before)
+                state["pending"][s["key"]] = opening
         elif not s["shown"]:
             log(f"{printable(s['name'])}: no window, its name has characters not passed to a terminal")
         state["seen"].append(s["key"])
@@ -2008,11 +2021,12 @@ class MacDaemon:
         return aerospace_json(aero, "list-windows", "--all", "--format",
                               "%{window-id}%{app-pid}%{app-name}%{workspace}%{window-title}")
 
-    def client_windows(self, sessions, windows, procs, pending=None):
+    def client_windows(self, sessions, windows, procs, pending=None, clients=None):
         """Session key -> the window of the layout's terminal that shows it, or None for a late attach."""
         app = MAC_TERMINALS[self.config["terminal"]]
         mine = [w for w in windows if w.get("app-name") == app]
-        clients = {}
+        if clients is None:
+            clients = {}
         found = {}
         for s in sessions:
             if s["socket"] not in clients:
@@ -2020,12 +2034,19 @@ class MacDaemon:
                 if clients[s["socket"]] is None:
                     self.blind, clients[s["socket"]] = True, {}
             attached = clients[s["socket"]].get(s["name"], {})
-            if pending and s["key"] in pending and attached:
-                attached = [pid for pid, created in attached.items() if created <= pending[s["key"]]["until"]]
+            opening = (pending or {}).get(s["key"])
+            if opening and attached:
+                attached = {pid: created for pid, created in attached.items() if created >= opening.get("since", 0)}
+                if not attached:  # an old client cannot identify the viewer
+                    continue
+                attached = [pid for pid, created in attached.items() if created <= opening["until"]]
                 if not attached:  # give up only when every client attached late
                     found[s["key"]] = None
                     continue
-            wid = window_of(attached, procs, mine)
+            if opening:
+                wid = window_of(attached, procs, mine, VIEWER + s["name"], opening["before"])
+            else:
+                wid = window_of(attached, procs, mine)
             if wid is not None:
                 found[s["key"]] = wid
         return found
@@ -2036,12 +2057,13 @@ class MacDaemon:
         windows = None if screen_locked() else self.windows(aero)
         if windows is None or (not windows and s["shown"]):  # no list, or a viewer exists that AeroSpace sees not yet
             return
-        shown = self.client_windows(sessions, windows, ps_procs(), state["pending"])
+        procs, clients = ps_procs(), {}
+        shown = self.client_windows([s], windows, procs, state["pending"], clients)
         wid = shown.get(s["key"])
         pending = state["pending"][s["key"]]
-        if wid in pending["before"]:
-            wid = None
         if wid is not None:  # before the moves, so that typing stays out of the agent's session
+            shown.update(self.client_windows([other for other in sessions if other["key"] != s["key"]],
+                                             windows, procs, state["pending"], clients))
             self.give_back(aero, s["key"], wid, state)
         if s["key"] in shown and shown[s["key"]] is None:
             log(f"{printable(s['name'])}: tmux client attached after the deadline, left where it is")

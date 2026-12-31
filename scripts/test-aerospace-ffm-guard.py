@@ -4,6 +4,7 @@ import importlib.util
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -100,8 +101,9 @@ class GuardTests(unittest.TestCase):
         # 7 is focused, then 9 takes focus during 7's settle (its own instance found the lock held and exited)
         fake = Fake(['7|floating|Chrome', '7|floating|Chrome', '9|floating|Safari', '9|floating|Safari',
                      '9|floating|Safari', '9|floating|Safari'])
-        with tempfile.TemporaryDirectory() as name:
+        with tempfile.TemporaryDirectory() as name, patch.object(ffm, 'LOG', Path(name) / 'events'):
             self.assertEqual(ffm.main(['--aerospace', AS], fake, lambda: set(), lambda s: None, Path(name) / 'lock'), 0)
+            self.assertIn('Safari', ffm.LOG.read_text())
         self.assertEqual([c[3] for c in fake.fullscreen_calls()], ['9'])
 
     @unittest.skipUnless(sys.platform == 'darwin', 'CoreGraphics is macOS only')

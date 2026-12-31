@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for roles/desktop/files/chrome.py (docs/chrome.md): profile settings, page zoom, extension audit, policy check."""
 import http.server
+import importlib.util
 import json
 import math
 import os
@@ -15,6 +16,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 HELPER = ROOT / 'roles/desktop/files/chrome.py'
@@ -86,7 +88,7 @@ class ChromeHelperTests(unittest.TestCase):
         self.spec.update(spec)
         self.spec_file.write_text(json.dumps(self.spec))
         result = subprocess.run([sys.executable, '-I', str(HELPER), args[0], str(self.spec_file), *args[1:]],
-                                capture_output=True, text=True)
+                                capture_output=True, text=True, timeout=15)
         return result.returncode, result.stdout.strip(), result.stderr
 
     def out(self, *args, **spec):
@@ -393,6 +395,70 @@ class ChromeHelperTests(unittest.TestCase):
         self.assertEqual(popups['https://other.example:443,*'], {'setting': 1})  # changed, but the user's: kept
         self.assertNotIn('geolocation', prefs['profile']['default_content_setting_values'])  # ours: removed
         self.assertEqual(self.out('prefs'), 'unchanged')
+
+    def test_site_removal_is_scoped_to_the_data_directory_and_account(self):
+        self.profile('Default', {}, consumer())
+        self.assertEqual(self.out('prefs', default_site_settings={'notifications': 'block'}), 'changed')
+        original, prefs = self.data, self.prefs('Default')
+        self.data = self.root / 'other'
+        self.data.mkdir()
+        self.profile('Default', prefs, consumer())
+        self.assertEqual(self.out('prefs', user_data_dir=str(self.data), default_site_settings={}), 'unchanged')
+        self.assertEqual(self.prefs('Default'), prefs)
+        self.data = original
+        state = json.loads((original / 'Local State').read_text())
+        state['profile']['info_cache']['Default']['gaia_id'] = '2'
+        (original / 'Local State').write_text(json.dumps(state))
+        self.assertEqual(self.out('prefs', user_data_dir=str(original)), 'unchanged')
+        self.assertEqual(self.prefs('Default'), prefs)
+        state['profile']['info_cache']['Default']['gaia_id'] = '1'
+        (original / 'Local State').write_text(json.dumps(state))
+        self.assertEqual(self.out('prefs'), 'changed')
+
+    def test_bad_profile_list_prevents_a_clean_audit(self):
+        self.profile('Default', {}, consumer())
+        self.web_data('Default')
+        for state in ([], {'profile': []}, {'profile': {'info_cache': []}}, {'profile': {'info_cache': {'Default': 1}}}):
+            with self.subTest(state=state):
+                (self.data / 'Local State').write_text(json.dumps(state))
+                self.assertEqual(self.out('extensions'), 'blocked')
+                self.assertEqual(self.out('prefs'), 'unchanged\npersonal-unknown')
+                self.assertEqual(self.out('search', search_engines=[self.YT]), 'blocked')
+
+    def test_startup_during_backup_prevents_profile_and_database_writes(self):
+        loader = importlib.util.spec_from_file_location('chrome_helper', HELPER)
+        helper = importlib.util.module_from_spec(loader)
+        loader.loader.exec_module(helper)
+        self.profile('Default', {}, consumer())
+        self.web_data('Default')
+        lock = self.data / 'SingletonLock'
+        self.spec.update(zoom_percent=80, search_engines=[self.YT])
+        self.spec_file.write_text(json.dumps(self.spec))
+
+        def start(*args):
+            original(*args)
+            lock.symlink_to(f'{socket.gethostname()}-{os.getpid()}')
+
+        for command, func in [('prefs', 'backup'), ('search', 'backup_sqlite')]:
+            original = getattr(helper, func)
+            with self.subTest(command=command), patch.object(helper, func, start):
+                self.assertEqual(helper.main([command, str(self.spec_file)]), 'running')
+                self.assertEqual(self.prefs('Default'), {})
+                self.assertEqual(self.engines('Default'), {})
+            lock.unlink(missing_ok=True)
+
+    def test_busy_backup_returns_running_without_a_singleton_lock(self):
+        import sqlite3
+        self.profile('Default', {}, consumer())
+        self.web_data('Default')
+        db = sqlite3.connect(self.data / 'Default' / 'Web Data')
+        try:
+            db.execute('BEGIN EXCLUSIVE')
+            self.assertEqual(self.out('search', search_engines=[self.YT]), 'running')
+        finally:
+            db.close()
+        self.assertEqual(self.engines('Default'), {})
+        self.assertFalse(list((self.data / 'Default').glob('.Web Data.*')))
 
     def test_a_profile_signed_out_for_a_while_keeps_its_record(self):
         self.profile('Profile 1', {}, consumer())
@@ -1009,7 +1075,8 @@ class ShippedTaskTests(unittest.TestCase):
                          _chrome_ext_before={'content': before},
                          _chrome_ext_owned={'stdout_lines': [f'owned /usr/share/google-chrome/extensions/{gnome}.json',
                                                              f'exists /usr/share/google-chrome/extensions/{BITWARDEN}.json',
-                                                             f'exists /usr/share/google-chrome/extensions/{UBOL}.json']})
+                                                             f'managed /usr/share/google-chrome/extensions/{UBOL}.json',
+                                                             f'managed /usr/share/google-chrome/extensions/{old}.json']})
         tasks = [{'ansible.builtin.debug': {'msg': 'WANT={{ _chrome_ext_want | join(",") }}='}},
                  {'ansible.builtin.debug': {'msg': 'REMOVE={{ ' + removal['loop'][3:-3] + ' | join(",") }}='}}]
         with tempfile.TemporaryDirectory() as tmp:
@@ -1103,7 +1170,7 @@ class ShippedTaskTests(unittest.TestCase):
             return dict(block['vars'], is_macos=False, is_linux=True, _chrome_policy_ours=True,
                         _chrome_state_dir='/home/x/.config/laptop-setup', _chrome_extensions=shipped,
                         _chrome_ext_before={'content': base64.b64encode(json.dumps(before).encode()).decode()},
-                        _chrome_ext_owned={'stdout_lines': []})
+                        _chrome_ext_owned={'stdout_lines': [f'managed /ext/{CLAUDE}.json']})
         # an earlier run wrote Claude's file; now it is install: false, so this run removes it (as the file module
         # reports it, changed per item, check mode included)
         fake = [{'ansible.builtin.set_fact': {'_gone': "{{ _gone | default([]) + [{'item': item, 'changed': true}] }}"},
@@ -1121,6 +1188,25 @@ class ShippedTaskTests(unittest.TestCase):
         out = self.play(fake + [warn], variables([UBOL]))
         self.assertNotIn('WARNING', out)
 
+    @unittest.skipUnless((ROOT / '.venv/bin/ansible-playbook').exists(), 'no dev venv (make bootstrap)')
+    def test_only_root_recorded_matching_extensions_can_be_removed(self):
+        import base64
+        block = self.task('Chrome external extensions')
+        record = self.task('Record the Chrome external extensions written')
+        self.assertTrue(record['become'])
+        self.assertEqual(record['ansible.builtin.copy']['owner'], 'root')
+        self.assertNotIn('_chrome_state_dir', block['vars']['_chrome_ext_state'])
+        # Old user records confer no ownership, even for identical files. Forget missing and replaced files.
+        before = base64.b64encode(json.dumps([CLAUDE, UBOL, BITWARDEN]).encode()).decode()
+        variables = dict(block['vars'], is_macos=True, _chrome_policy_ours=False, _chrome_extensions=[],
+                         _chrome_ext_before={'content': before},
+                         _chrome_ext_owned={'stdout_lines': [f'exists /ext/{CLAUDE}.json', f'managed /ext/{UBOL}.json',
+                                                             f'managed /ext/{LASTPASS}.json']})
+        tasks = [{'ansible.builtin.debug': {'msg': 'REMOVE={{ _chrome_ext_remove | join(",") }}='}}]
+        self.assertIn(f'REMOVE={UBOL}=', self.play(tasks, variables))
+        variables['_chrome_ext_before'] = {}
+        self.assertIn('REMOVE==', self.play(tasks, variables))
+
     def test_package_ownership_probe_fails_closed(self):
         """The shell probe: unowned by rpm and dpkg -> exists; owned by either, or a database error -> owned (never
         touched); a dangling symlink counts as present; with neither tool (macOS) every present file is "exists"."""
@@ -1128,7 +1214,9 @@ class ShippedTaskTests(unittest.TestCase):
         probe = self.task('Find Chrome external extension files present or a package\'s')
         self.assertNotIn('when', probe)  # macOS too
         self.assertEqual(probe['environment'], {'LC_ALL': 'C'})
-        script = _re.search(r"\['sh', '-c', '(.*?)', 'sh'\]", probe['ansible.builtin.command']['argv'], _re.S).group(1)
+        argv = probe['ansible.builtin.command']['argv']
+        script = _re.search(r"\['sh', '-c', '(.*?)', 'sh', _chrome_ext_content\]", argv, _re.S).group(1)
+        script = script.replace(r'\\n', r'\n')  # Jinja string literal
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / 'bin').mkdir()
@@ -1145,18 +1233,20 @@ class ShippedTaskTests(unittest.TestCase):
                                           '  *) echo "dpkg-query: no path found matching pattern $2"; exit 1;;\nesac\n')
             for tool in ('rpm', 'dpkg'):
                 (tmp / f'bin/{tool}').chmod(0o755)
-            names = ('mine', 'pkg', 'deb', 'broken', 'link', 'absent')
+            (tmp / 'matching.json').write_text('expected\n')
+            (tmp / 'same.json').symlink_to(tmp / 'matching.json')
+            names = ('mine', 'pkg', 'deb', 'broken', 'link', 'absent', 'matching', 'same')
 
             def probe_with(path):
-                out = subprocess.run(['/bin/sh', '-c', script, 'sh', *(str(tmp / f'{n}.json') for n in names)],
+                out = subprocess.run(['/bin/sh', '-c', script, 'sh', 'expected', *(str(tmp / f'{n}.json') for n in names)],
                                      capture_output=True, text=True, env=dict(os.environ, PATH=path)).stdout
                 return [line.split(' ')[0] + ' ' + Path(line.split(' ', 1)[1]).name for line in out.split('\n') if line]
             self.assertEqual(probe_with(f"{tmp / 'bin'}:/usr/bin:/bin"),
                              ['exists mine.json', 'owned pkg.json', 'owned deb.json', 'owned broken.json',
-                              'exists link.json'])
+                              'exists link.json', 'managed matching.json', 'exists same.json'])
             self.assertEqual(probe_with(str(tmp / 'none')),
                              ['exists mine.json', 'exists pkg.json', 'exists deb.json', 'exists broken.json',
-                              'exists link.json'])
+                              'exists link.json', 'exists matching.json', 'exists same.json'])
 
     def test_every_write_under_etc_or_library_needs_our_policy(self):
         self.assertIn("profile | default('work') == 'personal'",
@@ -1179,7 +1269,6 @@ class ShippedTaskTests(unittest.TestCase):
             self.assertIn(f"`{ext['id']}`", doc, ext['name'])
 
     def test_shipped_policies_have_preference_equivalents_or_are_documented_as_policy_only(self):
-        import importlib.util
         loader = importlib.util.spec_from_file_location('chrome_helper', HELPER)
         helper = importlib.util.module_from_spec(loader)
         loader.loader.exec_module(helper)

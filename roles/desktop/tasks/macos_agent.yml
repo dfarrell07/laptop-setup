@@ -65,11 +65,6 @@
     - name: Remove the job - {{ _desktop_agent_item.name }}
       when: not _desktop_agent_item.enabled | bool
       block:
-        - name: Check for the LaunchAgent plist - {{ _desktop_agent_item.name }}
-          ansible.builtin.stat:
-            path: "{{ _desktop_agent_plist }}"
-          register: _desktop_agent_old
-
         - name: Remove the LaunchAgent plist - {{ _desktop_agent_item.name }}
           ansible.builtin.file:
             path: "{{ _desktop_agent_plist }}"
@@ -83,5 +78,5 @@
               - "gui/{{ ansible_facts['user_uid'] }}/{{ _desktop_agent.label }}"
           register: _desktop_agent_bootout
           changed_when: _desktop_agent_bootout.rc == 0
-          failed_when: false  # not loaded
-          when: _desktop_agent_old.stat.exists
+          # Always retry after an interrupted removal. Only a missing service/domain is already off.
+          failed_when: _desktop_agent_bootout.rc not in [0, 3, 112, 113, 125]

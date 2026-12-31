@@ -252,8 +252,8 @@ session that runs an agent a window, so they can be browsed on the workspaces. I
   AeroSpace sees no new window then. The daemon gives up on placement after 12 unsuccessful polls. Time asleep,
   locked or waiting for AeroSpace to answer costs no polls. The tmux client must have attached within a minute of
   opening the window. The daemon can place that viewer later and leaves a new manual attach after the deadline alone.
-  If a launch produces no window, the daemon can mistake a window you open by hand on the same session within
-  that minute for the viewer and move it.
+  Placement requires a new window with the requested title and a matching tmux client. Multiple matching clients
+  or multiple windows in the same terminal process leave placement pending until the ambiguity clears or it times out.
 - **The window**: Ghostty, opened with `open -gna` and the home folder (without a folder a background Ghostty makes no
   window); the daemon then gives the focus back to the window that had it. Saved window state is off
   (`--window-save-state=never`), or a viewer brings back the windows of one that was killed.
