@@ -5438,6 +5438,21 @@ class AgentStartResume(AgentStartBase):
         self.assertIn('did not say', result.stderr)
         self.assertEqual(self.tmux('has-session', '-t', f'={S}').returncode, 0)
 
+    def test_an_unattended_restart_refuses_when_tmux_cannot_say_whether_someone_typed(self):
+        self.started()
+        self.calls()
+        transcript = self.home / 'transcript.jsonl'
+        transcript.write_text('{}\n')
+        pane = self.tmux('display-message', '-p', '-t', f'={S}:', '#{pane_pid}').stdout.strip()
+        pid = subprocess.run(['pgrep', '-P', pane], capture_output=True, text=True, check=True).stdout.strip()
+        self.shim_tmux('case "$*" in *list-clients*) exit 1 ;; esac\n')  # no answer: half a message may be waiting
+        result = self.start('restart', S, '--handoff', str(self.handoff()), '--pid', pid, '--transcript', str(transcript),
+                            '--size', str(transcript.stat().st_size))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('did not say whether someone typed', result.stderr)
+        self.assertEqual(subprocess.run(['kill', '-0', pid]).returncode, 0)  # the harness was not signalled
+        self.assertEqual(len(self.calls()), 1)
+
     def test_stop_if_no_typing_refuses_when_the_answer_cannot_be_read(self):
         self.started()
         tmux = (self.bin / 'tmux').read_text()
