@@ -188,8 +188,8 @@ two touches stay together; at the second one the lapse burner runs beside the sc
 What runs after the second touch needs nobody. A run that fails between the touches still runs the apply that removes the burner,
 because the scheduler is live by then; after a Ctrl-C the last line names it. Read the printed
 text, not the staging folder: any process of your user can change it. The staged delegate-cron files must equal what
-the repository's stager renders for
-this machine (the generation aside). After a `make pull` that changed a prompt they do not: in a checkout on `main` with no local change,
+the repository's stager renders for this machine with its local `delegate_prompts_dir` setting (the generation aside).
+After a `make pull` that changed a prompt they do not: in a checkout on `main` with no local change,
 no unpushed commit and none known to be missing, `fleet-sign` shows and signs the checkout's own render and stages it
 again after the `yes`, so there is no
 step to remember; in any other checkout it refuses and says why. The stager writes no `@NAME@`
@@ -307,7 +307,7 @@ tasks:               # at most 60
     guard: ~/src/notes            # optional: run this repository's hooks and deny rules inside the run
     timeout_min: 40               # optional, 5 to 60; default 50. The staged catalog uses the prompt's budget plus 15
     expect: verdict               # optional: verdict (default) or any, see "A run with no answer"
-elastic_sha256:                   # one entry per prompts/<folder>/*.txt
+elastic_sha256:                   # one entry per .txt or .md file in prompts/<folder>/
   01-laptop-setup-recent-merges.txt: <hash>
 ```
 
@@ -502,7 +502,7 @@ A `pick` that fails or prints no JSON, or a start that fails (a signed-out or br
 `elastic.fails`, which the watcher reports from 3 in a row; a `pick` that answers no, or a start, clears it. So is a `pick --help`
 probe that finds delegate missing, unable to run, timed out, exiting 126 or 127, or printing nothing; an old delegate that prints
 a usage without `pick` or `DELEGATE_SCHEDULED` is not counted: its log line asks for an update.
-Otherwise it runs the next prompt of `prompts/<folder>/*.txt` (rotating, hash pinned in `elastic_sha256`) through
+Otherwise it runs the next `.txt` or `.md` prompt in `prompts/<folder>/` (rotating, hash pinned in `elastic_sha256`) through
 `delegate run`, at most `workers` at a time, never takes the last free slot (a due clock task always finds one) and waits 60
 seconds after a start. A delegate without `pick` turns elastic off with one warning. An elastic run refused with exit 2 or 4 turns
 it off until a changed catalog is signed. The prompt is read again after `pick` returns and its hash checked against
@@ -733,7 +733,7 @@ back, a run that never ends, and what the watcher says about each.
 `scripts/stage-delegate-cron.py [--machine linux|macos]` writes one machine's catalog and prompts (exact copies, `checkouts`,
 `timeout_min` on timed tasks from each prompt's `Budget: up to N minutes` plus 15; filler runs get the default of 50) to
 `~/.local/state/fleet-staging/delegate-cron` for `make fleet-sign`. `--check` lists how the installed folder differs from the
-repository. It refuses a linked folder, signs and installs nothing.
+configured sources. It refuses a linked folder, signs and installs nothing.
 A task whose prompt names a `CHECKOUT name:` line (and the elastic pool, when any filler prompt does) is rendered `content: personal`:
 the folder classifier reads the owner's repositories as personal data, and `delegate-cron check` refuses an open or internal task that
 names one. Those runs start on personal accounts only; tasks without a checkout keep their class (`open`; the Jira tasks `internal`).
@@ -745,3 +745,25 @@ the tick's `SNAP:` line and is never filler. A `jira-issues` task is rendered `c
 for the Mac fails (`SNAP_FIRST` in the script is the first such prompt number; the generated example catalog leaves them out of
 its filler list). Each names its units by snapshot folder (`prs/<repo>/<n>/`, `issues/<KEY>/`) and records `<repo>#<n>@<head_sha>`
 (Jira: `<KEY>@<updated>`) in `cursor.txt`, so a later run skips what an overlapping window shows unchanged.
+
+### Private filler and burner prompts
+
+Set `delegate_prompts_dir: ~/PLACEHOLDER/delegate-prompts` in local `config.yml` on each machine. Use an absolute
+path or `~/`. This replaces the entire elastic pool and, if already enabled, the lapse burner's rotation. Timed tasks
+and the generated example still use the public files. An unset, blank or missing directory selects the public defaults.
+An existing folder with no matching prompts or no filler for the machine being staged stops staging. Both consumers
+refuse links in the path, a linked prompt, or a source folder or prompt owned by another user or writable by group or others.
+
+Use flat `NN-subject.md` or `NN-subject.txt` files. README files are ignored. Keep the subject to 1–58 ASCII letters,
+digits, dots, underscores or hyphens. Use lowercase letters, digits and hyphens for burner journals. Names and bytes
+are preserved. Odd numbers through 31 go to Linux, all others to macOS. The burner takes the whole private set.
+Numbers in this directory are independent of the public task numbers. Write standalone prompts without snapshot
+dependencies, with one `Budget: up to N minutes` line (1–35). Private filler always runs as `personal`.
+
+Use `.venv/bin/python3 scripts/stage-delegate-cron.py` (PyYAML reads the config). For a one-off test use
+`--prompts-dir ~/PLACEHOLDER/delegate-prompts --dir PATH`, also with `--check`. Signing and preview always reread
+the configured source. A one-off flag does not persist. Keep the directory available through signing, since a missing
+directory selects the public pool even during a clean-main restage. Review `make fleet-sign-preview` after changes.
+The public defaults give the same catalog bytes at the same generation. Switching pools changes the catalog hash.
+A changed file changes its SHA-256 pin, and a rename changes the key under which the bytes are pinned.
+Already staged files stay untouched until restaged. Refresh the expected catalog hash and sign before using a changed list.

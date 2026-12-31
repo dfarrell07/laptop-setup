@@ -2,8 +2,8 @@
 """Stage one machine's delegate-cron catalog and prompts from roles/claude/files/lapse-prompts, or check an installed
 catalog against them.
 
-The repository is the only source: staged prompts are exact copies, and each prompt is scheduled once across the two
-machines, as a task on a time or as elastic filler. Staging signs and installs nothing (make fleet-sign does).
+Timed prompts come from the repository. delegate_prompts_dir in config.yml can replace the elastic pool
+and the lapse burner prompts. Staging signs and installs nothing (make fleet-sign does).
 
     python3 scripts/stage-delegate-cron.py                  # write ~/.local/state/fleet-staging/delegate-cron
     python3 scripts/stage-delegate-cron.py --check          # what differs in ~/.config/laptop-setup/delegate-cron
@@ -19,6 +19,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
+CONFIG = ROOT / 'config.yml'
 PROMPTS = ROOT / 'roles/claude/files/lapse-prompts'
 STAGE = '.local/state/fleet-staging/delegate-cron'
 INSTALLED = '.config/laptop-setup/delegate-cron'
@@ -86,9 +87,71 @@ def filler_machine(number):
     return 'linux' if number % 2 and number <= 31 else 'macos'
 
 
+def configured_directory():
+    """Read the same local option when called by fleet-sign, --check or staging."""
+    try:
+        data = CONFIG.read_bytes()
+    except FileNotFoundError:
+        return ''
+    try:
+        import yaml
+    except ImportError:
+        # The system Python used by post-sign checks may lack PyYAML.
+        venv = ROOT / '.venv'
+        if __name__ == '__main__' and Path(sys.prefix) != venv and (venv / 'bin/python3').is_file():
+            python = str(venv / 'bin/python3')
+            os.execv(python, [python, '-I', str(Path(__file__).resolve()), *sys.argv[1:]])
+        raise SystemExit('reading config.yml requires PyYAML') from None
+    try:
+        settings = yaml.safe_load(data)
+    except yaml.YAMLError:
+        raise SystemExit('cannot parse config.yml') from None
+    if settings is not None and not isinstance(settings, dict):
+        raise SystemExit('config.yml must contain a mapping')
+    return (settings or {}).get('delegate_prompts_dir', '')
+
+
+def private_prompts(directory=None):
+    """None selects the public defaults. Never silently switch pools on an unsafe or empty source."""
+    if directory is None:
+        directory = configured_directory()
+    if directory == '':
+        return None
+    if not isinstance(directory, str):
+        raise SystemExit('delegate_prompts_dir must be a path')
+    if directory.startswith('~') and not directory.startswith('~/'):
+        raise SystemExit('delegate_prompts_dir must be absolute or start with ~/')
+    folder = Path(directory).expanduser()
+    if not folder.is_absolute() or '..' in folder.parts:
+        raise SystemExit('delegate_prompts_dir must be absolute or start with ~/')
+    try:
+        for parent in reversed(folder.parents):
+            info = parent.lstat()
+            if not stat.S_ISDIR(info.st_mode) or (info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX):
+                raise SystemExit('unsafe parent of delegate_prompts_dir')
+        info = folder.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        raise SystemExit('delegate_prompts_dir must be a plain folder you own, writable only by you')
+    paths = []
+    for path in sorted(folder.iterdir()):
+        if path.suffix not in ('.txt', '.md') or not re.match(r'[0-9]{2}-', path.name):
+            continue
+        if not re.fullmatch(r'[0-9]{2}-[A-Za-z0-9._-]{1,58}\.(txt|md)', path.name):
+            raise SystemExit('invalid delegate prompt filename')
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+            raise SystemExit('delegate prompts must be plain files you own, writable only by you')
+        paths.append(path)
+    if not paths:
+        raise SystemExit('no NN-*.txt or NN-*.md prompts in delegate_prompts_dir')
+    return paths
+
+
 def plan(machine):
     """([(id, cron, path, prefetch or None)], [filler path]) for one machine."""
-    files = {int(re.match(r'[0-9]+', path.name).group()): path for path in sorted(PROMPTS.glob('*.txt'))}  # the whole leading number, as the role's YAML reads it
+    files = {int(re.match(r'[0-9]+', path.name).group()): path for path in sorted(PROMPTS.glob('*.txt'))}
     timed = {task[2] for tasks in TASKS.values() for task in tasks}
     tasks = [(ident, cron, files[number], (rest or [None])[0]) for ident, cron, number, *rest in TASKS[machine]]
     filler = [path for number, path in sorted(files.items())
@@ -100,11 +163,17 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def render(machine, generation=1):
+def render(machine, generation=1, directory=None):
     """{relative path: bytes} of the whole staged folder."""
     tasks, filler = plan(machine)
+    private = private_prompts(directory)
+    if private is not None:
+        filler = [path for path in private if filler_machine(int(path.name[:2])) == machine]
+        if not filler:
+            raise SystemExit('no private filler for ' + machine)
     out = {}
     lines = [
+        '# Written by scripts/stage-delegate-cron.py with private filler.' if private else
         '# Written by scripts/stage-delegate-cron.py from roles/claude/files/lapse-prompts: edit those, not this.',
         'version: 1',
         'generation: %d' % generation,
@@ -114,7 +183,7 @@ def render(machine, generation=1):
         '    enabled: %s' % ('true' if FILLER_ENABLED[machine] else 'false'),
         '    workers: 1',
         '    prompts: elastic',
-        '    content: %s' % ('personal' if any(names_checkout(path.read_bytes()) for path in filler) else 'open'),
+        '    content: %s' % ('personal' if private or any(names_checkout(path.read_bytes()) for path in filler) else 'open'),
         '  checkouts:',
         *['    %s: %s' % item for item in sorted(CHECKOUTS[machine].items())],
         'tasks:',
@@ -192,19 +261,19 @@ def generation_of(files):
     return int(match.group(1)) if match else 1
 
 
-def differences(machine, folder):
+def differences(machine, folder, directory=None):
     """One line per file of `folder` that is not what staging would write now; signing raises the generation alone."""
     have = present(folder)
-    want = render(machine, generation_of(have))
+    want = render(machine, generation_of(have), directory)
     lines = ['differs: ' + name for name in sorted(want.keys() & have.keys()) if want[name] != have[name]]
     lines += ['missing: ' + name for name in sorted(want.keys() - have.keys())]
     lines += ['not in the repository: ' + name for name in sorted(have.keys() - want.keys())]
     return lines
 
 
-def stage(machine, folder):
+def stage(machine, folder, directory=None):
     have = present(folder)
-    want = render(machine, generation_of(have))
+    want = render(machine, generation_of(have), directory)
     for name in sorted(want, key=lambda rel: rel == 'catalog.yml'):
         target = folder / name
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -229,14 +298,22 @@ def main(argv=None):
     parser.add_argument('--machine', choices=sorted(TASKS), default='macos' if sys.platform == 'darwin' else 'linux')
     parser.add_argument('--check', action='store_true', help='report how a folder differs from the repository')
     parser.add_argument('--dir', type=Path, help='the folder (default: the staging folder, with --check the installed one)')
+    parser.add_argument('--prompts-dir', help='override delegate_prompts_dir in config.yml for this invocation')
+    parser.add_argument('--burner-prompts', type=int, metavar='BELOW', help='list burner sources, excluding public snapshot prompts')
     args = parser.parse_args(argv)
+    if args.burner_prompts is not None:
+        paths = private_prompts(args.prompts_dir)
+        if paths is None:
+            paths = [p for p in sorted(PROMPTS.glob('*.txt')) if int(p.name.split('-')[0]) < args.burner_prompts]
+        print(json.dumps([str(path) for path in paths]))
+        return 0
     folder = args.dir or Path.home() / (INSTALLED if args.check else STAGE)
     if args.check:
-        found = differences(args.machine, folder)
+        found = differences(args.machine, folder, args.prompts_dir)
         for line in found:
             print(line)
         return 1 if found else 0
-    files = stage(args.machine, folder)
+    files = stage(args.machine, folder, args.prompts_dir)
     print('staged %d prompts in %s' % (len(files) - 1, folder))
     print('catalog sha256: ' + digest(files['catalog.yml']))
     return 0

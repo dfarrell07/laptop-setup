@@ -1987,6 +1987,31 @@ class RealStager(unittest.TestCase):
     def lines(self, staged, machine):
         return fs.render_differences(fs.repo_render(ROOT, staged, machine), staged['delegate-cron'])
 
+    def test_private_filler_is_rendered_again_from_config_at_signing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / 'scripts').mkdir()
+            script = 'scripts/stage-delegate-cron.py'
+            shutil.copy(ROOT / script, root / script)
+            prompts = 'roles/claude/files/lapse-prompts'
+            shutil.copytree(ROOT / prompts, root / prompts)
+            source = root / 'delegate-prompts'
+            source.mkdir()
+            prompt = source / '01-one.md'
+            prompt.write_bytes(b'Budget: up to 10 minutes.\n')
+            (root / 'config.yml').write_text(f'delegate_prompts_dir: {source}\n')
+            staged = {'delegate-cron': {}}
+            staged['delegate-cron'] = fs.repo_render(root, staged, 'linux')
+            rel = 'prompts/elastic/' + prompt.name
+            self.assertEqual(staged['delegate-cron'][rel], prompt.read_bytes())
+            prompt.write_bytes(b'Budget: up to 15 minutes.\n')
+            want = fs.repo_render(root, staged, 'linux')
+            self.assertEqual(fs.render_differences(want, staged['delegate-cron']),
+                             ['differs: catalog.yml', 'differs: ' + rel])
+            source.chmod(0o777)
+            with self.assertRaises(fs.Refusal):
+                fs.repo_render(root, staged, 'linux')
+
     def test_what_the_stager_renders_compares_equal_for_both_machines(self):
         for machine in ('linux', 'macos'):
             self.assertEqual(self.lines(self.staged_from_render(machine), machine), [], machine)

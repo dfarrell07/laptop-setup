@@ -3,6 +3,7 @@
 import contextlib
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -23,6 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SPEC = importlib.util.spec_from_file_location('stage_delegate_cron', ROOT / 'scripts/stage-delegate-cron.py')
 stage = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(stage)
+stage.CONFIG = stage.PROMPTS / 'config.yml'  # exercise the public defaults independently of local config.yml
 FILES = sorted(stage.PROMPTS.glob('*.txt'))
 SNAP_FILES = [path for path in FILES if int(path.name[:2]) >= stage.SNAP_FIRST]  # their text starts with the tick's SNAP: lines, no checkout
 GEN_SPEC = importlib.util.spec_from_file_location('gen_example', ROOT / 'scripts/gen-delegate-cron-example.py')
@@ -566,6 +568,68 @@ class FolderTests(unittest.TestCase):
 
     def check(self):
         return quiet(['--check', '--machine', 'linux', '--dir', str(self.folder)])
+
+    def test_private_pool(self):
+        source = self.folder / 'delegate-prompts'
+        source.mkdir()
+        (source / 'README.md').write_text('ignored')
+        names = {'linux': '01-one.md', 'macos': '02-two.txt'}
+        original = {m: stage.render(m) for m in names}
+        for name in names.values():
+            (source / name).write_bytes(b'Budget: up to 15 minutes.\n')
+        (self.folder / 'config.yml').write_text(yaml.safe_dump({'delegate_prompts_dir': str(source)}))
+        with mock.patch.object(stage, 'CONFIG', self.folder / 'config.yml'):
+            self.assertEqual(json.loads(quiet(['--burner-prompts', '40'])[1][0]), [str(source / n) for n in names.values()])
+            for machine, name in names.items():
+                dest = self.folder / machine
+                files = stage.stage(machine, dest)
+                self.assertEqual(stage.differences(machine, dest), [])
+                catalog = yaml.safe_load(files['catalog.yml'])
+                self.assertEqual(catalog['settings']['elastic']['content'], 'personal')
+                self.assertEqual(catalog['tasks'], yaml.safe_load(original[machine]['catalog.yml'])['tasks'])
+                self.assertEqual(catalog['elastic_sha256'], {name: stage.digest((source / name).read_bytes())})
+                self.assertEqual(validate_folder(dest, 'linux' if machine == 'linux' else 'darwin').errors, [])
+                prompt = dest / 'prompts/elastic' / name
+                prompt.write_bytes(b'changed')
+                self.assertTrue(validate_folder(dest, 'linux').errors)
+                self.assertIn('differs: prompts/elastic/' + name, stage.differences(machine, dest))
+
+    def test_private_source_guards(self):
+        source = self.folder / 'delegate-prompts'
+        args = ['--prompts-dir', str(source)]
+
+        def refused():
+            for action in (['--burner-prompts', '40'], ['--machine', 'linux', '--dir', str(self.folder / 'out')]):
+                with self.assertRaises(SystemExit):
+                    quiet(args + action)
+
+        public = quiet(['--burner-prompts', '40'])[1]
+        self.assertEqual(stage.render('linux', directory=str(source)), stage.render('linux'))
+        self.assertEqual(quiet(args + ['--burner-prompts', '40'])[1], public)
+        self.assertEqual(json.loads(public[0]), [str(p) for p in FILES if p not in SNAP_FILES])
+        source.symlink_to(self.folder)
+        refused()
+        source.unlink()
+        source.mkdir()
+        (source / 'README.md').touch()
+        refused()
+        prompt = source / '03-one.md'
+        prompt.symlink_to(FILES[0])
+        refused()
+        prompt.unlink()
+        prompt.write_bytes(b'Budget: up to 10 minutes.\n')
+        prompt.chmod(0o666)
+        refused()
+        prompt.chmod(0o600)
+        for mode in (0o770, 0o707):
+            source.chmod(mode)
+            refused()
+        source.chmod(0o700)
+        with self.assertRaisesRegex(SystemExit, 'no private filler'):
+            stage.render('macos', directory=str(source))
+        with mock.patch.object(stage.os, 'getuid', return_value=-1):
+            refused()
+        self.assertFalse((self.folder / 'out').exists())
 
     def test_restaging_publishes_catalog_last(self):
         stage.stage('linux', self.folder)

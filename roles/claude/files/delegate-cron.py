@@ -69,7 +69,7 @@ TARGET_RE = re.compile(r'[a-z0-9][a-z0-9-]{0,30}:[a-z0-9][a-z0-9-]{0,30}\Z')  # 
 # a confined run reads nothing of the home: a prompt that names a path there would stop at its first step
 HOME_PATH_RE = re.compile(r'(?<![\w/.-])(?:~/|\$\{?HOME\}?["\x27]?/|/home/\w|/var/home/\w|/Users/\w)[\w./~-]*')
 CHECKOUT_LINE_RE = re.compile(r'CHECKOUT ([A-Za-z0-9._-]+):')
-ELASTIC_NAME_RE = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,60}\.txt\Z')
+ELASTIC_NAME_RE = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,60}\.(?:txt|md)\Z')
 TOP_KEYS = ('version', 'generation', 'settings', 'tasks', 'elastic_sha256')
 MAX_GENERATION = 10 ** 9
 SETTINGS_KEYS = ('max_runs', 'elastic', 'checkouts')
@@ -1015,7 +1015,7 @@ def validate_schema(cat, report):
     else:
         for name, digest in sums.items():
             if not ELASTIC_NAME_RE.match(name) or not (isinstance(digest, str) and HEX_RE.match(digest)):
-                report.error('elastic_sha256', '%r: want a *.txt file name and 64 lowercase hex digits' % name)
+                report.error('elastic_sha256', '%r: want a *.txt or *.md file name and 64 lowercase hex digits' % name)
 
 
 def prompt_paths(cat, report, where, body):
@@ -1052,12 +1052,12 @@ def elastic_problems(cat, report, dirfd):
     cat.elastic_names.clear()
     if cat.elastic['enabled'] is True and isinstance(cat.elastic['prompts'], str) and FOLDER_RE.match(cat.elastic['prompts']):
         try:
-            names = [n for n in list_in_dir(dirfd, cat.elastic_dir()) if n.endswith('.txt')]
+            names = [n for n in list_in_dir(dirfd, cat.elastic_dir()) if n.endswith(('.txt', '.md'))]
         except CronError as exc:
             report.error('elastic', str(exc))
             return
         if not names:
-            report.error('elastic', 'enabled, but %s holds no *.txt prompt' % cat.elastic_dir())
+            report.error('elastic', 'enabled, but %s holds no *.txt or *.md prompt' % cat.elastic_dir())
         for name in names:
             pinned = cat.elastic_sha.get(name)
             if pinned is None:
@@ -3403,7 +3403,7 @@ def process_elastic(ctx, cat, ts, deadline):
         # at the moment it is staged, not at the moment the list was made
         elastic_skip(ctx, el, '%s changed since it was checked' % name)
         return
-    outcome, detail = start_run(ctx, 'elastic-' + name[:-4][:30], 'review', cfg['content'],
+    outcome, detail = start_run(ctx, 'elastic-' + name.rsplit('.', 1)[0][:30], 'review', cfg['content'],
                                 '%s/%s' % (cat.elastic_dir(), name), body, DEFAULT_TIMEOUT_MIN, True, 'any', target=target,
                                 checkouts=cat.checkouts)
     if outcome == 'unconfirmed':
@@ -3970,7 +3970,7 @@ def tasks_naming_checkouts(cat, settings):
         folder_ok = isinstance(cat.elastic.get('prompts'), str) and FOLDER_RE.match(cat.elastic['prompts'])
         if cat.elastic.get('enabled') is True and folder_ok:  # an elastic launch may be handed checkouts too, with the content of settings.elastic
             try:
-                names = [n for n in list_in_dir(fd, cat.elastic_dir()) if n.endswith('.txt')]
+                names = [n for n in list_in_dir(fd, cat.elastic_dir()) if n.endswith(('.txt', '.md'))]
             except CronError:
                 names = []
             for pname in names:

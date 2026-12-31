@@ -112,7 +112,10 @@ claude_marketplace_refresh_enabled: true
 # § "Delegate lapse burner"). Otherwise a quiet no-op. Whole minutes, 5 to 120. Not a config.yml setting (underscore).
 _claude_lapse_burner_minutes: 15
 
-# Lapse prompts numbered from here read a prefetched snapshot the burner never makes: not deployed (= SNAP_FIRST in
+# Optional private filler and burner source, also read by scripts/stage-delegate-cron.py from config.yml.
+delegate_prompts_dir: ""
+
+# Public lapse prompts numbered from here read a prefetched snapshot the burner never makes: not deployed (= SNAP_FIRST in
 # scripts/stage-delegate-cron.py; scripts/test-delegate-lapse-burner.py ties them)
 claude_lapse_burner_prompts_below: 40
 
