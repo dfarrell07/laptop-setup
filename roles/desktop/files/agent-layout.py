@@ -1884,7 +1884,7 @@ class MacDaemon:
                 old = state["caps"].get(ws, n)
                 if n < old:
                     tries = self.tries.get((ws, n), 0) + 1
-                    if not self.spread(aero, sessions, state, {ws}) and tries < self.GIVE_UP:
+                    if (unknown or not self.spread(aero, sessions, state, {ws})) and tries < self.GIVE_UP:
                         retry[ws, n] = tries
                         caps[ws] = old  # still due on the next poll
             state["caps"], self.tries = caps, retry
@@ -1928,23 +1928,26 @@ class MacDaemon:
         app = MAC_TERMINALS[self.config["terminal"]]
         there = [w for w in windows if str(w.get("workspace")) in reserved and w.get("app-name") == app
                  and (w["window-id"] in ours or str(w.get("window-title")).startswith(VIEWER))]
-        self.reserved_failures = {w["window-id"]: self.reserved_failures[w["window-id"]] for w in there
-                                  if w["window-id"] in self.reserved_failures}
+        pids = {w["window-id"]: w.get("app-pid") for w in there}
+        listed = {w["window-id"] for w in windows}
+        procs = ps_procs() if there or self.reserved_failures else {}
+        self.reserved_failures = {(wid, pid): n for (wid, pid), n in self.reserved_failures.items()
+                                  if pids.get(wid) == pid or (wid not in listed and pid in procs)}
         if not there:
             return
-        procs = ps_procs()
         wrong = self.client_windows(sessions, there, procs)
         shown = dict(self.client_windows(sessions, windows, procs), **wrong)
         for s in sessions:
             if s["key"] in wrong and s["key"] not in state["pending"] and not excluded(s, self.config):
                 wid = wrong[s["key"]]
-                failures = self.reserved_failures.get(wid, 0)
+                window = wid, pids[wid]
+                failures = self.reserved_failures.get(window, 0)
                 if failures >= self.GIVE_UP:
                     continue
                 if self.place(aero, s, wid, sessions, shown, self.windows(aero) or windows, state):
-                    self.reserved_failures.pop(wid, None)
+                    self.reserved_failures.pop(window, None)
                 else:
-                    self.reserved_failures[wid] = failures + 1
+                    self.reserved_failures[window] = failures + 1
                     if failures + 1 == self.GIVE_UP:
                         log(f"{printable(s['name'])}: could not move window {wid} off a reserved workspace, left where it is")
 
@@ -2016,15 +2019,15 @@ class MacDaemon:
                 clients[s["socket"]] = client_pids(s["socket"], procs)
                 if clients[s["socket"]] is None:
                     self.blind, clients[s["socket"]] = True, {}
-            for pid, created in clients[s["socket"]].get(s["name"], {}).items():
-                wid = window_of([pid], procs, mine)
-                if wid is None:
-                    continue
-                if pending and s["key"] in pending and created > pending[s["key"]]["until"]:
+            attached = clients[s["socket"]].get(s["name"], {})
+            if pending and s["key"] in pending and attached:
+                attached = [pid for pid, created in attached.items() if created <= pending[s["key"]]["until"]]
+                if not attached:  # give up only when every client attached late
                     found[s["key"]] = None
-                    continue  # another client may be the viewer we opened
+                    continue
+            wid = window_of(attached, procs, mine)
+            if wid is not None:
                 found[s["key"]] = wid
-                break
         return found
 
     def try_place(self, aero, s, sessions, state, count=False):

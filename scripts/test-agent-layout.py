@@ -718,7 +718,8 @@ elif name == "tmux":
     if args[0] == "list-clients":
         rows = state["servers"][server]["clients"]
         if "#{client_created}" in args[-1]:
-            rows = [(pid, state.get("client_created", 1), session) for pid, session in rows]
+            rows = [(pid, created[0] if created else state.get("client_created", 1), session)
+                    for pid, session, *created in rows]
     elif args[0] == "list-sessions":
         rows = [(ids[row[3]], row[1], row[3]) for row in panes if row[3] not in state.get("ended", [])]
     else:
@@ -1099,6 +1100,31 @@ class MacTests(unittest.TestCase):
         self.assertEqual(self.moves(), moved)
         self.assertEqual(self.windows()[103], "1")
 
+    def test_spread_retries_when_the_server_misses_the_poll_that_lost_a_column(self):
+        d = self.three_abreast()
+        self.widths = [1512]
+        self.change()
+        self.state["servers"]["default"]["hangs"] = True
+        self.save()
+        d.poll()
+        self.assertEqual(self.windows()[103], "1")
+        self.state["servers"]["default"]["hangs"] = False
+        self.save()
+        d.poll()
+        self.assertEqual(self.windows()[103], "2")
+
+    def test_spread_gives_up_after_twelve_polls_with_a_silent_server(self):
+        d = self.three_abreast()
+        self.widths = [1512]
+        self.change()
+        self.state["servers"]["default"]["hangs"] = True
+        self.save()
+        for _ in range(11):
+            d.poll()
+            self.assertEqual(self.mac_state()["caps"], {"1": 3})
+        d.poll()
+        self.assertEqual(self.mac_state()["caps"], {"1": 2})
+
     def test_spread_retries_a_failed_tmux_client_scan_without_moving_anything(self):
         d = self.three_abreast()
         self.widths = [1512]
@@ -1235,6 +1261,25 @@ class MacTests(unittest.TestCase):
         self.assertEqual(next(iter(self.mac_state()["pending"].values()))["polls"], d.GIVE_UP - 1)
         d.poll()
         self.assertEqual((len(self.opened()), self.mac_state()["pending"]), (1, {}))
+
+    def test_late_manual_attach_does_not_cancel_an_unlisted_viewer(self):
+        now = self.clock()
+        d = self.daemon_setup([("a", "ls", 1)], projects=[{"name": "ls", "paths": ["~/src/ls"], "workspace": 3}])
+        d.WAIT = 0
+        self.change(client_created=int(now[0]) + 5)
+        d.poll()
+        now[0] += 90
+        self.change()
+        viewer = self.state["windows"].pop()
+        self.state["windows"].append({"window-id": 7, "app-name": "Ghostty", "app-pid": 7000, "workspace": "4"})
+        self.state["procs"] += [[7000, 1, "ghostty"], [7001, 7000, "tmux"]]
+        self.state["servers"]["default"]["clients"].append([7001, "a", int(now[0])])
+        self.save()
+        d.poll()
+        self.assertEqual([v["polls"] for v in self.mac_state()["pending"].values()], [1])
+        self.change(windows=self.state["windows"] + [viewer])
+        d.poll()
+        self.assertEqual((self.windows(), self.mac_state()["pending"]), ({7: "4", 101: "3"}, {}))
 
     def test_daemon_leaves_a_new_manual_attach_after_an_aerospace_outage_alone(self):
         now = self.clock()
@@ -1487,6 +1532,29 @@ class MacTests(unittest.TestCase):
             d.poll()
             self.assertEqual(len(self.moves()), moved + 3)
             self.assertEqual(sum("off a reserved workspace" in c.args[0] for c in log.call_args_list), 1)
+
+    def test_reserved_move_limit_survives_an_omission_but_not_id_reuse(self):
+        d = self.daemon_setup([("a", "ls", 1)], reserved_workspaces=[1])
+        d.GIVE_UP = 1
+        d.poll()
+        self.change(fail_moves={"2": 1})
+        self.state["windows"][0]["workspace"] = "1"
+        self.save()
+        d.poll()
+        self.change()
+        windows = self.state["windows"]
+        self.change(windows=[])
+        d.poll()
+        self.change(windows=windows)
+        d.poll()
+        self.assertEqual(self.windows()[101], "1")
+        windows[0]["app-pid"] = 7000
+        self.change(windows=windows)
+        self.state["procs"] += [[7000, 1, "ghostty"], [7001, 7000, "tmux"]]
+        self.state["servers"]["default"]["clients"] = [[7001, "a"]]
+        self.save()
+        d.poll()
+        self.assertEqual(self.windows()[101], "2")
 
     def test_daemon_moves_only_its_viewers_off_a_reserved_workspace(self):
         d = self.daemon_setup([("a", "ls", 1), ("mine", "ls", 2)], reserved_workspaces=[1])
