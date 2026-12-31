@@ -84,7 +84,8 @@ rollout_catalog:
             common/tasks/pre_flight_checks.yml, common/tasks/load_secrets.yml,
             common/tasks/ssh_lockout_guard.yml, common/tasks/config_ssti_guard.yml, common/tasks/csb_detect.yml,
             common/tasks/csb-report.yml]
-    user_paths: [roles/desktop/tasks/macos_bar.yml, roles/desktop/files/mac-temps.swift,
+    user_paths: [roles/desktop/tasks/macos_bar.yml, roles/desktop/tasks/linux_widgets.yml,
+                 roles/desktop/files/mac-temps.swift,
                  roles/desktop/templates/sketchybar*, roles/desktop/templates/i3status*]
     risk: low
     # scroll-direction is macOS-only here: a sway-only Linux host has no GNOME to check, and --only treats SKIP as failed
