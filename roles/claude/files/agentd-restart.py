@@ -73,7 +73,7 @@ def read_marker(path):
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
                 raise Refused("not a plain file of this user's")
             data = json.loads(handle.read(65536))
-    except (OSError, ValueError) as why:
+    except (OSError, ValueError, RecursionError) as why:  # the last: a deeply nested file within the cap overflows the decoder
         raise Refused("unreadable: %s" % recover.clean(why, 120))
     if (not isinstance(data, dict) or data.get("v") != 1
             or any(type(data.get(key)) is not kind for key, kind in FIELDS.items())):
@@ -96,6 +96,8 @@ def turns_since(transcript, at):
             when = datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")).timestamp()
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
+        except RecursionError:  # nested past what the decoder reads: whether it is a turn is unknown
+            raise Refused("a transcript record cannot be read")
         return when > at + 1  # AT is whole seconds
     return True  # no turn found at all: not the transcript the marker was written from
 
@@ -116,23 +118,39 @@ def own_files(marker, record):
 
 def mode_now(transcript):
     """The latest permission mode the transcript records, else None. It reads back through the whole file in blocks: output
-    after a change to a stricter mode can be longer than any one tail, and the change must still be seen."""
+    after a change to a stricter mode can be longer than any one tail, and the change must still be seen. A line is read
+    whole only when it mentions the key, so a long record of output costs one block, not its length."""
+    key = b"permissionMode"
     with open(transcript, "rb") as handle:
-        end = handle.seek(0, os.SEEK_END)
-        carry = b""  # the cut first line of the block after this one, which finishes this block's last line
-        while end > 0:
-            start = max(0, end - TAIL)
+        pos = line_end = handle.seek(0, os.SEEK_END)  # line_end: where the line being scanned ends
+        keyed, head = False, b""  # that line mentions the key in the blocks seen; head: its first bytes seen (a key cut by a block)
+        while pos > 0:
+            start = max(0, pos - TAIL)
             handle.seek(start)
-            parts = (handle.read(end - start) + carry).split(b"\n")
-            carry, lines = (parts[0], parts[1:]) if start else (b"", parts)
-            for line in reversed(lines):
-                try:
-                    mode = json.loads(line).get("permissionMode") if b"permissionMode" in line else None
-                except (ValueError, AttributeError):
-                    continue
-                if isinstance(mode, str):
-                    return mode
-            end = start
+            block = handle.read(pos - start)
+            cut = len(block)
+            while True:
+                nl = block.rfind(b"\n", 0, cut)
+                first = nl + 1  # the line's start in this block
+                keyed = keyed or block.find(key, first, cut) >= 0 or key in block[max(first, cut - len(key) + 1):cut] + head
+                if nl < 0 and start:  # the line starts in an earlier block
+                    head = (block[first:first + len(key) - 1] + head)[:len(key) - 1]
+                    break
+                if keyed:
+                    handle.seek(start + nl + 1)
+                    try:
+                        mode = json.loads(handle.read(line_end - start - nl - 1)).get("permissionMode")
+                    except (ValueError, AttributeError):  # a line torn by a write in progress
+                        mode = None
+                    except RecursionError:  # nested past what the decoder reads: the mode it may hold is unknown
+                        raise Refused("a transcript record that names the permission mode cannot be read")
+                    if isinstance(mode, str):
+                        return mode
+                line_end, keyed, head = start + nl, False, b""
+                if nl < 0:
+                    break
+                cut = nl
+            pos = start
     return None
 
 
@@ -152,6 +170,8 @@ def check(marker, records, now):
     if now - marker["at"] < MARKER_MIN_AGE:
         raise Refused("the marker was only just written")
     found = [r for r in records if r["id"] == marker["session_id"]]
+    if len(found) > 1:  # the same conversation id listed on two accounts: the marker's own pid says which (none: it ended)
+        found = [r for r in found if r["pid"] == marker["pid"]] or found
     if not found:
         raise Refused("the session is not listed as running")
     if len(found) != 1 or found[0]["pid"] != marker["pid"]:
@@ -191,8 +211,15 @@ def number(value):
 
 
 def text(value):
-    """A string with no control character: a name with a NUL cannot be an argument, and would stop every other restart."""
-    return isinstance(value, str) and not any(ord(c) < 32 or ord(c) == 127 for c in value)
+    """A string that can be an argument: no control character (a NUL) and encodable by the file system's rules (a lone surrogate
+    that cannot be would stop every other restart)."""
+    if not isinstance(value, str) or any(ord(c) < 32 or ord(c) == 127 for c in value):
+        return False
+    try:
+        os.fsencode(value)
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def sound(entry):
@@ -377,28 +404,35 @@ def process(path, opts, ledger, only):
         record = check(marker, opts.records(), time.time())
         session = target(marker, record, opts)
     except Gone as why:
-        if not opts.dry_run:
-            give_up(path, claim)
-        return True, "%s: given up, %s" % (label, why)
+        lost = None if opts.dry_run else discard(path, claim, marker)
+        return True, "%s: given up, %s%s" % (label, why, "; " + lost if lost else "")
     except Refused as why:
         return True, "%s: not restarted, %s" % (label, why)
     if opts.dry_run:
         return True, "%s: would restart it through agent-start %s" % (label, session)
     try:  # the claim: the rename fails when the hook cancelled the marker first
         os.rename(path, claim)
-        os.utime(claim)
     except OSError:
         return True, "%s: the marker was cancelled" % label
     try:
-        # again on the claimed file: a new marker may have taken the name in between
-        marker = read_marker(claim)
+        # again on the claimed file: a new marker may have taken the name in between (another account's, or a later turn's),
+        # and that one was never judged: it goes back for the next run
+        read = marker
+        try:
+            marker = read_marker(claim)
+        except Refused as why:  # a new marker may be the one that cannot be read now: back it goes, for the next run to judge
+            return True, "%s: not restarted, %s" % (label, handed_back(claim, path, why))
+        if marker != read:
+            lost = put_back(claim, path)
+            return True, "%s: %s" % (label, lost) if lost else None
+        os.utime(claim)  # the claim's age starts now, not at the marker's
         # before the check for turns: agent-start refuses if the transcript grew after this
         size = os.path.getsize(marker["transcript"])
         record = check(marker, opts.records(), time.time())
         session = target(marker, record, opts)
         ledger.allowed(marker["handoff"], time.time())
     except (Refused, OSError) as why:
-        give_up(None, claim)
+        give_up(claim)
         return True, "%s: given up, %s" % (label, why)
     key = marker["handoff"]
     ledger.note(key, time.time())  # before acting: a run that dies part way still counts
@@ -409,15 +443,49 @@ def process(path, opts, ledger, only):
         ledger.pending(key, None)
     if outcome in ("failed", "unresumed"):
         ledger.halt(key, time.time())
-    give_up(None, claim)  # spent: a resumed session is asked again only after the halt's marker checks
+    give_up(claim)  # spent: a resumed session is asked again only after the halt's marker checks
     return outcome == "done", "%s: %s" % (label, said)
 
 
-def give_up(path, claim):
-    """Delete the claim (or claim the marker first): the hook then treats it as an executor that gave up."""
+def put_back(claim, path):
+    """Return a claimed marker that belongs to another session to its name, unless a newer one has taken it. None when
+    done; else the reason it could not be (the claim is kept: the hook lets it go after two hours)."""
     try:
-        if path is not None:
-            os.rename(path, claim)
+        os.link(claim, path)
+    except FileExistsError:
+        pass  # a newer marker took the name: this one is stale
+    except OSError as why:
+        return "could not hand a newer marker back (kept as %s): %s" % (claim.name, why.strerror or why)
+    give_up(claim)
+    return None
+
+
+def discard(path, claim, read):
+    """give_up for the marker READ earlier: claim it first, and a different one that another account's hook (or a later turn)
+    put under the name since was never judged, so it goes back for the next run."""
+    try:
+        os.rename(path, claim)
+    except OSError:
+        return
+    try:
+        marker = read_marker(claim)
+    except Refused as why:
+        return handed_back(claim, path, why)  # the marker may be a newer one that cannot be read now
+    if marker != read:
+        return put_back(claim, path)
+    give_up(claim)
+    return None
+
+
+def handed_back(claim, path, why):
+    """The claim sent back to its name after it could not be read: WHY, with the reason when that failed too."""
+    lost = put_back(claim, path)
+    return "%s; %s" % (why, lost) if lost else str(why)
+
+
+def give_up(claim):
+    """Delete the claim: the hook then treats it as an executor that gave up."""
+    try:
         claim.unlink()
     except OSError:
         pass

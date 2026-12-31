@@ -17,6 +17,24 @@ SCRIPT = ROOT / 'roles/claude/files/agentd-restart.py'
 OLD = '3fa9c1d2-0000-4000-8000-123456789abc'
 NEW = 'c0ffee00-2222-4000-8000-123456789abc'
 NAME = 'claude-personal-proj-t1'
+TAIL = 4 << 20  # the script's block size
+# runs the script with a disk that errors: hard links fail, or opening a claimed marker does (loads its sibling tools from
+# beside it, as `load` does)
+FAULTS = {'link': 'os.link = broken\n',
+          # the decoder's own limit depends on the Python build and the C stack (a 100000-deep record overflows on one and
+          # parses on another), so stand in for it: a record that opens two brackets or nests more than 1000 levels cannot be read
+          'deep': 'import json\nreal = json.loads\ndef loads(data, *args, **kwargs):\n'
+                  '    if isinstance(data, bytes) and (data[:2] == b"[[" or data.count(b"{") + data.count(b"[") > 1000):\n'
+                  '        raise RecursionError()\n'
+                  '    return real(data, *args, **kwargs)\njson.loads = loads\n',
+          'both': 'os.link = broken\nreal = os.open\ndef opener(path, *args, **kwargs):\n    if str(path).endswith(".claimed"):\n'
+                  '        broken()\n    return real(path, *args, **kwargs)\nos.open = opener\n',
+          'claim': 'real = os.open\ndef opener(path, *args, **kwargs):\n    if str(path).endswith(".claimed"):\n        broken()\n'
+                   '    return real(path, *args, **kwargs)\nos.open = opener\n'}
+RUNNER = ('import errno, os, runpy, sys\n'
+          'def broken(*args, **kwargs):\n    raise OSError(errno.EIO, "injected")\n{fault}'
+          'sys.argv = sys.argv[1:]\nsys.path.insert(0, os.path.dirname(sys.argv[0]))\n'
+          'runpy.run_path(sys.argv[0], run_name="__main__")\n')
 
 # `claude agents --json`: the sessions in $HOME/agents-<config dir name>.json
 CLAUDE = '#!/bin/sh\ncat "$HOME/agents-${CLAUDE_CONFIG_DIR##*/}.json" 2>/dev/null || echo "[]"\n'
@@ -114,12 +132,13 @@ class RestartTests(unittest.TestCase):
         path.chmod(0o600)
         return path
 
-    def run_it(self, *args):
+    def run_it(self, *args, fault=None):
         env = dict(os.environ, HOME=str(self.home), AGENTD_CLAUDE=str(self.bin / 'claude'),
                    AGENTD_AGENT_START=str(self.bin / 'agent-start'),
                    AGENTD_BACK_WAIT='2', AGENTD_STAY='0')
         env.pop('AGENTD_AGENT_START_STATE', None)
-        return subprocess.run([sys.executable, '-I', str(SCRIPT), *args], env=env, capture_output=True, text=True, timeout=60)
+        command = [sys.executable, '-I', *(['-c', RUNNER.format(fault=FAULTS[fault])] if fault else []), str(SCRIPT), *args]
+        return subprocess.run(command, env=env, capture_output=True, text=True, timeout=60)
 
     def calls(self, log='starter.log'):
         path = self.home / log
@@ -199,6 +218,74 @@ class RestartTests(unittest.TestCase):
         with self.transcript.open('a') as handle:
             handle.write(json.dumps({'type': 'permission-mode', 'permissionMode': 'auto'}) + '\n')
         self.assertIn('would restart', self.run_it('--dry-run').stdout)
+
+    def test_a_mode_record_cut_by_a_block_boundary_is_still_seen(self):
+        meta = self.home / '.local/state/agent-start' / NAME / 'meta'
+        meta.write_text(f'pair=claude/personal\nstart={self.cwd}\nmode=auto\n')
+        mode = json.dumps({'type': 'permission-mode', 'permissionMode': 'plan'})
+        when = datetime.fromtimestamp(self.now - 5, timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+        turn = json.dumps({'type': 'assistant', 'timestamp': when}) + '\n'
+        for cut in (3, 7, 14):  # bytes of the key that are in the earlier block
+            after = (len(mode) + 1 - mode.index('permissionMode') - cut)  # from the key's cut to the end of the mode line
+            filler = TAIL - after - len(turn)
+            pad = json.dumps({'type': 'system', 'content': ''})
+            record = json.dumps({'type': 'system', 'content': 'x' * (filler - len(pad) - 1)}) + '\n'
+            self.entries(('assistant', -5))
+            with self.transcript.open('a') as handle:
+                handle.write(mode + '\n' + record + turn)
+            self.marker()
+            self.assertIn('it is in plan mode now', self.run_it().stdout, cut)
+            self.assertEqual(self.calls(), [])
+
+    def test_a_long_record_without_the_key_is_not_assembled_to_look_for_it(self):
+        self.entries(('assistant', -5))
+        with self.transcript.open('a') as handle:
+            handle.write(json.dumps({'type': 'permission-mode', 'permissionMode': 'plan'}) + '\n')
+            handle.write(json.dumps({'type': 'system', 'content': 'x' * (10 * TAIL)}) + '\n')
+        probe = ('import importlib.util, sys, tracemalloc\n'
+                 'spec = importlib.util.spec_from_file_location("agentd_restart", sys.argv[1])\n'
+                 'module = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(module)\n'
+                 'tracemalloc.start()\nmode = module.mode_now(sys.argv[2])\nprint(mode, tracemalloc.get_traced_memory()[1])\n')
+        out = subprocess.run([sys.executable, '-I', '-c', probe, str(SCRIPT), str(self.transcript)], capture_output=True, text=True,
+                             timeout=60, env=dict(os.environ, HOME=str(self.home)))
+        mode, peak = out.stdout.split()
+        self.assertEqual(mode, 'plan', out.stderr)
+        self.assertLess(int(peak), 3 * TAIL)  # a block and its copies, not the 10 blocks of the record
+
+    def test_a_record_nested_too_deep_to_read_is_a_refusal_not_a_crash(self):
+        meta = self.home / '.local/state/agent-start' / NAME / 'meta'
+        meta.write_text(f'pair=claude/personal\nstart={self.cwd}\nmode=auto\n')
+        when = datetime.fromtimestamp(self.now - 5, timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+        deep = '{"permissionMode":' * 2000 + '1' + '}' * 2000  # older than the block the turns are read from
+        self.transcript.write_text('\n'.join([deep, json.dumps({'type': 'system', 'content': 'x' * (5 << 20)}),
+                                              json.dumps({'type': 'assistant', 'timestamp': when})]) + '\n')
+        self.marker()
+        result = self.run_it(fault='deep')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-500:])
+        self.assertIn('cannot be read', result.stdout)
+        self.assertEqual((self.calls(), self.left()), ([], ['.json']))
+
+    def test_a_record_nested_too_deep_among_the_recent_turns_is_a_refusal_not_a_crash(self):
+        deep = '{"a":' * 2000 + '1' + '}' * 2000
+        with self.transcript.open('a') as handle:
+            handle.write(deep + '\n')
+        self.marker()
+        result = self.run_it(fault='deep')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-500:])
+        self.assertIn('a transcript record cannot be read', result.stdout)
+        self.assertEqual((self.calls(), self.left()), ([], ['.json']))
+
+    def test_a_marker_nested_too_deep_to_read_does_not_stop_the_markers_after_it(self):
+        self.fresh()
+        folder = self.handoff.parent / 'restart-ready'
+        folder.mkdir(exist_ok=True)
+        deep = folder / ('0' * 16 + '.json')  # sorts before the valid marker
+        deep.write_text('[[1]]')  # the 'deep' fault makes the decoder give up on it, as it would on a 60 KB nesting
+        deep.chmod(0o600)
+        self.marker()
+        result = self.run_it(fault='deep')
+        self.assertEqual(result.returncode, 0, result.stderr[-500:])
+        self.assertIn(f'{NAME} restarted fresh as {NEW}', result.stdout)
 
     def test_a_marker_just_written_waits_for_the_next_run(self):
         self.marker(at=int(time.time()))
@@ -355,14 +442,16 @@ class RestartTests(unittest.TestCase):
     def test_a_damaged_ledger_entry_beside_a_good_one_stops_nothing_else(self):
         ledger = self.home / '.local/state/agentd/restarts.json'
         ledger.parent.mkdir(parents=True)
+        gone = self.ended()
         damaged = {'null': None, 'list': [1], 'empty pending': {'pending': {}}, 'text times': {'times': 'x'},
                    'pending as text': {'pending': 'x'}, 'no pid': {'pending': {'session': 's', 'id': OLD, 'at': 1}},
                    'halt as text': {'halt_until': 'later'}, 'bool time': {'times': [True]},
                    'huge pid': {'pending': {'session': 's', 'id': OLD, 'pid': 10 ** 30, 'at': 1}},
                    'huge time': {'times': [10 ** 400]}, 'nan time': {'pending': {'session': 's', 'id': OLD, 'pid': 5, 'at': float('nan')}},
                    'pid -1': {'pending': {'session': 's', 'id': OLD, 'pid': -1, 'at': 1}},
-                   'NUL in the session': {'pending': {'session': 'bad\0name', 'id': OLD, 'pid': 5, 'at': 1}},
-                   'NUL in the id': {'pending': {'session': 's', 'id': 'bad\0id', 'pid': 5, 'at': 1}}}
+                   'NUL in the session': {'pending': {'session': 'bad\0name', 'id': OLD, 'pid': gone, 'at': time.time()}},
+                   'NUL in the id': {'pending': {'session': 's', 'id': 'bad\0id', 'pid': gone, 'at': time.time()}},
+                   'surrogate in the session': {'pending': {'session': 'bad\ud800name', 'id': OLD, 'pid': gone, 'at': time.time()}}}
         ledger.write_text(json.dumps({**damaged, str(self.handoff): {'pending': {
             'session': NAME, 'id': OLD, 'pid': self.old, 'started': 'another start', 'at': time.time()}}}))
         result = self.run_it()
@@ -396,6 +485,88 @@ class RestartTests(unittest.TestCase):
         self.assertNotIn('Other', result.stdout)
         self.assertNotIn('resume Other', ' '.join(self.calls()))
         self.assertEqual(json.loads(ledger.read_text())[str(self.handoff.with_name('other.md'))]['pending']['session'], 'Other')
+
+    def test_the_same_conversation_id_on_two_accounts_still_restarts_the_one_whose_marker_it_is(self):
+        (self.home / '.claude-per2/sessions').mkdir(parents=True)
+        self.fresh()
+        self.listed(self.session())
+        self.listed(self.session(pid=self.ended() + 100000, name='Other'), home='.claude-per2')  # the same id, another pid
+        self.marker()
+        result = self.run_it(f'{OLD[:8]}@.claude')
+        self.assertIn(f'{NAME} restarted fresh as {NEW}', result.stdout)
+        self.assertEqual(len(self.calls()), 1, self.calls())
+        self.assertEqual(self.left(), [])
+
+    def test_a_marker_swapped_for_another_accounts_before_the_claim_is_handed_back(self):
+        self.swapped_before_the_claim(stale=False)
+
+    def test_a_marker_swapped_for_another_accounts_before_a_give_up_is_handed_back(self):
+        self.swapped_before_the_claim(stale=True)  # the marker read first is given up: the one found at the claim is not its own
+
+    def test_the_timers_restart_hands_back_a_marker_that_replaced_the_one_it_read(self):
+        self.swapped_before_the_claim(stale=False, selector=False)
+
+    def test_a_failed_hand_back_keeps_the_other_accounts_marker(self):
+        self.swapped_before_the_claim(stale=False, selector=False, fault='link')
+
+    def test_a_claim_that_cannot_be_read_again_hands_back_the_other_accounts_marker(self):
+        self.swapped_before_the_claim(stale=False, selector=False, fault='claim')
+
+    def test_a_give_up_whose_claim_cannot_be_read_again_hands_back_the_other_accounts_marker(self):
+        self.swapped_before_the_claim(stale=True, selector=False, fault='claim')
+
+    def test_a_failed_hand_back_after_a_give_up_keeps_the_other_accounts_marker(self):
+        self.swapped_before_the_claim(stale=True, selector=False, fault='link')
+
+    def test_a_claim_that_cannot_be_read_or_handed_back_is_kept_and_both_errors_are_reported(self):
+        self.swapped_before_the_claim(stale=False, selector=False, fault='both')
+
+    def test_a_give_up_that_cannot_read_or_hand_back_its_claim_keeps_it_and_reports_both_errors(self):
+        self.swapped_before_the_claim(stale=True, selector=False, fault='both')
+
+    def test_the_timers_give_up_hands_back_a_marker_that_replaced_the_one_it_read(self):
+        self.swapped_before_the_claim(stale=True, selector=False)  # no selector: the run for every marker, as the timer does
+
+    def swapped_before_the_claim(self, stale, selector=True, fault=None, since=None):
+        (self.home / '.claude-per2/sessions').mkdir(parents=True)
+        other = self.process()
+        self.fresh()
+        self.listed(self.session())
+        self.listed(self.session(pid=other), home='.claude-per2')  # the same conversation id on another account
+        path = self.marker(pid=other)
+        swap = self.home / 'swap.json'
+        swap.write_text(path.read_text())
+        since = since or time.time() - 600
+        os.utime(swap, (since, since))
+        swap_at = 3 if selector else 1  # the call, counted over every listing, during which the other account's hook publishes
+        self.marker(**(dict(rev='0' * 64) if stale else {}))  # the selected session's own marker
+        # the selector's listing is the first two calls (one per account home), the check before the claim the next two: the other
+        # account's hook publishes its marker under the same name during the third, after the marker was read and before the claim
+        script = (f'#!/bin/sh\necho >> "$HOME/n"\n[ "$(wc -l < "$HOME/n")" = {swap_at} ] && cp -p "{swap}" "{path}.tmp" && mv "{path}.tmp" "{path}"\n'
+                  + CLAUDE.split('\n', 1)[1])
+        (self.bin / 'claude').write_text(script)
+        result = self.run_it(*([f'{OLD[:8]}@.claude'] if selector else []), fault=fault)
+        self.assertEqual(self.calls(), [], result.stdout)
+        if fault in ('claim', 'both'):
+            self.assertIn('unreadable', result.stdout)  # the read error is reported
+        if fault in ('link', 'both'):  # the other account's marker is kept as the claim, and the run says so
+            self.assertIn('could not hand a newer marker back', result.stdout)
+            self.assertEqual(self.left(), ['.claimed'])
+            self.assertEqual(json.loads(path.with_suffix('.claimed').read_text())['pid'], other)
+            return
+        self.assertEqual(json.loads(path.read_text())['pid'], other)  # still waiting for its own account's run
+        self.assertEqual(self.left(), ['.json'])
+        self.assertLess(abs(path.stat().st_mtime - since), 5)  # its grace period is the one it had
+
+    def test_a_marker_for_an_ended_session_is_given_up_when_two_accounts_list_its_id(self):
+        (self.home / '.claude-per2/sessions').mkdir(parents=True)
+        self.fresh()
+        self.listed(self.session(pid=self.old + 100000))
+        self.listed(self.session(pid=self.old + 100001), home='.claude-per2')  # neither is the process the marker names
+        self.marker()
+        result = self.run_it()
+        self.assertIn('given up, the session runs as another process now', result.stdout)
+        self.assertEqual(self.left(), [])
 
     def test_a_selector_picks_one_session(self):
         self.marker()

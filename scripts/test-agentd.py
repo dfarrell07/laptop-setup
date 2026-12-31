@@ -3391,6 +3391,8 @@ class RoleAndSmokeTests(unittest.TestCase):
             for bad, why in (({'agentd_home': f'{home}/.claude-alias'}, 'agentd_home is a symbolic link'),
                              ({'agentd_home': f'{home}/.claude-home'}, 'agentd_home is a symbolic link'),
                              ({'agentd_home': f'{home}/.claude-elsewhere'}, 'agentd_home is a symbolic link'),
+                             ({'agentd_dir': f'{home}/.claude'}, "agentd_dir is a Claude instance's home"),
+                             ({'agentd_dir': f'{home}/.claude-alias'}, 'agentd_dir is a symbolic link'),
                              ({'agentd_dir': f'{home}/manager-link'}, 'agentd_dir is a symbolic link'),
                              ({'agentd_dir': f'{home}/manager-link/'}, 'agentd_dir is a symbolic link'),
                              ({'agentd_dir': f'{home}/parent-link/manager-link'}, 'agentd_dir is a symbolic link')):
@@ -3435,6 +3437,9 @@ class RoleAndSmokeTests(unittest.TestCase):
             with mock.patch.object(paths.os, 'stat', folded):
                 found = paths.problems(str(base / 'Alice'), str(base / 'INSTANCE'), str(base / 'ALICE'), [str(base / 'Instance')])
             self.assertEqual(found, ["agentd_dir is the owner's home directory", "agentd_home is a Claude instance's home"])
+            with mock.patch.object(paths.os, 'stat', folded):  # the folder is checked against the instances like the home
+                found = paths.problems(str(base / 'INSTANCE'), str(base / 'new'), str(base / 'other'), [str(base / 'Instance')])
+            self.assertEqual(found, ["agentd_dir is a Claude instance's home"])
             # different directories are different paths, and a missing path is compared by its resolved name
             (base / 'other').mkdir()
             self.assertEqual(paths.problems(str(base / 'other'), str(base / 'new'), str(base / 'alice'), [str(base / 'instance')]), [])
