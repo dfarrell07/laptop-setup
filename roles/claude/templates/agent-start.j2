@@ -2178,8 +2178,8 @@ $footer"
 hidden_work() {
 	local gd f left
 	gd=$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null) || { echo 'something git cannot read'; return; }
-	for f in rebase-merge rebase-apply sequencer MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD; do
-		[ ! -e "$gd/$f" ] || { echo 'a merge, rebase, cherry-pick or revert under way'; return; }
+	for f in rebase-merge rebase-apply sequencer MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_START; do
+		[ ! -e "$gd/$f" ] || { echo 'a merge, rebase, cherry-pick, revert or bisect under way'; return; }
 	done
 	left=$(git -C "$1" reflog show --format=%gs HEAD 2>/dev/null |
 		awk '$1 == "checkout:" && $4 ~ /^[0-9a-f]+$/ && length($4) >= 40 { print $4 }' | sort -u)
