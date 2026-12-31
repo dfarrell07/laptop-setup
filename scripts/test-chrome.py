@@ -1227,10 +1227,10 @@ class ShippedTaskTests(unittest.TestCase):
         self.assertNotIn('when', probe)  # macOS too
         self.assertTrue(probe['become'])
         self.assertEqual(probe['tags'], ['become'])
-        self.assertEqual(probe['environment'], {'LC_ALL': 'C'})
-        argv = probe['ansible.builtin.command']['argv']
-        script = _re.search(r"\['sh', '-c', '(.*?)', 'sh', _chrome_ext_content\]", argv, _re.S).group(1)
-        script = script.replace(r'\\n', r'\n')  # Jinja string literal
+        self.assertEqual(probe['environment'], {'LC_ALL': 'C', 'PATH': '/usr/bin:/bin:/usr/sbin:/sbin'})
+        command = probe['ansible.builtin.command']
+        self.assertEqual(command['argv'][:2], ['/bin/sh', '-c'])
+        script = command['argv'][2]
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / 'bin').mkdir()
@@ -1240,8 +1240,8 @@ class ShippedTaskTests(unittest.TestCase):
             (tmp / 'link.json').symlink_to(tmp / 'nowhere')
             # A failed lookup (ELOOP even as root) must stop the probe before it authorizes a write.
             (tmp / 'loop').symlink_to(tmp / 'loop')
-            failed = subprocess.run(['/bin/sh', '-c', script, 'sh', 'expected', str(tmp / 'loop/mine.json')],
-                                    capture_output=True, timeout=5, env=dict(os.environ, LC_ALL='C'))
+            failed = subprocess.run(['/bin/sh', '-c', script, 'sh', 'expected'], input=str(tmp / 'loop/mine.json') + '\n',
+                                    text=True, capture_output=True, timeout=5, env=dict(os.environ, LC_ALL='C'))
             self.assertNotEqual(failed.returncode, 0)
             (tmp / 'bin/rpm').write_text('#!/bin/sh\ncase "$2" in\n'
                                          '  *pkg*) echo pkg-1.0; exit 0;;\n'
@@ -1257,7 +1257,8 @@ class ShippedTaskTests(unittest.TestCase):
             names = ('mine', 'pkg', 'deb', 'broken', 'link', 'absent', 'matching', 'same')
 
             def probe_with(path):
-                out = subprocess.run(['/bin/sh', '-c', script, 'sh', 'expected', *(str(tmp / f'{n}.json') for n in names)],
+                out = subprocess.run(['/bin/sh', '-c', script, 'sh', 'expected'],
+                                     input=''.join(f"{tmp / f'{n}.json'}\n" for n in names),
                                      capture_output=True, text=True, check=True, timeout=5,
                                      env=dict(os.environ, PATH=path, LC_ALL='C')).stdout
                 return [line.split(' ')[0] + ' ' + Path(line.split(' ', 1)[1]).name for line in out.split('\n') if line]
