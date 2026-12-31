@@ -25,7 +25,9 @@ import traceback
 
 NAME = re.compile(r"^[A-Za-z0-9._-]{1,24}$")
 SAFE_WS = re.compile(r'^[^"\\;\x00-\x1f]{1,64}$')  # a workspace name safe inside "..." in a command
-WS_NAME = re.compile(r"^([0-9]{1,2})(?::([A-Za-z0-9._-]{1,24}))?$")
+# Workspaces after 10 (key 0) are letters, one key each: the ones no window-manager binding needs
+LETTERS = "ACGIMNOPTUXYZ"
+WS_NAME = re.compile(r"^([0-9]{1,2}|[" + LETTERS + r"])(?::([A-Za-z0-9._-]{1,24}))?$")
 AGENTS = {"claude", "codex", "agy"}
 TMUX_CLIENTS = {"tmux", "tmux: client"}  # a client's process name: Linux retitles it, macOS shows the binary
 # terminals with one process per window: the process tree tells which window runs which agent (footclient, kitty's
@@ -48,7 +50,7 @@ MAC_TERMINALS = {"terminal": "Terminal", "ghostty": "Ghostty", "alacritty": "Ala
 SAFE_SESSION = re.compile(r"^[A-Za-z0-9._@%+,=-]{1,64}$")
 REMOTE_CLIENTS = {"sshd", "sshd-session", "mosh-server"}  # a tmux client below one of these is not on this screen
 DEFAULTS = {"projects": [], "min_column_width": 700, "follow": True, "open_shells": True, "open_started": True,
-            "terminal": "alacritty", "outputs": {}, "exclude_sessions": [], "reserved_workspaces": [1],
+            "terminal": "alacritty", "outputs": {}, "exclude_sessions": [], "reserved_workspaces": [1],  # 1 is home
             "reopen_closed": True}  # macOS
 OUTPUT_NAME = re.compile(r"^[A-Za-z0-9_/-]{1,64}$")  # what the sway template lets through into a workspace rule
 # a browser window belongs to a project when its whole title is the project's name (Chrome: Name window), with at
@@ -69,8 +71,40 @@ START_SOCKET = HOME / ".local/state/agent-start/tmux.sock"
 # ---------------------------------------------------------------------------------------------- configuration
 
 def last_workspace():
-    """sway and i3 bind workspaces 1-10; aerospace.toml.j2 binds 1-20 on macOS."""
-    return 20 if MACOS else 10
+    """sway and i3 bind workspaces 1-10; aerospace.toml.j2 binds 1-10 and then the letters."""
+    return 10 + len(LETTERS) if MACOS else 10
+
+
+def label(n):
+    """The window manager's name for workspace number n."""
+    return str(n) if n <= 10 else LETTERS[n - 11]
+
+
+def number(name):
+    """The workspace number of a bare name; None for any other workspace."""
+    if name.isdigit():
+        return int(name) if len(name) <= 2 and int(name) <= 10 else None
+    return 11 + LETTERS.index(name) if len(name) == 1 and name in LETTERS else None
+
+
+def workspace_name(n, project):
+    """The name a project's workspace gets. Letters stay bare: swaybar would show the whole of "A:project"."""
+    return f"{n}:{project}" if n <= 10 else label(n)
+
+
+def order_sides(projects, reserved):
+    """Number the projects that name a side: work from the front in list order, personal from the back of the row
+    (workspace 10, the 0 key; further into the letters when there are more projects than that)."""
+    taken = set(reserved) | {p["workspace"] for p in projects if p.get("workspace")}
+    sided = {side: [p for p in projects if p.get("side") == side] for side in ("work", "personal")}
+    end = max(10, len(taken) + len(sided["work"]) + len(sided["personal"]))
+    free = [n for n in range(1, min(end, last_workspace()) + 1) if n not in taken]
+    for p in sided["work"]:
+        if free:
+            p["workspace"] = free.pop(0)
+    for p in sided["personal"]:
+        if free:
+            p["workspace"] = free.pop()
 
 
 def load_config(path=None):
@@ -124,12 +158,15 @@ def load_config(path=None):
         if ws is not None and (not isinstance(ws, int) or isinstance(ws, bool) or not 1 <= ws <= last or ws in numbers):
             raise ValueError(f"pinned workspaces must be distinct integers from 1 to {last}: " + p["name"])
         numbers.add(ws)
+        if p.get("side") not in (None, "work", "personal") or (p.get("side") and ws is not None):
+            raise ValueError("a project takes side (work or personal) or a pinned workspace: " + p["name"])
         paths = p.get("paths", [])
         if not isinstance(paths, list) or not all(isinstance(x, str) and x.startswith(("/", "~/")) for x in paths):
             raise ValueError("project paths must be absolute or start with ~/: " + p["name"])
         if ws in reserved:  # the reservation wins over a pin
             log(f"config: {p['name']} is pinned to reserved workspace {ws}: the pin is ignored")
             del p["workspace"]
+    order_sides(config["projects"], reserved)
     return config
 
 
@@ -380,8 +417,8 @@ class Model:
         return d
 
     def ws_number(self, name):
-        m = re.match(r"([0-9]{1,2})(?=:|$)", name or "")  # as the compositor reads it, whatever label follows
-        return int(m.group(1)) if m else None
+        m = re.match(r"([0-9]{1,2}|[" + LETTERS + r"])(?=:|$)", name or "")  # as the compositor reads it
+        return number(m.group(1)) if m else None
 
     def ws_project(self, name):
         m = WS_NAME.match(name or "")
@@ -422,31 +459,35 @@ def target_workspace(model, project, config):
     pins = {p["workspace"]: p["name"] for p in config["projects"] if p.get("workspace")}
 
     def adoptable(name):
-        n = model.ws_number(name)
-        return name.isdigit() and n is not None and n not in claimed | reserved and pins.get(n, project) == project \
+        n = number(name)
+        return n is not None and n not in claimed | reserved and pins.get(n, project) == project \
             and all(w["project"] == project for w in model.agents(ws=name))
 
     def empty(name):
         node = model.workspaces[name]
         return not node.get("nodes") and not node.get("floating_nodes")
 
+    def adopt(bare):
+        name = workspace_name(number(bare), project)
+        return name, bare if name != bare else None
+
     pinned = next((n for n, name in pins.items() if name == project), None)
     if pinned and pinned not in claimed:
-        if str(pinned) in model.workspaces:
-            return f"{pinned}:{project}", str(pinned)  # a pin wins: other projects' agents there move when placed
+        if label(pinned) in model.workspaces:
+            return adopt(label(pinned))  # a pin wins: other projects' agents there move when placed
         if not any(model.ws_number(n) == pinned for n in model.workspaces):
-            return f"{pinned}:{project}", None
-    held = sorted({w["workspace"] for w in model.agents(project) if adoptable(w["workspace"])}, key=int)
+            return workspace_name(pinned, project), None
+    held = sorted({w["workspace"] for w in model.agents(project) if adoptable(w["workspace"])}, key=number)
     if held:
-        return f"{held[0]}:{project}", held[0]
+        return adopt(held[0])
     for n in range(1, last_workspace() + 1):
         if n in claimed | reserved or pins.get(n, project) != project:
             continue
         here = [name for name in model.workspaces if model.ws_number(name) == n]
         if not here:
-            return f"{n}:{project}", None
-        if here == [str(n)] and empty(str(n)):
-            return f"{n}:{project}", str(n)
+            return workspace_name(n, project), None
+        if here == [label(n)] and empty(label(n)):
+            return adopt(label(n))
     return None, None
 
 
@@ -1914,7 +1955,7 @@ class MacDaemon:
             mine = placed_windows(state, windows)
             there = {str(w.get("workspace")) for w in windows if w["window-id"] in mine}
             state["projects"] = {p: kept for p, ns in state["projects"].items()
-                                 if (kept := [n for n in ns if p in alive or str(n) in there])}
+                                 if (kept := [n for n in ns if p in alive or label(n) in there])}
             # a window AeroSpace leaves out of one list is still ours while its application runs
             listed = {str(w["window-id"]) for w in windows}
             procs = ps_procs() if set(state["apps"]) - listed else {}
@@ -1970,7 +2011,7 @@ class MacDaemon:
     def clear_reserved(self, aero, sessions, state):
         """A viewer of ours (one the daemon placed, or titled as one) on a reserved workspace moves to its project's;
         any other window there is left alone."""
-        reserved = {str(n) for n in self.config["reserved_workspaces"]}
+        reserved = {label(n) for n in self.config["reserved_workspaces"]}
         windows = self.windows(aero) if reserved else None
         if windows is None:
             return
@@ -2123,7 +2164,7 @@ class MacDaemon:
 
     def columns(self, aero, number):
         """How many windows a workspace takes side by side on its monitor."""
-        return max(1, min(MAX_COLUMNS, self.width(aero, str(number)) // self.config["min_column_width"]))
+        return max(1, min(MAX_COLUMNS, self.width(aero, label(number)) // self.config["min_column_width"]))
 
     def capacities(self, aero, widths):
         """Columns of the workspaces AeroSpace lists on known monitors."""
@@ -2131,7 +2172,7 @@ class MacDaemon:
         found = {}
         for w in spaces or []:
             ws, at = str(w.get("workspace")), w.get("monitor-id")
-            if ws.isdigit() and isinstance(at, int) and 1 <= at <= len(widths):
+            if number(ws) is not None and isinstance(at, int) and 1 <= at <= len(widths):
                 found[ws] = max(1, min(MAX_COLUMNS, widths[at - 1] // self.config["min_column_width"]))
         return found
 
@@ -2145,26 +2186,26 @@ class MacDaemon:
         mine += sorted(n for n in owned.get(project, []) if n not in mine)  # the pinned first
         mine = [n for n in mine if n not in reserved]
         for n in mine:
-            if here[str(n)] < self.columns(aero, n):
+            if here[label(n)] < self.columns(aero, n):
                 return n
         taken = {n for ns in owned.values() for n in ns} | set(pins) | reserved
         after = max(mine, default=0)  # next to the project's others
         order = [*range(after + 1, last + 1), *range(1, after + 1)]
-        number = next((n for n in order if n not in taken and not here[str(n)]), None)
-        if number is None:
-            number = min((n for n in range(1, last + 1) if n not in reserved),
-                         key=lambda n: (here[str(n)] >= self.columns(aero, n), here[str(n)], n not in mine, n))
-            log(f"no free workspace for {project}: it shares workspace {number}")
-        return number
+        chosen = next((n for n in order if n not in taken and not here[label(n)]), None)
+        if chosen is None:
+            chosen = min((n for n in range(1, last + 1) if n not in reserved),
+                         key=lambda n: (here[label(n)] >= self.columns(aero, n), here[label(n)], n not in mine, n))
+            log(f"no free workspace for {project}: it shares workspace {label(chosen)}")
+        return chosen
 
     def place(self, aero, s, wid, sessions, shown, windows, state, only_room=False):
         """Move one window to a workspace of its project that has room; False to try again later. only_room: never to
         a full one."""
         project = s["project"] or SESSION_PROJECT
         where = {w["window-id"]: str(w.get("workspace")) for w in windows}
-        number = self.choose(aero, project, wid, windows, state["projects"])
-        ws = self.last = str(number)
-        if only_room and sum(str(w.get("workspace")) == ws and w["window-id"] != wid for w in windows) >= self.columns(aero, number):
+        chosen = self.choose(aero, project, wid, windows, state["projects"])
+        ws = self.last = label(chosen)
+        if only_room and sum(str(w.get("workspace")) == ws and w["window-id"] != wid for w in windows) >= self.columns(aero, chosen):
             return False
         # an AeroSpace window that is already there sits next to whatever had focus: move it to the end of the row
         if where.get(wid) == ws:
@@ -2176,7 +2217,7 @@ class MacDaemon:
             return False
         state["hop"].pop(str(wid), None)
         owned = [n for n in state["projects"].get(project, []) if n not in self.config["reserved_workspaces"]]
-        state["projects"][project] = owned if number in owned else [*owned, number]
+        state["projects"][project] = owned if chosen in owned else [*owned, chosen]
         state["apps"][str(wid)] = next((w.get("app-pid") for w in windows if w["window-id"] == wid), None)
         aerospace_run(aero, "balance-sizes", "--workspace", ws)
         return True
@@ -2197,9 +2238,9 @@ class MacDaemon:
             if wid not in mine:
                 continue
             ws = next((str(w.get("workspace")) for w in windows if w["window-id"] == wid), "")
-            if not ws.isdigit() or ws in stuck or (check is not None and ws not in check):
+            if number(ws) is None or ws in stuck or (check is not None and ws not in check):
                 continue
-            if sum(str(w.get("workspace")) == ws for w in windows) > self.columns(aero, ws):
+            if sum(str(w.get("workspace")) == ws for w in windows) > self.columns(aero, number(ws)):
                 if not self.place(aero, s, wid, sessions, shown, windows, state, only_room=True):
                     done = False
                     stuck.add(ws)  # an older window does not go in its place

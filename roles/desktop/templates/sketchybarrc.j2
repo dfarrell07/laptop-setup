@@ -29,8 +29,8 @@ plugins={{ ansible_facts['user_dir'] }}/.config/sketchybar/plugins
 # AeroSpace triggers these (aerospace.toml.j2: exec-on-workspace-change, on-focus-changed, on-mode-changed)
 "$sketchybar" --add event aerospace_workspace_change --add event aerospace_mode_change
 
-# Workspaces: the ones aerospace.toml.j2 binds (alt-1..alt-0, ctrl-alt-1..ctrl-alt-0, alt-minus), in order
-{% for ws in range(1, 21) | list + ['S'] %}
+# Workspaces: the ones aerospace.toml.j2 binds (alt-1..alt-0, alt-<letter>, alt-minus), in order
+{% for ws in range(1, 11) | list + 'ACGIMNOPTUXYZ' | list + ['S'] %}
 "$sketchybar" --add item ws.{{ ws }} left --set ws.{{ ws }} label={{ ws }} drawing=off \
   click_script="{{ ansible_facts['user_dir'] }}/.local/bin/aerospace workspace {{ ws }}"
 {% endfor %}
