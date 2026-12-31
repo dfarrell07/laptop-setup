@@ -2962,7 +2962,6 @@ class Ensure(Snapshot):
         self.assertFalse((self.state / SWARM.ENSURE_FILE).exists())
         # mutant: the switch ignored, a disabled ensure would start the agent
         mutant = self.mutant(("    plan_only = args.plan or not enabled\n", "    plan_only = args.plan\n"),
-                             ("                if switched_off(settings):\n", "                if False:\n"),  # the look before each attempt
                              ("                if switched_off(settings):  # again", "                if False:  # again"))  # and before the launch
         self.settings['ensure_enabled'] = False
         self.save_settings()
@@ -3345,7 +3344,7 @@ class Ensure(Snapshot):
         self.assertEqual((data['result'], self.calls()), ('failed', []))
         self.assertEqual(self.read_book(), {'starts': {'chief': []}, 'refused': {}, 'dead': {'chief': since}, 'stalled': {}, 'limited': {}})
         # mutant: no second look
-        mutant = self.mutant(("                    if again is False or again is None or again[0] == 'running' or not again[1]:\n",
+        mutant = self.mutant(("                    if again is None or again[0] == 'running' or not again[1]:\n",
                               "                    if False:\n"))
         self.log.write_text('')
         self.book(dead={'chief': time.time() - SWARM.DEAD_GRACE - 5})
@@ -3648,6 +3647,41 @@ class Ensure(Snapshot):
         code, _, err = self.cli('ensure', '--json')
         self.assertEqual((code, 'chief is still running' in err), (1, True), err)
 
+    def test_repair_specs_without_a_start(self):
+        specs = self.state / SWARM.ENSURE_SPECS
+        specs.write_text('{')
+        self.row('running')
+        self.ensure('--plan', expect=0)
+        self.assertEqual(specs.read_text(), '{')
+        _, data, err = self.ensure(expect=1)
+        self.assertIn('is damaged', err)
+        self.assertEqual(data['reasons']['damaged-specs'], 1)
+        self.assertEqual(json.loads(specs.read_text()), {'chief': {'session': CHIEF_SESSION, 'spec': ''}})
+        _, data, err = self.ensure(expect=1)
+        self.assertNotIn('damaged', err)
+        self.assertIn('unknown definition', data['agents'][0]['why'])
+        self.assertEqual(self.calls(), [])
+
+    def test_unrecorded_swarm_session_is_distinct_from_damage(self):
+        specs = self.state / SWARM.ENSURE_SPECS
+        specs.write_text('{}')
+        self.row('running')
+        _, data, err = self.ensure(expect=1)
+        self.assertNotIn('damaged', err)
+        self.assertIn('unrecorded', err)
+        self.assertNotIn('damaged-specs', data['reasons'])
+        self.assertEqual(json.loads(specs.read_text())['chief']['spec'], '')
+
+    def test_dead_swarm_session_with_no_agent_is_reported_even_without_records(self):
+        session = 'claude-personal-other-gone'
+        self.row('exited:1', name=session)
+        _, data, err = self.ensure('--plan', expect=0)
+        self.assertEqual(data['dropped'], [{'name': 'gone', 'session': session}])
+        self.assertNotIn('still running', err)
+        self.assertIn(session, err)
+        self.row('exited:1', pair='claude/personal', name=session)
+        self.assertEqual(self.ensure('--plan')[1]['dropped'], [])
+
     def test_damaged_specs_keep_dropped_and_conflicting_sessions_visible(self):
         specs = self.state / SWARM.ENSURE_SPECS
         self.row('running', name='claude-personal-elsewhere-chief')
@@ -3655,6 +3689,9 @@ class Ensure(Snapshot):
             specs.write_text(damaged)
             _, data, err = self.ensure(expect=1)
             self.assertIn(SWARM.ENSURE_SPECS, err)
+            self.assertEqual((data['agents'][0]['state'], self.calls()), ('blocked', []))
+            _, data, err = self.ensure(expect=1)
+            self.assertNotIn('damaged', err)
             self.assertEqual((data['agents'][0]['state'], self.calls()), ('blocked', []))
         self.row('running')
         self.assertIn('definition', self.ensure(expect=1)[1]['agents'][0]['why'])
@@ -3746,6 +3783,42 @@ class Ensure(Snapshot):
         self.assertEqual(self.calls(), [])
         self.sessions()
         self.assertTrue(self.ensure('--plan', expect=0)[1]['start_possible'])
+
+    def test_failed_revive_probe_prevents_all_starts(self):
+        run = subprocess.run
+
+        def probe(argv, **kwargs):
+            if argv[1:] == ['revive', '--dry-run']:
+                if isinstance(failure, Exception):
+                    raise failure
+                return failure
+            return run(argv, **kwargs)
+
+        for failure in (subprocess.CompletedProcess([], 1, '', ''), subprocess.TimeoutExpired('revive', 60), OSError()):
+            with self.subTest(failure=failure), mock.patch.object(SWARM, 'awake_seconds', lambda: 300), \
+                    mock.patch.object(subprocess, 'run', probe):
+                _, data, err = self.ensure(expect=1)
+                self.assertIn('warning: agent-start revive --dry-run', err)
+                self.assertFalse(data['start_possible'])
+                self.assertEqual(self.calls(), [])
+
+    def test_twin_appearing_during_an_earlier_start_holds_the_next_agent(self):
+        self.data['machines']['m1']['agents'].append(dict(CHIEF, name='second', title='Second'))
+        self.resign(2)
+        self.apply()
+        start = SWARM.start_standing
+
+        def start_then_twin(*args):
+            result = start(*args)
+            self.sessions('byhand running no 2026-12-16T04:55:29Z 5m 1m claude/personal Second /x\n')
+            return result
+
+        with mock.patch.object(SWARM, 'start_standing', start_then_twin):
+            _, data, _ = self.ensure(expect=1)
+        self.assertEqual(len(self.calls()), 1)
+        self.assertIn('byhand', data['agents'][1]['why'])
+        self.assertFalse(data['start_possible'])
+        self.assertFalse(self.read_book()['starts'].get('second'))
 
     def test_no_agent_starts_beside_a_kept_session_of_its_title_that_revive_brings_back(self):
         # after a reboot revive and the first ensure run side by side: the kept session is not running yet when ensure looks
@@ -4890,6 +4963,7 @@ class Role(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout[-2000:] + result.stderr[-2000:])
         text = (self.out / 'agent-swarm').read_text()
         self.assertIn('exec "$PY" -I "$LIBEXEC/agent-swarm.py" "$@"', text)
+        self.assertNotIn('starts and schedules nothing', text)
         self.assertNotIn('--config', text)
         if shutil.which('shellcheck'):
             check = subprocess.run(['shellcheck', '-s', 'bash', str(self.out / 'agent-swarm')], capture_output=True, text=True)

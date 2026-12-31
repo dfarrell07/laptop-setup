@@ -1,7 +1,7 @@
 #!/bin/bash
 # {{ ansible_managed }}
-# agent-swarm: the declared agents of this machine, in one signed spec (docs/agent-swarm.md in laptop-setup). This
-# phase validates, signs and snapshots the spec; it starts and schedules nothing. Runs with Ansible's own python3,
+# agent-swarm: the declared agents of this machine, in one signed spec (docs/agent-swarm.md in laptop-setup). The
+# ensure command starts and stops standing sessions. Runs with Ansible's own python3,
 # which has PyYAML. bash 3.2 compatible (macOS).
 set -u
 PY={{ ansible_facts.get('python', {}).get('executable', 'python3') | quote }}
