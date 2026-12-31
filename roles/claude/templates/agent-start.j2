@@ -1925,7 +1925,11 @@ resume_session() {
 		# a turn begun since the caller looked (input typed while this waited for the lock) would be lost
 		if [ -n "$RESTART_TRANSCRIPT" ]; then
 			# someone at the terminal may have a half-typed message, which idle does not show
-			! typed_lately "$s" || { unlock; die "refused: someone typed at the terminal of $s within the hour, or a control-mode client is attached"; }
+			# only a clear no goes on: tmux not answering leaves a half-typed message possible
+			local tl=0
+			typed_lately "$s" || tl=$?
+			[ "$tl" != 0 ] || { unlock; die "refused: someone typed at the terminal of $s within the hour, or a control-mode client is attached"; }
+			[ "$tl" = 1 ] || { unlock; die "refused: tmux did not say whether someone typed at the terminal of $s"; }
 			[ "$(wc -c 2>/dev/null < "$RESTART_TRANSCRIPT" | tr -d ' ')" = "$RESTART_SIZE" ] ||
 				{ unlock; die "refused: the conversation of $s moved since it was checked"; }
 		fi
