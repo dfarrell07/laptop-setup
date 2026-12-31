@@ -25,7 +25,7 @@ import traceback
 
 NAME = re.compile(r"^[A-Za-z0-9._-]{1,24}$")
 SAFE_WS = re.compile(r'^[^"\\;\x00-\x1f]{1,64}$')  # a workspace name safe inside "..." in a command
-WS_NAME = re.compile(r"^(\d{1,2})(?::([A-Za-z0-9._-]{1,24}))?$")
+WS_NAME = re.compile(r"^([0-9]{1,2})(?::([A-Za-z0-9._-]{1,24}))?$")
 AGENTS = {"claude", "codex", "agy"}
 TMUX_CLIENTS = {"tmux", "tmux: client"}  # a client's process name: Linux retitles it, macOS shows the binary
 # terminals with one process per window: the process tree tells which window runs which agent (footclient, kitty's
@@ -380,7 +380,7 @@ class Model:
         return d
 
     def ws_number(self, name):
-        m = re.match(r"(\d{1,2})(?=:|$)", name or "")  # as the compositor reads it, whatever label follows
+        m = re.match(r"([0-9]{1,2})(?=:|$)", name or "")  # as the compositor reads it, whatever label follows
         return int(m.group(1)) if m else None
 
     def ws_project(self, name):
