@@ -2446,9 +2446,31 @@ class HeadlessSwayTests(unittest.TestCase):
         self.layout.tidy()  # nothing reserved yet: the project takes 1
         self.assertIn("1:alpha", self.shape())
         self.window("plain")
+        self.window(al.SHELL_TITLE + "alpha")  # one the daemon opened: a fresh tidy knows it by its title
         self.config["reserved_workspaces"] = [1]
+        flattened = []
+        real = self.layout.ipc.run
+        self.layout.ipc.run = lambda *c: flattened.extend(x for x in c if x.endswith("move right")) or real(*c)
         self.layout.tidy()
-        self.assertEqual(self.shape(), {"1": ["plain"], "2:alpha": ["A1"]})
+        self.assertEqual(self.shape(), {"1": ["plain"], "2:alpha": [("tabbed", ["A1", "agent: shell alpha"])]})
+        self.assertEqual(flattened, [])
+
+    def test_tidy_leaves_nested_windows_on_a_reserved_workspace(self):
+        self.msg("workspace number 1")
+        self.window("A1", "alpha")
+        self.layout.tidy()
+        self.window("x")
+        self.msg("splitv")
+        self.window("y")
+        self.msg("splith")
+        self.window("z")
+        before = self.shape()["1:alpha"]
+        self.config["reserved_workspaces"] = [1]
+        sent = []
+        real = self.layout.ipc.run
+        self.layout.ipc.run = lambda *c: sent.extend(c) or real(*c)
+        self.layout.flatten()
+        self.assertEqual((self.shape()["1:alpha"], sent), (before, []))
 
     def test_tidy_opens_one_shell_per_project(self):
         self.config["open_shells"] = True

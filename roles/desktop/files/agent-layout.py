@@ -621,7 +621,9 @@ class Layout:
                 return {"kind": "agent" if project else "other", "project": project, "root": root, "pid": pid,
                         "agent_pid": agent, "order": started_at(self.procs[agent]["start"])}
             # a shell agent-layout opened: by its pid here, or by the title it opened with (another process did)
-            project = self.shell_pids.get(pid) or self.title_hints.get(w["id"])
+            # (the title as it is now serves a one-shot `tidy`, which saw neither)
+            project = self.shell_pids.get(pid) or self.title_hints.get(w["id"]) \
+                or (title[len(SHELL_TITLE):] if title.startswith(SHELL_TITLE) else None)
             return {"kind": "shell", "project": project, "pid": pid}
         if w["app"] in BROWSER_APPS:
             name = BROWSER_SUFFIX.sub("", title)
@@ -720,7 +722,8 @@ class Layout:
         for _ in range(3):  # a move can re-wrap its neighbours, so look again until nothing is left too deep
             m = self.tree_model()
             deep = [cid for cid, w in sorted(m.windows.items()) if m.depth(cid) > MAX_DEPTH and not w["floating"]
-                    and (not ws or w["workspace"] == ws) and m.ws_project(w["workspace"])]
+                    and (not ws or w["workspace"] == ws) and m.ws_project(w["workspace"])
+                    and m.ws_number(w["workspace"]) not in self.config["reserved_workspaces"]]
             if not deep:
                 return  # only project workspaces: another workspace's layout is none of its business
             for cid in deep:
