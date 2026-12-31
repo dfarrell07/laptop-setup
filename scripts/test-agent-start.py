@@ -2462,14 +2462,16 @@ class AgentStartSwarm(AgentStartBase):
         git('add', '.', cwd=src)
         git('commit', '-qm', 'slow checkout', cwd=src)
         git('push', '-q', 'origin', 'HEAD:main', cwd=src)
-        git('config', 'filter.slow.smudge', 'sleep 30; cat', cwd=src)
+        began = self.work / 'checkout-began'
+        git('config', 'filter.slow.smudge', f'touch {began}; sleep 30; cat', cwd=src)
         args = self.run_args(dir=src, extra=['--via', 'swarm'])
         cut = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), *args], env=self.env(), cwd=self.work,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         session = 'claude-personal-src-t1'
         worktree = self.state() / f'worktrees/{session}.swarm0'
         locked = src / f'.git/worktrees/{worktree.name}/locked'
-        self.assertTrue(wait_for(lambda: locked.exists() and (worktree / '.git').exists()), 'git never began the worktree')
+        # the filter runs once git has written its whole record of the worktree: killed before that, the folder is not listed
+        self.assertTrue(wait_for(lambda: began.exists() and locked.exists() and (worktree / '.git').exists()), 'git never began the worktree')
         os.killpg(cut.pid, signal.SIGKILL)  # a power cut, or ensure's own time limit
         cut.wait()
         git('config', 'filter.slow.smudge', 'cat', cwd=src)
