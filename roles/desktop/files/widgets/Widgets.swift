@@ -71,7 +71,9 @@ final class BoardView: NSView {
     var board = Board(generated: 0, cards: [])  // 0: nothing read yet
     let narrow: CGFloat = 420, wide: CGFloat = 1050, gap: CGFloat = 14, pad: CGFloat = 14, line: CGFloat = 20
     // the beach has the room a wide screen leaves beside the lists
-    var scenic: CGFloat { min(max(bounds.width * 0.27, narrow), 660) }
+    var scenic: CGFloat { max(min(max(bounds.width * 0.27, narrow), 660), bounds.width - narrow - wide - gap * 2) }
+    // what a note under an animal's name has for its one line: the card less its padding and the picture
+    var noteRoom: CGFloat { scenic - pad * 2 - 42 }
     override var isFlipped: Bool { true }
 
     func text(_ s: String, _ rect: NSRect, _ type: Type, _ color: NSColor, bold: Bool = false,
@@ -414,8 +416,9 @@ final class BoardView: NSView {
     }
 
     // of what stands over the rows: the title, or the picture that holds it
+    var stretch: CGFloat = 0  // what the lists leave of the column: the picture takes it
     func head(_ card: Card) -> CGFloat {
-        if card.scene != nil { return min(max(bounds.height * 0.35, 424), 600) }
+        if card.scene != nil { return min(max(bounds.height * 0.35, 424), 600) + stretch }
         return card.bare == true ? pad - 6 : pad + 24
     }
 
@@ -466,28 +469,34 @@ final class BoardView: NSView {
     func arrange(_ cards: [Card]) -> [(Card, NSRect)] {
         var placed: [(Card, NSRect)] = []
         var cards = cards
+        stretch = 0
         if bounds.height < 1000 {
             for i in cards.indices where cards[i].scene != nil { cards[i].rows.removeAll { $0.chart != nil } }
         }
         if bounds.height < 800 { cards = cards.map { compact($0, scenic) } }
-        let beside = bounds.width - scenic - narrow - gap * 4, three = beside >= 600  // else too narrow to read a list in
+        // edge to edge: no margin around the columns, only a gap between them
+        let beside = bounds.width - scenic - narrow - gap * 2, three = beside >= 600  // else too narrow to read a list in
         let middle = min(wide, three ? beside : beside + narrow + gap)
-        let start = three ? gap + (beside - middle) / 2 : gap, first = scenic
+        let start: CGFloat = 0
+        let first = three && !cards.contains { $0.column == 2 } ? bounds.width - narrow - gap : scenic  // nothing waits: no hole
         var weather = cards.filter { $0.column == nil }
         let waiting = cards.filter { $0.column == 2 }
         let agents = cards.filter { $0.column == 3 }
         // Drop spare animals from the bottom before dropping any notes.
-        func over(_ cards: [Card]) -> Bool { cards.reduce(gap) { $0 + height($1, first) + gap } > bounds.height }
+        func over(_ cards: [Card]) -> Bool { cards.reduce(0) { $0 + height($1, first) + gap } - gap > bounds.height }
         for i in weather.indices {
             let noted = weather[i].rows.indices.filter { weather[i].rows[$0].season != nil && weather[i].rows[$0].note != nil }
             for j in noted { weather[i].rows[j].tall = true }
             while over(weather), let last = weather[i].rows.lastIndex(where: { $0.spare == true }) { weather[i].rows.remove(at: last) }
             for j in weather[i].rows.indices.reversed() where over(weather) { weather[i].rows[j].tall = nil }
         }
-        var y = gap
+        if weather.count == 1, weather[0].scene != nil {
+            stretch = max(0, bounds.height - height(weather[0], first))
+        }
+        var y: CGFloat = 0
         func stack(_ cards: [Card], _ x: CGFloat, _ width: CGFloat) {  // each may take what the later ones leave of an even share
             for (i, card) in cards.enumerated() {
-                let room = bounds.height - y - gap, share = room / CGFloat(cards.count - i)
+                let room = bounds.height - y, share = room / CGFloat(cards.count - i)
                 let later = cards.dropFirst(i + 1).reduce(0) { $0 + min(height($1, width), share) + gap }
                 guard let part = cut(card, width, to: min(height(card, width), room - later)),
                       height(part, width) <= room else { continue }  // never off the screen
@@ -496,12 +505,12 @@ final class BoardView: NSView {
             }
         }
         stack(weather, start, first)
-        y = gap
+        y = 0
         let x = start + first + gap
         if three {
             for card in waiting {  // the whole height, its notes on two lines where that has room for them
                 var large = card
-                let full = NSRect(x: x, y: gap, width: middle, height: bounds.height - gap * 2)
+                let full = NSRect(x: x, y: 0, width: middle, height: bounds.height)
                 for i in large.rows.indices where card.rows[i].name != nil {
                     large.rows[i].tall = true
                     if height(large, middle) > full.height { large.rows[i].tall = card.rows[i].tall }
@@ -2050,6 +2059,20 @@ extension BoardView {
 }
 
 let arguments = Array(CommandLine.arguments.dropFirst())
+// `fit`: every line on stdin must go on one line under an animal's name on this screen; the ones that do not, and 1
+if arguments == ["fit"] {
+    guard let screen = NSScreen.screens.first else { exit(2) }
+    let board = BoardView(frame: NSRect(origin: .zero, size: screen.visibleFrame.size))
+    var long = 0, widest: CGFloat = 0, count = 0
+    while let text = readLine() {
+        let width = ceil(board.size(text, .small).width)
+        widest = max(widest, width)
+        count += 1
+        if width > board.noteRoom { print("\(Int(width)) > \(Int(board.noteRoom)): \(text)"); long += 1 }
+    }
+    print("\(count) lines, widest \(Int(widest)) of \(Int(board.noteRoom)) points, \(long) too long")
+    exit(long > 0 ? 1 : 0)
+}
 guard arguments.count == 4 else {
     FileHandle.standardError.write("usage: desktop-widgets PYTHON collect.py CONFIG.json OUT.json\n".data(using: .utf8)!)
     exit(2)
