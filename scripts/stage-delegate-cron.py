@@ -131,7 +131,7 @@ def private_prompts(directory=None):
                 raise SystemExit('unsafe parent of delegate_prompts_dir')
         info = folder.lstat()
     except FileNotFoundError:
-        print(f'no folder {folder}: using the public prompts', file=sys.stderr)
+        print(f'no folder {ascii(str(folder))}: using the public prompts', file=sys.stderr)
         return None
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
         raise SystemExit('delegate_prompts_dir must be a plain folder you own, writable only by you')

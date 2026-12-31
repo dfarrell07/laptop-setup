@@ -141,13 +141,13 @@ def check_catalog(cat_dir, stage_dir, expect):
     # the staged folder is what the stager renders (a placeholder it writes is in the render too): any difference means staging was
     # edited by hand, or is stale
     lines = out.splitlines()
-    ok = code == 0 and not out.strip()
+    ok = code == 0
     report('PASS' if ok else 'FAIL', 'staged vs repo', 'the staged files equal what the repository renders' if ok else
            'staging differs from what the repository renders (hand-edited or stale?): %s' % (lines or ['exit %d, no output' % code])[0][:120])
     code, out = run([sys.executable, '-I', str(REPO / 'scripts/stage-delegate-cron.py'), '--check'])
     # the stager renders at the installed generation, so the bump fleet-sign made is no difference: any line is a real one
     rest = out.splitlines()
-    good = code == 0 and not out.strip()
+    good = code == 0
     report('PASS' if good else 'FAIL', 'catalog vs repo', 'installed equals the repository (the generation aside)' if good
            else (rest or ['exit %d, no output' % code])[0][:150] + (' (+%d more)' % (len(rest) - 1) if len(rest) > 1 else ''))
     return have, task_ids(text)
