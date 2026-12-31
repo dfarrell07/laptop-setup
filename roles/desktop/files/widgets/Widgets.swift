@@ -196,20 +196,25 @@ final class BoardView: NSView {
             NSBezierPath(roundedRect: NSRect(x: x(from), y: rect.minY + 31, width: x(to) - x(from), height: foot - rect.minY - 31),
                          xRadius: 5, yRadius: 5).fill()
         }
-        var last = ""  // the wind's side is named where it changes
-        let room = hours.count > 1 ? x(hours[1].at) - x(hours[0].at) - 14 : rect.width  // up to the next arrow
+        let sand = rgb(0xcbb08e)
         text("N\u{2191}", NSRect(x: rect.minX - 2, y: rect.minY + 15, width: 26, height: 15), .small, dim)
+        // under it the key to the arrows' colors: blown from the sea, or out to it
+        if hours.contains(where: { $0.shore == "on" || $0.shore == "off" }) {
+            text("on", NSRect(x: rect.minX - 2, y: rect.minY + 26, width: 26, height: 13), .small, water)
+            text("off", NSRect(x: rect.minX - 2, y: rect.minY + 36, width: 26, height: 13), .small, sand)
+        }
         for hour in hours {
             if let rain = hour.rain, rain >= 0.3 {  // the likelier, the taller
                 water.withAlphaComponent(0.3).setFill()
                 NSRect(x: max(x(hour.at) - 2, rect.minX), y: foot - CGFloat(rain) * 16, width: 4, height: CGFloat(rain) * 16).fill()
             }
             let at = x(hour.at)
-            guard at - 18 >= rect.minX + 14, at + 20 <= rect.maxX + 8 else { continue }  // clear of the north key
+            guard at - 18 >= rect.minX, at + 20 <= rect.maxX + 8 else { continue }
             icon(hour.icon, NSRect(x: at - 18, y: rect.minY, width: 15, height: 15), 9)
             text(hour.temp, NSRect(x: at - 1, y: rect.minY, width: 26, height: 15), .small, plain)
-            guard let mph = hour.mph, let from = hour.from else { continue }
-            let color = hour.shore == "on" ? water : hour.shore == "off" ? rgb(0xcbb08e) : dim
+            // the first arrow gives way to the north key
+            guard let mph = hour.mph, let from = hour.from, at - 16 >= rect.minX + 18 else { continue }
+            let color = hour.shore == "on" ? water : hour.shore == "off" ? sand : dim
             let turn = CGFloat((from + 180) * .pi / 180), middle = NSPoint(x: at - 11, y: rect.minY + 22.5)
             func point(_ ahead: CGFloat, _ side: CGFloat) -> NSPoint {
                 NSPoint(x: middle.x + ahead * sin(turn) + side * cos(turn), y: middle.y - ahead * cos(turn) + side * sin(turn))
@@ -219,11 +224,7 @@ final class BoardView: NSView {
             for corner in [point(-4, 3), point(-2, 0), point(-4, -3)] { arrow.line(to: corner) }
             color.setFill()
             arrow.fill()
-            let side = hour.shore ?? ""
-            let named = "\(mph) \(side)", fits = size(named, .small).width * 1.06 <= room
-            text(side == last || side == "side" || !fits ? mph : named,
-                 NSRect(x: at - 3, y: rect.minY + 15, width: 36, height: 15), .small, color)
-            last = side
+            text(mph, NSRect(x: at - 3, y: rect.minY + 15, width: 36, height: 15), .small, color)
         }
         func at(_ time: Double, _ value: Double) -> NSPoint {
             let up = chart.high > chart.low ? (value - chart.low) / (chart.high - chart.low) : 0.5
@@ -257,7 +258,8 @@ final class BoardView: NSView {
             NSBezierPath(ovalIn: NSRect(x: point.x - 2, y: point.y - 2, width: 4, height: 4)).fill()
             let when = String(mark.text.split(separator: " ").last ?? ""), feet = mark.detail ?? ""
             let first = ceil(size(when, .small).width * 1.06), wide = first + 4 + ceil(size(feet, .small).width) + 2
-            let left = min(max(point.x - wide / 2, rect.minX), rect.maxX - wide), y = high ? point.y - 16 : point.y + 3
+            let left = min(max(point.x - wide / 2, rect.minX + (high ? 22 : 0)), rect.maxX - wide)
+            let y = high ? point.y - 16 : point.y + 3
             text(when, NSRect(x: left, y: y, width: first, height: 13), .small, plain, bold: true)
             text(feet, NSRect(x: left + first + 4, y: y, width: wide - first - 4, height: 13), .small, dim)
         }
@@ -375,7 +377,7 @@ final class BoardView: NSView {
                 text(mark.detail ?? "", slot.offsetBy(dx: mark.icon == nil ? 0 : 7, dy: rect.maxY - 11), .small, dim, align: .center)
             }
             if let symbol = mark.icon {
-                let left = min(max(point.x - (labelled ? 14 : 6), rect.minX), rect.maxX - 12)
+                let left = min(max(point.x - (labelled ? 14 : 6), rect.minX), rect.maxX - (labelled ? 31 : 12))
                 icon(symbol, NSRect(x: left, y: rect.maxY - 10, width: 12, height: 12), 9, color: dim)
             }
             if mark.value == chart.marks.map(\.value).max() || mark.value == chart.marks.map(\.value).min() {
