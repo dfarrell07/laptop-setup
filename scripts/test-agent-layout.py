@@ -662,7 +662,6 @@ class PlacementTests(unittest.TestCase):
 
 
 class NoCompositorTests(unittest.TestCase):
-    @unittest.skipIf(sys.platform == "darwin", "sway/i3 only: macOS has no compositor to reach")
     def test_a_shell_is_known_by_the_terminals_own_title_only(self):
         with tempfile.TemporaryDirectory() as root:
             def project(*argv):
@@ -673,7 +672,9 @@ class NoCompositorTests(unittest.TestCase):
             for launch in al.TERMINALS.values():
                 self.assertEqual(project(*launch["shell"](al.SHELL_TITLE + "alpha", "/tmp")), "alpha")
             self.assertIsNone(project("foot", "tool", "--title", al.SHELL_TITLE + "alpha"))
+            self.assertIsNone(project("foot", "--title", al.SHELL_TITLE + "alpha", "tool"))  # a command's window
 
+    @unittest.skipIf(sys.platform == "darwin", "sway/i3 only: macOS has no compositor to reach")
     def test_status_without_a_compositor_is_one_line_not_a_traceback(self):
         """Only the connection is caught: the commands themselves still fail loudly on a bug."""
         with tempfile.TemporaryDirectory() as home:
@@ -2459,7 +2460,7 @@ class HeadlessSwayTests(unittest.TestCase):
         self.window("plain")
         # one the daemon opened, retitled by its shell since: a fresh tidy knows it by how it was started
         self.procs.append(subprocess.Popen(
-            ["foot", "--title", al.SHELL_TITLE + "alpha", "sh", "-c", "printf '\\033]0;renamed\\007'; sleep 3600"],
+            ["foot", "--title", al.SHELL_TITLE + "alpha", "--working-directory", str(self.home), "sh", "-c", "printf '\\033]0;renamed\\007'; sleep 3600"],
             env=self.env, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         self.assertTrue(self._until(lambda: self.find("renamed")))
         self.config.update(reserved_workspaces=[1], open_shells=True)
@@ -2477,7 +2478,7 @@ class HeadlessSwayTests(unittest.TestCase):
     def shell(self, project):
         title = al.SHELL_TITLE + project
         self.procs = getattr(self, "procs", []) + [subprocess.Popen(
-            ["foot", "--title", title, "sleep", "3600"], env=self.env, start_new_session=True,
+            ["foot", "--title", title, "--working-directory", str(self.home), "sleep", "3600"], env=self.env, start_new_session=True,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)]
         self.assertTrue(self._until(lambda: self.find(title)))
 
@@ -2509,6 +2510,13 @@ class HeadlessSwayTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.layout.tidy()
         self.assertEqual(opened, [])
+
+    def test_tidy_takes_a_shell_off_a_labelled_reserved_workspace(self):
+        self.msg('workspace "1:Home desk"')
+        self.shell("alpha")
+        self.config["reserved_workspaces"] = [1]
+        self.layout.tidy()
+        self.assertEqual(self.shape().get("2:alpha"), ["agent: shell alpha"], self.shape())
 
     def test_tidy_leaves_nested_windows_on_a_reserved_workspace(self):
         self.msg("workspace number 1")

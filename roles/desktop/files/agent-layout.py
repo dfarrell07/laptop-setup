@@ -170,7 +170,7 @@ def shell_project(pid, root="/proc"):
     except OSError:
         return None
     # the launcher's own option, first: not one of a program the terminal runs
-    if argv[1:2] == ["--title"] and argv[2:] and argv[2].startswith(SHELL_TITLE):
+    if argv[1:2] == ["--title"] and argv[3:4] == ["--working-directory"] and argv[2].startswith(SHELL_TITLE):
         return argv[2][len(SHELL_TITLE):]
     return None
 
@@ -380,7 +380,7 @@ class Model:
         return d
 
     def ws_number(self, name):
-        m = WS_NAME.match(name or "")
+        m = re.match(r"(\d{1,2})(?=:|$)", name or "")  # as the compositor reads it, whatever label follows
         return int(m.group(1)) if m else None
 
     def ws_project(self, name):
