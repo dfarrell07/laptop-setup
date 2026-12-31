@@ -196,6 +196,11 @@ class WorkspaceTests(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
+    def test_only_ascii_digits_number_a_workspace(self):
+        m = model(Tree().workspace("1", (5, 1)), {})
+        self.assertIsNone(m.ws_number("\uff12:Home desk"))  # fullwidth 2: unnumbered to the compositor
+        self.assertEqual(m.ws_number("2:Home desk"), 2)
+
     def test_existing_name_wins(self):
         m = model(Tree().workspace("4:evpn").workspace("1", (5, 1)), {5: ("agent", "evpn")})
         self.assertEqual(al.target_workspace(m, "evpn", CONFIG), ("4:evpn", None))
