@@ -1519,7 +1519,8 @@ if "stalled: no-answer" in reasons:
 dropped = plan.get("dropped") if plan is not None and isinstance(plan.get("dropped"), list) else []
 for d in dropped:
     if isinstance(d, dict):
-        print("dropped from the spec, still running: %s (agent-start stop %s)" % (clean(d.get("name", "-"), 40), clean(d.get("session", "-"), 80)))
+        state = "dead" if d.get("state") == "dead" else "still running"
+        print("dropped from the spec, %s: %s (agent-start stop %s)" % (state, clean(d.get("name", "-"), 40), clean(d.get("session", "-"), 80)))
 errors = st.get("errors") if isinstance(st.get("errors"), list) else []
 for e in errors:
     print("error: %s" % clean(e, 300))
