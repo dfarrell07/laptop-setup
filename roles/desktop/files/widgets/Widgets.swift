@@ -259,6 +259,10 @@ final class BoardView: NSView {
         }
     }
 
+    func detailWidth(_ detail: String, _ type: Type) -> CGFloat {
+        detail.isEmpty ? 0 : 12 + size(detail, type).width
+    }
+
     func draw(_ row: Row, _ rect: NSRect) {
         let color = row.color.flatMap { colors[$0] } ?? plain
         let detail = row.detail ?? ""
@@ -321,7 +325,7 @@ final class BoardView: NSView {
             text(note, NSRect(x: rect.minX + wide, y: rect.minY + 2, width: max(end - rect.minX - wide, 0), height: line), .small, dim)
         } else {
             let beside: Type = row.color == "dim" && row.left == nil && !detail.isEmpty ? .small : .body  // a heading's
-            let taken = detail.isEmpty ? 0 : 12 + size(detail, beside).width
+            let taken = detailWidth(detail, beside)
             var start = rect.minX
             if let name = row.icon {
                 let spot = NSRect(x: rect.minX, y: rect.minY, width: 18, height: 17)
@@ -417,28 +421,38 @@ final class BoardView: NSView {
         card.rows.reduce(head(card) + pad) { $0 + height($1, width - pad * 2) }
     }
 
+    func alerts(_ card: Card) -> Int {
+        card.rows.prefix { $0.color == "warn" || $0.color == "bad" }.count
+    }
+
     // Without the picture, put current conditions after the alerts and before the other beach notes.
-    func compact(_ card: Card) -> Card {
+    func compact(_ card: Card, _ width: CGFloat) -> Card {
         guard let scene = card.scene else { return card }
         var small = card
         small.scene = nil
         var summary: [Row] = []
         let now = [scene.air?.text, scene.wind?.text].compactMap { $0 }.joined(separator: " · ")
-        if !now.isEmpty { summary.append(Row(text: now, detail: scene.air?.detail)) }
+        if let air = scene.air, let wind = scene.wind,
+           size(now, .body).width + detailWidth(air.detail, .body) > width - 2 * pad {
+            summary.append(Row(text: air.text, detail: air.detail))
+            summary.append(Row(text: wind.text))
+        } else if !now.isEmpty {
+            summary.append(Row(text: now, detail: scene.air?.detail))
+        }
         if let tide = scene.tide { summary.append(Row(text: tide.until, detail: tide.level)) }
-        let at = small.rows.firstIndex { $0.color == nil } ?? small.rows.count
-        small.rows.insert(contentsOf: summary, at: at)
+        small.rows.insert(contentsOf: summary, at: alerts(card))
         return small
     }
 
     // the card with the rows that fit in h, the last line counting the others; none when no row would be under its title
     func cut(_ card: Card, _ width: CGFloat, to h: CGFloat) -> Card? {
         if height(card, width) <= h { return card }
-        var used = head(card) + pad + line
+        let minimum = head(card) + pad + line
+        var used = minimum
         let rows = Array(card.rows.prefix { used += height($0, width - pad * 2); return used <= h })
         // The calendar can leave less room than the screen height suggests. Keep alerts ahead of the picture.
-        if card.scene != nil && (rows.isEmpty || card.rows.dropFirst(rows.count).contains(where: { $0.color != nil })) {
-            return cut(compact(card), width, to: h)
+        if card.scene != nil && (minimum > h || rows.count < alerts(card)) {
+            return cut(compact(card, width), width, to: h)
         }
         if rows.isEmpty && card.scene == nil { return nil }  // a picture says something by itself
         var part = card
@@ -453,7 +467,7 @@ final class BoardView: NSView {
         if bounds.height < 1000 {
             for i in cards.indices where cards[i].scene != nil { cards[i].rows.removeAll { $0.chart != nil } }
         }
-        if bounds.height < 800 { cards = cards.map(compact) }
+        if bounds.height < 800 { cards = cards.map { compact($0, scenic) } }
         let beside = bounds.width - scenic - narrow - gap * 4, three = beside >= 600  // else too narrow to read a list in
         let middle = min(wide, three ? beside : beside + narrow + gap)
         let start = three ? gap + (beside - middle) / 2 : gap, first = scenic
