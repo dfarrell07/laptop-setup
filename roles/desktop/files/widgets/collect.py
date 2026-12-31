@@ -771,11 +771,12 @@ def todo_card(cache, now=None):
     names = Counter(name.partition(' [')[0] for name, *_ in steps)
     groups = {label: [] for _, label, _ in NEEDS}
     for name, needs, _, what in steps:
-        short = name.partition(' [')[0]
+        short, _, who = name.partition(' [')
+        if names[short] > 1 and who:  # keep the account visible when a long step name is cut
+            short = f'[{who} {short}'
         note = clause(what)
         label = next(label for words, label, _ in NEEDS if re.search(words, needs, re.I))
-        groups[label].append(row(brief(note), 'dim' if note.startswith('NOT READY') else None,
-                                 name=name if names[short] > 1 else short))
+        groups[label].append(row(brief(note), 'dim' if note.startswith('NOT READY') else None, name=short))
     rows = []
     for _, label, symbol in NEEDS:
         steps = sorted(groups[label], key=lambda r: 'color' in r)  # not ready last, else in the order to run them

@@ -707,7 +707,7 @@ class CollectTests(unittest.TestCase):
             card = collect.todo_card(cache)
         self.assertEqual(card['title'], 'Waiting on you  2')
         self.assertEqual([(r['name'], r['text']) for r in card['rows']],
-                         [('renew [work, Session]', 'Renew work'), ('renew [home, Session]', 'Renew home')])
+                         [('[work, Session] renew', 'Renew work'), ('[home, Session] renew', 'Renew home')])
 
     def test_a_note_that_fits_its_column_is_not_cut(self):
         note = 'Replace every one of the old bulbs in the long upstairs hallway, then the two by the back door'
@@ -973,6 +973,17 @@ if CommandLine.arguments[1] == "icons" {
 view.board = try! JSONDecoder().decode(Board.self, from: FileManager.default.contents(atPath: CommandLine.arguments[1])!)
 view.frame = NSRect(x: 0, y: 0, width: Double(CommandLine.arguments[2])!, height: Double(CommandLine.arguments[3])!)
 for (card, rect) in view.arrange(view.board.cards) {
+    if CommandLine.arguments.last == "rows" {
+        let width = rect.width - 2 * view.pad
+        for row in card.rows {
+            if row.name != nil {
+                view.draw(row, NSRect(x: 0, y: 0, width: width, height: view.height(row, width)))
+            } else {
+                print(row.text, row.detail ?? "", separator: "|")
+            }
+        }
+        continue
+    }
     if let scene = card.scene {
         let image = NSImage(size: rect.size)
         image.lockFocus()
@@ -1001,12 +1012,19 @@ class LayoutTests(unittest.TestCase):
                 print(s, ceil(self.size(s, type).width), rect.width, separator: "|")
             }
             let style = NSMutableParagraphStyle()""")
+        source = source.replace('(s as NSString).draw(with: rect', """
+            if mono && CommandLine.arguments.last == "rows" {
+                let cell = ("M" as NSString).size(withAttributes: [.font: font]).width
+                print(s.prefix(Int(rect.width / cell) - 1))  // reserve one character for the ellipsis
+            }
+            (s as NSString).draw(with: rect""")
         (cls.folder / 'main.swift').write_text(source.split('let arguments = Array(CommandLine.arguments.dropFirst())')[0] + LAYOUT)
         subprocess.run(['swiftc', str(cls.folder / 'main.swift'), '-o', str(cls.folder / 'layout')], check=True, timeout=300)
 
-    def placed(self, cards, width, height):
+    def placed(self, cards, width, height, *, rows=False):
         (self.folder / 'board.json').write_text(json.dumps({'cards': cards}))
-        return subprocess.run([str(self.folder / 'layout'), str(self.folder / 'board.json'), str(width), str(height)], check=True,
+        args = [str(self.folder / 'layout'), str(self.folder / 'board.json'), str(width), str(height)]
+        return subprocess.run(args + (['rows'] if rows else []), check=True,
                               capture_output=True, text=True, timeout=60).stdout.splitlines()
 
     CHART = {'kind': 'heat', 'start': 0, 'end': 1, 'low': 0, 'high': 1, 'runs': [], 'marks': []}
@@ -1083,6 +1101,14 @@ class LayoutTests(unittest.TestCase):
                              [f'A|{weather}|252|10|r9', f'B|{weather}|194|5|r3', f'W|{middle}|572|5|last',
                               f'G|{right}|112|3|r2'])
 
+    def test_truncated_step_names_show_the_account(self):
+        name = 'renew-the-session-for-the-desktop-widgets'
+        card = CollectTests().todo([(f'{name} [{account}, Session]', 'SSO', 'Renew') for account in ('work', 'home')])
+        for width in (1512, 1280):
+            labels = self.placed([card], width, 800, rows=True)
+            self.assertEqual([label.split(',')[0] for label in labels], ['[work', '[home'], width)
+            self.assertTrue(all(name not in label for label in labels), width)
+
     def test_every_step_shows_while_it_can_fit(self):
         self.assertEqual(self.placed([self.steps(38)], 1512, 920), ['W|448|892|38|last'])  # on one line each
         self.assertEqual(self.placed([self.steps(50)], 1512, 920)[0].split('|')[4], 'and 13 more')
@@ -1116,6 +1142,23 @@ class LayoutTests(unittest.TestCase):
             self.assertEqual(self.placed([beach], 1280, height)[0].split('|')[2:], ['92', '2', 'high in 3h'])
         del scene['tide']
         self.assertEqual(self.placed([beach], 1280, 700)[0].split('|')[3:], ['1', '10°C · 9 mph NW'])
+
+    def test_compact_wind_moves_below_a_long_storm_detail_only_when_needed(self):
+        detail, wind = 'Thunderstorm, hail, feels 32°', '14 mph NW, gusts 35 · bugs likely'
+        scene = {'air': {'text': '28°C', 'detail': detail, 'cloud': 1, 'kind': 'storm', 'heavy': True},
+                 'wind': {'speed': 14, 'text': wind}}
+        beach = {'title': 'Beach', 'scene': scene, 'rows': []}
+        self.assertEqual(self.placed([beach], 1280, 700, rows=True), [f'28°C|{detail}', f'{wind}|'])
+        self.assertEqual(self.placed([beach], 2560, 700, rows=True), [f'28°C · {wind}|{detail}'])
+
+    def test_wildlife_stays_together_and_does_not_displace_the_picture(self):
+        air = {'text': '10°C', 'detail': 'Clear', 'cloud': 0, 'kind': '', 'heavy': False}
+        animals, _ = collect.animals([{'name': 'Gannet', 'icon': 'gannet', 'chance': [90] * 12}], dt.date(2027, 1, 16))
+        beach = {'title': 'Beach', 'scene': {'air': air}, 'rows': animals}
+        self.assertEqual(self.placed([beach], 1280, 700, rows=True),
+                         ['10°C|Clear', 'Wildlife|' + animals[0]['detail'], 'Gannet|'])
+        calendar = {'title': 'Calendar', 'rows': self.LINE + self.LINE[:2]}
+        self.assertGreater(int(self.placed([beach, calendar], 1280, 800)[0].split('|')[2]), 424)
 
     def test_each_species_has_a_distinct_drawing(self):
         keys = ' '.join(SPECIES.values()).split()
