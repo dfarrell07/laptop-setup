@@ -52,6 +52,7 @@ struct Waves: Decodable { let height: Double; let period: Double; let text: Stri
 struct Tide: Decodable {
     let height: Double, low: Double, high: Double, from: Double, to: Double; let rising: Bool
     let top: String, bottom: String, level: String, togo: String, until: String
+    let station: String?
 }
 struct Scene: Decodable {
     var sun: Body?, moon: Body?, air: Air?, wind: Wind?, waves: Waves?, water_c: Double?, water: Season?
@@ -561,7 +562,7 @@ final class BoardView: NSView {
             summary.append(Row(text: now, detail: scene.air?.detail))
         }
         if let tide = scene.tide { summary.append(Row(text: tide.until, detail: tide.level)) }
-        let sea = [scene.waves.map { "\($0.text) \u{b7} \(String(format: "%.0f", $0.period)) s" },
+        let sea = [scene.waves.map { $0.period > 0 ? "\($0.text) \u{b7} \(String(format: "%.0f", $0.period)) s" : $0.text },
                    scene.water_c.map { String(format: "water %.0f\u{b0}C", $0) }].compactMap { $0 }
         if !sea.isEmpty { summary.append(Row(text: "Sea " + sea.joined(separator: " \u{b7} "))) }
         small.rows.insert(contentsOf: summary, at: alerts(card))
@@ -2197,7 +2198,7 @@ extension BoardView {
         let sea = scene.tide.map { height($0.height) } ?? (top + foot) / 2, edge = reach(sea)
         let grow = min(max(w / 420, 1), 1.6)
         let tall = CGFloat(max(scene.waves?.height ?? 0, 0)) * foot1
-        let length = CGFloat(min(max((scene.waves?.period ?? 7) * 12, 80), 112)) * grow
+        let length = CGFloat(min(max((scene.waves.flatMap { $0.period > 0 ? $0.period : nil } ?? 7) * 12, 80), 112)) * grow  // period 0: not known
         let middle = x0 + w * 0.76  // a trough, with a crest on either side
 
         // waves of the real height on the scale of the tide, that break where the water is too shallow
@@ -2325,6 +2326,10 @@ extension BoardView {
             let under = NSPoint(x: x0 + 8, y: max(down, center + 17) + 13)  // under the swing it measures
             note("predicted, above MLLW", under, false)
             figures.append(NSRect(x: x0 + 4, y: under.y - 2, width: self.size("predicted, above MLLW", .small).width * 1.15 + 8, height: 18))
+            if let station = tide.station {  // whose prediction this is
+                note(station, NSPoint(x: under.x, y: under.y + 15), false)
+                figures.append(NSRect(x: x0 + 4, y: under.y + 13, width: self.size(station, .small).width * 1.15 + 8, height: 18))
+            }
         }
         if let waves = scene.waves {  // measured where they are drawn
             let (first, second) = (middle - length / 2, middle + length / 2), crest = surface(second), trough = surface(middle)
@@ -2354,9 +2359,11 @@ extension BoardView {
                 note(depth, NSPoint(x: x - 7, y: sand(x) - 3), true)
                 figures.append(NSRect(x: x - 56, y: sand(x) - 14, width: 62, height: 28))
                 figures.append(NSRect(x: x - 5, y: sea, width: 10, height: max(sand(x) - sea, 0)))
-                figures.append(NSRect(x: middle - 26, y: trough + 18, width: 68, height: 30))
-                dial(NSPoint(x: middle - 9, y: trough + 33), 9, waves.period / 20, tint)
-                bold(every, NSPoint(x: middle + 5, y: trough + 24), .title)
+                if waves.period > 0 {
+                    figures.append(NSRect(x: middle - 26, y: trough + 18, width: 68, height: 30))
+                    dial(NSPoint(x: middle - 9, y: trough + 33), 9, waves.period / 20, tint)
+                    bold(every, NSPoint(x: middle + 5, y: trough + 24), .title)
+                }
             }
         }
         if let year = scene.water {  // among the year's lowest and highest, as the animals' chances are
