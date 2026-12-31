@@ -816,7 +816,9 @@ def tokens_card(report, now=None):
     now = now or time.time()
     accounts = report.get('accounts', [])
     # logged out first: a short screen cuts the last rows
-    rows = [row(f"{entry.get('target', '?')}  logged out", 'warn') for entry in report.get('unauthenticated') or []]
+    # delegate's own reason up to its remedy: "logged out", "not set up"
+    rows = [row(f"{entry.get('target', '?')}  {re.split(r'[:(]', str(entry.get('why') or ''))[0].strip() or 'logged out'}", 'warn')
+            for entry in report.get('unauthenticated') or []]
     subscriptions = []
     for account in accounts:
         try:
