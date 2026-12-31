@@ -1756,12 +1756,16 @@ EOF4
 # data-group, and so gh, about its folder again, which takes long on a slow network or a machine that just booted: a session
 # that is still there gets LAUNCH_WAIT seconds, one that is gone gets no more
 launch_wait() {
-	local end=$((SECONDS + LAUNCH_WAIT)) n=0
+	local end=$((SECONDS + LAUNCH_WAIT)) n=0 left
 	while [ ! -e "$1/launched" ] && [ ! -e "$1/error" ] && [ "$SECONDS" -lt "$end" ]; do
 		sleep 0.05
 		n=$((n + 1))
 		# a tmux that stops answering must not outlast the limit: ask with what is left of it
-		[ $((n % 20)) != 0 ] || PROBE_SECS=$((end > SECONDS ? end - SECONDS : 1)) probe tmux -S "$SOCK" -f /dev/null has-session -t "=$2" >/dev/null 2>&1 || [ $? = 125 ] || break # 125: no python3 to bound it, which says nothing of the session
+		[ $((n % 20)) != 0 ] || {
+			left=$((end - SECONDS))
+			[ "$left" -gt 0 ] || break
+			PROBE_SECS=$left probe tmux -S "$SOCK" -f /dev/null has-session -t "=$2" >/dev/null 2>&1 || [ $? = 125 ] || break # 125: no python3 to bound it, which says nothing of the session
+		}
 	done
 	[ -e "$1/launched" ] || {
 		cat "$1/error" 2>/dev/null || echo "it did not start within $LAUNCH_WAIT s, or ended before it did"
@@ -1857,7 +1861,7 @@ revive_tries() {
 # left running and nothing starts (never SIGKILL). A session this script did not start has no state directory here: refused.
 # The conversation is the caller's to name (agentd-recover reads it from claude agents --json); this checks only its shape.
 resume_session() {
-	local s=$1 id=$2 want=${3:-} kind=${4:-resume} sdir pane kids k i=0 SESSION start title tries
+	local s=$1 id=$2 want=${3:-} kind=${4:-resume} sdir pane kids k i=0 SESSION start title tries before
 	refuse_nested ''
 	known "$s"
 	sdir=$STATE/$s
@@ -1953,8 +1957,7 @@ resume_session() {
 		[ ! -e "$RESULTS/$s.$k" ] || mv "$RESULTS/$s.$k" "$RESULTS/$s-$(date +%s)-$$.$k"
 	done
 	rm -f "$sdir/resume" "$sdir/restart" # a mark an earlier launch never read
-	# an earlier restart's backup: a launch that fails before it writes its own would put that one back over the conversation now recorded
-	rm -f "$sdir/conversation.prev"
+	before=$(cat "$sdir/conversation" 2>/dev/null) # the conversation a failed launch goes back to, if it got as far as saving it
 	printf '%s\n' "$id" > "$sdir/$kind" || { unlock; die "cannot write $sdir/$kind"; }
 	spawn_tmux || { rm -f "$sdir/$kind"; unlock; die "could not start tmux session $s"; }
 	# this launch's own pane, read while the lock still keeps another from taking the name
@@ -1969,7 +1972,9 @@ resume_session() {
 			local erc=$?
 			# only if the new harness is gone: a slow launch may still start under the new id
 			load_live
-			if [ -f "$sdir/conversation.prev" ] && { ! alive "$s" || [ -e "$sdir/exited" ]; }; then
+			# a backup is this launch's own only when it holds the conversation recorded before it: an older one may be stale
+			if [ -n "$before" ] && [ "$(cat "$sdir/conversation.prev" 2>/dev/null)" = "$before" ] &&
+				{ ! alive "$s" || [ -e "$sdir/exited" ]; }; then
 				mv "$sdir/conversation.prev" "$sdir/conversation"
 			fi
 			exit "$erc"
@@ -2247,19 +2252,20 @@ prune_results() {
 # sign-in page).
 cleanup() {
 	local s=$1 sdir=$STATE/$1 wt top pair trusted added e harness
-	# its last screen, while there is one to take
-	[ -e "$sdir/screen.log" ] || [ ! -d "$sdir" ] ||
-		t capture-pane -p -t "=$s:" 2>/dev/null | tail -n 50 | cut -c 1-300 > "$sdir/screen.log"
+	local screen live=''
+	# its last screen, while there is one to take; kept only once the session is gone
+	[ -e "$sdir/screen.log" ] || [ ! -d "$sdir" ] || screen=$(t capture-pane -p -t "=$s:" 2>/dev/null | tail -n 50 | cut -c 1-300)
 	harness=$(harness_of "$s")
 	if ! t kill-session -t "=$s" 2>/dev/null; then
-		# a kill that failed is no proof the session is gone: its record, trust and worktree stay while tmux still has it
-		# (load_live dies when tmux cannot be asked)
-		load_live
-		if alive "$s"; then
-			echo "kept $s: tmux did not end it" >&2
+		# a kill that failed is no proof the session is gone: its record, trust and worktree stay unless tmux says it is
+		# (asked in a subshell: load_live dies when tmux cannot be asked, and that must not end this call)
+		live=$( (load_live && printf '%s\n' "$LIVE") 2>/dev/null ) && ! printf '%s\n' "$live" | grep -qxF -- "$s" || {
+			log "kept $s: tmux did not confirm it ended"
+			echo "kept $s: tmux did not confirm it ended" >&2
 			return 1
-		fi
+		}
 	fi
+	[ -z "${screen:-}" ] || [ -e "$sdir/screen.log" ] || printf '%s\n' "$screen" > "$sdir/screen.log"
 	end_harness "$s" "$harness"
 	meta_load "$sdir"
 	wt=$M_worktree top=$M_repo pair=$M_pair trusted=$M_trusted added=$(own_adds)
@@ -2913,7 +2919,7 @@ stop)
 		fi
 		! alive "$2" || kill_confirmed "$2"
 	fi
-	cleanup "$2" || { unlock; die "refused: tmux did not end $2 (it is still running; its state is kept)"; }
+	cleanup "$2" || { unlock; die "refused: $2 may still be running; its state is kept (agent-start status $2)"; }
 	log "stop $2" ;;
 reap) shift; refuse_nested ''; short_lock_wait
 	case " $* " in *" --dry-run "*) ;; *) prune_results ;; esac

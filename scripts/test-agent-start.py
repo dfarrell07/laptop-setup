@@ -1907,11 +1907,14 @@ class AgentStartListStopReap(AgentStartBase):
         hung = self.home / 'hung'
         self.data_group.write_text(f'#!/bin/sh\n[ -z "$AGENT_START_SESSION" ] || {{ touch {hung}; sleep 30; }}\necho personal\n')
         tmux = (self.bin / 'tmux').read_text()  # the server hangs once the launch began
-        (self.bin / 'tmux').write_text(tmux.replace('\n', f'\n[ ! -e {hung} ] || case "$*" in *has-session*) sleep 25 ;; esac\n', 1))
+        asked = self.home / 'asked'
+        (self.bin / 'tmux').write_text(tmux.replace(
+            '\n', f'\n[ ! -e {hung} ] || case "$*" in *has-session*) touch {asked}; sleep 25 ;; esac\n', 1))
         begun = time.monotonic()
-        self.refused(self.start(*self.run_args(content='personal', extra=['--no-worktree']), AGENT_START_LAUNCH_WAIT='2'),
-                     'it did not start within 2 s')
-        self.assertLess(time.monotonic() - begun, 15)
+        self.refused(self.start(*self.run_args(content='personal', extra=['--no-worktree']), AGENT_START_LAUNCH_WAIT='4'),
+                     'it did not start within 4 s')
+        self.assertLess(time.monotonic() - begun, 14)  # the probe got what was left of 4 s, not the shim's 25
+        self.assertTrue(asked.exists())  # the probe really ran against the hung server
 
     def test_a_start_fails_when_its_session_is_gone_right_after_it_began(self):
         # the harness outlives its tmux server (it ignores the hangup) and the launcher does not: nothing notes an exit
@@ -5361,8 +5364,42 @@ class AgentStartResume(AgentStartBase):
         self.answers('internal')  # the folder was made private since: the launch refuses before it records anything
         result = self.start('restart', S, '--handoff', str(self.handoff()))
         self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('reads as internal', result.stderr)  # refused for the folder's mark, not for something earlier
         # the earlier restart's backup (the first conversation) must not be put back over the one now recorded
         self.assertEqual((self.state() / S / 'conversation').read_text().strip(), second)
+
+    def test_a_restart_whose_harness_ends_at_once_puts_the_earlier_conversation_back(self):
+        _, sid = self.kept()
+        (self.bin / 'claude').write_text('#!/bin/bash\nexit 3\n')
+        result = self.start('restart', S, '--handoff', str(self.handoff()))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertFalse((self.state() / S / 'conversation.prev').exists())  # taken back, not left
+        self.assertEqual((self.state() / S / 'conversation').read_text().strip(), sid)
+
+    def test_a_restart_refused_at_launch_ignores_a_backup_that_is_not_of_the_conversation_before_it(self):
+        self.answers('open')
+        self.started('claude/personal', content='open', extra=['--keep'])
+        self.calls()
+        recorded = (self.state() / S / 'conversation').read_text().strip()
+        (self.state() / S / 'conversation.prev').write_text('0b7c1f52-93aa-4c1e-8d5e-000000000000\n')  # left by an earlier launch
+        self.answers('internal')
+        result = self.start('restart', S, '--handoff', str(self.handoff()))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('reads as internal', result.stderr)
+        self.assertEqual((self.state() / S / 'conversation').read_text().strip(), recorded)
+
+    def test_a_restart_refused_at_launch_keeps_the_conversation_a_resume_recorded(self):
+        self.answers('open')
+        self.started('claude/personal', content='open', extra=['--keep'])
+        self.calls()
+        result = self.resume()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.state() / S / 'conversation').read_text().strip(), self.ID)
+        self.answers('internal')
+        result = self.start('restart', S, '--handoff', str(self.handoff()))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('reads as internal', result.stderr)
+        self.assertEqual((self.state() / S / 'conversation').read_text().strip(), self.ID)  # not the one before the resume
 
     def test_restart_refuses_a_conversation_that_grew_since_the_caller_looked(self):
         self.started()
@@ -5496,17 +5533,24 @@ class AgentStartResume(AgentStartBase):
         self.assertTrue((self.state() / S / 'meta').exists())
 
     def test_stop_keeps_the_state_of_a_session_tmux_did_not_end(self):
-        for also in ('', 'case "$*" in *list-sessions*) echo "error connecting to x (Permission denied)" >&2; exit 1 ;; esac\n'):
+        killed = self.home / 'killed'
+        for also in ('', f'[ ! -e {killed} ] || case "$*" in *list-sessions*) echo "error connecting to x (Permission denied)" >&2; exit 1 ;; esac\n'):
             with self.subTest(also=also):
+                killed.unlink(missing_ok=True)
                 self.started()
                 tmux = (self.bin / 'tmux').read_text()
                 self.addCleanup((self.bin / 'tmux').write_text, tmux)
-                self.shim_tmux(also + 'case "$*" in *kill-session*) exit 1 ;; esac\n')
+                # the kill fails, and then tmux cannot say whether the session is still there
+                self.shim_tmux(also + f'case "$*" in *kill-session*) touch {killed}; exit 1 ;; esac\n')
                 result = self.start('stop', S)
                 self.assertEqual(result.returncode, 1, result.stdout)  # not "stopped" while the session runs
+                self.assertTrue(killed.exists())
+                self.assertIn('did not confirm it ended', result.stderr)
+                self.assertIn(f'kept {S}', (self.state() / 'agent-start.log').read_text())
                 (self.bin / 'tmux').write_text(tmux)
                 self.assertEqual(self.tmux('has-session', '-t', f'={S}').returncode, 0)
                 self.assertTrue((self.state() / S / 'meta').exists())  # its launcher record, trust and worktree stay
+                self.assertFalse((self.state() / S / 'screen.log').exists())  # a screen of a session that still runs is no last one
                 self.assertEqual(self.start('stop', S).returncode, 0)
 
     def test_stop_if_no_typing_cleans_up_a_session_that_ends_as_it_is_asked(self):
