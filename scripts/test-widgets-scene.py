@@ -28,7 +28,7 @@ BOARD = {"cards": [
 
 class RenderTests(unittest.TestCase):
     def test_whole_board_is_svg_inside_the_screen(self):
-        for width, height in ((1280, 800), (1920, 1080), (3440, 1440)):
+        for width, height in ((768, 1366), (1280, 800), (1920, 1080), (3440, 1440)):
             root = ET.fromstring(scene.render(BOARD, width, height))
             self.assertEqual((root.get("width"), root.get("height")), (str(width), str(height)))
             for node in root.iter(SVG + "rect"):
@@ -39,6 +39,13 @@ class RenderTests(unittest.TestCase):
             text = " ".join(node.text for node in root.iter(SVG + "text"))
             for expected in ("Beach", "Claude <max> & co", "Gull", "High 02:08", "Water 12°C", "more"):
                 self.assertIn(expected, text)
+
+    def test_a_long_card_leaves_the_ones_below_it_in_sight(self):
+        board = {"cards": [{"title": title, "column": 3, "rows": [{"text": "x\ufffe"}] * count}
+                           for title, count in (("Agents", 60), ("Tokens", 3), ("Forecast", 3))]}
+        root = ET.fromstring(scene.render(board, 1536, 830))
+        text = [node.text for node in root.iter(SVG + "text")]
+        self.assertLessEqual({"Agents", "Tokens", "Forecast"}, set(text))
 
     def test_empty_board(self):
         ET.fromstring(scene.render({}, 800, 600))
