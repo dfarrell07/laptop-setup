@@ -1176,7 +1176,7 @@ class LayoutTests(unittest.TestCase):
         for height in (700, 799):
             self.assertEqual(self.placed([beach], 1280, height, rows=True), ['10°C · 9 mph NW|Clear', 'high in 3h|2 ft', '|'])
         del scene['tide']
-        self.assertEqual(self.placed([beach], 1280, 700)[0].split('|')[3:], ['1', '10°C · 9 mph NW'])
+        self.assertEqual(self.placed([beach], 1280, 700, rows=True), ['10°C · 9 mph NW|Clear', '|'])
 
     def test_compact_wind_moves_below_a_long_storm_detail_only_when_needed(self):
         detail, wind = 'Thunderstorm, hail, feels 32°', '14 mph NW, gusts 35 · bugs likely'
