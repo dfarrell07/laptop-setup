@@ -346,6 +346,13 @@ class Linux(Case):
         if os.geteuid() != 0:
             self.assertIn('FAIL  catalog prompts', text)
 
+    def test_a_notice_on_stderr_is_no_difference(self):
+        stager = aps.REPO / 'scripts/stage-delegate-cron.py'  # --check exits 1 on any difference
+        stager.write_text("import sys\nprint('no folder x: using the public prompts', file=sys.stderr)\n")
+        _code, text = self.run_check()
+        self.assertIn('PASS  staged vs repo', text)
+        self.assertIn('PASS  catalog vs repo', text)
+
     def test_any_difference_of_the_installed_catalog_from_the_repository_fails(self):
         repo = aps.REPO  # the stager renders at the installed generation, so the bump fleet-sign made is no difference
         (repo / 'scripts/stage-delegate-cron.py').write_text(

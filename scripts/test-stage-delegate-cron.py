@@ -604,7 +604,7 @@ class FolderTests(unittest.TestCase):
         source = self.folder / 'delegate-prompts'
         with mock.patch('sys.stderr', new_callable=io.StringIO) as err:
             self.assertIsNone(stage.private_prompts(str(source)))
-        self.assertIn(f'no folder {source}: using the public prompts', err.getvalue())
+        self.assertIn(f'no folder {ascii(str(source))}: using the public prompts', err.getvalue())
         source.mkdir()
         prompt = source / '01-one.md'
         prompt.write_text('Budget: up to 15 minutes.\n')
