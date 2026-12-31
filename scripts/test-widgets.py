@@ -464,7 +464,7 @@ class CollectTests(unittest.TestCase):
                  animal('Whale', *[c / 100 for c in self.YEAR], icon='whale'), animal('Summer', *self.YEAR[6:], *self.YEAR[:6]),
                  animal('Drum (catch)', *self.YEAR, icon='fish'), animal('Glow', 8, icon='no such'), animal('Jelly', 3, icon='jelly')]
         rows, wrong = collect.animals(given, dt.date(2027, 1, 16))
-        self.assertEqual([r['text'] for r in rows], ['Wildlife', 'Gannet', 'Always', 'Glow', 'Whale', 'Jelly', 'Fish to catch', 'Drum'])
+        self.assertEqual([r['text'] for r in rows], ['Wildlife', 'Gannet', 'Always', 'Glow', 'Jelly', 'Whale', 'Fish to catch', 'Drum'])
         self.assertEqual(wrong, 0)
         shown = {r['text']: r for r in rows}
         self.assertEqual(shown['Always']['season']['trend'], 0)
@@ -472,7 +472,7 @@ class CollectTests(unittest.TestCase):
             'now': 60, 'low': 0, 'high': 60, 'text': '60%', 'least': '0%', 'most': '60%', 'trend': 0}})
         self.assertEqual([shown[n]['icon'] for n in ('Whale', 'Glow', 'Jelly', 'Drum')], ['whale', 'sparkles', 'jelly', 'fish'])
         self.assertEqual((shown['Whale']['season']['text'], shown['Whale']['season']['most']), ('0.6%', '0.6%'))
-        self.assertEqual([r['text'] for r in rows if r.get('spare')], ['Whale', 'Jelly'])  # what a short screen leaves out
+        self.assertEqual([r['text'] for r in rows if r.get('spare')], ['Jelly', 'Whale'])  # what a short screen leaves out
         self.assertTrue(all('rough' in shown[n]['detail'] for n in ('Wildlife', 'Fish to catch')))
         rare, common = animal('Rare', 0.3, *[0.1] * 11), animal('Common', 60, *[80] * 5, 30, *[80] * 5)
         self.assertEqual([r['text'] for r in collect.animals([rare, common], dt.date(2027, 1, 16))[0][1:]], ['Common', 'Rare'])
@@ -524,7 +524,7 @@ class CollectTests(unittest.TestCase):
         self.assertEqual((texts[1:split], sorted(texts[split + 1:])), (['shark'], ['dogfish', 'smallshark']))
 
     def test_a_resident_stays_among_twelve_at_their_peak(self):
-        resident = {'name': 'Resident', 'chance': [90] * 12}
+        resident = {'name': 'Resident', 'chance': [30] * 12}
         visitors = [{'name': str(i), 'chance': [3] + [1] * 11} for i in range(12)]
         rows = collect.animals([*visitors, resident], dt.date(2027, 1, 16))[0]
         self.assertEqual(rows[1]['text'], 'Resident')

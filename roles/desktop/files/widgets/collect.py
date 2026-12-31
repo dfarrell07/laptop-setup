@@ -523,8 +523,8 @@ def animals(given, today):
             trend = 0 if high == low or abs(change) < (high - low) * 0.05 else 1 if change > 0 else -1
             about = line_for(one.get('lines'), today.month) or '. '.join(
                 str(one[k])[:1].upper() + str(one[k])[1:] for k in ('where', 'note') if one.get(k))
-            place = (now - low) / (high - low) if high > low else 0  # how far up its own year it stands now
-            # Give the chance itself some weight even at the year's low or with no season.
+            place = (now - low) / (high - low) if high > low else 0.5  # how far up its own year; midway with no season
+            # Give the chance itself some weight even at the year's low.
             score = (place + 0.1) * now
             groups[LIFE.get(drawing) == 'fish'].append(((score, now), row(
                 name.removesuffix(' (catch)'), icon=drawing if drawing in LIFE else 'sparkles',
