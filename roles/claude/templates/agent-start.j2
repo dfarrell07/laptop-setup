@@ -1948,6 +1948,8 @@ resume_session() {
 		[ ! -e "$RESULTS/$s.$k" ] || mv "$RESULTS/$s.$k" "$RESULTS/$s-$(date +%s)-$$.$k"
 	done
 	rm -f "$sdir/resume" "$sdir/restart" # a mark an earlier launch never read
+	# an earlier restart's backup: a launch that fails before it writes its own would put that one back over the conversation now recorded
+	rm -f "$sdir/conversation.prev"
 	printf '%s\n' "$id" > "$sdir/$kind" || { unlock; die "cannot write $sdir/$kind"; }
 	spawn_tmux || { rm -f "$sdir/$kind"; unlock; die "could not start tmux session $s"; }
 	# this launch's own pane, read while the lock still keeps another from taking the name

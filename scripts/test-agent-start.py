@@ -5331,6 +5331,26 @@ class AgentStartResume(AgentStartBase):
         self.assertEqual(self.sessions(), [S])
         self.assertEqual(len(self.calls()), 1)
 
+    def answers(self, mark):
+        """data-group answering the content question with mark."""
+        self.data_group.write_text(f'#!/bin/sh\n[ "$1" = --dir ] && [ "$3" = --content ] || exit 2\necho {mark}\n')
+        self.data_group.chmod(0o755)
+
+    def test_a_restart_refused_at_launch_keeps_the_conversation_the_last_restart_recorded(self):
+        self.answers('open')
+        self.started('claude/personal', content='open', extra=['--keep'])
+        self.calls()
+        first = (self.state() / S / 'conversation').read_text().strip()
+        result = self.start('restart', S, '--handoff', str(self.handoff()))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        second = (self.state() / S / 'conversation').read_text().strip()
+        self.assertNotEqual(second, first)
+        self.answers('internal')  # the folder was made private since: the launch refuses before it records anything
+        result = self.start('restart', S, '--handoff', str(self.handoff()))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        # the earlier restart's backup (the first conversation) must not be put back over the one now recorded
+        self.assertEqual((self.state() / S / 'conversation').read_text().strip(), second)
+
     def test_restart_refuses_a_conversation_that_grew_since_the_caller_looked(self):
         self.started()
         self.calls()
