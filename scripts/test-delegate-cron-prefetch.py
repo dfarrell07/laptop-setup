@@ -2,6 +2,7 @@
 """delegate-cron prefetch (docs/delegate-cron.md § Prefetch): the fetchers against a fake GitHub (a tiny http.server on localhost
 plus local bare repositories), and a tick that fetches, starts one run per work item and records what each run reviewed.
 Nothing here reaches the network, a real delegate or an account."""
+import http.client
 import http.server
 import importlib.util
 import io
@@ -1044,6 +1045,41 @@ class CheckoutRefresh(CheckoutBase):
 
 
 class Params(unittest.TestCase):
+    def test_short_http_body_is_never_a_complete_diff_or_download(self):
+        for action, args in [(pf.api_get, ('/diff', 'text/plain', 'bytes')),
+                             (pf.download, (pf.CODELOAD + 'x', io.BytesIO(), 100))]:
+            stream = mock.Mock()
+            stream.makefile.return_value = io.BytesIO(b'HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc')
+            response = http.client.HTTPResponse(stream)
+            response.begin()
+            with self.subTest(action=action), mock.patch.object(pf._OPENER, 'open', return_value=response):
+                with self.assertRaises(pf.FetchError):
+                    action(pf.Env(), *args)
+
+    def test_malformed_pull_list_is_not_no_work(self):
+        for entry in (None, {'number': 1}, {'updated_at': ago(1)}):
+            with self.subTest(entry=entry), mock.patch.object(pf, 'api_get', return_value=([entry], {})):
+                with self.assertRaises(pf.FetchError):
+                    pf.list_open_prs(pf.Env(), 'a/b', pf.utcnow())
+
+    def test_no_review_when_every_open_pull_request_failed_to_load(self):
+        for fetch in (pf.fetch_subm_open_prs, pf.fetch_evpn_open_prs):
+            with self.subTest(fetch=fetch), tempfile.TemporaryDirectory() as root, \
+                    mock.patch.object(pf, 'list_open_prs', return_value=[{'number': 1}]), \
+                    mock.patch.object(pf, 'get_data', side_effect=pf.FetchError('offline')):
+                with self.assertRaises(pf.FetchError):
+                    fetch(pf.Env(), {'related_search': False}, root, root, 'test')
+
+    def test_recording_reviewed_heads_needs_no_git_scratch_folder(self):
+        dc = tdc.load()
+        with tempfile.TemporaryDirectory() as root:
+            ctx = dc.Ctx({'home': root, 'catalog_dir': root})
+            os.mkdir(ctx.state_dir)
+            (Path(ctx.state_dir) / 'git-home').touch()
+            op = {'state': pf.seen_rel('test'), 'data': {'keys': ['a/b#1@abc'], 'cover': []}}
+            dc.record_reviewed(ctx, {'id': 'test', 'commit': [op]})
+            self.assertEqual(pf.read_state(ctx.state_dir, op['state']), {'keys': ['a/b#1@abc']})
+
     def test_empty_head_is_never_covered(self):
         for key in ('o/r#9@', 'o/r#9@@updated'):
             self.assertFalse(pf.is_covered(key, None, {'o/r#9@', 'o/r#9@' + SHA1}))
@@ -1056,7 +1092,7 @@ class Params(unittest.TestCase):
             op = {'state': 'prefetch/seen.json', 'data': {'keys': ['secret']}}
             (other / 'seen.json').write_text('{}')
             with self.assertRaises((OSError, pf.FetchError)):
-                pf.apply_commit(None, root, [op])
+                pf.apply_commit(root, [op])
             self.assertEqual((other / 'seen.json').read_text(), '{}')
 
     def test_expired_github_deadline(self):
@@ -1135,7 +1171,7 @@ def stub_fetchers(m):
             snap = m.make_dir(os.path.join(snap_root, 'pr%d' % full['number']))
             m.write_file(os.path.join(snap, 'pr.json'), json.dumps(full))
             items.append(m.Item('pr%d' % full['number'], snap, [{'state': 'prefetch/%s/pr-%d.json' % (task, full['number']),
-                                                                 'data': {'head': head}}], full['updated_at']))
+                                                                 'data': {'head': head}}]))
         return m.Result(items)
 
     return {'stub-main': ({}, (), fetch_main), 'stub-prs': ({'max_items_per_day': 'int'}, (), fetch_prs)}
@@ -1928,7 +1964,7 @@ class SubmBase(unittest.TestCase):
             line = 'covered: ' + ' '.join(k.rsplit('@', 1)[0] for op in ops for k in op['data'].get('cover', []))
         else:
             line = 'covered: ' + ' '.join(covered)
-        pf.apply_commit(self.env, self.state, ops, pf.cursor_tokens(line + '\nnext: x\n'))
+        pf.apply_commit(self.state, ops, pf.cursor_tokens(line + '\nnext: x\n'))
 
     def read(self, *parts):
         with open(os.path.join(self.snap, *parts)) as handle:
@@ -1947,7 +1983,6 @@ class SubmBase(unittest.TestCase):
         ctx = mock.Mock()
         ctx.settings = {'catalog_dir': base}
         ctx.state_dir = self.state
-        ctx.prefetch_env.return_value = self.env
         dc.record_reviewed(ctx, {'id': 'task1', 'item': 'daily', 'artifacts': meta, 'commit': pf.clean_ops(result.items[0].commit)})
 
     def readj_state(self, rel):
@@ -2043,7 +2078,7 @@ class SubmOpenPrs(SubmBase):
     def test_a_run_with_no_cursor_records_nothing(self):
         self.standard()
         first = self.run_f('subm-open-prs')
-        pf.apply_commit(self.env, self.state, pf.clean_ops(first.items[0].commit), None)
+        pf.apply_commit(self.state, pf.clean_ops(first.items[0].commit), None)
         self.assertEqual(self.readj_state('prefetch/task1/seen.json')['keys'], [])
         self.assertEqual([i.name for i in self.run_f('subm-open-prs').items], ['daily'])
 

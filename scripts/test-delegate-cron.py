@@ -3042,6 +3042,55 @@ class HarvestTests(Base):
 # ---- failures that pass ------------------------------------------------------------------------------------------------
 
 
+class LaunchStateTests(unittest.TestCase):
+    def test_adoption_clears_start_failures_before_the_next_save(self):
+        dc = load()
+        for item in (None, 'daily'):
+            ctx = dc.Ctx({'home': '/unused', 'catalog_dir': '/unused'})
+            st = {'fails': 4, 'start_try': 1, 'next_try': 2}
+            res = dict(id='test', elastic=False, item=item, at=100, staged=None, timeout_min=30,
+                       prompt='p', expect='verdict')
+            ctx.state = {'tasks': {'test': st}, 'running': [], 'launching': [res]}
+            with mock.patch.object(dc, 'find_launched', return_value=('/run', 101)), mock.patch.object(ctx, 'log'):
+                dc.reconcile_launches(ctx)
+            self.assertEqual(st['fails'], 0)
+            self.assertEqual((st['start_try'], st['next_try']), (0, 2) if item else (1, 0))
+            self.assertEqual(st['last'].get('item'), item)
+
+    def test_busy_manual_run_saves_harvest(self):
+        dc = load()
+        cat = mock.Mock(max_runs=1)
+        for task_id, reason in (('busy', 'already has a run'), ('other', 'max_runs 1')):
+            ctx = mock.Mock()
+            ctx.state = {'running': [{'id': 'busy'}], 'launching': []}
+            cat.task.return_value = {'id': task_id}
+            with self.subTest(task_id=task_id), mock.patch.object(dc, 'Ctx', return_value=ctx), mock.patch.object(dc, 'Lock'), \
+                    mock.patch.object(dc, 'trust_error', return_value=(cat, None)), mock.patch.object(dc, 'harvest') as harvest:
+                with self.assertRaisesRegex(dc.CronError, reason):
+                    dc.cmd_run(types.SimpleNamespace(id=task_id), {})
+                harvest.assert_called_once_with(ctx)
+                ctx.save_state.assert_called_once()
+
+    def test_status_pause_scope(self):
+        dc = load()
+        for paused, expected in ((True, 'paused: yes'), (False, 'paused: elastic only')):
+            data = dict(trust='ok', paused=paused, paused_elastic=True, last_tick=None, running=[], launching=0,
+                        tasks={}, elastic_enabled=True, elastic={})
+            with mock.patch.object(dc, 'status_data', return_value=data), contextlib.redirect_stdout(io.StringIO()) as out:
+                dc.cmd_status(types.SimpleNamespace(json=False), {})
+            self.assertIn(expected, out.getvalue().splitlines())
+
+    def test_status_reports_disabled_filler_and_unconfirmed_launch(self):
+        dc = load()
+        data = dict(trust='ok', paused=False, paused_elastic=False, last_tick=None, running=[], launching=1,
+                    tasks={}, elastic_enabled=False, elastic={'index': 1})
+        with mock.patch.object(dc, 'status_data', return_value=data), contextlib.redirect_stdout(io.StringIO()) as out:
+            dc.cmd_status(types.SimpleNamespace(json=False), {})
+        for line in ('elastic: off', 'launching: 1'):
+            with self.subTest(line=line):
+                self.assertIn(line, out.getvalue())
+
+
 class ReviewTests(Base):
     def setUp(self):
         super().setUp()

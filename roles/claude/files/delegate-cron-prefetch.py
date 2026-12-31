@@ -7,6 +7,7 @@ the mirror, below state_dir/mirrors. Standard library only; Python 3.9 compatibl
 import contextlib
 import datetime
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -62,7 +63,6 @@ class Env(object):
         self.token = token
         self.allow_file = allow_file
         self.scratch_home = scratch_home  # an empty private folder used as HOME for git
-        self.requests = 0
         self.public_repos = set()
         self.deadline = None  # the tick's end on the monotonic clock, when there is a tick: a repack stays within it
 
@@ -70,11 +70,10 @@ class Env(object):
 class Item(object):
     """One piece of work: a snapshot folder and what to record once its run finished ok (commit ops)."""
 
-    def __init__(self, name, path, commit=None, sort_key=None):
+    def __init__(self, name, path, commit=None):
         self.name = name
         self.path = path
         self.commit = commit or []
-        self.sort_key = sort_key
 
 
 class Result(object):
@@ -112,7 +111,6 @@ def api_request(env, path, accept, body=None):
     if body is not None:
         data = json.dumps(body).encode('utf-8')
         headers['Content-Type'] = 'application/json'
-    env.requests += 1
     return url, urllib.request.Request(url, data=data, headers=headers)
 
 
@@ -141,6 +139,17 @@ def github_timeout(env):
     return min(HTTP_TIMEOUT, left)
 
 
+def github_chunk(env, response, size=65536):
+    github_timeout(env)
+    try:
+        chunk = response.read1(size)
+    except http.client.HTTPException as exc:
+        raise transport_error(exc)
+    if not chunk and response.length:  # read1 can return EOF with bytes still due under Content-Length
+        raise FetchError('incomplete GitHub response')
+    return chunk
+
+
 def api_get(env, path, accept='application/vnd.github+json', want='json', body=None):
     """GET api_base+path (POST of a JSON body when body is given). -> (parsed JSON or bytes, headers)."""
     url, request = api_request(env, path, accept, body)
@@ -148,8 +157,7 @@ def api_get(env, path, accept='application/vnd.github+json', want='json', body=N
         with _OPENER.open(request, timeout=github_timeout(env)) as response:
             body = bytearray()
             while len(body) <= MAX_JSON:
-                github_timeout(env)
-                chunk = response.read1(min(65536, MAX_JSON + 1 - len(body)))
+                chunk = github_chunk(env, response, min(65536, MAX_JSON + 1 - len(body)))
                 if not chunk:
                     break
                 body.extend(chunk)
@@ -753,7 +761,7 @@ def is_covered(key, folder, tokens):
     return bool(key_tokens(key, folder) & tokens)
 
 
-def apply_commit(env, state_dir, ops, covered=None):
+def apply_commit(state_dir, ops, covered=None):
     """Record what a finished ok run reviewed. ops: {'state': rel, 'data': {...}}.
     A state op whose data has `cover` (pull request keys) records only those that the run's cursor lists as covered
     (`covered`: its cursor_tokens, None when there is no cursor): a run that reviewed part of the snapshot saw only that part."""
@@ -988,16 +996,19 @@ class Snap(object):
 
 # ---- pull requests ---------------------------------------------------------------------------------------------------------
 
-def list_open_prs(env, repo, since=None):
-    """Open, non-draft PRs of repo, newest update first; with since, only those updated at or after it."""
-    stop = None
-    cutoff = iso(since) if since else None
-    if cutoff:
-        def stop(page):
-            return bool(page) and isinstance(page[-1], dict) and (page[-1].get('updated_at') or '') < cutoff
+def list_open_prs(env, repo, since):
+    """Open, non-draft PRs updated at or after since, newest update first."""
+    cutoff = iso(since)
+
+    def stop(page):
+        for pull in page:
+            if not (isinstance(pull, dict) and type(pull.get('number')) is int
+                    and isinstance(pull.get('updated_at'), str) and pull['updated_at']):
+                raise FetchError('invalid pull request listing')
+        return bool(page) and page[-1]['updated_at'] < cutoff
+
     pulls = api_pages(env, '/repos/%s/pulls?state=open&sort=updated&direction=desc' % repo, stop=stop)
-    return [p for p in pulls if isinstance(p, dict) and type(p.get('number')) is int and not p.get('draft')
-            and (cutoff is None or (p.get('updated_at') or '') >= cutoff)]
+    return [p for p in pulls if not p.get('draft') and p['updated_at'] >= cutoff]
 
 
 def pr_author(pull):
@@ -1200,8 +1211,7 @@ def download(env, url, out, limit):
     try:
         with _OPENER.open(request, timeout=github_timeout(env)) as response:
             while True:
-                github_timeout(env)
-                chunk = response.read1(65536)
+                chunk = github_chunk(env, response)
                 if not chunk:
                     return True
                 total += len(chunk)
@@ -1337,7 +1347,8 @@ def seen_commit(state_dir, task, written, listed, folders=None):
     still listed. Over-cap pull requests are not recorded, so they still count as changed. The written ones are only candidates
     (`cover`): apply_commit keeps those the run's cursor lists as covered."""
     old = read_state(state_dir, seen_rel(task)).get('keys')
-    keep = [k for k in old if isinstance(k, str) and k in set(listed)] if isinstance(old, list) else []
+    listed = set(listed)
+    keep = [k for k in old if isinstance(k, str) and k in listed] if isinstance(old, list) else []
     cover = sorted(set(written))[:60]
     data = {'keys': sorted(set(keep))[:200], 'cover': cover}  # as many as apply_commit keeps: fewer drops unchanged PRs, so they look unseen
     if folders:  # the prs/ folder of each key when it is not the repository's name (a cursor writes FOLDER#N@head)
@@ -1379,6 +1390,8 @@ def fetch_subm_open_prs(env, params, state_dir, snap_root, task):
             base = (pull.get('base') or {}).get('ref')
             if (name, base) not in checkouts:
                 checkouts.append((name, base))
+    if not written:
+        raise FetchError('no listed pull request could be read')
     for name, base in checkouts[12:]:
         snap.note('checkout %s@%s' % (name, base), 'over the 12-checkout cap')
     for name, base in checkouts[:12]:
@@ -1660,6 +1673,8 @@ def fetch_evpn_open_prs(env, params, state_dir, snap_root, task):
         if write_pr(snap, repo, repo.replace('/', '__'), pull, resolved=True):
             snap.repos.append(repo)
             written.append(pr_key(repo, pull))
+    if not written:
+        raise FetchError('no listed pull request could be read')
     for repo, ref in wanted[EVPN_CHECKOUT_CAP:]:
         snap.note('checkout %s@%s' % (repo, ref), 'over the %d-checkout cap' % EVPN_CHECKOUT_CAP)
     for repo, ref in wanted[:EVPN_CHECKOUT_CAP]:

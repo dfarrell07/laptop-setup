@@ -151,7 +151,15 @@ def private_prompts(directory=None):
 
 def plan(machine):
     """([(id, cron, path, prefetch or None)], [filler path]) for one machine."""
-    files = {int(re.match(r'[0-9]+', path.name).group()): path for path in sorted(PROMPTS.glob('*.txt'))}
+    files = {}
+    for path in sorted(PROMPTS.glob('*.txt')):
+        match = re.match(r'[0-9]+', path.name)
+        if not match:
+            raise SystemExit('%s: missing prompt number' % path.name)
+        number = int(match.group())
+        if number in files:
+            raise SystemExit('%s and %s share prompt number %d' % (files[number].name, path.name, number))
+        files[number] = path
     timed = {task[2] for tasks in TASKS.values() for task in tasks}
     tasks = [(ident, cron, files[number], (rest or [None])[0]) for ident, cron, number, *rest in TASKS[machine]]
     filler = [path for number, path in sorted(files.items())

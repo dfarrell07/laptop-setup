@@ -10,7 +10,7 @@ Findings (id: when):
   stale-clock   no tick for STALE_MINUTES (the timer is not running), or none ever (two looks in a row: a machine that has just
                 woken runs its timers in any order)
   stopped:<id>  the task was stopped by a config or catalog bug and stays stopped until an agent stages a fix and it is signed
-  failed:<id>   the task's last outcome is failed, no-result, stuck or lost
+  failed:<id>   the task's last outcome is failed, no-result, stuck, lost, expired or fetch-failed
   failing:<id>  `delegate run` (or a prefetch) has failed to start the task FAIL_STREAK times in a row (status --json `fails`)
   starved:<id>  the task has been due, or has had fetched work queued, and not started for STARVED_HOURS of watched time while
                 ticks are fresh. A task that fell due while the machine was off runs once when it is back, so only time this
@@ -61,7 +61,7 @@ CLOSE_LOCK_WAIT = 250  # seconds --close-todos waits for a run already going (60
 RUN_LOCK_WAIT = 5
 TODO_BUDGET = 150  # seconds for all todo-here calls of one run: the unit's TimeoutStartSec must stay above this plus CALL_TIMEOUT
 GIVE_UP = 5
-BAD_OUTCOMES = ('failed', 'no-result', 'stuck', 'lost', 'expired')
+BAD_OUTCOMES = ('failed', 'no-result', 'stuck', 'lost', 'expired', 'fetch-failed')
 TASK_KINDS = ('stopped', 'failed', 'failing', 'starved')
 CONFIRM_KINDS = ('stale-clock', 'unavailable')  # shown only when seen on two runs in a row
 ID_RE = re.compile(r'\A[a-z0-9-]{1,40}\Z')

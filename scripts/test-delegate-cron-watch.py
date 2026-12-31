@@ -262,7 +262,7 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.todo_calls()[-1], ['done', 'delegate-cron-stopped-merges'])
 
     def test_failed_outcomes_are_logged_but_not_a_todo(self):
-        for outcome in ('failed', 'no-result', 'stuck', 'lost', 'expired'):
+        for outcome in ('failed', 'no-result', 'stuck', 'lost', 'expired', 'fetch-failed'):
             data = status()
             data['tasks']['merges']['last'] = {'outcome': outcome}
             self.set_status(data)

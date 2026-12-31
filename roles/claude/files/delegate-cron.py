@@ -1325,8 +1325,9 @@ def _clean_holder(raw, ints, flags, future):
     for key in flags:
         if raw.get(key) is True:
             out[key] = True
-    if _clean_last(raw.get('last')) is not None:
-        out['last'] = _clean_last(raw['last'])
+    last = _clean_last(raw.get('last'))
+    if last is not None:
+        out['last'] = last
     return out
 
 
@@ -2240,16 +2241,21 @@ def promote_launch(ctx, reservation, rundir, started=None):
     for key in ('item', 'snap', 'commit', 'token', 'artifacts', 'due'):
         if reservation.get(key) is not None:
             state['running'][-1][key] = reservation[key]
-    consume_launch(ctx, reservation)
+    consume_launch(ctx, reservation, rundir)
 
 
-def consume_launch(ctx, res):
+def consume_launch(ctx, res, rundir):
     """The occurrence or queued item a launch was made for is used up, in the same save that makes the run known."""
     if res.get('elastic'):
         el = ctx.state['elastic']
         el.update(index=res.get('index', el.get('index', 0)), skips=0, fails=0, cooldown_until=int(now() + ELASTIC_COOLDOWN))
         return
     st = ctx.task_state(res['id'])
+    st['fails'] = 0
+    st['start_try' if res.get('item') else 'next_try'] = 0
+    st['last'] = {'outcome': 'started', 'at': int(now()), 'run': rundir}
+    if res.get('item'):
+        st['last']['item'] = res['item']
     st['last_started_at'] = res['at']  # a harvest replaces `last`; saved with the run, so a crash cannot lose it
     if res.get('due') is not None and st.get('pending') == res['due']:
         st['last_fired'] = res['due']
@@ -2326,9 +2332,6 @@ def reconcile_launches(ctx):
             rundir, started = found
             known.add(rundir)
             promote_launch(ctx, res, rundir, started)
-            if not res['elastic']:
-                st = ctx.task_state(res['id'])
-                st['last'] = {'outcome': 'started', 'at': int(now()), 'run': rundir}
             ctx.log('adopted the run %s of %s (its start was not confirmed)' % (os.path.basename(rundir), res['id']))
         elif time.time() - res['real'] > LAUNCH_GRACE:
             drop_staged(res['staged'])
@@ -2384,11 +2387,6 @@ def try_task(ctx, cat, task, due=None, entry=None):
     ts = now()
     label = task['id'] + (' item ' + entry['item'] if entry else '')
     if outcome == 'started':
-        st['fails'] = 0
-        st[retry_key] = 0
-        st['last'] = {'outcome': 'started', 'at': int(ts), 'run': detail}
-        if entry:
-            st['last']['item'] = entry['item']
         ctx.log('started %s: %s' % (label, detail))
     elif outcome == 'unconfirmed':
         ctx.log('task %s: delegate run gave no usable run folder (%s): looking for the run next tick' % (label, detail))
@@ -2842,7 +2840,7 @@ def record_reviewed(ctx, run, dest=None):
                 covered = set(data.decode('utf-8').splitlines())
             else:
                 covered = module.cursor_tokens(read_cursor(ctx, run))
-        module.apply_commit(ctx.prefetch_env(), ctx.state_dir, run['commit'], covered)
+        module.apply_commit(ctx.state_dir, run['commit'], covered)
     except Exception as exc:  # a fetch module bug or a full disk must not stop the harvest of the other runs
         ctx.log('could not record what %s item %s reviewed: %s' % (run['id'], run.get('item'), type(exc).__name__))
 
@@ -3731,8 +3729,10 @@ def cmd_run(args, settings):
             say('%s: %s' % (outcome, detail))
             return 0 if outcome in ('started', 'nothing-to-do') else 1
         if any(r['id'] == task['id'] and not r.get('elastic') for key in ('running', 'launching') for r in ctx.state[key]):
+            ctx.save_state()  # harvest and reconciliation still count when the requested start is refused
             raise CronError('task %s already has a run going' % task['id'])
         if running_count(ctx.state) >= cat.max_runs:
+            ctx.save_state()
             raise CronError('%d runs are going (max_runs %d)' % (running_count(ctx.state), cat.max_runs))
         outcome, detail = try_task(ctx, cat, task)
         ctx.save_state()
@@ -3778,7 +3778,9 @@ def cmd_status(args, settings):
     say('catalog: %s' % data['trust'])
     if data.get('state_error'):
         say('state: %s' % data['state_error'])
-    say('paused: %s%s' % ('yes' if data['paused'] else 'no', ' (elastic only)' if data['paused_elastic'] else ''))
+    say('paused: %s' % ('yes' if data['paused'] else 'elastic only' if data['paused_elastic'] else 'no'))
+    if data['launching']:
+        say('launching: %d unconfirmed (checked next tick)' % data['launching'])
     say('last tick: %s' % (stamp(data['last_tick']) if data['last_tick'] else 'never'))
     for run in data['running']:
         say('running: %s since %s (%s)' % (run['id'], stamp(run['started']), run['dir']))
@@ -3792,10 +3794,15 @@ def cmd_status(args, settings):
                                               ' STOPPED: %s' % view['stopped'] if view['stopped'] else '')
             + ('  queued: %s' % ' '.join(view['queued']) if view['queued'] else ''))
     el = data['elastic']
-    if el:
-        say('elastic: %s%s' % ('off (%s)' % 'no usable pick or stopped' if el.get('off') else
-                               'on, but ' + NO_FILLER if el.get('no_account') else 'on',
-                               ', last %s' % el['last']['outcome'] if el.get('last') else ''))
+    if not data.get('elastic_enabled'):
+        mode = 'off (catalog)' if 'elastic_enabled' in data else 'unavailable (catalog not trusted)'
+    elif el.get('off'):
+        mode = 'off (no usable pick or stopped)'
+    elif data['paused'] or data['paused_elastic']:
+        mode = 'paused'
+    else:
+        mode = 'on, but ' + NO_FILLER if el.get('no_account') else 'on'
+    say('elastic: %s%s' % (mode, ', last %s' % el['last']['outcome'] if el.get('last') else ''))
     return 0
 
 
