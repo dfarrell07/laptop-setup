@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The sway host of the desktop widgets (roles/desktop/files/widgets/linux_widgets.py): where it draws, and when."""
 import importlib.util
+import re
 import tempfile
 import unittest
 import unittest.mock
@@ -54,6 +55,14 @@ class ScreensTests(unittest.TestCase):
         self.started[0].terminate.assert_called_once()
         self.started[1].terminate.assert_not_called()
 
+    def test_a_failing_second_output_leaves_no_old_picture_running(self):
+        other = ("HDMI-A-1",) + AREA[1:]
+        self.screens.show({"svg": "a"}, [AREA, other])
+        self.screens.render = lambda board, *size: board["svg"] if len(self.drawn) < 3 else 1 / 0
+        with self.assertRaises(ZeroDivisionError):
+            self.screens.show({"svg": "b"}, [AREA, other])
+        self.started[0].terminate.assert_called_once()
+
     def test_an_unplugged_output_and_a_dead_swaybg(self):
         self.screens.show({"svg": "a"}, [AREA])
         self.started[0].poll.return_value = 1
@@ -62,6 +71,27 @@ class ScreensTests(unittest.TestCase):
         self.screens.show({"svg": "a"}, [])
         self.started[1].terminate.assert_called_once()
         self.assertEqual(self.screens.shown, {})
+
+
+class RedrawTests(unittest.TestCase):
+    def redraw(self, sway):
+        screens = unittest.mock.Mock()
+        with unittest.mock.patch.object(lw, "sway", sway):
+            return lw.redraw(screens, Path("/nonexistent/widgets.json"))
+
+    def test_only_a_sway_that_is_gone_ends_the_drawing(self):
+        gone = unittest.mock.Mock(side_effect=lw.subprocess.CalledProcessError(1, "swaymsg"))
+        slow = unittest.mock.Mock(side_effect=lw.subprocess.TimeoutExpired("swaymsg", 10))
+        self.assertFalse(self.redraw(gone))
+        self.assertTrue(self.redraw(slow))
+
+
+class TaskTests(unittest.TestCase):
+    def test_every_file_the_task_copies_exists(self):
+        role = SCRIPT.parent.parent.parent
+        task = (role / "tasks/linux_widgets.yml").read_text()
+        names = re.search(r"loop: \[([^]]*\.py)\]", task).group(1).split(", ")
+        self.assertEqual([n for n in names if not (SCRIPT.parent / n).is_file()], [])
 
 
 class DrawTests(unittest.TestCase):
