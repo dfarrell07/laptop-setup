@@ -219,8 +219,8 @@ class AppendAndRead(NotesCase):
                         shutil.move(str(dest), note)
                     listed = []
 
-                    def entry_files(root, area, newest=None, listed=listed):
-                        files = list(real(root, area, newest))
+                    def entry_files(root, area, **kwargs):
+                        files = list(real(root, area, **kwargs))
                         listed.append(root)
                         if len(listed) == moved_after and note.exists():
                             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -984,12 +984,53 @@ class Memory(NotesCase):
             mod.collect_memory(mod.paths(), 'm1')
         self.assertIn('the spool is full', err.getvalue())
 
+    def test_an_unlistable_history_directory_prevents_tombstones(self):
+        self.collect()
+        self.file.write_text('second')
+        self.assertEqual(self.m1.append('memory', 'claude:m1:-demo:MEMORY.md', 'update',
+                                        {'text': 'second'}).returncode, 0)
+        (newer,) = self.notes(self.m1)
+        self.file.unlink()
+        mod = self.module()
+        scandir = os.scandir
+        for blocked in (newer.parent.parent, newer.parent):
+            with self.subTest(blocked=blocked.name):
+                def denied(path):
+                    if path == blocked:
+                        raise PermissionError('cannot list history directory')
+                    return scandir(path)
+
+                with mock.patch.object(mod.os, 'scandir', denied), mock.patch.object(mod, 'save_memory') as save, \
+                        mock.patch.object(mod.sys, 'stderr', new_callable=io.StringIO) as err:
+                    mod.collect_memory(mod.paths(), 'm1')
+                save.assert_not_called()
+                self.assertIn('cannot list history directory', err.getvalue())
+
     def test_a_folder_that_differs_only_in_case_is_not_the_listed_one(self):
         mod = self.module()
-        listing = os.listdir
-        with mock.patch.object(mod.os, 'listdir', lambda fd: [n.replace('-demo', '-Demo') for n in listing(fd)]):
-            with mod.memory_directory('-demo') as (_, names):
-                self.assertEqual(names, set())
+        self.folder.parent.rename(self.projects / '-Demo')
+        with mod.memory_directory('-demo') as (_, names):
+            self.assertEqual(names, {})
+
+    def test_memory_ignores_a_different_object_opened_for_a_listed_name(self):
+        mod = self.module()
+        replacement = self.base / '-Demo'
+        (replacement / 'memory').mkdir(parents=True)
+        other_file = replacement / 'memory.md'
+        other_file.write_text('replacement')
+        (replacement / 'memory' / self.file.name).write_text('replacement folder')
+        opened = os.open
+        for name, other in (('-demo', replacement), (self.file.name, other_file)):
+            with self.subTest(name=name):
+                def replaced(path, flags, *, dir_fd=None):
+                    if path == name and dir_fd is not None:
+                        return opened(other, flags)
+                    return opened(path, flags, dir_fd=dir_fd)
+
+                with mock.patch.object(mod.os, 'open', replaced), mock.patch.object(mod, 'save_memory') as save, \
+                        mock.patch.object(mod.sys, 'stderr', new_callable=io.StringIO):
+                    mod.collect_memory(mod.paths(), 'm1')
+                save.assert_not_called()
 
     def test_an_id_under_another_author_does_not_hide_the_file(self):
         self.collect()
@@ -1799,6 +1840,28 @@ class CrashAndJunk(NotesCase):
             os.chmod(self.m1.repo / 'review' / month, 0o700)
         self.assertEqual(done.returncode, 2, done.stderr)
         self.assertEqual(json.loads(self.m1.run('status', '--json').stdout)['remote'], 'broken')
+
+    def test_an_unreadable_checkout_copy_leaves_only_that_note_queued(self):
+        for item in ('blocked', 'good'):
+            self.assertEqual(self.m1.append('review', item, 'item', {'title': item}).returncode, 0)
+        blocked, _ = self.notes(self.m1)
+        dest = self.m1.repo / blocked.relative_to(self.m1.spool)
+        dest.parent.mkdir(parents=True)
+        shutil.copyfile(blocked, dest)
+        mod = self.module()
+        read_file = mod.read_file
+
+        def denied(path, cap):
+            if path == dest:
+                raise PermissionError('cannot read checkout copy')
+            return read_file(path, cap)
+
+        with mock.patch.object(mod, 'read_file', denied), mock.patch.object(mod.sys, 'stderr', new_callable=io.StringIO):
+            self.assertEqual(mod.main(['sync']), 2)
+        self.assertEqual(self.notes(self.m1), [blocked])
+        self.assertEqual(self.m2.run('sync').returncode, 0)
+        self.assertEqual([r['id'] for r in self.m2.read('review')[1]], ['good'])
+        self.assertEqual(json.loads(self.m1.run('status', '--json').stdout)['remote'], 'stuck')
 
     def test_a_git_timeout_while_moving_notes_is_offline_not_a_traceback(self):
         self.m1.append('review', 'a', 'item', {'n': 1})

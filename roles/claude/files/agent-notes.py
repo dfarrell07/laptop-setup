@@ -372,32 +372,38 @@ def decrypt(p, data):
     return done.stdout if done.returncode == 0 else None
 
 
-def month_dirs(top, strict=False):
+def month_dirs(top, strict=False, on_error=None):
     """The `YYYY-MM` directories of an area directory, never following links."""
     try:
-        with os.scandir(top) as it:
+        try:
+            listing = os.scandir(top)
+        except FileNotFoundError:
+            return []
+        with listing as it:
             return sorted(e.name for e in it if MONTH.fullmatch(e.name) and e.is_dir(follow_symlinks=False))
-    except FileNotFoundError:
-        return []
-    except OSError:
+    except OSError as e:
         if strict:
             raise
+        if on_error is not None:
+            on_error(e)
         return []
 
 
-def entry_files(root, area, newest=None, strict=False):
+def entry_files(root, area, newest=None, strict=False, on_error=None):
     """`.note` files at exactly root/area/YYYY-MM/NAME.note, never following links (`newest`: only that many latest months)."""
     top = root / area
     if top.is_symlink():
         return
-    months = month_dirs(top, strict=strict)
+    months = month_dirs(top, strict=strict, on_error=on_error)
     for m in (months if newest is None else months[-newest:]):
         try:
             with os.scandir(top / m) as it:
                 names = sorted(e.name for e in it if NAME.fullmatch(e.name) and e.is_file(follow_symlinks=False))
-        except OSError:
+        except OSError as e:
             if strict:
                 raise
+            if on_error is not None:
+                on_error(e)
             continue
         for name in names:
             yield top / m / name
@@ -648,11 +654,13 @@ def parse_note(blob):
     return (header, header_bytes, sig_text, ciphertext) if ok else None
 
 
-def read_file(path, cap, *, dir_fd=None):
+def read_file(path, cap, *, dir_fd=None, identity=None):
     """The bytes of a regular file (at most cap + 1 of them), opened without following a link and without blocking."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
     try:
         info = os.fstat(fd)
+        if identity is not None and (info.st_dev, info.st_ino) != identity:
+            return None
         if not stat.S_ISREG(info.st_mode) or (dir_fd is not None and info.st_nlink != 1):
             return None
         with os.fdopen(fd, 'rb', closefd=False) as fh:
@@ -676,10 +684,17 @@ def records_for(area, item_id=None, since=None, latest=False, err=None, own_late
     check_signers(p)
     cap = store['max_entry_bytes']
     seen, records, bad, unreadable = set(), [], 0, 0
+    listing_failed = False
     allowed_events = EVENTS.get(area, DEFAULT_EVENTS)
+
+    def listing_error(e):
+        nonlocal listing_failed
+        listing_failed = True
+        err.write(f'agent-notes: could not list {area} history: {tidy(str(e))}\n')
+
     # Spool first, then the checkout: a sync copies a note into the checkout before it drops the spool copy, so a note moved between
     # the two listings is in the second. The other order can list the checkout before the move and the spool after it.
-    files = ((root, f) for root in (p['spool'], p['repo']) for f in entry_files(root, area))
+    files = ((root, f) for root in (p['spool'], p['repo']) for f in entry_files(root, area, on_error=listing_error))
     if own_latest:
         # Highest counter first, by name: below an author's own update nothing needs a signature check or a decryption.
         files = sorted(files, key=lambda item: int(NAME.fullmatch(item[1].name).group(2)), reverse=True)
@@ -768,7 +783,7 @@ def records_for(area, item_id=None, since=None, latest=False, err=None, own_late
         err.write(f'agent-notes: {bad} note(s) in {area} failed verification and were left out\n')
     if unreadable:
         err.write(f'agent-notes: {unreadable} file(s) in {area} were not readable notes and were skipped\n')
-    if strict and (bad or unreadable):
+    if strict and (bad or unreadable or listing_failed):
         raise Broken('incomplete notes for ' + area)
     return records
 
@@ -778,7 +793,7 @@ MARKDOWN = re.compile(r'[A-Za-z0-9._+ -]+\.md')
 
 
 def latest_memory():
-    """(rows, complete): each author's newest note per id. With a bad note in the area, the rest, and complete False."""
+    """(rows, complete): each author's newest available note per id, with complete False if some history was skipped."""
     try:
         records, complete = records_for('memory', strict=True), True
     except Broken:
@@ -800,15 +815,25 @@ def memory_directory(project):
     fd = os.open(home(), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         try:
+            info = os.fstat(fd)
             for part in ('.claude', 'projects', project, 'memory'):
-                if part not in os.listdir(fd):  # the exact name: a case-folding volume would open another spelling
-                    raise FileNotFoundError(part)
+                # Use the directory entry's inode from the listing itself, before another lookup can resolve a new name.
+                dev = info.st_dev
+                with os.scandir(fd) as entries:
+                    inode = next((e.inode() for e in entries if e.name == part), None)
+                if inode is None:  # only the exact listed name counts on a case-folding volume
+                    names = {}
+                    break
                 child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
                 os.close(fd)
                 fd = child
-            names = set(os.listdir(fd))
-        except FileNotFoundError:
-            names = set()
+                info = os.fstat(fd)
+                if (info.st_dev, info.st_ino) != (dev, inode):
+                    names = None
+                    break
+            else:
+                with os.scandir(fd) as entries:
+                    names = {e.name: (info.st_dev, e.inode()) for e in entries}
         except OSError:
             names = None  # an inaccessible or linked directory is not evidence of deletion
         yield fd, names
@@ -853,7 +878,7 @@ def collect_projects(mid, projects, previous, complete):
                         print(f'agent-notes: memory refused: {ascii(name)}', file=sys.stderr)
                     continue
                 try:
-                    data = read_file(name, CLI_CAP, dir_fd=folder)
+                    data = read_file(name, CLI_CAP, dir_fd=folder, identity=names[name])
                     if data is None or len(data) > CLI_CAP:
                         raise Refused()
                     text = data.decode('utf-8')
@@ -1083,7 +1108,12 @@ def move_spool(p, store, mid):
                 log_line(p, f'spool note {rel} stays in the spool: its directory in the checkout is a link or a file')
                 continue
             if os.path.lexists(dest):
-                same = plain_file(dest) and read_file(dest, store['max_entry_bytes']) == blob
+                try:
+                    same = plain_file(dest) and read_file(dest, store['max_entry_bytes']) == blob
+                except OSError as e:
+                    left += 1
+                    log_line(p, f'spool note {rel} stays in the spool: cannot read its checkout copy: {tidy(str(e))}')
+                    continue
                 if not same:
                     left += 1
                     log_line(p, f'spool note {rel} differs from the checkout copy and stays in the spool')
