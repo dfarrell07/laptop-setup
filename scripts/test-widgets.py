@@ -361,6 +361,8 @@ class CollectTests(unittest.TestCase):
             self.assertEqual([m['icon'] for m in marks], [collect.icon(c, False) for c in (95, 86, 45, 61, 3, 80)])
         hours |= {'weather_code': [51, 82, 3] + codes[3:], 'is_day': [0, 1] + [0] * (len(codes) - 2)}
         self.assertEqual(collect.hour_icon(hours, 0), collect.icon(82, True))
+        hours['weather_code'][:3] = [61, 80, 3]
+        self.assertEqual(collect.hour_icon(hours, 0), collect.icon(61, False))
 
     def test_the_tide_and_the_weather_share_one_band(self):
         at = [NOW + 3600 * i for i in range(30)]
@@ -424,7 +426,9 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(collect.tide_now(turns, [], NOW + 900), {})
         self.assertEqual(collect.level(turns, [[NOW, 0], [NOW + 1800, 1]], NOW + 900), 0.5)
         turns[1] = (NOW + 6 * 3600, 4, 'H')
-        self.assertIsNone(collect.level(turns, [[NOW, 0], [NOW + 1800, 1], [NOW + 7200, 2]], NOW + 3600))
+        gap = [[NOW, 0], [NOW + 1800, 1], [NOW + 7200, 2]]
+        self.assertIsNone(collect.level(turns, gap, NOW + 3600))
+        self.assertEqual([collect.level(turns, gap, NOW + s) for s in (1800, 7200)], [1, 2])
 
     def test_tides_draw_only_what_noaa_gave(self):
         now = utc(2026, 12, 29, 15)
@@ -700,6 +704,9 @@ class CollectTests(unittest.TestCase):
             return [r['text'] for r in collect.alert_rows({'features': [{'properties': p} for p in properties]})]
         old = {'id': 'one', 'event': 'Gale Warning'}
         new = {'id': 'two', 'event': 'Storm Warning', 'references': [{'identifier': 'one'}]}
+        self.assertEqual(alerts(old, new), ['Storm Warning'])
+        new = {'id': 'two', 'event': 'Storm Warning',
+               'parameters': {'expiredReferences': ['w@noaa.gov,one,2026-01-01T00:00:00-05:00']}}
         self.assertEqual(alerts(old, new), ['Storm Warning'])
 
         def ago(hours):
