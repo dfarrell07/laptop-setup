@@ -525,7 +525,7 @@ def animals(given, today):
                 str(one[k])[:1].upper() + str(one[k])[1:] for k in ('where', 'note') if one.get(k))
             place = (now - low) / (high - low) if high > low else 0  # how far up its own year it stands now
             # Give the chance itself some weight even at the year's low or with no season.
-            score = (place + 0.1) * math.sqrt(now)
+            score = (place + 0.1) * now
             groups[LIFE.get(drawing) == 'fish'].append(((score, now), row(
                 name.removesuffix(' (catch)'), icon=drawing if drawing in LIFE else 'sparkles',
                 season={'now': number(now, 2), 'low': low, 'high': high, 'text': percent(now), 'least': percent(low),
@@ -536,8 +536,8 @@ def animals(given, today):
     for fish, title, few, most in ((False, 'Wildlife', 3, 12), (True, 'Fish to catch', 2, 7)):
         found = [r for _, r in sorted(groups[fish], key=lambda g: g[0], reverse=True)[:most]]
         if found:
-            rows.append(row(title, 'dim', columns=['low', 'over the year', 'high', 'now'],
-                            detail="rough chance in an hour; check current rules before keeping" if fish
+            rows.append(row(title, 'dim', columns=['low', 'range', 'high', 'now'],
+                            detail="rough chance per hour; check rules before keeping" if fish
                             else "rough chance of seeing one in an hour on the beach"))
             rows += found[:few] + [r | {'spare': True} for r in found[few:]]
     return rows, wrong
@@ -607,7 +607,8 @@ def beach_card(cache, place, station, weather, creatures=(), faces=None, now=Non
         events += tried('tides', tide_events, turns, now) or []
     life, wrong = animals(creatures, when)
     # drawn when it is more than a lucky sight
-    scene['life'] = [LIFE.get(r['icon'], r['icon']) for r in life if 'season' in r and r['season']['now'] >= 5]
+    kinds = [LIFE.get(r['icon'], r['icon']) for r in life if 'season' in r and r['season']['now'] >= 5]
+    scene['life'] = ['fish' if kind == 'leaper' else kind for kind in kinds]
     # alerts, then what is wrong with the card, then the rest: a short screen cuts the last rows
     rows = [r for r in events if 'color' in r]
     if old:

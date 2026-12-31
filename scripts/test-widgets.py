@@ -464,7 +464,7 @@ class CollectTests(unittest.TestCase):
                  animal('Whale', *[c / 100 for c in self.YEAR], icon='whale'), animal('Summer', *self.YEAR[6:], *self.YEAR[:6]),
                  animal('Drum (catch)', *self.YEAR, icon='fish'), animal('Glow', 8, icon='no such'), animal('Jelly', 3, icon='jelly')]
         rows, wrong = collect.animals(given, dt.date(2027, 1, 16))
-        self.assertEqual([r['text'] for r in rows], ['Wildlife', 'Gannet', 'Always', 'Whale', 'Glow', 'Jelly', 'Fish to catch', 'Drum'])
+        self.assertEqual([r['text'] for r in rows], ['Wildlife', 'Gannet', 'Always', 'Glow', 'Whale', 'Jelly', 'Fish to catch', 'Drum'])
         self.assertEqual(wrong, 0)
         shown = {r['text']: r for r in rows}
         self.assertEqual(shown['Always']['season']['trend'], 0)
@@ -472,7 +472,7 @@ class CollectTests(unittest.TestCase):
             'now': 60, 'low': 0, 'high': 60, 'text': '60%', 'least': '0%', 'most': '60%', 'trend': 0}})
         self.assertEqual([shown[n]['icon'] for n in ('Whale', 'Glow', 'Jelly', 'Drum')], ['whale', 'sparkles', 'jelly', 'fish'])
         self.assertEqual((shown['Whale']['season']['text'], shown['Whale']['season']['most']), ('0.6%', '0.6%'))
-        self.assertEqual([r['text'] for r in rows if r.get('spare')], ['Glow', 'Jelly'])  # what a short screen leaves out
+        self.assertEqual([r['text'] for r in rows if r.get('spare')], ['Whale', 'Jelly'])  # what a short screen leaves out
         self.assertTrue(all('rough' in shown[n]['detail'] for n in ('Wildlife', 'Fish to catch')))
         rare, common = animal('Rare', 0.3, *[0.1] * 11), animal('Common', 60, *[80] * 5, 30, *[80] * 5)
         self.assertEqual([r['text'] for r in collect.animals([rare, common], dt.date(2027, 1, 16))[0][1:]], ['Common', 'Rare'])
@@ -494,7 +494,7 @@ class CollectTests(unittest.TestCase):
                 with self.subTest(key=key):
                     given = [{'name': key, 'icon': key, 'chance': [10] * 12}]
                     card = self.beach(now, self.sources(now), creatures=given)
-                    self.assertEqual(card['scene']['life'], [kind])
+                    self.assertEqual(card['scene']['life'], ['fish' if kind == 'leaper' else kind])
                     rows = card['rows']
                     i = next(i for i, r in enumerate(rows) if 'season' in r)
                     self.assertEqual(rows[i]['icon'], key)
@@ -523,13 +523,19 @@ class CollectTests(unittest.TestCase):
         split = texts.index('Fish to catch')
         self.assertEqual((texts[1:split], sorted(texts[split + 1:])), (['shark'], ['dogfish', 'smallshark']))
 
-    def test_animals_are_ordered_by_where_they_stand_in_their_own_year(self):
+    def test_a_resident_stays_among_twelve_at_their_peak(self):
+        resident = {'name': 'Resident', 'chance': [90] * 12}
+        visitors = [{'name': str(i), 'chance': [3] + [1] * 11} for i in range(12)]
+        rows = collect.animals([*visitors, resident], dt.date(2027, 1, 16))[0]
+        self.assertEqual(rows[1]['text'], 'Resident')
+
+    def test_animals_balance_the_chance_now_with_the_time_of_year(self):
         def animal(name, january, rest):
             return {'name': name, 'chance': [january] + [rest] * 11}
         given = [animal('Common at its low', 90, 99), animal('Rare at its best', 5, 1)]
         rows = collect.animals(given, dt.date(2027, 1, 16))[0]
-        self.assertEqual([r['text'] for r in rows[1:]], ['Rare at its best', 'Common at its low'])
-        self.assertEqual(rows[0]['columns'], ['low', 'over the year', 'high', 'now'])
+        self.assertEqual([r['text'] for r in rows[1:]], ['Common at its low', 'Rare at its best'])
+        self.assertEqual(rows[0]['columns'], ['low', 'range', 'high', 'now'])
 
     def test_weather_has_a_curve_of_hours_and_the_days_side_by_side(self):
         now = NOW + 900
@@ -895,6 +901,14 @@ class CollectTests(unittest.TestCase):
 # prints where BoardView.arrange puts each card: title, left edge, height, rows, last row
 LAYOUT = '''
 let view = BoardView()
+if CommandLine.arguments[1] == "animals" {
+    let rows = try! JSONDecoder().decode([Row].self, from: FileHandle.standardInput.readDataToEndOfFile())
+    let image = NSImage(size: NSSize(width: Double(CommandLine.arguments[2])!, height: 40))
+    image.lockFocus()
+    for row in rows { view.draw(row, NSRect(origin: .zero, size: image.size)) }
+    image.unlockFocus()
+    exit(0)
+}
 if CommandLine.arguments[1] == "tide" {
     let chart = try! JSONDecoder().decode(Chart.self, from: FileHandle.standardInput.readDataToEndOfFile())
     let image = NSImage(size: NSSize(width: Double(CommandLine.arguments[2])!, height: 60))
@@ -907,6 +921,7 @@ if CommandLine.arguments[1] == "icons" {
     let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 72, pixelsHigh: 56, bitsPerSample: 8,
         samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 288, bitsPerPixel: 32)!
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: image)
+    precondition(view.creature("leaper", NSPoint(x: 36, y: 28), 14, .white))
     var drawings = Set<Data>()
     for key in CommandLine.arguments.dropFirst(2) {
         let rect = NSRect(x: 0, y: 0, width: 72, height: 56)
@@ -943,6 +958,11 @@ class LayoutTests(unittest.TestCase):
         for before, record in [('let style = NSMutableParagraphStyle()', 'print("box", rect.minX, rect.minY, rect.width, rect.height)'),
                                ('path.move(to: at(run', 'for p in run { let q = at(p[0], p[1]); print("point", q.x, q.y) }')]:
             source = source.replace(before, 'if CommandLine.arguments[1] == "tide" { ' + record + ' }\n' + before)
+        source = source.replace('let style = NSMutableParagraphStyle()', """
+            if CommandLine.arguments[1] == "animals" {
+                print(s, ceil(self.size(s, type).width), rect.width, separator: "|")
+            }
+            let style = NSMutableParagraphStyle()""")
         (cls.folder / 'main.swift').write_text(source.split('let arguments = Array(CommandLine.arguments.dropFirst())')[0] + LAYOUT)
         subprocess.run(['swiftc', str(cls.folder / 'main.swift'), '-o', str(cls.folder / 'layout')], check=True, timeout=300)
 
@@ -956,12 +976,28 @@ class LayoutTests(unittest.TestCase):
     SHORT = [{'title': 'A', 'rows': LINE}, {'title': 'B', 'rows': [{'text': 'curve', 'chart': CHART}, *LINE[:4]]}]  # 252 and 194
     AGENTS = {'title': 'G', 'column': 3, 'rows': LINE[:3]}  # 112
 
+    def test_animal_headings_and_names_fit(self):
+        given = [{'name': name, 'icon': icon, 'chance': [90] * 12} for name, icon in (
+            ('American oystercatcher', 'oystercatcher'), ('Atlantic sharpnose shark', 'smallshark'),
+            ('North Atlantic right whale', 'rightwhale'))]
+        rows = collect.animals(given, dt.date(2027, 1, 16))[0]
+        for width in (392, 632):
+            done = subprocess.run([str(self.folder / 'layout'), 'animals', str(width)], input=json.dumps(rows),
+                                  capture_output=True, text=True, check=True, timeout=60)
+            self.assertTrue(done.stdout)
+            for line in done.stdout.splitlines():
+                label, needed, available = line.split('|')
+                with self.subTest(width=width, label=label):
+                    self.assertLessEqual(float(needed), float(available))
+
     def test_tide_labels_clear_the_curve(self):
         now = time.time()
         for width in (392, 632):
-            for levels in ((5, 0, 5, 0), (5, -0.5, 4, 0.4)):
+            for hours, levels in [([3 + i * 6.2 for i in range(-1, 5)], (5, 0, 5, 0)),
+                                  ([3 + i * 6.2 for i in range(-1, 5)], (5, -0.5, 4, 0.4)),
+                                  ([-5, 0.1, 3.1, 6.1, 13, 19, 25, 31], (5, 4.8, 5, 0))]:
                 with self.subTest(width=width, levels=levels):
-                    turns = [(now + (3 + i * 6.2) * 3600, levels[i % 4], 'L' if i % 2 else 'H') for i in range(-1, 5)]
+                    turns = [(now + h * 3600, levels[i % 4], 'L' if i % 2 else 'H') for i, h in enumerate(hours, -1)]
                     curve = [[now + i * 1800, collect.level(turns, [], now + i * 1800)] for i in range(-4, 53)]
                     chart = collect.tide_row(turns, curve, now)[0]['chart']
                     done = subprocess.run([str(self.folder / 'layout'), 'tide', str(width)], input=json.dumps(chart),
@@ -971,7 +1007,7 @@ class LayoutTests(unittest.TestCase):
                         kind, *coords = line.split()
                         (boxes if kind == 'box' else points).append(list(map(float, coords)))
                     self.assertTrue(points)
-                    self.assertEqual(len(boxes), 9)  # now, then time and height for each turn
+                    self.assertEqual(len(boxes), 1 + 2 * len(chart['marks']))  # now, then time and height for each turn
                     for i, (x, y, w, h) in enumerate(boxes):
                         self.assertTrue(0 <= x < x + w <= width and 0 <= y < y + h <= 60)
                         for a, b, u, v in boxes[:i]:
