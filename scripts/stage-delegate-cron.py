@@ -131,6 +131,7 @@ def private_prompts(directory=None):
                 raise SystemExit('unsafe parent of delegate_prompts_dir')
         info = folder.lstat()
     except FileNotFoundError:
+        print(f'no folder {folder}: using the public prompts', file=sys.stderr)
         return None
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
         raise SystemExit('delegate_prompts_dir must be a plain folder you own, writable only by you')
@@ -142,7 +143,7 @@ def private_prompts(directory=None):
             raise SystemExit('invalid delegate prompt filename')
         info = path.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
-            raise SystemExit('delegate prompts must be plain files you own, writable only by you')
+            raise SystemExit(f'delegate prompts must be plain files you own, writable only by you: {path.name}')
         paths.append(path)
     if not paths:
         raise SystemExit('no NN-*.txt or NN-*.md prompts in delegate_prompts_dir')

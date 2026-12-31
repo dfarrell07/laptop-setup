@@ -750,7 +750,7 @@ its filler list). Each names its units by snapshot folder (`prs/<repo>/<n>/`, `i
 
 Set `delegate_prompts_dir: ~/PLACEHOLDER/delegate-prompts` in local `config.yml` on each machine. Use an absolute
 path or `~/`. This replaces the entire elastic pool and, if already enabled, the lapse burner's rotation. Timed tasks
-and the generated example still use the public files. An unset, blank or missing directory selects the public defaults.
+and the generated example still use the public files. An unset, blank or missing directory selects the public defaults (a missing one says so).
 An existing folder with no matching prompts or no filler for the machine being staged stops staging. Both consumers
 refuse links in the path, a linked prompt, or a source folder or prompt owned by another user or writable by group or others.
 

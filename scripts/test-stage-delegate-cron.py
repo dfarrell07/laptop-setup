@@ -600,6 +600,18 @@ class FolderTests(unittest.TestCase):
                 self.assertTrue(validate_folder(dest, 'linux').errors)
                 self.assertIn('differs: prompts/elastic/' + name, stage.differences(machine, dest))
 
+    def test_private_source_messages(self):
+        source = self.folder / 'delegate-prompts'
+        with mock.patch('sys.stderr', new_callable=io.StringIO) as err:
+            self.assertIsNone(stage.private_prompts(str(source)))
+        self.assertIn(f'no folder {source}: using the public prompts', err.getvalue())
+        source.mkdir()
+        prompt = source / '01-one.md'
+        prompt.write_text('Budget: up to 15 minutes.\n')
+        prompt.chmod(0o664)
+        with self.assertRaisesRegex(SystemExit, '01-one.md'):
+            stage.private_prompts(str(source))
+
     def test_private_source_guards(self):
         source = self.folder / 'delegate-prompts'
         args = ['--prompts-dir', str(source)]
