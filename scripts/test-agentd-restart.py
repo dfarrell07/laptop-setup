@@ -360,7 +360,9 @@ class RestartTests(unittest.TestCase):
                    'halt as text': {'halt_until': 'later'}, 'bool time': {'times': [True]},
                    'huge pid': {'pending': {'session': 's', 'id': OLD, 'pid': 10 ** 30, 'at': 1}},
                    'huge time': {'times': [10 ** 400]}, 'nan time': {'pending': {'session': 's', 'id': OLD, 'pid': 5, 'at': float('nan')}},
-                   'pid -1': {'pending': {'session': 's', 'id': OLD, 'pid': -1, 'at': 1}}}
+                   'pid -1': {'pending': {'session': 's', 'id': OLD, 'pid': -1, 'at': 1}},
+                   'NUL in the session': {'pending': {'session': 'bad\0name', 'id': OLD, 'pid': 5, 'at': 1}},
+                   'NUL in the id': {'pending': {'session': 's', 'id': 'bad\0id', 'pid': 5, 'at': 1}}}
         ledger.write_text(json.dumps({**damaged, str(self.handoff): {'pending': {
             'session': NAME, 'id': OLD, 'pid': self.old, 'started': 'another start', 'at': time.time()}}}))
         result = self.run_it()

@@ -190,6 +190,11 @@ def number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 1e11
 
 
+def text(value):
+    """A string with no control character: a name with a NUL cannot be an argument, and would stop every other restart."""
+    return isinstance(value, str) and not any(ord(c) < 32 or ord(c) == 127 for c in value)
+
+
 def sound(entry):
     """True for a ledger entry of the shape this program writes: times, halt_until and pending (session, id, pid, at)."""
     if not isinstance(entry, dict):
@@ -197,9 +202,9 @@ def sound(entry):
     times, halt, pending = entry.get("times", []), entry.get("halt_until", 0), entry.get("pending")
     if not isinstance(times, list) or not all(number(t) for t in times) or not number(halt):
         return False
-    return pending is None or (isinstance(pending, dict) and isinstance(pending.get("session"), str)
-                               and isinstance(pending.get("id"), str) and isinstance(pending.get("pid"), int) and 0 < pending["pid"] < 2 ** 31
-                               and number(pending.get("at")) and isinstance(pending.get("started", ""), str))
+    return pending is None or (isinstance(pending, dict) and text(pending.get("session")) and text(pending.get("id"))
+                               and isinstance(pending.get("pid"), int) and 0 < pending["pid"] < 2 ** 31
+                               and number(pending.get("at")) and text(pending.get("started", "")))
 
 
 class Ledger:
