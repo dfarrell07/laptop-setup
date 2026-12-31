@@ -344,11 +344,11 @@ final class BoardView: NSView {
         if let chart = row.chart {
             draw(chart, NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height - 8))
         }
-        if let left = row.left {  // a meter: the part left, and a tick where an even spend would be
+        if let left = row.left {  // a meter: the part left, and a tick at the target pace
             let full = NSRect(x: rect.minX, y: rect.minY + 20, width: rect.width, height: 7)
             track.setFill()
             bar(full).fill()
-            (row.color == nil ? colors["good"]! : color).setFill()
+            color.setFill()
             var part = full
             part.size.width *= CGFloat(min(max(left, 0), 1))
             if part.width > 0 { part.size.width = max(part.width, part.height) }
