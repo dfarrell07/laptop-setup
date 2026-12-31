@@ -162,6 +162,17 @@ def started_at(ticks):
         return float(ticks)
 
 
+def shell_project(pid, root="/proc"):
+    """The project of a terminal agent-layout opened as a shell, from what it was started with: the shell retitles
+    the window at will, and a one-shot `tidy` never saw it open."""
+    try:
+        argv = Path(root, str(pid), "cmdline").read_bytes().decode(errors="replace").split("\0")
+    except OSError:
+        return None
+    return next((title[len(SHELL_TITLE):] for flag, title in zip(argv, argv[1:])
+                 if flag == "--title" and title.startswith(SHELL_TITLE)), None)
+
+
 def proc_cwd(pid, root="/proc"):
     try:
         return os.readlink(f"{root}/{pid}/cwd")
@@ -621,9 +632,7 @@ class Layout:
                 return {"kind": "agent" if project else "other", "project": project, "root": root, "pid": pid,
                         "agent_pid": agent, "order": started_at(self.procs[agent]["start"])}
             # a shell agent-layout opened: by its pid here, or by the title it opened with (another process did)
-            # (the title as it is now serves a one-shot `tidy`, which saw neither)
-            project = self.shell_pids.get(pid) or self.title_hints.get(w["id"]) \
-                or (title[len(SHELL_TITLE):] if title.startswith(SHELL_TITLE) else None)
+            project = self.shell_pids.get(pid) or self.title_hints.get(w["id"]) or shell_project(pid, self.proc_root)
             return {"kind": "shell", "project": project, "pid": pid}
         if w["app"] in BROWSER_APPS:
             name = BROWSER_SUFFIX.sub("", title)
@@ -781,7 +790,7 @@ class Layout:
         if output in known:  # a rule for a monitor that is not plugged in is the WM config's to apply
             self.ipc.run(f'workspace "{name}" output {output}')
 
-    def place_agent(self, wid, follow=None, reuse_procs=False):
+    def place_agent(self, wid, follow=None, reuse_procs=False, open_shell=True):
         """Move one agent window to its project's workspace and fit it in; True when it moved. reuse_procs: the
         caller scanned /proc a moment ago (see model())."""
         m = self.model(reuse_procs)
@@ -812,7 +821,7 @@ class Layout:
         moved = how[0] != "ok"
         if moved and had_focus and (self.config["follow"] if follow is None else follow):
             self.ipc.run(f'workspace "{ws}"', f"[con_id={wid}] focus")
-        if not existed and self.config["open_shells"]:
+        if open_shell and not existed and self.config["open_shells"]:
             self.open_shell(w["project"], w.get("root"))
         return moved
 
@@ -1013,7 +1022,8 @@ class Layout:
         project = m.ws_project(ws) if ws else None
         for w in m.agents():
             if ws is None or w["workspace"] == ws or w["project"] == project:
-                self.place_agent(w["id"], follow=False, reuse_procs=True)
+                # shells are opened last, once those there are have moved too
+                self.place_agent(w["id"], follow=False, reuse_procs=True, open_shell=False)
         m = self.model(reuse_procs=True)
         reserved = self.config["reserved_workspaces"]
         for w in list(m.windows.values()):
