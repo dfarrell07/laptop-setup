@@ -356,23 +356,35 @@
     # "managed": exact content match. "exists": any other unpackaged file, including dangling symlinks.
     - name: Find Chrome external extension files present or a package's
       ansible.builtin.command:
-        argv: >-
-          {{ ['sh', '-c', 'expected=$1; shift; for f; do
-               if err=$(/bin/ls -d "$f" 2>&1); then owner=no;
-               else case $err in *": No such file or directory") continue;; *) echo "$err" >&2; exit 1;; esac; fi;
-               if command -v rpm >/dev/null; then
-               if out=$(rpm -qf "$f" 2>&1); then owner=yes;
-               else case $out in *"not owned by any package"*) ;; *) owner=unknown;; esac; fi; fi;
-               if [ "$owner" = no ] && command -v dpkg >/dev/null; then
-               if out=$(dpkg -S "$f" 2>&1); then owner=yes;
-               else case $out in *"no path found"*) ;; *) owner=unknown;; esac; fi; fi;
-               if [ "$owner" != no ]; then echo "owned $f";
-               elif [ -f "$f" ] && [ ! -L "$f" ] && printf "%s\\n" "$expected" | cmp -s - "$f"; then echo "managed $f";
-               else echo "exists $f"; fi; done', 'sh', _chrome_ext_content]
-             + ((_chrome_ext_declared + _chrome_ext_before_ids) | unique
-                | map('regex_replace', '^', _chrome_ext_dir ~ '/') | map('regex_replace', '$', '.json') | list) }}
+        argv:
+          - /bin/sh
+          - -c
+          - |
+            expected=$1
+            while IFS= read -r f; do
+              [ -n "$f" ] || continue
+              if err=$(/bin/ls -d "$f" 2>&1); then owner=no
+              else case $err in *": No such file or directory") continue;; *) echo "$err" >&2; exit 1;; esac; fi
+              if command -v rpm >/dev/null; then
+                if out=$(rpm -qf "$f" 2>&1 </dev/null); then owner=yes
+                else case $out in *"not owned by any package"*) ;; *) owner=unknown;; esac; fi
+              fi
+              if [ "$owner" = no ] && command -v dpkg >/dev/null; then
+                if out=$(dpkg -S "$f" 2>&1 </dev/null); then owner=yes
+                else case $out in *"no path found"*) ;; *) owner=unknown;; esac; fi
+              fi
+              if [ "$owner" != no ]; then echo "owned $f"
+              elif [ -f "$f" ] && [ ! -L "$f" ] && printf '%s\n' "$expected" | cmp -s - "$f"; then echo "managed $f"
+              else echo "exists $f"; fi
+            done
+          - sh
+          - "{{ _chrome_ext_content }}"
+        stdin: >-
+          {{ (_chrome_ext_declared + _chrome_ext_before_ids) | unique
+             | map('regex_replace', '^', _chrome_ext_dir ~ '/') | map('regex_replace', '$', '.json') | join('\n') }}
       environment:
         LC_ALL: C  # the "not owned" messages above are matched in English
+        PATH: /usr/bin:/bin:/usr/sbin:/sbin  # root: never a user-writable rpm or dpkg (Homebrew's on a Mac)
       register: _chrome_ext_owned
       become: true
       tags: [become]
