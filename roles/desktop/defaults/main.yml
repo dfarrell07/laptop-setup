@@ -424,7 +424,10 @@ desktop_macos_tiling_wm: "{{ desktop_environment == 'aerospace' }}"
 desktop_macos_bar: "{{ desktop_environment | default('') == 'aerospace' }}"  # mirror; authoritative in group_vars/all/vars.yml
 # The menu bar hides and AeroSpace keeps room for the bar only once the packages chunk has built SketchyBar: until
 # then the Mac keeps its menu bar and no empty strip
-_desktop_macos_bar_on: "{{ desktop_macos_bar | bool and _desktop_sketchybar_bin.stat.executable | default(false) }}"
+_desktop_macos_bar_on: >-
+  {{ desktop_macos_bar | bool and _desktop_sketchybar_bin.stat.executable | default(false)
+     and not (_desktop_bar_disabled.results | default([]) | selectattr('stdout', 'defined') | map(attribute='stdout') | join(' ')
+              is search('"' ~ (desktop_macos_agent_prefix | regex_escape) ~ '[.]sketchybar" => (disabled|true)')) }}
 # macOS updates download and install themselves (Software Update and the App Store), as on Linux, except that a macOS
 # update never restarts the Mac on its own: the restart that installs it stays the owner's step (the bar shows "Restart
 # to update"). An unannounced restart would end every session on an always-on Mac, and with FileVault it can stop at

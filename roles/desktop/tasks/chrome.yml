@@ -321,27 +321,27 @@
     _chrome_ext_dir: >-
       {{ '/Library/Application Support/Google/Chrome/External Extensions' if is_macos
          else '/usr/share/google-chrome/extensions' }}
-    _chrome_ext_state: "{{ _chrome_state_dir }}/chrome-external-extensions.json"
+    # Root-only ledger outside Chrome's scan path. Never import the old user-writable list: even an identical
+    # Web Store file could belong to another installer.
+    _chrome_ext_state: "{{ '/var/db' if is_macos else '/var/lib' }}/laptop-setup-chrome-extensions.json"
+    _chrome_ext_content: "{{ {'external_update_url': 'https://clients2.google.com/service/update2/crx'} | to_json }}"
     # Declared to install (empty with desktop_chrome_manage: false); written only where machine policy is ours
     _chrome_ext_declared: >-
       {{ _chrome_extensions | rejectattr('install', 'defined') | map(attribute='id') | list
          + _chrome_extensions | selectattr('install', 'defined') | selectattr('install') | map(attribute='id') | list }}
     _chrome_ext_want_all: "{{ _chrome_ext_declared if _chrome_policy_ours | bool else [] }}"
-    # IDs this role wrote before, from its state file (validated: it is user-writable and drives root deletions)
     _chrome_ext_before_ids: >-
       {{ (_chrome_ext_before.content | default('W10=') | b64decode | from_yaml | default([], true))
          | select('string') | select('match', '^[a-p]{32}\Z') | list }}
-    # A file the distribution ships (Fedora's GNOME Shell integration) belongs to its package, and one already there that
-    # this role did not write belongs to whoever put it there: neither is written or removed.
+    # Only keep ownership while the regular file still matches and no package claims it.
+    _chrome_ext_managed: >-
+      {{ _chrome_ext_owned.stdout_lines | default([]) | select('match', '^managed ') | map('basename')
+         | map('regex_replace', '\.json$', '') | intersect(_chrome_ext_before_ids) }}
     _chrome_ext_owned_ids: >-
-      {{ (_chrome_ext_owned.stdout_lines | default([]) | select('match', '^owned ') | map('regex_replace', '^owned ', '')
-          | list
-          + _chrome_ext_owned.stdout_lines | default([]) | select('match', '^exists ') | map('regex_replace', '^exists ', '')
-          | map('basename') | map('regex_replace', '\.json$', '') | reject('in', _chrome_ext_before_ids) | list)
-         | map('basename') | map('regex_replace', '\.json$', '') | unique | list }}
+      {{ _chrome_ext_owned.stdout_lines | default([]) | map('basename') | map('regex_replace', '\.json$', '')
+         | difference(_chrome_ext_managed) }}
     _chrome_ext_want: "{{ _chrome_ext_want_all | difference(_chrome_ext_owned_ids) }}"
-    _chrome_ext_remove: >-
-      {{ _chrome_ext_before_ids | difference(_chrome_ext_declared) | difference(_chrome_ext_owned_ids) }}
+    _chrome_ext_remove: "{{ _chrome_ext_managed | difference(_chrome_ext_declared) }}"
   when: is_linux or is_macos
   block:
     - name: Read the Chrome external extensions written before
@@ -349,20 +349,24 @@
         src: "{{ _chrome_ext_state }}"
       register: _chrome_ext_before
       failed_when: false
+      become: true
+      tags: [become]
 
     # "owned": a package's (rpm and dpkg are both asked, and a package database error counts as owned: fail closed);
-    # "exists": present (a dangling symlink included), not a package's. macOS has neither tool, so its files are "exists".
+    # "managed": exact content match. "exists": any other unpackaged file, including dangling symlinks.
     - name: Find Chrome external extension files present or a package's
       ansible.builtin.command:
         argv: >-
-          {{ ['sh', '-c', 'for f; do [ -e "$f" ] || [ -L "$f" ] || continue; owner=no;
+          {{ ['sh', '-c', 'expected=$1; shift; for f; do [ -e "$f" ] || [ -L "$f" ] || continue; owner=no;
                if command -v rpm >/dev/null; then
                if out=$(rpm -qf "$f" 2>&1); then owner=yes;
                else case $out in *"not owned by any package"*) ;; *) owner=unknown;; esac; fi; fi;
                if [ "$owner" = no ] && command -v dpkg >/dev/null; then
                if out=$(dpkg -S "$f" 2>&1); then owner=yes;
                else case $out in *"no path found"*) ;; *) owner=unknown;; esac; fi; fi;
-               if [ "$owner" = no ]; then echo "exists $f"; else echo "owned $f"; fi; done', 'sh']
+               if [ "$owner" != no ]; then echo "owned $f";
+               elif [ -f "$f" ] && [ ! -L "$f" ] && printf "%s\\n" "$expected" | cmp -s - "$f"; then echo "managed $f";
+               else echo "exists $f"; fi; done', 'sh', _chrome_ext_content]
              + ((_chrome_ext_declared + _chrome_ext_before_ids) | unique
                 | map('regex_replace', '^', _chrome_ext_dir ~ '/') | map('regex_replace', '$', '.json') | list) }}
       environment:
@@ -384,7 +388,7 @@
 
         - name: Write a Chrome external extension file per extension
           ansible.builtin.copy:
-            content: "{{ {'external_update_url': 'https://clients2.google.com/service/update2/crx'} | to_json }}\n"
+            content: "{{ _chrome_ext_content }}\n"
             dest: "{{ _chrome_ext_dir }}/{{ item }}.json"
             mode: "0644"
           loop: "{{ _chrome_ext_want }}"
@@ -402,9 +406,12 @@
     # Tagged like the root writes, so a NOSUDO=1 run that skips them does not record them either.
     - name: Record the Chrome external extensions written
       ansible.builtin.copy:
-        content: "{{ (_chrome_ext_before_ids | difference(_chrome_ext_remove) + _chrome_ext_want) | unique | sort | to_json }}\n"
+        content: "{{ (_chrome_ext_managed | difference(_chrome_ext_remove) + _chrome_ext_want) | unique | sort | to_json }}\n"
         dest: "{{ _chrome_ext_state }}"
+        owner: root
         mode: "0600"
+      become: true
+      when: _chrome_ext_before.content is defined or _chrome_ext_want | length > 0
       tags: [become]
 
     # Once: the state file no longer lists them after this run.
@@ -430,7 +437,7 @@
           them would uninstall those extensions, with their data, from every profile. Delete them by hand if wanted.
       vars:
         _chrome_ext_kept: >-
-          {{ _chrome_ext_before_ids | difference(_chrome_ext_remove) | difference(_chrome_ext_want)
+          {{ _chrome_ext_managed | difference(_chrome_ext_remove) | difference(_chrome_ext_want)
              | difference(_chrome_ext_owned_ids) }}
       when: _chrome_ext_kept | length > 0
 

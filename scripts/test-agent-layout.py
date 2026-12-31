@@ -694,7 +694,7 @@ class VanishedWindowTests(unittest.TestCase):
 # One fake for tmux, ps, claude, osascript, open and aerospace: it logs its argv and answers from state.json. A window
 # opened with osascript or open appears in AeroSpace's list.
 FAKE = r'''
-import json, os, sys
+import json, os, sys, time
 state_path = os.path.join(os.environ["AL_FAKE"], "state.json")
 with open(state_path) as f:
     state = json.load(f)
@@ -718,7 +718,7 @@ elif name == "tmux":
     if args[0] == "list-clients":
         rows = state["servers"][server]["clients"]
         if "#{client_created}" in args[-1]:
-            rows = [(pid, created[0] if created else state.get("client_created", 1), session)
+            rows = [(pid, created[0] if created else state.get("client_created", int(time.time())), session)
                     for pid, session, *created in rows]
     elif args[0] == "list-sessions":
         rows = [(ids[row[3]], row[1], row[3]) for row in panes if row[3] not in state.get("ended", [])]
@@ -744,7 +744,8 @@ elif name in ("osascript", "open"):
         app = window["app-pid"] = wid * 1000
         state["procs"] += [[app, 1, "/Applications/Ghostty.app/Contents/MacOS/ghostty"], [app + 1, app, "login"],
                            [app + 2, app + 1, "tmux"]]
-        state["servers"][server]["clients"].append([app + 2, session])
+        created = state.get("client_created", state.get("fake_time", int(time.time())))
+        state["servers"][server]["clients"].append([app + 2, session, created])
     if not state.get("no_window"):
         if name == "open":
             window["window-title"] = next((a[8:] for a in args if a.startswith("--title=")), "")
@@ -915,7 +916,7 @@ class MacTests(unittest.TestCase):
         wid = max(w["window-id"] for w in self.state["windows"]) + 1
         app = next(p for p in self.state["procs"] if p[2].endswith("ghostty"))[0]
         self.change(windows=self.state["windows"] + [{"window-id": wid, "app-name": "Ghostty", "app-pid": app,
-                                                      "workspace": "1"}], focused=wid)
+                                                      "workspace": "1", "window-title": "agent: mine"}], focused=wid)
         d.poll()
         self.assertEqual(self.focused(), 7)
 
@@ -1272,6 +1273,53 @@ class MacTests(unittest.TestCase):
         d.poll()
         self.assertEqual((len(self.opened()), self.mac_state()["pending"]), (1, {}))
 
+    def test_pending_manual_attach_in_a_multiwindow_app_never_claims_a_window(self):
+        d = self.daemon_setup([("a", "ls", 1)], projects=[{"name": "ls", "paths": ["~/src/ls"], "workspace": 3}])
+        d.WAIT = 0
+        with unittest.mock.patch.object(al, "open_window", return_value=True):
+            d.poll()
+        self.change()
+        self.state["procs"] += [[800, 1, "ghostty"], [801, 800, "tmux"]]
+        self.state["servers"]["default"]["clients"].append([801, "a"])
+        self.state["windows"] = [{"app-name": "Ghostty", "app-pid": 800, "window-id": i, "workspace": "8"}
+                                 for i in (15, 16)]
+        self.save()
+        d.poll()
+        self.assertEqual((self.moves(), self.mac_state()["apps"]), ([], {}))
+        self.change(windows=self.state["windows"][:1])  # even the sole manual window has no viewer title
+        d.poll()
+        self.assertEqual(self.moves(), [])
+
+    def test_concurrent_viewers_require_one_new_window_of_the_attached_app(self):
+        d = self.daemon_setup()
+        s = {"key": "k", "socket": None, "name": "a"}
+        pending = {"k": al.pending_open([7])}
+        procs = {801: {"ppid": 800}, 800: {"ppid": 1}, 901: {"ppid": 900}, 900: {"ppid": 1}}
+        windows = [{"app-name": "Ghostty", "app-pid": pid, "window-id": wid, "window-title": "agent: a"}
+                   for pid, wid in [(800, 7), (800, 8), (900, 9)]]
+        created = pending["k"]["since"]
+        with unittest.mock.patch.object(al, "client_pids", return_value={"a": {801: created, 901: created}}):
+            self.assertEqual(d.client_windows([s], windows, procs, pending), {})
+            self.assertEqual(d.client_windows([s], windows[:2], procs, pending), {})
+            self.assertEqual(d.client_windows([s], windows[1:2], procs, pending), {"k": 8})
+            pending["k"]["since"] += 1
+            self.assertEqual(d.client_windows([s], windows[1:2], procs, pending), {})
+
+    def test_wait_for_viewer_queries_other_servers_only_when_ready(self):
+        d = self.daemon_setup()
+        s = {"key": "k", "socket": None, "name": "a", "shown": False}
+        other = dict(s, key="b", socket="other")
+        state = {"pending": {"k": al.pending_open([])}, "focus": {}}
+        viewer = {"window-id": 8, "app-pid": 800, "app-name": "Ghostty", "window-title": "agent: a"}
+        with (unittest.mock.patch.object(d, "windows", return_value=[viewer]),
+              unittest.mock.patch.object(al, "ps_procs", return_value={800: {"ppid": 1}}),
+              unittest.mock.patch.object(al, "client_pids", side_effect=[{}, {"a": {800: int(time.time())}}, {}]) as clients,
+              unittest.mock.patch.object(d, "give_back"), unittest.mock.patch.object(d, "place", return_value=False)):
+            d.try_place("aero", s, [s, other], state)
+            self.assertEqual(clients.call_count, 1)
+            d.try_place("aero", s, [s, other], state)
+            self.assertEqual([c.args[0] for c in clients.call_args_list], [None, None, "other"])
+
     def test_late_manual_attach_does_not_cancel_an_unlisted_viewer(self):
         now = self.clock()
         d = self.daemon_setup([("a", "ls", 1)], projects=[{"name": "ls", "paths": ["~/src/ls"], "workspace": 3}])
@@ -1406,6 +1454,11 @@ class MacTests(unittest.TestCase):
         self.assertEqual(self.windows()[102], "agent-layout")
         self.assertEqual(self.mac_state()["hop"], {"102": "1"})
         self.change(fail_moves={})
+        windows = self.state["windows"]
+        self.change(windows=[])
+        d.poll()
+        self.assertEqual(self.mac_state()["hop"], {"102": "1"})
+        self.change(windows=windows)
         self.state["servers"]["default"]["panes"] = []  # the session ends and the daemon is paused
         self.save()
         self.assertEqual(self.run_main("pause")[0], 0)
@@ -1500,6 +1553,14 @@ class MacTests(unittest.TestCase):
 
     def clock(self):
         now = [1_000_000.0]
+        launch = al.open_window
+
+        def timed_open(*args, **kwargs):
+            self.change(fake_time=int(now[0]))
+            return launch(*args, **kwargs)
+        opening = unittest.mock.patch.object(al, "open_window", timed_open)
+        opening.start()
+        self.addCleanup(opening.stop)
         patch = unittest.mock.patch.object(al.time, "time", lambda: now[0])
         patch.start()
         self.addCleanup(patch.stop)

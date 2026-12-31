@@ -539,6 +539,17 @@
   register: _desktop_sketchybar_bin
   when: is_macos and desktop_macos_bar | bool
 
+# As in common/tasks/launchd-agent.yml, either login domain can disable the job.
+- name: Check whether launchd disabled SketchyBar (macOS)  # noqa: command-instead-of-module
+  ansible.builtin.command:
+    argv: ["{{ _desktop_launchctl | default('/bin/launchctl') }}", print-disabled, "{{ item }}/{{ ansible_facts['user_uid'] }}"]
+  loop: [gui, user]
+  register: _desktop_bar_disabled
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: is_macos and desktop_macos_bar | bool and _desktop_sketchybar_bin.stat.executable | default(false)
+
 # --- macOS: AeroSpace config ---
 - name: Deploy AeroSpace configuration (macOS)
   when: is_macos

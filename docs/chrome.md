@@ -112,7 +112,8 @@ cookies take allow or block only); sites are `https://host`, `https://host:port`
 maps a type to the default for every site. Types: notifications, popups, geolocation, media_stream_camera,
 media_stream_mic, javascript, images, sound, automatic_downloads, clipboard, cookies. A site (or default) the role added
 is removed from Chrome when it leaves the map; one the user had set in Chrome before is changed to the declared value
-but never removed. Example (`config.yml`):
+but never removed. Removal records follow the resolved profile directory and signed-in Google account.
+Older directory-name-only records cannot authorize removal, so those settings may need manual cleanup. Example (`config.yml`):
 
 ```yaml
 desktop_chrome_site_settings:
@@ -155,7 +156,9 @@ it then stays removed in that profile. Dropping an extension from the list delet
 it from every profile on the next start, with its local data (uBOL's custom filters, for one). If the machine's policy
 stops being ours, the files stay and the run warns. A file a package ships there (Fedora's GNOME Shell integration) is
 never written or removed, and neither is one already there that the role did not write, on Linux or macOS (rpm and
-dpkg are both asked, in the C locale, and a package database error counts as a package's). On a CSB laptop an
+dpkg are both asked, in the C locale, and a package database error counts as a package's). The root record is
+`laptop-setup-chrome-extensions.json` in `/var/lib` (Linux) or `/var/db` (macOS). Files that differ from the role's copy
+or have only the old user record are left for manual cleanup. On a CSB laptop an
 external extension would also install into the work profile, so nothing is installed there: `make chrome-extensions`
 opens the Web Store page of each missing one in its personal profile to add by hand. Everywhere, the `chrome-extensions`
 check reports per personal profile a declared extension that is missing or disabled, and one installed by hand that is

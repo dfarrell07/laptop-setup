@@ -130,6 +130,8 @@
         - inactive_color=0xff{{ (desktop_bar_active_ws_bg | regex_replace('[^0-9a-fA-F]', ''))[:6] | lower }}
       reload: false
       reload_args: []
+  # Leave an explicitly disabled job alone, including on config changes. Turning the option off still removes it.
+  when: _desktop_agent_item.name != 'sketchybar' or not desktop_macos_bar | bool or _desktop_macos_bar_on | bool
   loop_control:
     loop_var: _desktop_agent_item
     label: "{{ _desktop_agent_item.name }}"

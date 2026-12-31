@@ -234,8 +234,10 @@ class AeroSpaceTests(unittest.TestCase):
 echo "launchctl $*" >> {log}
 case "$1" in
   print) case "$2" in gui/*/*) [ -f "{state}/${{2##*/}}" ] ;; *) exit 0 ;; esac ;;
+  print-disabled) [ ! -e "{home}/disabled" ] || echo '"com.laptop-setup.sketchybar" => disabled' ;;
   bootstrap) touch "{state}/$(basename "$3" .plist)" ;;
-  bootout) [ -f "{state}/${{2##*/}}" ] && rm "{state}/${{2##*/}}" ;;
+  bootout) [ -f "{state}/${{2##*/}}" ] || exit 113
+           rm "{state}/${{2##*/}}" ;;
 esac
 """)
             for stub in ('sketchybar', 'borders'):
@@ -256,15 +258,17 @@ esac
             for stub in [launchctl, bin_dir / 'sketchybar', bin_dir / 'borders', stub_dir / 'defaults', stub_dir / 'osascript',
                          swiftc]:
                 stub.chmod(0o755)
+            main = yaml.safe_load((ROOT / 'roles/desktop/tasks/main.yml').read_text())
+            probe = next(t for t in main if t.get('register') == '_desktop_bar_disabled')
             play = home / 'test.yml'
             play.write_text(yaml.safe_dump([{'hosts': 'localhost', 'gather_facts': False,
                 'vars': {'ansible_facts': {'user_dir': str(home), 'user_uid': '501', 'system': 'Darwin',
                                            'processor_vcpus': 8},
-                         '_desktop_launchctl': str(launchctl), '_desktop_defaults_path': str(stub_dir),
+                         'is_macos': True, '_desktop_launchctl': str(launchctl), '_desktop_defaults_path': str(stub_dir),
                          '_desktop_osascript': str(stub_dir / 'osascript'), '_desktop_swiftc': str(swiftc),
                          # what main.yml's stat registers once the packages chunk built SketchyBar
                          '_desktop_sketchybar_bin': {'stat': {'executable': True}}},
-                'tasks': [{'ansible.builtin.include_role': {'name': str(ROOT / 'roles/desktop'),
+                'tasks': [probe, {'ansible.builtin.include_role': {'name': str(ROOT / 'roles/desktop'),
                                                             'tasks_from': 'macos_bar'}}]}]))
             agents = home / '.local/share/laptop-setup/launchd'
 
@@ -305,6 +309,14 @@ esac
             self.assertLess(calls.index('launchctl bootstrap gui/501'), calls.index('defaults write'))  # bar first
             calls, changed = run()
             self.assertEqual((changed, 'bootstrap' in calls, 'bootout' in calls), (0, False, False))
+
+            (home / 'disabled').touch()
+            calls, _ = run()
+            self.assertEqual(menu_bar.read_text().strip(), '0')
+            self.assertNotIn('bootstrap', calls)
+            (home / 'disabled').unlink()
+            run()
+            self.assertEqual(menu_bar.read_text().strip(), '1')
 
             rc = home / '.config/sketchybar/sketchybarrc'
             rc.write_text(rc.read_text() + '# edited\n')
@@ -361,7 +373,9 @@ echo "launchctl $*" >> {log}
 case "$1" in
   print) case "$2" in gui/*/*) [ -f "{state}/${{2##*/}}" ] ;; *) exit 0 ;; esac ;;
   bootstrap) touch "{state}/$(basename "$3" .plist)" ;;
-  bootout) rm -f "{state}/${{2##*/}}" ;;
+  bootout) [ -f "{state}/${{2##*/}}" ] || exit 113
+           [ ! -e "{home}/fail-once" ] || exit 5
+           rm "{state}/${{2##*/}}" ;;
 esac
 """)
             launchctl.chmod(0o755)
@@ -375,13 +389,16 @@ esac
             plist = home / '.local/share/laptop-setup/launchd/com.laptop-setup.agent-layout.plist'
             self.assertTrue(defaults['desktop_agent_layout_defaults']['open_started'])
 
-            def run(**extra):
+            def run(failed=False, **extra):
                 log.unlink(missing_ok=True)
                 variables = {'desktop_environment': 'aerospace', 'desktop_terminal': 'ghostty', **extra}
                 result = subprocess.run([str(ANSIBLE), '-i', 'localhost,', '-c', 'local', str(play),
                                          '-e', json.dumps(variables)], cwd=ROOT,
                     env=dict(os.environ, ANSIBLE_VAULT_PASSWORD_FILE=str(ROOT / 'scripts/vault-pass-ci.sh')),
                     capture_output=True, text=True, timeout=max(120, TEST_TIMEOUT))
+                if failed:
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    return
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 return (log.read_text() if log.exists() else ''), int(re.findall(r'changed=(\d+)', result.stdout)[-1])
 
@@ -394,6 +411,16 @@ esac
             calls, _ = run(_desktop_agent_layout_script={'changed': True})
             self.assertIn('launchctl kickstart -k gui/501/com.laptop-setup.agent-layout', calls)
             self.assertNotIn('bootstrap', calls)
+            loaded = state / plist.stem
+            (home / 'fail-once').touch()
+            run(failed=True, desktop_agent_layout_enabled=False)
+            self.assertTrue(loaded.exists())
+            self.assertFalse(plist.exists())
+            (home / 'fail-once').unlink()
+            run(desktop_agent_layout_enabled=False)
+            self.assertFalse(loaded.exists())
+            self.assertEqual(run(desktop_agent_layout_enabled=False)[1], 0)
+
             for off in ({'desktop_agent_layout': {'open_started': False}}, {'desktop_agent_layout_enabled': False},
                         {'desktop_terminal': 'terminal'}):
                 with self.subTest(off=off):

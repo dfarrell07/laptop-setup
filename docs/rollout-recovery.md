@@ -431,7 +431,7 @@ open until you are done. To undo:
 - **What it writes:** each profile's page zoom and the personal profiles' color scheme, site settings and (where
   machine policy is not ours) privacy preferences in `Preferences`, written only while Chrome is closed; where machine policy is ours,
   `/etc/opt/chrome/policies/{recommended,managed}/laptop-setup.json` and extension files listed in
-  `~/.config/laptop-setup/chrome-external-extensions.json` (Linux), or `com.google.Chrome` user defaults and
+  `/var/lib/laptop-setup-chrome-extensions.json` (Linux), or `com.google.Chrome` user defaults and
   `/Library/Application Support/Google/Chrome/External Extensions` (macOS). Undo: `desktop_chrome_manage: false` and
   `desktop_chrome_page_zoom: ''`, then `make apply CHUNK=chrome` removes the policy and extension files: Chrome uninstalls those extensions,
   with their local data, at its next start. Preferences stay as set until changed in Chrome's Settings.

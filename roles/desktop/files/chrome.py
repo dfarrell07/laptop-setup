@@ -40,6 +40,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 EXTENSION_ID = re.compile(r'[a-p]{32}')  # used with fullmatch: no trailing newline
@@ -261,11 +262,11 @@ def info_cache(data_dir):
         print(f'chrome.py: cannot read {data_dir / "Local State"} ({type(err).__name__}); treating no profile as personal',
               file=sys.stderr)
         return None
-    if not isinstance(state, dict):
-        return {}
-    profile = state.get('profile')
-    cache = profile.get('info_cache') if isinstance(profile, dict) else None
-    return cache if isinstance(cache, dict) else {}
+    cache = get_path(state, ('profile', 'info_cache'))
+    if not isinstance(cache, dict) or not all(isinstance(entry, dict) for entry in cache.values()):
+        print('chrome.py: invalid profile.info_cache; treating no profile as personal', file=sys.stderr)
+        return None
+    return cache
 
 
 def personal_profiles(cache, domains):
@@ -399,11 +400,15 @@ def apply_prefs(spec, check, unreadable):
             unreadable.append(data_dir / 'Local State')
         personal = personal_profiles(cache or {}, set(spec['personal_domains']))
         state_file = applied_file(spec)
-        applied = read_json(state_file)
+        # A directory name alone (legacy records) proves nothing across Chrome installations or account changes.
+        # Keep other accounts' records while signed out, including across interrupted applies.
+        applied = {k: v for k, v in read_json(state_file).items() if k.startswith('[') and isinstance(v, list)}
+        keys = {prof.name: json.dumps([str(prof.resolve()), cache[prof.name]['gaia_id']])
+                for prof in found if prof.name in personal}
         plans = []
         for prof in found:
             prefs = read_json(prof / 'Preferences')
-            recorded = applied.get(prof.name)  # the record is user-writable: anything malformed is ignored
+            recorded = applied.get(keys.get(prof.name))  # the record is user-writable: anything malformed is ignored
             before = {unit(u) for u in (recorded if isinstance(recorded, list) else [])
                       if isinstance(u, list) and all(isinstance(x, str) for x in u)} - {None}
             if prof.name not in personal:
@@ -421,7 +426,13 @@ def apply_prefs(spec, check, unreadable):
             plans.append((prof, prefs, todo, drop, record))
     except PermissionError:
         return 'blocked'
-    new_state = {prof.name: [list(u) for u in record] for prof, _, _, _, record in plans if record}
+    new_state = applied.copy()
+    for prof, _, _, _, record in plans:
+        if prof.name in keys:
+            if record:
+                new_state[keys[prof.name]] = [list(u) for u in record]
+            else:
+                new_state.pop(keys[prof.name], None)
     if not any(todo or drop for _, _, todo, drop, _ in plans):
         if new_state != applied and not check:
             write_json(state_file, new_state, 0o600)
@@ -434,7 +445,7 @@ def apply_prefs(spec, check, unreadable):
     try:
         for prof, prefs, todo, drop, _ in plans:
             if not (todo or drop):
-                written.add(prof.name)
+                written.add(keys.get(prof.name))
                 continue
             if chrome_running(data_dir):  # Chrome started meanwhile: each file written so far is whole; re-run
                 return 'running'
@@ -443,8 +454,10 @@ def apply_prefs(spec, check, unreadable):
                 set_path(prefs, path, value)
             for path in drop:
                 delete_unit(prefs, path)
+            if chrome_running(data_dir):
+                return 'running'
             write_json(prof / 'Preferences', prefs, (prof / 'Preferences').stat().st_mode & 0o777, compact=True)
-            written.add(prof.name)
+            written.add(keys.get(prof.name))
         complete = True
     finally:  # stopped early: record what was written, keep the old record of profiles not reached
         partial = {name: units for name, units in applied.items() if name not in written}
@@ -556,6 +569,8 @@ def cmd_names(spec, check):
             backup(path)
             for key, value in todo:
                 set_path(prefs, key, value)
+            if chrome_running(data_dir):
+                return 'running'
             write_json(path, prefs, path.stat().st_mode & 0o777, compact=True)
         cache[directory].update(entry)
         if 'name' in entry or any(key == ('profile', 'name') for key, _ in todo):
@@ -565,6 +580,8 @@ def cmd_names(spec, check):
     write_json(names_file(spec), {'names': ours, 'styled': styled}, 0o600)  # before Local State: a rerun needs it
     if any(entry for *_, entry in plans):
         backup(local_state)
+        if chrome_running(data_dir):
+            return 'running'
         write_json(local_state, state, local_state.stat().st_mode & 0o777, compact=True)
     return 'changed'
 
@@ -631,7 +648,14 @@ def backup_sqlite(src_con, path):
         import sqlite3
         dst = sqlite3.connect(tmp)
         try:
-            src_con.backup(dst)
+            deadline = time.monotonic() + 1
+
+            def progress(status, remaining, total):
+                # Connection timeout does not bound sqlite3_backup_step's internal retries.
+                if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and time.monotonic() >= deadline:
+                    raise sqlite3.OperationalError('backup busy')
+
+            src_con.backup(dst, progress=progress, sleep=0.05)
         finally:
             dst.close()
         os.replace(tmp, path)
@@ -652,7 +676,9 @@ def cmd_search(spec, check):
         if not found:
             return 'absent'
         cache = info_cache(data_dir)
-        personal = personal_profiles(cache or {}, set(spec['personal_domains']))
+        if cache is None:
+            return 'blocked'
+        personal = personal_profiles(cache, set(spec['personal_domains']))
         applied = read_json(state_file)
         plans, skipped = [], set()
         for prof in found:
@@ -705,6 +731,8 @@ def cmd_search(spec, check):
             con = sqlite3.connect(str(web_data), timeout=1)
             try:
                 backup_sqlite(con, web_data.with_name('Web Data.laptop-setup-bak'))
+                if chrome_running(data_dir):
+                    return 'running'
                 now = chrome_time()
                 with con:  # one transaction per profile
                     for row_id, guid in removes:
