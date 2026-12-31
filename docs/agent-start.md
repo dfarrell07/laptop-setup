@@ -178,8 +178,8 @@ its screen printed and `run` exits 3, so a caller such as delegate can use anoth
 rendered within that wait. `stop` ends
 the session and removes its worktree only when it is the path `run` made for the session, the session's state is unchanged
 since `run`, the worktree has no changes (untracked and ignored files count, except regenerable caches such as `__pycache__`,
-and so does a file marked assume-unchanged or skip-worktree), its `HEAD` is on a branch, a remote's or a tag (a stash or a
-bisect is none), and it has no merge, rebase, cherry-pick or revert under way and no commit on no branch that a checkout left behind;
+and so does a file marked assume-unchanged or skip-worktree), its `HEAD` is on a branch, a remote's or a tag (a stash is none)
+and it has no merge, rebase, cherry-pick, revert or bisect under way and no commit on no branch that a checkout left behind;
 otherwise it keeps it
 and says so, in a sentence and in a line a program can match, `kept-worktree: <path>` on its own line of stdout (
 the exit code stays 0). `stop --if-no-typing` refuses, under

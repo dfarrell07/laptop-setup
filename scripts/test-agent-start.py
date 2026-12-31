@@ -2994,6 +2994,9 @@ class AgentStartSwarm(AgentStartBase):
             git('bisect', 'start', cwd=wt)
             git('bisect', 'bad', 'HEAD', cwd=wt)
 
+        def bisect_on_a_branch_commit(wt):  # nothing of its own to lose but the search under way
+            git('bisect', 'start', cwd=wt)
+
         def left_behind(wt):
             commit(wt)
             git('checkout', '-q', '--detach', 'HEAD~1', cwd=wt)
@@ -3032,7 +3035,7 @@ class AgentStartSwarm(AgentStartBase):
             git('checkout', '--ours', 'work', cwd=wt)
             git('add', 'work', cwd=wt)
 
-        for work in (stash, bisect, left_behind, rebase, hidden_edit, hidden_link, picked, untracked):
+        for work in (stash, bisect, bisect_on_a_branch_commit, left_behind, rebase, hidden_edit, hidden_link, picked, untracked):
             with self.subTest(work=work.__name__):
                 wt = self.standing(src)
                 work(wt)
