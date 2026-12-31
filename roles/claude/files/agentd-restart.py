@@ -115,18 +115,24 @@ def own_files(marker, record):
 
 
 def mode_now(transcript):
-    """The latest permission mode the transcript records, else None."""
+    """The latest permission mode the transcript records, else None. It reads back through the whole file in blocks: output
+    after a change to a stricter mode can be longer than any one tail, and the change must still be seen."""
     with open(transcript, "rb") as handle:
-        size = handle.seek(0, os.SEEK_END)
-        handle.seek(max(0, size - TAIL))
-        lines = handle.read().splitlines()
-    for line in reversed(lines):
-        try:
-            mode = json.loads(line).get("permissionMode")
-        except (ValueError, AttributeError):
-            continue
-        if isinstance(mode, str):
-            return mode
+        end = handle.seek(0, os.SEEK_END)
+        carry = b""  # the cut first line of the block after this one, which finishes this block's last line
+        while end > 0:
+            start = max(0, end - TAIL)
+            handle.seek(start)
+            parts = (handle.read(end - start) + carry).split(b"\n")
+            carry, lines = (parts[0], parts[1:]) if start else (b"", parts)
+            for line in reversed(lines):
+                try:
+                    mode = json.loads(line).get("permissionMode") if b"permissionMode" in line else None
+                except (ValueError, AttributeError):
+                    continue
+                if isinstance(mode, str):
+                    return mode
+            end = start
     return None
 
 
