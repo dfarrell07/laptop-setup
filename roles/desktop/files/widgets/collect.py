@@ -169,10 +169,12 @@ def runs(points, step):
 def alert_rows(data):
     """What the US weather service warns of here."""
     rows, bad, seen = [], 0, set()
-    for feature in data['features']:  # an update has a new id and names the messages it replaces
+    for feature in data['features']:  # an update has a new id and names the messages it replaces, in either field
         try:
-            seen.update(old['identifier'] for old in feature['properties']['references'])
-        except (KeyError, TypeError):
+            seen.update(old['identifier'] for old in feature['properties'].get('references') or [])
+            for text in (feature['properties'].get('parameters') or {}).get('expiredReferences') or []:
+                seen.update(entry.split(',')[1] for entry in text.split() if entry.count(',') == 2)
+        except (AttributeError, KeyError, TypeError):
             continue
     for feature in data['features']:
         try:
@@ -218,13 +220,18 @@ def forecast(cache, place, get=fetch):
 
 
 # mildest first: clear, cloud, rain by strength, fog, snow and freezing rain, thunder
-SKY = (0, 1, 2, 3, 51, 53, 55, 61, 80, 63, 81, 65, 82, 45, 48, 77, 71, 85, 73, 56, 66, 75, 86, 57, 67, 95, 96, 99)
+SKY = (0, 1, 2, 3, 51, 53, 55, 61, 63, 65, 45, 48, 77, 71, 73, 56, 66, 75, 57, 67, 95, 96, 99)
+SHOWERS = {80: 61, 81: 63, 82: 65, 85: 71, 86: 75}  # each as strong as the steady fall it stands for
 
 
 def hour_icon(hours, i):
     """The worst sky in the three hours starting here, by day or night as in that hour. A tie keeps the first."""
     codes = hours['weather_code']
-    worst = max(range(i, min(i + 3, len(codes))), key=lambda k: SKY.index(codes[k]) if codes[k] in SKY else -1)
+
+    def rank(k):
+        code = SHOWERS.get(codes[k], codes[k])
+        return SKY.index(code) if code in SKY else -1
+    worst = max(range(i, min(i + 3, len(codes))), key=rank)
     return icon(codes[worst], hours['is_day'][worst])
 
 
@@ -457,7 +464,7 @@ def level(turns, curve, now):
             if at <= now < later:
                 return feet + (then - feet) * (now - at) / (later - at)
     if curve and curve[0][0] <= now <= curve[-1][0]:
-        return None  # a hole in the curve: nothing made up to fill it
+        return dict(curve).get(now)  # a hole in the curve: nothing made up to fill it
     for (at, feet, kind), (later, then, other) in zip(turns, turns[1:]):
         # Even a diurnal tide has about 12 hours per rise or fall. Allow six more for unequal halves.
         if at <= now < later and kind != other and later - at <= 18 * 3600:
