@@ -173,16 +173,22 @@ def check(argv, out):
     args = parser.parse_args(argv)
     repo = Path(args.repo)
     try:
-        if bool(args.catalog) != bool(args.swarm):
+        if (args.catalog is None) != (args.swarm is None):
             raise Unknown('give --catalog and --swarm together')
-        pinned = (args.catalog, args.swarm) if args.catalog else pins(args.item)
+        if args.catalog is None:
+            pinned = pins(args.item)
+        else:
+            pinned = args.catalog, args.swarm
+            if not all(re.fullmatch(HEX, value) for value in pinned):
+                raise Unknown('each pin needs 64 lowercase hex digits')
     except Unpinned:
         if not args.unpinned_ok:
             raise
         out(f'fleet-hashes-check: no open todo item {args.item}, nothing to compare with')
         return 0
     if args.ref.startswith(('origin/', 'refs/remotes/')):  # a stale remote-tracking ref is the false assurance this exists to stop
-        fetched = run(['git', '-C', str(repo), 'fetch', '-q'])
+        remote = args.ref.removeprefix('refs/remotes/').split('/', 1)[0]
+        fetched = run(['git', '-C', str(repo), 'fetch', '-q', '--', remote])
         if fetched.returncode != 0:
             raise Unknown('git fetch failed, so ' + args.ref + ' may be stale: ' + fetched.stderr.strip()[:200])
     now = preview_at(args.ref, args.python, repo / 'config.yml', repo)

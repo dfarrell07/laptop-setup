@@ -57,6 +57,19 @@ class Parse(unittest.TestCase):
 
 
 class Main(unittest.TestCase):
+    def test_invalid_pins_are_not_movement(self):
+        for pair in (('short', SWARM), (CAT, 'x'*64), ('', '')):
+            code, text = self.check((CAT, SWARM), pair)
+            self.assertEqual(code, 2, text)
+            self.assertIn('64', text)
+
+    def test_fetch_targets_the_requested_remote(self):
+        for ref, remote in [('origin/main', 'origin'), ('refs/remotes/other/main', 'other')]:
+            with mock.patch.object(fhc, 'preview_at', return_value=(CAT, SWARM)), mock.patch.object(fhc, 'run') as run:
+                run.return_value.returncode = 0
+                self.assertEqual(fhc.main(['--ref', ref, '--catalog', CAT, '--swarm', SWARM], out=lambda _: None), 0)
+                self.assertEqual(run.call_args.args[0][-1], remote)
+
     def check(self, now, pinned=(CAT, SWARM)):
         out = []
         with mock.patch.object(fhc, 'preview_at', return_value=now), mock.patch.object(fhc, 'run', return_value=subprocess.CompletedProcess([], 0, stdout='', stderr='')):

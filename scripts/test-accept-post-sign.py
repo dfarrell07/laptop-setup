@@ -211,6 +211,18 @@ class Linux(Case):
         self.assertEqual((code, self.failed(text)), (0, ''), text)
         self.assertIn('raw staging differs', text)
 
+    def test_catalog_line_endings_are_not_a_generation_bump(self):
+        (self.stage / 'catalog.yml').write_bytes(CATALOG.replace('\n', '\r\n').encode())
+        self.assertIn('FAIL  catalog vs staged', self.run_check()[1])
+
+    def test_enabled_but_unable_to_start(self):
+        data = json.loads(plan('ok', 1))
+        data.update(enabled=True, start_possible=False)
+        self.put('agent-swarm.ensure', json.dumps(data))
+        code, text = self.run_check()
+        self.assertEqual(code, 1, text)
+        self.assertIn('start_possible', self.failed(text))
+
     def test_placeholder_left_fails(self):
         left = CATALOG + '# @LIVE_PROOF@\n'
         (self.cat / 'catalog.yml').write_text(left)
@@ -296,13 +308,13 @@ class Linux(Case):
         self.assertIn('FAIL  status', text)
 
     def test_unreadable_catalog_or_prompt_is_a_failure_not_a_crash(self):
-        real = aps.sha256
+        real = Path.read_bytes
 
         def refuse(path):
-            if Path(path).name == 'catalog.yml':
+            if path.name == 'catalog.yml':
                 raise PermissionError(path)
             return real(path)
-        with mock.patch.object(aps, 'sha256', refuse):
+        with mock.patch.object(Path, 'read_bytes', refuse):
             _code, text = self.run_check()
         self.assertIn('FAIL  catalog ', text)
         self.assertIn('PASS  swarm verify', text)
@@ -457,6 +469,10 @@ class Linux(Case):
         self.put('delegate-cron.verify', 'ok signed catalog sha256 %s\n' % sha(edited))
         _code, text = self.run_check(catalog=sha(edited))
         self.assertIn('FAIL  catalog vs staged', text)
+        self.assertNotIn('the generation fleet-sign sets', text)
+        aps.RESULTS.clear()
+        (self.stage / 'catalog.yml').write_text(edited.replace('generation: 4', 'generation: 5'))
+        self.assertIn('FAIL  catalog vs staged', self.run_check(catalog=sha(edited))[1])
 
     def test_unreadable_todo_list_is_a_skip(self):
         self.put('todo-here.list', 'spool missing\n', 2)
@@ -545,6 +561,7 @@ class Linux(Case):
 
     @unittest.skipUnless(HAVE_YAML, 'PyYAML is in .venv, not in the system python')
     def test_run_waits_for_the_harvest_and_never_ticks(self):
+        (self.bin / 'delegate-cron').write_text(STUB.replace('exit 0', 'if [ "$1" = run ]; then echo warning >&2; fi\nexit 0'))
         rundir = '%s/.cache/delegate/runs/20261217T010101-1' % self.home
         self.put('delegate-cron.run', 'started: %s\n' % rundir)
         self.status(tasks={'alpha': {'last': {'outcome': 'ok', 'run': rundir}}, 'beta': {}})
