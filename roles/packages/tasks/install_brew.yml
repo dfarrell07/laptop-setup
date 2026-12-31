@@ -37,6 +37,7 @@
              + (packages_brew_yubikey if packages_yubikey_enabled | bool else [])
              + (packages_brew_work if profile == 'work' else [])
              + (packages_brew_personal if profile != 'work' else [])
+             + (packages_brew_3d if packages_install_3d_tools | bool else [])
              + (['macmon'] if ansible_facts['architecture'] | default('') == 'arm64'
                 and desktop_macos_bar_sensors | default(true) | bool else [])
              + (['openshift-cli'] if profile == 'work' or dotfiles_ci_registry_enabled | default(false) | bool else []) }}
@@ -77,7 +78,8 @@
         name: >-
           {{ packages_brew_cask
              + (packages_brew_cask_work if profile == 'work' else [])
-             + (packages_brew_cask_personal if profile != 'work' else []) }}
+             + (packages_brew_cask_personal if profile != 'work' else [])
+             + (packages_brew_cask_3d if packages_install_3d_tools | bool else []) }}
         state: present
       async: 600
       poll: 10

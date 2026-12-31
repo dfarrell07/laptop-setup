@@ -122,6 +122,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   packages_brew_taps: []  (roles/packages/defaults) — Homebrew third-party taps; AeroSpace is installed via a
 #     SHA256-verified download, not a tap; override in config.yml to add taps
 #   packages_brew_work: (macOS work formulae; list in roles/packages/defaults)
+#   packages_install_3d_tools: false   (roles/packages/defaults) — macOS: set true for Blender, MeshLab, CloudCompare and
+#     COLMAP (packages_brew_3d, packages_brew_cask_3d), several GB
 #   packages_containers_work: [buildah, skopeo]  (roles/packages/defaults) — work-profile-only OCI build tools;
 #     personal profile gets podman/distrobox only
 #   packages_apt_work: [golang, gcc, nmap, socat, iperf3, tshark, conntrack, buildah, skopeo, awscli]
