@@ -335,7 +335,7 @@ in_term() { # command...: in desktop_terminal, else the first terminal installed
   done
 }
 # swaybar writes "name": "volume" (json-c's spaced form), i3bar "name":"volume"
-name_re='"name"[[:space:]]*:[[:space:]]*"([A-Za-z0-9_]+)"'
+name_re='"name"[[:space:]]*:[[:space:]]*"([A-Za-z0-9_-]+)"'
 button_re='"button"[[:space:]]*:[[:space:]]*([0-9]+)'
 clicks() {
   local line name button

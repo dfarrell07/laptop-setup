@@ -70,6 +70,7 @@ hide() { new_item+=("$1") new_draw+=(off) new_color+=("$fg") new_label+=(""); }
 #   5 no label on VOL, MIC, CTR, VM, GPU, PWR, FAN, the temperatures as CPU/GPU/SSD/SOC; agents as Claude/Codex/Gemini counts
 #   6 the first load average only
 #   7 no network totals
+#   8 move fields that still do not fit into More
 agents_count() { # text name: sets count to the number after name, 0 without it
   count=0
   [[ $1 =~ (^|\ )$2\ ([0-9]+) ]] && count=${BASH_REMATCH[2]}
@@ -184,7 +185,31 @@ width() { # level: sets need, the shown fields' width in thousandths of a point 
   for ((i = 0; i < ${#st_item[@]}; i++)); do
     [[ ${st_draw[i]} == on ]] || continue
     measure "${st_item[i]}" "$1" "${st_label[i]}"
-    need=$((need + (w + 1) * 1000))
+    st_width[i]=$(((w + 1) * 1000))
+    need=$((need + st_width[i]))
+  done
+}
+# Even the shortest forms overrun a notch. Keep alerts and the clock first, then fill any gaps.
+overflow() {
+  local i rank priority left
+  measure more 7 More
+  left=$((room - (w + 1) * 1000))
+  args+=(--set more label="$s" label.width="$w" drawing=on)
+  for rank in 1 2 3; do
+    for ((i = 0; i < ${#st_item[@]}; i++)); do
+      [[ ${st_draw[i]} == on ]] || continue
+      case ${st_item[i]}:${st_color[i]} in
+        time:* | upd:* | *:"$red" | *:"$yellow") priority=1 ;;
+        vpn.*:* | cpu:* | ram:* | bat:*) priority=2 ;;
+        *) priority=3 ;;
+      esac
+      ((priority == rank)) || continue
+      if ((st_width[i] <= left)); then
+        left=$((left - st_width[i]))
+      else
+        st_draw[i]='more'
+      fi
+    done
   done
 }
 # One run at a time merges and sends: the timer, volume, power and refit runs overlap, and one holding an older read
@@ -229,19 +254,26 @@ fit_emit() {
     [[ $key =~ ^held_[a-zA-Z0-9_]+$ && "$widths " =~ $valid ]] && ((sec - ${widths##*@} < 300)) && printf -v "$key" '%s' "$widths"
   done 2>/dev/null <"$cache/widths"
   read -r was 2>/dev/null <"$cache/level"
-  [[ $was =~ ^[0-7]$ ]] || was=0
+  [[ $was =~ ^[0-8]$ ]] || was=0
   read -r room 2>/dev/null <"$cache/room"
   if [[ $room =~ ^[0-9]+$ ]]; then
     for level in 0 1 2 3 4 5 6 7; do
       width "$level"
       ((need <= room)) && break
     done
+    ((need <= room)) || level=8
   else
     level=$was  # no figure (yet): the text stays as it is
+    if ((level == 8)); then room=0; width 7; fi
   fi
-  if [[ $level != "$was" ]]; then
+  # At level 8 even a single probe can change which fields fit.
+  if ((level != was || level == 8)); then
     all=1
-    echo "$level" 2>/dev/null >"$cache/level"
+    if ((level == 8)); then
+      overflow
+    elif ((was == 8)); then
+      args+=(--set more drawing=off popup.drawing=off)
+    fi
   fi
   if [[ -n $all ]]; then
     new_item=() new_draw=() new_color=() new_label=()
@@ -250,8 +282,16 @@ fit_emit() {
     done
   fi
   for ((i = 0; i < ${#new_item[@]}; i++)); do
+    if ((level == 8)); then
+      args+=(--set "more.${new_item[i]}")
+      if [[ ${new_draw[i]} == more ]]; then
+        args+=(label="${new_label[i]}" label.color="${new_color[i]}" drawing=on)
+      else
+        args+=(drawing=off)
+      fi
+    fi
     if [[ ${new_draw[i]} == on ]]; then
-      measure "${new_item[i]}" "$level" "${new_label[i]}"
+      measure "${new_item[i]}" "$((level == 8 ? 7 : level))" "${new_label[i]}"
       args+=(--set "${new_item[i]}" label="$s" label.color="${new_color[i]}" drawing=on)
       # no value in these: SketchyBar's own measure is exact, for a non-ASCII name too
       [[ ${new_item[i]} == time || ${new_item[i]} == vpn.nc.* ]] || args+=(label.width="$w")
@@ -262,7 +302,9 @@ fit_emit() {
   # written in place, without a process: a line cut short is ignored or has expired
   for key in ${!held_@}; do printf '%s %s\n' "$key" "${!key}"; done 2>/dev/null >"$cache/widths"
   # nothing to say: bash 3.2 calls an empty "${args[@]}" unbound
-  ((${#args[@]} == 0)) || limit "$sketchybar" "${args[@]}"
+  if ((${#args[@]} == 0)) || limit "$sketchybar" "${args[@]}"; then
+    [[ $level == "$was" ]] || echo "$level" 2>/dev/null >"$cache/level"
+  fi
   [[ -z $held ]] || rm -f "$cache/lock"
 }
 {% endraw %}
@@ -556,11 +598,12 @@ if [[ -n $slow ]]; then
         echo "$k down"
       fi
     done
-    # connected services: a scutil that times out keeps the cached ones ("nc name" lines)
+    # One scutil lists all services, so they share a three-refresh grace period.
     out=$(limit scutil --nc list 2>/dev/null)
     rc=$?
     if ((rc == 124)); then
-      grep '^nc ' "$cache/vpn" 2>/dev/null
+      awk '/^nc-misses / {misses = $2}
+           /^nc / && misses < 3 {if (!kept++) print "nc-misses", misses + 1; print}' "$cache/vpn" 2>/dev/null
     else
       sed -n 's/.*(Connected).*"\(.*\)".*/nc \1/p' <<<"$out" | tr -d '\\'
     fi

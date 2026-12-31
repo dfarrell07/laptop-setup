@@ -45,6 +45,11 @@ plugins={{ ansible_facts['user_dir'] }}/.config/sketchybar/plugins
 # VOL [MIC] [CTR] [VM] AI VPNs NET [ETH] [WIFI] time, with [temp] [GPU] [PWR] [FAN] after CPU. Only the machine's own state:
 # what waits on the owner is on the desktop widgets. A field in brackets shows only when it has something to say. The │
 # before each field is the i3bar separator; the first field shown has none (status.sh moves it).
+# When even the shortest labels run into the notch, hover over More for the fields that did not fit.
+"$sketchybar" --add item more right --set more drawing=off popup.align=right \
+  popup.background.color={{ sb(desktop_bar_bg) }} \
+  script="case \$SENDER in mouse.entered) show=on ;; *) show=off ;; esac; \"$sketchybar\" --set more popup.drawing=\$show" \
+  --subscribe more mouse.entered mouse.exited mouse.exited.global
 _status=(
   time wifi eth net
 {% if desktop_i3status_vpn | bool %}
@@ -60,6 +65,7 @@ _status=(
   ram load fan pwr gpu temp cpu upd
 )
 for item in "${_status[@]}"; do
+  "$sketchybar" --add item "more.$item" popup.more --set "more.$item" drawing=off
   "$sketchybar" --add item "$item" right --set "$item" icon.drawing=on icon="│" icon.color={{ sb(desktop_bar_separator) }} \
     icon.font="{{ _font }}:Book:{{ desktop_macos_bar_font_size | float }}" icon.padding_left=0 icon.padding_right=0 \
     label.padding_left=8 label.padding_right=4  # the │ draws into the label's left padding: this centers it

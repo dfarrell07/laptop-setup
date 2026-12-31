@@ -21,6 +21,7 @@ import tempfile
 import time
 import tomllib
 import unittest
+from unittest.mock import patch
 
 import jinja2
 import yaml
@@ -90,6 +91,9 @@ CASES = {
         'packages_gotoolchain': 'local', 'notes_repo_path': '/nonexistent/notes',
         'claude_runtime_config_dir': '/nonexistent/rt', 'claude_work_config_dir': '/nonexistent/w'}),
     'i3status': ('roles/desktop/templates/i3status.conf.j2', {}),
+    'i3status_disks': ('roles/desktop/templates/i3status.conf.j2', {
+        'desktop_i3status_disks': ['/mnt/My Disk', '/mnt/MyDisk', '/mnt/Données', '/mnt/A"B\\C', '/absent'],
+        'ansible_facts': {'mounts': [{'mount': d} for d in ('/mnt/My Disk', '/mnt/MyDisk', '/mnt/Données', '/mnt/A"B\\C')]}}),
     'i3status_clocks': ('roles/desktop/templates/i3status.conf.j2', {
         'desktop_i3status_timezones': TEAM_CLOCKS, 'desktop_i3status_cpu_temp_max': 100,
         'desktop_i3status_cpu_temp_path': '/sys/devices/x/hwmon/hwmon8/temp1_input',
@@ -717,6 +721,14 @@ class RenderedConfigTests(unittest.TestCase):
                     # sway/i3 pass a trailing '#...' to the command (exec) or reject it
                     self.assertNotRegex(line, r'\s#\s', f'{name}:{number}: {line}')
 
+    def test_i3status_uses_the_exact_mounted_disk_paths(self):
+        config = self.read('i3status_disks')
+        paths = ['/mnt/My Disk', '/mnt/MyDisk', '/mnt/Données', r'/mnt/A\"B\\C']
+        self.assertEqual(re.findall(r'^order \+= "disk (.*)"$', config, re.M), paths)
+        self.assertEqual(re.findall(r'^disk "(.*)" \{', config, re.M), paths)
+        for path in paths:
+            self.assertIn(f'format = "{path} %avail/%total"', config)
+
     def test_i3status_order_entries_on_separate_lines(self):
         lines = self.read('i3status').splitlines()
         order = [l for l in lines if l.startswith('order')]
@@ -1213,6 +1225,24 @@ class RenderedConfigTests(unittest.TestCase):
             vpn = [(b['full_text'], b.get('color')) for b in arrays[0] if b['name'].startswith('vpn')]
             self.assertEqual(vpn, [('Tailscale ?', None), ('Corp down', defaults['desktop_alacritty_color_normal_red']),
                                    ('Home down', None)], result.stderr)
+
+    def test_networkmanager_vpn_clicks_open_the_menu_and_editor(self):
+        script = self.read('bar_status')
+        handlers = script[script.index('name_re='):script.index('\n}\n', script.index('clicks() {')) + 3]
+        stubs = """
+in_term() { echo "$*" >> "$HOME/log"; }
+launch() { echo "$*" >> "$HOME/log"; }
+nm-connection-editor() { :; }
+nmtui() { :; }
+pkill() { :; }
+clicks
+"""
+        with tempfile.TemporaryDirectory() as name:
+            result = subprocess.run(['bash', '-c', handlers + stubs], env={'HOME': name, 'PATH': '/usr/bin:/bin'},
+                                    input='{"name":"vpn-nm0","button":1}\n,{"name":"vpn-nm0","button":3}\n',
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(Path(name, 'log').read_text().splitlines(), ['nmtui', 'nm-connection-editor'])
 
     @unittest.skipUnless(os.uname().sysname == 'Linux', 'the sway bar script is Linux-only: /proc, bash 4.3, setsid')
     def test_bar_right_click_on_a_vpn_block_opens_the_connection_editor(self):
@@ -1907,18 +1937,37 @@ class RenderedConfigTests(unittest.TestCase):
                 self.assertEqual([items[f'vpn.nc.{i}'].get('label') for i in range(4) if f'vpn.nc.{i}' in items
                                   and items[f'vpn.nc.{i}'].get('drawing') != 'off'], expected)
 
-    def test_sketchybarrc_three_vpns_come_before_the_connected_services(self):
+    def run_sketchybarrc(self, config):
         with tempfile.TemporaryDirectory() as name:
-            log = Path(name) / 'calls'
-            rc = re.sub(r'^sketchybar=.*$', f'sketchybar={name}/sketchybar', self.read('sketchybarrc_vpns'), flags=re.M)
-            (Path(name) / 'sketchybar').write_text(f'#!/bin/sh\necho "$*" >> {log}\n')
-            (Path(name) / 'sketchybar').chmod(0o755)
-            (Path(name) / 'rc').write_text(rc)
-            result = subprocess.run(['bash', str(Path(name) / 'rc')], capture_output=True, text=True, timeout=30)
+            home = Path(name)
+            cache = home / '.cache/sketchybar'
+            cache.mkdir(parents=True)
+            log = home / 'calls'
+            rc = re.sub(r'^sketchybar=.*$', 'sketchybar="$HOME/sketchybar"', self.read(config), flags=re.M)
+            (home / 'sketchybar').write_text('#!/bin/sh\necho "$*" >> "$HOME/calls"\n')
+            (home / 'sketchybar').chmod(0o755)
+            (home / 'rc').write_text(rc)
+            result = subprocess.run(['bash', str(home / 'rc')], env=dict(os.environ, HOME=name),
+                                    capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
-            right = re.findall(r'--add item (\S+) right', log.read_text())[::-1]
-            self.assertEqual(right[right.index('ai') + 1:right.index('net')], ['vpn.0', 'vpn.1', 'vpn.2', 'vpn.3', 'vpn.nc.0', 'vpn.nc.1', 'vpn.nc.2', 'vpn.nc.3'])
-            self.assertIn('--set vpn.nc.0 drawing=off', log.read_text())  # service fields hide until one connects
+            return log.read_text()
+
+    def test_sketchybarrc_leaves_the_callers_cache_alone(self):
+        with tempfile.TemporaryDirectory() as outer:
+            cache = Path(outer, '.cache/sketchybar')
+            cache.mkdir(parents=True)
+            for field in ('fields', 'widths'):
+                (cache / field).write_text('live')
+            with patch.dict(os.environ, HOME=outer):
+                self.run_sketchybarrc('sketchybarrc')
+            for field in ('fields', 'widths'):
+                self.assertEqual((cache / field).read_text(), 'live')
+
+    def test_sketchybarrc_three_vpns_come_before_the_connected_services(self):
+        calls = self.run_sketchybarrc('sketchybarrc_vpns')
+        right = re.findall(r'--add item (\S+) right', calls)[::-1]
+        self.assertEqual(right[right.index('ai') + 1:right.index('net')], ['vpn.0', 'vpn.1', 'vpn.2', 'vpn.3', 'vpn.nc.0', 'vpn.nc.1', 'vpn.nc.2', 'vpn.nc.3'])
+        self.assertIn('--set vpn.nc.0 drawing=off', calls)  # service fields hide until one connects
 
     def test_sketchybar_vpn_that_answers_nothing_is_unknown_and_a_stale_state_expires(self):
         """A status command that prints nothing (a stopped daemon) is "?" at once, not "down" and not red (NetBird has
@@ -2006,7 +2055,7 @@ class RenderedConfigTests(unittest.TestCase):
                 self.assertEqual(run(name, defaults=hang)['upd']['label'], label)  # the cached warning stays
 
     def test_sketchybar_keeps_connected_vpn_services_when_scutil_times_out(self):
-        """A scutil that times out says nothing about the connected VPN services: the cached ones stay; a scutil that
+        """A scutil timeout keeps the connected services for at most three refreshes. A scutil that
         fails some other way drops them, and a status command that dies with 255 is "?" at once, not a timeout."""
         quiet = {c: 'exit 1' for c in ('iostat', 'sysctl', 'vm_stat', 'df', 'pmset', 'osascript', 'ps', 'podman',
                                        'route', 'ipconfig', 'networksetup', 'netstat', 'defaults', 'system_profiler',
@@ -2016,7 +2065,9 @@ class RenderedConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:
             cache = Path(name, '.cache/sketchybar/vpn')
             cache.parent.mkdir(parents=True)
-            for scutil, label in ((connected, 'Corp VPN up'), (hang, 'Corp VPN up'), ('exit 1', None)):
+            up = 'Corp VPN up'
+            for scutil, label in [(connected, up), (hang, up), ('exit 124', up), ('exit 124', up), ('exit 124', None),
+                                  (connected, up), ('exit 124', up), ('exit 1', None)]:
                 with self.subTest(scutil=scutil):
                     items = self.run_sketchybar_script('sketchybar_status_vpns', {
                         '__dir': name, **quiet, 'mullvad': 'echo Connected', 'scutil': scutil})
@@ -2495,7 +2546,30 @@ class RenderedConfigTests(unittest.TestCase):
             items = self.run_sketchybar_script('sketchybar_status', stubs)
             self.assertEqual([items[i] for i in ('temp', 'gpu', 'pwr', 'fan')], [{'drawing': 'off'}] * 4)
 
-    def test_sketchybar_fields_shorten_a_level_at_a_time_to_fit_and_drop_none(self):
+    def test_sketchybar_notch_overflow_keeps_alerts_and_all_readings_accessible(self):
+        with tempfile.TemporaryDirectory() as name:
+            cache = Path(name, '.cache/sketchybar')
+            cache.mkdir(parents=True)
+            (cache / 'fields').write_text(''.join(f'{item}\ton\t0xffcdd6f4\t{clear}\n'
+                                                  for item, (clear, _) in self.FIT_FIELDS.items())
+                                          + 'upd\ton\t0xfff9e2af\tUpdate available\n')
+            (cache / 'room').write_text('651000\n')
+            items = self.run_sketchybar_script('sketchybar_status', {'__dir': name}, {'SENDER': 'refit'})
+            shown = {k: v for k, v in items.items() if v['drawing'] == 'on' and not k.startswith('more.')}
+            width = sum(int(v.get('label.width', len(v['label'].replace('⚡', 'vv')) * 7.826 + 13)) + 1
+                        for v in shown.values())
+            self.assertLessEqual(width, 651)
+            self.assertTrue({'upd', 'time', 'vpn.0', 'more'} <= shown.keys())
+            for item, (clear, _) in self.FIT_FIELDS.items():
+                if item not in shown:
+                    self.assertEqual(items['more.' + item]['label'], clear)
+                    self.assertEqual(items['more.' + item]['drawing'], 'on')
+            (cache / 'room').write_text('4000000\n')
+            wide = self.run_sketchybar_script('sketchybar_status', {'__dir': name}, {'SENDER': 'refit'})
+            self.assertEqual(wide['more'], {'drawing': 'off', 'popup.drawing': 'off'})
+            self.assertEqual({k for k, v in wide.items() if v['drawing'] == 'on'}, {*self.FIT_FIELDS, 'upd'})
+
+    def test_sketchybar_fields_shorten_a_level_at_a_time_to_fit(self):
         with tempfile.TemporaryDirectory() as name:
             cache = Path(name, '.cache/sketchybar')
             cache.mkdir(parents=True)
@@ -2516,12 +2590,14 @@ class RenderedConfigTests(unittest.TestCase):
                 if items is None:
                     continue
                 labels = {item: v['label'] for item, v in items.items() if v['drawing'] == 'on'}
-                self.assertEqual(set(labels), set(self.FIT_FIELDS))  # no field is ever dropped
-                self.assertEqual(items['upd'], {'drawing': 'off'})
                 width = sum(int(v.get('label.width', len(v['label'].replace('⚡', 'vv')) * 7.826 + 13)) + 1
-                            for v in items.values() if v['drawing'] == 'on')
-                if level < 7:
-                    self.assertLessEqual(width, room)
+                            for item, v in items.items() if item in labels and not item.startswith('more.'))
+                self.assertLessEqual(width, room)
+                if level == 8:
+                    self.assertIn('more', labels)
+                    continue
+                self.assertEqual(set(labels), set(self.FIT_FIELDS))
+                self.assertEqual(items['upd'], {'drawing': 'off'})
                 levels.append(level)
                 totals.append(labels)
             self.assertEqual(levels, [1, 2, 3, 4, 5, 6, 7])
@@ -2626,12 +2702,24 @@ class RenderedConfigTests(unittest.TestCase):
             self.assertIsNone(self.run_sketchybar_script('sketchybar_status', {'__dir': name}, {'SENDER': 'refit'}))
             self.assertEqual((cache / 'level').read_text(), '0\n')
 
+    def test_sketchybar_refit_retries_a_failed_level_change(self):
+        with tempfile.TemporaryDirectory() as name:
+            cache = Path(name, '.cache/sketchybar')
+            cache.mkdir(parents=True)
+            (cache / 'fields').write_text('cpu\ton\t0xffcdd6f4\tCPU 05%\nvol\ton\t0xffcdd6f4\tVOL 40%\n')
+            (cache / 'room').write_text('100000\n')
+            env = {'SENDER': 'refit'}
+            self.run_sketchybar_script('sketchybar_status', {'__dir': name}, {**env, 'SKETCHYBAR': '/usr/bin/false'})
+            items = self.run_sketchybar_script('sketchybar_status', {'__dir': name}, env)
+            self.assertEqual(set(items), {'cpu', 'vol'})
+            self.assertIsNone(self.run_sketchybar_script('sketchybar_status', {'__dir': name}, env))
+
     def test_sketchybar_run_that_changes_the_level_sends_every_field_again(self):
         with tempfile.TemporaryDirectory() as name:
             cache = Path(name, '.cache/sketchybar')
             cache.mkdir(parents=True)
             (cache / 'fields').write_text('cpu\ton\t0xffcdd6f4\tCPU 05%\nvol\ton\t0xffcdd6f4\tVOL 40%\n')
-            (cache / 'room').write_text('100000\n')  # less than the two clear forms take
+            (cache / 'room').write_text('120000\n')  # enough for 05, off, off, less than the clear forms take
             (cache / 'lock').write_text('')  # a killed run's: taken over once old
             os.utime(cache / 'lock', (time.time() - 60,) * 2)
             stubs = {'__dir': name, 'osascript': 'echo "70|true|0"'}
@@ -2741,22 +2829,16 @@ class RenderedConfigTests(unittest.TestCase):
         self.assertNotIn('on-focus-changed', tomllib.loads(self.read('aerospace_no_ffm')))
 
     def test_sketchybarrc_adds_status_fields_in_the_i3status_order(self):
-        with tempfile.TemporaryDirectory() as name:
-            log = Path(name) / 'calls'
-            rc = re.sub(r'^sketchybar=.*$', f'sketchybar={name}/sketchybar', self.read('sketchybarrc'), flags=re.M)
-            (Path(name) / 'sketchybar').write_text(f'#!/bin/sh\necho "$*" >> {log}\n')
-            (Path(name) / 'sketchybar').chmod(0o755)
-            (Path(name) / 'rc').write_text(rc)
-            result = subprocess.run(['bash', str(Path(name) / 'rc')], capture_output=True, text=True, timeout=30)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            right = re.findall(r'--add item (\S+) right', log.read_text())
-            # added right to left, so reversed they read left to right as on Linux
-            self.assertEqual(right[::-1], ['status', 'upd', 'cpu', 'temp', 'gpu', 'pwr', 'fan', 'load', 'ram', 'disk.0', 'disk.1', 'disk.2',
-                                           'bat', 'vol', 'mic', 'ctr', 'vm', 'ai', 'vpn.0', 'vpn.1', 'vpn.2',
-                                           'vpn.nc.0', 'vpn.nc.1', 'vpn.nc.2', 'vpn.nc.3', 'net', 'eth',
-                                           'wifi', 'time'])
-            self.assertEqual(re.findall(r'--add item (ws\.\S+) left', log.read_text()),
-                             [f'ws.{w}' for w in [*range(1, 21), 'S']])
+        calls = self.run_sketchybarrc('sketchybarrc')
+        right = re.findall(r'--add item (\S+) right', calls)
+        # added right to left, so reversed they read left to right as on Linux
+        self.assertEqual(right[::-1], ['status', 'upd', 'cpu', 'temp', 'gpu', 'pwr', 'fan', 'load', 'ram', 'disk.0', 'disk.1', 'disk.2',
+                                       'bat', 'vol', 'mic', 'ctr', 'vm', 'ai', 'vpn.0', 'vpn.1', 'vpn.2',
+                                       'vpn.nc.0', 'vpn.nc.1', 'vpn.nc.2', 'vpn.nc.3', 'net', 'eth',
+                                       'wifi', 'time', 'more'])
+        self.assertIn('--add item more.cpu popup.more', calls)
+        self.assertEqual(re.findall(r'--add item (ws\.\S+) left', calls),
+                         [f'ws.{w}' for w in [*range(1, 21), 'S']])
 
     def test_wm_title_bars_on_every_window_unless_turned_off(self):
         """desktop_wm_titlebars (default true): normal borders keep a title bar on a lone or split window; false: pixel."""
@@ -3001,6 +3083,14 @@ class RenderedConfigTests(unittest.TestCase):
                 self.assertIn('nm-connection-editor', calls)
             # i3status redraws after each handled click (a child of the bar script); the clock click does nothing
             self.assertEqual(len([c for c in calls if re.fullmatch(r'pkill -USR1 -P \d+ -x i3status', c)]), 5)
+
+    def test_sketchybar_ram_exit_during_ps_cancels_the_popup(self):
+        with tempfile.TemporaryDirectory() as name:
+            # Deliver the exit while the earlier enter is waiting on its process list.
+            stubs = {'__dir': name, 'sysctl': 'exit 1', 'vm_stat': 'exit 1',
+                     'ps': 'SENDER=mouse.exited /bin/bash "$HOME/sketchybar_memory"'}
+            items = self.run_sketchybar_script('sketchybar_memory', stubs, {'SENDER': 'mouse.entered'})
+            self.assertEqual(items['ram'], {'popup.drawing': 'off'})
 
     def test_sketchybar_ram_popup_explains_its_color(self):
         stubs = {'sysctl': 'case "$2" in kern.memorystatus_vm_pressure_level) printf "2\\n44\\n'
