@@ -75,7 +75,7 @@ that process's working directory (a viewer's: its tmux pane's):
    worktrees join their repository), named by its folder;
 3. else a folder directly under `~/src` (`~/src/submariner-io`);
 4. else none: the window is not managed (a session in `~` stays where it is). The exception is the viewer of an
-   agent-start session outside every project, which goes to a project named `agent-start` (workspace `N:agent-start`)
+   agent-start session outside every project, which goes to a project named `agents` (workspace `N:agents`)
    rather than stay on whichever workspace had focus.
 
 Two repositories with the same folder name share a project; a `projects` entry tells them apart. A folder name that is
@@ -270,7 +270,8 @@ session that runs an agent a window, so they can be browsed on the workspaces. I
 - **Where**: a workspace of the session's project (the rules above, from the pane's folder; no git is run under
   `~/Documents`, `~/Desktop`, `~/Downloads` or `/Volumes`, which macOS would ask about). A project gets its pinned
   workspace, else the lowest empty one. When that is full it takes the next empty one, so a project can span several.
-  Sessions of no project (such as agent-getty's) take workspaces from 10 down, away from the projects. With none
+  Sessions of no project (such as agent-getty's) are one more project, `agents`, placed like the others. Pin the
+  projects (`workspace:`, which needs no `paths` for `agents`) to keep the row in an order you like. With none
   empty a window goes to the one with the fewest windows. The focused workspace does not change.
 - **Workspaces**: 1 to 20, so projects rarely share one. `alt-1` to `alt-0` go to 1 to 10 and `ctrl-alt-1` to
   `ctrl-alt-0` to 11 to 20 (add `shift` to move the focused window there). VoiceOver takes `ctrl-alt` while it is on.
