@@ -215,6 +215,26 @@ class Linux(Case):
         (self.stage / 'catalog.yml').write_bytes(CATALOG.replace('\n', '\r\n').encode())
         self.assertIn('FAIL  catalog vs staged', self.run_check()[1])
 
+    def test_generation_bump_stops_at_nine_digits(self):
+        self.assertTrue(aps.same_but_generation(b'generation: 1', b'generation: 999999999'))
+        self.assertFalse(aps.same_but_generation(b'generation: 1', b'generation: 1000000000'))
+        self.assertFalse(aps.same_but_generation(b'generation: 1234567890', b'generation: 2234567890'))
+
+    def test_plan_names_capped_agents_even_alongside_a_blocked_one(self):
+        data = json.loads(plan('ok', 2))
+        data.update(enabled=True, start_possible=False, agents=[
+            dict(name='worker', state='running', starts_left=0), dict(name='stuck', state='dead', starts_left=0)])
+        for blocked in (False, True):
+            if blocked:
+                data['agents'].append(dict(name='held', state='blocked', starts_left=1))
+                data['spec'] += 1
+            self.put('agent-swarm.ensure', json.dumps(data))
+            code, text = self.run_check()
+            self.assertEqual(code, 1, text)
+            self.assertIn('starts_left=0: worker, stuck', self.failed(text))
+            if blocked:
+                self.assertIn('held is blocked', self.failed(text))
+
     def test_enabled_but_unable_to_start(self):
         data = json.loads(plan('ok', 1))
         data.update(enabled=True, start_possible=False)
