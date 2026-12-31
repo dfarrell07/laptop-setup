@@ -1113,6 +1113,16 @@ class MacTests(unittest.TestCase):
         d.poll()
         self.assertEqual(self.windows()[103], "2")
 
+    def test_spread_moves_a_healthy_servers_windows_while_another_server_is_silent(self):
+        d = self.three_abreast()
+        self.widths = [1512]
+        self.change()
+        sessions, live, _ = al.scan_tmux(d.projects)
+        with unittest.mock.patch.object(al, "scan_tmux", return_value=(sessions, live, {"other"})):
+            d.poll()
+        self.assertEqual(self.windows(), {101: "1", 102: "1", 103: "2"})
+        self.assertEqual(self.mac_state()["caps"], {"1": 3})
+
     def test_spread_gives_up_after_twelve_polls_with_a_silent_server(self):
         d = self.three_abreast()
         self.widths = [1512]

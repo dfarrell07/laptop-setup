@@ -1884,7 +1884,7 @@ class MacDaemon:
                 old = state["caps"].get(ws, n)
                 if n < old:
                     tries = self.tries.get((ws, n), 0) + 1
-                    if (unknown or not self.spread(aero, sessions, state, {ws})) and tries < self.GIVE_UP:
+                    if (not self.spread(aero, sessions, state, {ws}) or unknown) and tries < self.GIVE_UP:
                         retry[ws, n] = tries
                         caps[ws] = old  # still due on the next poll
             state["caps"], self.tries = caps, retry
