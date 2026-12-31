@@ -1516,19 +1516,24 @@ extension BoardView {
             }
         }
         NSGraphicsContext.restoreGraphicsState()
-        for (body, color, _) in bodies where body.below {  // under the horizon there is only where it will come up
-            guard let bearing = body.rise else { continue }
+        // under the horizon there is where it will come up, and the moon still shows its phase there
+        for (body, color, isMoon) in bodies where body.below {
+            guard let bearing = body.rise ?? (isMoon ? body.bearing : nil) else { continue }
             let behind = abs(bearing) > 90, side: CGFloat = bearing < 0 ? -1 : 1
             var p = place(bearing, 0)
             p.x = min(max(p.x, x0 + 12), x0 + w - 12)
             if let other = marks.first(where: { hypot($0.1.x - p.x, $0.1.y - p.y) < 14 }) { p.x = other.1.x - side * 16 }
-            faded(behind ? 0.5 : 1) {
-                color.setStroke()
-                let ring = NSBezierPath(ovalIn: NSRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8))
-                ring.lineWidth = 1.5
-                ring.stroke()
+            if isMoon {
+                moon(body, p, 8 * k, behind ? 0.8 : 1)
+            } else {
+                faded(behind ? 0.5 : 1) {
+                    color.setStroke()
+                    let ring = NSBezierPath(ovalIn: NSRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8))
+                    ring.lineWidth = 1.5
+                    ring.stroke()
+                }
             }
-            marks.append(((body.text ?? "") + (behind ? ", behind you" : ""), p, 6))
+            marks.append(((body.text ?? "") + (behind ? ", behind you" : ""), p, isMoon ? 11 * k : 6))
         }
         if let faces = scene.faces {  // which way it is, under the horizon
             for (i, name) in ["N", "NE", "E", "SE", "S", "SW", "W", "NW"].enumerated() {
