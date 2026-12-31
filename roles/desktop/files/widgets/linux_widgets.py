@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The desktop widgets on sway: collect.py gathers, scene.py draws the same SVG the Mac shows, and this puts it on each
+"""The desktop widgets on sway: collect.py gathers, scene.py draws it as an SVG, and this puts it on each
 output as the background (swaybg), so it lies under every window and clicks pass through.
 
 Usage: linux_widgets.py CONFIG.json OUT.json

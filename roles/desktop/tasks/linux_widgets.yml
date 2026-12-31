@@ -1,6 +1,6 @@
 ---
 # roles/desktop/tasks/linux_widgets.yml (sway): the Mac's desktop widgets (tasks/macos_widgets.yml) on the ThinkPad.
-# files/widgets/collect.py gathers them and scene.py draws them, as on the Mac; files/widgets/linux_widgets.py makes
+# files/widgets/collect.py gathers them and scene.py draws them (Widgets.swift draws them on the Mac); files/widgets/linux_widgets.py makes
 # the picture each output's background. The location, tide station and beach animals are the machine's config.yml.
 
 - name: Deploy the desktop widgets (sway)
