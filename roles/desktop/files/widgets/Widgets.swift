@@ -1870,12 +1870,100 @@ extension BoardView {
     // Where in the picture each animal is met.
     enum Habitat: CaseIterable { case sky, sea, edge, sand, finds, water }
     static let habitats: [Habitat: String] = [
-        .sky: "bird gannet osprey royaltern skimmer butterfly monarch",
-        .sea: "loon scoter pelican whale rightwhale humpback dolphin seal shark turtle seaturtle mullet leaper",
+        .sky: "bird osprey royaltern butterfly monarch",
+        .sea: "gannet skimmer loon scoter pelican whale rightwhale humpback dolphin shark turtle seaturtle mullet leaper",
         .edge: "sanderling willet oystercatcher turnstone egret",
-        .sand: "laughinggull ringbill cormorant crab ghostcrab molecrab horseshoe fiddler turtletracks manowar",
+        .sand: "seal laughinggull ringbill cormorant crab ghostcrab molecrab horseshoe fiddler turtletracks manowar",
         .finds: "shell shellbed eggcase coquina sharktooth whelk sanddollar seastar",  // lying on the sand
     ]  // every other one is under water: the fish, the rays and the jellies
+
+    // In the scene, the way a walker sees it, which for some is nothing like the portrait beside its name.
+    // false: the portrait already has the right pose for where it is put.
+    func posed(_ name: String, _ rect: NSRect) -> Bool {
+        let k = min(rect.width / 36, rect.height / 28)
+        func at(_ x: CGFloat, _ y: CGFloat) -> NSPoint { NSPoint(x: rect.midX + (x - 18) * k, y: rect.midY + (y - 14) * k) }
+        // a closed shape: a start, then points to line to (2 numbers) or curves (6: two controls and the end)
+        func fill(_ color: NSColor, _ parts: [CGFloat]...) {
+            let path = NSBezierPath()
+            path.move(to: at(parts[0][0], parts[0][1]))
+            for part in parts.dropFirst() {
+                if part.count == 6 {
+                    path.curve(to: at(part[4], part[5]), controlPoint1: at(part[0], part[1]), controlPoint2: at(part[2], part[3]))
+                } else {
+                    path.line(to: at(part[0], part[1]))
+                }
+            }
+            color.setFill()
+            path.fill()
+        }
+        func dot(_ color: NSColor, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) {
+            color.setFill()
+            NSBezierPath(ovalIn: NSRect(x: at(x - w / 2, y - h / 2).x, y: at(x - w / 2, y - h / 2).y, width: w * k, height: h * k)).fill()
+        }
+        let foam = rgb(0xeaf6ff, 0.85), back = rgb(0x8c96a8), shade = rgb(0x565e72)
+        switch name {
+        case "pelican":  // three in a line, gliding just over the swell
+            for (dx, dy, s) in [(-15, 5, 0.8), (0, 0, 1.0), (16, -5, 0.8)] as [(CGFloat, CGFloat, CGFloat)] {
+                func p(_ x: CGFloat, _ y: CGFloat) -> [CGFloat] { [18 + dx + x * s, 14 + dy + y * s] }
+                func c(_ a: CGFloat, _ b: CGFloat, _ c: CGFloat, _ d: CGFloat, _ e: CGFloat, _ f: CGFloat) -> [CGFloat] {
+                    p(a, b) + p(c, d) + p(e, f)
+                }
+                fill(rgb(0x8a7a70), p(-2, 0), c(2, -8, 8, -10, 15, -8), c(9, -6, 6, -2, 4, 2))  // far wing, raised
+                fill(rgb(0xb3a294), p(-9, 1), c(-4, -3, 4, -3, 9, 1), p(13, 0), p(10, 3), c(3, 5, -5, 4, -9, 1))
+                dot(rgb(0xf3ead2), 18 + dx - 8 * s, 14 + dy - 1.5 * s, 5 * s, 4.5 * s)  // head drawn back
+                fill(rgb(0xd8a860), p(-9, -2), p(-18, 3), p(-16, 4.5), c(-12, 3, -9, 2, -7, 0))  // the long bill and pouch
+                fill(rgb(0x6f625c), p(-3, 0), c(0, -5, 6, -6, 13, -3), c(8, -2, 5, 0, 3, 3))  // near wing
+            }
+        case "scoter":  // a ragged string of dark ducks, low and fast
+            for (i, (dx, dy)) in ([(-16, 2), (-8, -1), (0, 1), (8, -2), (16, 0)] as [(CGFloat, CGFloat)]).enumerated() {
+                let up: CGFloat = i % 2 == 0 ? -5 : 3, x = 18 + dx, y = 14 + dy
+                fill(rgb(0x1b1d28), [x - 1, y], [x + 1, y + up], [x + 3, y + up], [x + 2, y])
+                dot(rgb(0x252836), x, y + 0.5, 7, 3.2)
+                dot(rgb(0x252836), x - 4, y - 0.3, 2.8, 2.6)
+                dot(rgb(0xf09a4a), x - 5.6, y + 0.1, 1.6, 1)
+            }
+        case "gannet":  // the plunge: wings folded back into an arrow, over its splash
+            fill(rgb(0xf7f5ea), [14, 21], [13, 14, 15, 9, 19, 4], [23, 2], [22, 8], [28, 4], [23, 12, 19, 17, 14, 21])
+            fill(rgb(0x292d3d), [28, 4], [23, 8], [25, 9])
+            fill(rgb(0x292d3d), [23, 2], [20, 4], [21.5, 6])
+            fill(rgb(0xffcf66), [15, 17], [14, 21], [18, 18])
+            for (x, y) in [(8, 22), (11, 19), (19, 22), (22, 20), (6, 25), (24, 25)] as [(CGFloat, CGFloat)] { dot(foam, x, y, 1.8, 2.6) }
+            dot(foam, 14, 24.5, 18, 2.4)
+        case "dolphin":  // backs and curved fins rolling through the surface, one behind another
+            for (x, y, s) in [(7, 17, 0.75), (19, 19, 1.0), (31, 17, 0.7)] as [(CGFloat, CGFloat, CGFloat)] {
+                fill(back, [x - 8 * s, y + 3 * s], [x - 5 * s, y - 2 * s, x - s, y - 3 * s, x, y - 3 * s],
+                     [x + s, y - 6 * s, x + 2 * s, y - 8 * s, x + 4.5 * s, y - 9 * s], [x + 3 * s, y - 6 * s, x + 3.5 * s, y - 4 * s, x + 4 * s, y - 2 * s],
+                     [x + 6 * s, y - s, x + 7 * s, y + s, x + 8 * s, y + 3 * s])
+                dot(foam, x, y + 3 * s, 19 * s, 1.8)
+            }
+        case "humpback":  // the flukes going under
+            fill(shade, [16, 23], [17, 17, 17, 14, 17, 12], [14, 9, 8, 9, 3, 3], [10, 5, 15, 5, 18, 9], [21, 5, 26, 5, 33, 3],
+                 [28, 9, 22, 9, 19, 12], [19, 16, 19, 19, 21, 23])
+            dot(foam, 18, 23.5, 16, 2.6)
+            for (x, y) in [(10, 20), (26, 21), (7, 23), (29, 23)] as [(CGFloat, CGFloat)] { dot(foam, x, y, 1.6, 2.2) }
+        case "whale", "rightwhale":  // a blow and a low back; the right whale's blow is a V and it has no back fin
+            fill(shade, [6, 23], [11, 16, 25, 15, 33, 23])
+            if name == "whale" { fill(shade, [24, 18], [27, 14], [29, 19]) }
+            for side in (name == "rightwhale" ? [-1, 1] : [0]) as [CGFloat] {
+                for i in 0..<5 {
+                    let f = CGFloat(i)
+                    dot(rgb(0xeaf6ff, 0.75 - 0.1 * f), 13 + side * (1.5 + 1.6 * f), 15 - 2.6 * f, 2.2 + 0.7 * f, 2.6 + 0.4 * f)
+                }
+            }
+            dot(foam, 19, 23.5, 32, 2)
+        case "seal":  // hauled out and asleep: a banana on the sand, head and hind flippers up
+            dot(rgb(0x1e1410, 0.35), 18, 24, 32, 5)
+            fill(rgb(0x9a9089), [4, 15], [8, 13, 11, 16, 13, 18], [18, 21, 24, 18, 29, 17], [31, 13], [33, 16], [36, 15], [33, 19],
+                 [29, 24, 22, 25, 14, 24], [8, 23, 3, 20, 4, 15])
+            dot(rgb(0x9a9089), 7, 16, 8, 7)
+            dot(rgb(0x2a2430), 6, 14.8, 1.4, 1)
+            dot(rgb(0x2a2430), 3.6, 16.6, 2, 1.6)
+            for (x, y) in [(15, 21), (20, 22), (24, 20)] as [(CGFloat, CGFloat)] { dot(rgb(0x756b68), x, y, 2.4, 1.6) }
+        default:
+            return false
+        }
+        return true
+    }
 
     // Draws each animal once where it lives, the likeliest first and largest, clear of what is written and of the others.
     // One with no room in its own place is left to the list.
@@ -1909,7 +1997,7 @@ extension BoardView {
                 }
                 defer { NSGraphicsContext.restoreGraphicsState() }
                 let tint = rgb(0xcfeaf5, 0.8), middle = NSPoint(x: box.midX, y: box.midY)
-                if !species(one.icon, box) && !creature(one.icon, middle, width * 0.8, tint) { icon(one.icon, box, width * 0.5, color: tint) }
+                if !posed(one.icon, box) && !species(one.icon, box) && !creature(one.icon, middle, width * 0.8, tint) { icon(one.icon, box, width * 0.5, color: tint) }
                 held.append(box)
                 break
             }
