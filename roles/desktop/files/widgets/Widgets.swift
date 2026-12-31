@@ -205,7 +205,7 @@ final class BoardView: NSView {
                 NSRect(x: max(x(hour.at) - 2, rect.minX), y: foot - CGFloat(rain) * 16, width: 4, height: CGFloat(rain) * 16).fill()
             }
             let at = x(hour.at)
-            guard at - 20 >= rect.minX - 8, at + 20 <= rect.maxX + 8 else { continue }
+            guard at - 18 >= rect.minX + 14, at + 20 <= rect.maxX + 8 else { continue }  // clear of the north key
             icon(hour.icon, NSRect(x: at - 18, y: rect.minY, width: 15, height: 15), 9)
             text(hour.temp, NSRect(x: at - 1, y: rect.minY, width: 26, height: 15), .small, plain)
             guard let mph = hour.mph, let from = hour.from else { continue }
