@@ -156,6 +156,8 @@ def main(argv):
     # not beside the board: turning the widgets off removes that directory while this may still be running
     lock = only_one(Path(os.environ.get('XDG_RUNTIME_DIR') or out.parent) / 'laptop-setup-widgets.lock')
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    # sway's session has no ~/.local/bin, where delegate finds claude and the other tools the cards ask
+    os.environ['PATH'] = f"{Path.home() / '.local/bin'}{os.pathsep}{os.environ.get('PATH', os.defpath)}"
     screens = Screens(out.parent, '#000000', None)
     try:
         redraw(screens, config_path, out)  # the last reading, while the first one is gathered
