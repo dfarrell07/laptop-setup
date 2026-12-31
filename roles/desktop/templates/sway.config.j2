@@ -45,6 +45,10 @@ no_focus [title="^agent: "]
 
 # Wallpaper
 output * bg {{ desktop_bar_bg | regex_replace('[^#0-9A-Fa-f]', '') }} solid_color
+{% if desktop_linux_widgets | bool %}
+# the desktop widgets are laid over it
+exec_always python3 -I {{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/widgets/linux_widgets.py {{ ansible_facts['user_dir'] }}/.local/share/laptop-setup/widgets/config.json {{ ansible_facts['user_dir'] }}/.cache/laptop-setup/widgets/widgets.json
+{% endif %}
 
 # Idle and lock
 # idlehint reports idleness to logind, so its IdleAction=lock policy also applies under sway.

@@ -494,6 +494,8 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #     (8 pt font) and the width in characters assumed when sway or jq cannot say (a 1920 px panel at scale 1.25)
 #   desktop_i3status_disks: [/, /tmp]  (roles/desktop/defaults) — status-bar fields (mounted paths only), each "path free/total"
 #     ("120/477G": the unit once when both share it)
+#   desktop_linux_widgets: true  (roles/desktop/defaults) — the same widgets on sway, as the background; they read the
+#     desktop_widgets_* settings below
 #   desktop_macos_widgets: (desktop_macos_bar: on with aerospace)  (roles/desktop/defaults) — desktop widgets on macOS.
 #     After disabling and applying, restore Apple's widgets in System Settings > Desktop & Dock > Show Widgets > On Desktop.
 #     desktop_widgets_location: {name: Town, lat: 0.0, lon: 0.0} (weather, waves and US storm alerts),
