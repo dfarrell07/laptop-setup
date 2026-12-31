@@ -92,9 +92,13 @@ def task_ids(text):
 
 
 def same_but_generation(staged, installed):
-    """True when the installed catalog is the staged one with the generation raised."""
-    gen = re.compile(r'(?m)^generation:\s*\d+')
-    return gen.sub('generation: N', staged) == gen.sub('generation: N', installed)
+    """Only fleet-sign raising the generation may change the staged bytes."""
+    if staged == installed:
+        return True
+    gen = re.compile(rb'(?m)^generation:[ \t]*(\d+)')
+    old, new = gen.search(staged), gen.search(installed)
+    return (old is not None and new is not None and int(old[1]) < int(new[1])
+            and gen.sub(b'generation: ' + new[1], staged, count=1) == installed)
 
 
 def check_catalog(cat_dir, stage_dir, expect):
@@ -104,15 +108,16 @@ def check_catalog(cat_dir, stage_dir, expect):
         report('FAIL', 'catalog', '%s is missing' % installed)
         return None, None
     try:
-        have, text = sha256(installed), installed.read_text(errors='replace')
-        staged_sha = sha256(staged) if staged.is_file() else None
-        staged_text = staged.read_text(errors='replace') if staged.is_file() else None
+        raw = installed.read_bytes()
+        have, text = hashlib.sha256(raw).hexdigest(), raw.decode(errors='replace')
+        staged_raw = staged.read_bytes() if staged.is_file() else None
     except OSError as exc:
         report('FAIL', 'catalog', 'cannot read %s or its staged copy: %s' % (installed, type(exc).__name__))
         return None, None
+    matches = staged_raw is not None and same_but_generation(staged_raw, raw)
     if have != expect:
         report('FAIL', 'catalog sha256', 'installed %s, the owner was shown %s' % (have, expect))
-    elif staged_sha and staged_sha != have:
+    elif matches and staged_raw != raw:
         report('PASS', 'catalog sha256', '%s (raw staging differs: the generation fleet-sign sets)' % have)
     else:
         report('PASS', 'catalog sha256', have)
@@ -126,12 +131,12 @@ def check_catalog(cat_dir, stage_dir, expect):
     else:
         bad = sorted(set(want) ^ set(got) | {n for n in want.keys() & got.keys() if want[n] != got[n]})
         report('FAIL', 'catalog prompts', '%d differ from staged: %s' % (len(bad), ', '.join(bad[:4])))
-    if staged_text is None:
+    if staged_raw is None:
         report('FAIL', 'catalog vs staged', 'no staged catalog.yml to compare with')
-    elif same_but_generation(staged_text, text):
+    elif matches:
         report('PASS', 'catalog vs staged', 'installed equals staged (the generation aside)')
     else:
-        report('FAIL', 'catalog vs staged', 'installed catalog.yml differs from the staged one beyond the generation')
+        report('FAIL', 'catalog vs staged', 'installed catalog.yml must equal staging or differ only by a generation increase')
     code, out = run([sys.executable, '-I', str(REPO / 'scripts/stage-delegate-cron.py'), '--check', '--dir', str(stage_dir)])
     # the staged folder is what the stager renders (a placeholder it writes is in the render too): any difference means staging was
     # edited by hand, or is stale
@@ -364,6 +369,8 @@ def check_swarm(expect, stage_root):
         return None, 0
     if issues:
         report('FAIL', 'swarm ensure --plan', 'handover needed: ' + ', '.join(issues))
+    elif result == 'ok' and standing and plan.get('start_possible') is False:
+        report('FAIL', 'swarm ensure --plan', 'start_possible is false: check agent-swarm ensure --plan for the reason')
     elif code == 0 and result in ('ok', 'disabled'):
         report('PASS', 'swarm ensure --plan', f'{result}, {standing} standing (nothing started)')
     else:
@@ -421,11 +428,11 @@ def check_run(task, ids, wait_s, text):
         report('FAIL', 'run ' + task, 'not started: a prefetch task starts a job per new item and prints no run folder (or the catalog cannot be '
                'parsed, which needs PyYAML (run under .venv/bin/python3), to show it is not one); run it by hand')
         return
-    code, out = run(['delegate-cron', 'run', task])
+    code, out = run(['delegate-cron', 'run', task], data=True)
     lines = out.splitlines()
     rundir = lines[-1].split(': ', 1)[1].strip() if lines and lines[-1].startswith('started: ') else ''
     if code or not rundir.startswith('/') or '/delegate/runs/' not in rundir:
-        report('FAIL', 'run ' + task, 'exit %d, no run folder was started: %s' % (code, out[:200]))
+        report('FAIL', 'run ' + task, 'exit %d, no run folder was confirmed: %s' % (code, out[:200]))
         return
     deadline, outcome = time.time() + wait_s, None
     while time.time() < deadline:  # the timer's tick harvests the run: status is only read here

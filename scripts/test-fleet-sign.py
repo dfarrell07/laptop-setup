@@ -247,6 +247,30 @@ class Preview(Case):
 
 
 class FleetSign(Case):
+    def test_bad_config_preview(self):
+        for data in (b'profile: \xff', b'expires: 2026-13-45', b'x: !!timestamp hello', b'x: &a [*a]'):
+            with self.subTest(data=data):
+                self.config.write_bytes(data)
+                self.assertEqual(self.go('--preview'), 2)
+                self.assertIn('config.yml', self.out[-1])
+                self.assertEqual(self.config.read_bytes(), data)
+
+    def test_log_creation_failure(self):
+        self.stage.joinpath('delegate-cron/catalog.yml').write_text('tasks: []\n')
+        cache = self.home / '.cache'
+        cache.write_text('file')
+        for path in (cache, cache / 'laptop-setup/logs/fleet-sign-latest.log'):
+            if path != cache:
+                cache.unlink()
+                path.mkdir(parents=True)
+            with self.subTest(path=path), mock.patch.object(fs, 'swarm_digest', return_value='a' * 64):
+                self.assertEqual(self.go(), 1, self.text())
+                self.assertIn('FAILED at start', self.out[-1])
+                self.assertIn('config.yml is already updated', self.out[-1])
+                self.assertNotIn('output in', self.out[-1])
+                self.assertIn('delegate_cron_enabled: true', self.config.read_text())
+                self.assertEqual(self.calls(), [])
+
     def test_config_review_race(self):
         def edit(_):
             self.config.write_text('profile: personal\n')
@@ -435,6 +459,7 @@ class FleetSign(Case):
         self.assertIn('agent_swarm_enabled: true', config)
         self.assertIn(f'  - "{PUB}"', config)
         self.assertEqual(self.out[-2].startswith('fleet-sign: OK'), True, self.text())
+        self.assertNotIn('status shows tasks', self.out[-2])
         self.assertIn('make fleet-post-sign CATALOG=', self.out[-1])
 
     def test_a_staging_that_is_not_what_the_repository_renders_is_refused_before_the_yes(self):
@@ -1889,6 +1914,19 @@ class StaleStaging(Case):
             (self.root / '.git/info/exclude').write_text('')
         self.assertEqual((self.staged(), self.calls()), (old, []))
 
+    def test_a_hidden_change_to_a_tool_fleet_sign_loads_is_no_clean_main(self):
+        for tool in ('roles/claude/files/agent-swarm.py', 'roles/claude/files/delegate-cron.py'):
+            for flag in ('assume-unchanged', 'skip-worktree'):
+                with self.subTest(tool=tool, flag=flag):
+                    path = self.root / tool
+                    self.git('update-index', f'--{flag}', tool)
+                    path.write_text(path.read_text() + '\n# edited after the commit\n')
+                    where, clean = fs.checkout_state(self.root)
+                    self.assertFalse(clean)
+                    self.assertIn(f'LOCAL CHANGES that git status does not list ({tool})', where)
+                    self.git('update-index', f'--no-{flag}', tool)
+                    self.git('checkout', '-q', '--', tool)
+
     def test_a_checkout_that_git_cannot_compare_is_no_clean_main(self):
         self.newer_prompt()
         real = fs.git_out
@@ -2006,6 +2044,17 @@ class RealStager(unittest.TestCase):
 
 
 class ConfigEdits(unittest.TestCase):
+    def test_override_keys_as_read_by_yaml(self):
+        for key in fs.DIR_OVERRIDES:
+            with self.assertRaisesRegex(fs.Refusal, key):
+                fs.config_after(f'"{key[:-1]}\\u0072": /elsewhere\n', PUB)
+
+    def test_signers_shown_match_the_parsed_list(self):
+        text = (f'agent_swarm_allowed_signers:\n  - "{PUB}"\n'
+                f'"agent_swarm_allowed_signers": ["{PUB}", "another key"]\n')
+        with self.assertRaises(fs.Refusal):
+            fs.config_after(text, PUB)
+
     def test_yaml_edit_preserves_values(self):
         text = 'agent_swarm_allowed_signers:\n    - "first"\n'
         self.assertIn('    - "' + PUB, fs.config_after(text, PUB))

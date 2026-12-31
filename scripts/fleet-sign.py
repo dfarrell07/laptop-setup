@@ -227,11 +227,13 @@ def git_out(root, *argv):
 
 
 def unlisted_changes(root):
-    """The files the catalog is rendered from (the stager and its prompts) that are not what HEAD holds, whatever `git status` says: it
-    leaves out ignored files, files marked assume-unchanged or skip-worktree, and with status.showUntrackedFiles=no every new one."""
+    """The files the signing runs on (the stager, its prompts, and the two tools fleet-sign loads for the swarm digest and the ssh-keygen
+    choice) that are not what HEAD holds, whatever `git status` says: it leaves out ignored files, files marked assume-unchanged or
+    skip-worktree, and with status.showUntrackedFiles=no every new one."""
     stager, prompts = 'scripts/stage-delegate-cron.py', 'roles/claude/files/lapse-prompts'
-    here = [stager] + sorted(f'{prompts}/{path.name}' for path in (root / prompts).glob('*.txt'))
-    code, tree = git_out(root, 'ls-tree', '-r', 'HEAD', '--', stager, prompts)
+    tools = ['roles/claude/files/agent-swarm.py', 'roles/claude/files/delegate-cron.py']
+    here = [stager, *tools] + sorted(f'{prompts}/{path.name}' for path in (root / prompts).glob('*.txt'))
+    code, tree = git_out(root, 'ls-tree', '-r', 'HEAD', '--', stager, *tools, prompts)
     committed = {line.split('\t', 1)[1]: line.split()[2] for line in tree.splitlines() if line.endswith(('.py', '.txt'))}
     hashed, blobs = git_out(root, 'hash-object', '--no-filters', '--', *here)
     if code != 0 or hashed != 0:
@@ -600,7 +602,10 @@ def read_config(config):
         raise Refusal(f'{config} is a symbolic link: replace it with a regular file')
     if not config.is_file():
         raise Refusal(f'{config} does not exist (a fresh checkout has none): create it (at least `profile: work` or `profile: personal`), then run again')
-    text = config.read_bytes().decode('utf-8')
+    try:
+        text = config.read_bytes().decode('utf-8')
+    except UnicodeDecodeError:
+        raise Refusal(f'{config} is not valid UTF-8: fix or recreate it') from None
     for key in DIR_OVERRIDES:
         if any(key in line for line in text.splitlines() if not line.lstrip().startswith('#')):
             raise Refusal(f'config.yml sets {key}: the tools would sign a folder other than the one this installs into; '
@@ -633,15 +638,23 @@ def config_after(text, signer):
     try:
         expected = agents_tool.parsed_config(text)
         after = agents_tool.parsed_config(new)
+        shown = agents_tool.parsed_config('keys:\n' + '\n'.join(signer_lines(new)))['keys']
     except agents_tool.Refusal as err:
         raise Refusal(str(err)) from None
+    for key in DIR_OVERRIDES:
+        if key in expected:  # YAML also accepts escapes in quoted keys
+            raise Refusal(f'config.yml sets {key}: remove it or install by hand')
     keys = expected.setdefault('agent_swarm_allowed_signers', [])
     if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
         raise Refusal('config.yml needs a list of signer keys')
     if not any(k.split()[:2] == signer.split()[:2] for k in keys):
         expected['agent_swarm_allowed_signers'] = keys + [signer]
     expected.update(dict.fromkeys(switches, True))
-    if after != expected or any(after.get(k) is not True for k in switches):
+    try:
+        matches = agents_tool.same_config(after, expected)
+    except agents_tool.Refusal as err:
+        raise Refusal(str(err)) from None
+    if not matches or shown != expected['agent_swarm_allowed_signers'] or any(after.get(k) is not True for k in switches):
         raise Refusal('cannot safely edit config.yml: set the switches and signer by hand')
     return new
 
@@ -1186,14 +1199,16 @@ def deploy(home, root, key, ask, out, make, scheduler):
         out('fleet-sign: nothing changed')
         return 2
     logdir = home / '.cache/laptop-setup/logs'
-    logdir.mkdir(parents=True, exist_ok=True)
+    log_note = ''
     logpath = logdir / 'fleet-sign-latest.log'
     step = 'start'
     previous = {}
     cron_live = swarm_live = False
     try:
+        logdir.mkdir(parents=True, exist_ok=True)
         logpath.unlink(missing_ok=True)  # never through a link someone left there: 'x' creates the file or fails
         with open(logpath, 'x') as log:
+            log_note = f'output in {logpath}; '
             if restage:  # fleet-post-sign compares the installed files with staging
                 step = 'stage again'
                 out(f'fleet-sign: {step} (staging differed from this checkout) ...')
@@ -1321,13 +1336,13 @@ def deploy(home, root, key, ask, out, make, scheduler):
             note += ('; both signatures are in place and applied, so no touch is left: after the fix an agent can finish with '
                      '`make apply CHUNK=delegate_cron NOKEY=1 NOSUDO=1` and `delegate-cron check`')
         why = 'interrupted (ctrl-c)' if isinstance(err, KeyboardInterrupt) else safe(err)
-        out(f'fleet-sign: FAILED at {step}: {why}{note}; output in {logpath}; config.yml is already updated'
+        out(f'fleet-sign: FAILED at {step}: {why}{note}; {log_note}config.yml is already updated'
             + ('' if done else ', run again after fixing it'))
         return 130 if interrupted else 1
     catalog_sha, swarm_sha = sha(staged['delegate-cron']['catalog.yml']), digests['swarm']
     swarm_file = sha(staged['swarm'][DIRS['swarm']])
     out(f'fleet-sign: OK {socket_name()}: delegate-cron and swarm signed and verified (catalog sha256 {catalog_sha[:12]}, swarm signing digest '
-        f'{swarm_sha[:12]}; the swarm.yml file alone is {swarm_file[:12]} and is not what was signed); delegate-cron status shows tasks')
+        f'{swarm_sha[:12]}; the swarm.yml file alone is {swarm_file[:12]} and is not what was signed)')
     out('fleet-sign: next, read-only: ' + post_sign_line(catalog_sha, swarm_sha))
     return 0
 

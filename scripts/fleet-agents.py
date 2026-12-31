@@ -239,14 +239,16 @@ def set_switch(text, value):
 def read_config(config):
     if config.is_symlink() or not config.is_file():
         raise Refusal(f'{config} is missing or is a symbolic link')
-    with open(config, newline='') as handle:
-        return handle.read()  # newline='': a CRLF file keeps its line endings
+    try:
+        return config.read_bytes().decode('utf-8')  # preserve CRLF
+    except UnicodeDecodeError:
+        raise Refusal(f'{config} is not valid UTF-8: fix or recreate it') from None
 
 
 def save_config(config, text):
     fd, tmp = tempfile.mkstemp(dir=config.parent, prefix=config.name + '.fleet-agents.')
     try:
-        with os.fdopen(fd, 'w', newline='') as handle:
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='') as handle:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())  # config.yml has no other copy: a power cut must not leave it empty
@@ -283,13 +285,21 @@ def parsed_config(text):
     Loader.add_multi_constructor('!', tagged)
     try:
         data = yaml.load(text, Loader=Loader)  # noqa: S506 (SafeLoader subclass)
-    except yaml.YAMLError:
-        raise Refusal('config.yml is not valid YAML: fix it first')
+    except (yaml.YAMLError, ValueError, AttributeError, OverflowError, RecursionError):
+        # PyYAML's constructors can also fail on impossible dates or malformed explicit tags.
+        raise Refusal('config.yml is not valid YAML: fix it first') from None
     if data is None:
         return {}
     if not isinstance(data, dict):
         raise Refusal('config.yml is not one mapping: fix it first')
     return data
+
+
+def same_config(before, after):
+    try:
+        return before == after
+    except RecursionError:  # a YAML alias can refer to its own list
+        raise Refusal('config.yml contains a recursive value: fix it first') from None
 
 
 def parsed_switch(text):
@@ -306,7 +316,9 @@ def write_config(config, value):
     seen = after.get(SWITCH)
     if not (seen is True if value else seen is False or SWITCH not in after):  # a key set to null is present
         raise Refusal(f'config.yml would still read {SWITCH}: {seen!r} after the edit: fix the key by hand')
-    if {k: v for k, v in before.items() if k != SWITCH} != {k: v for k, v in after.items() if k != SWITCH}:
+    before.pop(SWITCH, None)
+    after.pop(SWITCH, None)
+    if not same_config(before, after):
         raise Refusal('the edit would change another value in config.yml (a multi-line string holding the switch line?): do it by hand')
     if new == old:
         return None, None
@@ -387,7 +399,8 @@ def run_apply(make, root):
     """The agents_swarm apply: True when it succeeded. A failure to start it, or a stop (ctrl-C, SIGTERM, SIGHUP), is a failure, and a
     stop ends the apply's whole process group and waits for it first (ansible keeps running when only make is killed)."""
     try:
-        proc = subprocess.Popen([make, 'apply', 'CHUNK=agents_swarm', 'NOSUDO=1', 'NOKEY=1'], cwd=root, process_group=0)
+        proc = subprocess.Popen([make, 'apply', 'CHUNK=agents_swarm', 'NOSUDO=1', 'NOKEY=1'], cwd=root, process_group=0,
+                                stdin=subprocess.DEVNULL)
     except OSError:
         return False
     try:
@@ -404,7 +417,9 @@ def applied_digest(home):
         data = json.loads(result.stdout.strip().splitlines()[-1])
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
         return None
-    digest = data.get('applied') if isinstance(data, dict) else None
+    if not isinstance(data, dict):  # valid JSON that is not an object (`[]`, `null`, a string): no verified applied spec
+        return None
+    digest = data.get('applied')
     if (result.returncode != 0 or data.get('verified') is not True or not isinstance(digest, str)
             or not re.fullmatch(r'[0-9a-f]{64}', digest)):
         return None

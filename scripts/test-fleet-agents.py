@@ -53,6 +53,7 @@ exit 0
 MAKE = '''#!/bin/sh
 echo "make $*" >> "$FLEET_LOG"
 touch "$FLEET_LOG.applied"
+[ -n "$FAKE_MAKE_STDIN" ] && cat > "$FLEET_LOG.stdin"
 n=$(cat "$FLEET_LOG.n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$FLEET_LOG.n"
 eval "stop=\\${FAKE_STOP_$n:-}"
 if [ -n "$stop" ]; then
@@ -242,6 +243,15 @@ class AgentsTests(Case):
 
 
 class EnsureTests(Case):
+    def test_unreadable_config_preserves_off_fallback(self):
+        for data in (b'profile: \xff', b'expires: 2026-13-45', b'x: !!timestamp hello', b'x: &a [*a]'):
+            self.config.write_bytes(data)
+            for state in ('on', 'off'):
+                with self.subTest(data=data, state=state), self.raises_unedited(state):
+                    self.ensure(state)
+                self.assertEqual(self.config.read_bytes(), data)
+        self.assertFalse(any(line.startswith('make ') for line in self.logged()))
+
     def test_emergency_off_survives_timeout_and_bad_bytes(self):
         self.config.write_bytes(b'#\xff')
         with mock.patch.object(fa, 'checkout_state', side_effect=subprocess.TimeoutExpired('git', 1)), \
@@ -506,6 +516,22 @@ class EnsureTests(Case):
             fa.ensure(mock.Mock(state='on'), out=self.out.append, home=self.home, root=self.root, make=str(self.tmp / 'make'))
         self.assertIn('make fleet-ensure-off', str(caught.exception))
 
+    def test_the_apply_gets_no_terminal_input(self):
+        """The apply runs in its own process group, which holds no terminal: a read of stdin (the wrapper's `Type yes`) would stop it for ever."""
+        reader, writer = os.pipe()
+        os.write(writer, b'yes\n')
+        os.close(writer)
+        saved = os.dup(0)
+        os.dup2(reader, 0)
+        try:
+            with mock.patch.dict(os.environ, {'FAKE_MAKE_STDIN': '1'}):
+                self.ensure('on')
+        finally:
+            os.dup2(saved, 0)
+            os.close(saved)
+            os.close(reader)
+        self.assertEqual(Path(str(self.log) + '.stdin').read_text(), '', 'the apply read the parent stdin')
+
     def stopped_run(self, make_exit=0, **env):
         self.config.write_text('profile: work\n')
         for name in ('', '.applied', '.n'):
@@ -639,7 +665,7 @@ class EnsureTests(Case):
         self.assertEqual(len([l for l in self.logged() if l.startswith('make apply')]), 2)
 
     def test_no_verified_applied_spec_refuses_before_config_is_touched(self):
-        for status in ('{"applied": null, "verified": false}', '{"applied": "%s", "verified": false}' % DIGEST, 'not json',
+        for status in ('{"applied": null, "verified": false}', '{"applied": "%s", "verified": false}' % DIGEST, 'not json', 'null', '[]', '1',
                        '{"applied": "short", "verified": true}'):
             with mock.patch.dict(os.environ, {'FAKE_STATUS': status}), self.assertRaises(fa.Refusal, msg=status) as caught:
                 self.ensure('on')
