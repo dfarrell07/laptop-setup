@@ -1687,7 +1687,7 @@ extension BoardView {
             .sea: NSRect(x: x0 + 8, y: horizon + 17, width: w - 16, height: water - horizon - 19),
             .edge: NSRect(x: x0 + w * 0.3, y: water - 6, width: w * 0.7 - 8, height: 26),
             .sand: NSRect(x: x0 + 8, y: water + 12, width: w - 16, height: cut - water - 13),
-            .buried: NSRect(x: x0 + 8, y: cut + 46, width: w * 0.4, height: rect.maxY - cut - 54),
+            .finds: NSRect(x: x0 + w * 0.27, y: water + 9, width: w * 0.68, height: cut - water - 10),
             .water: wet.water,
         ], taken + wet.taken, wet.bed)
         NSGraphicsContext.restoreGraphicsState()
@@ -1796,13 +1796,13 @@ extension BoardView {
     }
 
     // Where in the picture each animal is met.
-    enum Habitat: CaseIterable { case sky, sea, edge, sand, buried, water }
+    enum Habitat: CaseIterable { case sky, sea, edge, sand, finds, water }
     static let habitats: [Habitat: String] = [
         .sky: "bird gannet pelican osprey laughinggull ringbill royaltern skimmer butterfly monarch",
         .sea: "loon scoter cormorant whale rightwhale humpback dolphin seal shark turtle seaturtle mullet leaper",
         .edge: "sanderling willet oystercatcher turnstone egret",
         .sand: "crab ghostcrab molecrab horseshoe fiddler turtletracks manowar",
-        .buried: "shell shellbed eggcase coquina sharktooth whelk sanddollar seastar",
+        .finds: "shell shellbed eggcase coquina sharktooth whelk sanddollar seastar",  // lying on the sand
     ]  // every other one is under water: the fish, the rays and the jellies
 
     // Draws each animal once where it lives, the likeliest first and largest, clear of what is written and of the others.
@@ -1812,8 +1812,8 @@ extension BoardView {
         for (n, one) in life.enumerated() {
             let home = Habitat.allCases.first { Self.habitats[$0]?.split(separator: " ").contains(Substring(one.icon)) == true } ?? .water
             guard let room = rooms[home] else { continue }
-            let low = home == .edge || home == .sand
-            let width = (low ? 24 : 33) * k * (0.82 + 0.36 * CGFloat(min(max(one.chance, 0) / 40, 1))), high = width * 28 / 36
+            let low = home == .edge || home == .sand, found = home == .finds
+            let width = (found ? 17 : low ? 24 : 33) * k * (0.82 + 0.36 * CGFloat(min(max(one.chance, 0) / 40, 1))), high = width * 28 / 36
             guard room.width > width, room.height > high * 0.7 else { continue }
             // spots across the room in a fixed scattered order, so that the picture holds still
             for i in 0..<240 {
@@ -1822,6 +1822,17 @@ extension BoardView {
                 let box = NSRect(x: room.minX + x * (room.width - width), y: room.minY + y * max(room.height - high, 0), width: width, height: high)
                 if held.contains(where: { $0.intersects(box.insetBy(dx: width * 0.06, dy: high * 0.08)) }) { continue }
                 if home == .water && box.maxY > min(bed(box.minX), bed(box.maxX)) - 2 { continue }
+                NSGraphicsContext.saveGraphicsState()
+                if found {  // settled on the sand: a shadow under it, and turned as the water left it
+                    rgb(0x1e1410, 0.35).setFill()
+                    NSBezierPath(ovalIn: NSRect(x: box.minX + width * 0.08, y: box.maxY - high * 0.34, width: width * 0.84, height: high * 0.3)).fill()
+                    let turn = NSAffineTransform()
+                    turn.translateX(by: box.midX, yBy: box.midY)
+                    turn.rotate(byDegrees: CGFloat(n * 47 % 50) - 25)
+                    turn.translateX(by: -box.midX, yBy: -box.midY)
+                    turn.concat()
+                }
+                defer { NSGraphicsContext.restoreGraphicsState() }
                 let tint = rgb(0xcfeaf5, 0.8), middle = NSPoint(x: box.midX, y: box.midY)
                 if !species(one.icon, box) && !creature(one.icon, middle, width * 0.8, tint) { icon(one.icon, box, width * 0.5, color: tint) }
                 held.append(box)
