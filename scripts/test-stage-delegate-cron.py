@@ -66,6 +66,12 @@ class PromptTests(unittest.TestCase):
 
 
 class PlanTests(unittest.TestCase):
+    def test_ambiguous_or_unnumbered_prompt_is_named_before_staging(self):
+        for extra in ('001-other.txt', 'other.txt'):
+            with self.subTest(extra=extra), mock.patch.object(Path, 'glob', return_value=FILES + [Path(extra)]):
+                with self.assertRaisesRegex(SystemExit, extra):
+                    stage.plan('macos')
+
     def test_each_prompt_is_scheduled_exactly_once_across_the_two_machines(self):
         scheduled = []
         for machine in ('linux', 'macos'):

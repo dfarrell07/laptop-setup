@@ -1903,14 +1903,19 @@ class StaleStaging(Case):
         self.assertIn(f'LOCAL CHANGES that git status does not list ({name})', self.out[-1])
         self.git('update-index', '--no-assume-unchanged', name)
         self.git('checkout', '-q', '--', name)
+        number = next(p for p in old if '/elastic/' in p).rsplit('/', 1)[1][:2]  # takes the place of one of this machine's
+        replaced, = self.prompt.parent.glob(number + '-*.txt')  # two files cannot share a number
+        self.git('update-index', '--assume-unchanged', replaced.relative_to(self.root).as_posix())
+        body = replaced.read_bytes()
+        replaced.unlink()
+        extra = self.prompt.with_name(number + '-zz.txt')
         for hide in (lambda: (self.root / '.git/info/exclude').write_text('*-zz.txt\n'),
                      lambda: self.git('config', 'status.showUntrackedFiles', 'no')):
-            number = next(p for p in old if '/elastic/' in p).rsplit('/', 1)[1][:2]  # takes the place of one of this machine's
-            extra = self.prompt.with_name(number + '-zz.txt')
             hide()
-            extra.write_bytes(self.prompt.read_bytes())
+            extra.write_bytes(body)
             self.assertEqual(self.go(), 2, self.text())
-            self.assertIn(f'git status does not list (roles/claude/files/lapse-prompts/{extra.name})', self.out[-1])
+            self.assertIn('git status does not list (', self.out[-1])
+            self.assertIn(f'roles/claude/files/lapse-prompts/{extra.name}', self.out[-1])
             (self.root / '.git/info/exclude').write_text('')
         self.assertEqual((self.staged(), self.calls()), (old, []))
 
