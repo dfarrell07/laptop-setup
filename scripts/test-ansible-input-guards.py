@@ -4,6 +4,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -936,6 +937,7 @@ class WrapperBashTests(unittest.TestCase):
 
 class IsolatedPythonTests(unittest.TestCase):
     """A sourceless scripts/json.pyc would shadow the stdlib json for any Python run without -I from scripts/."""
+    check = InputGuardTests.check
 
     def test_planted_json_bytecode_does_not_run_in_the_config_guard(self):
         import py_compile
@@ -999,6 +1001,48 @@ class IsolatedPythonTests(unittest.TestCase):
         source = (ROOT / 'scripts/verify-ansible-args.sh').read_text()
         self.assertRegex(source, r'(?m)^export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1$')
         self.assertIn('"$_py" -I "${_repo_root}/scripts/rollout.py"', source)
+
+    def test_the_profile_d_scans_count_links_because_login_shells_source_them(self):
+        tasks = yaml.safe_load((ROOT / 'roles/system/tasks/session_timeout.yml').read_text())
+        by_name = {task.get('name', ''): task for task in tasks}
+        listing = by_name['Find all scripts in /etc/profile.d (backdoor pre-plant detection)']['ansible.builtin.find']
+        self.assertEqual(listing['file_type'], 'any')
+        abort = by_name['Abort on unexpected /etc/profile.d scripts not in system_profiled_whitelist (Debian fallback)']
+        self.assertIn('item.isreg or item.islnk', abort['when'])
+        scan = by_name['Find /etc/profile.d files not owned by any RPM (backdoor pre-plant detection)']
+        # stdout_lines would split a name again at a carriage return or a Unicode line break; the scan ends each name with a NUL
+        self.assertNotIn('_profiled_unowned.stdout_lines', (ROOT / 'roles/system/tasks/session_timeout.yml').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'bin').mkdir()
+            (root / 'profile.d').mkdir()
+            rpm = root / 'bin/rpm'  # owns only owned.sh
+            rpm.write_text('#!/bin/sh\n[ "$1" = -q ] && [ "$2" = rpm ] && exit 0\ncase "$2" in */owned.sh) exit 0;; esac\nexit 1\n')
+            rpm.chmod(0o755)
+            (root / 'profile.d/owned.sh').write_text('true\n')
+            (root / 'profile.d/planted.sh').write_text('id\n')
+            (root / 'profile.d/linked.sh').symlink_to('/nonexistent')
+            (root / 'profile.d/dir.d').mkdir()
+            (root / 'profile.d/evil\nowned.sh').write_text('id\n')  # a newline in a name must not leave the fragment owned.sh
+            (root / 'profile.d/evil?owned.sh').write_text('id\n')  # and must not be taken for a name with a literal ?
+            (root / 'profile.d/evil\rowned.sh').write_text('id\n')
+            (root / 'profile.d/local\r').write_text('id\n')  # a trailing CR is stripped by the command module from the last line
+            command = scan['ansible.builtin.shell']['cmd'].replace('/etc/profile.d', shlex.quote(str(root / 'profile.d')))
+            result = subprocess.run(['bash', '-c', command], capture_output=True,
+                                    env=dict(os.environ, PATH=f'{root}/bin:' + os.environ['PATH']))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(sorted(Path(name).name for name in result.stdout.decode().split('\0') if name),
+                             ['evil\nowned.sh', 'evil\rowned.sh', 'evil?owned.sh', 'linked.sh', 'local\r', 'planted.sh'])
+        # and the allowlist sees each name whole: a carriage return or a Unicode line break inside one does not split it
+        gate = by_name['Abort on unpackaged /etc/profile.d scripts not in system_profiled_whitelist']
+        base = {'is_dnf': True, 'system_is_container': False, 'csb_detected': False}
+        # (the command module strips a trailing CR or LF from the end of the output, so the last name must survive that)
+        for name in ('a\rowned.sh', 'a\u2028owned.sh', 'local\r', 'a\nowned.sh'):
+            unowned = {'stdout': f'/etc/profile.d/{name}\0'.rstrip('\r\n')}
+            # a name with a line break is not the allowlisted name without it, nor the one with a literal ? in its place
+            whitelist = ['owned.sh', 'local', 'a?owned.sh']
+            self.check(gate, dict(base, _profiled_unowned=unowned, system_profiled_whitelist=whitelist), False)
+            self.check(gate, dict(base, _profiled_unowned=unowned, system_profiled_whitelist=[name]), True)
 
 
 if __name__ == '__main__':
