@@ -962,12 +962,54 @@ class Memory(NotesCase):
         self.assertEqual(again.returncode, 0, again.stderr)
         self.assertEqual(list(Path(again.stdout.strip()).iterdir()), [])
 
-    def test_an_unreadable_memory_note_skips_collection_not_the_sync(self):
+    def test_a_bad_memory_note_keeps_the_rest_collecting_and_restoring(self):
+        (self.folder / 'other.md').write_text('other')
         self.collect()
-        note = next(f for f in self.m1.repo.rglob('*') if 'memory' in f.parts and '.git' not in f.parts and f.is_file())
-        note.write_text('junk')
-        self.file.write_text('second')
-        self.assertIn('memory not collected', self.collect())
+        notes = [f for f in self.m1.repo.rglob('*.note') if 'memory' in f.parts]
+        notes[0].write_text('junk')
+        (self.folder / 'new.md').write_text('new')
+        (self.folder / 'other.md').unlink()
+        self.collect()
+        done = self.m1.run('restore', '--area', 'memory')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('were skipped', done.stderr)
+        self.assertIn('claude:m1:-demo:new.md', [f.name for f in Path(done.stdout.strip()).iterdir()])
+        removed = [r for r in self.m1.read('memory')[1] if r['payload'].get('removed')]
+        self.assertEqual(removed, [], 'no deletion is reported while history is incomplete')
+
+    def test_a_full_spool_ends_collection_and_not_the_sync(self):
+        mod = self.module()
+        with mock.patch.object(mod, 'append', side_effect=mod.NotConfigured('the spool is full')), \
+                mock.patch.object(mod.sys, 'stderr', new_callable=io.StringIO) as err:
+            mod.collect_memory(mod.paths(), 'm1')
+        self.assertIn('the spool is full', err.getvalue())
+
+    def test_a_folder_that_differs_only_in_case_is_not_the_listed_one(self):
+        mod = self.module()
+        listing = os.listdir
+        with mock.patch.object(mod.os, 'listdir', lambda fd: [n.replace('-demo', '-Demo') for n in listing(fd)]):
+            with mod.memory_directory('-demo') as (_, names):
+                self.assertEqual(names, set())
+
+    def test_an_id_under_another_author_does_not_hide_the_file(self):
+        self.collect()
+        self.assertEqual(self.m2.append('memory', 'claude:m1:-demo:MEMORY.md', 'update', {'text': 'not m1'}).returncode, 0)
+        self.assertEqual(self.m2.run('sync').returncode, 0)
+        done = self.m2.run('restore', '--area', 'memory')
+        self.assertEqual((Path(done.stdout.strip()) / 'claude:m1:-demo:MEMORY.md').read_bytes(), b'first\r\n')
+
+    def test_restore_keeps_both_names_on_a_case_folding_volume(self):
+        mod = self.module()
+        rows = [{'id': f'claude:m1:-demo:{name}', 'payload': {'text': name}} for name in ('a.md', 'A.md')]
+        opened = os.open
+
+        def folding(path, flags, *args, **kwargs):
+            return opened(path.lower() if flags & os.O_CREAT else path, flags, *args, **kwargs)
+
+        with mock.patch.object(mod, 'latest_memory', return_value=(rows, True)), mock.patch.object(mod.os, 'open', folding), \
+                mock.patch.object(mod.sys, 'stdout', new_callable=io.StringIO) as out:
+            mod.restore_memory()
+        self.assertEqual(sorted(f.read_text() for f in Path(out.getvalue().strip()).iterdir()), ['A.md', 'a.md'])
 
     def test_opt_in_only_no_links_or_profile_overrides(self):
         self.allow.unlink()

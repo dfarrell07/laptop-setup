@@ -30,6 +30,7 @@ import base64
 from contextlib import contextmanager
 import fcntl
 import hashlib
+import itertools
 import json
 import os
 import random
@@ -777,12 +778,20 @@ MARKDOWN = re.compile(r'[A-Za-z0-9._+ -]+\.md')
 
 
 def latest_memory():
-    rows = records_for('memory', latest=True, strict=True)
-    for row in rows:
+    """(rows, complete): each author's newest note per id. With a bad note in the area, the rest, and complete False."""
+    try:
+        records, complete = records_for('memory', strict=True), True
+    except Broken:
+        records, complete = records_for('memory'), False
+    newest = {}
+    for row in records:  # oldest first; ids under another author are dropped before picking, so they hide nothing
         parts = row['id'].split(':')
-        if (len(parts) == 4 and parts[:2] == ['claude', row['author']]
+        if not (len(parts) == 4 and parts[:2] == ['claude', row['author']]
                 and PROJECT.fullmatch(parts[2]) and MARKDOWN.fullmatch(parts[3])):
-            yield row
+            continue
+        if row['id'] not in newest or row['counter'] >= newest[row['id']]['counter']:
+            newest[row['id']] = row
+    return list(newest.values()), complete
 
 
 @contextmanager
@@ -792,6 +801,8 @@ def memory_directory(project):
     try:
         try:
             for part in ('.claude', 'projects', project, 'memory'):
+                if part not in os.listdir(fd):  # the exact name: a case-folding volume would open another spelling
+                    raise FileNotFoundError(part)
                 child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
                 os.close(fd)
                 fd = child
@@ -823,11 +834,15 @@ def collect_memory(p, mid):
     if not isinstance(projects, list) or not projects or not all(isinstance(x, str) and PROJECT.fullmatch(x) for x in projects):
         return
     try:
-        previous = {r['id']: r['payload'] for r in latest_memory() if r['author'] == mid}
-    except Broken as e:  # an unreadable note must not stop the other areas from syncing
+        rows, complete = latest_memory()
+        previous = {r['id']: r['payload'] for r in rows if r['author'] == mid}
+        collect_projects(mid, sorted(set(projects)), previous, complete)
+    except (Broken, NotConfigured) as e:  # NotConfigured: a full spool, which only the rest of the sync can drain  # an unreadable note must not stop the other areas from syncing
         print(f'agent-notes: memory not collected: {e}', file=sys.stderr)
-        return
-    for project in sorted(set(projects)):
+
+
+def collect_projects(mid, projects, previous, complete):
+    for project in projects:
         prefix = f'claude:{mid}:{project}:'
         with memory_directory(project) as (folder, names):
             if names is None:
@@ -846,13 +861,13 @@ def collect_memory(p, mid):
                     print(f'agent-notes: memory refused: {name}', file=sys.stderr)
                     continue
                 save_memory(prefix + name, {'text': text}, previous.get(prefix + name))
-        for item_id, payload in previous.items():
+        for item_id, payload in previous.items() if complete else ():  # a missing note is not a deletion
             if item_id.startswith(prefix) and item_id[len(prefix):] not in names and not payload.get('removed'):
                 save_memory(item_id, {'text': '', 'removed': True}, payload)
 
 
 def restore_memory():
-    rows = list(latest_memory())
+    rows, _ = latest_memory()  # an incomplete read has already said so on stderr
     stage = Path(tempfile.mkdtemp(prefix='agent-memory-', dir=home()))
     fd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -860,8 +875,15 @@ def restore_memory():
             payload = row['payload']
             if payload.get('removed') or not isinstance(payload.get('text'), str):
                 continue
-            # One flat, validated id per file. Exclusive creation also refuses case collisions and links.
-            dest = os.open(row['id'], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+            # One flat, validated id per file. Exclusive creation refuses links, and ids that differ only in case on a
+            # case-folding volume: the later one gets a number.
+            for number in itertools.count(1):
+                name = row['id'] if number == 1 else f"{row['id']}~{number}"
+                try:
+                    dest = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+                    break
+                except FileExistsError:
+                    continue
             with os.fdopen(dest, 'wb') as fh:
                 fh.write(payload['text'].encode())
     finally:

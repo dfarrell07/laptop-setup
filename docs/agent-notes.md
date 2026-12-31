@@ -64,8 +64,12 @@ on stderr and the next full sync tries it again. Project names start with a lett
 The rest of the project name and the Markdown filename can use ASCII letters, digits, spaces and `._+-`.
 
 Run `agent-notes restore --area memory` to stage the latest surviving files from all machines. It prints a fresh private
-`~/agent-memory-*` directory (0700). Each file (0600) has the full id as its flat name. Restore checks the machine against
+`~/agent-memory-*` directory (0700). Each file (0600) has the full id as its flat name
+(`~2` added where a case-folding volume already holds that name). Restore checks the machine against
 the note author, validates both names and creates files exclusively. Review and copy the files you want into live memory by hand.
+
+A stored note that fails to read is skipped and reported: the others still collect and restore, and no deletion is recorded
+until the history is whole again. A full spool ends the collection pass, not the sync that drains it.
 
 ## Journals
 
