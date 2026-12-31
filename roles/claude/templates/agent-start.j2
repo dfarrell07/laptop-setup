@@ -1760,7 +1760,8 @@ launch_wait() {
 	while [ ! -e "$1/launched" ] && [ ! -e "$1/error" ] && [ "$SECONDS" -lt "$end" ]; do
 		sleep 0.05
 		n=$((n + 1))
-		[ $((n % 20)) != 0 ] || t has-session -t "=$2" 2>/dev/null || break
+		# a tmux that stops answering must not outlast the limit: ask with what is left of it
+		[ $((n % 20)) != 0 ] || PROBE_SECS=$((end > SECONDS ? end - SECONDS : 1)) probe tmux -S "$SOCK" -f /dev/null has-session -t "=$2" >/dev/null 2>&1 || [ $? = 125 ] || break # 125: no python3 to bound it, which says nothing of the session
 	done
 	[ -e "$1/launched" ] || {
 		cat "$1/error" 2>/dev/null || echo "it did not start within $LAUNCH_WAIT s, or ended before it did"

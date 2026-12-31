@@ -1903,6 +1903,16 @@ class AgentStartListStopReap(AgentStartBase):
         self.assertEqual(self.sessions(), [])
         self.assertLess(time.monotonic() - begun, 40)
 
+    def test_a_start_does_not_wait_past_its_limit_for_a_tmux_that_stops_answering(self):
+        hung = self.home / 'hung'
+        self.data_group.write_text(f'#!/bin/sh\n[ -z "$AGENT_START_SESSION" ] || {{ touch {hung}; sleep 30; }}\necho personal\n')
+        tmux = (self.bin / 'tmux').read_text()  # the server hangs once the launch began
+        (self.bin / 'tmux').write_text(tmux.replace('\n', f'\n[ ! -e {hung} ] || case "$*" in *has-session*) sleep 25 ;; esac\n', 1))
+        begun = time.monotonic()
+        self.refused(self.start(*self.run_args(content='personal', extra=['--no-worktree']), AGENT_START_LAUNCH_WAIT='2'),
+                     'it did not start within 2 s')
+        self.assertLess(time.monotonic() - begun, 15)
+
     def test_a_start_fails_when_its_session_is_gone_right_after_it_began(self):
         # the harness outlives its tmux server (it ignores the hangup) and the launcher does not: nothing notes an exit
         (self.bin / 'claude').write_text('#!/bin/bash\ntrap "" HUP\n'
