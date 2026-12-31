@@ -59,6 +59,20 @@ def draw(svg, path, area, background):
     temp.replace(path)
 
 
+def redraw(screens, out):
+    """False when sway is gone; anything else that fails is left for the next minute."""
+    try:
+        found = areas(sway('get_outputs'), sway('get_workspaces'))
+        if out.exists():
+            screens.render = renderer()  # an apply's new drawing shows without a reload
+            screens.show(json.loads(out.read_text()), found)
+    except subprocess.CalledProcessError:
+        return False
+    except Exception as error:  # one slow swaymsg or bad reading must not end the desktop's picture
+        print(f'not drawn: {error!r}', file=sys.stderr)
+    return True
+
+
 def renderer():
     spec = importlib.util.spec_from_file_location('scene', HERE / 'scene.py')
     module = importlib.util.module_from_spec(spec)
@@ -75,6 +89,14 @@ class Screens:
 
     def show(self, board, found):
         replaced = []
+        try:
+            self.lay(board, found, replaced)
+        finally:  # one output's failure must not leave another's old swaybg running
+            if replaced:
+                time.sleep(1)  # the new picture is up by now
+                stop(replaced)
+
+    def lay(self, board, found, replaced):
         for area in found:
             name = area[0]
             svg = self.render(board, area[6], area[7], area[3])
@@ -90,9 +112,6 @@ class Screens:
                 replaced.append(old[2])
         lit = {area[0] for area in found}
         replaced += [self.shown.pop(name)[2] for name in list(self.shown) if name not in lit]
-        if replaced:
-            time.sleep(1)  # the new picture is up by now
-            stop(replaced)
 
     def close(self):
         stop([bg for _, _, bg in self.shown.values()])
@@ -132,26 +151,22 @@ def main(argv):
         background = '#000000'
     lock = only_one(out.parent / 'lock')
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    screens = Screens(out.parent, background, renderer())
+    screens = Screens(out.parent, background, None)
     try:
-        while True:
+        redraw(screens, out)  # the last reading, while the first one is gathered
+        while config_path.exists():  # an apply that turns the widgets off removes it
             try:
                 subprocess.run([sys.executable, '-I', str(HERE / 'collect.py'), str(config_path), str(out)],
                                timeout=90, check=False)
             except subprocess.TimeoutExpired:
                 print('collect.py hung: the next minute starts anew', file=sys.stderr)
-            try:
-                found = areas(sway('get_outputs'), sway('get_workspaces'))
-            except (OSError, subprocess.SubprocessError, ValueError):
-                return 0  # sway is gone
-            try:
-                screens.show(json.loads(out.read_text()), found)
-            except Exception as error:  # one bad reading must not end the desktop's picture
-                print(f'not drawn: {error!r}', file=sys.stderr)
+            if not redraw(screens, out):
+                break
             time.sleep(EVERY)
     finally:
         screens.close()
         lock.close()
+    return 0
 
 
 if __name__ == '__main__':

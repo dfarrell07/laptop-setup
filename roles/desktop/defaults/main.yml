@@ -711,7 +711,7 @@ desktop_macos_widgets: "{{ desktop_macos_bar | bool }}"
 # the same on sway (tasks/linux_widgets.yml): the background shows them
 desktop_linux_widgets: true
 # a Calendar card: today's and tomorrow's next events. Off by default: it needs calendar access, which only the owner
-# gives (make calendar-access after the apply); until then the card only says so
+# gives (make calendar-access after the apply); until then the card only says so. macOS only
 desktop_widgets_calendar: false
 desktop_widgets_location: {}  # {name, lat, lon}; empty: no weather or alerts (alerts come from the US weather service)
 desktop_widgets_tide_station: ''  # a NOAA CO-OPS station number; empty: no tides
