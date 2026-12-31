@@ -775,62 +775,44 @@ def left(seconds):
 
 
 def load(name, path=None):
-    """A module installed beside this one: sky.py, or tokens.py (files/bar-tokens.py)."""
+    """A module installed beside this one, such as sky.py."""
     spec = importlib.util.spec_from_file_location(name, path or Path(__file__).with_name(f'{name}.py'))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-def token_row(account, reading, now):
-    """The longest window supplies the meter and tick. Account pacing colors it. Highlight the binding reset."""
-    name = account.get('target', '?')
-    quota = reading(account, now)
-    live = sorted((p for p in account.get('pools') or [] if p.get('model') is None and p.get('left') is not None
-                   and p.get('reset') and p['reset'] > now), key=lambda p: p.get('window') or 0)
-    if quota is None:
-        past = [p for p in account.get('pools') or [] if p.get('model') is None and p.get('reset') and p['reset'] <= now]
-        return row(name, 'dim', note='refilled') if past else row(name, 'dim', note='?')
-    pool = quota['long']
-    share = number(pool['left'])
-    empty = [p for p in live if number(p['left']) <= 0]
-    # every window that is spent holds it up until the last of them is back; else the one delegate names, or the lowest
-    why = str(account.get('why')) if account.get('verdict') == 'blocked' else ''
-    named = [p for p in live if p.get('name') and p['name'] in why]
-    binds = (max(empty, key=lambda p: p['reset']) if empty else min(named, key=lambda p: why.index(p['name'])) if named
-             else min(live, key=lambda p: p['left']))
-    ends = [p for p in live if p in (live[0], live[-1], binds)]
-    times = [{'text': left(p['reset'] - now), 'binds': p is binds} for p in ends]
-    old = ', old' if quota['stale'] else ''
-    if quota['refilled']:  # a shorter window's figure says nothing about the week: no meter for it
-        return row(name, 'dim', note='refilled', times=times)
-    pace = pool.get('pacing') or {}
-    marker = pace.get('marker_left')
-    extra = {'target': number(marker / 100, 3)} if marker is not None else {}
-    level = (account.get('pacing') or pace).get('level')
-    color = level if level in ('good', 'warn', 'low', 'bad') else 'dim'
-    if share > 0 and (level == 'blocked' or empty or account.get('verdict') == 'blocked'):
+def token_row(account, now):
+    """delegate's own summary of one subscription: meter, tick, level and reset times. The analysis is delegate's."""
+    name, told = account.get('target', '?'), account.get('summary') or {}
+    if told.get('state') != 'ok' or told.get('left') is None:
+        return row(name, 'dim', note='?')
+    share = number(told['left'], 3)
+    extra = {'target': number(told['target'], 3)} if told.get('target') is not None else {}
+    times = [{'text': left(r['at'] - now), 'binds': bool(r.get('binds'))} for r in told.get('resets') or [] if r['at'] > now]
+    if times:
+        extra['times'] = times
+    level = told.get('level')
+    if share > 0 and (told.get('blocked') or level == 'blocked'):
         extra['blocked'] = True
-    return row(name, color, note=f'{share:.0f}%{old}', times=times, left=number(share / 100, 3), **extra)
+    return row(name, level if level in ('good', 'warn', 'low', 'bad') else 'dim',
+               note=f"{share * 100:.0f}%{', old' if told.get('stale') else ''}", left=share, **extra)
 
 
-def overall(rows):
-    """Mean of the meters, with a tick only when every meter has one. Delegate gives no overall level."""
-    meters = [r for r in rows if 'left' in r]
-    if not meters:
+def total_row(total):
+    """The line for all of them together, as delegate counts it."""
+    try:
+        have = number(total['left'], 3)
+        extra = {'target': number(total['target'], 3)} if total.get('target') is not None else {}
+        return row('All together', note=f'{have * 100:.0f}%', left=have, **extra)
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None
-    have = number(sum(r['left'] for r in meters) / len(meters), 3)
-    total = row('All together', note=f'{have * 100:.0f}%', left=have)
-    if all('target' in r for r in meters):
-        total['target'] = number(sum(r['target'] for r in meters) / len(meters), 3)
-    return total
 
 
-def tokens_card(report, now=None, reading=None):
+def tokens_card(report, now=None):
     """Show delegate's pacing and reset times for each subscription."""
     if not report:
         return {'title': 'Tokens', 'rows': [row('tk gave no answer', 'warn')]}
-    reading = reading or load('tokens').reading
     now = now or time.time()
     accounts = report.get('accounts', [])
     # logged out first: a short screen cuts the last rows
@@ -838,10 +820,10 @@ def tokens_card(report, now=None, reading=None):
     subscriptions = []
     for account in accounts:
         try:
-            subscriptions.append(token_row(account, reading, now))
+            subscriptions.append(token_row(account, now))
         except (KeyError, TypeError, ValueError, OverflowError):  # a figure that is none: that account alone
             subscriptions.append(row(account.get('target', '?'), 'dim', note='?'))
-    total = overall(subscriptions)
+    total = total_row(report.get('total'))
     if total:
         rows.append(total)
         legend = report.get('legend') or {}
