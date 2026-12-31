@@ -131,6 +131,19 @@ class SideTests(unittest.TestCase):
     def test_work_fills_from_the_front_and_personal_from_the_back(self):
         self.assertEqual(self.numbers(2, 2), [2, 3, 10, 9])
 
+    def test_a_pin_past_ten_leaves_the_0_key_to_personal(self):
+        projects = [{"name": "pinned", "workspace": 20}] + [{"name": f"w{i}", "side": "work"} for i in range(8)] \
+            + [{"name": "p", "side": "personal"}]
+        with unittest.mock.patch.object(al, "MACOS", True):
+            al.order_sides(projects, [1])
+        self.assertEqual(projects[-1]["workspace"], 10)
+
+    def test_a_letter_is_a_workspace_only_on_macos(self):
+        with unittest.mock.patch.object(al, "MACOS", False):
+            self.assertEqual((al.number("C"), al.number("11")), (None, 11))
+        with unittest.mock.patch.object(al, "MACOS", True):
+            self.assertEqual((al.number("C"), al.number("11")), (12, None))
+
     def test_the_row_gets_longer_into_the_letters(self):
         with unittest.mock.patch.object(al, "MACOS", True):
             self.assertEqual(self.numbers(8, 3), [2, 3, 4, 5, 6, 7, 8, 9, 12, 11, 10])
@@ -1123,6 +1136,13 @@ class MacTests(unittest.TestCase):
         d.poll()
         self.assertEqual(self.windows(), {101: "1", 102: "1", 103: "1"})
         return d
+
+    def test_daemon_moves_windows_off_the_earlier_numbered_workspaces(self):
+        d = self.daemon_setup([("a", "ls", 1)])
+        with unittest.mock.patch.object(d, "move") as move:
+            self.assertTrue(d.unstrand("aerospace", [{"window-id": 8, "workspace": "11"},
+                                                     {"window-id": 9, "workspace": "3"}]))
+        move.assert_called_once_with("aerospace", 8, "A")
 
     def test_daemon_tries_again_when_the_newest_window_would_not_move(self):
         d = self.three_abreast()
