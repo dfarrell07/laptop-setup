@@ -718,4 +718,5 @@ desktop_widgets_tide_station: ''  # a NOAA CO-OPS station number; empty: no tide
 desktop_widgets_beach_animals: []
 # compass degrees looking out to sea (180: south): the view, the sun's path, the windsock; empty: to the noon sun, no windsock
 desktop_widgets_beach_faces: ''
+desktop_widgets_marine_zone: ""  # the NWS marine forecast zone off the beach (AAA000): its warnings miss inland points
 desktop_widgets_wave_depth: 3  # metres of water the waves' length is worked out for (it is far longer in deep water)

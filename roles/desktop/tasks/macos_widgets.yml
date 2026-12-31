@@ -46,6 +46,7 @@
           {{ {'location': desktop_widgets_location, 'tide_station': desktop_widgets_tide_station | string,
               'beach_animals': desktop_widgets_beach_animals, 'beach_faces': desktop_widgets_beach_faces,
               'wave_depth': desktop_widgets_wave_depth,
+              'marine_zone': desktop_widgets_marine_zone,
               'calendar': desktop_widgets_calendar | bool,
               'bar_height': (desktop_macos_bar_height | int) if desktop_macos_bar | bool else 0} | to_json }}
         dest: "{{ _desktop_widgets_dir }}/config.json"

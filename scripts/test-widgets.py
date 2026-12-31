@@ -269,9 +269,9 @@ class CollectTests(unittest.TestCase):
         self.assertEqual({k: scene['waves'][k] for k in ('every', 'text', 'length')},
                          {'every': '6 s', 'text': '3.4 ft', 'length': '105 ft'})
         self.assertEqual(scene['waves']['depth'], '10 ft')
-        self.assertEqual([scene['tide'][k] for k in ('until', 'togo')], ['high in 3h 00m', '2.0 of 4.0 ft to go'])
+        self.assertEqual([scene['tide'][k] for k in ('until', 'togo')], ['high water in 3h 00m', '2.0 of 4.0 ft to go'])
         falling = self.beach(now + 8.5 * 3600, self.sources(now))['scene']['tide']
-        self.assertEqual((falling['until'], falling['rising']), ('low in 30m', False))
+        self.assertEqual((falling['until'], falling['rising']), ('low water in 30m', False))
         chart = card['rows'][0]['chart']
         self.assertEqual((len(chart['runs']), chart['start'] < now < chart['end']), (1, True))
         # the turns to come alone, each with what it is
@@ -296,6 +296,29 @@ class CollectTests(unittest.TestCase):
         for more in ({'temperature_2m': 4}, {'wind_speed_10m': 20}):
             air = {'current': {**self.AIR, 'wind_direction_10m': 0, **more}}
             self.assertNotIn('bugs', self.beach(now, self.sources(now), (air, 0), faces=180)['scene']['wind']['text'])
+
+    def test_gusts_compare_the_displayed_speeds(self):
+        for gust, said in ((9.4, ''), (9.6, 'gusts 10')):
+            wind = collect.air_now({'current': {**self.AIR, 'wind_gusts_10m': gust}})['wind']
+            self.assertEqual(wind['gusts'], said)
+
+    def test_wave_height_stands_alone(self):
+        for extra in ({}, {'wave_period': None}, {'wave_period': 'bad'}):
+            waves = collect.sea_now({'current': {'wave_height': 2, **extra}})['waves']
+            self.assertEqual(waves, {'text': '2.0 ft', 'height': 2, 'period': 0})
+        for current, station in (({'sea_surface_temperature': 12}, ''), ({'wave_height': None}, '1234567')):
+            card = self.beach(NOW, self.sources(NOW, marine={'current': current}), station=station)
+            self.assertIn('Waves unavailable', [r['text'] for r in card['rows']])
+
+    def test_model_time_can_be_old_even_on_a_fresh_fetch(self):
+        sea = {'current': {'time': NOW - 7201, 'wave_height': 2}}
+        for age in (7200, 7201):
+            weather = ({'current': {**self.AIR, 'time': NOW - age}}, 0)
+            card = self.beach(NOW, self.sources(NOW, marine=sea), weather)
+            said = ' '.join(r['text'] for r in card['rows'])
+            self.assertIn('waves as of ' + collect.clock(NOW - 7201), said)
+            self.assertEqual('weather as of' in said, age > 7200)
+            self.assertIn('air', card['scene'])
 
     def test_negative_waves_leave_the_water_temperature_and_tide(self):
         for height in (-2, -0.01):
@@ -328,6 +351,14 @@ class CollectTests(unittest.TestCase):
         waves = collect.sea_now({'current': {'wave_height': 1.6, 'wave_period': 8}})['waves']
         self.assertEqual((waves['length'], waves['far'], waves['breaks']), ('138 ft', '328 ft', 2.1))
         self.assertAlmostEqual(waves['offshore'], 328 / 138, delta=0.02)
+
+    def test_both_forecasts_mark_the_worst_of_three_hours(self):
+        start = dt.datetime(2026, 1, 1).timestamp()
+        codes = [0, 67, 95, 45, 86, 82, 61, 45, 3, 0, 61, 2, 0, 3, 0, 80]
+        times = [start + i * 3600 for i in range(len(codes))]
+        hours = {'time': times, 'temperature_2m': [10] * len(codes), 'weather_code': codes, 'is_day': [0] * len(codes)}
+        for marks in (collect.hours_row(hours, start)[0]['chart']['marks'], collect.hour_marks(hours, start, times[-1], None)):
+            self.assertEqual([m['icon'] for m in marks], [collect.icon(c, False) for c in (95, 86, 45, 61, 3, 80)])
 
     def test_the_tide_and_the_weather_share_one_band(self):
         at = [NOW + 3600 * i for i in range(30)]
@@ -374,7 +405,7 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(left(self.beach(now, self.sources(now, marine=None), good)),
                          (parts - {'waves', 'water_c'}, ['no answer: waves']))
         half = {'current': {'wave_height': None, 'wave_period': 5, 'sea_surface_temperature': 60}}
-        self.assertEqual(left(self.beach(now, self.sources(now, marine=half), good)), (parts - {'waves'}, []))
+        self.assertEqual(left(self.beach(now, self.sources(now, marine=half), good)), (parts - {'waves'}, ['Waves unavailable']))
         card = self.beach(now, self.sources(now, tides=None), good)
         self.assertEqual(left(card), (parts - {'tide'}, ['no answer: tides']))
         self.assertIn('the waterline is not known, only drawn', [r['text'] for r in card['rows']])
@@ -383,6 +414,13 @@ class CollectTests(unittest.TestCase):
             raise OSError('no curl')
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(left(self.beach(now, broken)), (set(), ['no answer: alerts, weather, waves, tides']))
+
+    def test_a_gap_between_turns_is_unknown_but_a_measured_curve_still_counts(self):
+        turns = [(NOW, 0, 'L'), (NOW + 18 * 3600, 4, 'H')]
+        self.assertAlmostEqual(collect.level(turns, [], NOW + 9 * 3600), 2)
+        turns[1] = (NOW + 19 * 3600, 4, 'H')
+        self.assertEqual(collect.tide_now(turns, [], NOW + 900), {})
+        self.assertEqual(collect.level(turns, [[NOW, 0], [NOW + 1800, 1]], NOW + 900), 0.5)
 
     def test_tides_draw_only_what_noaa_gave(self):
         now = utc(2026, 12, 29, 15)
@@ -407,6 +445,16 @@ class CollectTests(unittest.TestCase):
         # just before a turn the direction is still that of the turn to come
         self.assertTrue(self.beach(now + 3 * 3600 - 60, full)['scene']['tide']['rising'])
         self.assertFalse(self.beach(now + 3 * 3600 + 60, full)['scene']['tide']['rising'])
+
+    def test_past_events_on_the_same_night_are_gone(self):
+        now = dt.datetime(2026, 12, 14, 2).timestamp()
+        sky = mock.Mock()
+        sky.nearest_phase.side_effect = [now - 60, now + 86400]
+        sky.showers.return_value = [('Geminid', now - 60)]
+        sky.lit.return_value = 0
+        rows = collect.sky_events(sky, {'lat': 40}, now)
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0]['text'].startswith('New moon'))
 
     def test_events_are_announced_when_they_are_near(self):
         turns = [(NOW + i * 21600, (5 if i != 9 else 7) if i % 2 else 1 - (i == 8), 'LH'[i % 2]) for i in range(1400)]
@@ -619,6 +667,29 @@ class CollectTests(unittest.TestCase):
         self.assertEqual((len(hours['chart']['runs']), len(coming['days'])), (2, 1))
         self.assertEqual([r['text'] for r in collect.weather_card(None, 0)['rows']], ['no weather answer'])
         self.assertEqual(set(collect.ICONS), set(collect.WEATHER))
+
+    def test_the_marine_zone_adds_only_new_alerts(self):
+        storm = {'id': 'one', 'properties': {'event': 'Storm'}}
+        craft = {'properties': {'id': 'two', 'event': 'Small Craft Advisory'}}
+        for zone in ('ANZ335', 'anz335', 'ANZ335&x', 'ANZ٣٣٥', 335, None):
+            urls = []
+
+            def alerts(url):
+                urls.append(url)
+                return {'features': [storm, craft, craft] if '?zone=' in url else [storm]}
+            card = self.beach(NOW, self.sources(NOW, alerts=alerts), marine_zone=zone)
+            self.assertIn('Storm', [r['text'] for r in card['rows']])
+            if zone == 'ANZ335':
+                self.assertIn('https://api.weather.gov/alerts/active?zone=ANZ335', urls)
+                self.assertEqual([r['text'] for r in card['rows'][:2]], ['Storm', 'Small Craft Advisory'])
+            else:
+                self.assertEqual(len(urls), 1)
+
+    def test_alert_expiry_is_an_update_deadline(self):
+        date = '2099-01-01T00:00:00Z'
+        rows = collect.alert_rows({'features': [{'properties': {'expires': date, **extra}} for extra in ({}, {'ends': date})]})
+        self.assertTrue(rows[0]['text'].startswith('Alert update due '))
+        self.assertTrue(rows[1]['text'].startswith('Alert until '))
 
     def test_alerts_drop_what_is_over_and_a_failed_card_is_alone(self):
         features = [{'properties': {'event': 'Over', 'ends': '2000-01-01T00:00:00Z'}},
