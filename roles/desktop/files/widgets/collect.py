@@ -3,7 +3,7 @@
 
 Usage: collect.py CONFIG.json OUT.json. CONFIG: {"location": {"name", "lat", "lon"}, "tide_station": "1234567",
 "beach_animals": [{"name", "icon", "chance": [12 percentages, January first], "where"?, "note"?, "lines"?: {"11-2": the detail line in those months, ...}}], "beach_faces":
-degrees, "beach_behind": what lies inland ("sound"), "wave_depth": metres, "bar_height": points (Widgets.swift alone reads it), "calendar": true for the Calendar
+degrees, "wave_depth": metres, "bar_height": points (Widgets.swift alone reads it), "calendar": true for the Calendar
 card (calendar.swift reads the events)}; an empty location or station leaves its part out. OUT: {"cards": [{"title", "detail"?, "color"?, "rows":
 [{"text", "detail"?, "color"?, "icon"?, "left"?, "target"?, "days"?, "chart"?, "legend"?, "body"?, "name"?, "lead"?,
 "gap"?, "season"?, "note"?, "spare"?, "times"?}], "column"?, "bare"? (no heading), "scene"?}]}; icon is an SF Symbol or one of LIFE, days the
@@ -548,8 +548,7 @@ def animals(given, today):
     return rows, wrong
 
 
-def beach_card(cache, place, station, weather, creatures=(), faces=None, now=None, get=fetch, depth=None,
-               behind=None):
+def beach_card(cache, place, station, weather, creatures=(), faces=None, now=None, get=fetch, depth=None):
     """The beach now as one picture ("scene"), then where the tide is heading and what is worth looking out for. Each
     source fills its part of the scene, and one that fails leaves that part out and is named."""
     now = now or time.time()
@@ -596,11 +595,9 @@ def beach_card(cache, place, station, weather, creatures=(), faces=None, now=Non
         if facing is not None:
             toward = (wind['from'] - facing) % 360 - 180  # where it blows, as a bearing: 0 straight out to sea
             out = math.cos(math.radians(toward))  # out to sea: it comes from behind the beach
-            side = 'behind' if out > 0.26 else 'ocean' if out < -0.26 else 'along'
-            title = {'behind': f'Wind off the {behind or "land"}', 'ocean': 'Wind off the ocean',
-                     'along': 'Wind along the shore'}[side]
-            wind |= {'toward': toward, 'side': side, 'title': title, 'behind': str(behind or 'land')}
-            if side == 'behind' and buggy:
+            wind['toward'] = toward
+            if out > 0.26 and buggy:  # off the land, which brings the biting insects
+                wind['bugs'] = True
                 wind['text'] += ' \u00b7 bugs likely'
     if station:
         turns, curve, late = tried('tides', tides, cache, station, when, get) or ([], [], 0)
@@ -612,8 +609,10 @@ def beach_card(cache, place, station, weather, creatures=(), faces=None, now=Non
         events += tried('tides', tide_events, turns, now) or []
     life, wrong = animals(creatures, when)
     # drawn when it is more than a lucky sight
-    kinds = [LIFE.get(r['icon'], r['icon']) for r in life if 'season' in r and r['season']['now'] >= 5]
-    scene['life'] = ['fish' if kind == 'leaper' else kind for kind in kinds]
+    # the picture has each that is more than a lucky sight, the likeliest first
+    scene['life'] = sorted(({'icon': r['icon'], 'chance': r['season']['now']} for r in life
+                            if 'season' in r and r['season']['now'] >= 5),
+                           key=lambda one: -one['chance'])
     # alerts, then what is wrong with the card, then the rest: a short screen cuts the last rows
     rows = [r for r in events if 'color' in r]
     if old:
@@ -958,8 +957,7 @@ def collect(config, cache, home):
         weather = tried('Weather', forecast, cache, place)
     if place or station:
         cards.append(guarded('Beach', beach_card, cache, place, station, weather, config.get('beach_animals') or [],
-                             config.get('beach_faces'), None, fetch, config.get('wave_depth'),
-                             config.get('beach_behind')))
+                             config.get('beach_faces'), None, fetch, config.get('wave_depth')))
         if unread:  # else its weather and alerts would be gone without a word
             cards[-1]['rows'].insert(0, row('the location cannot be read', 'warn'))
     if config.get('calendar') is True:
