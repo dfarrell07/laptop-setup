@@ -710,7 +710,11 @@ def tokens_card(report, now=None, reading=None):
             rows.append(row('', legend=[['tick', legend['marker']], *legend['levels'],
                                         ['', 'times: to each reset; bright is the limit that counts']]))
     rows.extend(subscriptions)
-    return {'title': 'Tokens', 'rows': rows or [row('no subscriptions', 'dim')]}
+    # a red meter does not say how much: the heading does, in tk's words
+    lost = [f"{a.get('target', '?')}: {a['pacing']['detail']}" for a in accounts
+            if (a.get('pacing') or {}).get('level') == 'bad' and a['pacing'].get('detail')]
+    said = {'detail': lost[0]} if lost else {}
+    return {'title': 'Tokens', 'rows': rows or [row('no subscriptions', 'dim')], **said}
 
 
 def clause(text):
