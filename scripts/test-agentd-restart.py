@@ -189,6 +189,13 @@ class RestartTests(unittest.TestCase):
         self.marker()
         self.assertIn('it is in plan mode now', self.run_it().stdout)
         self.assertEqual(self.calls(), [])
+        with self.transcript.open('a') as handle:  # more output after the change than the turn tail holds
+            for _ in range(4200):
+                handle.write(json.dumps({'type': 'system', 'content': 'x' * 1000}) + '\n')
+            when = datetime.fromtimestamp(self.now - 5, timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+            handle.write(json.dumps({'type': 'assistant', 'timestamp': when}) + '\n')
+        self.assertIn('it is in plan mode now', self.run_it('--dry-run').stdout)
+        self.assertEqual(self.calls(), [])
         with self.transcript.open('a') as handle:
             handle.write(json.dumps({'type': 'permission-mode', 'permissionMode': 'auto'}) + '\n')
         self.assertIn('would restart', self.run_it('--dry-run').stdout)
