@@ -784,6 +784,18 @@ elif name == "aerospace" and args[0] == "move-node-to-workspace":
 EVIL = 'x\'; do shell script "touch /tmp/p" --'
 
 
+def layout_sleep(hook):
+    """hook in place of agent-layout's own sleeps only. subprocess sleeps too while a slow child runs, so a hook on
+    time.sleep that polls (which runs children) recursed without end on a loaded CI runner."""
+    class Clock:
+        sleep = staticmethod(hook)
+
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+    return unittest.mock.patch.object(al, "time", Clock())
+
+
 class MacTests(unittest.TestCase):
     """status, show and the daemon on macOS, against fake tmux, ps, osascript, open and aerospace on a private PATH."""
 
@@ -1962,14 +1974,14 @@ class MacTests(unittest.TestCase):
         def wait(_):
             now[0] += 61
 
-        with unittest.mock.patch.object(al.time, "sleep", wait):
+        with layout_sleep(wait):
             out = self.run_main("show", "ls")[1]
         self.assertIn("opened in Ghostty (not moved", out)
         self.assertEqual(self.moves(), [])
 
     def test_show_recognizes_a_poll_that_placed_its_window_while_it_waited(self):
         d = self.daemon_setup([("a", "ls", 1)])
-        with unittest.mock.patch.object(al.time, "sleep", lambda _: d.poll()):
+        with layout_sleep(lambda _: d.poll()):
             out = self.run_main("show", "ls")[1]
         self.assertIn("a: opened in Ghostty\n", out)
         self.assertEqual(len(self.mac_state()["apps"]), 1)
