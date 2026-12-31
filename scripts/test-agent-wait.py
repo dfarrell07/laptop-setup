@@ -205,6 +205,21 @@ class AgentWaitTests(unittest.TestCase):
         log.write_text('GATE_EXIT 0')
         self.assertEqual(wait('file', str(log), r'^GATE_EXIT')[0], 0)
 
+    def test_an_empty_line_pattern_does_not_match_the_end_of_the_file(self):
+        log = self.dir / 'gate.log'
+        for text in ('', 'a\nb\n'):  # no line is empty: the text after the last newline is not a line
+            log.write_text(text)
+            code, last, _ = wait('--timeout', '1s', '--every', '1s', 'file', str(log), r'^$')
+            self.assertEqual((code, last.split()[0]), (3, 'WAIT-TIMEOUT'), text)
+        log.write_text('a\n\nb\n')  # a real empty line still counts
+        self.assertEqual(wait('file', str(log), r'^$')[0], 0)
+
+    def test_a_regex_too_big_to_compile_is_a_usage_error(self):
+        for pattern in ('a{999999999999999999}', 'a{' + '9' * 5000 + '}'):  # the second is over the digit limit of int()
+            code, _, err = wait('file', str(self.dir / 'x.log'), pattern)
+            self.assertEqual(code, 2, err[-300:])
+            self.assertIn('bad regex', err)
+
     def test_a_pattern_that_backtracks_for_ever_still_ends_at_the_deadline(self):
         log = self.dir / 'gate.log'
         log.write_text('a' * 34 + 'b\n')
