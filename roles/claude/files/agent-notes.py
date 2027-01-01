@@ -1170,8 +1170,10 @@ def upstream_ok(p, store, mid, sha):
     code, bases, _ = git(p, mid, 'merge-base', '--all', 'HEAD', sha, ok=(0, 1))
     if code != 0 or not bases.split():
         raise SyncRefused('the remote history shares nothing with this checkout')
+    additions = {}
     for base in bases.decode().split():     # more than one after criss-cross merges: every one must pass
-        tree_changes_ok(p, store, mid, base, sha)
+        additions.update(tree_changes_ok(p, store, mid, base, sha))
+    return additions
 
 
 def tree_changes_ok(p, store, mid, base, sha, initial=False):
@@ -1183,6 +1185,7 @@ def tree_changes_ok(p, store, mid, base, sha, initial=False):
         parts.pop()
     if len(parts) % 2:
         raise SyncRefused('the remote diff could not be read')
+    additions = {}
     for meta, path in zip(parts[0::2], parts[1::2]):
         fields = meta.lstrip(':').split()
         if initial and path == 'store.yml' and fields[:2] == ['000000', '100644'] and fields[4:] == ['A']:
@@ -1194,6 +1197,23 @@ def tree_changes_ok(p, store, mid, base, sha, initial=False):
             if path.endswith('.note') and len(fields) == 5 and fields[4] != 'A':
                 raise SyncRefused(f'the remote changed or removed an existing note ({tidy(path, 80)})')
             raise SyncRefused(f'the remote changed something other than a new note ({tidy(path, 80)})')
+        additions[path] = fields[3]
+    return additions
+
+
+def stage_partial_checkout(p, mid, additions):
+    """A failed fast-forward can leave new files on disk without updating the index."""
+    for path, oid in additions.items():
+        dest = p['repo'] / path
+        if dest.parent.parent.is_symlink() or dest.parent.is_symlink() or not plain_file(dest):
+            continue
+        _, tracked, _ = git(p, mid, 'ls-files', '--with-tree=HEAD', '--', path)
+        if tracked:
+            continue
+        _, local, _ = git(p, mid, 'hash-object', '--no-filters', '--', path)
+        if local.decode().strip() != oid:
+            raise SyncRefused(f'untracked note differs from the remote ({path})')
+        git(p, mid, 'update-index', '--add', '--cacheinfo', '100644', oid, path)
 
 
 def pull_and_push(p, store, mid, tries):
@@ -1206,7 +1226,7 @@ def pull_and_push(p, store, mid, tries):
             raise Offline(kind, str(e))
         _, out, _ = git(p, mid, 'rev-parse', '--verify', 'FETCH_HEAD^{commit}')
         sha = out.decode().strip()
-        upstream_ok(p, store, mid, sha)
+        additions = upstream_ok(p, store, mid, sha)
         code, _, _ = git(p, mid, 'merge-base', '--is-ancestor', sha, 'HEAD', ok=(0, 1))
         if code != 0:
             try:
@@ -1220,6 +1240,7 @@ def pull_and_push(p, store, mid, tries):
                     _, commit, _ = git(p, mid, 'commit-tree', tree.decode().strip(), '-p', 'HEAD', '-p', sha,
                                        '-m', 'Merge remote notes')
                     target = commit.decode().strip()
+                stage_partial_checkout(p, mid, additions)
                 git(p, mid, 'merge', '-q', '--ff-only', target)
             except Broken as e:
                 raise SyncRefused(f'the merge failed ({e})')

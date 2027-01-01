@@ -1899,6 +1899,47 @@ class CrashAndJunk(NotesCase):
         self.assertEqual([r['id'] for r in self.m2.read('review')[1]], ['good'])
         self.assertEqual(json.loads(self.m1.run('status', '--json').stdout)['remote'], 'stuck')
 
+    def test_retry_after_a_partial_fast_forward_preserves_local_files(self):
+        self.m1.append('facts', 'local', 'item', {})
+        (note,) = self.notes(self.m1)
+        rel = note.relative_to(self.m1.spool)
+        local = self.m1.repo / rel
+        local.parent.mkdir(parents=True)
+        note.rename(local)
+        self.m1.git('add', '--', str(rel))
+        staged = self.m1.git('diff', '--cached').stdout
+        for area in ('handoff', 'review'):
+            self.m2.append(area, 'remote', 'item', {})
+        first, second = [f.relative_to(self.m2.spool) for f in self.notes(self.m2)]
+        self.m2.publish_spool()
+        copy = self.m1.repo / first
+        blocked = (self.m1.repo / second).parent
+        blocked.mkdir(parents=True, mode=0o500)
+        local.chmod(0)
+        try:
+            if os.access(local, os.R_OK) or os.access(blocked, os.W_OK):
+                self.skipTest('permissions do not block access (root)')
+            done = self.m1.run('sync')
+            self.assertEqual(done.returncode, 2, done.stderr)
+            blocked.chmod(0o700)
+            blob = (self.m2.repo / first).read_bytes()
+            self.assertEqual(copy.read_bytes(), blob)
+            self.assertFalse((self.m1.repo / second).exists())
+            self.assertEqual(self.m1.git('ls-files', '--', str(first)).stdout, b'')
+
+            copy.write_bytes(blob + b'local edit')
+            done = self.m1.run('sync')
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertEqual(copy.read_bytes(), blob + b'local edit')
+            copy.write_bytes(blob)
+            done = self.m1.run('sync')
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(self.m1.git('diff', '--cached').stdout, staged)
+            self.assertEqual((self.m1.repo / second).read_bytes(), (self.m2.repo / second).read_bytes())
+        finally:
+            blocked.chmod(0o700)
+            local.chmod(0o600)
+
     def test_an_unreadable_staged_copy_does_not_block_a_merge(self):
         self.merge_with_unreadable_copy(committed=False)
 
