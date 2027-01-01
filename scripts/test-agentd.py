@@ -646,6 +646,34 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         self.assertNotIn('SCREENTEXT', done.stdout + done.stderr)
         self.assertEqual([c['state'] for c in self.claims()], ['queued'])
 
+    def test_a_developer_refused_with_its_session_left_in_place_waits_for_reconcile_and_is_not_failed(self):
+        # cleanup could not get the lock: the kept session would refuse the next start of the claim's name, so the claim
+        # is neither queued again nor failed: it stays launching, and reconcile ends the session once the claim is stale
+        _, ident = self.issue_setup()
+        self.harness('Claude usage limit reached - SCREENTEXT', after=2)
+        self.assertEqual(self.request('--repo', 'proj', ident).returncode, 0)
+        state = self.home / '.local/state/agent-start'
+        proc = subprocess.Popen(['agentd', 'upkeep'], env=self.env(AGENT_START_SETTLE='20', AGENT_START_LOCK_WAIT='2'),
+                                cwd=self.mgr_dir, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertTrue(wait_for(lambda: any(state.glob('*/launched')), 60), 'no session launched')
+        if sys.platform.startswith('linux') and shutil.which('flock'):
+            lock = open(state / 'lock.flock', 'a')
+            self.addCleanup(lock.close)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            release = lambda: fcntl.flock(lock, fcntl.LOCK_UN)  # noqa: E731
+        else:
+            (state / 'lock').symlink_to(str(os.getpid()))
+            release = lambda: (state / 'lock').unlink(missing_ok=True)  # noqa: E731
+            self.addCleanup(release)
+        out, err = proc.communicate(timeout=90)
+        (left,) = [d.name for d in state.iterdir() if (d / 'launched').exists()]
+        self.assertIn(f'session {left} was left in place, not ended', err)
+        self.assertEqual([c['state'] for c in self.claims()], ['launching'], err)
+        release()
+        done = self.manager('upkeep')
+        self.assertTrue((state / left / 'launched').exists(), done.stderr)  # not ended or started again behind the claim
+        self.assertEqual([(c['state'], c['attempts']) for c in self.claims()], [('launching', 0)], done.stderr)
+
     def test_a_developer_is_not_started_on_an_internal_folder_by_agent_starts_own_check(self):
         # pins the fixer launch (--content auto): the refusal itself is agent-start's, not agentd's legacy-group check
         _, ident = self.issue_setup()

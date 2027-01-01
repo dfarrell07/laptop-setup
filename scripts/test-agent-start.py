@@ -5781,6 +5781,32 @@ class AgentStartResume(AgentStartBase):
         self.assertIn('did not say', result.stderr)
         self.assertEqual(self.tmux('has-session', '-t', f'={S}').returncode, 0)
 
+    def test_a_refused_start_whose_session_tmux_could_not_end_names_it_on_the_last_line(self):
+        (self.bin / 'claude').write_text('#!/bin/bash\necho "You\'ve hit your usage limit"\nexec sleep 300\n')
+        self.shim_tmux('case "$*" in *kill-session*) exit 1 ;; esac\n')
+        result = self.start(*self.run_args('claude/personal'), AGENT_START_SETTLE='10')
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn('did not confirm it ended', result.stderr)
+        (left,) = [d.name for d in self.state().iterdir() if (d / 'launched').exists()]
+        self.assertTrue(result.stderr.rstrip().endswith(f'use another pair; left in place: {left} [limit]'), result.stderr)
+
+    def test_a_refused_start_that_could_not_take_the_lock_does_not_name_a_session_another_run_made(self):
+        # the name was stopped and started again while this run waited: the session is no longer this run's to report
+        (self.bin / 'claude').write_text('#!/bin/bash\necho "You\'ve hit your usage limit"\nexec sleep 300\n')
+        proc = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), *self.run_args('claude/personal')],
+                                env=self.env(AGENT_START_SETTLE='20', AGENT_START_LOCK_WAIT='2'), cwd=self.work,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertTrue(wait_for(lambda: any(self.state().glob('*/launched')), 60), 'no session launched')
+        (left,) = [d.name for d in self.state().iterdir() if (d / 'launched').exists()]
+        release = self.hold_the_run_lock()
+        self.addCleanup(release)
+        (self.state() / left / 'attempt').write_text('another-run\n')
+        out, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 3, err)
+        self.assertIn('is not the session this run started', err)
+        self.assertNotIn('left in place', err)
+        self.assertTrue(err.rstrip().endswith('use another pair [limit]'), err)
+
     def test_stop_if_no_typing_keeps_a_session_tmux_did_not_end(self):
         self.started()
         self.shim_tmux('case "$*" in *kill-session*) exit 1 ;; esac\n')
