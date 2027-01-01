@@ -377,7 +377,7 @@ It exits 1 when the harness does not start or exits at once.
 
 `agent-start restart S --handoff FILE` stops session S as `resume` does (same checks, `--pid` included) and starts a
 fresh conversation in its folder with the same environment, mode, model, title and extra folders. Its first message says
-to read FILE and continue, names the original prompt file, and keeps `run`'s footer (result file, `--report-to`). FILE
+to read FILE and continue, names the original prompt file while it can still be read (a manager start deletes its relay file), and keeps `run`'s footer (result file, `--report-to`). FILE
 must be a named session's handoff: a plain `named-*.md` file directly in `~/.local/state/agent-handoff/`. With
 `--transcript T --size N` (an unattended caller) it also refuses when T is no longer N bytes or a key was pressed in a
 terminal attached to the session within the last hour (an open terminal alone does not

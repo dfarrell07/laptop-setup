@@ -110,7 +110,7 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
     `--title` is required (exit 2 without it): the session's readable name, which the manager composes from the request
     ("Daniel's Health", "Sam's Health", "Laptop Setup Review": whose work and the subject, Title Case, at most 4 words, no dates or ids)
     and tells Daniel when it reports the start; [agent-start](agent-start.md) validates it. Claude shows it in `/resume` and
-    Remote Control, and every pair's tmux window carries it. `--name` is the suffix of the full session id that `start` prints: `status` and `stop` take that id (a bare standing-agent name selects the standing agent); `reap` takes none.
+    Remote Control, and every pair's tmux window carries it. `--name` is the suffix of the full session id that `start` prints: `status` and `stop` take that id (`stop` alone also takes a standing agent's bare name); `reap` takes none.
   - `start NAME` (the first argument not an option) is `agent-swarm ensure NAME`: the standing agent NAME of the applied
     spec is started, with every guard of [`ensure`](agent-swarm.md#standing-agents-and-ensure) and nothing added: the
     signed snapshot, the `agent_swarm_ensure_enabled` switch, 3 starts a day, `auto` mode, and no start over a session of

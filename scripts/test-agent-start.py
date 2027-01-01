@@ -2136,6 +2136,22 @@ class AgentStartLocks(AgentStartBase):
     def test_a_reap_that_waited_for_the_lock_leaves_a_session_the_swarm_took_in_the_meantime(self):
         # reap chose an ended ordinary session, then waited for the lock: a swarm session started under the same name in that
         # wait is the swarm's to keep (stop alone ends it), though its pane ended as well
+        self.reap_waits_while(lambda sdir: self.seal(sdir, 'via=swarm\n'))
+
+    def test_a_reap_that_waited_for_the_lock_leaves_a_kept_session_whose_record_is_damaged(self):
+        # the same wait, and the replacement is kept but its record no longer checks out: the only copy of its conversation id
+        self.reap_waits_while(lambda sdir: self.append(sdir / 'meta', 'keep=1\n'))
+
+    def append(self, path, line):
+        with open(path, 'a') as f:
+            f.write(line)
+
+    def seal(self, sdir, line):
+        self.append(sdir / 'meta', line)
+        (sdir / 'meta.sum').write_text(self.digest(sdir))
+
+    def reap_waits_while(self, change):
+        """An ended session is chosen by reap, which waits for the lock; change(sdir) is made to it during that wait."""
         sdir = self.state() / S
         self.started(name='t1')
         self.assertEqual(self.tmux('kill-server').returncode, 0)  # the session has ended
@@ -2146,20 +2162,12 @@ class AgentStartLocks(AgentStartBase):
             if real:
                 (self.bin / tool).write_text(f'#!/bin/sh\n: >"{wanting}"\nexec "{real}" "$@"\n')
                 (self.bin / tool).chmod(0o755)
-        if sys.platform.startswith('linux'):
-            lock = open(self.state() / 'lock.flock', 'a')
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            release = lock.close
-        else:
-            (self.state() / 'lock').symlink_to(str(os.getpid()))
-            release = (self.state() / 'lock').unlink
+        release = self.hold_the_run_lock()
         reaping = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'reap', '--ended-only'], env=self.env(), cwd=self.work,
                                    stdout=subprocess.PIPE, text=True)
         try:
             self.assertTrue(wait_for(wanting.exists, 60), 'reap never asked for the lock')
-            with open(sdir / 'meta', 'a') as meta:
-                meta.write('via=swarm\n')
-            (sdir / 'meta.sum').write_text(self.digest(sdir))
+            change(sdir)
         finally:
             release()
         out = reaping.communicate(timeout=60)[0]
@@ -4922,9 +4930,15 @@ class AgentStartResume(AgentStartBase):
 
     def test_restart_names_no_original_prompt_that_is_gone(self):
         # a manager start relays its prompt through a temporary file that agent-start leaves deleted
+        self.restart_without_prompt(self.prompt.unlink)
+
+    def test_restart_names_no_original_prompt_that_cannot_be_read(self):
+        self.restart_without_prompt(lambda: self.prompt.chmod(0))
+
+    def restart_without_prompt(self, spoil):
         self.started()
         (first,) = self.calls()
-        self.prompt.unlink()
+        spoil()
         handoff = self.handoff()
         result = self.start('restart', S, '--handoff', str(handoff))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
