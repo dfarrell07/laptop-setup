@@ -307,17 +307,15 @@ dispatch() {
 			dir=$(printf '%s\n' "$out" | sed -n 's/^dir: //p' | head -n 1)
 			if issue started "$id" "$session" "$dir"; then
 				echo "claim $id: developer $session started"
-			else # closed or queued again meanwhile: nothing tracks this session
-				"$AGENT_START" stop "${session:-$name}" </dev/null >/dev/null 2>&1
+			elif [ -n "$session" ]; then # closed or queued again meanwhile: nothing tracks this session
+				"$AGENT_START" stop "$session" </dev/null >/dev/null 2>&1
 			fi ;;
 		3)
-			account_refused claude/personal "$(tail -n 1 "$err")"
-			"$AGENT_START" stop "$name" </dev/null >/dev/null 2>&1 # it may have left its state folder
+			account_refused claude/personal "$(tail -n 1 "$err")" # run ended the session it began
 			issue requeue "$id" ;;
 		5) echo "agentd: claim $id: agent-start was busy: tried again next run" >&2; issue requeue "$id" ;;
-		*)
+		*) # a start that failed ended what it began; a refusal (the name is taken by a session that is not this claim's) left it alone
 			cat -- "$err" >&2
-			"$AGENT_START" stop "$name" </dev/null >/dev/null 2>&1
 			issue failed "$id" ;;
 		esac
 		rm -f -- "$prompt" "$err"

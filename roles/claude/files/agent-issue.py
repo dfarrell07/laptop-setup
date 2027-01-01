@@ -776,7 +776,9 @@ def run(args):
     elif args.verb == 'take':
         cmd_take(cfg)
     elif args.verb == 'prompt':
-        print(prompt_for(cfg, args.id))
+        with locked():
+            launching(args.id)  # closed or queued again since take: no developer for it
+            print(prompt_for(cfg, args.id))
     elif args.verb == 'started':
         with locked():
             claim = launching(args.id)
