@@ -287,12 +287,13 @@ def forecast(data, x, y, width, along):
             rain = 16 * clamp(hour['rain'])
             bar = box(clamp(px - 2, x, x + width - 4), foot - rain, 4, rain, water)
             out.append('<g class="rain" opacity=".3">' + bar + '</g>')
-        if not x + 18 <= px <= x + width - 12:
+        # A column is whole or absent: one beside the legend would read as part of it.
+        if not x + 34 <= px <= x + width - 12:
             continue
-        if 'icon' in hour and (not shore or px >= x + 34):
+        if 'icon' in hour:
             out.append(sky_icon(hour['icon'], px - 18, y))
         out.append(label(px - 1, y + 12, hour['temp'], 26, 10))
-        if 'mph' in hour and px >= x + 34:
+        if 'mph' in hour:
             color = {'on': water, 'off': sand}.get(hour.get('shore'), DIM)
             if 'from' in hour and hour['mph'] != '0':
                 turn = (hour['from'] + 180) % 360

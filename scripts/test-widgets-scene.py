@@ -174,6 +174,13 @@ class RenderTests(unittest.TestCase):
         for key in ("on", "off"):
             self.assertLessEqual(labels[key], top - 8)
 
+    def test_column_beside_the_key_is_left_out_whole(self):
+        hours = [dict(at=.7, temp="2°", icon="sun.max.fill", mph="4"), dict(at=5, temp="8°", mph="6")]
+        data = scene.read_chart(dict(ROWS[2]["chart"], start=0, end=10, hours=hours), 0)
+        words = set(ET.fromstring("<svg>" + scene.chart(data, 0, 0, 392, 110, 0) + "</svg>").itertext())
+        self.assertFalse({"2°", "4"} & words)
+        self.assertTrue({"8°", "6"} <= words)
+
     def test_wind_without_a_shore_has_no_key_and_calm_has_no_arrow(self):
         hours = [{"at": 3, "temp": "13°", "mph": "0", "from": 90}, {"at": 7, "temp": "13°", "mph": "7", "from": 180}]
         beach = dict(title="Beach", scene=dict(faces=180), rows=[dict(chart=dict(ROWS[2]["chart"], hours=hours))])
