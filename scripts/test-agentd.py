@@ -1022,6 +1022,19 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         executable(self.data_group, '#!/bin/sh\necho personal\n')
         self.assertEqual(self.manager(*args, '--group', 'work').returncode, 0)
 
+    def test_the_legacy_group_mark_is_refused_when_the_new_worktree_reads_internal(self):
+        src = self.repo()
+        args = ['start', '--pair', 'claude/personal', '--dir', str(src), '--name', 't1', '--title', 'Daniel Test',
+                '--prompt-file', str(self.prompt), '--group', 'work']
+        # the folder reads personal, but its new worktree (another default branch or submodule URLs) reads internal
+        self.data_group_says('case "$2" in */agent-start/worktrees/*) echo internal ;; *) echo personal ;; esac\n')
+        result = self.manager(*args)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('its new worktree reads as internal', result.stderr)
+        self.assertTrue(self.no_calls())
+        self.data_group_says('echo personal\n')
+        self.assertEqual(self.manager(*args).returncode, 0)
+
     def test_run_in_a_folder_data_group_cannot_judge_starts_nothing(self):
         self.fake_delegate()
         src = self.repo()

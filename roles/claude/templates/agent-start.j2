@@ -1638,6 +1638,15 @@ EOF4
 				die "refused: $dir was judged for --content $content, but its new worktree reads as ${seen:-unknown}: pass a stricter --content, or another folder"
 			}
 		fi
+		# the manager's --group start (no --content): agentd judged the folder as open or personal, and the new worktree must read so too
+		if [ -z "$content" ] && [ "${AGENT_START_CALLER:-}" = agentd ]; then
+			seen=''
+			[ -d "$start" ] && seen=$(folder_content "$start")
+			case ${seen:-unknown} in open | personal) ;; *)
+				abort_wt
+				die "refused: $dir was judged open or personal for --group, but its new worktree reads as ${seen:-unknown}: use --content, or another folder" 2 ;;
+			esac
+		fi
 		# a personal2 pair and --chrome with a mark take personal data only: the new worktree must read confirmed personal too
 		case $pair in
 		*/personal2) [ "$group" != personal ] || strict=1 ;;
