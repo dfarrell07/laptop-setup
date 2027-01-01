@@ -2026,6 +2026,15 @@ class AgentManagerAttachTests(AgentManagerFixture, unittest.TestCase):
         self.assertNotIn('ensure plan:', result.stdout)
         self.assertEqual(self.manager('fleet', 'status').returncode, 0, 'the next read is of the new spec')
 
+    def test_fleet_status_of_an_unverified_spec_that_did_not_move_shows_its_errors(self):
+        self.swarm_stub(status={'machine': 'm', 'applied': self.DIGEST, 'errors': ['spec signature failed'], 'agents': []},
+                        plan={'result': 'unverified', 'agents': [], 'reasons': {}}, json_rc=1)
+        result = self.manager('fleet', 'status')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('error: spec signature failed', result.stdout)
+        self.assertIn('ensure plan: unverified (exit 1)', result.stdout)
+        self.assertNotIn('changed while', result.stderr)
+
     def test_fleet_status_shows_the_state_of_dropped_sessions(self):
         self.swarm_stub(plan={'dropped': [{'name': 'old', 'session': 's-old', 'state': 'dead'},
                                           {'name': 'live', 'session': 's-live', 'state': 'running'}]})
@@ -2537,36 +2546,58 @@ class AgentManagerRestartTests(AgentManagerFixture, unittest.TestCase):
 
     def test_two_upkeeps_at_once_restart_the_manager_once(self):
         self.agents_json({'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})
-        executable(self.bin / 'systemctl', '#!/bin/sh\necho "$*" >> "$HOME/systemctl.log"\nsleep 2\n')  # a restart takes a while
-        runs = [subprocess.Popen(['agentd', 'upkeep'], env=self.env(), cwd=self.mgr_dir, stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE, text=True) for _ in range(2)]
-        outs = [run.communicate(timeout=60) for run in runs]
-        self.assertEqual([run.returncode for run in runs], [0, 0], outs)
-        self.assertEqual(self.restarts(), ['--user restart agent-getty@claude-agentd.service'], outs)
-        self.assertEqual(sorted('already running' in out for out, _ in outs), [False, True], outs)
+        # the restart is held until the test lets it go: the second run arrives while the first is in it, however busy the host is
+        executable(self.bin / 'systemctl', '#!/bin/sh\necho "$*" >> "$HOME/systemctl.log"\n: > "$HOME/in-restart"\n'
+                   'while [ ! -e "$HOME/release" ]; do sleep 0.1; done\n')
+        first = subprocess.Popen(['agentd', 'upkeep'], env=self.env(), cwd=self.mgr_dir, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True)
+        try:
+            self.assertTrue(wait_for(lambda: (self.home / 'in-restart').exists()))
+            second = self.manager('upkeep', timeout=30)
+            self.assertEqual((second.returncode, 'already running' in second.stdout), (0, True), second.stdout + second.stderr)
+        finally:
+            (self.home / 'release').write_text('')
+        out, err = first.communicate(timeout=60)
+        self.assertEqual((first.returncode, out), (0, 'manager restarted\n'), err)
+        self.assertEqual(self.restarts(), ['--user restart agent-getty@claude-agentd.service'])
         self.assertEqual(self.manager('upkeep').returncode, 0, 'the lock is free again when a run ends')
 
-    def test_the_last_four_oclock_is_right_across_both_clock_changes(self):
-        if not Path('/usr/share/zoneinfo/America/New_York').exists():
-            self.skipTest('no time zone data')
-        text = (TEMPLATES / 'agentd.j2').read_text()
-        code = re.search(r"^DUE_PY='(.*?)'$", text, re.M | re.S).group(1)
+    def test_a_bad_upkeep_limit_starts_nothing(self):
+        self.agents_json({'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})
+        for bad in ('bad', '0', '-5', 'nan', 'inf'):
+            result = self.manager('upkeep', env={'AGENTD_UPKEEP_SECS': bad}, timeout=30)
+            self.assertEqual(result.returncode, 1, bad)
+            self.assertIn('AGENTD_UPKEEP_SECS is not a positive number', result.stderr)
+        self.assertEqual(self.restarts(), [])
+        self.assertFalse((self.home / '.local/state/agentd/last-seen').exists(), 'the run itself never started')
 
-        def due(now):
-            out = subprocess.run([sys.executable, '-I', '-c', code, str(now)], capture_output=True, text=True,
-                                 env={'TZ': 'America/New_York'})
-            self.assertEqual(out.returncode, 0, out.stderr)
-            self.assertEqual(out.stdout.split()[0], str(now))
-            return int(out.stdout.split()[1])
-        utc = lambda y, mo, d, h, mi=0: int(datetime.datetime(y, mo, d, h, mi, tzinfo=datetime.timezone.utc).timestamp())  # noqa: E731
-        # autumn, 2026-11-01 (02:00 EDT becomes 01:00 EST): 03:00 EST is before that day's 04:00, so the last one is 04:00 EDT the day before
-        self.assertEqual(due(utc(2026, 11, 1, 8)), utc(2026, 10, 31, 8))
-        self.assertEqual(due(utc(2026, 11, 1, 17)), utc(2026, 11, 1, 9))  # noon: 04:00 EST the same day
-        # spring, 2026-03-08 (02:00 EST becomes 03:00 EDT): 03:30 EDT is before 04:00, the last one is 04:00 EST the day before
-        self.assertEqual(due(utc(2026, 3, 8, 7, 30)), utc(2026, 3, 7, 9))
-        self.assertEqual(due(utc(2026, 3, 8, 9)), utc(2026, 3, 8, 8))  # 05:00 EDT: 04:00 EDT the same day
-        # the first of a month: the day before is in the month before
-        self.assertEqual(due(utc(2026, 12, 1, 8)), utc(2026, 11, 30, 9))  # 03:00 EST
+    def test_a_stop_before_the_probe_is_recorded_still_ends_it(self):
+        code = re.search(r"^DEADLINE_PY='(.*?)'$", (TEMPLATES / 'agentd.j2').read_text(), re.M | re.S).group(1)
+        pidfile = self.work / 'late-pid'
+        wrapper = self.work / 'late.py'
+        # a TERM delivered after the probe was started and before the supervisor has noted it
+        wrapper.write_text(f"""import os, signal, subprocess, sys
+real = subprocess.Popen
+class Late(real):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        open({str(pidfile)!r}, 'w').write(str(self.pid))
+        os.kill(os.getpid(), signal.SIGTERM)
+subprocess.Popen = Late
+sys.argv = ['-c', '30', 'sleep', '40']
+exec({code!r})
+""")
+        result = subprocess.run([sys.executable, '-I', str(wrapper)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 128 + signal.SIGTERM, result.stderr)
+        pid = int(pidfile.read_text())
+        state = lambda: subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout  # noqa: E731
+        try:
+            self.assertTrue(wait_for(lambda: state()[:1] in ('', 'Z')), 'the probe was left running')
+        finally:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
     def test_a_last_restart_that_cannot_be_kept_restarts_nothing(self):
         self.agents_json({'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})
@@ -2580,6 +2611,15 @@ class AgentManagerRestartTests(AgentManagerFixture, unittest.TestCase):
         marker.rmdir()
         marker.symlink_to(self.home / 'elsewhere')  # a link is no better
         self.assertEqual(self.manager('upkeep').returncode, 1)
+        self.assertEqual(self.restarts(), [])
+        marker.unlink()
+        os.mkfifo(marker)  # a read of it would block for ever
+        self.assertEqual(self.manager('upkeep', timeout=30).returncode, 1)
+        marker.unlink()
+        (self.home / 'future').write_text(str(int(time.time()) + 10 ** 6))
+        marker.symlink_to(self.home / 'future')  # a link to a time in the future is not "restarted today"
+        result = self.manager('upkeep', timeout=30)
+        self.assertEqual((result.returncode, 'already today' in result.stdout), (1, False), result.stdout)
         self.assertEqual(self.restarts(), [])
         marker.unlink()
         self.assertIn('manager restarted', self.manager('upkeep').stdout)
