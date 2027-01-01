@@ -2065,6 +2065,17 @@ class AgentManagerAttachTests(AgentManagerFixture, unittest.TestCase):
             self.assertIn('the applied spec changed while this was read', result.stderr, first)
             self.assertNotIn('ensure plan:', result.stdout)
 
+    def test_fleet_status_does_not_call_a_damaged_pointer_a_moved_spec(self):
+        # the reread exits 1 and has no digest (the pointer is damaged): that is the error to show, not a changed spec
+        self.swarm_stub(status={'machine': 'm', 'applied': self.DIGEST, 'errors': ['pointer damaged'], 'agents': []},
+                        plan={'result': 'unverified', 'agents': [], 'reasons': {}}, json_rc=1)
+        (self.home / 'status.rc').write_text('1\n')
+        (self.home / 'switch.json').write_text(json.dumps({'machine': 'm', 'applied': None, 'errors': ['pointer damaged'], 'agents': []}))
+        result = self.manager('fleet', 'status')
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn('changed while', result.stderr)
+        self.assertIn('error: pointer damaged', result.stdout)
+
     def test_fleet_status_shows_the_state_of_dropped_sessions(self):
         self.swarm_stub(plan={'dropped': [{'name': 'old', 'session': 's-old', 'state': 'dead'},
                                           {'name': 'live', 'session': 's-live', 'state': 'running'}]})
@@ -3450,10 +3461,24 @@ esac
     def test_a_stop_that_arrives_as_the_leader_exits_still_ends_what_it_left(self):
         code = re.search(r"^LIMIT_PY='(.*?)'$", (TEMPLATES / 'agentd.j2').read_text(), re.M | re.S).group(1)
         leader = self.work / 'leader.sh'
-        leader.write_text('#!/bin/sh\nsleep 40 >/dev/null 2>&1 &\necho $! > "$1"\nkill -TERM $PPID\nexit 0\n')
+        leader.write_text('#!/bin/sh\nsleep 40 >/dev/null 2>&1 &\necho $! > "$1"\nexit 0\n')
         pidfile = self.work / 'left-pid'
-        result = subprocess.run([sys.executable, '-I', '-c', code, '30', str(self.work), '/bin/sh', str(leader), str(pidfile)],
-                                capture_output=True, text=True, timeout=30)
+        wrapper = self.work / 'leader.py'
+        # a TERM delivered right after the wait on the leader returned, before the supervisor has looked at the answer
+        wrapper.write_text(f"""import os, signal, subprocess, sys
+real = subprocess.Popen.wait
+sent = []
+def wait(self, *a, **k):
+    code = real(self, *a, **k)
+    if not sent:
+        sent.append(1)
+        os.kill(os.getpid(), signal.SIGTERM)
+    return code
+subprocess.Popen.wait = wait
+sys.argv = ['-c', '30', {str(self.work)!r}, '/bin/sh', {str(leader)!r}, {str(pidfile)!r}]
+exec({code!r})
+""")
+        result = subprocess.run([sys.executable, '-I', str(wrapper)], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 128 + signal.SIGTERM, result.stderr)  # not the leader's 0
         pid = int(pidfile.read_text())
         state = lambda: subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout  # noqa: E731
