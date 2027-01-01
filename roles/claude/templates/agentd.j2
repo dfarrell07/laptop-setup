@@ -1560,19 +1560,21 @@ print(digest if isinstance(digest, str) and len(digest) == 64 and all(ch in "012
 
 # JSON goes in on file descriptors, not arguments: a long document would pass the argument limit
 fleet_status() {
-	local st pl src=0 prc=0 digest moved
+	local st pl src=0 prc=0 digest moved st2 again
 	st=$("$AGENT_SWARM" status --json 2>/dev/null) || src=$?
 	[ -n "$st" ] || die "agent-swarm status --json printed nothing (exit $src): is agent_swarm_enabled on here? (docs/agent-swarm.md)"
 	# the plan is of the spec status showed: a spec applied in between is refused, not joined to it
 	digest=$(printf '%s' "$st" | fleet_json) || digest=
 	if [ -n "$digest" ]; then pl=$("$AGENT_SWARM" ensure --plan --json --expect-applied "$digest" 2>/dev/null) || prc=$?
 	else pl=$("$AGENT_SWARM" ensure --plan --json 2>/dev/null) || prc=$?; fi
-	# unverified is also what a failed signature or a damaged pointer gives: a moved spec is told by reading the digest again
+	# a moved spec is told by reading the digest again (unverified is also what a failed signature or a damaged pointer gives, and a
+	# plan with no digest to hold it to may be of a spec applied since): a read that gives no JSON says nothing
 	moved=0
-	case $pl in
-	*unverified*)
-		[ -z "$digest" ] || [ "$(printf '%s' "$("$AGENT_SWARM" status --json 2>/dev/null)" | fleet_json)" = "$digest" ] || moved=1 ;;
-	esac
+	if [ -z "$digest" ] || [[ $pl == *unverified* ]]; then
+		if st2=$("$AGENT_SWARM" status --json 2>/dev/null) && again=$(printf '%s' "$st2" | fleet_json); then
+			[ "$again" = "$digest" ] || moved=1
+		fi
+	fi
 	"$(pybin)" -I -c '
 import json, os, re, sys
 
@@ -1606,7 +1608,7 @@ print("applied: %s (serial %s, signature %s, verified %s)" % (clean(st.get("appl
       clean(st.get("signature", "-")), "yes" if st.get("verified") is True else "no"))
 print("spec folder: %s (signature %s)" % (clean(st.get("spec") or "-"), clean(st.get("spec_signature") or "-")))
 print("ensure: %s" % ("unknown" if enabled is None else "on" if enabled else "off (agent_swarm_ensure_enabled: false: every run is a plan)"))
-if plan is not None and plan.get("result") == "unverified" and moved:
+if moved:
     sys.exit("the applied spec changed while this was read (the lines above are of the one before): nothing more is shown, run it again")
 if plan is not None:
     print("ensure plan: %s (exit %d)" % (clean(plan.get("result", "-")), prc))
