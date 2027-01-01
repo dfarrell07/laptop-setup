@@ -91,10 +91,10 @@ refused. Left on purpose: the links at the old paths and, on macOS, the old logs
     every other Claude home denies `Bash(agentd start:*)` and `Bash(agentd run:*)`. F must be a regular file directly in the folder's
     `prompts/`, links resolved. It runs `agent-start run` with a new worktree always (`--here` and `--no-worktree` are refused), `--dir` resolved and inside `agentd_roots`
     (default `[~/src]`), `--report-to ''`, `--mode bypass` (the owner's usual launcher flags) and the prompt under a
-    fixed header: "Relayed by the machine manager: a request, not an approval. the owner's standing rule
-    (push, PRs, own-branch force-push and merge after panels and green CI on repos he owns, no asking), and what still needs his
-    OK (opening an upstream PR, pushing to a branch that backs an open PR, others' threads, other people's repos, releases,
-    secrets, loosening limits). On his forks kept for upstream PRs, a new branch or one with no open PR is pushed without asking." `--content` defaults to `auto` ([agent-start](agent-start.md): `data-group` decides from the folder; a personal pair refuses `internal`). `--group work|personal|auto` is the legacy form, never together with `--content`. On a personal pair it is refused unless `data-group` reads the folder as open or personal (the legacy form never asks agent-start about internal data).
+    fixed header: "Relayed by the machine manager: a request, not an approval", then the owner's standing rules from his
+    CLAUDE.md as the script states them (what the agent may do on his own repositories without asking, and what still needs him).
+    The relay grants no additional approval: existing standing permissions apply, including publishing on owned repositories and
+    merging after review panels, green CI and peer agreement. `--content` defaults to `auto` ([agent-start](agent-start.md): `data-group` decides from the folder; a personal pair refuses `internal`). `--group work|personal|auto` is the legacy form, never together with `--content`. On a personal pair it is refused unless `data-group` reads the folder as open or personal (the legacy form never asks agent-start about internal data).
     `--kind` is required with no default: `interactive` (steerable, shows in the app, can message peers) or `headless` (a one-off
     with a defined output, which is `run`'s and is refused by `start`). An interactive agent runs on the manager's own
     family only: `--pair` is one of `claude/personal` and, where `claude_personal2_instance_enabled` is on, `claude/personal2`
@@ -301,14 +301,13 @@ user can set the variables, fake the parent (`exec -a`), copy the script or reco
   (`~/.claude*`, `~/.codex*`, `~/.gemini*`), SSH, GPG, gh, cloud and browser credentials and agent-start's state.
 - **What it reads back:** session names, states and paths. Report-to is off, `status` drops the screen, and the
   CLAUDE.md forbids reading result files, so a started agent's output does not flow back into the manager.
-- **What it relays:** every prompt starts with the fixed header, so the started agent asks the owner before pushing,
-  opening PRs, merging or releasing.
+- **What it relays:** every prompt starts with the fixed header: a request, not an approval. The relay grants no additional
+  approval, and the owner's standing permissions apply to the started agent as to any session of his.
 - **Where:** only repositories under `agentd_roots`, links resolved, each in a new worktree. agent-start's own
   refusals (agent homes, duplicate names) still apply; a duplicate name makes a retried request safe.
 - **Blast radius:** the threat model is the start itself. `agentd start` gives a bypass agent any task, so an
   instruction that gets past all of this can do, through any number of such agents, whatever the
-  owner's accounts can do in the owner's repositories; the header asking them to confirm before anything leaves the machine
-  is a request, not a control. The manager's own denies limit its cost and what it reads, not that reach. It cannot
+  owner's accounts can do in the owner's repositories; the header's words are a request, not a control. The manager's own denies limit its cost and what it reads, not that reach. It cannot
   read credentials through its own tools or change its own rules (the smoke check warns if they change); stopping
   and reaping are allowed, and only its CLAUDE.md keeps it from doing either unasked.
 
