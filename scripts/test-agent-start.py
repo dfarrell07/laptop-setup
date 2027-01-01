@@ -1388,6 +1388,37 @@ class AgentStartStartedSession(AgentStartBase):
         self.assertIn('exited at once (rc 3)', err)
         self.assertIn(S, self.start('list').stdout)
 
+    def test_agentds_cleanup_after_an_immediate_exit_leaves_a_newer_attempt_alone_even_with_the_lock_taken(self):
+        """A held cleanup lock keeps the claim only for the launch's own record: a newer start of the name is not its to hold."""
+        (self.bin / 'claude').write_text('#!/bin/bash\n: > "$HOME/began"\nsleep 1\n'
+                                         'echo another-start-1 > "$HOME/.local/state/agent-start/$AGENT_START_SESSION/attempt"\nexit 3\n')
+        proc = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), *self.run_args()],
+                                env=self.env(AGENT_START_SETTLE='30', AGENT_START_CALLER='agentd', AGENT_START_LOCK_WAIT='3'),
+                                cwd=self.work, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(proc.kill)
+        self.assertTrue(wait_for((self.home / 'began').exists, 30))
+        release = self.hold_the_run_lock()
+        out, err = proc.communicate(timeout=60)
+        release()
+        self.assertEqual(proc.returncode, 1, out + err)
+        self.assertIn('not the session this run started', err)
+        self.assertNotIn('agent-start stop', err)  # the session is a newer start's: no advice to end it
+
+    def test_a_start_whose_session_is_gone_and_whose_cleanup_cannot_get_the_lock_keeps_the_claim(self):
+        (self.bin / 'claude').write_text('#!/bin/bash\ntrap "" HUP\nwhile [ ! -e "$HOME/go" ]; do sleep 0.2; done\n'
+                                         'tmux -S "$HOME/.local/state/agent-start/tmux.sock" kill-server\nexec sleep 5\n')
+        proc = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), *self.run_args()],
+                                env=self.env(AGENT_START_SETTLE='30', AGENT_START_LOCK_WAIT='3'), cwd=self.work,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(proc.kill)
+        self.assertTrue(wait_for(lambda: (self.state() / S / 'launched').exists(), 30))
+        release = self.hold_the_run_lock()
+        (self.home / 'go').write_text('')
+        out, err = proc.communicate(timeout=60)
+        release()
+        self.assertEqual(proc.returncode, 124, out + err)
+        self.assertIn('it ended before it was up', err)
+
     def test_a_harness_that_exits_while_its_screen_is_confirmed_is_not_reported_as_up(self):
         """A login screen is looked at twice, a second apart: a harness that ends in between leaves an empty second look, which
         read as no login screen, and the start printed its session as up."""
@@ -2099,6 +2130,31 @@ class AgentStartListStopReap(AgentStartBase):
         self.assertEqual(self.sessions(), [S])  # B is still there, and so is its record
         self.assertTrue((self.state() / S / 'meta').exists())
         self.assertIn('not the session this run started', (self.state() / 'agent-start.log').read_text())
+
+    def test_a_start_whose_session_was_replaced_while_its_screen_was_confirmed_is_not_reported_as_up(self):
+        """Up and checked are claims about this run's own session: a start of the name that came in the second the screen is
+        confirmed in owns the record, and is not this run's to report or to write `checked` into."""
+        (self.bin / 'claude').write_text('#!/bin/bash\necho "Not logged in"\nsleep 1.8\nprintf "\\033[2J\\033[H"\n'
+                                         'echo another-start-1 > "$HOME/.local/state/agent-start/$AGENT_START_SESSION/attempt"\n'
+                                         'echo working\nexec sleep 300\n')
+        result = self.start(*self.run_args(), AGENT_START_SETTLE='10')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn('session:', result.stdout)
+        self.assertIn('started again meanwhile and was left alone', result.stderr)
+        self.assertFalse((self.state() / S / 'checked').exists())
+        self.assertEqual(self.sessions(), [S])
+
+    def test_a_start_keeps_a_session_when_tmux_fails_its_has_session_but_still_lists_it(self):
+        """A connection error answers has-session with 1 like an absent session: only a listing without the session is proof,
+        and a healthy harness is not ended on a failed query."""
+        tmux = (self.bin / 'tmux').read_text()
+        launched = self.state() / S / 'launched'
+        (self.bin / 'tmux').write_text(tmux.replace('\n', f'\n[ ! -e {launched} ] || case "$*" in *has-session*) exit 1 ;; esac\n', 1))
+        result = self.start(*self.run_args(extra=['--no-worktree']), AGENT_START_SETTLE='5')
+        self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
+        self.assertNotIn('session:', result.stdout)
+        self.assertEqual(self.sessions(), [S])
+        self.assertTrue((self.state() / S).exists())
 
     def test_a_start_does_not_wait_on_a_screen_read_that_never_answers(self):
         tmux = (self.bin / 'tmux').read_text()
@@ -3820,7 +3876,7 @@ exec {real} "$@"
         pidfile = self.home / 'harness.pid'
         self.assertTrue(wait_for(lambda: pidfile.exists() and pidfile.read_text().strip()))
         pid = pidfile.read_text().strip()
-        self.addCleanup(subprocess.run, ['kill', '-KILL', pid], capture_output=True)
+        self.addCleanup(self.end_stubborn_harness, pid)
         tmux = (self.bin / 'tmux').read_text()
         (self.bin / 'tmux').write_text(tmux.replace('\n', '\ncase "$*" in *list-panes*) sleep 25; exit 1 ;; esac\n', 1))
         begun = time.monotonic()
@@ -5953,6 +6009,25 @@ class AgentStartResume(AgentStartBase):
         result = self.start('resume', S, '--session-id', other, AGENT_START_SETTLE='20', AGENT_START_LAUNCH_WAIT='3')
         self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
         self.assertEqual((sdir / 'conversation').read_text().strip(), other)
+
+    def test_a_failed_resume_that_cannot_get_the_rollback_lock_says_the_conversation_was_not_put_back(self):
+        """The earlier conversation stays unrestored while the lock is taken: a quiet exit with the harness failure would leave a
+        revive on the id of a conversation that never began."""
+        _, sid = self.kept()
+        other = '33333333-3333-4333-8333-333333333333'
+        (self.bin / 'claude').write_text('#!/bin/bash\n: > "$HOME/began"\nsleep 2\nexit 3\n')
+        proc = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'resume', S, '--session-id', other],
+                                env=self.env(AGENT_START_SETTLE='20', AGENT_START_LOCK_WAIT='3'), cwd=self.work,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(proc.kill)
+        self.assertTrue(wait_for((self.home / 'began').exists, 30))
+        release = self.hold_the_run_lock()
+        out, err = proc.communicate(timeout=60)
+        release()
+        self.assertEqual(proc.returncode, 124, out + err)
+        self.assertIn('not put back', err)
+        self.assertIn(f'agent-start resume {S} --session-id {sid}', err)  # the command that does it, for this session
+        self.assertEqual((self.state() / S / 'conversation').read_text().strip(), other)
 
     def test_a_restart_waiting_for_the_lock_refuses_a_session_that_wrote_its_result_meanwhile(self):
         """A session that wrote its result is done, and reap stops its successor: the look at the result before the lock must be

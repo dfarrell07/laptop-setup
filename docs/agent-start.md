@@ -545,7 +545,11 @@ that is not allowed, a bypass for a caller that is not the manager). `3` the har
 held lock: no attempt counted). `5` the run lock stayed taken for the whole wait (`AGENT_START_LOCK_WAIT`, below). Callers that
 retry later can tell 5, which clears on its own, from 1. `124`: `wait`'s deadline passed with no result; or, from `run`, `resume` and
 `restart`, tmux gave no answer within the launch wait (`AGENT_START_PROBE_SECS` if smaller) after the harness was started: the session
-and its state are left as they are, a restart rolls nothing back, and `agent-start status S` says more once tmux answers.
+and its state are left as they are, a restart rolls nothing back, and `agent-start status S` says more once tmux answers. `run` also
+exits 124 when the cleanup of its own failed start (a launch that did not begin in time, a session gone right after it began, an
+immediate exit under agentd) could not get the lock or could not confirm the session ended, and `resume` and `restart` when the lock
+stayed taken for the rollback of a kept session's conversation: the record is still there, and a caller such as agentd keeps its claim
+on the name as launching instead of failing it (a newer start of the name is never held this way: that exit is 1).
 
 ## Refusals
 

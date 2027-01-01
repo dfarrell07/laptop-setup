@@ -1052,20 +1052,10 @@ pids_under() {
 # pane is found by its command, not by which one is selected, and all under it is named: a harness may leave on the hang-up and
 # its children not. Status 124: tmux gave no answer in time
 harness_of() {
-	local p k panes names rc=0 up=0 lrc=0
+	local p k panes rc=0
 	panes=$(tmux_asked list-panes -s -t "=$1" -F '#{pane_pid}' 2>/dev/null) || rc=$?
-	if [ "$rc" != 0 ]; then # a listing that failed names nothing: only a session tmux says is gone has nothing running in it
-		session_up "$1" || up=$?
-		[ "$up" = 1 ] || return 124
-		# has-session says 1 for a connection error too: the sessions tmux lists, or its saying there are none, is the proof
-		[ -S "$SOCK" ] || return 0 # no server at all
-		names=$(PROBE_ERR=1 tmux_asked list-sessions -F '#{session_name}') || lrc=$?
-		if [ "$lrc" = 0 ]; then
-			! printf '%s\n' "$names" | grep -qxF -- "$1" || return 124
-		else
-			none_running "$names" || return 124
-		fi
-	fi
+	# a listing that failed names nothing: only a session tmux says is gone has nothing running in it
+	[ "$rc" = 0 ] || session_absent "$1" || return 124
 	for p in $panes; do
 		case $(ps -ww -o command= -p "$p" 2>/dev/null) in *" _launch "*"/$1") ;; *) continue ;; esac
 		for k in $(pids_under "$p"); do echo "$k $(started "$k" | tr -s ' ' _)"; done
@@ -1424,21 +1414,25 @@ check_report() {
 }
 
 # A launch that settled: its session must be up and must not have written an exit note. Run after the launch settles and again
-# after its screen was read and confirmed, which takes seconds a harness can end in. Ends the run with a report when not
+# after its screen was read and confirmed ($1 final), which takes seconds a harness can end in, and a stop and a new start of the
+# name can come in. Ends the run with a report when not
 # (run's own variables: sdir, SESSION, HARNESS)
 check_up_after_launch() {
 	# a session whose tmux server went down after it noted its launch writes no exit note: it is gone, not up (a harness that
 	# just ended wrote its note before its session went, hence the second look)
 	local up=0
 	[ -e "$sdir/exited" ] || session_up "$SESSION" || up=$?
+	# a failed query says nothing of the session (1 is also a connection error): only tmux's own word that it is gone ends it
+	[ "$up" != 1 ] || [ -e "$sdir/exited" ] || session_absent "$SESSION" || up=124
 	if [ "$up" = 124 ]; then # a tmux that does not answer says nothing of the session: its state stays, for reap or stop
+		own_record_or_die
 		log "failed $SESSION: tmux gave no answer"
 		die "$SESSION: tmux did not answer within $ASKED_SECS s, so the session is left as it is (agent-start status $SESSION)" 124
 	fi
 	if [ "$up" != 0 ] && [ ! -e "$sdir/exited" ]; then
 		cleanup_own_attempt "$SESSION" >/dev/null 2>&1
 		log "failed $SESSION: gone right after it began"
-		die "$SESSION failed: it ended before it was up"
+		die "$SESSION failed: it ended before it was up" "${CLEANUP_OPEN:+124}" # a cleanup left open keeps the caller's claim
 	fi
 	if [ -e "$sdir/exited" ]; then
 		sleep 0.2 # its last screen
@@ -1451,6 +1445,8 @@ check_up_after_launch() {
 			# relays this stderr to a manager that reads untrusted text. A record that changed while the lock was awaited
 			# (a stop and a new start of the name, or a revive) is not this launch's: it is left alone
 			if ! lock_for_cleanup; then # the record is still there, and only a 124 keeps the caller's claim on the name
+				[ "$(cat "$sdir/attempt" 2>/dev/null)" = "$ATTEMPT" ] || # a newer start of the name is not this run's to hold
+					die "$SESSION: $HARNESS exited at once (rc $exrc); that session was started again meanwhile and was left alone"
 				die "$SESSION: $HARNESS exited at once (rc $exrc); it is still listed: agent-start stop $SESSION" 124
 			elif [ ! -e "$sdir/exited" ] || [ "$(cat "$sdir/meta" 2>/dev/null)" != "$exmeta" ] ||
 				[ "$(cat "$sdir/attempt" 2>/dev/null)" != "$ATTEMPT" ]; then # revive removes the note; a start of the name writes its own mark
@@ -1462,6 +1458,13 @@ check_up_after_launch() {
 		fi
 		die "$SESSION: $HARNESS exited at once (rc $exrc); its last screen: agent-start status $SESSION"
 	fi
+	[ "${1:-}" != final ] || own_record_or_die # up: but a start of the name since (after a stop) may be what is up
+}
+# Ends the run, exit 1, unless the record of $SESSION is still this run's: a later start owns it, and this run has nothing to report
+# of it, or to hold a claim on
+own_record_or_die() {
+	[ "$(cat "$sdir/attempt" 2>/dev/null)" = "$ATTEMPT" ] ||
+		die "$SESSION: not the session this run started: it was stopped or started again meanwhile and was left alone"
 }
 
 run() {
@@ -1822,11 +1825,12 @@ EOF4
 		log "stuck $SESSION: its screen shows '$why'"
 		die "$SESSION: $pair is logged out or out of quota (its screen shows '$why'): use another pair${CLEANUP_LEFT:+; left in place: $CLEANUP_LEFT} [$(stuck_kind "$why")]" 3
 	fi
-	# it started and passed the screen check: status shows it (not in meta, which is sealed). A screen that could not be
-	# read checked nothing
-	[ ! -s "$screen" ] || : > "$sdir/checked"
+	local read=''
+	[ ! -s "$screen" ] || read=1 # a screen that could not be read checked nothing
 	rm -f -- "$screen"
-	check_up_after_launch
+	check_up_after_launch final
+	# it started and passed the screen check, and is still this run's: status shows it (not in meta, which is sealed)
+	[ -z "$read" ] || : > "$sdir/checked"
 	echo "session: $SESSION"
 	echo "dir: $start"
 	echo "result: $result"
@@ -1876,6 +1880,20 @@ tmux_asked() {
 }
 # Whether session $1 is up: 0 up, 1 not, 124 tmux gave no answer
 session_up() { tmux_asked has-session -t "=$1" >/dev/null 2>&1; }
+# Whether tmux shows session $1 gone: 0 it is, 1 it is not or tmux did not say. has-session says 1 for a connection error too, so
+# the sessions tmux lists without it, or its saying there are none, is the proof
+session_absent() {
+	local up=0 names lrc=0
+	session_up "$1" || up=$?
+	[ "$up" = 1 ] || return 1
+	[ -S "$SOCK" ] || return 0 # no server at all
+	names=$(PROBE_ERR=1 tmux_asked list-sessions -F '#{session_name}') || lrc=$?
+	if [ "$lrc" = 0 ]; then
+		! printf '%s\n' "$names" | grep -qxF -- "$1"
+	else
+		none_running "$names"
+	fi
+}
 # The last screen of session $1, 300 columns at most; nothing when tmux gives no answer in time
 screen_of() { tmux_asked capture-pane -p -t "=$1:" 2>/dev/null | cut -c 1-300; }
 
@@ -1957,7 +1975,12 @@ relaunch_or_roll_back() {
 	live_within "$ASKED_SECS" || exit $? # no answer in time (124): the same
 	# a backup is this launch's own only when it holds the conversation recorded before it: an older one may be stale. Under the
 	# lock, and only while this launch's attempt ($5) is the session's: a later start or restart has a conversation of its own
-	if [ -n "$4" ] && short_lock_wait && lock soft; then
+	if [ -n "$4" ]; then
+		short_lock_wait
+		lock soft || {
+			echo "note: another agent-start holds the lock, so the earlier conversation of $2 was not put back: agent-start resume $2 --session-id $4 puts it back" >&2
+			exit 124
+		}
 		local lrc=0
 		live_within "$ASKED_SECS" || lrc=$?
 		if [ "$lrc" = 0 ] && [ "$(cat "$1/attempt" 2>/dev/null)" = "$5" ] &&
