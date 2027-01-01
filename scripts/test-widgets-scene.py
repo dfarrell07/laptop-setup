@@ -83,6 +83,20 @@ class RenderTests(unittest.TestCase):
             with self.subTest(empty=empty):
                 self.assertEqual(draw([empty, alert]), expected)
 
+    def test_alerts_stay_above_the_stretched_picture(self):
+        rows = [dict(text="Storm warning", color="bad"), dict(text="Waves unavailable", color="warn"),
+                dict(text="the waterline is not known, only drawn", color="dim"), dict(text="After")]
+        beach = dict(title="Beach", scene={}, rows=rows)
+        root = ET.fromstring(scene.render(dict(cards=[beach]), 1920, 1080))
+        groups = root.findall(SVG + "g")
+        expected = [r["text"] for r in rows[:3]] + ["Beach", "After"]
+        self.assertEqual([next(group.itertext()) for group in groups], expected)
+        picture = groups[3].find(SVG + "svg")
+        positions = [float(group.get("transform").split()[-1].rstrip(")")) for group in groups]
+        self.assertLessEqual(positions[2] + scene.LINE, positions[3])
+        self.assertLessEqual(positions[3] + float(picture.get("height")), positions[4])
+        self.assertLessEqual(positions[4] + scene.LINE, 1080)
+
     def test_broken_chart_is_absent_from_drawing_and_layout(self):
         alert, after = dict(text="Weather warning", color="bad"), dict(text="More readings")
         cards = (dict(title="Beach", scene=dict(water_c=12)), dict(title="Forecast"))
@@ -135,7 +149,7 @@ class RenderTests(unittest.TestCase):
                      wind_direction_10m=[180] * 25, wind_speed_10m=[7] * 25, precipitation_probability=[75] * 25)
         tide = dict(ROWS[2]["chart"], start=start, end=at[-1], runs=[[[start, 1], [at[-1], 3]]],
                     marks=[dict(at=at[18], value=3, text="High 18:00", detail="3 ft")])
-        beach = dict(title="Beach", scene=dict(faces=180), rows=[dict(chart=tide), dict(text="After")])
+        beach = dict(title="Beach", scene=dict(shore_faces=180), rows=[dict(chart=tide), dict(text="After")])
         ahead = dict(rows=collect.hours_row(hours, start))
         collect.unite(beach, ahead, hours, dict(lat=0, lon=0))
         self.assertFalse(ahead["rows"])
@@ -151,6 +165,15 @@ class RenderTests(unittest.TestCase):
         self.assertIn("rotate(0)", root.find(".//*[@class='wind']").get("transform"))  # from south, points north
         self.assertIsNotNone(root.find(f".//*[@class='rain']/{SVG}rect[@height='12.0']"))  # 75% of 16 px
         self.assertIsNotNone(root.find(f".//{SVG}polyline"))
+
+    def test_wind_without_a_shore_has_no_key_and_calm_has_no_arrow(self):
+        hours = [{"at": 3, "temp": "13°", "mph": "0"}, {"at": 7, "temp": "13°", "mph": "7", "from": 180}]
+        beach = dict(title="Beach", scene=dict(faces=180), rows=[dict(chart=dict(ROWS[2]["chart"], hours=hours))])
+        root = ET.fromstring(scene.render(dict(cards=[beach]), 1280, 799))
+        words = set(root.itertext())
+        self.assertFalse({"on", "off"} & words)
+        self.assertTrue({"0", "7"} <= words)
+        self.assertEqual(len(root.findall(".//*[@class='wind']")), 1)
 
     @patch("time.time", return_value=1000)
     def test_stale_tides_drop_only_past_turns(self, _):
@@ -386,6 +409,14 @@ class RenderTests(unittest.TestCase):
         self.assertIsNotNone(calm.find(".//*[@class='windsock']"))
         self.assertIsNone(calm.find(".//*[@class='midges']"))
         self.assertIsNotNone(calm.find(".//*[@class='snow']"))
+
+    def test_only_visible_wave_heights_break(self):
+        for height in (0, 0.04, 0.1):
+            waves = collect.sea_now({"current": dict(wave_height=height, wave_period=8)})["waves"]
+            root = self.picture(waves=waves)
+            self.assertIn(waves["text"], list(root.itertext()))
+            self.assertEqual(any(node.get("id", "").endswith("breaker") for node in root.iter()), height == 0.1)
+            self.assertEqual("breaks" in waves, height == 0.1)
 
     def test_water_measurements(self):
         tide = {"height": 3, "low": 0, "high": 6, "from": 1, "to": 5, "rising": True, "level": "3 ft",

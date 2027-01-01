@@ -216,6 +216,28 @@ class CollectTests(unittest.TestCase):
         wind = self.beach(now, self.sources(now), ({'current': self.AIR}, 0))['scene']['wind']  # no way it faces is known
         self.assertEqual((wind['text'], 'toward' in wind), ('9 mph NW, gusts 25', False))
 
+    def test_a_storm_survives_missing_temperatures(self):
+        air = dict(self.AIR, weather_code=95)
+        for missing in ({'temperature_2m': None}, {'apparent_temperature': None},
+                        {'temperature_2m': 'bad', 'apparent_temperature': None}):
+            with self.subTest(missing=missing):
+                reading = collect.air_now({'current': air | missing})['air']
+                self.assertEqual((reading['kind'], reading['heavy'], reading['cloud']), ('storm', True, 0.86))
+                self.assertIsInstance(reading['text'], str)  # required by Swift
+                self.assertEqual(reading['detail'], 'Thunderstorm' if 'apparent_temperature' in missing
+                                 else 'Thunderstorm, feels 3°')
+
+    def test_calm_wind_has_no_direction_or_bugs(self):
+        now = dt.datetime(2026, 1, 1).timestamp()
+        for speed in (0, 0.4):
+            air = dict(self.AIR, wind_speed_10m=speed, wind_gusts_10m=0)
+            wind = self.beach(now, self.sources(now), ({'current': air}, 0), faces=135)['scene']['wind']
+            self.assertEqual(wind, {'speed': 0, 'text': '0 mph'})
+            hours = {key: [value] for key, value in dict(air, time=now, is_day=1).items()}
+            mark, = collect.hour_marks(hours, now, now, 135)
+            self.assertEqual(mark['mph'], '0')
+            self.assertFalse({'from', 'shore'} & mark.keys())
+
     def test_the_wind_blows_as_it_is_seen_from_the_beach(self):
         now = utc(2026, 12, 29, 15)
         # a beach that faces south: a north wind comes off what lies inland, a south wind off the ocean, a west wind along the shore
@@ -298,12 +320,22 @@ class CollectTests(unittest.TestCase):
         hours['weather_code'][:3] = [61, 80, 3]
         self.assertEqual(collect.hour_icon(hours, 0), collect.icon(61, False))
 
+    def test_the_noon_sun_does_not_set_the_shore_for_the_forecast(self):
+        now = dt.datetime(2026, 1, 1).timestamp()
+        hours = {k: [v] for k, v in dict(self.AIR, time=now, is_day=1, wind_direction_10m=180).items()}
+        beach = self.beach(now, self.sources(now), ({'current': self.AIR}, 0))
+        self.assertEqual(beach['scene']['faces'], 180)
+        collect.unite(beach, {'rows': []}, hours, {'lat': 40, 'lon': -75})
+        mark, = beach['rows'][0]['chart']['hours']
+        self.assertEqual(mark['from'], 180)
+        self.assertNotIn('shore', mark)
+
     def test_the_tide_and_the_weather_share_one_band(self):
         at = [NOW + 3600 * i for i in range(30)]
         hours = {'time': at, 'temperature_2m': [10] * 30, 'weather_code': [61] * 30, 'is_day': [1] * 30,
                  'precipitation_probability': [20, 80, 130] * 10, 'wind_speed_10m': [7] * 30,
                  'wind_direction_10m': [180] * 30}
-        beach = {'scene': {'faces': 180}, 'rows': [{'chart': {'kind': 'sea', 'start': at[0], 'end': at[-1]}}]}
+        beach = {'scene': {'shore_faces': 180}, 'rows': [{'chart': {'kind': 'sea', 'start': at[0], 'end': at[-1]}}]}
         ahead = {'rows': [{'chart': {'kind': 'heat'}}, {'days': []}]}
         collect.unite(beach, ahead, hours, {'lat': 33.9, 'lon': -78.1})
         tide = beach['rows'][0]['chart']
@@ -363,6 +395,19 @@ class CollectTests(unittest.TestCase):
         gap = [[NOW, 0], [NOW + 1800, 1], [NOW + 7200, 2]]
         self.assertIsNone(collect.level(turns, gap, NOW + 3600))
         self.assertEqual([collect.level(turns, gap, NOW + s) for s in (1800, 7200)], [1, 2])
+
+    def test_a_curve_without_reliable_turns_gives_only_the_level(self):
+        curve = [[NOW - 900, 4], [NOW + 900, 5]]
+        for left, right, hours in (('L', 'L', 12), ('H', 'H', 12), ('L', 'H', 19)):
+            with self.subTest(left=left, right=right, hours=hours):
+                turns = [(NOW - 3600, 6 if left == 'H' else 0, left),
+                         (NOW + (hours - 1) * 3600, 6 if right == 'H' else 0, right)]
+                with mock.patch.object(collect, 'tides', return_value=(turns, curve, 0)):
+                    card = self.beach(NOW, self.sources(NOW), ({'current': self.AIR}, 0))
+                self.assertNotIn('tide', card['scene'])  # Swift requires a direction with it
+                self.assertEqual(card['scene']['waterline']['height'], 4.5)
+                self.assertIn('4.5 ft', card['rows'][0]['text'])
+                self.assertEqual(collect.tide_now(turns, [], NOW), {})
 
     def test_tides_draw_only_what_noaa_gave(self):
         now = utc(2026, 12, 29, 15)
