@@ -7,6 +7,7 @@ nothing here. What does not fit a column is left out, and the column says how mu
 import time
 from dataclasses import dataclass
 from datetime import date, datetime
+from itertools import groupby
 from math import atan2, cos, degrees, hypot, isfinite, pi, radians, sin, sqrt
 from sys import float_info
 from xml.sax.saxutils import escape, quoteattr
@@ -45,10 +46,15 @@ def reading(data, text='', numbers='', flags='', required=''):
 
 
 def tracks(runs):
+    def usable(p):
+        return len(sequence(p)) >= 2 and number(p[0]) and number(p[1])
+
     for run in sequence(runs):
-        points = [p[:2] for p in sequence(run) if len(sequence(p)) >= 2 and number(p[0]) and number(p[1])]
-        if len(points) >= 2:
-            yield points
+        for valid, group in groupby(sequence(run), usable):
+            if valid:
+                points = [p[:2] for p in group]
+                if len(points) >= 2:
+                    yield points
 
 
 def read_scene(data):
@@ -279,13 +285,27 @@ def chart(data, x, y, width, height, now=None):
         part = clamp((value - low) / (high - low)) if high > low else .5
         return along(at), bottom - (bottom - top) * part
 
+    def sample(at, before, after):
+        a, first = before
+        b, last = after
+        return place(at, first + (last - first) * ((at - a) / (b - a)))
+
     out = forecast(data, x, y, width, along) if combined else []
     for run in data['runs']:
-        out.append(line([place(*p) for p in run], SEA, 2))
-        if combined and now is not None:
-            for (a, first), (b, last) in zip(run, run[1:]):
-                if a <= now < b:
-                    out.append(dot(*place(now, first + (last - first) * ((now - a) / (b - a))), 3, PLAIN))
+        points, spot = [], None
+        for before, after in zip(run, run[1:]):
+            left, right = max(start, before[0]), min(end, after[0])
+            if left >= right:
+                continue
+            if not points:
+                points.append(sample(left, before, after))
+            points.append(sample(right, before, after))
+            if combined and now is not None and left <= now <= right:
+                spot = sample(now, before, after)
+        if points:
+            out.append(line(points, SEA, 2))
+        if spot:
+            out.append(dot(*spot, 3, PLAIN))
     if not combined and data['kind'] == 'sea' and now is not None and start <= now <= end:
         px = along(now)
         left = px + 3 + 24 > x + width
