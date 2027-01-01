@@ -116,14 +116,15 @@ class RestartTests(unittest.TestCase):
     def entries(self, *kinds):
         lines = []
         for kind, offset in kinds:
-            when = datetime.fromtimestamp(self.now + offset, timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+            stamp = self.now + offset
+            when = datetime.fromtimestamp(stamp, timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.') + f'{int(stamp % 1 * 1000):03d}Z'
             lines.append(json.dumps({'type': kind, 'timestamp': when}))
         self.transcript.write_text('\n'.join(lines) + '\n')
 
     def marker(self, **changes):
         body = {'v': 1, 'session_id': OLD, 'session_name': NAME, 'pid': self.old, 'cwd': str(self.cwd),
                 'transcript': str(self.transcript), 'handoff': str(self.handoff),
-                'rev': hashlib.sha256(self.handoff.read_bytes()).hexdigest(), 'at': int(self.now)}
+                'rev': hashlib.sha256(self.handoff.read_bytes()).hexdigest(), 'at': self.now}
         body.update(changes)
         folder = self.handoff.parent / 'restart-ready'
         folder.mkdir(exist_ok=True)
@@ -305,6 +306,13 @@ class RestartTests(unittest.TestCase):
         self.marker(at=int(time.time()))
         self.assertIn('only just written', self.run_it().stdout)
         self.assertEqual((self.calls(), self.left()), ([], ['.json']))
+
+    def test_a_turn_in_the_second_the_marker_was_written_counts_and_the_turn_before_it_does_not(self):
+        self.entries(('assistant', -0.4), ('user', 0.4))
+        self.marker()
+        self.assertIn('worked again', self.run_it('--dry-run').stdout)
+        self.entries(('user', -2), ('assistant', -0.4))
+        self.assertIn('would restart', self.run_it('--dry-run').stdout)
 
     def test_entries_that_are_not_turns_after_the_marker_do_not_count(self):
         self.entries(('assistant', -5), ('system', 30), ('queue-operation', 30))

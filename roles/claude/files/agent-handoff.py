@@ -893,7 +893,7 @@ def restart_marker(hook, owner, p, reason, context, pid):
     body = {"v": 1, "session_id": session, "session_name": owner[0], "pid": pid, "cwd": owner[1],
             "current_cwd": hook.get("cwd") or os.getcwd(), "transcript": hook.get("transcript_path"),
             "transcript_mtime_ns": seen, "handoff": str(p), "rev": hashlib.sha256(p.read_bytes()).hexdigest(),
-            "at": int(time.time()),
+            "at": time.time(),
             "reason": reason, "tokens": context}
     MARKERS.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(MARKERS, 0o700)
