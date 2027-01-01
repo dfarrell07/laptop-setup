@@ -1404,6 +1404,18 @@ class AgentStartStartedSession(AgentStartBase):
         self.assertIn('not the session this run started', err)
         self.assertNotIn('agent-start stop', err)  # the session is a newer start's: no advice to end it
 
+    def test_a_start_whose_tmux_fails_after_making_the_session_and_cannot_end_it_keeps_the_claim(self):
+        """new-session can fail after the session exists: when the cleanup cannot end it either, the session stands, and 124 holds
+        agentd's claim where 1 would fail it and the next try would meet the record."""
+        tmux = (self.bin / 'tmux').read_text()
+        (self.bin / 'tmux').write_text(tmux.replace(
+            '\n', f'\ncase "$*" in *new-session*) {TMUX} "$@"; exit 1 ;; *kill-session*) exit 1 ;; esac\n', 1))
+        result = self.start(*self.run_args(extra=['--no-worktree']), AGENT_START_CALLER='agentd')
+        self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
+        self.assertIn('could not start tmux session', result.stderr)
+        self.assertIn('left in place', result.stderr)
+        self.assertEqual(self.sessions(), [S])
+
     def test_a_start_whose_session_is_gone_and_whose_cleanup_cannot_get_the_lock_keeps_the_claim(self):
         (self.bin / 'claude').write_text('#!/bin/bash\ntrap "" HUP\nwhile [ ! -e "$HOME/go" ]; do sleep 0.2; done\n'
                                          'tmux -S "$HOME/.local/state/agent-start/tmux.sock" kill-server\nexec sleep 5\n')
@@ -5975,6 +5987,22 @@ class AgentStartResume(AgentStartBase):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertNotIn('restarted:', result.stdout)
         self.assertIn('exited at once (rc 4)', result.stderr)
+
+    def test_a_restart_at_a_login_screen_keeps_its_exit_when_the_rollback_lock_is_taken(self):
+        """A harness still running at a login screen is no rollback candidate: the lock wait and its resume advice (which would end
+        the running harness) belong to a harness that is gone."""
+        self.kept()
+        (self.bin / 'claude').write_text('#!/bin/bash\n: > "$HOME/began"\necho "Select login method:"\nexec sleep 300\n')
+        proc = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'restart', S, '--handoff', str(self.handoff())],
+                                env=self.env(AGENT_START_SETTLE='3', AGENT_START_LOCK_WAIT='3'), cwd=self.work,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(proc.kill)
+        self.assertTrue(wait_for((self.home / 'began').exists, 30))
+        release = self.hold_the_run_lock()
+        out, err = proc.communicate(timeout=60)
+        release()
+        self.assertEqual(proc.returncode, 3, out + err)
+        self.assertNotIn('agent-start resume', err)
 
     def test_a_resume_whose_harness_ends_at_once_puts_the_kept_conversation_back(self):
         """A resume records the conversation it starts, which a kept session revives from after a reboot: one that never came up
