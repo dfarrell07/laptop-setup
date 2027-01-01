@@ -2115,14 +2115,21 @@ class AgentStartLocks(AgentStartBase):
         sdir = self.state() / S
         sdir.mkdir(mode=0o700)
         (sdir / 'meta').write_text('pair=claude/personal\n')
-        reaping = threading.Thread(target=self.start, args=('reap', '--ended-only'))
+        wanting = self.bin / 'wanting'
+        for tool in ('flock', 'ln'):  # how the two kinds of lock are taken: the marker says reap is asking for it
+            real = shutil.which(tool)
+            if real:
+                (self.bin / tool).write_text(f'#!/bin/sh\n: >"{wanting}"\nexec "{real}" "$@"\n')
+                (self.bin / tool).chmod(0o755)
+        reaping = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'reap', '--ended-only'], env=self.env(), cwd=self.work,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         try:
-            reaping.start()
-            time.sleep(1)
+            self.assertTrue(wait_for(wanting.exists, 60), 'reap never asked for the lock')
             self.assertEqual(self.tmux('new-session', '-d', '-s', S, 'sleep 300').returncode, 0)  # the run's tmux start
         finally:
             release()
-        reaping.join(timeout=60)
+        out = reaping.communicate(timeout=60)[0]
+        self.assertEqual(reaping.returncode, 0, out)  # it finished: a reap that failed at once proves nothing
         self.assertEqual(self.sessions(), [S])
         self.assertTrue(sdir.exists())
 
