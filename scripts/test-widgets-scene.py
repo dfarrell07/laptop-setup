@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """The shared drawing of the widgets: a whole board gives well-formed SVG that stays inside the screen."""
 import importlib.util
+import re
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest.mock import patch
 
 SCENE = Path(__file__).resolve().parent.parent / "roles/desktop/files/widgets/scene.py"
 
@@ -19,6 +21,8 @@ scene, collect = load("scene"), load("collect")
 
 SVG = "{http://www.w3.org/2000/svg}"
 BODY = {"up": 30, "bearing": 10, "below": False, "text": "sunset 4h", "past": [[[-90, 0], [10, 30]]], "ahead": []}
+WAVES = dict(height=2, period=8, text="2 ft", every="8 s", depth="10 ft", length="130 ft", far="328 ft")
+TIDE = collect.tide_now([(0, 0, "L"), (21600, 6, "H")], [], 0)["tide"]
 ROWS = [{"text": "Usage <max> & co\x07", "left": 0.4, "target": 0.5, "note": "40%"},
         {"text": "", "name": "Gull", "lead": "1", "season": {"now": 40, "low": 8, "high": 75, "text": "40%",
                                                              "least": "8%", "most": "75%", "trend": 0}},
@@ -49,6 +53,66 @@ class RenderTests(unittest.TestCase):
 
     def picture(self, **data):
         return ET.fromstring(scene.render({"cards": [{"title": "Beach", "scene": data}]}, 1536, 830))
+
+    def test_partial_readings_leave_other_components_and_cards_intact(self):
+        for partial in (dict(air=dict(cloud=None)), dict(waves=dict(WAVES, period=None)),
+                        dict(moon=dict(BODY, lit=None)), dict(sun=dict(up=10))):
+            with self.subTest(partial=partial):
+                beach = dict(title="Beach", scene=dict(partial, water_c=12))
+                root = ET.fromstring(scene.render({"cards": [beach, BOARD["cards"][2]]}, 1536, 830))
+                self.assertIn("12°C top", list(root.itertext()))
+                self.assertIn("Tokens", list(root.itertext()))
+
+    def test_broken_card_does_not_block_its_column(self):
+        cards = [dict(title="First"), dict(title="Chart", rows=[dict(chart={"kind": "sea"})]), dict(title="Last")]
+        root = ET.fromstring(scene.render({"cards": cards}, 1536, 830))
+        self.assertEqual(list(root.itertext()), ["First", "Chart", "Unavailable", "Last"])
+
+    def test_overflowing_tide_range_uses_fallback(self):
+        extremes = dict(low=-1e308, high=1e308)
+        chart = dict(ROWS[2]["chart"], **extremes, runs=[[[0, -1e308], [10, 1e308]]])
+        data = dict(tide=dict(TIDE, **extremes, height=1e308), waves=WAVES)
+        beach = dict(title="Beach", scene=data, rows=[dict(chart=chart)])
+        root = ET.fromstring(scene.render({"cards": [beach]}, 1536, 830))
+        self.assertIn("8 s", list(root.itertext()))
+        self.assertNotRegex(ET.tostring(root, encoding="unicode"), r"\b(?:nan|inf)\b")
+
+    @patch("time.time", return_value=1000)
+    def test_stale_board_warns_after_five_minutes(self, _):
+        for at, stale in ((None, False), (700, False), (699, True), (0, True)):
+            root = ET.fromstring(scene.render(dict(BOARD, generated=at), 1536, 830))
+            words = list(root.itertext())
+            self.assertEqual("Not updated" in words, stale)
+            self.assertIn("Beach", words)
+            if stale:
+                self.assertLess(words.index("Not updated"), words.index("Beach"))
+                self.assertIn("see the log", " ".join(words))
+
+    def test_spare_sightings_give_way_to_fish(self):
+        rows = [{"chart": ROWS[2]["chart"]}]
+        for group, count, keep in (("Wildlife", 12, 3), ("Fish to catch", 7, 2)):
+            rows.append(dict(text=group))
+            rows.extend(dict(text=f"{group} {i}", season=ROWS[1]["season"], note="peak", spare=i > keep)
+                        for i in range(1, count + 1))
+        board = {"cards": [dict(title="Beach", scene={}, rows=rows)]}
+        words = list(ET.fromstring(scene.render(board, 1536, 830)).itertext())
+        for text in ("Wildlife 3", "Fish to catch", "Fish to catch 2"):
+            self.assertIn(text, words)
+        self.assertNotIn("Wildlife 4", words)
+        taller = list(ET.fromstring(scene.render(board, 1536, 900)).itertext())
+        self.assertIn("Wildlife 4", taller)
+        self.assertNotIn("Fish to catch 3", taller)
+        self.assertIn("Fish to catch 7", list(ET.fromstring(scene.render(board, 1536, 1800)).itertext()))
+
+    def test_moon_countdown_clears_wind(self):
+        wind = dict(speed=10, toward=30, text="10 mph, gusts 15 mph")
+        moon = dict(BODY, bearing=-60, up=60, text="moonset 10h 40m")
+        data = dict(wind=wind, moon=moon, faces=0, air=dict(detail="clouds"))
+        beach = scene.Beach(data, 520, 414, "b")
+        root = ET.fromstring(beach.draw("Beach"))
+        labels = {t.text: (float(t.get("x")), float(t.get("y")), len(t.text) * 6.82, 15)
+                  for t in root.iter("text")}
+        self.assertTrue(scene.free(labels[moon["text"]], [labels[wind["text"]]]))
 
     def test_habitats_and_exclusions(self):
         homes = dict(osprey="sky", dolphin="sea", sanderling="edge", seal="sand", whelk="finds", flounder="water")
@@ -112,17 +176,33 @@ class RenderTests(unittest.TestCase):
         self.assertIsNotNone(calm.find(".//*[@class='snow']"))
 
     def test_water_measurements(self):
-        waves = dict(height=2, period=8, text="2 ft", every="8 s", depth="10 ft", length="130 ft", far="328 ft")
         tide = {"height": 3, "low": 0, "high": 6, "from": 1, "to": 5, "rising": True, "level": "3 ft",
                 "top": "5 ft", "bottom": "1 ft", "until": "high water in 3h", "togo": "2 of 4 ft to go"}
-        words = list(self.picture(waves=dict(waves, offshore=2.5), tide=tide, water_c=12).itertext())
+        words = list(self.picture(waves=dict(WAVES, offshore=2.5), tide=tide, water_c=12).itertext())
         for word in ("130 ft", "328 ft offshore", "8 s", "10 ft", "12°C top", "5 ft", "1 ft", tide["until"], tide["togo"]):
             self.assertIn(word, words)
         year = dict(now=12, low=3, high=20, text="12°C", least="3°", most="20°", trend=1)
-        words = list(self.picture(waves=dict(waves, offshore=1.1), water=year, water_c=12).itertext())
+        words = list(self.picture(waves=dict(WAVES, offshore=1.1), water=year, water_c=12).itertext())
         self.assertNotIn("328 ft offshore", words)
         self.assertNotIn("12°C top", words)
         self.assertIn("20°", words)
+
+    def dimensions(self, tide, waves):
+        beach = scene.Beach(dict(tide=tide, waves=waves, water_c=12), 420, 414, "b")
+        root = ET.fromstring(beach.draw("Beach"))
+        # Position and length of each vertical dimension, from its first tick to its second.
+        return [(float(m[1]), float(m[3]) - float(m[2])) for p in root.iter("path")
+                if (m := re.match(r"M([\d.]+) ([\d.]+)L\1 ([\d.]+)M", p.get("d")))]
+
+    def test_offshore_labels_leave_waves_on_the_tide_scale(self):
+        for feet in (2, 5):
+            (_, tide), (_, wave), _ = self.dimensions(dict(TIDE, height=6), dict(WAVES, offshore=2.5, height=feet))
+            self.assertAlmostEqual(wave / tide, feet / 6)
+
+    def test_low_tide_depth_reaches_the_labelled_depth(self):
+        (_, tide), _, (x, depth) = self.dimensions(TIDE, WAVES)
+        self.assertGreaterEqual(x, 0.86 * 420)  # the bed first reaches full depth here
+        self.assertAlmostEqual(depth / tide, 10 / 6, delta=0.02)
 
     def test_a_long_card_leaves_the_ones_below_it_in_sight(self):
         board = {"cards": [{"title": title, "column": 3, "rows": [{"text": "x\ufffe"}] * count}
