@@ -201,7 +201,9 @@ class RenderTests(unittest.TestCase):
 
     def test_tide_dot_reads_the_samples_as_sent_not_the_clipped_curve(self):
         for run, height in (([[5, 1], [10, 1], [15, 1], [5, 3], [15, 3]], "68.0"),
-                            ([[0, 1], [10, 1], [10, 3], [20, 3]], "54.0")):
+                            ([[0, 1], [10, 1], [10, 3], [20, 3]], "54.0"),
+                            ([[0, 1], [10, 1], [10, 3]], "54.0"),
+                            ([[0, 1], [5, 1], [10, 3]], "54.0")):
             with self.subTest(run=run):
                 root = self.tide_chart(run, now=10)
                 self.assertEqual([dot.get("cy") for dot in root.findall("circle")], [height])
