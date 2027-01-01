@@ -2428,7 +2428,7 @@ drop_worktree() {
 	[ -d "$wt" ] && [ ! -L "$wt" ] || return 0
 	# worktree remove (no --force) itself refuses changes, untracked files included, but not ignored files (.env, notes,
 	# local outputs): keep those too, except caches that regenerate
-	ignored= hidden=
+	ignored='' hidden=''
 	if status=$(git -C "$wt" status --porcelain --ignored 2>/dev/null); then
 		ignored=$(printf '%s\n' "$status" | grep '^!! ' |
 			grep -Ev '^!! (.*/)?(__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache)/$' | head -n 3 | sed 's/^!! //' | tr '\n' ' ')
