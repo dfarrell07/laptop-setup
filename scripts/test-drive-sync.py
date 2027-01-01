@@ -765,13 +765,13 @@ class RoleTests(unittest.TestCase):
             conf = home / '.config/rclone/drive-sync.conf'
             conf.parent.mkdir(parents=True)
             conf.write_text('[drive-partner]\ntype = drive\ntoken = {"refresh_token":"mine"}\n')
-            vault_token = '{"access_token":"a","token_type":"Bearer","refresh_token":"r1","expiry":"2026-12-02T10:00:00Z"}'
+            vault_token = '{"access_token":"a","token_type":"Bearer","refresh_token":"refresh-secret-1","expiry":"2026-12-02T10:00:00Z"}'
             result = self.run_role(home, drive_sync_tokens={'owner': vault_token,
                                                             'partner': '{"refresh_token":"vault"}'})
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertTrue((home / '.config/systemd/user/drive-sync-push.timer').exists())
             self.assertTrue((home / '.local/bin/drive-sync').exists())
-            self.assertNotIn('r1', result.stdout)  # no_log
+            self.assertNotIn('refresh-secret-1', result.stdout)  # no_log
             text = conf.read_text()
             self.assertIn(f'token = {vault_token}', text)  # seeded where there was none
             self.assertIn('token = {"refresh_token":"mine"}', text)  # never replaces this machine's own
