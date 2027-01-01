@@ -3272,6 +3272,16 @@ esac
         result = self.manager('upkeep', env={'AGENTD_UPKEEP_SECS': '2'}, timeout=30)
         self.assertEqual(result.returncode, 1)
         self.assertTrue((self.home / 'asked').exists())
+        # the grace is the group's, not the leader's: a child that needs a moment to save is not killed when the leader ends
+        (self.home / 'hung').unlink()
+        (self.home / 'asked').unlink()
+        executable(self.home / '.local/bin/agent-getty',
+                   '#!/bin/sh\ntrap \'echo >"$HOME/asked"; sleep 1; echo >"$HOME/saved"; exit 0\' TERM\n'
+                   'echo $$ >"$HOME/hung"\nwhile :; do sleep 0.1; done\n')
+        result = self.manager('upkeep', env={'AGENTD_UPKEEP_SECS': '2'}, timeout=30)
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue((self.home / 'asked').exists())
+        self.assertTrue((self.home / 'saved').exists(), 'a child is given its time to save after the leader has gone')
         executable(self.home / '.local/bin/agent-getty', '#!/bin/sh\nexit 1\n')  # and a run that ends keeps its status and output
         self.agents_json({'cwd': str(self.mgr_dir), 'status': 'busy', 'kind': 'interactive'})
         result = self.manager('upkeep')
