@@ -73,6 +73,16 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(helper('codex', state, '/u', '/new').stdout.strip(), 'changed')
         self.assertEqual(tomllib.loads(state.read_text())['projects']['/u'], {'trust_level': 'untrusted'})
         self.assertEqual(tomllib.loads(state.read_text())['projects']['/new'], {'trust_level': 'trusted'})
+        # a folder listed under one spelling of a link is declined under the other too, and the other is not added
+        real = self.dir / 'real'
+        real.mkdir()
+        link = self.dir / 'link'
+        link.symlink_to(real)
+        alias = self.dir / 'alias.toml'
+        alias.write_text(f'[projects."{real}"]\ntrust_level = "untrusted"\n')
+        self.assertEqual(helper('codex', alias, '--check', str(link)).stdout.strip(), 'declined')
+        self.assertEqual(helper('codex', alias, str(link)).stdout.strip(), 'unchanged')
+        self.assertEqual(alias.read_text(), f'[projects."{real}"]\ntrust_level = "untrusted"\n')
         # taking trust back is not asked about the owner's tables
         self.assertEqual(helper('codex', state, '--remove', '/n').stdout.strip(), 'unchanged')
 
