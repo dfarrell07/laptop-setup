@@ -1050,7 +1050,7 @@ pids_under() {
 # its children not
 harness_of() {
 	local p k
-	for p in $(t list-panes -s -t "=$1" -F '#{pane_pid}' 2>/dev/null); do
+	for p in $(tmux_asked list-panes -s -t "=$1" -F '#{pane_pid}' 2>/dev/null); do
 		case $(ps -ww -o command= -p "$p" 2>/dev/null) in *" _launch "*"/$1") ;; *) continue ;; esac
 		for k in $(pids_under "$p"); do echo "$k $(started "$k" | tr -s ' ' _)"; done
 	done
@@ -2363,12 +2363,13 @@ cleanup() {
 	local s=$1 sdir=$STATE/$1 wt top pair trusted added e harness
 	local screen live=''
 	# its last screen, while there is one to take; kept only once the session is gone
-	[ -e "$sdir/screen.log" ] || [ ! -d "$sdir" ] || [ "${2:-}" = nokeep ] || screen=$(t capture-pane -p -t "=$s:" 2>/dev/null | tail -n 50 | cut -c 1-300)
+	[ -e "$sdir/screen.log" ] || [ ! -d "$sdir" ] || [ "${2:-}" = nokeep ] || screen=$(tmux_asked capture-pane -p -t "=$s:" 2>/dev/null | tail -n 50 | cut -c 1-300)
 	harness=$(harness_of "$s")
-	if ! t kill-session -t "=$s" 2>/dev/null; then
+	# each question has the launch's deadline: a tmux that stops answering says nothing of the session, which then stays
+	if ! tmux_asked kill-session -t "=$s" 2>/dev/null; then
 		# a kill that failed is no proof the session is gone: its record, trust and worktree stay unless tmux says it is
-		# (asked in a subshell: load_live dies when tmux cannot be asked, and that must not end this call)
-		live=$( (load_live && printf '%s\n' "$LIVE") 2>/dev/null ) && ! printf '%s\n' "$live" | grep -qxF -- "$s" || {
+		# (asked in a subshell: live_within dies when tmux cannot be asked, and that must not end this call)
+		live=$( (live_within "$ASKED_SECS" && printf '%s\n' "$LIVE") 2>/dev/null ) && ! printf '%s\n' "$live" | grep -qxF -- "$s" || {
 			log "kept $s: tmux did not confirm it ended"
 			echo "kept $s: tmux did not confirm it ended" >&2
 			return 1
