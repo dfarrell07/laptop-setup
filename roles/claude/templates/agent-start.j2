@@ -332,11 +332,11 @@ refuse_homes() {
 			# as run sees it: the deepest folder that exists, with any link in it resolved, and the rest below it
 			hp=$STATE rest=''
 			while [ ! -d "$hp" ]; do rest=/${hp##*/}$rest hp=$(dirname "$hp"); done
-			hp=$(abspath "$hp") || continue
+			hp=$(abspath "$hp") || die "refused: cannot resolve $hp to check $label" "$rc"
 			! under "$hp$rest" "$1" || die "refused: $label holds an agent home or laptop-setup config ($h)" "$rc"
 			continue
 		fi
-		hp=$(abspath "$h") || continue
+		hp=$(abspath "$h") || die "refused: cannot resolve $h to check $label" "$rc"
 		if [ "$h" = "$STATE" ]; then
 			# a session may work in another's worktree, but not in agent-start's own state
 			! under "$1" "$hp" || under "$1" "$hp/worktrees" || die "refused: $label is inside $h" "$rc"
