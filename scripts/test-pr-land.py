@@ -21,20 +21,15 @@ args = sys.argv[1:]
 rc = 0
 if args[:2] == ['pr', 'view'] and args[args.index('--json') + 1] == 'headRefOid':
     print(json.dumps({'headRefOid': data.get('head_now', 'h2')}))
-elif args[:2] == ['pr', 'view'] and args[args.index('--json') + 1] == 'baseRefName':
-    print(json.dumps({'baseRefName': data.get('base_now', data['last_base'])}))
+elif args[:2] == ['pr', 'view'] and args[args.index('--json') + 1] in ('baseRefName', 'baseRefName,mergeStateStatus'):
+    print(json.dumps({'baseRefName': data.get('base_now', data['last_base']),
+                      'mergeStateStatus': data.get('verdict', 'CLEAN')}))
 elif args[:2] == ['pr', 'view']:
     views = data['views']
     view = views.pop(0) if len(views) > 1 else views[0]
+    data.update(view.get('changes', {}))
     data['last_base'] = view.get('baseRefName')
-    data['last_head'] = view['headRefOid']
-    data['rollup'] = view.get('statusCheckRollup', [])
     print(json.dumps({key: view[key] for key in args[args.index('--json') + 1].split(',')}))
-elif args[:2] == ['api', 'graphql']:
-    query = next(arg for arg in args if arg.startswith('query='))
-    assert 'databaseId' in query and 'workflowRun' in query and 'head=' + data['last_head'] in args
-    contexts = {'nodes': data['rollup']}
-    print(json.dumps([{'data': {'repository': {'object': {'statusCheckRollup': {'contexts': contexts}}}}}]))
 elif args[:1] == ['api'] and '/rules/branches/' in args[1]:
     if data.get('rules_error'):
         print('gh: Not Found (HTTP 404)', file=sys.stderr)
@@ -51,7 +46,12 @@ elif args[:1] == ['api']:
         rc = 1
     elif 'required' in data:
         checks = [{'context': name, 'app_id': data.get('app')} for name in data['required']]
-        print(json.dumps({'contexts': data['required'], 'checks': checks}))
+        if '--jq' in args:
+            assert args[args.index('--jq') + 1] == '.contexts[]'
+            for name in data['required']:
+                print(name)
+        else:
+            print(json.dumps({'contexts': data['required'], 'checks': checks}))
     else:
         print('gh: Branch not protected (HTTP 404)', file=sys.stderr)
         rc = 1
@@ -69,10 +69,8 @@ sys.exit(rc)
 
 
 def run_check(name, status='COMPLETED', conclusion='SUCCESS', run='100', app=15368):
-    workflow = {'url': f'https://github.com/o/r/actions/runs/{run}'} if app == 15368 else None
     return {'name': name, 'status': status, 'conclusion': conclusion,
-            'checkSuite': {'app': {'databaseId': app}, 'workflowRun': workflow},
-            'detailsUrl': f'https://github.com/o/r/actions/runs/{run}/job/1'}
+            'detailsUrl': f'https://github.com/o/r/actions/runs/{run}/job/1' if app == 15368 else 'https://example.org/job/1'}
 
 
 def pr(state='OPEN', mergeable='MERGEABLE', head='h1', rollup=(), sha=None, base='main'):
@@ -104,6 +102,10 @@ class PrLandTests(unittest.TestCase):
     def land(self, views, *extra, **state):
         if '--no-merge' not in extra and '--reviewed-head' not in extra:
             extra += ('--reviewed-head', views[0]['headRefOid'])
+        if 'runs' not in state:
+            ids = {int(item['detailsUrl'].split('/')[-3]) for view in views for item in view['statusCheckRollup']
+                   if '/actions/runs/' in item.get('detailsUrl', '')}
+            state['runs'] = [workflow_run(run, views[0]['headRefOid'], status='completed', workflow=run) for run in ids]
         self.state.write_text(json.dumps(dict(views=views, calls=[], **state)))
         done = subprocess.run([sys.executable, '-I', '-B', str(LAND), '7', '--poll', '0', '--repo', 'o/r', *extra],
                               env=self.env, capture_output=True, text=True, timeout=60)
@@ -113,14 +115,61 @@ class PrLandTests(unittest.TestCase):
     def merged(self, calls):
         return any(call.startswith('pr merge') for call in calls)
 
-    def test_pinned_check_needs_the_right_app(self):
-        name = 'All Checks Pass'
-        for item in ({'context': name, 'state': 'SUCCESS'}, run_check(name, app=42)):
-            with self.subTest(item=item):
-                done, calls = self.land([pr(rollup=[item]), pr(state='MERGED', sha='unexpected')],
-                                        '--timeout', '0', required=[name], app=15368)
+    def test_final_verdict_gates_green_head_even_for_owner(self):
+        green = pr(rollup=[run_check('Lint')])
+        for verdict in ('CLEAN', 'HAS_HOOKS', 'UNSTABLE', 'BLOCKED', 'DRAFT', 'BEHIND', 'DIRTY', 'UNKNOWN', 'NEW'):
+            with self.subTest(verdict=verdict):
+                done, calls = self.land([green, pr(state='MERGED', sha='abc')], '--timeout', '0', verdict=verdict)
+                allowed = verdict in ('CLEAN', 'HAS_HOOKS', 'UNSTABLE')
+                self.assertEqual(self.merged(calls), allowed)
+                self.assertEqual(done.returncode == 0, allowed)
+                if not allowed:
+                    self.assertIn(verdict, done.stdout + done.stderr)
+
+    def test_unknown_then_clean_and_blocked_retry(self):
+        green = pr(rollup=[run_check('Lint')])
+        views = [dict(green, changes={'verdict': state}) for state in ('UNKNOWN', 'CLEAN', 'BLOCKED')]
+        done, calls = self.land(views, policy_refusals=1)
+        self.assertEqual(sum(call.startswith('pr merge') for call in calls), 1)
+        self.assertIn('BLOCKED', done.stdout + done.stderr)
+
+    def test_new_or_unreadable_requirements_while_waiting(self):
+        for changes in ({'required': ['NewGate']}, {'api_errors': 3}, {'rules_error': True}):
+            with self.subTest(changes=changes):
+                green = pr(rollup=[run_check('NewGate', conclusion='SKIPPED')])
+                done, calls = self.land([pr(rollup=[queued('Lint')]), dict(green, changes=changes)],
+                                        required=[], merge_rc=1)
+                self.assertFalse(self.merged(calls))
+                self.assertNotEqual(done.returncode, 0)
+
+    def test_required_success_must_be_current_and_for_this_pr(self):
+        run = workflow_run(100, 'h1', status='completed')
+        for other in (dict(run, event='workflow_dispatch'), workflow_run(100, 'h1', pr_number=8, status='completed'),
+                      dict(run, status='in_progress', run_attempt=2)):
+            with self.subTest(other=other):
+                done, calls = self.land([pr(rollup=[run_check('Lint')])], '--timeout', '0', required=['Lint'],
+                                        runs=[other], merge_rc=1)
                 self.assertFalse(self.merged(calls))
                 self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+
+    def test_manual_aggregate_waits_for_pr_run(self):
+        manual = workflow_run(100, 'h1', status='completed', event='workflow_dispatch')
+        own = workflow_run(200, 'h1', status='completed')
+        items = [run_check('All Checks Pass')]
+        done, calls = self.land([pr(rollup=items), pr(rollup=items + [run_check('All Checks Pass', run='200')]),
+                                 pr(state='MERGED', sha='abc')], runs=[manual, own])
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('waiting for: All Checks Pass', done.stdout)
+        self.assertTrue(self.merged(calls))
+
+    def test_github_decides_app_pins_including_legacy_statuses(self):
+        for item in ({'context': 'Lint', 'state': 'SUCCESS'}, run_check('Lint', app=42)):
+            for verdict in ('CLEAN', 'BLOCKED'):
+                with self.subTest(item=item, verdict=verdict):
+                    done, calls = self.land([pr(rollup=[item]), pr(state='MERGED', sha='abc')],
+                                            '--timeout', '0', required=['Lint'], app=42, verdict=verdict)
+                    self.assertEqual(self.merged(calls), verdict == 'CLEAN')
+                    self.assertEqual(done.returncode == 0, verdict == 'CLEAN')
 
     def test_superseded_required_success_needs_a_new_success(self):
         old = workflow_run(100, 'h1', status='completed')
@@ -157,18 +206,7 @@ class PrLandTests(unittest.TestCase):
         self.assertEqual(done.returncode, 3)
         self.assertFalse(self.merged(calls))
 
-    def test_ruleset_app_pin_and_unpinned_legacy_status(self):
-        rules = [{'type': 'required_status_checks', 'parameters': {
-            'required_status_checks': [{'context': 'Build', 'integration_id': 42}]}}]
-        for app, rc in [(15368, 3), (42, 0)]:
-            with self.subTest(app=app):
-                rollup = [run_check('Build', app=app), {'context': 'legacy', 'state': 'SUCCESS'}]
-                done, calls = self.land([pr(rollup=rollup), pr(state='MERGED', sha='abc')], '--timeout', '0',
-                                        rules=rules, required=['legacy'], app=-1)
-                self.assertEqual(done.returncode, rc, done.stdout + done.stderr)
-                self.assertEqual(self.merged(calls), rc == 0)
-
-    def test_replacement_success_satisfies_the_pin(self):
+    def test_replacement_success_satisfies_the_requirement(self):
         runs = [workflow_run(run, 'h1', status='completed') for run in (100, 200)]
         rollup = [run_check('Lint', conclusion='SKIPPED'), run_check('Lint', run='200')]
         done, calls = self.land([pr(rollup=rollup), pr(state='MERGED', sha='abc')], '--timeout', '0',
@@ -357,7 +395,7 @@ class PrLandTests(unittest.TestCase):
         done, calls = self.land([pr(rollup=[]), pr(rollup=[run_check('a')]), pr(state='MERGED', sha='s3')])
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertNotIn('pr merge', ' '.join(calls[:1]))
-        self.assertEqual(calls.count('pr view 7 --json state,mergeable,headRefOid,baseRefName,mergeCommit --repo o/r'), 3)
+        self.assertEqual(calls.count('pr view 7 --json state,mergeable,headRefOid,baseRefName,statusCheckRollup,mergeCommit --repo o/r'), 3)
 
     def test_a_required_check_not_yet_registered_is_waited_for(self):
         # right after a push only the link check has registered; the main workflow is still queued
@@ -367,9 +405,9 @@ class PrLandTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         merge = next(i for i, call in enumerate(calls) if call.startswith('pr merge'))
         self.assertEqual(sum(call.startswith('pr view') for call in calls[:merge]), 3)
-        self.assertEqual(calls[merge - 1], 'pr view 7 --json baseRefName --repo o/r')
-        self.assertEqual(sum('/protection/required_status_checks' in call for call in calls), 1)  # asked once per run
-        self.assertIn('api repos/o/r/branches/main/protection/required_status_checks', calls)
+        self.assertEqual(calls[merge - 1], 'pr view 7 --json baseRefName,mergeStateStatus --repo o/r')
+        self.assertEqual(sum('/protection/required_status_checks' in call for call in calls), 2)
+        self.assertIn('api repos/o/r/branches/main/protection/required_status_checks --jq .contexts[]', calls)
 
     def test_a_failed_required_check_lookup_is_retried_not_skipped(self):
         done, calls = self.land([pr(rollup=[run_check('Check Markdown Links')]),
@@ -379,7 +417,7 @@ class PrLandTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         merge = next(i for i, call in enumerate(calls) if call.startswith('pr merge'))
         self.assertEqual(sum(call.startswith('pr view') for call in calls[:merge]), 4)
-        self.assertEqual(sum('/protection/required_status_checks' in call for call in calls), 2)
+        self.assertEqual(sum('/protection/required_status_checks' in call for call in calls), 3)
 
     def test_a_required_check_that_never_shows_times_out(self):
         done, calls = self.land([pr(rollup=[run_check('a')])], '--timeout', '0', required=['All Checks Pass'])
@@ -458,7 +496,7 @@ class PrLandTests(unittest.TestCase):
         done, calls = self.land([green, pr(base='release', state='MERGED')], '--base', 'release', required=['Lint'])
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertTrue(self.merged(calls))
-        self.assertIn('api repos/o/r/branches/release/protection/required_status_checks', calls)
+        self.assertIn('api repos/o/r/branches/release/protection/required_status_checks --jq .contexts[]', calls)
 
     def test_squash_checked_pr(self):
         done, calls = self.land([pr(rollup=[run_check('a')]), pr(state='MERGED', sha='s')], '--method', 'squash')
