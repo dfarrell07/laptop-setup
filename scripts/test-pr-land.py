@@ -161,7 +161,7 @@ class PrLandTests(unittest.TestCase):
         own = workflow_run(200, 'h1', status='completed')
         items = [run_check('All Checks Pass')]
         done, calls = self.land([pr(rollup=items), pr(rollup=items + [run_check('All Checks Pass', run='200')]),
-                                 pr(state='MERGED', sha='abc')], runs=[manual, own])
+                                 pr(state='MERGED', sha='abc')], runs=[manual, own], required=['All Checks Pass'])
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn('waiting for: All Checks Pass', done.stdout)
         self.assertTrue(self.merged(calls))
@@ -387,6 +387,31 @@ class PrLandTests(unittest.TestCase):
                 done, calls = self.land([view], '--timeout', '0', required=['Lint'], runs=[run], merge_rc=1)
                 self.assertFalse(self.merged(calls))
                 self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+
+    def test_push_and_pr_runs_keep_separate_required_jobs(self):
+        old = workflow_run(100, 'h1', status='completed')
+        push = dict(old, id=200, event='push', pull_requests=[], head_branch='topic', head_repository={'id': 1})
+        for result, job, rc in [('SKIPPED', 'Lint', 1), ('SUCCESS', 'Build', 0)]:
+            with self.subTest(result=result):
+                jobs = [run_check('Lint', conclusion=result), run_check(job, run='200')]
+                done, calls = self.land([pr(rollup=jobs), pr(state='MERGED', sha='abc')], '--timeout', '0',
+                                        required=['Lint', job], runs=[old, push])
+                self.assertEqual(self.merged(calls), rc == 0)
+                self.assertEqual(done.returncode, rc, done.stdout + done.stderr)
+        for first, newer in [(old, push), (push, old)]:
+            with self.subTest(event=newer['event']):
+                done, calls = self.land([pr(rollup=[run_check('Lint')])], '--timeout', '0', required=['Lint'],
+                                        runs=[dict(first, id=100), dict(newer, id=200, status='queued')], merge_rc=1)
+                self.assertFalse(self.merged(calls))
+                self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+
+    def test_another_pr_does_not_add_an_aggregate_requirement(self):
+        runs = [workflow_run(100, 'h1', status='completed'), workflow_run(200, 'h1', pr_number=8, status='completed')]
+        jobs = [run_check('Lint'), run_check('All Checks Pass', run='200')]
+        done, calls = self.land([pr(rollup=jobs), pr(state='MERGED', sha='abc')], '--timeout', '0',
+                                required=['Lint'], runs=runs)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(self.merged(calls))
 
     def test_unrelated_runs_neither_replace_nor_block(self):
         old = workflow_run(100, 'h1', status='completed')
