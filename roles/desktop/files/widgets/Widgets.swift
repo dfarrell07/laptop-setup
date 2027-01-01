@@ -58,7 +58,7 @@ struct Tide: Decodable {
 }
 // "3h 10m", "45m", as collect.py writes it
 func countdown(_ seconds: Double) -> String {
-    let minutes = Int(seconds) / 60
+    let minutes = Int(min(max(0, seconds), 1e9)) / 60  // a wild time would trap Int()
     return minutes >= 60 ? "\(minutes / 60)h \(String(format: "%02d", minutes % 60))m" : "\(minutes)m"
 }
 // where the water stands when the turns are too gappy to say which way it is going
@@ -209,7 +209,7 @@ final class BoardView: NSView {
                          xRadius: 5, yRadius: 5).fill()
         }
         let sand = rgb(0xcbb08e)
-        text("N\u{2191}", NSRect(x: rect.minX - 2, y: rect.minY, width: 26, height: 13), .small, dim)
+        if !hours.isEmpty { text("N\u{2191}", NSRect(x: rect.minX - 2, y: rect.minY, width: 26, height: 13), .small, dim) }
         if hours.contains(where: { $0.mph != nil }) {
             text("mph", NSRect(x: rect.minX - 2, y: rect.minY + 13, width: 26, height: 13), .small, dim)
         }
@@ -609,8 +609,10 @@ final class BoardView: NSView {
         card.rows.reduce(head(card) + pad) { $0 + height($1, width - pad * 2) }
     }
 
+    // a warning, or a dim notice of what was not checked or is not known (a dim heading has a detail)
+    func alarming(_ row: Row) -> Bool { row.color == "warn" || row.color == "bad" || (row.color == "dim" && (row.detail ?? "").isEmpty) }
     func alerts(_ card: Card) -> Int {
-        card.rows.prefix { $0.color == "warn" || $0.color == "bad" }.count
+        card.rows.prefix(while: alarming).count
     }
 
     // Without the picture, put current conditions after the alerts and before the other beach notes.
@@ -631,8 +633,8 @@ final class BoardView: NSView {
             summary.append(Row(text: tide.caption, detail: tide.level))
             if tide.until != nil || tide.station != nil { summary.append(Row(text: tide.until ?? "", detail: tide.station)) }
         }
-        let sea = scene.waves.map { [$0.period > 0 ? "\($0.text) \u{b7} \(String(format: "%.0f", $0.period)) s" : $0.text] } ?? []
-        if !sea.isEmpty { summary.append(Row(text: "Sea " + sea.joined(separator: " \u{b7} "))) }
+        let sea = [scene.waves?.text, scene.waves?.every].compactMap { $0 }.filter { !$0.isEmpty }
+        if !sea.isEmpty { summary.append(Row(text: "model seas " + sea.joined(separator: " \u{b7} "))) }
         if let water = scene.water_c {
             summary.append(Row(text: String(format: "Modelled water %.0f\u{b0}C", water) + (water <= 15 ? " \u{b7} cold water" : "")))
         }
@@ -663,9 +665,8 @@ final class BoardView: NSView {
         var cards = cards.map { current($0, Date().timeIntervalSince1970) }
         stretch = 0
         // the beach's warnings all lead its rows: a cut takes the last ones
-        func warns(_ row: Row) -> Bool { row.color == "warn" || row.color == "bad" }
         for i in cards.indices where cards[i].scene != nil {
-            cards[i].rows = cards[i].rows.filter(warns) + cards[i].rows.filter { !warns($0) }
+            cards[i].rows = cards[i].rows.filter(alarming) + cards[i].rows.filter { !alarming($0) }
         }
         if bounds.height < 800 { cards = cards.map { compact($0, scenic) } }
         // edge to edge: no margin around the columns, only a gap between them
@@ -1736,7 +1737,7 @@ extension BoardView {
                     stroke([NSPoint(x: tip - side * 4, y: p.y - 5), NSPoint(x: tip, y: p.y), NSPoint(x: tip - side * 4, y: p.y + 5)], color, 1.6)
                 }
             }
-            marks.append(((body.text ?? "") + (behind ? ", behind you" : ""), p, 12 * k))
+            marks.append(([body.text, behind ? "behind you" : nil].compactMap { $0 }.joined(separator: ", "), p, 12 * k))
             if !behind, cloud < 0.75, body.up < 55 {  // its light on the water
                 NSGraphicsContext.saveGraphicsState()
                 NSGraphicsContext.current!.cgContext.resetClip()
@@ -1767,7 +1768,7 @@ extension BoardView {
                     ring.stroke()
                 }
             }
-            marks.append(((body.text ?? "") + (behind ? ", behind you" : ""), p, isMoon ? 11 * k : 6))
+            marks.append(([body.text, behind ? "behind you" : nil].compactMap { $0 }.joined(separator: ", "), p, isMoon ? 11 * k : 6))
         }
         if let faces = scene.faces {  // which way it is, under the horizon
             for (i, name) in ["N", "NE", "E", "SE", "S", "SW", "W", "NW"].enumerated() {
@@ -2285,7 +2286,9 @@ extension BoardView {
         // the year's highest tide reaches the beach's top, the lowest its foot
         let scale = scene.stands.map { CGFloat($0.high - $0.low) } ?? 7
         let asked = scene.waves?.depth.flatMap { Double($0.prefix { $0 != " " }) }.flatMap { $0 > 0 ? CGFloat(min($0, 40)) : nil } ?? 10
-        let top = rect.minY + 58 + max(rect.height - 176, 0) * 0.08, foot1 = (rect.maxY - 9 - top) / (max(scale, 1) + asked)
+        // a thermometer's caption has the bottom line to itself
+        let below: CGFloat = scene.water == nil && scene.water_c != nil ? 18 : 0
+        let top = rect.minY + 58 + max(rect.height - 176, 0) * 0.08, foot1 = (rect.maxY - 9 - below - top) / (max(scale, 1) + asked)
         let foot = top + max(scale, 1) * foot1, floor = foot + asked * foot1
         let shore = x0 + w * 0.42, deep = x0 + w * 0.56, fall = floor - foot
         let ground: [(CGFloat, CGFloat)] = [(x0, top - 15), (x0 + w * 0.35, top - 12), (shore, top), (deep, foot),
@@ -2306,7 +2309,7 @@ extension BoardView {
         let middle = x0 + w * 0.76  // a trough, with a crest on either side
 
         // waves of the real height on the scale of the tide, that break where the water is too shallow
-        let most = max((sea - rect.minY - 32) / 0.68, 4)  // what stands over them has to fit too
+        let most = max((sea - rect.minY - 44) / 0.68, 4)  // what stands over them has to fit too
         func size(_ x: CGFloat) -> CGFloat {
             let t = min(max((x - x0 - w * 0.55) / (w * 0.12), 0), 1)
             return min(tall, max(sand(x) - sea, 0) * 0.55 + tall * t * t * (3 - 2 * t), most)
@@ -2401,6 +2404,12 @@ extension BoardView {
             }
         }
         var figures: [NSRect] = []  // where something is written or measured
+        let model = [("model seas", scene.waves?.text), ("assumed depth", scene.waves?.depth)]
+            .compactMap { title, value in value.flatMap { $0.isEmpty ? nil : "\(title) \($0)" } }.joined(separator: "   ")
+        if !model.isEmpty {
+            note(model, NSPoint(x: x0 + 8, y: rect.minY + 4), false)
+            figures.append(NSRect(x: x0 + 4, y: rect.minY + 2, width: CGFloat(model.count) * 6.8 + 8, height: 18))
+        }
         if let tide = scene.tide, let to = tide.to, let until = tide.until, let togo = tide.togo {
             // this tide's whole swing as an upright dimension line in the sand; what is left of it is an arrow from the
             // water to the end it is going to, and there stands when it gets there
@@ -2436,7 +2445,7 @@ extension BoardView {
             }
         } else if let tide = scene.tide {  // its turn is past: only the readings
             for (i, words) in [tide.caption, tide.level, tide.station].compactMap({ $0 }).enumerated() {
-                let at = NSPoint(x: x0 + 8, y: sea + 14 + CGFloat(i) * 16)
+                let at = NSPoint(x: x0 + 8, y: rect.minY + 22 + CGFloat(i) * 16)
                 note(words, at, false)
                 figures.append(NSRect(x: x0 + 4, y: at.y - 2, width: self.size(words, .small).width * 1.15 + 8, height: 18))
             }
@@ -2470,9 +2479,10 @@ extension BoardView {
                 figures.append(NSRect(x: x - 56, y: sand(x) - 14, width: 62, height: 28))
                 figures.append(NSRect(x: x - 5, y: sea, width: 10, height: max(sand(x) - sea, 0)))
                 if waves.period > 0 {
-                    figures.append(NSRect(x: middle - 26, y: trough + 18, width: 68, height: 30))
-                    dial(NSPoint(x: middle - 9, y: trough + 33), 9, waves.period / 20, tint)
-                    bold(every, NSPoint(x: middle + 5, y: trough + 24), .title)
+                    let y = below > 0 ? min(trough + 18, rect.maxY - below - 30) : trough + 18  // clear of that line
+                    figures.append(NSRect(x: middle - 26, y: y, width: 68, height: 30))
+                    dial(NSPoint(x: middle - 9, y: y + 15), 9, waves.period / 20, tint)
+                    bold(every, NSPoint(x: middle + 5, y: y + 6), .title)
                 }
             }
         }
@@ -2486,7 +2496,7 @@ extension BoardView {
             note(words, NSPoint(x: plate.maxX + 8, y: plate.minY + 3), false)
             figures.append(NSRect(x: plate.maxX + 4, y: plate.minY, width: self.size(words, .small).width * 1.15 + 8, height: 18))
         } else if let water = scene.water_c {  // on a thermometer standing on the bottom
-            let x = x0 + w - 58, bulb = floor - 8, top = bulb - 21
+            let x = x0 + w - 66, bulb = floor - 8, top = bulb - 21
             let tube = NSBezierPath(roundedRect: NSRect(x: x - 3, y: top, width: 6, height: bulb - top), xRadius: 3, yRadius: 3)
             tube.appendOval(in: NSRect(x: x - 5, y: bulb - 5, width: 10, height: 10))
             ink.setFill()
@@ -2498,8 +2508,8 @@ extension BoardView {
             note(String(format: "%.0f\u{b0}C top", water), NSPoint(x: x + 9, y: bulb - 11), false)
             let words = water <= 15 ? "Modelled \u{b7} cold water" : "Modelled water"
             let wide = self.size(words, .small).width * 1.15 + 20
-            note(words, NSPoint(x: x0 + w - wide, y: top - 17), false)
-            figures.append(NSRect(x: x0 + w - wide - 4, y: top - 19, width: wide, height: 18))
+            note(words, NSPoint(x: x0 + w - wide, y: rect.maxY - 17), false)
+            figures.append(NSRect(x: x0 + w - wide - 4, y: rect.maxY - 19, width: wide, height: 18))
             figures.append(NSRect(x: x - 8, y: top - 3, width: 48, height: bulb - top + 10))
         }
         return (NSRect(x: edge + 8, y: sea + 14, width: max(x0 + w - edge - 14, 0), height: max(floor - sea - 14, 0)), figures, sand)
