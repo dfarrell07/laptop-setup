@@ -90,7 +90,8 @@ password. A GRUB password (`system_grub_password_enabled`) blocks the edit.
   `sudo tailscale set --operator= --netfilter-mode=on` clears the operator and restores Tailscale's netfilter rules), and delete what the role placed outside dnf:
   the pinned files in `/usr/local/bin` (oc, kubectl, opm, kind, helm, kustomize, k9s, transcrypt, sops, gitleaks, actionlint, zizmor,
   operator-sdk, cosign, tkn, ec, oras), the acli rpm (`sudo dnf remove acli`), `/var/lib/ansible-packages`, the Go tools it installed in `~/go/bin`, `~/.local/bin/subctl*`,
-  `pipx uninstall yamllint ansible-lint`, and `~/.krew` (this also removes krew plugins you added yourself). Stop the updater with
+  and `~/.krew` (this also removes krew plugins you added yourself). Run `pipx uninstall yamllint` and
+  `pipx uninstall ansible-lint`. Stop the updater with
   `systemctl --user disable --now laptop-user-update.timer`, then delete `~/.local/bin/laptop-user-update` and
   `~/.config/systemd/user/laptop-user-update.{service,timer}` (or set `packages_user_updates_enabled: false`). On macOS set
   `packages_user_updates_enabled: false` and `packages_brew_autoupdate_interval: 0`, then `make apply CHUNK=packages`, which

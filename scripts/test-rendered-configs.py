@@ -4918,6 +4918,51 @@ class WindowManagerConfigsManaged(unittest.TestCase):
                 self.assertIs(module.get('backup'), True)
 
 
+class GoInstallTests(unittest.TestCase):
+    def installs(self, version='1.26.0', server='sum.golang.org', status=200, tools=True):
+        tasks = []
+        for name in ('go_tools', 'subctl_versions'):
+            tasks.extend(yaml.safe_load((ROOT / f'roles/packages/tasks/install_{name}.yml').read_text()))
+        # Return a status for the configured checksum endpoint and block all other HTTP requests.
+        for task in tasks:
+            if 'ansible.builtin.uri' in task:
+                url = task.pop('ansible.builtin.uri')['url']
+                task.update({'ansible.builtin.debug': {'var': 'status'}, 'delay': 0,
+                             'vars': {'endpoint': url, 'status': "{{ response if endpoint == expected else 403 }}"}})
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            (home / '.cache').mkdir()
+            log = home / 'installs'
+            go = home / 'go-stub' / 'go'
+            go.parent.mkdir()
+            go.write_text(f'''#!/bin/sh
+case "$1 $2" in
+    "version ") echo "go version go{version} linux/amd64" ;;
+    "env GOVERSION") echo go{version} ;;
+    install*) for module do :; done; echo "$module $GOPROXY $GOSUMDB" >> "{log}" ;;
+    *) exit 1 ;;
+esac
+''')
+            go.chmod(0o755)
+            variables = dict(ansible_facts={'user_dir': directory}, profile='work', _packages_linux_x86_work=True,
+                             packages_go_install=[], packages_go_install_work=['example.org/tool@v1.0.0'] if tools else [],
+                             packages_subctl_versioned=[dict(version='0.18.0', suffix='18')], packages_gotoolchain='auto',
+                             packages_goproxy='https://proxy.example.org', packages_gosumdb=server,
+                             expected=f'https://{server}/latest', response=status, network_proxied=False, csb_rhel=False)
+            results = run_tasks([{'block': tasks, 'environment': {'PATH': f"{go.parent}:{os.environ['PATH']}"}}], variables)
+            if status != 200:
+                self.assertTrue(any('skipping Go tool installs' in str(r.get('msg')) for r in results))
+            return log.read_text().splitlines() if log.exists() else []
+
+    def test_auto_toolchain_with_public_proxy_blocked(self):
+        self.assertIn('example.org/tool@v1.0.0 https://proxy.example.org sum.golang.org', self.installs(version='1.25.0'))
+
+    def test_checksum_mirror_preserves_verifier_for_both_installers(self):
+        env = 'https://proxy.example.org sum.golang.org https://sum.example.org:8443'
+        self.assertEqual(self.installs(server='sum.example.org:8443'),
+                         [f'example.org/tool@v1.0.0 {env}', f'github.com/submariner-io/subctl/cmd@v0.18.0 {env}'])
+
+
 class SystemSafetyTests(unittest.TestCase):
     def test_ssh_port_22_connection_guard_precedes_firewall_hardening(self):
         """Firewall hardening switches the default zone to drop and opens only ssh_port: the bare port-22 SSH guard
@@ -5064,6 +5109,30 @@ class SystemSafetyTests(unittest.TestCase):
                         'loop': [dict(rc=rc, stdout=out, stderr='') for rc, out in [(0, 'v2'), (124, 'v2'), (127, ''), (0, 'v1')]]}
                 results = run_tasks([task], {})[0]['results']
                 self.assertEqual(['skip_reason' in r for r in results], [True, False, False, False])
+
+    def test_upstream_kubectl_replaces_vendor_build_with_same_version(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            binary = home / 'kubectl'
+            binary.write_text('#!/bin/sh\necho v1.36.3+vendor.1\n')
+            binary.chmod(0o755)
+            upstream = home / 'upstream'
+            upstream.write_bytes(b'pinned upstream build')
+            tasks = yaml.safe_load((ROOT / 'roles/packages/tasks/install_kubectl_upstream.yml').read_text()
+                                   .replace('/usr/local/bin', directory).replace('/var/lib/ansible-packages', str(home / 'state')))
+            for task in tasks[0]['block']:
+                task.pop('become', None)
+                if 'ansible.builtin.get_url' in task:
+                    task['ansible.builtin.get_url']['url'] = upstream.as_uri()
+                    task['delay'] = 0
+            variables = dict(packages_kubectl_version='1.36.3', csb_rhel=False,
+                             packages_kubectl_sha256=hashlib.sha256(upstream.read_bytes()).hexdigest())
+            run_tasks(tasks, variables)
+            self.assertEqual((home / 'state/kubectl-source').read_text(), 'upstream')
+            self.assertEqual(binary.read_bytes(), upstream.read_bytes())
+            upstream.unlink()  # a matching digest needs no download
+            self.assertFalse(any(r.get('changed') or r.get('failed') for r in run_tasks(tasks, variables)))
 
     def test_unverified_krew_never_runs(self):
         install = yaml.safe_load((ROOT / 'roles/packages/tasks/install_krew.yml').read_text())[0]

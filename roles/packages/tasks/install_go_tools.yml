@@ -21,7 +21,7 @@
       }}
   become: false
 
-- name: "Validate GONOSUMDB/GOSUMDB: (1/2) GOSUMDB not disabled and valid hostname"
+- name: "Validate GONOSUMDB/GOSUMDB: (1/2) checksum database or mirror hostname"
   # Accepts: FQDN (e.g. sum.golang.org) and FQDN:port (e.g. sum.corp.com:443)
   # Rejects: 'off', empty string, IP addresses, single-label hostnames (localhost)
   vars:
@@ -40,8 +40,8 @@
         ':' not in packages_gosumdb or
         (packages_gosumdb.rsplit(':', 1)[1] | int >= 1 and packages_gosumdb.rsplit(':', 1)[1] | int <= 65535)
     fail_msg: >-
-      GOSUMDB must not be 'off' or empty (enables GOPROXY tampering/init() injection) and must
-      be a valid FQDN or FQDN:port (not IP/localhost). Invalid value: {{ packages_gosumdb }}
+      packages_gosumdb must be sum.golang.org or an HTTPS mirror hostname (FQDN or FQDN:port,
+      without a scheme or path). Invalid value: {{ packages_gosumdb }}
 
 - name: "Validate GONOSUMDB/GOSUMDB: (2/2) GOSUMDB server reachable"
   ansible.builtin.uri:
@@ -55,7 +55,6 @@
   retries: 2
   delay: 3
   until: gosumdb_reachability.status | default(-1) == 200
-  # nothing to verify (personal profile or empty lists): a sum.golang.org blip must not fail the play
   when: (packages_go_install + (packages_go_install_work | default([]) if profile == 'work' else [])) | length > 0
   environment:
     # omit preserves inherited proxy; only override when explicitly configured
@@ -63,8 +62,11 @@
     # omit preserves inherited proxy; only override when explicitly configured
     HTTP_PROXY: "{{ _gosumdb_proxy_env if _gosumdb_proxy_env else omit }}"
 
-- name: Record whether the Go checksum database is reachable
+- name: Record Go checksum database settings and reachability
   ansible.builtin.set_fact:
+    # Go expects a verifier followed by an optional mirror URL. Keep default GOPROXY discovery without a mirror.
+    _packages_gosumdb: >-
+      {{ 'sum.golang.org' if packages_gosumdb == 'sum.golang.org' else 'sum.golang.org https://' ~ packages_gosumdb }}
     _packages_go_online: >-
       {{ gosumdb_reachability is skipped or (gosumdb_reachability.status | default(-1)) == 200 }}
 
@@ -101,53 +103,6 @@
   when:
     - _golang_version_check is not skipped
     - _golang_version_check.rc != 0
-
-- name: "Validate GOTOOLCHAIN=auto: probe proxy.golang.org for toolchain reachability"
-  # When GOTOOLCHAIN=auto and the installed Go is older than work tools require (1.26+
-  # for gopls; 1.25+ for gofumpt/govulncheck), go install silently downloads a newer
-  # toolchain from proxy.golang.org mid-loop.
-  # If that endpoint is blocked on the CSB network (even via HTTP proxy), the failure
-  # message is an opaque go-module error with no indication to set GOTOOLCHAIN=local.
-  # Probe early so the user gets an actionable message before the install loop starts.
-  ansible.builtin.uri:
-    url: "https://proxy.golang.org/golang.org/toolchain/@latest"
-    timeout: 10
-    return_content: false
-  changed_when: false
-  failed_when: false
-  register: _gotoolchain_proxy_probe
-  environment:
-    HTTPS_PROXY: "{{ _gosumdb_proxy_env if _gosumdb_proxy_env else omit }}"
-    HTTP_PROXY: "{{ _gosumdb_proxy_env if _gosumdb_proxy_env else omit }}"
-  when:
-    - packages_gotoolchain == 'auto'
-    - profile == 'work'
-    - _golang_available | default(false)
-    - _packages_go_online
-    - _golang_installed_version is defined
-    - _golang_installed_version is version('1.26', '<')
-
-- name: "Fail early: proxy.golang.org unreachable with GOTOOLCHAIN=auto (toolchain download required)"
-  ansible.builtin.fail:
-    msg: >-
-      GOTOOLCHAIN=auto but proxy.golang.org is unreachable
-      (HTTP status: {{ _gotoolchain_proxy_probe.status | default('network error') }}).
-      The installed Go ({{ _golang_installed_version }}) is older than the Go 1.26+ required
-      by gopls. Without proxy.golang.org, `go install` will fail mid-provisioning
-      with an opaque toolchain download error.
-      Fix options:
-        1. Set packages_gotoolchain: local in config.yml and upgrade golang to Go 1.26+
-           (dnf upgrade golang).
-        2. Ensure proxy.golang.org is reachable, directly or via HTTPS_PROXY.
-  when:
-    - packages_gotoolchain == 'auto'
-    - profile == 'work'
-    - _golang_available | default(false)
-    - _packages_go_online
-    - _golang_installed_version is defined
-    - _golang_installed_version is version('1.26', '<')
-    - _gotoolchain_proxy_probe is defined
-    - _gotoolchain_proxy_probe.status | default(-1) | int != 200
 
 - name: Assert Go version sufficient for work tools when GOTOOLCHAIN=local
   # gopls requires Go 1.26+; gofumpt/govulncheck require Go 1.25+ (Fedora 44 ships 1.26; Debian 13 ships 1.24).
@@ -295,7 +250,7 @@
         GOPROXY: "{{ packages_goproxy }}"
         GONOSUMDB: "{{ (dotfiles_gonosumdb | default('')) or (dotfiles_goprivate | default('')) or 'none' }}"
         GOPRIVATE: "{{ (dotfiles_goprivate | default('')) or 'none' }}"
-        GOSUMDB: "{{ packages_gosumdb }}"  # security-critical
+        GOSUMDB: "{{ _packages_gosumdb }}"  # security-critical
         CC: /usr/bin/gcc  # pin compiler identity; prevent caller CC injection into CGO builds
         CGO_CFLAGS: ''  # clear inherited flags; prevent CGO_CFLAGS injection
         CGO_CXXFLAGS: ''  # clear inherited flags; prevent CGO_CXXFLAGS injection
