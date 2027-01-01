@@ -533,14 +533,15 @@ shrink_line() { # level: rewrites $line from its clear forms
 }
 # The room for the text, in characters (cell_total's unit), sets bar_room: swaybar shows one text on every output it is on,
 # so the least room of the active, powered outputs counts: its width (logical pixels from sway, over cell_px, the width of
-# a character) less its workspace buttons. Without sway or jq to say: fallback_chars less ten buttons.
+# a character) less its workspace buttons. Without compositor IPC or jq: fallback_chars less ten buttons.
 bar_room() {
-  local LC_ALL=C.UTF-8 out name output i w r
+  local LC_ALL=C.UTF-8 out name output i w r msg=i3-msg
+  [[ -z ${SWAYSOCK:-} ]] || msg=swaymsg
   local -A per=()
   bar_room=$((fallback_chars - 30))
-  ((cell_x100 > 0)) && command -v swaymsg >/dev/null && command -v jq >/dev/null || return 0
+  ((cell_x100 > 0)) && command -v "$msg" >/dev/null && command -v jq >/dev/null || return 0
   # top-level keys only: a workspace entry also holds its windows, each with a "name" of its own
-  bounded workspaces 1 swaymsg -t get_workspaces -r || return 0
+  bounded workspaces 1 "$msg" -t get_workspaces -r || return 0
   out=$(jq -r '.[] | "\(.output) \(.name)"' <<<"$bounded_out" 2>/dev/null) || return 0
   while read -r output name; do
     [[ -n $name ]] || continue
@@ -555,7 +556,7 @@ bar_room() {
   if ((SECONDS - outputs_at >= 15)); then
     outputs_at=$SECONDS
     # a query that fails or times out leaves the last figures
-    if bounded outputs 1 swaymsg -t get_outputs -r; then
+    if bounded outputs 1 "$msg" -t get_outputs -r; then
       # one JSON array and nothing else: an empty reply is no answer, where jq would exit 0 and clear the figures
       out=$(jq -rs 'if length == 1 and (.[0] | type) == "array" then .[0][] | select(.active and .power != false) | "\(.name) \(.rect.width)" else error("not one array") end' <<<"$bounded_out" 2>/dev/null) && outputs_cache=$out
     fi

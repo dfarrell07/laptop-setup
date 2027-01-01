@@ -240,6 +240,7 @@ class WorkspaceTests(unittest.TestCase):
         m = model(Tree().workspace("1", (5, 1)), {})
         self.assertIsNone(m.ws_number("\uff12:Home desk"))  # fullwidth 2: unnumbered to the compositor
         self.assertEqual(m.ws_number("2:Home desk"), 2)
+        self.assertEqual(m.ws_number("11mail"), 11)
 
     def test_existing_name_wins(self):
         m = model(Tree().workspace("4:evpn").workspace("1", (5, 1)), {5: ("agent", "evpn")})
@@ -297,6 +298,54 @@ class WorkspaceTests(unittest.TestCase):
         m = model(Tree().workspace("11:other").workspace("A"), {})
         self.assertEqual(al.target_workspace(m, "demo", config), ("2:demo", None))
         self.assertEqual(al.target_workspace(m, "other", config), ("11:other", None))
+
+    def test_upgrade_keeps_a_project_together_on_eleven(self):
+        # The old allocator renamed bare 11 to 11:a for a project literally named a.
+        for ws, project, rename in (("11", "demo", "11"), ("11:a", "a", None)):
+            for kind in ("agent", "shell"):
+                with self.subTest(ws=ws, kind=kind):
+                    m = model(Tree().workspace(ws, (5, 1)).workspace("2", (6, 2)),
+                              {5: (kind, project), 6: ("agent", project)})
+                    self.assertEqual(al.target_workspace(m, project, CONFIG), ("11:a", rename))
+
+    def test_compositor_number_blocks_a_pin_and_a_free_slot(self):
+        tree = Tree().workspace("11mail", (5, 1)).build()
+        tree["nodes"][0]["nodes"][0]["num"] = 11
+        m = al.Model(tree, lambda w: {})
+        for pins in ([], [{"name": "demo", "workspace": 11}]):
+            with self.subTest(pins=pins):
+                config = dict(CONFIG, projects=pins, reserved_workspaces=list(range(1, 11)))
+                self.assertEqual(al.target_workspace(m, "demo", config), ("12:c", None))
+        self.assertIsNone(m.ws_project("11mail"))
+
+    def test_bare_workspace_sharing_a_number_cannot_be_adopted(self):
+        tree = Tree().workspace("011mail").workspace("11", (5, 1)).build()
+        for ws in tree["nodes"][0]["nodes"]:
+            ws["num"] = 11
+        m = al.Model(tree, lambda w: {"kind": "agent", "project": "demo"})
+        self.assertEqual(al.target_workspace(m, "demo", CONFIG), ("1:demo", None))
+
+    def test_reassigning_a_letter_retires_the_previous_owners_mark(self):
+        # The old window could come back after the new one in tree order.
+        tree = Tree().workspace("12:c", (5, 1)).workspace("11:a", (6, 2)).build()
+        tree["nodes"][0]["nodes"][0]["nodes"][0]["marks"] = ["_al_11_5_old", "mine"]
+        m = al.Model(tree, lambda w: {"kind": "agent", "project": "new" if w["id"] == 6 else "old"})
+        layout = al.Layout(unittest.mock.Mock(), dict(CONFIG, open_shells=False))
+        layout.model = unittest.mock.Mock(return_value=m)
+        layout.place_agent(6)
+        commands = [cmd for call in layout.ipc.run.call_args_list for cmd in call.args]
+        self.assertIn("unmark _al_11_5_old", commands)
+        self.assertNotIn("unmark mine", commands)
+        self.assertIn("[con_id=6] mark --add _al_11_6_new", commands)
+
+    def test_preexisting_mark_conflicts_are_independent_of_tree_order(self):
+        tree = Tree().workspace("11:a", (5, 1), (6, 2)).build()
+        windows = tree["nodes"][0]["nodes"][0]["nodes"]
+        windows[0]["marks"], windows[1]["marks"] = ["_al_11_5_old"], ["_al_11_6_new"]
+        owner = al.Model(tree, lambda w: {}).ws_project("11:a")
+        self.assertEqual(owner, "new")
+        windows.reverse()
+        self.assertEqual(al.Model(tree, lambda w: {}).ws_project("11:a"), owner)
 
     def test_a_manual_move_while_the_target_is_chosen_wins(self):
         config = dict(al.DEFAULTS, projects=[{"name": "demo", "workspace": 11}])
@@ -446,14 +495,28 @@ class PlacementTests(unittest.TestCase):
             self.assertIn(6, daemon.due)
             self.assertNotIn(5, daemon.due)
 
-    def test_manual_move_before_settle_cancels_automatic_placement(self):
-        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(al, "STATE_DIR", Path(d)):
-            daemon = al.Daemon(object())
-            term = {"id": 5, "app_id": "foot", "name": "zsh"}
-            for change in ("new", "move", "title"):
-                daemon.event({"change": change, "container": term})
-            self.assertNotIn(5, daemon.due)
-            self.assertIn(5, daemon.done)
+    def test_move_cancels_only_pending_placement_and_keeps_watching_shells(self):
+        c = self.ClockedDaemon(self, agents_at=105)
+        c.stub.place_aux = unittest.mock.Mock()
+        for cid in (1, 2):
+            c.daemon.event({"change": "new", "container": {"id": cid, "app_id": "foot"}})
+        c.daemon.event({"change": "move", "container": {"id": 2}})  # manual, before settle
+        self.assertNotIn(2, c.daemon.due)
+        c.step(1)
+        c.stub.place_aux.assert_called_once_with(1, reuse_procs=True)
+        c.daemon.event({"change": "move", "container": {"id": 1}})  # tabbed by place_aux
+        c.title(1)
+        c.title(2)
+        c.step(1)
+        c.stub.place_aux.assert_called_once()
+        c.step(3)
+        c.title(1)
+        c.title(2)
+        c.step(1)
+        self.assertEqual(c.placed, [(1, 106), (2, 106)])
+        c.daemon.event({"change": "move", "container": {"id": 1}})
+        c.title(1)
+        self.assertNotIn(1, c.daemon.due)  # a placed agent stays placed
 
     def test_a_viewer_agent_layout_opened_is_looked_at_at_once_a_terminal_after_the_quiet_time(self):
         with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(al, "STATE_DIR", Path(d)):
