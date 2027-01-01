@@ -765,6 +765,27 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         self.assertEqual(self.claims()[0]['attempts'], 1)
         self.assertTrue(self.no_calls())
 
+    def test_a_developer_is_not_started_in_a_repository_that_reaches_above_the_roots(self):
+        self.issue_setup()
+        git('init', '-q', '-b', 'main', str(self.roots), cwd=self.work)
+        self.addCleanup(shutil.rmtree, str(self.roots / '.git'), True)
+        plain = self.roots / 'src/plain'
+        plain.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(shutil.rmtree, str(plain), True)
+        (plain / 'ok').write_text('1\n')
+        git('add', '-A', cwd=self.roots)
+        git('-c', 'user.name=t', '-c', 'user.email=t@x', 'commit', '-qm', 'a', cwd=self.roots)
+        conf = self.home / '.config/laptop-setup/agent-issue.json'
+        cfg = json.loads(conf.read_text())
+        cfg['repos']['plain'] = str(plain)
+        conf.write_text(json.dumps(cfg))
+        ident = subprocess.run([sys.executable, '-I', str(self.home / '.local/bin/agent-issue'), 'add', '--repo', 'plain'],
+                               input='x\n', env=self.env(), capture_output=True, text=True, timeout=60).stdout.strip()
+        self.assertEqual(self.request('--repo', 'plain', ident).returncode, 0)
+        done = self.manager('upkeep')
+        self.assertIn('outside agentd_roots', done.stderr)
+        self.assertTrue(self.no_calls())
+
     # --- a start refused for its account ---
 
     def test_a_signed_out_account_is_reported_without_its_screen_and_queued_until_a_start_works(self):

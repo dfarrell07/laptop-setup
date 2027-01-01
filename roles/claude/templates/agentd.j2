@@ -283,14 +283,15 @@ reconcile() {
 
 # Upkeep's step: start the developer of each queued claim, then list the pull requests that are ready. Never fails the run
 dispatch() {
-	local claims id dir prompt out err rc session name
+	local claims id dir prompt out err rc session name top
 	[ -x "$ISSUE" ] || return 0
 	mkdir -p "$STATE/prompts" && chmod 700 "$STATE" "$STATE/prompts" || return 0
 	reconcile
 	claims=$(issue take) || claims= # a claim file take cannot read must not keep tick from running
 	while IFS=$'\t' read -r id dir name <&3; do
 		[ -n "$id" ] || continue
-		dir=$(abspath "$dir") && inside_roots "$dir" ||
+		# a worktree holds the whole repository: its top folder must be inside the roots too
+		dir=$(abspath "$dir") && { top=$(repo_top "$dir") || top=$dir; } && inside_roots "$dir" && inside_roots "$top" ||
 			{ echo "agentd: claim $id: its repository folder is missing or outside agentd_roots" >&2; issue failed "$id"; continue; }
 		prompt=$(mktemp "$STATE/prompts/issue.XXXXXX") && err=$(mktemp "$STATE/prompts/stderr.XXXXXX") ||
 			{ rm -f -- "$prompt"; issue requeue "$id"; continue; }
