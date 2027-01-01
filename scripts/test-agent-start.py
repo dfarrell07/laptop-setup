@@ -2683,6 +2683,31 @@ class AgentStartTrust(AgentStartBase):
         self.assertEqual(held, [f'trusted_add={second}'], result.stderr)
         self.assertEqual([t for t in self.trusted(state) if t in (str(first), str(second))], [str(second)])
 
+    def test_a_cleanup_that_takes_back_one_grant_and_not_the_next_keeps_only_the_next_on_record(self):
+        state = self.trust_state()
+        src = self.repo()
+        first, second = (self.work / n for n in ('first-extra', 'second-extra'))
+        first.mkdir(mode=0o700)
+        second.mkdir(mode=0o700)
+        (self.bin / 'claude').write_text('#!/bin/bash\necho "Select login method:"\nexec sleep 300\n')
+        killed, count = self.home / 'killed', self.home / 'lists'
+        tmux = (self.bin / 'tmux').read_text()
+        # after the kill the start's own check and the first revoke get an answer, the second revoke none: the first grant is taken back, the second not
+        (self.bin / 'tmux').write_text(tmux.replace('\n', f'\ncase "$*" in *kill-session*) touch {killed} ;; *list-sessions*) if [ -e {killed} ]; then '
+                                       f'n=$(cat {count} 2>/dev/null || echo 0); echo $((n + 1)) > {count}; '
+                                       '[ "$n" -lt 2 ] || { echo "protocol version mismatch" >&2; exit 1; }; fi ;; esac\n', 1))
+        result = self.start(*self.run_args(extra=['--no-worktree', '--add-dir', str(first), '--add-dir', str(second)], dir=src),
+                            AGENT_START_LAUNCH_WAIT='3', AGENT_START_SETTLE='10')
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        kept = list(self.state().glob('*/meta'))
+        self.assertEqual(len(kept), 1, result.stderr)
+        held = [line for line in kept[0].read_text().splitlines() if line.startswith('trusted_add=')]
+        self.assertEqual(held, [f'trusted_add={second}'], result.stderr)
+        self.assertEqual([t for t in self.trusted(state) if t in (str(first), str(second))], [str(second)])
+        (self.bin / 'tmux').write_text(tmux)
+        self.start('reap')
+        self.assertEqual(self.trusted(state), [])
+
     def test_a_refused_extra_folder_keeps_the_record_of_earlier_grants_when_tmux_cannot_say_who_holds_them(self):
         self.refused_extra_folder_while_tmux_cannot_say([], lambda s: ['reap'])
 

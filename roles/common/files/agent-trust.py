@@ -81,9 +81,11 @@ def codex_declined(text, dirs):
     except ValueError:  # the editor reports a file that does not parse
         return False
     # the tools key trust by the resolved path, so a table naming a link is the owner's word for its target too
-    listed = {os.path.realpath(key): value for key, value in projects.items()} | projects
-    return any(path in listed and not (isinstance(listed[path], dict) and listed[path].get('trust_level') == 'trusted')
-               for path in dirs)
+    refused = set()
+    for key, value in projects.items():
+        if not (isinstance(value, dict) and value.get('trust_level') == 'trusted'):
+            refused.update((key, os.path.realpath(key)))
+    return any(path in refused for path in dirs)
 
 
 def agy(text, dirs):
