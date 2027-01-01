@@ -278,7 +278,7 @@ def forecast(data, x, y, width, along, now=None):
         out.append(label(x, y + (12 if shore else 26), 'N↑', 20, 10, DIM))
     if shore:
         out += [label(x, y + 24, 'on', 20, 10, water), label(x, y + 36, 'off', 20, 10, sand)]
-    left = x + 20  # wind key
+    left, nearest = x + 20, True  # right edge of the wind key or the last column
     for hour in hours:
         at, when = hour['at'], hour['when']
         px = along(at)
@@ -288,14 +288,15 @@ def forecast(data, x, y, width, along, now=None):
             rain = 16 * clamp(hour['rain'])
             bar = box(clamp(px - 2, x, x + width - 4), foot - rain, 4, rain, water)
             out.append('<g class="rain" opacity=".3">' + bar + '</g>')
-        # Nudge whole columns past the key and one another, without moving the rain or clock.
-        if now is not None and at < now and px - 18 < left:
-            continue  # don't push the next forecast aside for a past one
+        # Only the next forecast may move off its time, to clear the key; any other column that collides is left out.
+        ahead = now is None or at >= now
         wide = 6 * max(len(hour['temp']), len(hour.get('mph', '')))  # 10 px type, as in fit()
-        if left + 18 + wide > x + width:
+        if ahead and nearest:
+            px = max(px, left + 18)
+        nearest = nearest and not ahead
+        if px - 18 < left or px + wide > x + width:  # never shifted left at the far edge either
             continue
-        px = clamp(px, left + 18, x + width - wide)
-        left = px + wide
+        left = px + 18  # an icon's width; true-time columns are spaced at least this well
         if 'icon' in hour:
             out.append(sky_icon(hour['icon'], px - 18, y))
         out.append(label(px - 1, y + 12, hour['temp'], 26, 10))

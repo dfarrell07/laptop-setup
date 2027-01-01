@@ -179,7 +179,8 @@ class RenderTests(unittest.TestCase):
         noon = now + 300
         hours = [{"at": noon, "temp": "-12°", "icon": "cloud.bolt.rain.fill", "mph": "45", "from": 90,
                   "shore": "on", "rain": .9},
-                 {"at": noon + 10800, "temp": "8°", "icon": "sun.max.fill", "mph": "6"}]
+                 {"at": noon + 10800, "temp": "8°", "icon": "sun.max.fill", "mph": "6"},
+                 {"at": noon + 32400, "temp": "9°", "icon": "moon.fill", "mph": "5"}]
         tide = dict(ROWS[2]["chart"], start=now - 7200, end=now + 26 * 3600, hours=hours,
                     runs=[[[now - 7200, 1], [noon, 2], [now + 26 * 3600, 3]]], marks=[])
         beach = dict(title="Beach", scene={}, rows=[dict(chart=tide)])
@@ -187,13 +188,14 @@ class RenderTests(unittest.TestCase):
             with self.subTest(width=width), patch("time.time", return_value=now):
                 root = ET.fromstring(scene.render(dict(cards=[beach, BOARD["cards"][1]]), width, 799))
                 labels = {t.text: float(t.get("x")) for t in root.iter(SVG + "text")}
-                self.assertTrue({"N↑", "on", "off", "-12°", "45", "8°", "6"} <= labels.keys())
-                storm, sun = [float(g.get("transform").split("(")[1].split()[0])
+                self.assertTrue({"N↑", "on", "off", "-12°", "45", "9°", "5"} <= labels.keys())
+                self.assertEqual("8°" in labels, width > 1536)  # left out where it collides, never pushed later
+                storm, moon = [float(g.get("transform").split("(")[1].split()[0])
                               for g in root.findall(".//*[@data-icon]")]
                 self.assertIsNotNone(root.find(".//*[@data-icon='cloud.bolt.rain.fill']"))
                 self.assertIn("rotate(270)", root.find(".//*[@class='wind']").get("transform"))
                 self.assertGreaterEqual(storm, labels["N↑"] + 18)
-                self.assertGreaterEqual(sun, labels["-12°"] + 24)
+                self.assertGreaterEqual(moon - 18, storm + 18)
                 peak = float(root.find(f".//{SVG}polyline").get("points").split()[1].split(",")[0])
                 rain = root.find(f".//*[@class='rain']/{SVG}rect")
                 self.assertAlmostEqual(float(rain.get("x")) + 2, peak, delta=.1)
