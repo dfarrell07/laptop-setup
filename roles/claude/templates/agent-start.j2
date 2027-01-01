@@ -2431,24 +2431,6 @@ EOF4
 	rm -rf -- "$sdir"
 }
 
-# stop --if-no-typing: end the session before anything of it is removed, and leave it all when tmux did not. Only a failed
-# kill asks tmux again (after the last session a new question to the server can fail). The screen is taken first, and kept
-# only once the session is gone.
-kill_confirmed() {
-	local s=$1 screen harness
-	harness=$(harness_of "$s")
-	screen=$(t capture-pane -p -t "=$s:" 2>/dev/null | tail -n 50 | cut -c 1-300)
-	if ! t kill-session -t "=$s" 2>/dev/null; then
-		load_live
-		if alive "$s"; then
-			unlock
-			die "refused: tmux did not end $s (agent-start stop $s ends it anyway)"
-		fi
-	fi
-	[ -z "$screen" ] || [ -e "$STATE/$s/screen.log" ] || printf '%s\n' "$screen" > "$STATE/$s/screen.log"
-	end_harness "$s" "$harness"
-}
-
 # The first STUCK_SCREENS phrase of harness $1 that screen file $2 shows (and prompt file $3 does not hold)
 stuck_screen() {
 	local line p
@@ -3101,7 +3083,6 @@ stop)
 			unlock
 			die "refused: tmux did not say who is attached to $2 (agent-start stop $2 ends it anyway)"
 		fi
-		! alive "$2" || kill_confirmed "$2"
 	fi
 	cleanup "$2" || { unlock; die "refused: $2 may still be running; its state is kept (agent-start status $2)"; }
 	log "stop $2" ;;
