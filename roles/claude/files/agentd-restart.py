@@ -38,7 +38,7 @@ PENDING_FOR = 6 * 3600  # seconds an unfinished restart is still put right
 TAIL = 4 << 20  # bytes of the transcript read for turns since the marker
 NAME = re.compile(r"[0-9a-f]{16}\.json")
 FIELDS = {"session_id": str, "session_name": str, "pid": int, "cwd": str, "transcript": str, "handoff": str,
-          "rev": str, "at": int}
+          "rev": str}  # and "at", a time (int or float, see number)
 
 
 def load(tool):
@@ -100,7 +100,7 @@ def turns_since(transcript, at):
             continue
         except RecursionError:  # nested past what the decoder reads: whether it is a turn is unknown
             raise Refused("a transcript record cannot be read")
-        return when > at + 1  # AT is whole seconds
+        return when > at  # the hook runs after the last turn it saw, and AT is its time to the fraction
     return True  # no turn found at all: not the transcript the marker was written from
 
 
