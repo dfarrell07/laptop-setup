@@ -297,9 +297,15 @@ class RestartTests(unittest.TestCase):
             bad = good.parent / (str(index) * 16 + '.json')  # sorts before the valid marker
             bad.write_text(json.dumps(dict(body, **{field: value})))
             bad.chmod(0o600)
-        gone = good.parent / ('f' * 15 + '0.json')  # no "at" at all
+        gone = good.parent / ('0' * 15 + '1.json')  # no "at" at all
         gone.write_text(json.dumps({key: value for key, value in body.items() if key != 'at'}))
         gone.chmod(0o600)
+        odd = self.home / 'odd-target'
+        os.mkdir(os.fsencode(odd) + b'-\xff')  # a folder whose name is not UTF-8, reached by an ordinary symlink
+        os.symlink(os.fsencode(odd) + b'-\xff', self.home / 'odd-link')
+        linked = good.parent / ('0' * 15 + '2.json')
+        linked.write_text(json.dumps(dict(body, cwd=str(self.home / 'odd-link'))))
+        linked.chmod(0o600)
         result = self.run_it()
         self.assertEqual(result.returncode, 0, result.stderr[-500:])
         self.assertIn(f'{NAME} restarted fresh as {NEW}', result.stdout)
@@ -311,6 +317,7 @@ class RestartTests(unittest.TestCase):
         self.assertEqual((self.calls(), self.left()), ([], ['.json']))
 
     def test_a_turn_in_the_second_the_marker_was_written_counts_and_the_turn_before_it_does_not(self):
+        self.now = int(self.now) + 0.5  # both turns in the marker's own second, on either side of its time
         self.entries(('assistant', -0.4), ('user', 0.4))
         self.marker()
         self.assertIn('worked again', self.run_it('--dry-run').stdout)

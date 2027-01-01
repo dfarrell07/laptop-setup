@@ -108,7 +108,11 @@ def own_files(marker, record):
     """Gone unless the marker names this session's own handoff and transcript: another's would hand it that work, or
     hide its turns."""
     owner = (record["name"].strip(), marker["cwd"])
-    if marker["handoff"] != str(handoffs.path_for(marker["cwd"], owner=owner)):
+    try:
+        named = str(handoffs.path_for(marker["cwd"], owner=owner))
+    except UnicodeError:  # a folder that resolves (a symlink) to a name that is not UTF-8
+        raise Gone("the marker's folder has a name that cannot be read")
+    if marker["handoff"] != named:
         raise Gone("the marker does not name this session's handoff")
     transcript = os.path.realpath(marker["transcript"])
     projects = os.path.realpath(os.path.join(record["config_dir"], "projects")) + os.sep
