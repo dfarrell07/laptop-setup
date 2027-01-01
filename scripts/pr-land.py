@@ -2,7 +2,7 @@
 """pr-land: wait for a pull request's checks, rerun the known flaky ones, merge the reviewed head, print the merge sha.
 
     scripts/pr-land.py 407 --reviewed-head SHA --base main  # pin the base seen at review
-    scripts/pr-land.py 113 --reviewed-head SHA --repo OWNER/NAME   # another repo
+    scripts/pr-land.py 113 --reviewed-head SHA --base main --repo OWNER/NAME   # another repo
     scripts/pr-land.py 407 --no-merge          # wait for green checks without merging
 
 Exit codes: 0 merged (or only waited, with --no-merge), 1 checks failed, review no longer matches, or merge refused,
@@ -10,8 +10,8 @@ Exit codes: 0 merged (or only waited, with --no-merge), 1 checks failed, review 
 The last line on success is `MERGED <repo>#<number> <sha>`: the sha to hand to whoever applies the change elsewhere.
 Only `gh` is needed. Failed checks whose name matches --rerun-re (default: the network-bound jobs that flake) are rerun
 with `gh run rerun --failed`, at most --reruns times per head commit. Required checks and aggregate jobs must report
-success. Required checks that have yet to register count as pending. The base must still match the first view of the PR
-(or --base, when supplied) before each merge attempt and on confirmation. GitHub only pins the head atomically:
+success. Required checks that have yet to register count as pending. Merging requires both --reviewed-head and --base.
+The base must match before each merge attempt and on confirmation. GitHub only pins the head atomically:
 a retarget in between can be reported after the merge but cannot be prevented or undone here.
 What it waits for is printed when it changes, a job no runner has started marked (queued); a queued job is only waited
 for. While one is queued, runs of this PR that a newer run for its current head replaced are cancelled (not with
@@ -65,22 +65,30 @@ def latest_runs(repo, head, number):
     path = 'repos/{owner}/{repo}' if not repo else f'repos/{repo}'
     done = gh(['api', f'{path}/actions/runs?head_sha={head}&per_page=100', '--paginate', '--slurp'])
     runs = (run for page in json.loads(done.stdout) for run in page['workflow_runs'])
-    newest, out = {}, {}
+    newest, out, unlinked = {}, {}, set()
     for run in sorted(runs, key=lambda run: -run['id']):
         prs = run.get('pull_requests') or []
+        run_id = str(run['id'])
+        if run['event'] == 'pull_request' and not prs:
+            unlinked.add(run_id)
         repo_id = (run.get('repository') or {}).get('id')
         if run['event'] != 'pull_request' or len(prs) != 1 or not repo_id or prs[0].get('number') != number or (
                 ((prs[0].get('base') or {}).get('repo') or {}).get('id') != repo_id):
-            continue  # no unambiguous link to this PR
-        out[str(run['id'])] = newest.setdefault(run['workflow_id'], run)
-    return out
+            out[run_id] = None  # known run, but no unambiguous link to this PR
+            continue
+        out[run_id] = newest.setdefault(run['workflow_id'], run)
+    return out, unlinked
 
 
-def checks(items, latest, needed):
+def rollup_jobs(items):
     jobs = []
     for item in items:
         match = re.search(r'/actions/runs/(\d+)', item.get('detailsUrl') or '')
         jobs.append((item.get('name') or item.get('context'), match.group(1) if match else None, item))
+    return jobs
+
+
+def checks(jobs, latest, needed):
     seen = {(name, run) for name, run, _ in jobs}
     needed = needed | {name for name, _ in seen if name in AGGREGATES}
     missing = needed.copy()
@@ -175,13 +183,14 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
     awaiting_reset, stale, policy_waits = False, 0, 0
     lookups = 0
     shown, cancelled = None, set()
+    refreshed = False
     head = None
     while True:
         if head is None:
             data = view(number, repo)
         else:
             needed = required(repo, base)
-            latest = latest_runs(repo, head, number)
+            latest, unlinked = latest_runs(repo, head, number)
             # Read the rollup after Actions so a completed replacement has a chance to appear.
             data = view(number, repo, snapshot=True)
         if data['state'] == 'CLOSED':
@@ -205,8 +214,17 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
             say('cannot read the required checks of the base branch: retry later')
             return 3
         items = data.get('statusCheckRollup') or []
-        waiting_jobs, bad = checks(items, latest, needed or set())
+        rollup = rollup_jobs(items)
+        unknown = {run for _, run, _ in rollup if run and run not in latest}
+        if unknown and not refreshed:
+            # A replacement may have started between the Actions and PR reads. Refresh both once before polling.
+            refreshed = True
+            continue
+        refreshed = False
+        waiting_jobs, bad = checks(rollup, latest, needed or set())
         pending = list(dict.fromkeys(name for name, _ in waiting_jobs))
+        if unknown:
+            pending.append('Actions run metadata for ' + ', '.join(sorted(unknown)))
         if not items and not args.allow_no_checks:
             pending.append('(no checks reported yet)')
         if data.get('mergeable') == 'UNKNOWN':
@@ -233,6 +251,9 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
             held = {item['name'] for item in items if item.get('status') not in (None, 'IN_PROGRESS', 'COMPLETED')}
             waiting = ', '.join(f'{name} (queued)' if name in held else name
                                 for name in ([n for n in pending if n not in AGGREGATES] or pending))
+            for name, run, item in rollup:
+                if run in unlinked and (name, None) in waiting_jobs and item.get('conclusion') == 'SUCCESS':
+                    waiting += f' ({name} ignored because run {run} lists no pull request)'
             if clock() >= deadline:
                 say(f'timed out waiting for: {waiting}')
                 return 3
@@ -299,7 +320,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('number', type=int)
     parser.add_argument('--repo', help='OWNER/NAME (default: the repo of the current directory)')
-    parser.add_argument('--base', help='base branch seen at review (default: the first base observed)')
+    parser.add_argument('--base', help='base branch seen at review (required to merge)')
     parser.add_argument('--no-merge', action='store_true', help='only wait for green checks')
     parser.add_argument('--allow-no-checks', action='store_true', help='allow an empty rollup when no checks are required')
     parser.add_argument('--timeout', type=float, default=3600, help='seconds to wait for checks (default 3600)')
@@ -307,10 +328,12 @@ def main(argv=None):
     parser.add_argument('--reruns', type=int, default=2, help='reruns of flaky failed jobs per head commit (default 2)')
     parser.add_argument('--rerun-re', default=DEFAULT_RERUN_RE, help='names of jobs worth a rerun when they fail')
     parser.add_argument('--method', choices=('rebase', 'squash'), default='rebase')
-    parser.add_argument('--reviewed-head', help='full commit SHA reviewed for merge')
+    parser.add_argument('--reviewed-head', help='full commit SHA reviewed (required to merge)')
     args = parser.parse_args(argv)
     if not args.no_merge and not args.reviewed_head:
         parser.error('--reviewed-head SHA is required to merge')
+    if not args.no_merge and not args.base:
+        parser.error('--base BRANCH is required to merge')
     try:
         return land(args)
     except (RuntimeError, OSError, ValueError) as error:
