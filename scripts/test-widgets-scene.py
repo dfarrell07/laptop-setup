@@ -190,12 +190,12 @@ class RenderTests(unittest.TestCase):
                 labels = {t.text: float(t.get("x")) for t in root.iter(SVG + "text")}
                 self.assertTrue({"N↑", "on", "off", "-12°", "45", "9°", "5"} <= labels.keys())
                 self.assertEqual("8°" in labels, width > 1536)  # left out where it collides, never pushed later
-                storm, moon = [float(g.get("transform").split("(")[1].split()[0])
+                storm, second, *_ = [float(g.get("transform").split("(")[1].split()[0])
                               for g in root.findall(".//*[@data-icon]")]
                 self.assertIsNotNone(root.find(".//*[@data-icon='cloud.bolt.rain.fill']"))
                 self.assertIn("rotate(270)", root.find(".//*[@class='wind']").get("transform"))
                 self.assertGreaterEqual(storm, labels["N↑"] + 18)
-                self.assertGreaterEqual(moon - 18, storm + 18)
+                self.assertGreaterEqual(second - 18, storm + 18)
                 peak = float(root.find(f".//{SVG}polyline").get("points").split()[1].split(",")[0])
                 rain = root.find(f".//*[@class='rain']/{SVG}rect")
                 self.assertAlmostEqual(float(rain.get("x")) + 2, peak, delta=.1)
