@@ -514,7 +514,7 @@ def main(argv):
     opts = parser.parse_args(argv[1:])
     markers = Path(home, ".local/state/agent-handoff/restart-ready")
     linked = markers.is_symlink()  # never followed: it could lead anywhere
-    found = sorted(p for p in markers.glob("*.json") if NAME.fullmatch(p.name)) if markers.is_dir() and not linked else []
+    found = sorted(p for p in markers.glob("*.json") if NAME.fullmatch(p.name)) if not linked and markers.is_dir() else []
     env = os.environ.get
     opts.state = env("AGENTD_AGENT_START_STATE", os.path.join(home, ".local/state/agent-start"))
     opts.agent_start = env("AGENTD_AGENT_START", os.path.join(home, ".local/bin/agent-start"))
