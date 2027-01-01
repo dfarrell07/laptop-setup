@@ -2042,6 +2042,22 @@ class AgentStartListStopReap(AgentStartBase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)  # nothing read says nothing is wrong
         self.assertLess(time.monotonic() - begun, 14)  # not the shim's 25
 
+    def test_the_cleanup_of_a_failed_start_does_not_wait_on_a_tmux_that_stops_answering_and_leaves_the_session(self):
+        # the harness shows a login screen, so the start ends its session; tmux then hangs on the kill: that says nothing of
+        # the session, which stays (with its record) for whoever looks next, and the start is not held past its limit
+        (self.bin / 'claude').write_text('#!/bin/bash\necho "Select login method:"\nexec sleep 300\n')
+        launched = self.state() / S / 'launched'
+        tmux = (self.bin / 'tmux').read_text()
+        (self.bin / 'tmux').write_text(tmux.replace(
+            '\n', f'\n[ ! -e {launched} ] || case "$*" in *kill-session*) sleep 25; exit 1 ;; esac\n', 1))
+        begun = time.monotonic()
+        result = self.start(*self.run_args(extra=['--no-worktree']), AGENT_START_LAUNCH_WAIT='3', AGENT_START_SETTLE='10')
+        self.assertLess(time.monotonic() - begun, 20)  # not the shim's 25
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn(f'left in place: {S}', result.stderr)
+        self.assertEqual(self.sessions(), [S])
+        self.assertTrue((self.state() / S / 'meta').exists())
+
     def test_a_start_fails_when_its_session_is_gone_right_after_it_began(self):
         # the harness outlives its tmux server (it ignores the hangup) and the launcher does not: nothing notes an exit
         (self.bin / 'claude').write_text('#!/bin/bash\ntrap "" HUP\n'
