@@ -599,6 +599,11 @@ final class BoardView: NSView {
         var placed: [(Card, NSRect)] = []
         var cards = cards
         stretch = 0
+        // the beach's warnings all lead its rows: a cut takes the last ones
+        func warns(_ row: Row) -> Bool { row.color == "warn" || row.color == "bad" }
+        for i in cards.indices where cards[i].scene != nil {
+            cards[i].rows = cards[i].rows.filter(warns) + cards[i].rows.filter { !warns($0) }
+        }
         if bounds.height < 800 { cards = cards.map { compact($0, scenic) } }
         // edge to edge: no margin around the columns, only a gap between them
         let beside = bounds.width - scenic - narrow - gap * 2, three = beside >= 600  // else too narrow to read a list in
@@ -1406,6 +1411,7 @@ extension BoardView {
         turn.translateX(by: center.x, yBy: center.y)
         turn.rotate(byDegrees: CGFloat(moon.limb ?? 90) - 90)  // drawn lit on the right; the view is flipped: clockwise
         turn.concat()
+        let alpha = alpha * min(0.05 + CGFloat(moon.lit ?? 1) / 0.08, 1)  // a new moon is all but unseen
         rgb(0x6c7086, 0.45 * alpha).setFill()
         NSBezierPath(ovalIn: NSRect(x: -r, y: -r, width: r * 2, height: r * 2)).fill()
         let edge = NSBezierPath(), inner = r * CGFloat(1 - 2 * (moon.lit ?? 1))  // where the shadow's edge crosses the middle
@@ -1421,7 +1427,7 @@ extension BoardView {
         edge.close()
         rgb(0xf5e9cf, alpha).setFill()
         edge.fill()
-        rgb(0xf5e9cf, 0.4 * alpha).setStroke()  // a new moon's too
+        rgb(0xf5e9cf, 0.4 * alpha).setStroke()
         NSBezierPath(ovalIn: NSRect(x: -r, y: -r, width: r * 2, height: r * 2)).stroke()
         NSGraphicsContext.restoreGraphicsState()
     }
@@ -1468,7 +1474,7 @@ extension BoardView {
             draw()
             NSGraphicsContext.restoreGraphicsState()
         }
-        let up = scene.sun?.up ?? 20, cloud = min(max(scene.air?.cloud ?? 0, 0), 1)
+        let up = scene.sun?.up ?? 20, cloud = min(max(scene.air?.cloud ?? 1, 0), 1)  // no reading: not a clear sky
         let light = ease((up + 10) / 18), dark = ease((-up - 4) / 8)
         let life = scene.life ?? [], kind = scene.air?.kind ?? "", speed = scene.wind?.speed ?? 0
         // where the wind blows, as seen: to the right (1) or the left (-1), and out to sea (1) or in from it (-1)
@@ -1580,7 +1586,7 @@ extension BoardView {
             }
         }
         let height = CGFloat(min(max(scene.waves?.height ?? 0, 0), 9))
-        for i in 0..<(scene.waves == nil ? 0 : min(1 + Int(height), 4)) {  // breakers: more and higher ones in a higher sea
+        for i in 0..<(height > 0 ? min(1 + Int(height), 4) : 0) {  // breakers: more and higher ones in a higher sea
             let y = water - (9 + CGFloat(i) * 10) * k, thick = min(1.2 + height * 0.45, 4.5) * (1 - CGFloat(i) * 0.18) * k
             if y - thick * 3 < horizon + 16 { continue }  // no surf in the sky where the sea is narrow
             let line = shore(y)
@@ -1617,14 +1623,19 @@ extension BoardView {
             let left = color.withAlphaComponent(body.below ? 0.35 : 0.7)
             for run in body.ahead ?? [] { stroke(run.filter { $0.count > 1 }.map { place($0[0], $0[1]) }, left, 1.3, dash: [0.5, 4.5]) }
         }
+        let warm = rgb(0xffe0a0), pale = rgb(0xdfe3f5)
         func sun(_ p: NSPoint) {
+            if scene.air == nil {  // the sky is not known (it may be a storm): where the sun is, and no sunshine
+                warm.setStroke()
+                NSBezierPath(ovalIn: NSRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8)).stroke()
+                return
+            }
             let color = mix(0xffb27a, 0xffe9a8, up / 18), bright = CGFloat(1 - cloud * 0.4)
             NSGradient(starting: color.withAlphaComponent(0.5 * bright), ending: color.withAlphaComponent(0))!
                 .draw(fromCenter: p, radius: 0, toCenter: p, radius: 38 * k, options: [])
             color.withAlphaComponent(bright).setFill()
             NSBezierPath(ovalIn: NSRect(x: p.x - 9 * k, y: p.y - 9 * k, width: 18 * k, height: 18 * k)).fill()
         }
-        let warm = rgb(0xffe0a0), pale = rgb(0xdfe3f5)
         let bodies = [(scene.sun, warm, false), (scene.moon, pale, true)].compactMap { b in b.0.map { ($0, b.1, b.2) } }
         NSGraphicsContext.saveGraphicsState()
         NSBezierPath(rect: NSRect(x: x0, y: y0, width: w, height: horizon - y0)).addClip()
@@ -1655,7 +1666,7 @@ extension BoardView {
                 for i in 0..<14 {
                     let y = horizon + 2 + (water - horizon) * CGFloat(i) / 14, long = (3 + CGFloat(i) * 0.9) * (0.6 + scatter(i, 13))
                     let x = p.x + (scatter(i, 14) - 0.5) * (4 + CGFloat(i))
-                    stroke([NSPoint(x: x - long, y: y), NSPoint(x: x + long, y: y)], color.withAlphaComponent((isMoon ? 0.3 : 0.5) * CGFloat(1 - cloud)), 1.4)
+                    stroke([NSPoint(x: x - long, y: y), NSPoint(x: x + long, y: y)], color.withAlphaComponent((isMoon ? 0.3 * CGFloat(body.lit ?? 1) : 0.5) * CGFloat(1 - cloud)), 1.4)
                 }
                 NSGraphicsContext.restoreGraphicsState()
             }
@@ -1830,7 +1841,7 @@ extension BoardView {
             note(text, at)
             taken.append(NSRect(x: at.x, y: at.y, width: wide, height: 15))
         }
-        inhabit(life, k, [
+        inhabit(life.filter { $0.icon != "osprey" || up > -0.833 }, k, [  // the osprey hunts by sight
             .sky: NSRect(x: x0 + 8, y: y0 + 56, width: w - 16, height: horizon - y0 - 62),
             .sea: NSRect(x: x0 + 8, y: horizon + 17, width: w - 16, height: water - horizon - 19),
             .edge: NSRect(x: x0 + w * 0.3, y: water - 6, width: w * 0.7 - 8, height: 26),
@@ -2154,6 +2165,12 @@ extension BoardView {
                 let far = { (spot: NSPoint) -> CGFloat in hypot(spot.x - goal.x, (spot.y - goal.y) * 2) }
                 let others: [NSPoint] = spots + level
                 spots = [goal] + others
+                if down >= 0.9 {  // a bottom fish never moves up for room: only along the bed, or to the list
+                    spots = ([goal] + level).map { spot in
+                        let floor = min(bed(spot.x), bed(spot.x + width)) - high - 3
+                        return NSPoint(x: spot.x, y: room.minY + down * max(floor - room.minY, 0))
+                    }
+                }
                 spots.sort { far($0) < far($1) }
             }
             for spot in spots {
