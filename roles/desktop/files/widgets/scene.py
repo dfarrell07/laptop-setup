@@ -7,7 +7,6 @@ nothing here. What does not fit a column is left out, and the column says how mu
 import time
 from dataclasses import dataclass
 from datetime import date, datetime
-from itertools import groupby
 from math import atan2, cos, degrees, hypot, isfinite, pi, radians, sin, sqrt
 from sys import float_info
 from xml.sax.saxutils import escape, quoteattr
@@ -45,16 +44,19 @@ def reading(data, text='', numbers='', flags='', required=''):
     return found if all(k in found for k in required.split()) else {}
 
 
-def tracks(runs):
-    def usable(p):
-        return len(sequence(p)) >= 2 and number(p[0]) and number(p[1])
-
+def tracks(runs, *, timed=False):
     for run in sequence(runs):
-        for valid, group in groupby(sequence(run), usable):
-            if valid:
-                points = [p[:2] for p in group]
+        points = []
+        for p in sequence(run):
+            valid = len(sequence(p)) >= 2 and number(p[0]) and number(p[1])
+            if not valid or (timed and points and p[0] <= points[-1][0]):
                 if len(points) >= 2:
                     yield points
+                points = []
+            if valid:
+                points.append(p[:2])
+        if len(points) >= 2:
+            yield points
 
 
 def read_scene(data):
@@ -96,7 +98,7 @@ def read_chart(data, now):
     if end <= start or high < low or not isfinite(end - start) or not isfinite(high - low):
         return None
     sea = data['kind'] == 'sea'
-    runs = list(tracks(data['runs']))
+    runs = [run for run in tracks(data['runs'], timed=True) if run[0][0] < end and run[-1][0] > start]
     marks, hours, sun = [], [], []
     for raw in data['marks']:
         mark = reading(raw, 'text detail', 'at value', required='at text value')
@@ -291,8 +293,9 @@ def chart(data, x, y, width, height, now=None):
         return place(at, first + (last - first) * ((at - a) / (b - a)))
 
     out = forecast(data, x, y, width, along) if combined else []
+    spot = None
     for run in data['runs']:
-        points, spot = [], None
+        points = []
         for before, after in zip(run, run[1:]):
             left, right = max(start, before[0]), min(end, after[0])
             if left >= right:
@@ -304,8 +307,8 @@ def chart(data, x, y, width, height, now=None):
                 spot = sample(now, before, after)
         if points:
             out.append(line(points, SEA, 2))
-        if spot:
-            out.append(dot(*spot, 3, PLAIN))
+    if spot:
+        out.append(dot(*spot, 3, PLAIN))
     if not combined and data['kind'] == 'sea' and now is not None and start <= now <= end:
         px = along(now)
         left = px + 3 + 24 > x + width

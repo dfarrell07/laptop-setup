@@ -186,6 +186,15 @@ class RenderTests(unittest.TestCase):
         self.assertEqual([line.get("points") for line in root.findall("polyline")],
                          ["0.0,68.0 20.0,61.0", "80.0,61.0 100.0,54.0"])
 
+    def test_non_increasing_tide_time_splits_the_curve_with_one_dot(self):
+        for at in (5, 4):
+            with self.subTest(at=at):
+                root = self.tide_chart([[0, 1], [5, 1], [at, 3], [10, 3]], now=5)
+                self.assertEqual([line.get("points") for line in root.findall("polyline")],
+                                 ["0.0,68.0 50.0,68.0", f"{at * 10}.0,54.0 100.0,54.0"])
+                self.assertEqual([(dot.get("cx"), dot.get("cy")) for dot in root.findall("circle")],
+                                 [("50.0", "54.0")])
+
     def test_combined_tide_dot_stays_inside_the_chart_span(self):
         for now in (-1, 0, 10, 11):
             with self.subTest(now=now):
@@ -215,6 +224,10 @@ class RenderTests(unittest.TestCase):
         label = root.find("text[.='now']")
         self.assertEqual(label.get("text-anchor"), "end")
         self.assertEqual(float(label.get("x")), 20 + 400 * .99 - 3)
+
+    def test_fully_clipped_runs_are_absent_before_layout(self):
+        chart = dict(ROWS[2]["chart"], runs=[[[-5, 1], [0, 2]], [[10, 2], [15, 3]]], marks=[])
+        self.assertIsNone(scene.read_chart(chart, now=5))
 
     def test_overflowing_time_span_is_absent_before_layout(self):
         chart = dict(ROWS[2]["chart"], start=-1e308, end=1e308, runs=[[[0, 1], [10, 3], [1e308, 3]]])
