@@ -1349,6 +1349,28 @@ class AgentHandoffTests(unittest.TestCase):
         time.sleep(0.5)
         self.assertEqual(log.read_text().count('append --area handoff'), 2)  # session 3 once; session 2 not again
 
+    def test_a_delayed_failure_mirror_does_not_copy_a_work_sessions_record_written_over_the_one_it_was_started_for(self):
+        """The copy runs in a process of its own and reads the shared record file when it gets to it: a work session's failure of the
+        same session id written meanwhile is not what the personal one asked to have copied."""
+        log = self.home / 'notes.log'
+        self.stop_failure(error='rate_limit')  # no notes tool yet: nothing is started
+        (record,) = self.failures()
+        asked = hashlib.sha256(record.read_bytes()).hexdigest()
+        self.env['CLAUDE_CODE_USE_VERTEX'] = '1'
+        self.stop_failure(error='server_error')
+        del self.env['CLAUDE_CODE_USE_VERTEX']
+        self.assertIn('server_error', record.read_text())
+        tool = self.home / '.local/bin/agent-notes'
+        tool.parent.mkdir(parents=True)
+        tool.write_text(f'#!/bin/sh\nif [ "$1" = status ]; then echo \'{{"configured": true, "machine": "m1"}}\'; exit 0; fi\n'
+                        f'echo "$*" >> {log}\ncat >> {log}\n')
+        tool.chmod(0o755)
+        self.run_it('mirror', 'failure', str(record), asked)  # the delayed worker, with the digest it was started for
+        self.run_it('mirror', 'failure', str(record))  # and one with none
+        self.assertFalse(log.exists(), log.read_text() if log.exists() else '')
+        self.run_it('mirror', 'failure', str(record), hashlib.sha256(record.read_bytes()).hexdigest())  # what it does copy
+        self.assertIn('server_error', log.read_text())
+
     def test_stop_failure_mirrors_an_ongoing_error_once_an_hour_with_a_current_time(self):
         log = self.home / 'notes.log'
         tool = self.home / '.local/bin/agent-notes'

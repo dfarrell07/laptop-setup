@@ -336,7 +336,11 @@ def mirror_run(kind, path, rev="", session=""):
             if (p.is_symlink() or FAILURES.is_symlink() or p.parent.resolve() != FAILURES.resolve()
                     or not re.fullmatch(r"[0-9a-f]{16}", p.stem)):
                 return
-            item, event, payload = f"{info['machine']}:stop-failure:{p.stem}", "item", json.loads(p.read_text())
+            data = p.read_bytes()
+            # the record is the one this copy was started for, not what a later failure of the session (a work one too) wrote over it
+            if hashlib.sha256(data).hexdigest() != rev:
+                return
+            item, event, payload = f"{info['machine']}:stop-failure:{p.stem}", "item", json.loads(data)
         elif kind == "item":
             data = p.read_bytes()
             # the mark is looked for after the read: a work session is marked before it can write the file
@@ -1122,8 +1126,9 @@ def stop_failure(hook):
     body["mirrored_at"] = mirrored_at if repeat else body["at"]
     fd, tmp = tempfile.mkstemp(dir=FAILURES, suffix=".tmp")
     try:
+        text = json.dumps(body)
         with os.fdopen(fd, "w") as f:
-            f.write(json.dumps(body))
+            f.write(text)
         os.replace(tmp, path)
     except OSError:
         try:
@@ -1138,7 +1143,7 @@ def stop_failure(hook):
         except OSError:
             pass
     if not repeat:
-        mirror("failure", path)
+        mirror("failure", path, hashlib.sha256(text.encode()).hexdigest())
 
 
 def stop_output(hook):
