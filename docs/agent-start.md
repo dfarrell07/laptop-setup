@@ -487,9 +487,8 @@ new session decides whether to hold it, not when one decides whether to take it 
 withdrawn, as the flag only (an entry that existed before keeps its other fields, and the entry stays with the flag false).
 A run killed between a grant and the write that records it leaves that one grant with no line for `reap` to take back: it
 stays trusted. That is accepted on purpose, since a line written before the grant could make `reap` withdraw a trust the
-user gave meanwhile, which `reap` never does. An extra folder with agent files in it (`.claude`, `CLAUDE.md`, `.mcp.json`, and the rest
-`--dir` is refused for) that is not trusted is refused with exit 1 and nothing granted, naming the `--add-dir` as you passed
-it, unless a person is at the terminal to answer. Codex and agy show no such question for `--add-dir` (agy read a file in an
+user gave meanwhile, which `reap` never does. An extra folder that passes the ownership and permission checks is trusted until stop even when
+it holds agent files (`.claude`, `CLAUDE.md`, `.mcp.json`, ...), as `--dir` is (see Folder trust). Codex and agy show no such question for `--add-dir` (agy read a file in an
 extra folder at once; codex could not be started to see, its usage limit was reached), so nothing is granted for them.
 
 agent-start's own state, which holds every session's results and prompts, is refused like any home, and no exception is

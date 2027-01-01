@@ -2072,6 +2072,10 @@ class AgentStartListStopReap(AgentStartBase):
         self.assertEqual(result.returncode, 0)
         self.assertTrue(result.stdout.startswith('usage: agent-start run --pair'))
         self.assertNotIn('bypass', result.stdout.replace('Never bypass', ''))
+        # folders that pass the ownership checks are trusted whatever agent files they hold (the trust tests show it)
+        flat = re.sub(r'\s+', ' ', result.stdout)
+        self.assertNotIn('refuses one with agent files', flat)
+        self.assertNotIn('with no agent files is trusted', flat)
         self.assertEqual(self.start('bogus').returncode, 2)
 
     @unittest.skipUnless(shutil.which('shellcheck'), 'shellcheck not installed')
