@@ -206,8 +206,8 @@ status   one session's details: state, start time and age, then its recorded set
          harness exited
 attach   its screen (detach: C-b d)
 restart  like resume, but a new conversation in the same folder, flags and title, told to continue from the handoff
-         FILE (~/.local/state/agent-handoff/named-*.md). Claude sessions only; refused once a non-swarm session wrote its
-         result. Exit 3 when the new harness is logged out or out of quota, 124 when tmux gave no answer in time (nothing is
+         FILE (~/.local/state/agent-handoff/named-*.md). Claude sessions only; refused once a session wrote its
+         result, unless it is kept or swarm-owned (boot revival skips any with a result). Exit 3 when the new harness is logged out or out of quota, 124 when tmux gave no answer in time (nothing is
          rolled back), else 1 when it did not stay up
 resume   continue conversation UUID of a claude session this script started (a state directory in list), in the same folder,
          environment and flags, with no first message (claude --resume). A running harness gets SIGTERM and AGENT_START_RESUME_WAIT seconds

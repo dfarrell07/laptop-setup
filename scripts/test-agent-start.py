@@ -5545,6 +5545,15 @@ class AgentStartResume(AgentStartBase):
         self.assertEqual(self.sessions(), [S])
         self.assertEqual(len(self.calls()), 1)
 
+    def test_restart_takes_a_kept_session_that_wrote_its_result(self):
+        self.answers('open')
+        self.started('claude/personal', content='open', extra=['--keep'])
+        self.calls()
+        (self.state() / 'results').mkdir(exist_ok=True)
+        (self.state() / f'results/{S}.md').write_text('done\n')
+        result = self.start('restart', S, '--handoff', str(self.handoff()))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def answers(self, mark):
         """data-group answering the content question with mark."""
         self.data_group.write_text(f'#!/bin/sh\n[ "$1" = --dir ] && [ "$3" = --content ] || exit 2\necho {mark}\n')

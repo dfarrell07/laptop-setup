@@ -128,7 +128,8 @@ agent-start list | stalled | status S | attach S | stop [--if-no-typing] [--if-d
   manager addresses a session by its title. Only agent-start
   sessions are checked: a session started by hand or from the app can share a title. A session that has exited or ended
   but is not yet stopped or reaped holds no title, so `list` can show one title twice (`exited:0` and running). The
-  name S (`--name`) stays the id that `status`, `attach`, `stop` and `reap` take. The title is data: it is stored as
+  `--name` is the suffix of the session name S that run prints
+  (`session: S`): `status`, `attach` and `stop` take that full S (`reap` takes none). The title is data: it is stored as
   `title=` in the session's `meta` and passed as one argument, never through a shell string. Claude gets `--name T`
   instead of S, so `/resume` and Remote Control show it; every pair's tmux window is named T, so `attach` and the status
   line show it for Codex and agy too. `list` has a TITLE column (`-` when none) and `status` shows `title=`
@@ -359,7 +360,7 @@ does. It changes nothing and prints no screen text. A session counts only once i
 agent-start started: the same folder, sealed environment, mode, model, title and extra folders, with no first message (the
 conversation holds it). S must have a state directory here and a claude pair; any other session is refused, as are a
 tampered state directory, a folder that is gone and a bad id (a lowercase UUID). The caller names the conversation
-(`agentd-recover recover SELECTOR` reads it from `claude agents --json`); resume checks only its shape.
+(`agentd-recover resolve SELECTOR` prints its `id` and account, read from `claude agents --json`); resume checks only its shape.
 
 A running harness gets SIGTERM, only the child of the session's own `_launch`, and `AGENT_START_RESUME_WAIT` seconds
 (default 20) to end. If it stays, resume exits 1 and starts nothing: it never sends SIGKILL. A session whose process died
@@ -380,7 +381,7 @@ to read FILE and continue, names the original prompt file, and keeps `run`'s foo
 must be a named session's handoff: a plain `named-*.md` file directly in `~/.local/state/agent-handoff/`. With
 `--transcript T --size N` (an unattended caller) it also refuses when T is no longer N bytes or a key was pressed in a
 terminal attached to the session within the last hour (an open terminal alone does not
-count; a `tmux -CC` client does). A session that wrote its result is done and is refused (a swarm member excepted). It waits for the harness
+count; a `tmux -CC` client does). A session that wrote its result is done and is refused (a kept or swarm-owned one excepted; boot revival skips any with a result). It waits for the harness
 to stay up as `run` does: exit 3 when it sits at a sign-in or usage-limit screen, 1 when it exited. It prints the new
 harness's pid (`pid=N`). `agentd-restart` is its caller ([agent-config.md](agent-config.md) § "Restart before
 compaction"). Claude sessions only.
