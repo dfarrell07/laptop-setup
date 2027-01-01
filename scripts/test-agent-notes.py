@@ -1899,6 +1899,48 @@ class CrashAndJunk(NotesCase):
         self.assertEqual([r['id'] for r in self.m2.read('review')[1]], ['good'])
         self.assertEqual(json.loads(self.m1.run('status', '--json').stdout)['remote'], 'stuck')
 
+    def test_retry_refuses_an_obstructed_note_even_when_staged(self):
+        self.m2.append('review', 'remote', 'item', {})
+        (note,) = self.notes(self.m2)
+        rel = note.relative_to(self.m2.spool)
+        self.planted(rel, note.read_bytes(), self.m1)
+        self.m1.git('add', '--', str(rel))
+        self.m2.publish_spool()
+        dest = self.m1.repo / rel
+        dest.unlink()
+        for path in (dest, dest.parent):
+            path.symlink_to(self.base / 'missing')
+            done = self.m1.run('sync')
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertTrue(path.is_symlink())
+            path.unlink()
+            if path == dest:
+                dest.parent.rmdir()
+        done = self.m1.run('sync')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([r['id'] for r in self.m1.read('review')[1]], ['remote'])
+
+    def test_retry_preserves_readable_notes_when_a_later_note_differs(self):
+        for item in ('first', 'second'):
+            self.m2.append('review', item, 'item', {})
+        first, second = self.notes(self.m2)
+        rel = first.relative_to(self.m2.spool)
+        blob = first.read_bytes()
+        self.planted(rel, blob, self.m1)
+        conflict = second.relative_to(self.m2.spool)
+        self.planted(conflict, b'local edit', self.m1)
+        self.m2.publish_spool()
+        for _ in range(2):  # first untracked, then staged by the retry
+            done = self.m1.run('sync')
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertEqual([r['id'] for r in self.m1.read('review')[1]], ['first'])
+            self.assertEqual(self.m1.git('show', f':{rel}').stdout, blob)
+            self.assertEqual((self.m1.repo / conflict).read_bytes(), b'local edit')
+        (self.m1.repo / conflict).unlink()
+        done = self.m1.run('sync')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertCountEqual([r['id'] for r in self.m1.read('review')[1]], ['first', 'second'])
+
     def test_retry_after_a_partial_fast_forward_preserves_local_files(self):
         self.m1.append('facts', 'local', 'item', {})
         (note,) = self.notes(self.m1)

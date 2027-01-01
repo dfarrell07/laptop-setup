@@ -1201,29 +1201,31 @@ def tree_changes_ok(p, store, mid, base, sha, initial=False):
     return additions
 
 
-def clear_partial_checkout(p, mid, additions):
-    """Let the fast-forward recreate identical notes left on disk or staged by a previous retry."""
+def prepare_partial_checkout(p, mid, additions):
+    """Keep identical notes in place and let the fast-forward recreate only missing copies."""
     for path, oid in additions.items():
-        dest = p['repo'] / path
-        if any(os.path.islink(d) or (os.path.lexists(d) and not os.path.isdir(d)) for d in (dest.parent.parent, dest.parent)):
-            continue
-        exists = os.path.lexists(dest)
-        if exists and not plain_file(dest):
-            continue
         _, tracked, _ = git(p, mid, 'ls-tree', 'HEAD', '--', path)
         if tracked:
             continue
         _, staged, _ = git(p, mid, 'ls-files', '--stage', '-z', '--', path)
         if staged and staged != f'100644 {oid} 0\t{path}\0'.encode():
             raise SyncRefused(f'staged note differs from the remote ({path})')
-        if exists:
-            _, local, _ = git(p, mid, 'hash-object', '--no-filters', '--', path)
-            if local.decode().strip() != oid:
-                raise SyncRefused(f'checkout note differs from the remote ({path})')
-        if staged:
-            git(p, mid, 'update-index', '--force-remove', '--', path)
-        if exists:
-            dest.unlink()
+        dest = p['repo'] / path
+        try:
+            for directory in (dest.parent.parent, dest.parent):
+                if not stat.S_ISDIR(directory.lstat().st_mode):
+                    raise SyncRefused(f'checkout note directory is a link or a file ({path})')
+            if not stat.S_ISREG(dest.lstat().st_mode):
+                raise SyncRefused(f'checkout note is not a plain file ({path})')
+        except FileNotFoundError:
+            if staged:
+                git(p, mid, 'update-index', '--force-remove', '--', path)
+            continue
+        _, local, _ = git(p, mid, 'hash-object', '--no-filters', '--', path)
+        if local.decode().strip() != oid:
+            raise SyncRefused(f'checkout note differs from the remote ({path})')
+        if not staged:
+            git(p, mid, 'update-index', '--add', '--cacheinfo', '100644', oid, path)
 
 
 def pull_and_push(p, store, mid, tries):
@@ -1250,7 +1252,7 @@ def pull_and_push(p, store, mid, tries):
                     _, commit, _ = git(p, mid, 'commit-tree', tree.decode().strip(), '-p', 'HEAD', '-p', sha,
                                        '-m', 'Merge remote notes')
                     target = commit.decode().strip()
-                clear_partial_checkout(p, mid, additions)
+                prepare_partial_checkout(p, mid, additions)
                 git(p, mid, 'merge', '-q', '--ff-only', target)
             except Broken as e:
                 raise SyncRefused(f'the merge failed ({e})')
