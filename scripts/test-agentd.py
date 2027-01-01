@@ -4201,8 +4201,10 @@ class RoleAndSmokeTests(unittest.TestCase):
                 plist.write_text('x')
                 state = Path(name) / 'loaded'
                 state.write_text('1')
-                if look == 'first':
-                    script = 'case "$1" in print) echo "Bad request." >&2; exit 1;; esac; exit 0'
+                if look == 'first':  # only the first look fails: the check after it would pass alone
+                    seen = Path(name) / 'prints'
+                    script = (f'case "$1" in print) echo x >> "{seen}"; [ "$(wc -l < "{seen}")" -gt 1 ] && exit 113; '
+                              'echo "Bad request." >&2; exit 1;; esac; exit 0')
                 else:  # loaded at first, the unload works, and then the look fails
                     script = (f'case "$1" in bootout) rm -f "{state}"; exit 0;; print) [ -e "{state}" ] && exit 0; '
                               'echo "Bad request." >&2; exit 1;; esac; exit 0')
@@ -4212,6 +4214,8 @@ class RoleAndSmokeTests(unittest.TestCase):
                 self.assertTrue(plist.exists())
                 self.assertTrue((home / '.local/share/agent-manager/old.txt').exists())
                 self.assertFalse((home / '.local/share/agentd').exists())
+                if look == 'first':
+                    self.assertNotIn('bootout', (Path(name) / 'launchctl.log').read_text())
 
     def test_macos_stops_when_a_job_first_shows_as_loaded_after_the_first_look(self):
         with tempfile.TemporaryDirectory() as name:

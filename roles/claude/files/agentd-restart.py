@@ -513,12 +513,12 @@ def main(argv):
     parser.add_argument("--dry-run", action="store_true")
     opts = parser.parse_args(argv[1:])
     markers = Path(home, ".local/state/agent-handoff/restart-ready")
-    found = sorted(p for p in markers.glob("*.json") if NAME.fullmatch(p.name)) if markers.is_dir() else []
+    found = sorted(p for p in markers.glob("*.json") if NAME.fullmatch(p.name)) if markers.is_dir() and not markers.is_symlink() else []  # a link could lead anywhere
     env = os.environ.get
     opts.state = env("AGENTD_AGENT_START_STATE", os.path.join(home, ".local/state/agent-start"))
     opts.agent_start = env("AGENTD_AGENT_START", os.path.join(home, ".local/bin/agent-start"))
     opts.back_wait, opts.stay = int(env("AGENTD_BACK_WAIT", BACK_WAIT)), int(env("AGENTD_STAY", STAY))
-    opts.records = lambda: recover.load_records(recover.default_homes(), env("AGENTD_CLAUDE", "claude"))
+    opts.records = lambda failed=None: recover.load_records(recover.default_homes(), env("AGENTD_CLAUDE", "claude"), failed=failed)
     own = Path(home, ".local/state/agentd")
     own.mkdir(parents=True, exist_ok=True, mode=0o700)
     with open(own / "restart.lock", "w") as lock:
@@ -529,7 +529,8 @@ def main(argv):
             return 0 if opts.selector is None else 1
         try:
             ledger = Ledger(own / "restarts.json")
-            picked = None if opts.selector is None else recover.resolve(opts.selector, opts.records())
+            unlisted = []  # accounts whose listing failed: a selector that does not name its account may match a session there
+            picked = None if opts.selector is None else recover.resolve(opts.selector, opts.records(unlisted), unlisted)
             only = None if picked is None else (picked["id"], picked["pid"])
         except (Refused, ValueError, AssertionError, OSError) as why:
             print("agentd-restart: %s" % (why or "the restart ledger is unreadable"), file=sys.stderr)

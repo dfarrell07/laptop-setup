@@ -321,6 +321,15 @@ def mirror(kind, p, *extra):
         pass
 
 
+def failure_digest(data):
+    """What a failure record says, apart from when: a later failure of the same kind only moves its times, so a copy started for
+    the first still runs; a record another session or error wrote over it is a different digest."""
+    body = json.loads(data)
+    body.pop("at", None)
+    body.pop("mirrored_at", None)
+    return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+
+
 def mirror_run(kind, path, rev="", session=""):
     """Best effort: append to area handoff, id <machine>:<handoff file name>, the handoff (item) or that it was
     confirmed (ack, under the same id plus :ack, so the newest note under the id stays the handoff). The local file
@@ -338,7 +347,7 @@ def mirror_run(kind, path, rev="", session=""):
                 return
             data = p.read_bytes()
             # the record is the one this copy was started for, not what a later failure of the session (a work one too) wrote over it
-            if hashlib.sha256(data).hexdigest() != rev:
+            if failure_digest(data) != rev:
                 return
             item, event, payload = f"{info['machine']}:stop-failure:{p.stem}", "item", json.loads(data)
         elif kind == "item":
@@ -948,6 +957,8 @@ def restart_marker(hook, owner, p, reason, context, pid):
 
 def restart_live(session):
     """True while a marker under an hour old, or a claim under CLAIM_LIVES old, exists; older ones are removed."""
+    if MARKERS.is_symlink():
+        return False  # nothing is read or removed through a link planted where the markers live
     marker = restart_marker_path(session)
     for f, lives in ((marker, 3600), (marker.with_suffix(".claimed"), CLAIM_LIVES)):
         try:
@@ -963,7 +974,7 @@ def restart_cancel(session):
     """The session works again: a marker issued for it goes with the restart state, so a later restart starts from a
     fresh ask. Returns "claimed" when an executor renamed the marker to <hash>.claimed first: it owns the restart now.
     With no marker issued, the ask state stays (the cooldown and the three-ask cap still count)."""
-    if not isinstance(session, str) or not SESSION_ID.fullmatch(session):
+    if not isinstance(session, str) or not SESSION_ID.fullmatch(session) or MARKERS.is_symlink():
         return None
     marker = restart_marker_path(session)
     state_file = DIR / f"restart-{hashlib.sha256(session.encode()).hexdigest()}.json"
@@ -1000,7 +1011,7 @@ def restart_pending(hook):
     """A restart-ready marker written in the last RESTART_GRACE seconds: the session waits for its restart instead of
     being sent back to work (which would make the saved handoff stale). With no executor it works again after the grace."""
     session = hook.get("session_id")
-    if not isinstance(session, str):
+    if not isinstance(session, str) or MARKERS.is_symlink():
         return False
     try:
         return marker_fresh(restart_marker_path(session), RESTART_GRACE)
@@ -1144,7 +1155,7 @@ def stop_failure(hook):
         except OSError:
             pass
     if not repeat:
-        mirror("failure", path, hashlib.sha256(text.encode()).hexdigest())
+        mirror("failure", path, failure_digest(text))
 
 
 def stop_output(hook, p):
