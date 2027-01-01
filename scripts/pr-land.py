@@ -38,7 +38,10 @@ def gh(args, repo=None, check=True):
     return done
 
 
-def view(number, repo, fields='state,mergeable,headRefOid,baseRefName,statusCheckRollup,mergeCommit'):
+def view(number, repo, *, snapshot=False):
+    fields = 'state,headRefOid,baseRefName,mergeCommit'
+    if snapshot:
+        fields += ',mergeable,statusCheckRollup,mergeStateStatus'
     # the API drops now and then: three tries before giving up
     for attempt in range(3):
         done = gh(['pr', 'view', str(number), '--json', fields], repo, check=False)
@@ -73,12 +76,11 @@ def latest_runs(repo, head, number):
     return out
 
 
-def checks(items, repo, head, number, needed):
+def checks(items, latest, needed):
     jobs = []
     for item in items:
         match = re.search(r'/actions/runs/(\d+)', item.get('detailsUrl') or '')
         jobs.append((item.get('name') or item.get('context'), match.group(1) if match else None, item))
-    latest = latest_runs(repo, head, number) if any(run for _, run, _ in jobs) else {}
     seen = {(name, run) for name, run, _ in jobs}
     needed = needed | {name for name, _ in seen if name in AGGREGATES}
     missing = needed.copy()
@@ -173,8 +175,15 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
     awaiting_reset, stale, policy_waits = False, 0, 0
     lookups = 0
     shown, cancelled = None, set()
+    head = None
     while True:
-        data = view(number, repo)
+        if head is None:
+            data = view(number, repo)
+        else:
+            needed = required(repo, base)
+            latest = latest_runs(repo, head, number)
+            # Read the rollup after Actions so a completed replacement has a chance to appear.
+            data = view(number, repo, snapshot=True)
         if data['state'] == 'CLOSED':
             say(f'#{number} was closed without a merge')
             return 4
@@ -185,16 +194,18 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
         if args.reviewed_head and data['headRefOid'] != args.reviewed_head:
             say(f'#{number} changed since review: review {data["headRefOid"]} before merging')
             return 1
+        if data['headRefOid'] != head:
+            head = data['headRefOid']  # first look or a push while watching with --no-merge
+            continue
         if data.get('mergeable') == 'CONFLICTING':
             say(f'#{number} conflicts with its base: rebase it first')
             return 2
-        needed = required(repo, base)
         lookups = lookups + 1 if needed is None else 0
         if lookups >= 3:
             say('cannot read the required checks of the base branch: retry later')
             return 3
         items = data.get('statusCheckRollup') or []
-        waiting_jobs, bad = checks(items, repo, data['headRefOid'], number, needed or set())
+        waiting_jobs, bad = checks(items, latest, needed or set())
         pending = list(dict.fromkeys(name for name, _ in waiting_jobs))
         if not items and not args.allow_no_checks:
             pending.append('(no checks reported yet)')
@@ -212,9 +223,7 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
             say(f'failed: {", ".join(name for name, _ in bad)} (not a flaky job: fix it)')
             return 1
         if not pending and not bad and not args.no_merge:
-            final = view(number, repo, 'baseRefName,mergeStateStatus')
-            check_base(final, base, number)
-            verdict = final.get('mergeStateStatus')
+            verdict = data.get('mergeStateStatus')
             if verdict == 'UNKNOWN':
                 pending.append('GitHub merge state UNKNOWN')
             elif verdict not in ('CLEAN', 'HAS_HOOKS', 'UNSTABLE'):
@@ -235,7 +244,6 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
             sleep(args.poll)
             continue
         if bad:
-            head = data['headRefOid']
             if awaiting_reset and stale < 5:  # right after a rerun the old failure can still be shown
                 stale += 1
                 sleep(args.poll)
