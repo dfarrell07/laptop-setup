@@ -722,7 +722,7 @@ desktop_widgets_tide_station: ''  # a NOAA CO-OPS station number; empty: no tide
 # The animals and the fish to expect: chance is the estimated percentage of seeing (or catching) one in an hour at the beach,
 # in the middle of each month from January on. The card shows those most worth knowing now, each between its lowest and
 # highest chance of the year. icon: whale, dolphin, seal, shark, turtle, ray, crab, jellyfish, shell, bird, butterfly or
-# other, or fish for a catch, listed apart; where and note are optional. E.g. {name: Gannet, icon: bird, where: offshore,
+# other, or fish for a catch, listed apart; where and note are optional. E.g. {name: Gannet, icon: gannet, where: offshore,
 # note: Steep dives, chance: [60, 60, 50, 20, 5, 1, 0, 0, 1, 5, 30, 50]}
 desktop_widgets_beach_animals: []
 # compass degrees looking out to sea (180: south): the view, the sun's path, the windsock; empty: to the noon sun, no windsock

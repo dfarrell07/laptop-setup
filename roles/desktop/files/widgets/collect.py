@@ -87,8 +87,12 @@ def number(value, digits=0):
     return round(finite(value), digits) + 0.0  # never -0
 
 
+def weather_code(value):
+    return value if type(value) in (int, float) and value in WEATHER else None
+
+
 def icon(code, day=True):
-    return ICONS.get(code, ('cloud.fill',) * 2)[0 if day else 1]
+    return ICONS.get(weather_code(code), ('cloud.fill',) * 2)[0 if day else 1]
 
 
 def chart(kind, start, end, values, points, marks):
@@ -231,7 +235,8 @@ def hour_icon(hours, i):
     codes = hours['weather_code']
 
     def rank(k):
-        code = SHOWERS.get(codes[k], codes[k])
+        code = weather_code(codes[k])
+        code = SHOWERS.get(code, code)
         return SKY.index(code) if code in SKY else -1
     worst = max(range(i, min(i + 3, len(codes))), key=rank)
     return icon(codes[worst], hours['is_day'][worst])
@@ -270,8 +275,9 @@ def hour_marks(hours, start, end, faces):
             continue
         try:  # the likeliest of the three hours it stands for
             chances = hours['precipitation_probability'][i:i + 3]
-            mark['rain'] = number(min(max(finite(p) for p in chances if p is not None), 100) / 100, 2)
-        except (TypeError, IndexError, KeyError, ValueError, OverflowError):
+            peak = max(p for p in chances if type(p) in (int, float) and 0 <= p <= 100)
+            mark['rain'] = number(peak / 100, 2)
+        except (TypeError, KeyError, ValueError):
             pass
         try:
             mph = number(hours['wind_speed_10m'][i])
@@ -344,7 +350,7 @@ def air_now(data):
             return None
 
     temp, feels = optional('temperature_2m'), optional('apparent_temperature')
-    code, cover = optional('weather_code'), optional('cloud_cover')
+    code, cover = weather_code(current.get('weather_code')), optional('cloud_cover')
     if any(value is not None for value in (temp, feels, code, cover)):
         kind = ('' if code is None else 'storm' if code >= 95 else 'snow' if code in (71, 73, 75, 77, 85, 86)
                 else 'fog' if code in (45, 48) else 'rain' if code >= 51 else '')
@@ -677,12 +683,11 @@ def animals(given, today):
         except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
             wrong += 1
     rows = []
-    for fish, title, few, most in ((False, 'Wildlife', 3, 12), (True, 'Fish to catch', 2, 7)):
+    for fish, title, few, most in ((False, 'Wildlife', 3, 12), (True, 'Seasonal catch chances', 2, 7)):
         found = [r for _, r in sorted(groups[fish], key=lambda g: g[0], reverse=True)[:most]]
         if found:
             rows.append(row(title, 'dim', columns=['low', 'range', 'high', 'now'],
-                            detail="rough chance per hour; check rules before keeping" if fish
-                            else "rough chance of seeing one in an hour on the beach"))
+                            detail="monthly est./hour · check rules" if fish else "rough sighting chance per hour"))
             rows += found[:few] + [r | {'spare': True} for r in found[few:]]
     return rows, wrong
 

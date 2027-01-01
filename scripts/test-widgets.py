@@ -237,6 +237,16 @@ class CollectTests(unittest.TestCase):
                                  {'text': '10°C', 'detail': 'feels 3°', 'cloud': .86, 'kind': '', 'heavy': False})
         self.assertEqual(collect.air_now({'current': {}}), {})
 
+    def test_only_numeric_weather_codes_in_the_table_describe_the_sky(self):
+        for code in (98.6, 98, 1e308, True, '95', [], {}):
+            with self.subTest(code=code):
+                self.assertEqual(collect.air_now({'current': {'weather_code': code}}), {})
+                air = dict(self.AIR, weather_code=code)
+                self.assertEqual(collect.air_now({'current': air}), collect.air_now({'current': dict(air, weather_code=None)}))
+                hours = dict(weather_code=[code, 61, 0], is_day=[1] * 3)
+                self.assertEqual(collect.hour_icon(hours, 0), collect.icon(61))
+        self.assertTrue(collect.air_now({'current': {'weather_code': 95.0}})['air']['heavy'])
+
     def test_the_weather_code_gives_the_sky_when_no_cover_came(self):
         for code, cover in ((0, 0), (2, .5), (3, 1), (61, 1), (95, 1)):
             with self.subTest(code=code):
@@ -357,6 +367,17 @@ class CollectTests(unittest.TestCase):
         self.assertEqual((first['at'], first['rain']), (start + 10800, .8))
         self.assertEqual((last['temp'], last['mph']), ('10°', '7'))
         self.assertNotIn('rain', last)
+
+    def test_rain_takes_the_highest_valid_probability_in_each_three_hours(self):
+        start = dt.datetime(2026, 1, 1).timestamp()
+        for bad in (None, 'bad', True, -1, 101, float('nan'), float('inf'), 10**400):
+            with self.subTest(bad=bad):
+                hours = dict(time=[start + i * 3600 for i in range(9)], temperature_2m=[10] * 9,
+                             weather_code=[3] * 9, is_day=[1] * 9,
+                             precipitation_probability=[20, bad, 80, bad, 0, bad, bad, bad, bad])
+                wet, dry, unknown = collect.hour_marks(hours, start, hours['time'][-1], None)
+                self.assertEqual((wet['rain'], dry['rain']), (.8, 0))
+                self.assertNotIn('rain', unknown)
 
     def test_the_noon_sun_does_not_set_the_shore_for_the_forecast(self):
         now = dt.datetime(2026, 1, 1).timestamp()
@@ -590,7 +611,8 @@ class CollectTests(unittest.TestCase):
                  animal('Whale', *[c / 100 for c in self.YEAR], icon='whale'), animal('Summer', *self.YEAR[6:], *self.YEAR[:6]),
                  animal('Drum (catch)', *self.YEAR, icon='fish'), animal('Glow', 8, icon='no such'), animal('Jelly', 3, icon='jelly')]
         rows, wrong = collect.animals(given, dt.date(2027, 1, 16))
-        self.assertEqual([r['text'] for r in rows], ['Wildlife', 'Gannet', 'Always', 'Glow', 'Jelly', 'Whale', 'Fish to catch', 'Drum'])
+        self.assertEqual([r['text'] for r in rows],
+                         ['Wildlife', 'Gannet', 'Always', 'Glow', 'Jelly', 'Whale', 'Seasonal catch chances', 'Drum'])
         self.assertEqual(wrong, 0)
         shown = {r['text']: r for r in rows}
         self.assertEqual(shown['Always']['season']['trend'], 0)
@@ -599,7 +621,9 @@ class CollectTests(unittest.TestCase):
         self.assertEqual([shown[n]['icon'] for n in ('Whale', 'Glow', 'Jelly', 'Drum')], ['whale', 'sparkles', 'jelly', 'fish'])
         self.assertEqual((shown['Whale']['season']['text'], shown['Whale']['season']['most']), ('0.6%', '0.6%'))
         self.assertEqual([r['text'] for r in rows if r.get('spare')], ['Jelly', 'Whale'])  # what a short screen leaves out
-        self.assertTrue(all('rough' in shown[n]['detail'] for n in ('Wildlife', 'Fish to catch')))
+        self.assertTrue(all('hour' in shown[n]['detail'] for n in ('Wildlife', 'Seasonal catch chances')))
+        self.assertIn('monthly', shown['Seasonal catch chances']['detail'])
+        self.assertIn('check rules', shown['Seasonal catch chances']['detail'])
         rare, common = animal('Rare', 0.3, *[0.1] * 11), animal('Common', 60, *[80] * 5, 30, *[80] * 5)
         self.assertEqual([r['text'] for r in collect.animals([rare, common], dt.date(2027, 1, 16))[0][1:]], ['Common', 'Rare'])
         trends = [collect.animals(given[1:2], dt.date(2026, month, 20))[0][1]['season']['trend'] for month in (11, 3)]
@@ -624,7 +648,7 @@ class CollectTests(unittest.TestCase):
                     rows = card['rows']
                     i = next(i for i, r in enumerate(rows) if 'season' in r)
                     self.assertEqual(rows[i]['icon'], key)
-                    self.assertEqual(rows[i - 1]['text'], 'Fish to catch' if kind == 'fish' else 'Wildlife')
+                    self.assertEqual(rows[i - 1]['text'], 'Seasonal catch chances' if kind == 'fish' else 'Wildlife')
 
     def test_an_animal_says_the_line_of_the_month(self):
         def note(day, **more):
@@ -639,14 +663,14 @@ class CollectTests(unittest.TestCase):
     def test_each_part_of_the_list_keeps_only_its_first_rows(self):
         given = [{'name': f'{icon}{i}', 'icon': icon, 'chance': [5] * 12} for icon in ('bird', 'fish') for i in range(14)]
         rows = collect.animals(given, dt.date(2027, 1, 16))[0]
-        split = [r['text'] for r in rows].index('Fish to catch')
+        split = [r['text'] for r in rows].index('Seasonal catch chances')
         self.assertEqual((split - 1, len(rows) - split - 1), (12, 7))
         self.assertEqual([sum(not r.get('spare') for r in part) for part in (rows[1:split], rows[split + 1:])], [3, 2])
 
     def test_a_shark_that_is_caught_stands_with_the_fish(self):
         given = [{'name': icon, 'icon': icon, 'chance': [5] * 12} for icon in ('dogfish', 'smallshark', 'shark')]
         texts = [r['text'] for r in collect.animals(given, dt.date(2027, 1, 16))[0]]
-        split = texts.index('Fish to catch')
+        split = texts.index('Seasonal catch chances')
         self.assertEqual((texts[1:split], sorted(texts[split + 1:])), (['shark'], ['dogfish', 'smallshark']))
 
     def test_a_resident_stays_among_twelve_at_their_peak(self):
