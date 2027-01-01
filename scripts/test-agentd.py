@@ -3026,6 +3026,20 @@ esac
         self.upkeep_ok()
         self.assertEqual(self.nudges().count('\n'), 2)
 
+    def test_a_login_whose_own_expiry_has_passed_is_out_like_agent_start_reads_it(self):
+        self.login_stub()
+        self.named_session('Busy Bee', 'Standing: go on\n')
+        self.login(False)
+        self.upkeep_ok()
+        (self.home / 'auth-claude').write_text(
+            '{"loggedIn": true, "authMethod": "claude.ai", "loginExpiresAt": "2020-01-01T00:00:00.000Z"}\n')
+        self.upkeep_ok()
+        self.assertEqual(self.nudges(), '', 'an expired login is no sign-in that came back')
+        (self.home / 'auth-claude').write_text(
+            '{"loggedIn": true, "authMethod": "claude.ai", "loginExpiresAt": "2099-01-01T00:00:00.000Z"}\n')
+        self.assertIn('claude: login is back', self.upkeep_ok().stdout)
+        self.assertEqual(self.nudges(), 'Busy Bee\n')
+
     def test_a_login_that_was_never_seen_out_lists_nobody(self):
         self.login_stub()
         self.named_session('Busy Bee', 'Standing: go on\n')
