@@ -5246,6 +5246,22 @@ class AgentStartResume(AgentStartBase):
         argv = self.argv(self.calls()[1])
         self.assertEqual(argv[argv.index('--resume') + 1], new)
 
+    def test_a_resume_waiting_for_the_lock_refuses_a_session_started_again_under_the_name_meanwhile(self):
+        """The resume read the record of one session, then waited: stopped and started again under the same name, the folder it
+        gets the lock in is another session's, which this resume's conversation and settings must not be joined to."""
+        _, sid = self.kept()
+        release = self.hold_the_run_lock()
+        waiting = subprocess.Popen(['/bin/bash', str(self.out / 'agent-start'), 'resume', S, '--session-id', sid], env=self.env(),
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=self.work)
+        time.sleep(1)  # it has read the record and waits at the lock
+        (self.state() / S / 'attempt').write_text('another-start-1\n')  # what a start of the same name writes first
+        release()
+        out, err = waiting.communicate(timeout=60)
+        self.assertNotEqual(waiting.returncode, 0, out + err)
+        self.assertIn('started again meanwhile', err)
+        self.assertEqual(len(self.calls()), 1)  # no second harness
+        self.assertEqual((self.state() / S / 'attempt').read_text(), 'another-start-1\n')
+
     def test_revive_with_an_empty_session_name_is_a_usage_error_and_not_every_session(self):
         self.kept()
         self.reboot()
