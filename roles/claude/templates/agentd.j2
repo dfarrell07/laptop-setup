@@ -572,12 +572,15 @@ if not isinstance(data, list):
     print("unknown")
     sys.exit()
 want = os.path.realpath(sys.argv[1])
-found = []
+found, odd = [], False
 for entry in data:
-    if isinstance(entry, dict) and entry.get("kind") == "interactive" and isinstance(entry.get("cwd"), str) \
-            and os.path.realpath(entry["cwd"]) == want:
+    if not isinstance(entry, dict) or entry.get("kind") != "interactive":
+        continue
+    if not isinstance(entry.get("cwd"), str) or not os.path.isabs(entry["cwd"]):
+        odd = True  # a folder that is not a place: it could be the manager, so the answer is unknown, not missing
+    elif os.path.realpath(entry["cwd"]) == want:
         found.append(entry["status"] if entry.get("status") in ("idle", "busy") else "unknown")
-print("busy" if "busy" in found else "unknown" if "unknown" in found else "idle" if found else "missing")
+print("busy" if "busy" in found else "unknown" if "unknown" in found else "idle" if found else "unknown" if odd else "missing")
 ' "$MANAGER_DIR") || die "cannot read claude agents --json"
 	case $state in idle | busy) mkdir -p "$STATE" && date +%s > "$STATE/last-seen" ;; esac
 	echo "$state"
@@ -599,6 +602,7 @@ claude, ids, flt = sys.argv[1:]
 flt = flt.lower()
 idw = 36 if ids == "1" else 8
 home = os.path.abspath(os.path.expanduser("~"))
+real_home = os.path.realpath(home)
 
 
 def run(cmd, env=None, cwd=None):
@@ -742,7 +746,8 @@ def cpu_seconds(pids):
 
 # one ps for everything: pid, parent, terminal, elapsed time, command
 procs = []
-for line in (run(["ps", "-axww", "-o", "pid=,ppid=,tty=,etime=,command="]) or "").splitlines():
+listing = run(["ps", "-axww", "-o", "pid=,ppid=,tty=,etime=,command="])
+for line in (listing or "").splitlines():
     fields = line.split(None, 4)
     if len(fields) == 5 and fields[0].isdigit():
         procs.append(fields)
@@ -770,6 +775,20 @@ def subcommand(args):
     while i < len(words) and words[i].startswith("-"):
         i += 2 if words[i] in VALUE_FLAGS else 1
     return words[i] if i < len(words) else ""
+
+
+def gemini_dir(args):
+    """The folder of --gemini_dir, read only among the options before the first word that is not one (the prompt words of agy
+    come after): text inside a prompt never names the account. Empty when it is not given there."""
+    words = args.split()
+    for i, word in enumerate(words):
+        if word.startswith("--gemini_dir="):
+            return word.partition("=")[2]
+        if word == "--gemini_dir":
+            return words[i + 1] if i + 1 < len(words) else ""
+        if not word.startswith("-"):
+            break
+    return ""
 
 
 def under_pane(pid):
@@ -808,9 +827,10 @@ env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHR
 rows, failed, seen_homes, seen_pids = [], [], set(), set()
 for h in homes:
     h = os.path.abspath(h) if h else ""
-    if not h or h in seen_homes or not os.path.isdir(h) or not (h + "/").startswith(home + "/"):
+    real = os.path.realpath(h) if h else ""
+    if not h or real in seen_homes or not os.path.isdir(real) or not (real + "/").startswith(real_home + "/"):
         continue
-    seen_homes.add(h)
+    seen_homes.add(real)
     out = run([claude, "agents", "--json"], env=dict(env, CLAUDE_CONFIG_DIR=h), cwd=home)
     try:
         data = json.loads(out)
@@ -842,8 +862,7 @@ for pid, tool, command, age, _ppid in candidates:
     if tool == "codex":
         account = os.path.basename((env_value(pid, "CODEX_HOME") or "").rstrip("/")) or ".codex"
     else:
-        given = re.search(r"--gemini_dir[= ](\S+)", command)
-        account = os.path.basename(given.group(1).rstrip("/")) if given else ".gemini"
+        account = os.path.basename(gemini_dir(other_process.match(command.lstrip()).group(2)).rstrip("/")) or ".gemini"
     state = "unknown" if pid not in first or pid not in second else "busy" if second[pid] - first[pid] > 0.02 else "idle"
     rows.append((time.time() - age, tool, clean(account, 18), "-", state, clean(pid, 8), clean(cwd_of(pid), 200), "-"))
 
@@ -866,6 +885,9 @@ if headless and not flt:
     print("(%d unattended codex or agy runs, such as delegate runs, are not sessions and are not listed)" % headless)
 for h in failed:
     print("(could not list the sessions of %s: claude agents --json failed there)" % os.path.basename(h))
+if listing is None:
+    print("(the process listing failed: the sessions above may be incomplete)")
+    sys.exit(1)
 ' "$CLAUDE_BIN" "${IDS:-0}" "$@"
 }
 
@@ -898,8 +920,9 @@ list_all() {
 		END { if (!m && ENVIRON["F"] != "") print "(no agent-start session matches " ENVIRON["F"] ")" }' || { [ "$rc" != 0 ] || rc=1; }
 	[ "$rc" = 0 ] || return "$rc"
 	# agent-start's own sessions are already in the table above: other_sessions skips the processes in its tmux server
-	other_sessions "$flt"
-	headless_list "$flt"
+	other_sessions "$flt" || rc=1
+	headless_list "$flt" || rc=1
+	return "$rc"
 }
 
 restart_pair() {
