@@ -23,7 +23,8 @@ readonly = 'readonly TMOUT={}  # CIS 5.5.5'
 export = 'export TMOUT  # CIS 5.5.5'
 marker = 'ANSIBLE MANAGED BLOCK: CIS 5.5.5 session timeout'
 begin, end = f'# BEGIN {marker}', f'# END {marker}'
-block = f'{begin}\n{readonly}\n{export}\n{end}'
+old_block = f'{begin}\n{readonly}\n{export}\n{end}'
+block = f'{begin}\ncase $- in *i*)\n{readonly}\n{export}\n;;\nesac\n{end}'
 
 
 def ours(text, *forms):
@@ -64,12 +65,13 @@ def startup(path, *forms, blocked=False):
     if path == bash and (marks := [i for i, line in enumerate(lines) if line in (begin, end)]):
         pair = slice(marks[0], marks[-1] + 1)
         body = '\n'.join(lines[pair])
-        if len(marks) != 2 or not ours(body, block):
+        if len(marks) != 2 or not ours(body, *forms):
             warnings.append(f'keeping unmanaged {path} (malformed TMOUT block)')
             return False
         lines[pair] = [body]  # Treat the whole block as one entry.
 
-    kept, position = [], None
+    # Bash must set TMOUT before any local startup code can return.
+    kept, position = [], 0 if path == bash else None
     for i, line in enumerate(lines):
         if ours(line, *forms):
             if position is None:
@@ -89,10 +91,6 @@ def startup(path, *forms, blocked=False):
             if kept[-1:] != ['']:
                 kept.append('')
             position = len(kept) - 1
-        early_exit = r'(?:return|exit)(?:\s+[^\s;&|]+)?(?:\s*;)?(?:\s+#.*)?'
-        if path == bash and any(re.fullmatch(early_exit, line.rstrip()) for line in kept[:position]):
-            warnings.append(f'{path} exits before the TMOUT block')
-            return False
         kept.insert(position, forms[0].format(seconds))
     write(path, text, '\n'.join(kept))
     return True
@@ -113,7 +111,7 @@ if not enabled or target == 'host':
         remove_profile = profile.exists()
 
 if debian:
-    replaced = startup(bash, block, readonly, blocked=blocked)
+    replaced = startup(bash, block, old_block, readonly, blocked=blocked)
     if enabled and (not replaced or not mode(bash) & stat.S_IROTH):
         remove_profile = False
 startup(zsh, zline, old_zline)

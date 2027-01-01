@@ -1014,7 +1014,8 @@ class SessionTimeoutTests(unittest.TestCase):
     legacy = 'readonly TMOUT=300  # CIS 5.5.5\nexport TMOUT  # CIS 5.5.5\n'
     begin = '# BEGIN ANSIBLE MANAGED BLOCK: CIS 5.5.5 session timeout\n'
     end = '# END ANSIBLE MANAGED BLOCK: CIS 5.5.5 session timeout\n'
-    block = begin + legacy + end
+    old_block = begin + legacy + end
+    block = begin + 'case $- in *i*)\n' + legacy + ';;\nesac\n' + end
     zline = 'typeset -xr TMOUT=300  # CIS 5.5.5\n'
 
     def setUp(self):
@@ -1143,7 +1144,7 @@ class SessionTimeoutTests(unittest.TestCase):
 
     def test_tmout_marker_mentioned_in_comment(self):
         comment = '# Example: ' + self.begin
-        self.bash.write_text(comment + self.block)
+        self.bash.write_text(comment + self.old_block)
         self.edit(0, debian=True)
         self.assertEqual(self.bash.read_text(), comment)
 
@@ -1170,21 +1171,27 @@ class SessionTimeoutTests(unittest.TestCase):
         self.edit(debian=True)
         self.assertFalse(self.profile.exists())
         self.assertEqual((self.root / 'zsh/zshrc').read_text(), self.zline)
-        self.assertEqual(self.bash.read_text(), '# defaults\n' + self.block + '# end\n')
+        self.assertEqual(self.bash.read_text(), self.block + '# defaults\n# end\n')
         self.assertEqual(self.bash.stat().st_mode & 0o777, 0o644)
         self.assertIn('changed=0', self.edit(debian=True))
         self.edit(0, debian=True)
         self.assertEqual(self.bash.read_text(), '# defaults\n# end\n')
 
-    def test_tmout_debian_keeps_profile_if_bash_block_unreachable(self):
-        for text in ('return 0\n' + self.block, 'exit\n'):
-            with self.subTest(text=text):
+    def test_tmout_debian_precedes_returns_only_in_interactive_bash(self):
+        for early, old in (('[ -n "$SSH_CONNECTION" ] && return\n', ''), ('return 0\n', self.old_block)):
+            with self.subTest(early=early):
                 self.profile.write_text(self.fixed)
-                self.bash.write_text(text)
+                self.bash.write_text(early + old + '# end\n')
                 self.bash.chmod(0o644)
-                output = self.edit(debian=True)
-                self.assertEqual(self.profile.read_text(), self.fixed)
-                self.assertIn(f'WARNING: {self.bash} exits before the TMOUT block', output)
+                self.edit(debian=True)
+                for flags, expected in (('-ic', '300'), ('-c', 'unset')):
+                    result = subprocess.run(
+                        ['bash', '--noprofile', '--norc', flags, 'source "$1"; echo "${TMOUT-unset}"', 'bash', self.bash],
+                        env=SSH_ENV, capture_output=True, text=True, check=True, timeout=TEST_TIMEOUT,
+                    )
+                    self.assertEqual(result.stdout.strip(), expected)
+                self.assertFalse(self.profile.exists())
+                self.assertEqual(self.bash.read_text(), self.block + early + '# end\n')
                 self.assertIn('changed=0', self.edit(debian=True))
 
     def test_tmout_debian_keeps_profile_if_bashrc_not_world_readable(self):
