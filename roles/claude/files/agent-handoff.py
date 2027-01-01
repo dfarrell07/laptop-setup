@@ -911,8 +911,13 @@ def restart_marker(hook, owner, p, reason, context, pid):
             "transcript_mtime_ns": seen, "handoff": str(p), "rev": hashlib.sha256(p.read_bytes()).hexdigest(),
             "at": time.time(),
             "reason": reason, "tokens": context}
-    MARKERS.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(MARKERS, 0o700)
+    try:
+        if MARKERS.is_symlink():
+            return False  # never follow a link planted where the markers live
+        MARKERS.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(MARKERS, 0o700)
+    except OSError:
+        return False
     try:
         marker.with_suffix(".claimed").unlink()  # a claim from an earlier marker is not this one's
     except OSError:
