@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
 """pr-land: wait for a pull request's checks, rerun the known flaky ones, merge the reviewed head, print the merge sha.
 
-    scripts/pr-land.py 407 --reviewed-head SHA --base main  # pin the base seen at review
+    scripts/pr-land.py 407 --reviewed-head SHA --base main  # the repo of the current directory
     scripts/pr-land.py 113 --reviewed-head SHA --base main --repo OWNER/NAME   # another repo
-    scripts/pr-land.py 407 --no-merge          # wait for green checks without merging
+    scripts/pr-land.py 407 --no-merge          # only wait: exit 0 when every check passed
 
-Exit codes: 0 merged (or only waited, with --no-merge), 1 checks failed, review no longer matches, or merge refused,
+Exit codes: 0 merged (or only waited, with --no-merge), 1 a check failed that a rerun does not fix (or reruns ran out),
 2 the PR conflicts with its base, 3 timed out or requirements unreadable, 4 the PR was closed unmerged.
 The last line on success is `MERGED <repo>#<number> <sha>`: the sha to hand to whoever applies the change elsewhere.
 Only `gh` is needed. Failed checks whose name matches --rerun-re (default: the network-bound jobs that flake) are rerun
-with `gh run rerun --failed`, at most --reruns times per head commit. Required checks and aggregate jobs must report
-success. Required checks that have yet to register count as pending. Merging requires both --reviewed-head and --base.
-The base must match before each merge attempt and on confirmation. GitHub only pins the head atomically:
-a retarget in between can be reported after the merge but cannot be prevented or undone here.
+with `gh run rerun --failed`, at most --reruns times per head commit; aggregate jobs can be rerun with their failing jobs
+but must pass. Checks the base branch's protection requires count as pending until
+they show up: right after a push only some workflows have registered, and a merge then would be refused.
 What it waits for is printed when it changes, a job no runner has started marked (queued); a queued job is only waited
 for. While one is queued, runs of this PR that a newer run for its current head replaced are cancelled (not with
 --no-merge)."""
@@ -26,7 +25,7 @@ import time
 from urllib.parse import quote
 
 BAD = {'FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'ERROR'}
-AGGREGATES = {'All Checks Pass', 'All Molecule Checks Pass'}
+AGGREGATE = re.compile(r'^All (?:Molecule )?Checks Pass$')
 DEFAULT_RERUN_RE = r'Repository Guards|Molecule|Galaxy|Check Markdown Links'
 
 
@@ -38,10 +37,8 @@ def gh(args, repo=None, check=True):
     return done
 
 
-def view(number, repo, *, snapshot=False):
-    fields = 'state,headRefOid,headRefName,headRepository,isCrossRepository,baseRefName,mergeCommit'
-    if snapshot:
-        fields += ',mergeable,statusCheckRollup,mergeStateStatus'
+def view(number, repo):
+    fields = 'state,mergeable,mergeStateStatus,headRefOid,baseRefName,statusCheckRollup,mergeCommit'
     # the API drops now and then: three tries before giving up
     for attempt in range(3):
         done = gh(['pr', 'view', str(number), '--json', fields], repo, check=False)
@@ -51,105 +48,63 @@ def view(number, repo, *, snapshot=False):
     raise RuntimeError(f'gh pr view {number}: {(done.stderr or done.stdout).strip()}')
 
 
-def check_base(data, expected, number):
-    base = data.get('baseRefName')
-    if not base:
-        raise RuntimeError(f'cannot read the base branch of #{number}')
-    if expected is not None and base != expected:
-        raise RuntimeError(f'#{number} targets {base}, expected {expected}: review the new base before merging')
-    return base
-
-
-def relevant(run, number, base, source):
-    branch, cross_repo, head_id = source
-    if not branch or run.get('head_branch') != branch:
-        return False
-    repo_id = (run.get('repository') or {}).get('id')
-    head_repo = run.get('head_repository') or {}
-    if cross_repo:
-        # gh pr view returns the GraphQL node ID, not the numeric REST ID.
-        if not head_id or head_repo.get('node_id') != head_id:
-            return False
-    elif not repo_id or head_repo.get('id') != repo_id:
-        return False
-    if run['event'] == 'push':
-        return not cross_repo
-    if run['event'] != 'pull_request':
-        return False
-    prs = run.get('pull_requests')
-    for pr in prs or []:
-        target = pr.get('base') or {}
-        if (pr.get('number') == number and target.get('ref') == base
-                and repo_id and (target.get('repo') or {}).get('id') == repo_id):
-            return True
-    return not prs
-
-
-def latest_runs(repo, head, number, base, source):
-    """Map runs to the latest candidate per workflow and event. Keep ignored IDs distinct from unknown ones."""
+def replaced(repo, head, number):
+    """The newest run of the same workflow and event for each older run on HEAD, by the older run's id. A PR closed and
+    reopened has several runs on one commit, and GitHub keeps the checks of all of them. A run for another event replaces
+    nothing: a manually started run skips the steps that only a pull request's run has."""
     path = 'repos/{owner}/{repo}' if not repo else f'repos/{repo}'
-    done = gh(['api', f'{path}/actions/runs?head_sha={head}&per_page=100', '--paginate', '--slurp'])
-    runs = (run for page in json.loads(done.stdout) for run in page['workflow_runs'])
-    newest, out, unlinked = {}, {}, set()
-    for run in sorted(runs, key=lambda run: -run['id']):
-        run_id = str(run['id'])
-        if run['head_sha'] != head or not relevant(run, number, base, source):
-            out[run_id] = None
-            continue
-        if run['event'] == 'pull_request' and not run.get('pull_requests'):
-            # An unlinked run can keep its workflow pending, but can never replace a linked run.
-            unlinked.add(run_id)
-            out[run_id] = run if run['status'] != 'completed' else None
-            continue
-        out[run_id] = newest.setdefault((run['workflow_id'], run['event']), run)
-    return out, unlinked
+    done = gh(['api', f'{path}/actions/runs?head_sha={head}&per_page=100'], check=False)
+    newest, out = {}, {}
+    for run in sorted(json.loads(done.stdout)['workflow_runs'] if done.returncode == 0 else [], key=lambda run: -run['id']):
+        prs = run.get('pull_requests') or []
+        repo_id = (run.get('repository') or {}).get('id')
+        if len(prs) != 1 or not repo_id or prs[0].get('number') != number or (
+                ((prs[0].get('base') or {}).get('repo') or {}).get('id') != repo_id):
+            continue  # no unambiguous link to this PR
+        newer = newest.setdefault((repo_id, run['workflow_id'], run['event']), run)
+        if newer is not run:
+            out[str(run['id'])] = newer
+    return out
 
 
-def rollup_jobs(items):
-    jobs = []
-    for item in items:
-        match = re.search(r'/actions/runs/(\d+)', item.get('detailsUrl') or '')
-        jobs.append((item.get('name') or item.get('context'), match.group(1) if match else None, item))
-    return jobs
+def checks(data, repo, number, needed):
+    """(name, pending, bad, run id or None) for each check of a PR: check runs and commit statuses alike. A bad check of a
+    replaced run is pending until the newer run is over, and then gone when that run succeeded: its own checks say how it
+    went. A newer run that failed or was cancelled leaves the bad check standing, as its jobs may never reach the rollup."""
+    out = []
+    for item in data.get('statusCheckRollup') or []:
+        name = item.get('name') or item.get('context') or '?'
+        if 'status' in item:  # a check run
+            pending = item['status'] != 'COMPLETED'
+            bad = item.get('conclusion') in BAD
+        else:  # a commit status
+            pending = item.get('state') in ('PENDING', 'EXPECTED')
+            bad = item.get('state') in BAD
+        if AGGREGATE.search(name):
+            needed.add(name)
+        if not pending and name in needed and item.get('conclusion', item.get('state')) != 'SUCCESS':
+            bad = True
+        match = re.search(r'/actions/runs/(\d+)', item.get('detailsUrl') or item.get('targetUrl') or '')
+        out.append((name, pending, bad, match.group(1) if match else None))
+    newer = replaced(repo, data['headRefOid'], number) if any(bad for _, _, bad, _ in out) else {}
+    seen = {(name, run) for name, _, _, run in out}
+    settled = []
+    for name, pending, bad, run in out:
+        if not (bad and run in newer):
+            settled.append((name, pending, bad, run))
+        elif newer[run]['status'] != 'completed':
+            settled.append((name, True, False, run))
+        elif (name, str(newer[run]['id'])) in seen:
+            continue  # the newer run reports this very job: its own check says how it went
+        elif newer[run].get('conclusion') != 'success':  # it ended badly and its jobs may never show: the failure stands
+            settled.append((name, pending, bad, run))
+    return settled
 
 
-def checks(jobs, latest, unlinked, needed, allow_no_checks):
-    # Either event may still report a required job, regardless of run ID.
-    unfinished = {run['workflow_id'] for run in latest.values() if run and run['status'] != 'completed'}
-    seen = {(name, run) for name, run, _ in jobs}
-    needed = needed | {name for name, _ in seen if name in AGGREGATES}
-    missing = needed.copy()
-    reported = False
-    pending, bad = [], []
-    for name, run, item in jobs:
-        current = latest.get(run)
-        strict = name in needed
-        result = item.get('conclusion') if 'status' in item else item['state']
-        latest_id = str(current['id']) if current else run
-        if (run in unlinked or (strict and current and current['workflow_id'] in unfinished)
-                or (latest_id != run and current['status'] != 'completed')):
-            pending.append((name, latest_id))
-            continue
-        if latest_id != run:
-            if (name, latest_id) in seen:
-                continue
-            if strict:  # the replacement ended without reporting this job
-                bad.append((name, None))
-            elif result in BAD and current.get('conclusion') != 'success':
-                bad.append((name, run))
-            continue
-        if result == 'SUCCESS' and run and not current:
-            continue  # Success needs a confirmed link to this PR or its branch.
-        reported = True
-        missing.discard(name)
-        if item.get('status', 'COMPLETED') != 'COMPLETED' or result in ('PENDING', 'EXPECTED'):
-            pending.append((name, run))
-        elif result in BAD or (strict and result != 'SUCCESS'):
-            bad.append((name, run))
-    pending.extend((name, None) for name in missing)
-    if not reported and not pending and not bad and not allow_no_checks:
-        pending.append(('(no checks reported yet)', None))
-    return pending, bad
+def queued(data):
+    """Names of the check runs no runner has started yet."""
+    return {item.get('name') for item in data.get('statusCheckRollup') or []
+            if item.get('status') not in (None, 'IN_PROGRESS', 'COMPLETED')}
 
 
 def cancel_superseded(repo, number, say, cancelled):
@@ -182,7 +137,7 @@ def cancel_superseded(repo, number, say, cancelled):
 
 
 def required(repo, base):
-    """Names that need literal SUCCESS. GitHub enforces producer pins at the final merge gate."""
+    """Required names from classic protection and rulesets, or None to retry."""
     path = 'repos/{owner}/{repo}' if not repo else f'repos/{repo}'
     branch = quote(base, safe='')
     done = gh(['api', f'{path}/branches/{branch}/protection/required_status_checks', '--jq', '.contexts[]'], check=False)
@@ -200,79 +155,59 @@ def required(repo, base):
     return needed
 
 
-def check_merged(data, base, head, number):
-    actual_base, actual_head = data.get('baseRefName'), data.get('headRefOid')
-    if not actual_base or (base and actual_base != base) or (head and actual_head != head):
-        raise RuntimeError(f'#{number} already merged into {actual_base} at head {actual_head}, '
-                           f'expected {base or actual_base} at {head or actual_head}. This helper cannot undo the merge.')
-
-
 def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock=time.monotonic):
     repo, number = args.repo, args.number
-    base = args.base
     deadline = clock() + args.timeout
     reruns = {}
     awaiting_reset, stale, policy_waits = False, 0, 0
     lookups = 0
     shown, cancelled = None, set()
-    refreshed = False
-    head = source = None
     while True:
-        if head is None:
-            data = view(number, repo)
-        else:
-            needed = required(repo, base)
-            latest, unlinked = latest_runs(repo, head, number, base, source)
-            # Read the rollup after Actions so a completed replacement has a chance to appear.
-            data = view(number, repo, snapshot=True)
+        data = view(number, repo)
         if data['state'] == 'CLOSED':
             say(f'#{number} was closed without a merge')
             return 4
-        if data['state'] == 'MERGED':
-            check_merged(data, base, args.reviewed_head, number)
-            return finish(data, repo, number, say)
-        base = check_base(data, base, number)
-        if args.reviewed_head and data['headRefOid'] != args.reviewed_head:
+        base = data.get('baseRefName')
+        if not base or (args.base and base != args.base):
+            raise RuntimeError(f'#{number} targets {base}, expected {args.base}: review the base before merging')
+        if args.reviewed_head and data['headRefOid'] != args.reviewed_head:  # merged by someone else or not
             say(f'#{number} changed since review: review {data["headRefOid"]} before merging')
             return 1
-        head_source = (data['headRefName'], data['isCrossRepository'], (data.get('headRepository') or {}).get('id'))
-        if data['headRefOid'] != head or head_source != source:
-            source = head_source
-            head = data['headRefOid']  # first look or a push while watching with --no-merge
-            continue
+        if data['state'] == 'MERGED':
+            return finish(data, repo, number, say)
         if data.get('mergeable') == 'CONFLICTING':
             say(f'#{number} conflicts with its base: rebase it first')
             return 2
+        needed = required(repo, base)
         lookups = lookups + 1 if needed is None else 0
         if lookups >= 3:
             say('cannot read the required checks of the base branch: retry later')
             return 3
-        ignored = {run for run, current in latest.items() if current is None}
-        all_jobs = rollup_jobs(data.get('statusCheckRollup') or [])
-        rollup = [job for job in all_jobs if job[1] not in ignored]
-        unknown = {run for _, run, _ in rollup if run and run not in latest}
-        if unknown and not refreshed:
-            # A replacement may have started between the Actions and PR reads. Refresh both once before polling.
-            refreshed = True
-            continue
-        refreshed = False
-        waiting_jobs, bad = checks(rollup, latest, unlinked, needed or set(), args.allow_no_checks)
-        pending = list(dict.fromkeys(name for name, _ in waiting_jobs))
-        if unknown:
-            pending.append('Actions run metadata for ' + ', '.join(sorted(unknown)))
-        if data.get('mergeable') == 'UNKNOWN':
-            pending.append('(mergeability still computed)')
+        if not isinstance(data.get('statusCheckRollup'), list):
+            raise RuntimeError(f'cannot read checks for #{number}')
+        rolled = checks(data, repo, number, needed if needed is not None else set())
+        pending = [name for name, wait, _, _ in rolled if wait]
+        if not rolled and not (args.allow_no_checks and not data['statusCheckRollup']):
+            pending = ['(no checks reported yet)']
+        elif data.get('mergeable') == 'UNKNOWN':
+            pending = ['(mergeability still computed)']
+        # right after a push only some workflows have registered: a required check not shown yet is still to come
         if needed is None:
             pending.append('(required checks not read yet)')
+        else:
+            pending += sorted(needed - {name for name, _, _, _ in rolled})
         if pending:
             awaiting_reset = False  # a rerun shows up as pending: the stale failure is gone
-        # While jobs are pending, their aggregate can still show an old failure.
-        jobs = {run for name, run in bad if run and name not in AGGREGATES} | {run for _, run in waiting_jobs if run}
-        bad = [(name, run) for name, run in bad if name not in AGGREGATES or run not in jobs]
-        flaky = all(name not in AGGREGATES and re.search(args.rerun_re, name) and run for name, run in bad)
+        bad = [(name, run) for name, _, failed, run in rolled if failed]
+        # A failed aggregate is rerun with its failing jobs, never treated as green on its own.
+        # nor is it judged while jobs of its run are still going (a rerun shows the old aggregate failure meanwhile)
+        jobs = {run for name, run in bad if not AGGREGATE.search(name)} | {run for _, wait, _, run in rolled if wait and run}
+        bad = [(name, run) for name, run in bad if not AGGREGATE.search(name) or run not in jobs]
+        flaky = all(not AGGREGATE.search(name) and re.search(args.rerun_re, name) and run for name, run in bad)
         if bad and not flaky:  # a hard failure does not wait for the rest
             say(f'failed: {", ".join(name for name, _ in bad)} (not a flaky job: fix it)')
             return 1
+        # Leave manual or unrelated runs on the same SHA and reruns finishing between reads to GitHub's verdict.
         if not pending and not bad and not args.no_merge:
             verdict = data.get('mergeStateStatus')
             if verdict == 'UNKNOWN':
@@ -281,12 +216,9 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
                 say(f'#{number}: GitHub merge state {verdict}, refusing to merge')
                 return 2 if verdict == 'DIRTY' else 1
         if pending:
-            held = {name for name, _, item in rollup if item.get('status') not in (None, 'IN_PROGRESS', 'COMPLETED')}
+            held = queued(data)
             waiting = ', '.join(f'{name} (queued)' if name in held else name
-                                for name in ([n for n in pending if n not in AGGREGATES] or pending))
-            for name, run, item in all_jobs:
-                if run in unlinked and (name, None) in waiting_jobs and item.get('conclusion') == 'SUCCESS':
-                    waiting += f' ({name} ignored because run {run} lists no pull request)'
+                                for name in ([n for n in pending if not AGGREGATE.search(n)] or pending))
             if clock() >= deadline:
                 say(f'timed out waiting for: {waiting}')
                 return 3
@@ -298,6 +230,7 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
             sleep(args.poll)
             continue
         if bad:
+            head = data['headRefOid']
             if awaiting_reset and stale < 5:  # right after a rerun the old failure can still be shown
                 stale += 1
                 sleep(args.poll)
@@ -332,10 +265,12 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
             if data['state'] == 'CLOSED':
                 say(f'#{number} was closed without a merge')
                 return 4
-            if data['state'] == 'MERGED':
-                check_merged(data, base, args.reviewed_head, number)
-                if (data.get('mergeCommit') or {}).get('oid'):
-                    return finish(data, repo, number, say)
+            if data['state'] == 'MERGED' and (data.get('baseRefName') != args.base or data.get('headRefOid') != args.reviewed_head):
+                say(f'#{number} already merged into {data.get("baseRefName")} at head {data.get("headRefOid")}, '
+                    f'expected {args.base} at {args.reviewed_head}')
+                return 1
+            if data['state'] == 'MERGED' and (data.get('mergeCommit') or {}).get('oid'):
+                return finish(data, repo, number, say)
             sleep(min(args.poll, 3))
         if data['state'] == 'MERGED':
             return finish(data, repo, number, say)
@@ -353,15 +288,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('number', type=int)
     parser.add_argument('--repo', help='OWNER/NAME (default: the repo of the current directory)')
-    parser.add_argument('--base', help='base branch seen at review (required to merge)')
     parser.add_argument('--no-merge', action='store_true', help='only wait for green checks')
+    parser.add_argument('--base', help='base branch seen at review (required to merge)')
     parser.add_argument('--allow-no-checks', action='store_true', help='allow an empty rollup when no checks are required')
     parser.add_argument('--timeout', type=float, default=3600, help='seconds to wait for checks (default 3600)')
     parser.add_argument('--poll', type=float, default=20, help='seconds between looks (default 20)')
     parser.add_argument('--reruns', type=int, default=2, help='reruns of flaky failed jobs per head commit (default 2)')
     parser.add_argument('--rerun-re', default=DEFAULT_RERUN_RE, help='names of jobs worth a rerun when they fail')
     parser.add_argument('--method', choices=('rebase', 'squash'), default='rebase')
-    parser.add_argument('--reviewed-head', help='full commit SHA reviewed (required to merge)')
+    parser.add_argument('--reviewed-head', help='full commit SHA reviewed for merge')
     args = parser.parse_args(argv)
     if not args.no_merge and not args.reviewed_head:
         parser.error('--reviewed-head SHA is required to merge')
