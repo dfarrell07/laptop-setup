@@ -26,6 +26,9 @@ agent-start list | stalled | status S | attach S | stop [--if-no-typing] [--if-d
 ([Sessions the swarm owns](#sessions-the-swarm-owns)); `--add-dir D` (repeatable:
 [Extra folders](#extra-folders---add-dir)) and, for claude pairs, `--settings FILE` ([Posture files](#posture-files---settings)).
 
+`run` and `check` refuse control characters in the paths for `--dir`, `--add-dir`, `--settings` and `--prompt-file`,
+including those in folder names revealed by following symbolic links.
+
 ## What a session gets
 
 - **tmux:** a detached session in agent-start's own server, on the fixed socket `~/.local/state/agent-start/tmux.sock`

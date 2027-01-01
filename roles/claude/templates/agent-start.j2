@@ -297,7 +297,14 @@ screen_at() { t display-message -p -t "=$1:" '#{window_activity}' 2>/dev/null; }
 
 # The log names prompt files, never their text
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$LOG"; }
-abspath() { (CDPATH='' cd -P -- "$1" 2>/dev/null && pwd -P); } # -P: a link before a .. is resolved first, as the harness's open does
+# Resolve links before .. as open does. Keep trailing newlines until the resolved path has been checked.
+abspath() {
+	local path
+	path=$(CDPATH='' cd -P -- "$1" 2>/dev/null && pwd -P && printf .) || return 1
+	path=${path%$'\n.'}
+	case $path in *[[:cntrl:]]*) echo "paths with control characters are not supported" >&2; return 1 ;; esac
+	printf '%s\n' "$path"
+}
 under() { case $1/ in "$2"/*) return 0 ;; esac; return 1; }
 
 # Guardrails against a delegated child or a started session starting or stopping sessions, not a security boundary:
@@ -466,7 +473,8 @@ print(hashlib.sha256(data).hexdigest())' "$f" ${3:+"$3"} 2>&1) || rc=$?
 	[ "$rc" != 0 ] || SETTINGS_SHA=$why
 	why=$(printf '%s' "$why" | clean_line)
 	[ "$rc" = 0 ] || die "refused: --settings $f ${why:-could not be checked}" 2
-	SETTINGS_REAL=$(abspath "$(dirname "$f")")/$(basename "$f")
+	SETTINGS_REAL=$(abspath "$(dirname "$f")") || die "refused: cannot resolve --settings $f" 2
+	SETTINGS_REAL=$SETTINGS_REAL/${f##*/}
 }
 
 # Missing or unreadable machine facts mean a work machine (the common role writes them)
@@ -1694,7 +1702,9 @@ $adddirs
 EOF4
 	fi
 	[ -f "$prompt" ] && [ -r "$prompt" ] || die "--prompt-file $prompt is not a readable file"
-	prompt=$(abspath "$(dirname "$prompt")")/$(basename "$prompt")
+	local prompt_dir
+	prompt_dir=$(abspath "$(dirname "$prompt")") || die "refused: cannot resolve --prompt-file $prompt" 2
+	prompt=$prompt_dir/${prompt##*/}
 	n=$(wc -c < "$prompt" | tr -d ' ')
 	[ "$n" -le "$MAX_PROMPT" ] || die "--prompt-file is $n bytes, over $MAX_PROMPT: pass paths to read, not content"
 	case $dir$prompt in *[[:cntrl:]]*) die "paths with control characters are not supported" 2 ;; esac
