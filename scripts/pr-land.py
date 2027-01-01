@@ -39,7 +39,7 @@ def gh(args, repo=None, check=True):
 
 
 def view(number, repo, *, snapshot=False):
-    fields = 'state,headRefOid,baseRefName,mergeCommit'
+    fields = 'state,headRefOid,headRefName,isCrossRepository,baseRefName,mergeCommit'
     if snapshot:
         fields += ',mergeable,statusCheckRollup,mergeStateStatus'
     # the API drops now and then: three tries before giving up
@@ -60,22 +60,35 @@ def check_base(data, expected, number):
     return base
 
 
-def latest_runs(repo, head, number):
-    """Map each run of this PR on the head to its workflow's latest run, including reruns with the same ID."""
+def relevant(run, number, base, branch):
+    repo_id = (run.get('repository') or {}).get('id')
+    if run['event'] == 'push':
+        return (branch and run.get('head_branch') == branch and repo_id
+                and (run.get('head_repository') or {}).get('id') == repo_id)
+    if run['event'] != 'pull_request':
+        return False
+    prs = run.get('pull_requests')
+    for pr in prs or []:
+        target = pr.get('base') or {}
+        if (pr.get('number') == number and target.get('ref') == base
+                and repo_id and (target.get('repo') or {}).get('id') == repo_id):
+            return True
+    return not prs
+
+
+def latest_runs(repo, head, number, base, branch):
+    """Map runs to their workflow's latest candidate. Keep ignored IDs distinct from unknown ones."""
     path = 'repos/{owner}/{repo}' if not repo else f'repos/{repo}'
     done = gh(['api', f'{path}/actions/runs?head_sha={head}&per_page=100', '--paginate', '--slurp'])
     runs = (run for page in json.loads(done.stdout) for run in page['workflow_runs'])
     newest, out, unlinked = {}, {}, set()
     for run in sorted(runs, key=lambda run: -run['id']):
-        prs = run.get('pull_requests') or []
         run_id = str(run['id'])
-        if run['event'] == 'pull_request' and not prs:
-            unlinked.add(run_id)
-        repo_id = (run.get('repository') or {}).get('id')
-        if run['event'] != 'pull_request' or len(prs) != 1 or not repo_id or prs[0].get('number') != number or (
-                ((prs[0].get('base') or {}).get('repo') or {}).get('id') != repo_id):
-            out[run_id] = None  # known run, but no unambiguous link to this PR
+        if run['head_sha'] != head or not relevant(run, number, base, branch):
+            out[run_id] = None
             continue
+        if run['event'] == 'pull_request' and not run.get('pull_requests'):
+            unlinked.add(run_id)
         out[run_id] = newest.setdefault(run['workflow_id'], run)
     return out, unlinked
 
@@ -88,15 +101,17 @@ def rollup_jobs(items):
     return jobs
 
 
-def checks(jobs, latest, needed):
+def checks(jobs, latest, unlinked, needed):
     seen = {(name, run) for name, run, _ in jobs}
     needed = needed | {name for name, _ in seen if name in AGGREGATES}
     missing = needed.copy()
     pending, bad = [], []
     for name, run, item in jobs:
+        current = latest.get(run)
+        if run in latest and current is None:
+            continue
         strict = name in needed
         result = item.get('conclusion') if 'status' in item else item['state']
-        current = latest.get(run)
         latest_id = str(current['id']) if current else run
         if current and current['status'] != 'completed' and (strict or latest_id != run):
             pending.append((name, latest_id))
@@ -109,8 +124,8 @@ def checks(jobs, latest, needed):
             elif result in BAD and current.get('conclusion') != 'success':
                 bad.append((name, run))
             continue
-        if run and not current and result == 'SUCCESS':
-            continue  # a manual run or another PR cannot supply a required success
+        if result == 'SUCCESS' and (run in unlinked or (run and not current)):
+            continue  # Success needs a confirmed link to this PR or its branch.
         missing.discard(name)
         if item.get('status', 'COMPLETED') != 'COMPLETED' or result in ('PENDING', 'EXPECTED'):
             pending.append((name, run))
@@ -184,13 +199,13 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
     lookups = 0
     shown, cancelled = None, set()
     refreshed = False
-    head = None
+    head = branch = None
     while True:
         if head is None:
             data = view(number, repo)
         else:
             needed = required(repo, base)
-            latest, unlinked = latest_runs(repo, head, number)
+            latest, unlinked = latest_runs(repo, head, number, base, branch)
             # Read the rollup after Actions so a completed replacement has a chance to appear.
             data = view(number, repo, snapshot=True)
         if data['state'] == 'CLOSED':
@@ -203,7 +218,9 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
         if args.reviewed_head and data['headRefOid'] != args.reviewed_head:
             say(f'#{number} changed since review: review {data["headRefOid"]} before merging')
             return 1
-        if data['headRefOid'] != head:
+        head_branch = None if data['isCrossRepository'] else data['headRefName']
+        if data['headRefOid'] != head or head_branch != branch:
+            branch = head_branch
             head = data['headRefOid']  # first look or a push while watching with --no-merge
             continue
         if data.get('mergeable') == 'CONFLICTING':
@@ -221,7 +238,7 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
             refreshed = True
             continue
         refreshed = False
-        waiting_jobs, bad = checks(rollup, latest, needed or set())
+        waiting_jobs, bad = checks(rollup, latest, unlinked, needed or set())
         pending = list(dict.fromkeys(name for name, _ in waiting_jobs))
         if unknown:
             pending.append('Actions run metadata for ' + ', '.join(sorted(unknown)))
