@@ -1770,7 +1770,8 @@ EOF4
 			# (a stop and a new start of the name, or a revive) is not this launch's: it is left alone
 			if ! lock_for_cleanup; then
 				die "$SESSION: $HARNESS exited at once (rc $exrc); it is still listed: agent-start stop $SESSION"
-			elif [ ! -e "$sdir/exited" ] || [ "$(cat "$sdir/meta" 2>/dev/null)" != "$exmeta" ]; then # revive removes the note
+			elif [ ! -e "$sdir/exited" ] || [ "$(cat "$sdir/meta" 2>/dev/null)" != "$exmeta" ] ||
+				[ "$(cat "$sdir/attempt" 2>/dev/null)" != "$ATTEMPT" ]; then # revive removes the note; a start of the name writes its own mark
 				die "$SESSION: $HARNESS exited at once (rc $exrc); that session was started again meanwhile and was left alone"
 			elif cleanup "$SESSION" nokeep >&2; then
 				die "$SESSION: $HARNESS exited at once (rc $exrc); it was ended so the name is free"
