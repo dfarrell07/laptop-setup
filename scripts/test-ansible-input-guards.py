@@ -1176,6 +1176,17 @@ class SessionTimeoutTests(unittest.TestCase):
         self.edit(0, debian=True)
         self.assertEqual(self.bash.read_text(), '# defaults\n# end\n')
 
+    def test_tmout_debian_keeps_profile_if_bash_block_unreachable(self):
+        for text in ('return 0\n' + self.block, 'exit\n'):
+            with self.subTest(text=text):
+                self.profile.write_text(self.fixed)
+                self.bash.write_text(text)
+                self.bash.chmod(0o644)
+                output = self.edit(debian=True)
+                self.assertEqual(self.profile.read_text(), self.fixed)
+                self.assertIn(f'WARNING: {self.bash} exits before the TMOUT block', output)
+                self.assertIn('changed=0', self.edit(debian=True))
+
     def test_tmout_debian_keeps_profile_if_bashrc_not_world_readable(self):
         self.profile.write_text(self.fixed)
         self.bash.touch()
