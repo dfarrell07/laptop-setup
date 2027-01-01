@@ -1779,7 +1779,11 @@ EOF4
 	# for a harness that exits at once
 	local why
 	why=$(launch_wait "$sdir" "$SESSION") || {
-		cleanup_own_attempt "$SESSION" >/dev/null 2>&1
+		# a session that cannot be confirmed ended may be running: 124, as for a tmux that gave no answer, keeps a caller's claim
+		if ! cleanup_own_attempt "$SESSION" >/dev/null 2>&1; then
+			log "failed $SESSION: $why (left in place)"
+			die "$SESSION failed: $why; left in place: $SESSION (agent-start status $SESSION)" 124
+		fi
 		log "failed $SESSION: $why"
 		die "$SESSION failed: $why"
 	}
@@ -2058,6 +2062,8 @@ resume_session() {
 			typed_lately "$s" || tl=$?
 			[ "$tl" != 0 ] || { unlock; die "refused: someone typed at the terminal of $s within the hour, or a control-mode client is attached"; }
 			[ "$tl" = 1 ] || { unlock; die "refused: tmux did not say whether someone typed at the terminal of $s"; }
+			# the looks above took time: a turn begun meanwhile is checked for again just before the signal
+			[ "$(wc -c 2>/dev/null < "$RESTART_TRANSCRIPT" | tr -d ' ')" = "$RESTART_SIZE" ] || { unlock; die "refused: the conversation of $s moved since it was checked"; }
 		fi
 		for k in $kids; do kill -TERM "$k" 2>/dev/null; done
 		while [ "$i" -lt "$RESUME_WAIT" ]; do
