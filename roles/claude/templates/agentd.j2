@@ -1026,9 +1026,11 @@ deadline = time.monotonic() + limit
 while not got and time.monotonic() < deadline:
     try:
         code = p.wait(timeout=0.2)
-        sys.exit(code if code >= 0 else 128 - code)
     except subprocess.TimeoutExpired:
-        pass
+        continue
+    if not got:
+        sys.exit(code if code >= 0 else 128 - code)
+    break  # told to stop as the leader ended: what it left is ended too
 def alive():  # the leader is reaped first: a zombie leader keeps its group listed
     p.poll()
     try:
@@ -1537,7 +1539,8 @@ fleet_status() {
 	# plan with no digest to hold it to may be of a spec applied since): a read that gives no JSON says nothing
 	moved=0
 	if [ -z "$digest" ] || [[ $pl == *unverified* ]]; then
-		if st2=$("$AGENT_SWARM" status --json 2>/dev/null) && again=$(printf '%s' "$st2" | fleet_json); then
+		st2=$("$AGENT_SWARM" status --json 2>/dev/null) || : # it exits 1 for an error it lists, and still prints the digest
+		if again=$(printf '%s' "$st2" | fleet_json); then
 			[ "$again" = "$digest" ] || moved=1
 		fi
 	fi
