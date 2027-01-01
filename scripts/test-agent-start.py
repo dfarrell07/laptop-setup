@@ -1357,6 +1357,15 @@ class AgentStartStartedSession(AgentStartBase):
         self.assertIn('started again meanwhile and was left alone', result.stderr)
         self.assertEqual((self.state() / S / 'attempt').read_text(), 'another-start-1\n')
 
+    def test_a_harness_that_exits_while_its_screen_is_confirmed_is_not_reported_as_up(self):
+        """A login screen is looked at twice, a second apart: a harness that ends in between leaves an empty second look, which
+        read as no login screen, and the start printed its session as up."""
+        (self.bin / 'claude').write_text('#!/bin/bash\necho "Select login method:"\nsleep 0.7\nexit 4\n')
+        result = self.start(*self.run_args(extra=['--no-worktree']), AGENT_START_SETTLE='2')
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn('session:', result.stdout)
+        self.assertIn('exited at once (rc 4)', result.stderr)
+
     def test_a_harness_at_a_login_or_limit_screen_is_ended_so_the_caller_can_use_another_pair(self):
         src = self.repo()  # the first case also has a worktree to give back
         for pair, name, screen, where in (('claude/personal', 'claude', 'Select login method:', src),
@@ -5770,6 +5779,15 @@ class AgentStartResume(AgentStartBase):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn('reads as internal', result.stderr)
         self.assertEqual((self.state() / S / 'conversation').read_text().strip(), recorded)
+
+    def test_a_restarted_harness_that_exits_while_its_screen_is_confirmed_is_not_reported_as_up(self):
+        """The same two looks as a start: a restarted harness that shows a login screen and ends before the second look is gone."""
+        self.kept()
+        (self.bin / 'claude').write_text('#!/bin/bash\necho "Select login method:"\nsleep 0.7\nexit 4\n')
+        result = self.start('restart', S, '--handoff', str(self.handoff()), AGENT_START_SETTLE='2')
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn('restarted:', result.stdout)
+        self.assertIn('exited at once (rc 4)', result.stderr)
 
     def test_a_restart_refused_at_launch_keeps_the_conversation_a_resume_recorded(self):
         self.answers('open')
