@@ -1756,10 +1756,10 @@ EOF4
 		log "exited $SESSION rc=$exrc"
 		if [ "${AGENT_START_CALLER:-}" = agentd ]; then
 			# agentd tries again with the same name, and its claim keeps no record of the session: end it here, under the lock,
-			# so the name is free (a record it left would be refused as started before)
-			[ ! -s "$sdir/screen.log" ] || grep -v '^[[:space:]]*$' "$sdir/screen.log" | tail -n 15 >&2
+			# so the name is free (a record it left would be refused as started before). The screen is not printed: agentd
+			# relays this stderr to a manager that reads untrusted text
 			! lock_for_cleanup || cleanup "$SESSION" nokeep >&2
-			die "$SESSION: $HARNESS exited at once (rc $exrc); its last screen is above"
+			die "$SESSION: $HARNESS exited at once (rc $exrc); it was ended so the name is free"
 		fi
 		die "$SESSION: $HARNESS exited at once (rc $exrc); its last screen: agent-start status $SESSION"
 	fi
