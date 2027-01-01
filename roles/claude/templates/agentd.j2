@@ -990,8 +990,18 @@ check_stalls() {
 # flaps is one recovery. Everything is data in the state folder: it survives a restart. Names, states and folders only.
 # A run with a deadline, its stdout passed on: $1 seconds, then the command. After the deadline the whole process group is
 # killed and the pipe closed unread: a helper that left the group (setsid) may hold it open for ever, and the $(...) around
-# this would wait for it. Status 124 past the deadline
+# this would wait for it. Status 124 past the deadline. The probe has a session of its own, so a kill of the run misses it:
+# told to stop, this ends it first
 DEADLINE_PY='import os, signal, subprocess, sys
+p = None
+def stop(num, _):
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except (AttributeError, ProcessLookupError, PermissionError):
+        pass
+    os._exit(128 + num)
+for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(s, stop)
 p = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                      start_new_session=True)
 try:

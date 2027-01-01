@@ -2700,8 +2700,10 @@ class AgentManagerRestartTests(AgentManagerFixture, unittest.TestCase):
         agents --json is <home>/agents.json ([] without one); the manager's own home lists the manager, busy."""
         executable(self.bin / 'claude', f'''#!/bin/bash
 case "$1 $2" in
-"auth status") [ ! -f "$HOME/auth-orphan" ] || setsid sleep 35 & [ ! -f "$HOME/auth-hang" ] || sleep 40; cat "$HOME/auth-$(basename "$CLAUDE_CONFIG_DIR")" 2>/dev/null; [ ! -f "$HOME/auth-rc" ] || exit 1; exit 0 ;;
+"auth status") [ "$(cat "$HOME/probe-hang" 2>/dev/null)" != auth ] || {{ echo $$ >>"$HOME/probe-pids"; exec sleep 40; }}
+  [ ! -f "$HOME/auth-orphan" ] || setsid sleep 35 & [ ! -f "$HOME/auth-hang" ] || sleep 40; cat "$HOME/auth-$(basename "$CLAUDE_CONFIG_DIR")" 2>/dev/null; [ ! -f "$HOME/auth-rc" ] || exit 1; exit 0 ;;
 "agents --json")
+  [ "$(cat "$HOME/probe-hang" 2>/dev/null)" != agents ] || {{ echo $$ >>"$HOME/probe-pids"; exec sleep 40; }}
   if [ "$CLAUDE_CONFIG_DIR" = {shlex.quote(str(self.mgr_home))} ]; then
     echo '[{{"cwd": {json.dumps(str(self.mgr_dir))}, "status": "busy", "kind": "interactive"}}]'
   elif [ -f "$HOME/agents-broken" ]; then echo "not json" >&2; exit 1
@@ -3286,6 +3288,33 @@ esac
         self.agents_json({'cwd': str(self.mgr_dir), 'status': 'busy', 'kind': 'interactive'})
         result = self.manager('upkeep')
         self.assertEqual((result.returncode, 'manager is busy' in result.stdout), (0, True), result.stderr)
+
+    def test_a_run_ended_while_it_waits_on_a_probe_ends_the_probe_too(self):
+        # the probe has a session of its own, so the run's group kill misses it: the supervisor ends it when it is told to stop
+        self.login_stub()
+        self.login(True)
+        executable(self.bin / 'uname', '#!/bin/sh\necho Darwin\n')
+        state = lambda pid: subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout  # noqa: E731
+        for probe in ('auth', 'agents'):
+            (self.home / 'probe-hang').write_text(probe)
+            (self.home / 'probe-pids').unlink(missing_ok=True)
+            run = subprocess.Popen(['agentd', 'upkeep'], env=self.env(), cwd=self.mgr_dir, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+            try:
+                self.assertTrue(wait_for(lambda: (self.home / 'probe-pids').exists() and (self.home / 'probe-pids').read_text().strip()),
+                                probe)
+                pid = int((self.home / 'probe-pids').read_text().split()[0])
+                run.send_signal(signal.SIGTERM)
+                self.assertEqual(run.wait(timeout=30), 128 + signal.SIGTERM)
+                self.assertTrue(wait_for(lambda: state(pid)[:1] in ('', 'Z')), '%s probe left running after the run was stopped' % probe)
+            finally:
+                if run.poll() is None:
+                    run.kill()
+                for pid in (self.home / 'probe-pids').read_text().split() if (self.home / 'probe-pids').exists() else []:
+                    try:
+                        os.kill(int(pid), signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
 
     def damaged_store(self, plant):
         """PLANT(path) puts something unreadable at login-nudges.json: it is said and replaced, the recovery is listed."""
