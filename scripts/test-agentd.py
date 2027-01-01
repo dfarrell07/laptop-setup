@@ -3387,6 +3387,19 @@ esac
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, '')
 
+    def test_a_fifo_or_a_huge_file_at_the_login_state_is_said_and_does_not_stop_the_run(self):
+        self.login_stub()
+        self.login(True)
+        path = self.login_state_dir / 'login-state-claude'
+        self.login_state_dir.mkdir(parents=True, exist_ok=True)
+        for plant in (os.mkfifo, lambda p: p.write_text('out\n' + 'x' * 100000)):
+            path.unlink(missing_ok=True)
+            plant(path)
+            result = self.manager('upkeep', timeout=30)  # a FIFO blocks an open for ever
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('login-state-claude is damaged', result.stderr)
+            self.assertEqual(path.read_text().strip(), 'ok', 'the next record replaces it')
+
     def test_the_nudge_check_asks_claude_and_never_types_into_a_session(self):
         text = (TEMPLATES / 'agentd.j2').read_text()
         block = text[text.index('check_logins() {'):text.index('\nupkeep() {')]

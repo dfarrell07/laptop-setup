@@ -1157,10 +1157,21 @@ def fresh(entry, now):
 
 
 def last_state(state, account):
+    """What the last run recorded for the account: a FIFO would block the open for ever, so it is opened without waiting
+    and only a small plain file counts; anything else is said and taken as not known (the next record replaces it)."""
+    path = os.path.join(state, "login-state-" + account)
     try:
-        with open(os.path.join(state, "login-state-" + account)) as handle:
-            return handle.read().strip()
-    except OSError:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK)) as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise ValueError("not a plain file")
+            text = handle.read(1025)
+            if len(text) > 1024:
+                raise ValueError("too large")
+            return text.strip()
+    except FileNotFoundError:
+        return ""
+    except (OSError, ValueError) as error:
+        say("%s is damaged (%s): taken as not known" % (path, error))
         return ""
 
 
