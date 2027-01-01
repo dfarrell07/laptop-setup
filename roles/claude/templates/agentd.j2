@@ -298,7 +298,7 @@ reconcile() {
 
 # Upkeep's step: start the developer of each queued claim, then list the pull requests that are ready. Never fails the run
 dispatch() {
-	local claims id dir prompt out err rc session name top left
+	local claims id dir prompt out err rc session name top
 	[ -x "$ISSUE" ] || return 0
 	mkdir -p "$STATE/prompts" && chmod 700 "$STATE" "$STATE/prompts" || return 0
 	reconcile
@@ -328,9 +328,9 @@ dispatch() {
 			fi ;;
 		3)
 			account_refused claude/personal "$(tail -n 1 "$err")" # run ended the session it began, unless it says it left one
-			left=$(left_in_place "$(tail -n 1 "$err")")
-			# a session left in place would refuse the next start of this name: the claim waits (launching) for reconcile to end it
-			if [ -z "$left" ] || "$AGENT_START" stop "$left" </dev/null >/dev/null 2>&1; then issue requeue "$id"; fi ;;
+			# a session left in place would refuse the next start of this name: the claim stays launching, and reconcile
+			# ends that session once the claim is stale (an attempt counted, in this rare case only)
+			[ -n "$(left_in_place "$(tail -n 1 "$err")")" ] || issue requeue "$id" ;;
 		5) echo "agentd: claim $id: agent-start was busy: tried again next run" >&2; issue requeue "$id" ;;
 		*) # a start that failed ended what it began (a harness that exited at once too, for this caller); a refusal (the name
 			# is taken by a session that is not this claim's) left it alone

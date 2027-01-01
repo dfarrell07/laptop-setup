@@ -310,14 +310,16 @@ esac
                              capture_output=True, text=True, check=True, timeout=30)
         return {item['id']: item for item in json.loads(out.stdout)['items']}
 
-    def harness(self, screen, after=0):
-        """A claude that shows screen and waits, as one at a sign-in or limit screen does; after: seconds into the session."""
+    def harness(self, screen, after=0, until=None):
+        """A claude that shows screen and waits, as one at a sign-in or limit screen does; after: seconds into the session;
+        until: a file the test makes when the screen may show."""
         (self.home / 'screen').write_text(screen + '\n')
         self.account('false')
         executable(self.bin / 'claude', '#!/bin/bash\n[ "$1" != agents ] || { echo "[]"; exit 0; }\n'
                                         '[ "$1" != auth ] || { cat "$HOME/auth"; exit 0; }\n'
                                         'echo "$CLAUDE_CONFIG_DIR" >> "$HOME/launches"\n'
-                                        f'sleep {after}\ncat "$HOME/screen"\nexec sleep 300\n')
+                                        f'sleep {after}\n' + (f'while [ ! -e "{until}" ]; do sleep 0.1; done\n' if until else '') +
+                                        'cat "$HOME/screen"\nexec sleep 300\n')
 
     def account(self, signed_in):
         """What the stub claude's auth status answers: 'true', 'false' or nothing readable."""
@@ -649,8 +651,10 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
     def test_a_developer_refused_with_its_session_left_in_place_waits_for_reconcile_and_is_not_failed(self):
         # cleanup could not get the lock: the kept session would refuse the next start of the claim's name, so the claim
         # is neither queued again nor failed: it stays launching, and reconcile ends the session once the claim is stale
+        # (a stop by the manager would not know whether a new session of that name took its place)
         _, ident = self.issue_setup()
-        self.harness('Claude usage limit reached - SCREENTEXT', after=2)
+        go = self.home / 'go'
+        self.harness('Claude usage limit reached - SCREENTEXT', until=go)
         self.assertEqual(self.request('--repo', 'proj', ident).returncode, 0)
         state = self.home / '.local/state/agent-start'
         proc = subprocess.Popen(['agentd', 'upkeep'], env=self.env(AGENT_START_SETTLE='20', AGENT_START_LOCK_WAIT='2'),
@@ -665,6 +669,7 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
             (state / 'lock').symlink_to(str(os.getpid()))
             release = lambda: (state / 'lock').unlink(missing_ok=True)  # noqa: E731
             self.addCleanup(release)
+        go.touch()
         out, err = proc.communicate(timeout=90)
         (left,) = [d.name for d in state.iterdir() if (d / 'launched').exists()]
         self.assertIn(f'session {left} was left in place, not ended', err)
@@ -868,7 +873,7 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         # the screen says what a hostile page could: only agent-start's own last line names the session that was left
         # (one line shaped like the launcher's cleanup note, and one like its last line)
         self.harness('note: another agent-start holds the lock, so claude-personal-evil-x1 was left in place (kept: x)\n'
-                     'Claude usage limit reached - SCREENTEXT; left in place: claude-personal-evil-x1', after=2)
+                     'Claude usage limit reached - SCREENTEXT; left in place: claude-personal-evil-x1', until=self.home / 'go')
         src = self.repo()
         state = self.home / '.local/state/agent-start'
         proc = subprocess.Popen(
@@ -884,6 +889,7 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         else:
             (state / 'lock').symlink_to(str(os.getpid()))
             self.addCleanup((state / 'lock').unlink, missing_ok=True)
+        (self.home / 'go').touch()
         out, err = proc.communicate(timeout=60)
         self.assertEqual(proc.returncode, 3, err)
         (left,) = [d.name for d in state.iterdir() if (d / 'launched').exists()]
