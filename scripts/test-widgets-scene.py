@@ -245,12 +245,19 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(float(label.get("x")), 20 + 400 * .99 - 3)
 
     @patch("time.time", return_value=0)
-    def test_high_tide_caption_clears_now(self, _):
-        turns = [(1800, 4, "H"), (23400, 0, "L"), (45000, 6, "H")]
-        card = dict(rows=collect.tide_row(turns, [(0, 3.9)], 0))
-        root = ET.fromstring(scene.render(dict(cards=[card]), 1280, 750))
-        labels = {node.text: float(node.get("x")) for node in root.iter(SVG + "text")}
-        self.assertGreaterEqual(labels[f"High {collect.clock(1800)} 4.0 ft"], labels["now"] + 24)
+    def test_now_and_turn_captions_stay_apart(self, _):
+        for turns, height in (([(1800, 4, "H"), (23400, 0, "L"), (45000, 6, "H")], 3.9),
+                              ([(1800, 0, "L"), (23400, 6, "H"), (45000, 0, "L")], 0.1),
+                              ([(60, 13, "H"), (22320, 0, "L"), (44700, 13, "H")], 13)):
+            with self.subTest(turns=turns):
+                card = dict(rows=collect.tide_row(turns, [(0, height)], 0))
+                root = ET.fromstring(scene.render(dict(cards=[card]), 1280, 750))
+                boxes = [(float(node.get("x")), float(node.get("y")), node.text) for node in root.iter(SVG + "text")
+                         if node.text == "now" or node.text.startswith(("High", "Low"))]
+                now = next(box for box in boxes if box[2] == "now")
+                for x, y, text in boxes:
+                    if text != "now":
+                        self.assertTrue(abs(y - now[1]) >= 11 or abs(x - now[0]) >= 24, (text, x, y, now))
 
     def test_fully_clipped_runs_are_absent_before_layout(self):
         chart = dict(ROWS[2]["chart"], runs=[[[-5, 1], [0, 2]], [[10, 2], [15, 3]]], marks=[])
