@@ -12,7 +12,8 @@ worktrees it removes): Claude's project entry, agy's workspace, and a Codex tabl
 Claude's project entry stays with only its trust flag withdrawn. A missing state file is left missing (the tool creates it
 on first run; the next provisioning run adds the entries). The tools rewrite these files while running, so the write
 is skipped, not forced, when the file changes between reading and replacing it. Prints "changed", "unchanged",
-"missing" or "busy".
+"missing" or "busy"; for Codex, "declined" when DIR already has a [projects."DIR"] table whose trust_level is not "trusted"
+(the owner's choice: nothing is changed, and it is no trust).
 """
 import json
 import os
@@ -73,6 +74,16 @@ def codex_remove(text, dirs):
     return new
 
 
+def codex_declined(text, dirs):
+    import tomllib
+    try:
+        projects = tomllib.loads(text).get('projects', {})
+    except ValueError:  # the editor reports a file that does not parse
+        return False
+    return any(path in projects and not (isinstance(projects[path], dict) and projects[path].get('trust_level') == 'trusted')
+               for path in dirs)
+
+
 def agy(text, dirs):
     data = json.loads(text)
     trusted = data.setdefault('trustedWorkspaces', [])
@@ -127,6 +138,9 @@ def main(argv):
     before = os.stat(path)
     with open(path, encoding='utf-8') as handle:
         old = handle.read()
+    if kind == 'codex' and edit is EDITORS and codex_declined(old, dirs):
+        print('declined')
+        return
     try:
         new = edit[kind](old, dirs) if dirs else old
     except ValueError as error:  # tomllib.TOMLDecodeError is a ValueError

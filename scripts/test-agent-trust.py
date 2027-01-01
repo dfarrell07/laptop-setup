@@ -50,10 +50,24 @@ class HelperTests(unittest.TestCase):
     def test_codex_appends_project_tables_and_respects_existing_ones(self):
         state = self.dir / 'config.toml'
         state.write_text('model = "m"\n[projects."/a"]\ntrust_level = "untrusted"\n')
-        self.assertEqual(helper('codex', state, '/a', '/b c').stdout.strip(), 'changed')
+        self.assertEqual(helper('codex', state, '/b c').stdout.strip(), 'changed')
         self.assertEqual(tomllib.loads(state.read_text()), {
             'model': 'm', 'projects': {'/a': {'trust_level': 'untrusted'}, '/b c': {'trust_level': 'trusted'}}})
-        self.assertEqual(helper('codex', state, '/a', '/b c').stdout.strip(), 'unchanged')
+        self.assertEqual(helper('codex', state, '/b c').stdout.strip(), 'unchanged')
+
+    def test_codex_says_declined_for_a_folder_its_owner_listed_as_anything_but_trusted(self):
+        # an explicit "untrusted" (or a table with no trust level) is the owner's choice: not trust, not edited, not "unchanged"
+        state = self.dir / 'config.toml'
+        text = ('[projects."/u"]\ntrust_level = "untrusted"\n[projects."/n"]\nother = 1\n'
+                '[projects."/t"]\ntrust_level = "trusted"\n')
+        state.write_text(text)
+        for args in (['/u'], ['/n'], ['/u', '/new'], ['--check', '/u']):
+            self.assertEqual(helper('codex', state, *args).stdout.strip(), 'declined', args)
+        self.assertEqual(helper('codex', state, '/t').stdout.strip(), 'unchanged')
+        self.assertEqual(helper('codex', state, '--check', '/t').stdout.strip(), 'unchanged')
+        self.assertEqual(state.read_text(), text)
+        # taking trust back is not asked about the owner's tables
+        self.assertEqual(helper('codex', state, '--remove', '/u').stdout.strip(), 'unchanged')
 
     def test_agy_appends_trusted_workspaces_once(self):
         state = self.dir / 'settings.json'
