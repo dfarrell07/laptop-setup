@@ -1222,7 +1222,8 @@ if CommandLine.arguments[1] == "tide" {
 }
 if CommandLine.arguments[1] == "board" {
     view.board = try! JSONDecoder().decode(Board.self, from: FileHandle.standardInput.readDataToEndOfFile())
-    view.frame = NSRect(x: 0, y: 0, width: 1512, height: 1200)
+    let size = ProcessInfo.processInfo.environment["BOUNDS"]?.split(separator: "x").compactMap { Double($0) } ?? [1512, 1200]
+    view.frame = NSRect(x: 0, y: 0, width: size[0], height: size[1])
     let image = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
     view.cacheDisplay(in: view.bounds, to: image)
     if CommandLine.arguments.count > 2 {
@@ -1292,6 +1293,11 @@ class LayoutTests(unittest.TestCase):
             if mono && CommandLine.arguments.last == "rows" {
                 let cell = ("M" as NSString).size(withAttributes: [.font: font]).width
                 print(s.prefix(Int(rect.width / cell) - 1))  // reserve one character for the ellipsis
+            }
+            if CommandLine.arguments[1] == "board" && ProcessInfo.processInfo.environment["BOUNDS"] != nil {
+                let used = (s as NSString).size(withAttributes: [.font: font])
+                let x = align == .right ? rect.maxX - used.width : align == .center ? rect.midX - used.width / 2 : rect.minX
+                print("bounds", s, x, rect.minY, used.width, used.height, separator: "|")
             }
             (s as NSString).draw(with: rect""")
         (cls.folder / 'main.swift').write_text(source.split('let arguments = Array(CommandLine.arguments.dropFirst())')[0] + LAYOUT)
@@ -1394,6 +1400,28 @@ class LayoutTests(unittest.TestCase):
         scene = {'waves': {'height': -2, 'period': 6, 'text': '-2 ft'}, 'water_c': 12}
         self.assertTrue(self.placed([{'title': 'Beach', 'scene': scene, 'rows': self.LINE[:1]}], 1512, 1200))
 
+    def bounds(self, card, size):
+        done = subprocess.run([str(self.folder / 'layout'), 'board'], input=json.dumps({'cards': [card, {'title': 'F', 'rows': []}]}), check=True,
+                              capture_output=True, text=True, timeout=60, env={**os.environ, 'BOUNDS': size})
+        return {s: list(map(float, box)) for kind, s, *box in
+                (line.split('|') for line in done.stdout.splitlines() if line.startswith('bounds|'))}
+
+    def test_the_cold_water_caption_clears_the_wave_period(self):
+        for size, depth in ((s, d) for s in ('1280x800', '1512x945') for d in ('1 ft', '3 ft', '7 ft', '30 ft')):
+            for level in range(7):
+                scene = {'water_c': 12, 'waterline': {'height': level, 'low': 0, 'high': 6},
+                         'waves': {'height': 1, 'period': 6, 'text': '3 ft', 'every': '6 s', 'depth': depth}}
+                boxes = self.bounds({'title': 'Beach', 'scene': scene, 'rows': []}, size)
+                (x, y, w, h), (a, b, u, v) = boxes['Modelled \u00b7 cold water'], boxes['6 s']
+                with self.subTest(size=size, depth=depth, level=level):
+                    self.assertTrue(x + w <= a or a + u <= x or y + h <= b or b + v <= y)
+
+    def test_a_dim_notice_leads_and_survives_a_short_screen(self):
+        notice = 'Marine alerts not checked'
+        beach = [{'title': 'Beach', 'scene': {}, 'rows': [*self.LINE, {'text': notice, 'color': 'dim'}]}]
+        for height in (700, 850):
+            self.assertEqual(self.placed(beach, 1512, height, rows=True)[0], notice + '|', height)
+
     def steps(self, count):
         return {'title': 'W', 'column': 2, 'rows': [{'text': 'x ' * 150, 'name': f's{i}'} for i in range(count - 1)]
                 + [{'text': 'last', 'name': 'end'}]}
@@ -1426,11 +1454,11 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(self.placed(warned, 1280, 700)[0].split('|')[3:], ['6', 'r4'])
 
     def test_a_warning_behind_a_note_is_not_cut_off(self):
-        rows = [{'text': 'note', 'color': 'dim'}, *self.LINE, {'text': 'late warning', 'color': 'warn'}]
+        rows = [{'text': 'note', 'color': 'dim', 'detail': 'heading'}, *self.LINE, {'text': 'late warning', 'color': 'warn'}]
         beach = [{'title': 'Beach', 'rows': rows, 'scene': {}}]
         for height in (700, 850):
             shown = self.placed(beach, 1512, height, rows=True)
-            self.assertEqual(shown[:2], ['late warning|', 'note|'], height)
+            self.assertEqual(shown[:2], ['late warning|', 'note|heading'], height)
 
     def test_the_calendar_and_the_count_never_displace_a_warning(self):
         rows = [*[{'text': f'warning {i}', 'color': 'warn'} for i in range(7)], {'text': 'note', 'color': 'dim'}]
