@@ -333,6 +333,31 @@ class RestartTests(unittest.TestCase):
         self.entries(('user', -2), ('assistant', -0.4))
         self.assertIn('would restart', self.run_it('--dry-run').stdout)
 
+    def test_a_newer_turn_counts_wherever_it_sits_in_the_file(self):
+        """Timestamps need not rise down the file (a clock step, a late append): the last line is not the latest turn."""
+        self.entries(('assistant', -5), ('user', 11), ('assistant', -1))
+        self.marker()
+        self.assertIn('worked again', self.run_it('--dry-run').stdout)
+
+    def test_a_turn_with_no_readable_time_is_not_taken_for_an_old_one(self):
+        self.entries(('assistant', -5))
+        with self.transcript.open('a') as f:
+            f.write(json.dumps({'type': 'user'}) + '\n')
+        self.marker()
+        out = self.run_it('--dry-run').stdout
+        self.assertNotIn('would restart', out)
+        self.assertIn('no readable time', out)
+
+    def test_a_task_marked_done_since_the_marker_is_not_restarted(self):
+        self.marker()
+        done = self.handoff.with_suffix('.done')
+        done.write_text('{}')
+        later = self.handoff.stat().st_mtime + 5
+        os.utime(done, (later, later))
+        result = self.run_it()
+        self.assertIn('marked done', result.stdout)
+        self.assertEqual((self.calls(), self.left()), ([], []))
+
     def test_entries_that_are_not_turns_after_the_marker_do_not_count(self):
         self.entries(('assistant', -5), ('system', 30), ('queue-operation', 30))
         self.marker()
