@@ -1980,7 +1980,7 @@ class AgentStartListStopReap(AgentStartBase):
             '\n', f'\n[ ! -e {launched} ] || case "$*" in *has-session*) touch {asked}; sleep 25 ;; esac\n', 1))
         begun = time.monotonic()
         result = self.start(*self.run_args(extra=['--no-worktree']), AGENT_START_LAUNCH_WAIT='3')
-        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(result.returncode, 124, result.stdout)
         self.assertIn('tmux did not answer within 3 s', result.stderr)
         self.assertLess(time.monotonic() - begun, 12)  # not the shim's 25
         self.assertTrue(asked.exists())
@@ -3893,8 +3893,10 @@ class AgentStartAddDirAndSettings(AgentStartBase):
         # the check already holds the digest of the bytes it validated: no second read of the copy, at start or at launch
         log = self.home / 'hashed'
         for tool in ('sha256sum', 'shasum'):
-            (self.bin / tool).write_text(f'#!/bin/sh\necho "$*" >> {log}\nexec {shutil.which(tool) or "/bin/true"} "$@"\n')
-            (self.bin / tool).chmod(0o755)
+            real = shutil.which(tool)
+            if real:  # a shim for a tool this machine has, so the digest of the metadata is still made
+                (self.bin / tool).write_text(f'#!/bin/sh\necho "$*" >> {log}\nexec {real} "$@"\n')
+                (self.bin / tool).chmod(0o755)
         self.started(extra=['--settings', str(self.settings_file())])
         self.call('claude')
         self.assertNotIn('settings.json', log.read_text() if log.exists() else '')
@@ -5457,12 +5459,12 @@ class AgentStartResume(AgentStartBase):
         armed, spawned = self.home / 'armed', self.home / 'spawned'
         (self.bin / 'tmux').write_text(tmux.replace(
             '\n', f'\ncase "$*" in *new-session*) [ ! -e {armed} ] || touch {spawned} ;; esac\n'
-                   f'[ ! -e {spawned} ] || case "$*" in *has-session*|*list-sessions*) sleep 25 ;; esac\n', 1))
+                   f'[ ! -e {spawned} ] || case "$*" in *has-session*|*list-sessions*|*display-message*) sleep 25 ;; esac\n', 1))
         armed.touch()
         begun = time.monotonic()
-        result = self.start('restart', S, '--handoff', str(self.handoff()), AGENT_START_LAUNCH_WAIT='3')
+        result = self.start('restart', S, '--handoff', str(self.handoff()), AGENT_START_LAUNCH_WAIT='30', AGENT_START_PROBE_SECS='3')
         self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
-        self.assertIn('tmux did not answer within 3 s', result.stderr)
+        self.assertIn('tmux did not answer within 3 s', result.stderr)  # the smaller limit, not the launch wait
         self.assertLess(time.monotonic() - begun, 20)  # not the shim's 25, nor two of them
 
     def test_restart_of_a_kept_session_records_the_new_conversation(self):

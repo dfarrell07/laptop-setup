@@ -207,7 +207,8 @@ status   one session's details: state, start time and age, then its recorded set
 attach   its screen (detach: C-b d)
 restart  like resume, but a new conversation in the same folder, flags and title, told to continue from the handoff
          FILE (~/.local/state/agent-handoff/named-*.md). Claude sessions only; refused once a non-swarm session wrote its
-         result. Exit 3 when the new harness is logged out or out of quota, else 1 when it did not stay up
+         result. Exit 3 when the new harness is logged out or out of quota, 124 when tmux gave no answer in time (nothing is
+         rolled back), else 1 when it did not stay up
 resume   continue conversation UUID of a claude session this script started (a state directory in list), in the same folder,
          environment and flags, with no first message (claude --resume). A running harness gets SIGTERM and AGENT_START_RESUME_WAIT seconds
          (default 20, at most 25) to end; if it stays, nothing starts (never SIGKILL). A session agent-start did not start is refused.
@@ -1609,7 +1610,7 @@ EOF4
 		# folder refuse_homes protects: what exists must be the worktree's own path plus the subfolder (a missing one is judged below)
 		if [ -n "$sub" ] && [ -e "$start" ] && [ "$(abspath "$start")" != "$(abspath "$wtpath")/${sub%/}" ]; then
 			abort_wt
-			die "refused: ${sub%/} at $base is not a plain folder of its worktree (a link changes where it really is), so the session would not start inside it"
+			die "refused: ${sub%/} at $base is not a plain folder of its worktree, so the session would not start inside it"
 		fi
 		TRUSTED=''
 		write_meta || { abort_wt; die "refused: cannot write the session record in $sdir"; } # on record at once: a run killed from here on leaves a session reap cleans up
@@ -1731,7 +1732,7 @@ EOF4
 	[ -e "$sdir/exited" ] || session_up "$SESSION" || up=$?
 	if [ "$up" = 124 ]; then # a tmux that does not answer says nothing of the session: its state stays, for reap or stop
 		log "failed $SESSION: tmux gave no answer"
-		die "$SESSION: tmux did not answer within $ASKED_SECS s, so the session is left as it is (agent-start status $SESSION)"
+		die "$SESSION: tmux did not answer within $ASKED_SECS s, so the session is left as it is (agent-start status $SESSION)" 124
 	fi
 	if [ "$up" != 0 ] && [ ! -e "$sdir/exited" ]; then
 		cleanup_own_attempt "$SESSION" >/dev/null 2>&1
@@ -1797,7 +1798,7 @@ launch_wait() {
 tmux_asked() {
 	local rc=0
 	ASKED_SECS=$LAUNCH_WAIT
-	case $PROBE_SECS in '' | *[!0-9]*) ;; *) [ "$PROBE_SECS" -ge "$ASKED_SECS" ] || ASKED_SECS=$PROBE_SECS ;; esac
+	case $PROBE_SECS in '' | *[!0-9]* | ??????*) ;; *) [ "$PROBE_SECS" -ge "$ASKED_SECS" ] || ASKED_SECS=$PROBE_SECS ;; esac
 	PROBE_SECS=$ASKED_SECS probe tmux -S "$SOCK" -f /dev/null "$@" || rc=$?
 	[ "$rc" != 125 ] || { t "$@"; return; }
 	return "$rc"
@@ -1998,7 +1999,7 @@ resume_session() {
 	printf '%s\n' "$$-$SECONDS-$RANDOM" > "$sdir/attempt" || { rm -f "$sdir/$kind"; unlock; die "cannot write $sdir/attempt"; } # a failed first start no longer owns it
 	spawn_tmux || { rm -f "$sdir/$kind"; unlock; die "could not start tmux session $s"; }
 	# this launch's own pane, read while the lock still keeps another from taking the name
-	pane=$(t display-message -p -t "=$s:" '#{pane_pid}' 2>/dev/null)
+	pane=$(tmux_asked display-message -p -t "=$s:" '#{pane_pid}' 2>/dev/null)
 	unlock
 	if [ "$kind" = restart ]; then
 		log "restart $s handoff=$id"
@@ -2302,7 +2303,7 @@ cleanup() {
 	local s=$1 sdir=$STATE/$1 wt top pair trusted added e harness
 	local screen live=''
 	# its last screen, while there is one to take; kept only once the session is gone
-	[ -e "$sdir/screen.log" ] || [ ! -d "$sdir" ] || screen=$(t capture-pane -p -t "=$s:" 2>/dev/null | tail -n 50 | cut -c 1-300)
+	[ -e "$sdir/screen.log" ] || [ ! -d "$sdir" ] || [ "${2:-}" = nokeep ] || screen=$(t capture-pane -p -t "=$s:" 2>/dev/null | tail -n 50 | cut -c 1-300)
 	harness=$(harness_of "$s")
 	if ! t kill-session -t "=$s" 2>/dev/null; then
 		# a kill that failed is no proof the session is gone: its record, trust and worktree stay unless tmux says it is
