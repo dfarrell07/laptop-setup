@@ -21,14 +21,13 @@ args = sys.argv[1:]
 rc = 0
 if args[:2] == ['pr', 'view'] and args[args.index('--json') + 1] == 'headRefOid':
     print(json.dumps({'headRefOid': data.get('head_now', 'h2')}))
-elif args[:2] == ['pr', 'view'] and args[args.index('--json') + 1] in ('baseRefName', 'baseRefName,mergeStateStatus'):
-    print(json.dumps({'baseRefName': data.get('base_now', data['last_base']),
-                      'mergeStateStatus': data.get('verdict', 'CLEAN')}))
 elif args[:2] == ['pr', 'view']:
     views = data['views']
-    view = views.pop(0) if len(views) > 1 else views[0]
-    data.update(view.get('changes', {}))
-    data['last_base'] = view.get('baseRefName')
+    if len(data['calls']) == 1:
+        view = data.get('initial', views[0])
+    else:
+        view = views.pop(0) if len(views) > 1 else views[0]
+    view['mergeStateStatus'] = data.get('verdict', 'CLEAN')
     print(json.dumps({key: view[key] for key in args[args.index('--json') + 1].split(',')}))
 elif args[:1] == ['api'] and '/rules/branches/' in args[1]:
     if data.get('rules_error'):
@@ -40,6 +39,7 @@ elif args[:1] == ['api'] and '/actions/runs' in args[1]:
     page = {'workflow_runs': data.get('runs', [])}
     print(json.dumps([page] if '--slurp' in args else page))
 elif args[:1] == ['api']:
+    data.update(data['views'][0].get('changes', {}))
     if data.get('api_errors', 0) > 0:
         data['api_errors'] -= 1
         print('gh: API rate limit exceeded (HTTP 403)', file=sys.stderr)
@@ -170,6 +170,24 @@ class PrLandTests(unittest.TestCase):
                                             '--timeout', '0', required=['Lint'], app=42, verdict=verdict)
                     self.assertEqual(self.merged(calls), verdict == 'CLEAN')
                     self.assertEqual(done.returncode == 0, verdict == 'CLEAN')
+
+    def test_required_success_replaced_by_skip_before_clean_verdict(self):
+        green = pr(rollup=[run_check('Lint')])
+        skipped = pr(rollup=[run_check('Lint', run='200', conclusion='SKIPPED')])
+        done, calls = self.land([skipped, pr(state='MERGED', sha='unexpected')], initial=green,
+                                required=['Lint'], runs=[workflow_run(100, 'h1', status='completed')])
+        self.assertFalse(self.merged(calls), calls)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('failed: Lint', done.stdout)
+
+    def test_replacement_finishes_before_actions_lookup(self):
+        runs = [workflow_run(run, 'h1', status='completed') for run in (100, 200)]
+        old = pr(rollup=[run_check('Lint')])
+        new = pr(rollup=[run_check('Lint', run='200')])
+        done, calls = self.land([new, pr(state='MERGED', sha='abc')], '--timeout', '0', initial=old,
+                                required=['Lint'], runs=runs)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(self.merged(calls))
 
     def test_superseded_required_success_needs_a_new_success(self):
         old = workflow_run(100, 'h1', status='completed')
@@ -395,7 +413,7 @@ class PrLandTests(unittest.TestCase):
         done, calls = self.land([pr(rollup=[]), pr(rollup=[run_check('a')]), pr(state='MERGED', sha='s3')])
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertNotIn('pr merge', ' '.join(calls[:1]))
-        self.assertEqual(calls.count('pr view 7 --json state,mergeable,headRefOid,baseRefName,statusCheckRollup,mergeCommit --repo o/r'), 3)
+        self.assertEqual(sum('statusCheckRollup' in call for call in calls), 2)
 
     def test_a_required_check_not_yet_registered_is_waited_for(self):
         # right after a push only the link check has registered; the main workflow is still queued
@@ -405,7 +423,8 @@ class PrLandTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         merge = next(i for i, call in enumerate(calls) if call.startswith('pr merge'))
         self.assertEqual(sum(call.startswith('pr view') for call in calls[:merge]), 3)
-        self.assertEqual(calls[merge - 1], 'pr view 7 --json baseRefName,mergeStateStatus --repo o/r')
+        for field in ('baseRefName', 'headRefOid', 'statusCheckRollup', 'mergeStateStatus'):
+            self.assertIn(field, calls[merge - 1])
         self.assertEqual(sum('/protection/required_status_checks' in call for call in calls), 2)
         self.assertIn('api repos/o/r/branches/main/protection/required_status_checks --jq .contexts[]', calls)
 
@@ -482,7 +501,7 @@ class PrLandTests(unittest.TestCase):
         self.assertIn('release', done.stderr)
 
     def test_base_is_rechecked_immediately_before_merging(self):
-        done, calls = self.land([pr(rollup=[run_check('Lint')]), pr(base='release', state='MERGED')], base_now='release')
+        done, calls = self.land([pr(base='release', rollup=[run_check('Lint')])], initial=pr())
         self.assertFalse(self.merged(calls), calls)
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertIn('release', done.stderr)
