@@ -345,8 +345,17 @@ has_acl() {
 	[ "${2:10:1}" != + ] || return 0
 	[ "${2:10:1}" = @ ] && [ "$(uname -s)" = Darwin ] || return 1
 	local entries
-	entries=$(ls -led "$1" 2>/dev/null)
+	# a listing that fails says nothing of the ACL: it counts as one, so the caller refuses
+	entries=$(sysls -led "$1" 2>/dev/null) || { echo "agent-start: cannot list the ACL of $1 (ls -led failed)" >&2; return 0; }
 	printf '%s\n' "$entries" | grep -Eq '^ +[0-9]+: '
+}
+
+# ls for the checks of a folder's or file's mode and ACL: macOS's own (-e lists ACLs; the GNU ls first on PATH there has no -e and
+# shows no @), elsewhere the one on PATH
+sysls() {
+	local ls=ls
+	[ "$(uname)" = Darwin ] && ls=/bin/ls
+	"$ls" "$@"
 }
 
 # An --add-dir folder $1 is checked as --dir is (not an agent home, laptop-setup config or agent-start's state), and more:
@@ -363,7 +372,7 @@ check_add_dir() {
 	ADD_REAL=$(abspath "$d") || die "refused: cannot enter --add-dir $d" 2
 	refuse_homes "$ADD_REAL" --add-dir
 	[ -O "$ADD_REAL" ] || die "refused: --add-dir $d is not yours" 2
-	read -r perms _ < <(ls -ld "$ADD_REAL") || die "refused: cannot look at --add-dir $d" 2
+	read -r perms _ < <(sysls -ld "$ADD_REAL") || die "refused: cannot look at --add-dir $d" 2
 	[ "${perms:4:6}" = ------ ] || die "refused: --add-dir $d must be mode 0700 or stricter (chmod 700 it)" 2
 	! has_acl "$ADD_REAL" "$perms" ||
 		die "refused: --add-dir $d has an ACL entry (a + after its mode or, on macOS, an @ with ACL lines from ls -led), which this check cannot read, so it may let others in: remove it (setfacl -b, chmod -N on macOS) or use a folder without one" 2
@@ -382,7 +391,7 @@ check_settings() {
 	[ ! -L "$f" ] || die "refused: --settings $f is a symbolic link" 2
 	[ -f "$f" ] && [ -r "$f" ] || die "refused: --settings $f is not a readable regular file" 2
 	[ -O "$f" ] || die "refused: --settings $f is not yours" 2
-	read -r perms _ < <(ls -ld "$f") || die "refused: cannot look at --settings $f" 2
+	read -r perms _ < <(sysls -ld "$f") || die "refused: cannot look at --settings $f" 2
 	[ "${perms:5:1}" != w ] && [ "${perms:8:1}" != w ] || die "refused: --settings $f is writable by group or others (chmod go-w it)" 2
 	[ "${2:-}" = copy ] || ! has_acl "$f" "$perms" ||
 		die "refused: --settings $f has an ACL entry (a + after its mode or, on macOS, an @ with ACL lines from ls -led), which this check cannot read: remove it (setfacl -b, chmod -N on macOS) or use a file without one" 2
