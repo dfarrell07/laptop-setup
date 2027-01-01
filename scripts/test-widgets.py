@@ -228,6 +228,15 @@ class CollectTests(unittest.TestCase):
                 self.assertEqual(reading['detail'], 'Thunderstorm' if 'apparent_temperature' in missing
                                  else 'Thunderstorm, feels 3°')
 
+    def test_air_without_a_weather_code_keeps_the_readings(self):
+        current = dict(self.AIR)
+        del current['weather_code']
+        for air in (current, dict(current, weather_code=None)):
+            with self.subTest(air=air):
+                self.assertEqual(collect.air_now({'current': air})['air'],
+                                 {'text': '10°C', 'detail': 'feels 3°', 'cloud': .86, 'kind': '', 'heavy': False})
+        self.assertEqual(collect.air_now({'current': {}}), {})
+
     def test_the_weather_code_gives_the_sky_when_no_cover_came(self):
         for code, cover in ((0, 0), (2, .5), (3, 1), (61, 1), (95, 1)):
             with self.subTest(code=code):
@@ -338,6 +347,16 @@ class CollectTests(unittest.TestCase):
         self.assertEqual(collect.hour_icon(hours, 0), collect.icon(82, True))
         hours['weather_code'][:3] = [61, 80, 3]
         self.assertEqual(collect.hour_icon(hours, 0), collect.icon(61, False))
+
+    def test_overflow_in_the_combined_forecast_costs_only_that_reading(self):
+        start = dt.datetime(2026, 1, 1).timestamp()
+        hours = dict(time=[start + i * 3600 for i in range(7)], temperature_2m=[10**400] + [10] * 6,
+                     weather_code=[3] * 7, is_day=[1] * 7, wind_speed_10m=[7] * 7,
+                     precipitation_probability=[20] * 5 + [80, 10**400])
+        first, last = collect.hour_marks(hours, start, hours['time'][-1], None)
+        self.assertEqual((first['at'], first['rain']), (start + 10800, .8))
+        self.assertEqual((last['temp'], last['mph']), ('10°', '7'))
+        self.assertNotIn('rain', last)
 
     def test_the_noon_sun_does_not_set_the_shore_for_the_forecast(self):
         now = dt.datetime(2026, 1, 1).timestamp()
@@ -667,10 +686,11 @@ class CollectTests(unittest.TestCase):
         for bad in (None, {}, {**data['hourly'], 'temperature_2m': [float('nan')] * 72}):
             self.assertEqual([('chart' in r) for r in card({**data, 'hourly': bad})], [False])
         # one hour or one day without a number is that one alone, and the curve does not cross the gap
-        temperatures = [None if h == 20 else 50 for h in range(72)]
-        days = {**data['daily'], 'temperature_2m_max': [50, None, 70]}
-        hours, coming = card({**data, 'hourly': {**data['hourly'], 'temperature_2m': temperatures}, 'daily': days})
-        self.assertEqual((len(hours['chart']['runs']), len(coming['days'])), (2, 1))
+        for bad in (None, 10**400):
+            temperatures = [bad if h == 20 else 50 for h in range(72)]
+            days = {**data['daily'], 'temperature_2m_max': [50, bad, 70]}
+            hours, coming = card({**data, 'hourly': {**data['hourly'], 'temperature_2m': temperatures}, 'daily': days})
+            self.assertEqual((len(hours['chart']['runs']), len(coming['days'])), (2, 1))
         self.assertEqual([r['text'] for r in collect.weather_card(None, 0)['rows']], ['no weather answer'])
         self.assertEqual(set(collect.ICONS), set(collect.WEATHER))
 
