@@ -1145,7 +1145,11 @@ lock_for_cleanup() {
 	short_lock_wait
 	lock soft || rc=1
 	LOCK_WAIT=$was
-	[ "$rc" = 0 ] || echo "note: another agent-start holds the lock, so $SESSION is left for agent-start reap" >&2
+	# reap never ends a kept session: it stays until stop
+	if [ "$rc" = 0 ]; then :
+	elif kept "$SESSION"; then echo "note: another agent-start holds the lock, so $SESSION was left in place (kept: agent-start stop $SESSION ends it)" >&2
+	else echo "note: another agent-start holds the lock, so $SESSION is left for agent-start reap" >&2
+	fi
 	return "$rc"
 }
 # The cleanup after a failed start, for the attempt this run made: under the lock, and only while the session's folder still holds
