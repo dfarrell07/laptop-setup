@@ -304,7 +304,7 @@ def chart(data, x, y, width, height, now=None):
                 points.append(sample(left, before, after))
             points.append(sample(right, before, after))
             if combined and now is not None and left <= now <= right:
-                if now < right and spot is None:  # the first, as collect.py reads
+                if now < after[0] and spot is None:  # the first, as collect.py reads
                     spot = sample(now, before, after)
                 last = sample(now, before, after)
         if points:
