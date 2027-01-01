@@ -113,17 +113,20 @@ and personal takes C, A, 0. Several `paths` can share one project.
 
 On Sway and i3 a live project keeps its workspace. On the digit keys the name is `N:project`. Letter workspaces
 keep their key names (`11:a` through `23:z`) and agent-layout marks the windows it places there with the project
-and workspace number. A reload can still find the project. Moving a window by hand leaves its destination unclaimed
-by that mark. When another project takes the slot, the old marks are removed even from windows moved away.
+and workspace number. A reload or i3 restart can still find the project. Moving a window by hand leaves its
+destination unclaimed by that mark. When another project takes the slot, the old marks are removed even from
+windows moved away.
 A bare workspace named `A` is separate from `11:a`. A name like `11mail` occupies number 11.
+
+On upgrade, existing projects on workspaces 11 through 23 keep their slots even if pins have changed.
+For example, `11:demo` or a bare `11` holding windows for `demo` becomes `11:a` in place. An existing
+`11:a` can also be the old name for project `a` if its windows are there.
 
 A project without a workspace tries these in order.
 
 1. Its pin or side assignment, unless another project already owns it.
-2. An old workspace from 11 through 23 with windows for this project. Bare `11` becomes `11:a` in place.
-   An existing `11:a` can also be the old name for project `a` if its windows are there.
-3. The lowest unclaimed workspace with its agents and no other project's agents, adopted in place.
-4. The lowest empty workspace through 23, skipping other projects' assignments.
+2. The lowest unclaimed workspace with its agents and no other project's agents, adopted in place.
+3. The lowest empty workspace through 23, skipping other projects' assignments.
 
 A reserved number is skipped throughout, and a pin to one is ignored. `agent-layout tidy` moves a project off
 a newly reserved workspace. When all slots are taken, the windows stay put and the log says so.
@@ -147,9 +150,9 @@ The daemon listens to window events:
   quiet for 0.6 s (at most 2 s after the first event, since a busy agent's title never stops), so `claude` started in
   an open shell is caught. An agent moves to its project's workspace and takes its place there; when it had focus,
   focus follows it (`follow`, default on), otherwise the view stays. A new terminal Daniel opens stays where Sway
-  put it. Only the shell agent-layout opens goes behind the first agent. Moving a shell cancels pending placement
-  and leaves it watched for an agent. After the daemon places an agent, that terminal stays put until
-  `agent-layout tidy`, even if it later runs another project's agent.
+  put it. Only the shell agent-layout opens goes behind the first agent. Moving a window by hand cancels pending
+  placement, even if the title changes again. Only a plain shell stays watched for an agent. After the daemon
+  places an agent, that terminal stays put until `agent-layout tidy`, even if it later runs another project's agent.
   Each look costs a window-tree read and a scan of `/proc`, done once for all the windows that are ready together. A
   terminal with no agent whose title keeps changing (a progress display) is looked at every 20 s instead, once eight
   looks came less than 4 s apart, until its title is quiet for 30 s. While it is muted, its events check just that
