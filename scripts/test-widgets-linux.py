@@ -92,6 +92,18 @@ class RedrawTests(unittest.TestCase):
         self.assertTrue(self.redraw(slow))
 
 
+    def test_an_unreadable_board_draws_only_when_there_is_no_picture(self):
+        for shown, draws in (({}, 1), ({"eDP-1": None}, 0)):
+            with self.subTest(shown=shown):
+                screens = unittest.mock.Mock(shown=shown)
+                with unittest.mock.patch.object(lw, "sway", return_value=[]), \
+                        unittest.mock.patch.object(lw, "areas", return_value=[]), \
+                        unittest.mock.patch.object(lw, "colour", return_value="#000000"), \
+                        unittest.mock.patch.object(lw, "renderer"), unittest.mock.patch("sys.stderr"):
+                    self.assertTrue(lw.redraw(screens, Path("/nonexistent/c.json"), Path("/nonexistent/w.json")))
+                self.assertEqual(screens.show.call_count, draws)
+
+
 class TaskTests(unittest.TestCase):
     def test_every_file_the_task_copies_exists(self):
         role = SCRIPT.parent.parent.parent

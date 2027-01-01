@@ -103,9 +103,10 @@ def read_chart(data, now):
     # The height now by collect.level()'s rule, from the samples as sent: drawing clips them.
     spot = None
     if now is not None and start <= now <= end:
+        exact = {p[0]: p[1] for run in sequence(data['runs']) for p in sequence(run)
+                 if len(sequence(p)) >= 2 and number(p[0]) and number(p[1])}
         spot = next((a[1] + (b[1] - a[1]) * ((now - a[0]) / (b[0] - a[0]))
-                     for run in every for a, b in zip(run, run[1:]) if a[0] <= now < b[0]),
-                    next((run[-1][1] for run in reversed(every) if run[-1][0] == now), None))
+                     for run in every for a, b in zip(run, run[1:]) if a[0] <= now < b[0]), exact.get(now))
     marks, hours, sun = [], [], []
     for raw in data['marks']:
         mark = reading(raw, 'text detail', 'at value', required='at text value')

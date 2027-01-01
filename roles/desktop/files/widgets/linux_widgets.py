@@ -68,10 +68,15 @@ def redraw(screens, config_path, out):
     """False when sway is gone; anything else that fails is left for the next minute."""
     try:
         found = areas(sway('get_outputs'), sway('get_workspaces'))
-        if out.exists():
-            screens.background = colour(config_path)
-            screens.render = renderer()  # an apply's new drawing shows without a reload
-            screens.show(json.loads(out.read_text()), found)
+        screens.background = colour(config_path)
+        screens.render = renderer()  # an apply's new drawing shows without a reload
+        try:
+            board = json.loads(out.read_text())
+        except (OSError, ValueError):
+            if screens.shown:
+                raise  # keep the picture there is
+            board = None  # drawn as "No data", not as nothing
+        screens.show(board, found)
     except subprocess.CalledProcessError:
         return False
     except Exception as error:  # one slow swaymsg or bad reading must not end the desktop's picture
