@@ -276,13 +276,15 @@ def hour_marks(hours, start, end, faces):
         try:
             mph = number(hours['wind_speed_10m'][i])
             mark['mph'] = f'{mph:.0f}'
-            if mph > 0:
-                mark['from'] = source = number(hours['wind_direction_10m'][i])
-                if faces is not None:
-                    onto = math.cos(math.radians(source - faces))
-                    mark['shore'] = 'on' if onto > 0.5 else 'off' if onto < -0.5 else 'side'
         except (TypeError, IndexError, KeyError, ValueError):
-            pass  # no wind known: the rest still shows
+            mph = None
+        try:
+            mark['from'] = source = number(hours['wind_direction_10m'][i])
+            if mph is not None and mph > 0 and faces is not None:
+                onto = math.cos(math.radians(source - faces))
+                mark['shore'] = 'on' if onto > 0.5 else 'off' if onto < -0.5 else 'side'
+        except (TypeError, IndexError, KeyError, ValueError):
+            pass  # no direction known: the speed still shows
         found.append(mark)
     return found
 
@@ -335,13 +337,13 @@ def air_now(data):
     """The sky and the wind of the picture, from Open-Meteo's current conditions."""
     current, scene = data['current'], {}
 
-    def temperature(key):
+    def optional(key):
         try:
             return number(current[key])
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):
             return None
 
-    temp, feels = temperature('temperature_2m'), temperature('apparent_temperature')
+    temp, feels = optional('temperature_2m'), optional('apparent_temperature')
     try:
         code = current['weather_code']
         kind = ('storm' if code >= 95 else 'snow' if code in (71, 73, 75, 77, 85, 86) else 'fog' if code in (45, 48)
@@ -349,24 +351,22 @@ def air_now(data):
         detail = [WEATHER.get(code), f'feels {feels:.0f}°' if feels is not None else None]
         scene['air'] = {'text': f'{temp:.0f}°C' if temp is not None else '—',
                         'detail': ', '.join(filter(None, detail)),
-                        'cloud': min(max(number(current['cloud_cover']) / 100, 0), 1), 'kind': kind,
+                        'cloud': min(max((optional('cloud_cover') or 0) / 100, 0), 1), 'kind': kind,
                         'heavy': code in (65, 75, 82, 95, 96, 97, 99)}
     except (KeyError, TypeError, ValueError):
         pass
-    try:
-        speed = number(current['wind_speed_10m'])
+    speed = optional('wind_speed_10m')
+    if speed is not None:
         scene['wind'] = {'speed': speed, 'text': f'{speed:.0f} mph', 'gusts': ''}
-        if speed > 0:
-            source = number(current['wind_direction_10m'])
+        source = optional('wind_direction_10m')
+        if speed > 0 and source is not None:
             scene['wind']['from'] = source
             scene['wind']['text'] += ' ' + COMPASS[int((source + 22.5) % 360 // 45)]
             # biting insects stay down in the cold and in a stiff wind
             scene['wind']['buggy'] = speed < 15 and temp is not None and temp >= 10
-        gust = number(current['wind_gusts_10m'])
-        if gust > speed:
+        gust = optional('wind_gusts_10m')
+        if gust is not None and gust > speed:
             scene['wind']['gusts'] = f'gusts {gust:.0f}'
-    except (KeyError, TypeError, ValueError):
-        pass
     return scene
 
 
@@ -419,14 +419,14 @@ def sea_now(data, depth=3):
         # Swift needs a number even when there is no period to show, as for calm water.
         scene['waves'] = {'height': height, 'period': 0, 'text': f'{height:.1f} ft'}
         period = finite(current['wave_period'])
-        scene['waves']['period'] = period
         if height > 0 and period > 0 and depth > 0:  # the length holds at `depth`, longer in deep water
             scene['waves'] |= {'every': f'{period:.0f} s', 'length': f'{wavelength(period, depth) / 0.3048:.0f} ft',
                                'depth': f'{depth / 0.3048:.0f} ft',
                                # as long as they get, where the water is deep; and they break in about H / 0.78 of water
                                'offshore': number(wavelength(period, 2000) / wavelength(period, depth), 2),
                                'far': f'{wavelength(period, 2000) / 0.3048:.0f} ft', 'breaks': number(height / 0.78, 1)}
-    except (KeyError, TypeError, ValueError):
+        scene['waves']['period'] = period
+    except (KeyError, TypeError, ValueError, ArithmeticError):
         pass
     try:
         scene['water_c'] = number(current['sea_surface_temperature'], 1)

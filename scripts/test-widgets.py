@@ -216,18 +216,25 @@ class CollectTests(unittest.TestCase):
         wind = self.beach(now, self.sources(now), ({'current': self.AIR}, 0))['scene']['wind']  # no way it faces is known
         self.assertEqual((wind['text'], 'toward' in wind), ('9 mph NW, gusts 25', False))
 
-    def test_a_storm_survives_missing_temperatures(self):
+    def test_a_storm_survives_missing_temperatures_or_cloud_cover(self):
         air = dict(self.AIR, weather_code=95)
-        for missing in ({'temperature_2m': None}, {'apparent_temperature': None},
+        for missing in ({'temperature_2m': None}, {'apparent_temperature': None}, {'cloud_cover': None},
                         {'temperature_2m': 'bad', 'apparent_temperature': None}):
             with self.subTest(missing=missing):
                 reading = collect.air_now({'current': air | missing})['air']
-                self.assertEqual((reading['kind'], reading['heavy'], reading['cloud']), ('storm', True, 0.86))
-                self.assertIsInstance(reading['text'], str)  # required by Swift
+                self.assertEqual((reading['kind'], reading['heavy']), ('storm', True))
+                self.assertEqual(reading['cloud'], 0 if 'cloud_cover' in missing else 0.86)
+                self.assertEqual(reading['text'], '—' if 'temperature_2m' in missing else '10°C')
                 self.assertEqual(reading['detail'], 'Thunderstorm' if 'apparent_temperature' in missing
                                  else 'Thunderstorm, feels 3°')
 
-    def test_calm_wind_has_no_direction_or_bugs(self):
+    def test_wind_direction_and_gusts_are_independent(self):
+        wind = collect.air_now({'current': {'wind_speed_10m': 9, 'wind_gusts_10m': 25}})['wind']
+        self.assertEqual((wind['text'], wind['gusts']), ('9 mph', 'gusts 25'))
+        wind = collect.air_now({'current': {'wind_speed_10m': 9, 'wind_direction_10m': 0}})['wind']
+        self.assertEqual((wind['text'], wind['gusts']), ('9 mph N', ''))
+
+    def test_calm_wind_keeps_the_hourly_direction_without_shore_or_bugs(self):
         now = dt.datetime(2026, 1, 1).timestamp()
         for speed in (0, 0.4):
             air = dict(self.AIR, wind_speed_10m=speed, wind_gusts_10m=0)
@@ -235,8 +242,12 @@ class CollectTests(unittest.TestCase):
             self.assertEqual(wind, {'speed': 0, 'text': '0 mph'})
             hours = {key: [value] for key, value in dict(air, time=now, is_day=1).items()}
             mark, = collect.hour_marks(hours, now, now, 135)
-            self.assertEqual(mark['mph'], '0')
-            self.assertFalse({'from', 'shore'} & mark.keys())
+            self.assertEqual((mark['mph'], mark['from']), ('0', 315))
+            self.assertNotIn('shore', mark)
+        del hours['wind_speed_10m']
+        mark, = collect.hour_marks(hours, now, now, 135)
+        self.assertEqual(mark['from'], 315)
+        self.assertFalse({'mph', 'shore'} & mark.keys())
 
     def test_the_wind_blows_as_it_is_seen_from_the_beach(self):
         now = utc(2026, 12, 29, 15)
@@ -259,9 +270,11 @@ class CollectTests(unittest.TestCase):
             self.assertEqual(wind['gusts'], said)
 
     def test_wave_height_stands_alone(self):
-        for extra in ({}, {'wave_period': None}, {'wave_period': 'bad'}):
-            waves = collect.sea_now({'current': {'wave_height': 2, **extra}})['waves']
-            self.assertEqual(waves, {'text': '2.0 ft', 'height': 2, 'period': 0})
+        for extra in ({}, {'wave_period': None}, {'wave_period': 'bad'}, {'wave_period': 1e200}, {'wave_period': 1e-200}):
+            with self.subTest(extra=extra):
+                sea = collect.sea_now({'current': {'wave_height': 2, 'sea_surface_temperature': 12, **extra}})
+                self.assertEqual(sea['waves'], {'text': '2.0 ft', 'height': 2, 'period': 0})
+                self.assertEqual(sea['water_c'], 12)
         for current, station in (({'sea_surface_temperature': 12}, ''), ({'wave_height': None}, '1234567')):
             card = self.beach(NOW, self.sources(NOW, marine={'current': current}), station=station)
             self.assertIn('Waves unavailable', [r['text'] for r in card['rows']])

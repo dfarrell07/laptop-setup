@@ -276,7 +276,7 @@ def forecast(data, x, y, width, along):
         out.append(label(px - 1, y + 12, hour['temp'], 26, 10))
         if 'mph' in hour and px >= x + 34:
             color = {'on': water, 'off': sand}.get(hour.get('shore'), DIM)
-            if 'from' in hour:
+            if 'from' in hour and hour['mph'] != '0':
                 turn = (hour['from'] + 180) % 360
                 out.append(f'<g class="wind" transform="translate({px-11:.1f} {y+22.5:.1f}) rotate({turn:g})">' +
                            path('M0-5L3 4L0 2L-3 4Z', color) + '</g>')
