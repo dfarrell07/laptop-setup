@@ -237,6 +237,12 @@ class CollectTests(unittest.TestCase):
                                  {'text': '10°C', 'detail': 'feels 3°', 'cloud': .86, 'kind': '', 'heavy': False})
         self.assertEqual(collect.air_now({'current': {}}), {})
 
+    def test_temperature_alone_does_not_imply_clear_sky(self):
+        current = dict(self.AIR, weather_code=None, cloud_cover=None)
+        scene = collect.air_now({'current': current})
+        self.assertNotIn('air', scene)  # Swift requires a numeric cloud whenever air is present
+        self.assertEqual(scene['wind']['speed'], 9)
+
     def test_only_numeric_weather_codes_in_the_table_describe_the_sky(self):
         for code in (98.6, 98, 1e308, True, '95', [], {}):
             with self.subTest(code=code):
