@@ -960,16 +960,23 @@ check_stalls() {
 # told to stop, this ends it first
 DEADLINE_PY='import os, signal, subprocess, sys
 p = None
-def stop(num, _):
+stopped = []
+def end(num):
     try:
         os.killpg(p.pid, signal.SIGKILL)
-    except (AttributeError, ProcessLookupError, PermissionError):
+    except (ProcessLookupError, PermissionError):
         pass
     os._exit(128 + num)
+def stop(num, _):
+    stopped.append(num)  # before the probe is recorded there is nothing to end yet: it is done right after
+    if p is not None:
+        end(num)
 for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
     signal.signal(s, stop)
 p = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                      start_new_session=True)
+if stopped:
+    end(stopped[0])
 try:
     out = p.communicate(timeout=float(sys.argv[1]))[0]
 except subprocess.TimeoutExpired:
@@ -984,9 +991,16 @@ sys.stdout.buffer.write(out)
 sys.exit(p.returncode if p.returncode >= 0 else 1)'
 # One run at a time, and a deadline: $1 seconds, $2 the state folder, then the command, with its output where it goes. A run
 # that finds another holding the lock (a timer and a hand run, two hand runs) does nothing and says so: two would both see an
-# idle manager and restart it. Past the deadline, or when the run itself is told to stop, its process group (a tmux server it started has left it) is asked to end, so that a harness saves what it
-# holds, and killed 10 s later: launchd kills the job itself 20 s after it asked
-LIMIT_PY='import fcntl, os, signal, stat, subprocess, sys, time
+# idle manager and restart it. Past the deadline, or when the run itself is told to stop, its process group (a tmux server it
+# started has left it) is asked to end, so that a harness saves what it holds, and killed 10 s later: launchd kills the job
+# itself 20 s after it asked
+LIMIT_PY='import fcntl, math, os, signal, stat, subprocess, sys, time
+try:
+    limit = float(sys.argv[1])
+    if not (math.isfinite(limit) and limit > 0):
+        raise ValueError
+except ValueError:
+    sys.exit("agentd: AGENTD_UPKEEP_SECS is not a positive number of seconds: %s" % sys.argv[1])
 def send(sig):
     try:
         os.killpg(p.pid, sig)
@@ -1008,7 +1022,7 @@ except BlockingIOError:
 except OSError as error:
     sys.exit("agentd: cannot lock %s: %s" % (lockfile, error))
 p = subprocess.Popen(sys.argv[3:], start_new_session=True)
-deadline = time.monotonic() + float(sys.argv[1])
+deadline = time.monotonic() + limit
 while not got and time.monotonic() < deadline:
     try:
         code = p.wait(timeout=0.2)
@@ -1331,7 +1345,8 @@ upkeep() {
 	dispatch
 	# run records older than list shows
 	[ ! -d "$STATE/headless" ] || find "$STATE/headless" -type f -mtime +6 -exec rm -f {} +
-	last=$(cat "$STATE/last-restart" 2>/dev/null) || last=0
+	last=0 # a FIFO would block the read, and a link is not followed (it could name a file of any time)
+	if [ -f "$STATE/last-restart" ] && [ ! -L "$STATE/last-restart" ]; then last=$(head -c 40 "$STATE/last-restart" 2>/dev/null) || last=0; fi
 	case $last in '' | *[!0-9]*) last=0 ;; esac
 	state=$(session_state) || state=error # every run, so last-seen stays current; its own message is on stderr
 	case $state in
@@ -1511,13 +1526,19 @@ print(digest if isinstance(digest, str) and len(digest) == 64 and all(ch in "012
 
 # JSON goes in on file descriptors, not arguments: a long document would pass the argument limit
 fleet_status() {
-	local st pl src=0 prc=0 digest
+	local st pl src=0 prc=0 digest moved
 	st=$("$AGENT_SWARM" status --json 2>/dev/null) || src=$?
 	[ -n "$st" ] || die "agent-swarm status --json printed nothing (exit $src): is agent_swarm_enabled on here? (docs/agent-swarm.md)"
 	# the plan is of the spec status showed: a spec applied in between is refused, not joined to it
 	digest=$(printf '%s' "$st" | fleet_json) || digest=
 	if [ -n "$digest" ]; then pl=$("$AGENT_SWARM" ensure --plan --json --expect-applied "$digest" 2>/dev/null) || prc=$?
 	else pl=$("$AGENT_SWARM" ensure --plan --json 2>/dev/null) || prc=$?; fi
+	# unverified is also what a failed signature or a damaged pointer gives: a moved spec is told by reading the digest again
+	moved=0
+	case $pl in
+	*unverified*)
+		[ -z "$digest" ] || [ "$(printf '%s' "$("$AGENT_SWARM" status --json 2>/dev/null)" | fleet_json)" = "$digest" ] || moved=1 ;;
+	esac
 	"$(pybin)" -I -c '
 import json, os, re, sys
 
@@ -1539,7 +1560,7 @@ def listed(value):
     return [x for x in value if isinstance(x, dict)] if isinstance(value, list) else []
 
 
-st, plan, prc = load(3), load(4), int(sys.argv[1])
+st, plan, prc, moved = load(3), load(4), int(sys.argv[1]), sys.argv[2] == "1"
 if st is None:
     sys.exit("agentd: agent-swarm status --json did not print JSON")
 rows = {r["name"]: r for r in listed(plan.get("agents") if plan else None) if isinstance(r.get("name"), str)}
@@ -1551,7 +1572,7 @@ print("applied: %s (serial %s, signature %s, verified %s)" % (clean(st.get("appl
       clean(st.get("signature", "-")), "yes" if st.get("verified") is True else "no"))
 print("spec folder: %s (signature %s)" % (clean(st.get("spec") or "-"), clean(st.get("spec_signature") or "-")))
 print("ensure: %s" % ("unknown" if enabled is None else "on" if enabled else "off (agent_swarm_ensure_enabled: false: every run is a plan)"))
-if plan is not None and plan.get("result") == "unverified":
+if plan is not None and plan.get("result") == "unverified" and moved:
     sys.exit("the applied spec changed while this was read (the lines above are of the one before): nothing more is shown, run it again")
 if plan is not None:
     print("ensure plan: %s (exit %d)" % (clean(plan.get("result", "-")), prc))
@@ -1583,7 +1604,7 @@ for d in dropped:
 errors = st.get("errors") if isinstance(st.get("errors"), list) else []
 for e in errors:
     print("error: %s" % clean(e, 300))
-sys.exit(1 if errors or fail else 0)' "$prc" 3<<<"$st" 4<<<"$pl"
+sys.exit(1 if errors or fail else 0)' "$prc" "$moved" 3<<<"$st" 4<<<"$pl"
 }
 
 # A plan is recorded only for the applied spec it was made of (--expect-applied), and a run is made of the same one: a spec
