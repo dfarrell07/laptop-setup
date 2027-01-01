@@ -1016,7 +1016,8 @@ class SessionTimeoutTests(unittest.TestCase):
     end = '# END ANSIBLE MANAGED BLOCK: CIS 5.5.5 session timeout\n'
     old_block = begin + legacy + end
     block = begin + 'case $- in *i*)\n' + legacy + ';;\nesac\n' + end
-    zline = 'typeset -xr TMOUT=300  # CIS 5.5.5\n'
+    old_zline = 'typeset -xr TMOUT=300  # CIS 5.5.5\n'
+    zline = '[[ ${(t)TMOUT-} == *readonly* ]] ||\n' + old_zline
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -1105,6 +1106,23 @@ class SessionTimeoutTests(unittest.TestCase):
         self.edit(0)
         self.assertFalse(self.profile.exists())
         self.assertEqual(self.zsh.read_text(), '')
+
+    @unittest.skipUnless(shutil.which('zsh'), 'zsh is not installed')
+    def test_tmout_zsh_after_readonly_profile(self):
+        tail = 'print reached\n'
+        self.zsh.write_text(self.old_zline + tail)
+        self.edit()
+        for setup, expected in (('source "$1"', 300), ('typeset -xr TMOUT=480', 480), ('TMOUT=600', 300)):
+            with self.subTest(setup=setup):
+                result = subprocess.run(
+                    ['zsh', '-fc', setup + '; source "$2"; print -r -- "$TMOUT ${(t)TMOUT}"', 'zsh', self.profile, self.zsh],
+                    env={}, capture_output=True, text=True, timeout=TEST_TIMEOUT,
+                )
+                self.assertEqual(result.stderr, '')
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, f'reached\n{expected} scalar-readonly-export\n')
+        self.assertEqual(self.zsh.read_text(), self.zline + tail)
+        self.assertIn('changed=0', self.edit())
 
     def test_tmout_only_positive_decimal_seconds(self):
         for n in ('0', '0300'):
@@ -1217,7 +1235,7 @@ class SessionTimeoutTests(unittest.TestCase):
         local = 'TMOUT=480 # local policy\n'
         self.bash.write_text(local + self.legacy)
         self.kept(self.bash, local, self.edit(0, debian=True))
-        self.zsh.write_text(self.zline + local)
+        self.zsh.write_text(self.old_zline + self.zline + local)
         self.kept(self.zsh, local, self.edit(0))
 
     def test_tmout_modes_and_readability_warning(self):
