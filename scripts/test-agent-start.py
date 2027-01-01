@@ -715,6 +715,17 @@ class AgentStartRefusals(AgentStartBase):
         twin_dir.mkdir()
         self.refused(self.start(*self.run_args(dir=twin_dir)), 'paths with control characters are not supported')
 
+    def test_check_refuses_an_unresolvable_agent_home_or_state_parent(self):
+        project = self.home / 'project'
+        protected = project / 'protected\nleaf'
+        protected.mkdir(parents=True)
+        for link in (self.home / '.claude-linked', self.state().parent):
+            with self.subTest(link=link):
+                link.symlink_to(protected)
+                result = self.start('check', *self.run_args(dir=project)[1:])
+                link.unlink()
+                self.refused(result, 'control characters')
+
     def test_a_resolved_path_with_a_newline_is_refused_for_folders_and_files(self):
         twin = self.work / 'my.proj\n'
         twin.mkdir()

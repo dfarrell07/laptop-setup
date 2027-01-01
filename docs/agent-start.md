@@ -28,6 +28,8 @@ agent-start list | stalled | status S | attach S | stop [--if-no-typing] [--if-d
 
 `run` and `check` refuse control characters in the paths for `--dir`, `--add-dir`, `--settings` and `--prompt-file`,
 including those in folder names revealed by following symbolic links.
+They also refuse a directory if they cannot safely resolve an existing agent home, laptop-setup config directory
+or the existing part of the agent-start state path to check for overlap.
 
 ## What a session gets
 
