@@ -2812,7 +2812,7 @@ cut_off() {
 }
 
 revive() {
-	local e n s id title='' rc=0 dry='' one='' login pending='' left end start st tried='' deferred=''
+	local e s id title='' rc=0 dry='' one='' login pending='' left end start st tried='' deferred=''
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--dry-run) dry=1 ;;
@@ -2869,8 +2869,8 @@ revive() {
 		# exit 4 is a refusal no later try can change (its folder is gone, or it has failed every try): it asks for no retry
 		st=0
 		if (REVIVE=1 REVIVE_LOGIN=$login REVIVE_TITLE=$title resume_session "$s" "$id"); then
-			# with the try's number: a later sweep's mark for the same session is not this sweep's to take away
-			[ -z "$login" ] || [ ! -e "$STATE/$s/revive-try" ] || { read -r _ id < "$STATE/$s/revive-try" || :; pending="$pending $s:$id"; }
+			# with the launch's attempt mark: a later sweep's try of the same session is not this sweep's to take away
+			[ -z "$login" ] || [ ! -e "$STATE/$s/revive-try" ] || pending="$pending $s:$(cat "$STATE/$s/attempt" 2>/dev/null)"
 		else
 			st=$?
 			[ "$st" = 6 ] || { [ "$st" = 4 ] && [ -z "$one" ]; } || rc=1
@@ -2887,11 +2887,10 @@ revive() {
 		left=''
 		for e in $pending; do
 			id=''
-			n=${e##*:}
 			s=${e%:*}
 			[ ! -e "$STATE/$s/exited" ] || id=1 # before the mark: the launch takes the mark away, then writes exited
 			[ -e "$STATE/$s/revive-try" ] || continue
-			[ "$(mark_try "$s")" = "$n" ] || continue # a later sweep made another try: its own to watch
+			[ "$(cat "$STATE/$s/attempt" 2>/dev/null)" = "${e##*:}" ] || continue # a later sweep made another try: its own to watch
 			if [ -n "$id" ]; then
 				echo "revive $s: its harness ended before it had run $RAN_OK seconds" >&2
 				rc=1
@@ -2908,18 +2907,16 @@ revive() {
 	for e in $pending; do
 		s=${e%:*}
 		[ -e "$STATE/$s/revive-try" ] || continue # its harness ran long enough and ended meanwhile: the launch took the mark away
-		[ "$(mark_try "$s")" = "${e##*:}" ] || continue # a later sweep made another try: the mark is its own
-		if alive "$s"; then rm -f "$STATE/$s/revive-try"
+		[ "$(cat "$STATE/$s/attempt" 2>/dev/null)" = "${e##*:}" ] || continue # a later sweep made its own try: the mark is its own
+		if alive "$s"; then
+			# under the lock, so that a try made between the look and the removal keeps its mark
+			if lock soft; then
+				[ "$(cat "$STATE/$s/attempt" 2>/dev/null)" != "${e##*:}" ] || rm -f "$STATE/$s/revive-try"
+				unlock
+			fi
 		else echo "revive $s: its session ended before it had run $RAN_OK seconds" >&2; rc=1; fi
 	done
 	return "$rc"
-}
-
-# The number of the try a session's retry mark stands for (empty when there is no mark).
-mark_try() {
-	local n=''
-	read -r _ n < "$STATE/$1/revive-try" 2>/dev/null || :
-	printf '%s' "$n"
 }
 
 # Park a finished kept session: its result is written, it has idled, and within the hour nobody has typed in a terminal
