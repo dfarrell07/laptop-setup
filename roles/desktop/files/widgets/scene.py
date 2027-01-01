@@ -98,7 +98,14 @@ def read_chart(data, now):
     if end <= start or high < low or not isfinite(end - start) or not isfinite(high - low):
         return None
     sea = data['kind'] == 'sea'
-    runs = [run for run in tracks(data['runs'], timed=True) if run[0][0] < end and run[-1][0] > start]
+    every = list(tracks(data['runs'], timed=True))
+    runs = [run for run in every if run[0][0] < end and run[-1][0] > start]
+    # The height now by collect.level()'s rule, from the samples as sent: drawing clips them.
+    spot = None
+    if now is not None and start <= now <= end:
+        spot = next((a[1] + (b[1] - a[1]) * ((now - a[0]) / (b[0] - a[0]))
+                     for run in every for a, b in zip(run, run[1:]) if a[0] <= now < b[0]),
+                    next((run[-1][1] for run in reversed(every) if run[-1][0] == now), None))
     marks, hours, sun = [], [], []
     for raw in data['marks']:
         mark = reading(raw, 'text detail', 'at value', required='at text value')
@@ -120,7 +127,7 @@ def read_chart(data, now):
                     sun.append((at, rises, text))
     if runs or marks or hours or sun:
         return dict(kind=data['kind'], start=start, end=end, low=low, high=high, runs=runs, marks=marks,
-                    hours=hours, sun=sorted(sun))
+                    hours=hours, sun=sorted(sun), spot=spot)
 
 
 def read_rows(rows, now):
@@ -293,7 +300,6 @@ def chart(data, x, y, width, height, now=None):
         return place(at, first + (last - first) * ((at - a) / (b - a)))
 
     out = forecast(data, x, y, width, along) if combined else []
-    spot = last = None
     for run in data['runs']:
         points = []
         for before, after in zip(run, run[1:]):
@@ -303,14 +309,10 @@ def chart(data, x, y, width, height, now=None):
             if not points:
                 points.append(sample(left, before, after))
             points.append(sample(right, before, after))
-            if combined and now is not None and left <= now <= right:
-                if now < after[0] and spot is None:  # the first, as collect.py reads
-                    spot = sample(now, before, after)
-                last = sample(now, before, after)
         if points:
             out.append(line(points, SEA, 2))
-    if spot or last:
-        out.append(dot(*(spot or last), 3, PLAIN))
+    if combined and data['spot'] is not None:
+        out.append(dot(*place(now, data['spot']), 3, PLAIN))
     if not combined and data['kind'] == 'sea' and now is not None and start <= now <= end:
         px = along(now)
         left = px + 3 + 24 > x + width
