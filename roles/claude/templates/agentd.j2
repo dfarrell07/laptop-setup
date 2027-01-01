@@ -1343,14 +1343,21 @@ nudges() {
 # (a wedged pane, a changed prompt), over MISSED_SECS at least: systemctl --user --failed shows it, where "missing" in the journal did not. The restart
 # clears its context (fresh-start: agent-getty starts a new conversation under the same name instead of continuing) and
 # picks up a Claude update.
+# The epoch now and that of the last 04:00 local time, from the calendar: a day is not always 86400 s (a clock change makes it 23 or 25 h)
+# and 04:00 of a day is found by the clock, so a restart is never due twice, or an hour early, that night. A time as $1 is for tests
+DUE_PY='import sys, time
+now = int(sys.argv[1]) if len(sys.argv) > 1 else int(time.time())
+t = time.localtime(now)
+due = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 4, 0, 0, 0, 0, -1))
+if due > now:
+    due = time.mktime((t.tm_year, t.tm_mon, t.tm_mday - 1, 4, 0, 0, 0, 0, -1))
+print(now, int(due))'
 MISSED_LIMIT=3
 MISSED_SECS=10740 # 3 hours, less a timer's jitter
 upkeep() {
-	local now due last state missed since h m s tmp
-	# one date, not six; 10# because bash reads a leading zero (08) as octal
-	IFS=' ' read -r now h m s <<< "$(date '+%s %H %M %S')"
-	due=$(( now - (10#$h * 3600 + 10#$m * 60 + 10#$s) + 4 * 3600 ))
-	[ "$due" -le "$now" ] || due=$((due - 86400))
+	local now due last state missed since tmp
+	IFS=' ' read -r now due <<< "$("$(pybin)" -I -c "$DUE_PY")"
+	[ -n "$due" ] || die "cannot read the time of day"
 	mkdir -p "$STATE" || die "cannot create $STATE"
 	restart_stale_pairs
 	check_stalls

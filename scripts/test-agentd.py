@@ -4,6 +4,7 @@ prompt answering), the role's folder and permissions, the agentd wrapper (refusa
 only through it, --content auto with a stub data-group, the idle-only daily restart), the upkeep units and plists on both
 systems, and the smoke check. Stub claude, delegate, systemctl and launchctl; real Ansible engine, tmux and git; no
 host changes. Each guard is also mutated to prove its test fails without it."""
+import datetime
 import hashlib
 import importlib.util
 import json
@@ -2543,6 +2544,28 @@ class AgentManagerRestartTests(AgentManagerFixture, unittest.TestCase):
         self.assertEqual(self.restarts(), ['--user restart agent-getty@claude-agentd.service'], outs)
         self.assertEqual(sorted('already running' in out for out, _ in outs), [False, True], outs)
         self.assertEqual(self.manager('upkeep').returncode, 0, 'the lock is free again when a run ends')
+
+    def test_the_last_four_oclock_is_right_across_both_clock_changes(self):
+        if not Path('/usr/share/zoneinfo/America/New_York').exists():
+            self.skipTest('no time zone data')
+        text = (TEMPLATES / 'agentd.j2').read_text()
+        code = re.search(r"^DUE_PY='(.*?)'$", text, re.M | re.S).group(1)
+
+        def due(now):
+            out = subprocess.run([sys.executable, '-I', '-c', code, str(now)], capture_output=True, text=True,
+                                 env={'TZ': 'America/New_York'})
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual(out.stdout.split()[0], str(now))
+            return int(out.stdout.split()[1])
+        utc = lambda y, mo, d, h, mi=0: int(datetime.datetime(y, mo, d, h, mi, tzinfo=datetime.timezone.utc).timestamp())  # noqa: E731
+        # autumn, 2026-11-01 (02:00 EDT becomes 01:00 EST): 03:00 EST is before that day's 04:00, so the last one is 04:00 EDT the day before
+        self.assertEqual(due(utc(2026, 11, 1, 8)), utc(2026, 10, 31, 8))
+        self.assertEqual(due(utc(2026, 11, 1, 17)), utc(2026, 11, 1, 9))  # noon: 04:00 EST the same day
+        # spring, 2026-03-08 (02:00 EST becomes 03:00 EDT): 03:30 EDT is before 04:00, the last one is 04:00 EST the day before
+        self.assertEqual(due(utc(2026, 3, 8, 7, 30)), utc(2026, 3, 7, 9))
+        self.assertEqual(due(utc(2026, 3, 8, 9)), utc(2026, 3, 8, 8))  # 05:00 EDT: 04:00 EDT the same day
+        # the first of a month: the day before is in the month before
+        self.assertEqual(due(utc(2026, 12, 1, 8)), utc(2026, 11, 30, 9))  # 03:00 EST
 
     def test_a_last_restart_that_cannot_be_kept_restarts_nothing(self):
         self.agents_json({'cwd': str(self.mgr_dir), 'status': 'idle', 'kind': 'interactive'})
