@@ -2826,6 +2826,24 @@ class AgentStartTrust(AgentStartBase):
         self.assertNotIn(str(data), codex.read_text())
         self.assertNotIn(str(data), agy.read_text())
 
+    def test_a_codex_folder_its_owner_lists_as_untrusted_is_refused_never_reported_as_trusted(self):
+        self.trust_state()
+        codex = self.out / 'homes/codex personal/config.toml'
+        data = self.work / 'declined'
+        data.mkdir()
+        table = f'[projects.{json.dumps(str(data))}]\ntrust_level = "untrusted"\n'
+        codex.write_text(table)
+        args = self.run_args('codex/personal', 'personal', dir=data, extra=['--no-worktree'])
+        for command in (args, ['check', *args[1:]]):
+            result = self.start(*command)
+            self.assertNotEqual(result.returncode, 0, command[0] + result.stdout)
+            self.assertIn('trust_level that is not trusted', result.stderr, command[0])
+            self.assertNotIn('trust=trusted', result.stdout)
+        self.assertEqual(self.sessions(), [])
+        self.assertEqual(codex.read_text(), table)  # the owner's table is left as it is
+        codex.write_text(table.replace('untrusted', 'trusted'))
+        self.assertIn('trust=trusted', self.start(*['check', *args[1:]]).stdout)
+
     def test_a_busy_trust_file_is_retried_and_a_session_never_starts_at_the_trust_dialog(self):
         state = self.trust_state()
         self.flaky_trust()

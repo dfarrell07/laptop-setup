@@ -771,11 +771,20 @@ trust_run() {
 # Trust of $1 was not recorded ($2 is what the helper said). Still busy after the retries and nobody at the terminal:
 # refuse, since the session would wait at "trust this folder?" for good. Any other answer is only a note.
 trust_failed() {
+	if [ "$2" = declined ] && [ ! -t 2 ]; then
+		TRUST_WHY=$(trust_declined_why "$1")
+		return 1
+	fi
 	if [ "$2" = busy ] && [ ! -t 2 ]; then
 		TRUST_WHY="$1 could not be trusted in $HOMEDIR: its state file stayed busy, a running session keeps writing it (try again)"
 		return 1
 	fi
 	trust_note "$1"
+}
+
+# Why no session nobody watches starts in folder $1, which the state file lists with a trust_level that is not trusted (Codex)
+trust_declined_why() {
+	echo "$1 is listed in $HOMEDIR with a trust_level that is not trusted, which only its owner changes: set it to trusted there, or pass another --dir"
 }
 
 # Whether others can write folder $1 (a link is followed): anyone but the user, or any group but the user's own, which
@@ -1316,7 +1325,10 @@ trust_state() {
 	TRUST_BIN=$(trust_py) && [ -f "$TRUST" ] && [ -f "$TRUSTFILE" ] || { echo unknown; return; }
 	while :; do
 		out=$(trust_run --check "$d")
-		case $out in unchanged) echo trusted; return ;; esac # any other answer goes on, as in seed_trust
+		case $out in
+		unchanged) echo trusted; return ;;
+		declined) echo declined; return ;; # the owner's choice: no parent or grant changes it
+		esac # any other answer goes on, as in seed_trust
 		[ "$HARNESS" = claude ] || break
 		d=$(trust_up "$d" "$project" "$repo") || break
 	done
@@ -1400,9 +1412,13 @@ check_where() {
 	[ "$VIA" != manager ] || die "refused: agentd sessions need a git repository with origin/HEAD, origin/main or origin/master (got $1)"
 	real=$(cd -P "$1" && pwd) || die "refused: cannot enter $1"
 	project=$(git -C "$real" rev-parse --show-toplevel 2>/dev/null) || project=$real
-	[ "$(trust_state "$real")" = untrusted ] || return 0
-	why=$(trust_needs_owner "$project" "$real")
-	[ -z "$why" ] || [ -t 2 ] || die "refused: $(trust_refusal "$project" "$why")"
+	case $(trust_state "$real") in
+	declined) [ -t 2 ] || die "refused: $(trust_declined_why "$project")" ;;
+	untrusted)
+		why=$(trust_needs_owner "$project" "$real")
+		[ -z "$why" ] || [ -t 2 ] || die "refused: $(trust_refusal "$project" "$why")"
+		;;
+	esac
 }
 
 # What check tells about the trust of the --add-dir folders ($adddirs), read-only and only where run would seed it (claude):
