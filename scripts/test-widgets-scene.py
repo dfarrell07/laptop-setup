@@ -175,6 +175,35 @@ class RenderTests(unittest.TestCase):
                 # At 5 the mark is halfway across the card, with the label just to its right.
                 self.assertEqual(marks, [420 / 2 + 3] if now == 5 else [])
 
+    def tide_chart(self, run, now, combined=True):
+        hours = [dict(at=5, temp="8°")] if combined else []
+        data = scene.read_chart(dict(ROWS[2]["chart"], runs=[run], marks=[], hours=hours), now)
+        return ET.fromstring("<svg>" + scene.chart(data, 0, 0, 100, 90, now) + "</svg>")
+
+    def test_rejected_tide_sample_breaks_the_curve_and_hides_the_dot(self):
+        root = self.tide_chart([[0, 1], [2, 2], [5, None], [8, 2], [10, 3]], now=5)
+        self.assertIsNone(root.find("circle"))
+        self.assertEqual([line.get("points") for line in root.findall("polyline")],
+                         ["0.0,68.0 20.0,61.0", "80.0,61.0 100.0,54.0"])
+
+    def test_combined_tide_dot_stays_inside_the_chart_span(self):
+        for now in (-1, 0, 10, 11):
+            with self.subTest(now=now):
+                root = self.tide_chart([[-5, 0], [15, 4]], now)
+                self.assertEqual(len(root.findall("circle")), int(0 <= now <= 10))
+
+    def test_tide_curve_meets_the_interpolated_height_at_both_edges(self):
+        run = [[-10, 4], [-5, 0], [15, 4], [20, 0]]
+        standalone = self.tide_chart(run, now=5, combined=False)
+        self.assertEqual(standalone.find("polyline").get("points"), "0.0,49.0 100.0,27.0")
+        for now, edge in ((0, 0), (10, -1)):
+            with self.subTest(now=now):
+                root = self.tide_chart(run, now)
+                points = root.find("polyline").get("points").split()
+                self.assertEqual(points, ["0.0,68.0", "100.0,54.0"])
+                dot = root.find("circle")
+                self.assertEqual(points[edge], f"{dot.get('cx')},{dot.get('cy')}")
+
     def test_forecast_has_no_now_mark(self):
         chart = dict(ROWS[2]["chart"], kind="heat")
         root = ET.fromstring("<svg>" + scene.chart(chart, 0, 0, 400, 90, now=5) + "</svg>")
