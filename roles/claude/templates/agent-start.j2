@@ -1047,10 +1047,12 @@ pids_under() {
 
 # What runs in session $1, a line each: the pid and when it started (a pid may be another process's by the time it is used). The
 # pane is found by its command, not by which one is selected, and all under it is named: a harness may leave on the hang-up and
-# its children not
+# its children not. Status 124: tmux gave no answer in time
 harness_of() {
-	local p k
-	for p in $(tmux_asked list-panes -s -t "=$1" -F '#{pane_pid}' 2>/dev/null); do
+	local p k panes rc=0
+	panes=$(tmux_asked list-panes -s -t "=$1" -F '#{pane_pid}' 2>/dev/null) || rc=$?
+	[ "$rc" != 124 ] || return 124 # no answer says nothing of what runs in it: the caller leaves the session as it is
+	for p in $panes; do
 		case $(ps -ww -o command= -p "$p" 2>/dev/null) in *" _launch "*"/$1") ;; *) continue ;; esac
 		for k in $(pids_under "$p"); do echo "$k $(started "$k" | tr -s ' ' _)"; done
 	done
@@ -2310,13 +2312,13 @@ hidden_work() {
 		found=$(git -C "$1" rev-list --ignore-missing -n 1 $left --not --branches --remotes --tags 2>/dev/null) || { echo 'something git cannot read'; return; }
 		[ -z "$found" ] || { echo 'commits on no branch that a checkout left behind'; return; }
 	fi
-	# a process substitution has no status to read: a failed ls-files ends its list with a mark of its own
+	# a process substitution has no status to read: a failed ls-files ends its list with a mark of its own, apart from a name it broke off in
 	while IFS= read -r -d '' f; do # h, s: assume-unchanged; S: skip-worktree (a sparse checkout's own are not there)
 		case $f in
 		'!failed') echo 'something git cannot read'; return ;;
 		'h '* | 's '* | 'S '*) [ ! -e "$1/${f#??}" ] && [ ! -L "$1/${f#??}" ] || { echo 'a file git was told not to look at'; return; } ;;
 		esac
-	done < <(git -C "$1" ls-files -v -z 2>/dev/null || printf '!failed\0')
+	done < <(git -C "$1" ls-files -v -z 2>/dev/null || printf '\0!failed\0')
 }
 
 # An earlier session's result, failure note and screen under this name would read as this session's: set them aside, before its
@@ -2390,7 +2392,11 @@ cleanup() {
 	local screen live=''
 	# its last screen, while there is one to take; kept only once the session is gone
 	[ -e "$sdir/screen.log" ] || [ ! -d "$sdir" ] || [ "${2:-}" = nokeep ] || screen=$(tmux_asked capture-pane -p -t "=$s:" 2>/dev/null | tail -n 50 | cut -c 1-300)
-	harness=$(harness_of "$s")
+	harness=$(harness_of "$s") || { # a harness that cannot be named cannot be waited for: its worktree must not go under it
+		log "kept $s: tmux did not say what runs in it"
+		echo "kept $s: tmux did not say what runs in it" >&2
+		return 1
+	}
 	# each question has the launch's deadline: a tmux that stops answering says nothing of the session, which then stays
 	if ! tmux_asked kill-session -t "=$s" 2>/dev/null; then
 		# a kill that failed is no proof the session is gone: its record, trust and worktree stay unless tmux says it is
@@ -2835,7 +2841,7 @@ park() {
 	lock
 	load_restarts
 	# someone may have attached or typed while the lock was awaited
-	harness=$(harness_of "$s")
+	harness=$(harness_of "$s") || { unlock; return 1; }
 	if parkable "$s" && t kill-session -t "=$s" 2>/dev/null; then
 		end_harness "$s" "$harness" # else a revive would run the same conversation beside a hung one
 		: > "$STATE/$s/parked"

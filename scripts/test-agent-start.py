@@ -3336,7 +3336,10 @@ for a in "$@"; do
 	if [ -n "$skip" ]; then skip=; continue; fi
 	case $a in -C|-c) skip=1 ;; -*) ;; *) sub=$a; break ;; esac
 done
-if [ -n "${{GIT_FAIL:-}}" ] && [ "$sub" = "$GIT_FAIL" ]; then echo "git $sub: simulated failure" >&2; exit 2; fi
+if [ -n "${{GIT_FAIL:-}}" ] && [ "$sub" = "$GIT_FAIL" ]; then
+	[ -z "${{GIT_PARTIAL:-}}" ] || printf 'h partial'
+	echo "git $sub: simulated failure" >&2; exit 2
+fi
 exec {real} "$@"
 ''')
         shim.chmod(0o755)
@@ -3361,6 +3364,11 @@ exec {real} "$@"
                 out = self.start('stop', session, GIT_FAIL=sub).stdout
                 self.assertIn(f'kept-worktree: {wt}\n', out)
                 self.assertTrue(wt.is_dir())
+        with self.subTest(failing='ls-files after part of a name'):  # the mark must not join the name the list broke off in
+            wt = self.standing(src)
+            out = self.start('stop', session, GIT_FAIL='ls-files', GIT_PARTIAL='1').stdout
+            self.assertIn(f'kept-worktree: {wt}\n', out)
+            self.assertTrue(wt.is_dir())
 
     def test_a_standing_agent_the_swarm_starts_comes_back_the_same_after_a_crash_and_a_reboot(self):
         """agent-swarm's own start, list, status and stop calls against this agent-start: the harness gets the spec's mode,
@@ -3739,6 +3747,25 @@ exec {real} "$@"
         for pid in pids:
             state = subprocess.run(['ps', '-o', 'stat=', '-p', pid], capture_output=True, text=True).stdout
             self.assertIn(state.strip()[:1], ('', 'Z'))  # gone (a test machine without an init keeps the dead entry)
+
+    def test_stop_keeps_the_session_when_tmux_does_not_say_what_runs_in_it(self):
+        """The pane listing names the harness that must end before its worktree goes: a tmux that does not answer it within the
+        limit leaves the session, its harness and its worktree as they are, not a cleanup that has nothing to wait for."""
+        (self.bin / 'claude').write_text('#!/bin/bash\ntrap "" HUP TERM\necho $$ > "$HOME/harness.pid"\nwhile :; do sleep 1; done\n')
+        self.started(extra=['--no-worktree'])
+        pidfile = self.home / 'harness.pid'
+        self.assertTrue(wait_for(lambda: pidfile.exists() and pidfile.read_text().strip()))
+        pid = pidfile.read_text().strip()
+        self.addCleanup(subprocess.run, ['kill', '-KILL', pid], capture_output=True)
+        tmux = (self.bin / 'tmux').read_text()
+        (self.bin / 'tmux').write_text(tmux.replace('\n', '\ncase "$*" in *list-panes*) sleep 25; exit 1 ;; esac\n', 1))
+        begun = time.monotonic()
+        result = self.start('stop', S, AGENT_START_LAUNCH_WAIT='2')
+        self.assertLess(time.monotonic() - begun, 20)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('kept', result.stderr)
+        self.assertEqual(self.sessions(), [S])
+        self.assertTrue((self.state() / S / 'meta').exists())
 
     def test_stop_ends_what_stays_after_the_hang_up_whichever_pane_is_selected(self):
         # the harness leaves on the hang-up, what it started does not; the owner has split the window meanwhile
