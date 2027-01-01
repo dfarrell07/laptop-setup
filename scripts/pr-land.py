@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """pr-land: wait for a pull request's checks, rerun the known flaky ones, merge the reviewed head, print the merge sha.
 
-    scripts/pr-land.py 407 --reviewed-head SHA  # the repo of the current directory
+    scripts/pr-land.py 407 --reviewed-head SHA --base main  # pin the base seen at review
     scripts/pr-land.py 113 --reviewed-head SHA --repo OWNER/NAME   # another repo
-    scripts/pr-land.py 407 --no-merge          # only wait: exit 0 when every check passed
+    scripts/pr-land.py 407 --no-merge          # wait for green checks without merging
 
-Exit codes: 0 merged (or only waited, with --no-merge), 1 a check failed that a rerun does not fix (or reruns ran out),
+Exit codes: 0 merged (or only waited, with --no-merge), 1 checks failed, review no longer matches, or merge refused,
 2 the PR conflicts with its base, 3 timed out or requirements unreadable, 4 the PR was closed unmerged.
 The last line on success is `MERGED <repo>#<number> <sha>`: the sha to hand to whoever applies the change elsewhere.
 Only `gh` is needed. Failed checks whose name matches --rerun-re (default: the network-bound jobs that flake) are rerun
-with `gh run rerun --failed`, at most --reruns times per head commit; the aggregate "All Checks Pass" job can be rerun
-with its failing job but must pass. Checks the base branch's protection requires count as pending until
-they show up: right after a push only some workflows have registered, and a merge then would be refused.
+with `gh run rerun --failed`, at most --reruns times per head commit. Required checks and aggregate jobs must report
+success. Required checks that have yet to register count as pending. The base must still match the first view of the PR
+(or --base, when supplied) before each merge attempt.
 What it waits for is printed when it changes, a job no runner has started marked (queued); a queued job is only waited
 for. While one is queued, runs of this PR that a newer run for its current head replaced are cancelled (not with
 --no-merge)."""
@@ -24,7 +24,7 @@ import sys
 import time
 
 BAD = {'FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'ERROR'}
-AGGREGATE = re.compile(r'^All Checks Pass$')
+AGGREGATES = {'All Checks Pass', 'All Molecule Checks Pass'}
 DEFAULT_RERUN_RE = r'Repository Guards|Molecule|Galaxy|Check Markdown Links'
 
 
@@ -36,8 +36,7 @@ def gh(args, repo=None, check=True):
     return done
 
 
-def view(number, repo):
-    fields = 'state,mergeable,headRefOid,baseRefName,statusCheckRollup,mergeCommit'
+def view(number, repo, fields='state,mergeable,headRefOid,baseRefName,statusCheckRollup,mergeCommit'):
     # the API drops now and then: three tries before giving up
     for attempt in range(3):
         done = gh(['pr', 'view', str(number), '--json', fields], repo, check=False)
@@ -45,6 +44,15 @@ def view(number, repo):
             return json.loads(done.stdout)
         time.sleep(2 * attempt + 1)
     raise RuntimeError(f'gh pr view {number}: {(done.stderr or done.stdout).strip()}')
+
+
+def check_base(data, expected, number):
+    base = data.get('baseRefName')
+    if not base:
+        raise RuntimeError(f'cannot read the base branch of #{number}')
+    if expected is not None and base != expected:
+        raise RuntimeError(f'#{number} targets {base}, expected {expected}: review the new base before merging')
+    return base
 
 
 def replaced(repo, head, number):
@@ -66,19 +74,20 @@ def replaced(repo, head, number):
     return out
 
 
-def checks(data, repo, number):
+def checks(data, repo, number, must_succeed):
     """(name, pending, bad, run id or None) for each check of a PR: check runs and commit statuses alike. A bad check of a
-    replaced run is pending until the newer run is over, and then gone when that run succeeded: its own checks say how it
-    went. A newer run that failed or was cancelled leaves the bad check standing, as its jobs may never reach the rollup."""
+    replaced run is pending until the newer run is over. The newer run's matching check takes precedence. If the check
+    never appears, only an optional check can be cleared by the newer workflow's success."""
     out = []
     for item in data.get('statusCheckRollup') or []:
         name = item.get('name') or item.get('context') or '?'
         if 'status' in item:  # a check run
             pending = item['status'] != 'COMPLETED'
-            bad = item.get('conclusion') in BAD
+            result = item.get('conclusion')
         else:  # a commit status
-            pending = item.get('state') in ('PENDING', 'EXPECTED')
-            bad = item.get('state') in BAD
+            result = item.get('state')
+            pending = result in ('PENDING', 'EXPECTED')
+        bad = result in BAD or (name in must_succeed and not pending and result != 'SUCCESS')
         match = re.search(r'/actions/runs/(\d+)', item.get('detailsUrl') or item.get('targetUrl') or '')
         out.append((name, pending, bad, match.group(1) if match else None))
     newer = replaced(repo, data['headRefOid'], number) if any(bad for _, _, bad, _ in out) else {}
@@ -91,7 +100,8 @@ def checks(data, repo, number):
             settled.append((name, True, False, run))
         elif (name, str(newer[run]['id'])) in seen:
             continue  # the newer run reports this very job: its own check says how it went
-        elif newer[run].get('conclusion') != 'success':  # it ended badly and its jobs may never show: the failure stands
+        elif name in must_succeed or newer[run].get('conclusion') != 'success':
+            # A required job needs its own success, even if the workflow itself passed.
             settled.append((name, pending, bad, run))
     return settled
 
@@ -144,6 +154,7 @@ def required(repo, base):
 
 def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock=time.monotonic):
     repo, number = args.repo, args.number
+    base = args.base
     deadline = clock() + args.timeout
     reruns = {}
     awaiting_reset, stale, policy_waits = False, 0, 0
@@ -154,6 +165,7 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
         if data['state'] == 'CLOSED':
             say(f'#{number} was closed without a merge')
             return 4
+        base = check_base(data, base, number)
         if args.reviewed_head and data['headRefOid'] != args.reviewed_head:  # merged by someone else or not
             say(f'#{number} changed since review: review {data["headRefOid"]} before merging')
             return 1
@@ -162,18 +174,18 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
         if data.get('mergeable') == 'CONFLICTING':
             say(f'#{number} conflicts with its base: rebase it first')
             return 2
-        rolled = checks(data, repo, number)
+        if needed is None:
+            needed = required(repo, base)
+            lookups += 1
+            if needed is None and lookups >= 3:
+                say('cannot read the required checks of the base branch: retry later')
+                return 3
+        rolled = checks(data, repo, number, AGGREGATES | (needed or set()))
         pending = [name for name, wait, _, _ in rolled if wait]
         if not rolled:
             pending = ['(no checks reported yet)']  # right after a push the rollup is empty for a while
         elif data.get('mergeable') == 'UNKNOWN':
             pending = ['(mergeability still computed)']
-        if needed is None:
-            needed = required(repo, data.get('baseRefName') or 'main')
-            lookups += 1
-            if needed is None and lookups >= 3:
-                say('cannot read the required checks of the base branch: retry later')
-                return 3
         # right after a push only some workflows have registered: a required check not shown yet is still to come
         if needed is None:
             pending.append('(required checks not read yet)')
@@ -182,18 +194,17 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
         if pending:
             awaiting_reset = False  # a rerun shows up as pending: the stale failure is gone
         bad = [(name, run) for name, _, failed, run in rolled if failed]
-        # A failed aggregate is rerun with its failing jobs, never treated as green on its own.
-        # nor is it judged while jobs of its run are still going (a rerun shows the old aggregate failure meanwhile)
-        jobs = {run for name, run in bad if not AGGREGATE.search(name)} | {run for _, wait, _, run in rolled if wait and run}
-        bad = [(name, run) for name, run in bad if not AGGREGATE.search(name) or run not in jobs]
-        flaky = all(re.search(args.rerun_re, name) and run for name, run in bad)
+        # The jobs of a run determine if it should be rerun. While they're pending, the aggregate can still show an old failure.
+        jobs = {run for name, run in bad if name not in AGGREGATES} | {run for _, wait, _, run in rolled if wait and run}
+        bad = [(name, run) for name, run in bad if name not in AGGREGATES or run not in jobs]
+        flaky = all(name not in AGGREGATES and re.search(args.rerun_re, name) and run for name, run in bad)
         if bad and not flaky:  # a hard failure does not wait for the rest
             say(f'failed: {", ".join(name for name, _ in bad)} (not a flaky job: fix it)')
             return 1
         if pending:
             held = queued(data)
             waiting = ', '.join(f'{name} (queued)' if name in held else name
-                                for name in ([n for n in pending if not AGGREGATE.search(n)] or pending))
+                                for name in ([n for n in pending if n not in AGGREGATES] or pending))
             if clock() >= deadline:
                 say(f'timed out waiting for: {waiting}')
                 return 3
@@ -225,6 +236,7 @@ def land(args, say=functools.partial(print, flush=True), sleep=time.sleep, clock
         if args.no_merge:
             say(f'#{number}: all checks passed')
             return 0
+        check_base(view(number, repo, 'baseRefName'), base, number)
         # --match-head-commit: a push after the last look is not merged untested
         done = gh(['pr', 'merge', str(number), '--' + args.method, '--match-head-commit', args.reviewed_head], repo, check=False)
         if done.returncode:
@@ -259,6 +271,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('number', type=int)
     parser.add_argument('--repo', help='OWNER/NAME (default: the repo of the current directory)')
+    parser.add_argument('--base', help='base branch seen at review (default: the first base observed)')
     parser.add_argument('--no-merge', action='store_true', help='only wait for green checks')
     parser.add_argument('--timeout', type=float, default=3600, help='seconds to wait for checks (default 3600)')
     parser.add_argument('--poll', type=float, default=20, help='seconds between looks (default 20)')

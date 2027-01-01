@@ -21,9 +21,13 @@ args = sys.argv[1:]
 rc = 0
 if args[:2] == ['pr', 'view'] and args[args.index('--json') + 1] == 'headRefOid':
     print(json.dumps({'headRefOid': data.get('head_now', 'h2')}))
+elif args[:2] == ['pr', 'view'] and args[args.index('--json') + 1] == 'baseRefName':
+    print(json.dumps({'baseRefName': data.get('base_now', data['last_base'])}))
 elif args[:2] == ['pr', 'view']:
     views = data['views']
-    print(json.dumps(views.pop(0) if len(views) > 1 else views[0]))
+    view = views.pop(0) if len(views) > 1 else views[0]
+    data['last_base'] = view.get('baseRefName')
+    print(json.dumps(view))
 elif args[:1] == ['api'] and '/actions/runs' in args[1]:
     print(json.dumps({'workflow_runs': data.get('runs', [])}))
 elif args[:1] == ['api']:
@@ -54,8 +58,8 @@ def run_check(name, status='COMPLETED', conclusion='SUCCESS', run='100'):
             'detailsUrl': f'https://github.com/o/r/actions/runs/{run}/job/1'}
 
 
-def pr(state='OPEN', mergeable='MERGEABLE', head='h1', rollup=(), sha=None):
-    return {'state': state, 'mergeable': mergeable, 'headRefOid': head, 'statusCheckRollup': list(rollup),
+def pr(state='OPEN', mergeable='MERGEABLE', head='h1', rollup=(), sha=None, base='main'):
+    return {'state': state, 'mergeable': mergeable, 'headRefOid': head, 'baseRefName': base, 'statusCheckRollup': list(rollup),
             'mergeCommit': {'oid': sha} if sha else None}
 
 
@@ -106,12 +110,14 @@ class PrLandTests(unittest.TestCase):
         self.assertTrue(self.merged(calls))
 
     def test_a_flaky_failure_is_rerun_then_merged(self):
-        bad = pr(rollup=[run_check('Repository Guards', conclusion='FAILURE', run='555'),
-                         run_check('All Checks Pass', conclusion='FAILURE', run='555')])
-        done, calls = self.land([bad, pr(rollup=[run_check('Repository Guards')]), pr(state='MERGED', sha='s2')])
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn('run rerun 555 --failed --repo o/r', calls)
-        self.assertTrue(self.merged(calls))
+        for job, aggregate in [('Repository Guards', 'All Checks Pass'), ('Molecule', 'All Molecule Checks Pass')]:
+            with self.subTest(aggregate=aggregate):
+                bad = pr(rollup=[run_check(name, conclusion='FAILURE', run='555') for name in (job, aggregate)])
+                green = pr(rollup=[run_check(name, run='555') for name in (job, aggregate)])
+                done, calls = self.land([bad, green, pr(state='MERGED', sha='s2')], required=[aggregate])
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn('run rerun 555 --failed --repo o/r', calls)
+                self.assertTrue(self.merged(calls))
 
     def test_a_failure_in_a_run_that_a_newer_one_replaced_does_not_count(self):
         # a PR closed and reopened: GitHub keeps the checks of both runs on the commit
@@ -256,7 +262,8 @@ class PrLandTests(unittest.TestCase):
                                  pr(state='MERGED', sha='s5')], required=['All Checks Pass', 'Check Markdown Links'])
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         merge = next(i for i, call in enumerate(calls) if call.startswith('pr merge'))
-        self.assertEqual(sum(call.startswith('pr view') for call in calls[:merge]), 2)
+        self.assertEqual(sum(call.startswith('pr view') for call in calls[:merge]), 3)
+        self.assertEqual(calls[merge - 1], 'pr view 7 --json baseRefName --repo o/r')
         self.assertEqual(sum(call.startswith('api ') for call in calls), 1)  # asked once per run
         self.assertIn('api repos/o/r/branches/main/protection/required_status_checks --jq .contexts[]', calls)
 
@@ -267,13 +274,20 @@ class PrLandTests(unittest.TestCase):
                                  pr(state='MERGED', sha='s6')], required=['All Checks Pass'], api_errors=1)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         merge = next(i for i, call in enumerate(calls) if call.startswith('pr merge'))
-        self.assertEqual(sum(call.startswith('pr view') for call in calls[:merge]), 3)
+        self.assertEqual(sum(call.startswith('pr view') for call in calls[:merge]), 4)
         self.assertEqual(sum(call.startswith('api ') for call in calls), 2)
 
     def test_a_required_check_that_never_shows_times_out(self):
         done, calls = self.land([pr(rollup=[run_check('a')])], '--timeout', '0', required=['All Checks Pass'])
         self.assertEqual(done.returncode, 3)
         self.assertIn('All Checks Pass', done.stdout)
+        self.assertFalse(self.merged(calls))
+
+    def test_a_required_check_needs_its_own_success_in_a_replacement_run(self):
+        rollup = [run_check('Lint', conclusion='SKIPPED', run='100'), run_check('Other', run='200')]
+        runs = [workflow_run(run, 'h1', status='completed') for run in (100, 200)]
+        done, calls = self.land([pr(rollup=rollup), pr(state='MERGED', sha='unexpected')], required=['Lint'], runs=runs)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
         self.assertFalse(self.merged(calls))
 
     def test_required_checks_that_cannot_be_read_prevent_merging(self):
@@ -288,6 +302,25 @@ class PrLandTests(unittest.TestCase):
         self.assertIn('All Checks Pass', done.stdout)
         self.assertFalse(self.merged(calls))
 
+    def test_required_checks_and_aggregates_need_a_success_conclusion(self):
+        for name, required in [('Lint', ['Lint']), ('All Checks Pass', ['All Checks Pass']),
+                               ('All Molecule Checks Pass', [])]:
+            for conclusion in ('SKIPPED', 'NEUTRAL', 'STALE', None, ''):
+                with self.subTest(name=name, conclusion=conclusion):
+                    rollup = [run_check('Another Check'), run_check(name, conclusion=conclusion)]
+                    done, calls = self.land([pr(rollup=rollup), pr(state='MERGED', sha='unexpected')], required=required)
+                    self.assertFalse(self.merged(calls), calls)
+                    self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                    self.assertIn(name, done.stdout)
+
+    def test_docs_only_pr_passes_with_skipped_optional_jobs(self):
+        required = ['All Checks Pass', 'All Molecule Checks Pass', 'Check Markdown Links']
+        rollup = [run_check(name) for name in required] + [run_check('Molecule', conclusion='SKIPPED'),
+                                                          run_check('Create Issue on Failure', conclusion='SKIPPED')]
+        done, calls = self.land([pr(rollup=rollup), pr(state='MERGED', sha='docs')], required=required)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(self.merged(calls))
+
     def test_merge_requires_reviewed_head(self):
         done = subprocess.run([sys.executable, '-I', str(LAND), '7'], env=self.env, capture_output=True, text=True)
         self.assertEqual(done.returncode, 2)
@@ -297,6 +330,31 @@ class PrLandTests(unittest.TestCase):
         done, calls = self.land([pr(rollup=[queued('a')]), pr(head='h2', rollup=[run_check('a')]), pr(state='MERGED')])
         self.assertIn('review', done.stdout)
         self.assertFalse(self.merged(calls))
+
+    def test_base_change_while_waiting_stops_merge(self):
+        done, calls = self.land([pr(rollup=[queued('Lint')]), pr(base='release', rollup=[run_check('Lint')]),
+                                 pr(base='release', state='MERGED')], required=['Lint'])
+        self.assertFalse(self.merged(calls), calls)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('main', done.stderr)
+        self.assertIn('release', done.stderr)
+
+    def test_base_is_rechecked_immediately_before_merging(self):
+        done, calls = self.land([pr(rollup=[run_check('Lint')]), pr(base='release', state='MERGED')], base_now='release')
+        self.assertFalse(self.merged(calls), calls)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('release', done.stderr)
+
+    def test_base_can_be_pinned_to_the_branch_seen_at_review(self):
+        green = pr(base='release', rollup=[run_check('Lint')])
+        done, calls = self.land([green], '--base', 'main', required=['Lint'])
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn('release', done.stderr)
+        self.assertFalse(self.merged(calls))
+        done, calls = self.land([green, pr(base='release', state='MERGED')], '--base', 'release', required=['Lint'])
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(self.merged(calls))
+        self.assertIn('api repos/o/r/branches/release/protection/required_status_checks --jq .contexts[]', calls)
 
     def test_squash_checked_pr(self):
         done, calls = self.land([pr(rollup=[run_check('a')]), pr(state='MERGED', sha='s')], '--method', 'squash')
