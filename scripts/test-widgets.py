@@ -1220,6 +1220,16 @@ if CommandLine.arguments[1] == "tide" {
     image.unlockFocus()
     exit(0)
 }
+if CommandLine.arguments[1] == "board" {
+    view.board = try! JSONDecoder().decode(Board.self, from: FileHandle.standardInput.readDataToEndOfFile())
+    view.frame = NSRect(x: 0, y: 0, width: 1512, height: 1200)
+    let image = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+    view.cacheDisplay(in: view.bounds, to: image)
+    if CommandLine.arguments.count > 2 {
+        try! image.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
+    }
+    exit(0)
+}
 if CommandLine.arguments[1] == "icons" {
     let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 72, pixelsHigh: 56, bitsPerSample: 8,
         samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 288, bitsPerPixel: 32)!
@@ -1276,6 +1286,7 @@ class LayoutTests(unittest.TestCase):
             if CommandLine.arguments[1] == "animals" || CommandLine.arguments[1] == "hours" {
                 print(s, ceil(self.size(s, type).width), rect.width, separator: "|")
             }
+            if CommandLine.arguments[1] == "board" { print(s, Int(rect.minY), separator: "|") }
             let style = NSMutableParagraphStyle()""")
         source = source.replace('(s as NSString).draw(with: rect', """
             if mono && CommandLine.arguments.last == "rows" {
@@ -1445,9 +1456,53 @@ class LayoutTests(unittest.TestCase):
                           'top': '4 ft', 'bottom': '0 ft', 'level': '2 ft', 'togo': '2 ft', 'until': 'high in 3h'}}
         beach = {'title': 'Beach', 'scene': scene, 'rows': [{'text': '', 'chart': self.CHART | {'kind': 'sea'}}]}
         for height in (700, 799):
-            self.assertEqual(self.placed([beach], 1280, height, rows=True), ['10°C · 9 mph NW|Clear', 'high in 3h|2 ft', '|'])
+            self.assertEqual(self.placed([beach], 1280, height, rows=True),
+                             ['10°C · 9 mph NW|Clear', 'Predicted ft MLLW|2 ft', 'high in 3h|', '|'])
         del scene['tide']
         self.assertEqual(self.placed([beach], 1280, 700, rows=True), ['10°C · 9 mph NW|Clear', '|'])
+
+    TIDE = {'height': 2, 'low': 0, 'high': 4, 'from': 0, 'to': 4, 'rising': True,
+            'top': '4 ft', 'bottom': '0 ft', 'level': '2 ft', 'togo': '2 ft', 'until': 'high water in 3h 00m'}
+
+    def test_compact_rows_say_what_is_predicted_and_modelled(self):
+        for water, words in ((15, ' · cold water'), (16, '')):
+            beach = {'title': 'Beach', 'scene': {'tide': self.TIDE | {'estimated': True}, 'water_c': water}, 'rows': []}
+            self.assertEqual(self.placed([beach], 1280, 700, rows=True),
+                             ['Predicted ft MLLW · estimated|2 ft', 'high water in 3h 00m|',
+                              f'Modelled water {water}°C{words}|'])
+
+    def test_a_countdown_that_ran_out_is_not_left_up(self):
+        for ahead, until in ((-60, []), (3630, ['high water in 1h 00m|'])):
+            beach = {'title': 'Beach', 'scene': {'tide': self.TIDE | {'at': time.time() + ahead}}, 'rows': []}
+            self.assertEqual(self.placed([beach], 1280, 700, rows=True), ['Predicted ft MLLW|2 ft', *until])
+
+    def drawn(self, mode, given, *more):
+        done = subprocess.run([str(self.folder / 'layout'), mode, *more], input=json.dumps(given),
+                              capture_output=True, text=True, check=True, timeout=60)
+        return [line.split('|') for line in done.stdout.splitlines()]
+
+    def test_the_strip_says_now_and_mph_and_leaves_out_past_weather(self):
+        now = time.time()
+        hours = [{'at': now + h * 3600, 'icon': 'sun', 'temp': f'{h}°', 'mph': '9'} for h in (-6, 6)]
+        chart = self.CHART | {'kind': 'sea', 'start': now - 43200, 'end': now + 43200, 'hours': hours}
+        words = [line[0] for line in self.drawn('hours', chart, '632')]
+        self.assertTrue({'now', 'mph', '6°'} <= set(words), words)
+        self.assertNotIn('-6°', words)
+
+    def test_a_year_of_one_number_has_no_range(self):
+        season = {'now': 5, 'low': 5, 'high': 5, 'text': '5%', 'least': '5%', 'most': '5%', 'trend': 0}
+        words = [line[0] for line in self.drawn('animals', [{'text': 'Gannet', 'season': season}], '392')]
+        self.assertEqual(words, ['Gannet', '5%'])
+
+    def test_warnings_are_drawn_over_the_picture(self):
+        beach = {'title': 'Beach', 'detail': 'here', 'scene': {}, 'rows': [{'text': 'Rip', 'color': 'bad'}]}
+        found = {line[0]: int(line[1]) for line in self.drawn('board', {'cards': [beach]}) if len(line) == 2}
+        self.assertLess(found['Rip'], found['here'])
+
+    def test_a_sea_chart_with_no_reading_says_its_datum(self):
+        chart = self.CHART | {'kind': 'sea', 'hours': []}
+        beach = {'title': 'Beach', 'rows': [{'text': '', 'chart': chart}]}
+        self.assertIn('Predicted ft MLLW', [line[0] for line in self.drawn('board', {'cards': [beach]})])
 
     def test_compact_wind_moves_below_a_long_storm_detail_only_when_needed(self):
         detail, wind = 'Thunderstorm, hail, feels 32°', '14 mph NW, gusts 35 · bugs likely'
