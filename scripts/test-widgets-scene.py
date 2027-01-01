@@ -262,6 +262,7 @@ class RenderTests(unittest.TestCase):
                         x, wide = float(node.get("x")), len(node.text) * 5.5  # under librsvg's 11 px advance
                         left = x - wide if node.get("text-anchor") == "end" else x
                         spans[node.text, left] = (left, left + wide, float(node.get("y")))
+                self.assertIn("now", [name for name, _ in spans])
                 for (one, a), (other, b) in itertools.combinations(spans.items(), 2):
                     self.assertTrue(abs(a[2] - b[2]) >= 11 or a[1] <= b[0] or b[1] <= a[0], (one, a, other, b))
 
