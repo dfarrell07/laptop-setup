@@ -110,7 +110,7 @@ def own_files(marker, record):
     owner = (record["name"].strip(), marker["cwd"])
     try:
         named = str(handoffs.path_for(marker["cwd"], owner=owner))
-    except UnicodeError:  # a folder that resolves (a symlink) to a name that is not UTF-8
+    except (UnicodeError, RuntimeError, OSError):  # a symlink to a name that is not UTF-8, or (before Python 3.13) in a loop
         raise Gone("the marker's folder has a name that cannot be read")
     if marker["handoff"] != named:
         raise Gone("the marker does not name this session's handoff")

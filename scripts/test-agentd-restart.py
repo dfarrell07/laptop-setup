@@ -306,6 +306,11 @@ class RestartTests(unittest.TestCase):
         linked = good.parent / ('0' * 15 + '2.json')
         linked.write_text(json.dumps(dict(body, cwd=str(self.home / 'odd-link'))))
         linked.chmod(0o600)
+        os.symlink(self.home / 'loop-b', self.home / 'loop-a')  # a loop: resolve() raised RuntimeError before Python 3.13
+        os.symlink(self.home / 'loop-a', self.home / 'loop-b')
+        looped = good.parent / ('0' * 15 + '3.json')
+        looped.write_text(json.dumps(dict(body, cwd=str(self.home / 'loop-a' / 'x'))))
+        looped.chmod(0o600)
         result = self.run_it()
         self.assertEqual(result.returncode, 0, result.stderr[-500:])
         self.assertIn(f'{NAME} restarted fresh as {NEW}', result.stdout)
