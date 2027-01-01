@@ -2629,6 +2629,33 @@ class AgentStartTrust(AgentStartBase):
     def test_a_failed_start_keeps_its_trust_record_when_tmux_stops_answering_the_session_list_after_the_kill(self):
         self.failed_start_whose_live_list_fails('sleep 25; exit 1')
 
+    def test_a_refused_extra_folder_keeps_the_record_of_earlier_grants_when_tmux_cannot_say_who_holds_them(self):
+        state = self.trust_state()
+        a, parent = self.work / 'a-extra', self.work / 'open-b'
+        a.mkdir(mode=0o700)
+        parent.mkdir()
+        b = parent / 'b-extra'
+        b.mkdir(mode=0o700)
+        parent.chmod(0o777)  # others could swap it: refused, so the grant made for the first folder is to be taken back
+        self.addCleanup(parent.chmod, 0o700)
+        self.started(name='other', extra=['--no-worktree'])  # a server is up, so a failing list-sessions is a real failure
+        folder = self.work / 'c-extra'
+        folder.mkdir(mode=0o700)
+        other = {m.parent.name for m in self.state().glob('*/meta')}
+        tmux = (self.bin / 'tmux').read_text()
+        (self.bin / 'tmux').write_text(tmux.replace('\n', f'\ncase "$*" in *list-sessions*) ! grep -qF {a} {state} || {{ echo "protocol version mismatch" >&2; exit 1; }} ;; esac\n', 1))  # from the first grant on
+        result = self.start(*self.run_args(extra=['--no-worktree', '--add-dir', str(a), '--add-dir', str(b)], dir=folder))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('the session record stays', result.stderr)
+        self.assertIn(str(a), self.trusted(state))
+        kept = [m.parent.name for m in self.state().glob('*/meta') if m.parent.name not in other]
+        self.assertEqual(len(kept), 1, result.stderr)
+        (self.bin / 'tmux').write_text(tmux)
+        self.start('stop', *other)
+        self.start('reap')
+        self.assertEqual(self.trusted(state), [])
+        self.assertFalse((self.state() / kept[0]).exists())
+
     def test_a_folder_with_nothing_to_switch_on_is_trusted_for_the_session_only(self):
         state = self.trust_state()
         data = self.work / 'data'

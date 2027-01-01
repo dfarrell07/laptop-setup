@@ -415,7 +415,9 @@ With `--add-dir` on a claude pair the line also has `add_trust=` after `trust=`.
   `mode` and `trust` when only the machine's profile says personal.
 - `trust` is `trusted` (the folder or one above it is trusted already), `untrusted` (`run` would grant trust to the folder,
   or refuse one that is not yours or that others can write; an answer the helper cannot give counts as not trusted, as for `run`) or `unknown`
-  (no helper or no state file). It is read only. `add_trust` is the same for the `--add-dir` folders together:
+  (no helper or no state file). For Codex it is also `declined` when the state file already lists the folder with a `trust_level` that
+  is not `trusted` (or a table without one): that is the owner's choice, so with nobody at a terminal `run` and `check` refuse it and
+  change nothing in the file. It is read only. `add_trust` is the same for the `--add-dir` folders together:
   `untrusted` when any is (`run` would grant it, or refuse, and `check` refuses with `run`'s words), else `unknown`
   when any is, else `trusted`.
   For a session without a worktree (`--no-worktree`, or a folder that is no repository) `check` also gives `run`'s

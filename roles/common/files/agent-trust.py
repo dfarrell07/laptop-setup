@@ -12,8 +12,8 @@ worktrees it removes): Claude's project entry, agy's workspace, and a Codex tabl
 Claude's project entry stays with only its trust flag withdrawn. A missing state file is left missing (the tool creates it
 on first run; the next provisioning run adds the entries). The tools rewrite these files while running, so the write
 is skipped, not forced, when the file changes between reading and replacing it. Prints "changed", "unchanged",
-"missing" or "busy"; for Codex, "declined" when DIR already has a [projects."DIR"] table whose trust_level is not "trusted"
-(the owner's choice: nothing is changed, and it is no trust).
+"missing" or "busy"; with --check for Codex also "declined" when some DIR already has a [projects."DIR"] table whose trust_level is
+not "trusted" (the owner's choice, so no trust). Adding never touches such a table and still adds the DIRs that have none.
 """
 import json
 import os
@@ -138,7 +138,7 @@ def main(argv):
     before = os.stat(path)
     with open(path, encoding='utf-8') as handle:
         old = handle.read()
-    if kind == 'codex' and edit is EDITORS and codex_declined(old, dirs):
+    if check and kind == 'codex' and edit is EDITORS and codex_declined(old, dirs):
         print('declined')
         return
     try:

@@ -771,10 +771,6 @@ trust_run() {
 # Trust of $1 was not recorded ($2 is what the helper said). Still busy after the retries and nobody at the terminal:
 # refuse, since the session would wait at "trust this folder?" for good. Any other answer is only a note.
 trust_failed() {
-	if [ "$2" = declined ] && [ ! -t 2 ]; then
-		TRUST_WHY=$(trust_declined_why "$1")
-		return 1
-	fi
 	if [ "$2" = busy ] && [ ! -t 2 ]; then
 		TRUST_WHY="$1 could not be trusted in $HOMEDIR: its state file stayed busy, a running session keeps writing it (try again)"
 		return 1
@@ -931,12 +927,18 @@ trust_refusal() {
 # stopped (TRUSTED), whatever it holds; one that is not the user's, or that others can write, is refused (TRUST_WHY)
 # unless a person is at the terminal to answer (trust_needs_owner).
 seed_trust() {
-	local project=$1 wt=$2 start=$3 repo=$4 d out target
+	local project=$1 wt=$2 start=$3 repo=$4 d out target chk
 	TRUSTED='' TRUST_WHY=''
 	TRUST_BIN=$(trust_py) && [ -f "$TRUST" ] && [ -f "$TRUSTFILE" ] || { trust_note "${wt:-$project}"; return 0; }
 	d=$project
 	while :; do
-		if [ "$(trust_run --check "$d")" = unchanged ]; then
+		chk=$(trust_run --check "$d")
+		if [ "$chk" = declined ]; then # the owner's own table: nothing here changes or goes around it, but a person at a terminal may answer
+			if [ -t 2 ]; then trust_note "${wt:-$project}"; return 0; fi
+			TRUST_WHY=$(trust_declined_why "$d")
+			return 1
+		fi
+		if [ "$chk" = unchanged ]; then
 			if [ -z "$wt" ]; then
 				# another session's temporary grant: hold it too, so its stop does not pull it from under this one
 				! trust_held "$d" "$TRUSTFILE" '' any || TRUSTED=$d
@@ -990,7 +992,7 @@ seed_trust() {
 # extra folder. $1 the pair.
 seed_add_trust() {
 	local d repo own=$TRUSTED e m
-	ADD_TRUSTED='' ADD_MAINS=''
+	ADD_TRUSTED='' ADD_MAINS='' TRUST_UNSURE=''
 	[ "$HARNESS" = claude ] && [ -n "$adddirs" ] || return 0
 	# the main checkout of each linked worktree among the folders, on record before any grant: what a grant of it was for
 	while IFS= read -r d; do
@@ -1007,7 +1009,7 @@ EOF12
 		if ! seed_trust "$d" '' "$d" "$repo" --add-dir "$(add_label "$d")"; then
 			TRUSTED=$own
 			while IFS= read -r e; do
-				[ -z "$e" ] || forget_trust "$1" "$e" --revoke "$SESSION"
+				[ -z "$e" ] || revoke_note "$1" "$e" --revoke "$SESSION"
 			done <<EOF5
 $ADD_TRUSTED
 EOF5
@@ -1019,7 +1021,7 @@ EOF5
 		write_meta || { # this grant is not on record: the caller takes back TRUSTED, this takes back the earlier ones
 			TRUST_WHY='cannot write the session record'
 			while IFS= read -r e; do
-				[ -z "$e" ] || forget_trust "$1" "$e" --revoke "$SESSION"
+				[ -z "$e" ] || revoke_note "$1" "$e" --revoke "$SESSION"
 			done <<EOF13
 $ADD_TRUSTED
 EOF13
@@ -1044,6 +1046,15 @@ add_label() {
 $addshow
 EOF7
 	printf '%s' "$1"
+}
+
+# forget_trust --revoke for a rollback that is about to drop the session record: TRUST_UNSURE=1 when tmux could not say whether another
+# session holds the folder (status 3), so the caller keeps the record, which a later reap takes the grant back by
+revoke_note() { forget_trust "$@" || TRUST_UNSURE=1; }
+# End a refused start whose rollback could not tell what it may take back: the record stays, and so does the worktree, for reap
+kept_unsure() {
+	log "kept $SESSION: tmux did not say whether another session holds the trusted folders of a refused start"
+	die "refused: $TRUST_WHY (the session record stays: tmux did not say whether another session holds a folder this start trusted, so reap takes it back)"
 }
 
 # Take back the trust run gave folder $2 for session $4 of pair $1: $3 is --remove for its worktree, else --revoke. Status 3: a
@@ -1311,8 +1322,9 @@ abort_wt() {
 }
 
 # What check tells about folder trust, read-only (the same walk as seed_trust, with the helper's --check): trusted, untrusted
-# (run would grant it, or refuse; an answer the helper cannot give counts as not trusted, as for run), or unknown (no helper
-# or no state file). $1 the folder; $2 exact: the folder as it is (an --add-dir: a subfolder of a repository, not its top, see
+# (run would grant it, or refuse; an answer the helper cannot give counts as not trusted, as for run), declined (Codex: the owner
+# lists the folder with a trust_level that is not trusted; run refuses it with nobody at a terminal, and so does check) or unknown
+# (no helper or no state file). $1 the folder; $2 exact: the folder as it is (an --add-dir: a subfolder of a repository, not its top, see
 # seed_add_trust), walked up by trust_up from there, where --dir's folder is its repository's top
 trust_state() {
 	local d out project repo=''
@@ -1788,6 +1800,7 @@ EOF4
 		}
 		seed_add_trust "$pair" || {
 			forget_trust "$pair" "$wtpath" --remove "$SESSION"
+			[ -z "${TRUST_UNSURE:-}" ] || kept_unsure
 			abort_wt
 			die "refused: $TRUST_WHY"
 		}
@@ -1807,7 +1820,8 @@ EOF4
 			die "refused: cannot write the session record in $sdir"
 		}
 		seed_add_trust "$pair" || {
-			[ -z "$TRUSTED" ] || forget_trust "$pair" "$TRUSTED" --revoke "$SESSION"
+			[ -z "$TRUSTED" ] || revoke_note "$pair" "$TRUSTED" --revoke "$SESSION"
+			[ -z "${TRUST_UNSURE:-}" ] || kept_unsure
 			rm -rf -- "$sdir"
 			die "refused: $TRUST_WHY"
 		}
