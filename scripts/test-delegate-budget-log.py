@@ -259,7 +259,7 @@ class RotationTests(unittest.TestCase):
         self.assertIn('claude:work=metered', lines[-1])
         self.assertIn('old line 01999', lines[-2])  # the newest old line survives, the oldest do not
         self.assertNotIn('old line 00000', self.env.log.read_text())
-        self.assertTrue(all(line.startswith('2026-') for line in lines))  # no half line left at the cut
+        self.assertTrue(all(re.match(r'\d{4}-\d\d-\d\dT', line) for line in lines))  # no half line left at the cut
         self.assertEqual(self.env.log.stat().st_mode & 0o777, 0o600)
         self.assertEqual(sorted(p.name for p in self.env.state.iterdir()), ['budget.log', 'budget.log.lock'])  # no temp
 
