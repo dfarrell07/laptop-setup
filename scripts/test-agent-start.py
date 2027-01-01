@@ -2663,6 +2663,22 @@ class AgentStartTrust(AgentStartBase):
         self.start('stop', 'claude-personal-src-t2')
         self.assertEqual(list(json.loads(state.read_text())['projects']), [str(src)])
 
+    def test_a_launcher_folder_that_cannot_be_resolved_leaves_no_trust_or_session_behind(self):
+        state = self.trust_state()
+        src = self.repo()
+        state.write_text(json.dumps({'projects': {str(src): {'hasTrustDialogAccepted': True}}}))
+        strange = self.work / 'launcher\nfolder'
+        strange.mkdir()
+        shutil.copy(self.out / 'agent-start', strange / 'agent-start')
+        link = self.work / 'launcher-link'
+        link.symlink_to(strange)
+        result = self.start(*self.run_args(dir=src, name='t3'), script=str(link / 'agent-start'))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('cannot resolve the folder agent-start runs from', result.stderr)
+        self.assertEqual(self.trusted(state), [str(src)])
+        self.assertEqual(self.sessions(), [])
+        self.assertEqual(list((self.state() / 'worktrees').glob('*')), [])
+
     def failed_start_whose_live_list_fails(self, listing):
         """A start that ends at a login screen, its tmux answering every list-sessions after the kill with LISTING."""
         state = self.trust_state()

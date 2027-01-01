@@ -2009,7 +2009,8 @@ screen_of() { tmux_asked capture-pane -p -t "=$1:" 2>/dev/null | cut -c 1-300; }
 # Start tmux session $SESSION running _exec on state directory $sdir, in $start, its window named $title (run and resume)
 spawn_tmux() {
 	local self wname=()
-	self=$(abspath "$(dirname "$0")") || die "refused: cannot resolve the folder agent-start runs from"
+	# not die: the callers' cleanup (trust, worktree, record) runs on a failed spawn
+	self=$(abspath "$(dirname "$0")") || { echo "agent-start: refused: cannot resolve the folder agent-start runs from" >&2; return 1; }
 	self=$self/${0##*/}
 	[ -z "$title" ] || wname=(-n "$title") # the tmux window carries the title, whichever harness runs in it
 	# Linux: the tmux server in its own scope, so it outlives the unit of whoever started it (a getty pair's restart)
