@@ -12,13 +12,6 @@ output {{ desktop_sway_output | regex_replace('[^a-zA-Z0-9*_-]', '') }} scale {{
 {% if desktop_sway_xwayland == 'disable' %}
 xwayland disable
 {% endif %}
-{% if desktop_sway_workspace_outputs | length > 0 %}
-
-# Workspace-to-output assignments (set desktop_sway_workspace_outputs list in config.yml)
-{% for wo in desktop_sway_workspace_outputs %}
-workspace {{ wo.workspace | regex_replace('[^a-zA-Z0-9_-]', '') }} output {{ wo.output | regex_replace('[^a-zA-Z0-9*_/-]', '') }}
-{% endfor %}
-{% endif %}
 
 # Wayland-native rendering for Qt and Electron apps; optional VA-API driver hint;
 # XCURSOR vars propagated so XWayland apps pick up cursor theme and size.
@@ -37,8 +30,8 @@ exec_always {{ desktop_sway_polkit_agent }}
 exec_always nm-applet
 {% if desktop_agent_layout_enabled %}
 exec_always {{ ansible_facts['user_dir'] }}/.local/bin/agent-layout daemon --replace
-bindsym $mod+Shift+a exec {{ ansible_facts['user_dir'] }}/.local/bin/agent-layout toggle
-bindsym $mod+Shift+t exec {{ ansible_facts['user_dir'] }}/.local/bin/agent-layout tidy
+bindsym $mod+Ctrl+a exec {{ ansible_facts['user_dir'] }}/.local/bin/agent-layout toggle
+bindsym $mod+Ctrl+t exec {{ ansible_facts['user_dir'] }}/.local/bin/agent-layout tidy
 # windows agent-layout opens (a project's shell, an agent-start viewer) never take the keyboard on their own
 no_focus [title="^agent: "]
 {% endif %}
@@ -96,6 +89,7 @@ bindsym $mod+f fullscreen
 bindsym $mod+Shift+space floating toggle
 bindsym $mod+space focus mode_toggle
 
+{% set _workspace_outputs = desktop_sway_workspace_outputs %}
 {% include '_workspaces.j2' %}
 
 # Resize mode
@@ -126,15 +120,15 @@ bindsym XF86AudioNext exec playerctl next
 bindsym XF86AudioPrev exec playerctl previous
 
 # Notifications
-bindsym $mod+Shift+n exec makoctl dismiss
-bindsym $mod+Ctrl+n exec makoctl dismiss --all
+bindsym $mod+Ctrl+n exec makoctl dismiss
+bindsym $mod+Ctrl+Shift+n exec makoctl dismiss --all
 
 # Brightness
 bindsym XF86MonBrightnessUp exec brightnessctl set +5%
 bindsym XF86MonBrightnessDown exec brightnessctl set 5%-
 
 # Session
-bindsym $mod+Shift+c reload
+bindsym $mod+Shift+r reload
 bindsym $mod+Shift+e exec swaynag -t warning -m 'Really exit Sway?' -B 'Yes' 'swaymsg exit'
 
 # Appearance

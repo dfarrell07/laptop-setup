@@ -93,8 +93,8 @@ desktop_macos_bar_sensors: true
 # room when the fields run to the screen's width. 9 leaves the gaps alone.
 desktop_i3status_separator_width: 5
 # Fit the Linux bar's text to the room: swaybar right-aligns it over the workspace buttons, so each update takes the
-# longest text that fits next to the buttons open now (a button is its number's length plus 2 characters; the bar strips
-# workspace names) on the least wide active output (swaymsg; the laptop panel alone is narrow, a monitor alone is
+# longest text that fits next to the buttons open now (visible label length plus 2 characters per button)
+# on the least wide active output (swaymsg; the laptop panel alone is narrow, a monitor alone is
 # wide): much room, clear text; less, shorter a level at a time (shorter names, no units, no labels, only the first
 # load average); if still too long, the network totals go. false leaves the text at full length.
 desktop_i3status_fit: true

@@ -103,7 +103,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(self.load({"reserved_workspaces": [], "projects": [{"name": "a", "workspace": 1}]})
                          ["projects"][0]["workspace"], 1)
         for bad in ({"terminal": "sh -c x"}, {"follow": "yes"}, {"min_column_width": 10},
-                    {"projects": [{"name": "a b"}]}, {"projects": [{"name": "a", "workspace": 11}]},
+                    {"projects": [{"name": "a b"}]}, {"projects": [{"name": "a", "workspace": 24}]},
                     {"projects": [{"name": "a", "workspace": 1}, {"name": "b", "workspace": 1}]},
                     {"projects": [{"name": "a"}, {"name": "a"}]}, {"projects": [{"name": "a", "paths": ["rel"]}]},
                     {"projects": "x"}, []):
@@ -112,9 +112,16 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(self.load({})["outputs"], {})
         self.assertEqual(self.load({"outputs": {"3": "HDMI-A-1"}})["outputs"], {"3": "HDMI-A-1"})
 
+    def test_sides_skip_reserved_numbers_and_letter_pins(self):
+        projects = [{"name": f"w{i}", "side": "work"} for i in range(9)]
+        projects += [{"name": "fixed", "workspace": 11}, {"name": "personal", "side": "personal"}]
+        config = self.load({"projects": projects, "reserved_workspaces": [1, 3, 13], "outputs": {"14": "DP-2"}})
+        self.assertEqual([p["workspace"] for p in config["projects"]], [2, 4, 5, 6, 7, 8, 9, 10, 12, 11, 14])
+        self.assertEqual(config["outputs"], {"14": "DP-2"})
+
     def test_a_bad_outputs_entry_is_logged_and_skipped(self):
         with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(al, "STATE_DIR", Path(d)):
-            for bad in (["DP-1"], {"x": "DP-1"}, {"11": "DP-1"}, {"3": 5}, {"3": "DP 1", "4": "eDP-1.2"}):
+            for bad in (["DP-1"], {"x": "DP-1"}, {"24": "DP-1"}, {"3": 5}, {"3": "DP 1", "4": "eDP-1.2"}):
                 with self.subTest(bad=bad):
                     self.assertEqual(self.load({"outputs": bad})["outputs"], {})
             self.assertEqual(self.load({"outputs": {"3": "DP 1", "4": "DP-2"}})["outputs"], {"4": "DP-2"})
@@ -138,17 +145,19 @@ class SideTests(unittest.TestCase):
             al.order_sides(projects, [1])
         self.assertEqual(projects[-1]["workspace"], 10)
 
-    def test_a_letter_is_a_workspace_only_on_macos(self):
+    def test_bare_letters_only_on_macos_and_high_numbers_still_work_on_linux(self):
         with unittest.mock.patch.object(al, "MACOS", False):
             self.assertEqual((al.number("C"), al.number("11")), (None, 11))
-            self.assertEqual([al.workspace_name(n, "ls") for n in (11, 24)], ["11:ls", "24:ls"])
+            self.assertEqual([al.workspace_name(n, "ls") for n in (11, 24)], ["11:a", "24:ls"])
             self.assertEqual(al.label(24), "24")
         with unittest.mock.patch.object(al, "MACOS", True):
             self.assertEqual((al.number("C"), al.number("11")), (12, None))
 
     def test_the_row_gets_longer_into_the_letters(self):
+        for mac in (False, True):
+            with unittest.mock.patch.object(al, "MACOS", mac):
+                self.assertEqual(self.numbers(8, 3), [2, 3, 4, 5, 6, 7, 8, 9, 12, 11, 10])
         with unittest.mock.patch.object(al, "MACOS", True):
-            self.assertEqual(self.numbers(8, 3), [2, 3, 4, 5, 6, 7, 8, 9, 12, 11, 10])
             self.assertEqual([al.label(n) for n in (10, 11, 12)], ["10", "A", "C"])
 
 
@@ -222,7 +231,7 @@ class BrowserTests(unittest.TestCase):
 
 
 class WorkspaceTests(unittest.TestCase):
-    def setUp(self):  # sway and i3: ten workspaces, on any host
+    def setUp(self):  # sway and i3 on any host
         patch = unittest.mock.patch.object(al, "MACOS", False)
         patch.start()
         self.addCleanup(patch.stop)
@@ -270,12 +279,52 @@ class WorkspaceTests(unittest.TestCase):
             m = model(start, {5: ("agent", "x")})
             self.assertEqual(al.target_workspace(m, "x", config), ("2:x", None))
 
-    def test_ten_taken(self):
+    def test_digits_then_letters_then_full(self):
         t = Tree()
         for n in range(1, 11):
-            t.workspace(f"{n}:p{n}", (n * 10, 1))
-        m = model(t, {n * 10: ("agent", f"p{n}") for n in range(1, 11)})
-        self.assertEqual(al.target_workspace(m, "new", CONFIG), (None, None))
+            t.workspace(f"{n}:p{n}")
+        for n, key in enumerate("acgimnoptuxyz", 11):
+            self.assertEqual(al.target_workspace(model(t, {}), "new", CONFIG), (f"{n}:{key}", None))
+            t.workspace(f"{n}:{key}", (n * 10, 1))
+        self.assertEqual(al.target_workspace(model(t, {}), "new", CONFIG), (None, None))
+
+    def test_letter_defaults_are_not_project_names(self):
+        config = dict(al.DEFAULTS, projects=[{"name": "demo", "workspace": 11}])
+        for bare, rename in (("11", "11"), ("11:a", None)):
+            m = model(Tree().workspace(bare).workspace("12:c"), {})
+            self.assertEqual(al.target_workspace(m, "demo", config), ("11:a", rename))
+            self.assertEqual(al.target_workspace(m, "c", config), ("2:c", None))
+        m = model(Tree().workspace("11:other").workspace("A"), {})
+        self.assertEqual(al.target_workspace(m, "demo", config), ("2:demo", None))
+        self.assertEqual(al.target_workspace(m, "other", config), ("11:other", None))
+
+    def test_a_manual_move_while_the_target_is_chosen_wins(self):
+        config = dict(al.DEFAULTS, projects=[{"name": "demo", "workspace": 11}])
+        layout = al.Layout(unittest.mock.Mock(), config)
+        layout.model = unittest.mock.Mock(side_effect=[
+            model(Tree().workspace(ws, (5, 1)), {5: ("agent", "demo")}) for ws in ("1", "12:c")])
+        self.assertFalse(layout.place_agent(5))
+        layout.ipc.run.assert_not_called()
+
+    def test_letter_output_rule_and_project_survive_a_new_model(self):
+        config = dict(al.DEFAULTS, projects=[{"name": "demo", "workspace": 11}], outputs={"11": "DP-1"},
+                      open_shells=False)
+        ipc = unittest.mock.Mock(bin="swaymsg")
+        ipc.get.return_value = [{"name": "DP-1"}]
+        layout = al.Layout(ipc, config)
+        tree = Tree().workspace("1", (5, 1))
+        layout.model = unittest.mock.Mock(return_value=model(tree, {5: ("agent", "demo")}))
+        self.assertTrue(layout.place_agent(5, follow=False))
+        ipc.run.assert_any_call('workspace "11:a" output DP-1')
+        ipc.run.assert_any_call('[con_id=5] move container to workspace "11:a"')
+        marks = [cmd.split()[-1] for call in ipc.run.call_args_list for cmd in call.args if 'mark --add' in cmd]
+        self.assertTrue(marks)
+        for name, expected in (("11:a", "demo"), ("12:c", None)):
+            tree = Tree().workspace(name, (5, 1)).build()
+            tree["nodes"][0]["nodes"][0]["nodes"][0]["marks"] = marks
+            m = al.Model(tree, lambda w: {})
+            self.assertEqual(m.ws_project(name), expected)
+            self.assertEqual(al.project_workspace(m, "demo", al.DEFAULTS), name if expected else None)
 
 
 class PlacementTests(unittest.TestCase):
@@ -396,6 +445,15 @@ class PlacementTests(unittest.TestCase):
             self.assertEqual(daemon.done, {5})
             self.assertIn(6, daemon.due)
             self.assertNotIn(5, daemon.due)
+
+    def test_manual_move_before_settle_cancels_automatic_placement(self):
+        with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(al, "STATE_DIR", Path(d)):
+            daemon = al.Daemon(object())
+            term = {"id": 5, "app_id": "foot", "name": "zsh"}
+            for change in ("new", "move", "title"):
+                daemon.event({"change": change, "container": term})
+            self.assertNotIn(5, daemon.due)
+            self.assertIn(5, daemon.done)
 
     def test_a_viewer_agent_layout_opened_is_looked_at_at_once_a_terminal_after_the_quiet_time(self):
         with tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(al, "STATE_DIR", Path(d)):
@@ -2742,6 +2800,23 @@ class HeadlessSwayTests(unittest.TestCase):
         self.assertTrue(self._until(lambda: "3:alpha" not in self.outputs_of()))
         self.layout.place_agent(self.window("A2", "alpha"), follow=False)
         self.assertEqual(self.outputs_of()["3:alpha"], "HEADLESS-2")
+
+    def test_letter_keeps_its_key_and_a_manual_move_does_not_take_the_project(self):
+        self.msg("create_output")
+        self.config.update(projects=[{"name": "alpha", "workspace": 11}], outputs={"11": "HEADLESS-2"})
+        self.msg("workspace number 1")
+        wid = self.window("A1", "alpha")
+        self.assertTrue(self.layout.place_agent(wid, follow=False))
+        self.assertEqual(self.outputs_of(), {"11:a": "HEADLESS-2"})
+        self.msg("workspace number 11:a")
+        self.assertEqual(self.visible(), ["11:a"])
+        self.assertEqual(self.layout.model().ws_project("11:a"), "alpha")
+        self.msg(f"[con_id={wid}] move container to workspace number 12:c")
+        self.assertIsNone(self.layout.model().ws_project("12:c"))
+        self.msg("workspace number 1")
+        self.layout.place_agent(self.window("A2", "alpha"), follow=False)
+        self.assertEqual(self.shape()["12:c"], ["A1"])
+        self.assertEqual(self.shape()["11:a"], ["A2"])
 
     def test_no_assignment_or_an_unplugged_output_leaves_the_workspace_on_the_focused_output(self):
         self.msg("create_output")

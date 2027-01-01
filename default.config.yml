@@ -487,7 +487,7 @@ system_timezone: !unsafe UTC  # override in config.yml — e.g. America/Chicago,
 #   desktop_i3status_separator_width: 5  (roles/desktop/defaults) — pixels of gap after each field in the Linux bar (swaybar's default
 #     is 9); narrower leaves the workspace buttons room when the fields run to the screen's width; 9 leaves them alone
 #   desktop_i3status_fit: true  (roles/desktop/defaults) — Linux bar: the text takes the room the open workspaces (a button is
-#     its number's length plus 2 characters; the bar strips workspace names) and the least wide active output leave, the
+#     its visible label plus 2 characters) and the least wide active output leave, the
 #     longest form that fits, shortening a level at a time (shorter names, no units, no labels, one load average); the
 #     network totals go only if the shortest is still too long; false leaves it full length
 #   desktop_i3status_cell_px: 6.54, desktop_i3status_fallback_chars: 235  (roles/desktop/defaults) — logical pixels per character

@@ -66,6 +66,8 @@ CASES = {
     'gitconfig_linux': ('roles/dotfiles/templates/gitconfig.j2', {'ansible_facts': {'system': 'Linux'}}),
     'gitconfig_darwin': ('roles/dotfiles/templates/gitconfig.j2', {'ansible_facts': {'system': 'Darwin'}}),
     'sway': ('roles/desktop/templates/sway.config.j2', {}),
+    'sway_outputs': ('roles/desktop/templates/sway.config.j2', {
+        'desktop_sway_workspace_outputs': [{'workspace': 3, 'output': 'HDMI-A-1'}, {'workspace': '12', 'output': 'DP-4'}]}),
     'sway_agent_layout_off': ('roles/desktop/templates/sway.config.j2', {'desktop_agent_layout_enabled': False}),
     'swaylock': ('roles/desktop/templates/swaylock.config.j2', {}),
     'mako': ('roles/desktop/templates/mako.config.j2', {}),
@@ -77,6 +79,7 @@ CASES = {
     'agent_layout_config_outputs': ('roles/desktop/templates/agent-layout-config.json.j2', {
         'desktop_sway_workspace_outputs': [{'workspace': 3, 'output': 'HDMI-A-1'}, {'workspace': '5', 'output': 'DP-2'},
                                            {'workspace': 'web', 'output': 'DP-3'}, {'workspace': 12, 'output': 'DP-4'},
+                                           {'workspace': 23, 'output': 'DP-5'}, {'workspace': 24, 'output': 'DP-6'},
                                            {'workspace': 6, 'output': 'Dell U2720Q'}, {'workspace': 7, 'output': 'eDP-1.2'}]}),
     'agent_layout_config_macos': ('roles/desktop/templates/agent-layout-config.json.j2', {
         'is_macos': True, 'desktop_terminal': 'terminal'}),
@@ -302,12 +305,34 @@ class RenderedConfigTests(unittest.TestCase):
                 self.assertEqual(lines[-1], f'include ~/.config/{wm}/config.local')
                 self.assertEqual(sum(line.startswith('include ') for line in lines), 1)
 
-    def test_bar_labels_workspaces_by_number_only(self):
-        """agent-layout names workspaces N:project; full names filled the bar, so the bar shows only N."""
+    def test_workspace_keys_and_no_duplicate_bindings_in_either_wm(self):
+        mac = tomllib.loads(self.read('aerospace_bar'))['mode']['main']['binding']
         for wm in ('sway', 'i3'):
-            with self.subTest(wm=wm):
-                bar = self.read(wm).split('\nbar {\n', 1)[1].split('\n}\n', 1)[0]
-                self.assertIn('strip_workspace_name yes', [line.strip() for line in bar.splitlines()])
+            for name in (wm, wm + '_agent_layout_off'):
+                config = self.read(name)
+                mode, seen = 'default', set()
+                for line in map(str.strip, config.splitlines()):
+                    if line.startswith('mode '):
+                        mode = line.split()[1]
+                    elif line == '}':
+                        mode = 'default'
+                    elif line.startswith('bindsym '):
+                        keys = line.split()[1].lower().replace('$mod', 'mod4').replace('control', 'ctrl')
+                        chord = mode, tuple(sorted(keys.split('+')))
+                        self.assertNotIn(chord, seen, (name, line))
+                        seen.add(chord)
+                for n, key in enumerate('1234567890acgimnoptuxyz', 1):
+                    ws = str(n) if n <= 10 else f'{n}:{key}'
+                    self.assertEqual(mac[f'alt-{key}'], 'workspace ' + (str(n) if n <= 10 else key.upper()))
+                    self.assertIn(f'bindsym $mod+{key} workspace number {ws}\n', config)
+                    self.assertIn(f'bindsym $mod+Shift+{key} move container to workspace number {ws}\n', config)
+                self.assertIn('bindsym $mod+Shift+r reload\n', config)
+                bar = config.split('\nbar {\n', 1)[1].split('\n}\n', 1)[0]
+                self.assertIn('strip_workspace_numbers yes', bar)
+                self.assertNotIn('strip_workspace_name yes', bar)
+        self.assertIn('bindsym $mod+Ctrl+r restart\n', self.read('i3'))
+        self.assertIn('bindsym $mod+Ctrl+n exec makoctl dismiss\n', self.read('sway'))
+        self.assertIn('bindsym $mod+Ctrl+Shift+n exec makoctl dismiss --all\n', self.read('sway'))
 
     def test_sway_bar_has_no_tray(self):
         """swaybar cannot draw an item's menu, so a click on nm-applet's Wi-Fi icon did nothing; i3bar's tray works."""
@@ -325,7 +350,10 @@ class RenderedConfigTests(unittest.TestCase):
         self.assertEqual(config['terminal'], 'alacritty')
         self.assertEqual(config['outputs'], {})
         # numbered workspace rules carry over, so N:project workspaces follow them; named or out-of-range ones do not
-        self.assertEqual(json.loads(self.read('agent_layout_config_outputs'))['outputs'], {'3': 'HDMI-A-1', '5': 'DP-2'})
+        self.assertEqual(json.loads(self.read('agent_layout_config_outputs'))['outputs'], {
+            '3': 'HDMI-A-1', '5': 'DP-2', '12': 'DP-4', '23': 'DP-5'})
+        self.assertIn('workspace 3 output HDMI-A-1\n', self.read('sway_outputs'))
+        self.assertIn('workspace 12:c output DP-4\n', self.read('sway_outputs'))
         self.assertEqual(json.loads(self.read('agent_layout_config_macos'))['terminal'], 'terminal')  # Terminal.app
         # Ghostty fills its tile to the pixel; Alacritty's cask is disabled on macOS, so Terminal.app stands in
         self.assertEqual(json.loads(self.read('agent_layout_config_macos_ghostty'))['terminal'], 'ghostty')
@@ -333,8 +361,8 @@ class RenderedConfigTests(unittest.TestCase):
         for wm in ('sway', 'i3'):
             enabled, disabled = self.read(wm), self.read(wm + '_agent_layout_off')
             self.assertIn('/.local/bin/agent-layout daemon --replace', enabled)
-            self.assertIn('bindsym $mod+Shift+a exec ', enabled)
-            self.assertIn('bindsym $mod+Shift+t exec ', enabled)
+            self.assertIn('bindsym $mod+Ctrl+a exec ', enabled)
+            self.assertIn('bindsym $mod+Ctrl+t exec ', enabled)
             self.assertIn('agent-layout tidy\n', enabled)
             self.assertIn('no_focus [title="^agent: "]', enabled)
             self.assertNotIn('agent-layout', disabled)
@@ -1659,8 +1687,9 @@ clicks
         self.assertNotEqual(by_name(many), clear)
         self.assertEqual(run(wide, ['1', '2']), run(wide - 3, ['1']))  # each button: its name's length + 2
         self.assertEqual(run(wide, sway=False), run(wide, ten))  # no sway: ten buttons reserved
-        # the bar strips workspace names: "1:laptop-setup" is a button "1"
-        self.assertEqual(run(wide, ['1:laptop-setup']), run(wide, ['1']))
+        # The bar strips number prefixes. A letter takes one cell, a project its whole name.
+        self.assertEqual(run(wide, ['11:a']), run(wide, ['1']))
+        self.assertEqual(run(wide, ['3:demo']), run(wide - 3, ['1']))
         # the busiest output counts, not all of them added
         self.assertEqual(run(wide, ['1', '2', '3', '4'], outputs=['a', 'a', 'b', 'b']), run(wide - 3, ['1']))
         # ten workspaces at the default width fit with every field
