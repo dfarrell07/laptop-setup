@@ -202,7 +202,8 @@ def recover(record, state, agent_start, claude, homes, wait=60, home=None):
     return result
 
 
-def default_homes(home=None):
+def default_homes(home=None, failed=None):
+    """The config folders of every account. FAILED, a list, is told when the home folder could not be read: accounts are missing."""
     home = os.path.abspath(home or os.path.expanduser("~"))
     found = [os.path.join(home, ".claude")]
     try:
@@ -210,7 +211,8 @@ def default_homes(home=None):
             if name.startswith(".claude-") and os.path.isdir(os.path.join(home, name, "sessions")):
                 found.append(os.path.join(home, name))
     except OSError:
-        pass
+        if failed is not None:
+            failed.append("(the accounts in the home folder)")
     return found
 
 
@@ -224,7 +226,7 @@ def main(argv):
         print(__doc__.split("\n\n")[0], file=sys.stderr)
         return 2
     failed = []
-    records = load_records(default_homes(), os.environ.get("AGENTD_CLAUDE", "claude"), failed=failed)
+    records = load_records(default_homes(failed=failed), os.environ.get("AGENTD_CLAUDE", "claude"), failed=failed)
     try:
         record = resolve(argv[2], records, failed)
         if argv[1] == "resolve":

@@ -321,12 +321,10 @@ def mirror(kind, p, *extra):
         pass
 
 
-def failure_digest(data):
-    """What a failure record says, apart from when: a later failure of the same kind only moves its times, so a copy started for
-    the first still runs; a record another session or error wrote over it is a different digest."""
-    body = json.loads(data)
-    body.pop("at", None)
-    body.pop("mirrored_at", None)
+def failure_digest(body):
+    """What a failure record (a dict) says, apart from when: a later failure of the same kind only moves its times, so a copy
+    started for the first still runs; a record another error, folder, name or work session wrote over it is a different digest."""
+    body = {k: v for k, v in body.items() if k not in ("at", "mirrored_at")}
     return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
 
 
@@ -347,7 +345,7 @@ def mirror_run(kind, path, rev="", session=""):
                 return
             data = p.read_bytes()
             # the record is the one this copy was started for, not what a later failure of the session (a work one too) wrote over it
-            if failure_digest(data) != rev:
+            if failure_digest(json.loads(data)) != rev:
                 return
             item, event, payload = f"{info['machine']}:stop-failure:{p.stem}", "item", json.loads(data)
         elif kind == "item":
@@ -1116,7 +1114,8 @@ def stop_failure(hook):
     cwd = hook.get("cwd")
     owner = named(session)
     body = {"v": 1, "session_id": session, "session_name": owner[0][:200] if owner else None, "error": kind,
-            "cwd": cwd if isinstance(cwd, str) and len(cwd) <= 1024 else None, "at": int(time.time())}
+            "cwd": cwd if isinstance(cwd, str) and len(cwd) <= 1024 else None, "work": bool(work_session()),
+            "at": int(time.time())}
     try:
         if FAILURES.is_symlink():
             return  # never follow a link planted where the records live
@@ -1125,12 +1124,12 @@ def stop_failure(hook):
     except OSError:
         return
     path = FAILURES / f"{hashlib.sha256(session.encode()).hexdigest()[:16]}.json"
-    # `at` is the latest failure; `mirrored_at` the last time the store was told, and the same error is mirrored again
-    # only an hour after that, so an ongoing outage shows up hourly with a current `at`
+    # `at` is the latest failure; `mirrored_at` the last time the store was told, and the same failure (as failure_digest
+    # says) is mirrored again only an hour after that, so an ongoing outage shows up hourly with a current `at`
     mirrored_at = 0
     try:
         before = json.loads(path.read_text()) if path.is_file() and not path.is_symlink() else {}
-        if before.get("error") == kind:
+        if failure_digest(before) == failure_digest(body):
             mirrored_at = int(before.get("mirrored_at") or 0)
     except (OSError, ValueError, TypeError, AttributeError, OverflowError):
         pass
@@ -1155,7 +1154,7 @@ def stop_failure(hook):
         except OSError:
             pass
     if not repeat:
-        mirror("failure", path, failure_digest(text))
+        mirror("failure", path, failure_digest(body))
 
 
 def stop_output(hook, p):
