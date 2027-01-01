@@ -542,7 +542,7 @@ class RestartTests(unittest.TestCase):
         self.marker(**(dict(rev='0' * 64) if stale else {}))  # the selected session's own marker
         # the selector's listing is the first two calls (one per account home), the check before the claim the next two: the other
         # account's hook publishes its marker under the same name during the third, after the marker was read and before the claim
-        script = (f'#!/bin/sh\necho >> "$HOME/n"\n[ "$(wc -l < "$HOME/n")" = {swap_at} ] && cp -p "{swap}" "{path}.tmp" && mv "{path}.tmp" "{path}"\n'
+        script = (f'#!/bin/sh\necho >> "$HOME/n"\n[ "$(wc -l < "$HOME/n")" -eq {swap_at} ] && cp -p "{swap}" "{path}.tmp" && mv "{path}.tmp" "{path}"\n'
                   + CLAUDE.split('\n', 1)[1])
         (self.bin / 'claude').write_text(script)
         result = self.run_it(*([f'{OLD[:8]}@.claude'] if selector else []), fault=fault)

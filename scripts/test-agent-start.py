@@ -4510,7 +4510,7 @@ class AgentStartAddDirAndSettings(AgentStartBase):
         (self.bin / 'mv').write_text(f'''#!/bin/sh
 case "$*" in *meta.new*|*env.new*|*meta.sum.new*) ;; *) exec {shutil.which('mv')} "$@" ;; esac
 echo x >> "$HOME/mv-calls"
-if [ -f "$HOME/mv-kill" ] && [ "$(wc -l < "$HOME/mv-calls")" -eq "$(cat "$HOME/mv-kill")" ]; then kill -9 "$PPID"; sleep 2; exit 1; fi
+if [ -f "$HOME/mv-kill" ] && [ "$(wc -l < "$HOME/mv-calls")" -eq "$(cat "$HOME/mv-kill")" ]; then kill -9 "$PPID"; exit 1; fi
 exec {shutil.which('mv')} "$@"
 ''')
         (self.bin / 'mv').chmod(0o755)
