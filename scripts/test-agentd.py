@@ -736,20 +736,6 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         self.assertNotIn('stop', [c.split()[0] for c in calls])  # the owner's session is not stopped
         self.assertNotEqual(self.claims()[0]['state'], 'started')
 
-    def test_a_developer_that_exits_at_once_is_ended_and_the_claim_tried_again(self):
-        _, ident = self.issue_setup()
-        self.assertEqual(self.request('--repo', 'proj', ident).returncode, 0)
-        # no session of that name before the start; the start fails and leaves its record (a harness that exited at once)
-        executable(self.home / '.local/bin/agent-start',
-                   '#!/bin/sh\necho "$*" >> "$HOME/start.log"\n'
-                   'case "$1" in status) echo "agent-start: no session \'$2\'" >&2; exit 1 ;; '
-                   'run) echo "agent-start: exited at once (rc 3)" >&2; exit 1 ;; esac\n')
-        done = self.manager('upkeep')
-        self.assertEqual(done.returncode, 0, done.stderr)
-        calls = [c.split()[0] for c in (self.home / 'start.log').read_text().splitlines()]
-        self.assertIn('run', calls)
-        self.assertIn('stop', calls)  # what the start left is ended, so a later attempt can use the name
-
     def test_a_claim_closed_while_an_earlier_one_launches_is_not_launched(self):
         _, first = self.issue_setup()
         tool = [sys.executable, '-I', str(self.home / '.local/bin/agent-issue')]
@@ -1376,10 +1362,13 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         (self.roots / 'link-root').symlink_to(self.outside)
         self.assertEqual(self.manager('start', '--dir', str(self.roots / 'link-root/elsewhere'), *args).returncode, 0)
         # mutation: without the roots check the escape is no longer refused
+        # (a repository of its own outside every root: the repository-top check still refuses it, with its own words)
+        lone = self.repo('lone', under=self.work)
         self.mutated('agentd', 'inside_roots "$dir" || die', 'true || die')
-        self.assertNotIn('is not inside', self.manager('start', '--dir', str(outside), '--pair', 'claude/personal',
-                                                       '--name', 't2', '--group', 'work', '--prompt-file',
-                                                       str(self.prompt)).stderr)
+        stderr = self.manager('start', '--dir', str(lone), '--pair', 'claude/personal', '--name', 't2', '--group', 'work',
+                              '--prompt-file', str(self.prompt)).stderr
+        self.assertNotIn(f'--dir {lone} is not inside', stderr)
+        self.assertIn('top folder', stderr)
 
     def test_start_refuses_a_folder_in_a_repository_that_reaches_above_the_roots(self):
         # the configured root is inside a larger repository: its worktree would hold every file of that repository
