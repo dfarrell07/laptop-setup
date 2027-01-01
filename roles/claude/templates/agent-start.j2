@@ -1147,7 +1147,9 @@ lock_for_cleanup() {
 	LOCK_WAIT=$was
 	# reap never ends a kept session: it stays until stop
 	if [ "$rc" = 0 ]; then :
-	elif kept "$SESSION"; then echo "note: another agent-start holds the lock, so $SESSION was left in place (kept: agent-start stop $SESSION ends it)" >&2
+	elif kept "$SESSION"; then
+		CLEANUP_LEFT=$SESSION # said on the last line of a refused start, for a caller that must not read the screen
+		echo "note: another agent-start holds the lock, so $SESSION was left in place (kept: agent-start stop $SESSION ends it)" >&2
 	else echo "note: another agent-start holds the lock, so $SESSION is left for agent-start reap" >&2
 	fi
 	return "$rc"
@@ -1783,7 +1785,7 @@ EOF4
 		grep -v '^[[:space:]]*$' "$screen" | tail -n 15 >&2
 		cleanup_own_attempt "$SESSION" nokeep >&2
 		log "stuck $SESSION: its screen shows '$why'"
-		die "$SESSION: $pair is logged out or out of quota (its screen shows '$why'): use another pair [$(stuck_kind "$why")]" 3
+		die "$SESSION: $pair is logged out or out of quota (its screen shows '$why'): use another pair${CLEANUP_LEFT:+; left in place: $CLEANUP_LEFT} [$(stuck_kind "$why")]" 3
 	fi
 	# it started and passed the screen check: status shows it (not in meta, which is sealed). A screen that could not be
 	# read checked nothing
@@ -2193,7 +2195,7 @@ EOF3
 	if [ -n "$restart" ]; then
 		text="This session was restarted fresh to keep its context small: the earlier conversation is gone. Read your handoff at $restart and continue the work it describes."
 		# a prompt a manager start relayed through a temporary file is gone: name it only while it can be read
-		if [ -f "$prompt" ]; then text="$text Your original task prompt is $prompt; read it only for what the handoff lacks."; else named=''; fi
+		if [ -f "$prompt" ] && [ -r "$prompt" ]; then text="$text Your original task prompt is $prompt; read it only for what the handoff lacks."; else named=''; fi
 	else
 		text=$(cat -- "$prompt") || die "cannot read $prompt"
 	fi
@@ -2875,7 +2877,7 @@ reap() {
 		load_live
 		now=$(date +%s)
 		why=''
-		if [ -f "$STATE/$s/meta" ] && ! kept "$s" && ! swarm_owned "$s"; then why=$(reap_reason "$s"); fi
+		if [ -f "$STATE/$s/meta" ] && ! kept "$s" && ! swarm_owned "$s" && [ "$(meta_get "$STATE/$s" keep)" != 1 ]; then why=$(reap_reason "$s"); fi
 		if [ -z "$why" ]; then unlock; lock_yield; continue; fi
 		echo "reaping $s ($why)"
 		cleanup "$s" || { unlock; lock_yield; continue; }

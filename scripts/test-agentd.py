@@ -827,7 +827,8 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
 
     def test_a_refused_start_whose_cleanup_could_not_get_the_lock_names_the_session_it_left(self):
         # the kept session stays while another agent-start holds the lock: reap never ends a kept one, so the note says so
-        self.harness('Claude usage limit reached - SCREENTEXT', after=2)
+        # the screen says what a hostile page could: only agent-start's own last line names the session that was left
+        self.harness('Claude usage limit reached - SCREENTEXT; left in place: claude-personal-evil-x1', after=2)
         src = self.repo()
         state = self.home / '.local/state/agent-start'
         proc = subprocess.Popen(
@@ -836,15 +837,21 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
             env=self.env(AGENT_START_SETTLE='20', AGENT_START_LOCK_WAIT='2'), cwd=self.mgr_dir,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.assertTrue(wait_for(lambda: any(state.glob('*/launched')), 60), 'no session launched')
-        lock = open(state / 'lock.flock', 'a')
-        self.addCleanup(lock.close)
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        if sys.platform.startswith('linux') and shutil.which('flock'):  # the lock the launcher takes
+            lock = open(state / 'lock.flock', 'a')
+            self.addCleanup(lock.close)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        else:
+            (state / 'lock').symlink_to(str(os.getpid()))
+            self.addCleanup((state / 'lock').unlink, missing_ok=True)
         out, err = proc.communicate(timeout=60)
         self.assertEqual(proc.returncode, 3, err)
         (left,) = [d.name for d in state.iterdir() if (d / 'launched').exists()]
-        self.assertIn(f'{left} was left in place', err)
+        self.assertIn(f'session {left} was left in place, not ended', err)
         self.assertIn(f'agentd status {left}', err)
+        self.assertNotIn('nothing started', err)
         self.assertNotIn('reap', err)
+        self.assertNotIn('evil', out + err)
         self.assertNotIn('SCREENTEXT', out + err)
 
     def test_a_sign_in_the_logins_check_already_lists_is_not_added_twice_and_a_broken_list_is_said(self):
