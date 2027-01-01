@@ -1472,6 +1472,20 @@ class AgentHandoffTests(unittest.TestCase):
         self.run_it('mirror', 'failure', str(record), self.says(record))
         self.assertIn('server_error', log.read_text())
 
+    def test_a_failure_record_that_is_not_an_object_is_skipped_by_the_mirror(self):
+        log = self.home / 'notes.log'
+        self.stop_failure(error='rate_limit')  # no notes tool yet: no copy is started
+        (record,) = self.failures()
+        tool = self.home / '.local/bin/agent-notes'
+        tool.parent.mkdir(parents=True)
+        tool.write_text(f'#!/bin/sh\nif [ "$1" = status ]; then echo \'{{"configured": true, "machine": "m1"}}\'; exit 0; fi\n'
+                        f'echo "$*" >> {log}\ncat >> {log}\n')
+        tool.chmod(0o755)
+        record.write_text('[]')
+        result = self.run_it('mirror', 'failure', str(record), 'x')
+        self.assertEqual((result.returncode, result.stderr), (0, ''))
+        self.assertNotIn('rate_limit', log.read_text() if log.exists() else '')
+
     def test_a_failure_from_another_folder_is_mirrored_even_within_the_hour(self):
         """The copy started for the first failure would find another folder in the record, so the second must start its own."""
         log = self.home / 'notes.log'

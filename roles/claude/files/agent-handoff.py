@@ -346,7 +346,7 @@ def mirror_run(kind, path, rev="", session=""):
             data = p.read_bytes()
             # the record is the one this copy was started for, not what a later failure of the session (a work one too) wrote over it
             payload = json.loads(data)
-            if failure_digest(payload) != rev or payload.get("work") is not False:  # a work record is never copied
+            if not isinstance(payload, dict) or failure_digest(payload) != rev or payload.get("work") is not False:  # never a work one
                 return
             item, event = f"{info['machine']}:stop-failure:{p.stem}", "item"
         elif kind == "item":
