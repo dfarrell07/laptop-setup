@@ -27,7 +27,8 @@ agent-start list | stalled | status S | attach S | stop [--if-no-typing] [--if-d
 [Extra folders](#extra-folders---add-dir)) and, for claude pairs, `--settings FILE` ([Posture files](#posture-files---settings)).
 
 `run` and `check` refuse control characters in the paths for `--dir`, `--add-dir`, `--settings` and `--prompt-file`,
-including those in folder names revealed by following symbolic links.
+including in resolved directory names. For `--prompt-file`, only the parent directory is resolved for this check.
+If the prompt file itself is a symbolic link, the check does not inspect its target path.
 They also refuse a directory if they cannot safely resolve an existing agent home, laptop-setup config directory
 or the existing part of the agent-start state path to check for overlap.
 

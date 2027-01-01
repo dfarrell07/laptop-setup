@@ -726,6 +726,16 @@ class AgentStartRefusals(AgentStartBase):
                 link.unlink()
                 self.refused(result, 'control characters')
 
+    def test_documented_prompt_file_check_resolves_only_the_parent_directory(self):
+        target = self.work / 'task\nfolder/task'
+        target.parent.mkdir()
+        self.prompt.rename(target)
+        self.prompt.symlink_to(target)
+        result = self.start('check', *self.run_args()[1:])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        doc = ' '.join((ROOT / 'docs/agent-start.md').read_text().split())
+        self.assertIn('For `--prompt-file`, only the parent directory', doc)
+
     def test_a_resolved_path_with_a_newline_is_refused_for_folders_and_files(self):
         twin = self.work / 'my.proj\n'
         twin.mkdir()
