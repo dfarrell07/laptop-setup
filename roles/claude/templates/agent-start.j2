@@ -938,6 +938,11 @@ seed_trust() {
 	local project=$1 wt=$2 start=$3 repo=$4 d out target chk
 	TRUSTED='' TRUST_WHY=''
 	TRUST_BIN=$(trust_py) && [ -f "$TRUST" ] && [ -f "$TRUSTFILE" ] || { trust_note "${wt:-$project}"; return 0; }
+	# Recheck the requested subfolder and the actual start, including a freshly named worktree.
+	if [ "$HARNESS" = codex ]; then
+		if [ "$dir" != "$project" ] && [ "$(trust_run --check "$dir")" = declined ]; then declined_answer "$dir" "$dir"; return; fi
+		if [ -n "$wt" ] && [ "$start" != "$wt" ] && [ "$(trust_run --check "$start")" = declined ]; then declined_answer "$start" "$start"; return; fi
+	fi
 	# a worktree of its own (a swarm session's, at one path per name) may already be listed by the owner
 	if [ -n "$wt" ] && [ "$(trust_run --check "$wt")" = declined ]; then declined_answer "$wt" "$wt"; return; fi
 	d=$project
@@ -1701,6 +1706,16 @@ EOF4
 	fi
 	if [ "$HARNESS:$MODE" = codex:read-only ]; then
 		echo "warning: codex's read-only sandbox cannot write $RESULTS/$SESSION.md: no result will arrive, only a .failed note when it ends" >&2
+	fi
+	# Before either command looks up repository trust, honour a decline of the exact folder.
+	# A swarm worktree also has a predictable start path before it exists.
+	if [ "$HARNESS" = codex ] && [ ! -t 2 ]; then
+		[ "$(trust_state "$dir" exact)" != declined ] || die "refused: $(trust_declined_why "$dir")"
+		local prefix future
+		if [ -n "$wt" ] && [ "$VIA" = swarm ] && prefix=$(git -C "$dir" rev-parse --show-prefix 2>/dev/null) && [ -n "$prefix" ]; then
+			future=$STATE/worktrees/$SESSION.swarm0/${prefix%/}
+			[ "$(trust_state "$future" exact)" != declined ] || die "refused: $(trust_declined_why "$future")"
+		fi
 	fi
 	if [ -n "$CHECK" ]; then # everything above is run's own validation; nothing below happens
 		[ ! -L "$STATE" ] || die "refused: $STATE is a symbolic link"
