@@ -234,7 +234,7 @@ reap     stop sessions that ended, wrote a result and then idled 10 minutes, or 
 revive   [S] resume parked or ended --keep session S. Without S (the login job): each --keep session with no result
          that was cut off (a reboot or logout), unless a running session has its title
 Exit codes: 0 done, 1 refused or failed, 2 bad usage or a guardrail, 3 the harness is logged out or out of quota,
-5 the run lock stayed taken (AGENT_START_LOCK_WAIT seconds, at least 3, default 300), 124 tmux gave no answer in time (the session stays)
+5 the run lock stayed taken (AGENT_START_LOCK_WAIT seconds, at least 3, default 300), 124 tmux gave no answer in time, or a failed start could not be ended (the session stays)
 EOF
 }
 
