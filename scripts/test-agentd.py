@@ -154,7 +154,8 @@ class AgentManagerFixture:
                    ('agent-getty.plist.j2', 'getty.plist', {'_launchd_label': 'getty-claude-agentd'})]
         for unit in ('agentd-upkeep.service', 'agentd-upkeep.timer', 'agent-start-reap.service',
                      'agent-start-reap.timer', 'agentd-upkeep.plist', 'agent-start-reap.plist',
-                     'agent-start-revive.service', 'agent-start-revive.plist'):
+                     'agent-start-revive.service', 'agent-start-revive.plist',
+                     'agentd-restart.service', 'agentd-restart.timer', 'agentd-restart.plist'):
             renders.append((f'{unit}.j2', unit, {}))
         tasks = [{'name': f'render {dest}', 'ansible.builtin.template': {
             'src': str(TEMPLATES / src), 'dest': str(out / dest), 'mode': '0755'}, 'vars': extra}
@@ -3450,16 +3451,27 @@ esac
         reap = (self.out / 'agent-start-reap.service').read_text()
         self.assertIn('ExecStart=/bin/bash %h/.local/bin/agent-start reap --ended-only\n', reap)
         self.assertIn('OnCalendar=*-*-* 05:00:00\n', (self.out / 'agent-start-reap.timer').read_text())
+
+    def test_systemd_accepts_every_unit_with_its_timer(self):
         verify = shutil.which('systemd-analyze')
-        if verify:
-            for name in ('agentd-upkeep', 'agent-start-reap'):
-                for kind in ('service', 'timer'):
+        if not verify:
+            self.skipTest('systemd-analyze is not installed')
+        probe = self.work / 'probe.service'
+        probe.write_text('[Service]\nExecStart=/bin/true\n')
+        check = subprocess.run([verify, '--user', 'verify', str(probe)], capture_output=True, text=True)
+        if check.returncode:  # a verifier that cannot check even this (no user manager in a sandbox) says nothing about the units
+            self.skipTest('systemd-analyze --user verify does not work here: %s' % check.stderr.strip()[:200])
+        for name in ('agentd-upkeep', 'agent-start-reap', 'agentd-restart', 'agent-start-revive'):
+            paths = []
+            for kind in ('service', 'timer'):
+                if (self.out / f'{name}.{kind}').exists():
                     path = self.work / f'{name}.{kind}'
                     path.write_text((self.out / f'{name}.{kind}').read_text())
-                result = subprocess.run([verify, '--user', 'verify', str(self.work / f'{name}.timer')],
-                                        capture_output=True, text=True)
-                self.assertNotIn('Unknown key', result.stderr)
-                self.assertNotIn('Failed to parse', result.stderr)
+                    paths.append(str(path))
+            result = subprocess.run([verify, '--user', 'verify', *paths], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, f'{name}: {result.stderr}')
+            self.assertNotIn('Unknown key', result.stderr)
+            self.assertNotIn('Failed to parse', result.stderr)
 
     def test_login_units_revive_kept_sessions_and_leave_tmux_running(self):
         service = (self.out / 'agent-start-revive.service').read_text()
@@ -3473,13 +3485,6 @@ esac
         # limit (its window is fixed, so a long try would reopen it), and exit 0 once nothing is left to bring back ends it
         self.assertIn('\nStartLimitIntervalSec=0\n', service)
         self.assertNotIn('StartLimitBurst', service)
-        verify = shutil.which('systemd-analyze')
-        if verify:
-            path = self.work / 'agent-start-revive.service'
-            path.write_text(service)
-            result = subprocess.run([verify, '--user', 'verify', str(path)], capture_output=True, text=True)
-            self.assertNotIn('Unknown key', result.stderr)
-            self.assertNotIn('Failed to parse', result.stderr)
         plist = plistlib.loads((self.out / 'agent-start-revive.plist').read_bytes())
         self.assertEqual(plist['Label'], 'com.someone.claude-agent-revive')
         self.assertEqual(plist['ProgramArguments'][1:], [f'{Path.home()}/.local/bin/agent-start', 'revive'])
