@@ -34,6 +34,10 @@ updates:
       python:
         patterns:
           - "*"
+    ignore:
+      # ansible 15 (ansible-core 2.22) needs Python 3.13 on the controller; RHEL 10 ships 3.12.
+      - dependency-name: "ansible"
+        update-types: ["version-update:semver-major"]
     # NOTE: Dependabot bumps version bounds in requirements-test.txt but does NOT
     # regenerate requirements-test.lock (pip-compile hashed output). After merging
     # any Dependabot pip PR, run `make pip-lock` and commit the updated lockfile —
