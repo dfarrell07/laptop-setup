@@ -167,7 +167,7 @@ class RenderTests(unittest.TestCase):
         self.assertIsNotNone(root.find(f".//{SVG}polyline"))
 
     def test_wind_without_a_shore_has_no_key_and_calm_has_no_arrow(self):
-        hours = [{"at": 3, "temp": "13°", "mph": "0"}, {"at": 7, "temp": "13°", "mph": "7", "from": 180}]
+        hours = [{"at": 3, "temp": "13°", "mph": "0", "from": 90}, {"at": 7, "temp": "13°", "mph": "7", "from": 180}]
         beach = dict(title="Beach", scene=dict(faces=180), rows=[dict(chart=dict(ROWS[2]["chart"], hours=hours))])
         root = ET.fromstring(scene.render(dict(cards=[beach]), 1280, 799))
         words = set(root.itertext())
