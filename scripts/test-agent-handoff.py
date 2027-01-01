@@ -1455,6 +1455,23 @@ class AgentHandoffTests(unittest.TestCase):
         self.run_it('mirror', 'failure', str(record), asked)
         self.assertFalse(log.exists(), log.read_text() if log.exists() else '')
 
+    def test_a_delayed_failure_mirror_follows_the_digest_of_a_personal_record_written_over_it(self):
+        """With no work record involved, the digest alone tells a copy that its record was replaced."""
+        log = self.home / 'notes.log'
+        self.stop_failure(error='rate_limit')
+        (record,) = self.failures()
+        asked = self.says(record)
+        self.stop_failure(error='server_error')  # another personal failure of the same session, before the copy ran
+        tool = self.home / '.local/bin/agent-notes'
+        tool.parent.mkdir(parents=True)
+        tool.write_text(f'#!/bin/sh\nif [ "$1" = status ]; then echo \'{{"configured": true, "machine": "m1"}}\'; exit 0; fi\n'
+                        f'echo "$*" >> {log}\ncat >> {log}\n')
+        tool.chmod(0o755)
+        self.run_it('mirror', 'failure', str(record), asked)
+        self.assertFalse(log.exists(), log.read_text() if log.exists() else '')
+        self.run_it('mirror', 'failure', str(record), self.says(record))
+        self.assertIn('server_error', log.read_text())
+
     def test_a_failure_from_another_folder_is_mirrored_even_within_the_hour(self):
         """The copy started for the first failure would find another folder in the record, so the second must start its own."""
         log = self.home / 'notes.log'
@@ -1469,8 +1486,8 @@ class AgentHandoffTests(unittest.TestCase):
                 break
             time.sleep(0.1)
         self.stop_failure(error='rate_limit', cwd=str(self.repo / 'other'))
-        for _ in range(100):
-            if log.read_text().count('append --area handoff') >= 2:
+        for _ in range(100):  # the tool writes the command line, then the payload
+            if log.read_text().count('append --area handoff') >= 2 and 'other' in log.read_text():
                 break
             time.sleep(0.1)
         self.assertEqual(log.read_text().count('append --area handoff'), 2)
