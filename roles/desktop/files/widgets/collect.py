@@ -207,9 +207,26 @@ def alert_rows(data):
                 suffix = f' {due} {end.astimezone():%a %H:%M}'
             except (AttributeError, TypeError, ValueError, OverflowError):
                 pass  # a date that cannot be read: the alert without it
+        if onset := info.get('onset'):
+            try:
+                start = dt.datetime.fromisoformat(onset.replace('Z', '+00:00'))
+                if start.timestamp() > time.time():
+                    first = start.astimezone()
+                    if info.get('ends') and suffix:  # a short screen cuts a long row, and the end matters most
+                        last = end.astimezone()
+                        suffix = f" {first:%a %H:%M}\u2013{last:{'%H:%M' if last.date() == first.date() else '%a %H:%M'}}"
+                    else:
+                        # no end: the deadline stays first, as a short screen cuts the row's tail
+                        suffix = f'{suffix}, starts {first:%a %H:%M}' if suffix else f' starts {first:%a %H:%M}'
+            except (AttributeError, TypeError, ValueError, OverflowError, OSError):
+                pass
         rows.append(row(f"{info.get('event', 'Alert')}{suffix}", color, icon='exclamationmark.triangle.fill'))
     rows.sort(key=lambda r: r['color'] != 'bad')  # a short screen cuts the last first
     return rows + ([row('an alert cannot be read', 'warn')] if bad else [])
+
+
+def empty_current(data):
+    return all(value is None for key, value in data['current'].items() if key not in ('time', 'interval'))
 
 
 def forecast(cache, place, get=fetch):
@@ -222,7 +239,8 @@ def forecast(cache, place, get=fetch):
         'hourly': 'temperature_2m,weather_code,is_day,precipitation_probability,'
                   'wind_speed_10m,wind_direction_10m',
         'daily': 'weather_code,temperature_2m_max,temperature_2m_min'})
-    return cached(cache, 'weather', f'https://api.open-meteo.com/v1/forecast?{query}', 900, has('current', dict), get)
+    return cached(cache, 'weather', f'https://api.open-meteo.com/v1/forecast?{query}', 900, has('current', dict), get,
+                  weak=lambda data: empty_current(data) and not forecast_rows(data, time.time()))
 
 
 # mildest first: clear, cloud, rain by strength, fog, snow and freezing rain, thunder
@@ -325,15 +343,19 @@ def day_rows(data, now):
     return [row('', days=found)] if found else []
 
 
-def weather_card(data, age, now=None):
-    """The days ahead; how it is now is the beach card's. A further kind of forecast is one more list of rows here."""
-    now = now or time.time()
+def forecast_rows(data, now):
     rows = []
     for part in (lambda: hours_row(data['hourly'], now), lambda: day_rows(data, now)):
         try:
             rows += part()
         except (KeyError, TypeError, ValueError):
             pass  # that part alone
+    return rows
+
+
+def weather_card(data, age, now=None):
+    """The days ahead; how it is now is the beach card's. A further kind of forecast is one more list of rows here."""
+    rows = forecast_rows(data, now or time.time())
     # its age first, as on every card: a short screen cuts the last rows
     # bare: it needs no heading. Last in the right column
     return {'title': 'Forecast', 'bare': True, 'column': 3, 'rows': stale(age, 3600) + rows if rows else [row('no weather answer', 'warn')]}
@@ -382,7 +404,8 @@ def waves(cache, place, get=fetch):
         'latitude': place['lat'], 'longitude': place['lon'], 'timeformat': 'unixtime', 'forecast_days': 1,
         'length_unit': 'imperial', 'temperature_unit': 'celsius',
         'current': 'wave_height,wave_period,sea_surface_temperature'})
-    return cached(cache, 'waves', f'https://marine-api.open-meteo.com/v1/marine?{query}', 900, has('current', dict), get)
+    return cached(cache, 'waves', f'https://marine-api.open-meteo.com/v1/marine?{query}', 900, has('current', dict), get,
+                  weak=empty_current)
 
 
 def wavelength(period, depth):
@@ -528,6 +551,7 @@ def tide_now(turns, curve, now):
     low, high = sorted((last[1], coming[1]))  # this tide's ends
     at = min(max(feet, low), high)
     return {'tide': {'height': number(feet, 2), 'low': min(heights), 'high': max(heights), 'last': last[1],
+                     'estimated': not (curve and curve[0][0] <= now <= curve[-1][0]),
                      'rising': coming[2] == 'H', 'from': number(low, 2), 'to': number(high, 2),
                      'top': f'{number(high, 1):.1f} ft', 'bottom': f'{number(low, 1):.1f} ft',
                      'level': f'{number(feet, 1):.1f} ft', 'at': coming[0],
@@ -679,7 +703,7 @@ def animals(given, today):
             place = (now - low) / (high - low) if high > low else 0.5  # how far up its own year; midway with no season
             # Give the chance itself some weight even at the year's low.
             score = (place + 0.1) * now
-            groups[LIFE.get(drawing) == 'fish'].append(((score, now), row(
+            groups['(catch)' in name or LIFE.get(drawing) == 'fish'].append(((score, now), row(
                 name.removesuffix(' (catch)'), icon=drawing if drawing in LIFE else 'sparkles',
                 season={'now': number(now, 2), 'low': low, 'high': high, 'text': percent(now), 'least': percent(low),
                         'most': percent(high), 'trend': trend}, **({'note': about} if about else {}))))
@@ -705,29 +729,31 @@ def beach_card(cache, place, station, weather, creatures=(), faces=None, now=Non
     facing = None if faces in (None, '') else tried('beach faces', number, faces, 1)
     scene['shore_faces'] = facing  # the view can face the noon sun even when the shore is unknown
 
-    def take(name, answer, use, limit=3600):
-        """use(data) of an answer that is no older than limit; an older one says nothing about now."""
+    def take(name, answer, use):
+        """Only use current readings while both the model and the cache are fresh."""
         data, age = answer or (None, 0)
         if data is None:
             missing.append(name)
             return None
-        at = data['current'].get('time') if name in ('weather', 'waves') and has('current', dict)(data) else None
+        at = data['current'].get('time') if has('current', dict)(data) else None
         if isinstance(at, (int, float)) and 0 <= at < now - 7200:
             old.append(f'{name} as of {clock(at)}')
-        elif not 0 <= age <= limit:
+            return None
+        if not 0 <= age <= 3600:
             old.append(f'{name} {ago(age)}' if age > 0 else name)
-        if 0 <= age <= limit:
-            found = tried(name, use, data)
-            if found is None or found == {} and name != 'waves':  # waves have their own notice below
-                missing.append(name)
-            return found
-        return None
+            return None
+        found = tried(name, use, data)
+        if found is None or found == {} and name != 'waves':  # waves have their own notice below
+            missing.append(name)
+        return found
+
     queries = {'alerts': f"point={place['lat']},{place['lon']}"} if place else {}
     if marine_zone:
         if isinstance(marine_zone, str) and re.fullmatch('[A-Z]{3}[0-9]{3}', marine_zone):
             queries['marine alerts'] = f'zone={marine_zone}'
         else:
             events.append(row('the marine zone cannot be read', 'warn'))
+    checked = set()
     if queries:
         alerts = {'features': []}
         for name, query in queries.items():
@@ -735,17 +761,18 @@ def beach_card(cache, place, station, weather, creatures=(), faces=None, now=Non
             answer = tried(name, cached, cache, name, url, 300, has('features', list), get)
             if answer and answer[0]:  # an old one still warns
                 alerts['features'].extend(answer[0]['features'])
-            take(name, answer, lambda data: [], 900)
+                if 0 <= answer[1] < 300:
+                    checked.add(name)
         warnings = tried('alerts', alert_rows, alerts)
-        if warnings is None:
+        if warnings is None or ('alerts' in queries and 'alerts' not in checked):
             missing.append('alerts')
         events += warnings or []
+    inland = False
     if place:
         scene.update(take('weather', weather, air_now) or {})
         sea = tried('waves', waves, cache, place, get)
         # inland the marine model answers with nulls alone: no sea, which is no failure
-        fields = ('wave_height', 'wave_period', 'sea_surface_temperature')
-        inland = sea and sea[0] and all(sea[0]['current'].get(k) is None for k in fields)
+        inland = sea and sea[0] and empty_current(sea[0])
         if not inland or station or 'marine alerts' in queries:
             water = take('waves', sea, lambda data: sea_now(data, tried('wave depth', finite, depth or 3) or 3))
             scene.update(water or {})
@@ -786,6 +813,8 @@ def beach_card(cache, place, station, weather, creatures=(), faces=None, now=Non
                            key=lambda one: -one['chance'])
     # alerts, then what is wrong with the card, then the rest: a short screen cuts the last rows
     rows = [r for r in events if 'color' in r]
+    if 'marine alerts' not in checked and (not inland or station or marine_zone or facing is not None):
+        rows.append(row('Marine alerts not checked', 'dim'))
     if old:
         rows.append(row(f"out of date: {', '.join(old)}", 'warn'))
     if missing:

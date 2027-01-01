@@ -206,7 +206,7 @@ class CollectTests(unittest.TestCase):
         self.assertEqual([scene['tide'][k] for k in ('until', 'togo')], ['high water in 3h 00m', '2.0 of 4.0 ft to go'])
         falling = self.beach(now + 8.5 * 3600, self.sources(now))['scene']['tide']
         self.assertEqual((falling['until'], falling['rising']), ('low water in 30m', False))
-        chart = card['rows'][0]['chart']
+        chart = next(r['chart'] for r in card['rows'] if 'chart' in r)
         self.assertEqual((len(chart['runs']), chart['start'] < now < chart['end']), (1, True))
         # the turns to come alone, each with what it is
         self.assertTrue(all(m['at'] > now for m in chart['marks']))
@@ -312,14 +312,40 @@ class CollectTests(unittest.TestCase):
             self.assertIn('Waves unavailable', [r['text'] for r in card['rows']])
 
     def test_model_time_can_be_old_even_on_a_fresh_fetch(self):
-        sea = {'current': {'time': NOW - 7201, 'wave_height': 2}}
+        sea = {'current': {'time': NOW - 7201, 'wave_height': 2, 'sea_surface_temperature': 14}}
         for age in (7200, 7201):
             weather = ({'current': {**self.AIR, 'time': NOW - age}}, 0)
             card = self.beach(NOW, self.sources(NOW, marine=sea), weather)
             said = ' '.join(r['text'] for r in card['rows'])
             self.assertIn('waves as of ' + collect.clock(NOW - 7201), said)
             self.assertEqual('weather as of' in said, age > 7200)
-            self.assertIn('air', card['scene'])
+            self.assertTrue({'waves', 'water_c'}.isdisjoint(card['scene']))
+            for key in ('air', 'wind'):
+                self.assertEqual(key in card['scene'], age <= 7200)
+
+    def test_null_readings_do_not_replace_cached_measurements(self):
+        for ask, key in ((collect.forecast, 'weather_code'), (collect.waves, 'wave_height')):
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as name:
+                cache, place = Path(name), dict(lat=1, lon=2)
+                good = {'current': {'time': NOW, key: 0}}
+                with mock.patch('time.time', return_value=NOW):
+                    ask(cache, place, lambda url: good)
+                with mock.patch('time.time', return_value=NOW + 901):
+                    empty = {'current': {'time': NOW + 900, 'interval': 900, key: None}}
+                    self.assertEqual(ask(cache, place, lambda url: empty), (good, 901))
+
+    def test_usable_forecasts_replace_the_cache_without_current_readings(self):
+        hourly = {'time': [NOW + 3600], 'temperature_2m': [0], 'weather_code': [3], 'is_day': [1]}
+        daily = {'time': [NOW], 'temperature_2m_min': [0], 'temperature_2m_max': [8], 'weather_code': [3]}
+        for part in ({'hourly': hourly}, {'daily': daily}):
+            with self.subTest(part=part), tempfile.TemporaryDirectory() as name:
+                cache, place = Path(name), dict(lat=1, lon=2)
+                with mock.patch('time.time', return_value=NOW):
+                    collect.forecast(cache, place, lambda url: {'current': self.AIR})
+                fresh = {'current': {'temperature_2m': None}, 'utc_offset_seconds': 0, **part}
+                with mock.patch('time.time', return_value=NOW + 901):
+                    self.assertEqual(collect.forecast(cache, place, lambda url: fresh), (fresh, 0))
+                    self.assertEqual(collect.forecast(cache, place, lambda url: None), (fresh, 0))
 
     def test_negative_waves_leave_the_water_temperature_and_tide(self):
         for height in (-2, -0.01):
@@ -392,7 +418,7 @@ class CollectTests(unittest.TestCase):
         beach = self.beach(now, self.sources(now), ({'current': self.AIR}, 0))
         self.assertEqual(beach['scene']['faces'], 180)
         collect.unite(beach, {'rows': []}, hours, {'lat': 40, 'lon': -75})
-        mark, = beach['rows'][0]['chart']['hours']
+        mark, = next(r['chart'] for r in beach['rows'] if 'chart' in r)['hours']
         self.assertEqual(mark['from'], 180)
         self.assertNotIn('shore', mark)
 
@@ -495,6 +521,8 @@ class CollectTests(unittest.TestCase):
         card = self.beach(now, self.sources(now, tides=lambda url: tide(url, lambda points, hilo: None if hilo else none)))
         chart = next(r['chart'] for r in card['rows'] if 'chart' in r)
         self.assertEqual((chart['runs'], card['scene']['tide']['height']), ([], 2.0))
+        self.assertTrue(card['scene']['tide'].get('estimated'))
+        self.assertFalse(collect.tide_now([(0, 1, 'L'), (100, 3, 'H')], [(50, 2)], 50)['tide'].get('estimated'))
         # just before a turn the direction is still that of the turn to come
         self.assertTrue(self.beach(now + 3 * 3600 - 60, full)['scene']['tide']['rising'])
         self.assertFalse(self.beach(now + 3 * 3600 + 60, full)['scene']['tide']['rising'])
@@ -674,6 +702,12 @@ class CollectTests(unittest.TestCase):
         self.assertEqual((split - 1, len(rows) - split - 1), (12, 7))
         self.assertEqual([sum(not r.get('spare') for r in part) for part in (rows[1:split], rows[split + 1:])], [3, 2])
 
+    def test_catch_marker_overrides_the_drawing(self):
+        given = [dict(name='Ray (catch)', icon='ray', chance=[12] * 12)]
+        rows, _ = collect.animals(given, dt.date(2027, 1, 16))
+        self.assertEqual([r['text'] for r in rows], ['Seasonal catch chances', 'Ray'])
+        self.assertEqual(rows[1]['icon'], 'ray')
+
     def test_a_shark_that_is_caught_stands_with_the_fish(self):
         given = [{'name': icon, 'icon': icon, 'chance': [5] * 12} for icon in ('dogfish', 'smallshark', 'shark')]
         texts = [r['text'] for r in collect.animals(given, dt.date(2027, 1, 16))[0]]
@@ -741,6 +775,39 @@ class CollectTests(unittest.TestCase):
                 self.assertEqual([r['text'] for r in card['rows'][:2]], ['Storm', 'Small Craft Advisory'])
             else:
                 self.assertEqual(len(urls), 1)
+
+    def test_point_and_marine_alerts_report_failures_separately(self):
+        note = collect.row('Marine alerts not checked', 'dim')
+        missing = collect.row('no answer: alerts', 'warn')
+        for zone, failed, expected in ((None, '', [note]), ('XYZ123', '?zone=', [note]), ('XYZ123', '?point=', [missing]),
+                                       ('XYZ123', '?', [missing, note]), ('XYZ123', '', [])):
+            with self.subTest(zone=zone, failed=failed):
+                def alerts(url):
+                    return None if failed and failed in url else {'features': []}
+                card = self.beach(NOW, self.sources(NOW, alerts=alerts), ({'current': self.AIR}, 0), marine_zone=zone)
+                self.assertEqual([r for r in card['rows'] if 'color' in r], expected)
+
+    def test_failed_refresh_keeps_cached_warnings_but_marks_the_gap(self):
+        with tempfile.TemporaryDirectory() as name:
+            def beach(alerts):
+                return collect.beach_card(Path(name), {}, '', None, marine_zone='XYZ123', get=lambda url: alerts)
+            with mock.patch('time.time', return_value=NOW):
+                beach({'features': [{'properties': {'event': 'Storm'}}]})
+            with mock.patch('time.time', return_value=NOW + 301):
+                rows = beach(None)['rows']
+            self.assertEqual([r['text'] for r in rows], ['Storm', 'Marine alerts not checked'])
+
+    @mock.patch('time.time', return_value=NOW)
+    def test_only_future_onsets_precede_the_end_time(self, _):
+        def date(at):
+            return dt.datetime.fromtimestamp(at, dt.timezone.utc).isoformat()
+        for onset in (date(NOW + 60), date(NOW), 'bad'):
+            info = dict(event='Gale', onset=onset, ends=date(NOW + 7200))
+            alert, = collect.alert_rows({'features': [{'properties': info}]})
+            first, last = (dt.datetime.fromtimestamp(NOW + later) for later in (60, 7200))
+            until = f'{last:%H:%M}' if last.date() == first.date() else f'{last:%a %H:%M}'
+            when = f'{first:%a %H:%M}\u2013{until}' if onset == date(NOW + 60) else f'until {last:%a %H:%M}'
+            self.assertEqual(alert['text'], f'Gale {when}')
 
     def test_alert_expiry_is_an_update_deadline(self):
         date = '2099-01-01T00:00:00Z'
@@ -840,6 +907,10 @@ class CollectTests(unittest.TestCase):
         dry = {'current': dict.fromkeys(('wave_height', 'wave_period', 'sea_surface_temperature'))}
         card = self.beach(now, self.sources(now, marine=dry), ({'current': self.AIR}, 0), station='')
         self.assertEqual([r['text'] for r in card['rows'] if r.get('color') in ('warn', 'dim')], [])
+
+        failed = self.sources(now, marine=dry, alerts=None)
+        card = self.beach(now, failed, ({'current': self.AIR}, 0), station='')
+        self.assertIn('no answer: alerts', [r['text'] for r in card['rows']])
 
     def todo(self, steps, count=None, unknown=0, now=NOW):
         """The card for owner-todo's files: steps as (name, needs, what)."""
@@ -997,7 +1068,7 @@ class CollectTests(unittest.TestCase):
         todo = self.todo([('a', 'you', 'x')], now=NOW + 7 * 3600)['rows']
         tokens = collect.tokens_card({'accounts': [account('a', 0.14, 'low')],
                                       'unauthenticated': [{'target': 'gone'}]}, now=NOW)['rows']
-        for rows, first in ((beach, 4), (forecast, 1), (todo, 1), (tokens, 1)):
+        for rows, first in ((beach, 5), (forecast, 1), (todo, 1), (tokens, 1)):
             status = [r.get('color') in ('warn', 'dim') and r['text'] != 'Wildlife' for r in rows]
             self.assertEqual(status, [True] * first + [False] * (len(rows) - first), rows)
 

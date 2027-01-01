@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """The sway host of the desktop widgets (roles/desktop/files/widgets/linux_widgets.py): where it draws, and when."""
+import sys
+import signal
 import importlib.util
 import re
 import tempfile
@@ -65,9 +67,81 @@ class ScreensTests(unittest.TestCase):
         other = ("HDMI-A-1",) + AREA[1:]
         self.screens.show({"svg": "a"}, [AREA, other])
         self.screens.render = lambda board, *size: board["svg"] if len(self.drawn) < 3 else 1 / 0
-        with self.assertRaises(ZeroDivisionError):
-            self.screens.show({"svg": "b"}, [AREA, other])
+        self.screens.show({"svg": "b"}, [AREA, other])
         self.started[0].terminate.assert_called_once()
+        self.started[1].terminate.assert_not_called()
+
+    def test_draw_or_launch_failure_does_not_block_the_next_output(self):
+        other = ("HDMI-A-1",) + AREA[1:]
+        self.screens.show({"svg": "a"}, [AREA, other])
+        for obj, name in ((lw, "draw"), (lw.subprocess, "Popen")):
+            with self.subTest(name=name):
+                old = self.screens.shown[other[0]][1]
+                real = getattr(obj, name)
+
+                def fail_first(*args, **kwargs):
+                    output = args[2][0] if name == "draw" else args[0][2]
+                    if output == AREA[0]:
+                        raise OSError("first output failed")
+                    return real(*args, **kwargs)
+
+                with unittest.mock.patch.object(obj, name, fail_first):
+                    self.screens.show({"svg": name}, [AREA, other])
+                self.started[0].terminate.assert_not_called()
+                old.terminate.assert_called_once()
+                self.assertEqual(self.screens.shown[other[0]][0][0], name)
+
+    def test_exit_during_startup_closes_both_wallpapers(self):
+        self.screens.show({"svg": "a"}, [AREA])
+        with unittest.mock.patch.object(lw.time, "sleep", side_effect=SystemExit), self.assertRaises(SystemExit):
+            self.screens.show({"svg": "b"}, [AREA])
+        self.screens.close()
+        for bg in self.started:
+            bg.terminate.assert_called_once()
+
+    def test_exit_asked_while_a_wallpaper_starts_still_closes_it(self):
+        spawn = lw.subprocess.Popen
+
+        def popen(argv, **kwargs):
+            signal.raise_signal(signal.SIGTERM)
+            return spawn(argv, **kwargs)
+
+        before = signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+        self.addCleanup(signal.signal, signal.SIGTERM, before)
+        with unittest.mock.patch.object(lw.subprocess, "Popen", popen), self.assertRaises(SystemExit):
+            self.screens.show({"svg": "a"}, [AREA])
+        self.screens.close()
+        self.started[0].terminate.assert_called_once()
+
+    def test_closing_ignores_a_second_reload(self):
+        before = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, before)
+        self.screens.close()
+        self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_IGN)
+
+    def test_exit_while_retiring_replaced_and_unplugged_wallpapers(self):
+        self.screens.show({"svg": "a"}, [AREA, ("HDMI-A-1",) + AREA[1:]])
+        with unittest.mock.patch.object(lw, "stop", side_effect=SystemExit), self.assertRaises(SystemExit):
+            self.screens.show({"svg": "b"}, [AREA])
+        self.screens.close()
+        for bg in self.started:
+            bg.terminate.assert_called_once()
+            bg.wait.assert_called_once()
+
+    def test_early_exit_keeps_the_last_picture_until_a_live_retry(self):
+        self.screens.show({"svg": "a"}, [AREA])
+        old = self.started[0]
+
+        def exit_during_startup(_):
+            self.started[-1].poll.return_value = 1
+
+        with unittest.mock.patch.object(lw.time, "sleep", side_effect=exit_during_startup):
+            self.screens.show({"svg": "b"}, [AREA])
+        old.terminate.assert_not_called()
+        self.assertIs(self.screens.shown[AREA[0]][1], old)
+        self.screens.show({"svg": "b"}, [AREA])
+        old.terminate.assert_called_once()
+        self.assertEqual(len(self.started), 3)
 
     def test_an_unplugged_output_and_a_dead_swaybg(self):
         self.screens.show({"svg": "a"}, [AREA])
@@ -88,9 +162,19 @@ class RedrawTests(unittest.TestCase):
     def test_only_a_sway_that_is_gone_ends_the_drawing(self):
         gone = unittest.mock.Mock(side_effect=lw.subprocess.CalledProcessError(1, "swaymsg"))
         slow = unittest.mock.Mock(side_effect=lw.subprocess.TimeoutExpired("swaymsg", 10))
-        self.assertFalse(self.redraw(gone))
-        self.assertTrue(self.redraw(slow))
+        with unittest.mock.patch.dict(lw.os.environ, SWAYSOCK="/nonexistent/sway.sock"):
+            self.assertFalse(self.redraw(gone))
+        with unittest.mock.patch.dict(lw.os.environ, SWAYSOCK=""):
+            self.assertTrue(self.redraw(gone))
+            self.assertTrue(self.redraw(slow))
 
+    def test_a_leftover_socket_refuses_connections_after_a_crash(self):
+        failed = unittest.mock.Mock(side_effect=lw.subprocess.CalledProcessError(1, "swaymsg"))
+        with tempfile.NamedTemporaryFile() as path, unittest.mock.patch.dict(lw.os.environ, SWAYSOCK=path.name), \
+                unittest.mock.patch("socket.socket") as sock:
+            self.assertTrue(self.redraw(failed))
+            sock.return_value.__enter__.return_value.connect.side_effect = ConnectionRefusedError
+            self.assertFalse(self.redraw(failed))
 
     def test_an_unreadable_board_still_draws_the_last_one_read(self):
         for board in (None, {"cards": []}):

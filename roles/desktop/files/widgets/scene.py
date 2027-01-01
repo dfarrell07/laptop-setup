@@ -15,6 +15,7 @@ PLAIN, DIM, TRACK, CARD, SEA = '#cdd6f4', '#a6adc8', '#45475a', '#181825', '#74c
 COLORS = {'dim': '#9399b2', 'good': '#a6e3a1', 'warn': '#f9e2af', 'bad': '#f38ba8', 'low': '#cba6f7'}
 PAD, GAP, LINE = 14, 14, 20
 FONT = 'DejaVu Sans'
+DATUM = 'Predicted ft MLLW'
 
 
 def sequence(value):
@@ -86,7 +87,7 @@ def read_scene(data, now):
                 body[key] = list(tracks(raw.get(key)))
             scene[name] = body
     tide = reading(data.get('tide') or data.get('waterline'), 'level until togo station top bottom',
-                   'height low high from to at', 'rising')
+                   'height low high from to at', 'rising estimated')
     if not {'low', 'high'} <= tide.keys() or tide['high'] < tide['low']:
         for key in ('low', 'high', 'height'):
             tide.pop(key, None)  # keep text readings without a usable scale
@@ -165,7 +166,7 @@ def read_rows(rows, now):
         row['season'] = reading(raw.get('season'), 'text least most', 'now low high trend',
                                 required='text least most now low high')
         row['days'] = [day for d in sequence(raw.get('days'))
-                       if (day := reading(d, 'name', 'low high', required='name low high'))]
+                       if (day := reading(d, 'name icon', 'low high', required='name low high'))]
         row['body'] = read_rows(raw.get('body'), now)
         if 'left' in row or any(row.get(k) for k in 'name text detail note lead chart season days body'.split()):
             result.append(row)
@@ -181,6 +182,10 @@ def read_board(board, now):
         card = reading(raw, 'title detail color')
         card['rows'] = read_rows(raw.get('rows'), now)
         card['scene'] = read_scene(raw.get('scene'), now)
+        if not (card['scene'] or {}).get('tide'):
+            for row in card['rows']:
+                if (row.get('chart') or {}).get('kind') == 'sea':
+                    row['chart']['datum'] = True
         card['column'] = raw.get('column') if raw.get('column') in (2, 3) else 1
         if card.get('title') or card.get('detail') or card['rows'] or card['scene']:
             cards.append(card)
@@ -249,7 +254,7 @@ def sky_icon(name, x, y):
 
 
 def forecast(data, x, y, width, along, now=None):
-    """Weather above the tide, rain and night behind it, local time below."""
+    """Weather above the tide, rain and night within it, local time below."""
     hours, sun = data['hours'], data['sun']
     water, sand, foot = '#8fc7d8', '#cbb08e', y + 90
     out, taken = [], []
@@ -275,9 +280,11 @@ def forecast(data, x, y, width, along, now=None):
         clock(at, text, '#cbbd8e')
     shore = any(h.get('shore') in ('on', 'off') for h in hours)
     if hours:
-        out.append(label(x, y + (12 if shore else 26), 'N↑', 20, 10, DIM))
+        out.append(label(x, y + 9, 'N↑', 20, 9, DIM))
+    if any('mph' in h for h in hours):
+        out.append(label(x, y + 19, 'mph', 20, 9, DIM))
     if shore:
-        out += [label(x, y + 24, 'on', 20, 10, water), label(x, y + 36, 'off', 20, 10, sand)]
+        out += [label(x, y + 29, 'on', 20, 9, water), label(x, y + 39, 'off', 20, 9, sand)]
     left, first = x + 20, True  # right edge of the wind key or the last column
     for hour in hours:
         at, when = hour['at'], hour['when']
@@ -286,7 +293,7 @@ def forecast(data, x, y, width, along, now=None):
             clock(at, f'{when.hour}h' if when.hour else when.strftime('%a'), DIM)
         if hour.get('rain', 0) >= .3:
             rain = 16 * clamp(hour['rain'])
-            bar = box(clamp(px - 2, x, x + width - 4), foot - rain, 4, rain, water)
+            bar = box(clamp(px - 2, x, x + width - 4), y + 75 - rain, 4, rain, water)
             out.append('<g class="rain" opacity=".3">' + bar + '</g>')
         if now is not None and at < now:
             continue  # weather already past: the next forecast comes first
@@ -342,11 +349,11 @@ def chart(data, x, y, width, height, now=None):
             out.append(line(points, SEA, 2))
     if data['kind'] == 'sea' and data.get('spot') is not None:
         out.append(dot(*place(now, data['spot']), 3, PLAIN))
-    if not combined and data['kind'] == 'sea' and now is not None and start <= now <= end:
+    if data['kind'] == 'sea' and now is not None and start <= now <= end:
         px = along(now)
         left = px + 3 + 24 > x + width
-        out += [line([(px, top), (px, bottom)], PLAIN, 1, '2,3'),  # its name in a strip of its own, under the lows
-                label(px - 3 if left else px + 3, y + height - 2, 'now', 24, 10, end=left)]
+        out += [path(f'M{px:.1f} {top}V{bottom}', stroke=PLAIN, dash='2 3'),
+                label(px - 3 if left else px + 3, y + height - (5 if combined else 2), 'now', 24, 10, end=left)]
     turns = {}
     for mark in data['marks']:
         px, py = place(mark['at'], mark['value'])
@@ -429,10 +436,12 @@ def draw_row(row, x, width, now, leads):
             least, scale, most, current = columns
             wide = min(len(scale) * 6.6, span)
             out.append(label(left + (span - wide) / 2, baseline, scale, span, 11, DIM))
+        elif season['low'] >= season['high']:
+            least, most, current = '', '', season['text']
         else:
             least, most, current = season['least'], season['most'], season['text']
             low, high = season['low'], season['high']
-            at = clamp((season['now'] - low) / (high - low)) if high > low else .5
+            at = clamp((season['now'] - low) / (high - low))
             out += [box(left, baseline - 5, span, 2, TRACK),
                     dot(left + span * at, baseline - 4, 4, COLORS['good'] if at >= .8 else TINT)]
             if 'trend' in season:
@@ -445,13 +454,28 @@ def draw_row(row, x, width, now, leads):
     if row.get('note'):
         out.append(label(start, y + 11, row['note'], x + width - start, 11, DIM))
         y += 15
-    for day in row.get('days', ()):
-        out += [label(x, y + 13, day['name'], 80, 13),
-                label(x + width, y + 13, f'{day["low"]:.0f}° to {day["high"]:.0f}°', 120, 11, DIM, end=True)]
-        y += 18
+    if days := row.get('days'):
+        cell = width / len(days)
+        across = cell >= 76
+        for i, day in enumerate(days):
+            dx = x + i * cell if across else x
+            if 'icon' in day:
+                out.append(sky_icon(day['icon'], dx, y))
+            out.append(label(dx + 20, y + 13, day['name'], min(cell - 20, 80) if across else 80))
+            temps = f'{day["low"]:.0f}° / {day["high"]:.0f}°'
+            if across:
+                out.append(label(dx, y + 31, temps, cell - 3, 11, DIM))
+            else:
+                out.append(label(x + width, y + 13, temps, 100, 11, DIM, end=True))
+                y += 18
+        if across:
+            y += 36
     plot = row.get('chart')
     if plot is not None:
-        height = 110 if plot['hours'] or plot['sun'] else 90
+        if plot.get('datum'):  # no current tide reading to carry the datum
+            out.append(label(x, y + 11, DATUM, width, 11, DIM))
+            y += 16
+        height = 124 if plot['hours'] or plot['sun'] else 90
         out.append(chart(plot, x, y, width, height, now))
         y += height
     for inner in draw_rows(row.get('body', ()), x + 10, width - 10, now):
@@ -504,6 +528,14 @@ def free(rect, held, dx=0, dy=0):
 
 
 INK, PAPER, TINT = '#11111b', '#eff1f5', '#89dceb'
+
+
+def tide_caption(tide):
+    return DATUM + (' · estimated' if tide.get('estimated') else '')
+
+
+def water_caption(temp):
+    return 'Modelled · cold water' if temp <= 15 else 'Modelled water'
 
 
 class Beach:
@@ -1019,10 +1051,11 @@ class Beach:
                     break
             else:  # A small range leaves room beside the distance to go.
                 self.note(reach(foot) + 1, center - 7, tide['level'], bold=True)
-            self.note(8, low + 13, 'predicted, above MLLW')
+            self.note(8, low + 13, tide_caption(tide), size=10)
             self.note(8, low + 28, tide.get('station'), room=w * 0.5)
         elif tide:  # older boards with just the readings
-            for i, key in enumerate(('level', 'until', 'togo', 'station')):
+            self.note(8, top, tide_caption(tide), size=10)
+            for i, key in enumerate(('level', 'until', 'togo', 'station'), 1):
                 self.note(8, top + 16 * i, tide.get(key), room=w * 0.45)
         if waves:
             first, second = middle - length / 2, middle + length / 2
@@ -1071,6 +1104,7 @@ class Beach:
             add('<g opacity=".8">' + box(8, y, w, 21, INK, 6) + '</g>')
             for dy in (7, 11, 15):
                 add(path(f'M13 {y+dy}q2 -2 4 0t4 0 4 0', stroke=TINT, width=1.4))
+            self.note(w + 16, y + 5, water_caption(year['now']), size=10)
             left, right = 66, w - 86
             part = clamp((year['now'] - year['low']) / (year['high'] - year['low'])) if year['high'] > year['low'] else 0.5
             add(box(left, y + 9, right - left, 3, TRACK, 1.5))
@@ -1087,6 +1121,7 @@ class Beach:
             color = mix(heat[i], heat[i + 1], at - i)
             add(box(x - 3, y - 21, 6, 21, PAPER, 3) + dot(x, y, 5, PAPER))
             add(dot(x, y, 3.5, color) + line([(x, y), (x, y - 18 * clamp(water / 32, 0.05))], color, 3))
+            self.note(x - 12, y - 10, water_caption(water), align=1, size=10)
             self.note(x + 9, y - 11, f'{water:.0f}°C top')
             self.held.append((x - 8, y - 24, 78, 31))
 
@@ -1689,15 +1724,14 @@ def compact(scene, width):
         yield dict(text=wind)
     elif now or detail:
         yield dict(text=now, detail=detail)
-    level = ' · '.join(filter(None, (tide.get('level'), tide.get('station'))))
-    if level or 'until' in tide:
-        yield dict(text=tide.get('until', ''), detail=level)
-    sea = [waves.get('text'), waves.get('every')]
-    if scene.get('water_c') is not None:
-        sea.append(f'Water {scene["water_c"]:.0f}°C')
-    if any(sea):
-        prefix = 'model seas ' if waves.get('text') else 'Sea '
-        yield dict(text=prefix + ' · '.join(filter(None, sea)))
+    if tide:
+        yield dict(text=tide_caption(tide), detail=tide.get('level', ''))
+        if tide.get('until') or tide.get('station'):
+            yield dict(text=tide.get('until', ''), detail=tide.get('station', ''))
+    if waves.get('text') or waves.get('every'):
+        yield dict(text='model seas ' + ' · '.join(filter(None, (waves.get('text'), waves.get('every')))))
+    if (water := scene.get('water_c')) is not None:
+        yield dict(text=f'Modelled water {water:.0f}°C' + (' · cold water' if water <= 15 else ''))
 
 
 def card(data, x, y, width, bottom, now=None, screen=0):
