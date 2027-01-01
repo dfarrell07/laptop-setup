@@ -215,7 +215,8 @@ class AgentWaitTests(unittest.TestCase):
         self.assertEqual(wait('file', str(log), r'^$')[0], 0)
 
     def test_a_regex_too_big_to_compile_is_a_usage_error(self):
-        for pattern in ('a{999999999999999999}', 'a{' + '9' * 5000 + '}'):  # the second is over the digit limit of int()
+        # the second is over the digit limit of int(), the third nests deeper than the compiler's recursion limit
+        for pattern in ('a{999999999999999999}', 'a{' + '9' * 5000 + '}', '(' * 5000 + ')' * 5000):
             code, _, err = wait('file', str(self.dir / 'x.log'), pattern)
             self.assertEqual(code, 2, err[-300:])
             self.assertIn('bad regex', err)
