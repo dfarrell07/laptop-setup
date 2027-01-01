@@ -4913,6 +4913,21 @@ class AgentStartResume(AgentStartBase):
         self.assertFalse((self.state() / f'results/{S}.failed').exists())
         self.assertIn(f'restart {S} handoff={handoff}', (self.state() / 'agent-start.log').read_text())
 
+    def test_restart_names_no_original_prompt_that_is_gone(self):
+        # a manager start relays its prompt through a temporary file that agent-start leaves deleted
+        self.started()
+        (first,) = self.calls()
+        self.prompt.unlink()
+        handoff = self.handoff()
+        result = self.start('restart', S, '--handoff', str(handoff))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(wait_for(lambda: len(self.calls()) == 2))
+        text = self.argv(self.calls()[1])[-1]
+        self.assertIn(f'Read your handoff at {handoff}', text)
+        self.assertNotIn('prompt', text.split('---')[0].replace('Task from agent-start', ''))
+        self.assertTrue(text.startswith('Task from agent-start:\n'), text[:80])
+        self.assertIn('Then stop: the session is ended for you', text)
+
     def test_restart_takes_only_a_named_sessions_handoff(self):
         self.started()
         self.calls()
