@@ -5,6 +5,7 @@ only through it, --content auto with a stub data-group, the idle-only daily rest
 systems, and the smoke check. Stub claude, delegate, systemctl and launchctl; real Ansible engine, tmux and git; no
 host changes. Each guard is also mutated to prove its test fails without it."""
 import datetime
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -823,6 +824,28 @@ class AgentManagerStartTests(AgentManagerFixture, unittest.TestCase):
         self.assertNotIn('SCREENTEXT', result.stderr)
         self.assertEqual(self.todo(), {})
         self.assertEqual(self.manager('list').stdout.count('claude/personal'), 0)
+
+    def test_a_refused_start_whose_cleanup_could_not_get_the_lock_names_the_session_it_left(self):
+        # the kept session stays while another agent-start holds the lock: reap never ends a kept one, so the note says so
+        self.harness('Claude usage limit reached - SCREENTEXT', after=2)
+        src = self.repo()
+        state = self.home / '.local/state/agent-start'
+        proc = subprocess.Popen(
+            ['agentd', 'start', '--kind', 'interactive', '--title', TITLE, '--pair', 'claude/personal', '--dir', str(src),
+             '--name', 't1', '--prompt-file', str(self.prompt), '--group', 'personal'],
+            env=self.env(AGENT_START_SETTLE='20', AGENT_START_LOCK_WAIT='2'), cwd=self.mgr_dir,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertTrue(wait_for(lambda: any(state.glob('*/launched')), 60), 'no session launched')
+        lock = open(state / 'lock.flock', 'a')
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        out, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 3, err)
+        (left,) = [d.name for d in state.iterdir() if (d / 'launched').exists()]
+        self.assertIn(f'{left} was left in place', err)
+        self.assertIn(f'agentd status {left}', err)
+        self.assertNotIn('reap', err)
+        self.assertNotIn('SCREENTEXT', out + err)
 
     def test_a_sign_in_the_logins_check_already_lists_is_not_added_twice_and_a_broken_list_is_said(self):
         subprocess.run([str(self.home / '.local/bin/todo-here'), 'add', 'login-claude-personal2', '--needs',

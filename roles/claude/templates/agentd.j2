@@ -476,7 +476,7 @@ headless_list() {
 }
 
 start() {
-	local pair='' dir='' name='' title='' prompt='' group='' content='' kind='' ok='' tmp rc mdir allowed err login seen='' got top
+	local pair='' dir='' name='' title='' prompt='' group='' content='' kind='' ok='' tmp rc mdir allowed err login left seen='' got top
 	manager_only start # only the manager starts bypass agents
 	while [ $# -gt 0 ]; do
 		case $1 in
@@ -545,7 +545,12 @@ start() {
 	rc=$?
 	rm -f -- "$tmp" # agent-start returns once the session has read it
 	# exit 3 prints the harness's screen, which the manager must not read
-	if [ "$rc" = 3 ]; then account_refused "$pair" "$(tail -n 1 "$err")"; else cat -- "$err" >&2; fi
+	if [ "$rc" = 3 ]; then
+		account_refused "$pair" "$(tail -n 1 "$err")"
+		# the failed start's cleanup could not get the lock: the kept session is still there, and no reap ends it
+		left=$(sed -n 's/^note: another agent-start holds the lock, so \(.*\) was left in place (kept:.*/\1/p' "$err" | head -n 1)
+		[ -z "$left" ] || echo "agentd: $left was left in place, not ended: agentd status $left, then agentd stop $left, before you start again" >&2
+	else cat -- "$err" >&2; fi
 	rm -f -- "$err"
 	# a session that started proves the account is signed in: clear what an earlier refusal queued
 	if [ "$rc" = 0 ] && login=$(login_name "$pair") && todo_has "agentd-login-$login"; then
