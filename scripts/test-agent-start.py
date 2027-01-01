@@ -5829,6 +5829,19 @@ class AgentStartResume(AgentStartBase):
         self.assertIn('reads as internal', result.stderr)
         self.assertEqual((self.state() / S / 'conversation').read_text().strip(), self.ID)  # not the one before the resume
 
+    def test_restart_refuses_a_grown_conversation_of_a_session_that_ended_too(self):
+        """The size the caller saw guards the conversation against a turn begun since, whether the session is still running or its
+        harness ended while the lock was awaited."""
+        self.kept()
+        self.reboot()
+        transcript = self.home / 'transcript.jsonl'
+        transcript.write_text('{}\n')
+        result = self.start('restart', S, '--handoff', str(self.handoff()), '--pid', '4194000', '--transcript', str(transcript),
+                            '--size', '2')
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('moved since it was checked', result.stderr)
+        self.assertEqual(len(self.calls()), 1)  # nothing started
+
     def test_restart_refuses_a_conversation_that_grew_since_the_caller_looked(self):
         self.started()
         self.calls()

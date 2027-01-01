@@ -2029,6 +2029,11 @@ resume_session() {
 	else
 		rm -f "$sdir/revive-try" # a start the owner or a manager asked for: its end is its own
 	fi
+	# a turn begun since the caller looked (input typed while this waited for the lock) would be lost; a session that ended
+	# meanwhile may have written one last
+	if [ -n "$RESTART_TRANSCRIPT" ] && [ "$(wc -c 2>/dev/null < "$RESTART_TRANSCRIPT" | tr -d ' ')" != "$RESTART_SIZE" ]; then
+		unlock; die "refused: the conversation of $s moved since it was checked"
+	fi
 	if alive "$s"; then
 		[ -e "$sdir/launched" ] || { unlock; die "refused: $s is still launching (agent-start attach $s)"; }
 		pane=$(t display-message -p -t "=$s:" '#{pane_pid}' 2>/dev/null)
@@ -2051,8 +2056,6 @@ resume_session() {
 			typed_lately "$s" || tl=$?
 			[ "$tl" != 0 ] || { unlock; die "refused: someone typed at the terminal of $s within the hour, or a control-mode client is attached"; }
 			[ "$tl" = 1 ] || { unlock; die "refused: tmux did not say whether someone typed at the terminal of $s"; }
-			[ "$(wc -c 2>/dev/null < "$RESTART_TRANSCRIPT" | tr -d ' ')" = "$RESTART_SIZE" ] ||
-				{ unlock; die "refused: the conversation of $s moved since it was checked"; }
 		fi
 		for k in $kids; do kill -TERM "$k" 2>/dev/null; done
 		while [ "$i" -lt "$RESUME_WAIT" ]; do
