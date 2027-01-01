@@ -1012,6 +1012,42 @@ class Memory(NotesCase):
         with mod.memory_directory('-demo') as (_, names):
             self.assertEqual(names, {})
 
+    def test_a_case_only_rename_during_open_skips_the_old_name(self):
+        mod = self.module()
+        opened = os.open
+        for original in (self.file, self.folder.parent):
+            with self.subTest(name=original.name):
+                renamed = original.with_name(original.name.swapcase())
+
+                def folding(path, flags, *, dir_fd=None):
+                    if path == original.name and dir_fd is not None:
+                        original.rename(renamed)
+                        path = renamed.name  # a case-insensitive lookup still opens the same inode
+                    return opened(path, flags, dir_fd=dir_fd)
+
+                with mock.patch.object(mod.os, 'open', folding), mock.patch.object(mod, 'save_memory') as save, \
+                        mock.patch.object(mod.sys, 'stderr', new_callable=io.StringIO):
+                    mod.collect_projects('m1', ['-demo'], {'claude:m1:-demo:MEMORY.md': {'text': 'old'}}, True)
+                renamed.rename(original)
+                save.assert_not_called()
+
+    def test_a_mount_point_in_the_memory_path_is_accepted(self):
+        mod = self.module()
+        mount = self.folder.parent.stat()
+        real_stat, real_fstat = os.stat, os.fstat
+
+        def mounted(info):
+            # The parent listing still gives the covered directory's inode.
+            if os.path.samestat(info, mount):
+                return os.stat_result((info.st_mode, info.st_ino + 1, info.st_dev + 1, *info[3:]))
+            return info
+
+        with mock.patch.object(mod.os, 'stat', lambda *a, **kw: mounted(real_stat(*a, **kw))), \
+                mock.patch.object(mod.os, 'fstat', lambda fd: mounted(real_fstat(fd))), \
+                mock.patch.object(mod, 'save_memory') as save:
+            mod.collect_projects('m1', ['-demo'], {}, True)
+        save.assert_called_once_with('claude:m1:-demo:MEMORY.md', {'text': 'first\r\n'}, None)
+
     def test_memory_ignores_a_different_object_opened_for_a_listed_name(self):
         mod = self.module()
         replacement = self.base / '-Demo'
@@ -1862,6 +1898,45 @@ class CrashAndJunk(NotesCase):
         self.assertEqual(self.m2.run('sync').returncode, 0)
         self.assertEqual([r['id'] for r in self.m2.read('review')[1]], ['good'])
         self.assertEqual(json.loads(self.m1.run('status', '--json').stdout)['remote'], 'stuck')
+
+    def test_an_unreadable_staged_copy_does_not_block_a_merge(self):
+        self.merge_with_unreadable_copy(committed=False)
+
+    def test_an_unreadable_committed_copy_does_not_block_a_merge(self):
+        self.merge_with_unreadable_copy(committed=True)
+
+    def merge_with_unreadable_copy(self, committed):
+        for item in ('blocked', 'good'):
+            self.assertEqual(self.m1.append('review', item, 'item', {'title': item}).returncode, 0)
+        blocked, _ = self.notes(self.m1)
+        blob = blocked.read_bytes()
+        rel = blocked.relative_to(self.m1.spool)
+        dest = self.m1.repo / rel
+        dest.parent.mkdir(parents=True)
+        dest.write_bytes(blob)
+        self.m1.git('add', '--', str(rel))
+        if committed:
+            self.m1.git('commit', '-q', '-m', 'note: review')
+        self.assertEqual(self.m2.append('review', 'remote', 'item', {}).returncode, 0)
+        self.assertEqual(self.m2.run('sync').returncode, 0)
+        dest.chmod(0)
+        try:
+            if os.access(dest, os.R_OK):
+                self.skipTest('the file stays readable (root)')
+            done = self.m1.run('sync')
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertIn('stay in the spool', done.stderr)
+            self.assertEqual(dest.stat().st_mode & 0o777, 0)
+        finally:
+            dest.chmod(0o600)
+        self.assertEqual(self.notes(self.m1), [blocked])
+        self.assertEqual(blocked.read_bytes(), blob)
+        self.assertEqual(dest.read_bytes(), blob)
+        self.assertEqual(self.m1.git('show', f':{rel}').stdout, blob)
+        self.assertIn('remote', [r['id'] for r in self.m1.read('review')[1]])
+        self.assertEqual(self.m2.run('sync').returncode, 0)
+        expected = ['blocked', 'good', 'remote'] if committed else ['good', 'remote']
+        self.assertEqual(sorted(r['id'] for r in self.m2.read('review')[1]), expected)
 
     def test_a_git_timeout_while_moving_notes_is_offline_not_a_traceback(self):
         self.m1.append('review', 'a', 'item', {'n': 1})

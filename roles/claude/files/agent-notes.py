@@ -654,12 +654,18 @@ def parse_note(blob):
     return (header, header_bytes, sig_text, ciphertext) if ok else None
 
 
+def listed_inode(parent, name):
+    """A lookup alone can still succeed after a case-only rename."""
+    with os.scandir(parent) as entries:
+        return next((e.inode() for e in entries if e.name == name), None)
+
+
 def read_file(path, cap, *, dir_fd=None, identity=None):
     """The bytes of a regular file (at most cap + 1 of them), opened without following a link and without blocking."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
     try:
         info = os.fstat(fd)
-        if identity is not None and (info.st_dev, info.st_ino) != identity:
+        if identity is not None and ((info.st_dev, info.st_ino) != identity or listed_inode(dir_fd, path) != info.st_ino):
             return None
         if not stat.S_ISREG(info.st_mode) or (dir_fd is not None and info.st_nlink != 1):
             return None
@@ -815,22 +821,21 @@ def memory_directory(project):
     fd = os.open(home(), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         try:
-            info = os.fstat(fd)
             for part in ('.claude', 'projects', project, 'memory'):
-                # Use the directory entry's inode from the listing itself, before another lookup can resolve a new name.
-                dev = info.st_dev
-                with os.scandir(fd) as entries:
-                    inode = next((e.inode() for e in entries if e.name == part), None)
+                inode = listed_inode(fd, part)
                 if inode is None:  # only the exact listed name counts on a case-folding volume
                     names = {}
                     break
-                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-                os.close(fd)
-                fd = child
-                info = os.fstat(fd)
-                if (info.st_dev, info.st_ino) != (dev, inode):
-                    names = None
-                    break
+                # At a mount point the listed inode belongs to the parent filesystem, stat and open see the mount.
+                before = os.stat(part, dir_fd=fd, follow_symlinks=False)
+                parent, fd = fd, os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                try:
+                    info = os.fstat(fd)
+                    if not os.path.samestat(before, info) or listed_inode(parent, part) != inode:
+                        names = None
+                        break
+                finally:
+                    os.close(parent)
             else:
                 with os.scandir(fd) as entries:
                     names = {e.name: (info.st_dev, e.inode()) for e in entries}
@@ -1205,9 +1210,18 @@ def pull_and_push(p, store, mid, tries):
         code, _, _ = git(p, mid, 'merge-base', '--is-ancestor', sha, 'HEAD', ok=(0, 1))
         if code != 0:
             try:
-                git(p, mid, 'merge', '-q', '--no-edit', '--no-verify', sha)
+                # Merge commits only. A normal divergent merge tries to stash even unreadable checkout copies.
+                target = sha
+                code, _, _ = git(p, mid, 'merge-base', '--is-ancestor', 'HEAD', sha, ok=(0, 1))
+                if code != 0:
+                    code, tree, _ = git(p, mid, 'merge-tree', '--write-tree', 'HEAD', sha, ok=(0, 1))
+                    if code:
+                        raise Broken('conflicting notes in the checkout and on the remote')
+                    _, commit, _ = git(p, mid, 'commit-tree', tree.decode().strip(), '-p', 'HEAD', '-p', sha,
+                                       '-m', 'Merge remote notes')
+                    target = commit.decode().strip()
+                git(p, mid, 'merge', '-q', '--ff-only', target)
             except Broken as e:
-                git(p, mid, 'merge', '--abort', ok=(0, 1, 128))
                 raise SyncRefused(f'the merge failed ({e})')
         write_atomic(p['state'] / 'accepted', (sha + '\n').encode())
         _, ahead, _ = git(p, mid, 'rev-list', '--count', f'{sha}..HEAD')
