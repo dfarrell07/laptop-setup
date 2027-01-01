@@ -100,6 +100,8 @@ umask 077
 
 # Every git here reads folders an agent may have written: its config must not run a program (core.fsmonitor, hooks), nor hide
 # new files from the look before a worktree is removed (git's own in worktree remove included)
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM GIT_INDEX_FILE \
+	GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX # the caller's, which could select another repository
 git() { command git -c core.fsmonitor=false -c core.hooksPath=/dev/null -c status.showUntrackedFiles=normal "$@"; }
 
 # The harness (not this script) runs under 022 where no one else can enter the home directory, as the shells under ~/src
@@ -1125,7 +1127,8 @@ lock() {
 			breaker=$(readlink "$LOCK.break" 2>/dev/null) && ! holds "$breaker" && rm -f -- "$LOCK.break"
 		fi
 		if [ "$n" -ge $((LOCK_WAIT * 10)) ]; then
-			[ -z "$soft" ] || { rm -f -- "$LOCK.$$"; return 1; }
+			rm -f -- "$LOCK.$$"
+			[ -z "$soft" ] || return 1
 			die "another agent-start has held $LOCK for $LOCK_WAIT s (AGENT_START_LOCK_WAIT)" 5
 		fi
 		sleep 0.1
@@ -1155,25 +1158,21 @@ unlock() {
 # link lock is a poll every 0.1 s, so a holder that retakes it at once always wins
 lock_yield() { use_flock || sleep 0.25; }
 
-# sha256 of the file $1
-sha_of() {
-	if command -v sha256sum >/dev/null; then sha256sum -- "$1"; else shasum -a 256 -- "$1"; fi | cut -d ' ' -f 1
-}
-
 # Pin the posture file: run's --settings FILE ($settings) is copied into the session's own folder as a 0600 file, the COPY
 # is checked, and the copy's path and sha256 are what meta records and claude gets, so a file the session (or anyone) edits
 # afterwards changes nothing. Needs $sdir to exist; on a refusal the caller removes $sdir.
 pin_settings() {
 	[ -n "$settings" ] || return 0
-	( # a subshell, so that a refusal's exit comes back here as a status for the caller to clean up after
+	# a subshell, so that a refusal's exit comes back here as a status for the caller to clean up after; it prints the copy's digest
+	settings_sha=$(
 		local want
 		check_settings "$settings" file "$sdir/settings.json" # the copy is written from what was checked
 		want=$SETTINGS_SHA
 		check_settings "$sdir/settings.json" copy
 		[ "$SETTINGS_SHA" = "$want" ] || die "refused: --settings $settings: its copy changed while it was pinned" 2
+		printf '%s' "$SETTINGS_SHA"
 	) || return $?
 	settings=$sdir/settings.json
-	settings_sha=$(sha_of "$settings")
 }
 
 # The session's meta and its digest from run's variables; written again as items (the worktree, a trust) are created
@@ -1243,7 +1242,7 @@ supersede_by_running() {
 
 # Take back the worktree run just made and the session's state directory, for a refusal
 abort_wt() {
-	git -C "$top" worktree remove --force "$wtpath" >/dev/null 2>&1
+	drop_worktree "$SESSION" "$wtpath" "$top" "$pair" >&2 # keeps what a check wrote there (a forced remove would delete it)
 	rm -rf -- "$sdir"
 }
 
@@ -1437,6 +1436,7 @@ run() {
 		case $model in *[!]A-Za-z0-9._@:[-]* | -*) die "--model may hold only letters, digits and . _ @ : [ ] -" 2 ;; esac
 	fi
 	[ -z "$settings" ] || case $pair in claude/*) ;; *) die "refused: --settings is for claude pairs" 2 ;; esac
+	case $dir$prompt in *[[:cntrl:]]*) die "paths with control characters are not supported" 2 ;; esac
 	[ -d "$dir" ] || die "refused: --dir $dir does not exist"
 	dir=$(abspath "$dir") || die "refused: cannot enter $dir"
 	refuse_nested "$dir"
@@ -1453,8 +1453,7 @@ EOF2
 	if [ -n "$content" ]; then
 		# --content: data-group's mark for the folder (open only from agent_open_orgs), and the declared one may not be
 		# looser: open needs open, internal needs a folder that is not confirmed personal, personal one that is not internal
-		if [ -n "$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CEILING_DIRECTORIES -u GIT_DISCOVERY_ACROSS_FILESYSTEM \
-			git -C "$dir" rev-parse --show-superproject-working-tree 2>/dev/null)" ]; then
+		if [ -n "$(git -C "$dir" rev-parse --show-superproject-working-tree 2>/dev/null)" ]; then
 			# a submodule's worktree cannot see its superproject, so data-group there could answer differently: only the
 			# strictest mark for work data is taken on trust
 			[ "$content" = internal ] ||
@@ -1481,8 +1480,7 @@ EOF2
 		# auto and an explicit personal both take data-group's answer: an explicit personal never lowers what it
 		# knows is work, and is exported only where it confirms it; a profile-only personal (exit 4) stays a
 		# guess. A submodule's worktree cannot see its superproject, so data-group there could answer differently.
-		[ -z "$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CEILING_DIRECTORIES -u GIT_DISCOVERY_ACROSS_FILESYSTEM \
-			git -C "$dir" rev-parse --show-superproject-working-tree 2>/dev/null)" ] ||
+		[ -z "$(git -C "$dir" rev-parse --show-superproject-working-tree 2>/dev/null)" ] ||
 			die "refused: --dir is inside a submodule, which data-group cannot judge from its worktree: pass --group work"
 		auto_group "$dir"
 		[ "$group" = auto ] || [ "$GROUP" = personal ] ||
@@ -1640,6 +1638,12 @@ EOF4
 				die "refused: $dir is confirmed personal, but its new worktree reads as ${seen:-unknown}: use another pair, or run it without --chrome" 2
 			}
 		fi
+		# a link in the subfolder (or above it) at this base could carry the harness out of the worktree, into a folder
+		# refuse_homes protects: its physical path must be the worktree's plus the subfolder
+		if [ -n "$sub" ] && [ "$(abspath "$start")" != "$(abspath "$wtpath")/${sub%/}" ]; then
+			abort_wt
+			die "refused: ${sub%/} at $base is missing, or a link leads out of the worktree, so the session would not start inside it"
+		fi
 		seed_trust "$top" "$wtpath" "$start" 1 || {
 			abort_wt
 			die "refused: $TRUST_WHY"
@@ -1714,7 +1718,13 @@ EOF4
 	done
 	# a session whose tmux server went down after it noted its launch writes no exit note: it is gone, not up (a harness that
 	# just ended wrote its note before its session went, hence the second look)
-	if [ ! -e "$sdir/exited" ] && ! t has-session -t "=$SESSION" 2>/dev/null && [ ! -e "$sdir/exited" ]; then
+	local up=0
+	[ -e "$sdir/exited" ] || session_up "$SESSION" || up=$?
+	if [ "$up" = 124 ]; then # a tmux that does not answer says nothing of the session: its state stays, for reap or stop
+		log "failed $SESSION: tmux gave no answer"
+		die "$SESSION: tmux did not answer within $LAUNCH_WAIT s, so the session is left as it is (agent-start status $SESSION)"
+	fi
+	if [ "$up" != 0 ] && [ ! -e "$sdir/exited" ]; then
 		! lock_for_cleanup || cleanup "$SESSION" >/dev/null 2>&1
 		log "failed $SESSION: gone right after it began"
 		die "$SESSION failed: it ended before it was up"
@@ -1773,6 +1783,16 @@ launch_wait() {
 	}
 }
 
+# Whether session $1 is up, asked within the launch wait (and PROBE_SECS at most): 0 up, 1 not, 124 tmux gave no answer; a machine
+# with no python3 to bound the question asks plainly
+session_up() {
+	local rc=0 cap=$PROBE_SECS
+	[ "$LAUNCH_WAIT" -ge "$cap" ] || cap=$LAUNCH_WAIT
+	PROBE_SECS=$cap probe tmux -S "$SOCK" -f /dev/null has-session -t "=$1" >/dev/null 2>&1 || rc=$?
+	[ "$rc" != 125 ] || { t has-session -t "=$1" 2>/dev/null && return 0 || return 1; }
+	return "$rc"
+}
+
 # Start tmux session $SESSION running _exec on state directory $sdir, in $start, its window named $title (run and resume)
 spawn_tmux() {
 	local self wname=()
@@ -1810,11 +1830,13 @@ valid_handoff() {
 
 # A harness just relaunched must start, stay past a moment, and not sit at a sign-in or usage-limit screen
 relaunch_check() {
-	local sdir=$1 s=$2 exclude=$3 n=0 why screen
+	local sdir=$1 s=$2 exclude=$3 n=0 why screen up=0
 	why=$(launch_wait "$sdir" "$s") || die "$s failed to start: $why"
 	while [ ! -e "$sdir/exited" ] && [ "$n" -lt "$SETTLE" ]; do sleep 0.1; n=$((n + 1)); done
 	[ ! -e "$sdir/exited" ] || die "$s: $HARNESS exited at once (rc $(cat "$sdir/exited")): agent-start status $s"
-	t has-session -t "=$s" 2>/dev/null || die "$s failed: it ended before it was up" # its server went down, which leaves no exit note
+	session_up "$s" || up=$?
+	[ "$up" != 124 ] || die "$s: tmux did not answer within $LAUNCH_WAIT s, so it is left as it is (agent-start status $s)"
+	[ "$up" = 0 ] || die "$s failed: it ended before it was up" # its server went down, which leaves no exit note
 	# a resumed conversation shows its old text, which may hold any phrase: no screen check without a file to leave out
 	[ -n "$exclude" ] || return 0
 	screen=$sdir/screen.now
@@ -2048,7 +2070,7 @@ launch() {
 		# only the pinned copy in this session's own folder, unchanged since run copied it
 		[ "$settings" = "$sdir/settings.json" ] || die "refused: settings=$settings in $sdir/meta is not the copy run pins"
 		check_settings "$settings" copy
-		[ -n "$M_settings_sha" ] && [ "$(sha_of "$settings")" = "$M_settings_sha" ] ||
+		[ -n "$M_settings_sha" ] && [ "$SETTINGS_SHA" = "$M_settings_sha" ] ||
 			die "refused: $settings changed since run pinned it (settings_sha in $sdir/meta)"
 	fi
 	while IFS= read -r d; do

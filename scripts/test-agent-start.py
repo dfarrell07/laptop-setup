@@ -690,6 +690,16 @@ class AgentStartRefusals(AgentStartBase):
                                 GIT_CEILING_DIRECTORIES=str(outer / 'mod'), GIT_DIR=str(inner / '.git')),
                      '--dir is inside a submodule')
 
+    def test_a_path_with_a_trailing_newline_is_refused_not_trimmed_to_another_file(self):
+        twin = self.work / 'task.md\n'
+        twin.write_text('another task\n')
+        args = self.run_args()
+        args[args.index('--prompt-file') + 1] = str(twin)
+        self.refused(self.start(*args), 'paths with control characters are not supported')
+        twin_dir = self.work / 'my.proj\n'
+        twin_dir.mkdir()
+        self.refused(self.start(*self.run_args(dir=twin_dir)), 'paths with control characters are not supported')
+
     def test_an_explicit_personal_group_is_refused_where_delegate_says_work(self):
         helper = self.data_group
         helper.write_text('#!/bin/sh\n[ "$1" = --dir ] && echo work\n')
@@ -1521,6 +1531,52 @@ class AgentStartWorktreesAndTrust(AgentStartBase):
         self.started(dir=src / 'sub')
         self.assertNotEqual(self.worktree('claude-personal-sub-t1'), wt)  # never the same path twice
 
+    def test_the_callers_git_variables_never_pick_the_repository(self):
+        src = self.repo()
+        other = self.work / 'other'
+        git('init', '-q', '-b', 'main', str(other), cwd=self.work)
+        (other / 'other-file').write_text('x\n')
+        git('add', '.', cwd=other)
+        git('commit', '-qm', 'other', cwd=other)
+        git('remote', 'add', 'origin', str(other), cwd=other)
+        git('fetch', '-q', 'origin', cwd=other)
+        git('remote', 'set-head', 'origin', 'main', cwd=other)
+        # GIT_DIR names another repository: the session is still the requested one's
+        self.assertEqual(self.start(*self.run_args(dir=src / 'sub'), GIT_DIR=str(other / '.git')).returncode, 0)
+        wt = self.worktree('claude-personal-sub-t1')
+        self.assertTrue((wt / 'sub/f').exists())
+        self.assertFalse((wt / 'other-file').exists())
+        # a ceiling at the repository's top hides it from git's discovery, yet the session is still isolated in a worktree
+        self.start('stop', 'claude-personal-sub-t1')
+        self.assertEqual(self.start(*self.run_args(dir=src / 'sub', name='t2'), GIT_CEILING_DIRECTORIES=str(src)).returncode, 0)
+        self.assertTrue((self.worktree('claude-personal-sub-t2') / 'sub/f').exists())
+
+    def test_a_link_in_the_start_folder_cannot_lead_the_harness_out_of_its_worktree(self):
+        src = self.repo()
+        gemini = self.home / '.gemini'  # an agent home, which --dir may never be
+        (gemini / 'b').mkdir(parents=True)
+        (src / 'a/b').mkdir(parents=True)
+        (src / 'a/b/f').write_text('1\n')
+        git('add', '.', cwd=src)
+        git('commit', '-qm', 'a', cwd=src)
+        git('push', '-q', 'origin', 'HEAD:main', cwd=src)
+        git('branch', '-f', 'keep', 'HEAD', cwd=src)
+        # at origin/main the subfolder (then the folder above it) is a link into the agent home; here they are plain folders
+        for link in ('a/b', 'a'):
+            git('checkout', '-q', '--detach', 'keep', cwd=src)
+            git('rm', '-rq', 'a', cwd=src)
+            if link == 'a/b':
+                (src / 'a').mkdir()
+                os.symlink(gemini / 'b', src / 'a/b')
+            else:
+                os.symlink(gemini, src / 'a')
+            git('add', '-A', cwd=src)
+            git('commit', '-qm', 'link', cwd=src)
+            git('push', '-q', '-f', 'origin', 'HEAD:main', cwd=src)
+            git('checkout', '-q', 'keep', cwd=src)
+            self.refused(self.start(*self.run_args(dir=src / 'a/b')), 'or a link leads out of the worktree')
+            self.assertEqual(list((self.state() / 'worktrees').glob('*')), [])
+
     def test_here_uses_head_and_no_worktree_uses_the_dir(self):
         src = self.repo()
         self.started(dir=src, extra=['--here'])
@@ -1916,6 +1972,21 @@ class AgentStartListStopReap(AgentStartBase):
         self.assertLess(time.monotonic() - begun, 14)  # the probe got what was left of 4 s, not the shim's 25
         self.assertTrue(asked.exists())  # the probe really ran against the hung server
 
+    def test_a_start_does_not_wait_past_its_limit_for_a_tmux_that_stops_answering_after_the_launch(self):
+        tmux = (self.bin / 'tmux').read_text()  # the server hangs once the session has noted its launch
+        asked = self.home / 'asked'
+        launched = self.state() / S / 'launched'
+        (self.bin / 'tmux').write_text(tmux.replace(
+            '\n', f'\n[ ! -e {launched} ] || case "$*" in *has-session*) touch {asked}; sleep 25 ;; esac\n', 1))
+        begun = time.monotonic()
+        result = self.start(*self.run_args(extra=['--no-worktree']), AGENT_START_LAUNCH_WAIT='3')
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('tmux did not answer within 3 s', result.stderr)
+        self.assertLess(time.monotonic() - begun, 12)  # not the shim's 25
+        self.assertTrue(asked.exists())
+        self.assertEqual(self.sessions(), [S])  # no answer says nothing of the session: it and its state stay
+        self.assertTrue((self.state() / S).exists())
+
     def test_a_start_fails_when_its_session_is_gone_right_after_it_began(self):
         # the harness outlives its tmux server (it ignores the hangup) and the launcher does not: nothing notes an exit
         (self.bin / 'claude').write_text('#!/bin/bash\ntrap "" HUP\n'
@@ -2166,6 +2237,16 @@ class AgentStartLinkLock(AgentStartBase):
         self.assertEqual(result.returncode, 5, result.stdout + result.stderr)
         self.assertEqual(os.readlink(lock), str(holder.pid))
 
+
+    def test_a_waiter_that_gives_up_leaves_no_pid_record(self):
+        (self.bin / 'uname').write_text('#!/bin/sh\necho Darwin\n')
+        holder = subprocess.Popen(['sleep', '60'])
+        self.addCleanup(holder.kill)
+        self.state().mkdir(parents=True, exist_ok=True)
+        (self.state() / 'lock').symlink_to(str(holder.pid))
+        result = self.start(*self.run_args(name='late'), AGENT_START_LOCK_WAIT='3')
+        self.assertEqual(result.returncode, 5, result.stdout + result.stderr)
+        self.assertEqual(sorted(p.name for p in self.state().glob('lock*')), ['lock'])
 
     def test_a_stale_lock_that_cannot_be_removed_ends_at_the_wait_not_in_a_busy_loop(self):
         # the break took lock.break but `rm -rf` on the lock fails (read-only state, a file it may not delete): the waiter
@@ -5897,6 +5978,19 @@ class AgentStartContent(AgentStartBase):
         self.refused(self.start(*self.run_args(content='open', dir=src)), 'was judged for --content open, but its new worktree reads as internal')
         self.data_group.write_text('#!/bin/sh\necho open\n')
         self.started(content='open', dir=src)
+
+    def test_a_refused_start_keeps_what_a_check_wrote_into_its_new_worktree(self):
+        src = self.repo()
+        # the second look (the new worktree's) writes a file there, then reads internal: the refusal may not delete it
+        self.data_group.write_text('#!/bin/sh\ncase $2 in */worktrees/*) echo wip > "$2/new-work"; echo internal ;; *) echo open ;; esac\n')
+        self.data_group.chmod(0o755)
+        out = self.start(*self.run_args(content='open', dir=src))
+        self.assertNotEqual(out.returncode, 0, out.stdout)
+        self.assertIn('was judged for --content open', out.stderr)
+        self.assertIn('kept worktree', out.stderr)
+        (kept,) = (self.state() / 'worktrees').glob('*/new-work')
+        self.assertEqual(kept.read_text(), 'wip\n')
+        self.assertEqual(self.sessions(), [])
 
     def test_a_legacy_personal2_start_judges_the_new_worktree_too(self):
         src = self.repo()
