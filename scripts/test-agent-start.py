@@ -2678,6 +2678,7 @@ class AgentStartTrust(AgentStartBase):
         self.assertEqual(self.trusted(state), [str(src)])
         self.assertEqual(self.sessions(), [])
         self.assertEqual(list((self.state() / 'worktrees').glob('*')), [])
+        self.assertFalse((self.state() / 'claude-personal-src-t3').exists())
 
     def failed_start_whose_live_list_fails(self, listing):
         """A start that ends at a login screen, its tmux answering every list-sessions after the kill with LISTING."""
