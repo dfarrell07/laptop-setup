@@ -598,8 +598,9 @@ more often.
   and resumed by a later run once it is gone, as is a resume that failed, for up to 6 hours. A prompt that arrives in
   the milliseconds between the last transcript check and the SIGTERM would be lost. `agentd-restart --dry-run` shows
   what it would do. For 15 minutes after the marker the Stop holds for standing work stand down, so the session idles
-  and the handoff stays current; with no executor it then works again (the hook deletes the marker as it sends it back),
-  and the hook tells the person `/clear` does the same. The monitor asks only when the Stop payload carries
+  and the handoff stays current. With no executor, a later Stop can send it back to work and delete the marker.
+  The deadline itself never wakes an idle session. The hook tells the person `/clear` does the same as a restart.
+  The monitor asks only when the Stop payload carries
   `background_tasks` and `session_crons` and the run is not headless. Auto-compact stays on as the net: disabling it
   makes a session fail at the model limit. Scheduled and `delegate` runs are one-shot and never reach it.
 - **Machine state.** In a laptop-setup checkout, every SessionStart source prints the saved `state.json` summary, age and

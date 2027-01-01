@@ -2138,6 +2138,21 @@ class AgentStartLocks(AgentStartBase):
         # wait is the swarm's to keep (stop alone ends it), though its pane ended as well
         self.reap_waits_while(lambda sdir: self.seal(sdir, 'via=swarm\n'))
 
+    def test_reap_rechecks_for_an_unfinished_restart_under_the_lock(self):
+        ledger = self.home / '.local/state/agentd/restarts.json'
+        ledger.parent.mkdir(parents=True)
+        pending = {'session': S, 'id': AgentStartResume.ID, 'pid': 123, 'at': time.time()}
+
+        def reserve(**changes):
+            ledger.write_text(json.dumps({'handoff': {'pending': dict(pending, **changes)}}))
+
+        self.reap_waits_while(lambda _: reserve())
+        self.assertNotIn('would reap', self.start('reap', '--dry-run').stdout)
+        reserve(session='another')
+        self.assertIn('would reap ' + S, self.start('reap', '--dry-run').stdout)
+        reserve(at=time.time() - 6 * 3600)
+        self.assertIn('reaping ' + S, self.start('reap', '--ended-only').stdout)
+
     def test_a_reap_that_waited_for_the_lock_leaves_a_kept_session_whose_record_is_damaged(self):
         # the same wait, and the replacement is kept but its record no longer checks out: the only copy of its conversation id
         self.reap_waits_while(lambda sdir: self.append(sdir / 'meta', 'keep=1\n'))
@@ -3005,7 +3020,8 @@ class AgentStartSwarm(AgentStartBase):
 
     def test_via_swarm_with_a_title_gets_a_standing_footer(self):
         self.started(dir=self.repo(), extra=['--via', 'swarm', '--title', 'Chief'], name='f1')
-        argv, _, _ = self.call('claude')
+        argv, env, _ = self.call('claude')
+        self.assertEqual(env.get('AGENT_START_STANDING'), '1')
         self.assertNotIn('ended for you', argv[-1])
         self.assertNotIn('Then stop:', argv[-1])
         self.assertNotIn('When you are done', argv[-1])
@@ -3016,7 +3032,8 @@ class AgentStartSwarm(AgentStartBase):
 
     def test_via_swarm_without_a_title_stays_one_shot(self):
         self.started(dir=self.repo(), extra=['--via', 'swarm'], name='f3')
-        argv, _, _ = self.call('claude')
+        argv, env, _ = self.call('claude')
+        self.assertNotIn('AGENT_START_STANDING', env)
         self.assertIn('When you are done, write a short summary of the outcome to ', argv[-1])
         self.assertIn('Then stop: the session is ended for you. Messages from', argv[-1])
         self.assertNotIn('Standing:', argv[-1])

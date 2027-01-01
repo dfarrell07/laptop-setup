@@ -713,10 +713,16 @@ def stale_settings_candidate(hook):
 
 def standing_hold(hook, p):
     """Why a session with standing work must not end its turn: nothing would wake it again."""
-    if hook.get("background_tasks") != [] or hook.get("session_crons") != []:
+    tasks = hook.get("background_tasks")
+    if (hook.get("session_crons") != [] or not isinstance(tasks, list)
+            or any(not isinstance(t, dict) or t.get("status") != "completed" for t in tasks)):
         return None  # something will wake it, or this Claude Code does not say
-    if not p or not p.is_file() or finished(p) or not named(hook.get("session_id")):
+    owner = named(hook.get("session_id"))
+    if not p or not p.is_file() or not owner:
         return None  # unnamed sessions share a checkout's handoff
+    done = finished(p)
+    if done and (os.environ.get("AGENT_START_STANDING") != "1" or started_by_agent_start() != owner):
+        return None  # only the standing swarm session itself can finish a task and still have a role
     if not STANDING.search(p.read_text(errors="replace")):
         return None
     held = p.with_suffix(".held")
@@ -726,6 +732,11 @@ def standing_hold(hook, p):
     except OSError:
         pass  # no marker, or one removed since: ask
     held.touch()
+    if done:
+        return (f"You marked the task done, but your swarm handoff ({p}) still has a Standing: line and nothing "
+                "will wake you. Leave the finished task closed. If authorized standing work remains, update the "
+                "handoff and continue or arm a watcher or timer. Otherwise remove the Standing: line and run "
+                "agent-handoff done again after saving.")
     return (f"Your handoff ({p}) has standing work, and nothing would wake you after this turn. Take the next useful "
             "item now. If every item is blocked, first arm what will wake you (a background watcher on what you wait "
             "for, or CronCreate 30 minutes or more out). If the user ended the request, delete the Standing: line.")
