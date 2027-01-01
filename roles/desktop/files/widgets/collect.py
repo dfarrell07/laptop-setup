@@ -276,14 +276,14 @@ def hour_marks(hours, start, end, faces):
         try:
             mph = number(hours['wind_speed_10m'][i])
             mark['mph'] = f'{mph:.0f}'
-        except (TypeError, IndexError, KeyError, ValueError):
+        except (TypeError, IndexError, KeyError, ValueError, OverflowError):
             mph = None
         try:
             mark['from'] = source = number(hours['wind_direction_10m'][i])
             if mph is not None and mph > 0 and faces is not None:
                 onto = math.cos(math.radians(source - faces))
                 mark['shore'] = 'on' if onto > 0.5 else 'off' if onto < -0.5 else 'side'
-        except (TypeError, IndexError, KeyError, ValueError):
+        except (TypeError, IndexError, KeyError, ValueError, OverflowError):
             pass  # no direction known: the speed still shows
         found.append(mark)
     return found
@@ -349,9 +349,12 @@ def air_now(data):
         kind = ('storm' if code >= 95 else 'snow' if code in (71, 73, 75, 77, 85, 86) else 'fog' if code in (45, 48)
                 else 'rain' if code >= 51 else '')
         detail = [WEATHER.get(code), f'feels {feels:.0f}°' if feels is not None else None]
+        cover = optional('cloud_cover')
+        if cover is None:  # the code says what the sky is
+            cover = 100 if code == 3 or kind else 50 if code == 2 else 0
         scene['air'] = {'text': f'{temp:.0f}°C' if temp is not None else '—',
                         'detail': ', '.join(filter(None, detail)),
-                        'cloud': min(max((optional('cloud_cover') or 0) / 100, 0), 1), 'kind': kind,
+                        'cloud': min(max(cover / 100, 0), 1), 'kind': kind,
                         'heavy': code in (65, 75, 82, 95, 96, 97, 99)}
     except (KeyError, TypeError, ValueError):
         pass
@@ -788,6 +791,7 @@ def beach_card(cache, place, station, weather, creatures=(), faces=None, now=Non
         rows.append(row('the way the beach faces cannot be read', 'warn'))
     if wrong:
         rows.append(row(f'{wrong} of the beach animals cannot be read', 'warn'))
+    rows.sort(key=lambda r: {'bad': 0, 'warn': 1}.get(r['color'], 2))  # no dim note ahead of a warning
     rows += tried('tides', tide_row, turns, curve, now) or []
     rows += [r for r in events if 'color' not in r] + life
     name = (place or {}).get('name')

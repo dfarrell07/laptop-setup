@@ -223,10 +223,16 @@ class CollectTests(unittest.TestCase):
             with self.subTest(missing=missing):
                 reading = collect.air_now({'current': air | missing})['air']
                 self.assertEqual((reading['kind'], reading['heavy']), ('storm', True))
-                self.assertEqual(reading['cloud'], 0 if 'cloud_cover' in missing else 0.86)
+                self.assertEqual(reading['cloud'], 1 if 'cloud_cover' in missing else 0.86)
                 self.assertEqual(reading['text'], '—' if 'temperature_2m' in missing else '10°C')
                 self.assertEqual(reading['detail'], 'Thunderstorm' if 'apparent_temperature' in missing
                                  else 'Thunderstorm, feels 3°')
+
+    def test_the_weather_code_gives_the_sky_when_no_cover_came(self):
+        for code, cover in ((0, 0), (2, .5), (3, 1), (61, 1), (95, 1)):
+            with self.subTest(code=code):
+                air = dict(self.AIR, weather_code=code, cloud_cover=None)
+                self.assertEqual(collect.air_now({'current': air})['air']['cloud'], cover)
 
     def test_wind_direction_and_gusts_are_independent(self):
         wind = collect.air_now({'current': {'wind_speed_10m': 9, 'wind_gusts_10m': 25}})['wind']
