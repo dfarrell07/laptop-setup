@@ -77,7 +77,7 @@ def relevant(run, number, base, branch):
 
 
 def latest_runs(repo, head, number, base, branch):
-    """Map runs to their workflow's latest candidate. Keep ignored IDs distinct from unknown ones."""
+    """Map runs to the latest candidate per workflow and event. Keep ignored IDs distinct from unknown ones."""
     path = 'repos/{owner}/{repo}' if not repo else f'repos/{repo}'
     done = gh(['api', f'{path}/actions/runs?head_sha={head}&per_page=100', '--paginate', '--slurp'])
     runs = (run for page in json.loads(done.stdout) for run in page['workflow_runs'])
@@ -89,7 +89,7 @@ def latest_runs(repo, head, number, base, branch):
             continue
         if run['event'] == 'pull_request' and not run.get('pull_requests'):
             unlinked.add(run_id)
-        out[run_id] = newest.setdefault(run['workflow_id'], run)
+        out[run_id] = newest.setdefault((run['workflow_id'], run['event']), run)
     return out, unlinked
 
 
@@ -102,17 +102,26 @@ def rollup_jobs(items):
 
 
 def checks(jobs, latest, unlinked, needed):
+    ignored = {run for run, current in latest.items() if current is None}
+    jobs = [job for job in jobs if job[1] not in ignored]
+    # A newer run under either event may still report a required job.
+    unfinished = {}
+    for candidate in latest.values():
+        if candidate and candidate['status'] != 'completed':
+            workflow = candidate['workflow_id']
+            unfinished[workflow] = max(candidate['id'], unfinished.get(workflow, 0))
     seen = {(name, run) for name, run, _ in jobs}
     needed = needed | {name for name, _ in seen if name in AGGREGATES}
     missing = needed.copy()
     pending, bad = [], []
     for name, run, item in jobs:
         current = latest.get(run)
-        if run in latest and current is None:
-            continue
         strict = name in needed
         result = item.get('conclusion') if 'status' in item else item['state']
         latest_id = str(current['id']) if current else run
+        if strict and current and (active := unfinished.get(current['workflow_id'], 0)) > current['id']:
+            pending.append((name, str(active)))
+            continue
         if current and current['status'] != 'completed' and (strict or latest_id != run):
             pending.append((name, latest_id))
             continue
