@@ -1213,6 +1213,24 @@ class AgentHandoffTests(unittest.TestCase):
         del self.env['CLAUDE_CODE_ENTRYPOINT']
         self.assertEqual(self.restart_stop(session, 150_000)['decision'], 'block')
 
+    def test_restart_refuses_a_symlinked_marker_folder(self):
+        session, path = self.standing_session(text='Goal: x\n')
+        elsewhere = self.home / 'elsewhere'
+        elsewhere.mkdir()
+        os.chmod(elsewhere, 0o755)
+        unrelated = elsewhere / 'unrelated.json'
+        unrelated.write_text('{}')
+        old = time.time() - 3 * 86400
+        os.utime(unrelated, (old, old))
+        (self.home / '.local/state/agent-handoff/restart-ready').symlink_to(elsewhere)
+        self.restart_stop(session, 150_000)
+        later = path.stat().st_mtime + 5
+        path.write_text('Goal: x\nDone: y\n')
+        os.utime(path, (later, later))
+        self.restart_stop(session, 150_000)
+        self.assertEqual(sorted(p.name for p in elsewhere.iterdir()), ['unrelated.json'])
+        self.assertEqual(elsewhere.stat().st_mode & 0o777, 0o755)
+
     def test_restart_marker_carries_the_launch_folder_and_is_private(self):
         session, path = self.standing_session(text='Goal: x\n')
         elsewhere = self.home / 'elsewhere'
