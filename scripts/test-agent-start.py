@@ -1340,7 +1340,7 @@ class AgentStartStartedSession(AgentStartBase):
         result = self.start(*self.run_args(), AGENT_START_SETTLE='30', AGENT_START_CALLER='agentd')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('exited at once (rc 3)', result.stderr)
-        self.assertIn('boom: not logged in', result.stderr)  # the screen is in the refusal: no record is left to ask
+        self.assertNotIn('boom: not logged in', result.stderr)  # agentd relays this text: the harness screen stays out of it
         self.assertNotIn('state: exited', self.start('status', S).stdout)
         self.assertNotIn(S, self.start('list').stdout)
         (self.bin / 'claude').write_text(STUB.format(name='claude'))
