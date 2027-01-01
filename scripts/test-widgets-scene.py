@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """The shared drawing of the widgets: a whole board gives well-formed SVG that stays inside the screen."""
+import itertools
 import importlib.util
 import re
 import unittest
@@ -250,7 +251,8 @@ class RenderTests(unittest.TestCase):
                               ([(1800, 0, "L"), (23400, 6, "H"), (45000, 0, "L")], 0.1),
                               ([(60, 13, "H"), (22320, 0, "L"), (44700, 13, "H")], 13),
                               ([(9000, 4, "H"), (31320, 0, "L"), (53640, 6, "H")], 3.9),
-                              ([(9000, 4, "H"), (31320, 0, "L"), (53640, 6, "H")], None)):
+                              ([(9000, 4, "H"), (31320, 0, "L"), (53640, 6, "H")], None),
+                              ([(60, 11, "H"), (22320, 0, "L"), (44700, 11, "H")], None)):
             with self.subTest(turns=turns):
                 card = dict(rows=collect.tide_row(turns, [] if height is None else [(0, height)], 0))
                 root = ET.fromstring(scene.render(dict(cards=[card]), 1280, 750))
@@ -259,10 +261,9 @@ class RenderTests(unittest.TestCase):
                     if node.text == "now" or node.text.startswith(("High", "Low")):
                         x, wide = float(node.get("x")), len(node.text) * 5.5  # under librsvg's 11 px advance
                         left = x - wide if node.get("text-anchor") == "end" else x
-                        spans.setdefault(node.text, (left, left + wide, float(node.get("y"))))
-                now = spans.pop("now")
-                for text, (left, right, y) in spans.items():
-                    self.assertTrue(abs(y - now[2]) >= 11 or right <= now[0] or left >= now[1], (text, left, right, y, now))
+                        spans[node.text, left] = (left, left + wide, float(node.get("y")))
+                for (one, a), (other, b) in itertools.combinations(spans.items(), 2):
+                    self.assertTrue(abs(a[2] - b[2]) >= 11 or a[1] <= b[0] or b[1] <= a[0], (one, a, other, b))
 
     def test_fully_clipped_runs_are_absent_before_layout(self):
         chart = dict(ROWS[2]["chart"], runs=[[[-5, 1], [0, 2]], [[10, 2], [15, 3]]], marks=[])

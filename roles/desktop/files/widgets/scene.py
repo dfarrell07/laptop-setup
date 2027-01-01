@@ -314,17 +314,11 @@ def chart(data, x, y, width, height, now=None):
             out.append(line(points, SEA, 2))
     if data['kind'] == 'sea' and data.get('spot') is not None:
         out.append(dot(*place(now, data['spot']), 3, PLAIN))
-    now_label = None
     if not combined and data['kind'] == 'sea' and now is not None and start <= now <= end:
         px = along(now)
         left = px + 3 + 24 > x + width
-        anchor = px - 3 if left else px + 3
-        # on the side the water is not, where no turn's caption near this time can be
-        high_water = data.get('spot') is not None and data['spot'] > (data['low'] + data['high']) / 2
-        now_line = bottom - 4 if high_water else top + 8
-        now_label = (anchor - 24 if left else anchor, now_line - 11, 24, 15)
-        out += [line([(px, top), (px, bottom)], PLAIN, 1, '2,3'),
-                label(anchor, now_line, 'now', 24, 10, end=left)]
+        out += [line([(px, top), (px, bottom)], PLAIN, 1, '2,3'),  # its name in a strip of its own, under the lows
+                label(px - 3 if left else px + 3, y + height - 2, 'now', 24, 10, end=left)]
     for mark in data['marks']:
         px, py = place(mark['at'], mark['value'])
         if data['kind'] == 'heat':
@@ -337,15 +331,6 @@ def chart(data, x, y, width, height, now=None):
         wide = min(len(text) * 6.6, width)
         left = clamp(px - wide / 2, x + (22 if combined and high_turn else 0), x + width - wide)
         baseline = py - 6 if high_turn else py + 14
-        if now_label and not free((left, baseline - 11, wide, 15), [now_label], -4):
-            after = now_label[0] + now_label[2] + 4
-            before = now_label[0] - 4 - wide
-            if after + wide <= x + width:
-                left = after
-            elif before >= x:
-                left = before
-            else:
-                baseline = top + 24 if now_line < (top + bottom) / 2 else bottom - 19
         out += [dot(px, py, 2.5, SEA), label(left, baseline, text, wide + 1, 11, DIM)]
     return ''.join(out)
 
