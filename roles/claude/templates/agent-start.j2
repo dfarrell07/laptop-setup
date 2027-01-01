@@ -3034,9 +3034,10 @@ reap() {
 			park "$s" "$dry" || [ -z "$dry" ] || echo "skip $s (keep)"
 			continue
 		fi
-		# a kept session whose record no longer checks out (a crash left meta.sum wrong) holds the only copy of its conversation id:
-		# never reaped, so the owner can repair or stop it
-		if [ "$(meta_get "$STATE/$s" keep)" = 1 ]; then echo "skip $s (keep, but its record is damaged: agent-start stop $s ends it)"; continue; fi
+		# a kept session whose record no longer checks out (a crash left meta.sum wrong, or meta cut short or unreadable) holds the
+		# only copy of its conversation id, and only a kept session has a conversation file: never reaped, so the owner can repair
+		# or stop it
+		if [ "$(meta_get "$STATE/$s" keep)" = 1 ] || [ -e "$STATE/$s/conversation" ]; then echo "skip $s (keep, but its record is damaged: agent-start stop $s ends it)"; continue; fi
 		why=$(reap_reason "$s")
 		[ -n "$why" ] || continue
 		restart_clear "$s" || continue
@@ -3049,7 +3050,8 @@ reap() {
 		load_live
 		now=$(date +%s)
 		why=''
-		if [ -f "$STATE/$s/meta" ] && ! kept "$s" && ! swarm_owned "$s" && [ "$(meta_get "$STATE/$s" keep)" != 1 ]; then why=$(reap_reason "$s"); fi
+		if [ -f "$STATE/$s/meta" ] && ! kept "$s" && ! swarm_owned "$s" && [ "$(meta_get "$STATE/$s" keep)" != 1 ] &&
+			[ ! -e "$STATE/$s/conversation" ]; then why=$(reap_reason "$s"); fi
 		if [ -z "$why" ] || ! restart_clear "$s"; then unlock; lock_yield; continue; fi
 		echo "reaping $s ($why)"
 		cleanup "$s" || { unlock; lock_yield; continue; }
