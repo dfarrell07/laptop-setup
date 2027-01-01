@@ -1201,19 +1201,29 @@ def tree_changes_ok(p, store, mid, base, sha, initial=False):
     return additions
 
 
-def stage_partial_checkout(p, mid, additions):
-    """A failed fast-forward can leave new files on disk without updating the index."""
+def clear_partial_checkout(p, mid, additions):
+    """Let the fast-forward recreate identical notes left on disk or staged by a previous retry."""
     for path, oid in additions.items():
         dest = p['repo'] / path
-        if dest.parent.parent.is_symlink() or dest.parent.is_symlink() or not plain_file(dest):
+        if any(os.path.islink(d) or (os.path.lexists(d) and not os.path.isdir(d)) for d in (dest.parent.parent, dest.parent)):
             continue
-        _, tracked, _ = git(p, mid, 'ls-files', '--with-tree=HEAD', '--', path)
+        exists = os.path.lexists(dest)
+        if exists and not plain_file(dest):
+            continue
+        _, tracked, _ = git(p, mid, 'ls-tree', 'HEAD', '--', path)
         if tracked:
             continue
-        _, local, _ = git(p, mid, 'hash-object', '--no-filters', '--', path)
-        if local.decode().strip() != oid:
-            raise SyncRefused(f'untracked note differs from the remote ({path})')
-        git(p, mid, 'update-index', '--add', '--cacheinfo', '100644', oid, path)
+        _, staged, _ = git(p, mid, 'ls-files', '--stage', '-z', '--', path)
+        if staged and staged != f'100644 {oid} 0\t{path}\0'.encode():
+            raise SyncRefused(f'staged note differs from the remote ({path})')
+        if exists:
+            _, local, _ = git(p, mid, 'hash-object', '--no-filters', '--', path)
+            if local.decode().strip() != oid:
+                raise SyncRefused(f'checkout note differs from the remote ({path})')
+        if staged:
+            git(p, mid, 'update-index', '--force-remove', '--', path)
+        if exists:
+            dest.unlink()
 
 
 def pull_and_push(p, store, mid, tries):
@@ -1240,7 +1250,7 @@ def pull_and_push(p, store, mid, tries):
                     _, commit, _ = git(p, mid, 'commit-tree', tree.decode().strip(), '-p', 'HEAD', '-p', sha,
                                        '-m', 'Merge remote notes')
                     target = commit.decode().strip()
-                stage_partial_checkout(p, mid, additions)
+                clear_partial_checkout(p, mid, additions)
                 git(p, mid, 'merge', '-q', '--ff-only', target)
             except Broken as e:
                 raise SyncRefused(f'the merge failed ({e})')

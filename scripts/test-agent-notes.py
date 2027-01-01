@@ -1932,8 +1932,31 @@ class CrashAndJunk(NotesCase):
             self.assertEqual(done.returncode, 2, done.stderr)
             self.assertEqual(copy.read_bytes(), blob + b'local edit')
             copy.write_bytes(blob)
+            blocked.chmod(0o500)
+            done = self.m1.run('sync')
+            self.assertEqual(done.returncode, 2, done.stderr)
+            blocked.chmod(0o700)
+            self.assertEqual(copy.read_bytes(), blob)
+
+            self.m1.git('add', '--', str(first))  # an earlier retry could leave this staged
+            copy.write_bytes(blob + b'local edit')
+            done = self.m1.run('sync')
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertEqual(copy.read_bytes(), blob + b'local edit')
+            self.assertEqual(self.m1.git('show', f':{first}').stdout, blob)
+
+            self.m1.git('add', '--', str(first))
+            copy.write_bytes(blob)
+            done = self.m1.run('sync')
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertEqual(self.m1.git('show', f':{first}').stdout, blob + b'local edit')
+            self.assertEqual(copy.read_bytes(), blob)
+
+            self.m1.git('add', '--', str(first))
+            copy.unlink()
             done = self.m1.run('sync')
             self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(copy.read_bytes(), blob)
             self.assertEqual(self.m1.git('diff', '--cached').stdout, staged)
             self.assertEqual((self.m1.repo / second).read_bytes(), (self.m2.repo / second).read_bytes())
         finally:
