@@ -715,6 +715,29 @@ class AgentStartRefusals(AgentStartBase):
         twin_dir.mkdir()
         self.refused(self.start(*self.run_args(dir=twin_dir)), 'paths with control characters are not supported')
 
+    def test_a_resolved_path_with_a_newline_is_refused_for_folders_and_files(self):
+        twin = self.work / 'my.proj\n'
+        twin.mkdir()
+        alias = self.work / 'alias'
+        alias.symlink_to(twin)
+        (twin / 'extra').mkdir(mode=0o700)
+        (twin / 'p.json').write_text('{"permissions":{"deny":["Read"]}}')
+        (self.dir / 'p.json').write_text('{}')
+        (twin / 'task').write_text('requested task')
+        (self.dir / 'task').write_text('different task')
+        work = self.home / 'work'
+        work.mkdir()
+        for flag, path in (('--dir', alias), ('--add-dir', alias / 'extra'),
+                           ('--settings', alias / 'p.json'), ('--prompt-file', alias / 'task')):
+            args = self.run_args(dir=work)
+            if flag in args:
+                args[args.index(flag) + 1] = str(path)
+            else:
+                args.extend([flag, str(path)])
+            for command in ('check', 'run'):
+                with self.subTest(flag=flag, command=command):
+                    self.refused(self.start(command, *args[1:]), 'control characters')
+
     def test_an_explicit_personal_group_is_refused_where_delegate_says_work(self):
         helper = self.data_group
         helper.write_text('#!/bin/sh\n[ "$1" = --dir ] && echo work\n')
