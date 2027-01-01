@@ -233,7 +233,7 @@ reap     stop sessions that ended, wrote a result and then idled 10 minutes, or 
 revive   [S] resume parked or ended --keep session S. Without S (the login job): each --keep session with no result
          that was cut off (a reboot or logout), unless a running session has its title
 Exit codes: 0 done, 1 refused or failed, 2 bad usage or a guardrail, 3 the harness is logged out or out of quota,
-5 the run lock stayed taken (AGENT_START_LOCK_WAIT seconds, at least 3, default 300)
+5 the run lock stayed taken (AGENT_START_LOCK_WAIT seconds, at least 3, default 300), 124 tmux gave no answer in time (the session stays)
 EOF
 }
 
@@ -1795,10 +1795,13 @@ launch_wait() {
 
 # Ask tmux, within the launch wait (PROBE_SECS at most, when that is a whole number); ASKED_SECS says the limit. Status 124: no answer in
 # time; a machine with no python3 to bound the question asks plainly
-tmux_asked() {
-	local rc=0
+asked_limit() {
 	ASKED_SECS=$LAUNCH_WAIT
 	case $PROBE_SECS in '' | *[!0-9]* | ??????*) ;; *) [ "$PROBE_SECS" -ge "$ASKED_SECS" ] || ASKED_SECS=$PROBE_SECS ;; esac
+}
+tmux_asked() {
+	local rc=0
+	asked_limit
 	PROBE_SECS=$ASKED_SECS probe tmux -S "$SOCK" -f /dev/null "$@" || rc=$?
 	[ "$rc" != 125 ] || { t "$@"; return; }
 	return "$rc"
@@ -2010,7 +2013,8 @@ resume_session() {
 			local erc=$?
 			[ "$erc" != 124 ] || exit 124 # tmux gave no answer: whether the new harness is gone is not known, so nothing is rolled back
 			# only if the new harness is gone: a slow launch may still start under the new id
-			load_live
+			asked_limit
+			live_within "$ASKED_SECS" || exit $? # no answer in time (124): the same
 			# a backup is this launch's own only when it holds the conversation recorded before it: an older one may be stale
 			if [ -n "$before" ] && [ "$(cat "$sdir/conversation.prev" 2>/dev/null)" = "$before" ] &&
 				{ ! alive "$s" || [ -e "$sdir/exited" ]; }; then

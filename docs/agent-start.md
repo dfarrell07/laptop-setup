@@ -535,7 +535,9 @@ that is not allowed, a bypass for a caller that is not the manager). `3` the har
 (`run` ended it, so a caller can use another pair; the last line of its message ends `[login]` or `[limit]`). `4` is not used
 (it was a swarm pool count that no longer exists; an older deployed agent-start that still returns it is treated by ensure like a
 held lock: no attempt counted). `5` the run lock stayed taken for the whole wait (`AGENT_START_LOCK_WAIT`, below). Callers that
-retry later can tell 5, which clears on its own, from 1. `wait` alone also returns `124`: its deadline passed with no result.
+retry later can tell 5, which clears on its own, from 1. `124`: `wait`'s deadline passed with no result; or, from `run`, `resume` and
+`restart`, tmux gave no answer within the launch wait (`AGENT_START_PROBE_SECS` if smaller) after the harness was started: the session
+and its state are left as they are, a restart rolls nothing back, and `agent-start status S` says more once tmux answers.
 
 ## Refusals
 

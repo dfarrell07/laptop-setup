@@ -5516,6 +5516,21 @@ class AgentStartResume(AgentStartBase):
         # the earlier restart's backup (the first conversation) must not be put back over the one now recorded
         self.assertEqual((self.state() / S / 'conversation').read_text().strip(), second)
 
+    def test_a_restart_whose_harness_ends_at_once_does_not_hang_on_a_tmux_that_stops_answering(self):
+        _, sid = self.kept()
+        (self.bin / 'claude').write_text('#!/bin/bash\nexit 3\n')
+        tmux = (self.bin / 'tmux').read_text()
+        spawned = self.home / 'spawned'  # the server stops answering once the replacement session was made
+        (self.bin / 'tmux').write_text(tmux.replace(
+            '\n', f'\ncase "$*" in *new-session*) touch {spawned} ;; esac\n'
+                   f'[ ! -e {spawned} ] || case "$*" in *list-sessions*) sleep 25 ;; esac\n', 1))
+        begun = time.monotonic()
+        result = self.start('restart', S, '--handoff', str(self.handoff()), AGENT_START_LAUNCH_WAIT='3')
+        self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
+        self.assertLess(time.monotonic() - begun, 20)  # not the shim's 25
+        # no answer says nothing of the new harness: the backup is left for the next look, not put back or dropped
+        self.assertEqual((self.state() / S / 'conversation.prev').read_text().strip(), sid)
+
     def test_a_restart_whose_harness_ends_at_once_puts_the_earlier_conversation_back(self):
         _, sid = self.kept()
         (self.bin / 'claude').write_text('#!/bin/bash\nexit 3\n')
