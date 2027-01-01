@@ -126,7 +126,7 @@ def read_chart(data, now):
                 at, rises, caption = crossing
                 if number(at) and start <= at <= end and rises in (0, 1) and (text := words(caption)):
                     sun.append((at, rises, text))
-    if runs or marks or hours or sun:
+    if runs or marks or hours or sun or (sea and spot is not None):
         return dict(kind=data['kind'], start=start, end=end, low=low, high=high, runs=runs, marks=marks,
                     hours=hours, sun=sorted(sun), spot=spot)
 
@@ -314,11 +314,14 @@ def chart(data, x, y, width, height, now=None):
             out.append(line(points, SEA, 2))
     if data['kind'] == 'sea' and data.get('spot') is not None:
         out.append(dot(*place(now, data['spot']), 3, PLAIN))
+    now_label = None
     if not combined and data['kind'] == 'sea' and now is not None and start <= now <= end:
         px = along(now)
         left = px + 3 + 24 > x + width
+        anchor = px - 3 if left else px + 3
+        now_label = (anchor - 24 if left else anchor, top - 3, 24, 15)
         out += [line([(px, top), (px, bottom)], PLAIN, 1, '2,3'),
-                label(px - 3 if left else px + 3, top + 8, 'now', 24, 10, end=left)]
+                label(anchor, top + 8, 'now', 24, 10, end=left)]
     for mark in data['marks']:
         px, py = place(mark['at'], mark['value'])
         if data['kind'] == 'heat':
@@ -330,7 +333,17 @@ def chart(data, x, y, width, height, now=None):
         text = f'{turn} {mark.get("detail", "")}'.strip()
         wide = min(len(text) * 6.6, width)
         left = clamp(px - wide / 2, x + (22 if combined and high_turn else 0), x + width - wide)
-        out += [dot(px, py, 2.5, SEA), label(left, py - 6 if high_turn else py + 14, text, wide + 1, 11, DIM)]
+        baseline = py - 6 if high_turn else py + 14
+        if now_label and not free((left, baseline - 11, wide, 15), [now_label], -4):
+            after = now_label[0] + now_label[2] + 4
+            before = now_label[0] - 4 - wide
+            if after + wide <= x + width:
+                left = after
+            elif before >= x:
+                left = before
+            else:
+                baseline = top + 24
+        out += [dot(px, py, 2.5, SEA), label(left, baseline, text, wide + 1, 11, DIM)]
     return ''.join(out)
 
 
@@ -1691,7 +1704,8 @@ def render(board, width, height, scale=1.0):
         elif 2 not in numbers:
             side = width - right - GAP
     else:
-        side = right = min(max(width * 0.27, 320), 660, (width - 200) / 2 - GAP)
+        limit = width if max(numbers) == 1 else (width - 200) / 2 - GAP
+        side = right = min(max(width * 0.27, 320), 660, limit)
         middle = max(width - 2 * side - 2 * GAP, 200)
     columns = {1: (0, side), 2: (side + GAP, middle), 3: (width - right, right)}
     ends = {1: 0, 2: 0, 3: 0}
