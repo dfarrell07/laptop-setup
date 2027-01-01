@@ -93,7 +93,7 @@
     - name: Replace each startup file atomically, including any standalone Debian lines
       ansible.builtin.copy:
         dest: "{{ item.path }}"
-        content: "{{ item.content }}"
+        content: "{{ item.content | b64decode }}"
         mode: "{{ item.mode }}"
       loop: "{{ _plan.writes }}"
       no_log: true
