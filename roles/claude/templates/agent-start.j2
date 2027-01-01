@@ -1950,6 +1950,8 @@ relaunch_up() {
 	[ "$up" = 0 ] || [ "$up" = 124 ] || session_absent "$2" || up=124 # a failed query is no proof: see check_up_after_launch
 	[ "$up" != 124 ] || die "$2: tmux did not answer within $ASKED_SECS s, so it is left as it is (agent-start status $2)" 124
 	[ "$up" = 0 ] || die "$2 failed: it ended before it was up" # its server went down, which leaves no exit note
+	# the answer may have come after the harness ended: its note is read again, as run does
+	[ ! -e "$1/exited" ] || die "$2: $HARNESS exited at once (rc $(cat "$1/exited")): agent-start status $2"
 }
 
 # A harness just relaunched must start, stay past a moment, and not sit at a sign-in or usage-limit screen
@@ -2160,7 +2162,14 @@ resume_session() {
 	printf '%s\n' "$id" > "$sdir/$kind" || { unlock; die "cannot write $sdir/$kind"; }
 	mark=$$-$SECONDS-$RANDOM
 	printf '%s\n' "$mark" > "$sdir/attempt" || { rm -f "$sdir/$kind"; unlock; die "cannot write $sdir/attempt"; } # a failed first start no longer owns it
-	spawn_tmux || { rm -f "$sdir/$kind"; unlock; die "could not start tmux session $s"; }
+	spawn_tmux || {
+		# tmux may have made the session before it failed, and one that has not read its mark yet would run its original prompt
+		# without it: the mark goes only when tmux shows the session gone, and a session it cannot end stands (124)
+		session_absent "$s" || { unlock; die "could not start tmux session $s; left in place: $s (agent-start status $s)" 124; }
+		rm -f "$sdir/$kind"
+		unlock
+		die "could not start tmux session $s"
+	}
 	# this launch's own pane, read while the lock still keeps another from taking the name
 	pane=$(tmux_asked display-message -p -t "=$s:" '#{pane_pid}' 2>/dev/null)
 	unlock

@@ -6004,6 +6004,33 @@ class AgentStartResume(AgentStartBase):
         self.assertEqual(proc.returncode, 3, out + err)
         self.assertNotIn('agent-start resume', err)
 
+    def test_a_resume_whose_harness_exits_while_tmux_answers_is_not_reported_as_resumed(self):
+        """tmux's answer can come after the harness wrote its exit note: the note is read again once tmux has said it is up."""
+        self.kept()
+        other = '33333333-3333-4333-8333-333333333333'
+        (self.bin / 'claude').write_text('#!/bin/bash\n: > "$HOME/began"\nsleep 1\nexit 3\n')
+        tmux = (self.bin / 'tmux').read_text()
+        note = self.state() / S / 'exited'
+        (self.bin / 'tmux').write_text(tmux.replace(
+            '\n', f'\n[ ! -e "$HOME/began" ] || case "$*" in *has-session*) {TMUX} "$@"; rc=$?; '
+                   f'for i in $(seq 40); do [ -e {note} ] && break; sleep 0.1; done; exit $rc ;; esac\n', 1))
+        result = self.start('resume', S, '--session-id', other, AGENT_START_SETTLE='2')
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn('resumed:', result.stdout)
+        self.assertIn('exited at once', result.stderr)
+
+    def test_a_resume_whose_tmux_fails_after_making_the_session_keeps_the_mark_it_reads(self):
+        """The session may exist and not have read its resume mark yet: removing the mark would run its original prompt again."""
+        self.kept()
+        other = '33333333-3333-4333-8333-333333333333'
+        tmux = (self.bin / 'tmux').read_text()
+        (self.bin / 'tmux').write_text(tmux.replace('\n', f'\ncase "$*" in *new-session*) {TMUX} "$@"; exit 1 ;; esac\n', 1))
+        result = self.start('resume', S, '--session-id', other)
+        self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
+        self.assertIn('could not start tmux session', result.stderr)
+        self.assertIn('left in place', result.stderr)
+        self.assertEqual(self.sessions(), [S])
+
     def test_a_resume_whose_harness_ends_at_once_puts_the_kept_conversation_back(self):
         """A resume records the conversation it starts, which a kept session revives from after a reboot: one that never came up
         must not leave that id in place of the conversation the session had."""
