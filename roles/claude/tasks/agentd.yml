@@ -11,7 +11,7 @@
       - "'/../' not in (agentd_dir ~ '/') and '/./' not in (agentd_dir ~ '/') and '//' not in agentd_dir"
       - agentd_dir | regex_replace('/+$', '') != ansible_facts['user_dir'] | regex_replace('/+$', '')
       - agentd_home is match('^' ~ (ansible_facts['user_dir'] | regex_escape) ~ '/\.claude-[a-z0-9][a-z0-9-]*\Z')
-      - agentd_home not in _claude_instances | default([]) + [claude_personal2_config_dir]
+      - agentd_home not in _claude_instances | default([]) + [claude_personal2_config_dir, claude_work_config_dir]
       - ansible_facts['user_dir'] is match('^/[A-Za-z0-9._/-]+\Z')
       - agentd_roots is sequence and agentd_roots is not string and agentd_roots | length > 0
       - agentd_roots | reject('match', '^(/|~/)[A-Za-z0-9._/-]*\Z') | list | length == 0
@@ -33,7 +33,8 @@
     argv: >-
       {{ [ansible_facts.get('python', {}).get('executable', 'python3'), '-I', '-c',
           lookup('ansible.builtin.file', role_path ~ '/files/agentd-paths.py'),
-          agentd_dir, agentd_home, ansible_facts['user_dir']] + (_claude_instances | default([])) + [claude_personal2_config_dir] }}
+          agentd_dir, agentd_home, ansible_facts['user_dir']] + (_claude_instances | default([]))
+          + [claude_personal2_config_dir, claude_work_config_dir] }}
   register: _agentd_paths
   changed_when: false
   check_mode: false

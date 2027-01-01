@@ -3915,6 +3915,13 @@ class RoleAndSmokeTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, bad)
                 self.assertIn(why, result.stdout, bad)
             self.assertEqual(sorted(p.name for p in (home / '.claude').iterdir()), before)
+            # the work instance is a signed-in home too (claude_work_config_dir is a role default, not one of _claude_instances)
+            result = self.run_role(home, agentd_home=f'{home}/.claude-work')
+            self.assertNotEqual(result.returncode, 0, result.stdout[-1500:])
+            self.assertIn('of its own', result.stdout)
+            result = self.run_role(home, agentd_dir=f'{home}/.claude-work')
+            self.assertNotEqual(result.returncode, 0, result.stdout[-1500:])
+            self.assertIn("agentd_dir is a Claude instance's home", result.stdout)
             # the pair removed: the wrapper and the checksums go, the signed-in home stays
             self.assertEqual(self.run_role(home, agent_getty_pairs=[]).returncode, 0)
             self.assertFalse((home / '.local/bin/agentd').exists())
