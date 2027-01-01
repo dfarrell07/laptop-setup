@@ -135,6 +135,7 @@ rules only in its config file.
 
 ## When it acts
 
+After the upgrade that brings these bindings, load them once with `swaymsg reload` (`i3-msg restart` on i3).
 `$mod+Shift+r` reloads the config and replaces the daemon on both Sway and i3. A plain `i3-msg reload`
 keeps the old daemon. Use `i3-msg restart` to load new bindings and restart the daemon together.
 
